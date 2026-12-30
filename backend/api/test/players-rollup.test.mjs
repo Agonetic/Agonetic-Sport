@@ -114,7 +114,7 @@ function same(actual, expected, path) {
 
 /** The appearance read's answer to a request, as the route shapes it (without `power`). */
 async function fromAppearances(query) {
-  const params = new URL("https://api.test/api/read/players?" + query).searchParams;
+  const params = new URL("https://api.test/api/read/players?depth=full&" + query).searchParams;
   const filters = parsePlayerRead(params);
   const editions = await resolveEditions(context.reader.read, filters.scope);
   assert.ok(supportsPlayerRollup(filters), `${query}: the route would read the appearances`);
@@ -154,7 +154,7 @@ test("the season's rows answer as the appearances do", { skip }, async () => {
   for (const [scope, request] of cases) {
     const query = `season=2025/2026&${scope}${request}`;
     const expected = await fromAppearances(query);
-    const { response, body } = await get("/api/read/players?" + query);
+    const { response, body } = await get("/api/read/players?depth=full&" + query);
     assert.equal(response.status, 200, query);
     assert.equal(body.pagination.total, expected.total, `${query}: total`);
     same(body.data.players.map(({ power, ...player }) => player), expected.players, query);
@@ -196,7 +196,7 @@ test("a filtered request's rows, worked out from the appearances, answer as the 
     found = 0;
   for (const [scope, filter, shape] of cases) {
     const query = `season=2025/2026&${scope}${shape}${filter}`;
-    const params = new URL("https://api.test/api/read/players?" + query).searchParams;
+    const params = new URL("https://api.test/api/read/players?depth=full&" + query).searchParams;
     const filters = parsePlayerRead(params);
     const editions = await resolveEditions(context.reader.read, filters.scope);
     assert.equal(supportsPlayerRollup(filters), false, query);
@@ -204,7 +204,7 @@ test("a filtered request's rows, worked out from the appearances, answer as the 
     const reference = playerReadQuery(filters, params, editions);
     const [row] = await context.reader.read(reference.sql, reference.values);
     const expected = JSON.parse(JSON.stringify({ total: row.total, players: row.players.map(playerReadRecord), teams: row.teams }));
-    const { response, body } = await get("/api/read/players?" + query);
+    const { response, body } = await get("/api/read/players?depth=full&" + query);
     assert.equal(response.status, 200, query);
     assert.equal(body.pagination.total, expected.total, `${query}: total`);
     same(body.data.players.map(({ power, ...player }) => player), expected.players, query);
@@ -221,7 +221,7 @@ test("a filtered request's rows, worked out from the appearances, answer as the 
 // order and with the same records, as LIMIT … OFFSET keeps, page after page and past the end.
 test("a whole selection's pages, kept by rank, are those LIMIT … OFFSET keeps", { skip }, async () => {
   for (const request of ["&minutes=0", "&minutes=0&sort=goals&basis=total", "&minutes=0&venue=home", "&minutes=0&group=O"]) {
-    const params = new URL(`https://api.test/api/read/players?season=2025/2026&leagues=all&detail=profile${request}`).searchParams;
+    const params = new URL(`https://api.test/api/read/players?depth=full&season=2025/2026&leagues=all&detail=profile${request}`).searchParams;
     const parsed = parsePlayerRead(params);
     const editions = await resolveEditions(context.reader.read, parsed.scope);
     const fromAppearances = !supportsPlayerRollup(parsed);
@@ -274,7 +274,7 @@ test("one match's players are read by the statement on the appearances; a filter
   const handle = createHandler({ read: reader.read, clock: () => context.now });
   const tags = async (query, leagues = "all") => {
     sent.length = 0;
-    const response = await handle(new Request(`https://api.test/api/read/players?season=2025/2026&leagues=${leagues}${query}`));
+    const response = await handle(new Request(`https://api.test/api/read/players?depth=full&season=2025/2026&leagues=${leagues}${query}`));
     assert.equal(response.status, 200, query);
     return sent.filter(([sql]) => sql.startsWith("/*vega:v2:players")).map(([sql, plan]) => [/players[:a-z]*/.exec(sql)[0], plan]);
   };
@@ -289,7 +289,7 @@ test("one match's players are read by the statement on the appearances; a filter
 });
 
 test("a player of two editions: clubs, role, identity and unknown minutes", { skip }, async () => {
-  const { body } = await get("/api/read/players?season=2025/2026&leagues=all&minutes=0&limit=50");
+  const { body } = await get("/api/read/players?depth=full&season=2025/2026&leagues=all&minutes=0&limit=50");
   const by = Object.fromEntries(body.data.players.map((p) => [p.id, p]));
   assert.equal(body.pagination.total, 7);
   // Élie Durand: five played matches, 395 minutes; the cup's rows come first (its id sorts
@@ -316,13 +316,13 @@ test("a player of two editions: clubs, role, identity and unknown minutes", { sk
   assert.deepEqual([by.p_aaaab7.matches, by.p_aaaab7.minutes, by.p_aaaab7.profile.unknownMinutes], [0, null, 1]);
   assert.equal(by.p_aaaab7.profile.identity.id, "m_aaaab3:p_aaaab7");
   // The profiles alone: the club of the two rows, and still no latest one for who has not played.
-  const alone = (await get("/api/read/players?season=2025/2026&leagues=all&minutes=0&limit=50&detail=profile")).body.data.players;
+  const alone = (await get("/api/read/players?depth=full&season=2025/2026&leagues=all&minutes=0&limit=50&detail=profile")).body.data.players;
   const { identity, latest } = alone.find((p) => p.id === "p_v0000106").profile;
   assert.deepEqual([identity, latest], [{ teamId: by.p_v0000106.profile.identity.teamId }, null]);
 });
 
 test("a request that filters appearances reads them", { skip }, () => {
-  const filtersOf = (query) => parsePlayerRead(new URL("https://api.test/api/read/players?season=2025/2026&leagues=all" + query).searchParams);
+  const filtersOf = (query) => parsePlayerRead(new URL("https://api.test/api/read/players?depth=full&season=2025/2026&leagues=all" + query).searchParams);
   for (const query of ["&match=m_aaaaa1", "&from=2025-09-01", "&to=2025-09-30", "&role=starter", "&venue=home", "&result=win"])
     assert.equal(supportsPlayerRollup(filtersOf(query)), false, query);
   assert.equal(supportsPlayerRollup(filtersOf("&pos=M&q=x&stats=goals:1&ranking=goals&basis=per90")), true);
@@ -393,7 +393,7 @@ test("single-pass main_role + lazy identity fallback: bidirectional EXCEPT ALL p
   assert.deepEqual(parityRows, [], "single-pass main_role must have zero bidirectional EXCEPT ALL diff vs legacy 4-CTE");
 
   // 2. Bench-only players (mr.role_code IS NULL, identity_position = 61 -> M) still match group=M / pos=M via lazy ir fallback.
-  const { response: benchRes, body: benchBody } = await get("/api/read/players?season=2025/2026&leagues=all&minutes=0&group=M&limit=50");
+  const { response: benchRes, body: benchBody } = await get("/api/read/players?depth=full&season=2025/2026&leagues=all&minutes=0&group=M&limit=50");
   assert.equal(benchRes.status, 200);
   const benchIds = benchBody.data.players.map((p) => p.id);
   assert.ok(benchIds.includes("p_v0000106") && benchIds.includes("p_aaaab7"), `bench-only players must match group=M via lazy fallback, got ${benchIds}`);

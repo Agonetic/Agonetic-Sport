@@ -30,7 +30,7 @@ test("club and directory agree when one player only has a legacy score", { skip 
     const club = (await get(`/api/read/club?${scope}&team=t_aaaaa1&include=appearances`)).body.data;
     assert.deepEqual(club.playerScores, { p_aaaab1: 79.7, p_aaaab2: 54.5 });
     for (const filter of ["", "&venue=home"]) {
-      const result = await get(`/api/read/players?${scope}&sort=score&smin=52${filter}`);
+      const result = await get(`/api/read/players?depth=full&${scope}&sort=score&smin=52${filter}`);
       assert.deepEqual(result.body.data.players.map((p) => [p.id, p.power.score]), [["p_aaaab1", 79.7], ["p_aaaab2", 54.5]]);
     }
   } finally {

@@ -1,6 +1,6 @@
 "use client";
 import React, { useId, useMemo, useState } from "react";
-import { Card, Empty } from "./UI.jsx";
+import { Card, Empty, Skeleton } from "./UI.jsx";
 import { StatRows } from "./StatRows.jsx";
 import MatchWinProbability from "./MatchWinProbability.jsx";
 import OppositionCard from "./OppositionCard.jsx";
@@ -341,13 +341,15 @@ function LiveOpposition({ match, live, stats, status, lineups }) {
 /**
  * A match while it is played: full-width statistics first with a button that slides them left
  * to reveal the live feed ("Fil du match") on the right; below, full-width win probability (3/4)
- * paired with derived live match indicators (1/4). `live`: the state of hooks/useLiveMatch.js.
+ * paired with derived live match indicators (1/4). `live`: the state of hooks/useLiveMatch.js. `inHtml`: drawn by the
+ * server, which has not read what the opposition card needs; its code would be asked for by a name that the build lacks.
  */
 export default function MatchLive({
   match,
   live,
   now = null,
   minMinute = null,
+  inHtml = false,
 }) {
   const { t, td } = useI18n();
   const [showTimeline, setShowTimeline] = useState(false);
@@ -507,16 +509,20 @@ export default function MatchLive({
           standalone={!probChart}
         />
       </div>
-      {status.tone !== "over" && !shootout && (
-        <LiveOpposition
-          key={match.id}
-          match={match}
-          live={live}
-          stats={stats}
-          status={status}
-          lineups={lineups.data}
-        />
-      )}
+      {status.tone !== "over" &&
+        !shootout &&
+        (inHtml ? (
+          <Skeleton lines={5} />
+        ) : (
+          <LiveOpposition
+            key={match.id}
+            match={match}
+            live={live}
+            stats={stats}
+            status={status}
+            lineups={lineups.data}
+          />
+        ))}
     </div>
   );
 }

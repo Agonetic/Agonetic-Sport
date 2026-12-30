@@ -5,8 +5,8 @@ A club does not play twice within a day in one competition: a club in common tel
 from collections import Counter, defaultdict
 from datetime import date
 import re
-import unicodedata
 
+from . import fold
 from .identity import CLUB_FORMS
 
 # A club's form, in the cups' countries too: with or without it, the same club. "1. FC" is one, "Home 1" is a number.
@@ -26,9 +26,13 @@ def _known(*names):
     return {n for n in names if n} | {INITIALS[n] for n in names if n in INITIALS}
 
 
+def _ordered(name):
+    folded = fold(name)
+    return [w for w in re.split(r"[^a-z0-9]+", re.sub(r"^\s*1\. ", "", folded)) if w]
+
+
 def _words(name):
-    folded = unicodedata.normalize("NFKD", (name or "").translate({0xF8: "o", 0x142: "l", 0x131: "i"})).encode("ascii", "ignore").decode().lower()
-    return {w for w in re.split(r"[^a-z0-9]+", re.sub(r"^\s*1\. ", "", folded)) if w}
+    return set(_ordered(name))
 
 
 def alike(one, other):
@@ -38,6 +42,36 @@ def alike(one, other):
         return True
     a, b = ({w for w in words - COMMON if not w.isdigit()} for words in (a, b))
     return any(x == y or (min(len(x), len(y)) >= MIN_PREFIX and (x.startswith(y) or y.startswith(x))) for x in a for y in b)
+
+
+def initials(one, other):
+    """Whether one of two names is the other's initials: "TEC", "sv Tielse Eendracht Combinatie"; "HFC", "Koninklijke
+    Haarlemsche FC". Every word counts, in order, a form by its letters or its first; only a form, a number or a royal title
+    before or after can be left out."""
+    return _initials(one, other) or _initials(other, one)
+
+
+def _initials(short, name):
+    said = _letters(short)
+    return said is not None and {w for w in _words(short) if w.isdigit()} <= {w for w in _words(name) if w.isdigit()} and said in _told(name)
+
+
+def _letters(name):
+    """The one word that can be a club's initials, if the name is that alone."""
+    letters = [w for w in _words(name) if not w.isdigit() and w not in FORMS]
+    return letters[0] if len(letters) == 1 and len(letters[0]) >= 3 else None
+
+
+def _told(name):
+    """The initials a name can go by."""
+    words, outside, found = _ordered(name), FORMS | {"koninklijke"}, set()
+    for start, end in ((i, j) for i in range(len(words)) for j in range(i + 2, len(words) + 1)):
+        if all(w.isdigit() or w in outside for w in words[:start] + words[end:]):
+            told = {""}
+            for w in words[start:end]:
+                told = {t + part for t in told for part in ({w[0], w} if w in FORMS else {w[0]})}
+            found |= told
+    return found
 
 
 def _core(name):
@@ -64,7 +98,7 @@ class Clubs:
 
     def of_file(self, row):
         """The match a row of the files names, as `find` reads it: each club is (its names, the club of the base)."""
-        return {"day": date.fromisoformat(row["date"]), "clubs": [(_known(row[s]), self.named.get("name:" + row[s])) for s in ("home", "away")],
+        return {"day": date.fromisoformat(row["date"]), "round": row.get("round"), "clubs": [(_known(row[s]), self.named.get("name:" + row[s])) for s in ("home", "away")],
                 "score": (row["home_score"], row["away_score"]) if row["status"] == "finished" else None}
 
     def of_base(self, m):
@@ -84,6 +118,10 @@ def _same(one, other):
 
 def _rank(one, other, strangers):
     """How surely two matches a day apart at most are one: 0 the surest, 4 by names merely alike, None two matches."""
+    # Within one version, different days and rounds can mean a replay. The
+    # same fixture on the same day can be listed with two round numbers.
+    if one["day"] != other["day"] and one.get("round") and other.get("round") and one["round"] != other["round"]:
+        return None
     pairs = list(zip(one["clubs"], other["clubs"]))
     same = [_same(*pair) for pair in pairs]
     if all(same):
@@ -91,7 +129,10 @@ def _rank(one, other, strangers):
     played = one["score"] is not None and other["score"] is not None
     if strangers is not None and not played and not all(s or a[0] <= strangers for s, (a, _) in zip(same, pairs)):
         return None  # a calendar moves: another match of a club the edition has
-    near = all(s or _any(alike, *pair) for s, pair in zip(same, pairs))
+    # Initials alone only identify an unclaimed tie on that day. A known club, or
+    # a shared distinctive word, remains independent evidence across midnight.
+    same_day = one["day"] == other["day"]
+    near = all(s or _any(alike, *pair) or (same_day and _any(initials, *pair)) for s, pair in zip(same, pairs))
     if any(same):
         return 1 if near else 2 if strangers is None or played and one["score"] == other["score"] else None
     if played and one["score"] != other["score"]:
@@ -106,7 +147,8 @@ def _hints(match, prefixes):
     """Every pair accepted by _rank shares at least one of these on the same side.
 
     Equal or nested nonempty cores share a word. The distinctive words in alike survive
-    in the core too, and a prefix match shares at least four letters. Keep the original
+    in the core too, and a prefix match shares at least four letters. Initials share no word
+    with the name they stand for: they are a hint of their own, marked "=". Keep the original
     label when folding leaves nothing so _same can still recognise it (e.g. 東京).
     """
     for side, (names, club) in enumerate(match["clubs"]):
@@ -114,7 +156,7 @@ def _hints(match, prefixes):
             yield side, club
         for name in names:
             if name not in prefixes:
-                prefixes[name] = tuple(word[:MIN_PREFIX] for word in _core(name)) or (name,)
+                prefixes[name] = (*(word[:MIN_PREFIX] for word in _core(name)), *("=" + told for told in {_letters(name), *_told(name)} if told)) or (name,)
             for prefix in prefixes[name]:
                 yield side, prefix
 
@@ -150,6 +192,8 @@ def find(matches, others, taken=(), strangers=None):
         day = one["day"].toordinal()
         ranked = sorted((rank, abs(shift), other) for shift in (0, -1, 1) for other in candidates(one, day + shift)
                         if other != key and (rank := _rank(one, others[other], strangers)) is not None)
+        if len(ranked) > 1 and ranked[0][:2] == ranked[1][:2]:
+            continue  # Two equally good candidates. Their identifiers say nothing about the fixture.
         if ranked and ranked[0][0] < 4:
             found[key] = ranked[0][2]
         elif len(ranked) == 1 and ranked[0][2] not in taken:

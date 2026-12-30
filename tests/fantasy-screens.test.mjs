@@ -247,13 +247,13 @@ const ANSWERS = {
 };
 
 /** The « Live » tab of LaLiga Fantasy at 21:10 that Sunday. `answers`: what each path gives; an Error is thrown. */
-async function matchday(t, answers = ANSWERS, readLive = async () => null) {
+async function matchday(t, answers = ANSWERS, readLive = async () => null, { provider = "laliga_fantasy", cached = [] } = {}) {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T21:10:00Z") });
-  const asked = [], watched = {};
+  const asked = [], watched = {}, urls = [];
   const player = (name, position, clubName, more) => ({
     externalId: name, name, position, clubName, vegaPlayerId: `p_${name.toLowerCase()}`, vegaTeamId: `t_${clubName}`, ...more,
   });
-  const squad = team("laliga_fantasy", "", {
+  const squad = team(provider, "squad", {
     players: [
       player("Mbappe", "F", "Real Madrid", { isCaptain: true }),
       player("Courtois", "G", "Real Madrid"),
@@ -267,12 +267,14 @@ async function matchday(t, answers = ANSWERS, readLive = async () => null) {
     tab: "live",
     client: {},
     stubs: {
-      "../hooks/useFantasySquads.js": byDefault(() => ({ squads: { laliga_fantasy: squad } })),
+      "../hooks/FootballContext.jsx": { useFootballData: () => ({ ...FOOTBALL, data: { fixtures: cached } }) },
+      "../hooks/useFantasySquads.js": byDefault(() => ({ squads: { [provider]: squad } })),
       "../hooks/useLiveScores.js": byDefault((ids, enabled, eventIds) => (Object.assign(watched, { ids, eventIds }), LIVE)),
       "../services/live-client.js": { ...live, readLive },
       "../services/resources.js": {
         json: async (url) => {
           const path = url.split("?")[0], answer = answers[path];
+          urls.push(url);
           asked.push(path);
           if (answer instanceof Error) throw answer;
           return { data: answer };
@@ -289,7 +291,7 @@ async function matchday(t, answers = ANSWERS, readLive = async () => null) {
   });
   const settle = () => React.act(() => new Promise(setImmediate));
   await settle();
-  return { board, asked, watched, settle };
+  return { board, asked, watched, settle, urls };
 }
 const LIVE = { m_live05: IN_PLAY };
 const failed = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
@@ -320,7 +322,8 @@ test("a finished match not in the base yet keeps the live feed's events, and one
   answers["/api/matches/m_done04/events"] = failed(404);
   await React.act(() => failure().props.read.retry());
   await settle();
-  assert.deepEqual(pointsOf(board)[3], ["Isco", "finished", "2–0", 1, 0, 1, 0, 0, 8]);
+  assert.deepEqual(pointsOf(board)[3], ["Isco", "finished", "2–0", 1, 1, 1, 0, 0, 11]);
+  assert.equal(board.live().liveData.players[3].minutes, 71);
 });
 
 test("a team's refresh that fails says so, on that team only, until the next one", async (t) => {
@@ -503,4 +506,185 @@ test("the fantasy space keeps to the width of a phone", async () => {
   assert.match(css, /\.fc-stat \.fc-pill \{[^}]*max-width: 100%;[^}]*white-space: normal;/);
   // The tables scroll sideways: their first column still has to say who.
   assert.match(css, /@media \(max-width: 640px\) \{.*\.fc-table--sticky \.fc-who \{ min-width: 104px;/);
+});
+
+const eventsPath = "/api/matches/m_done04/events";
+const playersPath = "/api/matches/m_done04/players";
+const missingRead = (board) => board.view.find((element) => element.type === Missing)?.props.read;
+const isco = (board) => board.live()?.liveData?.players.find((p) => p.name === "Isco");
+
+for (const [label, fallback] of [
+  ["missing", async () => null],
+  ["unavailable", async () => { throw failed(503); }],
+  ["for another match", async () => IN_PLAY],
+  ["empty for a match with two goals", async () => ({ ...IN_PLAY, match: "m_done04", events: [] })],
+]) test("a finished match whose event fallback is " + label + " keeps known figures while waiting for retry", async (t) => {
+  let tries = 0;
+  const answers = { ...ANSWERS, [eventsPath]: failed(404) };
+  const { board, asked, settle } = await matchday(t, answers, async (...args) => { tries++; return fallback(...args); });
+  assert.equal(board.live().liveData.liveTotal, null);
+  assert.equal(board.live().liveData.incomplete, true);
+  assert.ok(missingRead(board)?.error);
+  assert.deepEqual([isco(board).minutes, isco(board).assists, isco(board).goals, isco(board).livePoints], [71,1,1,null]);
+  assert.equal(tries, 1);
+  assert.deepEqual(asked, ["/api/fixtures/season", eventsPath, playersPath]);
+  answers[eventsPath] = ANSWERS[eventsPath];
+  await React.act(() => missingRead(board).retry());
+  await settle();
+  assert.equal(missingRead(board), undefined);
+  assert.equal(board.live().liveData.liveTotal, 32);
+  assert.equal(tries, 1);
+  assert.equal(asked.length, 5);
+});
+
+test("a live assist repeated in the player's measured figures counts once", async (t) => {
+  const { board } = await matchday(t, { ...ANSWERS, [eventsPath]: failed(404) }, async () => ({
+    ...IN_PLAY, match: "m_done04", events: [liveEvent(1, "goal", "p_isco"), liveEvent(2, "goal", "p_other", { relatedPlayer: "p_isco" })],
+  }));
+  assert.deepEqual([isco(board).minutes, isco(board).goals, isco(board).assists, isco(board).livePoints], [71, 1, 1, 11]);
+  assert.equal(missingRead(board), undefined);
+});
+
+for (const [label, response] of [["missing", failed(404)], ["empty", []],
+  ["partial", ANSWERS[playersPath].slice(1)], ["missing minutes", [measured("p_isco", { goals: 1, assists: 1 })]]]) {
+  test("a finished game with " + label + " player observations never infers 90 minutes", async (t) => {
+    const answers = { ...ANSWERS, [playersPath]: response };
+    const { board, settle } = await matchday(t, answers);
+    assert.ok(missingRead(board)?.error);
+    assert.equal(board.live().liveData.liveTotal, null);
+    assert.deepEqual([isco(board).minutes, isco(board).goals, isco(board).livePoints], [null,1,null]);
+    answers[playersPath] = ANSWERS[playersPath];
+    await React.act(() => missingRead(board).retry());
+    await settle();
+    assert.equal(board.live().liveData.liveTotal, 32);
+    assert.equal(missingRead(board), undefined);
+  });
+}
+
+test("a failed fixture lookup without a calendar offers a retry instead of six upcoming players", async (t) => {
+  const answers = { ...ANSWERS, "/api/fixtures/season": failed(500) };
+  const { board, asked, settle } = await matchday(t, answers);
+  assert.ok(missingRead(board)?.error);
+  assert.equal(board.live(), undefined);
+  assert.deepEqual(asked, ["/api/fixtures/season"]);
+  answers["/api/fixtures/season"] = ANSWERS["/api/fixtures/season"];
+  await React.act(() => missingRead(board).retry());
+  await settle();
+  assert.equal(board.live().liveData.liveTotal, 32);
+  assert.deepEqual(asked, ["/api/fixtures/season", "/api/fixtures/season", eventsPath, playersPath]);
+});
+
+test("a failed calendar read may use the available fixtures", async (t) => {
+  const { board } = await matchday(t, { ...ANSWERS, "/api/fixtures/season": failed(500) }, undefined, { cached: season });
+  assert.equal(board.live().liveData.liveTotal, 32);
+});
+
+test("Fantrax uses the clubs' actual competitions, independent of the provider's country", async (t) => {
+  const clubs = new Set(season.flatMap((m) => [m.home_team.id, m.away_team.id]));
+  const clubRoutes = Object.fromEntries([...clubs].map((id) => [id, { [FOOTBALL.season]: ["l_abcdef"] }]));
+  const { board, urls } = await matchday(t, { ...ANSWERS, "/api/scouting/routes": { clubRoutes } }, undefined, { provider: "fantrax" });
+  assert.equal(urls.filter((url) => url.startsWith("/api/fixtures/season")).length, 1);
+  assert.ok(urls.some((url) => url.includes("league=l_abcdef")));
+  assert.ok(board.live().liveData.liveTotal > 0);
+  assert.equal(isco(board).minutes, 71);
+});
+
+test("Fantrax without verified club routes withholds the calendar and retries", async (t) => {
+  const { board, urls } = await matchday(t, { ...ANSWERS, "/api/scouting/routes": failed(503) }, undefined, { provider: "fantrax" });
+  assert.ok(missingRead(board)?.error);
+  assert.equal(board.live(), undefined);
+  assert.equal(urls.length, 1);
+});
+
+test("the Fantasy pane marks unavailable player and team points without losing a measured assist", async () => {
+  const { default: Pane } = await compile("components/fantasy/FantasyLivePane.jsx", {
+    "next/link": link, "lucide-react": icons, "../UI.jsx": { Media: Nothing },
+  });
+  const html = renderToStaticMarkup(React.createElement(Pane, {
+    t: word, href: String, liveData: { estimated: true, liveTotal: null, benchTotal: 0, captainPoints: null,
+      players: [{ name: "Isco", fixtureState: "finished", minutes: 71, assists: 1, effectivePoints: null }] },
+  }));
+  assert.match(html, /71′/);
+  assert.match(html, /class="fc-pts">—/);
+  assert.match(html, /fantasyClub.live.kpiTotal<\/span><b>—/);
+});
+
+test("a missing assist field on a scorer cannot be filled with zero from events that omit assists", async (t) => {
+  const { board } = await matchday(t, { ...ANSWERS, [playersPath]: [
+    measured("p_isco", { minutes_played: 71, goals: 1 }), ANSWERS[playersPath][1],
+  ] });
+  assert.deepEqual([isco(board).minutes, isco(board).assists, isco(board).livePoints], [71, null, null]);
+  assert.ok(missingRead(board)?.error);
+});
+
+test("a cards-only response cannot erase a measured goal when the game had goals", async (t) => {
+  const { board } = await matchday(t, { ...ANSWERS,
+    [eventsPath]: { match_id: "m_done04", events: [baseEvent("yellowcard", "p_other")] },
+  });
+  assert.deepEqual([isco(board).goals, isco(board).livePoints], [1, null]);
+  assert.ok(missingRead(board)?.error);
+});
+
+test("a plausible but ambiguous Fantrax calendar does not select an arbitrary league", async (t) => {
+  const { board, urls } = await matchday(t, { ...ANSWERS, "/api/scouting/routes": {
+    clubRoutes: { t_Betis: { [FOOTBALL.season]: ["l_abcdef", "l_fedcba"] } },
+  } }, undefined, { provider: "fantrax" });
+  assert.equal(board.live(), undefined);
+  assert.ok(missingRead(board)?.error);
+  assert.equal(urls.length, 1);
+});
+
+for (const source of ["events", "live"]) test("a partial " + source + " scorer list cannot take away a measured goal", async (t) => {
+  const answers = { ...ANSWERS, [eventsPath]: source === "events"
+    ? { match_id: "m_done04", events: [baseEvent("goal", "p_other")] }
+    : failed(404) };
+  const { board, settle } = await matchday(t, answers, async () => ({
+    ...IN_PLAY, match: "m_done04", events: [liveEvent(1, "goal", "p_other")],
+  }));
+  assert.deepEqual([isco(board).goals, isco(board).minutes, isco(board).assists, isco(board).livePoints], [1, 71, 1, null]);
+  assert.equal(board.live().liveData.liveTotal, null);
+  assert.ok(missingRead(board)?.error);
+  answers[eventsPath] = ANSWERS[eventsPath];
+  await React.act(() => missingRead(board).retry());
+  await settle();
+  assert.equal(board.live().liveData.liveTotal, 32);
+});
+
+test("a missing final score cannot certify the clean sheet or its points, and retry fetches that score", async (t) => {
+  const calendar = "/api/fixtures/season";
+  const answers = { ...ANSWERS, [calendar]: { matches: season.map((fx) => fx.id === "m_done04" ? { ...fx, score_away: null } : fx) } };
+  const { board, asked, settle } = await matchday(t, answers);
+  assert.deepEqual([isco(board).minutes, isco(board).cleanSheets, isco(board).livePoints], [71, null, null]);
+  assert.ok(missingRead(board)?.error);
+  answers[calendar] = ANSWERS[calendar];
+  await React.act(() => missingRead(board).retry());
+  await settle();
+  assert.equal(asked.filter((path) => path === calendar).length, 2);
+  assert.equal(board.live().liveData.liveTotal, 32);
+});
+
+test("conflicting live and measured assist counts keep the player totals provisional", async (t) => {
+  const { board } = await matchday(t, { ...ANSWERS, [eventsPath]: failed(404), [playersPath]: [
+    measured("p_isco", { minutes_played: 71, goals: 1, assists: 0 }), ANSWERS[playersPath][1],
+  ] }, async () => ({ ...IN_PLAY, match: "m_done04", events: [
+    liveEvent(1, "goal", "p_isco"), liveEvent(2, "goal", "p_other", { relatedPlayer: "p_isco" }),
+  ] }));
+  assert.deepEqual([isco(board).goals, isco(board).minutes, isco(board).livePoints], [1, 71, null]);
+  assert.ok(missingRead(board)?.error);
+});
+
+for (const source of ["events", "live"]) test("a plausible " + source + " scorer still leaves a missing second goal", async (t) => {
+  const answers = { ...ANSWERS, [eventsPath]: source === "events"
+    ? { match_id: "m_done04", events: [baseEvent("goal", "p_isco")] }
+    : failed(404) };
+  const { board, settle } = await matchday(t, answers, async () => ({
+    ...IN_PLAY, match: "m_done04", events: [liveEvent(1, "goal", "p_isco"), liveEvent(2, "goal", "p_other", { cancelled: true })],
+  }));
+  assert.equal(isco(board).goals, 1);
+  assert.equal(board.live().liveData.liveTotal, null);
+  assert.ok(missingRead(board)?.error);
+  answers[eventsPath] = ANSWERS[eventsPath];
+  await React.act(() => missingRead(board).retry());
+  await settle();
+  assert.equal(board.live().liveData.liveTotal, 32);
 });

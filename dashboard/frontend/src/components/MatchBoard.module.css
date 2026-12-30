@@ -1,0 +1,1039 @@
+/* The Board of a finished match: tiles around one playhead, in the two teams' colours. */
+.root {
+  --tile: color-mix(in srgb, var(--ink-strong) 5%, var(--bg));
+  --well: color-mix(in srgb, var(--ink-strong) 9%, var(--bg));
+  --rule: color-mix(in srgb, var(--ink-strong) 12%, var(--bg));
+  --one: color-mix(in srgb, var(--home) 86%, var(--ink-strong));
+  --two: color-mix(in srgb, var(--away) 86%, var(--ink-strong));
+  --grass: light-dark(#d9e6ec, #14222b);
+  --grass-line: light-dark(#93a8b3, #4d6070);
+  --caution: light-dark(#dca51b, #f1c84b);
+  --dismissal: light-dark(#c8372d, #ef6a5e);
+  display: grid;
+  grid-template-columns: minmax(0, 3.1fr) minmax(0, 6.2fr) minmax(0, 3.1fr);
+  gap: 10px;
+  margin-top: 10px;
+  color: var(--ink-strong);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.root [data-side="home"] {
+  --team: var(--one);
+}
+.root [data-side="away"] {
+  --team: var(--two);
+}
+.root [data-side="draw"] {
+  --team: var(--muted);
+}
+.root > *,
+.side > * {
+  min-width: 0;
+}
+.side {
+  display: grid;
+  gap: 10px;
+}
+.tile {
+  display: flex;
+  flex-direction: column;
+  padding: 13px 15px 15px;
+  border-radius: 14px;
+  background: var(--tile);
+}
+.tile > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-bottom: 10px;
+}
+.root .tile > header h3 {
+  margin: 0;
+  color: var(--ink-strong);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.root button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.root button:focus-visible,
+.track input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* --------------------------------------------------------- the playhead */
+.controls {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 26px;
+  padding: 10px 14px 8px 18px;
+}
+.clock {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  gap: 2px 16px;
+}
+.root .play {
+  display: grid;
+  grid-row: span 2;
+  width: 56px;
+  height: 56px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--ink-strong);
+  color: var(--bg);
+}
+.play svg {
+  width: 24px;
+  height: 24px;
+  fill: currentColor;
+}
+.score {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.score :global(.crest) {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+}
+.score b {
+  min-width: 2.1em;
+  font-size: 30px;
+  font-weight: 620;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  text-align: center;
+  animation: rise 420ms cubic-bezier(0.2, 0.9, 0.3, 1.3);
+}
+.clock strong {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 560;
+  text-align: center;
+}
+@keyframes rise {
+  from {
+    transform: scale(1.5);
+  }
+}
+.track {
+  position: relative;
+  min-width: 0;
+}
+.timeline {
+  display: block;
+  max-width: 100%;
+}
+.timeline text {
+  fill: var(--muted);
+  font-size: 11px;
+}
+.tick {
+  stroke: var(--rule);
+}
+.axis {
+  stroke: var(--grass-line);
+}
+.home {
+  fill: var(--one);
+}
+.away {
+  fill: var(--two);
+}
+.level {
+  fill: color-mix(in srgb, var(--ink-strong) 17%, var(--tile));
+}
+.tickShot {
+  fill: var(--tile);
+  stroke: var(--team);
+  stroke-width: 1.5;
+}
+.goalMark {
+  fill: var(--team);
+}
+.timeline .goalText {
+  fill: var(--bg);
+  font-size: 11.5px;
+  font-weight: 650;
+  text-anchor: middle;
+}
+.card {
+  fill: var(--caution);
+}
+.card[data-card="red"] {
+  fill: var(--dismissal);
+}
+.changeMark {
+  fill: none;
+  stroke: var(--muted);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
+}
+.needle,
+.ahead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+.needle {
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 2px;
+  background: var(--ink-strong);
+}
+.ahead {
+  right: 0;
+  background: color-mix(in srgb, var(--tile) 74%, transparent);
+}
+.track .ahead {
+  bottom: 18px;
+}
+.track .needle {
+  top: 30px;
+  bottom: 50px;
+}
+.track .needle::before {
+  position: absolute;
+  top: -3px;
+  left: -5px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--ink-strong);
+  content: "";
+}
+.track input {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: auto;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: ew-resize;
+}
+.track:has(input:focus-visible) .needle {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------- the pitch */
+.field {
+  padding: 10px;
+}
+.pitch {
+  position: relative;
+  aspect-ratio: 105 / 72;
+  margin: auto 0;
+  border-radius: 10px;
+  background: var(--grass);
+}
+.pitch[data-tall] {
+  aspect-ratio: 68 / 100;
+}
+.pitchLines,
+.flight {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.pitchLines path,
+.pitchLines circle {
+  fill: none;
+  stroke: var(--grass-line);
+  stroke-width: 0.22;
+}
+.pitchLines .mown {
+  stroke: light-dark(rgb(255 255 255 / 0.32), rgb(255 255 255 / 0.028));
+  stroke-width: 10.5;
+}
+.shot {
+  position: absolute;
+  width: var(--size);
+  height: var(--size);
+  border: 1.5px solid var(--team);
+  border-radius: 50%;
+  opacity: 0.7;
+  transform: translate(-50%, -50%);
+}
+.shot[data-goal] {
+  background: var(--team);
+  opacity: 1;
+}
+.root .player {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  width: 84px;
+  padding: 0;
+  transform: translate(-50%, -21px);
+}
+.player:hover {
+  z-index: 3;
+}
+.player[data-came] {
+  animation: enter 520ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 24px) scale(0.6);
+  }
+}
+.face {
+  position: relative;
+}
+.face :global(.player-avatar) {
+  display: block;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--tile);
+  box-shadow: 0 0 0 2.5px var(--team);
+  object-fit: cover;
+  transition: box-shadow 200ms;
+}
+.player[data-live] :global(.player-avatar) {
+  box-shadow:
+    0 0 0 2.5px var(--team),
+    0 0 0 8px color-mix(in srgb, var(--team) 34%, transparent);
+}
+.name {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--grass) 76%, transparent);
+  font-size: 11px;
+  font-weight: 560;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.booked {
+  position: absolute;
+  top: -4px;
+  right: -5px;
+  width: 9px;
+  height: 13px;
+  border-radius: 2px;
+  background: var(--caution);
+  box-shadow: 0 0 0 1.5px var(--grass);
+}
+.booked[data-card="red"] {
+  background: var(--dismissal);
+}
+.scored {
+  position: absolute;
+  bottom: -3px;
+  left: -6px;
+  display: grid;
+  min-width: 15px;
+  height: 15px;
+  place-items: center;
+  border-radius: 9px;
+  background: radial-gradient(circle, var(--bg) 0 28%, var(--ink-strong) 32%);
+  box-shadow: 0 0 0 1.5px var(--grass);
+  color: var(--bg);
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 700;
+}
+.scored:not(:empty) {
+  background: var(--ink-strong);
+}
+.flight {
+  z-index: 2;
+  overflow: visible;
+  pointer-events: none;
+}
+.flight line {
+  stroke: var(--team);
+  stroke-dasharray: 1;
+  stroke-linecap: round;
+  stroke-width: 0.5;
+  animation: draw 620ms cubic-bezier(0.3, 0.6, 0.5, 1) both;
+}
+.flight[data-goal] line {
+  stroke-width: 0.9;
+}
+.struck {
+  fill: none;
+  stroke: var(--team);
+  stroke-width: 0.4;
+  animation: ring 900ms ease-out both;
+}
+.ball {
+  fill: var(--ink-strong);
+  stroke: var(--bg);
+  stroke-width: 0.3;
+  transform: translate(var(--x1), var(--y1));
+  animation: fly 620ms cubic-bezier(0.3, 0.6, 0.5, 1) both;
+}
+@keyframes draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes ring {
+  from {
+    opacity: 1;
+    r: 0.4px;
+  }
+  to {
+    opacity: 0.5;
+    r: 2.2px;
+  }
+}
+@keyframes fly {
+  from {
+    transform: translate(var(--x0), var(--y0));
+  }
+}
+
+/* -------------------------------------------------------------- the ball */
+.field {
+  scroll-margin: 130px 0 90px;
+}
+.field > header {
+  min-height: 36px;
+}
+.pitch[data-ball] .player {
+  transform: translate(-50%, -15px);
+  transition:
+    left 420ms cubic-bezier(0.3, 0.7, 0.4, 1),
+    top 420ms cubic-bezier(0.3, 0.7, 0.4, 1);
+}
+.pitch[data-ball] .face :global(.player-avatar) {
+  width: 30px;
+  height: 30px;
+}
+.pitch[data-ball] .player:not([data-near], :hover, :focus-visible) .name {
+  opacity: 0;
+}
+.pitch[data-ball] .player[data-near] {
+  z-index: 3;
+}
+.pitch[data-ball] .shot {
+  opacity: 0.28;
+}
+.ballLayer {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.ballLayer line,
+.move line {
+  stroke: var(--team);
+  stroke-linecap: round;
+  stroke-width: 0.55;
+}
+.ballLayer line[data-run],
+.move line[data-run] {
+  stroke-dasharray: 0.1 1.4;
+}
+.ballLayer line[data-shot],
+.move line[data-shot] {
+  stroke: var(--ink-strong);
+  stroke-width: 0.9;
+}
+.glow {
+  fill: var(--team);
+  opacity: 0.3;
+}
+.theBall {
+  fill: light-dark(#fff, #fff);
+  stroke: light-dark(#14222b, #14222b);
+  stroke-width: 0.35;
+}
+.told {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+.movesTile {
+  grid-column: 1 / -1;
+}
+.moves {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 14px 12px;
+}
+.root .move {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px 10px;
+  padding: 0 0 4px;
+  border-radius: 10px;
+  text-align: left;
+}
+.move > svg {
+  grid-column: 1 / -1;
+  width: 100%;
+  border-radius: 8px;
+}
+.move:hover > svg {
+  box-shadow: 0 0 0 2px var(--team);
+}
+.moveGrass {
+  fill: var(--grass);
+}
+.moveLines {
+  fill: none;
+  stroke: var(--grass-line);
+  stroke-width: 0.35;
+}
+.move line {
+  stroke-width: 0.9;
+}
+.move line[data-run] {
+  stroke-dasharray: 0.1 2;
+}
+.move line[data-shot] {
+  stroke-width: 1.4;
+}
+.move circle {
+  fill: var(--team);
+}
+.move circle[data-shot] {
+  fill: var(--ink-strong);
+}
+.moveWho {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.moveWho > :global(.player-avatar) {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+.moveWho > span {
+  display: grid;
+  min-width: 0;
+}
+.moveWho strong {
+  overflow: hidden;
+  font-weight: 620;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.moveWho small {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+}
+.moveWho small :global(.crest) {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+}
+.move dl {
+  display: flex;
+  gap: 14px;
+  margin: 0;
+  text-align: right;
+}
+.move dt {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.move dd {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 620;
+}
+
+/* ------------------------------------------------------------ the curves */
+.trio {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.trio span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.trio span:last-child {
+  text-align: right;
+}
+.trio b {
+  color: var(--team);
+  font-size: 26px;
+  font-weight: 640;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+.trio small {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chances .trio b::after {
+  margin-left: 1px;
+  font-size: 0.55em;
+  content: "%";
+}
+.plot {
+  position: relative;
+  flex: 1;
+  min-height: 92px;
+}
+.plot svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.chances .plot svg {
+  border-radius: 7px;
+}
+.line {
+  fill: none;
+  stroke: var(--team);
+  stroke-linejoin: round;
+  stroke-width: 2.4px;
+  vector-effect: non-scaling-stroke;
+}
+.xg .plot {
+  border-bottom: 1px solid var(--grass-line);
+}
+
+/* --------------------------------------------------------- the last event */
+.moment {
+  position: relative;
+  overflow: hidden;
+  min-height: 176px;
+}
+.root .who {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 92px minmax(0, 1fr);
+  align-items: end;
+  gap: 14px;
+  padding: 0;
+  text-align: left;
+  animation: arrive 360ms ease-out;
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.moment::before {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    color-mix(in srgb, var(--one) 20%, transparent),
+    transparent 60%
+  );
+  content: "";
+}
+.moment:has([data-side="away"])::before {
+  background: linear-gradient(
+    115deg,
+    color-mix(in srgb, var(--two) 22%, transparent),
+    transparent 60%
+  );
+}
+.moment > * {
+  position: relative;
+}
+.root .who .ghost {
+  position: absolute;
+  top: -34px;
+  right: -40px;
+  width: 170px;
+  height: 170px;
+  opacity: 0.1;
+}
+.root .who .portrait {
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  background: var(--tile);
+  box-shadow: 0 0 0 3px var(--team);
+}
+.who > span {
+  display: grid;
+  gap: 3px;
+  padding-bottom: 8px;
+}
+.who small {
+  color: var(--ink-strong);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.who strong {
+  font-size: 19px;
+  font-weight: 640;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+}
+.who em {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-style: normal;
+}
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+  min-height: 35px;
+  margin: 14px 0 0;
+}
+.facts dt {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.facts dd {
+  margin: 2px 0 0;
+  font-size: 16px;
+  font-weight: 620;
+}
+.start {
+  display: grid;
+  gap: 4px;
+  margin: auto 0;
+}
+.start strong {
+  font-size: 46px;
+  font-weight: 640;
+  line-height: 1;
+}
+.start span {
+  color: var(--muted);
+}
+
+.soFar ul {
+  display: grid;
+  flex: 1;
+  align-content: space-between;
+  gap: 9px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.soFar li {
+  display: grid;
+  grid-template-columns: 3em 1fr 3em;
+  gap: 5px 0;
+  text-align: center;
+}
+.soFar li > :first-child {
+  text-align: left;
+}
+.soFar li > b:nth-of-type(2) {
+  text-align: right;
+}
+.soFar b {
+  font-size: 14px;
+  font-weight: 640;
+}
+.soFar li > span {
+  color: var(--muted);
+}
+.soFar li > div {
+  display: flex;
+  grid-column: 1 / -1;
+  gap: 2px;
+  height: 7px;
+}
+.soFar i {
+  min-width: 3px;
+  border-radius: 4px;
+  background: var(--team);
+  transition: width 320ms;
+}
+.soFar i[data-side="away"] {
+  flex: 1;
+}
+.soFar i[data-none] {
+  background: var(--well);
+}
+
+/* --------------------------------------------------------- the last row */
+.zones {
+  grid-column: 1 / 3;
+}
+.reliefs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.reliefs figure {
+  margin: 0;
+}
+.reliefs figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-weight: 560;
+}
+.reliefs figcaption :global(.crest) {
+  width: 18px;
+  height: 18px;
+}
+.reliefs small {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+.relief {
+  display: block;
+  width: 100%;
+  outline: 0 solid var(--grass-line);
+  background: var(--tile);
+  color: var(--team);
+  cursor: grab;
+  touch-action: pan-y;
+}
+.relief:active {
+  cursor: grabbing;
+}
+.relief[data-flat] {
+  cursor: default;
+}
+.best ol,
+.feed ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.best {
+  grid-column: 3;
+}
+.best ol {
+  display: grid;
+  flex: 1;
+}
+.root .best button {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  height: 100%;
+  min-height: 58px;
+  padding: 4px 0;
+  text-align: left;
+}
+.best li + li {
+  border-top: 1px solid var(--rule);
+}
+.best :global(.player-avatar) {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+}
+.best button > span:nth-child(2) {
+  display: grid;
+  gap: 3px;
+}
+.best strong {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.best small {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.best small :global(.crest) {
+  width: 14px;
+  height: 14px;
+}
+.feed {
+  grid-column: 1 / -1;
+}
+.feed ol {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 2px 14px;
+}
+.root .feed button {
+  display: grid;
+  grid-template-columns: 44px 12px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  text-align: left;
+}
+.root .feed button:hover {
+  background: var(--well);
+}
+.feed li[data-ahead] {
+  opacity: 0.35;
+}
+.root .feed li[data-last] button {
+  background: var(--well);
+}
+.feed b {
+  color: var(--muted);
+  font-weight: 560;
+}
+.feed span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.feed small {
+  color: var(--muted);
+}
+.feed strong {
+  color: var(--team);
+  font-weight: 660;
+}
+.feed i {
+  width: 9px;
+  height: 9px;
+  margin: auto;
+  border: 2px solid var(--team);
+  border-radius: 50%;
+}
+.feed i[data-kind="goal"] {
+  background: var(--team);
+}
+.feed i[data-kind="card"] {
+  height: 12px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--caution);
+}
+.feed i[data-card="red"] {
+  background: var(--dismissal);
+}
+
+@media (max-width: 1160px) {
+  .root {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .field {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+  .zones,
+  .best {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 720px) {
+  .root {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .root > * {
+    grid-column: 1;
+  }
+  .side {
+    gap: 8px;
+  }
+  .reliefs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .moves {
+    grid-auto-columns: 78%;
+    grid-auto-flow: column;
+    grid-template-columns: none;
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+  }
+  .move {
+    scroll-snap-align: start;
+  }
+  .controls {
+    position: sticky;
+    z-index: 5;
+    top: calc(var(--nav-bottom, var(--header-h)) + 4px);
+    grid-template-columns: minmax(0, 1fr);
+    padding: 8px 8px 4px;
+    box-shadow: 0 8px 20px color-mix(in srgb, var(--bg) 80%, transparent);
+  }
+  .clock {
+    grid-template-columns: auto 1fr auto;
+  }
+  .root .play {
+    grid-row: auto;
+    width: 40px;
+    height: 40px;
+  }
+  .play svg {
+    width: 18px;
+    height: 18px;
+  }
+  .score {
+    justify-content: center;
+  }
+  .score b {
+    font-size: 26px;
+  }
+  .field {
+    padding: 6px;
+  }
+  .root .player {
+    width: 62px;
+    transform: translate(-50%, -17px);
+  }
+  .face :global(.player-avatar) {
+    width: 32px;
+    height: 32px;
+  }
+  .name {
+    font-size: 10.5px;
+  }
+  .plot {
+    min-height: 104px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .root * {
+    animation: none !important;
+  }
+}

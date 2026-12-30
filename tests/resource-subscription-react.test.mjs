@@ -320,23 +320,31 @@ test("React retains refresh, error and retry notifications after a warm subscrip
 
 test("React ignores an older bootstrap and accepts a newer committed bootstrap", async () => {
   await withHook(async (f) => {
-    const loader = () => {
-      throw Error("must not load");
+    let loads = 0;
+    const loader = () => { loads++; throw Error("must not load"); };
+    const home = "compact:home:generation=43";
+    const oldHome = "compact:home:generation=42";
+    const older = {
+      createdAt: 800,
+      resources: { manifest: { publicationVersion: "42" }, [oldHome]: { marker: "stale" } },
     };
-    f.cache.seed("A", { marker: "cache" }, { updatedAt: 900 });
-    await f.render(
-      { resourceKey: "A", loader },
-      { bootstrap: { createdAt: 800, resources: { A: { marker: "older" } } } },
-    );
+    f.cache.seed("manifest", { publicationVersion: "43" }, { updatedAt: 900 });
+    f.cache.seed(home, { marker: "current" }, { updatedAt: 900 });
+    await f.render({ resourceKey: "manifest", loader }, { bootstrap: older });
     assert.equal(f.renders.length, 1);
-    assert.equal(f.value.value.marker, "cache");
+    assert.equal(f.value.value.publicationVersion, "43");
+    assert.equal(f.cache.peek("manifest").value.publicationVersion, "43");
+    await f.render({ resourceKey: home, loader }, { bootstrap: older });
+    assert.equal(f.value.value.marker, "current");
+    assert.equal(f.cache.peek(oldHome), undefined);
     await f.render(
-      { resourceKey: "A", loader },
-      { bootstrap: { createdAt: 1000, resources: { A: { marker: "newer" } } } },
+      { resourceKey: "manifest", loader },
+      { bootstrap: { createdAt: 1000, resources: { manifest: { publicationVersion: "44" } } } },
     );
-    assert.equal(f.value.value.marker, "newer");
-    assert.equal(f.cache.peek("A").value.marker, "newer");
-    assert.ok(f.renders.every((entry) => entry.value.marker !== "older"));
+    assert.equal(f.value.value.publicationVersion, "44");
+    assert.equal(f.cache.peek("manifest").value.publicationVersion, "44");
+    assert.ok(f.renders.every((entry) => entry.value.publicationVersion !== "42" && entry.value.marker !== "stale"));
+    assert.equal(loads, 0);
   });
 });
 
@@ -682,6 +690,53 @@ test("LC-12 a reconnect cannot restart an abandoned read", async () => {
     await f.act(() => f.view.emit("online"));
     assert.equal(attempts, 2);
     assert.equal(f.cache.peek("A").error, undefined);
+  });
+});
+
+for (const delay of [500, 1999, 2000, 3000]) {
+  test(`reconnect after ${delay} ms bypasses only a failed read and shares the retry`, async () => {
+    await withHook(async (f) => {
+      let calls = 0, answer;
+      const loader = async () => {
+        if (++calls === 1) throw lostConnection();
+        return new Promise((resolve) => (answer = resolve));
+      };
+      await f.render({ resourceKey: "offline", loader });
+      assert.equal(f.value.error, "lost");
+      f.advance(delay);
+      await f.act(() => {
+        f.view.emit("online");
+        f.view.emit("focus");
+        f.view.emit("online");
+      });
+      assert.equal(calls, 2);
+      await f.act(() => answer("fresh"));
+      assert.deepEqual([f.value.value, f.value.error], ["fresh", undefined]);
+      await f.act(() => f.view.emit("online"));
+      assert.equal(calls, 2);
+    });
+  });
+}
+
+test("a short reconnect while hidden retries only on return, and an ordinary remount keeps the failure", async () => {
+  await withHook(async (f) => {
+    let calls = 0;
+    const loader = () => {
+      if (++calls === 1) throw lostConnection();
+      return "recovered";
+    };
+    await f.render({ resourceKey: "offline", loader });
+    f.advance(500);
+    await f.render({ resourceKey: "offline", loader, enabled: false });
+    await f.render({ resourceKey: "offline", loader });
+    await f.act(() => f.view.emit("focus"));
+    assert.equal(calls, 1);
+    f.doc.visibilityState = "hidden";
+    await f.act(() => f.view.emit("online"));
+    assert.equal(calls, 1);
+    f.doc.visibilityState = "visible";
+    await f.act(() => f.doc.emit("visibilitychange"));
+    assert.deepEqual([calls, f.value.value], [2, "recovered"]);
   });
 });
 

@@ -160,14 +160,22 @@ class DataVersionsTest(unittest.TestCase):
         self.assertEqual(self.marks("core.gh137a_parts"), 1, "a row moved across partitions")
         self.db.execute("TRUNCATE core.gh137a_plain")
         self.assertEqual(self.marks("core.gh137a_plain"), 1, "TRUNCATE")
+        before_created = self.version("api.gh137a_probe")
         self.db.execute("CREATE TABLE core.gh137a_parts_c PARTITION OF core.gh137a_parts FOR VALUES IN (2030)")
         self.addCleanup(self.db.execute, "DROP TABLE IF EXISTS core.gh137a_parts_c")
+        self.assertNotEqual(self.version("api.gh137a_probe"), before_created, "a later partition is tracked")
         triggers = {r[0] for r in self.db.execute(
             "SELECT tgname FROM pg_trigger WHERE tgrelid = 'core.gh137a_parts_c'::regclass AND NOT tgisinternal")}
         self.assertLessEqual(TRIGGERS - {"vega_change_truncate"}, triggers, "a partition created later inherits the row triggers")
         self.db.execute("SELECT ops.fold_data_changes()")
+        before_leaf_write = self.version("api.gh137a_probe")
         self.db.execute("INSERT INTO core.gh137a_parts VALUES (2030, 9, 'z')")
         self.assertEqual(self.marks("core.gh137a_parts"), 1)
+        self.assertNotEqual(self.version("api.gh137a_probe"), before_leaf_write)
+        self.db.execute("SELECT ops.fold_data_changes()")
+        before_leaf_truncate = self.version("api.gh137a_probe")
+        self.db.execute("TRUNCATE core.gh137a_parts_c")
+        self.assertNotEqual(self.version("api.gh137a_probe"), before_leaf_truncate, "a later leaf truncated directly")
 
     def test_two_writers_of_one_table_never_wait_on_each_other(self):
         first, second = self.other(), self.other()
@@ -216,19 +224,6 @@ class DataVersionsTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.gh137a_parts").fetchone()[0], 1)
         self.assertNotEqual(self.version("api.gh137a_probe"), before, "a leaf truncated directly")
 
-    def test_a_leaf_created_later_then_truncated_changes_the_version(self):
-        before = self.version("api.gh137a_probe")
-        self.db.execute("CREATE TABLE core.gh137a_parts_c PARTITION OF core.gh137a_parts FOR VALUES IN (2030)")
-        self.addCleanup(self.db.execute, "DROP TABLE IF EXISTS core.gh137a_parts_c")
-        created = self.version("api.gh137a_probe")
-        self.assertNotEqual(created, before, "a member added")
-        self.db.execute("INSERT INTO core.gh137a_parts_c VALUES (2030, 7, 'direct')")
-        self.assertEqual(self.marks("core.gh137a_parts"), 1, "a row written into a leaf directly marks its root")
-        self.db.execute("SELECT ops.fold_data_changes()")
-        filled = self.version("api.gh137a_probe")
-        self.db.execute("TRUNCATE core.gh137a_parts_c")
-        self.assertNotEqual(self.version("api.gh137a_probe"), filled, "a later leaf truncated directly")
-
     def test_the_season_partitions_of_core_are_covered(self):
         # core's facts are partitioned by season (017): a season's leaves come from core.ensure_season_partitions.
         sources = {r[0] for r in self.db.execute("SELECT source FROM ops.data_sources WHERE relation = 'api.player_appearances'")}
@@ -258,27 +253,12 @@ class DataVersionsTest(unittest.TestCase):
         self.db.execute("ALTER TABLE core.gh137a_parts DETACH PARTITION core.gh137a_parts_a CONCURRENTLY")
         self.assertNotEqual(self.version("api.gh137a_probe"), attached, "detached concurrently")
 
-    def test_a_leaf_detached_updated_and_attached_again_changes_the_version(self):
-        # The second review's sequence (partition-reattach.sql): no TRUNCATE, no new file.
-        self.db.execute("INSERT INTO core.gh137a_parts VALUES (2026, 1, 'one')")
-        self.db.execute("SELECT ops.fold_data_changes()")
-        before = self.version("api.gh137a_probe")
-        node = lambda: self.db.execute("SELECT relfilenode FROM pg_class WHERE oid = 'core.gh137a_parts_b'::regclass").fetchone()[0]
-        file = node()
-        self.db.execute("ALTER TABLE core.gh137a_parts DETACH PARTITION core.gh137a_parts_b")
-        try:
-            self.db.execute("UPDATE core.gh137a_parts_b SET label = 'eight'")
-        finally:
-            self.db.execute("ALTER TABLE core.gh137a_parts ATTACH PARTITION core.gh137a_parts_b FOR VALUES IN (2026)")
-        self.assertEqual(node(), file, "the same file: what the draft's version named")
-        self.assertEqual(self.marks("core.gh137a_parts"), 0, "no trigger saw the update")
-        self.assertEqual(self.db.execute("SELECT label FROM core.gh137a_parts WHERE id = 1").fetchone()[0], "eight")
-        self.assertNotEqual(self.version("api.gh137a_probe"), before, "attached again: another incarnation")
-
     def test_a_concurrent_detach_left_pending_then_attached_again_changes_the_version(self):
         self.db.execute("INSERT INTO core.gh137a_parts VALUES (2019, 1, 'old')")
         self.db.execute("SELECT ops.fold_data_changes()")
         before = self.version("api.gh137a_probe")
+        node = lambda: self.db.execute("SELECT relfilenode FROM pg_class WHERE oid = 'core.gh137a_parts_a'::regclass").fetchone()[0]
+        file = node()
         self.addCleanup(self._attach_a)  # last: after the two sessions are closed
         holder, detacher = self.other(), self.other()
         holder.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
@@ -298,6 +278,8 @@ class DataVersionsTest(unittest.TestCase):
         # The same leaf, its file kept, updated while detached, attached again: no version seen before.
         self.db.execute("UPDATE core.gh137a_parts_a SET label = 'eight'")
         self.db.execute("ALTER TABLE core.gh137a_parts ATTACH PARTITION core.gh137a_parts_a FOR VALUES IN (2019, 2020)")
+        self.assertEqual(node(), file, "the same leaf file was attached again")
+        self.assertEqual(self.marks("core.gh137a_parts"), 0, "no trigger saw the update while detached")
         self.assertEqual(self.db.execute("SELECT label FROM core.gh137a_parts WHERE id = 1").fetchone()[0], "eight")
         self.assertNotIn(self.version("api.gh137a_probe"), {before, halfway, finished}, "attached again: another incarnation")
 

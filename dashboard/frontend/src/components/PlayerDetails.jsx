@@ -17,6 +17,9 @@ import {
   PROFILE_METRICS,
 } from "../services/player-profile.js";
 import { finishedReadAppearances } from "../services/season-player.js";
+import useLiveMatch from "../hooks/useLiveMatch.js";
+import { isLiveWindow } from "../services/live-client.js";
+import { livePerformance } from "../services/match-live.js";
 import { Term } from "./Hint.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { formatOrdinal } from "../i18n/engine.js";
@@ -116,7 +119,7 @@ export function PlayerDialog() {
     { t, td, lang, locale } = useI18n(),
     [view, setView] = useState("overview"),
     remote = f.performanceSummary,
-    row = remote ? remote.value?.data.row : f.byAppearance.get(f.player),
+    stored = remote ? remote.value?.data.row : f.byAppearance.get(f.player),
     appearances = f.performanceData.appearances;
   // The opened performance is shown whatever its match's status, and ranked among the season's
   // finished performances (VI-23 stage 7, §16.1); its match rank reads every observation.
@@ -128,20 +131,36 @@ export function PlayerDialog() {
       () =>
         remote
           ? remote.value?.data.profile
-          : row
-            ? performanceProfile(row, peers)
+          : stored
+            ? performanceProfile(stored, peers)
             : null,
-      [row, peers, remote],
+      [stored, peers, remote],
     ),
     rank = useMemo(
       () =>
         remote
           ? remote.value?.data.rank
-          : row && !f.compactMode
-            ? matchGradeRank(row, appearances)
+          : stored && !f.compactMode
+            ? matchGradeRank(stored, appearances)
             : null,
-      [row, appearances, remote, f.compactMode],
+      [stored, appearances, remote, f.compactMode],
     );
+  const storedMatch =
+    stored &&
+    (remote?.value?.data.match ||
+      f.performanceData.matches.find((m) => m.id === stored.matchId));
+  // Until the base has the score, the live feed gives it, with his goals and assists.
+  const live = useLiveMatch(
+    storedMatch?.id,
+    storedMatch?.home.score == null && isLiveWindow(storedMatch),
+  );
+  const { row, match } = useMemo(
+    () =>
+      stored
+        ? livePerformance(stored, storedMatch, live)
+        : { row: null, match: null },
+    [stored, storedMatch, live],
+  );
   if (!row && f.player && f.deferredPerformance) {
     const state = f.deferredPerformance;
     if (state.loading)
@@ -168,9 +187,6 @@ export function PlayerDialog() {
     );
   }
   if (!row) return null;
-  const match =
-    remote?.value?.data.match ||
-    f.performanceData.matches.find((m) => m.id === row.matchId);
   const competition =
     remote?.value?.data.competition ||
     f.performanceData.competitions.find((c) => c.id === row.leagueId);

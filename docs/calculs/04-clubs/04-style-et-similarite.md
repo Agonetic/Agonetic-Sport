@@ -2,7 +2,7 @@
 
 ## Axes de style
 
-`STYLE_AXES` dans [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L1097) place le club sur 7 spectres, à partir de son **centile** dans la cohorte :
+`STYLE_AXES` dans [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L2010) place le club sur 7 spectres, à partir de son **centile** dans la cohorte :
 
 | Axe | Gauche (centile bas) | Droite (centile haut) |
 | --- | --- | --- |
@@ -16,7 +16,7 @@
 
 ## Tags de style
 
-`styleTags` ([ClubScoutUI.jsx](../../../dashboard/frontend/src/components/ClubScoutUI.jsx#L640)) traduit les centiles en phrases, 6 au maximum :
+`styleTags` ([ClubScoutUI.jsx](../../../dashboard/frontend/src/components/ClubScoutUI.jsx#L876)) traduit les centiles en phrases, 6 au maximum :
 
 | Condition | Tag |
 | --- | --- |
@@ -77,7 +77,7 @@ Sans cette pénalité, le champion d'Équateur (Universidad Católica) arrivait 
 
 ## Écarts entre deux clubs
 
-`Gaps` ([ClubScoutProfile.jsx](../../../dashboard/frontend/src/components/ClubScoutProfile.jsx#L520)) compare les centiles des 12 axes de performance de la pizza (`PERFORMANCE_KEYS` : xG, grosses occasions, xG par tir, ballons dans la surface, finition, xG concédés, grosses occasions concédées, gardien, territoire, passes réussies, duels, xG sur CPA) et affiche, pour chaque club, les **3 axes où il devance l'autre du plus grand nombre de centiles**. Un centile manquant compte pour 0.
+`Gaps` ([ClubScoutProfile.jsx](../../../dashboard/frontend/src/components/ClubScoutProfile.jsx#L1033)) compare les centiles des 12 axes de performance de la pizza (`PERFORMANCE_KEYS` : xG, grosses occasions, xG par tir, ballons dans la surface, finition, xG concédés, grosses occasions concédées, gardien, territoire, passes réussies, duels, xG sur CPA) et affiche, pour chaque club, les **3 axes où il devance l'autre du plus grand nombre de centiles**. Un axe sans centile chez l'un des deux clubs est laissé de côté.
 
 ## Circuits de passes
 

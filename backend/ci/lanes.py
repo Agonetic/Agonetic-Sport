@@ -11,6 +11,7 @@ whole units, in discovery order, the same share on every run), with nothing shar
 A lane's output is kept whole and printed when it ends, the failed ones last.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
@@ -101,9 +102,11 @@ def run(part, lanes=LANES):
     for lane in range(1, lanes + 1):
         wait_ready(lane)
     print(f"{lanes} servers ready after {time.monotonic() - started:.1f} s", flush=True)
-    for lane in range(1, lanes + 1):
+    # Each lane discovers its own databases on a separate server. Finish all setup before starting any suite.
+    with ThreadPoolExecutor(max_workers=lanes) as pool:
+        prepared = list(pool.map(lambda n: environment(part, n, lanes), range(1, lanes + 1)))
+    for lane, env in enumerate(prepared, 1):
         out = tempfile.TemporaryFile(mode="w+", errors="replace")
-        env = environment(part, lane, lanes)
         running[lane] = (subprocess.Popen(command(part, lane, lanes), env=env, stdout=out, stderr=subprocess.STDOUT), out)
     failed = []
     while running:

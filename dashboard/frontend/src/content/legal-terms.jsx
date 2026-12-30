@@ -3,7 +3,6 @@
 // from `id` and `short` (or `title`). Write ordinary apostrophes and spaces: the page sets the French typography.
 // Inside a body: <p>, <ul>/<li>, <strong>, links, <LegalTable>, <LegalField> and <Ref to="id" /> (Legal.jsx).
 import Link from "next/link";
-import { BadgeEuro, Info, UserRound } from "lucide-react";
 import { LegalField, LegalPublisher, legalRefs } from "../components/Legal.jsx";
 import { SITE_URL } from "../brand-config.js";
 
@@ -25,21 +24,18 @@ export const terms = {
   ],
   facts: [
     {
-      icon: BadgeEuro,
       label: "Gratuit",
       value:
         "Le site est gratuit ; des abonnements payants peuvent ouvrir des outils en plus.",
       section: "offres",
     },
     {
-      icon: Info,
       label: "Informations",
       value:
         "Notes, probabilités et prévisions sont données à titre d'information, sans garantie.",
       section: "donnees",
     },
     {
-      icon: UserRound,
       label: "Compte",
       value: "Facultatif, supprimable à tout moment depuis « Mon compte ».",
       section: "compte",

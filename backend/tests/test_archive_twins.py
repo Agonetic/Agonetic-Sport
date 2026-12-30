@@ -223,9 +223,10 @@ class ArchiveTwinsTest(unittest.TestCase):
         return self.x("SELECT match_id, side, from_team, to_team, correction, applied_at FROM core.team_side_corrections ORDER BY 1, 2").fetchall()
 
     def test_46k_a_pair_a_side_correction_names_is_held(self):
-        for named in (TWIN, RESULT):
+        for index, named in enumerate((TWIN, RESULT)):
             with self.subTest(named=named):
-                self.setUp()
+                if index:
+                    self.setUp()
                 self.seed_apart()
                 match = self.side_correction(named)
                 before, journal = self.state(), self.journal()
@@ -283,21 +284,7 @@ class ArchiveTwinsTest(unittest.TestCase):
                          portugal)
         self.assertNotIn(TWIN, self.rows())
 
-    # -- 35ab (FAILURE_MODES.md §35.3) --
-    def test_35ab_merge_twins_clears_a_football_data_pair_and_keeps_its_row(self):
-        self.seed_apart()
-        twin = self.rows()[TWIN][0]
-        # football-data.co.uk's row of the match, paired with the goal-only row (140: unique, ON DELETE SET NULL).
-        self.x("""INSERT INTO core.footballdata_matches(file_key, row_number, division, season_id, match_date, home_name, away_name,
-                                                        home_goals, away_goals, match_id)
-                  VALUES ('E0/2015', 2, 'E0', 2015, '2015-08-08', 'Leicester', 'Sunderland', 4, 2, %s)""", (twin,))
-        merged, held, printed = self.merge()
-        self.assertEqual((merged, held), ({SEASON: 1}, []))
-        self.assertNotIn("archive twins failed", printed)
-        self.assertEqual(self.x("SELECT row_number, match_id FROM core.footballdata_matches WHERE file_key = 'E0/2015'").fetchall(), [(2, None)])
-        self.assertEqual(self.x("SELECT kind, id, archive_key FROM ops.archive_removals").fetchall(), [("match", twin, TWIN)])
-
-    # -- 35af (FAILURE_MODES.md §35.3) --
+    # -- 35ab, 35af (FAILURE_MODES.md §35.3) --
     def test_35af_after_merge_twins_the_next_pairing_gives_the_football_data_row_the_result(self):
         from vega.sources import footballdata
 
@@ -325,10 +312,14 @@ class ArchiveTwinsTest(unittest.TestCase):
             before = link()
             self.assertEqual(before[2], arsenal)
             self.assertIn(before[3], (twin, None))  # the goal-only twin's, or none (two candidates)
+            # Force the old goal-only link even when the automatic pairing left it ambiguous.
+            self.x("UPDATE core.footballdata_matches SET match_id=%s WHERE file_key='E0/1516' AND row_number=3", (twin,))
+            self.assertEqual(dict(self.x(pairs).fetchall()), {2: arsenal, 3: twin})
             merged, held, printed = self.merge()
             self.assertEqual((merged, held), ({SEASON: 1}, []))
             self.assertNotIn("archive twins failed", printed)
             self.assertEqual(dict(self.x(pairs).fetchall()), {2: arsenal, 3: None})
+            self.assertEqual(self.x("SELECT kind, id, archive_key FROM ops.archive_removals").fetchall(), [("match", twin, TWIN)])
             self.assertEqual(link(), {2: arsenal, 3: result})
         self.assertEqual(self.rows()[RESULT][0], result)
 

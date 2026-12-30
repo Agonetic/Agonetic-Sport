@@ -376,6 +376,7 @@ export default {
   "calendar.canceled": "Annullata",
   "calendar.abandoned": "Sospesa",
   "calendar.suspended": "Sospesa",
+  "calendar.withoutResult": "Senza risultato",
   "calendar.awarded": "A tavolino",
   "calendar.tbd": "Da confermare",
   "calendar.timeTbd": "Orario da confermare",
@@ -889,7 +890,7 @@ export default {
   "report.outsideTop200": "Fuori dalla top 200",
   "report.recordCol": "Bilancio",
   "report.clubRecordLine":
-    "{matches} partite · {wins} V, {draws} N, {losses} P · {points} pt",
+    "{matches} partite · {wins} V, {draws} N, {losses} P",
   "report.clubGoalsLine": "{forGoals} fatti, {againstGoals} subiti",
   "report.clubXgLine": "{xgFor} a favore, {xgAgainst} contro",
   "report.resultCol": "Esito",
@@ -900,9 +901,6 @@ export default {
   "report.endOfSeasonProjection": "Proiezione fine stagione",
   "report.projectionNote":
     "Dopo {played} partite: {points} punti, {position}. Punti previsti: {projected}.",
-  "report.placeOddsCaption": "Probabilità per posizione",
-  "report.placeCol": "Posizione",
-  "report.chanceCol": "Probabilità",
   "report.nextMatches": "Prossime partite",
   "report.theMatch": "La partita",
   "report.roundWord": "giornata {round}",
@@ -961,6 +959,10 @@ export default {
   "account.cancel": "Annulla",
   "account.signOutAnyway": "Esci comunque",
   "research.defaultList": "La mia selezione",
+  "research.listFull":
+    "Preferito non aggiunto. Questa lista è piena. Scegli un’altra lista o rimuovi un preferito.",
+  "research.listsFull":
+    "Hai raggiunto il numero massimo di liste. Usa una lista esistente o eliminane una.",
   "research.storageUnavailable":
     "Archiviazione locale non disponibile. Le tue ricerche restano utilizzabili in questa scheda.",
   "research.compareMax4":
@@ -1047,4 +1049,10 @@ export default {
   "broadcast.note.singleMatch": "Partita integrale",
   "broadcast.note.konferenz": "Diretta Gol",
   "broadcast.otherCountries": "Disponibile in altri paesi",
+  "research.plan.account":
+    "Un account gratuito conserva i tuoi preferiti e le tue liste.",
+  "research.plan.lists": "Il tuo piano conserva {lists} liste.",
+  "research.plan.players":
+    "Il tuo piano conserva {players} giocatori per lista.",
+  "account.signUp": "Crea un account",
 };

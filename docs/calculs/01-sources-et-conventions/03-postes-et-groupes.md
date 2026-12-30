@@ -2,7 +2,7 @@
 
 Les centiles joueurs comparent un joueur à ceux du **même groupe de poste**. Le poste vient du numéro d'emplacement dans la composition (`positionId`), pas d'une étiquette éditoriale.
 
-Code : `positionOf` et `peerGroup` dans [shared/player-profile.js](../../../dashboard/shared/player-profile.js#L24) ; même table en SQL dans 031_indexed_performance_cohorts.sql (ancien backend, supprimé le 10 novembre 2026) et 025_player_season_rollups.sql (ancien backend, supprimé le 10 novembre 2026).
+Code : `positionOf` et `peerGroup` dans [shared/player-profile.js](../../../dashboard/shared/player-profile.js#L24) ; même table en SQL dans `core.position_group` (migration `014_models.sql`).
 
 ## Du `positionId` à la ligne
 
@@ -22,12 +22,12 @@ Milieux offensifs et attaquants forment **un seul groupe O** (« milieux offensi
 ## Sans poste connu
 
 - Pour **une performance** (`peerGroup`) : arrêts > 0 → G ; sinon **F**, « joueurs de champ ».
-- Le groupe F se compare à **tous les joueurs de champ** : la distribution F reçoit aussi les performances D, M et O (`outfield` dans [player-profile.js](../../../dashboard/frontend/src/services/player-profile.js#L50) ; `ARRAY['D','M','O','F']` côté SQL).
+- Le groupe F se compare à **tous les joueurs de champ** : la distribution F reçoit aussi les performances D, M et O (`outfield` dans [player-profile.js](../../../dashboard/frontend/src/services/player-profile.js#L52) ; `ARRAY['D','M','O','F']` côté SQL).
 - Pour **une saison**, un joueur sans aucun poste connu n'a pas de groupe et n'entre dans aucune cohorte saison.
 
 ## Poste d'une saison
 
-Une saison peut mêler plusieurs postes. `finish()` dans [season-player.js](../../../dashboard/frontend/src/services/season-player.js#L227) :
+Une saison peut mêler plusieurs postes. `finish()` dans [season-player.js](../../../dashboard/frontend/src/services/season-player.js#L202) :
 1. additionne les minutes par groupe ;
 2. retient le groupe qui a le plus de minutes ;
 3. dans ce groupe, retient la ligne qui a le plus de minutes (par exemple « Milieu offensif » plutôt qu'« Attaquant »).

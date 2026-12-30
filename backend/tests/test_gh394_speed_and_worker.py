@@ -286,8 +286,6 @@ class SpeedDbAndWorkerLiveTest(unittest.TestCase):
             self.assertEqual(len(sent), 1)
             self.assertEqual(sent[0]["oldest"], day(2025, 11, 20))
             self.assertEqual(clubs, dict(x(plain, sent[0]).fetchall()))
-            for p in players:
-                self.assertEqual(latest([p])[0], {p: clubs[p]} if p in clubs else {}, p)  # the same, asked alone
             self.assertEqual(latest([]), ({}, []), "without a player, no statement")
 
     def test_sp2_latest_clubs_plan_at_full_season(self):

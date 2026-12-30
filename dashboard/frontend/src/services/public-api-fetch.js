@@ -1,5 +1,5 @@
 import { readWithPlan } from "./plan-access.js";
-import { fetchAhead } from "./reads-ahead.js";
+import { apiThrottled, fetchAhead } from "./reads-ahead.js";
 
 /**
  * How many reads one page sends at once. Four was for the previous backend's capacity;
@@ -246,14 +246,7 @@ export function createPublicApiTransport({
         }
         const received = now();
         const after = retryAfter(response, received);
-        const awsType = response.headers?.get?.("x-amzn-errortype") || "";
-        const throttle =
-          response.status === 429 ||
-          (response.status === 503 &&
-            (after !== null ||
-              /^(?:TooManyRequestsException|ThrottlingException)(?::|$)/i.test(
-                awsType,
-              )));
+        const throttle = apiThrottled(response, after !== null);
         // Keep the receipt time even if reading the body takes seconds. A
         // throttle without a future deadline has exhausted our retry budget.
         if (throttle)

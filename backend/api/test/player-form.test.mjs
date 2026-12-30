@@ -36,6 +36,9 @@ async function setup(x) {
   await x("INSERT INTO core.competitions(id,name,country_code,kind) VALUES (9201,'Ligue 2','FRA','league')");
   await x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('competition','pitchapi','l_9ligu2',9201)");
   await x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label,is_current) VALUES (9201,9201,2025,'2025/2026',true)");
+  await x("INSERT INTO core.competitions(id,name,country_code,kind) VALUES (9202,'Empty league','FRA','league')");
+  await x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('competition','pitchapi','l_qempty',9202)");
+  await x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label,is_current) VALUES (9202,9202,2025,'2025/2026',true)");
   const [{ run }] = (await x("SELECT max(id) AS run FROM agg.power_runs")).rows;
   const players = [[201, "p_aaab21", "Monte Vite"], [202, "p_aaab22", "Baisse Fort"], [203, "p_aaab23", "Zéro Écart"],
     [204, "p_aaab24", "Trop Peu"], [205, "p_aaab25", "Petites Minutes"], [206, "p_aaab26", "Ancien Temps"],
@@ -94,11 +97,12 @@ async function setup(x) {
 const form = async (query = "") => get(`/api/player-form?season=2025/2026${query}`);
 const ids = (list) => list.map((p) => p.id);
 
-test("up and down: last five graded matches against the five before, on the grade scale", { skip }, async () => {
+test("league form: last five graded matches against the five before, and the club’s last ten games for playing time", { skip }, async () => {
   const { response, body } = await form("&leagues=l_3FJFUl");
   assert.equal(response.status, 200);
   const { data } = body;
   assert.equal(data.as_of, "2025-10-12");
+  // The exact lists exclude the other league, zero change, too few matches or minutes and stale form.
   assert.deepEqual(ids(data.up), ["p_aaab28", "p_aaab21"]);
   const up = Object.fromEntries(data.up.map((p) => [p.id, p]));
   assert.equal(up.p_aaab21.grade_before, grade(0));
@@ -112,16 +116,18 @@ test("up and down: last five graded matches against the five before, on the grad
   assert.equal(up.p_aaab28.grade_before, grade(0));
   assert.deepEqual(ids(data.down), ["p_aaab22"]);
   assert.equal(data.down[0].delta, Math.round((grade(-1) - grade(1)) * 10) / 10);
-});
 
-test("a player at 0, on too few matches or minutes, or not seen for a month is in neither list", { skip }, async () => {
-  const { data } = (await form("&leagues=l_3FJFUl")).body;
-  const all = [...ids(data.up), ...ids(data.down)];
-  for (const id of ["p_aaab23", "p_aaab24", "p_aaab25", "p_aaab26"]) assert.ok(!all.includes(id), id);
+  // The club's last ten games, including a zero for each absence and excluding a transfer.
+  assert.deepEqual(ids(data.minutes), ["p_aaab29"]);
+  const [row] = data.minutes;
+  assert.equal(row.minutes_before, 0);
+  assert.equal(row.minutes_last, 450);
+  assert.equal(row.delta, 450);
+  assert.deepEqual(row.minutes, [0, 0, 0, 0, 0, 90, 90, 90, 90, 90]);
+  assert.deepEqual(row.team, { id: "t_aaaaa1", name: "Olympique Été" });
 });
 
 test("the competitions of the page bound every list", { skip }, async () => {
-  assert.ok(!ids((await form("&leagues=l_3FJFUl")).body.data.up).includes("p_aaab27"));
   assert.ok(ids((await form("&leagues=l_9ligu2")).body.data.up).includes("p_aaab27"));
   const both = ids((await form("&leagues=l_3FJFUl,l_9ligu2")).body.data.up);
   assert.ok(both.includes("p_aaab27") && both.includes("p_aaab21"), both.join());
@@ -130,17 +136,6 @@ test("the competitions of the page bound every list", { skip }, async () => {
   assert.deepEqual((await form()).body.data.up, []);
   const none = (await form("&leagues=none")).body.data;
   assert.deepEqual([none.up, none.down, none.minutes], [[], [], []]);
-});
-
-test("playing time: the club's last ten matches, an absence at 0, no transfer", { skip }, async () => {
-  const { data } = (await form("&leagues=l_3FJFUl")).body;
-  assert.deepEqual(ids(data.minutes), ["p_aaab29"]);
-  const [row] = data.minutes;
-  assert.equal(row.minutes_before, 0);
-  assert.equal(row.minutes_last, 450);
-  assert.equal(row.delta, 450);
-  assert.deepEqual(row.minutes, [0, 0, 0, 0, 0, 90, 90, 90, 90, 90]);
-  assert.deepEqual(row.team, { id: "t_aaaaa1", name: "Olympique Été" });
 });
 
 test("the limit cuts each list", { skip }, async () => {
@@ -211,4 +206,18 @@ test("every competition's matches are read in groups of pages, chosen ones as us
   };
   assert.deepEqual(await plans(""), [["groupedReads", "sortMemory"], ["groupedReads", "sortMemory"]]);
   assert.deepEqual(await plans("&leagues=l_3FJFUl,l_9ligu2"), [null, null]);
+});
+
+test("an empty edition has no form date, even when only grades are requested", { skip }, async () => {
+  for (const league of ["l_qempty", "l_absent"]) {
+    for (const list of ["", "&list=grades", "&list=minutes"]) {
+      const answer = await form("&leagues=" + league + list);
+      assert.equal(answer.response.status, 200);
+      assert.equal(Object.hasOwn(answer.body.data, "as_of"), false, league + list);
+    }
+  }
+  for (const list of ["grades", "minutes"]) {
+    const { data } = (await form("&leagues=l_3FJFUl&list=" + list)).body;
+    assert.match(data.as_of, /^\d{4}-\d{2}-\d{2}$/);
+  }
 });

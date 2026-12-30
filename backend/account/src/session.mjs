@@ -7,7 +7,7 @@
  *
  * Times are whole seconds since the epoch; `clock` is injected.
  */
-import { jwtVerify, importJWK, errors } from "jose";
+import { compactVerify, jwtVerify, importJWK, errors } from "jose";
 
 /** The key set is fetched again once it is this old (a key Neon removed stops verifying). */
 export const JWKS_MAX_AGE = 600;
@@ -17,9 +17,11 @@ export const JWKS_COOLDOWN = 30;
 export const JWKS_STALE_LIMIT = 3600;
 export const CLOCK_SKEW = 60;
 export const MAX_TOKEN_LENGTH = 8192;
+/** A webhook call older than this is refused: a captured one cannot be sent again later. */
+export const WEBHOOK_TOLERANCE = 300;
 const SEGMENT = /^[A-Za-z0-9_-]+$/;
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
-const EMAIL = /^[^\s@<>]{1,64}@[^\s@<>]{1,190}$/;
+export const EMAIL = /^[^\s@<>]{1,64}@[^\s@<>]{1,190}$/;
 const now = () => Math.floor(Date.now() / 1000);
 
 /** The JSON object of a base64url segment, or null. */
@@ -174,5 +176,26 @@ export function createSessionVerifier({ authUrl, fetchJwks = jwksFetcher(), cloc
     return { ok: true, accountId: sub, email: typeof email === "string" && EMAIL.test(email) && emailVerified !== false ? email.toLowerCase() : null, expiresAt: exp };
   }
 
-  return { verify, origin, jwksUrl };
+  /**
+   * Whether Neon signed the raw bytes of a webhook call, now: `{ ok }`, with a reason as `verify` when not (or « time »).
+   * `signature`: a JWS without its middle, which is the time (ms) and the body (neon.com/docs/auth/guides/webhooks).
+   */
+  async function verifyDetached(raw, { signature, kid, timestamp }) {
+    const fail = (reason) => ({ ok: false, reason });
+    const [head, middle, tail, ...rest] = String(signature).split(".");
+    if (String(signature).length > MAX_TOKEN_LENGTH || rest.length || middle !== "" || !SEGMENT.test(head) || !SEGMENT.test(tail) || !/^\d{1,16}$/.test(timestamp)) return fail("format");
+    const header = decode(head);
+    if (header?.alg !== "EdDSA" || header.crit !== undefined) return fail("header");
+    if (Math.abs(clock() - Number(timestamp) / 1000) > WEBHOOK_TOLERANCE) return fail("time");
+    const found = await keyFor(kid);
+    if (!found.key) return fail(found.reason);
+    try {
+      await compactVerify(`${head}.${Buffer.from(`${timestamp}.${raw.toString("base64url")}`).toString("base64url")}.${tail}`, found.key, { algorithms: ["EdDSA"] });
+    } catch {
+      return fail("signature");
+    }
+    return { ok: true };
+  }
+
+  return { verify, verifyDetached, origin, jwksUrl };
 }

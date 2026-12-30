@@ -6,6 +6,7 @@
  *
  * Routes, all requiring a valid Neon session in X-Vega-Session but the preflight:
  *   POST   /account/session            the account ensured, its level and a fresh pass
+ *   POST   /account/match              { match }: the one a free account opens this week; the session's answer, its new pass
  *   GET    /account/preferences        { contract, revision }: the document as sent, or nulls
  *   PUT    /account/preferences        stores the body's document; { revision }; If-Match optional
  *   GET    /account/export             everything the AWS side holds about the account
@@ -15,23 +16,26 @@
  *   POST   /account/portal             { url } of the customer portal; { plan, interval }: on that change
  *   POST   /account/withdrawal         the 14 days: refunds and stops (section 14)
  *   DELETE /account                    AWS rows, then the Neon user
+ * Without a session, signed by their sender instead: POST /account/stripe (section 14), POST /account/auth-mail (section 15).
  */
-import { createKeyring, passTimes, signPass } from "./pass.mjs";
+import { createKeyring, MATCH_ID, passTimes, signPass } from "./pass.mjs";
 import { checkContract, ContractError } from "./contract.mjs";
 import { createSessionVerifier } from "./session.mjs";
 import { createStoreClient, lambdaInvoker, StoreRefusal, StoreUnavailable } from "./store-client.mjs";
 import { neonFromEnv } from "./neon.mjs";
-import { stripeFromEnv } from "./stripe.mjs";
+import { BillingError, stripeFromEnv } from "./stripe.mjs";
 import { LANGUAGES } from "./billing-texts.mjs";
-import { TERMS } from "./mails.mjs";
+import { mailerFromEnv, siteOf, TERMS } from "./mails.mjs";
+import { createAuthMails } from "./auth-mails.mjs";
 
 /** The largest body of a PUT, decoded. A Function URL takes 6 MB; 4 MiB in base64 is 5.6 MB. */
 export const MAX_BODY = 4 * 1024 * 1024;
-/** The largest event read from Stripe: one holds one object. */
+/** The largest event read from Stripe or Neon: one holds one object. */
 const MAX_EVENT = 512 * 1024;
 const ROUTES = {
   "/account/session": { POST: "session" },
   "/account/onboarding": { POST: "completeOnboarding" },
+  "/account/match": { POST: "openMatch" },
   "/account/billing": { GET: "getBilling", POST: "syncBilling" },
   "/account/checkout": { POST: "checkout" },
   "/account/portal": { POST: "portal" },
@@ -40,15 +44,19 @@ const ROUTES = {
   "/account/export": { GET: "export" },
   "/account": { DELETE: "erase" },
 };
-const WITH_BODY = new Set(["putPreferences", "checkout"]);
+const WITH_BODY = new Set(["putPreferences", "checkout", "openMatch"]);
 /** Stripe's calls: no session, a signature on the body instead (stripe.mjs). */
 export const WEBHOOK = "/account/stripe";
+/** Neon Auth's calls: a code or a link to send (auth-mails.mjs). */
+export const AUTH_MAIL = "/account/auth-mail";
 /** A checkout's body: names only, never a price (B2). The language and the terms are those the buyer reads. */
 const ORDER = { plan: ["plus", "pro"], interval: ["month", "year"], locale: LANGUAGES, terms: Object.keys(TERMS) };
 const isOf = (keys, value) => value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every((key) => ORDER[key].includes(value[key]));
 const isOrder = (value) => isOf(["plan", "interval", "locale", "terms"], value);
 /** The change a person asks the portal for. */
 const isChange = (value) => isOf(["plan", "interval"], value);
+const isMatch = (value) => value !== null && typeof value === "object" && Object.keys(value).join() === "match" && typeof value.match === "string" && MATCH_ID.test(value.match);
+const SHAPES = { checkout: isOrder, portal: isChange, openMatch: isMatch };
 // A revision as If-Match gives it: digits, or an entity tag's quotes around them.
 const REVISION = /^"?([1-9][0-9]{0,15})"?$/;
 const JSON_TYPE = /^application\/json\s*(;.*)?$/i;
@@ -69,15 +77,19 @@ const CODES = {
   CONTRACT_VERSION: [422, false, "Version des préférences inconnue."],
   CONTRACT_LIMIT: [413, false, "Préférences trop volumineuses."],
   STALE: [409, false, "Les préférences ont changé depuis cette version."],
+  WEEKLY_USED: [409, false, "Une analyse a déjà été ouverte cette semaine."],
   ACCOUNT_ERASED: [410, false, "Ce compte a été supprimé."],
   SUBSCRIPTION_ACTIVE: [409, false, "Un abonnement est en cours : résiliez-le avant de supprimer le compte."],
   PAYMENTS_UNAVAILABLE: [503, false, "Les paiements ne sont pas encore ouverts."],
+  CHECKOUT_SUPERSEDED: [409, true, "Une autre commande a remplacé celle-ci. Vérifiez votre choix."],
   ALREADY_SUBSCRIBED: [409, false, "Un abonnement est déjà en cours."],
   SIGNATURE_INVALID: [400, false, "Signature invalide."],
   NO_CUSTOMER: [409, false, "Aucun abonnement à gérer."],
   PAYMENTS_FAILED: [502, true, "Le service de paiement n'a pas répondu. Réessayez."],
   DELETION_UNAVAILABLE: [503, false, "La suppression du compte n'est pas encore disponible."],
   IDENTITY_DELETE_FAILED: [502, true, "Vos données Agonetic sont effacées ; la suppression de l'identifiant de connexion a échoué. Réessayez."],
+  MAIL_UNAVAILABLE: [503, true, "L'e-mail n'est pas parti. Réessayez."],
+  MAIL_REFUSED: [422, false, "L'e-mail ne peut pas partir."],
   STORE_UNAVAILABLE: [503, true, "Comptes momentanément indisponibles."],
   NOT_CONFIGURED: [503, false, "Comptes non configurés."],
   INTERNAL: [500, false, "Erreur interne."],
@@ -85,6 +97,19 @@ const CODES = {
 const SESSION_CODES = { missing: "SESSION_REQUIRED", expired: "SESSION_EXPIRED", unavailable: "AUTH_UNAVAILABLE" };
 const RETRY_AFTER = new Set(["AUTH_UNAVAILABLE", "STORE_UNAVAILABLE"]);
 const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+// The operator can distinguish a refusal, a limit and an outage. Provider error
+// codes and messages can contain customer data and never go into the request line.
+function paymentReason(error, fallback = "PAYMENTS_FAILED") {
+  if (error instanceof StoreUnavailable) return "STORE_UNAVAILABLE";
+  if (error instanceof StoreRefusal) return Object.hasOwn(CODES, error.code) ? error.code : "STORE_REFUSED";
+  if (error instanceof BillingError) {
+    if (error.status === 429) return "PAYMENTS_RATE_LIMITED";
+    if (error.status >= 500) return "PAYMENTS_PROVIDER_ERROR";
+    if (error.status >= 400) return "PAYMENTS_REJECTED";
+  }
+  return fallback;
+}
 
 function reply(status, body, headers = {}) {
   return {
@@ -103,30 +128,44 @@ function failure(code, headers = {}, { message, path, retry, extra } = {}) {
 /**
  * `verifier`: createSessionVerifier; `origins`: the site origins allowed by CORS; `keyring`: the
  * pass keys (pass.mjs); `store`: createStoreClient; `neon`: { deleteUser } or null (deletion
- * then fails closed); `billing`: the payment provider (stripe.mjs) or null (payments not open: section 13); `clock`: whole seconds; `log`: one line per request.
+ * then fails closed); `billing`: the payment provider (stripe.mjs) or null (payments not open: section 13); `authMails`: createAuthMails, or null (no such route); `clock`: whole seconds; `log`: one line per request.
  */
-export function createFront({ verifier, origins, keyring, store, neon = null, billing = null, clock = () => Math.floor(Date.now() / 1000), log = () => {} }) {
+export function createFront({ verifier, origins, keyring, store, neon = null, billing = null, authMails = null, clock = () => Math.floor(Date.now() / 1000), log = () => {} }) {
   const allowed = new Set(origins);
 
   /** The provider's page, or a refusal that says nothing of its error (B5). */
-  async function paymentPage(ask) {
+  async function paymentPage(ask, note) {
     let url, hasTrial;
     try {
       const page = await ask();
       ({ hasTrial } = page);
       url = new URL(page.url);
     } catch (error) {
-      return failure(error?.code === "ALREADY_SUBSCRIBED" ? error.code : "PAYMENTS_FAILED");
+      if (["ALREADY_SUBSCRIBED", "CHECKOUT_SUPERSEDED"].includes(error?.code)) return failure(error.code);
+      note.reason = paymentReason(error);
+      return failure("PAYMENTS_FAILED");
     }
     return url.protocol === "https:" ? reply(200, { url: url.href, ...(typeof hasTrial === "boolean" && { hasTrial }) }) : failure("PAYMENTS_FAILED");
+  }
+
+  /** What a level holds: its pass, and the match a free account opened this week, which its pass names (a plan needs none). */
+  function holding(accountId, level, weekly) {
+    const times = passTimes(clock()),
+      own = level === 1 && weekly ? weekly : null;
+    // Never past the week: the choice ends when it says so.
+    const lifetime = own ? Math.min(times.lifetime, Math.max(1, Math.floor(Date.parse(own.until) / 1000) - times.now)) : times.lifetime;
+    return { accountId, level, weekly: own, pass: signPass({ accountId, level, match: own?.match, ...times, lifetime }, keyring), passExpiresAt: times.now + lifetime };
   }
 
   /** The work of one route for a verified account: a reply. */
   const work = {
     async session(accountId) {
-      const { created, level, isOnboarded } = await store.call("session", { accountId });
-      const times = passTimes(clock());
-      return reply(200, { accountId, level, created, isOnboarded, pass: signPass({ accountId, level, ...times }, keyring), passExpiresAt: times.now + times.lifetime });
+      const { created, level, isOnboarded, weekly } = await store.call("session", { accountId });
+      return reply(200, { created, isOnboarded, ...holding(accountId, level, weekly) });
+    },
+    openMatch: async (accountId, { match }) => {
+      const { level, weekly } = await store.call("openMatch", { accountId, match });
+      return reply(200, holding(accountId, level, weekly));
     },
     completeOnboarding: async (accountId) => reply(200, await store.call("completeOnboarding", { accountId })),
     getBilling: async (accountId) => {
@@ -134,33 +173,35 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
       return reply(200, { ...held, portalAvailable: Boolean(billing) && held.hasStripeCustomer, checkoutAvailable: Boolean(billing) });
     },
     /** The snapshot, after Stripe was asked again: its news may be late. Stripe silent, the base's word stands. */
-    async syncBilling(accountId) {
+    async syncBilling(accountId, _input, _session, note) {
       try {
         await billing?.sync({ accountId });
       } catch (error) {
         if (error instanceof StoreUnavailable || error instanceof StoreRefusal) throw error;
+        note.reason = paymentReason(error, "BILLING_SYNC_FAILED");
       }
       return work.getBilling(accountId);
     },
-    async checkout(accountId, order, { email }) {
+    async checkout(accountId, order, { email }, note) {
       if (!billing) return failure("PAYMENTS_UNAVAILABLE");
       const { hasActiveSubscription } = await store.call("getBilling", { accountId });
       if (hasActiveSubscription) return failure("ALREADY_SUBSCRIBED");
-      return paymentPage(() => billing.checkout({ accountId, email, ...order }));
+      return paymentPage(() => billing.checkout({ accountId, email, ...order }), note);
     },
-    async portal(accountId, order) {
+    async portal(accountId, order, _session, note) {
       if (!billing) return failure("PAYMENTS_UNAVAILABLE");
       const { hasStripeCustomer } = await store.call("getBilling", { accountId });
       if (!hasStripeCustomer) return failure("NO_CUSTOMER");
-      return paymentPage(() => billing.portal({ accountId, ...(order && { order }) }));
+      return paymentPage(() => billing.portal({ accountId, ...(order && { order }) }), note);
     },
     // With the address of the session: the site tells our team by it whether the statement comes from the subscriber.
-    async withdraw(accountId, _, { email }) {
+    async withdraw(accountId, _, { email }, note) {
       if (!billing) return failure("PAYMENTS_UNAVAILABLE");
       try {
         return reply(200, { ...(await billing.withdraw({ accountId })), email });
       } catch (error) {
         if (error instanceof StoreUnavailable || error instanceof StoreRefusal) throw error;
+        note.reason = paymentReason(error);
         return failure("PAYMENTS_FAILED");
       }
     },
@@ -179,7 +220,7 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
     },
     // Then AWS (one transaction), and Neon last: the other order would leave rows no one can erase
     // once the person can no longer sign in (X4).
-    async erase(accountId) {
+    async erase(accountId, _input, _session, note) {
       if (!neon) return failure("DELETION_UNAVAILABLE");
       // Stripe first: the base may not know yet of a subscription that would go on being paid.
       if (billing) {
@@ -188,7 +229,10 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
         } catch (error) {
           if (error instanceof StoreUnavailable) throw error;
           // Erased by an earlier try whose second half failed: on to that half.
-          if (!(error instanceof StoreRefusal)) return failure("PAYMENTS_FAILED");
+          if (!(error instanceof StoreRefusal)) {
+            note.reason = paymentReason(error);
+            return failure("PAYMENTS_FAILED");
+          }
           if (error.code !== "ACCOUNT_ERASED") throw error;
         }
       }
@@ -215,9 +259,18 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
       const { ok } = await billing.webhook({ raw, signature: headers["stripe-signature"] });
       return ok ? reply(200, { received: true }) : failure("SIGNATURE_INVALID");
     } catch (error) {
-      note.reason = error instanceof StoreUnavailable ? "store" : (error?.code ?? "exception");
+      note.reason = paymentReason(error, "WEBHOOK_FAILED");
       return failure(error instanceof StoreUnavailable ? "STORE_UNAVAILABLE" : "INTERNAL");
     }
+  }
+
+  /** Neon's call: a 5xx has it sent again at once, twice at most. */
+  async function authMail(event, headers, note) {
+    const raw = bytesOf(event);
+    if (raw.length > MAX_EVENT) return failure("BODY_TOO_LARGE");
+    const { code, reason } = await authMails({ raw, headers });
+    note.reason = reason;
+    return code ? failure(code) : reply(200, { received: true });
   }
 
   async function serve(event, note) {
@@ -229,6 +282,10 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
     if (path === WEBHOOK && method === "POST") {
       note.route = path;
       return webhook(event, headers, note);
+    }
+    if (path === AUTH_MAIL && method === "POST" && authMails) {
+      note.route = path;
+      return authMail(event, headers, note);
     }
     if (!Object.hasOwn(ROUTES, path)) return failure("NOT_FOUND");
     note.route = path;
@@ -274,8 +331,8 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
       } catch {
         return failure("INVALID_JSON", cors);
       }
-      if (command === "checkout" || command === "portal") {
-        if (!(command === "checkout" ? isOrder : isChange)(value)) return failure("INVALID_REQUEST", cors);
+      if (Object.hasOwn(SHAPES, command)) {
+        if (!SHAPES[command](value)) return failure("INVALID_REQUEST", cors);
         input = value;
       } else {
         try {
@@ -290,19 +347,20 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
     }
 
     try {
-      const out = await work[command](session.accountId, input, session);
+      const out = await work[command](session.accountId, input, session, note);
       out.headers = { ...out.headers, ...cors };
       return out;
     } catch (error) {
       if (error instanceof StoreUnavailable) return failure("STORE_UNAVAILABLE", cors);
       if (error instanceof StoreRefusal) {
-        note.reason = error.code;
+        note.reason = Object.hasOwn(CODES, error.code) ? error.code : "STORE_REFUSED";
         if (["ACCOUNT_ERASED", "SUBSCRIPTION_ACTIVE"].includes(error.code)) return failure(error.code, cors);
+        if (error.code === "WEEKLY_USED") return failure("WEEKLY_USED", cors, { extra: { until: error.details.until ?? null } });
         if (error.code === "STALE") return failure("STALE", cors, { extra: { revision: error.details.revision ?? null } });
         if (error.code.startsWith("CONTRACT_") && CODES[error.code]) return failure(error.code, cors, { message: error.message });
         return failure("INTERNAL", cors);
       }
-      note.reason = "exception";
+      note.reason = "INTERNAL";
       return failure("INTERNAL", cors);
     }
   }
@@ -313,6 +371,9 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
     if (event?.source === "aws.events" && !event.requestContext) return billing ? billing.daily() : null;
     const note = { route: "unmatched" };
     const out = await serve(event, note);
+    // Only failure() constructs error responses. Its public code is safe when
+    // the provider did not supply a more precise category.
+    if (out.statusCode >= 400) note.reason ??= JSON.parse(out.body).error.code;
     // Never the token, the account id, an address or a body (H14).
     log(JSON.stringify({ method: typeof event?.requestContext?.http?.method === "string" ? event.requestContext.http.method.slice(0, 10) : "?", route: note.route, ...(note.command && { command: note.command }), status: out.statusCode, ms: Date.now() - started, ...(note.reason && { reason: note.reason }) }));
     return out;
@@ -349,7 +410,7 @@ function keyringOf(env) {
 /**
  * The front from its environment (the Lambda entry). A missing or invalid setting makes every
  * request answer 503 NOT_CONFIGURED, and the cold start logs the names of the faulty settings
- * (never their values). `deps`: { invoke, fetchJwks, neon, neonFetch, billing, stripeFetch, clock, log } for tests.
+ * (never their values). `deps`: { invoke, fetchJwks, neon, neonFetch, billing, stripeFetch, mailFetch, clock, log } for tests.
  */
 export function createFrontFromEnv(env, deps = {}) {
   const log = deps.log ?? (() => {});
@@ -383,6 +444,16 @@ export function createFrontFromEnv(env, deps = {}) {
   } catch (error) {
     log(JSON.stringify({ configuration: "payments closed", problem: error.message }));
   }
+  // The sign-in e-mails close alone too, and without them each call of Neon's is a loss.
+  let mailer = null;
+  try {
+    mailer = mailerFromEnv(env, { log, ...(deps.mailFetch && { fetch: deps.mailFetch }) });
+    if (!mailer) log(JSON.stringify({ configuration: "no Resend key: POST /account/auth-mail answers 503 MAIL_UNAVAILABLE" }));
+  } catch (error) {
+    log(JSON.stringify({ configuration: "sign-in e-mails closed", problem: error.message }));
+  }
+  const clock = deps.clock ?? (() => Math.floor(Date.now() / 1000));
+  const authMails = createAuthMails({ verifier, mailer, site: siteOf(env), clock, log });
   if (!neon) log(JSON.stringify({ configuration: "no Neon API key: DELETE /account answers 503 DELETION_UNAVAILABLE" }));
-  return createFront({ verifier, origins, keyring, store, neon, billing, ...(deps.clock && { clock: deps.clock }), log });
+  return createFront({ verifier, origins, keyring, store, neon, billing, authMails, clock, log });
 }

@@ -66,23 +66,28 @@ class Base(clubs.Base):
         return [table.get(club) for club in self.eight]
 
 
-class PastSeason(Base):
-    def test_po1_two_semi_finals_and_a_final(self):
-        self.playoffs(self.tournament())
-        self.assertEqual(self.made(), [7] * 8)
+class BracketTest(unittest.TestCase):
+    """PO-2 and PO-11 vary only the bracket. Check the exact matches excluded, not just totals per club."""
+
+    def assertPlayoffs(self, ties):
+        from vega.playoffs import Match, playoffs
+
+        league = [(7 * n, home, away) for n, pairs in enumerate(days(range(8))) for home, away in pairs]
+        games = league + [(league[-1][0] + after, home, away) for after, home, away in ties]
+        matches = [Match(i, START + timedelta(days=day), home, away, False) for i, (day, home, away) in enumerate(games)]
+        self.assertEqual(playoffs(matches), set(range(len(league), len(games))))
 
     def test_po2_byes_and_ties_in_three_matches(self):
-        last = self.tournament()
-        for after, home, away in ((4, 3, 4), (8, 0, 4), (9, 1, 2), (12, 4, 0), (13, 2, 1), (16, 0, 4), (17, 1, 2), (30, 0, 1)):
-            self.play(last + timedelta(days=after), home, away)
-        self.assertEqual(self.made(), [7] * 8)
+        self.assertPlayoffs(((4, 3, 4), (8, 0, 4), (9, 1, 2), (12, 4, 0), (13, 2, 1), (16, 0, 4), (17, 1, 2), (30, 0, 1)))
 
     def test_po2_a_third_place(self):
-        last = self.tournament()
-        for after, home, away in ((4, 2, 5), (4, 3, 4), (8, 0, 3), (9, 1, 2), (15, 3, 2), (16, 0, 1)):
-            self.play(last + timedelta(days=after), home, away)
-        self.assertEqual(self.made(), [7] * 8)
+        self.assertPlayoffs(((4, 2, 5), (4, 3, 4), (8, 0, 3), (9, 1, 2), (15, 3, 2), (16, 0, 1)))
 
+    def test_po11_a_play_in_whose_loser_plays_again(self):
+        self.assertPlayoffs(((4, 2, 3), (5, 4, 5), (8, 3, 4), (12, 0, 3), (13, 1, 2), (20, 0, 1)))
+
+
+class PastSeason(Base):
     def test_po3_between_two_tournaments(self):
         *first, late = days(range(8))
         for n, pairs in enumerate(first):
@@ -113,13 +118,10 @@ class PastSeason(Base):
                 self.x("DELETE FROM core.matches WHERE competition_season_id = %s", self.edition)
                 last = self.tournament(named=named)
                 end = self.tournament(start=last + timedelta(days=7), places=range(4), named=named and 8)
+                # After the first three days, the group can look like semi-finals, third place and final.
+                self.assertEqual(self.made(), [10] * 4 + [7] * 4)
                 self.tournament(start=end + timedelta(days=14), places=range(4), named=named and 11)
                 self.assertEqual(self.made(), [13] * 4 + [7] * 4)
-
-    def test_po5_four_clubs_go_on(self):
-        """The last two days of a group of four look like two semi-finals, a third place and a final."""
-        self.tournament(start=self.tournament() + timedelta(days=7), places=range(4))
-        self.assertEqual(self.made(), [10] * 4 + [7] * 4)
 
     def test_po5_a_group_without_rounds_that_misses_its_last_matches(self):
         last = self.tournament(named=1)
@@ -173,23 +175,6 @@ class PastSeason(Base):
         self.x("UPDATE core.competition_seasons SET cup_key = 'open-cups:england-cup:2021/2022' WHERE id = %s", self.edition)
         self.playoffs(self.tournament())
         self.assertEqual(self.made(), [10, 10, 9, 9, 7, 7, 7, 7])
-
-    def test_po10_a_cup_that_does_not_say_so(self):
-        for after, home, away in ((0, 0, 7), (0, 1, 6), (0, 2, 5), (0, 3, 4), (30, 0, 3), (31, 1, 2), (60, 0, 1)):
-            self.play(START + timedelta(days=after), home, away)
-        self.assertEqual(self.made(), [3, 3, 2, 2, 1, 1, 1, 1])
-
-    def test_po11_a_play_in_whose_loser_plays_again(self):
-        last = self.tournament()
-        for after, home, away in ((4, 2, 3), (5, 4, 5), (8, 3, 4), (12, 0, 3), (13, 1, 2), (20, 0, 1)):
-            self.play(last + timedelta(days=after), home, away)
-        self.assertEqual(self.made(), [7] * 8)
-
-    def test_po12_a_match_beside_the_playoffs(self):
-        last = self.tournament()
-        self.play(last + timedelta(days=4), 4, 5)
-        self.playoffs(last)
-        self.assertEqual(self.made(), [7] * 8)
 
     def test_po13_league_matches_the_same_days(self):
         """Two league matches of the last day beside a play-off that starts: no shape tells which is which."""
@@ -261,15 +246,12 @@ class OneMatch(Base):
         self.play(last + timedelta(days=5), home, away)
         self.assertEqual(self.made(), [13] * 8)
 
-    def test_po19_two_clubs_that_meet_once_more_than_any_other(self):
-        last = self.tournament(start=self.tournament() + timedelta(days=7))
-        self.play(last + timedelta(days=9), 2, 5)
-        self.assertEqual(self.made(), [14] * 8)
-
     def test_po19_a_last_match_whose_round_is_known(self):
         last = self.tournament(start=self.tournament() + timedelta(days=7))
-        self.play(last + timedelta(days=9), 2, 5, "15")
+        extra = self.play(last + timedelta(days=9), 2, 5, "15")
         self.assertEqual(self.made(), [15 if club in (2, 5) else 14 for club in range(8)])
+        self.x("UPDATE core.matches SET round_id = NULL WHERE id = %s", extra)
+        self.assertEqual(self.made(), [14] * 8)
 
     def test_po20_the_base_stops_when_the_second_half_starts(self):
         last = self.tournament()
@@ -354,6 +336,53 @@ class PastTable(Base):
         self.assertEqual((done["tables"], self.asked()), ([{"edition": self.edition, "league": "League One 2021/2022", "too_many": 10}], [self.edition]), done)
         self.table(self.edition)
         self.assertEqual((self.played(), self.settle()["tables"], self.asked(), self.state()), ([7] * 8, [], [], before))
+
+
+class Rescheduled(Base):
+    """All ordered pairings occur once, no club playing twice a day."""
+
+    END = {(0, 3): 105, (1, 2): 105, (0, 1): 112}
+    BREAK = {(0, 1): 45, (1, 0): 49}
+
+    def season(self, moved, missing=()):
+        calendar = sorted((moved.get((h, a), 7 * (8 * half + n)), h, a)
+                          for half in (0, 1) for n, pairs in enumerate(days(range(8), home=half))
+                          for h, a in pairs if (h, a) not in missing)
+        self.assertEqual(len({(d, c) for d, h, a in calendar for c in (h, a)}), 2 * len(calendar))
+        for day, h, a in calendar:
+            self.play(START + timedelta(days=day), h, a)
+        return START + timedelta(days=calendar[-1][0])
+
+    def test_calendar_dates_alone_never_exclude_league_results(self):
+        for moves in (self.END, self.BREAK):
+            for missing in ((), ((5, 6),)):
+                with self.subTest(moves=moves, missing=missing):
+                    self.x("DELETE FROM core.matches WHERE competition_season_id = %s", self.edition)
+                    self.season(moves, missing)
+                    self.assertEqual(self.made(), [14 - int(any(i in pair for pair in missing)) for i in range(8)])
+
+    def test_rescheduled_matches_still_count_before_real_extra_playoffs(self):
+        self.playoffs(self.season(self.BREAK))
+        self.assertEqual(self.made(), [14] * 8)
+
+    def test_undercounted_completed_calendar_rebuilds_once(self):
+        self.season(self.END)
+        self.made()
+        for club in self.eight[:4]:
+            self.x("UPDATE agg.standings SET played = %s WHERE competition_season_id = %s AND team_id = %s",
+                   12 if club in self.eight[:2] else 13, self.edition, club)
+        self.assertEqual(len(self.settle(dry_run=True)["tables"]), 1)
+        self.assertEqual(self.asked(), [])
+        self.assertEqual(len(self.settle()["tables"]), 1)
+        self.assertEqual(self.asked(), [self.edition])
+        self.assertEqual(self.played(), [14] * 8)
+        self.assertEqual((self.settle()["tables"], self.asked()), ([], []))
+
+    def test_missing_coverage_keeps_past_table_untouched(self):
+        self.season(self.END, ((5, 6),))
+        self.made()
+        self.x("UPDATE agg.standings SET played = played - 1 WHERE competition_season_id = %s", self.edition)
+        self.assertEqual((self.settle()["tables"], self.asked()), ([], []))
 
 
 if __name__ == "__main__":

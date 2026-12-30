@@ -126,3 +126,24 @@ test("D1-D3 a match decided by a ruling counts as its score; one that was not de
   assert.deepEqual([table.played, table.excluded, table.rows[0].id], [2, 1, "Ballkani"]);
   assert.equal(table.rows[0].log.length, 1);
 });
+
+test("every league the site accepts without fixtures validates past legs on the server", async () => {
+  const { SIMPLE_LEAGUES } = await import("../dashboard/frontend/src/services/competition-standings.js");
+  const { createReferenceRoute } = await import("../backend/api/src/routes/reference.mjs");
+  const season = "2032/2033";
+  const records = ["One", "Two", "Three"].map((name, i) => ({
+    id: "club_" + i, position: i + 1, name, league_name: "League", source: "vega", is_current: false,
+    season, played: 4, wins: 2, losses: 2, draws: 0, goals_for: 2, goals_against: 2, difference: 0, points: 6,
+  }));
+  const fixtures = records.flatMap((h) => records.filter((a) => a !== h).map((a) => ({
+    id: h.id + a.id, season, day: "2032-12-01", status: "finished", score_home: 1, score_away: 0,
+    home_team_id: h.id, home_name: h.name, away_team_id: a.id, away_name: a.name,
+  })));
+  const route = createReferenceRoute(async (sql) => sql.includes("api.standing_rows") ? records : fixtures.slice(1));
+  for (const league of SIMPLE_LEAGUES) {
+    const url = new URL("https://example.test/api/standings");
+    url.search = new URLSearchParams({ competition: league, season });
+    const body = await (await route(new Request(url), url.pathname, url.searchParams)).json();
+    assert.ok(body.tables[0].incomplete, league);
+  }
+});

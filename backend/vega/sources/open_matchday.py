@@ -31,7 +31,7 @@ give it a second time (docs/audits/2026-12-25/FAILURE_MODES_COPIED_LEAGUES_REFUS
 
 from collections import Counter, defaultdict
 import csv
-from datetime import timedelta
+from datetime import date, timedelta
 import io
 import re
 
@@ -185,7 +185,23 @@ def candidate(folder, season, results, fixtures, label, report=None):
                 continue  # a fixture still listed after its result: the result is the match
             out.pop(key, None)
             out[key] = row
+    # The fixture file may still carry yesterday's listing beside the final.
+    # Require the same round, both sides and an unambiguous pair. Results win
+    # regardless of which locator was already in the database.
+    rounds = defaultdict(list)
+    for key, row in out.items():
+        if row["round"]:
+            rounds[row["home"], row["away"], row["round"]].append(key)
+    for group in rounds.values():
+        if len(group) == 2:
+            a, b = group
+            if out[a]["status"] != out[b]["status"] and _adjacent(out[a]["date"], out[b]["date"]):
+                del out[b if out[a]["status"] == "finished" else a]
     return out
+
+
+def _adjacent(a, b):
+    return bool(a and b and abs((date.fromisoformat(a) - date.fromisoformat(b)).days) == 1)
 
 
 def _row_stats(item):
@@ -234,9 +250,25 @@ def reschedules(conn, before, snap, preserved):
     for key, m in before.items():
         if key not in snap and key not in preserved and m["status"] == "not_started":
             leaving[(m["home_team_name"], m["away_team_name"])].append(key)
+    # A fixture may first appear on its new date as a final. Reuse its id
+    # and predictions only when the old round and exact adjacent pairing agree.
+    rounds = None
     for key, row in snap.items():
-        if key not in before and row["status"] == "not_started":
-            arriving[(row["home"], row["away"])].append(key)
+        pair = row["home"], row["away"]
+        if key in before or pair not in leaving:
+            continue
+        if row["status"] == "finished":
+            if not row["round"] or len(leaving[pair]) != 1:
+                continue
+            old = before[leaving[pair][0]]
+            if not _adjacent(old["match_date"], row["date"]):
+                continue
+            if rounds is None:
+                ids = sorted({m["round_id"] for m in before.values() if m.get("round_id")})
+                rounds = dict(conn.execute("SELECT id, name FROM core.rounds WHERE id = ANY(%s)", (ids,)))
+            if rounds.get(old.get("round_id")) != row["round"]:
+                continue
+        arriving[pair].append(key)
     moved, ambiguous = {}, []
     for teams in sorted(set(leaving) & set(arriving)):
         olds, news = sorted(leaving[teams]), sorted(arriving[teams])
@@ -336,7 +368,7 @@ def _apart(conn, folder, season, edition, before, snap, attested, cup_key):
     others, beside = held | lone, {}
     # One match the source gave under two names: the one that says more stays, then the one the files still have, then the first.
     of_file = {k: clubs.of_file(row) for k, row in rows.items()}
-    views = {k: clubs.of_base(m) for k, m in before.items()}
+    views = {k: dict(clubs.of_base(m), round=m["round_id"]) for k, m in before.items()}
     for k, view in of_file.items():
         if keys.get(k) in views:
             views[keys[k]]["score"] = view["score"]  # what the files say of it now
@@ -411,18 +443,25 @@ def _show(conn, m, home, away, round_id, place, final=None):
     return changed
 
 
+# What is said of the source's row alone, and goes with it when another stays in its place: PitchAPI has the same tie
+# (identity.duplicates), the other days the row had (fixture_identity).
+ITS_OWN = ("ops.data_warnings.match_id", "ops.provider_links.entity_id")
+
+
 def _drop_beside(conn, beside, stored, report):
     """Take out the matches of the source that are another stored one, their address leading to it. Returns how many went."""
     left = {}
-    for m, other in beside.values():
-        conn.execute("UPDATE core.match_redirects SET match_id=%s WHERE match_id=%s", (stored[other]["id"], m["id"]))
-    snapshot.remove(conn, "open_matchday", {k: m for k, (m, _) in beside.items()}, (), list(STATS.values()), left, match_reports.FOLLOWS)
+    redirects = {m["id"]: stored[other]["id"] for m, other in beside.values()}
+    snapshot.remove(conn, "open_matchday", {k: m for k, (m, _) in beside.items()}, (), list(STATS.values()), left,
+                    (*match_reports.FOLLOWS, *ITS_OWN), redirects=redirects)
     report.extend(left[k] for k in sorted(left))
     for k, (m, other) in beside.items():
         if k not in left:
             conn.execute("""INSERT INTO core.match_redirects(old_match_id, match_id) VALUES (%s, %s)
                             ON CONFLICT (old_match_id) DO UPDATE SET match_id=EXCLUDED.match_id""", (m["id"], stored[other]["id"]))
     if len(left) < len(beside):
+        conn.execute("DELETE FROM ops.provider_links WHERE entity_type='match' AND provider='open_matchday' AND entity_id = ANY(%s)",
+                     ([m["id"] for k, (m, _) in beside.items() if k not in left],))
         match_reports.follow(conn)
     return len(beside) - len(left)
 

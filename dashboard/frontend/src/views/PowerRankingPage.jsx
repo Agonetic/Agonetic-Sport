@@ -43,6 +43,7 @@ import {
 } from "../services/power-ranking.js";
 import { useNations } from "../services/nations.js";
 import { Term } from "../components/Hint.jsx";
+import { defaultRankingTab, rankingTabs } from "../services/route-data.js";
 import { powerRankingTarget } from "../services/preference-effects.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
@@ -706,9 +707,6 @@ function NationsTab({ season }) {
   );
 }
 
-const DEFAULT_TAB_FROM_PARAMS = (params) =>
-  params.get("role") ? "players" : "clubs";
-
 const known = (list) => list.filter(Number.isFinite),
   least = (...list) => (known(list).length ? Math.min(...known(list)) : null),
   most = (...list) => (known(list).length ? Math.max(...known(list)) : null);
@@ -720,8 +718,8 @@ export default function PowerRankingPage() {
   const [tab, setTab] = useUrlState(
     "tab",
     "clubs",
-    ["clubs", "players", "nations"],
-    DEFAULT_TAB_FROM_PARAMS,
+    rankingTabs,
+    defaultRankingTab,
   );
   const [role, setRole] = useUrlState(
     "role",

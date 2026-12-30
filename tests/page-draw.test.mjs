@@ -2,46 +2,12 @@
 // its code is there. React keeps a skeleton it has shown for 300 ms, and the page waited behind it.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { compile, React, root } from "./support/render-component.mjs";
+import { setTimeout as wait } from "node:timers/promises";
+import { drawn, slowList } from "./support/react-draw.mjs";
+import { compile, React } from "./support/render-component.mjs";
 
-process.env.NODE_ENV = "development";
-const { createRoot } = createRequire(`${root}/dashboard/package.json`)("react-dom/client");
 const h = React.createElement;
 const { default: PageDraw, usePageThere, usePageWait } = await compile("components/PageDraw.jsx", {});
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** The little of a browser that React needs to draw. */
-function browser() {
-  const deaf = { addEventListener() {}, removeEventListener() {} };
-  const doc = { ...deaf, nodeType: 9, activeElement: null };
-  const element = (name) => ({
-    ...deaf, nodeType: 1, nodeName: name, tagName: name, ownerDocument: doc, namespaceURI: "http://www.w3.org/1999/xhtml",
-    style: { setProperty() {} }, setAttribute() {}, removeAttribute() {}, appendChild() {}, insertBefore() {}, removeChild() {},
-    getRootNode: () => doc,
-  });
-  doc.createElement = element;
-  doc.createTextNode = () => ({ ...element("#text"), nodeType: 3 });
-  doc.documentElement = element("HTML");
-  doc.body = element("BODY");
-  const view = { ...deaf, document: doc, HTMLIFrameElement: class {}, location: new URL("https://site.test/") };
-  doc.defaultView = view;
-  Object.assign(globalThis, { window: view, document: doc });
-  return element("DIV");
-}
-
-/** Draws `element` in that browser, taken down after the test. */
-function drawn(t, element) {
-  const kept = ["window", "document"].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
-  const errors = [], page = createRoot(browser(), { onUncaughtError: (error) => errors.push(error) });
-  t.after(async () => {
-    page.unmount();
-    await wait(20);
-    for (const [name, own] of kept) own ? Object.defineProperty(globalThis, name, own) : delete globalThis[name];
-  });
-  page.render(element);
-  return { errors, page };
-}
 
 /** The router: the page of `route` behind the skeleton, its code there after `ms`. `at`: when each thing came on screen. */
 function site(at, start = performance.now()) {
@@ -50,7 +16,10 @@ function site(at, start = performance.now()) {
     if (!pages.has(name))
       pages.set(name, React.lazy(() => wait(ms).then(() => ({ default: () => {
         if (name !== "bare") usePageThere();
-        React.useEffect(() => { (at[name] ||= []).push(now()); }, []);
+        React.useEffect(() => {
+          (at[name] ||= []).push(now());
+          at.mounted.resolve(name);
+        }, []);
         return h(Body);
       } }))));
     return pages.get(name);
@@ -59,41 +28,21 @@ function site(at, start = performance.now()) {
   const Router = ({ route: [name, ms, Body] }) => { at.tries++; return h(React.Suspense, { key: name, fallback: h(Loading) }, h(pageOf(name, ms, Body))); };
   return (...route) => h(PageDraw, null, h(Router, { route }));
 }
-const seen = () => ({ skeletons: [], tries: 0 });
+const seen = () => ({ skeletons: [], tries: 0, mounted: Promise.withResolvers() });
 
-test("PD-1: a page whose code comes 100 ms after its skeleton is drawn then, once", async (t) => {
-  const at = seen();
-  drawn(t, site(at)("a", 100));
-  await wait(450);
-  assert.equal(at.a.length, 1);
-  assert.ok(at.a[0] < 220, `drawn after ${Math.round(at.a[0])} ms`);
-  assert.equal(at.tries, 2, "the skeleton, then the page: the router is asked once");
-});
-
-test("PD-2: a page that takes longer than 300 ms is not asked for: drawn by React, as before", async (t) => {
+test("PD-2: a page that takes longer than 300 ms is not asked for: drawn by React, as before", { timeout: 5000 }, async (t) => {
   const at = seen();
   drawn(t, site(at)("a", 400));
-  await wait(550);
+  assert.equal(await at.mounted.promise, "a");
   assert.equal(at.a.length, 1);
   assert.equal(at.tries, 1);
   assert.equal(at.skeletons.length, 1);
 });
 
-const busy = (ms) => { for (const end = performance.now() + ms; performance.now() < end; ); };
-
-test("PD-3: a page long to draw leaves room for a tap, and is begun again once at most", async (t) => {
-  const at = seen();
-  let rows = 0;
-  const Row = () => (rows++, busy(6), h("b"));
-  const Long = () => h("p", null, Array.from({ length: 30 }, (_, i) => h(Row, { key: i })));
-  drawn(t, site(at)("a", 60, Long));
-  let last = performance.now(), longest = 0;
-  while (!at.a) {
-    await new Promise((turn) => setImmediate(turn));
-    longest = Math.max(longest, performance.now() - last);
-    last = performance.now();
-  }
-  assert.ok(longest < 90, `nothing else ran for ${Math.round(longest)} ms of the 180 it takes`);
+test("PD-3: a page long to draw leaves room for a tap, and is begun again once at most", { timeout: 5000 }, async (t) => {
+  const { Long, check } = slowList(t);
+  drawn(t, site(seen())("a", 60, Long));
+  const rows = await check();
   assert.ok(rows <= 40, `${rows} rows drawn for the 30 of the page`);
 });
 
@@ -109,16 +58,18 @@ test("PD-4: another page opened during the skeleton: that one is drawn, once, an
   assert.deepEqual(errors, []);
 });
 
-test("PD-5: an open page, its state and its effects are left alone", async (t) => {
+test("PD-1, PD-5: an early page is drawn once and keeps its state and effects", async (t) => {
   const at = seen(), to = site(at);
   let draws = 0;
-  const { page } = drawn(t, to("a", 60, () => { draws++; return h("p"); }));
-  await wait(200);
+  const { page } = drawn(t, to("a", 100, () => { draws++; return h("p"); }));
+  await wait(250);
   assert.equal(at.a.length, 1);
+  assert.ok(at.a[0] < 220, "drawn after " + Math.round(at.a[0]) + " ms");
+  assert.equal(at.tries, 2, "the skeleton, then the page");
   const before = draws;
   await wait(200);
   assert.equal(draws, before);
-  page.render(to("a", 60));
+  page.render(to("a", 100));
   await wait(60);
   assert.equal(at.a.length, 1);
 });
@@ -166,18 +117,18 @@ test("PD-9: the skeleton left before its page came: nothing goes on", async (t) 
   assert.deepEqual(errors, []);
 });
 
-test("PD-10: a page that still misses something once it is prepared is asked for once, then left to React", async (t) => {
+test("PD-10: a page that still misses something once it is prepared is asked for once, then left to React", { timeout: 5000 }, async (t) => {
   const at = seen(), Late = React.lazy(() => wait(200).then(() => ({ default: () => h("b") })));
   drawn(t, site(at)("a", 60, () => h(Late)));
-  await wait(700);
+  assert.equal(await at.mounted.promise, "a");
   assert.equal(at.a.length, 1);
   assert.equal(at.tries, 2);
 });
 
-test("PD-11: a page without the frame that says it (terms, sign-in) is drawn by React, as before", async (t) => {
+test("PD-11: a page without the frame that says it (terms, sign-in) is drawn by React, as before", { timeout: 5000 }, async (t) => {
   const at = seen();
   drawn(t, site(at)("bare", 60));
-  await wait(500);
+  assert.equal(await at.mounted.promise, "bare");
   assert.equal(at.bare.length, 1);
   assert.equal(at.tries, 1);
 });

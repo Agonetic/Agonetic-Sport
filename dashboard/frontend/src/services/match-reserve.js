@@ -8,6 +8,7 @@
  *   answering in 5 s, against 0.4 to 0.7 before any place was held. PLACE_HOLD_MS is only there for a read
  *   that never ends or is never asked, so that it cannot leave an empty place for ever. */
 import { useEffect, useState } from "react";
+import { forecastKey, winProbabilityKey } from "./match-page-reads.js";
 
 /** How long a wait lasts for reads that have not answered. */
 export const HOLD_MS = 4000;
@@ -18,9 +19,8 @@ export const PLACE_HOLD_MS = 30000;
 /* The shared reads' keys, as their own hooks name them (services/forecasts.js): those
  * hooks give a value or nothing, not whether the read has answered (tests/match-layout-reserve.test.mjs keeps
  * the names in step). */
-export const forecastKey = (matchId) => `match-forecast:${matchId || "none"}`;
-export const winProbabilityKey = (matchId) =>
-  `match-win-probability:${matchId || "none"}`;
+
+export { forecastKey, winProbabilityKey };
 
 /** Whether any of these reads (useResource's states) has neither a value nor an error yet. */
 export const anyPending = (...states) =>

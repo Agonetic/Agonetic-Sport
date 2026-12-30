@@ -1,0 +1,224 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Vega spend guard: the cut-off a budget cannot be (its figures come hours late). Once a minute a function
+  reads what the live broadcast and the read API's distribution served, and closes the one that passes its
+  limit: the broadcast stops (the site then reads the live state every 30 s), or the web ACL answers 429 to
+  everyone but the site's server; without a web ACL on the distribution (SSM /vega/v2/waf-deploy off), the
+  distribution itself is disabled, for the site's server too. It opens again by itself. Deployed once by the account owner
+  (infra/aws/README.md, "Spend guard"), never by deploy.sh: no role of the workflow may change it.
+Parameters:
+  EventsApiId: {Type: String, AllowedPattern: '[a-z0-9]{20,40}', Description: 'Id of the AppSync Events API vega-v2-live (live.yaml)'}
+  DistributionId: {Type: String, AllowedPattern: '[A-Z0-9]{10,20}', Description: 'Id of the read API distribution (api.yaml)'}
+  Mode:
+    Type: String
+    Default: cut
+    AllowedValues: [cut, watch]
+    Description: 'cut: close what passes its limit. watch: only log the figures (a dry run); what is closed stays closed.'
+  Scale:
+    Type: Number
+    Default: 1
+    MinValue: 0.1
+    MaxValue: 20
+    Description: Multiplies every limit, for a day when many people are expected.
+Resources:
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: /aws/lambda/vega-v2-guard, RetentionInDays: 30, Tags: [{Key: project, Value: vega-v2}]}
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: 'sts:AssumeRole'}]
+      Tags: [{Key: project, Value: vega-v2}]
+      Policies:
+        - PolicyName: ReadTheFiguresAndCut
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - {Effect: Allow, Action: ['logs:CreateLogStream', 'logs:PutLogEvents'], Resource: !GetAtt Logs.Arn}
+              # Neither takes a resource in IAM.
+              - {Effect: Allow, Action: ['cloudwatch:GetMetricStatistics', 'wafv2:ListWebACLs'], Resource: '*'}
+              - Effect: Allow
+                Action: ['wafv2:GetWebACL', 'wafv2:UpdateWebACL']
+                Resource: !Sub 'arn:${AWS::Partition}:wafv2:us-east-1:${AWS::AccountId}:global/webacl/vega-v2-api/*'
+              # The way without a web ACL: the distribution's Enabled.
+              - Effect: Allow
+                Action: ['cloudfront:GetDistributionConfig', 'cloudfront:UpdateDistribution']
+                Resource: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${DistributionId}'
+              - Effect: Allow
+                Action: ['appsync:GetApi', 'appsync:UpdateApi', 'appsync:GetChannelNamespace', 'appsync:UpdateChannelNamespace']
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:appsync:${AWS::Region}:${AWS::AccountId}:apis/${EventsApiId}'
+                  - !Sub 'arn:${AWS::Partition}:appsync:${AWS::Region}:${AWS::AccountId}:apis/${EventsApiId}/channelNamespace/live'
+              - {Effect: Allow, Action: 'sns:Publish', Resource: !ImportValue vega-v2-alerts-topic}
+  Guard:
+    Type: AWS::Lambda::Function
+    DependsOn: Logs
+    Properties:
+      FunctionName: vega-v2-guard
+      Description: Closes the live broadcast or the read API while their traffic would run up the bill
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      MemorySize: 256
+      Timeout: 50
+      ReservedConcurrentExecutions: 1
+      Role: !GetAtt Role.Arn
+      Environment:
+        Variables:
+          EVENTS_API: !Ref EventsApiId
+          DISTRIBUTION: !Ref DistributionId
+          MODE: !Ref Mode
+          SCALE: !Ref Scale
+          TOPIC: !ImportValue vega-v2-alerts-topic
+      # Stateless: what is closed follows from the last 24 hours' figures alone, so a missed run, a deploy
+      # that reopens a door or a second run changes nothing for longer than a minute.
+      Code:
+        ZipFile: |
+          import json, os, time
+          import boto3
+
+          E, EAST = os.environ, 'us-east-1'
+          IAM, KEY = {'authType': 'AWS_IAM'}, {'authType': 'API_KEY'}
+          ON, OFF = 'const BROADCAST = true;', 'const BROADCAST = false;'
+          LIVE = ('AWS/AppSync', None, {'EventAPIId': E['EVENTS_API']})
+          CDN = ('AWS/CloudFront', EAST, {'DistributionId': E['DISTRIBUTION'], 'Region': 'Global'})
+          # metric: the most in 5 minutes, the most in 24 hours. About $20 a day for the live, $90 for the API.
+          LIMITS = {
+              'live': (LIVE, {'OutboundMessages': (1e6, 20e6), 'SubscribeSuccess': (3e5, 5e6), 'ConnectSuccess': (3e5, 5e6)}),
+              'api': (CDN, {'BytesDownloaded': (25e9, 1e12), 'Requests': (3e6, 60e6)}),
+          }
+
+          def passed(source, limits, now):
+              (space, region, dims), over, missing = source, [], []
+              for metric, (burst, day) in limits.items():
+                  try:
+                      points = boto3.client('cloudwatch', region_name=region).get_metric_statistics(
+                          Namespace=space, MetricName=metric, Dimensions=[{'Name': k, 'Value': v} for k, v in dims.items()],
+                          StartTime=now - 86400, EndTime=now, Period=300, Statistics=['Sum'])['Datapoints']
+                      total = sum(p['Sum'] for p in points)
+                      peak = max([p['Sum'] for p in points if p['Timestamp'].timestamp() > now - 3600], default=0)
+                  except Exception as error:
+                      print(json.dumps({'metric': metric, 'error': type(error).__name__}))
+                      missing.append(metric)
+                      continue
+                  print(json.dumps({'metric': metric, 'peak_5min_last_hour': peak, 'last_24h': total}))
+                  scale = float(E['SCALE'])
+                  if peak >= burst * scale or total >= day * scale:
+                      over.append(f'{metric}: {peak:,.0f} in 5 minutes, {total:,.0f} in 24 hours')
+              return over, missing
+
+          def live(shut):
+              c, api = boto3.client('appsync'), E['EVENTS_API']
+              name = c.get_channel_namespace(apiId=api, name='live')['channelNamespace']
+              code, modes = name['codeHandlers'], [IAM if shut else KEY]
+              if ON not in code and OFF not in code:
+                  raise RuntimeError('no BROADCAST line in the live namespace')
+              want = code.replace(ON, OFF) if shut else code.replace(OFF, ON)
+              conf = c.get_api(apiId=api)['api']
+              doors, changed = [IAM] if shut else [KEY, IAM], False
+              if want != code or name['subscribeAuthModes'] != modes:
+                  c.update_channel_namespace(apiId=api, name='live', codeHandlers=want,
+                                             subscribeAuthModes=modes, publishAuthModes=name['publishAuthModes'])
+                  changed = True
+              if conf['eventConfig']['connectionAuthModes'] != doors:
+                  c.update_api(apiId=api, name=conf['name'], eventConfig={**conf['eventConfig'], 'connectionAuthModes': doors})
+                  changed = True
+              return changed
+
+          KEPT = ('DefaultAction', 'Description', 'Rules', 'VisibilityConfig', 'DataProtectionConfig', 'CustomResponseBodies',
+                  'CaptchaConfig', 'ChallengeConfig', 'TokenDomains', 'AssociationConfig', 'OnSourceDDoSProtectionConfig')
+          BLOCK = {'Block': {'CustomResponse': {'ResponseCode': 429, 'CustomResponseBodyKey': 'rate-limited', 'ResponseHeaders': [
+              {'Name': 'Retry-After', 'Value': '300'}, {'Name': 'Cache-Control', 'Value': 'no-store'},
+              {'Name': 'Access-Control-Allow-Origin', 'Value': '*'}, {'Name': 'Access-Control-Expose-Headers', 'Value': 'Retry-After'}]}}}
+
+          MARK = ' [closed by vega-v2-guard]'
+
+          def rewrite(c, got):
+              c.update_distribution(Id=E['DISTRIBUTION'], IfMatch=got['ETag'], DistributionConfig=got['DistributionConfig'])
+
+          def api(shut):
+              # The web ACL's rule where one is attached (seconds, and the site's server still reads); else the
+              # distribution's Enabled (minutes, and nobody reads). The mark tells the guard's own closing from
+              # one made by hand, which it never undoes.
+              c = boto3.client('cloudfront')
+              got = c.get_distribution_config(Id=E['DISTRIBUTION'])
+              conf = got['DistributionConfig']
+              acl, name = conf.get('WebACLId'), conf['Comment'].removesuffix(MARK)
+              down, ours = shut and not acl, conf['Comment'] != name
+              changed = conf['Enabled'] if down else ours
+              if changed:
+                  conf.update(Enabled=not down, Comment=name + MARK if down else name)
+                  rewrite(c, got)
+              return (firewall(shut) if acl else False) or changed
+
+          def firewall(shut):
+              c = boto3.client('wafv2', region_name=EAST)
+              acl = next(a for a in c.list_web_acls(Scope='CLOUDFRONT')['WebACLs'] if a['Name'] == 'vega-v2-api')
+              ref = {'Name': acl['Name'], 'Scope': 'CLOUDFRONT', 'Id': acl['Id']}
+              got = c.get_web_acl(**ref)
+              rule = next(r for r in got['WebACL']['Rules'] if r['Name'] == 'vega-v2-shutoff')
+              if ('Block' in rule['Action']) == shut:
+                  return False
+              rule['Action'] = BLOCK if shut else {'Count': {}}
+              c.update_web_acl(**ref, LockToken=got['LockToken'], **{k: got['WebACL'][k] for k in KEPT if k in got['WebACL']})
+              return True
+
+          def handler(event, context):
+              if event.get('rehearse'):  # by hand, once installed: may this role write the distribution? Nothing changes.
+                  c = boto3.client('cloudfront')
+                  return rewrite(c, c.get_distribution_config(Id=E['DISTRIBUTION']))
+              now, failed = int(time.time()), []
+              for name, turn in (('live', live), ('api', api)):
+                  try:
+                      over, missing = passed(*LIMITS[name], now)
+                      # One known excess is sufficient. Reopening requires a complete read.
+                      if E['MODE'] == 'cut' and (over or not missing) and turn(bool(over)):
+                          what = 'closed' if over else 'open again'
+                          print(json.dumps({'guard': name, 'state': what, 'over': over}))
+                          boto3.client('sns').publish(TopicArn=E['TOPIC'], Subject=f'Agonetic spend guard: {name} {what}',
+                                                      Message='\n'.join(over) or 'The traffic is back under the limits.')
+                      if missing:
+                          failed.append(name)
+                  except Exception as error:
+                      print(json.dumps({'guard': name, 'error': repr(error)}))
+                      failed.append(name)
+              if failed:
+                  raise RuntimeError('guard failed: ' + ', '.join(failed))
+      LoggingConfig: {LogFormat: JSON, ApplicationLogLevel: INFO, SystemLogLevel: WARN}
+      Tags: [{Key: project, Value: vega-v2}]
+  NoRetry:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties: {FunctionName: !Ref Guard, Qualifier: $LATEST, MaximumRetryAttempts: 0}
+  EveryMinute:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: vega-v2-guard
+      ScheduleExpression: rate(1 minute)
+      Targets: [{Id: guard, Arn: !GetAtt Guard.Arn}]
+  Start:
+    Type: AWS::Lambda::Permission
+    Properties: {FunctionName: !Ref Guard, Action: 'lambda:InvokeFunction', Principal: events.amazonaws.com, SourceArn: !GetAtt EveryMinute.Arn}
+  # Fewer than 5 good runs in 15 minutes, or none at all: nothing would cut the spending.
+  GuardDownAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: vega-v2-guard-down
+      AlarmDescription: The spend guard no longer runs or fails (log group /aws/lambda/vega-v2-guard); nothing would cut the AWS spending.
+      Metrics:
+        - {Id: good, Expression: 'FILL(runs, 0) - FILL(errors, 0)', Label: Runs that succeeded}
+        - Id: runs
+          ReturnData: false
+          MetricStat: {Metric: {Namespace: AWS/Lambda, MetricName: Invocations, Dimensions: [{Name: FunctionName, Value: vega-v2-guard}]}, Period: 900, Stat: Sum}
+        - Id: errors
+          ReturnData: false
+          MetricStat: {Metric: {Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{Name: FunctionName, Value: vega-v2-guard}]}, Period: 900, Stat: Sum}
+      ComparisonOperator: LessThanThreshold
+      Threshold: 5
+      EvaluationPeriods: 1
+      TreatMissingData: breaching
+      AlarmActions: [!ImportValue vega-v2-alerts-topic]
+      OKActions: [!ImportValue vega-v2-alerts-topic]
+Outputs:
+  Function: {Value: !Ref Guard}

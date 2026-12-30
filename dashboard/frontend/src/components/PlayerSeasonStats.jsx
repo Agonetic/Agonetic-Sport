@@ -364,7 +364,10 @@ export default function PlayerSeasonStats({ id, season }) {
         cachedSeason: (value) => currentPlayerSeason(f, id, value),
       }),
     seasonReady,
-    { publication: compactGeneration(f.manifest) },
+    {
+      publication: compactGeneration(f.manifest),
+      subject: ["player-history", id, season],
+    },
   );
   const groups = useMemo(
     () =>
@@ -438,7 +441,17 @@ function PerformanceRows({
         signal,
       }),
     fixtureEnabled,
-    { publication: compactGeneration(f.manifest) },
+    {
+      publication: compactGeneration(f.manifest),
+      subject: [
+        "player-history",
+        id,
+        season,
+        competition,
+        "team-fixtures",
+        f.client?.id,
+      ],
+    },
   );
   const detail = useMemo(
     () =>
@@ -489,17 +502,18 @@ function PerformanceRows({
     nativeMatches.length &&
     (!fixtureEnabled || !fixtures.loading),
   );
+  const fixtureIds = nativeMatches.map(({ id }) => id).sort();
   const discipline = usePlayerSheets(
     playerHistoryKey(f.manifest, id, season, competition) +
       ":cards:" +
-      nativeMatches
-        .map(({ id }) => id)
-        .sort()
-        .join(","),
+      fixtureIds.join(","),
     ({ signal }) =>
       loadDisciplineByMatch(f.client, nativeMatches, id, { signal }),
     disciplineEnabled,
-    { publication: compactGeneration(f.manifest) },
+    {
+      publication: compactGeneration(f.manifest),
+      subject: ["player-history", id, season, competition, "cards", fixtureIds],
+    },
   );
   return (
     <>
@@ -592,7 +606,10 @@ export function PlayerPerformanceStats({ id, children }) {
       return { index, seasons: playerHistorySeasons(index, id) };
     },
     Boolean(f.manifest && id),
-    { publication: compactGeneration(f.manifest) },
+    {
+      publication: compactGeneration(f.manifest),
+      subject: ["player-history", id, "routes"],
+    },
   );
   const competition = params.get("performanceCompetition") || "all";
   const nationsLeagueLabel = td("nation.comp.nationsLeague");
@@ -664,7 +681,10 @@ export function PlayerPerformanceStats({ id, children }) {
           ),
       }),
     Boolean(validCompetition && season && (season !== "all" || routing.value)),
-    { publication: compactGeneration(f.manifest) },
+    {
+      publication: compactGeneration(f.manifest),
+      subject: ["player-history", id, season, competition],
+    },
   );
   const selectSeason = (value) => {
     const url = new URL(window.location.href);

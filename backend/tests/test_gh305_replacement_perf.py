@@ -85,6 +85,58 @@ class ReplacementPerformanceMigrationTest(unittest.TestCase):
             cls.db.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
         cls.db.close()
 
+    def test_dispute_on_previous_owner_follows_only_the_current_key(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.teams(id, name) VALUES (7101, 'Current Club')")
+            x("""INSERT INTO core.player_contracts(player_id,team_id,start_date,end_date,source,as_of)
+                 VALUES (1,7101,current_date-300,current_date+300,'transfermarkt',current_date)""")
+            x("UPDATE core.players SET merged_into=1 WHERE id=4001")
+            x("UPDATE ops.provider_links SET entity_id=4001 WHERE provider_key='100001'")
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                 VALUES ('player','transfermarkt','901100',2,false)""")
+            x("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at,quarantine_reason)
+                 VALUES ('player','transfermarkt','901100',4002,'exact',now(),'conflict')""")
+            before = x("""SELECT xmin::text,* FROM core.player_market_values
+                          WHERE player_id IN (1,2) ORDER BY player_id,valued_at""").fetchall()
+            self.assertEqual(len(before), 8)
+            def profile():
+                return x("""SELECT contract_until IS NOT NULL, market_value_eur IS NOT NULL FROM api.player_profiles
+                            WHERE player_id=1""").fetchone()
+            self.assertEqual(profile(), (True, True))
+            x("UPDATE ops.provider_links SET quarantined_at=now(),quarantine_reason='conflict' WHERE provider_key='100001'")
+            x("SET LOCAL ROLE vega_read")
+            with self.subTest("same rule as contract"):
+                self.assertEqual(profile(), (False, False))
+            for table, field, extra, expected in [
+                    ("player_market_values", "player_id", "", [2] * 4),
+                    ("player_replacement_facts", "player_key", "AND season_id=2026", [2]),
+                    ("player_replacement_values", "player_key", "AND season_id=2026", [2])]:
+                with self.subTest(table=table):
+                    query = f"SELECT {field} FROM api.{table} WHERE {field} IN (1,2,250) AND value_eur IS NOT NULL {extra}"
+                    self.assertEqual([r[0] for r in x(query)], expected)
+            x("RESET ROLE")
+            x("UPDATE ops.provider_links SET quarantined_at=NULL,quarantine_reason=NULL WHERE provider_key='100001'")
+            self.assertEqual(profile(), (True, True))
+            self.assertEqual(x("""SELECT xmin::text,* FROM core.player_market_values
+                                  WHERE player_id IN (1,2) ORDER BY player_id,valued_at""").fetchall(), before)
+
+    def test_undisputed_values_except_all_and_bounded_read_plan(self):
+        x = self.db.execute
+        for scope in ("", "AND v.player_id=2"):
+            expected = """SELECT v.player_id,v.valued_at,v.value_eur::float8,v.absent_since
+                          FROM core.player_market_values v WHERE v.source='transfermarkt' AND v.value_eur>=0
+                          AND NOT EXISTS (SELECT 1 FROM ops.provider_links l WHERE l.entity_type='player'
+                            AND l.provider='transfermarkt' AND l.entity_id=v.player_id AND l.quarantined_at IS NOT NULL) """ + scope
+            actual = """SELECT v.player_id,v.valued_at,v.value_eur,v.absent_since FROM api.player_market_values v
+                        WHERE true """ + scope
+            self.assertEqual(x(f"({expected} EXCEPT ALL {actual}) UNION ALL ({actual} EXCEPT ALL {expected})").fetchall(), [])
+            plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + actual).fetchone()[0][0]["Plan"]
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            if scope:
+                self.assertLess(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"], 100)
+                self.assertEqual(plan["Actual Rows"], 4)
+
     def test_gh305_f_indexes_views_grants_and_data_version_tracking(self):
         indexes = {
             r[0]

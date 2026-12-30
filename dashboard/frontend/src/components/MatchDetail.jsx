@@ -26,6 +26,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useFootball } from "../hooks/FootballContext.jsx";
 import { useLiveMatchState } from "../hooks/useLiveMatch.js";
+import useEarlyLive from "../hooks/useEarlyLive.js";
 import { useStaticQuery, useStaticTime } from "../hooks/useStaticRender.js";
 import {
   isLiveWindow,
@@ -36,6 +37,7 @@ import {
   peekLiveMatch,
   readLive,
 } from "../services/live-client.js";
+import { expectMatchPage } from "../services/match-page-reads.js";
 import { isFull, loadRemoteMatch } from "../services/remote-match.js";
 import useFinalRead, { FINAL_READS } from "../hooks/useFinalRead.js";
 import {
@@ -48,10 +50,7 @@ import {
   heldFeed,
   isSettled,
 } from "../services/match-final.js";
-import {
-  loadMatchHighlights,
-  loadMatchPreview,
-} from "../services/page-code.js";
+import { loadMatchPreview } from "../services/page-code.js";
 import {
   Card,
   Media,
@@ -63,6 +62,7 @@ import {
 } from "./UI.jsx";
 import Icon from "./Icon.jsx";
 import Apart from "./Apart.jsx";
+import IfOld from "./IfOld.jsx";
 import { codeOf, part } from "../services/part-code.js";
 import { normalizeShots } from "./MatchSections.jsx";
 const loadStandings = codeOf(() => import("./MatchStandings.jsx"));
@@ -70,6 +70,7 @@ const loadTable = codeOf(() => import("./MatchTable.jsx"));
 const MatchStandings = part(loadStandings);
 const MatchTable = part(loadTable);
 import MatchShotMap from "./MatchShotMap.jsx";
+import { LockMark, PlanCount } from "./PlanGate.jsx";
 import { StatRow } from "./StatRows.jsx";
 const loadContext = codeOf(() => import("./MatchContext.jsx"));
 const MatchContext = part(loadContext);
@@ -81,7 +82,8 @@ const HeldPreviewStrip = lazy(() =>
     default: m.HeldPreviewStrip,
   })),
 );
-const MatchHighlights = lazy(loadMatchHighlights);
+// With the page's own code: apart, the block that the page's HTML shows went away until its file had come (LD-3).
+import MatchHighlights from "./MatchHighlights.jsx";
 import MatchFlow, { hasXgLine } from "./MatchFlow.jsx";
 import { MatchAbsences } from "./Absences.jsx";
 import { useMatchWinProbability } from "../services/forecasts.js";
@@ -106,12 +108,15 @@ const MatchRewind = lazy(() =>
 );
 const loadAnalyses = codeOf(() => import("./MatchAnalyses.jsx"));
 const MatchAnalyses = part(loadAnalyses);
+const loadBoard = codeOf(() => import("./MatchBoard.jsx"));
+const MatchBoard = part(loadBoard);
 /** The code of the tabs that share a boundary. */
 const TAB_CODE = {
   lineups: loadLineups,
   analyses: loadAnalyses,
+  board: loadBoard,
 };
-const MatchLive = lazy(() => import("./MatchLive.jsx"));
+import LiveView from "./LiveView.jsx";
 const MatchBroadcastStrip = lazy(() =>
   import("./MatchBroadcast.jsx").then((m) => ({
     default: m.MatchBroadcastStrip,
@@ -126,6 +131,7 @@ import {
 import {
   cleanLivePlayerName,
   effectiveLiveMinute,
+  liveFirstKey,
   liveMatchViews,
   liveMinute,
   liveRunning,
@@ -135,6 +141,7 @@ import {
 } from "../services/match-live.js";
 import { unsetTime } from "../services/match-nav.js";
 import useLeagueSeason from "../hooks/useLeagueSeason.js";
+import { useTabStart } from "../hooks/useTabStart.js";
 import {
   LINEUPS_WATCH,
   lineupsBeforeKickoff,
@@ -165,7 +172,7 @@ import {
   matchResourceKey,
 } from "../services/match-resources.js";
 import { seasonLabel } from "../model.js";
-import { parisDay, validDay } from "../services/fixtures.js";
+import { parisDay, validDay, withoutResult } from "../services/fixtures.js";
 import { pagedMatchList } from "../services/season-version.js";
 import { BookmarkButton } from "./ResearchUI.jsx";
 import MatchAlertButton from "./MatchAlertButton.jsx";
@@ -193,6 +200,12 @@ const views = [
   ["analyses", "match.tab.analysis", "target"],
   ["standings", "match.tab.standings", "trophy"],
   ["context", "match.tab.preview", "calendar"],
+];
+/** A finished match also has its Board, beside the summary. */
+const finishedViews = [
+  views[0],
+  ["board", "match.tab.board", "eye"],
+  ...views.slice(1),
 ];
 /** The former tabs' addresses open the tab that holds them now. */
 const FORMER_VIEWS = { shots: "overview", players: "lineups" };
@@ -346,6 +359,8 @@ const liveView = ["live", "match.tab.live", "activity"];
 const upcomingViews = ["context", "lineups", "standings"].map((key) =>
   views.find(([k]) => k === key),
 );
+/** The tabs the visitor's plan may not open. */
+const TAB_FEATURES = { analyses: "matchAnalysis" };
 function MatchViewTabs({ view, onChange, panelId, views }) {
   const { td } = useI18n();
   const refs = useRef([]);
@@ -384,6 +399,11 @@ function MatchViewTabs({ view, onChange, panelId, views }) {
       window.removeEventListener("resize", reveal);
     };
   }, [view, views]);
+  const startAt = useTabStart(stripRef, panelId, view);
+  const choose = (key) => {
+    startAt(key);
+    onChange(key);
+  };
   return (
     <div
       ref={stripRef}
@@ -404,7 +424,7 @@ function MatchViewTabs({ view, onChange, panelId, views }) {
             refs.current[i] = node;
           }}
           key={key}
-          onClick={() => onChange(key)}
+          onClick={() => choose(key)}
           onKeyDown={(e) => {
             let next;
             if (e.key === "ArrowRight") next = (i + 1) % views.length;
@@ -414,13 +434,14 @@ function MatchViewTabs({ view, onChange, panelId, views }) {
             if (e.key === "End") next = views.length - 1;
             if (next !== undefined) {
               e.preventDefault();
-              onChange(views[next][0]);
+              choose(views[next][0]);
               refs.current[next]?.focus();
             }
           }}
         >
           <Icon name={icon} />
           {td(labelKey)}
+          {TAB_FEATURES[key] && <LockMark feature={TAB_FEATURES[key]} />}
         </button>
       ))}
     </div>
@@ -624,6 +645,8 @@ export default function MatchDetail({ match: initialMatch }) {
       : null;
   // What the base has of the match; what is drawn (`match`, below) keeps the feed's blocks until it has the details.
   const core = refreshed || initialMatch;
+  // Before its parts read: they take theirs from the page's one answer.
+  expectMatchPage(f.manifest, core);
   const detailPending = core.summaryState === "pending";
   const lastTerminalLiveRef = useRef({ id: "", data: null });
   const askedView = search.get("view");
@@ -868,6 +891,8 @@ export default function MatchDetail({ match: initialMatch }) {
       now >= kickoffMs) ||
     (!live && fallbackSettling),
   );
+  // Until the feed answers, what the page's HTML was drawn with, unless it is too old (server/live-match.js).
+  const early = useEarlyLive(core.id, liveProbePending);
   // Keep 60 s clock ticking while liveWindow is open (even when liveOver & core in_play) so the tab
   // always crosses the 4.5 h boundary cleanly instead of polling past cutoff indefinitely (Astra #3 / Fable #8).
   const watchClock =
@@ -905,36 +930,42 @@ export default function MatchDetail({ match: initialMatch }) {
     );
   }, [floorKey, effClock.minute]);
   const liveStarted = live?.status && live.status !== "scheduled";
+  const missingResult = withoutResult(match, now);
   const isOffUnplayed =
     !running &&
     (match.status === "postponed" ||
       match.status === "canceled" ||
-      match.status === "abandoned") &&
+      match.status === "abandoned" ||
+      missingResult) &&
     !Number.isFinite(match.home?.score) &&
     !Number.isFinite(match.away?.score);
   const upcoming = beforeKickoff && !liveStarted;
   const inPlayNoCore = !running && !upcoming && match.status === "in_play";
   const liveTabs = useMemo(
     () =>
-      running || inPlayNoCore
-        ? liveMatchViews(live, match, liveView, views)
+      running || inPlayNoCore || early
+        ? liveMatchViews(live || early, match, liveView, views)
         : null,
-    [running, inPlayNoCore, live, match],
+    [running, inPlayNoCore, live, early, match],
   );
-  const tabs = running
-    ? liveTabs
-    : inPlayNoCore
-      ? liveTabs.slice(1)
-      : upcoming || isOffUnplayed
-        ? upcomingViews
-        : views;
-  const defaultView = running
-    ? "live"
-    : upcoming || isOffUnplayed
-      ? "context"
+  const tabs =
+    running || early
+      ? liveTabs
       : inPlayNoCore
-        ? "lineups"
-        : "overview";
+        ? liveTabs.slice(1)
+        : upcoming || isOffUnplayed
+          ? upcomingViews
+          : match.status === "finished"
+            ? finishedViews
+            : views;
+  const defaultView =
+    running || early
+      ? "live"
+      : upcoming || isOffUnplayed
+        ? "context"
+        : inPlayNoCore
+          ? "lineups"
+          : "overview";
   const view = tabs.some(([key]) => key === requestedView)
     ? requestedView
     : defaultView;
@@ -979,7 +1010,7 @@ export default function MatchDetail({ match: initialMatch }) {
         live.score?.away != null
       ? live.score
       : null;
-  const liveEvents = liveScore ? liveTimeline(live) : [];
+  const liveEvents = liveScore || early ? liveTimeline(early || live) : [];
   const liveStats =
     live && live.status !== "scheduled" ? liveTeamStats(live, match) : null;
   const liveState = localizeLiveStatus(
@@ -1035,9 +1066,11 @@ export default function MatchDetail({ match: initialMatch }) {
                   ? coreLiveAbandonedLabel
                   : liveProbePending
                     ? ""
-                    : upcoming
-                      ? t("calendar.upcoming")
-                      : td("match.scoreCollected");
+                    : missingResult
+                      ? t("calendar.withoutResult")
+                      : upcoming
+                        ? t("calendar.upcoming")
+                        : td("match.scoreCollected");
   // The page drawn before the kick-off is kept and given again during the match: it has its places too, `ahead`.
   const earlyScore =
     liveProbePending || (upcoming && Number.isFinite(kickoffMs));
@@ -1078,6 +1111,58 @@ export default function MatchDetail({ match: initialMatch }) {
   // The Résumé without the summary's xG: its « minute par minute » card only comes with the match's
   // probabilities, above the shots and the grades, which wait for it (services/match-reserve.js).
   const winProbability = useResourceState(winProbabilityKey(match.id));
+  // A direct visit may start with a complete summary and a 404 for the timeline.
+  // Recheck only sections already requested, without reopening the feed or
+  // replacing an up-to-date summary. The visit's retry budget survives corrections.
+  useFinalRead(
+    settled && isFull(core) && isLiveWindow({ ...core, status: "in_play" }, now)
+      ? core.id
+      : "",
+    async (signal) => {
+      if (!isLiveWindow({ ...core, status: "in_play" }, Date.now()))
+        return true;
+      const key = `${core.id}:events`;
+      const missing = (entry) =>
+        entry?.error ||
+        (entry?.data?.events?.length === 0 &&
+          (core.home?.score > 0 || core.away?.score > 0));
+      let events = f.client.payloads?.get(key);
+      const retryEvents = missing(events);
+      if (retryEvents) {
+        events = await f.client.ensureEndpoint(core, "events", true, {
+          signal,
+        });
+        if (signal.aborted) return true;
+      }
+      const recovered = retryEvents && events?.data && !missing(events);
+      const curveDue =
+        winProbability.error ||
+        winProbability.value === null ||
+        ["not_started", "in_play"].includes(winProbability.value?.status);
+      if (recovered || curveDue) {
+        const section = matchResourceKey(
+          f.manifest || f.client,
+          "section",
+          core,
+          "events",
+          matchReadSource(f.manifest, f.configured),
+          0,
+        );
+        rereadResources(
+          (k) =>
+            (recovered && k === section) || k === winProbabilityKey(core.id),
+        );
+      }
+      return Boolean(
+        events?.data &&
+        !missing(events) &&
+        !curveDue &&
+        !winProbability.loading,
+      );
+    },
+    () => {},
+    { delay: FINAL_READS.first[0] },
+  );
   const holdOpen = useHoldWindow(match.id);
   const overviewRestHeld = holdsOverviewRest({
     matchId: match.id,
@@ -1474,6 +1559,9 @@ export default function MatchDetail({ match: initialMatch }) {
           ) : (
             liveProbePending && hasBroadcastRow(match) && <BroadcastPlace />
           )}
+          {early && liveEvents.length > 0 && (
+            <IfOld resource={liveFirstKey(match.id)} name="goals" />
+          )}
           <LiveTimeline events={liveEvents} match={match} />
           {view === "live" ? null : liveStats ? (
             <div className="match-kpis" data-live="">
@@ -1519,16 +1607,19 @@ export default function MatchDetail({ match: initialMatch }) {
         aria-labelledby={`${panelId}-${view}`}
       >
         {view === "live" && (
-          <Suspense
-            fallback={<Skeleton data-page-loading="" kind="block" lines={4} />}
-          >
-            <MatchLive
+          <>
+            {early && (
+              <IfOld resource={liveFirstKey(match.id)} name="live">
+                <Skeleton data-page-loading="" kind="block" lines={4} />
+              </IfOld>
+            )}
+            <LiveView
               match={match}
-              live={live}
+              live={live || early}
               now={now}
               minMinute={activeMinFloor}
             />
-          </Suspense>
+          </>
         )}
         {view === "overview" &&
           (liveProbePending ? (
@@ -1552,17 +1643,15 @@ export default function MatchDetail({ match: initialMatch }) {
                     : null
                 }
               />
-              <Suspense fallback={null}>
-                <MatchHighlights match={match}>
-                  {tabs.some(([key]) => key === "analyses") && (
-                    <MatchPaths
-                      match={match}
-                      review={review}
-                      search={search.toString()}
-                    />
-                  )}
-                </MatchHighlights>
-              </Suspense>
+              <MatchHighlights match={match}>
+                {tabs.some(([key]) => key === "analyses") && (
+                  <MatchPaths
+                    match={match}
+                    review={review}
+                    search={search.toString()}
+                  />
+                )}
+              </MatchHighlights>
             </>
           ) : (
             <div className="match-overview-grid">
@@ -1722,6 +1811,14 @@ export default function MatchDetail({ match: initialMatch }) {
                   )}
               </div>
             ))}
+          {view === "board" && (
+            <MatchBoard
+              key={`${match.id}:board`}
+              match={match}
+              review={review}
+              past={past}
+            />
+          )}
           {view === "analyses" && (
             <MatchAnalyses
               past={past}
@@ -1734,6 +1831,7 @@ export default function MatchDetail({ match: initialMatch }) {
           )}
         </Apart>
       </div>
+      <PlanCount features={tabs.map(([key]) => TAB_FEATURES[key])} />
     </div>
   );
 }

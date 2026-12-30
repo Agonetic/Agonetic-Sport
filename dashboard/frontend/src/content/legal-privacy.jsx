@@ -6,7 +6,6 @@
 // Inside a body: <p>, <ul>/<li>, <strong>, <code>, links, <LegalTable>, <LegalField> and <Ref to="id" />, which
 // writes « section N » with the number of that section.
 import Link from "next/link";
-import { CloudCog, Monitor, Trash2, UserRound } from "lucide-react";
 import {
   LegalField,
   LegalPublisher,
@@ -25,7 +24,7 @@ export const privacy = {
   title: "Confidentialité",
   description:
     "Les données qu'Agonetic Sport traite, avec ou sans compte, la connexion avec Google, les prestataires, les cookies, la suppression du compte et vos droits.",
-  updated: "2026-12-25",
+  updated: "2026-12-29",
   intro: (
     <>
       Cette page explique quelles données le site Agonetic Sport (
@@ -43,27 +42,23 @@ export const privacy = {
   // « En bref »: each fact points to the section it sums up.
   facts: [
     {
-      icon: Monitor,
       label: "Sans compte",
       value: "Vos choix restent dans votre navigateur.",
       section: "sans-compte",
     },
     {
-      icon: UserRound,
       label: "Avec un compte",
       value:
         "E-mail et mot de passe chez Neon Auth, préférences et listes chez AWS.",
       section: "avec-un-compte",
     },
     {
-      icon: CloudCog,
       label: "Connexion Google",
       value:
         "Vos données Google servent uniquement à créer votre compte et à vous connecter.",
       section: "google",
     },
     {
-      icon: Trash2,
       label: "Suppression",
       value: "Depuis « Mon compte », avec effet immédiat.",
       section: "supprimer",
@@ -199,6 +194,12 @@ export const privacy = {
                 "AWS",
                 "Jusqu'à la suppression du compte",
               ],
+              [
+                "Avec un compte gratuit : le match choisi pour l'analyse offerte de la semaine et la date de ce choix",
+                "Ouvrir cette analyse, une par semaine",
+                "AWS",
+                "Jusqu'au choix suivant ou à la suppression du compte",
+              ],
             ]}
           />
           <p>
@@ -330,14 +331,16 @@ export const privacy = {
               l'inscription ;
             </li>
             <li>
-              un code à six chiffres si vous avez oublié votre mot de passe.
+              un code à six chiffres, ou un lien, si vous avez oublié votre mot
+              de passe ou voulez le changer.
             </li>
           </ul>
           <p>
-            Ces e-mails sont envoyés par Neon Auth, depuis l'adresse{" "}
-            <code>auth@mail.myneon.app</code>. Avec un abonnement s'ajoutent les
-            e-mails de la <Ref to="abonnement" />. Le site n'envoie ni lettre
-            d'information ni publicité.
+            Ces e-mails sont préparés par Neon Auth et envoyés par le site,
+            depuis une adresse en <code>@agonetic.com</code>, avec le service
+            d'envoi Resend. Avec un abonnement s'ajoutent les e-mails de la{" "}
+            <Ref to="abonnement" />. Le site n'envoie ni lettre d'information ni
+            publicité.
           </p>
         </>
       ),
@@ -359,7 +362,7 @@ export const privacy = {
               ],
               [
                 "Neon (Neon Auth)",
-                "Comptes, sessions, connexion Google, e-mails de code",
+                "Comptes, sessions, connexion Google, création des codes",
                 "États-Unis (Ohio)",
               ],
               [
@@ -375,7 +378,7 @@ export const privacy = {
               ["Google", "Connexion avec Google, si vous la choisissez", "—"],
               [
                 "Resend",
-                "Envoi des e-mails liés à l'abonnement et des accusés de réception des rétractations",
+                "Envoi des codes de connexion, des e-mails liés à l'abonnement et des accusés de réception des rétractations",
                 "États-Unis",
               ],
               [
@@ -429,6 +432,12 @@ export const privacy = {
             </li>
             <li>
               les copies de sauvegarde de notre base AWS, jusqu'à 7 jours ;
+            </li>
+            {/* Neon's history window, a setting of the project: change both together. */}
+            <li>
+              l'historique de la base des comptes chez Neon Auth (votre
+              identité, vos sessions et le lien avec Google), gardé pour pouvoir
+              réparer une erreur, jusqu'à 7 jours ;
             </li>
             <li>
               nos journaux AWS, qui ne contiennent pas l'identifiant du compte,

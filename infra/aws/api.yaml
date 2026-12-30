@@ -287,19 +287,19 @@ Resources:
           'archives.index assets club-facts clubs.europe clubs.europe.matches clubs.europe.summary ' +
           'coach-portrait competitions cup-index cup-snapshot cup-table cups.edition cups.index ' +
           'dashboard.manifest fixtures fixtures.season forecasts.live forecasts.match forecasts.odds forecasts.season ' +
-          'forecasts.signing forecasts.signing-example forecasts.swap health league-history matchdays nations ops.status ops.home-snapshots.0 ops.home-snapshots.1 ops.home-snapshots.2 ops.home-snapshots.3 ops.home-snapshots.4 player-form player-honours ' +
+          'forecasts.signing forecasts.signing-example forecasts.swap health league-history matchdays nations ops.status ops.home-snapshots.0 ops.home-snapshots.1 ops.home-snapshots.2 ops.home-snapshots.3 ops.home-snapshots.4 ops.match-pages.id player-form player-honours ' +
           'player-market-values rankings.associations rankings.award ' +
           'rankings.award.player rankings.breakouts rankings.club rankings.fates ' +
           'rankings.leagues rankings.level rankings.level.history rankings.level.player rankings.match ' +
           'rankings.power rankings.round rankings.rounds ' +
           'read.archive read.club read.clubs read.home read.home-favourites read.home-local ' +
           'read.league read.performance read.player read.players read.presence scouting.routes search ' +
-          'seasons.partition stadium standings status worldcup.matches matches.id matches.id.summary ' +
+          'seasons.partition stadium standings status worldcup.matches matches.id matches.id.page matches.id.summary ' +
           'matches.lineups matches.events matches.id.absences matches.id.preview matches.id.highlights matches.id.lineups.probable matches.id.lineups matches.id.events matches.id.shots ' +
           'matches.id.stats matches.id.players matches.id.players.halves matches.id.players.display ' +
           'matches.id.momentum matches.id.territory matches.id.advanced matches.id.advanced.players matches.id.advanced.network matches.id.advanced.actions ' +
           'matches.id.heatmaps matches.id.h2h players.id players.id.actions players.id.faced ' +
-          'players.id.halves players.id.injuries players.id.partners players.id.physical players.id.return ' +
+          'players.id.halves players.id.injuries players.id.partners players.id.passes players.id.physical players.id.return ' +
           'players.id.similar players.id.style players.id.transfers teams.id teams.id.absences ' +
           'teams.id.age-profile teams.id.depth teams.id.passing teams.id.similar teams.id.squad teams.id.substitutions ' +
           'nations.id nations.lines worldcup.matches.id live.config live.scores live.matches.id '
@@ -375,19 +375,19 @@ Resources:
           'archives.index assets club-facts clubs.europe clubs.europe.matches clubs.europe.summary ' +
           'coach-portrait competitions cup-index cup-snapshot cup-table cups.edition cups.index ' +
           'dashboard.manifest fixtures fixtures.season forecasts.live forecasts.match forecasts.odds forecasts.season ' +
-          'forecasts.signing forecasts.signing-example forecasts.swap health league-history matchdays nations ops.status ops.home-snapshots.0 ops.home-snapshots.1 ops.home-snapshots.2 ops.home-snapshots.3 ops.home-snapshots.4 player-form player-honours ' +
+          'forecasts.signing forecasts.signing-example forecasts.swap health league-history matchdays nations ops.status ops.home-snapshots.0 ops.home-snapshots.1 ops.home-snapshots.2 ops.home-snapshots.3 ops.home-snapshots.4 ops.match-pages.id player-form player-honours ' +
           'player-market-values rankings.associations rankings.award ' +
           'rankings.award.player rankings.breakouts rankings.club rankings.fates ' +
           'rankings.leagues rankings.level rankings.level.history rankings.level.player rankings.match ' +
           'rankings.power rankings.round rankings.rounds ' +
           'read.archive read.club read.clubs read.home read.home-favourites read.home-local ' +
           'read.league read.performance read.player read.players read.presence scouting.routes search ' +
-          'seasons.partition stadium standings status worldcup.matches matches.id matches.id.summary ' +
+          'seasons.partition stadium standings status worldcup.matches matches.id matches.id.page matches.id.summary ' +
           'matches.lineups matches.events matches.id.absences matches.id.preview matches.id.highlights matches.id.lineups.probable matches.id.lineups matches.id.events matches.id.shots ' +
           'matches.id.stats matches.id.players matches.id.players.halves matches.id.players.display ' +
           'matches.id.momentum matches.id.territory matches.id.advanced matches.id.advanced.players matches.id.advanced.network matches.id.advanced.actions ' +
           'matches.id.heatmaps matches.id.h2h players.id players.id.actions players.id.faced ' +
-          'players.id.halves players.id.injuries players.id.partners players.id.physical players.id.return ' +
+          'players.id.halves players.id.injuries players.id.partners players.id.passes players.id.physical players.id.return ' +
           'players.id.similar players.id.style players.id.transfers teams.id teams.id.absences ' +
           'teams.id.age-profile teams.id.depth teams.id.passing teams.id.similar teams.id.squad teams.id.substitutions ' +
           'nations.id nations.lines worldcup.matches.id live.config live.scores live.matches.id '
@@ -439,22 +439,30 @@ Resources:
         // Path, level, and the parameters that make the rule apply; dashboard/shared/plan-access.js holds the grid.
         const RULES = [
           ['api/matches/*/players/halves', 2],
+          ['api/matches/*/preview', 2, ['depth']],
           ['api/players/*/similar', 3, ['limit', 'maxage', 'maxvalue']],
           ['api/matches/*/advanced', 2],
           ['api/players/*/actions', 2],
           ['api/players/*/faced', 2],
           ['api/players/*/halves', 2],
           ['api/players/*/partners', 2],
+          ['api/players/*/passes', 3],
           ['api/players/*/physical', 2],
           ['api/players/*/similar', 2],
           ['api/teams/*/age-profile', 2],
           ['api/teams/*/passing', 2],
           ['api/teams/*/similar', 2],
           ['api/teams/*/substitutions', 2],
+          ['api/forecasts/match', 2, ['depth']],
+          ['api/forecasts/season', 2, ['depth']],
+          ['api/read/club', 2, ['depth']],
+          ['api/read/player', 2, ['depth']],
+          ['api/read/players', 2, ['depth']],
           ['api/forecasts/signing', 3],
           ['api/forecasts/swap', 3]
         ];
         const KEYS = '${PassKeys}';
+        const MATCH = /^m_(?:[A-Za-z0-9]{6}|v[0-9]{7})$/;
         const CORS = {
           'access-control-allow-origin': { value: '*' },
           'access-control-allow-methods': { value: 'GET, HEAD, OPTIONS' },
@@ -497,8 +505,8 @@ Resources:
           for (let i = 0; i < a.length && i < b.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
           return diff === 0;
         }
-        // The level of a pass (backend/account/src/pass.mjs): 0 invalid, -1 expired.
-        function levelOf(token, now) {
+        // The level of a pass (backend/account/src/pass.mjs): 0 invalid, -1 expired; 2 under the match it names.
+        function levelOf(token, now, parts) {
           try {
             const p = token.split('.');
             if (token.length > 1024 || p.length !== 3) return 0;
@@ -510,7 +518,9 @@ Resources:
             const c = JSON.parse(Buffer.from(p[1], 'base64url').toString());
             if (typeof c.sub !== 'string' || !KEY.test(c.sub) || [1, 2, 3, 4].indexOf(c.lvl) < 0 || !Number.isInteger(c.iat) || !Number.isInteger(c.exp)) return 0;
             if (c.exp <= c.iat || c.exp - c.iat > 900 || c.iat > now + 60) return 0;
-            return c.exp <= now ? -1 : c.lvl;
+            if (c.mat !== undefined && !(typeof c.mat === 'string' && MATCH.test(c.mat))) return 0;
+            if (c.exp <= now) return -1;
+            return c.mat && c.lvl < 2 && parts[1] === 'matches' && parts[2] === c.mat.toLowerCase() ? 2 : c.lvl;
           } catch (e) { return 0; }
         }
         function gate(req) {
@@ -522,7 +532,7 @@ Resources:
           const held = req.headers['x-vega-pass'];
           const token = held && !held.multiValue ? held.value : '';
           const known = /^[A-Za-z0-9_.-]+$/.test(token);
-          const level = known ? levelOf(token, Math.floor(Date.now() / 1000)) : 0;
+          const level = known ? levelOf(token, Math.floor(Date.now() / 1000), parts) : 0;
           if (level >= min) return null;
           if (level > 0) return respond(403, 'Forbidden', { code: 'LEVEL_REQUIRED', message: 'Offre insuffisante.', retry: false, minimumLevel: min, level: level });
           return respond(401, 'Unauthorized', { code: !known ? 'PASS_REQUIRED' : level < 0 ? 'PASS_EXPIRED' : 'PASS_INVALID', message: 'Connexion requise.', retry: level < 0, minimumLevel: min });
@@ -559,6 +569,9 @@ Resources:
             # The distribution keeps its connections to the function 60 s (5 s by default):
             # a page's first reads no longer each open a new one.
             CustomOriginConfig: {OriginProtocolPolicy: https-only, OriginSSLProtocols: [TLSv1.2], OriginReadTimeout: 29, OriginKeepaliveTimeout: 60}
+            # One copy for every region, held beside the function: a first read from Europe finds what America has already read,
+            # and goes over connections AWS keeps open. To turn it off: Enabled: false, not the line removed. Test: backend/tests/test_api_origin_shield.py.
+            OriginShield: {Enabled: true, OriginShieldRegion: us-east-2}
           - Id: media
             DomainName: !ImportValue vega-v2-media-domain
             OriginAccessControlId: !GetAtt MediaOAC.Id

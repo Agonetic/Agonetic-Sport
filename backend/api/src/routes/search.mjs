@@ -81,8 +81,14 @@ const searchTag = (version, season, needle) =>
 // so the sort on (step, the order above) is an incremental one and the names of a step are judged only while seven players are still
 // wanted. What a name leaves unmatched is a mask (missing, one bit a term); a mask that no club and no league of the season answer
 // together drops its name at once (answerable). $11 a term as a whole word.
+//
+// "I. Daf": a lone letter is in nearly every name, and the other term only in the name of a club with few players this season, or none.
+// The names were then checked one by one, a hundred thousand of them, for seven who played there. A term that at most FEW_MATCHES
+// matches of the season answer, by a club or a league, gives its players first (few_players), and a name that leaves that term to the
+// season without being one of them is dropped before it is judged. With more matches, seven are found soon enough one by one.
 const SEPARATOR = `[${WORD_SEPARATORS.replace("-", "")}-]`, LETTER = SEPARATOR.replace("[", "[^");
 const inWord = (term) => term.replace(/[\\^$*+?()[\]{}|]/g, "\\$&"), word = (forms) => `(^|${SEPARATOR})(${forms})($|${SEPARATOR})`;
+export const FEW_MATCHES = 400;
 const MAX_TERMS = 8, BITS = Array.from({ length: MAX_TERMS }, (_, i) => i);
 const searchSql = (full) => {
   const judged = full ? "coalesce(f.name,k.search_key)" : "k.search_key";
@@ -106,6 +112,23 @@ WITH alias_hits AS MATERIALIZED (
    FROM (SELECT 0 AS mask UNION SELECT bit_or(bit) FROM term_teams GROUP BY team_id) t
    CROSS JOIN (SELECT 0 AS mask UNION SELECT bit_or(bit) FROM term_leagues GROUP BY competition_season_id) l) c
  JOIN generate_series(0,(1<<cardinality($5::text[]))-1) AS m(mask) ON m.mask & ~c.mask=0
+), term_matches AS MATERIALIZED (
+ SELECT x.n::int-1 AS n,m.match_id,m.team_id FROM unnest($5::text[]) WITH ORDINALITY AS x(pattern,n)
+ CROSS JOIN LATERAL (SELECT m.match_id,t.team_id FROM term_teams t CROSS JOIN LATERAL (
+    SELECT h.match_id FROM api.match_list h WHERE h.season_id=$7::smallint AND h.home_team_id=t.team_id
+    UNION ALL SELECT a.match_id FROM api.match_list a WHERE a.season_id=$7::smallint AND a.away_team_id=t.team_id) m WHERE t.pattern=x.pattern
+   UNION ALL
+   SELECT m.match_id,NULL FROM term_leagues l CROSS JOIN LATERAL (SELECT e.match_id FROM api.match_list e
+     WHERE e.season_id=$7::smallint AND e.competition_season_id=l.competition_season_id OFFSET 0) m WHERE l.pattern=x.pattern
+   LIMIT ${FEW_MATCHES + 1}) m
+ WHERE cardinality($5::text[])>1
+), few_terms AS MATERIALIZED (
+ SELECT coalesce(bit_or(1<<(x.n::int-1)),0) AS mask FROM unnest($5::text[]) WITH ORDINALITY AS x(pattern,n)
+ WHERE (SELECT count(*) FROM term_matches m WHERE m.n=x.n::int-1)<=${FEW_MATCHES}
+), few_players AS MATERIALIZED (
+ SELECT a.player_id,bit_or(1<<m.n) AS mask FROM term_matches m CROSS JOIN LATERAL (SELECT a.player_id FROM api.player_match_keys a
+   WHERE a.season_id=$7::smallint AND a.match_id=m.match_id AND (m.team_id IS NULL OR a.team_id=m.team_id) OFFSET 0) a
+ WHERE (SELECT mask FROM few_terms)>>m.n&1=1 GROUP BY a.player_id
 ), player_candidates AS MATERIALIZED (
  SELECT c.player_id,k.public_id AS id,c.label AS name,k.image_url,least(c.tier,2) AS rank,c.tier,c.missed,c.coverage,c.prefixes FROM (
   SELECT n.player_id,n.label,n.step,n.tier,n.missed,n.coverage,n.prefixes FROM (
@@ -123,12 +146,13 @@ WITH alias_hits AS MATERIALIZED (
      UNION ALL
      SELECT player_id,name,search_key FROM api.player_keys WHERE player_id IN (SELECT player_id FROM alias_hits${full ? " UNION SELECT unnest($14::int[])" : ""})
       AND (search_key LIKE ANY($5::text[])) IS NOT TRUE OFFSET 0) k${full ? " LEFT JOIN unnest($14::int[],$15::text[]) AS f(player_id,name) ON f.player_id=k.player_id" : ""}
+    LEFT JOIN few_players s ON s.player_id=k.player_id
     CROSS JOIN LATERAL (SELECT ${BITS.map((i) => `coalesce((coalesce(${judged},'') NOT LIKE ($5::text[])[${i + 1}])::int*${1 << i},0)`).join("+")} AS missing OFFSET 0) b
     CROSS JOIN LATERAL (SELECT a.missing,bit_count(a.missing::bit(${MAX_TERMS}))::int AS missed,
       bit_count((((1<<cardinality($5::text[]))-1& ~a.missing)-1)::bit(32))::int+1 AS held FROM (SELECT CASE WHEN b.missing<>0 AND k.player_id IN (SELECT player_id FROM alias_hits)
       THEN b.missing & ~(SELECT bit_or(1<<(x.n::int-1)) FROM unnest($5::text[]) WITH ORDINALITY AS x(pattern,n) WHERE (k.player_id,x.pattern) IN (SELECT player_id,pattern FROM alias_hits))
       ELSE b.missing END AS missing OFFSET 0) a OFFSET 0) m
-    WHERE (${full ? `(${guess}) OR ` : ""}m.missing=0 OR m.missing IN (SELECT mask FROM answerable))
+    WHERE (${full ? `(${guess}) OR ` : ""}m.missing=0 OR (m.missing IN (SELECT mask FROM answerable) AND m.missing&(SELECT mask FROM few_terms)& ~coalesce(s.mask,0)=0))
     ORDER BY step OFFSET 0) p
    CROSS JOIN LATERAL (SELECT array_remove(string_to_array(translate(p.judged,$9,$10),' '),'') AS words OFFSET 0) w
    CROSS JOIN LATERAL (

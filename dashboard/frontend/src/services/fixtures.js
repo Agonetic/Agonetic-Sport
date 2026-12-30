@@ -20,6 +20,16 @@ export function zonedDay(value, timeZone) {
   return `${parts.year}-${parts.month}-${parts.day}`;
 }
 export const parisDay = (value) => zonedDay(value, FIXTURE_TIME_ZONE);
+/** Still to come in the base after two whole Paris days: nobody gave its result (« Sans résultat »). */
+export function withoutResult(match, now = Date.now()) {
+  if (
+    match?.status !== "not_started" &&
+    (match?.status || match?.finished !== false)
+  )
+    return false;
+  const { day } = fixtureTime(match);
+  return validDay(day) && day < shiftDay(parisDay(now), -2);
+}
 export function validDay(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value))
     return false;
@@ -46,14 +56,20 @@ function fixtureTime(fixture) {
   let time = fixtureTimes.get(fixture);
   if (!time) {
     // A timestamp without an offset is ambiguous; retain only its known date.
+    const source = fixture.time_utc || fixture.timeUtc;
     const parsed =
-      typeof fixture.time_utc === "string" &&
-      validDay(fixture.time_utc.slice(0, 10)) &&
-      /T.*(?:Z|[+-]\d{2}:\d{2})$/.test(fixture.time_utc)
-        ? Date.parse(fixture.time_utc)
+      typeof source === "string" &&
+      validDay(source.slice(0, 10)) &&
+      /T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(source)
+        ? Date.parse(source)
         : NaN;
     const kickoff = Number.isFinite(parsed) ? parsed : null;
-    const day = kickoff === null ? fixture.date : parisDay(kickoff);
+    const day =
+      kickoff !== null
+        ? parisDay(kickoff)
+        : validDay(fixture.date) || typeof source !== "string"
+          ? fixture.date
+          : source.slice(0, 10);
     time = { kickoff, day };
     fixtureTimes.set(fixture, time);
   }

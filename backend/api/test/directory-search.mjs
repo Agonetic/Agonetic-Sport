@@ -45,7 +45,7 @@ after(() => Promise.all([owner?.end(), reader?.end()]));
 export async function ask(query) {
   const statements = [];
   const read = (sql, values, options) => (statements.push({ sql, values, options }), reader.read(sql, values, options));
-  const response = await createHandler({ read, clock: () => context.now, versions: { strict: true } })(new Request(`https://api.test/api/read/players?season=${S}&${query}`));
+  const response = await createHandler({ read, clock: () => context.now, versions: { strict: true } })(new Request(`https://api.test/api/read/players?depth=full&season=${S}&${query}`));
   const body = await response.json();
   assert.equal(response.status, 200, query + " " + JSON.stringify(body).slice(0, 300));
   return { players: body.data.players, teams: body.data.teams, total: body.pagination.total, statements };
@@ -114,8 +114,12 @@ export const bare = ({ statements: _, ...answer }) => answer;
 export const identity = (players) => players.map((p) => [p.id, p.matches]);
 
 /** The real statement's plan, on an eighth of production's memory: its nodes, and what it wrote to disk. */
-export async function plan(query, memory = "512kB", statement = /facts AS/, before = "") {
-  const { sql, values, options } = (await ask(query)).statements.find((s) => statement.test(s.sql));
+export async function plan(query, memory = "512kB", statement = /facts AS/) {
+  const { statements } = await ask(query);
+  return explain(statements.find((s) => statement.test(s.sql)), memory);
+}
+
+export async function explain({ sql, values, options }, memory, before = "") {
   await owner.query("BEGIN; " + before + "; SET LOCAL ROLE vega_read; SET LOCAL search_path=api; SET LOCAL jit=off; SET LOCAL max_parallel_workers_per_gather=0; SET LOCAL enable_seqscan=off; SET LOCAL work_mem='" + memory + "'");
   try {
     for (const name of options?.plan ?? []) await owner.query(`SET LOCAL ${PLANNER_SETTINGS[name]}`);

@@ -53,6 +53,7 @@ export function seasonBoard({
           ? sum(ahead, (m) => m.xpts)
           : null,
       places: team?.places ?? null,
+      place: team?.place ?? null,
       projectedPoints: finite(team?.projectedPoints)
         ? team.projectedPoints
         : null,
@@ -71,7 +72,7 @@ export function leagueColumns(matches, official, projection) {
   return {
     chart: rows.some((r) => r.xpts != null),
     next: rows.some((r) => r.ahead.length),
-    final: rows.some((r) => r.places),
+    final: rows.some((r) => r.places || r.place),
   };
 }
 

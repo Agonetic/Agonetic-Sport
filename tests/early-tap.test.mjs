@@ -43,8 +43,7 @@ test("ET-2 a part of the page whose code is late: the tap waits for that part, a
     p.pass(1000);
     assert.deepEqual(done, []);
     assert.equal(p.waiting(), 1, "React stops the click, and the tap is kept");
-    come();
-    await new Promise((good) => setTimeout(good, 60));
+    await React.act(async () => come());
     p.pass(2000);
     assert.deepEqual(done, [["Late", 1]]);
     assert.deepEqual(react.errors, []);

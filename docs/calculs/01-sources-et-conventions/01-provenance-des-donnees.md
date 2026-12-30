@@ -1,8 +1,8 @@
 # Provenance des données
 
-Toutes les statistiques de match viennent de **PitchAPI**. Agonetic les lit à trois niveaux : le tir, l'équipe dans un match, le joueur dans un match. Aucune valeur « attendue » (xG, xA, xGOT, buts évités) n'est recalculée : Agonetic n'a pas de modèle de tir.
+Les statistiques de match viennent de **PitchAPI** et, depuis le 29 novembre 2026, d'Opta par [PannaData](04-pannadata-et-modeles-recalculables.md). Agonetic les lit à trois niveaux : le tir, l'équipe dans un match, le joueur dans un match. Les valeurs « attendues » affichées (xG, xA, xGOT, buts évités) sont celles de la source ; le [xG d'Agonetic](../02-metriques-attendues/05-xg-agonetic.md) ne sert que sur la fiche d'un match dont la source n'a pas chiffré tous les tirs.
 
-Code de lecture : build_dashboard_data.py (ancien backend, supprimé le 10 novembre 2026) (`PLAYER_METRICS`, `build_snapshot`). Les mêmes colonnes sont typées en base par relational_metric_ddl.py (ancien backend, supprimé le 10 novembre 2026).
+Code de lecture : [normalize.py](../../../backend/vega/normalize.py) pour PitchAPI, [panna/ingest.py](../../../backend/vega/panna/ingest.py) pour Opta. Le catalogue des mesures gardées est dans [metric_catalog.py](../../../backend/vega/metric_catalog.py).
 
 ## Niveau tir
 
@@ -20,9 +20,9 @@ Chaque tir conserve ses champs source, dont :
 
 ## Niveau équipe dans un match
 
-Les statistiques d'équipe sont celles de la période `All` de `team_stats`. Une valeur du type `"508 (87%)"` est lue par son premier nombre (`first_number`) ; le texte d'origine reste dans `homeRaw` / `awayRaw`.
+Les statistiques d'équipe sont celles de la période `All` de `team_stats`. Une valeur du type `"508 (87%)"` est lue par son premier nombre ; l'API ne rend plus le texte d'origine.
 
-Clés utilisées par les calculs du profil club ([club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L507), objet `STATS`) :
+Clés utilisées par les calculs du profil club ([club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L1289), objet `STATS`) :
 
 | Nom | Clé PitchAPI |
 | --- | --- |
@@ -67,11 +67,11 @@ Agonetic calcule la note du joueur sur 100 à partir de sa contribution dans la 
 | `defensiveActions` | `defensive_actions` |
 | `saves` | `saves` |
 
-D'autres mesures sont conservées sans entrer dans les calculs actuels (`EXTRA_PLAYER_METRICS`) : `xgotFaced` (`expected_goals_on_target_faced`), `xgPlusXa` (`xg_and_xa`), métriques physiques, `fantasyPoints`, etc.
+D'autres mesures sont conservées : `xgotFaced` (`expected_goals_on_target_faced`), métriques physiques, `fantasyPoints`, etc.
 
 Règles de lecture :
-- Une statistique répétée dans plusieurs rubriques du fournisseur est **une seule observation**, jamais additionnée (`flatten_player_stats`).
-- Pour une fraction (passes, longs ballons, centres, duels au sol / aériens, dribbles), le numérateur vient de `value` et les tentatives de `total` (`ATTEMPTED_METRICS`).
+- Une statistique répétée dans plusieurs rubriques du fournisseur est **une seule observation**, jamais additionnée.
+- Pour une fraction (passes, longs ballons, centres, duels au sol / aériens, dribbles), le numérateur vient de `value` et les tentatives de `total`.
 - Le poste n'est pas un champ statistique : il vient de la composition (`position_id`), voir [Postes et groupes](03-postes-et-groupes.md).
 
 ## Transfermarkt : valeurs, transferts, blessures, contrats
@@ -81,10 +81,10 @@ Code : [transfermarkt.py](../../../backend/vega/transfermarkt.py). Un processus 
 **Ce qu’on en garde.** Pour un joueur relié à l’un des nôtres :
 - l’historique de ses valeurs, avec le club de chaque estimation ;
 - ses transferts (date, clubs, montant, prêt ou non) ;
-- ses blessures (dates, jours, matchs manqués) ;
+- ses blessures et ses suspensions (dates, jours, matchs manqués) ;
 - son contrat avec un de nos clubs.
 
-Les blessures sont remplacées en entier à chaque lecture, parce qu’une blessure n’a pas de clé chez Transfermarkt.
+Une blessure ou une suspension est reconnue à son premier jour et à son libellé, et n’est jamais effacée non plus : si Transfermarkt ne la liste plus, elle garde ses faits et la date du premier jour où elle manquait (`absent_since`).
 
 **Les transferts et les contrats ne sont jamais effacés** (migration 139, [modes d’échec §20](../09-audit-2026-11/FAILURE_MODES.md)) :
 - un transfert est mis à jour par sa clé Transfermarkt et garde sa ligne. Un champ donné remplace l’ancien, un champ absent ou vide le laisse. Un transfert libre a un montant de 0 ;
@@ -100,13 +100,13 @@ Les blessures sont remplacées en entier à chaque lecture, parce qu’une bless
   - la même date de naissance et le même nom (complet ou court), chacun le seul de son espèce dans le club ;
   - à défaut, la même date de naissance et un mot du nom en commun, s’ils sont la seule paire de ce jour ;
   - sans date de naissance chez nous (91 % de nos joueurs le 16 novembre 2026) : le même nom exact, le seul des deux côtés dans le club, que Transfermarkt place dans une saison où il a joué pour nous dans ce club (ou l’année d’avant). Quand Transfermarkt donne sa date de naissance, il doit avoir de 15 à 45 ans lors de ses matchs pour nous. C’est la règle du lecteur Wikidata.
-- Transfermarkt ne remplit jamais nos dates de naissance : elles restent celles de nos sources.
+- Transfermarkt ne remplit pas nos dates de naissance, sauf pour un joueur qui portait celle d’un homonyme (depuis le 28 décembre 2026) : il reprend la sienne. Les autres restent celles de nos sources.
 
 **Quarantaine.** Si Transfermarkt donne une autre date de naissance que la nôtre, le lien est mis en doute. Rien de ce joueur n’est alors montré, ni valeur ni contrat, jusqu’à ce qu’une personne regarde. Cela vaut aussi pour un contrat écrit avant le doute, et quand la quarantaine désigne l’ancien joueur d’une clé que nous avons fusionnée.
 
 **Ordre de lecture.** Les joueurs de la saison en cours d’abord, puis les saisons précédentes. Ensuite, chaque élément est relu à son rythme :
-- un joueur de la saison en cours : profil et blessures chaque semaine, valeurs et transferts quand le profil dit qu’ils ont changé, au plus tard tous les mois ;
-- un joueur plus ancien : de tous les 3 mois à une fois par an ;
+- un joueur de la saison en cours : profil, blessures et suspensions chaque semaine (blessures et suspensions chaque jour pour les 18 joueurs les plus utilisés d’un club qui joue dans les sept jours), valeurs et transferts quand le profil dit qu’ils ont changé, au plus tard tous les mois ;
+- un joueur plus ancien : de tous les mois à une fois par an ;
 - l’effectif d’un club : chaque semaine pour la saison en cours, une fois par an pour les saisons passées.
 
 **Refus.** Transfermarkt peut refuser (contrôle anti-robot, 403, 429). Le lecteur fait alors une pause d’une heure, doublée à chaque refus jusqu’à un jour. Après une semaine de refus, ou 8 refus de suite, il s’arrête jusqu’à ce qu’une personne le relance. Il ne contourne jamais un contrôle.
@@ -117,8 +117,8 @@ Les blessures sont remplacées en entier à chaque lecture, parce qu’une bless
 
 ## Voie « Pro » (expérimentale, hors production)
 
-Le lecteur Pro (`STATARENA_PRO_API`) n'est pas utilisé en production (README racine). Ses agrégats (orion_pro_season_aggregates.py (ancien backend, supprimé le 10 novembre 2026)) diffèrent sur deux points :
-- le xG d'équipe d'un match y est **la somme des xG des joueurs** de l'équipe (`match_xg`) ;
-- la note saison y est **pondérée par les minutes** (`provider_rating_weighted`).
+Le lecteur Pro (`STATARENA_PRO_API`) n'était pas utilisé en production et a disparu avec l'ancien backend, le 10 novembre 2026. Ses agrégats différaient sur deux points :
+- le xG d'équipe d'un match y était **la somme des xG des joueurs** de l'équipe (`match_xg`) ;
+- la note saison y était **pondérée par les minutes** (`provider_rating_weighted`).
 
 Le reste de cette documentation décrit la voie de production.

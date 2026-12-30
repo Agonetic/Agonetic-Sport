@@ -99,53 +99,51 @@ after(() => {
   console.error = real.error;
 });
 
-async function png(response) {
+async function png(render) {
   asked = [];
+  const response = await render();
   assert.equal(response.status, 200);
   const bytes = Buffer.from(await response.arrayBuffer());
   assert.equal(bytes.subarray(1, 4).toString(), "PNG");
   return bytes;
 }
 const draw = (text, fontWeight) =>
-  png(new ImageResponse(
+  png(() => new ImageResponse(
     React.createElement("div", { style: { display: "flex", flexWrap: "wrap", fontFamily: "Inter", fontSize: 40, fontWeight } }, text),
     { width: 800, height: 600, fonts },
   ));
 
-test("CF-1 a share image is drawn without a call outside: names with rare letters, Russian", async () => {
-  for (const [kind, id] of [["player", "p_aaaaa1"], ["club", "t_aaaaa1"], ["match", "m_aaaaa1"]])
-    for (const lang of ["fr", "ru"]) {
-      await png(await share.GET(new Request(`https://site.test${address.shareImageUrl(kind, id, "2026/2027", lang)}`)));
-      assert.deepEqual(asked, [], `${kind} ${lang}`);
-    }
-});
-
-test("CF-2 the images of a report too, the tick of the result included", async () => {
-  for (const n of [1, 5])
-    for (const lang of ["fr", "ru"]) {
-      await png(await image.GET(new Request(`https://site.test${reports.reportImageUrl("m_aaaaa1", n, undefined, lang)}`)));
-      assert.deepEqual(asked, [], `${n} ${lang}`);
-    }
-});
-
-test("CF-3 both routes' files hold every letter of the images' texts, in the eight languages", async () => {
+// CF-3. Use exactly the files the route just handed to the real renderer.
+async function checkAlphabet() {
   const letters = new Set(SUPPORTED_LANGUAGES.flatMap((lang) => [...JSON.stringify(cardsServer.cardCopy(lang))]));
   assert.ok(letters.size > 100 && letters.has("я") && letters.has("ã"));
-  for (const route of [
-    () => share.GET(new Request(`https://site.test${address.shareImageUrl("club", "t_aaaaa1", null, "fr")}`)),
-    () => image.GET(new Request("https://site.test/api/rapport/image?id=m_aaaaa1&n=1&lang=fr")),
-  ]) {
-    await png(await route());
-    await draw([...letters].join(""), 400);
-    assert.deepEqual(asked, []);
-  }
-});
+  await draw([...letters].join(""), 400);
+  assert.deepEqual(asked, []);
+}
 
-test("CF-4 a rare letter is drawn, not an empty box, and it is bold in a bold name", async () => {
-  await png(await share.GET(new Request(`https://site.test${address.shareImageUrl("club", "t_aaaaa1", null, "fr")}`)));
+test("CF-1 CF-3 CF-4 share cards draw rare names and bold letters without a call outside", async () => {
+  for (const [kind, id] of [["player", "p_aaaaa1"], ["club", "t_aaaaa1"], ["match", "m_aaaaa1"]])
+    for (const lang of ["fr", "ru"]) {
+      fonts = undefined;
+      await png(() => share.GET(new Request(`https://site.test${address.shareImageUrl(kind, id, "2026/2027", lang)}`)));
+      assert.deepEqual(asked, [], `${kind} ${lang}`);
+      assert.ok(fonts?.length, `${kind} ${lang}`);
+    }
+  await checkAlphabet();
   for (const [letter, other] of [["ć", "đ"], ["Ж", "Щ"]]) {
     const bold = await draw(letter, 700);
     assert.notDeepEqual(bold, await draw(other, 700), `${letter} and ${other}`);
     assert.notDeepEqual(bold, await draw(letter, 400), letter);
   }
+});
+
+test("CF-2 CF-3 report cards draw the result tick and every language without a call outside", async () => {
+  for (const n of [1, 5])
+    for (const lang of ["fr", "ru"]) {
+      fonts = undefined;
+      await png(() => image.GET(new Request(`https://site.test${reports.reportImageUrl("m_aaaaa1", n, undefined, lang)}`)));
+      assert.deepEqual(asked, [], `${n} ${lang}`);
+      assert.ok(fonts?.length, `${n} ${lang}`);
+    }
+  await checkAlphabet();
 });

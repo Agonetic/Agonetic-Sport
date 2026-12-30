@@ -101,6 +101,10 @@ function paramName(name) {
   }
 }
 
+/** A pass that names a match opens what is under it as Plus does. Ids are compared as paths are: lower case. */
+const WEEKLY_LEVEL = 2;
+const opens = (match, path) => Boolean(match) && path.startsWith(`/api/matches/${match.toLowerCase()}/`);
+
 /** The one token of the pass header, or null. */
 function heldToken(headers) {
   const value = headers?.[PASS_HEADER];
@@ -124,7 +128,7 @@ export function decide(request, { rules, keyring, now }) {
   const token = heldToken(headers);
   const pass = token ? verifyPass(token, keyring, now) : null;
   const level = pass?.ok ? pass.level : 0;
-  if (level >= minimum) return { action: "forward", level, minimum };
+  if (level >= minimum || (minimum === WEEKLY_LEVEL && pass?.ok && opens(pass.match, normal))) return { action: "forward", level, minimum };
   if (pass?.ok) return respond(403, { code: "LEVEL_REQUIRED", message: "Offre insuffisante.", retry: false, minimumLevel: minimum, level });
   const expired = pass?.reason === "expired";
   return respond(401, { code: !token ? "PASS_REQUIRED" : expired ? "PASS_EXPIRED" : "PASS_INVALID", message: "Connexion requise.", retry: expired, minimumLevel: minimum });

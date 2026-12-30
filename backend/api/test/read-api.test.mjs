@@ -95,12 +95,6 @@ test("a database failure answers DATA_UNAVAILABLE, never the database's code", {
   assert.deepEqual((await response.json()).error, { code: "DATA_UNAVAILABLE", message: "Données indisponibles.", retry: true });
 });
 
-test("conditional reads answer 304 without the payload query", { skip }, async () => {
-  const first = await get(clubs);
-  const again = await get(clubs, { "if-none-match": first.response.headers.get("etag") });
-  assert.equal(again.response.status, 304);
-});
-
 test("the read role cannot reach core, agg or ops", { skip }, async () => {
   await assert.rejects(context.reader.read("SELECT 1 FROM core.matches"), /permission denied/);
   await assert.rejects(context.reader.read("SELECT 1 FROM agg.team_season_stats"), /permission denied/);

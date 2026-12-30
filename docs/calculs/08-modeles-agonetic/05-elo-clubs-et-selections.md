@@ -13,7 +13,7 @@
   - **Clubs** : toutes les compétitions officielles (PitchAPI, Opta, open-matchday, coupes nationales et continentales UEFA/CONMEBOL/CONCACAF/CAF/AFC, Coupe du Monde des Clubs).
   - **Sélections** : tous les matchs internationaux FIFA A reconnus (**amicaux inclus au poids `0,50`** dans le calcul de l'Elo sélections, tandis que **Score Agonetic v11 et Ballon d'Or v3 restent strictement limités aux compétitions officielles hors amicaux**).
   - **Exclus** : matchs club vs sélection, tournois non-FIFA (`CONIFA`, `Island Games`, etc.), archives pré-ère live, équipes « à déterminer ».
-- **Déduplication inter-sources** : un match entre les mêmes équipes canoniques à `±3` jours est candidat à la déduplication uniquement après vérification de l'orientation domicile/extérieur, du score, de l'édition et du tour/manche (empêche d'avaler un vrai aller-retour ou double confrontation en 72 h).
+- **Déduplication inter-sources** : un match entre les mêmes équipes canoniques à `±3` jours est écarté s'il vient d'une source complémentaire et a la même orientation domicile/extérieur (un vrai aller-retour en 72 h est donc gardé) ; le score, l'édition et le tour ne sont pas comparés (`elo_matches`).
 - **Convention de résultat** : temps réglementaire + prolongations (`home_score` / `away_score` post-ET) ; une séance de **tirs au but compte comme un nul (`0,5`)**. *(Note sur le protocole `v2` : les prolongations ne fournissent jamais de multiplicateur de marge de buts ; prérequis BDD : vérifier que `home_score_90` / `away_score_90` — ou un indicateur de prolongations issu de `core.match_events` — sont bien alimentés sur PitchAPI et Opta, pas uniquement sur `open-cups`.)*
 
 ---
@@ -30,6 +30,8 @@ $$R_A \leftarrow R_A + K\,I_m\,(r_A - E_A), \qquad R_B \leftarrow R_B - K\,I_m\,
 
 ### B. Cinq évolutions candidates `club-elo-v2` *(strictement soumises à validation out-of-sample rolling-origin)*
 
+**En service** : l'évolution 1 (appliquée aussi aux victoires en prolongation, que rien ne distingue encore) et, de l'évolution 3, l'avantage du terrain estimé par championnat et ramené vers `60` par `250` matchs a priori. Les évolutions 2, 4 et 5 ne tournent pas.
+
 > **Garde-fou d'audit (P0)** : tout changement de `club-elo-v2` ou de ses constantes calibrées (`CLUB_MARGIN_LAM = 0.5`, `CLUB_MARGIN_A = -1.7686`, `CLUB_MARGIN_B = 0.6031` ajustés par moindres carrés non linéaires, `POOLED_HOME_PRIOR = 250`) décale l'ensemble des $\Delta_{\text{Elo}}$ historiques ; il impose donc un **bump atomique** `(elo_version, params, α/β, grade_refs)` — assuré en base par la table dédiée `agg.club_elo_runs` (migration `-- vega:online` `226_club_elo_runs.sql`, dont le tuple complet `(version, margin_lam, margin_a, margin_b, pooled_home_prior)` est comparé par `worker.elo_due()` et `power.stale_rankings()`) — et une vérification que la moyenne PL / Top 5 reste à `±5` Elo (ou ré-ancrage de `1780`). *(À plus long terme, le successeur recherche identifié pour remplacer Elo clubs + pronostics de match est le modèle d'état continu `Agonetic-MatchNet v2 / CT-THSSM` validé sur `Agonetic-Research`.)*
 
 1. **Multiplicateur de marge de buts borné ET normalisé à espérance nulle *(P0)*** :
@@ -39,6 +41,7 @@ $$R_A \leftarrow R_A + K\,I_m\,(r_A - E_A), \qquad R_B \leftarrow R_B - K\,I_m\,
      $$G_\lambda(\Delta g) = \big[\log_2\!\big(1 + \min(|\Delta g|,\; 5)\big)\big]^\lambda$$
      *(pour $\lambda = 0.5$ : `1,00 · 1,26 · 1,41 · 1,52 · 1,61`, plafonné à 5 buts d'écart — remplace aussi la formule non plafonnée `(11 + Δg)/8` des sélections qui donnait `3,125` sur un `14–0` !)*
      $$W_m = \begin{cases} 1.0 & \text{si nul, prolongations (120 min) ou tirs au but} \\ \dfrac{G_\lambda(\Delta g)}{\bar g_\lambda(x_m)} & \text{si match décisif en 90 min} \end{cases}$$
+     *(En service, `elo_updates` applique la marge à toute victoire, prolongation comprise : seule une égalité au score final reste à `1.0`.)*
      où $x_m = R_{\text{vainqueur}} - R_{\text{perdant}} + s_m h_m$ est l'avantage Elo pré-match du **vainqueur** ($s_m = +1$ si le club domicile gagne, $s_m = -1$ si le club extérieur gagne), et la normale conditionnelle est paramétrée strictement au-dessus de `1` (puisque $G_\lambda(\Delta g) \ge 1$ sur tout match décisif) :
      $$\bar g_\lambda(x) = \mathbb{E}_{\text{train}}[G_\lambda \mid \text{décisif}, x] = 1 + \exp\!\big(a + b\,\mathrm{clip}(x, -800, +800)/400\big)$$
      *(Contrairement à $g_0 e^{\eta x / 400}$ qui passe sous `1,0` sur les gros upsets $x < 0$ et réintroduit un biais pro-upset, $1 + e^{a + bx/400} > 1$ tend proprement vers `1,0` quand $x \to -\infty$. Ajusté chronologiquement, par construction $\mathbb{E}[W(r - E) \mid d] = \mathbb{E}[r - E \mid d]$ : zéro biais et $K_{\text{eff}} \equiv K$.)*
@@ -65,7 +68,7 @@ $$R_A \leftarrow R_A + K\,I_m\,(r_A - E_A), \qquad R_B \leftarrow R_B - K\,I_m\,
 
 ## 3. Elo des sélections nationales (`nations-elo-v1` → `v2`)
 
-- **Base actuelle (`v1`, depuis le `2021-07-01`)** : graines FIFA `2021-02-18` centrées sur `1500` (`1500 + p - p̄`), $K_n = 30$, $h_n = 60$ (`0` sur terrain neutre), marge `(11 + Δg)/8` (non plafonnée), poids de classe (`CdM 1,30 · Euro/Copa/CAN/Asie/Gold 1,20 · Nations League 1,05 · Qualifs 1,00 · Mineurs 0,75 · Amicaux 0,50`), classement mondial actif sur `2` ans et provisoire sous `8` matchs sur `4` ans.
+- **Base actuelle (`v1`, depuis le `2021-07-01`)** : graines FIFA `2021-02-18` centrées sur `1500` (`1500 + p - p̄`), $K_n = 30$, $h_n = 60$ (`0` sur terrain neutre), marge `1` jusqu'à un but d'écart, `1,5` pour deux, puis `(11 + Δg)/8` (non plafonnée), poids de classe (`CdM 1,30 · Euro/Copa/CAN/Asie/Gold 1,20 · Nations League 1,05 · Qualifs 1,00 · Mineurs 0,75 · Amicaux 0,50`), classement mondial actif sur `2` ans et provisoire sous `8` matchs sur `4` ans.
 - **Améliorations `nations-elo-v2` (à backtester contre `v1`)** :
   1. Remplacer la marge non plafonnée `(11 + Δg)/8` par la famille bornée et normalisée $G_{\lambda_n}(\Delta g)/\bar g_{\lambda_n}(x)$ ($\lambda_n \approx 0.75$–$0.8$, plafond 5 buts) pour supprimer les ~`+80` Elo de biais pro-UEFA/AFC sur les matchs contre les petites nations.
   2. Ré-estimer $h_n$ empiriquement sur les matchs non neutres de sélections (vraisemblablement `75–95`, plus élevé qu'en clubs).
@@ -75,6 +78,8 @@ $$R_A \leftarrow R_A + K\,I_m\,(r_A - E_A), \qquad R_B \leftarrow R_B - K\,I_m\,
 ---
 
 ## 4. Pont d'échelle Clubs ↔ Sélections *(VERROUILLÉ — pour Score Agonetic v11 & Ballon d'Or v3)*
+
+**Ce pont n'est pas en service** : le Score Agonetic ne lit que les matchs de club, et le Ballon d'Or place un match de sélection à la moyenne des deux Elo natifs (`env_elo`, `level.py`).
 
 Les clubs et sélections n'ayant aucun match commun, **les joueurs sont l'unique monnaie commune identifiée** entre les deux graphes. On verrouille le **pont hybride calibré par la composition d'effectif (Option C)** :
 
@@ -100,7 +105,7 @@ Les clubs et sélections n'ayant aucun match commun, **les joueurs sont l'unique
 
 ---
 
-## 5. Score sur 100 d'un club et d'une sélection (`outOf100`)
+## 5. Score sur 100 d'un club et d'un championnat (`outOf100`)
 
 Utilisé sur `/api/rankings/power?kind=clubs` (et `/api/rankings/leagues`) avec l'ancre fixe **`R_ref = 1500`** (`FIXED_ELO_ANCHOR = 1500` dans `rankings.mjs`) sur chaque univers natif versionné :
 $$\text{Score}_{/100} = \frac{100}{1 + 10^{-(R - 1500)/400}}$$

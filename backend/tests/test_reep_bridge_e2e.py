@@ -539,6 +539,50 @@ class ReepBridgeE2ETest(unittest.TestCase):
     # ------------------------------------------------------------------
     # 4. PN-59: Phase 1A Read-Only Precision & Funnel Audit (0 writes!)
     # ------------------------------------------------------------------
+    def test_both_forward_funnels_separate_unclaimed_keys_from_unique_proposals(self):
+        from vega.panna import reep
+
+        self._seed_countries_and_season()
+        x = self.db.execute
+        entities, bridges, overlay = [], [], []
+        items = {}
+        # A pair of valid, independent anchors points at the same empty
+        # target. Another target is free and unique, the last is taken.
+        for kind, prefix, tm, opta in (("team", 1, "verein", "team"), ("player", 2, "spieler", "person")):
+            ids = []
+            name = "Harbour City" if kind == "team" else "David Marin"
+            for n in range(3):
+                rid = f"R_{prefix}_{n}"
+                key = f"opta{prefix}{n:019d}"
+                anchor = f"{prefix}11{n}"
+                entities.append((rid, kind, name, "men", "FRA"))
+                bridges.extend([(rid, "transfermarkt", tm, anchor, kind), (rid, "opta", opta, key, kind)])
+                for provider, external in [("transfermarkt", anchor)] + ([("wikidata", f"Q{prefix}5001")] if n == 0 else []):
+                    if provider == "wikidata":
+                        overlay.append((rid, external, kind))
+                    entity = x(f"INSERT INTO core.{kind}s(name) VALUES (%s) RETURNING id", (name,)).fetchone()[0]
+                    ids.append(entity)
+                    x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                         VALUES (%s,%s,%s,%s)""", (kind, provider, external, entity))
+                    if n == 2:
+                        x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                             VALUES (%s,'opta',%s,%s)""", (kind, key, entity))
+            items[kind] = ids
+        folder, stamp = _build_reep_release_dir(self.tmp / "funnel", entities=entities, bridges=bridges, overlay_links=overlay)
+        index = reep.build_reep_index(reep.verify_and_prepare_reep_dir(
+            reep_dir=folder, expected_stamp="2026-11-23.1", expected_release_sha256=stamp))
+        team = reep.propose_forward_teams(self.db, index, [], {},
+            {t: {"name": "Harbour City", "country": "FRA", "is_national": False} for t in items["team"]},
+            set(), set(), None, None, only_batch_keys=False)
+        player = reep.propose_forward_players(self.db, index, None, {},
+            {p: ("David Marin", None, "FRA", None) for p in items["player"]}, set(), only_batch_keys=False)
+        for kind, result in (("team", team), ("player", player)):
+            with self.subTest(kind=kind):
+                self.assertEqual(result.veto_counts["cardinality_skip"], 2, result)
+                self.assertEqual([result.funnel[s] for s in ("vega_anchor_eligible", "target_unclaimed",
+                                                            "passes_global_bijection")], [4, 3, 1])
+                self.assertLessEqual(result.funnel["passes_all_vetoes"], 1)
+
     def test_pn59_phase1a_readonly_audit_precision_funnel_and_zero_writes(self):
         from vega.panna import reep
 

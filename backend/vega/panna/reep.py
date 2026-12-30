@@ -3620,7 +3620,6 @@ def propose_forward_teams(
             continue
 
         target_unclaimed_cnt += 1
-        bijection_ok_cnt += 1
         raw_by_opta[opta_tid].append((vtid, rid, tier, aprob, akey))
 
     # Apply schedule-first, stub-protection, and tri-state trait vetoes on unique opta_tid proposals
@@ -3628,6 +3627,8 @@ def propose_forward_teams(
         if len(cand_list) != 1:
             out.veto_counts["cardinality_skip"] += len(cand_list)
             continue
+        # The target is free, and exactly one local club can claim it.
+        bijection_ok_cnt += 1
         vtid, rid, tier, aprob, akey = cand_list[0]
         tr = traits.get(opta_tid)
         info = vega_teams[vtid]
@@ -3944,7 +3945,6 @@ def propose_forward_players(
             continue
 
         target_unclaimed_cnt += 1
-        bijection_ok_cnt += 1
 
         vp_name, core_dob, _cc, _h = vega_players[vpid]
         tm_name, tm_dob = tm_bio.get(akey, (None, None)) if aprob == "transfermarkt" else (None, None)
@@ -3967,6 +3967,8 @@ def propose_forward_players(
             )
             continue
 
+        # Competing local players are unclaimed proposals, not a bijection.
+        bijection_ok_cnt += 1
         vpid, rid, tier, aprob, akey, core_dob, tm_dob, v_names = cand_list[0]
         bio = bio_map.get(opta_pid) or {}
         opta_dob: date | None = bio.get("dob")

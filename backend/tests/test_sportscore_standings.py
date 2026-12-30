@@ -120,11 +120,13 @@ class SportScoreWriterQualificationTest(SportScoreDatabase):
                         raise psycopg.Rollback()
                 except psycopg.Rollback:
                     pass
-        corrected = replace(START, 0, w=2, d=2, pts=9)
-        self.assertIsNone(self.write(corrected, 12))
+        # The corrected outcomes now balance. This makes the unbalanced goals visible.
+        self.assertEqual(self.write(replace(START, 0, w=2, d=2, pts=9), 12), "INCONSISTENT_GOALS")
+        corrected = replace(START, 0, w=2, d=2, ga=4, pts=9)
+        self.assertIsNone(self.write(corrected, 15))
         observed = self.read()
         self.assertEqual(observed[0][:8], (101, "Aster City", 4, 2, 2, 0, 9, "sportscore"))
-        self.assertIsNone(self.write(corrected, 15))
+        self.assertIsNone(self.write(corrected, 18))
         self.assertEqual(self.read(), observed)
 
     def test_known_good_partial_counts_and_points_deduction_are_published(self):
@@ -239,9 +241,10 @@ class SportScoreFreshnessTest(SportScoreDatabase):
         from vega.store import connect_local
 
         with patch.object(sportscore, "scopes", lambda _: {self.scope: sportscore.PERIOD}), connect_local(DSN) as writer:
-            for delay in (3, 0):
+            for index, delay in enumerate((3, 0)):
                 with self.subTest(delay=delay):
-                    self.setUp()
+                    if index:
+                        self.setUp()
                     later = T0 + delay * H
                     published = []
 

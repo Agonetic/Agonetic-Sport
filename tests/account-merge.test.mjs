@@ -37,14 +37,12 @@ const view = (id, name = id) => ({ id, name, query: "pos=F", settings: NOT_CHOSE
 const template = (id, name = id) => ({ id, name, groups: [], minMinutes: 450, weights: [{ key: "xg", direction: "max", weight: 1 }] });
 const ids = (items) => items.map((item) => item.id);
 
-test("NOT_CHOSEN is the contract with nothing chosen", () => {
-  assert.ok(Object.isFrozen(NOT_CHOSEN));
-});
-
 test("M1 the account's value wins, its « not chosen » values take the browser's", () => {
   const account = contract({ focus: "all", country: "FRA", theme: null, leagues: [], competition: "l_A1" });
   const browser = contract({ focus: "europe", country: "BRA", theme: "light", leagues: ["l_B1"], competition: "l_B2", homePriority: "location", defaultSeason: "2025/2026" });
   const { contract: merged } = mergeFirstSignIn(account, browser);
+  assert.ok(Object.isFrozen(NOT_CHOSEN));
+  assert.deepEqual(NOT_CHOSEN, contract());
   assert.equal(merged.focus, "all"); // the account chose « all »
   assert.equal(merged.country, "FRA");
   assert.equal(merged.competition, "l_A1");
@@ -94,9 +92,9 @@ test("M3 lists united by id, entries by kind + id, the account's first; the unto
   assert.deepEqual(ids(mergeFirstSignIn(contract({ lists: [{ id: "x", name: "X", entries: [] }] }), contract({ lists: [main([], "Renommée")] })).contract.lists), ["x", "main"]);
 });
 
-test("M3 the bounds hold: 50 lists, 5000 entries", () => {
+test("M3 the bounds hold: 100 lists, 5000 entries", () => {
   const many = (prefix, n) => Array.from({ length: n }, (_, i) => ({ id: `${prefix}${i}`, name: `${prefix}${i}`, entries: [club(`t_${prefix}${i}`)] }));
-  const { contract: merged } = mergeFirstSignIn(contract({ lists: many("a", 40) }), contract({ lists: many("b", 40) }));
+  const { contract: merged } = mergeFirstSignIn(contract({ lists: many("a", 80) }), contract({ lists: many("b", 80) }));
   assert.equal(merged.lists.length, LIMITS.lists);
   assert.equal(merged.lists[0].id, "a0");
   const entries = (prefix, n) => Array.from({ length: n }, (_, i) => club(`t_${prefix}${i}`));

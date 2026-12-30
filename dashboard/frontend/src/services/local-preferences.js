@@ -19,7 +19,7 @@ export const NOTIFICATIONS_KEY = "vega.notifications.v1";
 export const NOTIFICATIONS_EVENT = "vega:notifications";
 export const DEVICE_PUSH_KEY = "vega.device.push.v1";
 export const DEVICE_PUSH_EVENT = "vega:device-push";
-export { LANG_COOKIE, LANG_EVENT, LANG_STORAGE_KEY };
+export { LANG_COOKIE, LANG_STORAGE_KEY };
 
 const CHOICES = ["light", "dark", "system"];
 const THEME_COLORS = { dark: "#0E0F12", light: "#F2F1ED" };

@@ -6,7 +6,7 @@ its time in a CI log: the line `duration <unit> <seconds>` that python_suites.py
 result to the next, so a class's setUpClass counts in its first test). A log without such lines, from before the lanes,
 is read from its timestamps (`unittest -v`).
 
-  gh api repos/Agonetic/Vega-Sport/actions/jobs/<job id>/logs > deploy.log   # one log per Suites (...) job
+  gh api repos/Agonetic/Agonetic-Sport/actions/jobs/<job id>/logs > deploy.log   # one log per Suites (...) job
   python backend/ci/durations.py *.log > backend/ci/durations.json
 
 Refresh it when the parts drift apart (a part's step lasting far more than another's); a unit the file does not know

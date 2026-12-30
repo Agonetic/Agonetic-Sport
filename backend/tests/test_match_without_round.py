@@ -48,12 +48,16 @@ class Base(clubs.Base):
 
 
 class OneTable(Base):
-    def test_nr1_the_return_leg(self):
-        self.phase()
+    def test_nr1_nr7_qualifiers_and_knockout_returns_bracket_the_league(self):
         a, b, c, d = self.four
+        self.play(a, b, START - timedelta(days=40), (3, 1), "Qualifying")
+        self.play(b, a, START - timedelta(days=33), (3, 1))
+        self.phase()
         for home, away, day, name in ((b, a, date(2022, 3, 10), "1/8"), (c, d, date(2022, 3, 10), "1/8"), (d, c, date(2022, 3, 17), "1/8"), (a, b, date(2022, 3, 17), None)):
             self.play(home, away, day, (3, 1), name)
-        self.assertEqual(self.made(), self.every(6))
+        # Only the six league fixtures count for each club, with three home wins.
+        self.dirty(self.edition)
+        self.assertEqual(self.table(self.edition), dict.fromkeys(self.four, (6, 9)))
 
     def test_nr2_the_last_league_day(self):
         last = self.phase(unnamed=(10,))
@@ -85,12 +89,6 @@ class OneTable(Base):
         self.play(self.four[1], self.four[3], last + timedelta(days=32), (3, 1))
         self.assertEqual(self.made(), self.every(7))
 
-    def test_nr7_a_qualifier(self):
-        self.play(self.four[0], self.four[1], START - timedelta(days=40), (3, 1), "Qualifying")
-        self.play(self.four[1], self.four[0], START - timedelta(days=33), (3, 1))
-        self.phase()
-        self.assertEqual(self.made(), self.every(6))
-
     def test_nr9_a_club_with_no_league_match(self):
         last = self.phase()
         late = self.club("Marseille")
@@ -99,15 +97,6 @@ class OneTable(Base):
         self.play(self.four[0], self.four[1], last + timedelta(days=60), (3, 1), "1/8")
         self.play(self.four[2], late, last + timedelta(days=60), (3, 1))
         self.assertEqual(self.made(), self.every(6))
-
-    def test_nr10_the_pass_by_club(self):
-        last = self.phase()
-        self.assertEqual(self.made(), self.every(6))
-        self.play(self.four[0], self.four[1], last + timedelta(days=60), (3, 1), "1/8")
-        self.play(self.four[1], self.four[0], last + timedelta(days=67), (3, 1))
-        self.x("INSERT INTO ops.dirty_scopes(scope_kind, competition_season_id, team_id) VALUES ('team_season', %s, %s), ('team_season', %s, %s)",
-               self.edition, self.four[0], self.edition, self.four[1])
-        self.assertEqual({club: played for club, (played, _) in self.table(self.edition).items()}, self.every(6))
 
 
 class PastTable(Base):

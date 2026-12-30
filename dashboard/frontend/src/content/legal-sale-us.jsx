@@ -5,7 +5,6 @@
 // the consent, express consent, an acknowledgment, online cancellation, and the renewal, trial and price notices.
 // No arbitration clause and no class action waiver. Written in English: the page marks it lang="en" (LegalPage.jsx).
 import Link from "next/link";
-import { BellRing, CalendarX2, RefreshCw, Undo2 } from "lucide-react";
 import {
   LegalField,
   LegalPublisher,
@@ -41,25 +40,21 @@ export const saleUs = {
   saleFields: true,
   facts: [
     {
-      icon: RefreshCw,
       label: "Automatic renewal",
       value: "Your subscription renews until you cancel it.",
       section: "renewal",
     },
     {
-      icon: CalendarX2,
       label: "Cancel online",
       value: "At any time, from “My account”, in a few clicks.",
       section: "cancelling",
     },
     {
-      icon: Undo2,
       label: "14-day refund",
       value: "Withdraw within 14 days and pay only for what you used.",
       section: "refund",
     },
     {
-      icon: BellRing,
       label: "Notices",
       value: "Before a trial ends, before yearly renewals and price changes.",
       section: "notices",

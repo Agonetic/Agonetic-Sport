@@ -418,6 +418,13 @@ class ScopedRefreshAndDispatcherTest(unittest.TestCase):
         self.assertIn("{Name: VEGA_SCHEDULE_WINDOWS, Value: '1'}", dtask)
         self.assertNotIn("VEGA_SCHEDULE_WINDOWS", btask)
 
+    def test_worker_yaml_shows_the_odds_in_the_task_that_reads_them_and_the_one_that_launches_it(self):
+        """The worker launches the daily task for a reading that is due: a reading only one of them knows is never made."""
+        text = WORKER_YAML.read_text(encoding="utf-8")
+        for name, shown in (("WorkerTask", True), ("DailyTask", True), ("BackfillTask", False)):
+            with self.subTest(name):
+                self.assertIs("{Name: V2_ODDS_SHOWN, Value: 'true'}" in _resource_block(text, name), shown)
+
     def test_worker_yaml_turns_the_match_reports_on_for_the_reader_alone(self):
         """PN-199: the task that runs the Transfermarkt reader, no other, and 100 requests an hour at most."""
         text = WORKER_YAML.read_text(encoding="utf-8")

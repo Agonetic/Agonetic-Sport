@@ -18,6 +18,9 @@ import { seasonMetric } from "../services/season-player.js";
 import { pairedFinishing } from "../services/directory-report.js";
 import DuelImpact from "./DuelImpact.jsx";
 import DuelScouting from "./DuelScouting.jsx";
+import PlanGate from "./PlanGate.jsx";
+import { useAccess } from "../hooks/useAccess.js";
+import { useTools } from "../i18n/tools.js";
 import { Media } from "./UI.jsx";
 
 // The overview covers more dimensions than the short totals table.
@@ -310,6 +313,8 @@ export default function PlayerDuelBoard({
   precision,
 }) {
   const { t, td, locale } = useI18n();
+  const { tl } = useTools();
+  const everyFigure = useAccess("playerStats") === "open";
   const names = samples.map(({ name }) => name);
   const shortNames = names.map((n) => n.split(" ").at(-1));
   const distinct = shortNames[0] !== shortNames[1];
@@ -371,20 +376,32 @@ export default function PlayerDuelBoard({
           />
         ))}
       </div>
-      <DuelScouting
-        samples={samples}
-        gameLogs={gameLogs}
-        cohorts={cohorts}
-        withMedian={withMedian}
-      />
-      <DuelImpact
-        key={samples.map((s) => s.id + s.season).join("|")}
-        samples={samples}
-        gameLogs={gameLogs}
-        cohorts={cohorts}
-        withMedian={withMedian}
-      />
-      {children}
+      <PlanGate
+        feature="playerStats"
+        title={td("player.cmp.everyFigure")}
+        says="compareAll"
+        parts={[
+          td("player.style.title"),
+          tl("truth.tab"),
+          td("match.review.quality"),
+          td("player.cmp.onBall"),
+        ]}
+      >
+        <DuelScouting
+          samples={samples}
+          gameLogs={gameLogs}
+          cohorts={cohorts}
+          withMedian={withMedian}
+        />
+        <DuelImpact
+          key={samples.map((s) => s.id + s.season).join("|")}
+          samples={samples}
+          gameLogs={gameLogs}
+          cohorts={cohorts}
+          withMedian={withMedian}
+        />
+        {children}
+      </PlanGate>
       <div className="pc-board">
         <section>
           <header>
@@ -574,7 +591,9 @@ export default function PlayerDuelBoard({
           )}
           <Finishing samples={samples} basis={basis} />
         </div>
-        <TechnicalBreakdown samples={samples} legend={legend} />
+        {everyFigure && (
+          <TechnicalBreakdown samples={samples} legend={legend} />
+        )}
       </div>
     </>
   );

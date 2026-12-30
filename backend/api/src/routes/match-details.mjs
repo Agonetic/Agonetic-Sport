@@ -75,7 +75,11 @@ const remapTeam = (f, rows, key) =>
     : rows.map((r) => ({ ...r, [key]: canonTeam(f, r[key]) }));
 
 const lineupsSql = (match) => `SELECT
-  coalesce((SELECT json_agg(row_to_json(t) ORDER BY t.side DESC) FROM api.match_lineup_rows t WHERE t.season_id=$1::smallint AND t.match_id=${match}), '[]'::json) AS teams,
+  coalesce((SELECT json_agg(row_to_json(t) ORDER BY t.side DESC) FROM (
+    SELECT l.*, coalesce(k.public_id, 't_v' || lpad(k.team_key::text,7,'0')) AS retained_team_id
+    FROM api.match_lineup_rows l
+    LEFT JOIN LATERAL api.league_history_team(l.internal_team_id) k ON true
+    WHERE l.season_id=$1::smallint AND l.match_id=${match}) t), '[]'::json) AS teams,
   coalesce((SELECT json_agg(row_to_json(p)) FROM (
     SELECT l.*, pp.image_url FROM api.match_lineup_player_rows l
     LEFT JOIN api.player_identities pp ON pp.player_key = api.internal_id('player', l.player_id)
@@ -351,7 +355,7 @@ export const DISPLAY_SPEC = {
 const LINEUPS_SPEC = {
   family: "match-lineups", data: true, ttl: [3600, 120, 15], maxBytes: 2 * 1024 * 1024,
   reads: ["api.match_detail_fixtures", "api.match_family_coverage", "api.internal_id", "api.match_lineup_rows",
-    "api.match_lineup_player_rows", "api.player_identities"],
+    "api.match_lineup_player_rows", "api.player_identities", "api.league_history_team"],
 };
 
 // A published grade can change while the raw match revision stays the same.

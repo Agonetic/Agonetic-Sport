@@ -6,11 +6,14 @@
 //  T4  A match's figures stand above the bar in every tab but « Direct », a player's filters take one row or two: they pushed
 //      the new tab down, or its start under the bar.
 //  T5  Both bars, a match's and the shared one, correct it once the new tab is drawn, and only for a tab just chosen.
+//  T6  On a computer the players' tabs share the stuck row with the filters, on one line or two: the view starts under the
+//      whole row, and « Transfer », which has no filters, under the one line that is left.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { openPage } from "./support/drive-component.mjs";
 import { React, src } from "./support/render-component.mjs";
-import { TAB_START, holdStart, showFromStart } from "../dashboard/frontend/src/services/tab-start.js";
+import { TAB_START } from "../dashboard/frontend/src/services/secondary-nav.js";
+import { holdStart, showFromStart } from "../dashboard/frontend/src/services/tab-start.js";
 
 function page(t, { bar, panel }) {
   const kept = ["window", "document", "getComputedStyle"].map((name) => [name, globalThis[name]]);
@@ -91,6 +94,39 @@ test("T5: the start is held once the chosen tab is drawn, and only then", async 
   top = 300;
   await open("matches");
   assert.deepEqual(moves, []);
+});
+
+test("T6: a view starts under the whole row that holds its tabs, whatever its lines", async (t) => {
+  const { useTabStart } = await src("hooks/useTabStart.js");
+  const { window, place } = openPage(t);
+  // The page as a browser lays it out: the row at 84 px, stuck 8 px under the top, the panel 14 px under the row.
+  const LINE = 40, TWO = 90, rowTop = 84;
+  let height = TWO, scroll = 600, startAt;
+  const bottom = () => Math.max(rowTop - scroll, 8) + height;
+  const row = { getBoundingClientRect: () => ({ bottom: bottom() }), get offsetHeight() { return height; } };
+  const tabs = { current: {
+    closest: (rule) => (rule === "[data-secondary-nav]" ? row : null),
+    getBoundingClientRect: () => ({ bottom: bottom() - height + LINE }),
+  } };
+  window.scrollBy = (move) => (scroll += move.top);
+  window.dispatchEvent = () => {};
+  window.document.getElementById = () => ({ getBoundingClientRect: () => ({ top: rowTop + height + 14 - scroll }) });
+  const style = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = (node) => ({ marginBottom: node === row ? "14px" : "0px" });
+  t.after(() => (globalThis.getComputedStyle = style));
+  const render = place();
+  const Tabs = ({ open }) => ((startAt = useTabStart(tabs, "panel", open)), null);
+  const choose = async (tab, lines) => {
+    scroll = 600;
+    startAt(tab);
+    height = lines;
+    await render(React.createElement(Tabs, { open: tab }));
+    return rowTop + height + 14 - scroll - bottom();
+  };
+  await render(React.createElement(Tabs, { open: "table" }));
+  assert.equal(await choose("finds", TWO), 14, "two lines, then two");
+  assert.equal(await choose("transfer", LINE), 14, "the filters go");
+  assert.equal(await choose("table", TWO), 14, "they come back");
 });
 
 test("a bar or a panel that is not there moves nothing", (t) => {

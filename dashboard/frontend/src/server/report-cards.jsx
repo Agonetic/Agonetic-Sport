@@ -1028,11 +1028,22 @@ function clubCard(r, n, images, lang = "fr") {
               : copy.clubOutsideTop200}
           </div>
         </div>
+        {/* The league's own figures are the place and the points above. */}
+        <div
+          style={{
+            display: "flex",
+            fontSize: 28,
+            color: MUTED,
+            marginTop: 36,
+          }}
+        >
+          {copy.allComps}
+        </div>
         <div
           style={{
             display: "flex",
             justifyContent: "space-between",
-            marginTop: 36,
+            marginTop: 22,
           }}
         >
           {[

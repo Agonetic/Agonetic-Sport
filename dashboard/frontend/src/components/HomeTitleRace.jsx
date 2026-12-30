@@ -4,6 +4,7 @@ import Link from "next/link";
 import Icon from "./Icon.jsx";
 import { Media } from "./UI.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
+import { usePointsTaken } from "../hooks/usePointsTaken.js";
 
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { ChartTip, clubLabel, FormDots, Kicker } from "./HomeCommon.jsx";
@@ -21,8 +22,30 @@ const P = { l: 26, r: 30, t: 12, b: 22 };
 const playedOf = (team) =>
   Number.isFinite(team?.played) ? team.played : (team?.cumulative?.length ?? 0);
 
+/**
+ * A race's clubs (`points`, and `cumulative` after each match) at their official points, `taken` by club. The table
+ * does not say when the league took them: they leave the last match, what a club had before it stays.
+ */
+function officialRace(rows, taken = new Map()) {
+  if (!rows.some((row) => taken.get(row.id))) return rows;
+  return rows
+    .map((row) => {
+      const points = row.points - (taken.get(row.id) ?? 0);
+      return points === row.points
+        ? row
+        : {
+            ...row,
+            points,
+            cumulative: row.cumulative.map((before, i, all) =>
+              i === all.length - 1 ? points : before,
+            ),
+          };
+    })
+    .sort((a, b) => b.points - a.points);
+}
+
 /** Points after every matchday; hovering shows the table at that matchday. */
-function RaceChart({ table, focus, onFocus }) {
+function RaceChart({ teams, played, focus, onFocus }) {
   const { t } = useI18n();
   const [day, setDay] = useState(null);
   const container = useRef(null);
@@ -38,12 +61,12 @@ function RaceChart({ table, focus, onFocus }) {
   }, []);
   const W = width,
     H = Math.round(Math.max(198, Math.min(254, width * 0.56)));
-  const teams = table.rows.slice(0, RACE_SIZE);
   const counts = teams.map((team) => team.cumulative.length);
   const n = Math.max(1, ...counts),
     minPlayed = counts.length ? Math.min(...counts) : n,
     uneven = minPlayed < n,
-    top = Math.max(3, ...teams.map((t) => t.points)) + 2;
+    // A docked club may have had more before its last match than any has now.
+    top = Math.max(3, ...teams.flatMap((t) => [t.points, ...t.cumulative])) + 2;
   const X = (i) => P.l + (i / n) * (W - P.l - P.r),
     Y = (v) => H - P.b - (v / top) * (H - P.t - P.b);
   const step = top > 60 ? 20 : top > 30 ? 10 : 5;
@@ -83,7 +106,7 @@ function RaceChart({ table, focus, onFocus }) {
         role="img"
         aria-label={t("home.titleRaceAria", {
           count: teams.length,
-          played: table.played,
+          played,
         })}
         onPointerMove={move}
         onPointerLeave={() => setDay(null)}
@@ -224,8 +247,9 @@ export default function TitleRace({ tables, competitions, initial }) {
     };
   }, [tables]);
   const table = tables.find((tbl) => tbl.leagueId === league) || tables[0];
+  const taken = usePointsTaken(table?.leagueId, f.season);
   if (!table) return null;
-  const topTeams = table.rows.slice(0, RACE_SIZE),
+  const topTeams = officialRace(table.rows.slice(0, RACE_SIZE), taken),
     leader = topTeams[0],
     second = topTeams[1],
     playedCounts = topTeams.map(playedOf),
@@ -297,7 +321,8 @@ export default function TitleRace({ tables, competitions, initial }) {
             </div>
             <RaceChart
               key={table.leagueId}
-              table={table}
+              teams={topTeams}
+              played={table.played}
               focus={focus}
               onFocus={setFocus}
             />
@@ -371,6 +396,7 @@ export default function TitleRace({ tables, competitions, initial }) {
 }
 
 // Keep the league chart and its responsive table together when the season has standings.
+// --points-width: « 17 m. » under the points, and the column's title, are longer in some languages.
 const styles = /* CSS */ `
 .home-tabs {
   overflow: hidden;
@@ -526,7 +552,7 @@ const styles = /* CSS */ `
   .home-race-legend {
     gap: 0;
     --form-width: 84px;
-    --points-width: 30px;
+    --points-width: minmax(30px, auto);
     --table-gap: 8px;
   }
   .home-race-table-head {
@@ -604,7 +630,6 @@ const styles = /* CSS */ `
     .home-race-legend {
       --table-gap: 5px;
       --form-width: 68px;
-      --points-width: 25px;
     }
     .home-race-row .home-form {
       gap: 2px;
@@ -624,7 +649,6 @@ const styles = /* CSS */ `
     .home-race-legend {
       --table-gap: 8px;
       --form-width: 84px;
-      --points-width: 30px;
     }
     .home-race-row {
       min-height: 42px;
@@ -667,7 +691,7 @@ const styles = /* CSS */ `
       margin-top: 24px;
     }
     .home-race-body {
-      grid-template-columns: minmax(0, 1fr) minmax(235px, 0.91fr);
+      grid-template-columns: minmax(0, 1fr) minmax(240px, 0.95fr);
     }
     .home-race-legend {
       --table-gap: 4px;
@@ -693,7 +717,7 @@ const styles = /* CSS */ `
     .home-race-legend {
       --table-gap: 5px;
       --form-width: 72px;
-      --points-width: 26px;
+      --points-width: minmax(26px, auto);
     }
   }
 }

@@ -55,6 +55,7 @@ export const sectionStyles = /* css */ `
 .match-detail[data-summary] .stat-track {height:2px}
 .match-detail[data-summary] .stat-row.is-share .stat-track {height:4px}
 .match-detail[data-summary] .standings-table [data-rank-gap] > * {border-top:8px solid var(--bg); box-shadow:inset 0 1px var(--ms-line)}
+.match-detail[data-summary] .standings-table [data-rank-gap][data-zone] > td:first-child {box-shadow:inset 0 1px var(--ms-line), inset 3px 0 0 var(--zone)}
 .match-detail[data-summary] .standings-table [data-rank-gap] > td:first-child {position:relative}
 .match-detail[data-summary] .standings-table [data-rank-gap] > td:first-child::before {
   content:"⋯"; position:absolute; top:-11px; left:50%; transform:translateX(-50%); color:var(--muted); line-height:10px;

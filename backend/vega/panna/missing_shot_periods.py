@@ -5,10 +5,11 @@ from typing import NamedTuple
 
 import psycopg
 
-from .halves import _by_season, _stored_actions
+from .catalog import normalize_opta_shot_coords
+from .halves import PERIODS, _by_season
 from .ingest import (
     _SHOTS_AGG_PENDING_TAG, _bump_matches_tx, _drain_shots_agg_pending, _journal_shots_agg_tx,
-    _lock_and_verify_current_opta_matches,
+    _lock_and_verify_current_opta_matches, _map_shot_outcome,
 )
 from .native_identity import _identity_holds
 from .reconcile import _can_delete_agg, _run_tx_with_retry
@@ -17,8 +18,11 @@ from .reconcile import _can_delete_agg, _run_tx_with_retry
 _LOCK = "hashtextextended('vega_v2_panna_sync', 0)"
 _MAX_SHOTS = 1000
 MISSING_SQL = """SELECT match_id FROM core.shots WHERE season_id = %s AND period IS NULL"""
-SHOTS_SQL = """SELECT match_id, shot_no, provider_shot_key, team_id, player_id, minute, outcome = 'goal', period
+SHOTS_SQL = """SELECT match_id, shot_no, provider_shot_key, team_id, player_id, minute, outcome::text, x, y, period
                FROM core.shots WHERE season_id = %s AND match_id = ANY(%s) ORDER BY match_id, shot_no"""
+ACTIONS_SQL = """SELECT match_id, event_id::text, team_id, player_id, minute, type_code, period_code, x, y
+                 FROM core.match_actions WHERE season_id = %s AND match_id = ANY(%s)
+                   AND event_id IS NOT NULL AND type_code IN (13,14,15,16)"""
 _OWNERS = """SELECT m.id, p.provider_key, m.home_team_id, m.away_team_id FROM core.matches m
              JOIN core.provider_ids p ON p.entity_type = 'match' AND p.provider = 'opta' AND p.entity_id = m.id AND p.is_current
              JOIN ops.family_provenance f ON f.match_id = m.id AND f.family = 'shots' AND f.provider = 'opta'
@@ -35,10 +39,30 @@ class _Shot(NamedTuple):
     number: int
     key: str
     team: int
-    player: int
+    player: int | None
     minute: int
-    goal: bool | None
+    outcome: str
+    x: float | None
+    y: float | None
+    action: tuple
     period: str
+
+
+def _supported_period(action, team, player, minute, outcome, x, y):
+    side, taker, clock, kind, code, ax, ay = action
+    if (side != team or taker is None or clock is None or clock != minute
+            or _map_shot_outcome(False, kind) != outcome):
+        return None
+    if player is not None:
+        return PERIODS.get(code) if taker == player else None
+    # When the shot lacks a player link, require the same precise location in both feeds.
+    # Keep goals and shoot-outs out of this fallback. Never infer or write a player.
+    if kind == 16 or code == 5:
+        return None
+    mx, my, _, _ = normalize_opta_shot_coords(ax, ay, None, None)
+    if (None not in (x, y, mx, my) and abs(mx - x) <= 0.00011 and abs(my - y) <= 0.00011):
+        return PERIODS.get(code)
+    return None
 
 
 def _scope(conn, provider_key):
@@ -69,19 +93,18 @@ def _read(conn, scope, provider_key, counts, *, lock=False):
             counts["missing"] += len(missing)
             if not missing:
                 continue
-            raw = _stored_actions(conn, sid, sorted({row[0] for row in missing}))
-            for mid, number, key, team, player, minute, goal, _ in missing:
+            raw = {}
+            for mid, key, *details in conn.execute(ACTIONS_SQL + (" FOR SHARE" if lock else ""),
+                                                  (sid, sorted({row[0] for row in missing}))):
+                raw[mid, key] = None if (mid, key) in raw else tuple(details)
+            for mid, number, key, team, player, minute, outcome, x, y, _ in missing:
                 owner, home, away = owners[mid]
-                actions = raw.get((sid, mid))
-                if (keys[mid, key] != 1 or team is None or team not in (home, away) or player is None
-                        or actions is None or (action := actions.shots.get(key)) is None):
+                action = raw.get((mid, key))
+                if keys[mid, key] != 1 or team is None or team not in (home, away) or action is None:
                     continue
-                # The import tolerates an unresolved actor. A historical correction needs both names on both sides.
-                if action[1:3] != (team, player):
-                    continue
-                period = actions.shot(key, team, player, minute, goal)
+                period = _supported_period(action, team, player, minute, outcome, x, y)
                 if period is not None:
-                    yield _Shot(sid, mid, owner, number, key, team, player, minute, goal, period)
+                    yield _Shot(sid, mid, owner, number, key, team, player, minute, outcome, x, y, action, period)
 
 
 def _pending(conn):
@@ -111,7 +134,7 @@ def _apply(conn, planned, kicks):
         if changed.rowcount != len(rows):
             raise RuntimeError("Shot periods changed during the repair")
     _bump_matches_tx(conn, {row.match for row in planned}, calculate={mid for _, mid in kicks},
-                     players={row.player for row in planned})
+                     players={row.player for row in planned if row.player is not None})
     if kicks:
         _journal_shots_agg_tx(conn, sorted(kicks), asset_prefix="missing_periods")
     return "ok"

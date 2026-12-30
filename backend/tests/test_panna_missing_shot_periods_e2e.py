@@ -139,6 +139,33 @@ class MissingShotPeriods(OptaFilesCase):
         self.assertEqual(self.db.execute("SELECT period::text FROM core.shots ORDER BY season_id").fetchall(),
                          [("extra_time",), ("extra_time",)])
 
+    def test_a_shot_without_a_player_needs_the_named_action_and_its_exact_location_and_outcome(self):
+        x = self.db.execute
+        mid = self.seed("final")
+        # A shot at the penalty spot is stored in metres. The raw action uses Opta's 0-100 frame.
+        x("UPDATE core.shots SET player_id=NULL,x=94,y=34 WHERE match_id=%s", (mid,))
+        x("UPDATE core.match_actions SET x=88.5,y=50 WHERE match_id=%s", (mid,))
+        x("""INSERT INTO core.shots(season_id,match_id,shot_no,team_id,player_id,provider_shot_key,minute,outcome,x,y)
+             SELECT season_id,match_id,n,team_id,CASE WHEN n=8 THEN %s END,n::text,minute,
+                    CASE WHEN n=4 THEN 'saved'::core.shot_outcome ELSE outcome END,
+                    CASE WHEN n=2 THEN 93 WHEN n<>3 THEN x END, y
+             FROM core.shots,generate_series(2,10) n WHERE match_id=%s""", (self.player["h2"], mid))
+        x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,event_id,team_id,player_id,minute,type_code,period_code,x,y)
+             SELECT season_id,match_id,n,CASE WHEN n=11 THEN 9 ELSE n END,team_id,
+                    CASE WHEN n<>5 THEN player_id END,minute,type_code,CASE WHEN n=6 THEN 5 ELSE period_code END,
+                    CASE WHEN n=7 THEN 0 ELSE x END,CASE WHEN n=7 THEN 0 WHEN n<>10 THEN y END
+             FROM core.match_actions,generate_series(2,11) n WHERE match_id=%s""", (mid,))
+        before = self.state(mid)
+        preview = self.command("--dry-run")
+        self.assertEqual(preview["periods"], {"extra_time": 1})
+        self.assertEqual(self.state(mid), before)
+        self.assertEqual(self.command("--at-most", "1")["updated"], 1)
+        self.assertEqual(x("SELECT provider_shot_key,player_id,period::text FROM core.shots WHERE period IS NOT NULL").fetchall(),
+                         [("18", None, "extra_time")])
+        after = self.state(mid)
+        self.assertEqual(self.command("--at-most", "1")["updated"], 0)
+        self.assertEqual(self.state(mid), after)
+
     def test_a_missing_key_and_an_unrelated_filter_cannot_silently_change_the_scope(self):
         mid = self.seed("opta")
         before = self.state(mid)
@@ -178,17 +205,18 @@ class MissingShotPeriods(OptaFilesCase):
         sid = self.db.execute("SELECT season_id FROM core.matches WHERE id=%s", (mid,)).fetchone()[0]
         self.seed("next", season=sid + 1)
         self.assertEqual(self.command("--provider-key", "plan", "--dry-run")["shots"], 1)
-        from vega.panna.missing_shot_periods import MISSING_SQL, SHOTS_SQL
+        from vega.panna.missing_shot_periods import ACTIONS_SQL, MISSING_SQL, SHOTS_SQL
 
         self.assertGreaterEqual(self.db.info.server_version, 180000)
-        for query, params in ((MISSING_SQL, (sid,)), (SHOTS_SQL, (sid, [mid]))):
+        for query, params in ((MISSING_SQL, (sid,)), (SHOTS_SQL, (sid, [mid])), (ACTIONS_SQL, (sid, [mid]))):
+            relation = "match_actions_" if query == ACTIONS_SQL else "shots_"
             root = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, params).fetchone()[0][0]["Plan"]
             self.assertEqual(root["Temp Written Blocks"], 0)
             todo, seen = [root], set()
             while todo:
                 node = todo.pop()
                 todo.extend(node.get("Plans", []))
-                if node.get("Relation Name", "").startswith("shots_") and node["Actual Loops"]:
+                if node.get("Relation Name", "").startswith(relation) and node["Actual Loops"]:
                     seen.add(node["Relation Name"])
                     self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 1)
-            self.assertEqual(seen, {f"shots_s{sid}"})
+            self.assertEqual(seen, {f"{relation}s{sid}"})

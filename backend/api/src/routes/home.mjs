@@ -1456,7 +1456,7 @@ export function parseHomeLocal(params) {
   return { season, country };
 }
 
-// The country's competitions of the season, the highest level first (a league before a cup at equal level).
+// The country's competitions of the season, the highest level first, then those without one (cups, unrated leagues), by name.
 // Also returns e.season_id so createHomeLocalRoute skips a separate resolveEditions round-trip (PERF-API-3).
 export const LOCAL_COMPETITIONS_SQL = `/*vega:v2:home-local-competitions*/
 SELECT e.league_id id,e.league_name name,e.country,e.kind,e.competition_season_id,

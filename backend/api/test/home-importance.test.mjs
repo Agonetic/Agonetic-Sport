@@ -43,8 +43,8 @@
 // L5  a stale page is served after a publication → `generation` that is not the publication's is a 409.
 // L6  the table: the top six of the country's highest-level league (api.standing_rows), null when there is none.
 // L7  a league's kind decides (30 Dec 2026: England's table was the Women's Super League's) → the level does. PitchAPI's
-//     leagues have no kind, the import's have one; a women's league's level is on a scale of its own, above many a men's
-//     first division: its table stands for a country only without a men's league.
+//     leagues have no kind, the import's have one, and a written kind only rules a cup out. A women's league's level is on
+//     a scale of its own, above many a men's first division: its table stands for a country only without a men's league.
 // B7  the site merges home-local's matches into « À l'affiche » (24 Nov: the country inside the existing cards) and must
 //     keep them to the billboard's days, but the read does not say which days those are (an empty billboard says
 //     nothing) → `billboardWindow` {start, end}: the Paris days used, next to `billboard`, as home-local's `window`;
@@ -72,16 +72,20 @@ const COMPETITIONS = [
   [980002, "Ligue 2", "FRA", null, null, 1500],
   [980003, "Série A", "BRA", "league", null, null],
   [980004, "World Cup", "WORLD", "international", "l_1XLtP0", null],
-  // L7: England as production holds it, a country whose women's league has the higher level, one that has no other league.
+  // L7: England as production holds it.
   [980005, "Premier League", "ENG", null, null, 1816],
   [980006, "Women's Super League", "ENG", "league", null, 1530, "women"],
-  [980007, "FA Cup", "ENG", null, null, null],
-  [980008, "Major League", "USA", null, null, 1459],
-  [980009, "Women's League", "USA", "league", null, 1530, "women"],
-  [980010, "Damallsvenskan", "SWE", "league", null, 1530, "women"],
+  [980007, "FA Cup", "ENG", "cup", null, null],
+  // A first division without a kind: a cup and a women's league have a higher level, a second division has its kind written.
+  [980008, "First Division", "USA", null, null, 1459],
+  [980009, "NWSL", "USA", "league", null, 1530, "women"],
+  [980010, "National Cup", "USA", "cup", null, 1900],
+  [980011, "Second Division", "USA", "league", null, 1300],
+  // A women's league, and no other.
+  [980012, "Damallsvenskan", "SWE", "league", null, 1530, "women"],
 ];
 // Their clubs: two each, their standings and the August match that puts the edition among the season's (outside every window).
-const L7 = [980005, 980006, 980007, 980008, 980009, 980010].map((edition, n) => ({ edition, clubs: [980070 + 2 * n, 980071 + 2 * n] }));
+const L7 = COMPETITIONS.slice(4).map(([edition], n) => ({ edition, clubs: [980070 + 2 * n, 980071 + 2 * n] }));
 // Teams: (id, name, Elo of the season or null, edition it plays in or null, national).
 const CROWD = Array.from({ length: 18 }, (_, k) => [980030 + k, `Crowd ${String(k).padStart(2, "0")}`, 1400 + 10 * k, 980002, false]);
 const TEAMS = [
@@ -330,18 +334,21 @@ test("home-local: Brazil, a league without level, and an unknown country", { ski
 });
 
 test("home-local: the table is the highest league's, its kind written or not, a women's league only without a men's", { skip }, async () => {
-  // L7. The table's league, its first club, and what the country lists (the highest level first, a cup last).
+  // L7. What the country lists (the highest level first, a cup without one last), and the table: its league and its clubs.
   const corner = async (country) => {
     const { competitions, table } = (await get(local("country=" + country))).body.data;
     return { listed: competitions.map((c) => [c.name, c.level]), table: [table.leagueId, table.name, table.rows.map((r) => [r.id, r.points])] };
   };
-  const top = ({ edition, clubs: [first, second] }, name) => [league(edition), name, [[club(first), 3], [club(second), 0]]];
+  const top = (edition, name) => {
+    const [first, second] = L7.find((l) => l.edition === edition).clubs;
+    return [league(edition), name, [[club(first), 3], [club(second), 0]]];
+  };
   assert.deepEqual(await corner("ENG"), {
     listed: [["Premier League", 1816], ["Women's Super League", 1530], ["FA Cup", null]],
-    table: top(L7[0], "Premier League"),
+    table: top(980005, "Premier League"),
   });
-  assert.deepEqual((await corner("USA")).table, top(L7[3], "Major League"));
-  assert.deepEqual((await corner("SWE")).table, top(L7[5], "Damallsvenskan"));
+  assert.deepEqual((await corner("USA")).table, top(980008, "First Division"));
+  assert.deepEqual((await corner("SWE")).table, top(980012, "Damallsvenskan"));
 });
 
 test("home-local: generation", { skip }, async () => {

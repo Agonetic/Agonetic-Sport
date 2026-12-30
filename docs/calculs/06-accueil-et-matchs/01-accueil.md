@@ -107,7 +107,7 @@ Rendu serveur : le serveur de la page lit home-local avec l'accueil, sous la cl�
 - `competitions` : les compétitions de ce pays présentes dans la saison (`api.editions`), avec leur niveau quand il est connu, la plus haute d'abord ;
 - `window` : les bornes utilisées, d'hier à aujourd'hui + **7** jours à Paris (`api.home_rules_v2`) ; « À l'affiche » n'en garde que les jours de `billboardWindow` ;
 - `matches` : leurs matchs de cette fenêtre, mêmes champs et même ordre qu'« À l'affiche », au plus 16 par jour ;
-- `table` : les 6 premiers du classement (`api.standing_rows`, sans phase ni groupe) du championnat le plus haut du pays qui a un niveau, que sa nature (`core.competitions.kind`) soit écrite ou non : celles de PitchAPI n'en ont pas. Le niveau d'un championnat féminin est sur une échelle à part (`universe`) : il ne représente le pays que sans championnat masculin. `null` sinon. Non affichée.
+- `table` : les 6 premiers du classement (`api.standing_rows`, hors groupes ; une seule phase, la première présente parmi : aucune, `clausura`, `regular`, `apertura`, une autre) du championnat le plus haut du pays qui a un niveau, que sa nature (`core.competitions.kind`) soit écrite ou non : ceux de PitchAPI n'en ont pas. Un championnat féminin (`universe`), dont le niveau est sur une échelle à part, ne représente le pays que si aucun championnat masculin n'a de niveau. `null` sinon. Non affichée.
 
 Un code bien formé sans compétition répond 200 avec des listes vides. La sélection nationale du pays n'y est pas : l'API n'a pas de lien fiable entre un pays et sa sélection.
 

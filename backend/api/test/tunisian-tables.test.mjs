@@ -172,21 +172,39 @@ test("standings: Tunisia's groups, qualification bonuses, decisions and ties", {
       await db.query(`INSERT INTO agg.standings(competition_season_id,team_id,position,played,won,drawn,lost,goals_for,goals_against,points)
         SELECT $1,id,n,30,1,1,28,2,30,4 FROM unnest($2::int[]) WITH ORDINALITY AS team(id,n)`,
         [edition, [...a, ...b].map(([name]) => clubs[name])]);
-      const calendar = games.trim().split(/\s+/).map((token, day) => {
+      // Only the appealed fixture needs its precise date. Retain the chronological order of all other fixtures.
+      const results = games.trim().split(/\s+/);
+      const anchor = year === 2021 ? "2022-04-13" : `${year}-08-01`;
+      const offset = year === 2021 ? results.indexOf("CA0-2CSCH!") : 0;
+      const calendar = results.map((token, index) => {
         const [, h, gf, ga, v, decision] = /^([A-Z]+)(\d+)-(\d+)([A-Z]+)(!?)$/.exec(token);
-        const id = year === 2021 && decision ? 797110 : year * 1000 + day;
-        return { id, day, home: clubs[h], away: clubs[v], gf, ga, status: decision ? "awarded" : "finished" };
+        const id = year === 2021 && index === offset ? 797110 : year * 1000 + index;
+        return { id, day: index - offset, home: clubs[h], away: clubs[v], gf, ga, status: decision ? "awarded" : "finished" };
       });
       // Even a calendar shaped like the old format must not split the later single league.
       await db.query(`INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
-        SELECT id,$1,$2::smallint,'opta',status,home,away,gf,ga,make_date($2::smallint,8,1) + day
+        SELECT id,$1,$2::smallint,'opta',status,home,away,gf,ga,$4::date + day
         FROM jsonb_to_recordset($3) AS game(id int,day int,home int,away int,gf int,ga int,status core.match_status)`,
-        [edition, year, JSON.stringify(calendar)]);
+        [edition, year, JSON.stringify(calendar), anchor]);
     }
     await db.query("SELECT ops.refresh_editions()");
     await t.test("2021/22: the TAS award changes group B but cannot redistribute the bonuses", () => checkSeason(2021, 154, 11));
     await t.test("2022/23: two relegations in the first phase and four awarded matches", () => checkSeason(2022, 198, 9));
     await t.test("2023/24: exclude the survival tie, count neither group twice", () => checkSeason(2023, 170, 7));
+    await t.test("2021/22: a different award cannot reuse the TAS decision", async () => {
+      await db.query("UPDATE core.matches SET away_score=3 WHERE id=797110 AND season_id=2021");
+      assert.equal((await standings(2021)).tables[0].incomplete, true);
+    });
+    await t.test("2021/22: a different date cannot reuse the TAS decision", async () => {
+      await db.query("UPDATE core.matches SET away_score=2,match_date='2022-04-12' WHERE id=797110 AND season_id=2021");
+      assert.equal((await standings(2021)).tables[0].incomplete, true);
+    });
+    await t.test("2021/22: the same decision survives a provider changing the public fixture id", async () => {
+      await db.query("UPDATE core.matches SET match_date='2022-04-13' WHERE id=797110 AND season_id=2021");
+      await db.query("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('match','pitchapi','m_tncase',797110)");
+      assert.equal((await db.query("SELECT api.public_id('match',797110) AS id")).rows[0].id, "m_tncase");
+      await checkSeason(2021, 154, 11);
+    });
     await t.test("2021/22: the on-field result and the original qualification places", async () => {
       await db.query("UPDATE core.matches SET status='finished',home_score=1,away_score=0 WHERE id=797110 AND season_id=2021");
       await checkSeason(2021, 154, 11, originalB);

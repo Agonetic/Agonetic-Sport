@@ -57,7 +57,8 @@ function decidersFit(extra, seeds, down, lastDay) {
   return final.day > semi.day && between(final, winner, down.at(-2));
 }
 
-export function tunisianTables({ size, title, downFrom, down, deciders }, matches, ids) {
+export function tunisianTables(format, matches, ids) {
+  const { size, title, downFrom, down, deciders } = format;
   const first = matches.slice(0, 2 * size * (size - 1)), clubs = clubsOf(first);
   if (clubs.size !== size * 2 || ids?.size !== clubs.size || [...clubs.keys()].some((id) => !ids.has(id))) return null;
 
@@ -75,9 +76,10 @@ export function tunisianTables({ size, title, downFrom, down, deciders }, matche
   // TAS 2022/A/9032 §63 leaves its final standings intact. Qualifying places
   // used the home victory. Restore only those points for the draw and bonuses.
   const seeds = [...groups];
-  const award = deciders === 2 && pools[1].find((m) => m.id === "m_v0797110" && m.status === "awarded");
+  const award = format === formats[2021] && pools[1].find((m) =>
+    m.day === "2022-04-13" && m.home.id === "t_v0017245" && m.away.id === "t_v0016450" &&
+    m.status === "awarded" && m.home.score === 0 && m.away.score === 2);
   if (award) {
-    if (award.home.id !== "t_v0017245" || award.away.id !== "t_v0016450" || award.home.score >= award.away.score) return null;
     seeds[1] = standings(pools[1], 1, new Map([[award.home.id, 3], [award.away.id, -3]]));
     if (!seeds[1]) return null;
   }

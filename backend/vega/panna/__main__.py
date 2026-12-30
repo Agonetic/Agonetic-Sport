@@ -271,7 +271,8 @@ def main(argv=None) -> int:
             "repair-duplicate-players", "repair-player-ownership", "repair-entities",
             "repair-incompatible-merges", "unmerge-false-positives",
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
-            "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "settle-match-reports", "settle-namesakes",
+            "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-league-results",
+            "settle-match-reports", "settle-namesakes",
             "repair-phase3-cleanup",
             "merge-reep-zero-fact-stubs", "purge-phantom-pms", "repair-stranded-pfo",
             "repair-false-dob-merges", "repair-pitchapi-dup-players",
@@ -282,7 +283,7 @@ def main(argv=None) -> int:
         ),
         default="sync",
     )
-    parser.add_argument("--season", type=int, help="Season start year for dated-player-backfill")
+    parser.add_argument("--season", type=int, help="Season start year for dated-player-backfill or repair-league-results")
     parser.add_argument("--batch-size", type=int, help="Matches per transaction, at most 128")
     parser.add_argument("--max-batches", type=int, help="Maximum number of backfill transactions, at most 128")
     parser.add_argument("--since", help="ISO cutoff for unmerge-false-positives or first date for native-identity-replay")
@@ -317,7 +318,7 @@ def main(argv=None) -> int:
     # Operator review buffer & entity-alias management flags (PN-104..PN-105)
     parser.add_argument("--entity-type", choices=("team", "player", "match", "competition"), default=None, help="Entity type filter/target for review, resolve-item, or entity-alias")
     parser.add_argument("--provider", default=None, help="Provider filter/target for review or resolve-item")
-    parser.add_argument("--provider-key", default=None, help="Provider key for resolve-item, or one current Opta match for repair-missing-shot-periods")
+    parser.add_argument("--provider-key", default=None, help="Provider key for resolve-item, a current Opta match for repair-missing-shot-periods, or a league paired with --season for repair-league-results")
     parser.add_argument("--reason", default=None, help="Reason filter for review (supports trailing '*' prefix)")
     parser.add_argument("--review-status", choices=("pending", "linked", "created", "ignored", "all"), default="pending", help="Status filter for --mode review")
     parser.add_argument("--limit", type=int, default=200, help="Max rows returned by --mode review (1..1000)")
@@ -343,12 +344,23 @@ def main(argv=None) -> int:
     parser.add_argument("--canon-name", default=None, help="Optional restored display name for --canon-id in --mode unhijack-team or --mode rotate-team-key")
     parser.add_argument("--detached-name", default=None, help="Optional display name for the isolated amateur team in --mode unhijack-team")
     parser.add_argument("--pair", action="append", default=None, help="Explicit '<leaves>:<stays>' pair (repeatable): matches for --mode repair-match-pairs; for --mode repair-duplicate-players and repair-entities, only these players or competitions are joined")
-    parser.add_argument("--at-most", type=int, default=None, help="Rows --mode repair-fixture-doubles may take out (default 120), clubs --mode repair-club-doubles may join (10), players --mode repair-player-doubles may join (120), or shots repair-missing-shot-periods may update (1..1000, required without --provider-key, otherwise 128). Above, it writes nothing")
+    parser.add_argument("--at-most", type=int, default=None, help="Rows --mode repair-fixture-doubles may take out (default 120), clubs --mode repair-club-doubles may join (10), players --mode repair-player-doubles may join (120), matches repair-league-results may change (1..500, required for writes), or shots repair-missing-shot-periods may update (1..1000, required without --provider-key, otherwise 128). Above, it writes nothing")
     parser.add_argument("--allow-same-provider", action="store_true", help="Allow merging non-cross-provider pairs in --mode repair-match-pairs")
     parser.add_argument("--allow-loser-forecasts", action="store_true", help="Transfer/deduplicate retained loser forecast logs before merging in --mode repair-match-pairs or --mode rotate-team-key")
     parser.add_argument("--keep-canon-key", action="store_true", help="Keep --canon-id's current provider key instead of promoting --dup-id's key in --mode rotate-team-key")
     args = parser.parse_args(argv)
 
+    if args.mode == "repair-league-results":
+        from ..sources.historical_league_results import repair
+        allowed = {"--mode", "--database-url", "--season", "--provider-key", "--dry-run", "--at-most"}
+        options = sys.argv[1:] if argv is None else argv
+        if any(arg.startswith("--") and arg.partition("=")[0] not in allowed for arg in options):
+            print(json.dumps({"status": "invalid_scope"}))
+            return 1
+        with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
+            summary = repair(conn, dry_run=args.dry_run, at_most=args.at_most, league=args.provider_key, season=args.season)
+        print(json.dumps(summary))
+        return 0 if summary["status"] == "ok" else 1
     if args.mode == "dated-player-backfill":
         if args.batch_size is None:
             args.batch_size = 64

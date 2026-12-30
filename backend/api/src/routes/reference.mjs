@@ -56,14 +56,15 @@ export async function seasonMatches(read, competition, season) {
        FROM api.editions e
        WHERE e.league_id=$1 AND e.finished_count>0 AND ($2::text IS NULL OR e.season=$2 OR e.native_label=$2)
        ORDER BY e.season DESC LIMIT 1)
-     SELECT e.season,e.native_label,e.league_name,f.id,f.day::text AS day,f.status,f.home_team_id,f.home_name,f.home_image_url,f.score_home,
-       f.away_team_id,f.away_name,f.away_image_url,f.score_away,f.round_name,f.has_playoff
+     SELECT e.season,e.native_label,e.league_name,f.id,f.day::text AS day,f.status,f.home_team_id,f.home_internal_id,f.home_name,f.home_image_url,f.score_home,
+       f.away_team_id,f.away_internal_id,f.away_name,f.away_image_url,f.score_away,f.round_name,f.has_playoff
      FROM api.fixtures f CROSS JOIN edition e
      WHERE f.season_id=(SELECT season_id FROM edition) AND f.competition_season_id=(SELECT competition_season_id FROM edition)
        AND f.day IS NOT NULL AND f.home_team_id IS NOT NULL AND f.away_team_id IS NOT NULL`,
     [competition, season ?? null],
   );
-  const side = (r, at) => ({ id: r[`${at}_team_id`], name: r[`${at}_name`], imageUrl: r[`${at}_image_url`], score: r[`score_${at}`] == null ? null : Number(r[`score_${at}`]) });
+  const side = (r, at) => ({ id: r[`${at}_team_id`], internalId: r[`${at}_internal_id`], name: r[`${at}_name`],
+    imageUrl: r[`${at}_image_url`], score: r[`score_${at}`] == null ? null : Number(r[`score_${at}`]) });
   return { label: played[0], matches: played.map((r) => ({ id: r.id, day: r.day, status: r.status, round: r.round_name,
     playoff: r.has_playoff, home: side(r, "home"), away: side(r, "away") })) };
 }

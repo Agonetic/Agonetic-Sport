@@ -140,3 +140,23 @@ test("the position hint fits at the player cap and stays off questions with unus
   await tab.render(other);
   assert.deepEqual(calls[1], similarQuestion(other.profile, other.cohorts));
 });
+
+test("each ranking reads the needed figures without copying every player for every role", async (t) => {
+  const { profile, cohorts } = comparison("D");
+  const question = { ...similarQuestion(profile, cohorts), rolesFor: "D" };
+  const expected = await (await route(question)).json();
+  let iterated = 0;
+  const parse = JSON.parse;
+  t.mock.method(JSON, "parse", (...args) => {
+    const data = parse(...args);
+    for (const row of data?.rows ?? []) {
+      row[Symbol.iterator] = function () {
+        iterated++;
+        return Array.prototype[Symbol.iterator].call(this);
+      };
+    }
+    return data;
+  });
+  assert.deepEqual(await (await route(question)).json(), expected);
+  assert.ok(iterated <= question.rows.length, `${iterated} row copies for ${question.rows.length} players`);
+});

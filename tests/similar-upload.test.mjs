@@ -372,3 +372,20 @@ test("leaving before or during compression, or while the old site's refusal arri
   });
   assert.equal(calls.mock.callCount(), 1);
 });
+
+test("upload a whole position without copying its JSON and rereading each chunk as a file", async (t) => {
+  const request = new Request(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: percentiles,
+  });
+  const expected = await (await handleReservedAnalysis(request, kind)).json();
+  const slice = t.mock.method(Blob.prototype, "slice");
+  const calls = t.mock.method(globalThis, "fetch", async (_, options) => {
+    assert.equal(contentType(options), percentilesType);
+    return handleReservedAnalysis(new Request(url, options), kind);
+  });
+  assert.deepEqual(await askAnalysis(kind, percentiles), expected.data);
+  assert.equal(calls.mock.callCount(), 1);
+  assert.equal(slice.mock.callCount(), 0, "use the in-memory scores directly");
+});

@@ -13,7 +13,7 @@ async function standings({ league, season, clubs, games }, shared = true) {
   const fixtures = games.map(([day, h, a, score_home, score_away, status = "finished"], i) => ({
     id: "m_v" + String(i).padStart(7, "0"), day, season, league_name: league, status, score_home, score_away,
     home_team_id: clubs[h][0], home_name: clubs[h][1], away_team_id: clubs[a][0], away_name: clubs[a][1],
-    has_archive_matches: shared,
+    has_archive_matches: shared, team_count: String(clubs.length),
   })).reverse();
   const partial = clubs.slice(1).map(([id, name], i) => ({
     league_name: league, season, source: "vega", is_current: null, id, name, position: i + 1,
@@ -47,4 +47,12 @@ for (const sample of seasons) {
 test("a season without any reviewed match links keeps the existing verification", async () => {
   const season = seasons.find(s => s.league === "l_214sqK");
   assert.ok((await standings(season, false)).tables[0].incomplete);
+});
+
+test("an entire missing club cannot turn the rest into a smaller complete league", async () => {
+  for (const season of seasons.filter(s => s.league === "l_214sqK")) {
+    const games = season.games.filter(([, h, a]) => h !== 0 && a !== 0);
+    const body = await standings({ ...season, games });
+    assert.equal(body.tables[0].incomplete, true);
+  }
 });

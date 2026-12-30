@@ -74,18 +74,22 @@ then a new deployment of the site. Without the variable, the page and its entrie
 **1. PitchAPI's written agreement** (owner). The server hands their data to a third party's client. Do not go further
 without it: no code checks this.
 
-**2. The address a client types**, a path of the site (its origin must be in `/vega/v2/site-origins`), and the switch:
+**2. The paywall is on** (`/vega/v2/paywall`; `backend/account/DEPLOYMENT.md`, section 6). A free account may use this server:
+with the paywall off, the reserved figures would answer every account. The Deploy refuses the server otherwise. Never turn
+the paywall off while the server is on.
+
+**3. The address a client types**, a path of the site (its origin must be in `/vega/v2/site-origins`), and the switch:
 
 ```sh
 put --type String --name /vega/v2/mcp-address --value https://app.agonetic.com/mcp
 put --type String --name /vega/v2/mcp-deploy --value on
 ```
 
-**3. A Deploy** (`all`). The log ends with `mcp: https://….on.aws/`.
+**4. A Deploy** (`all`). The log ends with `mcp: https://….on.aws/`.
 
-**4. Check**: `curl -i -X POST <the address>mcp` answers `401 KEY_REQUIRED`.
+**5. Check**: `curl -i -X POST <the address>mcp` answers `401 KEY_REQUIRED`.
 
-**5. The site** (owner; Vercel, Production): `VEGA_MCP_ORIGIN` = that address without its final slash, then a new
+**6. The site** (owner; Vercel, Production): `VEGA_MCP_ORIGIN` = that address without its final slash, then a new
 deployment. The site then relays `/mcp`, and « Mon compte » makes the keys.
 
 ### The sign-in of the applications
@@ -114,6 +118,11 @@ put --type String --name /vega/v2/mcp-issuer --value <issuer>
 
 **4. Check**: `curl https://app.agonetic.com/.well-known/oauth-protected-resource/mcp` names that issuer, then Claude through
 the button of `/plugins`, with a free account and a paid one. A person signed in on the site before must still be.
+
+**Missing before the opening**: a way to remove one application from « Mon compte ». Neon's `delete-consent` is not one: in
+Better Auth (1.7.27, read on 30 December 2026) it erases the agreement and leaves the application's refresh token good. The
+server itself would have to refuse the application. Until then a person removes Agonetic Sport in the application, or
+deletes their account.
 
 **To stop it**: delete `/vega/v2/mcp-issuer` and run a Deploy; every token is then refused, the keys go on. Then turn the
 OAuth server off in Neon.

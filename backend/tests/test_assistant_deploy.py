@@ -5,7 +5,8 @@ The real infra/aws/deploy.sh, offline, with the stand-ins and the starting state
 
 - both switches absent -> nothing of them is read beyond the switches, nothing is written, the Deploy is the account's;
 - one on -> that function alone: its package, its values, the other's parameters empty; nothing of the other is asked;
-- a value missing or malformed, the account off, a stack CloudFormation cannot update -> refused before anything changes,
+- a value missing or malformed, the account off, the paywall off with the MCP server on, a stack CloudFormation cannot
+  update -> refused before anything changes,
   every problem named, no value in the log;
 - a switch set to off -> its function goes (its parameters emptied, the Anthropic key first), the other stays as it was;
   with nothing to close, no stack is made;
@@ -27,6 +28,7 @@ import test_account_deploy as account
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = (ROOT / "infra/aws/account-ai.yaml").read_text()
 ASSISTANT, MCP = "/vega/v2/assistant-deploy", "/vega/v2/mcp-deploy"
+PAYWALL = "/vega/v2/paywall"
 STACK = "vega-v2-account-ai"
 KEY = "sk-ant-api03-" + "Ab_-" * 20
 VALUES = {
@@ -47,12 +49,15 @@ def pattern(name):
     return found.group(1) if found else None
 
 
-def prepared(assistant=None, mcp=None, values=VALUES, state=None):
+def prepared(assistant=None, mcp=None, values=VALUES, state=None, paywall="on"):
     state = state or account.prepared(account.base_state())
-    for name, value in ((ASSISTANT, assistant), (MCP, mcp)):
+    for name, value in ((ASSISTANT, assistant), (MCP, mcp), (PAYWALL, paywall if mcp == "on" else None)):
         state["params"].pop(name, None)
         if value is not None:
             state["params"][name] = {"Type": "String", "Value": value}
+    if PAYWALL in state["params"]:
+        # Of the form the paywall's own preflight accepts.
+        state["params"]["/vega/v2/pass-key/k1"] = {"Type": "SecureString", "Value": "Ab_-" * 11}
     for name, (kind, value) in values.items():
         state["params"][name] = {"Type": kind, "Value": value}
     return state
@@ -189,6 +194,10 @@ class AssistantDeployTest(unittest.TestCase):
         # An address that is not the site's would send the pages a tool names elsewhere.
         run = self.deploy(prepared(mcp="on", values={"/vega/v2/mcp-address": ("String", "https://mcp.example.com/mcp")}))
         self.assert_refused(run, "/vega/v2/mcp-address: its origin is not one of the site's")
+        # A free account may use the MCP server: with the paywall off, the read API would answer it everything.
+        for paywall in (None, "off"):
+            with self.subTest(paywall=paywall):
+                self.assert_refused(self.deploy(prepared(mcp="on", paywall=paywall)), f"{PAYWALL} is not on")
 
     def test_another_value_of_a_switch_the_account_off_and_a_broken_stack_are_refused(self):
         self.assert_refused(self.deploy(prepared(assistant="On")), ASSISTANT, "on or off")

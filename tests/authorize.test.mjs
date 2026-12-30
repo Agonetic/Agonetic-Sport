@@ -3,7 +3,7 @@
 // client, is tests/e2e/accounts/plugin.e2e.mjs.
 //  R1 a request is Neon's signed query, given back as it came; unsigned, without its client or out of time, it is none.
 //  R2 the page says where the person goes back to: a site by its host, whatever the name the application gave itself.
-//  R3 a request kept while the person signs in is read once; without storage, nothing breaks.
+//  R3 a request kept while the person signs in survives a reload; without storage, nothing breaks.
 //  P1 every language has every text, with the same holes.
 //  P2 the address of the server is in Claude's own link; nothing else of the site's is.
 //  P3 the pages exist only while the MCP server is on, and no search engine is sent to the agreement's.
@@ -11,7 +11,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { AUTHORIZE_PATH, ENTER_PATH, keepRequest, requestOf, returnOf, takeRequest } from "../dashboard/frontend/src/services/authorize.js";
+import { AUTHORIZE_PATH, ENTER_PATH, keepRequest, keptRequest, requestOf, returnOf } from "../dashboard/frontend/src/services/authorize.js";
 import { authorizeCopy, pluginsCopy } from "../dashboard/frontend/src/i18n/plugins-server.js";
 import { SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
 import { PLUGINS } from "../dashboard/shared/plugins.js";
@@ -36,11 +36,12 @@ test("R2 where the person goes back to", () => {
   assert.equal(returnOf("https://claude.ai.evil.example/api"), "claude.ai.evil.example");
   assert.equal(returnOf("https://claude.ai@evil.example/"), "evil.example");
   assert.equal(returnOf("https://chatgpt.com:8443/x"), "chatgpt.com:8443");
+  assert.equal(returnOf("http://evil.example/x"), "evil.example");
   for (const device of ["http://localhost:3118/callback", "http://127.0.0.1:9/x", "http://[::1]:9/x", "https://localhost/x", "cursor://anysphere/callback"]) assert.equal(returnOf(device), "local", device);
   for (const none of ["", null, undefined, "/relative"]) assert.equal(returnOf(none), null);
 });
 
-test("R3 a request kept is read once", (t) => {
+test("R3 a request kept survives a reload", (t) => {
   const saved = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
   t.after(() => (saved ? Object.defineProperty(globalThis, "sessionStorage", saved) : delete globalThis.sessionStorage));
   const kept = new Map();
@@ -48,12 +49,12 @@ test("R3 a request kept is read once", (t) => {
   set({ value: { getItem: (key) => kept.get(key) ?? null, setItem: (key, text) => kept.set(key, text), removeItem: (key) => kept.delete(key) } });
   keepRequest(QUERY);
   assert.deepEqual([...kept.keys()], ["vega.authorize"]);
-  assert.equal(takeRequest(), QUERY);
-  assert.equal(takeRequest(), "");
+  assert.equal(keptRequest(), QUERY);
+  assert.equal(keptRequest(), QUERY);
   // A browser that refuses its storage throws on the name itself.
   set({ get() { throw new Error("SecurityError"); } });
   keepRequest(QUERY);
-  assert.equal(takeRequest(), "");
+  assert.equal(keptRequest(), "");
 });
 
 test("P1 the texts, in every language", () => {

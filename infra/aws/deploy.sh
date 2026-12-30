@@ -495,6 +495,9 @@ mcp /vega/v2/mcp-issuer https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~-]+)* optional Stri
 PREREQUISITES
     # The server's address is a path of the site (its relay of /mcp): its origin is where the pages it names live.
     if [ "$mcp" = on ]; then
+      # A free account may use it: with the paywall off, the reserved reads it asks for would answer everyone.
+      [ "$(ssm_value /vega/v2/paywall)" = on ] ||
+        problems+=("/vega/v2/paywall is not on: the MCP server would hand the reserved figures to every account")
       address=$(ssm_value /vega/v2/mcp-address)
       site=$(printf '%s' "$address" | cut -d/ -f1-3)
       [ -z "$address" ] || [[ ",$(ssm_value /vega/v2/site-origins)," == *",$site,"* ]] ||
@@ -504,8 +507,8 @@ PREREQUISITES
     status=$(aws cloudformation describe-stacks --stack-name vega-v2-account-ai --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)
     case "$status" in
       ""|CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE|IMPORT_COMPLETE|IMPORT_ROLLBACK_COMPLETE) ;;
-      ROLLBACK_COMPLETE) problems+=("stack vega-v2-account-ai is ROLLBACK_COMPLETE (its first creation failed): the owner deletes it from the Mac (aws cloudformation delete-stack --profile statarena --region us-east-2 --stack-name vega-v2-account-ai) and the next Deploy creates it again") ;;
-      UPDATE_ROLLBACK_FAILED) problems+=("stack vega-v2-account-ai is UPDATE_ROLLBACK_FAILED: the owner recovers it from the Mac (aws cloudformation continue-update-rollback --profile statarena --region us-east-2 --stack-name vega-v2-account-ai)") ;;
+      ROLLBACK_COMPLETE) problems+=("stack vega-v2-account-ai is ROLLBACK_COMPLETE (its first creation failed): the owner deletes it from the Mac (aws cloudformation delete-stack --profile agonetic --region us-east-2 --stack-name vega-v2-account-ai) and the next Deploy creates it again") ;;
+      UPDATE_ROLLBACK_FAILED) problems+=("stack vega-v2-account-ai is UPDATE_ROLLBACK_FAILED: the owner recovers it from the Mac (aws cloudformation continue-update-rollback --profile agonetic --region us-east-2 --stack-name vega-v2-account-ai)") ;;
       *) problems+=("stack vega-v2-account-ai is $status: CloudFormation cannot update it now (backend/assistant/DEPLOYMENT.md)") ;;
     esac
   fi

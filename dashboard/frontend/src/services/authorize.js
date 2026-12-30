@@ -28,7 +28,7 @@ export function returnOf(address) {
   try {
     const { protocol, hostname, host } = new URL(address);
     if (["localhost", "127.0.0.1", "[::1]"].includes(hostname)) return "local";
-    return protocol === "https:" ? host : "local";
+    return /^https?:$/.test(protocol) ? host : "local";
   } catch {
     return null;
   }
@@ -46,12 +46,10 @@ export function keepRequest(query) {
     storage()?.setItem(KEY, query);
   } catch {}
 }
-/** The request kept, read once. */
-export function takeRequest() {
+/** The request kept: the page can be reloaded until its time is over (`requestOf`). */
+export function keptRequest() {
   try {
-    const query = storage()?.getItem(KEY) ?? "";
-    storage()?.removeItem(KEY);
-    return query;
+    return storage()?.getItem(KEY) ?? "";
   } catch {
     return "";
   }

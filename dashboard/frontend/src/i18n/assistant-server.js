@@ -47,10 +47,13 @@ const COPY = {
     },
     plans: {
       group: "Assistants",
-      assistant: ["Assistant", "Des réponses tirées des données du site"],
+      assistant: [
+        "Assistant",
+        "Questions auxquelles il répond avec les données du site",
+      ],
       mcp: [
         "Agonetic dans votre assistant",
-        "Les données de votre offre dans Claude, ChatGPT et Gemini",
+        "Demandes de Claude, ChatGPT ou Gemini aux données de votre offre",
       ],
       month: "{count} / mois",
     },
@@ -98,10 +101,10 @@ const COPY = {
     },
     plans: {
       group: "Assistants",
-      assistant: ["Assistant", "Answers drawn from the site’s data"],
+      assistant: ["Assistant", "Questions it answers from the site’s data"],
       mcp: [
         "Agonetic in your own assistant",
-        "Your plan’s data in Claude, ChatGPT and Gemini",
+        "Requests from Claude, ChatGPT or Gemini to your plan’s data",
       ],
       month: "{count} / month",
     },
@@ -149,10 +152,13 @@ const COPY = {
     },
     plans: {
       group: "Asistentes",
-      assistant: ["Asistente", "Respuestas sacadas de los datos del sitio"],
+      assistant: [
+        "Asistente",
+        "Preguntas que responde con los datos del sitio",
+      ],
       mcp: [
         "Agonetic en tu asistente",
-        "Los datos de tu plan en Claude, ChatGPT y Gemini",
+        "Consultas de Claude, ChatGPT o Gemini a los datos de tu plan",
       ],
       month: "{count} / mes",
     },
@@ -201,10 +207,13 @@ const COPY = {
     },
     plans: {
       group: "Assistenten",
-      assistant: ["Assistent", "Antworten aus den Daten der Website"],
+      assistant: [
+        "Assistent",
+        "Fragen, die er mit den Daten der Website beantwortet",
+      ],
       mcp: [
         "Agonetic in Ihrem Assistenten",
-        "Die Daten Ihres Tarifs in Claude, ChatGPT und Gemini",
+        "Abfragen von Claude, ChatGPT oder Gemini an die Daten Ihres Tarifs",
       ],
       month: "{count} / Monat",
     },
@@ -252,10 +261,10 @@ const COPY = {
     },
     plans: {
       group: "Assistenti",
-      assistant: ["Assistente", "Risposte tratte dai dati del sito"],
+      assistant: ["Assistente", "Domande a cui risponde con i dati del sito"],
       mcp: [
         "Agonetic nel tuo assistente",
-        "I dati del tuo piano in Claude, ChatGPT e Gemini",
+        "Richieste di Claude, ChatGPT o Gemini ai dati del tuo piano",
       ],
       month: "{count} / mese",
     },
@@ -303,10 +312,13 @@ const COPY = {
     },
     plans: {
       group: "Assistenten",
-      assistant: ["Assistent", "Antwoorden uit de gegevens van de site"],
+      assistant: [
+        "Assistent",
+        "Vragen die hij beantwoordt met de gegevens van de site",
+      ],
       mcp: [
         "Agonetic in je eigen assistent",
-        "De gegevens van je abonnement in Claude, ChatGPT en Gemini",
+        "Verzoeken van Claude, ChatGPT of Gemini aan de gegevens van je abonnement",
       ],
       month: "{count} / maand",
     },
@@ -354,10 +366,13 @@ const COPY = {
     },
     plans: {
       group: "Assistentes",
-      assistant: ["Assistente", "Respostas tiradas dos dados do site"],
+      assistant: [
+        "Assistente",
+        "Perguntas que ele responde com os dados do site",
+      ],
       mcp: [
         "Agonetic no seu assistente",
-        "Os dados do seu plano no Claude, no ChatGPT e no Gemini",
+        "Consultas do Claude, do ChatGPT ou do Gemini aos dados do seu plano",
       ],
       month: "{count} / mês",
     },
@@ -405,10 +420,13 @@ const COPY = {
     },
     plans: {
       group: "Ассистенты",
-      assistant: ["Ассистент", "Ответы по данным сайта"],
+      assistant: [
+        "Ассистент",
+        "Вопросы, на которые он отвечает по данным сайта",
+      ],
       mcp: [
         "Agonetic в вашем ассистенте",
-        "Данные вашего тарифа в Claude, ChatGPT и Gemini",
+        "Запросы Claude, ChatGPT или Gemini к данным вашего тарифа",
       ],
       month: "{count} / мес.",
     },

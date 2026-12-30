@@ -13,8 +13,8 @@ import { authClient } from "../services/auth-client.js";
 import {
   ENTER_PATH,
   keepRequest,
+  keptRequest,
   requestOf,
-  takeRequest,
 } from "../services/authorize.js";
 import s from "./Authorize.module.css";
 
@@ -31,12 +31,12 @@ export default function Authorize({ copy, entering = false }) {
   const router = useRouter();
   const [request, setRequest] = useState(null);
   const [name, setName] = useState(null);
-  // "" | "expired" | "failed" | "busy"
+  // "" | "expired" | "failed" | "busy" | "done"
   const [state, setState] = useState("");
   const isAsked = useRef(false);
 
   useEffect(() => {
-    const found = requestOf(location.search || (entering ? takeRequest() : ""));
+    const found = requestOf(location.search || (entering ? keptRequest() : ""));
     if (!found) return setState("expired");
     setRequest(found);
     refreshSession({ force: true });
@@ -64,19 +64,24 @@ export default function Authorize({ copy, entering = false }) {
 
   async function answer(accept) {
     setState("busy");
+    // Another tab may have signed in as somebody else: nothing is agreed to for an account the page did not show.
+    const { user: now } = await refreshSession({ force: true });
+    if (now?.id !== user?.id) return setState(now ? "" : "failed");
     try {
       await call((oauth2) =>
         oauth2.consent({ accept, oauth_query: request.query }),
       );
+      // An application of the device opens by itself, and this page stays behind it.
+      setState("done");
     } catch {
       setState(requestOf(request.query) ? "failed" : "expired");
     }
   }
 
   const say = (key, values) => translate(copy, key, values, lang);
-  if (state === "expired" || state === "failed")
+  if (["expired", "failed", "done"].includes(state))
     return (
-      <p className={s.end} role="alert">
+      <p className={s.end} role={state === "done" ? "status" : "alert"}>
         {copy[state]}
       </p>
     );

@@ -119,6 +119,8 @@ since no tool writes, and each read is still judged by the gate.
 | M20 | A plan ends. A token names an account the site has never seen. | The next request reads at the free level. A person who signs in for the first time from their application is a free account. |
 | M21 | Somebody who signed up from the application and never opened the site has no row in our base. | Counted from the first call like any other free account; an erased account stays closed. |
 | M22 | An answer, a refusal or a tool's description names, compares or recommends a paid plan: ChatGPT's rules refuse the plugin. The application asks for a name and an e-mail it has no use for. | « Hors de l'offre de ce compte », and nothing more. The metadata lists one scope, `openid`; the client adds `offline_access` to stay connected. |
+| M23 | The paywall is off while the server is on: the reserved figures would answer a free account. | The Deploy refuses (`test_assistant_deploy.py`). Turned off later by an `api` Deploy, nothing stops it (`DEPLOYMENT.md`). |
+| M24 | A person let in the wrong application and cannot remove it there. | Open: « Mon compte » does not list the applications yet (`DEPLOYMENT.md`, « Missing before the opening »). |
 
 The whole sign-in, from the address alone to the first figure, runs in `tests/e2e/accounts/plugin.e2e.mjs` on Better Auth's
 own OAuth server. Neon's, and the real applications, are not covered before the opening.

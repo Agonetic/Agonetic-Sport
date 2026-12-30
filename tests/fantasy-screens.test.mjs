@@ -435,7 +435,7 @@ async function accountPart(t, { season = "2026/2027", links = {}, query = "" } =
     "../../services/home-country.js": { countryFlag: () => "" },
   });
   const f = { season, preferences: { homeCountry: "" }, href: String };
-  const section = await page.mount(Section, { page: { f, fantasy: { links, squads: {}, syncingId: "", saveManualSquad: (id, name, players) => saved.push([id, players.length]) } } });
+  const section = await page.mount(Section, { page: { f, fantasy: { links, squads: {}, syncing: new Set(), saveManualSquad: (id, name, players) => { saved.push([id, players.length]); return { ok: true }; } } } });
   const row = section.find((element) => element.props.provider?.id === (Object.keys(links)[0] || "fpl"));
   return { asked, saved, f, section, row: await page.mount(row.type, row.props), mount: page.mount };
 }

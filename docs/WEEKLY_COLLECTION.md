@@ -1,8 +1,10 @@
 # Contrôle du dimanche et publication des fiches
 
-Ce traitement est facultatif. Aucun horaire de production, abonnement ou service n’est activé par ce changement. Le contrôle utilise le même collecteur que les autres lectures de football. Il ne prélève aucun travail dans la file historique commune.
+Le collecteur permanent lance et surveille le contrôle du dimanche dans sa tâche existante. Il utilise sa propre connexion et partage le débit de PitchAPI avec les autres lectures de football. La collecte PannaData reste quotidienne. Le service de rattrapage ponctuel reste indépendant.
 
-## Avant la première utilisation
+Le paramètre `--weekly-from 2021` de la tâche permanente correspond aux [droits du compte antérieur aux offres payantes](https://pitchapi.dev/pricing). Le premier millésime est celui de la saison chez le fournisseur, avant tout rattachement aux saisons sportives du site. Les éditions antérieures sont écartées à chaque inventaire et avant la reprise de chaque lecture. Une édition déjà enregistrée puis écartée reste visible dans le bilan avec la mention `OUTSIDE_PLAN`. Les éditions à venir sont découvertes automatiquement.
+
+## Vérifier la mise en service
 
 Le schéma de collecte et la version du lecteur doivent être compatibles. Le contrôle des tables se fait sur PostgreSQL 18 jetable. Depuis la racine du dépôt, ces commandes exercent le parcours avec un fournisseur simulé, y compris les refus et les reprises.
 
@@ -15,7 +17,9 @@ node --test tests/match-analyses-late.test.mjs tests/match-pass-network.test.mjs
 
 Le raccourci de lecture `PYTHONPATH=backend python3 -m vega.weekly --report` lit le dernier cycle dans la base fournie au processus. Une réponse nulle signifie qu’aucun cycle n’a encore été ouvert. Le rapport n’appelle aucun fournisseur.
 
-Le processus `vega.weekly` sans option exécute des **écritures** et consomme le quota de la clé qui lui est confiée. Il est destiné à un processus isolé avec les paramètres habituels du collecteur. L’option `--limit` borne les appels d’un essai, sans annuler ses écritures. Vérifier les droits des saisons, la fin de toute reprise historique et la capacité disponible avant une activation. Un refus d’accès doit être examiné avec le propriétaire de l’offre. Il ne vaut jamais permission de réessayer.
+Dans le journal de la tâche permanente, vérifier le démarrage de `weekly` puis l’événement `weekly_collection` avec la saison de départ et l’horaire de Paris. Avant le premier dimanche, le cycle vaut `null`. Ensuite, le journal indique le dimanche, l’état de clôture, le problème éventuel et l’heure de reprise. Le superviseur redémarre le processus après une interruption. Pour désactiver le traitement, retirer `--weekly-from` et sa valeur de la commande de la tâche permanente puis redéployer le collecteur. L’avancement reste en base.
+
+Le processus `vega.weekly` sans option exécute des **écritures** et consomme le quota de la clé qui lui est confiée. Ne pas en démarrer une deuxième copie. L’option `--limit` borne les appels d’un essai, sans annuler ses écritures. Vérifier les droits des saisons, la fin de toute reprise historique et la capacité disponible avant une activation. Un refus d’accès doit être examiné avec le propriétaire de l’offre. Il ne vaut jamais permission de réessayer.
 
 ## Calendrier et reprise
 

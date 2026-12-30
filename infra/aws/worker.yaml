@@ -343,7 +343,9 @@ Resources:
           # The data of matches is read ahead, one call every 0.125 s at most: 480 a minute, of the 2,400 the provider's plan
           # allows (600 on its free one), the live feed having an allowance of its own. 0 brings back one call at a time, as
           # does --read-ahead off without a Deploy (README.md).
-          Command: [--ahead-interval, '0.125', --lanes, 'score,details,reference', --side-work, ecs, --calc-work, process, --transfermarkt, process]
+          # The current subscription includes every native season starting in 2021 or later.
+          # The supervised reader resumes its own Sunday cycle. Daily and one-off tasks never start it.
+          Command: [--ahead-interval, '0.125', --weekly-from, '2021', --lanes, 'score,details,reference', --side-work, ecs, --calc-work, process, --transfermarkt, process]
           # « It has started » (vega/startup.py), so that a Deploy knows it sooner than by waiting: false only while the
           # process says that it is starting, 170 s at most. Never a judgement on a worker at work, which ECS would stop.
           HealthCheck:

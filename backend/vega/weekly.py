@@ -12,9 +12,9 @@ from psycopg import errors, sql
 from . import scope
 from .normalize import NormalizedFamily, NormalizationError, normalize_family, normalize_result
 from .pitchapi import PitchClient, PitchError, DbPacer
-from .seasons import vega_edition, sporting_season, tournament_kind
+from .seasons import SEASON, vega_edition, sporting_season, tournament_kind
 from .store import Store, StoreError, FAMILY_TABLES, connect, digest
-from .worker import Worker, DETAIL_ENDPOINTS
+from .worker import Worker, DETAIL_ENDPOINTS, prefer_as_oom_victim
 
 PARIS = ZoneInfo("Europe/Paris")
 LOCK = "vega_v2_backfill_planner"
@@ -71,7 +71,13 @@ def _cycle(db, now):
     ).fetchone()
 
 
-def _catalogue(worker, sunday, now, closing):
+def _outside_plan(label, first_season):
+    # Access is defined by the provider's label, before mapping summer cups to our sporting season.
+    found = SEASON.fullmatch(str(label))
+    return first_season is not None and found is not None and int(found[1]) < first_season
+
+
+def _catalogue(worker, sunday, now, closing, first_season):
     db = worker.conn
     response = worker.fetch("league", "/leagues", job={"global_key": "catalogue"})
     entries = scope.kept(response.data.get("leagues", []))
@@ -85,6 +91,7 @@ def _catalogue(worker, sunday, now, closing):
             seasons = set(league.get("seasons") or [])
             if league.get("season"):
                 seasons.add(league["season"])
+            seasons = {label for label in seasons if not _outside_plan(label, first_season)}
             for label in seasons:
                 seen.add((key, label))
             if not seasons or all((key, l) in known for l in seasons):
@@ -95,7 +102,10 @@ def _catalogue(worker, sunday, now, closing):
                 with db.transaction():
                     if any(not sporting_season(l, key, league.get("name")) for l in seasons):
                         raise StoreError("INVALID_SEASON")
-                    worker.store.save_references(normalize_family("league", league), family="league")
+                    permitted = dict(league, seasons=sorted(seasons))
+                    if permitted.get("season") not in seasons:
+                        permitted.pop("season", None)
+                    worker.store.save_references(normalize_family("league", permitted), family="league")
             except (StoreError, NormalizationError, errors.UniqueViolation):
                 problem = "CATALOGUE_IDENTITY"
             for label in sorted(seasons):
@@ -513,10 +523,10 @@ def _error_code(error):
     return code
 
 
-def _step(worker, sunday, now, catalogued):
+def _step(worker, sunday, now, catalogued, first_season):
     db = worker.conn
     if not catalogued:
-        return _catalogue(worker, sunday, now, False)
+        return _catalogue(worker, sunday, now, False, first_season)
     edition = db.execute(
         """SELECT league,native_label,country FROM ops.weekly_editions WHERE sunday=%s
         AND problem IS NULL AND checked_at IS NULL ORDER BY native_label DESC,league LIMIT 1""",
@@ -531,9 +541,12 @@ def _step(worker, sunday, now, catalogued):
             (sunday,),
         ).fetchone()
     if not edition and not fixture:
-        return _catalogue(worker, sunday, now, True)
+        return _catalogue(worker, sunday, now, True, first_season)
     ticket = (sunday, *(edition or fixture)[:2])
     try:
+        # A cycle might have started with a different access window. Recheck before any request.
+        if _outside_plan(ticket[2], first_season):
+            raise StoreError("OUTSIDE_PLAN")
         if edition:
             _edition(worker, ticket, edition[2], now)
         else:
@@ -551,7 +564,7 @@ def _step(worker, sunday, now, catalogued):
         else:
             # Keep refusals and identity failures open. A single missing
             # endpoint should not block unrelated families of the same match.
-            discard = code in {"INACTIVE_KEY", "MOVED", "UNRESOLVED_REFERENCE", "IDENTITY_CHANGED"}
+            discard = code in {"OUTSIDE_PLAN", "INACTIVE_KEY", "MOVED", "UNRESOLVED_REFERENCE", "IDENTITY_CHANGED"}
             db.execute(
                 """UPDATE ops.weekly_fixtures SET problem=coalesce(problem,%s),
                 remaining=CASE WHEN %s THEN remaining WHEN %s THEN '{}'::text[] ELSE remaining[2:] END
@@ -564,7 +577,7 @@ def _step(worker, sunday, now, catalogued):
     return False
 
 
-def advance(worker, *, limit=1):
+def advance(worker, *, limit=1, first_season=None):
     """At most limit calls. Hold the same session lock as the historical planner;
     never keep a database transaction open over HTTP."""
     db = worker.conn
@@ -582,7 +595,7 @@ def advance(worker, *, limit=1):
                 break
             calls += 1
             try:
-                done = _step(worker, sunday, now, catalogued)
+                done = _step(worker, sunday, now, catalogued, first_season)
             except (
                 PitchError,
                 StoreError,
@@ -714,12 +727,13 @@ def report(db, now, sunday=None):
 
 
 def main():
-    """Opt-in service entry point. Production configuration remains unchanged."""
+    """Supervised by the collector, with a connection and quota pacing of its own."""
     import argparse
     import json
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", action="store_true", help="Last cycle and each of its editions, read only")
+    parser.add_argument("--first-season", type=int, default=2021, help="Earliest provider season covered by the subscription")
     parser.add_argument("--limit", type=int, help="Bound the trial to this many calls")
     args = parser.parse_args()
     stopping = threading.Event()
@@ -729,15 +743,32 @@ def main():
         if args.report:
             print(json.dumps(report(db, datetime.now(timezone.utc)), default=str))
             return
-        client = PitchClient(os.environ["PITCHAPI_API_KEY"], interval=0.5, retries=0, pacer=DbPacer(db))
+        client = PitchClient(os.environ["PITCHAPI_API_KEY"], interval=0.5, retries=0, pacer=DbPacer(db), stop=stopping.is_set)
         worker = Worker(Store(db), client, lanes=("backfill",))
         if args.limit is not None:
-            advance(worker, limit=args.limit)
+            advance(worker, limit=args.limit, first_season=args.first_season)
             print(json.dumps(report(db, worker.clock()), default=str))
             return
-        while not stopping.is_set():
-            if not advance(worker):
-                stopping.wait(15)
+        prefer_as_oom_victim()
+        try:
+            os.nice(10)
+        except (AttributeError, OSError):
+            pass
+        try:
+            previous = None
+            while not stopping.is_set():
+                worked = advance(worker, first_season=args.first_season)
+                if previous is None or not worked:
+                    state = db.execute("""SELECT sunday,finished_at IS NOT NULL,problem,retry_at
+                        FROM ops.weekly_cycles ORDER BY sunday DESC LIMIT 1""").fetchone()
+                    if previous != (state,):
+                        print(json.dumps(dict(event="weekly_collection", first_season=args.first_season,
+                                              schedule="Sunday 07:15 Europe/Paris", cycle=state), default=str), flush=True)
+                        previous = (state,)
+                if not worked:
+                    stopping.wait(15)
+        finally:
+            client.close()
 
 
 if __name__ == "__main__":

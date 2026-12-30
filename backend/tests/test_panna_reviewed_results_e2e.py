@@ -47,7 +47,9 @@ class ReviewedResults(unittest.TestCase):
                         home_score_et,away_score_et,home_penalty_score,away_penalty_score,archive_key)
                         VALUES(%s,%s,'finished','opta',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                      (edition, season, day, home, away, *scores, "g:eng-fa-cup:2021-11-16:471" if archive else None)).fetchone()[0]
-        for kind, external, entity in (("team", h, home), ("team", a, away), ("match", key, mid)):
+        comp = {BRISTOL: "FA_Cup", BDIN: "Bulgarian_Cup", KARSIYAKA: "Turkish_Cup", BRAVO: "Slovenian_Cup"}[sample]
+        for kind, external, entity in (("team", h, home), ("team", a, away), ("match", key, mid),
+                                       ("competition", comp, competition)):
             self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
                       VALUES(%s,'opta',%s,%s)""", (kind, external, entity))
         self.x("""INSERT INTO ops.family_provenance(match_id,family,provider)
@@ -139,7 +141,29 @@ class ReviewedResults(unittest.TestCase):
         self.assertEqual(self.read(one), BDIN[-1])
         self.assertEqual(self.read(other), BRAVO[-1])
 
-    def test_a_thin_report_keeps_the_corroborated_winner_and_one_own_goal(self):
+    def test_cancel_a_plan_after_a_competition_or_team_decision_changes(self):
+        mid, edition, h, a = self.game(BDIN)
+        plan = self.command("--dry-run")
+        self.assertEqual(plan["matches"], 1)
+        self.x("UPDATE core.provider_ids SET provider_key='Other_Cup' WHERE entity_type='competition'")
+        before = self.snapshot()
+        self.apply(plan, status="changed")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+        self.x("UPDATE core.provider_ids SET provider_key='Bulgarian_Cup' WHERE entity_type='competition'")
+        self.x("""INSERT INTO core.team_side_corrections(match_id,season_id,side,from_team,to_team,from_key,to_key,
+               correction,proof_sha256) VALUES (%s,2023,'home',%s,%s,'old','new','reviewed',repeat('0',64))""",
+               (mid, a, h))
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+
+    def test_a_result_from_another_competition_does_not_veto_the_normal_import(self):
+        mid = self.game(BDIN)[0]
+        self.apply(self.command("--dry-run"))
+        self.x("UPDATE core.provider_ids SET provider_key='Other_Cup' WHERE entity_type='competition'")
+        self.assertEqual(self.command(mode="repair-opta-extra-time")["matches"], 1)
+        self.assertEqual(self.read(mid), BDIN[-1])
+
+    def bdin_events(self):
         mid, _, h, a = self.game(BDIN)
         p1, p2 = [self.x("INSERT INTO core.players(name,country_code) VALUES(%s,'FRA') RETURNING id",
                          (name,)).fetchone()[0] for name in ("Home", "Away")]
@@ -152,6 +176,13 @@ class ReviewedResults(unittest.TestCase):
             self.x("""INSERT INTO core.shots(season_id,match_id,team_id,shot_no,provider_shot_key,minute,
                       period,player_id,is_own_goal,outcome) VALUES(2023,%s,%s,%s,%s,%s,%s,%s,%s,'goal')""",
                    (mid, team, seq, key, minute, "extra_time" if minute == 107 else "second_half", shot_player, own))
+        self.x("""INSERT INTO ops.family_provenance(match_id,family,provider) VALUES(%s,'shots','opta')""", (mid,))
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+               ('player','opta','home-player',%s),('player','opta','away-player',%s)""", (p1, p2))
+        return mid, h, a, p1, p2
+
+    def test_a_thin_report_keeps_the_corroborated_winner_and_one_own_goal(self):
+        mid, h, a, p1, p2 = self.bdin_events()
         before = self.snapshot()
         plan = self.command("--dry-run")
         self.assertEqual(self.snapshot(), before)
@@ -165,6 +196,47 @@ class ReviewedResults(unittest.TestCase):
         self.assertEqual(self.command("--dry-run")["matches"], 0)
         self.assertEqual(self.snapshot(), done)
         self.assertEqual(done[2:4], before[2:4])
+
+    def test_an_own_goal_does_not_move_its_author_to_the_opposition(self):
+        mid, h, a, p1, p2 = self.bdin_events()
+        self.apply(self.command("--dry-run"))
+        self.assertEqual(self.x("SELECT DISTINCT team_id FROM ops.dirty_scopes WHERE player_id=%s", (p1,)).fetchall(),
+                         [(h,)])
+        self.assertTrue(self.x("SELECT 1 FROM ops.resource_versions WHERE resource_kind='player' AND resource_id=%s",
+                              (p1,)).fetchone())
+
+    def test_a_late_event_rewrite_needs_an_event_only_receipt(self):
+        mid, h, a, p1, p2 = self.bdin_events()
+        self.apply(self.command("--dry-run"))
+        self.x("""UPDATE core.match_events SET team_id=%s,is_own_goal=false
+                  WHERE match_id=%s AND season_id=2023 AND seq=1""", (h, mid))
+        plan = self.command("--dry-run")
+        self.assertEqual((plan["matches"], plan["events"], sum(plan["phases"].values())), (1, 1, 0))
+        self.x("""UPDATE core.match_events SET minute=55 WHERE match_id=%s AND season_id=2023 AND seq=1""", (mid,))
+        before = self.snapshot()
+        self.apply(plan, status="changed")
+        self.assertEqual(self.snapshot(), before)
+        self.x("""UPDATE core.match_events SET minute=58 WHERE match_id=%s AND season_id=2023 AND seq=1""", (mid,))
+        self.assertEqual(self.apply(self.command("--dry-run"))["updated"], 1)
+        self.assertEqual(self.x("""SELECT team_id,player_id,is_own_goal FROM core.match_events
+                                 WHERE match_id=%s AND season_id=2023 AND seq=1""", (mid,)).fetchone(), (a, p1, True))
+        done = self.snapshot()
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+        self.assertEqual(self.snapshot(), done)
+
+    def test_other_sources_and_disputed_scorers_cannot_decide_the_side_of_a_goal(self):
+        mid, h, a, p1, p2 = self.bdin_events()
+        self.x("UPDATE ops.family_provenance SET provider='pitchapi' WHERE match_id=%s AND family='shots'", (mid,))
+        self.assertEqual(self.command("--dry-run")["events"], 0)
+        self.x("UPDATE ops.family_provenance SET provider='opta' WHERE match_id=%s AND family='shots'", (mid,))
+        self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
+                  VALUES('player','opta','home-player','Disputed','LINK_CONFLICT','ignored')""")
+        before = self.snapshot()
+        plan = self.command("--dry-run")
+        self.assertEqual((plan["matches"], plan["events"]), (1, 0))
+        self.apply(plan)
+        self.assertEqual(self.read(mid), (1, 2, 1, 1, 1, 2, None, None))
+        self.assertEqual(self.snapshot()[1:4], before[1:4])
 
     def test_immune_to_a_later_unproven_score_but_not_to_a_different_fixture(self):
         mid, _, h, a = self.game(BDIN)

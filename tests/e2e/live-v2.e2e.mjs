@@ -385,11 +385,12 @@ try {
     const run = { label, viewport: device.viewport, errors: [], requests: [], checks: {} };
     report.runs.push(run);
 
-    await page.addInitScript((ahead) => {
+    await page.addInitScript(({ ahead, start }) => {
       const now = Date.now.bind(Date);
-      Date.now = () => now() + ahead;
+      const calendar = new URLSearchParams(location.search).has("day");
+      Date.now = calendar ? () => start : () => now() + ahead;
       localStorage.setItem("vega.consent.v1", JSON.stringify({ measurement: false, at: "2026-12-05T00:00:00Z" }));
-    }, AHEAD_MS);
+    }, { ahead: AHEAD_MS, start: NOW_MS });
     page.on("pageerror", (err) => run.errors.push(err.message));
     page.on("request", (req) => {
       const u = req.url();
@@ -480,45 +481,38 @@ try {
     assert.ok(calOverflow <= 0, `Calendar horizontal overflow on ${label}: ${calOverflow}px`);
     // An occluded tab can miss every interval. Resume just before a pending frame,
     // with the score service still holding the same observation. No wall-clock waits.
-    // Updating the score clock must not format the unchanged kick-off again for every row.
-    const { firstMinute, formatted } = await page.evaluate(async ({ id, resumeAt, kickoff }) => {
-      const proto = Intl.DateTimeFormat.prototype;
-      const original = Object.getOwnPropertyDescriptor(proto, "format");
-      let formatted = 0;
+    // Returning exactly to the opening time must also clear a stale score.
+    const readings = await page.evaluate(async (id) => {
       const now = Date.now;
+      const start = now();
       const visibility = (value) => {
         Object.defineProperty(document, "visibilityState", { configurable: true, value });
         document.dispatchEvent(new Event("visibilitychange"));
       };
+      const frames = [];
       try {
-        visibility("hidden");
-        Object.defineProperty(proto, "format", {
-          configurable: true,
-          get() {
-            const format = original.get.call(this);
-            return (value) => {
-              if (+value === kickoff) formatted++;
-              return format(value);
-            };
-          },
-        });
-        Date.now = () => resumeAt;
-        return await new Promise((resolve) => {
-          requestAnimationFrame(() => visibility("visible"));
-          requestAnimationFrame(() => resolve({
-            firstMinute: document.querySelector(`[data-fixture-id="${id}"] .calendar-live-clock`)?.textContent,
-            formatted,
-          }));
-        });
+        for (const elapsed of [120_000, 0, 210_000, 0]) {
+          visibility("hidden");
+          Date.now = () => start + elapsed;
+          await new Promise((resolve) => {
+            requestAnimationFrame(() => visibility("visible"));
+            requestAnimationFrame(() => {
+              const row = document.querySelector(`[data-fixture-id="${id}"]`);
+              frames.push([row.querySelector(".calendar-live-clock").textContent, row.dataset.liveTone]);
+              resolve();
+            });
+          });
+        }
+        return frames;
       } finally {
-        Object.defineProperty(proto, "format", original);
         Date.now = now;
         delete document.visibilityState;
       }
-    }, { id: MATCH_ID, resumeAt: NOW_MS + 120_000, kickoff: Date.parse(KICKOFF_ISO) });
-    assert.equal(firstMinute, "69’", "the first frame after two minutes away must show the current minute");
-    assert.equal(formatted, 0, "resuming the minute must leave the kick-off label alone");
-    run.checks.calendar = { passed: true, groupOrder: calGroups, liveRowText, calOverflow, firstMinute };
+    }, MATCH_ID);
+    assert.deepEqual(readings, [
+      ["69’", "live"], ["67’", "live"], ["69’", "stale"], ["67’", "live"],
+    ], "the first frame must reflect the current minute and freshness, even after clock corrections");
+    run.checks.calendar = { passed: true, groupOrder: calGroups, liveRowText, calOverflow, firstMinute: readings[0][0], readings };
 
     // ---- 2. /matchs/?id=m_v20260001 Live detail, MatchNav 409 recovery, tabs, stats, lineups, win prob ----
     run.requests.length = 0;

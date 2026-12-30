@@ -41,17 +41,7 @@ export default function PluginsPage({ lang = DEFAULT_LANGUAGE }) {
       <div className={s.page}>
         <h1>{copy.title}</h1>
         <p className={s.lead}>{copy.lead}</p>
-        <p className={s.address}>
-          <span>{copy.address}</span>
-          <code>{MCP_ADDRESS}</code>
-          <CopyButton
-            className={s.pill}
-            text={MCP_ADDRESS}
-            label={copy.copy}
-            done={copy.copied}
-          />
-        </p>
-        {PLUGINS.map(({ id, name, listing, add }) => {
+        {PLUGINS.map(({ id, name, listing, add, paste }) => {
           const own = copy.apps[id];
           const href = listing ?? add?.(MCP_ADDRESS);
           return (
@@ -59,22 +49,34 @@ export default function PluginsPage({ lang = DEFAULT_LANGUAGE }) {
               <div>
                 <h2 id={`app-${id}`}>{name ?? own.name}</h2>
                 {own.note && <small>{own.note}</small>}
+                {!href && <code>{MCP_ADDRESS}</code>}
               </div>
               <ol>
                 {(listing ? copy.listed : own.steps).map((step) => (
                   <li key={step}>{step}</li>
                 ))}
               </ol>
-              {href && (
-                <a
-                  className={`${s.pill} ${id === "claude" || listing ? s.main : ""}`}
-                  href={href}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {listing ? copy.openListing : own.action}
-                </a>
-              )}
+              <div className={s.actions}>
+                {/* Claude and a store's page need no address: only the others ask the person to paste it. */}
+                {paste && !listing && (
+                  <CopyButton
+                    className={s.pill}
+                    text={MCP_ADDRESS}
+                    label={copy.copy}
+                    done={copy.copied}
+                  />
+                )}
+                {href && (
+                  <a
+                    className={`${s.pill} ${id === "claude" || listing ? s.main : ""}`}
+                    href={href}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {listing ? copy.openListing : own.action}
+                  </a>
+                )}
+              </div>
             </section>
           );
         })}

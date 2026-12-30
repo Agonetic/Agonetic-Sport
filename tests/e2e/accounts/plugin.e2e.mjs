@@ -173,6 +173,9 @@ try {
     if (level === 2) {
       await page.setViewportSize({ width: 390, height: 844 });
       await page.screenshot({ path: path.join(OUT, "autoriser-telephone.png") });
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.screenshot({ path: path.join(OUT, "autoriser-telephone-sombre.png") });
+      await page.emulateMedia({ colorScheme: "light" });
     }
     await allow.click();
     const answer = await back(page);

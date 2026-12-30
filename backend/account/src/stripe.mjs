@@ -122,6 +122,12 @@ export async function stripeList(call, path, params) {
   }
 }
 
+/** Provisioning and checkout must agree on the amount and billing cadence. */
+export function matchesOffer(price, plan, interval) {
+  return price?.unit_amount === PRICES[plan][interval] && price.currency === "eur" && price.recurring?.interval === interval &&
+    price.recurring.interval_count === 1 && price.tax_behavior !== "exclusive" && price.metadata?.vega_plan === plan;
+}
+
 export function createStripeBilling({ secretKey, webhookSecret, store, mailer, site, fetch = globalThis.fetch, timeoutMs = 4000, clock = () => Date.now() / 1000, log = () => {} }) {
   if (!/^(sk|rk)_(test|live)_\w+$/.test(secretKey ?? "")) throw new Error("not a Stripe secret key");
   if (!/^whsec_\w+$/.test(webhookSecret ?? "")) throw new Error("not a Stripe webhook secret");
@@ -197,15 +203,25 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
   async function hadTrial(email, customer) {
     if (!email) return false;
     const others = (await list("customers", { email })).filter(({ id, metadata }) => id !== customer && metadata?.vega_account);
-    const held = await Promise.all(others.slice(0, 10).map(({ id }) => subscriptionsOf(id)));
-    return held.some((subs) => subs.length > 0);
+    for (let i = 0; i < others.length; i += 10) {
+      const held = await Promise.all(others.slice(i, i + 10).map(({ id }) => subscriptionsOf(id).catch(() => [])));
+      if (held.some((subs) => subs.length > 0)) return true;
+    }
+    return false;
+  }
+
+  async function checkoutHistory(customer, page) {
+    const held = await subscriptionsOf(customer);
+    const live = held.find(({ status }) => HELD.has(status));
+    if (!live) return held;
+    if (page) await closePage(page).catch(() => {});
+    await refresh(live.id);
+    throw new BillingError("ALREADY_SUBSCRIBED");
   }
 
   async function priceOf(plan, interval) {
     const [price] = await list("prices", { lookup_keys: [`vega_${plan}_${interval}`], active: true });
-    const isOurs =
-      price?.unit_amount === PRICES[plan][interval] && price.currency === "eur" && price.recurring?.interval === interval && price.recurring.interval_count === 1 && price.tax_behavior !== "exclusive" && price.metadata?.vega_plan === plan;
-    if (isOurs) return price.id;
+    if (matchesOffer(price, plan, interval)) return price.id;
     // The site shows one amount and Stripe would charge another: nothing is sold until they agree.
     log(JSON.stringify({ stripe: "price", key: `vega_${plan}_${interval}`, code: price ? "price_mismatch" : "price_missing" }));
     throw new BillingError("PAYMENTS_FAILED");
@@ -584,13 +600,7 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
       const [customer, price] = await Promise.all([customerOf(accountId, locale, email), priceOf(plan, interval)]);
       // Two tabs would be two subscriptions.
       await closePages(customer);
-      const held = await subscriptionsOf(customer);
-      const live = held.find(({ status }) => HELD.has(status));
-      if (live) {
-        // Stripe knows a subscription the base did not: its event was lost. Written now.
-        await refresh(live.id);
-        throw new BillingError("ALREADY_SUBSCRIBED");
-      }
+      const held = await checkoutHistory(customer);
       // An address that cannot be looked up does not cost the purchase.
       const hasTrial = plan === "plus" && TRIAL_DAYS > 0 && held.length === 0 && !(await hadTrial(email, customer).catch(() => false));
       // Checkout list responses contain session metadata, not the line items
@@ -615,6 +625,8 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
       // Two orders at the same instant did not see each other above: only equivalent orders can share the last page.
       const [last = mine, ...others] = (await openPages(customer).catch(() => [])).sort((a, b) => b.created - a.created || (a.id < b.id ? 1 : -1));
       await Promise.all(others.map((page) => closePage(page).catch(() => {})));
+      // A competing page paid during creation has disappeared from the open list.
+      await checkoutHistory(customer, last);
       if (last.id !== mine.id && last.metadata?.vega_offer !== offer) throw new BillingError("CHECKOUT_SUPERSEDED");
       return { url: last.url, hasTrial };
     },
@@ -647,7 +659,10 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
       const { customerId } = await store.call("getCustomer", { accountId });
       if (!customerId) return;
       const readAt = clock();
-      for (const sub of (await subscriptionsOf(customerId)).slice(0, 5)) await record(sub, readAt, await nextOf(sub));
+      for (const [index, sub] of (await subscriptionsOf(customerId)).entries()) {
+        // Limit writes for old cancellations without hiding a contract that still runs.
+        if (index < 5 || HELD.has(sub.status)) await record(sub, readAt, await nextOf(sub));
+      }
     },
 
     /**

@@ -571,7 +571,7 @@ button.center:active {
 }
 .row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 64px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(64px, max-content) minmax(0, 1fr);
   align-items: center;
   gap: 10px;
   min-height: 40px;
@@ -583,7 +583,10 @@ button.center:active {
   transition: background-color 0.16s ease;
 }
 .row[data-day] {
-  grid-template-columns: 52px minmax(0, 1fr) 64px minmax(0, 1fr);
+  grid-template-columns: 52px minmax(0, 1fr) minmax(64px, max-content) minmax(
+      0,
+      1fr
+    );
 }
 .row:hover {
   background: var(--pill-quiet);
@@ -597,7 +600,9 @@ button.center:active {
 .row .score,
 .row .kickoff {
   text-align: center;
-  white-space: nowrap;
+  max-width: 9em;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .row .kickoff {
   color: var(--muted);
@@ -714,7 +719,10 @@ button.center:active {
   }
   .row,
   .row[data-day] {
-    grid-template-columns: minmax(0, 1fr) 54px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(54px, max-content) minmax(
+        0,
+        1fr
+      );
     gap: 8px;
     min-height: 44px;
     padding: 0 8px;

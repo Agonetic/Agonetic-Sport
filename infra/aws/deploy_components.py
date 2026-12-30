@@ -36,8 +36,14 @@ FORCE_ALL_EXACT = {
     "backend/api/src/live.mjs",
     "backend/api/src/webhooks.mjs",
     "backend/api/src/http.mjs",
+    # Shared files bundled into account-front.
+    "dashboard/shared/mail-page.js",
+    "dashboard/shared/plan-access.js",
+    # Worker modules used by the live service.
     "backend/vega/sources/__init__.py",
+    "backend/vega/panna/halves.py",
     "backend/vega/pitchapi.py",
+    "backend/vega/power.py",
     "backend/vega/scope.py",
     "backend/vega/store.py",
     "backend/vega/normalize.py",

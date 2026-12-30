@@ -186,6 +186,14 @@ class Competitions(clubs.Base):
         self.assertEqual([r[0] for r in self.x("SELECT played FROM agg.standings WHERE competition_season_id=%s ORDER BY played",
                                               self.edition("IRL", 2025)).fetchall()], [1, 1, 2, 2])
 
+    def test_the_checked_league_keeps_the_dates_of_its_old_name(self):
+        self.x("""INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source, valid_from, valid_to)
+                  VALUES ('competition',%s,'Former name','formername','alias','vega','1953-01-01','1990-05-01')""", self.left["IRL"])
+        self.repair(only={self.left["IRL"]: self.kept["IRL"]})
+        self.assertEqual(self.x("""SELECT entity_id, valid_from::text, valid_to::text FROM core.entity_names
+                                   WHERE entity_type='competition' AND name='Former name'""").fetchall(),
+                         [(self.kept["IRL"], "1953-01-01", "1990-05-01")])
+
     def test_the_checked_league_takes_its_old_seasons_and_their_tables(self):
         done = self.repair(only={self.left["IRL"]: self.kept["IRL"]})
         self.assertEqual((done["competitions_merged"], done["not_found"]), (1, []), done)

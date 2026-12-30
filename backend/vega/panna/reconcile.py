@@ -7018,6 +7018,172 @@ def _can_delete_agg(target_conn, *, require_grade_write: bool = False) -> bool:
     return True
 
 
+def _merge_entity_names(conn, kind: str, dup_id: int, canon_id: int):
+    """Retain the surviving spelling and the known dates of a name shared by both records."""
+    names = conn.execute(
+        """SELECT name, normalized, kind, source, valid_from, valid_to FROM core.entity_names
+           WHERE entity_type = %s AND entity_id = %s ORDER BY normalized""",
+        (kind, dup_id),
+    ).fetchall()
+    for name, key, name_kind, source, start, end in names:
+        conn.execute(
+            """INSERT INTO core.entity_names AS n
+                   (entity_type, entity_id, name, normalized, kind, source, valid_from, valid_to)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (entity_type, entity_id, normalized) DO UPDATE
+               SET valid_from = least(n.valid_from, EXCLUDED.valid_from),
+                   valid_to = greatest(n.valid_to, EXCLUDED.valid_to),
+                   updated_at = now()
+               WHERE EXCLUDED.valid_from IS NOT NULL OR EXCLUDED.valid_to IS NOT NULL""",
+            (kind, canon_id, name, team_name_key(name) if kind == "team" else key, name_kind, source, start, end),
+        )
+    conn.execute("DELETE FROM core.entity_names WHERE entity_type = %s AND entity_id = %s", (kind, dup_id))
+
+
+def _merge_team_history(conn, d_id: int, c_id: int):
+    """Keep the newest official table and combine complementary season and player records."""
+    conn.execute(
+        """INSERT INTO core.team_seasons(team_id, competition_season_id)
+           SELECT %s, competition_season_id FROM core.team_seasons WHERE team_id = %s
+           ON CONFLICT DO NOTHING""",
+        (c_id, d_id),
+    )
+    conn.execute("DELETE FROM core.team_seasons WHERE team_id = %s", (d_id,))
+
+    st_collisions = conn.execute(
+        """SELECT d.id, c.id, d.as_of, c.as_of,
+                  (d.position, d.played, d.won, d.drawn, d.lost, d.goals_for, d.goals_against, d.points, d.basis),
+                  (c.position, c.played, c.won, c.drawn, c.lost, c.goals_for, c.goals_against, c.points, c.basis)
+           FROM core.standings_official d
+           JOIN core.standings_official c
+             ON c.competition_season_id = d.competition_season_id
+            AND c.stage IS NOT DISTINCT FROM d.stage
+            AND c.group_name IS NOT DISTINCT FROM d.group_name
+            AND c.source = d.source
+            AND c.team_id = %s
+           WHERE d.team_id = %s FOR UPDATE OF d, c""",
+        (c_id, d_id),
+    ).fetchall()
+    for d_sid_row, c_sid_row, d_asof, c_asof, d_pay, c_pay in st_collisions:
+        if d_asof is not None and (c_asof is None or d_asof > c_asof):
+            conn.execute("DELETE FROM core.standings_official WHERE id = %s", (c_sid_row,))
+        elif c_asof is not None and (d_asof is None or c_asof > d_asof):
+            conn.execute("DELETE FROM core.standings_official WHERE id = %s", (d_sid_row,))
+        elif d_pay != c_pay:
+            raise ValueError(
+                f"CONFLICTING_STANDINGS_OFFICIAL_AT_SAME_AS_OF: dup row={d_sid_row} vs canon row={c_sid_row}"
+            )
+        else:
+            conn.execute("DELETE FROM core.standings_official WHERE id = %s", (d_sid_row,))
+    conn.execute("UPDATE core.standings_official SET team_id = %s WHERE team_id = %s", (c_id, d_id))
+    conn.execute("UPDATE core.league_player_seasons SET team_id = %s WHERE team_id = %s", (c_id, d_id))
+    conn.execute("UPDATE core.player_market_values SET team_id = %s WHERE team_id = %s", (c_id, d_id))
+    conn.execute("UPDATE core.player_transfers SET from_team_id = %s WHERE from_team_id = %s", (c_id, d_id))
+    conn.execute("UPDATE core.player_transfers SET to_team_id = %s WHERE to_team_id = %s", (c_id, d_id))
+
+    # Move season detail first. Deleting a ranking row cascades to both child tables.
+    if conn.execute("SELECT to_regclass('core.ranking_season_points') IS NOT NULL").fetchone()[0]:
+        conn.execute(
+            """INSERT INTO core.ranking_season_points(
+                 edition_id, row_no, season_year, points, association_points, teams_still_playing
+               )
+               SELECT c.edition_id, c.row_no, sp.season_year,
+                      sp.points, sp.association_points, sp.teams_still_playing
+               FROM core.ranking_rows d
+               JOIN core.ranking_rows c
+                 ON c.edition_id = d.edition_id AND c.team_id = %s
+               JOIN core.ranking_season_points sp
+                 ON sp.edition_id = d.edition_id AND sp.row_no = d.row_no
+               WHERE d.team_id = %s
+               ON CONFLICT (edition_id, row_no, season_year) DO UPDATE
+               SET points = coalesce(core.ranking_season_points.points, EXCLUDED.points),
+                   association_points = coalesce(core.ranking_season_points.association_points, EXCLUDED.association_points),
+                   teams_still_playing = coalesce(core.ranking_season_points.teams_still_playing, EXCLUDED.teams_still_playing)""",
+            (c_id, d_id),
+        )
+    if conn.execute("SELECT to_regclass('core.ranking_row_seasons') IS NOT NULL").fetchone()[0]:
+        conn.execute(
+            """INSERT INTO core.ranking_row_seasons(edition_id, row_no, season_id, points)
+               SELECT c.edition_id, c.row_no, rs.season_id, rs.points
+               FROM core.ranking_rows d
+               JOIN core.ranking_rows c
+                 ON c.edition_id = d.edition_id AND c.team_id = %s
+               JOIN core.ranking_row_seasons rs
+                 ON rs.edition_id = d.edition_id AND rs.row_no = d.row_no
+               WHERE d.team_id = %s
+               ON CONFLICT (edition_id, row_no, season_id) DO UPDATE
+               SET points = coalesce(core.ranking_row_seasons.points, EXCLUDED.points),
+                   updated_at = now()""",
+            (c_id, d_id),
+        )
+
+    # The expiry is either an exact day or a competition season. Never combine both, or
+    # attribute a second source's evidence to an active or superseded contract.
+    clash = conn.execute(
+        """SELECT d.player_id, d.start_date FROM core.player_contracts d
+           JOIN core.player_contracts c USING (player_id, start_date)
+           WHERE c.team_id = %s AND d.team_id = %s
+             AND (c.source <> d.source OR c.superseded_on IS DISTINCT FROM d.superseded_on
+                  OR c.source_url <> d.source_url OR c.end_date <> d.end_date
+                  OR c.end_season_year <> d.end_season_year OR c.end_season_competition <> d.end_season_competition)
+           LIMIT 1""",
+        (c_id, d_id),
+    ).fetchone()
+    if clash:
+        raise ValueError(f"CONFLICTING_PLAYER_CONTRACT: player={clash[0]} start={clash[1]}")
+    conn.execute(
+        """UPDATE core.player_contracts c
+           SET end_date = d.end_date, end_season_year = d.end_season_year,
+               end_season_competition = d.end_season_competition, updated_at = now()
+           FROM core.player_contracts d
+           WHERE c.team_id = %s AND d.team_id = %s AND c.player_id = d.player_id AND c.start_date = d.start_date
+             AND c.end_date IS NULL AND (d.end_date IS NOT NULL
+                  OR (c.end_season_year IS NULL AND d.end_season_year IS NOT NULL))""",
+        (c_id, d_id),
+    )
+    for tbl, key_cols, coalesce_cols in (
+        ("player_career_seasons", ("player_id", "season_label", "competition_name"), ("appearances", "goals")),
+        ("player_contracts", ("player_id", "start_date"), ("release_clause_eur", "agent", "source_url")),
+        ("player_national_caps", ("player_id", "as_of"), ("caps", "goals", "debut_date")),
+        ("ranking_rows", ("edition_id",),
+         ("position", "previous_position", "points", "provider_key", "entity_name", "earned_points",
+          "teams_still_playing", "confederation", "image_asset_id")),
+        ("team_coach_tenures", ("coach_id", "start_date"), ("end_date",)),
+    ):
+        cond = sql.SQL(" AND ").join(
+            sql.SQL("c.{col} = d.{col}").format(col=sql.Identifier(col)) for col in key_cols
+        )
+        set_clauses = sql.SQL(", ").join(
+            sql.SQL("{col} = coalesce(c.{col}, d.{col})").format(col=sql.Identifier(col))
+            for col in coalesce_cols
+        )
+        missing = sql.SQL(" OR ").join(
+            sql.SQL("(c.{col} IS NULL AND d.{col} IS NOT NULL)").format(col=sql.Identifier(col))
+            for col in coalesce_cols
+        )
+        conn.execute(
+            sql.SQL(
+                """UPDATE core.{t} c
+                   SET {sets}, updated_at = now()
+                   FROM core.{t} d
+                   WHERE c.team_id = %s AND d.team_id = %s AND {cond} AND ({missing})"""
+            ).format(t=sql.Identifier(tbl), sets=set_clauses, cond=cond, missing=missing),
+            (c_id, d_id),
+        )
+        conn.execute(
+            sql.SQL(
+                """DELETE FROM core.{t} d
+                   WHERE d.team_id = %s
+                     AND EXISTS (SELECT 1 FROM core.{t} c WHERE c.team_id = %s AND {cond})"""
+            ).format(t=sql.Identifier(tbl), cond=cond),
+            (d_id, c_id),
+        )
+        conn.execute(
+            sql.SQL("UPDATE core.{t} SET team_id = %s WHERE team_id = %s").format(t=sql.Identifier(tbl)),
+            (c_id, d_id),
+        )
+
+
 def _rebind_provider_ids(cur, entity_type: str, dup_id: int, canon_id: int):
     """Move all provider keys from dup_id -> canon_id while preserving historical is_current=false keys.
 
@@ -10744,9 +10910,7 @@ def _repair_duplicate_entities_impl(
         if summary.get("status") == "incomplete":
             return summary
 
-    # =========================================================================
     # ARCHIVE / OPEN-MATCHDAY / ATTESTATION PROTECTION (PN-55 — applies to Stages 1, 2, AND 3!)
-    # =========================================================================
     from ..sources.open_matchday_history import WITHDRAWN_IDS as _OMD_PROTECTED_IDS
 
     omd_or_attest_mids = (
@@ -10759,9 +10923,7 @@ def _repair_duplicate_entities_impl(
         | {r[0] for r in conn.execute("SELECT DISTINCT match_id FROM core.match_score_selections")}
     )
 
-    # =========================================================================
     # STAGE 1: DUPLICATE COMPETITIONS (Opta-only l_v* -> canonical PitchAPI l_*)
-    # =========================================================================
     archive_or_omd_cids = {
         r[0]
         for r in conn.execute(
@@ -10892,7 +11054,7 @@ def _repair_duplicate_entities_impl(
 
     # Build virtual cs_map for dry-run Stage 3 simulation; apply Stage 1 for real when not dry_run
     virtual_cs_map: dict[int, int] = {}
-    if comp_merge_pairs:
+    if dry_run and only is None and comp_merge_pairs:
         cs_by_comp_season = {
             (cid, sid): cs_id
             for cs_id, cid, sid in conn.execute("SELECT id, competition_id, season_id FROM core.competition_seasons")
@@ -11065,17 +11227,7 @@ def _repair_duplicate_entities_impl(
                             )
 
                     # Copy entity_names & repoint remaining core competition_id tables
-                    cur.execute(
-                        """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                           SELECT 'competition', %s, name, normalized, kind, source
-                           FROM core.entity_names WHERE entity_type = 'competition' AND entity_id = %s
-                           ON CONFLICT DO NOTHING""",
-                        (canon_cid, dup_cid),
-                    )
-                    cur.execute(
-                        "DELETE FROM core.entity_names WHERE entity_type = 'competition' AND entity_id = %s",
-                        (dup_cid,),
-                    )
+                    _merge_entity_names(cur, "competition", dup_cid, canon_cid)
                     cur.execute(
                         """DELETE FROM core.league_player_seasons d
                            WHERE d.competition_id = %s
@@ -11164,9 +11316,7 @@ def _repair_duplicate_entities_impl(
             _mark_entities_changed(conn, touched_editions, touched_teams, touched_matches)
         return summary
 
-    # =========================================================================
     # STAGE 2: HIJACKED & DUPLICATE CLUBS (t_v* -> canonical PitchAPI t_*)
-    # =========================================================================
     active_teams = {}
     for tid, name, country, is_nat in conn.execute(
         "SELECT id, name, country_code, coalesce(is_national, false) FROM core.teams WHERE merged_into IS NULL"
@@ -11663,17 +11813,7 @@ def _repair_duplicate_entities_impl(
 
                     # Move provider_ids (preserving historical is_current=false keys!) & entity_names
                     _rebind_provider_ids(cur, "team", dup_tid, canon_tid)
-                    cur.execute(
-                        """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                           SELECT 'team', %s, name, normalized, kind, source
-                           FROM core.entity_names WHERE entity_type = 'team' AND entity_id = %s
-                           ON CONFLICT DO NOTHING""",
-                        (canon_tid, dup_tid),
-                    )
-                    cur.execute(
-                        "DELETE FROM core.entity_names WHERE entity_type = 'team' AND entity_id = %s",
-                        (dup_tid,),
-                    )
+                    _merge_entity_names(cur, "team", dup_tid, canon_tid)
 
                     # Indexed per-match repointing (O(log N) on core.matches + all 25 per-match tables)
                     dup_match_rows = cur.execute(
@@ -11687,57 +11827,7 @@ def _repair_duplicate_entities_impl(
                             touched_editions.add(ed_id)
                     _repoint_team_on_matches(cur, dup_tid, canon_tid, by_season)
 
-                    # Non-match team tables
-                    cur.execute(
-                        """INSERT INTO core.team_seasons(team_id, competition_season_id)
-                           SELECT %s, competition_season_id FROM core.team_seasons WHERE team_id = %s
-                           ON CONFLICT DO NOTHING""",
-                        (canon_tid, dup_tid),
-                    )
-                    cur.execute("DELETE FROM core.team_seasons WHERE team_id = %s", (dup_tid,))
-
-                    cur.execute(
-                        """DELETE FROM core.standings_official d
-                           WHERE d.team_id = %s
-                             AND EXISTS (
-                               SELECT 1 FROM core.standings_official c
-                               WHERE c.competition_season_id = d.competition_season_id
-                                 AND c.stage IS NOT DISTINCT FROM d.stage
-                                 AND c.group_name IS NOT DISTINCT FROM d.group_name
-                                 AND c.team_id = %s AND c.source = d.source
-                             )""",
-                        (dup_tid, canon_tid),
-                    )
-                    cur.execute("UPDATE core.standings_official SET team_id = %s WHERE team_id = %s", (canon_tid, dup_tid))
-
-                    cur.execute("UPDATE core.league_player_seasons SET team_id = %s WHERE team_id = %s", (canon_tid, dup_tid))
-                    cur.execute("UPDATE core.player_market_values SET team_id = %s WHERE team_id = %s", (canon_tid, dup_tid))
-                    cur.execute("UPDATE core.player_transfers SET from_team_id = %s WHERE from_team_id = %s", (canon_tid, dup_tid))
-                    cur.execute("UPDATE core.player_transfers SET to_team_id = %s WHERE to_team_id = %s", (canon_tid, dup_tid))
-
-                    for tbl, key_cols in (
-                        ("player_career_seasons", ("player_id", "season_label", "competition_name")),
-                        ("player_contracts", ("player_id", "start_date")),
-                        ("player_national_caps", ("player_id", "as_of")),
-                        ("ranking_rows", ("edition_id",)),
-                        ("team_coach_tenures", ("coach_id", "start_date")),
-                    ):
-                        cond = sql.SQL(" AND ").join(
-                            sql.SQL("c.{col} = d.{col}").format(col=sql.Identifier(col))
-                            for col in key_cols
-                        )
-                        cur.execute(
-                            sql.SQL(
-                                """DELETE FROM core.{t} d
-                                   WHERE d.team_id = %s
-                                     AND EXISTS (SELECT 1 FROM core.{t} c WHERE c.team_id = %s AND {cond})"""
-                            ).format(t=sql.Identifier(tbl), cond=cond),
-                            (dup_tid, canon_tid),
-                        )
-                        cur.execute(
-                            sql.SQL("UPDATE core.{t} SET team_id = %s WHERE team_id = %s").format(t=sql.Identifier(tbl)),
-                            (canon_tid, dup_tid),
-                        )
+                    _merge_team_history(cur, dup_tid, canon_tid)
 
                     cur.execute("DELETE FROM ops.dirty_scopes WHERE team_id = %s", (dup_tid,))
 
@@ -11750,49 +11840,45 @@ def _repair_duplicate_entities_impl(
                     summary["teams_merged"] += 1
 
         # Beat 2 (agg): self-healing PK-ordered chunked deadlock-resilient purge of merged-team agg.* rows (PN-77)
-        if merged_dup_tids or isolated_amateur_mids:
-            if merged_dup_tids:
-                t_agg_rep = purge_merged_team_agg(
-                    conn, agg_target, team_ids=merged_dup_tids, dry_run=False, rebuild_historical=False,
-                )
-                summary["agg_rows_deleted"] += int(t_agg_rep.get("rows_deleted", 0))
-                if t_agg_rep.get("status") not in ("ok", "skipped_no_privilege"):
+        if merged_dup_tids:
+            t_agg_rep = purge_merged_team_agg(
+                conn, agg_target, team_ids=merged_dup_tids, dry_run=False, rebuild_historical=False,
+            )
+            summary["agg_rows_deleted"] += int(t_agg_rep.get("rows_deleted", 0))
+            if t_agg_rep.get("status") not in ("ok", "skipped_no_privilege"):
+                summary["status"] = "incomplete"
+        if isolated_amateur_mids:
+            from .ownership import (
+                _chunked as _agg_chunked,
+                _delete_agg_pk_ordered,
+                _load_agg_table_pks,
+                _run_agg_tx_with_retry,
+            )
+
+            elo_pk = _load_agg_table_pks(agg_target).get("team_elo")
+            for am_chunk in _agg_chunked(sorted(isolated_amateur_mids), 200):
+                a_sids = [x[0] for x in am_chunk]
+                a_mids = [x[1] for x in am_chunk]
+
+                def _do_del_elo(pk=elo_pk, s_=a_sids, m_=a_mids):
+                    return _delete_agg_pk_ordered(
+                        agg_target,
+                        sql.Identifier("agg"),
+                        sql.Identifier("team_elo"),
+                        "e",
+                        pk,
+                        sql.SQL("(e.season_id, e.match_id) IN (SELECT * FROM unnest(%s::smallint[], %s::integer[]))"),
+                        (s_, m_),
+                    )
+
+                ok_elo, _ = _run_agg_tx_with_retry(agg_target, _do_del_elo, label="stage2_isolated_amateur_elo")
+                if not ok_elo:
                     summary["status"] = "incomplete"
-            if isolated_amateur_mids:
-                from .ownership import (
-                    _chunked as _agg_chunked,
-                    _delete_agg_pk_ordered,
-                    _load_agg_table_pks,
-                    _run_agg_tx_with_retry,
-                )
-
-                elo_pk = _load_agg_table_pks(agg_target).get("team_elo")
-                for am_chunk in _agg_chunked(sorted(isolated_amateur_mids), 200):
-                    a_sids = [x[0] for x in am_chunk]
-                    a_mids = [x[1] for x in am_chunk]
-
-                    def _do_del_elo(pk=elo_pk, s_=a_sids, m_=a_mids):
-                        return _delete_agg_pk_ordered(
-                            agg_target,
-                            sql.Identifier("agg"),
-                            sql.Identifier("team_elo"),
-                            "e",
-                            pk,
-                            sql.SQL("(e.season_id, e.match_id) IN (SELECT * FROM unnest(%s::smallint[], %s::integer[]))"),
-                            (s_, m_),
-                        )
-
-                    ok_elo, _ = _run_agg_tx_with_retry(agg_target, _do_del_elo, label="stage2_isolated_amateur_elo")
-                    if not ok_elo:
-                        summary["status"] = "incomplete"
         _rlog("stage2_teams_done", merged=summary["teams_merged"], unhijacked=summary["teams_unhijacked"], seconds=round(time.monotonic() - t_s, 1))
 
-    # =========================================================================
     # STAGE 3a: PITCHAPI-VS-PITCHAPI & KEYLESS-ARCHIVE DUPLICATE MATCHES (PN-48)
     # Runs BEFORE Stage 3b so 2-way PitchAPI duplicates unlock blocked Opta matches in the SAME pass!
-    # =========================================================================
     v_team_map = {d: c for d, (c, _m, _r, _o) in team_merge_map.items()} if dry_run else {}
-    v_cs_map = virtual_cs_map if dry_run else {}
 
     team_name_lookup = dict(conn.execute("SELECT id, name FROM core.teams").fetchall())
     governed_ht_mids = {
@@ -11850,7 +11936,7 @@ def _repair_duplicate_entities_impl(
         ).fetchall()
         projected = [
             (
-                mid, sid, v_cs_map.get(ed_id, ed_id), mday, v_team_map.get(htid, htid), v_team_map.get(atid, atid),
+                mid, sid, virtual_cs_map.get(ed_id, ed_id), mday, v_team_map.get(htid, htid), v_team_map.get(atid, atid),
                 hs, as_, st, rid, fin_at, hs_ht, as_ht, leg, hs_90, as_90, hs_et, as_et, h_pen, a_pen,
             )
             for (
@@ -12099,7 +12185,7 @@ def _repair_duplicate_entities_impl(
            WHERE competition_season_id IS NOT NULL
            GROUP BY 1"""
     ).fetchall():
-        eff_ed = virtual_cs_map.get(raw_ed_id, raw_ed_id) if dry_run else raw_ed_id
+        eff_ed = virtual_cs_map.get(raw_ed_id, raw_ed_id)
         ed_total_db_counts[eff_ed] += cnt
     stage3a_dups_by_ed: Counter = Counter(
         r[2] for r in all_m_rows if r[0] in stage3a_dup_mids and r[2] is not None
@@ -12225,9 +12311,7 @@ def _repair_duplicate_entities_impl(
         pitch_mids_now, opta_mids_now, all_m_rows, match_kickoff_map = _load_match_snapshot()
         stage3a_dup_mids = set()
 
-    # =========================================================================
     # STAGE 3b: OPTA-VS-PITCHAPI DUPLICATE MATCHES + TIER 5 REGULARITY SWEEP (PN-45/PN-49)
-    # =========================================================================
     pitch_unlinked_by_teams: dict[tuple[int, int, int], list[tuple]] = defaultdict(list)
     opta_only_matches: list[tuple] = []
     all_by_teams: dict[tuple[int, int, int], list[tuple]] = defaultdict(list)
@@ -12483,14 +12567,12 @@ def _repair_duplicate_entities_impl(
         pitch_mids_now, opta_mids_now, all_m_rows, match_kickoff_map = _load_match_snapshot()
         used_dup_mids = set()
 
-    # =========================================================================
     # STAGE 3c: OPTA-VS-OPTA SUPERSEDED GHOST MATCHES (PN-54 / PN-56i / PN-68: Magyar Kupa / FA Cup / Slovenian Cup)
     # Requires:
     #   (A) verified withdrawal from a COMPLETE edition-certified opta_fixtures snapshot
     #       (schema >= {match_id, competition, season}, covering ALL non-ghost DB Opta matches of ed_id) AND age > 3d, OR
     #   (B) non-friendly AND age >= 7d (and kickoff_at <= now() - 7d if set) AND
     #       (positively equal non-NULL stage in core.rounds OR BOTH round_id IS NULL)!
-    # =========================================================================
     fx_keys_by_ed: dict[int, set[str]] = defaultdict(set)
     if opta_fixtures_path is not None and Path(opta_fixtures_path).exists():
         import pyarrow.parquet as pq
@@ -12509,7 +12591,7 @@ def _repair_duplicate_entities_impl(
             for raw_ed_id, cid, sid in conn.execute(
                 "SELECT id, competition_id, season_id FROM core.competition_seasons"
             ).fetchall():
-                eff_ed = virtual_cs_map.get(raw_ed_id, raw_ed_id) if dry_run else raw_ed_id
+                eff_ed = virtual_cs_map.get(raw_ed_id, raw_ed_id)
                 ed_id_by_comp_season[(cid, sid)] = eff_ed
             expected_fx = pf_fx.metadata.num_rows
             read_fx = 0
@@ -12555,7 +12637,7 @@ def _repair_duplicate_entities_impl(
     ).fetchall():
         if mid in stage3a_dup_mids or mid in used_dup_mids:
             continue
-        eff_ed = virtual_cs_map.get(raw_ed_id, raw_ed_id) if dry_run else raw_ed_id
+        eff_ed = virtual_cs_map.get(raw_ed_id, raw_ed_id)
         db_opta_keys_by_ed[eff_ed].add(okey)
 
     s3c_groups: dict[tuple[int, int, int, int], list[tuple]] = defaultdict(list)

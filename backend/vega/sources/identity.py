@@ -415,14 +415,14 @@ def merge_teams(conn, found, columns):
              WHERE p.entity_type = 'team'
            )
            UPDATE core.provider_ids p SET entity_id = moved.kept,
-             is_current = moved.n = 1 AND NOT EXISTS (SELECT 1 FROM core.provider_ids k WHERE k.entity_type = 'team'
+             is_current = p.is_current AND moved.n = 1 AND NOT EXISTS (SELECT 1 FROM core.provider_ids k WHERE k.entity_type = 'team'
                AND k.entity_id = moved.kept AND k.provider = moved.provider AND k.is_current)
            FROM moved WHERE p.entity_type = 'team' AND p.provider = moved.provider AND p.provider_key = moved.provider_key""",
         (drops, keeps),
     )
     conn.execute(
-        """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-           SELECT 'team', m.kept, e.name, e.normalized, e.kind, e.source
+        """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source, valid_from, valid_to)
+           SELECT 'team', m.kept, e.name, e.normalized, e.kind, e.source, e.valid_from, e.valid_to
            FROM unnest(%s::int[], %s::int[]) m(gone, kept)
            JOIN core.entity_names e ON e.entity_type = 'team' AND e.entity_id = m.gone
            ON CONFLICT DO NOTHING""",

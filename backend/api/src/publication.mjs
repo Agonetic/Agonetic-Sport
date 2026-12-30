@@ -119,10 +119,11 @@ export function idScopeWhere(alias, scope, editions, values) {
   return scope.leagueIds === null ? pin : `${pin} AND ${alias}.competition_season_id=ANY(${bindValue(values, editions.ids)}::int[])`;
 }
 
-export function publicationSql(scope, values) {
+// A dependency written outside publication (e.g. confirmed line-ups) must travel with both the validator and the payload.
+export function publicationSql(scope, values, extra = null) {
   const predicate = scopeWhere("p", scope, values);
   return `SELECT g.generation::text AS generation,g.published_at,
-    s.source_retrieved_at,s.latest_source_retrieved_at,s.start_date,s.end_date,s.partition_count,s.missing_watermarks
+    s.source_retrieved_at,s.latest_source_retrieved_at,s.start_date,s.end_date,s.partition_count,s.missing_watermarks${extra ? `,${extra(values)} AS validator_extra` : ""}
     FROM api.publication g
     CROSS JOIN LATERAL (SELECT CASE WHEN count(p.retrieved_at)=count(*) THEN min(p.retrieved_at) END source_retrieved_at,
       max(p.retrieved_at) latest_source_retrieved_at,
@@ -249,15 +250,16 @@ function readEtag(req, params, snapshot, periodKey) {
     Number(snapshot.partition_count || 0),
     Number(snapshot.missing_watermarks || 0),
     periodKey,
+    ...(snapshot.validator_extra == null ? [] : [snapshot.validator_extra]),
   ];
   return `W/"compact-v2-${createHash("sha256").update(JSON.stringify(signature)).digest("hex")}"`;
 }
 
 /** A conditional hit or a HEAD needs only the publication, never the payload query. */
-export async function readValidator(req, params, scope, read, { periodKey = null, ttl = 30, stale = null, personal = false } = {}) {
+export async function readValidator(req, params, scope, read, { periodKey = null, ttl = 30, stale = null, personal = false, extra = null } = {}) {
   if (req.method !== "HEAD" && !req.headers.get("if-none-match")) return null;
   const values = [];
-  const [snapshot] = await read(publicationSql(scope, values), values);
+  const [snapshot] = await read(publicationSql(scope, values, extra), values);
   checkReadGeneration(params, snapshot?.generation);
   COMPARED.add(req);
   const etag = readEtag(req, params, snapshot, periodKey);

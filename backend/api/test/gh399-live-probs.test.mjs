@@ -10,7 +10,7 @@ import pg from "pg";
 import { createLiveHandler } from "../src/live.mjs";
 import { SCORE_PROJECTION } from "../../../infra/aws/live-index.mjs";
 import { fixture, forecastOf, ratesOf } from "../src/routes/matches.mjs";
-import { context, get, skip } from "./context.mjs";
+import { context, counting, get, skip } from "./context.mjs";
 
 const NOW = Date.parse("2025-09-20T21:00:00Z");
 const later = NOW / 1000 + 3600;
@@ -112,6 +112,25 @@ test("LP-04: /api/dashboard/manifest exposes liveForecastRates capability and in
   assert.equal(body.inplayModel.profile.length, 7);
 });
 
+const feedFixture = (page) => (page.body.data.matches || page.body.data.upcoming).find((r) => r.fixture.id === "m_aaaaa6").fixture;
+const favourite = "/api/read/home-favourites?season=2025/2026&leagues=none&personalTeams=t_aaaaa2";
+
+test("LP-05: a line-up correction can commit after another match with a newer timestamp", { skip }, async () => {
+  const ask = counting();
+  const { rows } = await owner.query("SELECT match_id, computed_at, home_goals FROM agg.match_lineup_forecasts WHERE match_id IN (1, api.internal_id('match', 'm_aaaaa6'))");
+  assert.equal(rows.length, 2);
+  try {
+    await owner.query("UPDATE agg.match_lineup_forecasts SET computed_at=now() + interval '1 hour' WHERE match_id=1");
+    const first = await ask(favourite);
+    await owner.query("UPDATE agg.match_lineup_forecasts SET home_goals=1.2, computed_at=now() WHERE match_id=api.internal_id('match', 'm_aaaaa6')");
+    const changed = await ask(favourite, { "if-none-match": first.etag });
+    assert.equal(changed.status, 200);
+    assert.equal(feedFixture(changed).rates.home, 1.2);
+  } finally {
+    for (const r of rows) await owner.query("UPDATE agg.match_lineup_forecasts SET computed_at=$2, home_goals=$3 WHERE match_id=$1", [r.match_id, r.computed_at, r.home_goals]);
+  }
+});
+
 test("LP-05 DB: /api/fixtures, /api/fixtures/season, /api/read/home and /api/read/home-local return rates, prefer confirmed lineups, and retain during in_play", { skip }, async () => {
   // Check seeded upcoming match m_aaaaa6 has forecast + rates on /api/fixtures
   const fx = await get("/api/fixtures?league=l_3FJFUl&season=2025/2026&status=all");
@@ -141,6 +160,18 @@ test("LP-05 DB: /api/fixtures, /api/fixtures/season, /api/read/home and /api/rea
   const l6 = local.body.data.matches.find((r) => r.fixture.id === "m_aaaaa6");
   assert.ok(l6, "m_aaaaa6 must appear in home-local");
   assert.deepEqual(l6.rates, m6.rates);
+
+  const ask = counting();
+  const feeds = [];
+  for (const path of ["/api/read/home-local?season=2025/2026&country=FRA", favourite]) {
+    for (const pin of ["", `&generation=${local.body.meta.generation}`]) {
+      const first = await ask(path + pin);
+      assert.equal(first.status, 200);
+      assert.deepEqual(feedFixture(first).rates, m6.rates);
+      if (path === favourite) assert.match(first.cache, /^private/);
+      feeds.push({ path: path + pin, etag: first.etag });
+    }
+  }
 
   // Now temporarily update m_aaaaa6's confirmed lineup rates AND flip its status to in_play
   // to verify BOTH confirmed-lineup rate preference AND in_play retention (while preserving pre-match forecast contract)!
@@ -179,6 +210,15 @@ test("LP-05 DB: /api/fixtures, /api/fixtures/season, /api/read/home and /api/rea
     assert.equal(fxAfterLineup.response.status, 200, "Lineup update must bust /api/fixtures conditional ETag");
     const homeAfterLineup = await get("/api/read/home?season=2025/2026&leagues=l_3FJFUl", { "if-none-match": beforeHomeEtag });
     assert.equal(homeAfterLineup.response.status, 200, "Lineup update must bust /api/read/home versioned ETag");
+    const changed = [];
+    for (const { path, etag } of feeds) changed.push(await ask(path, { "if-none-match": etag }));
+    assert.deepEqual(changed.map((p) => p.status), [200, 200, 200, 200]);
+    for (const [index, response] of changed.entries()) {
+      const { path } = feeds[index];
+      assert.deepEqual(feedFixture(response).rates, { home: 1.1, away: 1.7157 });
+      const unchanged = await ask(path, { "if-none-match": response.etag });
+      assert.deepEqual([unchanged.status, unchanged.statements.length], [304, 1]);
+    }
 
     await owner.query(`UPDATE core.matches SET status = 'in_play' WHERE id = $1`, [m6Meta.id]);
 

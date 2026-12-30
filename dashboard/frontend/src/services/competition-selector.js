@@ -1,4 +1,5 @@
 import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
+import { regionName } from "../i18n/region-names.js";
 import { seasonLabel } from "./format.js";
 
 // A calendar-year season and its archive bucket describe the same edition.
@@ -69,6 +70,7 @@ export const FEATURED_LEAGUE_IDS = EUROPE_FOCUS.slice(0, 7).map(
   (item) => item.id,
 );
 export const FEATURED_EUROPE_IDS = EUROPE_FOCUS.slice(7).map((item) => item.id);
+export const ARMENIAN_PREMIER = "l_v0000260";
 export const COUNTRY_NAMES = {
   ARG: "Argentine",
   AUS: "Australie",
@@ -145,10 +147,15 @@ export const competitionCountry = (competition) =>
       competition.country_code ||
       competition.countryCode ||
       "";
-export const competitionCountryLabel = (competition) =>
-  countryLabel(competitionCountry(competition));
-export const competitionLabel = (competition) =>
-  `${competition.name} · ${competitionCountryLabel(competition)}`;
+export function competitionCountryLabel(competition, lang) {
+  const country = competitionCountry(competition);
+  // Historical match summaries can carry the competition id alone.
+  if (competition.id === ARMENIAN_PREMIER && (!country || country === "ARM"))
+    return regionName("AM", lang);
+  return countryLabel(country);
+}
+export const competitionLabel = (competition, lang) =>
+  `${competition.name} · ${competitionCountryLabel(competition, lang)}`;
 const countryOrder = new Intl.Collator("fr", {
   sensitivity: "base",
   numeric: true,

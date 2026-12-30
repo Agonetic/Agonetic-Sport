@@ -23,3 +23,23 @@ test("T2 a result-derived table of a split league is withheld", () => {
   const provider = { ...value, source: "PitchAPI" };
   assert.equal(previewTable(provider, { leagueId: SPLIT, season: "2026/2027" }), provider);
 });
+
+// A live page cannot be made to serve a future, partial or contradictory archive on demand.
+test("Armenian results require one entire regular season, including after the change from four meetings to three", () => {
+  const leagueId = "l_v0000260";
+  const shown = (season, ...tables) => Boolean(previewTable({ source: "Vega", season, tables }, { leagueId, season }));
+  const old = { rows: rows(9, 32) };
+  const recent = { rows: rows(11, 30) };
+  assert.ok(shown("2021-2022", old));
+  assert.ok(shown("2024/2025", recent));
+  assert.ok(shown("2031/2032", recent));
+  assert.equal(shown("2031/2032", { ...recent, incomplete: true }), false);
+  assert.equal(shown("2031/2032", { rows: [...recent.rows.slice(1), { ...recent.rows[0], played: 29 }] }), false);
+  assert.equal(shown("2031/2032", { rows: rows(11, 20) }), false);
+  assert.equal(shown("2031/2032", old), false);
+  assert.equal(shown("2023/2024", recent), false);
+  assert.equal(shown("2031/2032", recent, recent), false);
+  assert.equal(shown("2031/2032", { rows: [] }), false);
+  assert.equal(shown(null, recent), false);
+  assert.equal(previewTable({ source: "Vega", tables: [recent] }, { leagueId: SPLIT }), null);
+});

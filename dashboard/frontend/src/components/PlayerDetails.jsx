@@ -114,6 +114,24 @@ function ProfileSection({ section, peers }) {
     </section>
   );
 }
+/**
+ * What the API ranked of a match, less an xG the match has not (docs/FAILURE_MODES_MATCH_XG.md, XG-10): it ranked the
+ * zero the source writes when it measured nothing. That figure joins those the match lacks.
+ */
+function knownProfile({ row, profile } = {}) {
+  const xg =
+    !isNumber(row?.xg) &&
+    profile?.sections.flatMap((s) => s.metrics).find((m) => m.key === "xg");
+  return xg
+    ? {
+        ...profile,
+        missing: [...profile.missing, xg.label],
+        sections: profile.sections
+          .map((s) => ({ ...s, metrics: s.metrics.filter((m) => m !== xg) }))
+          .filter((s) => s.metrics.length),
+      }
+    : profile;
+}
 export function PlayerDialog() {
   const f = useFootball(),
     { t, td, lang, locale } = useI18n(),
@@ -130,7 +148,7 @@ export function PlayerDialog() {
   const profile = useMemo(
       () =>
         remote
-          ? remote.value?.data.profile
+          ? knownProfile(remote.value?.data)
           : stored
             ? performanceProfile(stored, peers)
             : null,

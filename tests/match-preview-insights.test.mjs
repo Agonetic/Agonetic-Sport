@@ -9,6 +9,8 @@ import {
   verdictSummary,
 } from "../dashboard/frontend/src/services/match-preview-insights.js";
 import { buildMatchIcs, downloadMatchIcs, hasConfirmedKickoff } from "../dashboard/frontend/src/services/match-alerts.js";
+import { React, defaultI18nStub, renderToStaticMarkup } from "./support/render-component.mjs";
+import { alone } from "./support/render-tree.mjs";
 
 test("computeMatchupModel ranks lanes with 50/30/20 weights and flags underused openings", () => {
   const matchup = {
@@ -90,6 +92,12 @@ test("lastSixSummary computes clinical goals-minus-xG delta and withholds delta 
   assert.equal(s.goals, 8);
   assert.equal(s.xg, 11.4);
   assert.equal(s.delta, -3.4);
+
+  // Paris before Paris – Nice, December 2026: 15 goals in the last six, 7 of them in the four matches with an xG.
+  const partly = { forms: club.forms.map((f, i) => (i < 2 ? { ...f, scoreFor: 4, match: { id: f.match.id, stats: [] } } : f)) };
+  const few = lastSixSummary(partly);
+  assert.deepEqual([few.matches, few.covered, few.goals, few.xg, few.delta], [6, 4, 5, 7.6, -2.6]);
+  assert.deepEqual([s.covered, lastSixSummary({ forms: club.forms.slice(0, 4) }).matches], [6, 4]);
 
   // Without xG coverage, never fabricate 0
   const noXgClub = {
@@ -272,4 +280,35 @@ test("topAbsentStars ranks a season score and a mean grade on the same 0-100 sca
   const absent = (...ids) => ({ view: { rows: ids.map((id) => ({ player: { id, name: id } })) } });
   const ranked = topAbsentStars(clubs, { home: absent("star"), away: absent("average", "good") }, 3);
   assert.deepEqual(ranked.map((p) => [p.name, Math.round(p.rankScore)]), [["star", 82], ["good", 69], ["average", 47]]);
+});
+
+// « 6 derniers : 7 b · 8,6 xG » before Paris – Nice (December 2026), where Paris had scored 15 times in its last six: two of
+// them had no xG and left the count, not the words.
+test("before a match, a club's last six are named after the matches its goals are counted over", () => {
+  const clubs = [{ id: "t_a", name: "Paris SG" }, { id: "t_b", name: "Nice" }];
+  const played = (club, list) => list.map(([goals, xg], n) => ({
+    id: `m_${club.id}${n}`, status: "finished", date: `2026-12-${20 - n}`, leagueId: "l_1", stats: [], coverage: {},
+    home: { ...club, score: goals, xg }, away: { id: `t_${n}`, name: `Club ${n}`, score: 0, xg: xg == null ? null : 0.4 },
+  }));
+  const badges = (...lists) => {
+    const data = { matches: lists.flatMap((list, i) => played(clubs[i], list)), appearances: [], fixtures: [] };
+    const { default: MatchPreview } = alone("components/MatchPreview.jsx", {
+      "i18n/I18nProvider.jsx": defaultI18nStub, "hooks/FootballContext.jsx": { useFootballData: () => ({ href: () => "/" }) },
+      "hooks/useTabParam.js": { useTabParam: () => ["overview", () => {}] },
+      "services/resources.js": { useResource: () => ({ loading: false }), json: async () => null },
+      "components/MatchContext.jsx": { useMatchContext: () => ({ value: { data, season: "2026/2027", fixtures: [] } }) },
+      "components/HomeCommon.jsx": { clubLabel: (name) => name },
+      "components/Absences.jsx": { useUpcomingAbsences: () => ({ home: { state: {} }, away: { state: {} } }) },
+    });
+    const html = renderToStaticMarkup(React.createElement(MatchPreview, { match: { id: "m_000001", status: "not_started", date: "2026-12-30", leagueId: "l_1", home: clubs[0], away: clubs[1] } }));
+    return [...html.matchAll(/class="clinicalBadge" data-tone="(\w+)"[^>]*>(.*?)<\/span>/g)].map(([, tone, text]) => [tone, text.replace(/<[^>]*>/g, "").replace(/\s+/g, " ")]);
+  };
+  const four = [[2, 2.6], [1, 2.4], [3, 1.9], [1, 1.7]],
+    six = [...four, [0, 0.4], [1, 0.6]];
+  assert.deepEqual(badges([[4, null], [4, null], ...four], six), [
+    ["bad", "4 des 6 derniers avec xG : 7 b · 8,6 xG −1,6"],
+    ["bad", "6 derniers : 8 b · 9,6 xG −1,6"],
+  ]);
+  assert.deepEqual(badges([[2, 0.9], [0, 0], [1, 0.7]], [[4, null], [4, null], [4, null], ...four.slice(1)]), [["good", "3 derniers : 3 b · 1,6 xG +1,4"]],
+    "a real zero counts; three of six with an xG give no gap");
 });

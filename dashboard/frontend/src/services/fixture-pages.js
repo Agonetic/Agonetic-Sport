@@ -9,6 +9,7 @@ import {
 import { publicApiFetch, wasPublicApiThrottle } from "./public-api-fetch.js";
 import { createResourceCache } from "./resource-cache.js";
 import { parisDay, shiftDay } from "./fixtures.js";
+import { measured } from "./measured-xg.js";
 
 /** Normalize hyphenated dual-year native seasons (e.g. "2026-2027") to the Read API's slash contract ("2026/2027"). */
 export const normalizeFixtureSeason = (season) =>
@@ -101,7 +102,7 @@ async function readSeasonNav(league, season, signal) {
   if (response.status === 409) throw otherPublication();
   if (!response.ok)
     throw new Error("Données indisponibles (HTTP " + response.status + ").");
-  const body = await response.json();
+  const body = measured(await response.json());
   if (!Array.isArray(body?.data?.matches))
     throw new Error("Page de rencontres invalide.");
   return [body.data];

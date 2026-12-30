@@ -129,8 +129,8 @@ export const COUNTS = new Set(
 );
 
 const finite = Number.isFinite;
-/** The feed leaves these empty instead of writing none. */
-const SILENT = new Set(["xa", "xg", "assists", "goals"]);
+/** Left empty, they are none. Not the xG nor the xA: empty, nobody measured them (XG-10). */
+const SILENT = new Set(["assists", "goals"]);
 const known = (key, row) =>
   finite(row[key]) || (SILENT.has(key) && finite(row.touches));
 

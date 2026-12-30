@@ -16,7 +16,7 @@ import {
   reportImages,
 } from "../services/reports.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-import { formatOrdinal } from "../i18n/engine.js";
+import { formatOrdinal, pluralKey } from "../i18n/engine.js";
 import { localizeMetricLabel, localizePositionBucket } from "../i18n/domain.js";
 import {
   formatMarketAmount,
@@ -442,7 +442,9 @@ function ClubTechnical({ r }) {
               }),
             ],
             [
-              "xG",
+              rec.xgMatches && rec.xgMatches < rec.matches
+                ? `xG · ${t(pluralKey("common.match", rec.xgMatches), { count: rec.xgMatches })}`
+                : "xG",
               t("report.clubXgLine", {
                 xgFor: fmt(rec.xgFor, 1),
                 xgAgainst: fmt(rec.xgAgainst, 1),

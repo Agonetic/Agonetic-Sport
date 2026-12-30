@@ -2,7 +2,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as summary from "../dashboard/frontend/src/services/match-summary.js";
-import { React, compile, renderToStaticMarkup, src } from "./support/render-component.mjs";
+import { openPage } from "./support/drive-component.mjs";
+import { React, compile, defaultI18nStub, renderToStaticMarkup, src } from "./support/render-component.mjs";
+import { tree } from "./support/render-tree.mjs";
 
 const shot = (teamId, minute, xg, vegaXg, more = {}) => ({ id: `${teamId}${minute}`, teamId, playerId: "p", playerName: "P", minute, period: minute > 45 ? "SecondHalf" : "FirstHalf", type: "Miss", isGoal: false, isOnTarget: false, situation: "RegularPlay", x: 95, y: 34, xg, vegaXg, ...more });
 const SHOTS = [shot("a", 10, 0.5, 0.2), shot("a", 60, 0.4, 0.3, { isGoal: true, type: "Goal", isOnTarget: true }), shot("b", 20, 0.1, 0.4), shot("b", 70, 0.1, 0.4), shot("b", 80, 0.1, 0.1)];
@@ -96,6 +98,12 @@ test("XG-1 and XG-5 « Menace » gives the team figure over the whole match, the
   assert.equal(await threatXg("period=second"), "0.40 – 0.20");
 });
 
+// Tottenham – Bournemouth, 2026/2027: 1.10 – 1.22 for the teams, 1.59 – 0.62 for their shots, four of them at 11'.
+const spurs = (more = {}) => match(
+  [...[0.5, 0.2, 0.12, 0.08].map((xg, i) => shot("a", 11, xg, xg, { id: `corner${i}` })), shot("a", 30, 0.3, 0.3), shot("a", 60, 0.39, 0.39), shot("b", 70, 0.31, 0.31), shot("b", 80, 0.31, 0.31)],
+  { home: { id: "a", name: "A", score: 0, xg: 1.1 }, away: { id: "b", name: "B", score: 0, xg: 1.22 }, status: "finished", ...more },
+);
+
 test("XG-3 the summary's shots and same-minute chances name the measure they give", async () => {
   const [clock, shots, forecasts] = await Promise.all(["match-clock", "match-shots", "forecasts"].map((file) => src(`services/${file}.js`)));
   const text = { "../services/match-summary.js": summary, "../services/match-clock.js": clock, "../services/match-shots.js": shots, "../services/forecasts.js": forecasts, "../services/format.js": { number: (n, digits) => n.toFixed(digits) } };
@@ -109,9 +117,113 @@ test("XG-3 the summary's shots and same-minute chances name the measure they giv
     const review = read(match([...SHOTS, shot("a", 10, xg, 0.15, { id: "again" })]));
     const windowed = summary.shotWindow(review, "all", review.xgModel), active = windowed.rows[0], draw = (part, props) => renderToStaticMarkup(React.createElement(part, { match: review.match, review, windowed, active, period: "all", pick: () => {}, ...props }));
     const story = draw(MatchStory, { periods: [], hasVega: review.xgModel === "vega", hasRaw: true, mode: review.xgModel, goalChanges: new Map() });
-    const burst = draw(Shots.Moment, { changes: new Map() }).match(/ms-burst.*?· (.*?) ?<span>/)[1];
+    const burst = draw(Shots.Moment, { changes: new Map() }).match(/ms-burst.*?· (.*?) ?<(?:span|\/div)>/)[1];
     return [story.match(/data-shot="again".*?<title>.*? · ([^·]*?)<\/title>/)[1], burst];
   };
   assert.deepEqual(names(null), ["0.150 xG Agonetic", "0.35 xG Agonetic"]);
   assert.deepEqual(names(0.25), ["0.250 xG", "0.75 xG"]);
+  // XG-1: what the four shots of 11' are of the team's 1.10, and nothing of a team figure they reach by themselves.
+  const words = (xg) => {
+    const review = read(spurs({ home: { id: "a", name: "A", score: 0, xg } })), windowed = summary.shotWindow(review, "all", "xg");
+    return renderToStaticMarkup(React.createElement(Shots.Moment, { period: "all", review, windowed, active: windowed.rows[0], pick() {}, changes: new Map() })).match(/class="ms-burst".*?<\/div>/)[0].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+  };
+  assert.match(words(1.1), /0\.90 xG .*82 % des xG/);
+  assert.match(words(0.85), /0\.90 xG/);
+  assert.doesNotMatch(words(0.85), /%|null/);
+});
+
+test("XG-1 and XG-5 a minute's shots are a part of the total on show: the team figure, or their own sum over a half", () => {
+  const share = (game, period = "all", model) => { const review = read(game), windowed = summary.shotWindow(review, period, model ?? review.xgModel); return summary.chanceMinute(windowed, windowed.rows[0]).share; };
+  assert.equal(share(spurs()), 82, "0.90 of 1.10, not of the 1.59 its shots add up to");
+  assert.equal(share(spurs(), "FirstHalf"), 75, "0.90 of the half's 1.20");
+  assert.equal(share(spurs({ coverage: { shots: true, teamStatsReliable: false } })), 57, "no team figure: 0.90 of 1.59");
+  const own = spurs();
+  assert.equal(share({ ...own, shots: own.shots.map((s) => ({ ...s, xg: null })) }), 57, "Agonetic's figures are not a part of the source's");
+  assert.equal(share(spurs({ home: { id: "a", name: "A", score: 0, xg: 0.85 } })), null, "a part cannot be more than the whole");
+});
+
+// « Analyses », « Occasions »: « Part de la meilleure séquence 56,5 » stood above « 82 % des xG de l'équipe » for the same
+// four shots, and « xG hors penalty 1,59 » under an xG of 1.10. Everything there is a part of the total it opens with.
+test("XG-1 and XG-5 « chance quality » gives each part of the total it shows", () => {
+  const load = tree({
+    "i18n/I18nProvider.jsx": defaultI18nStub, "components/SettingsPicker.jsx": { __esModule: true, default: () => null },
+    "components/UI.jsx": { Media: () => null }, "components/Hint.jsx": { Hint: () => null, Term: ({ children }) => children },
+  });
+  const Interpretation = load("components/MatchInterpretation.jsx").default;
+  const draw = (game, { partial = false, vega = false } = {}) => {
+    const shots = game.shots.map((s) => ({ ...s, ...(vega && { xg: null }) })), review = read({ ...game, shots });
+    // The possession of each shot, as match-lens.js reads it: here, one for each side and minute.
+    review.rows.forEach((row) => { row.chain = row.minute; });
+    const full = summary.replayShots(review, { home: 6, away: 2 }, [], true);
+    const html = renderToStaticMarkup(React.createElement(Interpretation, { match: review.match, teams: [], review, full, corrected: true, partial }));
+    const pair = (stat) => html.match(new RegExp(`data-stat="${stat}"><b>(.*?)</b><span>.*?</span><b>(.*?)</b>`))?.slice(1).map((n) => n.replace(",", "."));
+    return { pair, share: html.match(/ma-highlight.*?<small>(\d+) % des xG/)?.[1] ?? null, name: html.match(/data-stat="xg"><b>.*?<span>(.*?)<\/span>/)[1] };
+  };
+  // Six shots of A in three possessions, the one of the four corners at 0.90, and a penalty of 0.30 at 30'.
+  const game = spurs(), shots = game.shots.map((s) => (s.minute === 30 ? { ...s, situation: "Penalty" } : s));
+  const whole = draw({ ...game, shots });
+  assert.deepEqual([whole.pair("xg"), whole.pair("sum"), whole.share], [["1.10", "1.22"], ["1.59", "0.62"], "82"]);
+  assert.deepEqual([whole.pair("possessions"), whole.pair("average")], [["3", "2"], ["0.37", "0.61"]], "1.10 over three possessions");
+  assert.deepEqual(whole.pair("peak"), ["81.8", "25.4"], "the share of the sentence under it");
+  assert.deepEqual(whole.pair("npxg"), ["0.80", "1.22"], "1.10 less the penalty's 0.30");
+
+  const part = draw({ ...game, shots }, { partial: true });
+  assert.deepEqual([part.pair("xg"), part.pair("sum"), part.share], [["1.59", "0.62"], undefined, "57"], "a part of the match: its own shots");
+  assert.deepEqual([part.pair("average"), part.pair("peak"), part.pair("npxg")], [["0.53", "0.31"], ["56.6", "50.0"], ["1.29", "0.62"]]);
+
+  const own = draw({ ...game, shots }, { vega: true });
+  assert.deepEqual([own.pair("xg"), own.name, own.share], [["1.10", "1.22"], "xG", "57"], "Agonetic's shots are not a part of the source's figure");
+  assert.equal(own.pair("peak")[0], "56.6");
+
+  const more = draw({ ...game, home: { ...game.home, xg: 0.85 } });
+  assert.deepEqual([more.share, more.pair("peak")], [null, ["—", "25.4"]], "shots that alone reach the team's figure are given no part of it");
+});
+
+test("XG-9 the board adds the shots up while it plays, and ends on the match's xG", async (t) => {
+  const page = openPage(t), none = { __esModule: true, default: () => ({ data: null, loading: false, read: {} }) };
+  const load = tree({
+    "i18n/I18nProvider.jsx": defaultI18nStub, "i18n/tools.js": { useTools: () => ({ ready: true, tl: (key) => key }) },
+    "hooks/FootballContext.jsx": { useFootballData: () => ({}) }, "hooks/useAccess.js": { useAccess: () => "locked" },
+    "hooks/useMatchSection.js": none, "hooks/useMatchPlayerStats.js": none, "hooks/useWidth.js": { __esModule: true, default: () => [null, 640] },
+    "services/match-grades.js": { useMatchGrades: () => new Map() }, "components/HomeCommon.jsx": { lastName: String },
+    "components/UI.jsx": { Segments: () => null, Missing: () => null, Media: () => null, Grade: () => null, Skeleton: () => null },
+    "components/PlanGate.jsx": { __esModule: true, default: () => null, LockMark: () => null },
+  });
+  const Board = load("components/MatchBoard.jsx").default;
+  const open = async (game) => {
+    const board = await page.mount(Board, { match: game, review: read(game) });
+    const tile = (name) => renderToStaticMarkup(board.find((node) => node.type?.name === name));
+    return {
+      go: (minute) => React.act(async () => board.find((node) => node.type?.name === "Controls").props.head.go(minute)),
+      total: () => tile("Xg").match(/\d[.,]\d\d(?=<\/b><small)/g).map((n) => n.replace(",", ".")),
+      name: () => tile("Xg").match(/<h3>(.*?)<\/h3>/)[1],
+      beside: () => tile("Xg").match(/<\/h3>(.*?)<\/header>/)[1].replace(/<[^>]*>/g, "").replaceAll(",", "."),
+      soFar: () => tile("SoFar").match(/<b>([^<]*)<\/b><span>(xG[^<]*|board\.xg[^<]*)<\/span><b>([^<]*)<\/b>/).slice(1).map((n) => n.replace(",", ".")),
+    };
+  };
+  const board = await open(spurs());
+  assert.deepEqual([board.total(), board.soFar()], [["1.10", "1.22"], ["1.10", "board.xg", "1.22"]], "full time: the figure of every other tab");
+  assert.equal(board.beside(), "Somme des tirs 1.59 – 0.62", "what the curve reaches has its own name");
+  await board.go(45);
+  assert.deepEqual([board.total(), board.soFar()], [["1.20", "0.00"], ["1.20", "board.xg · Somme des tirs", "0.00"]], "at 45': the shots so far");
+  assert.equal(board.beside(), "Somme des tirs");
+  // Added time is still the match: the team figure waits for the end of its clock.
+  const late = await open(spurs({ shots: [...spurs().shots, shot("b", 90, 0.2, 0.2, { minuteAdded: 4 })] }));
+  await late.go(90);
+  assert.deepEqual([late.total(), late.beside()], [["1.59", "0.62"], "Somme des tirs"], "at 90', with four minutes to play");
+
+  const close = await open(spurs({ home: { id: "a", name: "A", score: 0, xg: 1.6 }, away: { id: "b", name: "B", score: 0, xg: 0.61 } }));
+  assert.deepEqual([close.total(), close.beside(), close.soFar()[1]], [["1.60", "0.61"], "", "board.xg"], "the two agree: one total, one name");
+  const alone = await open(spurs({ home: { id: "a", name: "A", score: 0 }, away: { id: "b", name: "B", score: 0 } }));
+  assert.deepEqual([alone.total(), alone.beside()], [["1.59", "0.62"], ""], "XG-4: no team figure, the shots' sum");
+  const blind = await open(spurs({ shots: spurs().shots.map((s) => ({ ...s, xg: null, vegaXg: null })) }));
+  assert.deepEqual([blind.total(), blind.beside()], [["1.10", "1.22"], ""], "no shot has an xG: no sum to name");
+
+  // XG-3: on Agonetic's figures, the sum has their name while it plays, and the match's own is the source's.
+  const own = await open(spurs({ shots: spurs().shots.map((s) => ({ ...s, xg: null })) }));
+  assert.deepEqual([own.name(), own.total(), own.beside()], ["board.xg", ["1.10", "1.22"], "xG Agonetic 1.59 – 0.62"]);
+  await own.go(45);
+  assert.deepEqual([own.name(), own.soFar(), own.beside()], ["xG Agonetic", ["1.20", "xG Agonetic", "0.00"], ""]);
+  const without = await open(spurs({ home: { id: "a", name: "A", score: 0 }, away: { id: "b", name: "B", score: 0 }, shots: spurs().shots.map((s) => ({ ...s, xg: null })) }));
+  assert.deepEqual([without.name(), without.total(), without.soFar()[1]], ["xG Agonetic", ["1.59", "0.62"], "xG Agonetic"]);
 });

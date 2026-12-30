@@ -2727,8 +2727,8 @@
   "match.preview.projectedXgTitle": "xG previsti",
   "match.preview.keyDynamics": "Dinamiche chiave",
   "match.preview.topClubPlayer": "Leader · {team}",
-  "match.preview.last6Short": "Ultime 6: {goals} g · {xg} xG",
-  "match.preview.last6Tooltip": "Differenza tra gol segnati e xG nelle ultime 6 partite coperte",
+  "match.preview.last6Short": "Ultime {count}: {goals} g · {xg} xG",
+  "match.preview.last6Tooltip": "Gol segnati meno xG, nelle partite con xG tra le ultime {count}",
   "match.preview.congestionLabel": "Calendario ravvicinato:",
   "match.preview.daysBefore": "{days} g prima",
   "match.preview.daysAfter": "{days} g dopo",
@@ -3145,5 +3145,6 @@
   "report.thread.likeliestPlace": "Posizione più probabile: {place}.",
   "player.cmp.everyFigure": "Confronto su tutte le statistiche",
   "club.stats.main": "Cifre principali",
-  "club.stats.every": "Tutte le statistiche"
+  "club.stats.every": "Tutte le statistiche",
+  "match.preview.last6Covered": "{covered} delle ultime {count} con xG: {goals} g · {xg} xG"
 }

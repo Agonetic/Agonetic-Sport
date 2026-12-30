@@ -54,6 +54,26 @@ export function tree(stubs = {}) {
   return (file) => load(path.join(src, file));
 }
 
+const Holder = ({ children = null }) =>
+  typeof children === "function" ? null : children;
+const holders = new Proxy(
+  {},
+  {
+    has: () => true,
+    get: (_, name) => (name === "__esModule" ? true : Holder),
+  },
+);
+/** The same for one component's own parts: the others only draw what they are given to hold. */
+export function alone(file, stubs = {}) {
+  const other = (name) => /^components\/.*\.jsx$/.test(name) && name !== file;
+  return tree(
+    new Proxy(stubs, {
+      has: (_, name) => name in stubs || other(name),
+      get: (_, name) => (name in stubs ? stubs[name] : holders),
+    }),
+  )(file);
+}
+
 /** Draws on a real React root, for effects and clicks: a document that takes what React writes and keeps nothing. */
 export async function mount(t) {
   const deaf = { addEventListener() {}, removeEventListener() {} };

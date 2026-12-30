@@ -23,6 +23,19 @@
 - Every page downloads that file and the size budget is nearly used up: the rules do most of the work, a line is only for a name they leave wrong. The first draft, one line a club, was 4.6 KB over.
 - Checked on the names of the tables the API serves: no two clubs of one league under one label. In national cups a few amateur clubs still share one (Rayo Majadahonda, Kolding, Roeselare, Vilkhivtsi, Excelsior).
 
+# An xG nobody measured, and one xG per match (30 December 2026, `claude/xg-20261230`)
+
+- Seen on the live site: for a third of the season's European matches the source writes 0 xG for both teams and every player, whatever the score. The site averaged those zeros with the rest (Hibernian: 1.16 xG a match instead of 1.45) and gave « xG 0–0 » to a 5–1.
+- Decision: such an xG is missing. The proof is in the match itself, never a list of cups or seasons: both sides at 0, and no count of the shots that says there was none. One side alone at 0 keeps its 0.
+- The rule is applied where the site reads the API (`services/measured-xg.js`, and `measuredFamily` for a match's own statistics), and no longer screen by screen. It replaces the proof of 29 December: the model's `[0, 1, 0]` comes with any two zeros, so it proved nothing.
+- « Tableau » still adds the shots up while the match is replayed, under the name of that sum. At full time it gives the xG of every other tab. A share, a mean per possession or an xG without penalties, in « Résumé » and « Analyses », is that of the xG shown.
+- « 6 derniers » and a club's report count the goals and the xG of the same matches, and say how many when some have no xG.
+- Consequence to know: a season figure is ranked only where every match gives it. A player who played one of those matches loses the rank of his xG, which the zeros had made.
+- A player's card no longer makes an xG of 0 out of « no shot ». The API gives that zero itself wherever the match has an xG (of the 23,858 players without a shot read in such matches on 30 December, none had an empty xG), so the card's own rule only filled in what nobody measured: the man who set up a goal comes there with 0 shot and 1 touch in 90 minutes.
+- « Fiabilité », in a player's « Analyse » tab, read an empty xG or xA as 0 wherever his touches were known. Three cup matches without an xG gave Dembélé 0.73 xG per 90 minutes there and 0.87 on the rest of his page; 265 of the 443 outfield players of the Ligue 1 clubs were read too low. Such a match no longer counts. No zero is lost: over five seasons, 97,133 sheets read in matches with an xG all have one, and so do 71,921 for the xA. Empty goals and assists stay zeros.
+- 35 texts that nothing shows any more left the eight languages: every page downloads them, and the lightest one was 76 bytes from its limit.
+- Next: the averages the API makes itself (`/joueurs`, the comparison, last season's ranks, European clubs) count those zeros until the base stores them as missing, so a player can have two figures until then. The import and what it already stored are a work of their own.
+
 # The legal pages without the former look (29 December 2026, `claude/legal-pages-design`)
 
 - Goal (owner, 29 Dec, listing the terms of sale by region, the terms of use, the privacy page, `/retractation` and the presentation site's legal notice): « leurs design est basé sur vegasport refait les [...] simple epuré et classe ».

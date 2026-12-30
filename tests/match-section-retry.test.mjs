@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { FootballDataClient } from "../dashboard/frontend/src/services/football-client.js";
 import * as matchResources from "../dashboard/frontend/src/services/match-resources.js";
+import * as matchXg from "../dashboard/frontend/src/services/match-xg.js";
 import { compile } from "./support/render-component.mjs";
 
 const manifest = { storage: "aws-relational", publicationVersion: "g1", capabilities: { matchFamilyRoutes: true } };
@@ -23,10 +24,11 @@ async function block(t, answer) {
   client.configured = client.statusKnown = true;
   let loader;
   const { default: useMatchSection } = await compile("hooks/useMatchSection.js", {
-    react: { useRef: (current) => ({ current }), useEffect() {} },
+    react: { useRef: (current) => ({ current }), useEffect() {}, useMemo: (make) => make() },
     "./FootballContext.jsx": { useFootball: () => ({ client, manifest, configured: true, statusKnown: true }) },
     "../services/resources.js": { useResource: (_key, load) => ((loader = load), { revalidate() {} }) },
     "../services/match-resources.js": matchResources,
+    "../services/match-xg.js": matchXg,
   });
   useMatchSection({ id: `m_retry${++matches}` }, "momentum");
   const { signal } = new AbortController();

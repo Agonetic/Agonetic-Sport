@@ -9,6 +9,7 @@ import {
 } from "react";
 import { isExplicitPublication } from "./publication-change.js";
 import { createResourceCache } from "./resource-cache.js";
+import { measured } from "./measured-xg.js";
 import { useResourceBootstrap } from "./resource-bootstrap.js";
 import {
   compactCatalogueSeedKey,
@@ -31,7 +32,7 @@ export async function json(url, options) {
     error.throttled = wasPublicApiThrottle(response);
     throw error;
   }
-  return response.json();
+  return measured(await response.json());
 }
 /** Whether the page's HTML is too old to stand for this read's answer (`resourceUntil`, server/shown-until.js). */
 const outOfDate = (bootstrap, key) =>

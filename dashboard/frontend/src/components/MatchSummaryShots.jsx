@@ -324,14 +324,16 @@ export function Moment({
         <div className="ms-burst">
           <b>{minute(active)}</b> {shotCount(burst.count, t)} ·{" "}
           {value(burst.xg, 2)} {vega ? td("match.xgVega") : "xG"}{" "}
-          <span>
-            {td(
-              period === "all"
-                ? "match.review.fraction"
-                : "match.review.periodShare",
-              { share: burst.share },
-            )}
-          </span>
+          {burst.share != null && (
+            <span>
+              {td(
+                period === "all"
+                  ? "match.review.fraction"
+                  : "match.review.periodShare",
+                { share: burst.share },
+              )}
+            </span>
+          )}
         </div>
       )}
     </aside>

@@ -50,8 +50,11 @@ const duelRate = (row) => {
     : null;
 };
 
-// No shot means no xG and nothing on target: the source leaves these empty
-// instead of writing zero, so the zero is restored only in that case.
+// No shot means nothing on target: the source leaves it empty instead of
+// writing zero, so the zero is restored only in that case. An xG needs none of
+// it: the API gives the 0 of a player without a shot wherever his match has an
+// xG, and leaves empty the one nobody measured, whatever the shots counted
+// (docs/FAILURE_MODES_MATCH_XG.md, XG-10).
 const withoutShots = (key) => (row) =>
   isNumber(row[key]) ? row[key] : row.shots === 0 ? 0 : null;
 
@@ -62,7 +65,7 @@ const withoutShots = (key) => (row) =>
 export const PROFILE_METRICS = {
   goals: ["goals", "Buts", 0],
   assists: ["assists", "Passes décisives", 0],
-  xg: ["xg", "Buts attendus (xG)", 2, "", withoutShots("xg")],
+  xg: ["xg", "Buts attendus (xG)", 2],
   xa: ["xa", "Passes décisives attendues (xA)", 2],
   shots: ["shots", "Tirs", 0],
   shotsOnTarget: [

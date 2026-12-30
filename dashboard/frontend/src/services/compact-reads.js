@@ -7,6 +7,7 @@ import {
 import { apiUrl } from "../data-url.js";
 import { europeFocusIds } from "../../../shared/competition-scope.js";
 import { advancedQuery, EMPTY_ADVANCED } from "./advanced-filters.js";
+import { measured } from "./measured-xg.js";
 
 export function supportsCompactRead(manifest, kind, { ranking } = {}) {
   return (
@@ -305,6 +306,7 @@ async function readCompactOnce(kind, params, { signal, fetcher }) {
     error.throttled = wasPublicApiThrottle(response);
     throw error;
   }
+  measured(body);
   if (versioned && params.generation && body.meta?.version) {
     body.meta.generation = params.generation;
     if (body.pagination) body.pagination.generation = params.generation;

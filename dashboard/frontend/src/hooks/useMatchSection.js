@@ -6,8 +6,9 @@
  * `read`: the same as { value, error, retry } for Missing (components/UI.jsx); there, a family that the match does not
  * have is no error.
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useFootball } from "./FootballContext.jsx";
+import { measuredFamily } from "../services/match-xg.js";
 import { useResource } from "../services/resources.js";
 import {
   matchReadSource,
@@ -60,7 +61,8 @@ export default function useMatchSection(
     }, every);
     return () => clearInterval(timer);
   }, [every, active, revalidate]);
-  const data = resource.value?.data ?? null;
+  const answer = resource.value?.data ?? null;
+  const data = useMemo(() => measuredFamily(answer), [answer]);
   const retry = () => {
     forced.current = true;
     return resource.retry();

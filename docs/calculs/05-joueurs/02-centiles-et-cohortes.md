@@ -4,7 +4,7 @@ Il y a deux comparaisons distinctes : celle d'**une performance** (un match) et 
 
 ## Formule du centile (les deux cas)
 
-`percentile` dans [shared/player-profile.js](../../../dashboard/shared/player-profile.js#L199), centile « rang moyen » :
+`percentile` dans [shared/player-profile.js](../../../dashboard/shared/player-profile.js#L202), centile « rang moyen » :
 
 $$
 \text{centile} = \operatorname{arrondi}\left(100 \times \frac{\#\{v < x\} + \tfrac{1}{2}\,\#\{v = x\}}{n}\right)

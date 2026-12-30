@@ -1,4 +1,5 @@
 import { matchTimeline } from "./match-gaps.js";
+import { teamXg, xgApart } from "./match-xg.js";
 import { withoutCompanionReds } from "../../../shared/player-discipline.js";
 /**
  * What the Board of a finished match shows at a minute: who is on the pitch and where, the score, the shots taken so
@@ -207,8 +208,8 @@ export const onHalf = ({ x, y }, side) => {
 export const onBoard = ({ x, y }, side) =>
   side === "home" ? { x, y: 68 - y } : { x: 105 - x, y };
 
-/** Each side's figures from the shots so far. */
-export function boardTotals(moments, at, coverage = {}) {
+/** Each side's figures from the shots so far. `team`: the match's own xG, once it is over. */
+export function boardTotals(moments, at, coverage = {}, team = null) {
   const empty = () => ({ shots: 0, framed: 0, xg: 0, box: 0, cards: 0 });
   const totals = { home: empty(), away: empty() };
   for (const moment of moments) {
@@ -232,12 +233,25 @@ export function boardTotals(moments, at, coverage = {}) {
     if (inside == null) side.box = null;
     else if (inside && side.box != null) side.box++;
   }
-  for (const team of Object.values(totals)) {
-    if (coverage.shots === false) team.shots = team.framed = team.box = null;
-    if (coverage.xg === false) team.xg = null;
-    if (coverage.cards === false) team.cards = null;
+  for (const [name, side] of Object.entries(totals)) {
+    if (coverage.shots === false) side.shots = side.framed = side.box = null;
+    if (coverage.xg === false) side.xg = null;
+    if (coverage.cards === false) side.cards = null;
+    if (team) side.xg = team[name];
   }
   return totals;
+}
+
+/**
+ * The xG the board ends on (docs/FAILURE_MODES_MATCH_XG.md, XG-9). `team`: the match's own, as every other tab gives it.
+ * `sum`: what its shots add up to, when that is another figure.
+ */
+export function boardXg(match, moments, coverage) {
+  const team = teamXg(match);
+  const { home, away } = boardTotals(moments, Infinity, coverage);
+  const sum = { home: home.xg, away: away.xg };
+  const two = team && coverage.xg !== false && xgApart(team, sum);
+  return { team, sum: two ? sum : null };
 }
 
 /** A goal in added time must not show the new win probability until the same score is on the pitch. */

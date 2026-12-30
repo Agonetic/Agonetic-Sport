@@ -1,9 +1,10 @@
 import { withoutCompanionReds } from "../../../shared/player-discipline.js";
 /* What a provider leaves out of a match, and what can be read from the rest of its data without inventing any:
- * the starters' places (from the formation and the position codes), an xG that was never measured (0–0 without a
- * shot), and the story of a match without shots (from its events). Failure modes: tests/match-gaps.test.mjs. */
+ * the starters' places (from the formation and the position codes), whether its players' xG was measured (measured-xg.js),
+ * and the story of a match without shots (from its events). Failure modes: tests/match-gaps.test.mjs. */
 
 import { byClock, halfOf, placeOf } from "./match-clock.js";
+import { neverMeasured } from "./measured-xg.js";
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 
@@ -90,63 +91,14 @@ export function placeStarters(starters, formation) {
 
 /* ------------------------------------------------------------------ xG */
 
-/** A pair of zeroes can be a placeholder. The stored model can confirm a shotless draw. */
-export function measuredXg(home, away, outcome) {
-  if (
-    home === 0 &&
-    away === 0 &&
-    !(
-      Array.isArray(outcome) &&
-      outcome.length === 3 &&
-      outcome[0] === 0 &&
-      outcome[1] === 1 &&
-      outcome[2] === 0
-    )
-  )
-    return [null, null];
-  return [finite(home) ? home : null, finite(away) ? away : null];
-}
-
-const isXg = (item) => String(item?.key || "").startsWith("expected_goals");
-
-/** The team statistics without their xG lines when these are all zero and no shot was counted. */
-export function withoutEmptyXg(payload) {
-  const items = (payload?.periods || []).flatMap((period) =>
-    (period.groups || []).flatMap((group) => group.items || []),
+/** Whether the players' xG and xA were measured: not zeros for all, or all their shots counted, at none (XG-10). */
+export function playersMeasured(rows) {
+  const read = rows.filter((row) => finite(row.xg) || finite(row.xa));
+  return !neverMeasured(
+    read.flatMap((row) => [row.xg, row.xa]).filter(finite),
+    read.map((row) => row.shots),
   );
-  const xg = items.filter(isXg);
-  if (
-    !xg.length ||
-    items.some((item) => item.key === "total_shots") ||
-    xg.some(
-      (item) =>
-        Number.parseFloat(item.home) !== 0 ||
-        Number.parseFloat(item.away) !== 0,
-    )
-  )
-    return payload;
-  const periods = payload.periods
-    .map((period) => ({
-      ...period,
-      groups: (period.groups || [])
-        .map((group) => ({
-          ...group,
-          items: (group.items || []).filter((item) => !isXg(item)),
-        }))
-        .filter((group) => group.items.length),
-    }))
-    .filter((period) => period.groups.length);
-  return { ...payload, periods };
 }
-
-/** The same for a flat list of statistics (the match record's own). */
-export const measuredStats = (stats) =>
-  withoutEmptyXg({ periods: [{ groups: [{ items: stats || [] }] }] }).periods[0]
-    ?.groups[0].items || [];
-
-/** Whether the players' xG and xA were measured: a shot, an xG or an xA somewhere in the match. */
-export const playersMeasured = (rows) =>
-  rows.some((row) => row.xg > 0 || row.xa > 0 || row.shots > 0);
 
 /* -------------------------------------------------------------- events */
 

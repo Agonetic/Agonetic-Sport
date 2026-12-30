@@ -9,7 +9,7 @@ Used by « Fiabilité », in a player's « Analyse » tab. A figure over a few m
 - **TL-5. A success rate read on three attempts.** Passes and duels are weighed by attempts, not by minutes.
 - **TL-6. « Better » without a doubt.** The chance that one player is ahead of another is 50 % when nothing is known, and is symmetrical: P(A ahead) + P(B ahead) = 1. For fouls and losses, fewer is ahead.
 - **TL-7. A goalkeeper weighed as an outfield player.** No belief is given.
-- **TL-8. A match without the statistic.** It counts neither in the figure nor in the minutes behind it.
+- **TL-8. A match without the statistic.** It counts neither in the figure nor in the minutes behind it. An xG or an xA left empty is one, whatever else the match knows of the player (XG-10, `docs/FAILURE_MODES_MATCH_XG.md`): the API writes itself the zero of a player whose match has the measure. Some competitions count the touches and have no xG (the UEFA Super Cup, the Trophée des champions, Allsvenskan, the Women's Super League), and eleven leagues have an xG and no xA. Read as zeros, three such matches gave Dembélé 0.73 xG per 90 minutes in « Fiabilité », beside 0.87 on the rest of his page. Where no match has it, the measure is not listed. Goals and assists left empty are none.
 - **TL-9. Goals to come promised.** The next matches are drawn from the belief and its range, not from the raw figure. Chances of « at least n » go down with n and start at 100 %.
 - **TL-10. Two answers for one player.** The comparison holds a player's totals, his page the matches: both give the same belief.
 - **TL-11. A gap that will never be settled.** The matches needed to settle a comparison grow without end when the two levels are close: beyond a season the page says so instead of giving a figure.

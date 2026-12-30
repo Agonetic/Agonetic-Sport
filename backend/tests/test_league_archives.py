@@ -193,6 +193,13 @@ class ArchiveLeague(unittest.TestCase):
         self.assertEqual(self.x("SELECT match_count FROM api.editions WHERE competition_season_id=%s",
                                 (self.ed,)).fetchone(), (5,))
 
+    def test_a_reassigned_club_must_not_silently_change_the_reviewed_sides(self):
+        self.run_command("--at-most", "4")
+        self.x("UPDATE core.teams SET merged_into=%s WHERE id=%s", (self.ids["C"], self.ids["B"]))
+        self.assertEqual(self.x("SELECT count(*) FROM api.fixtures WHERE match_id=%s", (self.shared,)).fetchone(), (0,))
+        self.assertEqual(self.x("SELECT home_team_id FROM core.league_match_links WHERE match_id=%s",
+                                (self.shared,)).fetchone(), (self.ids["B"],))
+
     def test_removing_an_archived_match_invalidates_the_linked_league(self):
         self.run_command("--at-most", "4")
         self.x("SELECT ops.refresh_editions()")

@@ -44,7 +44,10 @@ The public profiles give the graded matches, not their minutes. On the exact one
 longer matches left without a grade, and none of 546 at 900. Asking the graded minutes alone took out 31 and 15.
 
 The rule, worked out a second time outside SQL, gives the same count and the same first hundred values for 40 requests. `EXPLAIN` on six requests gives
-the same plan before and after, no temporary block, and 102 to 151 ms before for 101 to 150 after.
+the same plan before and after, no temporary block, and 103 to 148 ms before for 108 to 133 after.
+
+A list with a date or a venue is read from the appearances. On a base of the season's size (252,000 appearances, 37,000 players), twelve of them keep
+the plan and the memory of `main`, and none writes more temporary blocks: 778 to 4,260 before, 778 to 3,187 after.
 
 - **MM1.** A player measured on fewer minutes than asked is ordered by the figure, per 90 minutes or per match, in either direction.
 - **MM2.** A percentage escapes the rule because the page is on totals: it has no total. Or a match without a pass or a duel counts as one nobody
@@ -60,7 +63,9 @@ the same plan before and after, no temporary block, and 102 to 151 ms before for
 - **MM9.** The statement on the season's rows, the one on the appearances and the one of a match stop answering alike.
 - **MM10.** The one list the page cuts itself, a fantasy squad, keeps the old rule. It has no graded minutes to compare for the season's grade.
 - **MM11.** The planner takes the added condition for one more filter, expects a third of the players and changes its plan. The figure's minutes go
-  in the comparison that was there (`least`): the plan and the pages read are the same.
+  in the comparison that was there (`least`): the plan and the pages read are the same. Or a list with a date sums the two numbers of a percentage
+  for their minutes, and writes twice as many temporary blocks (2,034 for 1,053): the count and the minutes read with the percentage take in the
+  matches where he tried nothing, and nothing is added.
 - **MM12.** A copy kept by a browser is said unchanged after the Deploy: the list's shape has a new number (K3). A selection of profiles
   keeps its own: the site reads them by name and on totals, which nothing here changes. A list that names its generation has none.
 

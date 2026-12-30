@@ -65,9 +65,9 @@ export const useSeason = () => {
 
 /**
  * One answer of the API, null when it has none: { value, settled }. Nothing is asked without `asked`; what was read
- * before stays.
+ * before stays. `select` limits what the row keeps, leaving the full answer in the shared resource cache.
  */
-function useAnswer(path, params, asked = true) {
+function useAnswer(path, params, asked = true, select) {
   const url = `${path}?${new URLSearchParams(params)}`;
   const { value, error } = useResource(
     `followed:${url}`,
@@ -79,7 +79,8 @@ function useAnswer(path, params, asked = true) {
     Boolean(asked),
   );
   const held = useRef(null);
-  if (asked && value !== undefined) held.current = { url, value };
+  if (asked && value !== undefined)
+    held.current = { url, value: select ? select(value, params) : value };
   return {
     value: (held.current?.url === url && held.current.value) || null,
     settled: !asked || value !== undefined || Boolean(error),
@@ -151,6 +152,25 @@ export function useUpcoming(ids) {
   return { matches, settled };
 }
 
+// Only the grades and current club need to outlive a sheet evicted by the shared cache.
+// Reusing the same grades on a warm return keeps the top from redrawing (F8, F14).
+const playerRows = new WeakMap();
+const EMPTY_GRADES = [];
+function playerRow(answer, { player }) {
+  const data = answer?.data;
+  if (!data || typeof data !== "object") return null;
+  const previous = playerRows.get(data);
+  if (previous && previous.player === player) return previous;
+  const teamId = data.appearances?.[0]?.teamId;
+  const row = {
+    player,
+    grades: recentGrades(data, player),
+    team: data.teams?.find((team) => team.id === teamId) ?? null,
+  };
+  playerRows.set(data, row);
+  return row;
+}
+
 /** A player's last grades, his Score Agonetic and his absences, asked while his row is `near` (F14). */
 export function usePlayerNotes(id, near) {
   const season = useSeason();
@@ -158,6 +178,7 @@ export function usePlayerNotes(id, near) {
     "/api/read/player",
     { season, player: id, leagues: "all", limit: READ },
     near && season,
+    playerRow,
   );
   // The grades of every row on screen first, then what stands under the names.
   const rest = near && read.settled;
@@ -171,14 +192,11 @@ export function usePlayerNotes(id, near) {
     undefined,
     rest,
   );
-  const body = read.value?.data;
-  const grades = useMemo(() => recentGrades(body, id), [body, id]);
-  const teamId = body?.appearances?.[0]?.teamId;
   return {
-    grades,
+    grades: read.value?.grades ?? EMPTY_GRADES,
     settled: near && read.settled,
     score: power.value?.player?.score ?? null,
-    team: body?.teams?.find((team) => team.id === teamId) ?? null,
+    team: read.value?.team ?? null,
     injuries: injuries.value?.data?.injuries,
   };
 }

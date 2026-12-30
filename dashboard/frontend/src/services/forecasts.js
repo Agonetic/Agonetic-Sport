@@ -181,7 +181,7 @@ export function liveForecast(
   rates,
   liveData,
   inplayModel,
-  { now = null, minMinute = null } = {},
+  { now = null, minMinute = null, read } = {},
 ) {
   const base = matchForecast(preMatch);
   if (!base) return null;
@@ -242,6 +242,7 @@ export function liveForecast(
     inplayModel.rho ?? 0,
     extra,
     true,
+    read,
   );
   if (!chances) return null;
   const [home, draw, away] = chances;

@@ -30,6 +30,7 @@ import { LiveFirstPlace, LiveFirstScript } from "./LiveFirst.jsx";
 import { FINAL_SPAN_MS } from "../services/live-first.js";
 import { recordPreselectionChange } from "../hooks/usePreselect.js";
 import { isFeedStale, liveTickState } from "../services/match-live.js";
+import { ctmcReader } from "../../../shared/inplay.js";
 import { liveForecast, shareTriplet } from "../services/forecasts.js";
 import { useResource } from "../services/resources.js";
 import {
@@ -295,11 +296,15 @@ const OFF_KEYS = {
 // Keep the snapshot stable while React checks the same time more than once.
 function livePrediction(fixture, live, model) {
   if (!fixture.forecast || !live) return null;
+  // Only a mounted row retains its table, and only for this fixture,
+  // observation and model. A different score or dismissal starts afresh.
+  const read = ctmcReader(fixture.rates?.home, fixture.rates?.away, model);
   let sample, result;
   return (now) => {
     if (now !== sample) {
       const value = liveForecast(fixture.forecast, fixture.rates, live, model, {
         now,
+        read,
       });
       // Never show static pre-match probabilities alongside a live score.
       result = value?.isLive ? matchForecast(value) : null;

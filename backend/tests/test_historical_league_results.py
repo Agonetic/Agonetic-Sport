@@ -228,7 +228,7 @@ class LeagueSheets(unittest.TestCase):
     def test_another_claim_does_not_reassign_the_clubs_own_confirmed_key(self):
         club = self.teams["C"]
         self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason,status)
-                  VALUES ('team','opta','other','unconfirmed',%s,'duplicate','pending')""", ([club],))
+                  VALUES ('team','pitchapi','other','unconfirmed',%s,'duplicate','pending')""", ([club],))
         self.refused()
         self.x("""INSERT INTO ops.identity_baseline_keys(entity_type,provider,provider_key,entity_id,is_current,withheld,redirected)
                   VALUES ('team','opta','C',%s,true,true,false)""", (club,))
@@ -241,7 +241,7 @@ class LeagueSheets(unittest.TestCase):
                   VALUES ('team','pitchapi','t_other','other','{}','duplicate')""")
         self.refused()
         self.x("DELETE FROM ops.identity_review WHERE provider_key='t_other'")
-        self.x("UPDATE ops.identity_review SET provider_key='C' WHERE entity_type='team' AND provider_key='other'")
+        self.x("UPDATE ops.identity_review SET provider='opta',provider_key='C' WHERE entity_type='team' AND provider_key='other'")
         self.refused()
         self.x("UPDATE ops.identity_review SET provider_key='other' WHERE entity_type='team' AND provider_key='C'")
         self.x("UPDATE ops.identity_baseline_keys SET entity_id=%s WHERE provider_key='C'", (self.teams["A"],))

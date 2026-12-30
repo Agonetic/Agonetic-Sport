@@ -48,15 +48,18 @@ function compact(owner, name, maxParts) {
   // metrics or give a missing score to a valid player.
   if (ids.length !== scores.length || keys.length !== ids.length * stride)
     throw new Error();
-  const restore = () =>
-    ids.map((id, i) => {
+  const restore = () => {
+    const result = new Array(ids.length);
+    for (let i = 0; i < ids.length; i++) {
       const start = i * stride;
       const count = keys[start];
       if (count > maxParts || !Number.isInteger(scores[i])) throw new Error();
       const parts = new Array(count);
       for (let j = 0; j < count; j++) parts[j] = keys[start + 1 + j];
-      return [id, scores[i] / 1e4, parts];
-    });
+      result[i] = [ids[i], scores[i] / 1e4, parts];
+    }
+    return result;
+  };
 
   // Materialize the complete ranking before returning it. As with ordinary
   // rows, only the columns have to survive a collection.

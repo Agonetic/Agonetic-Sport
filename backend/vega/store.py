@@ -725,6 +725,101 @@ class Store:
             flagged += 1
         return flagged
 
+    def _opposite_opta_fixtures(self, edition, sid, prepared):
+        """A reversed fixture in the two-day calendar window vetoes even a same-score first leg.
+
+        Check the whole page once under the edition lock. A score filter would miss extra
+        time, and an Opta key can already have a different PitchAPI key on its fixture.
+        """
+        fresh = {i: (key, r) for i, key, r, _, bound in prepared if not bound}
+        if not fresh or not self._has_provenance:
+            return {}
+        probes = [(i, r.get("match_date"), r.get("home_team_id"), r.get("away_team_id"))
+                  for i, (_, r) in fresh.items()]
+        home, away = "m.home_team_id", "m.away_team_id"
+        if "merged_into" in self.columns.get("teams", ()):
+            home, away = "coalesce(h.merged_into,m.home_team_id)", "coalesce(a.merged_into,m.away_team_id)"
+        conflicts = {}
+        for index, mid in self.conn.execute(
+            f"""SELECT p.idx,m.id
+                FROM unnest(%s::integer[],%s::date[],%s::integer[],%s::integer[]) AS p(idx,day,home,away)
+                JOIN core.matches m ON m.competition_season_id=%s AND m.season_id=%s
+                                   AND m.match_date BETWEEN p.day-2 AND p.day+2
+                JOIN core.teams h ON h.id=m.home_team_id
+                JOIN core.teams a ON a.id=m.away_team_id
+                JOIN core.provider_ids op ON op.entity_type='match' AND op.entity_id=m.id
+                                         AND op.provider='opta' AND op.is_current
+                WHERE p.home<>p.away AND {home}=p.away AND {away}=p.home""",
+            (*map(list, zip(*probes)), edition, sid),
+        ):
+            # A second mention on this page can name the earlier leg. Hold the entire key.
+            key, row = fresh[index]
+            conflicts.setdefault(key, (row, []))[1].append(mid)
+        if self._has_identity_review:
+            # Nor can a later page containing only the older leg resolve an open conflict.
+            for (key,) in self.conn.execute(
+                """SELECT provider_key FROM ops.identity_review
+                   WHERE entity_type='match' AND provider='pitchapi' AND provider_key=ANY(%s)
+                     AND reason='MATCH_LINK_CONFLICT' AND status IN ('pending','ignored')""",
+                ([key for key, _ in fresh.values()],),
+            ):
+                conflicts[key] = None
+        return conflicts
+
+    def _hold_fixture_sides(self, key, row, candidates):
+        """Hold this row only. Leave existing review decisions and unrelated pending cases alone."""
+        if self._has_identity_review:
+            self.conn.execute(
+                """INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,
+                                                   candidate_entity_ids,reason,context)
+                   VALUES ('match','pitchapi',%s,%s,%s,'MATCH_LINK_CONFLICT',%s)
+                   ON CONFLICT (entity_type,provider,provider_key) DO NOTHING""",
+                (key, f"{row.get('home_team_id')} vs {row.get('away_team_id')}", sorted(set(candidates)),
+                 f"fixture sides, edition={row['competition_season_id']}, date={row.get('match_date')}"),
+            )
+
+    def _align_opta_sides(self, mid, current, row, source, incoming_day):
+        """Only an already bound match with two current, exact club keys may report in reverse."""
+        _, sid, home, away, _, day = current[:6]
+        if (current[:2] != (row["competition_season_id"], row["season_id"])
+                or (day is not None and incoming_day is not None and day != incoming_day)
+                or (row.get("status") == "finished" and (day is None or incoming_day is None))
+                or (row.get("home_team_id"), row.get("away_team_id")) != (away, home)):
+            return False
+        for club, expected in (("home_team_id", away), ("away_team_id", home)):
+            linked, _, active = self._resolve_entry_with_current("team", source.get(club))
+            if not active or linked != expected:
+                return False
+        if self.conn.execute(
+            """SELECT 1 FROM core.archive_match_attestations WHERE match_id=%s AND season_id=%s
+               UNION ALL SELECT 1 FROM core.team_side_corrections WHERE match_id=%s
+               UNION ALL SELECT 1 FROM (
+                   SELECT entity_type,provider_key FROM ops.identity_guard_blocks WHERE provider='pitchapi'
+                   UNION ALL SELECT entity_type,provider_key FROM ops.identity_review
+                             WHERE provider='pitchapi' AND status='ignored'
+               ) blocked WHERE (entity_type='match' AND provider_key=%s)
+                            OR (entity_type='team' AND provider_key IN (%s,%s))
+               LIMIT 1""",
+            (mid, sid, mid, source["id"], source["home_team_id"], source["away_team_id"]),
+        ).fetchone():
+            return False
+        # Do not let half of a score pair combine with an earlier observation.
+        for phase in ("score", "score_ht", "score_90", "score_et", "penalty_score"):
+            left, right = f"home_{phase}", f"away_{phase}"
+            h, a = row.get(left), row.get(right)
+            if (h is None) != (a is None):
+                return False
+            if phase == "penalty_score" and h is not None and h == a and row.get("status") == "finished":
+                return False
+            if h is not None:
+                row[left], row[right] = a, h
+        # Extra time is cumulative, so its score and the final must name the same result.
+        if (row.get("home_score_et") is not None and row.get("home_score") is not None
+                and (row["home_score_et"], row["away_score_et"]) != (row["home_score"], row["away_score"])):
+            return False
+        row["home_team_id"], row["away_team_id"] = home, away
+        return True
+
     def _match_opta_only_match(self, competition_season_id, sid, row):
         """Attach PitchAPI to an unambiguous Opta-only match in the same edition instead of duplicating (PN-44)."""
         if not self._has_provenance:
@@ -1745,6 +1840,7 @@ class Store:
             ids_out = [None] * len(raw_sources)
             split_check_teams = set()
             collision_checks = []
+            opposite = self._opposite_opta_fixtures(competition_season_id, sid, prepared)
             for orig_idx, key, row, source, _pre_existing in prepared:
                 key_row = self.conn.execute(
                     "SELECT entity_id, is_current FROM core.provider_ids WHERE entity_type='match' AND provider='pitchapi' AND provider_key=%s",
@@ -1764,9 +1860,15 @@ class Store:
                         promoted_alias = False
                         if incoming_status in ("not_started", "in_play", "finished"):
                             locked = self.conn.execute(
-                                "SELECT id, status::text, match_date FROM core.matches WHERE id=%s FOR UPDATE",
+                                "SELECT id, status::text, match_date, home_team_id, away_team_id FROM core.matches WHERE id=%s FOR UPDATE",
                                 (mid,),
                             ).fetchone()
+                            if locked and None not in locked[3:] and (
+                                    row.get("home_team_id") == locked[4] or row.get("away_team_id") == locked[3]):
+                                # An obsolete alias does not prove a change of sides or a new current key.
+                                self._hold_fixture_sides(key, row, [mid])
+                                ids_out[orig_idx] = mid
+                                continue
                             row_day = row.get("match_date")
                             if isinstance(row_day, datetime):
                                 row_day = row_day.date()
@@ -1810,6 +1912,10 @@ class Store:
                             row.get("away_team_id"), row.get("status"), row.get("home_score"), row.get("away_score"))
                         if conflicts or (sheet and not reviewed.permits(self.conn, "pitchapi", key, sheet)):
                             raise StoreError("MATCH_KEY_CONFLICT")
+                    if not sheet and key in opposite:
+                        if opposite[key]:
+                            self._hold_fixture_sides(key, *opposite[key])
+                        continue
                     matched_mid = sheet or self._match_opta_only_match(competition_season_id, sid, row)
                     if matched_mid is not None:
                         if reviewed and matched_mid in reviewed.ids and sheet is None:
@@ -1983,7 +2089,14 @@ class Store:
                             del row[column]
                     # PN-06 + PN-81 (OP-04): Separate fixture lifecycle transitions & post-ET phases from
                     # final historical authority so Opta ownership NEVER freezes unplayed fixtures!
-                    if current[4] == "opta" or self._family_owned_by_opta(mid, "summary"):
+                    owned = current[4] == "opta" or self._family_owned_by_opta(mid, "summary")
+                    crossed = None not in current[2:4] and (
+                        row.get("home_team_id") == current[3] or row.get("away_team_id") == current[2])
+                    if crossed and (owned or self._is_opta_entity("match", mid)):
+                        if not owned or not self._align_opta_sides(mid, current, row, source, incoming_day):
+                            self._hold_fixture_sides(key, row, [mid])
+                            continue
+                    if owned:
                         row.pop("source", None)
                         allow_lifecycle_forward = (live_status, incoming_status) in _LIFECYCLE_FORWARD
                         allow_schedule_update = (live_status in ("not_started", "postponed", "suspended")) and not linked_opta_match
@@ -2048,6 +2161,14 @@ class Store:
                                 ),
                                 (mid,),
                             ).fetchone()
+                            if crossed and not allow_live_scores and any(
+                                c.endswith(("score", "score_ht", "score_90", "score_et"))
+                                and val is not None and row[c] is not None and row[c] != val
+                                and not (allow_aet_advance and c in ("home_score", "away_score"))
+                                for c, val in zip(opta_cols, existing)
+                            ):
+                                self._hold_fixture_sides(key, row, [mid])
+                                continue
                             for c, val in zip(opta_cols, existing):
                                 if val is not None:
                                     if c == "status" and allow_lifecycle_forward:

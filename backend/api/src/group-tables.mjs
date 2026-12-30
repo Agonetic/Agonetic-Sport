@@ -9,12 +9,27 @@ const half = { up: (n) => Math.ceil(n / 2), down: (n) => Math.floor(n / 2) };
 
 // Between clubs level on points: more wins, or the matches between them. The goal difference comes after, and is the rule without either.
 const byWins = (a, b) => b.wins - a.wins;
-function austrianTie(a, b, rows, matches) {
+function byMeetingsThenAwayGoals(a, b, rows, matches) {
   const awayGoals = (club) => matches.reduce((goals, m) =>
     goals + (m.away.id === club.id && rows.get(m.home.id)?.points === club.points ? m.away.score : 0), 0);
   return byMeetings(a, b, rows, matches) || awayGoals(b) - awayGoals(a);
 }
 const byPlace = "place"; // in a group: the place after the first phase
+
+// BFU art. 4. Away goals separate a pair, not a mini-league of three or more.
+// In a single-leg group the head-to-head comparison stops at the regular
+// season, even though all results contribute to the final points.
+// https://bfunion.bg/uploads/2022-09-01/Naredba_Parvenstva_Turniri-2022.pdf#page=12
+// https://bfunion.bg/uploads/2024-08-15/final-naredba-15082024.pdf#page=13
+function bulgarianTie(a, b, rows, matches) {
+  const pair = [...rows.values()].filter((r) => r.points === a.points).length === 2;
+  return (pair ? byMeetingsThenAwayGoals : byMeetings)(a, b, rows, matches);
+}
+const bulgarianGroup = (name, size) => ({ name, size, legs: size === 4 ? 2 : 1, regularTie: size !== 4 });
+const bulgarian = (title, down) => ({
+  meetings: 2, tie: bulgarianTie,
+  groups: [bulgarianGroup(TITLE, title), bulgarianGroup(EUROPE, 4), bulgarianGroup(DOWN, down)],
+});
 
 const two = (meetings, first, second, legs, rules, group) => [{ meetings, ...rules, groups: [
   { size: first, name: TITLE, legs: legs[0], ...group },
@@ -29,7 +44,7 @@ const two = (meetings, first, second, legs, rules, group) => [{ meetings, ...rul
 export const GROUP_LEAGUES = Object.freeze({
   l_1LMdEO: two(3, 6, 6, [1, 1]), // Scotland
   l_49Zmno: two(2, 6, 6, [2, 2]), // Denmark
-  l_3zsMpo: two(2, 6, 6, [2, 2], { tie: austrianTie }, { half: "down" }), // Austria
+  l_3zsMpo: two(2, 6, 6, [2, 2], { tie: byMeetingsThenAwayGoals }, { half: "down" }), // Austria
   l_4d6Bwl: [...two(3, 6, 6, [1, 1]), { meetings: 4, groups: [] }], // Switzerland, ten clubs and no group before 2023/24
   l_16Sq13: two(2, 6, 8, [2, 1]), // Israel
   l_2xBPKk: two(2, 8, 8, [1, 1], { tie: byMeetings, groupTie: byPlace }), // Serbia
@@ -42,7 +57,7 @@ export const GROUP_LEAGUES = Object.freeze({
     { meetings: 2, tie: byWins, groupTie: byPlace, groups: [{ size: 4, name: TITLE, half: "up", own: true }, { size: 4, name: EUROPE, half: "up", own: true }] },
   ],
   l_3xwVF2: [{ meetings: 2, tie: byMeetings, groups: [{ size: 4, name: TITLE }, { size: 4, name: EUROPE, half: "up" }, { size: 6, name: DOWN }] }], // Greece
-  l_v0000270: [{ meetings: 2, tie: byMeetings, groups: [{ size: 4, name: TITLE }, { size: 4, name: EUROPE }, { size: 8, name: DOWN, legs: 1 }] }], // Bulgaria
+  l_v0000270: [bulgarian(4, 8), bulgarian(6, 6), bulgarian(6, 4)], // Bulgaria
   l_1dmt9H: [{ meetings: 2, groups: [{ size: 6, name: TITLE }, { size: 6, name: "Group 2" }, { size: 4, name: DOWN }] }], // Ecuador
   l_1xXulJ: [{ tournaments: ["apertura", "clausura"] }], // Colombia
 });
@@ -70,7 +85,7 @@ function championship({ meetings, groups, tie, groupTie = tie }, matches, taken,
   const at = new Map(whole.map((row) => [row.id, row])), alone = new Map(ranked(first, clubs).map((row) => [row.id, row.points]));
   const tables = [], free = new Set(at.keys());
   let from = 0;
-  for (const [n, { size, name, half: rounded, own, legs = 2 }] of groups.entries()) {
+  for (const [n, { size, name, half: rounded, own, legs = 2, regularTie }] of groups.entries()) {
     if (name) {
       // The best club still free leads this group, and the last club of all is in the last one. Between level clubs, the calendar says.
       const last = n > 0 && from + size === whole.length;
@@ -95,7 +110,7 @@ function championship({ meetings, groups, tie, groupTie = tie }, matches, taken,
         if (groupTie === byPlace) return at.get(a.id).position - at.get(b.id).position;
         // A club already separated by half a point is outside the direct comparison.
         const peers = rounded ? new Map([...rows].filter(([, row]) => lost(row) === lost(a))) : rows;
-        return groupTie?.(a, b, peers, of) ?? 0;
+        return groupTie?.(a, b, peers, regularTie ? first : of) ?? 0;
       };
       const more = (row) => kept(row.id) - (own ? 0 : alone.get(row.id)) - (taken[row.id]?.[1] ?? 0);
       const among = new Map([...ids].map((id) => [id, clubs.get(id)]));
@@ -105,6 +120,27 @@ function championship({ meetings, groups, tie, groupTie = tie }, matches, taken,
   }
   return [...tables.map((table) => ({ ...table, matchesCounted: counted })),
     { name: "", rows: whole, stage: "regular", matchesCounted: first.length }];
+}
+
+// Bulgaria has had two different splits with sixteen clubs. Prove that the
+// groups partition exactly the corresponding places in the regular table.
+// The only allowed unlabelled extra is a later European qualification match.
+function completeBulgarian(tables, matches, ids) {
+  const [title, europe, down, regular] = tables;
+  const clubs = regular.rows.map((r) => r.id);
+  if (ids && (ids.size !== clubs.length || clubs.some((id) => !ids.has(id)))) return false;
+  const groups = [title, europe, down];
+  if (groups.flatMap((g) => g.rows).length !== clubs.length) return false;
+  for (const group of groups) {
+    const members = new Set(group.rows.map((r) => r.id));
+    if (group.rows.some((r) => !members.has(clubs[r.position - 1]))) return false;
+  }
+  const n = title.matchesCounted;
+  if (matches.length === n) return true;
+  const final = matches[n], winner = europe.rows[0].id;
+  return matches.length === n + 1 && final.day > matches[n - 1].day &&
+    title.rows.some((r) => (r.id === final.home.id && winner === final.away.id) ||
+      (r.id === final.away.id && winner === final.home.id));
 }
 
 /** Two championships a year: every club plays as many matches, then two groups of four from zero, then a final in two legs. */
@@ -184,7 +220,7 @@ export function groupTables(league, season, matches, ids) {
     const leagueGames = played.filter((m) => !m.playoff && (!m.round || /^\d+$/.test(m.round)));
     const tables = format.tournaments ? tournaments(format.tournaments, played)
       : championship(format, leagueGames, TAKEN[edition] ?? {}, Number(String(season).slice(0, 4)));
-    if (tables) return tables;
+    if (tables && (league !== "l_v0000270" || completeBulgarian(tables, leagueGames, ids))) return tables;
   }
   return null;
 }

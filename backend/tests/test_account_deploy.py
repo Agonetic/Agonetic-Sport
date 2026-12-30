@@ -515,10 +515,21 @@ class AccountDeployTest(unittest.TestCase):
         given = run.overrides("vega-v2-account")[0]
         for name, (kind, value, parameter) in self.PAYMENTS.items():
             self.assertEqual(given[parameter], value)
+            self.assertEqual(sum(name in call for call in run.aws("ssm", "get-parameter")), 1, name)
             self.assertIsNotNone(re.fullmatch(pattern(parameter), value), name)
             if kind == "SecureString":
                 self.assertEqual({line for line in run.out.splitlines() if value in line}, {f"::add-mask::{value}"})
         self.assertIn("account: payments open in Stripe's test mode", run.out)
+
+    def test_account_lookup_errors_are_not_absent_settings(self):
+        for name in (SWITCH, "/vega/v2/mail-from", "/vega/v2/stripe-secret-key"):
+            with self.subTest(name=name):
+                state = prepared(base_state())
+                state["denied"] = [f"ssm:GetParameter:{name}"]
+                run = self.deploy(state)
+                self.assertNotEqual(run.code, 0)
+                self.assertEqual(run.writes(), [])
+                self.assertIn(f"{name} cannot be read (AccessDenied)", run.log)
 
     def test_s14_resend_alone_reaches_the_stack_masked_and_opens_no_payment(self):
         state = prepared(base_state())

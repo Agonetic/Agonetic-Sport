@@ -812,9 +812,13 @@ export default function PlayerComparison({ onClose, ids }) {
     [openedAt] = useState(minMinutes),
     [settings, setSettings] = useState(false),
     [active, setActive] = useState(null);
-  const chosen = ids ? previewKeys : r.data.settings.comparisonMetrics,
-    open = openKeys(chosen, everyFigure),
-    keys = open.length ? open : openKeys(OVERVIEW_STATS, everyFigure);
+  const chosen = ids ? previewKeys : r.data.settings.comparisonMetrics;
+  // A highlight leaves the axes unchanged. Keep their list so the table
+  // doesn't scan every peer again for the same medians.
+  const keys = useMemo(() => {
+    const open = openKeys(chosen, everyFigure);
+    return open.length ? open : openKeys(OVERVIEW_STATS, everyFigure);
+  }, [chosen, everyFigure]);
   const setKeys = (comparisonMetrics) => {
     setActive(null);
     if (ids) setPreviewKeys(comparisonMetrics);

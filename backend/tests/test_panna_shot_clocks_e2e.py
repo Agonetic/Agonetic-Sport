@@ -176,6 +176,40 @@ class ShotClocks(OptaFilesCase):
         ingest.load_shot_events(self.db, self.source)
         self.assertIsNone(self.phases()[0], "the player alone cannot override a changed team key")
 
+    def test_one_missing_clock_does_not_read_an_entire_season_of_fixture_revisions(self):
+        from vega.panna import missing_shot_periods as prior, shot_clocks
+
+        self.cup()
+        self.missing()
+        self.x("""INSERT INTO core.matches(id,season_id,competition_season_id,home_team_id,away_team_id,status,
+                         home_score,away_score,source)
+                  SELECT %s+i,2026,%s,%s,%s,'finished',1,1,'opta' FROM generate_series(1,2700) i""",
+               (self.mid, self.ed, self.team[H], self.team[A]))
+        self.x("""INSERT INTO core.shots(season_id,match_id,team_id,shot_no,provider_shot_key,minute,second,outcome,period)
+                  SELECT 2026,%s+i,%s,j,(10000+j)::text,j,1,'miss','first_half'
+                  FROM generate_series(1,2700) i CROSS JOIN generate_series(1,28) j""", (self.mid, self.team[H]))
+        self.x("ANALYZE core.matches")
+        self.x("ANALYZE core.shots_s2026")
+        self.assertEqual(self.command("--dry-run", "--season", "2026")["shots"], 2)
+        params = (2026, [self.mid])
+        before = prior.SHOTS_SQL.replace("second, period", "second, period::text")
+        after = ("SELECT match_id,shot_no,provider_shot_key,team_id,player_id,minute,outcome,x,y,second,period "
+                 "FROM (" + shot_clocks.SHOTS_SQL + ") scoped")
+        for a, b in ((before, after), (after, before)):
+            self.assertEqual(self.x(f"({a}) EXCEPT ALL ({b})", params + params).fetchall(), [])
+        plan = self.x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + shot_clocks.SHOTS_SQL, params).fetchone()[0][0]
+        nodes = [plan["Plan"]]
+        seen = set()
+        while nodes:
+            node = nodes.pop()
+            nodes.extend(node.get("Plans", []))
+            self.assertEqual(node.get("Temp Written Blocks", 0), 0)
+            table = node.get("Relation Name", "")
+            if node["Actual Loops"] and (table == "matches" or table.startswith("shots_")):
+                seen.add(table)
+                self.assertLess(node["Actual Loops"] * (node["Actual Rows"] + node.get("Rows Removed by Filter", 0)), 100)
+        self.assertEqual(seen, {"matches", "shots_s2026"})
+
     def test_an_extra_time_penalty_on_the_field_is_not_part_of_the_decision(self):
         self.cup()
         self.missing()

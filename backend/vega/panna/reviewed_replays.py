@@ -1,9 +1,16 @@
 """Protect the published events and shots when Opta replays a reviewed cup result."""
 
 from collections import Counter, defaultdict
+from typing import NamedTuple
 
 from . import reviewed_own_goals, reviewed_results
 from .catalog import safe_str
+
+
+class Sheet(NamedTuple):
+    events: Counter
+    result: bool
+    signed_goals: bool
 
 
 class Replays:
@@ -18,13 +25,13 @@ class Replays:
             self.actors[key].add((safe_str(cols["player_id"][i]), player))
 
     def sheets(self, conn, keys, own_reviews, *, lock):
-        """Read only the exact, still reviewed fixtures. The signed own-goal lists
-        already have a stricter replay check including raw seconds and player keys.
-        """
-        picked = {mid: (sid, key) for sid, mid, key, *_ in keys if key in self.book and mid not in own_reviews}
-        if not picked:
-            return {}
-        mids = sorted(reviewed_results.applied(conn, picked))
+        """The signed own-goal check covers goals, not substitutions or cards."""
+        picked = {mid: (sid, key) for sid, mid, key, *_ in keys}
+        applied = reviewed_results.applied(conn, [m for m, (_, k) in picked.items() if k in self.book])
+        signed = {m for m in picked if own_reviews.get(m)}
+        archives = {m for m, in conn.execute(
+            "SELECT id FROM core.matches WHERE id=ANY(%s) AND archive_key IS NOT NULL", (sorted(picked),))}
+        mids = sorted(applied | signed | archives)
         if not mids:
             return {}
         actors = {mid: self.actors.get(picked[mid][1], ()) for mid in mids}
@@ -36,19 +43,52 @@ class Replays:
             """SELECT match_id FROM ops.family_provenance WHERE match_id=ANY(%s)
                AND family IN ('summary','events') AND provider<>'opta'
                UNION ALL SELECT match_id FROM core.archive_match_attestations WHERE match_id=ANY(%s)""", (mids, mids)))
-        sheets = {mid: None if mid in held else Counter() for mid in mids}
+        sheets = {mid: None if mid in held else Sheet(Counter(), mid in applied, mid in signed) for mid in mids}
         by_season = defaultdict(list)
         for mid in mids:
             if mid not in held:
                 by_season[picked[mid][0]].append(mid)
         for sid, ids in by_season.items():
-            for mid, *event in conn.execute(
-                """SELECT match_id,team_id,event_type::text,minute,period::text,player_id,related_player_id,
+            for mid, enriched, *event in conn.execute(
+                """SELECT match_id, num_nonnulls(source_minute,minute_added,score_home,score_away,
+                            player_name,score_disagreement)>0,
+                          team_id,event_type::text,minute,period::text,player_id,related_player_id,
                           coalesce(is_own_goal,false),coalesce(is_penalty,false)
                    FROM core.match_events WHERE season_id=%s AND match_id=ANY(%s)
                    ORDER BY match_id,seq""" + (" FOR NO KEY UPDATE" if lock else ""), (sid, ids)):
-                sheets[mid][tuple(event)] += 1
+                if enriched and mid in archives:
+                    # The consolidated Opta file cannot reproduce the original
+                    # minute or running score. Keep the complete archive list.
+                    sheets[mid] = None
+                elif sheets[mid] is not None and (mid not in signed or event[1] != "goal"):
+                    sheets[mid].events[tuple(event)] += 1
+        for mid in archives - applied - signed:
+            if sheets[mid] is not None:
+                del sheets[mid]
         return sheets
+
+
+def within_scores(goals, facts):
+    """A missing goal can still arrive. A known period cannot gain more than its score."""
+    counts = Counter()
+    regular = Counter()
+    for team, phase, minute in goals:
+        if team not in (facts.home, facts.away):
+            return False
+        counts[team, phase] += 1
+        # A shot near half-time may belong to either half. It still
+        # counts towards the 90-minute score, without choosing a half.
+        if phase is None and minute is not None and minute < 90:
+            regular[team] += 1
+    for i, team in enumerate((facts.home, facts.away)):
+        half, normal, final, kicks = (pair[i] for pair in (facts.at_break, facts.at_90, facts.final, facts.penalties))
+        first, second, extra, pens = (counts[team, p] for p in ("first_half", "second_half", "extra_time", "penalties"))
+        if (pens > (kicks or 0) or first + second + extra + counts[team, None] > final
+                or half is not None and first > half
+                or normal is not None and (first + second + regular[team] > normal or extra > final - normal)
+                or half is not None and normal is not None and second > normal - half):
+            return False
+    return True
 
 
 def permits(sheets, mid, events, facts):
@@ -57,13 +97,13 @@ def permits(sheets, mid, events, facts):
     """
     if mid not in sheets:
         return True
-    stored = sheets[mid]
-    if stored is None or len(events) > 32767:
+    sheet = sheets[mid]
+    if sheet is None or len(events) > 32767:
         return False
-    goals = Counter(e[2] for e in events if e[3] == "goal" and e[5] != "penalties")
-    if not goals <= Counter(dict(zip((facts.home, facts.away), facts.final))):
+    if sheet.result and not within_scores(((e[2], e[5], e[4]) for e in events if e[3] == "goal"), facts):
         return False
-    incoming = Counter(e[2:10] for e in events)
+    stored = sheet.events
+    incoming = Counter(e[2:10] for e in events if not sheet.signed_goals or e[3] != "goal")
     # Sequence numbers are reassigned by the file. Match exact occurrences first
     # so a named actor cannot also fill an anonymous goal at the same minute.
     additions = incoming - stored
@@ -76,12 +116,10 @@ def permits(sheets, mid, events, facts):
     return True
 
 
-def preserve_shots(conn, owners, rows, touched, facts):
+def preserve_shots(conn, checked, rows, touched, facts):
     """A complete schema does not imply a complete list. Check each published
     attempt under the match lock before replacing its list and provenance.
     """
-    book = reviewed_results.reports()
-    checked = reviewed_results.applied(conn, [mid for key, mid in owners if key in book])
     if not checked:
         return rows
     ids = sorted(checked)
@@ -90,7 +128,7 @@ def preserve_shots(conn, owners, rows, touched, facts):
            AND family IN ('summary','shots') AND provider<>'opta'
            UNION ALL SELECT match_id FROM core.archive_match_attestations WHERE match_id=ANY(%s)""", (ids, ids))}
     proposed = {}
-    goals = Counter()
+    goals = defaultdict(list)
     for row in rows:
         mid, team, key, period = row[1], row[3], row[4], row[5]
         if mid not in checked:
@@ -102,12 +140,10 @@ def preserve_shots(conn, owners, rows, touched, facts):
         proposed[mid, key] = row
         if row[15] != "goal":
             continue
-        kicks = period == "penalties"
-        score = game.penalties if kicks else game.final
-        side = (team == game.away) ^ bool(row[19])
-        goals[mid, kicks, side] += 1
-        if goals[mid, kicks, side] > (score[side] or 0):
-            held.add(mid)
+        if row[19]:
+            team = game.away if team == game.home else game.home
+        goals[mid].append((team, period, row[6]))
+    held.update(mid for mid, scorers in goals.items() if not within_scores(scorers, facts[mid]))
     seasons = defaultdict(list)
     for mid, sid in touched:
         if mid in checked and mid not in held:

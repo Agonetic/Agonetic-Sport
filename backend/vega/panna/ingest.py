@@ -39,7 +39,7 @@ from .catalog import (
     safe_smallint,
     safe_str,
 )
-from . import reviewed_own_goals, reviewed_replays
+from . import reviewed_own_goals, reviewed_replays, reviewed_results
 from .extra_time import settle_extra_time
 from .halves import ACTIONS, KeptHalves, Row, credit_own_goals, facts_of, order_halves
 from .shot_evidence import goal_action, prior_credits, same_credit, shot_outcome as _map_shot_outcome, taker_label
@@ -1519,6 +1519,7 @@ def load_events(
                               "match_events", incoming_goals=observed_goals)
             sheets = replays.sheets(conn, ((s, m, o) for (s, m, o), _ in chunk if (o, m) in live_cur_pairs),
                                     kept.own_reviews, lock=True)
+            kept.fixed_duration = {m for m, sheet in sheets.items() if sheet and sheet.result}
             for (sid, vmid, omid), evs in chunk:
                 if (omid, vmid) not in live_cur_pairs:
                     continue
@@ -1637,7 +1638,7 @@ def load_events(
                         ([m for m, _s in touched_ev_m], [s for _m, s in touched_ev_m]),
                     ).rowcount:
                         changed |= crowded
-                _publish_matches_tx(conn, changed)
+                _publish_matches_tx(conn, changed, event_players=set())
     return total_rows, written
 
 
@@ -1844,12 +1845,14 @@ def _journal_shots_agg_tx(conn, sid_mids: list[tuple[int, int]], *, asset_prefix
         _record_shots_agg_pending_tx(cur, f"{asset_prefix}:{min(m for _s, m in sid_mids)}:{uuid.uuid4().hex[:8]}", sid_mids)
 
 
-def _bump_matches_tx(conn, changed: set[int], *, calculate: set[int], players: set[int] = frozenset()) -> None:
+def _bump_matches_tx(conn, changed: set[int], *, calculate: set[int], players: set[int] = frozenset(),
+                     events: bool = False) -> None:
     """Bump the `changed` matches with their editions and `players`; queue the teams of `calculate` before the versions."""
     mids = sorted(changed)
     conn.execute("UPDATE core.matches SET revision = revision + 1, updated_at = now() WHERE id = ANY(%s)", (mids,))
     m_meta = conn.execute(
-        """SELECT competition_season_id, home_team_id, away_team_id, id
+        """SELECT competition_season_id, home_team_id, away_team_id, id,
+                  CASE WHEN archive_key IS NOT NULL THEN season_id END
            FROM core.matches
            WHERE id = ANY(%s) AND competition_season_id IS NOT NULL""",
         (mids,),
@@ -1857,7 +1860,7 @@ def _bump_matches_tx(conn, changed: set[int], *, calculate: set[int], players: s
     eds = sorted({int(r[0]) for r in m_meta})
     team_ed_pairs = sorted({
         (int(ed), int(tid))
-        for ed, htid, atid, mid in m_meta
+        for ed, htid, atid, mid, _ in m_meta
         for tid in (htid, atid)
         if tid is not None and mid in calculate
     })
@@ -1871,7 +1874,8 @@ def _bump_matches_tx(conn, changed: set[int], *, calculate: set[int], players: s
                SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
             ([ed for ed, _ in team_ed_pairs], [tid for _, tid in team_ed_pairs]),
         )
-    ver_pairs = sorted({("home", 1)} | {("match", m) for m in mids} | {("competition_season", e) for e in eds}
+    archives = {("archive_season", r[4]) for r in m_meta if r[4] is not None} if events else set()
+    ver_pairs = sorted(archives | {("home", 1)} | {("match", m) for m in mids} | {("competition_season", e) for e in eds}
                        | {("player", int(p)) for p in players})
     conn.execute(
         """INSERT INTO ops.resource_versions(resource_kind, resource_id)
@@ -1882,12 +1886,12 @@ def _bump_matches_tx(conn, changed: set[int], *, calculate: set[int], players: s
     )
 
 
-def _publish_matches_tx(conn, changed: set[tuple[int, int]]) -> None:
+def _publish_matches_tx(conn, changed: set[tuple[int, int]], *, event_players: set[int] | None = None) -> None:
     """What a loader has really changed in the (season, match) of `changed`: the matches, their editions, their teams to
     calculate again, and all their players. A file that rewrites its last 60 days every night publishes only what moved."""
     if not changed:
         return
-    players: set[int] = set()
+    players = set(event_players or ())
     by_sid: dict[int, list[int]] = defaultdict(list)
     for sid, mid in sorted(changed):
         by_sid[sid].append(mid)
@@ -1897,7 +1901,7 @@ def _publish_matches_tx(conn, changed: set[tuple[int, int]]) -> None:
                UNION SELECT player_id FROM core.lineup_players WHERE season_id = %(sid)s AND match_id = ANY(%(mids)s)""",
             {"sid": sid, "mids": mids}).fetchall())
     mids = {mid for _sid, mid in changed}
-    _bump_matches_tx(conn, mids, calculate=mids, players=players)
+    _bump_matches_tx(conn, mids, calculate=mids, players=players, events=event_players is not None)
 
 
 def _map_body_part(raw: str | None) -> str | None:
@@ -2081,6 +2085,8 @@ def load_shot_events(
             }
             kept = KeptHalves(conn, [(s, m) for (s, m, o), _sh in chunk_ if (o, m) in live_cur_pairs], "shots",
                               incoming_shots=incoming)
+            book = reviewed_results.reports()
+            kept.fixed_duration = reviewed_results.applied(conn, [m for o, m in live_cur_pairs if o in book])
             for (sid, vmid, omid), shots in chunk_:
                 if (omid, vmid) not in live_cur_pairs:
                     continue
@@ -2103,7 +2109,7 @@ def load_shot_events(
                                  s[19][1] if s[19] else None))
             if "player_name" not in pf.schema_arrow.names:
                 rows = _complete_partial_shots(conn, rows, touched)
-            rows = reviewed_replays.preserve_shots(conn, live_cur_pairs, rows, touched, kept.facts)
+            rows = reviewed_replays.preserve_shots(conn, kept.fixed_duration, rows, touched, kept.facts)
             rows = joined_details.preserve_played_lists(conn, "shots", rows, touched)
             if not rows:
                 return 0
@@ -5614,6 +5620,7 @@ def repair_opta_events(
 
                 kept = KeptHalves(conn, [(k[0], k[1]) for k in chunk_keys], "match_events", incoming_goals=observed_goals)
                 sheets = replays.sheets(conn, chunk_keys, kept.own_reviews, lock=False)
+                kept.fixed_duration = {m for m, sheet in sheets.items() if sheet and sheet.result}
                 diff_entries: list[tuple[int, int, str, int | None, list[tuple], set[int]]] = []
                 for key in chunk_keys:
                     sid, vmid, omid, ed_id = key
@@ -5646,7 +5653,7 @@ def repair_opta_events(
                     lock_mids = sorted({m for _s, m, _o, _ed, _evs, _op in _diff})
                     rows_to_ins = []
                     repaired_sm: list[tuple[int, int]] = []
-                    ver_pairs: set[tuple[str, int]] = set()
+                    event_players: set[int] = set()
                     current = facts_of(conn, lock_mids, lock=True)
                     if any(current.get(mid) != kept.facts.get(mid) for mid in lock_mids):
                         raise ValueError("Match facts changed during event repair. Recompute the repair from current scores.")
@@ -5688,26 +5695,20 @@ def repair_opta_events(
                             (lock_mids,),
                         ).fetchall()
                     }
-                    repaired_mids: list[int] = []
                     skipped_live = 0
-                    for sid, vmid, omid, ed_id, evs_sorted, old_pids in _diff:
+                    for sid, vmid, omid, _, evs_sorted, old_pids in _diff:
                         if ((omid, vmid) not in live_ok
                                 or locked_sheets.get(vmid, ()) != sheets.get(vmid, ())
                                 or vmid in reviewed and confirmed.get(vmid) != kept.own_reviews[vmid]):
                             skipped_live += 1
                             continue
                         repaired_sm.append((sid, vmid))
-                        repaired_mids.append(vmid)
-                        ver_pairs.add(("match", vmid))
-                        if ed_id is not None:
-                            ver_pairs.add(("competition_season", ed_id))
-                        for opid in old_pids:
-                            ver_pairs.add(("player", opid))
+                        event_players.update(old_pids)
                         for seq, (_, _, vtid, ev_type, minute, period, pid, rel, is_og, is_pen, _eid) in enumerate(evs_sorted, start=1):
                             if pid is not None:
-                                ver_pairs.add(("player", int(pid)))
+                                event_players.add(int(pid))
                             if rel is not None:
-                                ver_pairs.add(("player", int(rel)))
+                                event_players.add(int(rel))
                             rows_to_ins.append((sid, vmid, vtid, seq, ev_type, minute, period, pid, rel, is_og, is_pen))
                     if repaired_sm:
                         _mark_family_opta(conn, {(vmid, sid) for sid, vmid in repaired_sm}, ("events",))
@@ -5720,19 +5721,7 @@ def repair_opta_events(
                             ["season_id", "match_id", "seq"],
                             return_rowcount=True,
                         )
-                        conn.execute(
-                            "UPDATE core.matches SET revision = revision + 1, updated_at = now() WHERE id = ANY(%s)",
-                            (sorted(repaired_mids),),
-                        )
-                        if ver_pairs:
-                            vp_sorted = sorted(ver_pairs | {("home", 1)})
-                            conn.execute(
-                                """INSERT INTO ops.resource_versions(resource_kind, resource_id)
-                                   SELECT k::ops.resource_kind, i FROM unnest(%s::text[], %s::integer[]) AS t(k, i)
-                                   ON CONFLICT (resource_kind, resource_id) DO UPDATE
-                                   SET version = ops.resource_versions.version + 1, updated_at = now()""",
-                                ([k for k, _ in vp_sorted], [i for _, i in vp_sorted]),
-                            )
+                        _publish_matches_tx(conn, set(repaired_sm), event_players=event_players)
                         return len(repaired_sm), w_cnt, skipped_live
                     return 0, 0, skipped_live
 

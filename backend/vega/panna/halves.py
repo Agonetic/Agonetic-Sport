@@ -397,6 +397,7 @@ class KeptHalves:
         self.known: dict[tuple, list] = defaultdict(list)
         self.raw_shots: dict[int, RawHalves] = {}
         self.reviewed = {}
+        self.fixed_duration = set()
         self.goals: dict[int, dict] = defaultdict(dict)
         self.last: dict[int, int] = {}
         self.extra: dict[int, list[tuple]] = defaultdict(list)
@@ -456,6 +457,8 @@ class KeptHalves:
         return periods.pop() if len(periods) == 1 else None
 
     def _extra(self, mid, rows) -> bool | None:
+        if mid in self.fixed_duration:
+            return self.facts[mid].extra
         periods = [row.period for row in rows]
         return True if "extra_time" in periods else went_to_extra_time(
             [self.last.get(mid), *(row.minute for row in rows if row.period != "penalties")], self.facts.get(mid, Facts()))
@@ -546,9 +549,10 @@ class KeptHalves:
         """The halves of all the shots of a match rewritten whole: `rows` of (event id, Row)."""
         keys = Counter(key for key, _ in rows)
         raw = self.raw_shots.get(mid)
+        extra = self.facts[mid].extra if mid in self.fixed_duration else (True if raw and raw.extra else None)
         return settle_shots([row._replace(period=self._shot_period(mid, key, row) if keys[key] == 1 else None)
                              for key, row in rows], self.facts.get(mid, Facts()),
-                            self.goals.get(mid, {}), extra=True if raw and raw.extra else None, last=self.last.get(mid),
+                            self.goals.get(mid, {}), extra=extra, last=self.last.get(mid),
                             keys=[key for key, _ in rows], raw=raw)
 
 

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -131,3 +132,26 @@ class ExportTest(unittest.TestCase):
         self.seal(sample, error=True)
         sample["rows"][0]["inputs"] = {"terms": [1]}
         self.seal(sample, error=True)
+
+    def test_published_postgres_real_preserves_recorded_precision_only(self):
+        sample = capture("xg")
+        sample.update(kind="published", storage="real", parameters=dict(penalty=0.76, coefficients=[0] * 15))
+        row = sample["rows"][0]
+        row.update(inputs={"penalty": True}, p=0.7599999904632568, displayed=0.76)
+        record = self.seal(sample)
+        self.assertEqual(self.cli("verify", self.out, "--sha256", record["sha256"]), record)
+        self.out.unlink()
+        sample["storage"] = "native"
+        self.seal(sample, error=True)
+        sample["storage"] = "real"
+        row["p"] += 1e-8
+        self.seal(sample, error=True)
+        match = capture()
+        self.seal(match)
+        exact = json.loads(self.out.read_text())["rows"][0]
+        self.out.unlink()
+        p = [struct.unpack("!f", struct.pack("!f", x))[0] for x in exact["p"]]
+        match.update(kind="published", storage="real")
+        match["rows"][0].update(p=p, displayed=exact["displayed"])
+        receipt = self.seal(match)
+        self.assertEqual(self.cli("verify", self.out, "--sha256", receipt["sha256"]), receipt)

@@ -149,7 +149,7 @@ def pair(desk, snapshot, sha256, predictions, publisher, signature):
                 id=uid,
                 cutoff=row["cutoff"],
                 group=group,
-                reference=values(row["p"], batch["method"]),
+                reference=values(row["p"], batch["method"], batch.get("storage", "native")),
                 candidate=values(proposed["p"], batch["method"]),
             )
         )

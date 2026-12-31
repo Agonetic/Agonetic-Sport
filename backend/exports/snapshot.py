@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -140,16 +141,24 @@ def compute(files, method, params, rows, browser):
         return runtime, json.loads(answer.stdout)
 
 
-def values(value, method):
+def values(value, method, storage="native"):
     p = [number(value)] if method == "xg" else vector(value, 3)
-    require(min(p) >= 0 and max(p) <= 1 and (len(p) == 1 or abs(sum(p) - 1) < 1e-10), "invalid probabilities")
+    require(
+        min(p) >= 0 and max(p) <= 1 and (len(p) == 1 or abs(sum(p) - 1) < (1e-7 if storage == "real" else 1e-10)),
+        "invalid probabilities",
+    )
     return p
 
 
 def check(sample, sealed=False):
     base = "method kind engine parameters trained_until fit_groups rows"
-    fields(sample, base + (" schema version version_sha256 runtime code inputs_sha256" if sealed else ""))
+    fields(sample, base + (" schema version version_sha256 runtime code inputs_sha256" if sealed else ""), "storage")
     method, kind, engine, params, rows = (sample[k] for k in ("method", "kind", "engine", "parameters", "rows"))
+    storage = sample.get("storage", "native")
+    require(
+        storage == "native" or (storage == "real" and method in ("xg", "forecast") and engine == "server"),
+        "unsupported storage",
+    )
     require(kind in ("published", "refit", "synthetic"), "invalid origin")
     require(engine in ENGINES.get(method, ()), "unsupported engine")
     require(isinstance(rows, list) and rows, "missing observations")
@@ -177,6 +186,8 @@ def check(sample, sealed=False):
     inputs = [{k: row[k] for k in ("id", "group", "as_of", "at", "cutoff", "inputs")} for row in rows]
     runtime, predictions = compute(files, method, params, rows, engine == "browser")
     version_id = sha(encode([method, version, engine, runtime, code, params, fit, sample["trained_until"]]))
+    if storage != "native":
+        version_id = sha(encode([version_id, storage]))
     result = dict(
         sample,
         schema=SCHEMA,
@@ -190,12 +201,21 @@ def check(sample, sealed=False):
         require(result == sample, "schema, runtime, fit or inputs mismatch")
     for row, value in zip(rows, predictions, strict=True):
         p = values(value, method)
+        if storage == "real":
+            # PostgreSQL real is IEEE binary32. Convert the recomputation, never the captured values.
+            p = [struct.unpack("!f", struct.pack("!f", x))[0] for x in p]
+            value = p[0] if method == "xg" else p
         # Match the API's Math.round on positive shares, including halfway cases.
         rounded = [math.floor(v * 10000 + 0.5) / 10000 for v in p]
         displayed = rounded[0] if method == "xg" else rounded
         if sealed or kind == "published":
-            recorded = values(row["p"], method)
-            require(all(abs(a - b) <= 1e-12 for a, b in zip(p, recorded, strict=True)), "raw forecast mismatch")
+            recorded = values(row["p"], method, storage)
+            require(
+                p == recorded
+                if storage == "real"
+                else all(abs(a - b) <= 1e-12 for a, b in zip(p, recorded, strict=True)),
+                "raw forecast mismatch",
+            )
             if method == "xg":
                 number(row["displayed"])
             else:

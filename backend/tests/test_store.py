@@ -516,6 +516,50 @@ class StoreTest(unittest.TestCase):
                 self.assertEqual(self.db.execute("SELECT status FROM core.matches WHERE id=%s", (mid,)).fetchone(),
                                  ("canceled",))
 
+    def test_a_cancelled_kickoff_with_an_empty_day_still_has_a_utc_date(self):
+        self._opta_calendar()
+        body = self._away_first("m_008317", "2026-05-14", (2, 1))
+        mid, = self.store.save_matches(self.normalize("summary", body), self.edition)
+        old = dict(body, date=None, time_utc="2026-05-14T01:00:00+02:00", status="canceled",
+                   score_home=None, score_away=None)
+        linked, = self.store.save_matches(self.normalize("summary", old), self.edition)
+        self.assertEqual(linked, mid)
+        self.assertEqual(self.db.execute("SELECT status,match_date::text FROM core.matches WHERE id=%s", (mid,)).fetchone(),
+                         ("finished", "2026-05-14"))
+
+    def test_an_obsolete_cancellation_cannot_take_the_pitch_link_to_a_played_opta_match(self):
+        fixture = self._opta_calendar()
+        mid = fixture("2026-05-14", (2, 1), reverse=True)
+        old = self._away_first("m_008318", "2026-05-13", (None, None), status="canceled")
+        for _ in range(2):
+            self.assertEqual(self.store.save_matches(self.normalize("summary", old), self.edition), [None])
+            self.assertFalse(self.db.execute("SELECT 1 FROM core.provider_ids WHERE entity_type='match' AND provider='pitchapi'").fetchall())
+            self.assertEqual(self.db.execute("SELECT id FROM core.matches").fetchall(), [(mid,)])
+        actual = self._away_first("m_008319", "2026-05-14", (2, 1))
+        self.assertEqual(self.store.save_matches(self.normalize("summary", actual), self.edition), [mid])
+
+    def test_a_cancelled_pitch_key_is_not_an_alias_for_a_later_replay(self):
+        self._opta_calendar()
+        current = self._away_first("m_008320", "2026-05-14", (2, 1))
+        mid, = self.store.save_matches(self.normalize("summary", current), self.edition)
+        old = self._away_first("m_008321", "2026-05-13", (None, None), status="canceled")
+        for _ in range(2):
+            self.assertEqual(self.store.save_matches(self.normalize("summary", old), self.edition), [None])
+            self.assertEqual(self.db.execute("SELECT id FROM core.matches").fetchall(), [(mid,)])
+            self.assertEqual(self.db.execute("SELECT provider_key FROM core.provider_ids WHERE entity_type='match'").fetchall(),
+                             [(current["id"],)])
+
+    def test_a_cancelled_old_pitch_date_cannot_replace_the_only_known_kickoff(self):
+        self._opta_calendar()
+        body = self._away_first("m_008314", "2026-05-14", (2, 1))
+        mid, = self.store.save_matches(self.normalize("summary", body), self.edition)
+        self.db.execute("""UPDATE core.matches SET kickoff_at = (match_date + time '21:00') AT TIME ZONE 'UTC',
+                           match_date=NULL WHERE id=%s""", (mid,))
+        old = dict(body, date="2026-05-07", status="canceled", score_home=None, score_away=None)
+        self.assertEqual(self.store.save_matches(self.normalize("summary", old), self.edition), [mid])
+        self.assertEqual(self.db.execute("SELECT status,match_date,home_score,away_score FROM core.matches WHERE id=%s",
+                                         (mid,)).fetchone(), ("finished", None, 2, 1))
+
     def test_a_late_live_packet_does_not_reopen_a_finished_pitch_result(self):
         self._opta_calendar()
         body = self._away_first("m_007059", "2026-05-04", (2, 1))

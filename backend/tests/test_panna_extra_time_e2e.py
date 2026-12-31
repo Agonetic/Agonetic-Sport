@@ -67,6 +67,18 @@ class ReconciledResults(CupFilesCase):
         self.db.execute("UPDATE core.provider_ids SET provider='pitchapi' WHERE entity_type='match' AND entity_id=%s", (mid,))
         return mid
 
+    def test_a_cancelled_old_date_cannot_claim_the_replayed_match_as_a_new_link(self):
+        mid = self.pitch_game("played", score=(2, 1))
+        stale = self.fixture("old", score=(None, None), days=11, status="Cancelled")
+        for _ in range(2):
+            links, stats = self.reconcile(stale)
+            self.assertNotIn("old", links)
+            self.assertEqual((stats["quarantined_match"], stats["created"]), (1, 0))
+            self.assertEqual(self.db.execute("SELECT id FROM core.matches").fetchall(), [(mid,)])
+            self.assertFalse(self.db.execute("SELECT 1 FROM core.provider_ids WHERE entity_type='match' AND provider='opta'").fetchall())
+        links, _ = self.reconcile(self.fixture("real"))
+        self.assertEqual(links["real"][0], mid)
+
     def test_a_retired_key_cannot_supply_a_new_summary(self):
         from vega.store import connect_local
         mid = self.match("old", score=(None, None), status="not_started")
@@ -407,6 +419,14 @@ class ExtraTimeTest(CupFilesCase):
         self.sync(fixtures=[(*self.file_row("void", (None, None), days=3), "Abandoned")])
         self.assertEqual(self.db.execute("SELECT status FROM core.matches WHERE id=%s", (mid,)).fetchone(),
                          ("canceled",))
+
+    def test_a_cancelled_old_opta_date_cannot_replace_the_only_known_kickoff(self):
+        mid = self.match("played", score=(2, 1))
+        self.db.execute("""UPDATE core.matches SET kickoff_at = (match_date + time '21:00') AT TIME ZONE 'UTC',
+                           match_date=NULL WHERE id=%s""", (mid,))
+        self.sync(fixtures=[(*self.file_row("played", (None, None), days=13), "Abandoned")])
+        self.assertEqual(self.db.execute("SELECT status,match_date,home_score,away_score FROM core.matches WHERE id=%s",
+                                         (mid,)).fetchone(), ("finished", None, 2, 1))
 
     def test_an_earlier_status_keeps_the_shootout_and_its_owner(self):
         # The final and 90-minute scores can even be identical. No stale change to the metadata

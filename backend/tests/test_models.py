@@ -107,6 +107,11 @@ class ModelsTest(unittest.TestCase):
     def test_power_rankings_of_players(self):
         from vega import power
 
+        self.assertEqual(
+            self.one("SELECT linked_leagues, linked_league_ids FROM agg.power_runs WHERE kind='players' AND season_id=2025 AND status='published'"),
+            self.one("SELECT count(*), array_agg(competition_id ORDER BY competition_id) FROM agg.league_levels WHERE linked"),
+        )
+
         # One league in the base: it is its own scale, and its country's top division.
         self.assertEqual(self.db.execute("SELECT count(*), bool_and(linked), sum(links) FROM agg.league_levels").fetchone(), (1, True, 0))
         ranked = self.db.execute(

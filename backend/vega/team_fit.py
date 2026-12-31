@@ -126,7 +126,6 @@ SELECT e.match_id, e.player_id,
     WHEN bool_or(e.event_type::text = 'red_card') AND bool_or(e.event_type::text = 'yellow_card') THEN 5
     WHEN bool_or(e.event_type::text = 'red_card') THEN 4
     WHEN bool_or(e.event_type::text = 'yellow_card') THEN 1
-    ELSE 0
   END AS card_points
 FROM core.match_events e
 LEFT JOIN core.match_coverage c ON c.season_id = e.season_id AND c.match_id = e.match_id
@@ -151,14 +150,7 @@ def players_of(stats, possession, points, roles, *, covered_matches=None):
     card matches so missing coverage is never silently imputed as 0.0."""
     possession = {(t, m): p for t, m, p in possession}
     points = {(m, p): n for m, p, n in points}
-    role_map, universe_map = {}, {}
-    for entry in roles:
-        if len(entry) == 3:
-            role_map[entry[0]] = entry[1]
-            universe_map[entry[0]] = entry[2] or "men"
-        else:
-            role_map[entry[0]] = entry[1]
-            universe_map[entry[0]] = "men"
+    role_map = {r[0]: (r[1], r[2] if len(r) == 3 else None) for r in roles}
     n = len(SHARES)
     teams = {}
     for row in stats:
@@ -240,12 +232,13 @@ def players_of(stats, possession, points, roles, *, covered_matches=None):
     out = []
     for player in sorted(acc):
         team, minutes = main[player]
+        role, universe = role_map.get(player, (None, None))
         a, r = acc[player], team_season[team]
         shares = [x for i in range(n) for x in (a["own"][i], a["expected"][i], a["measured"][i])]
         team_fouls = 90 * r["fouls"] / r["foul_minutes"] if r["foul_minutes"] else None
         team_points = 90 * r["points"] / r["card_minutes"] if r["card_minutes"] else None
         out.append((
-            player, team, minutes, role_map.get(player), *shares, a["actions"], a["possession"], a["mins"],
+            player, team, minutes, role, *shares, a["actions"], a["possession"], a["mins"],
             a["distance"] if a["dist_mins"] else None,
             a["running"] if a["run_mins"] else None,
             a["sprints"] if a["sprint_mins"] else None,
@@ -253,7 +246,7 @@ def players_of(stats, possession, points, roles, *, covered_matches=None):
             a["fouls"] if a["foul_minutes"] else None,
             a["foul_minutes"] or None,
             a["points"], team_fouls, team_points,
-            universe_map.get(player, "men"),
+            universe or "men",
             a["run_mins"] or None,
             a["sprint_mins"] or None,
             a["card_minutes"],

@@ -157,6 +157,14 @@ _DAILY_DATES = {
 DAILY_ONCE_STEPS = tuple(name for name in _DAILY_DATES if name != "award due")
 
 
+def _emit_cloudwatch(payload, dims, metrics):
+    payload["_aws"] = {
+        "Timestamp": int(time.time() * 1000),
+        "CloudWatchMetrics": [{"Namespace": "Vega/Worker", "Dimensions": dims, "Metrics": metrics}],
+    }
+    print(json.dumps(payload, separators=(",", ":")), flush=True)
+
+
 def emit_metric(step, ms, *, outcome="ok", lane=None, lag_seconds=None, jobs_done=None):
     """Log step duration and, when VEGA_EMF_METRICS=alerts|1, emit CloudWatch EMF (#168).
 
@@ -175,21 +183,11 @@ def emit_metric(step, ms, *, outcome="ok", lane=None, lag_seconds=None, jobs_don
     if emf_mode == "alerts":
         if str(lane or "") != "score" or lag_seconds is None:
             return
-        payload = {
-            "Lane": "score",
-            "JobLagSeconds": round(max(0.0, float(lag_seconds)), 3),
-            "_aws": {
-                "Timestamp": int(time.time() * 1000),
-                "CloudWatchMetrics": [
-                    {
-                        "Namespace": "Vega/Worker",
-                        "Dimensions": [["Lane"]],
-                        "Metrics": [{"Name": "JobLagSeconds", "Unit": "Seconds"}],
-                    }
-                ],
-            },
-        }
-        print(json.dumps(payload, separators=(",", ":")), flush=True)
+        _emit_cloudwatch(
+            {"Lane": "score", "JobLagSeconds": round(max(0.0, float(lag_seconds)), 3)},
+            [["Lane"]],
+            [{"Name": "JobLagSeconds", "Unit": "Seconds"}],
+        )
         return
     if emf_mode != "1":
         return
@@ -206,11 +204,7 @@ def emit_metric(step, ms, *, outcome="ok", lane=None, lag_seconds=None, jobs_don
         if jobs_done is not None:
             metrics.append({"Name": "JobsDone", "Unit": "Count"})
             payload["JobsDone"] = int(jobs_done)
-    payload["_aws"] = {
-        "Timestamp": int(time.time() * 1000),
-        "CloudWatchMetrics": [{"Namespace": "Vega/Worker", "Dimensions": dims, "Metrics": metrics}],
-    }
-    print(json.dumps(payload, separators=(",", ":")), flush=True)
+    _emit_cloudwatch(payload, dims, metrics)
 
 
 def _held(data, field):
@@ -234,6 +228,7 @@ def error_code(error):
 def due_seasons(conn, now):
     """The seasons whose daily models are due:
     - a season played in the last 30 days, once a UTC day;
+    - a failed season once its retry is due, even if an earlier step removed the original trigger;
     - a season with finished matches never computed (a backfilled one);
     - a season whose matches changed after its last computation (a backfill that went on,
       a correction), once RECOMPUTE_AFTER has passed since that computation, or
@@ -241,7 +236,7 @@ def due_seasons(conn, now):
     - a season played in the last 400 days (the season in progress and the award year
       before it) whose player ranking was computed by another version of the method
       (power.METHOD_VERSION), or read another common scale of the leagues than the
-      present one (a league joined it since), after the same wait: neither waits for the
+      present one (even if the count stayed the same), after the same wait: neither waits for the
       next day, nor for a match of the season to change.
     - a season with matches still to play and no forecast of them (forecast.py: the
       forecasts are new to it, or its last pass stopped before them), after the same wait.
@@ -252,7 +247,7 @@ def due_seasons(conn, now):
       present definition (embedding.MODEL_VERSION), after the same wait, when it has enough
       players to learn the axes.
     - a season played in the last 30 days while no in-play model exists (inplay.py), after
-      the same wait, when there is a forecast model and enough goal events to fit one.
+      the same wait, when there is a forecast model and enough eligible matches to fit one.
     - a season played in the last 400 days with a published player ranking and no breakout
       run of the present rule (breakout.MODEL_VERSION), after the same wait. For a season
       that is over this is a whole pass, once per rule: its player ranking filled the 2 GB
@@ -265,15 +260,14 @@ def due_seasons(conn, now):
     from .power import METHOD_VERSION
     from .embedding import MIN_MINUTES as PROFILE_MIN_MINUTES, MIN_PLAYERS as PROFILE_MIN_PLAYERS, MODEL_VERSION as PROFILE_VERSION
     from .breakout import MODEL_VERSION as BREAKOUT_VERSION
-    from .inplay import MIN_FIT as INPLAY_MIN_FIT
-    from .xg import MIN_FIT as XG_MIN_FIT
+    from . import inplay, xg
 
     # The minimum samples for the global models span seasons. Read one partition at a time,
     # newest first, then the shared archive once. Stop at the combined threshold.
     return [
         s
         for (s,) in conn.execute(
-            """WITH last AS (
+            f"""WITH last AS (
                  SELECT DISTINCT ON (cohort_definition) cohort_definition, started_at FROM agg.calc_runs
                  WHERE kind = 'levels' AND status = 'published' ORDER BY cohort_definition, started_at DESC)
                SELECT m.season_id FROM core.matches m
@@ -281,8 +275,10 @@ def due_seasons(conn, now):
                LEFT JOIN last l ON l.cohort_definition = 'season:' || m.season_id
                GROUP BY m.season_id, l.started_at
                HAVING (l.started_at IS NULL AND bool_or(m.status = 'finished'))
+                   OR EXISTS (SELECT 1 FROM ops.daily_steps d
+                              WHERE d.step = 'season ' || m.season_id AND d.retry_at <= %(now)s)
                    OR (bool_or(m.kickoff_at > %(now)s - interval '30 days' AND m.kickoff_at <= %(now)s)
-                       AND (l.started_at IS NULL OR l.started_at < date_trunc('day', %(now)s)))
+                       AND (l.started_at IS NULL OR l.started_at < date_trunc('day', %(now)s::timestamptz, 'UTC')))
                    OR (max(m.updated_at) FILTER (WHERE m.status = 'finished'
                         OR (m.updated_at > l.started_at AND EXISTS (
                             SELECT 1 FROM agg.player_power_matches pp WHERE pp.match_id=m.id
@@ -292,26 +288,36 @@ def due_seasons(conn, now):
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.kickoff_at > %(now)s - interval '400 days' AND m.kickoff_at <= %(now)s)
                        AND EXISTS (SELECT 1 FROM agg.power_runs r
+                                   CROSS JOIN (SELECT ARRAY(SELECT competition_id FROM agg.league_levels
+                                                            WHERE linked ORDER BY competition_id) AS ids) scale
                                    WHERE r.kind = 'players' AND r.season_id = m.season_id AND r.status = 'published'
                                      AND (r.method_version <> %(method)s
-                                          OR r.linked_leagues IS DISTINCT FROM (SELECT count(*) FROM agg.league_levels WHERE linked))))
+                                          OR r.linked_leagues IS DISTINCT FROM cardinality(scale.ids)
+                                          OR coalesce(r.linked_league_ids, ARRAY[]::int[]) <> scale.ids)))
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.status = 'not_started' AND m.kickoff_at > %(now)s)
                        AND NOT EXISTS (SELECT 1 FROM agg.match_forecasts f WHERE f.season_id = m.season_id))
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.kickoff_at > %(now)s - interval '400 days' AND m.kickoff_at <= %(now)s)
-                       AND EXISTS (SELECT 1 FROM core.shots sh WHERE sh.season_id = m.season_id)
+                       AND EXISTS (SELECT 1 {xg._SHOTS} AND s.season_id = m.season_id)
                        AND NOT EXISTS (SELECT 1 FROM agg.shot_xg v WHERE v.season_id = m.season_id)
-                       AND (EXISTS (SELECT 1 FROM agg.xg_models)
-                            OR EXISTS (SELECT 1 FROM (SELECT id FROM core.seasons WHERE id > %(archive)s ORDER BY id DESC) y
-                                  CROSS JOIN LATERAL (
-                                      SELECT 1 FROM core.shots sh
-                                      WHERE sh.season_id = y.id
-                                      LIMIT %(shots)s + 1
-                                  ) sample
-                                  UNION ALL
-                                  SELECT 1 FROM core.shots sh WHERE sh.season_id <= %(archive)s
-                                  OFFSET %(shots)s LIMIT 1)))
+                       AND (EXISTS (SELECT 1 FROM agg.xg_models WHERE version = %(xg_version)s)
+                            OR (SELECT bool_and(n > 0) AND sum(n) >= %(shots)s
+                                FROM (VALUES (true), (false)) outcome(goal)
+                                CROSS JOIN LATERAL (
+                                  SELECT count(*) AS n FROM (
+                                    SELECT 1 FROM (SELECT id FROM core.seasons WHERE id > %(archive)s ORDER BY id DESC) y
+                                    CROSS JOIN LATERAL (
+                                      SELECT 1 {xg.TRAINING_SHOTS}
+                                      AND s.season_id = y.id AND (s.outcome='goal') = outcome.goal
+                                      LIMIT %(shots)s
+                                    ) sample
+                                    UNION ALL
+                                    SELECT 1 {xg.TRAINING_SHOTS}
+                                    AND s.season_id <= %(archive)s AND (s.outcome='goal') = outcome.goal
+                                    LIMIT %(shots)s
+                                  ) taken
+                                ) per_outcome)))
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.kickoff_at > %(now)s - interval '400 days' AND m.kickoff_at <= %(now)s)
                        AND NOT EXISTS (SELECT 1 FROM agg.embedding_models e WHERE e.season_id = m.season_id AND e.version = %(profile_version)s)
@@ -320,17 +326,7 @@ def due_seasons(conn, now):
                                                   LIMIT %(profiles)s) q) >= %(profiles)s)
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.kickoff_at > %(now)s - interval '30 days' AND m.kickoff_at <= %(now)s)
-                       AND NOT EXISTS (SELECT 1 FROM agg.inplay_models)
-                       AND EXISTS (SELECT 1 FROM agg.forecast_models)
-                       AND EXISTS (SELECT 1 FROM (SELECT id FROM core.seasons WHERE id > %(archive)s ORDER BY id DESC) y
-                                  CROSS JOIN LATERAL (
-                                      SELECT 1 FROM core.match_events g
-                                      WHERE g.season_id = y.id AND g.event_type = 'goal'
-                                      LIMIT %(goals)s + 1
-                                  ) sample
-                                  UNION ALL
-                                  SELECT 1 FROM core.match_events g WHERE g.season_id <= %(archive)s AND g.event_type = 'goal'
-                                  OFFSET %(goals)s LIMIT 1))
+                       AND %(inplay_ready)s)
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.kickoff_at > %(now)s - interval '400 days' AND m.kickoff_at <= %(now)s)
                        AND NOT EXISTS (SELECT 1 FROM agg.breakout_runs b WHERE b.season_id = m.season_id AND b.version = %(breakout)s)
@@ -349,7 +345,7 @@ def due_seasons(conn, now):
                                   SELECT 1 FROM core.player_match_stats a WHERE a.season_id <= %(archive)s AND a.minutes_played > 0
                                   OFFSET %(appearances)s LIMIT 1))
                ORDER BY 1""",
-            {"archive": LAST_ARCHIVE_SEASON, "now": now, "after": RECOMPUTE_AFTER, "past": RECOMPUTE_PAST_AFTER, "method": METHOD_VERSION, "shots": XG_MIN_FIT, "goals": INPLAY_MIN_FIT, "appearances": RETURNS_MIN_APPEARANCES, "breakout": BREAKOUT_VERSION,
+            {"archive": LAST_ARCHIVE_SEASON, "now": now, "after": RECOMPUTE_AFTER, "past": RECOMPUTE_PAST_AFTER, "method": METHOD_VERSION, "shots": xg.MIN_FIT, "xg_version": xg.MODEL_VERSION, "inplay_ready": inplay.first_fit_ready(conn), "appearances": RETURNS_MIN_APPEARANCES, "breakout": BREAKOUT_VERSION,
              "profiles": PROFILE_MIN_PLAYERS, "profile_minutes": PROFILE_MIN_MINUTES, "profile_version": PROFILE_VERSION},
         ).fetchall()
     ]
@@ -1851,11 +1847,10 @@ class Worker:
                 while time.monotonic() < until_wake and not stop():
                     time.sleep(min(1.0, max(0.0, until_wake - time.monotonic())))
         self.release_held()
-        if not stop():
-            if self.calc_enabled and self.calc_process is None:
-                self.calculate()
-            self.publish(force=True)
-        elif done > 0:
+        active = not stop()
+        if active and self.calc_enabled and self.calc_process is None:
+            self.calculate()
+        if active or done > 0:
             self.publish(force=True)
         return done
 

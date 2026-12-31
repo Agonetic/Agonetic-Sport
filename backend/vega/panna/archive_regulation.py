@@ -13,7 +13,7 @@ from .missing_shot_periods import _LOCK
 
 # One lookup per reviewed (season, archive key). Never walk the archive looking
 # for a matching club name. Outside sources and manual selections retain control.
-_SHEETS = """
+_FIELDS = """
 SELECT m.id,m.revision,m.season_id,m.competition_season_id,m.archive_key,
        m.home_team_id,m.away_team_id,m.home_score_ht,m.away_score_ht,
        m.home_score_90,m.away_score_90,m.status::text,m.source::text,cs.archive_key,m.match_date::text,
@@ -27,11 +27,13 @@ SELECT m.id,m.revision,m.season_id,m.competition_season_id,m.archive_key,
                    AND f.provider IN ('pitchapi','opta'))
        OR EXISTS (SELECT 1 FROM core.provider_ids p WHERE p.entity_type='match' AND p.entity_id=m.id
                    AND p.provider IN ('pitchapi','opta') AND p.is_current IS NOT FALSE)
-FROM unnest(%s::smallint[], %s::text[]) k(sid, key)
-JOIN core.matches m ON m.season_id=k.sid AND m.archive_key=k.key AND m.archive_key IS NOT NULL
-JOIN core.competition_seasons cs ON cs.id=m.competition_season_id AND cs.season_id=m.season_id
-ORDER BY m.id
 """
+_EDITION = """JOIN core.competition_seasons cs ON cs.id=m.competition_season_id AND cs.season_id=m.season_id
+"""
+_SHEETS = _FIELDS + """FROM unnest(%s::smallint[], %s::text[]) k(sid, key)
+JOIN core.matches m ON m.season_id=k.sid AND m.archive_key=k.key AND m.archive_key IS NOT NULL
+""" + _EDITION + "ORDER BY m.id\n"
+_BY_ID = _FIELDS + "FROM core.matches m\n" + _EDITION + "WHERE m.id=ANY(%s::int[]) ORDER BY m.id\n"
 _GOALS = """
 SELECT match_id,source_minute,score_home,score_away,team_id,score_disagreement,minute,minute_added,period::text,seq
 FROM core.match_events

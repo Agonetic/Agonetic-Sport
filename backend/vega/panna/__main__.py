@@ -280,7 +280,7 @@ def main(argv=None) -> int:
             "repair-league-results", "link-league-archives", "recover-league-reports", "align-league-fixtures", "repair-shot-names",
             "repair-reviewed-results",
             "settle-match-reports", "settle-namesakes", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
-            "repair-archive-decisions", "repair-archive-club-proof",
+            "repair-archive-decisions", "repair-archive-club-proof", "repair-archive-beneficiaries",
             "repair-phase3-cleanup",
             "merge-reep-zero-fact-stubs", "purge-phantom-pms", "repair-stranded-pfo",
             "repair-false-dob-merges", "repair-pitchapi-dup-players",
@@ -305,7 +305,7 @@ def main(argv=None) -> int:
     parser.add_argument("--opta-players", default=None, help="Optional path to opta_players.parquet for unmerge-false-positives / repair-incompatible-merges / phase3")
     parser.add_argument("--opta-lineups", default=None, help="Optional path to opta_lineups.parquet for --mode purge-phantom-pms / repair-over11-starters / repair-phase3-cleanup")
     parser.add_argument("--opta-shot-events", default=None, help="Optional path to opta_shot_events.parquet for --mode repair-shot-coords / repair-shot-situations / repair-shot-names / repair-kick-periods")
-    parser.add_argument("--plan-sha256", help="Digest from --dry-run for repair-shot-names (1..10000), repair-kick-periods (1..1000), repair-archive-sides (1..1000), repair-archive-knockouts, repair-archive-decisions or repair-archive-club-proof (up to the reviewed match count), repair-archive-regulation or repair-reviewed-results (1..2000), with --at-most")
+    parser.add_argument("--plan-sha256", help="Digest from --dry-run for repair-shot-names (1..10000), repair-kick-periods (1..1000), repair-archive-sides (1..1000), repair-archive-regulation or repair-reviewed-results (1..2000), other repair-archive modes (up to the reviewed match count), with --at-most")
     parser.add_argument("--opta-events", default=None, help="Optional path to opta_events.parquet for --mode repair-opta-events / repair-opta-halves")
     parser.add_argument("--opta-actions", action="append", default=None, help="Local events_<competition>.parquet for --mode repair-opta-halves, in place of the release's files (repeatable)")
     parser.add_argument("--opta-player-stats", default=None, help="Optional path to opta_player_stats.parquet for --mode purge-phantom-pms / repair-over11-starters / repair-phase3-cleanup / load-opta-goal-figures")
@@ -363,7 +363,7 @@ def main(argv=None) -> int:
         print("--mode resolve-reviews does not support --dry-run. Use --mode review to inspect pending items.", file=sys.stderr)
         return 1
     if args.mode in ("repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
-                     "repair-archive-decisions", "repair-archive-club-proof"):
+                     "repair-archive-decisions", "repair-archive-club-proof", "repair-archive-beneficiaries"):
         if args.mode == "repair-archive-sides":
             from .archive_sides import repair
         elif args.mode == "repair-archive-knockouts":
@@ -372,6 +372,8 @@ def main(argv=None) -> int:
             from .archive_decisions import repair
         elif args.mode == "repair-archive-club-proof":
             from .archive_club_proof import repair
+        elif args.mode == "repair-archive-beneficiaries":
+            from .archive_beneficiaries import repair
         else:
             from .archive_regulation import repair
         allowed = {"--mode", "--database-url", "--dry-run", "--at-most", "--plan-sha256"}

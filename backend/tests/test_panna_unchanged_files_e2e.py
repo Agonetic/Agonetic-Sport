@@ -347,6 +347,59 @@ class UnchangedFilesTest(OptaFilesCase):
         self.assertEqual(self.facts(self.m1, self.m2), facts)
         self.assertEqual(self.published(), published)
 
+    def test_an_unchanged_appearance_counts_once_only_when_one_of_its_rows_changes(self):
+        from test_panna_halves_e2e import figures_file, lineups_file
+        from vega.panna.sync import run_sync
+
+        # A lineup player has independent detail and starter rows.
+        for name, write, rows, correction in (
+            ("opta_lineups.parquet", lineups_file, LINEUPS, ("m1", H, "h1", True, 1, 25)),
+            ("opta_player_stats.parquet", figures_file, FIGURES, ("m1", H, "h1", 2, 0)),
+        ):
+            edited = changed(rows, correction[:3], correction)
+            for batch, expected in ((rows, 8), (rows, 0), (edited, 1), (edited, 0)):
+                with self.subTest(asset=name, expected=expected):
+                    path = write(self.dir / name, batch)
+                    asset = dict(release_tag="opta-latest", name=name, path=str(path), size=path.stat().st_size)
+                    before = self.rows(self.m1, self.m2)
+                    done = run_sync(self.db, assets=[asset], scratch_dir=self.dir / "scratch", force=True)
+                    self.assertEqual(done["status"], "ok", done)
+                    if not expected:
+                        self.assertEqual(self.rows(self.m1, self.m2), before)
+                    stored = self.db.execute("""SELECT rows_processed, rows_written FROM ops.panna_sync_state
+                                                WHERE release_tag='opta-latest' AND asset_name=%s""", (name,)).fetchone()
+                    self.assertEqual((stored, done["rows_written"]), ((8, expected), expected))
+
+    def test_a_final_correction_in_another_batch_does_not_republish_on_replay(self):
+        from test_panna_halves_e2e import figures_file, lineups_file, xmetrics_file
+        from vega.panna import ingest
+        for write, read, earlier, final in (
+            (lineups_file, lambda p: ingest.load_lineups(self.db, p, {}, set()),
+             (True, 1, 90), (False, None, 15)),
+            (figures_file, lambda p: ingest.load_player_stats(self.db, p, {}, set()), (0, 0), (3, 0)),
+            (xmetrics_file, lambda p: ingest.load_xmetrics(self.db, p), (0.25, 0.1), (0.85, 0.3)),
+        ):
+            path = write(self.dir / "corrections.parquet", [
+                ("m1", H, "h1", *earlier), ("unknown", H, "h1", *earlier),
+                ("m2", H, "h2", *earlier), ("m1", H, "h1", *final)])
+            with self.subTest(asset=write.__name__), mock.patch.object(ingest, "BATCH_SIZE", 2):
+                read(path)
+                self.db.execute("DELETE FROM ops.dirty_scopes")
+                before = self.published()
+                # Metrics refresh played rows' timestamps, even when the measures stay the same.
+                refreshed = ("player_match_stats",) if write is xmetrics_file else ()
+                prior = self.rows(self.m1, self.m2, but=refreshed)
+                self.assertEqual(read(path), (4, 0))
+                self.assertEqual(self.rows(self.m1, self.m2, but=refreshed), prior)
+                self.assert_published(before)
+                self.assertEqual(self.published(), before)
+        self.assertEqual(self.db.execute(
+            """SELECT d.minutes_played, s.goals, x.xg
+               FROM core.opta_lineup_details d JOIN core.player_match_stats s USING (season_id,match_id,player_id)
+               JOIN core.opta_player_xmetrics x USING (season_id,match_id,player_id)
+               WHERE d.season_id=2026 AND d.match_id=%s AND d.player_id=%s""",
+            (self.m1, self.player["h1"])).fetchone(), (15, 3, 0.85))
+
     def test_a_row_twice_in_a_file_is_not_published_every_night(self):
         """N6: the last one counts, tonight and tomorrow."""
         twice = {"figures": [*FIGURES, ("m1", H, "h2", 0, 1)], "xmetrics": [*XMETRICS, ("m1", H, "h1", 0.9, 0.8)],
@@ -492,6 +545,65 @@ class UnchangedFilesTest(OptaFilesCase):
                 self.key("player", k, self.player[k])
         return [(match, H, k, True, n if starters == 11 else None, 90) for n, k in enumerate(keys, start=1)]
 
+    def test_only_the_match_whose_starters_changed_is_published(self):
+        from test_panna_halves_e2e import events_file, lineups_file
+        from vega.panna import ingest
+        path = self.dir / "lineups.parquet"
+        unchanged = self.eleven("m2", 12)
+        for own in ("forecast", "substitute", "events"):
+            with self.subTest(loader=own), self.db.transaction(force_rollback=True):
+                rows = self.eleven("m1", 12 if own == "events" else 11) + unchanged
+                lineups_file(path, rows)
+                ingest.load_lineups(self.db, path, {}, set())
+                if own != "events":
+                    self.db.execute("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter)
+                                       VALUES (2026, %s, %s, %s, true)""", (self.m1, self.team[H], self.player["h1"]))
+                    if own == "substitute":
+                        self.db.execute("""INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, sub_on_minute)
+                                           VALUES (2026, %s, %s, %s, 60)""", (self.m1, self.team[H], self.player["h1"]))
+
+                    def read():
+                        return ingest.load_lineups(self.db, path, {}, set())
+                else:
+                    events_file(path, [("m1", "substitution", 60, 0, H, "x1", "x12"),
+                                       ("m2", "yellow_card", 56, 0, H, "x1", None)])
+
+                    def read():
+                        return ingest.load_events(self.db, path)
+
+                    read()
+                    self.db.execute("UPDATE core.lineup_players SET is_starter=true WHERE match_id=%s", (self.m1,))
+                untouched = self.rows(self.m2)
+                for changed in ((self.m1,), ()):
+                    self.db.execute("DELETE FROM ops.dirty_scopes")
+                    before = self.published()
+                    read()
+                    self.assertEqual(self.db.execute("""SELECT match_id,count(*) FROM core.lineup_players
+                                                       WHERE season_id=2026 AND is_starter GROUP BY match_id ORDER BY 1""").fetchall(),
+                                     [(self.m1, 11), (self.m2, 12)])
+                    self.assertEqual(self.rows(self.m2), untouched)
+                    self.assert_published(before, *changed)
+
+    def test_substitute_corrections_use_the_lineup_provider_on_mixed_fixtures(self):
+        from test_panna_halves_e2e import events_file, lineups_file
+        from vega.panna import ingest
+        path = self.dir / "appearances.parquet"
+        lineups_file(path, self.eleven("m1", 12) + self.eleven("m2", 12))
+        ingest.load_lineups(self.db, path, {}, set())
+        self.db.execute("UPDATE core.matches SET source='pitchapi' WHERE id=ANY(%s)", ([self.m1, self.m2],))
+        self.key("match", "m_mixed_2026", self.m1, provider="pitchapi")
+        self.db.execute("DELETE FROM ops.family_provenance WHERE family='lineups' AND match_id=%s", (self.m2,))
+        for key in ("m1", "m2"):
+            events_file(path, [(key, "substitution", 60, 0, H, "x1", "x12")])
+            ingest.load_events(self.db, path)
+            self.db.execute("DELETE FROM ops.dirty_scopes")
+            before = self.published()
+            ingest.load_events(self.db, path)
+            self.assert_published(before)
+        self.assertEqual(self.db.execute("""SELECT match_id,count(*) FROM core.lineup_players
+                                           WHERE season_id=2026 AND is_starter GROUP BY match_id ORDER BY 1""").fetchall(),
+                         [(self.m1, 11), (self.m2, 12)])
+
     def test_a_stale_row_of_a_line_up_goes_and_says_so(self):
         """N4: a forecast eleven held one more starter; Opta's eleven is the file's."""
         rows = self.eleven("m1", 11)
@@ -506,6 +618,21 @@ class UnchangedFilesTest(OptaFilesCase):
                                          (stale, self.m1)).fetchone(), (11, 0))
         self.assert_published(published, self.m1)
 
+    def test_substitutions_leave_eleven_starters_even_when_an_entrant_repeats(self):
+        from test_panna_halves_e2e import events_file, lineups_file
+        from vega.panna import ingest
+        path = self.dir / "appearances.parquet"
+        lineups_file(path, self.eleven("m1", 12) + self.eleven("m2", 13))
+        ingest.load_lineups(self.db, path, {}, set())
+        events_file(path, [(key, "substitution", minute, 0, H, off, on)
+                           for key in ("m1", "m2")
+                           for minute, off, on in ((60, "x1", "x11"), (75, "x2", "x12"), (80, "x3", "x12"))])
+        for _ in range(2):
+            ingest.load_events(self.db, path)
+            self.assertEqual(self.db.execute("""SELECT match_id,count(*) FROM core.lineup_players
+                                               WHERE season_id=2026 AND is_starter GROUP BY match_id ORDER BY 1""").fetchall(),
+                             [(self.m1, 12), (self.m2, 11)])
+
     def test_a_twelfth_starter_corrected_by_the_events_says_so(self):
         """N13: the events say that he came on: he is no starter."""
         rows = self.eleven("m1", 12)
@@ -519,6 +646,57 @@ class UnchangedFilesTest(OptaFilesCase):
         self.night(but=tuple(k for k in FILES if k != "events"), events=events)  # the events themselves are the same
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.lineup_players WHERE match_id = %s AND is_starter", (self.m1,)).fetchone(), (11,))
         self.assert_published(published, self.m1)
+
+    def test_only_a_complete_opta_team_can_report_a_sparse_zero(self):
+        from vega.panna import ingest
+        self.eleven("m1", 11)
+        games = {"m1": self.m1, "m2": self.m2, "short": self.match("short"), "missing": self.match("missing"),
+                 "unmeasured": self.match("unmeasured"), "fresh": self.match("fresh"),
+                 "extra": self.match("extra", home_score_90=1, away_score_90=1, home_score_et=1, away_score_et=1)}
+        self.key("match", "m_mixed_2026", self.m2, provider="pitchapi")
+        path = self.dir / "stats.parquet"
+
+        def totals():
+            return {mid: (shots, tackles, passes) for mid, shots, tackles, passes in self.db.execute(
+                """SELECT match_id,total_shots,tackles,passes FROM core.team_match_stats
+                   WHERE season_id=2026 AND team_id=%s AND period='all'""", (self.team[H],))}
+
+        def write(correction):
+            rows = []
+            for match in games:
+                if not correction and match == "fresh":
+                    continue
+                for n in range(1, 12):
+                    if correction and match == "missing" and n == 11:
+                        continue
+                    value = 1 if not correction and n == 1 else None
+                    rows.append(dict(match_id=match, team_id=H, player_id=f"x{n}",
+                                     minsPlayed=25 if correction and match == "short" and n == 11 else 90,
+                                     touches=None if correction and match == "unmeasured" and n == 11 else 1,
+                                     totalScoringAtt=value, totalTackle=value, totalPass=None))
+            pq.write_table(pa.Table.from_pylist(rows), path)
+            self.db.execute("SET ROLE vega_collect")
+            try:
+                with mock.patch.object(ingest, "BATCH_SIZE", 9):
+                    ingest.load_player_stats(self.db, path, {}, set())
+            finally:
+                self.db.execute("RESET ROLE")
+
+        write(False)
+        initial = {mid: (1, 1, None) for key, mid in games.items() if key != "fresh"}
+        self.assertEqual(totals(), initial)
+        expected = {**initial, self.m1: (0, 0, None), games["fresh"]: (0, 0, None)}
+        for attempt in range(2):
+            self.db.execute("DELETE FROM ops.dirty_scopes")
+            before = self.published()
+            write(True)
+            with self.subTest(attempt=attempt):
+                self.assertEqual(self.db.execute(
+                    """SELECT sum(total_shots),sum(tackles) FROM core.player_match_stats
+                       WHERE season_id=2026 AND match_id=%s""", (self.m1,)).fetchone(), (0, 0))
+                self.assertEqual(totals(), expected)
+                if attempt:
+                    self.assert_published(before)
 
     def test_a_changed_figure_says_when(self):
         """R2: arrival_grades and probable read player_match_stats.updated_at: an upsert that changes a row must date it."""
@@ -536,6 +714,56 @@ class UnchangedFilesTest(OptaFilesCase):
             with self.subTest(file), self.db.transaction(force_rollback=True):
                 self.night(but=tuple(k for k in FILES if k != file), **{file: rows})
                 self.assertEqual(self.queued(), set(self.team.values()))
+
+    def test_coach_names_survive_case_and_non_latin_letters_across_batches(self):
+        import json
+        from test_panna_halves_e2e import lineups_file
+        from vega.panna import ingest
+        path = self.dir / "lineups.parquet"
+        for size in (1, 4):
+            for home, away in (("田中健", "山田和"), ("Álvaro", "Alvaro")):
+                with (self.subTest(size=size, home=home), self.db.transaction(force_rollback=True),
+                      mock.patch.object(ingest, "BATCH_SIZE", size)):
+                    lineups_file(path, LINEUPS[:4])
+                    officials = [json.dumps({"name": home})] * 2 + [json.dumps([{"type": "manager", "name": away}])] * 2
+                    pq.write_table(pq.read_table(path).append_column("team_official_json", pa.array(officials)), path)
+                    for _ in range(2):
+                        ingest.load_lineups(self.db, path, {}, set())
+                        self.assertEqual(dict(self.db.execute(
+                            """SELECT l.side::text,c.name FROM core.lineups l JOIN core.coaches c ON c.id=l.coach_id
+                               WHERE l.season_id=2026 AND l.match_id=%s""", (self.m1,)).fetchall()),
+                            {"home": home, "away": away})
+                    self.assertEqual(self.db.execute("SELECT count(*) FROM core.coaches").fetchone()[0], 2)
+
+    def test_an_ambiguous_official_does_not_replace_a_confirmed_coach(self):
+        from test_panna_halves_e2e import lineups_file
+        from vega.panna import ingest
+        path = lineups_file(self.dir / "lineups.parquet", LINEUPS[:2])
+        players = pq.read_table(path)
+        self.db.execute("INSERT INTO core.coaches(name) VALUES ('Alex Lee'),('ALEX LEE')")
+        for coach in ("Confirmed", "Alex Lee", "Alex Lee"):
+            pq.write_table(players.append_column("team_official_json", pa.array([coach, coach])), path)
+            ingest.load_lineups(self.db, path, {}, set())
+            self.assertEqual(self.db.execute(
+                """SELECT c.name FROM core.lineups l JOIN core.coaches c ON c.id=l.coach_id
+                   WHERE l.season_id=2026 AND l.match_id=%s""", (self.m1,)).fetchall(), [("Confirmed",)])
+
+    def test_action_ids_keep_bigint_precision_in_text_columns(self):
+        from vega.panna import catalog, ingest
+        path = raw_file(self.dir / "actions.parquet", [("m1", i, CARD, 1, i, 0, H, "h1") for i in (1, 2, 3)])
+        rows = pq.read_table(path)
+        keys = [2**53, 2**53 + 1, 2**63 - 1]
+        pq.write_table(rows.set_column(rows.schema.get_field_index("event_id"), "event_id", pa.array(list(map(str, keys)))), path)
+        for expected in (3, 0):
+            self.assertEqual(ingest.load_match_actions(self.db, path), (3, expected))
+            self.assertEqual([k for k, in self.db.execute(
+                "SELECT event_id FROM core.match_actions WHERE season_id=2026 AND match_id=%s ORDER BY ordinal",
+                (self.m1,))], keys)
+        for raw, exact in (("-9223372036854775808", -(2**63)), ("9223372036854775808", None),
+                           ("9.007199254740993e15", 2**53 + 1), ("123.0", 123), ("nan", None)):
+            self.assertEqual(catalog.safe_bigint(raw, strict_exact=True), exact)
+        with self.assertRaisesRegex(ValueError, "LOSSY_INT_CONVERSION"):
+            catalog.safe_bigint("123.000000000000001", strict_exact=True)
 
     def test_raw_actions_cut_between_two_batches(self):
         """N12: a match is compared batch by batch: whatever moves, the base ends with the file's rows and nothing else."""

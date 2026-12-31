@@ -131,8 +131,8 @@ export function createAlertRun({ store, origin, keyring, seal, mailer, site, now
       // Resend distinguishes a key already used with another body (e.g. a deleted alert) from a request still in flight.
       const alreadySent = answer.status === 409 && answer.name === ALREADY_LEFT;
       if (!answer.ok && !alreadySent) {
-        // Only a definite refusal gives back the place. Keep the batch if the outcome is unknown.
-        if (answer.status >= 400 && answer.status < 500 && answer.status !== 409) await write("releaseAlertMail", { accountId, deliveryId });
+        // A refusal of a retry says nothing about whether the original request was accepted.
+        if (!batch.retry && answer.status >= 400 && answer.status < 500 && answer.status !== 409) await write("releaseAlertMail", { accountId, deliveryId });
         told.unsent += 1;
         continue;
       }

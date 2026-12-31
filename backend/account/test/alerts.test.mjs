@@ -530,3 +530,28 @@ test("L3, L6: a deletion, new address or ended plan during picture preparation s
     }
   }
 });
+
+test("L13: a refusal after a lost response cannot release the first delivery or add later finds", { skip }, async () => {
+  await forget();
+  const id = await person("lost-rejected"), first = await startAlert(id);
+  const { alert: second } = await make(id, { rule: { ...RISE, ageMax: 20 }, sealed: SEAL.seal(id, "lost-rejected@example.com") });
+  await store.call("recordFinds", { accountId: id, alertId: first, finds: [find(1)] });
+  await store.call("recordFinds", { accountId: id, alertId: second.id, finds: [find(2)] });
+  const at = outside();
+  at.answer = { ok: false, status: 0 };
+  assert.equal((await at.run()).unsent, 1);
+  await store.call("deleteAlert", { accountId: id, alertId: first });
+  await store.call("recordFinds", { accountId: id, alertId: second.id, finds: [find(3)] });
+  await later(2 / 60);
+  at.answer = { ok: false, status: 429 };
+  assert.equal((await at.run()).unsent, 1);
+  await later(2 / 60);
+  at.answer = { ok: false, status: 409, name: "invalid_idempotent_request" };
+  assert.equal((await at.run()).mailed, 1);
+  assert.deepEqual(at.mails.map(({ key }) => key), Array(3).fill(at.mails[0].key));
+  assert.equal(at.mails[2].subject, "Alerte Agon : Joueur 2");
+  await later(2);
+  at.answer = { ok: true, status: 200 };
+  assert.equal((await at.run()).mailed, 1);
+  assert.equal(at.mails[3].subject, "Alerte Agon : Joueur 3");
+});

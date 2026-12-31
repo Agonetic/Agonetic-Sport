@@ -159,6 +159,35 @@ class MatchReportsTest(OptaFilesCase):
     def provider(self, **kw):
         return Provider({"FR1:2026": [listed("4646290", self.DAY)]}, {"4646290": report("4646290", self.ACTIONS, **kw)})
 
+    def test_a_reversed_report_stays_on_its_clubs_when_the_match_order_is_corrected(self):
+        mid = self.match("om", score=(1, 0))
+        self.sync(events=self.EVENTS)
+        self.read(self.provider())
+        before = self.db.execute("SELECT xmin::text,* FROM ops.match_report_actions WHERE match_id=%s ORDER BY n",
+                                 (mid,)).fetchall()
+        self.assertTrue(before)
+        self.db.execute("""UPDATE core.matches SET home_team_id=away_team_id,away_team_id=home_team_id,
+                           home_score=away_score,away_score=home_score,home_score_ht=away_score_ht,away_score_ht=home_score_ht
+                           WHERE id=%s""", (mid,))
+        self.sync(events=[("other", "goal", 3, 0, H, "h1", None)])
+        self.assertEqual(self.halves(mid), self.AFTER)
+        self.assertEqual(before, self.db.execute(
+            "SELECT xmin::text,* FROM ops.match_report_actions WHERE match_id=%s ORDER BY n", (mid,)).fetchall())
+
+    def test_an_existing_reversed_pair_does_not_spoil_the_club_lookup_for_the_next_match(self):
+        old = self.match("older", score=(0, 1), days=35)
+        self.db.execute("""INSERT INTO ops.provider_games(game_key,competition_code,season_year,played_on,home_club,
+                          away_club,home_score,away_score,minutes,shoot_out,match_id)
+                          VALUES('889','FR1',2026,%s,%s,%s,1,0,90,false,%s)""", (TODAY-timedelta(days=35), AWAY, HOME, old))
+        mid = self.match("om", score=(1, 0))
+        self.sync(events=self.EVENTS)
+        provider = Provider({f"{HOME}:2026": [listed("4646290", self.DAY)]}, {"4646290": report("4646290", self.ACTIONS)})
+        with mock.patch.dict(mr.CODES, {"Ligue_1": ()}):
+            self.read(provider)
+        self.assertIn(f"{HOME}:2026", provider.asked)
+        self.sync(events=[("other", "goal", 3, 0, H, "h1", None)])
+        self.assertEqual(self.halves(mid), self.AFTER)
+
     def test_a_report_gives_the_halves_the_files_leave_out(self):
         """PN-170, PN-172, PN-176, PN-177, PN-178, from the reader's queue to the next night's sync."""
         mid = self.match("om", score=(1, 0))

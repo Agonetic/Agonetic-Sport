@@ -61,17 +61,23 @@ export default function useCompactRead(
       enabled,
     ),
     previous = useRef(null);
+  // A public result can stay while more statistics load. The reverse
+  // would keep unavailable fields on screen when the public read fails.
+  const depth = params.depth;
+  const lostAccess =
+    previous.current?.depth && previous.current.depth !== depth;
   useEffect(() => {
-    if (pinned) previous.current = null;
-    else if (enabled && resource.value)
-      previous.current = { scope, list, value: resource.value };
-  }, [enabled, resource.value, scope, list, pinned]);
+    if (pinned || lostAccess) previous.current = null;
+    if (!pinned && enabled && resource.value)
+      previous.current = { scope, list, depth, value: resource.value };
+  }, [enabled, resource.value, scope, list, depth, pinned, lostAccess]);
   const unsettled =
     resource.error === PUBLICATION_UNAVAILABLE &&
     previous.current?.list === list;
   if (
     enabled &&
     !pinned &&
+    !lostAccess &&
     !resource.value &&
     (previous.current?.scope === scope || unsettled)
   ) {

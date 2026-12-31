@@ -86,7 +86,7 @@ export default function FantasyHistoryPane({
     return (
       <div className="fc-pane">
         <section className="fc-panel">
-          <p className="fc-muted">{t("fantasyClub.history.unavailable")}</p>
+          <p className="fc-muted">{t("fantasyClub.history.empty")}</p>
         </section>
       </div>
     );
@@ -117,15 +117,19 @@ export default function FantasyHistoryPane({
     return pad.top + Math.max(0, Math.min(1, norm)) * plotH;
   };
 
-  // Stacked bars for GW points + Bench points
-  const maxStack = Math.max(
-    10,
-    ...rounds.map((r) => (r.points || 0) + (r.benchPoints || 0)),
+  const week = (gw) => t("account.fantasy.gameweekShort", { gw });
+  const upper = (r) =>
+    Math.max(0, r.points || 0) + Math.max(0, r.benchPoints || 0);
+  const maxStack = Math.max(10, ...rounds.map(upper));
+  const minStack = Math.min(
+    0,
+    ...rounds.map(
+      (r) => Math.min(0, r.points || 0) + Math.min(0, r.benchPoints || 0),
+    ),
   );
-  const barW = Math.max(
-    6,
-    Math.min(26, (plotW / Math.max(1, rounds.length)) * 0.65),
-  );
+  const scale = plotH / (maxStack - minStack);
+  const yForPoints = (points) => pad.top + (maxStack - points) * scale;
+  const barW = Math.max(6, Math.min(26, (plotW / rounds.length) * 0.65));
 
   const rankPts = rounds
     .map((r, i) =>
@@ -148,7 +152,7 @@ export default function FantasyHistoryPane({
     rankLabel: formatCompactRank(
       Math.round(Math.pow(10, minLog + frac * logSpan)),
     ),
-    ptsLabel: String(Math.round(maxStack * (1 - frac))),
+    ptsLabel: String(Math.round(maxStack - frac * (maxStack - minStack))),
   }));
 
   const hovered =
@@ -162,15 +166,11 @@ export default function FantasyHistoryPane({
   const tipY = hovered
     ? mode === "rank"
       ? yForRank(hovered.overallRank)
-      : pad.top +
-        plotH -
-        (((hovered.points || 0) + (hovered.benchPoints || 0)) / maxStack) *
-          plotH
+      : yForPoints(upper(hovered))
     : 0;
 
   return (
     <div className="fc-pane">
-      {/* 4-Stat Season Summary + Chips */}
       <div className="fc-stats">
         <div className="fc-stat">
           <span className="fc-label">{t("fantasyClub.history.bestRank")}</span>
@@ -179,7 +179,7 @@ export default function FantasyHistoryPane({
               ? `#${summary.bestRank.toLocaleString()}`
               : "—"}
           </b>
-          <small>{summary.bestRankGw ? `GW${summary.bestRankGw}` : "—"}</small>
+          <small>{summary.bestRankGw ? week(summary.bestRankGw) : "—"}</small>
         </div>
         <div className="fc-stat">
           <span className="fc-label">
@@ -192,7 +192,7 @@ export default function FantasyHistoryPane({
           </b>
           <small>
             {t("fantasyClub.history.avgGw")}:{" "}
-            {summary.avgPoints != null ? number(summary.avgPoints, 1) : "—"}
+            {number(summary.totalBenchPoints / rounds.length, 1)}
           </small>
         </div>
         <div className="fc-stat">
@@ -237,7 +237,6 @@ export default function FantasyHistoryPane({
         </div>
       </div>
 
-      {/* Interactive Chart Panel */}
       <section className="fc-panel">
         <div className="fc-head">
           <h3>{t("fantasyClub.history.title")}</h3>
@@ -323,10 +322,14 @@ export default function FantasyHistoryPane({
             ) : (
               rounds.map((r, i) => {
                 const cx = xFor(i);
-                const ptsH = ((r.points || 0) / maxStack) * plotH;
-                const benchH = ((r.benchPoints || 0) / maxStack) * plotH;
-                const yPts = pad.top + plotH - ptsH;
-                const yBench = yPts - benchH;
+                const points = r.points || 0;
+                const bench = r.benchPoints || 0;
+                const ptsH = Math.abs(points) * scale;
+                const benchH = Math.abs(bench) * scale;
+                const yPts = yForPoints(Math.max(points, 0));
+                const yBench = yForPoints(
+                  bench > 0 ? upper(r) : Math.min(points, 0),
+                );
                 return (
                   <g key={r.gameweek}>
                     <rect
@@ -334,7 +337,7 @@ export default function FantasyHistoryPane({
                       x={cx - barW / 2}
                       y={yPts}
                       width={barW}
-                      height={Math.max(1, ptsH)}
+                      height={ptsH}
                       rx={2}
                     />
                     {benchH > 0 && (
@@ -352,7 +355,6 @@ export default function FantasyHistoryPane({
               })
             )}
 
-            {/* Crosshair & keyboard-navigable hit areas */}
             {hovered && (
               <line
                 className="fc-chart__cross"
@@ -380,7 +382,7 @@ export default function FantasyHistoryPane({
                       y={H - 6}
                       textAnchor="middle"
                     >
-                      J{r.gameweek}
+                      {week(r.gameweek)}
                     </text>
                   )}
                   <rect
@@ -390,7 +392,7 @@ export default function FantasyHistoryPane({
                     width={Math.max(8, hitW)}
                     height={plotH}
                     tabIndex={0}
-                    aria-label={`GW${r.gameweek}`}
+                    aria-label={week(r.gameweek)}
                     onMouseEnter={() => setActiveIdx(i)}
                     onFocus={() => setActiveIdx(i)}
                     onKeyDown={(e) => {
@@ -411,7 +413,7 @@ export default function FantasyHistoryPane({
               className="fc-tip"
               style={{ "--x": `${tipX}px`, "--y": `${Math.max(48, tipY)}px` }}
             >
-              <span className="fc-label">GW{hovered.gameweek}</span>
+              <span className="fc-label">{week(hovered.gameweek)}</span>
               <span>{t("fantasyClub.history.rankMode")}</span>
               <b>
                 {hovered.overallRank

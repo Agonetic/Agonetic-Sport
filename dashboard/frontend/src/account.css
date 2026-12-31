@@ -1152,7 +1152,6 @@ html:not([data-theme="light"]) .account-switch-thumb {
   padding-top: 6px;
   border-top: 1px dashed var(--acc-line);
 }
-
 /* Synced squad preview card & player chip strip */
 .account-squad-panel {
   display: grid;

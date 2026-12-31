@@ -133,6 +133,12 @@ class SeasonResults(unittest.TestCase):
             (data / "season_results.json").read_text()
         )}
         packs = json.loads((data / "league_goals.json").read_text())
+        # Include the case where a whole Icelandic season disappears.
+        self.assertCountEqual(
+            [v["year"] for v in packs if v["competition"] == "Icelandic_Premier"],
+            [year for (league, year), edition in catalog.items() if league == "Icelandic_Premier"
+             and any(row[3] + row[4] for row in edition["results"])],
+        )
         self.assertTrue(packs)
         original_year = self.year
         self.x("INSERT INTO core.countries(code) VALUES ('ISL') ON CONFLICT DO NOTHING")

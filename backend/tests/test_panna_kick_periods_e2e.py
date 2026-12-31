@@ -126,3 +126,11 @@ class KickPeriods(OptaFilesCase):
         self.sync(shots=attempts)
         self.assertEqual(self.phases(mid), {1: "second_half", 2: "second_half",
                                             **dict.fromkeys(range(101, 108), "penalties")})
+
+    def test_a_save_in_the_first_extra_period_is_not_a_seventh_kick_when_score_et_is_missing(self):
+        mid = self.match("cup", score=(0, 0), home_penalty_score=3, away_penalty_score=0)
+        shots = [("cup", 80, 104, 49, H, "h1", SAVED, "Penalty")]
+        shots.extend(("cup", 90+i, 120+i, 2, (A, H)[i%2], ("a1", "h2")[i%2],
+                      (SAVED, GOAL)[i%2], "Penalty") for i in range(6))
+        self.sync(shots=shots)
+        self.assertEqual(self.phases(mid), {80: "extra_time", **dict.fromkeys(range(90, 96), "penalties")})

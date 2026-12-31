@@ -181,7 +181,7 @@ test("PP-8 his club's calendar and his seasons with a national team take their p
   for (const path of more) assert.equal(playerPageMore(id, SEASON).exec(`https://api.test${path}`)?.[0], path);
   for (const path of [`${more[0]}&played=1`, more[0].replace("?", "?depth=full&"), more[1].replace(id, "p_aaaa21"), more[1].replace("?", "?depth=full&")]) assert.equal(playerPageMore(id, SEASON).test(path), false, path);
   const [club, before] = more, empty = { data: { fixtures: [], matches: [], appearances: [], teams: [], competitions: [] }, meta: { generation: "41", version: "9" }, pagination: { page: 1, pages: 1, limit: 100, total: 0 } };
-  const calendar = () => readCompactPages("club", { ...actorReadParams(MANIFEST, "club", { id: "t_bbbb01", season: SEASON }), detail: undefined, limit: 100 }, {});
+  const calendar = (manifest) => readCompactPages("club", { ...actorReadParams(manifest, "club", { id: "t_bbbb01", season: SEASON }), detail: undefined, limit: 100 }, {});
   const real = globalThis.fetch;
   for (const [parts, asked] of [[[club, before], []], [[before], [club]], [[], [club, before]]]) {
     const got = [];
@@ -191,11 +191,13 @@ test("PP-8 his club's calendar and his seasons with a national team take their p
       return Response.json(url.includes("/page?") ? whole(new Map([...held, ...parts.map((path) => [path, empty])])) : empty);
     };
     try {
-      expectPlayerPage(MANIFEST, id, SEASON);
+      // Each case has a fresh history cache, shared by every reader of this opening.
+      const manifest = { ...MANIFEST, publicationVersion: String(parts.length) };
+      expectPlayerPage(manifest, id, SEASON);
       // Asked before the answer is there: they wait for it.
-      await Promise.all([calendar(), loadPlayerHistory({ ...MANIFEST, publicationVersion: `${got.length}${parts.length}` }, id, { selectionOnly: true })]);
+      await Promise.all([calendar(manifest), loadPlayerHistory(manifest, id, { selectionOnly: true })]);
       assert.deepEqual(got.sort(), [playerPagePath(id, SEASON), ...asked].sort());
-      await calendar();
+      await calendar(manifest);
       assert.deepEqual(got.filter((url) => url === club).length, asked.includes(club) ? 2 : 1, "read again: the answer of now");
     } finally {
       globalThis.fetch = real;
@@ -281,7 +283,7 @@ async function beforeGoal(id, held) {
 for (const announced of [true, false]) {
   test(`PP-11 the HTML had his season, the next publication asks for it ${announced ? "after" : "before"} his blocks render`, async () => {
     const id = announced ? "p_aaaa32" : "p_aaaa33";
-    const { bootstrap } = await html((held) => whole(held), { id, now: Date.now() });
+    const { bootstrap } = await html((held) => whole(held), { id, season: SEASON, now: Date.now() });
     seedBootstrapResources(bootstrap);
     const key = (manifest) => actorReadKey("player", paramsFor(id, manifest));
     assert.ok(cachedResource(key(MANIFEST)));
@@ -313,7 +315,6 @@ test("PP-12 a pending group cannot supply a read once its publication has change
     return answer.promise;
   });
 });
-
 
 test("PP-13 his refreshed season index asks before the new profile renders", async () => {
   const id = "p_aaaa35", parts = playerPageParts(id, SEASON);

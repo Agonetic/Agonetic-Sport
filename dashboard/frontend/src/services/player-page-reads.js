@@ -3,6 +3,7 @@
  * (backend/api/src/routes/player-page.mjs). Each read of the page takes its part (reads-ahead.js), and is sent as before
  * when it has none: another season, a player with no kept page, data that has just moved.
  */
+import { compactGeneration } from "./compact-reads.js";
 import { expectPage } from "./match-page-reads.js";
 import { apiUrl } from "../data-url.js";
 
@@ -41,5 +42,6 @@ export function expectPlayerPage(manifest, id, season) {
       apiUrl(playerPagePath(id, season)),
       playerPageParts(id, season),
       playerPageMore(id, season),
+      compactGeneration(manifest) || manifest.retrievedAt || manifest,
     );
 }

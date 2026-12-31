@@ -290,6 +290,7 @@ async function readCompactOnce(kind, params, { signal, fetcher }) {
     apiUrl(compactReadPath(kind, params)),
     {
       signal,
+      pageGeneration: params.generation,
       headers: { Accept: "application/json" },
     },
     fetcher,

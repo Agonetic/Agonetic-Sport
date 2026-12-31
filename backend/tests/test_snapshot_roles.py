@@ -258,6 +258,30 @@ class CupPeriodsTest(RolesBase):
         self.assertEqual(self.columns("England", "Switzerland"), stored[0])
         self.assertEqual(self.public(before["etag"])[0]["conditional"], 304)
 
+    def test_a_replay_with_extra_time_only_keeps_the_known_ninety_minutes(self):
+        body = copy.deepcopy(EDITIONS["euro:2024"])
+        self.assertEqual(self.euro(body, 0), "ok")
+        before, scores = self.public()
+        stored = [self.columns(*teams) for teams in (("England", "Switzerland"), ("Portugal", "Slovenia"))]
+        for teams in [("England", "Switzerland"), ("Portugal", "Slovenia")]:
+            del self.match(body, *teams)["score"]["ft"]
+        for day in (2, 4):
+            self.assertEqual(self.euro(body, day), "ok")
+            self.assertEqual([self.columns(*teams) for teams in (("England", "Switzerland"), ("Portugal", "Slovenia"))], stored)
+            self.assertEqual(self.public()[1], scores)
+            self.assertEqual(self.public(before["etag"])[0]["conditional"], 304)
+
+    def test_a_changed_extra_time_result_cannot_erase_the_only_known_regulation_score(self):
+        body = copy.deepcopy(EDITIONS["euro:2024"])
+        self.assertEqual(self.euro(body, 0), "ok")
+        before, scores = self.public()
+        scope = self.match(body, "England", "Switzerland")["score"]
+        del scope["ft"]
+        scope["et"] = [2, 2]
+        self.assertEqual(self.euro(body, 2), "PERIODS_CONFLICT")
+        self.assertEqual(self.public()[1], scores)
+        self.assertEqual(self.public(before["etag"])[0]["conditional"], 304)
+
 
 class OpenMatchdayRolesTest(RolesBase):
     """35p–35s: a fixture moved, ambiguous moves, withdrawals with what holds them, a late match version."""

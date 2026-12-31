@@ -138,6 +138,39 @@ class StoreTest(unittest.TestCase):
         return {"id": key, "home_team": self.b, "away_team": self.a, "date": day, "status": "finished",
                 "score_home": score[0], "score_away": score[1], **fields}
 
+    def test_a_shootout_does_not_make_an_existing_extra_time_score_a_regulation_result(self):
+        fixture = self._opta_calendar()
+        x = self.db.execute
+        for n, at_90 in enumerate([(None, None), (0, None), (None, 0), (0, 0)]):
+            day, key = f"2026-03-{n+1:02d}", f"m_00103{n}"
+            mid = fixture(day, (1, 1), key=key)
+            x("""UPDATE core.matches SET home_score_et=1,away_score_et=1,home_score_90=%s,away_score_90=%s
+                 WHERE id=%s""", (*at_90, mid))
+            request = dict(self._away_first(key, day, (1, 1), score_penalty_home=4, score_penalty_away=3),
+                           home_team=self.a, away_team=self.b)
+            with self.subTest(known=at_90):
+                previous = None
+                for _ in range(2):
+                    self.assertEqual(self.store.save_matches(self.normalize("summary", request), self.edition), [mid])
+                    after = x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,away_score_et,
+                                      home_penalty_score,away_penalty_score,revision FROM core.matches WHERE id=%s""", (mid,)).fetchone()
+                    self.assertEqual(after[:-1], (1, 1, *at_90, 1, 1, 4, 3))
+                    if previous is not None:
+                        self.assertEqual(after, previous)
+                    previous = after
+
+    def test_a_larger_score_with_penalties_cannot_advance_an_already_extra_time_result_again(self):
+        fixture = self._opta_calendar()
+        mid = fixture("2026-03-19", (1, 1), key="m_001039")
+        x = self.db.execute
+        x("UPDATE core.matches SET home_score_et=1,away_score_et=1 WHERE id=%s", (mid,))
+        request = dict(self._away_first("m_001039", "2026-03-19", (2, 2), score_penalty_home=4, score_penalty_away=3),
+                       home_team=self.a, away_team=self.b)
+        self.store.save_matches(self.normalize("summary", request), self.edition)
+        self.assertEqual(x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,away_score_et,
+                                     home_penalty_score,away_penalty_score FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
+                         (1, 1, None, None, 1, 1, None, None))
+
     def test_new_reversed_calendar_key_cannot_take_the_first_leg_or_create_a_duplicate(self):
         fixture = self._opta_calendar()
         fixture("2026-01-03", (1, 2), reverse=True)

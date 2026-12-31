@@ -39,6 +39,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
 import { formatShortIsoDate } from "../i18n/formatters.js";
 import s from "./MatchTabs.module.css";
+import tip from "./HoverCard.module.css";
 import o from "./MatchPlayerOpen.module.css";
 
 // A surname's particle stays with it: « Théo Le Bris » → « Le Bris », « Kevin De Bruyne » → « De Bruyne ».
@@ -92,7 +93,7 @@ function BasisLine({ basis }) {
       ? ` · ${formatShortIsoDate(basis.from, locale)} – ${formatShortIsoDate(basis.to, locale)}`
       : "";
   return (
-    <p className={s.bubbleNote}>
+    <p className={tip.bubbleNote}>
       {td("match.probableBasis", { count: basis.lineups, span })}
     </p>
   );
@@ -179,12 +180,12 @@ function ProbableNotes({ p, basis }) {
   return (
     <>
       {starts != null && (
-        <p className={s.bubbleNote}>
+        <p className={tip.bubbleNote}>
           {td("match.startedTimes", { starts, total: basis.lineups })}
         </p>
       )}
       {p.replaces && (
-        <p className={`${s.bubbleNote} ${s.bubbleReplaces}`}>
+        <p className={`${tip.bubbleNote} ${s.bubbleReplaces}`}>
           <AbsenceGlyph kind={p.replaces.kind || "unknown"} />
           {td("match.replaces", { name: p.replaces.name })}
         </p>
@@ -196,7 +197,7 @@ function ProbableNotes({ p, basis }) {
 function ProbableLine({ p, basis }) {
   return (
     <>
-      <p className={s.bubbleHead}>{p.name}</p>
+      <p className={tip.bubbleHead}>{p.name}</p>
       <ProbableNotes p={p} basis={basis} />
     </>
   );
@@ -224,7 +225,7 @@ function PlayerLine({ p, row }) {
   ].filter(Boolean);
   return (
     <>
-      <p className={s.bubbleHead}>
+      <p className={tip.bubbleHead}>
         {p.name}
         {p.grade != null && (
           <span className={`${s.grade} ${gradeTone(p.grade)}`}>
@@ -232,9 +233,11 @@ function PlayerLine({ p, row }) {
           </span>
         )}
       </p>
-      <p className={s.bubbleNote}>{facts.join(" · ") || td("match.noStat")}</p>
+      <p className={tip.bubbleNote}>
+        {facts.join(" · ") || td("match.noStat")}
+      </p>
       {p.cards.map((c, i) => (
-        <p key={i} className={s.bubbleNote}>
+        <p key={i} className={tip.bubbleNote}>
           <i
             className={`${s.cardIcon} ${c.kind === "yellow" ? s.yellow : s.red}`}
           />{" "}
@@ -242,7 +245,7 @@ function PlayerLine({ p, row }) {
         </p>
       ))}
       {p.off && (
-        <p className={s.bubbleNote}>
+        <p className={tip.bubbleNote}>
           ▼ {td("match.subOffAt", { minute: p.off.minute })}
           {p.off.by?.name
             ? ` ${td("match.subOffBy", { name: p.off.by.name })}`
@@ -250,7 +253,7 @@ function PlayerLine({ p, row }) {
         </p>
       )}
       {p.on && (
-        <p className={s.bubbleNote}>
+        <p className={tip.bubbleNote}>
           ▲ {td("match.subOnAt", { minute: p.on.minute })}
           {p.on.for?.name
             ? ` ${td("match.subOnFor", { name: p.on.for.name })}`

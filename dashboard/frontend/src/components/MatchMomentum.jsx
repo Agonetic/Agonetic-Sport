@@ -11,7 +11,7 @@ import { momentumPanels } from "../services/match-momentum.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizePeriodLabel } from "../i18n/details-client.js";
 import s from "./MatchMomentum.module.css";
-import t from "./MatchTabs.module.css";
+import tip from "./HoverCard.module.css";
 
 const HOME = "var(--momentum-home)",
   AWAY = "var(--momentum-away)";
@@ -299,7 +299,7 @@ export default function MatchMomentum({ match, points, events, bare = false }) {
     bubble.show(
       event.currentTarget,
       <div data-momentum-card>
-        <p className={t.bubbleHead}>{point.label}</p>
+        <p className={tip.bubbleHead}>{point.label}</p>
         <p className={s.cardRow}>
           {point.value ? (
             <>

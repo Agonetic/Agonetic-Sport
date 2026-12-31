@@ -20,8 +20,14 @@ test("archive page: listing, competitions, summary, pagination", { skip }, async
   assert.deepEqual(data.matches[0], {
     key: "r:2015-16/en.1:2", competitionId: "2015-16/en.1", competition: "English Premier League 2015/16", country: "Angleterre",
     date: "2015-08-15", dateNote: false, round: "Matchday 2", team1: "Chelsea FC", team2: "Leicester City FC", score: [2, 2],
+    regulation: [1, 1], extra_time: [2, 2], penalties: [4, 3],
     notes: ["après prolongation", "tirs au but 4 – 3"], hasGoals: false, goalCount: 0,
   });
+  const filtered = (await get(archive + "&q=Chelsea&limit=1")).body.data.matches;
+  assert.deepEqual(filtered, [data.matches[0]]);
+  for (const regular of data.matches.slice(1)) {
+    for (const field of ["regulation", "extra_time", "penalties"]) assert.equal(field in regular, false);
+  }
   assert.deepEqual(data.matches[1].round, "");
   assert.deepEqual(pagination, { total: 4, pages: 1, page: 1, limit: 50, hasMore: false, version: meta.version });
   assert.match(meta.version, /^[a-f0-9]{64}$/);

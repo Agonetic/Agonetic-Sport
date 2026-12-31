@@ -36,6 +36,10 @@ export function archiveNotes(m) {
 }
 
 export function archiveListing(m) {
+  const extra = pair(m.home_score_et, m.away_score_et);
+  const regulation = pair(m.home_score_90, m.away_score_90);
+  const penalties = pair(m.home_penalty_score, m.away_penalty_score);
+  const playedExtra = m.status === "finished" && extra && extra[0] === m.home_score && extra[1] === m.away_score;
   return {
     key: m.key,
     competitionId: m.competition_id,
@@ -47,6 +51,9 @@ export function archiveListing(m) {
     team1: m.team1 || "",
     team2: m.team2 || "",
     score: [m.home_score ?? null, m.away_score ?? null],
+    ...(playedExtra && { extra_time: extra }),
+    ...(playedExtra && regulation && regulation.every((goals, i) => goals <= extra[i]) && { regulation }),
+    ...(m.status === "finished" && penalties && penalties[0] !== penalties[1] && { penalties }),
     notes: archiveNotes(m),
     hasGoals: m.goal_count > 0,
     goalCount: m.goal_count,
@@ -71,7 +78,7 @@ const metaSql = `SELECT
 function buildArchiveMeta(season, row) {
   const sources = Object.fromEntries((row.sources || []).map((s) => [s.source, { digest: s.revision, publishedAt: s.retrieved_at }]));
   return {
-    version: hash(["edition-artwork", season, String(row.version ?? 0), sources]),
+    version: hash(["edition-artwork-periods", season, String(row.version ?? 0), sources]),
     sourceDigests: Object.fromEntries(Object.entries(sources).map(([k, v]) => [k, v.digest])),
     sources,
   };

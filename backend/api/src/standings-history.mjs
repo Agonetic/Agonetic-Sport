@@ -9,7 +9,8 @@ const HOME_AWAY = new Set([
   "l_0ErfuF", "l_3kyHLd", "l_0ALvwF", "l_0jy5yE", "l_4QexZg", "l_4H43wr", "l_49KZaB", "l_0S1uaf", "l_1BFfna",
   "l_3wr44B", "l_0Lpz1f", "l_0aEfof", "l_1D8Xrl", "l_0uqFK8", "l_1XsMdH", "l_214sqK", "l_2Mh0jT",
 ]);
-const FOUR_LEGS = new Set(["l_1eJSA7", "l_2tFk9k", "l_4auCPk", "l_v0000324"]);
+const SLOVENIA = "l_v0000324";
+const FOUR_LEGS = new Set(["l_1eJSA7", "l_2tFk9k", "l_4auCPk", SLOVENIA]);
 const FIRST_LEAGUE = "l_1BFfna", MLS = "l_0eg6C9", USL = "l_3yVUAO";
 const ARMENIA = "l_v0000260", SEGUNDA = "l_3kyHLd";
 
@@ -76,16 +77,23 @@ function conferenceOrder(rows, games) {
 // RFEF, Segunda División, art. 17. Goals scored in the mini-league are not
 // a Spanish criterion. For two clubs compare the aggregate score directly.
 // https://rfef.es/sites/default/files/2026-06/1._CNL_Primera_y_Segunda_Division.pdf#page=10
+// NZS competition regulations, art. 50. Only apply final tiebreakers to
+// verified final results. Awarded scores count, cancelled matches do not.
 function directOrder(league, year, rows, matches) {
+  const awayGoals = (games, id) => games.reduce((n, m) => n + (m.away.id === id && settled(m) ? m.away.score : 0), 0);
   const direct = new Map();
   for (const points of new Set(rows.map((r) => r.points))) {
     const peers = new Map(rows.filter((r) => r.points === points).map((r) => [r.id, r]));
     if (peers.size < 2) continue;
     const games = matches.filter((m) => peers.has(m.home.id) && peers.has(m.away.id));
-    for (const row of ranked(games, peers)) direct.set(row.id, { ...row, size: peers.size });
+    for (const row of ranked(games, peers)) {
+      direct.set(row.id, { ...row, size: peers.size, away: league === SLOVENIA ? awayGoals(games, row.id) : 0 });
+    }
   }
   const tie = (a, b) => {
     const x = direct.get(a.id), y = direct.get(b.id);
+    if (league === SLOVENIA) return y.points - x.points || y.difference - x.difference || y.away - x.away ||
+      b.difference - a.difference || b.goalsFor - a.goalsFor || awayGoals(matches, b.id) - awayGoals(matches, a.id);
     if (league === SEGUNDA) return (x.size > 2 ? y.points - x.points : 0) || y.difference - x.difference ||
       b.difference - a.difference || b.goalsFor - a.goalsFor;
     return y.points - x.points || y.difference - x.difference || y.goalsFor - x.goalsFor ||
@@ -116,12 +124,14 @@ function decidedTable(league, table, games, meetings) {
   if (games.every(settled) && games.some(m => m.status === "awarded") &&
       fits(games.filter(m => m.status === "finished"))) {
     const stored = new Map(rows.map(r => [r.id, r]));
-    return { ...table, rows: ranked(games, clubs).map(r => ({ ...r, uefaId: stored.get(r.id).uefaId })) };
+    const adjusted = ranked(games, clubs).map(r => ({ ...r, uefaId: stored.get(r.id).uefaId }));
+    if (league !== SLOVENIA) return { ...table, rows: adjusted };
+    return { ...table, rows: directOrder(league, null, adjusted.map(r => ({ ...r, position: stored.get(r.id).position })), games) };
   }
   // In Slovenia the club which withdrew between the two halves kept its
   // played results. Require every remaining leg of just that club to be
   // cancelled and every other result to agree, including the awards.
-  if (league !== "l_v0000324" || games.some(m => m.status !== "canceled" && !settled(m))) return null;
+  if (league !== SLOVENIA || games.some(m => m.status !== "canceled" && !settled(m))) return null;
   const voids = games.filter(m => m.status === "canceled");
   if (voids.length !== meetings * (rows.length-1) / 2 || !fits(games)) return null;
   const withdrawn = rows.filter(r => voids.every(g => g.home.id === r.id || g.away.id === r.id));
@@ -131,7 +141,7 @@ function decidedTable(league, table, games, meetings) {
   if (!Number.isFinite(later) || games.some(m => settled(m) && (m.home.id === id || m.away.id === id) &&
       Date.parse(m.day) >= later)) return null;
   if (new Set(voids.map(g => g.home.id + "|" + g.away.id)).size !== voids.length) return null;
-  return { ...table, rows: positions(rows.filter(r => r.id !== id)) };
+  return { ...table, rows: directOrder(league, null, rows.filter(r => r.id !== id), games) };
 }
 
 /** Keep the original data and signal an incomplete edition when an exact regular
@@ -177,7 +187,7 @@ export async function historicalTable(league, season, table, fixtures, archiveTe
   const fields = [...playedFields, "goalsFor", "goalsAgainst"];
   if (strict) fields.push("points", "difference");
   if (!same(rows, ranked(phase, clubs), fields)) return incomplete;
-  if (strict) return { ...table, rows: directOrder(league, year, rows, phase) };
+  if (strict || league === SLOVENIA) return { ...table, rows: directOrder(league, year, rows, phase) };
   if (league === USL) {
     const ordered = conferenceOrder(rows, phase);
     return ordered ? { ...table, rows: positions(ordered) } : incomplete;

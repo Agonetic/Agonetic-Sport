@@ -118,3 +118,31 @@ test("neither a truncated nor a repeated group can supply the missing return leg
     await assert.rejects(standings({ ...sample, games }), e => e.status === 404);
   }
 });
+
+test("Slovenian final ties use away goals in the meetings before overall difference and away goals", async () => {
+  const y = new Date().getUTCFullYear()+1;
+  for (const direct of [true, false]) {
+    const games = [];
+    function pair(h, a, x, z) {
+      for (let i=0; i<2; ++i) games.push([y+"-07-"+String(games.length+1).padStart(2,"0"),h,a,x,z,"finished"]);
+    }
+    pair(0,1,0,0);
+    pair(1,0,Number(direct),Number(direct));
+    pair(0,2,1,0);
+    pair(2,0,0,direct ? 1 : 3);
+    pair(1,2,direct ? 2 : 3,0);
+    pair(2,1,0,direct ? 2 : 1);
+    const sample = {
+      league: "l_v0000324", season: y+"/"+(y+1), games,
+      clubs: [["t_v0000001","A"],["t_v0000002","B"],["t_v0000003","C"]],
+      original: [
+        [1,1,8,4,4,0,direct ? 10 : 8,direct ? 2 : 0,16],
+        [0,2,8,4,4,0,direct ? 6 : 8,direct ? 2 : 0,16],
+        [2,3,8,0,0,8,0,direct ? 12 : 16,0],
+      ],
+    };
+    const t = (await standings(sample, false)).tables[0];
+    assert.ok(!t.incomplete);
+    assert.deepEqual(t.rows.map(r => [r.name,r.position]), [["A",1],["B",2],["C",3]]);
+  }
+});

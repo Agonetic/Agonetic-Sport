@@ -520,7 +520,10 @@ what each store asks are `plugins/README.md`; the server behind them is `backend
   languages. An application whose store lists us sends to its page there (`listing`).
 - `/autoriser/connexion`, then `/autoriser` (`src/views/AuthorizePage.jsx`, `src/components/Authorize.jsx`): the login and
   consent pages of Neon Auth's OAuth server. Neon signs the request, checks the answer and gives the token; the site
-  holds none of it. Neither page is indexed, and their address goes to nobody (`no-referrer`).
+  holds none of it. Neither page is indexed, and their address goes to nobody (`no-referrer`). « Autoriser » first writes the
+  application in the account's own list (`POST /api/account/apps`), which is what opens the MCP server to it.
+- « Mon compte », Assistants (`src/components/account/AccountKeys.jsx`): the applications let in, each with
+  « Déconnecter » (`/api/account/apps/remove`), which ends its access at its next request.
 - `/.well-known/openai-apps-challenge`: the proof that the domain is ours, from `OPENAI_APPS_CHALLENGE`.
 
 | # | What can go wrong | Expected outcome |
@@ -528,9 +531,12 @@ what each store asks are `plugins/README.md`; the server behind them is `backend
 | R1 | The page is opened without a request, or with an old or unsigned one. | « Cette demande n'est plus valable ». Neon checks the signature again when the person answers. |
 | R2 | An application calls itself « Claude » and is not. | The page says the site the person goes back to, read from the request, and to accept only what they just started. |
 | R3 | Signing in, creating an account or Google lose the request on the way. | Kept in this tab (`vega.authorize`), read once. |
+| R4 | Neon gives a token to an application the account did not let in, or the account lets in one that Neon refused. | The account's list first, then Neon; what Neon refuses is taken back out, unless it was in already. |
+| R5 | An application taken out comes back without asking, because Neon remembers the agreement. | Erased there too; when Neon does not answer, erased the next time the settings are read. |
 | O2 | The application asks for a name or an e-mail. | It does not by default; one that does has each of them written on the page. |
 | O7 O8 | The person refuses. | The application is told, and reads nothing. |
 | O10 | The site's own session is sent to the MCP server. | Refused: a token is made for that server alone. |
+| O15 O16 | A person wants to know what reads with their account, and to end it. | Listed by name in « Mon compte »; disconnected, it reads nothing from its next request, and coming back asks for the agreement again. |
 | O12 | The plugin gives a free account what Plus opens. | Each read is judged at the account's plan of the moment, as on the site. |
 | P1 | A language lacks a text. | Checked for the 8. |
 | P4 | OpenAI's proof is served empty, or its setting shown elsewhere. | The value alone, as text; 404 without it. |

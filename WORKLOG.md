@@ -29,6 +29,32 @@
 - To put online: a whole Deploy, then the page. The other way round, the assistant refuses every question (`backend/assistant/DEPLOYMENT.md`, section 5).
 - Not seen yet: the real model with charts.
 
+# Agon, the server half: names linked, favourites known, questions to go on with (31 December 2026, `claude/assistant-outils`)
+
+- Question (owner): the assistant, now « Agon », knows the favourite clubs and players, proposes two or three questions after an answer, opens the page of what it names, and shows its reads as it goes. The page is on `claude/agent-ia-et-mcp` (PR 654); a Deploy runs from main alone.
+- Names: linked by the server from what the tools gave, the first time each is written; nothing when a name means two pages.
+- Reads: each one is announced, then closed with the names it found.
+- Favourites: the account hands over five clubs, three national teams and ten players at most with the question.
+- The 62 questions asked again one at a time: one false (a list cut among equals), four awkward, corrected in the tools and the rules. One reader waits 3.8 s (median).
+- Not seen yet: the real model with the favourites, the questions to go on with and the new rules.
+- To put online: a whole Deploy, with the plugins' part below. Seen on the private beta alone.
+
+# The plugins sign in with the account, the server half (31 December 2026, `claude/assistant-outils`)
+
+- Question (owner): official plugins for Claude, ChatGPT and Gemini, free with any account, that a person picks and signs in to. The pages and `plugins/` are on `claude/agent-ia-et-mcp` (PR 654).
+- The applications an account let in are a list of its own (migration 012, one new table). The list decides: a token of an application that is not on it opens nothing, since Neon keeps a refresh token good after its agreement is erased.
+- Five questions ready to pick, and the site's chart shown inside Claude and ChatGPT. It travels beside the figures, so the model reads no more than before. `src/mcp/chart-view.mjs` is written by `src/mcp/view/build.mjs`, which reads the site's pages of PR 654 and stays there.
+- The private beta stands behind Vercel's sign-in, which no application passes: there the server is reached at its function's own address, and the Deploy now accepts it.
+- To put online: a whole Deploy, everything still off for the public; then the beta's pages; then Neon's OAuth server, on the owner's word.
+
+# Fewer turns before an answer, and what 62 questions to the real model showed (31 December 2026, `claude/assistant-outils`)
+
+- Question (owner): are the assistant's figures right, with charts too, and can it answer sooner? The pages are on `claude/agent-ia-et-mcp` (PR 654); a Deploy runs from main alone.
+- Asked to the real model, before and after, as a free account: every answer read again against its own reads, no wrong score, date, total, player or club. 15 answers had a clumsy sentence or an invented link.
+- Sooner: the tools take « PSG », « Kylian Mbappé » or « España » themselves, where the model first had to look each name up. 2.0 turns with the model instead of 2.5, 11% cheaper.
+- Corrected: a list of matches or a ranking gives its competition's page; a change of Elo says since when; a ranking that falls back to last season says so; a player's club tells namesakes apart; « Manchester City » no longer gives the women's team; what the tools cannot read is no longer said to be missing from the site.
+- To put online: a whole Deploy. Seen on the private beta alone; the public site shows neither the assistant nor the MCP server.
+
 # The beta follows a push, not the clock (31 December 2026, `claude/beta-suit-main`)
 
 - Seen: `beta.yml` was to run every hour at :17. GitHub started none of its first four hours (14:17 to 17:17 UTC); only the runs asked by hand worked. GitHub's documentation says that a schedule can be late or dropped, and the other scheduled workflow of this repository, set at 08:00 UTC on 26 December, ran at 14:38.
@@ -516,3 +542,10 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - « S'il signe là » needed nothing more: its example takes 0.25 s since the short list kept on 29 December, 2.8 s before.
 - Left out: longer copies of a list (older figures, and the « rechargez la première page » error lasts as long as the copy), and rewriting the big groups' reads (less than half of their time).
 - To put online: a Deploy of the worker, which stops the live scores for some minutes. Not during matches.
+
+# The plugins sign in with the account (31 December 2026, `claude/connexion-plugins`)
+
+- « Mon compte » lists the applications the account let in, each with « Déconnecter ». The list decides: a token of an application that is not on it opens nothing, since Neon keeps a refresh token good after its agreement is erased.
+- Five questions ready to pick in Claude, « Prépare-moi le match de ce soir » first, and the site's chart shown inside Claude and ChatGPT. Their rules allow it. The chart travels beside the figures, so the model reads no more than before.
+- The private beta stands behind Vercel's sign-in, which no application passes: there the server is reached at its function's own address, and the Deploy now accepts it.
+- To put online: a Deploy (one empty table, everything still off for the public), then the beta's site, then Neon's OAuth server, which touches the live sign-in: hugo's agreement first.

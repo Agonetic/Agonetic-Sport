@@ -8,12 +8,14 @@ import { useAccount } from "../hooks/useAccount.js";
 import { translate } from "../i18n/engine.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { signInHref } from "../services/account-links.js";
-import { refreshSession } from "../services/account-state.js";
+import { accountApi, refreshSession } from "../services/account-state.js";
 import { authClient } from "../services/auth-client.js";
 import {
   ENTER_PATH,
   keepRequest,
   keptRequest,
+  letIn,
+  nameOf,
   requestOf,
 } from "../services/authorize.js";
 import DotLoader from "./DotLoader.jsx";
@@ -32,7 +34,7 @@ export default function Authorize({ copy, entering = false }) {
   const router = useRouter();
   const [request, setRequest] = useState(null);
   const [name, setName] = useState(null);
-  // "" | "expired" | "failed" | "busy" | "done"
+  // "" | "expired" | "failed" | "limit" | "busy" | "done"
   const [state, setState] = useState("");
   const isAsked = useRef(false);
 
@@ -58,7 +60,7 @@ export default function Authorize({ copy, entering = false }) {
           )
         : call((oauth2) =>
             oauth2.publicClient({ query: { client_id: request.clientId } }),
-          ).then((client) => setName(client?.client_name || copy.app));
+          ).then((client) => setName(nameOf(client?.client_name) || copy.app));
       asked.catch(() => setState("failed"));
     }
   }, [request, status, entering, router, copy]);
@@ -68,19 +70,22 @@ export default function Authorize({ copy, entering = false }) {
     // Another tab may have signed in as somebody else: nothing is agreed to for an account the page did not show.
     const { user: now } = await refreshSession({ force: true });
     if (now?.id !== user?.id) return setState(now ? "" : "failed");
+    const consent = () =>
+      call((oauth2) => oauth2.consent({ accept, oauth_query: request.query }));
     try {
-      await call((oauth2) =>
-        oauth2.consent({ accept, oauth_query: request.query }),
-      );
+      if (accept)
+        await letIn(request, name, { call: accountApi().call, consent });
+      else await consent();
       // An application of the device opens by itself, and this page stays behind it.
       setState("done");
-    } catch {
-      setState(requestOf(request.query) ? "failed" : "expired");
+    } catch (error) {
+      if (error?.code === "APPS_LIMIT") setState("limit");
+      else setState(requestOf(request.query) ? "failed" : "expired");
     }
   }
 
   const say = (key, values) => translate(copy, key, values, lang);
-  if (["expired", "failed", "done"].includes(state))
+  if (["expired", "failed", "limit", "done"].includes(state))
     return (
       <p className={s.end} role={state === "done" ? "status" : "alert"}>
         {copy[state]}

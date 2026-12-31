@@ -8,8 +8,8 @@ Add the plugin, then sign in with your Agonetic Sport account when your applicat
 
 Then ask, for example:
 
+- Get me ready for tonight's match
 - Who has scored the most in Ligue 1 this season?
-- When is Arsenal playing next, and how have both teams been doing?
 - Compare Ousmane Dembélé and Bukayo Saka this season
 
 You read what your account opens on the website. Projections are statistical estimates, not betting advice.
@@ -20,7 +20,7 @@ The plugin holds one skill, which tells the assistant which tool answers which q
 
 When the assistant uses a tool, the server receives what it looks for (a name, a competition, a date) and an access token that names your account. It never receives your conversation. It counts calls, to apply the limits of your account, and keeps none of the questions. Every tool is read-only.
 
-To stop, remove the plugin in your application.
+To stop, open "My account" on https://app.agonetic.com, then Assistants, and disconnect your application. It loses access right away. You can then remove the plugin in your application.
 
 - Help: https://app.agonetic.com/plugins or hello@agonetic.com
 - Privacy: https://app.agonetic.com/confidentialite

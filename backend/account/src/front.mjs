@@ -19,9 +19,11 @@
  *   GET    /account/conversations      its conversations with the assistant, the last one used first (section 19)
  *   POST   /account/conversations/open    { id } -> { id, title, updatedAt, turns }
  *   POST   /account/conversations/delete  { id }
- *   GET    /account/keys               the personal keys of the MCP server, never their text
+ *   GET    /account/keys               the personal keys of the MCP server, never their text, and the applications let in
  *   POST   /account/keys               { name } -> { key, ... }: its text, given this once
  *   POST   /account/keys/revoke        { id }
+ *   POST   /account/apps               { clientId, name, host } -> { isNew }: an application let in on /autoriser (section 20)
+ *   POST   /account/apps/remove        { clientId }: closed to it from its next request
  *   DELETE /account                    AWS rows, then the Neon user
  * Without a session, signed by their sender instead: POST /account/stripe (section 14), POST /account/auth-mail (section 15).
  */
@@ -37,6 +39,7 @@ import { createAuthMails } from "./auth-mails.mjs";
 import { isKeyName } from "./assistant-store.mjs";
 import { isConversationId } from "./conversation-store.mjs";
 import { createKey } from "./keys.mjs";
+import { isApp, isClientId } from "./apps.mjs";
 
 /** The largest body of a PUT, decoded. A Function URL takes 6 MB; 4 MiB in base64 is 5.6 MB. */
 export const MAX_BODY = 4 * 1024 * 1024;
@@ -57,10 +60,12 @@ const ROUTES = {
   "/account/conversations/delete": { POST: "deleteConversation" },
   "/account/keys": { GET: "listKeys", POST: "createKey" },
   "/account/keys/revoke": { POST: "revokeKey" },
+  "/account/apps": { POST: "allowApp" },
+  "/account/apps/remove": { POST: "removeApp" },
   "/account/export": { GET: "export" },
   "/account": { DELETE: "erase" },
 };
-const WITH_BODY = new Set(["putPreferences", "checkout", "openMatch", "createKey", "revokeKey", "openConversation", "deleteConversation"]);
+const WITH_BODY = new Set(["putPreferences", "checkout", "openMatch", "createKey", "revokeKey", "allowApp", "removeApp", "openConversation", "deleteConversation"]);
 /** Stripe's calls: no session, a signature on the body instead (stripe.mjs). */
 export const WEBHOOK = "/account/stripe";
 /** Neon Auth's calls: a code or a link to send (auth-mails.mjs). */
@@ -77,8 +82,10 @@ const isOnly = (key, isValid) => (value) => value !== null && typeof value === "
 const isNewKey = isOnly("name", isKeyName);
 const isKeyId = isOnly("id", (id) => typeof id === "string" && /^[a-f0-9]{12}$/.test(id));
 const isConversation = isOnly("id", isConversationId);
+const isNewApp = (value) => value !== null && typeof value === "object" && Object.keys(value).length === 3 && isApp(value);
+const isRemovedApp = isOnly("clientId", isClientId);
 /** The bodies that are a handful of names, by command: the preference document is checked apart (contract.mjs). */
-const SHAPES = { checkout: isOrder, portal: isChange, openMatch: isMatch, createKey: isNewKey, revokeKey: isKeyId, openConversation: isConversation, deleteConversation: isConversation };
+const SHAPES = { checkout: isOrder, portal: isChange, openMatch: isMatch, createKey: isNewKey, revokeKey: isKeyId, allowApp: isNewApp, removeApp: isRemovedApp, openConversation: isConversation, deleteConversation: isConversation };
 // A revision as If-Match gives it: digits, or an entity tag's quotes around them.
 const REVISION = /^("?)([1-9][0-9]{0,15})\1$/;
 const JSON_TYPE = /^application\/json\s*(;.*)?$/i;
@@ -110,6 +117,7 @@ const CODES = {
   PAYMENTS_FAILED: [502, true, "Le service de paiement n'a pas répondu. Réessayez."],
   LEVEL_REQUIRED: [403, false, "Offre insuffisante."],
   KEYS_LIMIT: [409, false, "Nombre maximal de clés atteint : supprimez-en une."],
+  APPS_LIMIT: [409, false, "Nombre maximal d'applications atteint : déconnectez-en une."],
   CONVERSATION_GONE: [404, false, "Conversation introuvable."],
   DELETION_UNAVAILABLE: [503, false, "La suppression du compte n'est pas encore disponible."],
   IDENTITY_DELETE_FAILED: [502, true, "Vos données Agonetic sont effacées ; la suppression de l'identifiant de connexion a échoué. Réessayez."],
@@ -242,6 +250,8 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
       return reply(201, { ...(await store.call("createMcpKey", { accountId, keyId, secretHash, name })), key: text });
     },
     revokeKey: async (accountId, { id }) => reply(200, await store.call("revokeMcpKey", { accountId, keyId: id })),
+    allowApp: async (accountId, app) => reply(200, await store.call("allowApp", { accountId, ...app })),
+    removeApp: async (accountId, { clientId }) => reply(200, await store.call("removeApp", { accountId, clientId })),
     async export(accountId) {
       const held = await store.call("export", { accountId });
       const body = {
@@ -392,7 +402,7 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
       if (error instanceof StoreUnavailable) return failure("STORE_UNAVAILABLE", cors);
       if (error instanceof StoreRefusal) {
         note.reason = Object.hasOwn(CODES, error.code) ? error.code : "STORE_REFUSED";
-        if (["ACCOUNT_ERASED", "SUBSCRIPTION_ACTIVE", "LEVEL_REQUIRED", "KEYS_LIMIT", "CONVERSATION_GONE"].includes(error.code)) return failure(error.code, cors);
+        if (["ACCOUNT_ERASED", "SUBSCRIPTION_ACTIVE", "LEVEL_REQUIRED", "KEYS_LIMIT", "APPS_LIMIT", "CONVERSATION_GONE"].includes(error.code)) return failure(error.code, cors);
         if (error.code === "WEEKLY_USED") return failure("WEEKLY_USED", cors, { extra: { until: error.details.until ?? null } });
         if (error.code === "STALE") return failure("STALE", cors, { extra: { revision: error.details.revision ?? null } });
         if (error.code.startsWith("CONTRACT_") && CODES[error.code]) return failure(error.code, cors, { message: error.message });

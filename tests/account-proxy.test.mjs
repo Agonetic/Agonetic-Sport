@@ -64,6 +64,8 @@ test("the account routes, exactly", () => {
     "conversations/delete": ["POST"],
     keys: ["GET", "POST"],
     "keys/revoke": ["POST"],
+    apps: ["POST"],
+    "apps/remove": ["POST"],
     "": ["DELETE"],
   });
 });

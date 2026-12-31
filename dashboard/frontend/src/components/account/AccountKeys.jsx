@@ -1,7 +1,7 @@
 "use client";
 // The MCP server in « Paramètres », Assistants, shown when it is on: how to add Agonetic Sport to Claude, ChatGPT or Gemini
-// (/plugins), then the personal keys of the account, for an application that cannot sign in, and a new one, which is
-// readable once. The store keeps a key's print alone (backend/account).
+// (/plugins), the applications the account let in (/autoriser), then its personal keys, for an application that cannot
+// sign in, and a new one, which is readable once. The store keeps a key's print alone (backend/account).
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { KEY_NAME_MAX } from "../../../../shared/assistant-plans.js";
@@ -9,6 +9,8 @@ import { PLUGINS } from "../../../../shared/plugins.js";
 import { useI18n } from "../../i18n/I18nProvider.jsx";
 import { useTools } from "../../i18n/tools.js";
 import { accountApi } from "../../services/account-state.js";
+import { authClient } from "../../services/auth-client.js";
+import { forgetOthers } from "../../services/authorize.js";
 import CopyButton from "../CopyButton.jsx";
 import { Skeleton } from "../UI.jsx";
 
@@ -47,7 +49,7 @@ export default function AccountKeys() {
   const [failed, setFailed] = useState("");
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState("");
-  // The key just made, whole; the id of the one about to be revoked.
+  // The key just made, whole; the id of the key or of the application about to lose its access.
   const [made, setMade] = useState(null);
   const [leaving, setLeaving] = useState(null);
 
@@ -56,6 +58,7 @@ export default function AccountKeys() {
       (answer) => {
         setHeld(answer);
         setFailed("");
+        return forgetOthers(authClient, answer.apps);
       },
       () => setFailed("read"),
     );
@@ -93,6 +96,36 @@ export default function AccountKeys() {
   const command =
     made &&
     `claude mcp add --transport http agonetic ${address} --header "Authorization: Bearer ${made.key}"`;
+  const usedOn = ({ lastUsedOn }) =>
+    lastUsedOn
+      ? tl("mcp.used", { date: formatDate(lastUsedOn) })
+      : tl("mcp.unused");
+  /** What reads with the account, and the button that ends it, pressed twice. */
+  const access = ({ id, title, note, sure, action, close }) => (
+    <Line key={id} title={title} note={leaving === id ? sure : note}>
+      {leaving === id && (
+        <button
+          type="button"
+          className="account-btn-ghost"
+          onClick={() => setLeaving(null)}
+        >
+          {t("account.cancel")}
+        </button>
+      )}
+      <button
+        type="button"
+        className={leaving === id ? "account-btn-danger-outline" : QUIET}
+        disabled={busy}
+        onClick={() =>
+          leaving === id
+            ? run(() => close().then(() => setLeaving(null)))
+            : setLeaving(id)
+        }
+      >
+        {action}
+      </button>
+    </Line>
+  );
   return (
     <>
       <Line title={tl("mcp.title")} note={NAMES}>
@@ -100,6 +133,17 @@ export default function AccountKeys() {
           {tl("mcp.add")}
         </Link>
       </Line>
+      {(held.apps ?? []).map((app) =>
+        access({
+          id: app.clientId,
+          title: app.name,
+          note: [app.host, usedOn(app)].filter(Boolean).join(" · "),
+          sure: tl("mcp.leaves"),
+          action: tl("mcp.disconnect"),
+          close: () =>
+            call("POST", "/apps/remove", { body: { clientId: app.clientId } }),
+        }),
+      )}
       <Line title={tl("mcp.address")} code={address}>
         <Copy text={address} tl={tl} />
       </Line>
@@ -116,48 +160,19 @@ export default function AccountKeys() {
           </button>
         </div>
       )}
-      {held.keys.map((key) => (
-        <Line
-          key={key.id}
-          title={key.name}
-          note={
-            leaving === key.id
-              ? tl("mcp.sure")
-              : key.lastUsedOn
-                ? tl("mcp.used", { date: formatDate(key.lastUsedOn) })
-                : tl("mcp.unused")
-          }
-        >
-          {leaving === key.id && (
-            <button
-              type="button"
-              className="account-btn-ghost"
-              onClick={() => setLeaving(null)}
-            >
-              {t("account.cancel")}
-            </button>
-          )}
-          <button
-            type="button"
-            className={
-              leaving === key.id ? "account-btn-danger-outline" : QUIET
-            }
-            disabled={busy}
-            onClick={() => {
-              if (leaving !== key.id) return setLeaving(key.id);
-              return run(async () => {
-                await call("POST", "/keys/revoke", {
-                  body: { id: key.id },
-                });
-                setLeaving(null);
-                if (made?.id === key.id) setMade(null);
-              });
-            }}
-          >
-            {tl("mcp.revoke")}
-          </button>
-        </Line>
-      ))}
+      {held.keys.map((key) =>
+        access({
+          id: key.id,
+          title: key.name,
+          note: usedOn(key),
+          sure: tl("mcp.sure"),
+          action: tl("mcp.revoke"),
+          async close() {
+            await call("POST", "/keys/revoke", { body: { id: key.id } });
+            if (made?.id === key.id) setMade(null);
+          },
+        }),
+      )}
       {held.keys.length < held.max ? (
         <form
           className="settings-row settings-new"

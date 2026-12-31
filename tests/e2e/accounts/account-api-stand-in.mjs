@@ -46,6 +46,7 @@ export async function startAccountApiStandIn({
   dsn = process.env.ACCOUNT_DSN || "postgresql://vega_test:local-only@127.0.0.1:5432/vega_site_account_e2e",
   authUrl,
   jwksUrl,
+  siteOrigin = "http://127.0.0.1:3100",
   deleteUser,
   billing = null,
 } = {}) {
@@ -67,7 +68,7 @@ export async function startAccountApiStandIn({
           return response.json();
         },
       }),
-      origins: ["http://127.0.0.1:3100"],
+      origins: [siteOrigin],
       keyring: createKeyring({ current: "p1", keys: { p1: Buffer.alloc(32, 7) } }),
       store: client,
       neon,

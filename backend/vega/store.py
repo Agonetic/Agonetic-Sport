@@ -2218,6 +2218,10 @@ class Store:
                                 if governed or not _pitch_restart(row, current, incoming_day):
                                     ids_out[orig_idx] = mid
                                     continue
+                                if incoming_status == "not_started":
+                                    # A later kickoff withdraws the whole played result,
+                                    # even when the new schedule omits its score fields.
+                                    row.update(dict.fromkeys(SCORE_FIELDS[:4]))
                             elif incoming_status in (None, "finished"):
                                 _keep_pitch_periods(row, current[8:])
                             elif any(value is not None for value in current[12:]):

@@ -1,3 +1,13 @@
+# Agon prepares a match: a page to share (31 December 2026, `claude/dossiers-match`)
+
+- Question (owner): five ideas to make Agon do more, « lance les 5 points ». This is the second: « Prépare-moi Brest – Marseille » gives a real page to share, with the form, the absent, the key players, the shots on the pitch and the forecast.
+- `/dossiers/<id>`: an address drawn at random, open to whoever has it, kept out of search engines. Its figures and texts never change; who is absent and the final score are read at each visit.
+- It holds only what everybody can read on the site, whatever the plan of whoever asked. Having one written stays with Plus and Pro.
+- The figures come from the site's own reads. The model writes a title, a lead and one short text a part, and each figure of a text is checked against the data before anyone sees it. Who is absent never goes to the model.
+- Three paid to the real model: $0.045 to $0.050 each, 15 to 20 s. Corrected from that reading: a cup played elsewhere said to be « on this ground », a figure without its club, a whole dossier written again for one text.
+- Not seen yet: the real model since those corrections.
+- To put online: a whole Deploy (account migration 013), then the page on the beta.
+
 # The plugin's first real try: Claude drew its own chart (31 December 2026, `claude/graphique-annonce`)
 
 - Question (owner): the plugin is connected in Claude on the beta, check it. Sign-in and five calls went through, no error. « Montre-moi les meilleurs buteurs de Ligue 1 en graphique » gave the right figures in a chart drawn by Claude, not ours.

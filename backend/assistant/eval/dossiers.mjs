@@ -3,6 +3,7 @@
  *
  *   VEGA_ANTHROPIC_API_KEY=… VEGA_READ_ORIGIN=… node backend/assistant/eval/dossiers.mjs                 what it would cost
  *   … node backend/assistant/eval/dossiers.mjs --yes --out file.json "Prépare-moi Brest – Marseille" …   paid
+ *   … --most 0.15                                                                                        dollars: no question starts that could pass it
  *
  * One question after the other, in French (--lang en for another). Nothing is kept: the store is this process's memory,
  * and no quota is counted. Each dossier goes whole into the file, as the page would receive it.
@@ -19,15 +20,17 @@ import { DOSSIERS_WRITTEN } from "../src/dossier/tool.mjs";
 import { AGENT_TOOLS, runTool } from "../src/tools/index.mjs";
 import { createCatalogue } from "../src/tools/scope.mjs";
 
-/** Dollars, a guess until a series has been paid. */
-const GUESS = 0.04;
+/** Dollars a dossier: three paid on 31 December 2026, 0.045 to 0.050. */
+const PRICE = 0.05;
 const PARTS = ["forecast", "form", "shots", "players"];
 const tokensOf = (usage) => ({ input: usage.input_tokens ?? 0, written: usage.cache_creation_input_tokens ?? 0, cached: usage.cache_read_input_tokens ?? 0, output: usage.output_tokens ?? 0 });
 const dollarsOf = (usage) => costOf(usage, DEFAULT_MODEL) / 1e6;
 
-const { values: options, positionals } = parseArgs({ allowPositionals: true, options: { yes: { type: "boolean" }, out: { type: "string" }, lang: { type: "string", default: "fr" } } });
+const { values: options, positionals } = parseArgs({ allowPositionals: true, options: { yes: { type: "boolean" }, out: { type: "string" }, lang: { type: "string", default: "fr" }, most: { type: "string", default: "0.5" } } });
+const most = Number(options.most);
+if (!(most > 0)) throw new Error("--most takes dollars, as in --most 0.15");
 const questions = positionals.length ? positionals : ["Prépare-moi Brest – Marseille"];
-console.log(`${questions.length} dossier(s), about $${(GUESS * questions.length).toFixed(2)}`);
+console.log(`${questions.length} dossier(s), about $${(PRICE * questions.length).toFixed(2)}, $${most} at most`);
 
 /** One question from its words to its answer, with a store that keeps what it is given and finds nothing. */
 async function ask(question, { client, api, catalogue, today, lang }) {
@@ -35,14 +38,26 @@ async function ask(question, { client, api, catalogue, today, lang }) {
   const names = createNames();
   const read = api.reader({ accountId: "eval", level: 1, onBody: names.hear });
   const kept = [],
-    writing = [];
+    writing = [],
+    refused = [];
+  // What the reading refused is only in the second call to the model (src/dossier/write.mjs).
+  const listening = {
+    beta: {
+      messages: {
+        stream(body, more) {
+          if (body.messages.length > 1) refused.push(body.messages.at(-1).content);
+          return client.beta.messages.stream(body, more);
+        },
+      },
+    },
+  };
   const store = {
     async call(command, fields) {
       if (command === "keepDossier") kept.push(fields);
       return { id: null, content: null };
     },
   };
-  const writer = { client, model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, store, lang, signal: null, left: DOSSIERS_WRITTEN };
+  const writer = { client: listening, model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, store, lang, signal: null, left: DOSSIERS_WRITTEN };
   const context = { read, catalogue, today, redistributes: false, writer };
   let answer = "";
   const outcome = await answerQuestion({
@@ -72,6 +87,7 @@ async function ask(question, { client, api, catalogue, today, lang }) {
     seconds: (Date.now() - started) / 1000,
     dollars: dollarsOf(outcome.usage),
     writing: writing.map((usage) => ({ ...usage, dollars: dollarsOf(usage) })),
+    refused,
     missing: dossier && PARTS.filter((part) => !dossier.content.words[part]),
     answer,
     dossier,
@@ -87,8 +103,14 @@ if (options.yes) {
     lang: options.lang,
   };
   const done = [];
+  let paid = 0;
   for (const question of questions) {
+    if (paid + PRICE > most) {
+      console.log(`stopped at $${paid.toFixed(3)}: the next one could pass $${most}`);
+      break;
+    }
     const { answer, dossier, ...line } = await ask(question, tools);
+    paid += line.dollars;
     console.log(JSON.stringify(line));
     done.push({ ...line, answer, dossier });
   }

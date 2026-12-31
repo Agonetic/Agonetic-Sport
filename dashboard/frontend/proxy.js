@@ -13,7 +13,7 @@ import {
   decodeHomeState,
 } from "./src/services/home-bootstrap-preferences.js";
 import { MCP_PATHS, mcpOn } from "./src/services/account-switch.js";
-import { conversationAt } from "./src/services/assistant-path.js";
+import { conversationAt, dossierAt } from "./src/services/assistant-path.js";
 import {
   playerMatchesQuery,
   playerMatchesSegment,
@@ -104,6 +104,7 @@ function resolveInternalTarget(
   { lang, country, homeCookie, isRsc = false },
 ) {
   if (conversationAt(cleanPath)) return `${INTERNAL_PREFIX}/${lang}/agon/e`;
+  if (dossierAt(cleanPath)) return `${INTERNAL_PREFIX}/${lang}${cleanPath}`;
   if (!PUBLIC_ROUTES.has(cleanPath)) {
     return `${INTERNAL_PREFIX}/${lang}/not-found-page`;
   }

@@ -54,6 +54,7 @@ const COPY = {
       prevision_match: "Pronostic du match",
       prevision_saison: "Projection de la saison",
       ballon_or: "Course au Ballon d’Or",
+      dossier_match: "Dossier du match",
     },
     chart: {
       minutes: "{count} minutes au moins",
@@ -143,6 +144,7 @@ const COPY = {
       prevision_match: "Match forecast",
       prevision_saison: "Season projection",
       ballon_or: "Ballon d’Or race",
+      dossier_match: "Match dossier",
     },
     chart: {
       minutes: "At least {count} minutes",
@@ -232,6 +234,7 @@ const COPY = {
       prevision_match: "Pronóstico del partido",
       prevision_saison: "Proyección de la temporada",
       ballon_or: "Carrera por el Balón de Oro",
+      dossier_match: "Dosier del partido",
     },
     chart: {
       minutes: "Al menos {count} minutos",
@@ -321,6 +324,7 @@ const COPY = {
       prevision_match: "Spielprognose",
       prevision_saison: "Saisonprognose",
       ballon_or: "Rennen um den Ballon d’Or",
+      dossier_match: "Dossier zum Spiel",
     },
     chart: {
       minutes: "Mindestens {count} Minuten",
@@ -411,6 +415,7 @@ const COPY = {
       prevision_match: "Pronostico della partita",
       prevision_saison: "Proiezione della stagione",
       ballon_or: "Corsa al Pallone d’Oro",
+      dossier_match: "Dossier della partita",
     },
     chart: {
       minutes: "Almeno {count} minuti",
@@ -500,6 +505,7 @@ const COPY = {
       prevision_match: "Wedstrijdprognose",
       prevision_saison: "Seizoensprognose",
       ballon_or: "Strijd om de Ballon d’Or",
+      dossier_match: "Wedstrijddossier",
     },
     chart: {
       minutes: "Minstens {count} minuten",
@@ -589,6 +595,7 @@ const COPY = {
       prevision_match: "Prognóstico da partida",
       prevision_saison: "Projeção da temporada",
       ballon_or: "Corrida pela Bola de Ouro",
+      dossier_match: "Dossiê do jogo",
     },
     chart: {
       minutes: "Pelo menos {count} minutos",
@@ -678,6 +685,7 @@ const COPY = {
       prevision_match: "Прогноз матча",
       prevision_saison: "Прогноз сезона",
       ballon_or: "Гонка за «Золотой мяч»",
+      dossier_match: "Досье матча",
     },
     chart: {
       minutes: "Не менее {count} мин",

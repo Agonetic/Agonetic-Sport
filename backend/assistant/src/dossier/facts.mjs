@@ -202,8 +202,8 @@ function toldOf(content) {
     domicile: side("home"),
     exterieur: side("away"),
     confrontations: meetings && {
-      matchs: meetings.played, victoires_domicile: meetings.home, nuls: meetings.draws, victoires_exterieur: meetings.away,
-      dernieres: meetings.last.map((m) => ({ date: m.date, rencontre: `${clubLabel(m.homeName)} ${m.home}-${m.away} ${clubLabel(m.awayName)}` })),
+      matchs: meetings.played, victoires: { [clubLabel(match.home.name)]: meetings.home, [clubLabel(match.away.name)]: meetings.away }, nuls: meetings.draws,
+      dernieres: meetings.last.map((m) => clean({ date: m.date, competition: m.competition, rencontre: `${clubLabel(m.homeName)} ${m.home}-${m.away} ${clubLabel(m.awayName)}` })),
     },
   });
 }

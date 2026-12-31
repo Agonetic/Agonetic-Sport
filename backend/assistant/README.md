@@ -72,6 +72,10 @@ The codes of `error`: `ASSISTANT_BUSY`, `ASSISTANT_TIMEOUT`, `ASSISTANT_NO_ANSWE
 `content` is what the site's page `/dossiers/<id>` draws (`src/dossier/facts.mjs`) with its `words`. It never changes. The tool
 `dossier_match` writes it when a reader asks Agon to prepare a match, and the answer holds its link.
 
+Three asked to the real model on 31 December 2026: $0.045 to $0.050 each, 15 to 20 s, about five questions' worth. A week holds
+four of them in Plus and fourteen in Pro, if nothing else is asked. Two of the three had been written twice whole; since then,
+only the texts refused are (`eval/dossiers.mjs` measures it, and names what was refused).
+
 ## On this computer
 
 `node src/agent/local.mjs --fake` answers the same request on `http://127.0.0.1:8791/assistant/ask`, with the real tools on

@@ -216,9 +216,10 @@ Tests: `test/dossier.test.mjs`, `test/assistant-handler.test.mjs`. What it costs
 | D4 | The match has begun; the clubs have no season here; the forecast or the table is missing. | Refused in words; a missing half leaves its part out. |
 | D5 | The model makes up a figure, computes one, or gives a club the other's; it writes a link, Markdown, an emoji. | Each text is read before anyone sees it: a figure is in the data, and in a sentence that names one club, that club's or the match's. Figures in letters are not seen: the instructions refuse them. |
 | D6 | What the reader typed ends up on a page others open. | The writing call has the instructions and the figures, nothing of the question. |
-| D7 | One text does not pass. | Sent back once with the reason; still wrong, its part keeps its drawing and has no text. |
+| D7 | One text does not pass. | That text alone is written again, once, with the reason; still wrong, its part keeps its drawing and has no text. |
 | D8 | The model refuses, is cut, or gives no valid title; the API is down. | No dossier, and Agon says so. What was spent counts. |
 | D9 | The same match is paid for each reader who asks; a dossier with yesterday's figures. | The same figures, language, model and instructions within a day: read, for nothing. Another figure: a new one, and the old link stays as it was. |
 | D10 | « Prépare-moi toute la journée » empties a week. | One new dossier a question. |
 | D11 | Another application has dossiers written at our expense. | The MCP server does not have the tool. |
 | D12 | The public read says who asked, tells one identifier from another, or takes the copies the questions need. | Match, language, day and content alone; `404` for any other address. The site keeps each one for a day, since none ever changes. |
+| D13 | A cup won on neutral ground becomes a win « on this ground »; a figure is said without its club. | Each meeting is given with its competition, the instructions say that its ground is unknown, and that a sentence names whose its figures are. |

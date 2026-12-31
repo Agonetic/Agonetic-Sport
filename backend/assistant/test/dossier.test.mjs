@@ -28,6 +28,8 @@ test("D1: the figures of a match, for the page and for the model, are the same",
   assert.deepEqual([home.shots.against.perMatch, home.shots.against.goals, home.shots.inBox], [2, 5, 75]);
   assert.deepEqual(content.meetings, { played: 1, home: 1, draws: 0, away: 0, last: [{ match: "m_met001", date: "2026-02-20", competition: "Ligue 1", homeId: "t_homeA1", homeName: "Stade Brestois 29", awayName: "Olympique de Marseille", home: 2, away: 0 }] });
   assert.deepEqual([told.domicile.nom, told.exterieur.nom], ["Brest", "Marseille"]);
+  // A cup played on neutral ground is said by its name: nothing tells where a meeting was played.
+  assert.deepEqual(told.confrontations, { matchs: 1, victoires: { Brest: 1, Marseille: 0 }, nuls: 0, dernieres: [{ date: "2026-02-20", competition: "Ligue 1", rencontre: "Brest 2-0 Marseille" }] });
   assert.deepEqual([told.domicile.tirs.tirs_par_match, told.domicile.forme.points, told.exterieur.forme.xg_total_de_ces_matchs], [4, 18, 13.2]);
 });
 
@@ -107,13 +109,15 @@ test("D6: the words are written from the figures alone, under a schema, in the l
 
 test("D7: a wrong figure is sent back once with its reason; still there, its part alone is left out", async () => {
   const wrong = { ...GOOD, tirs: PART("Brest tire", "Brest tire 57 fois.") };
-  const mended = await write([said(wrong), said(GOOD)]);
-  assert.equal(mended.words.shots.text, GOOD.tirs.texte);
+  const mended = await write([said(wrong), said({ tirs: GOOD.tirs })]);
+  assert.deepEqual([mended.words.shots.text, mended.words.title, mended.words.players.text], [GOOD.tirs.texte, GOOD.titre, GOOD.joueurs.texte]);
+  // Only what was refused is written again: a whole dossier twice is half its price.
+  assert.deepEqual(mended.requests[1].output_config.format.schema.required, ["tirs"]);
   assert.deepEqual(mended.spent, [120, 120]);
   const [, , back] = mended.requests[1].messages;
   assert.match(back.content, /tirs\.texte : 57 n'est pas dans les données/);
   assert.equal(mended.requests[1].messages[1].content[0].type, "thinking"); // Sent back whole.
-  const kept = await write([said(wrong), said(wrong)]);
+  const kept = await write([said(wrong), said({ tirs: wrong.tirs })]);
   assert.ok(!("shots" in kept.words) && kept.words.players);
   assert.equal(kept.requests.length, 2);
 });
@@ -123,7 +127,7 @@ test("D8: refused, cut, broken or without a title: no dossier, and what it cost 
     [[said("", { stop_reason: "refusal" })], 1],
     [[said("{", { stop_reason: "max_tokens" }), said("{", { stop_reason: "max_tokens" })], 2],
     [[said(GOOD, { stop_reason: "schema_enforcement_failed" }), said("pas du JSON")], 2],
-    [[said({ ...GOOD, titre: "Brest vaut 57" }), said({ ...GOOD, titre: "" })], 2],
+    [[said({ ...GOOD, titre: "Brest vaut 57" }), said({ titre: "" })], 2],
   ];
   for (const [turns, calls] of cases) {
     const { words, spent } = await write(turns);

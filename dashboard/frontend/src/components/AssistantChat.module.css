@@ -195,6 +195,35 @@
 .answer a:hover {
   text-decoration-color: currentColor;
 }
+/* The page Agon has just written: a fill as the field's, its name as a title. */
+.answer [data-dossier] a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 20px;
+  border-radius: 14px;
+  background: var(--veil, color-mix(in srgb, var(--ink) 6%, transparent));
+  font-family: var(--account-serif);
+  font-size: 22px;
+  font-weight: 560;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  text-decoration: none;
+}
+.answer [data-dossier] a:hover {
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+.answer [data-dossier] svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .answer :is(ul, ol) {
   padding-left: 1.3em;
 }

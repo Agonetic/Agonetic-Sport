@@ -2,6 +2,7 @@
 // An answer of the assistant, drawn from its blocks (services/assistant-text.js): never HTML of the model's.
 import { memo } from "react";
 import Link from "next/link";
+import { dossierAt } from "../services/assistant-path.js";
 import { blocksOf, inline } from "../services/assistant-text.js";
 
 function Pieces({ text }) {
@@ -62,6 +63,19 @@ function Block({ block }) {
       </div>
     );
   }
+  // A match dossier's link, alone on its line: the way to a page Agon has just written, not a word among others.
+  const [link, ...others] = inline(block.text);
+  if (link?.href && !others.length && dossierAt(link.href))
+    return (
+      <p data-dossier="">
+        <Link prefetch={false} href={link.href}>
+          {link.text}
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M4 10h11.5M10.8 5l4.9 5-4.9 5" />
+          </svg>
+        </Link>
+      </p>
+    );
   return (
     <p>
       <Pieces text={block.text} />

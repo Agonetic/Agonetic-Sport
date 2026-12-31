@@ -2,8 +2,8 @@
  * The words of a dossier: one call to the model, on instructions that never change and on figures alone. Nothing the
  * reader typed goes in, so that a page others will open says only what the figures say, and so that it serves whoever
  * asks for the same match. What comes back is read before anyone sees it (`faultsOf`): a figure that is not among
- * those given, or is another club's, sends the text back once; still there, its part is left out and the page keeps
- * its drawing. Failure modes: FAILURE_MODES.md, section 10.
+ * those given, or is another club's, has that text alone written again, once; still there, its part is left out and
+ * the page keeps its drawing. Failure modes: FAILURE_MODES.md, section 10.
  */
 import Anthropic from "@anthropic-ai/sdk";
 
@@ -33,6 +33,8 @@ export const RULES = `Tu es Agon, l'analyste d'Agonetic Sport, un site d'analyse
 # Les chiffres
 - Chaque chiffre vient des données, recopié tel quel, en chiffres et non en lettres. Ne calcule rien : ni écart, ni somme, ni moyenne, ni « deux fois plus ». Deux ou trois chiffres par texte suffisent.
 - Un chiffre se dit avec son échantillon quand il est court : « sur ses 5 derniers matchs ».
+- Une phrase nomme l'équipe à qui est chacun de ses chiffres : jamais « le premier reçoit le dernier, à 1 point ». Une phrase qui ne nomme qu'une équipe ne porte que les chiffres de celle-ci.
+- Une confrontation passée se dit avec sa compétition quand ce n'est pas celle du match à venir. Les données ne disent pas dans quel stade elle s'est jouée : ne le dis pas.
 - N'écris rien que les données ne disent pas. Ta mémoire du football est périmée : pas d'entraîneur, de blessé, de transfert, d'enjeu ni d'ambiance. Ne dis pas qui est absent, ni qui jouera à coup sûr.
 - « xg » : la qualité des occasions, en buts attendus. Écris « xG », et dis « buts attendus » la première fois. « place_selon_les_occasions » : la place que l'équipe aurait si ses résultats suivaient ses occasions. « note Agonetic » : la note du site, sur 100, où 50 est un match ordinaire.
 - Les chances sont les estimations du modèle d'Agonetic, sans certitude. Pas de conseil de pari, ni de favori à jouer, ni de cote.
@@ -43,8 +45,9 @@ export const RULES = `Tu es Agon, l'analyste d'Agonetic Sport, un site d'analyse
 - Tout est écrit dans la langue demandée, avec ses usages pour les nombres.`;
 
 const PART = { type: "object", additionalProperties: false, required: ["titre", "texte"], properties: { titre: { type: "string" }, texte: { type: "string" } } };
-function schemaOf(parts) {
-  const properties = { titre: { type: "string" }, chapeau: { type: "string" }, ...Object.fromEntries(parts.map((name) => [name, PART])) };
+/** The schema of the texts `names`: "titre", "chapeau" or a part. */
+function schemaOf(names) {
+  const properties = Object.fromEntries(names.map((name) => [name, name in PARTS ? PART : { type: "string" }]));
   return { type: "object", additionalProperties: false, required: Object.keys(properties), properties };
 }
 
@@ -106,10 +109,12 @@ export class NotWritten extends Error {}
 export async function wordsOf(told, { client, model, effort, lang, spend = () => {}, signal = null }) {
   const parts = Object.keys(PARTS).filter((name) => PARTS[name][1](told));
   const messages = [{ role: "user", content: `Langue : ${languageOf(lang)}.\nDonnées du match :\n${JSON.stringify(told)}` }];
-  let best = null;
+  let texts = null,
+    asked = ["titre", "chapeau", ...parts],
+    reading = null;
   for (let turn = 0; turn < 2; turn += 1) {
     const stream = client.beta.messages.stream(
-      { model, max_tokens: MAX_TOKENS, system: RULES, output_config: { effort, format: { type: "json_schema", schema: schemaOf(parts) } }, messages },
+      { model, max_tokens: MAX_TOKENS, system: RULES, output_config: { effort, format: { type: "json_schema", schema: schemaOf(asked) } }, messages },
       { signal },
     );
     let message;
@@ -130,15 +135,17 @@ export async function wordsOf(told, { client, model, effort, lang, spend = () =>
     }
     const said = parsed(message.content.findLast((block) => block.type === "text")?.text);
     if (!said) continue;
-    const reading = readingOf(said, parts, told);
-    if (!best || reading.faults.size < best.faults.size) best = reading;
+    texts = { ...texts, ...said };
+    reading = readingOf(texts, parts, told);
     if (!reading.faults.size) break;
+    // Only what was refused is written again: the rest is good, and a whole dossier twice is half its price.
+    asked = [...new Set([...reading.faults.keys()].map((name) => name.split(".")[0]))];
     const list = [...reading.faults].map(([name, faults]) => `- ${name} : ${faults.join(" ; ")}`).join("\n");
-    messages.push({ role: "assistant", content: message.content }, { role: "user", content: `Des textes ne passent pas la relecture :\n${list}\nRends le dossier entier, ces textes corrigés et les autres inchangés.` });
+    messages.push({ role: "assistant", content: message.content }, { role: "user", content: `Des textes ne passent pas la relecture :\n${list}\nRéécris seulement : ${asked.join(", ")}. Le reste est gardé tel quel.` });
   }
   // Without its title a dossier has no story to tell; a missing part only leaves its drawing alone.
-  if (!best?.words.title) throw new NotWritten(best ? "title" : "model");
-  return best.words;
+  if (!reading?.words.title) throw new NotWritten(reading ? "title" : "model");
+  return reading.words;
 }
 
 function parsed(text) {

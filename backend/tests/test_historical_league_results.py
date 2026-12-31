@@ -170,6 +170,36 @@ class LeagueSheets(unittest.TestCase):
         self.assertEqual(self.command("--at-most", "5")["updated"], 0)
         self.assertEqual(self.state(), before)
 
+    def test_another_key_repeating_the_former_day_does_not_create_a_second_match(self):
+        self.x("UPDATE core.matches SET match_date=match_date+3 WHERE id=%s", (self.regular,))
+        sheet = self.review["sheets"][2]
+        sheet["previous"][0] = f"{self.year}-09-04"
+        sheet["report"] = "https://other.example.net/results/round"
+        self.command("--at-most", "5")
+        # Run the importer next to the exact same sheets used by the repair.
+        replay = """
+import os, json, psycopg
+from datetime import date
+from vega.panna.reconcile import reconcile_matches
+y,cid,teams = json.loads(os.environ["SAMPLE"])
+def fixture(key, day, home, away):
+    return dict(match_id=key, competition="Armenian_Premier", season_id=y, season_raw=f"{y}/{y+1}",
+                match_date=date(y,9,day), match_status="Fixture", home_team_id=home, away_team_id=away,
+                home_team=home, away_team=away, home_score=None, away_score=None,
+                home_score_ht=None, away_score_ht=None, attendance=None)
+with psycopg.connect(os.environ["VEGA_V2_SOURCES_TEST_DSN"]) as db:
+    db.execute("SET LOCAL ROLE vega_collect")
+    reconcile_matches(db, [fixture("replacement",4,"A","C"),fixture("return",8,"C","A")],
+                      {"Armenian_Premier":cid},teams,{y})
+"""
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join((str(self.base), str(ROOT))),
+                   SAMPLE=json.dumps([self.year, self.cid, self.teams]))
+        subprocess.run([sys.executable, "-c", replay], cwd=self.base, env=env, check=True, timeout=30)
+        self.assertEqual(self.x("""SELECT provider_key FROM core.provider_ids
+                       WHERE entity_type='match' AND provider_key IN ('return','replacement')""").fetchall(), [("return",)])
+        self.assertEqual(self.x("""SELECT candidate_entity_ids FROM ops.identity_review
+                       WHERE provider_key='replacement' AND status='pending'""").fetchall(), [([self.regular],)])
+
     def test_unrelated_result_drift(self):
         self.x("UPDATE core.matches SET away_score=2 WHERE id=%s", (self.older,))
         self.refused()

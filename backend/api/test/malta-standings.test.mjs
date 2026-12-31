@@ -39,3 +39,21 @@ test("a new season does not inherit a past decision, nor does a table with chang
   assert.equal(result[1].rows[3].id, clubs[10][0]);
 });
 
+
+test("the decider and the later relegation playoff cannot replace any missing closing fixture", async () => {
+  const finals = [["2026-05-05", 10, 9, 2, 3, "finished"], ["2026-05-10", 9, 10, 0, 2, "finished"]];
+  const complete = await standings(sample.season, games);
+  assert.deepEqual(await standings(sample.season, [...games, ...finals]), complete);
+  const accepted = [];
+  for (let i = 0; i < games.length; i++) {
+    const cut = games.filter((_, n) => n !== i);
+    try {
+      await standings(sample.season, [...cut, ...finals]);
+      accepted.push(i);
+    } catch (e) {
+      assert.equal(e.status, 404);
+    }
+  }
+  assert.deepEqual(accepted, []);
+  await assert.rejects(standings(sample.season, games.slice(0, -1)), e => e.status === 404);
+});

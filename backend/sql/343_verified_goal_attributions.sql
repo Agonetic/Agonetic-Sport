@@ -15,6 +15,8 @@ CREATE TABLE core.match_goal_reports (
 );
 REVOKE ALL ON core.match_goal_reports FROM vega_collect;
 GRANT SELECT, INSERT ON core.match_goal_reports TO vega_collect;
+CREATE TRIGGER archive_removed_match_id BEFORE INSERT OR UPDATE OF match_id ON core.match_goal_reports
+FOR EACH ROW EXECUTE FUNCTION ops.reject_removed_archive_reference('match', 'match_id');
 
 CREATE FUNCTION core.goal_report_proof(sid smallint, mid integer, source_url text, adjustments jsonb)
 RETURNS bytea LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path = pg_catalog AS $$

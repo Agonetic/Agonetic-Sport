@@ -148,6 +148,44 @@ class ReviewedResults(unittest.TestCase):
         self.assertEqual(self.read(one), BDIN[-1])
         self.assertEqual(self.read(other), BRAVO[-1])
 
+    def test_a_changed_break_score_requires_a_new_preview_and_cannot_exceed_regulation(self):
+        mid, *_ = self.game(BDIN)
+        first = self.command("--dry-run")
+        # A concurrent feed can add the break score without changing the full-time pair.
+        self.x("UPDATE core.matches SET home_score_ht=0,away_score_ht=0 WHERE id=%s", (mid,))
+        self.apply(first, status="changed")
+        self.assertEqual(self.read(mid), BDIN[-1])
+        latest = self.command("--dry-run")
+        self.assertEqual(latest["matches"], 1)
+        self.assertNotEqual(first["plan"], latest["plan"])
+        for half in ((1, None), (None, 0), (0, 2), (2, 0)):
+            with self.subTest(half=half):
+                self.x("UPDATE core.matches SET home_score_ht=%s,away_score_ht=%s WHERE id=%s", (*half, mid))
+                self.apply(latest, status="changed")
+                held = self.command("--dry-run")
+                self.assertEqual((held["matches"], held["held"]), (0, {BDIN[0]: "score"}))
+                self.assertEqual(self.read(mid), BDIN[-1])
+        self.x("UPDATE core.matches SET home_score_ht=0,away_score_ht=0 WHERE id=%s", (mid,))
+        self.apply(latest)
+        self.assertEqual(self.read(mid), (1, 2, 1, 1, 1, 2, None, None))
+
+    def test_a_review_needs_a_verified_date_and_cannot_drop_a_reported_decider(self):
+        mid, *_ = self.game(BDIN)
+        planned = self.command("--dry-run")
+        for day, kicks in ((True, None), (None, True)):
+            with self.subTest(unverified=day, shoot_out=kicks):
+                self.x("UPDATE core.matches SET date_unverified=%s,decided_on_penalties=%s WHERE id=%s",
+                       (day, kicks, mid))
+                self.assertEqual(self.command("--dry-run")["matches"], 0)
+                self.apply(planned, status="changed")
+                self.assertEqual(self.read(mid), BDIN[-1])
+        self.x("UPDATE core.matches SET decided_on_penalties=NULL WHERE id=%s", (mid,))
+        self.apply(self.command("--dry-run"))
+        other, *_ = self.game(PORTO)
+        self.x("UPDATE core.matches SET decided_on_penalties=true WHERE id=%s", (other,))
+        self.apply(self.command("--dry-run"))
+        self.assertEqual(self.read(other)[-2:], (3, 1))
+
     def test_separate_public_cups_use_their_own_edition_key(self):
         mid, edition, *_ = self.game(PORTO)
         previous = self.command("--dry-run")

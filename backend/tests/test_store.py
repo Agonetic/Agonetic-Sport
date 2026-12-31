@@ -223,6 +223,68 @@ class StoreTest(unittest.TestCase):
                 self.assertEqual(x("""SELECT home_score,away_score,home_score_90,away_score_90,home_penalty_score,away_penalty_score
                                      FROM core.matches WHERE id=%s""", (mid,)).fetchone(), (1, 1, None, None, None, None))
 
+    def test_stale_statuses_never_attach_a_decider_to_a_finished_or_awarded_match(self):
+        fixture = self._opta_calendar()
+        x = self.db.execute
+        for n, status in enumerate(("finished", "awarded")):
+            day, key = f"2026-03-{20+n:02d}", f"m_00582{n}"
+            mid = fixture(day, (2, 1), key=key, status=status)
+            for other in ("in_play", "awarded", "postponed", "finished"):
+                with self.subTest(current=status, incoming=other), self.db.transaction(force_rollback=True):
+                    request = dict(self._away_first(key, day, (1, 1), status=other, score_penalty_home=3, score_penalty_away=1),
+                                   home_team=self.a, away_team=self.b)
+                    self.store.save_matches(self.normalize("summary", request), self.edition)
+                    self.assertEqual(x("""SELECT status::text,home_score,away_score,home_penalty_score,away_penalty_score
+                                         FROM core.matches WHERE id=%s""", (mid,)).fetchone(), (status, 2, 1, None, None))
+
+    def test_a_shootout_needs_the_same_margin_at_ninety_and_after_extra_time_even_in_a_return_leg(self):
+        fixture = self._opta_calendar()
+        x = self.db.execute
+        for n, (old, result, valid) in enumerate([
+            ((1, 1), (3, 2), False), ((2, 1), (2, 2), False), ((2, 1), (3, 2), True), ((1, 1), (2, 2), True),
+        ]):
+            day, key = f"2026-03-{21+n:02d}", f"m_00563{n}"
+            mid = fixture(day, old, key=key)
+            request = dict(self._away_first(key, day, result, score_penalty_home=4, score_penalty_away=3),
+                           home_team=self.a, away_team=self.b)
+            with self.subTest(old=old, result=result):
+                for _ in range(2):
+                    self.store.save_matches(self.normalize("summary", request), self.edition)
+                    self.assertEqual(x("""SELECT home_score,away_score,home_score_90,away_score_90,home_penalty_score,away_penalty_score
+                                         FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
+                                     (*result, *old, 4, 3) if valid else (*old, None, None, None, None))
+
+    def test_no_decision_can_be_deduced_from_an_incomplete_prior_or_an_unmarked_total(self):
+        fixture = self._opta_calendar()
+        x = self.db.execute
+        mid = fixture("2026-03-19", (1, 1), key="m_001039")
+        for partial, final, other in [
+            (True, (2, 2), dict(home_penalty_score=4, away_penalty_score=3)),
+            (False, (1, 1), dict(home_score_90=0, away_score_90=0)),
+        ]:
+            with self.subTest(partial=partial), self.db.transaction(force_rollback=True):
+                if partial:
+                    x("UPDATE core.matches SET home_score_90=1 WHERE id=%s", (mid,))
+                request = dict(self._away_first("m_001039", "2026-03-19", final), home_team=self.a, away_team=self.b)
+                batch = self.normalize("summary", request)
+                batch.rows["core.matches"][0].update(other)
+                self.store.save_matches(batch, self.edition)
+                self.assertEqual(x("""SELECT home_score,away_score,home_score_90,away_score_90,home_penalty_score,away_penalty_score
+                                     FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
+                                 (1, 1, 1 if partial else None, None, None, None))
+
+    def test_an_opposite_shootout_cannot_bind_a_new_provider_key_to_the_same_regulation_draw(self):
+        fixture = self._opta_calendar()
+        x = self.db.execute
+        mid = fixture("2026-03-19", (1, 1))
+        x("UPDATE core.matches SET home_penalty_score=4,away_penalty_score=3 WHERE id=%s", (mid,))
+        request = dict(self._away_first("m_001039", "2026-03-19", (1, 1), score_penalty_home=3, score_penalty_away=5),
+                       home_team=self.a, away_team=self.b)
+        for _ in range(2):
+            self.assertEqual(self.store.save_matches(self.normalize("summary", request), self.edition), [None])
+            self.assertFalse(x("SELECT 1 FROM core.provider_ids WHERE provider_key='m_001039'").fetchone())
+            self.assertEqual(x("SELECT id,home_penalty_score,away_penalty_score FROM core.matches").fetchall(), [(mid, 4, 3)])
+
     def test_new_reversed_calendar_key_cannot_take_the_first_leg_or_create_a_duplicate(self):
         fixture = self._opta_calendar()
         fixture("2026-01-03", (1, 2), reverse=True)

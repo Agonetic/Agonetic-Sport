@@ -42,6 +42,7 @@ from . import scope
 from .store import Store
 
 from . import archive_attestations, archive_regulation
+from .panna import archive_austria
 from .panna import archive_beneficiaries, archive_cup_finals, archive_cup_ties, archive_decision_proof, archive_goal_pairs, archive_knockouts, archive_sides, archive_stages
 
 LAST_ARCHIVE_SEASON = 2020
@@ -98,6 +99,8 @@ def code_manifest():
              "archives/edition.mjs": EDITION, "archives/twins.mjs": TWINS}
     files.update({f"shared/{name}": shared / name for name in SHARED_FILES})
     for path in (HERE / "archive_regulation.py", archive_regulation.BOOK,
+                 HERE / "panna/archive_austria.py", archive_austria.BOOK,
+                 HERE / "panna/archive_club_proof.py", HERE / "panna/catalog.py",
                  HERE / "panna/archive_sides.py", archive_sides.BOOK,
                  HERE / "panna/archive_beneficiaries.py", archive_beneficiaries.BOOK,
                  HERE / "panna/archive_cup_ties.py", archive_cup_ties.BOOK,
@@ -169,6 +172,7 @@ def twin_keep():
                     out[part["key"]] = "ledger"
     out.update(dict.fromkeys(QUARANTINE, "quarantine"))
     out.update(dict.fromkeys(archive_goal_pairs.protected_keys(), "reviewed_goal_pair"))
+    out.update(dict.fromkeys(archive_austria.protected_keys(), "reviewed_archive_edition"))
     return out
 
 
@@ -202,7 +206,11 @@ def build_sources(sources, work):
 
 
 def edition(results_file, goals_file, keep_file=None):
-    return json.loads(_run(["node", str(EDITION), str(results_file or "-"), str(goals_file or "-"), str(keep_file or "-")]))
+    data = json.loads(_run(["node", str(EDITION), str(results_file or "-"), str(goals_file or "-"), str(keep_file or "-")]))
+    try:
+        return archive_austria.project(data)
+    except archive_austria.Unverified as error:
+        raise ArchiveError(str(error)) from error
 
 
 normalize = archive_sides.normalize
@@ -661,6 +669,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         if data.get(field):
             out[name] = data[field]
     try:
+        archive_austria.check_replay(conn, label, competitions, matches, write)
         # A detached goal feed can reappear when a result file temporarily
         # stops matching it. Fail before even creating its edition or sides.
         feeds = sorted(k for k in selected if k.startswith("g:"))
@@ -675,7 +684,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
             matches = archive_attestations.project(matches, historic)
         rows = [match_row(m) for m in matches]
         matches, rows, unverified, reported = archive_decision_proof.project(conn, start, matches, rows, provider_of)
-    except (ArchiveError, archive_decision_proof.DisputedOrder) as error:
+    except (ArchiveError, archive_decision_proof.DisputedOrder, archive_austria.Unverified) as error:
         out["refused"] = str(error)
         return out
     wrote = False
@@ -864,6 +873,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         goals_changed = known is None or goals_stored.get(known[0], []) != goals_text
         if known is not None:
             problem = _hold(before["row"], values, goals_stored.get(known[0], []), goals_text, before["events"], goals_changed)
+            if not problem and key in archive_austria.protected_keys() and (kind == "changed" or goals_changed):
+                problem = "reviewed_archive_edition"
             if not problem and key in archive_beneficiaries.sheets() and (
                     goals_changed or [home, away] != list(known[3:5])):
                 problem = "reviewed_goals"

@@ -121,7 +121,8 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None):
            or (r.penalty and r.minute is None) for i, r in enumerate(rows)):
         return None
     actors = Counter((r.player, r.minute) for r in rows if r.goal)
-    periods, order, certain = rebound_periods(rows, goals, keys, raw, previous), [], set()
+    rebounds = rebound_periods(rows, goals, keys, raw, previous)
+    periods, order, certain = dict(rebounds), [], set()
     for i in late:
         if i in periods:
             continue
@@ -149,10 +150,16 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None):
             periods[i] = "extra_time" if row.minute > 102 else row.period if row.period != "penalties" else None
         else:
             order.append(i)
-    if len(order) < 6:
-        return None
     order.sort(key=lambda i: (rows[i].minute, rows[i].second))
     score = _legal_order(rows, order, facts.home)
+    if previous is not None and rebounds and facts.shoot_out and score != facts.penalties:
+        # A mislabelled shoot-out save can sort just before the same
+        # player's earlier goal. Check whether it is needed to finish.
+        longer = sorted([*order, *rebounds], key=lambda i: (rows[i].minute, rows[i].second))
+        if _legal_order(rows, longer, facts.home) == facts.penalties:
+            order, score = longer, facts.penalties
+    if len(order) < 6:
+        return None
     if score is None and previous is not None and facts.shoot_out:
         # A chronological replay can lack yesterday's labels. A save
         # followed by a rebound is not enough on its own: a kick at a

@@ -202,6 +202,8 @@ section 19. Tests: `test/assistant-handler.test.mjs`.
 | H4 | A page that knows nothing of conversations (published before this function, or a program). | Without a name, nothing is kept, and nothing else changes. |
 | H5 | The page is published before this function, whose older version refuses the new field. | The function goes first (`DEPLOYMENT.md`). |
 
+| H6 | A match's hour is told in UTC, or converted by the model, which gets some wrong. | The page says its time zone (`x-vega-zone`, a header an older function ignores), and the tools' hours are given to the model already in it (`agent/zone.mjs`); without one, or with one that does not exist, the answer says UTC. |
+
 ## 9. « Et si… ? »: a season replayed, a player elsewhere
 
 Written on 31 December 2026 with `simuler_saison` and `simuler_transfert`. Both compute in the function, from reads the site already

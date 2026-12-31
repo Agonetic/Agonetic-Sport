@@ -23,6 +23,7 @@ import { costOf, PRICES } from "./cost.mjs";
 import { answerQuestion, LIMITS } from "./loop.mjs";
 import { createNames } from "./names.mjs";
 import { LANGS, systemOf } from "./prompt.mjs";
+import { clockIn, inZone, zoneOf } from "./zone.mjs";
 
 export const PATH = "/assistant/ask";
 /** Where the site reads a match dossier for whoever has its link: BASE + its address on the site. */
@@ -159,7 +160,7 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
     };
   }
 
-  async function respond({ accountId, email, asked, question, signal, note, started }, write) {
+  async function respond({ accountId, email, zone, asked, question, signal, note, started }, write) {
     const send = (event, data) => write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     // What the reader was shown, as the page puts it together.
     const shown = { answer: "", steps: [], charts: [] };
@@ -184,7 +185,8 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
       names.learn(favorites.map(({ kind, id, name }) => ({ id, nom: name, ...(kind === "nations" && { page: pages.nation(id) }) })));
       const over = signal ? AbortSignal.any([signal, deadline]) : deadline;
       const read = api.reader({ accountId, level: asked.level, signal: over, onBody: names.hear });
-      const today = new Date(clock() * 1000).toISOString().slice(0, 10);
+      const now = clock() * 1000;
+      const today = new Date(now).toISOString().slice(0, 10);
       // The current season helps, and its absence stops nothing.
       const season = (await catalogue(read).catch(() => null))?.defaultSeason ?? null;
       const context = {
@@ -195,9 +197,12 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
         client,
         model,
         effort,
-        system: systemOf({ today, season, lang: question.lang, level: asked.level, favorites }),
+        system: systemOf({ today, clock: zone && { ...clockIn(zone, now), zone }, season, lang: question.lang, level: asked.level, favorites }),
         messages: messagesOf(question),
-        run: (name, input, options) => runTool(name, input, context, { ...options, tools: AGENT_TOOLS }),
+        run: async (name, input, options) => {
+          const given = await runTool(name, input, context, { ...options, tools: AGENT_TOOLS });
+          return zone ? { ...given, value: inZone(given.value, zone) } : given;
+        },
         emit: show,
         names,
         signal,
@@ -284,7 +289,7 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
       note.scope = scope;
       return failure("QUOTA_REACHED", { details: { scope, level, resetsOn } });
     }
-    return { status: 200, headers: STREAM_HEADERS, stream: (write) => respond({ accountId, email, asked, question, signal, note, started }, write) };
+    return { status: 200, headers: STREAM_HEADERS, stream: (write) => respond({ accountId, email, zone: zoneOf(headers["x-vega-zone"]), asked, question, signal, note, started }, write) };
   }
 
   return async function serve(request, { signal = null } = {}) {

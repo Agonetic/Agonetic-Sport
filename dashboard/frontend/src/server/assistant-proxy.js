@@ -48,6 +48,7 @@ export async function handleAssistantRequest(
       found?.error === "missing" ? "SESSION_REQUIRED" : "AUTH_UNAVAILABLE",
     );
 
+  const zone = request.headers.get("x-vega-zone") ?? "";
   const controller = new AbortController();
   const stop = () => controller.abort();
   if (request.signal?.aborted) stop();
@@ -61,6 +62,7 @@ export async function handleAssistantRequest(
         accept: "text/event-stream",
         "content-type": "application/json",
         "x-vega-session": found.token,
+        ...(/^[\w+:/-]{1,64}$/.test(zone) && { "x-vega-zone": zone }),
       },
       body,
       cache: "no-store",

@@ -64,9 +64,9 @@ const favoritesOf = (favorites) =>
     .map(([label, list]) => `${label} : ${list.join(", ")}`)
     .join(" ; ");
 
-/** What is true of this question alone. `season`: the current season's label, or null when it could not be read. `favorites`: [{ kind, id, name }]. */
-export const noteOf = ({ today, season = null, lang, level, favorites = [] }) =>
-  [`Nous sommes le ${today} (UTC).`, season && `La saison en cours est ${season}.`, `Langue du site : ${LANGUAGES[lang]}.`, `Offre du lecteur : ${PLANS[level] ?? PLANS[1]}.`, `Favoris du lecteur : ${favoritesOf(favorites) || "aucun"}.`].filter(Boolean).join(" ");
+/** What is true of this question alone. `season`: the current season's label, or null when it could not be read. `clock`: { day, hour, zone } of the reader, or null: their hours are not known. `favorites`: [{ kind, id, name }]. */
+export const noteOf = ({ today, clock = null, season = null, lang, level, favorites = [] }) =>
+  [clock ? `Pour le lecteur, nous sommes le ${clock.day}, il est ${clock.hour} (${clock.zone}) : les heures que donnent les outils sont déjà les siennes, sans rien convertir ni nommer de fuseau.` : `Nous sommes le ${today} (UTC), et les heures des matchs sont en UTC : dis-le quand tu en donnes une.`, season && `La saison en cours est ${season}.`, `Langue du site : ${LANGUAGES[lang]}.`, `Offre du lecteur : ${PLANS[level] ?? PLANS[1]}.`, `Favoris du lecteur : ${favoritesOf(favorites) || "aucun"}.`].filter(Boolean).join(" ");
 
 /** The system prompt: the part that never changes, marked as the end of the kept prefix, then this question's. */
 export const systemOf = (facts) => [

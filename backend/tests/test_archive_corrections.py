@@ -290,6 +290,39 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
         plain_zip(folder / "footballcsv-soccerdata-test.zip", "soccerdata-master/1990-91/eng.2.csv", [])
         return source
 
+    def return_leg_source(self, *, home="Dinamo Zagreb › CRO (4)", day=27, total="2-2", supplied="1-2"):
+        source = self.ordinal_sources([])
+        text = io.StringIO()
+        writer = csv.writer(text)
+        writer.writerow(["Stage", "Round", "Group", "Date", "Team 1", "FT", "HT", "Team 2", "∑FT", "ET", "P", "Comments"])
+        for i in range(52):
+            first = home.replace("(4)", f"({i + 1})") if i < 3 else f"Home {i} › ENG (1)"
+            second = "Newcastle United FC › ENG (1)" if i == 2 else f"Away {i} › CRO (1)"
+            writer.writerow(["Qualifying", "Leg 1", "", "(Wed) 23 Jul 1997 (W29)", first,
+                             "1-0", "0-0", second, "", "", "", ""])
+        writer.writerow(["Qualifying", "Qual. Round 2 | Leg 2", "", f"(Wed) {day} Aug 1997 (W34)", home,
+                         supplied + " (*)", "0-0", "Newcastle United FC › ENG (2)", "2-4 (agg.)",
+                         total + " (a.e.t.)", "", ""])
+        with zipfile.ZipFile(source / "openfootball/footballcsv-europe-test.zip", "w") as archive:
+            archive.writestr("europe-champions-league-master/1997-98/champs.csv", text.getvalue())
+        return source
+
+    def test_return_leg_replays_use_the_reviewed_split_only_on_the_original_sheet(self):
+        key, season = "r:europe/1997-98/champs:52", "1997/1998"
+        def result():
+            return self.x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,away_score_et
+                             FROM core.matches WHERE archive_key=%s""", (key,)).fetchone()
+        for change in ({"day": 20}, {"home": "Another team › CRO (4)"}, {"total": "3-2"}, {"supplied": "0-0"}, {}):
+            with self.subTest(change=change):
+                self.x("TRUNCATE core.matches, core.rounds, core.competition_seasons, core.source_revisions RESTART IDENTITY CASCADE")
+                source = self.return_leg_source(**change)
+                self.fresh(source, (season,))
+                score = (3, 2) if "total" in change else (2, 2)
+                self.assertEqual(result(), (*score, *((None, None) if change else (2, 1)), *score))
+                snapshot = self.state(), self.events(), self.published()
+                self.fresh(source, (season,))
+                self.assertEqual((self.state(), self.events(), self.published()), snapshot)
+
     def test_22k_an_appearance_ordinal_never_mints_a_team(self):
         rows = [("Group A", "(Wed) 17 Sep 2008 (W1)", "Real Madrid › ESP (1)", "2-0", "1-0", "Liverpool FC › ENG (1)"),
                 ("Group A", "(Tue) 21 Oct 2008 (W3)", "Liverpool FC › ENG (2)", "1-1", "0-0", "Real Madrid › ESP (2)")]

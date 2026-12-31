@@ -74,8 +74,8 @@ curl -i -X POST -H 'content-type: application/json' --data '{}' <the address>ass
 then a new deployment of the site. Without the variable, the page and its entries do not exist.
 
 **On the private beta**, the same variable goes to the Preview environment, for the branch `beta` alone. So does
-`VEGA_MCP_ORIGIN`; Vercel's sign-in stops an application at beta.agonetic.com/mcp, so « Mon compte » gives there the
-function's own address, with the key in the Claude Code command. The entries of `/plugins` wait for the sign-in below.
+`VEGA_MCP_ORIGIN`; Vercel's sign-in stops an application at beta.agonetic.com/mcp, so « Mon compte » and `/plugins` give
+there the function's own address, with the key in the Claude Code command.
 
 ### The MCP server
 
@@ -93,6 +93,9 @@ put --type String --name /vega/v2/mcp-address --value https://app.agonetic.com/m
 put --type String --name /vega/v2/mcp-deploy --value on
 ```
 
+For the private beta, the address is the function's own: the one the log of a first Deploy ends with, then `mcp`. The
+Deploy accepts that one too, and a server turned off then on again has another: put the site's back first.
+
 **4. A Deploy** (`all`). The log ends with `mcp: https://….on.aws/`.
 
 **5. Check**: `curl -i -X POST <the address>mcp` answers `401 KEY_REQUIRED`.
@@ -106,16 +109,23 @@ Without it, only a personal key opens the server, and Claude, ChatGPT and Gemini
 Neon Auth serves OAuth itself ([its page](https://neon.com/docs/auth/guides/plugins/oauth-provider), in beta): the site
 gives it two pages and holds no secret. **It changes the production sign-in service: the owner's agreement first.**
 
-**1. The two pages are online**: `/autoriser` answers 200 on the public site (the step above, `VEGA_MCP_ORIGIN`).
+The settings name one site and one server: the private beta's, then the public site's in their place at the opening (Neon
+links the applications that register themselves to a single MCP resource).
 
-**2. Neon Auth, OAuth server**, on the project's root branch (the Console, or the Neon connector's `update_auth_oauth_server`):
+**1. The server, then the pages.** The Deploy that brings the functions of a version comes before its site: the page asks the
+account API for the list of applications. `/autoriser` must answer 200 on the site named below.
 
-| Setting | Value |
-|---|---|
-| Login page | `https://app.agonetic.com/autoriser/connexion` |
-| Consent page | `https://app.agonetic.com/autoriser` |
-| MCP resource | `https://app.agonetic.com/mcp`, the same text as `/vega/v2/mcp-address` |
-| Dynamic registration | on: Gemini and ChatGPT register themselves (`plugins/README.md`) |
+**2. Neon Auth, OAuth server** (the Console, or the Neon connector's `update_auth_oauth_server`):
+
+| Setting | Private beta | Public site |
+|---|---|---|
+| Login page | `https://beta.agonetic.com/autoriser/connexion` | `https://app.agonetic.com/autoriser/connexion` |
+| Consent page | `https://beta.agonetic.com/autoriser` | `https://app.agonetic.com/autoriser` |
+| MCP resource, the same text as `/vega/v2/mcp-address` | `https://<the function>.lambda-url.us-east-2.on.aws/mcp` | `https://app.agonetic.com/mcp` |
+| Dynamic registration (off by default) | on | on: Gemini and ChatGPT register themselves (`plugins/README.md`) |
+
+Both sites must be trusted domains of Neon Auth. On the beta, the person who connects an application needs their place in the
+Vercel team, as for any page there.
 
 **3. The issuer**, copied from what Neon serves, not typed: `curl <the Auth URL>/.well-known/oauth-authorization-server`,
 field `issuer`, then a Deploy `all`:
@@ -124,13 +134,12 @@ field `issuer`, then a Deploy `all`:
 put --type String --name /vega/v2/mcp-issuer --value <issuer>
 ```
 
-**4. Check**: `curl https://app.agonetic.com/.well-known/oauth-protected-resource/mcp` names that issuer, then Claude through
-the button of `/plugins`, with a free account and a paid one. A person signed in on the site before must still be.
+**4. Check**: `curl <the server's origin>/.well-known/oauth-protected-resource/mcp` names that issuer, then Claude through the
+button of `/plugins`, with a free account and a paid one. A person signed in on the site before must still be.
 
-**Missing before the opening**: a way to remove one application from « Mon compte ». Neon's `delete-consent` is not one: in
-Better Auth (1.7.27, read on 30 December 2026) it erases the agreement and leaves the application's refresh token good. The
-server itself would have to refuse the application. Until then a person removes Agonetic Sport in the application, or
-deletes their account.
+**To take an application out**, a person uses « Déconnecter » in « Mon compte »: the server refuses it from its next request.
+Neon keeps its refresh token good (`delete-consent` of Better Auth 1.7.27 erases the agreement alone); a token renewed that
+way opens nothing here.
 
 **To stop it**: delete `/vega/v2/mcp-issuer` and run a Deploy; every token is then refused, the keys go on. Then turn the
 OAuth server off in Neon.

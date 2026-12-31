@@ -6,7 +6,15 @@
 - Favourites: the account hands over five clubs, three national teams and ten players at most with the question.
 - The 62 questions asked again one at a time: one false (a list cut among equals), four awkward, corrected in the tools and the rules. One reader waits 3.8 s (median).
 - Not seen yet: the real model with the favourites, the questions to go on with and the new rules.
-- To put online: a whole Deploy. No migration. Seen on the private beta alone.
+- To put online: a whole Deploy, with the plugins' part below. Seen on the private beta alone.
+
+# The plugins sign in with the account, the server half (31 December 2026, `claude/assistant-outils`)
+
+- Question (owner): official plugins for Claude, ChatGPT and Gemini, free with any account, that a person picks and signs in to. The pages and `plugins/` are on `claude/agent-ia-et-mcp` (PR 654).
+- The applications an account let in are a list of its own (migration 012, one new table). The list decides: a token of an application that is not on it opens nothing, since Neon keeps a refresh token good after its agreement is erased.
+- Five questions ready to pick, and the site's chart shown inside Claude and ChatGPT. It travels beside the figures, so the model reads no more than before. `src/mcp/chart-view.mjs` is written by `src/mcp/view/build.mjs`, which reads the site's pages of PR 654 and stays there.
+- The private beta stands behind Vercel's sign-in, which no application passes: there the server is reached at its function's own address, and the Deploy now accepts it.
+- To put online: a whole Deploy, everything still off for the public; then the beta's pages; then Neon's OAuth server, on the owner's word.
 
 # Fewer turns before an answer, and what 62 questions to the real model showed (31 December 2026, `claude/assistant-outils`)
 

@@ -607,20 +607,14 @@ def _seat(events: list[Event], settled: Settled, codes=None, appended: bool = Tr
     return out
 
 
-def _reviewed_seats(conn, sid, mid, stored, settled, extra, *, codes=None, appended=True):
-    """Keep ambiguous periods and require the same scorer proof on every replay."""
-    from .reviewed_results import permitted_credits
-
+def _reviewed_seats(stored, settled, extra, *, codes=None, appended=True):
+    """Keep an ambiguous period when still compatible with the reviewed duration."""
     # Restore a compatible known half before sorting so added time stays ahead
     # of extra time. An absent period is no evidence against a known half.
     for i, event in enumerate(stored):
         if settled.halves[i] is None and (event.period != "extra_time" or extra):
             settled.halves[i] = event.period
-    changes = _seat(stored, settled, codes, appended=appended)
-    if any(old.team != new.team or bool(old.own) != bool(new.own) for old, new in changes):
-        if mid not in permitted_credits(conn, sid, {mid: Match(changes, settled.proof)}):
-            return None
-    return changes
+    return _seat(stored, settled, codes, appended=appended)
 
 
 def _write_events(conn, sid, matches: dict[int, list[tuple[Event, Event]]]) -> None:
@@ -677,12 +671,15 @@ def seat_events(conn, sid: int, mids, *, facts=None, appended: bool = True, only
             out[mid] = Match([], "unproven")
             continue
         if mid in confirmed:
-            changes = _reviewed_seats(conn, sid, mid, stored, settled, extra, appended=appended) or []
+            changes = _reviewed_seats(stored, settled, extra, appended=appended)
         else:
             changes = _seat(stored, settled, appended=appended)
         if only_own_goals and not any((old.team, old.own) != (new.team, new.own) for old, new in changes):
             changes = []
         out[mid] = Match(changes, settled.proof)
+    reviewed = {mid: out[mid] for mid in confirmed if mid in out}
+    for mid in reviewed_results.disputed_credits(conn, sid, reviewed):
+        out[mid] = Match([], "unproven")
     if not dry_run:
         _write_events(conn, sid, {mid: match.changes for mid, match in out.items()})
     return out
@@ -885,8 +882,8 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
         changes = []
         if match and not reviewed_only:
             if mid in confirmed:
-                changes = _reviewed_seats(conn, sid, mid, stored, match, extra, codes=codes)
-                if changes is None:
+                changes = _reviewed_seats(stored, match, extra, codes=codes)
+                if reviewed_results.disputed_credits(conn, sid, {mid: Match(changes, match.proof)}):
                     match, changes = None, []
             else:
                 changes = _seat(stored, match, codes)

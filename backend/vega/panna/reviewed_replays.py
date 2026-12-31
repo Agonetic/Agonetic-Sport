@@ -29,7 +29,7 @@ class Replays:
             return {}
         actors = {mid: self.actors.get(picked[mid][1], ()) for mid in mids}
         names = {("player", key) for items in actors.values() for key, _ in items}
-        owners = reviewed_own_goals._owners(conn, names) if names else {}
+        owners = reviewed_own_goals.confirmed_owners(conn, names)
         held = {mid for mid, items in actors.items() if any(owners.get(("player", k)) != p for k, p in items)}
         # A reviewed score gives no authority over another provider's events.
         held.update(mid for mid, in conn.execute(

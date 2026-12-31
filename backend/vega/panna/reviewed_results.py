@@ -16,7 +16,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from . import halves
-from .native_identity import _identity_holds
+from .reviewed_own_goals import confirmed_owners
 from ..sources.historical_league_results import _confirmed_clubs
 from ..store import Store
 
@@ -107,7 +107,7 @@ _PUBLISHED = _LINKS + """ AND o.entity_id=ANY(%s) AND m.computed_shootout IS NUL
 _KEEP = "SELECT " + _ANCHORS + _PUBLISHED
 _APPLIED = "SELECT " + _ANCHORS + """,m.home_score,m.away_score,m.home_score_90,m.away_score_90,
     m.home_score_et,m.away_score_et,m.home_penalty_score,m.away_penalty_score""" + _PUBLISHED
-_LOOKUP = "SELECT " + _ANCHORS + """,m.competition_season_id,m.home_team_id,m.away_team_id,
+_LOOKUP = "SELECT " + _ANCHORS + """,cs.competition_id,m.competition_season_id,m.home_team_id,m.away_team_id,
     m.status::text,m.source::text,m.revision,m.computed_shootout,
     m.home_score,m.away_score,m.home_score_90,m.away_score_90,m.home_score_et,m.away_score_et,
     m.home_penalty_score,m.away_penalty_score,
@@ -179,21 +179,27 @@ def _plan(conn, book, lock):
     query = _LOOKUP + (" FOR NO KEY UPDATE OF m FOR SHARE OF o,h,a" if lock else "")
     for offset in range(0, len(keys), 100):
         rows.extend(conn.execute(query, (keys[offset:offset+100],)).fetchall())
-    match, team = (_identity_holds(conn, entity) for entity in ("match", "team"))
-    verified = _confirmed_clubs(conn) if team.blocked_keys or team.blocked_entities else set()
+    # A provider key can still be active after its ownership has changed.
+    # Verify both the key and its owner, in one batch across the whole plan.
+    clubs = {("team", p) for row in rows for p in row[4:6]}
+    owners = confirmed_owners(conn, clubs | {("match", row[0]) for row in rows}
+                              | {("competition", row[9]) for row in rows if row[9]})
+    verified = _confirmed_clubs(conn) if clubs - owners.keys() else set()
     counts = Counter(row[0] for row in rows)
     changes, held = [], {}
     for row in rows:
         key, mid, sid = row[:3]
         r = book[key]
-        ed, h, a, status, source, rev, computed, *values, protected, shared = row[10:]
+        comp, ed, h, a, status, source, rev, computed, *values, protected, shared = row[10:]
         scores = tuple(zip(values[::2], values[1::2]))
         if counts[key] != 1 or not _same(r, row) or h == a:
             held[key] = "fixture"
         elif status != "finished" or source != "opta" or protected or shared:
             held[key] = "protected"
-        elif match.blocked(key, mid) or any(team.blocked(p, t) and (p, t) not in verified
-                                           for p, t in zip(r["clubs"], (h, a))):
+        elif (owners.get(("match", key)) != mid
+              or (not (r.get("archive") or r.get("cup")) and owners.get(("competition", row[9])) != comp)
+              or any(owners.get(("team", p)) != t and (p, t) not in verified
+                     for p, t in zip(r["clubs"], (h, a)))):
             held[key] = "identity"
         elif scores not in (r["before"], r["result"]) or (computed is not None and tuple(computed) != scores[3]):
             held[key] = "score"
@@ -204,7 +210,7 @@ def _plan(conn, book, lock):
     return sorted(changes), held, len(book) - len(counts)
 
 
-def permitted_credits(conn, sid, seats):
+def disputed_credits(conn, sid, seats):
     """Reject disputed scorers, missing ownership or proof from a different provider."""
     credits = {mid: [old.player for old, new in match.changes
                      if old.team != new.team or bool(old.own) != bool(new.own)]
@@ -213,12 +219,13 @@ def permitted_credits(conn, sid, seats):
     if not relevant:
         return set()
     ids = sorted({pid for players in relevant.values() for pid in players if pid})
-    held = _identity_holds(conn, "player")
-    confirmed = {pid for pid, key in conn.execute(
+    actors = conn.execute(
         """SELECT k.entity_id,k.provider_key FROM core.provider_ids k
            JOIN core.players p ON p.id=k.entity_id AND p.merged_into IS NULL
            WHERE k.entity_type='player' AND k.provider='opta' AND k.is_current AND k.entity_id=ANY(%s)""",
-        (ids,)) if not held.blocked(key, pid)}
+        (ids,)).fetchall()
+    owners = confirmed_owners(conn, {("player", key) for _, key in actors})
+    confirmed = {pid for pid, key in actors if owners.get(("player", key)) == pid}
     ours = set(conn.execute(
         """SELECT match_id,family::text FROM ops.family_provenance
            WHERE provider='opta' AND family IN ('shots','player_stats') AND match_id=ANY(%s)
@@ -226,8 +233,8 @@ def permitted_credits(conn, sid, seats):
            WHERE season_id=%s AND match_id=ANY(%s)""", (list(relevant), sid, list(relevant))))
     family = {"shots": "shots", "figures": "player_stats"}
     return {mid for mid, players in relevant.items()
-            if all(p in confirmed for p in players) and (seats[mid].proof == "reviewed_own_goal"
-                or (mid, family.get(seats[mid].proof)) in ours)}
+            if any(p not in confirmed for p in players) or (seats[mid].proof != "reviewed_own_goal"
+                and (mid, family.get(seats[mid].proof)) not in ours)}
 
 
 def _event_plan(conn, changes, *, lock):
@@ -260,13 +267,8 @@ def _event_plan(conn, changes, *, lock):
             facts[mid] = facts[mid]._replace(final=final, at_90=final if regular == _NONE else regular,
                                               extra=extra != _NONE, shoot_out=penalties != _NONE)
         seats = halves.seat_events(conn, sid, mids, facts=facts, appended=False, dry_run=True, reviewed_phases=True)
-        permitted = permitted_credits(conn, sid, seats)
         for mid, match in sorted(seats.items()):
             if not match.changes:
-                continue
-            if mid not in permitted and any(
-                old.team != new.team or bool(old.own) != bool(new.own) for old, new in match.changes
-            ):
                 continue
             if not facts[mid].extra and any(new.period == "extra_time" for old, new in match.changes):
                 continue

@@ -219,7 +219,8 @@ export function alertCommands({ transaction, withRetry, Refusal }) {
         if (deliveryId) {
           const { rowCount } = await client.query(
             `WITH sent AS (
-               UPDATE account.alert_deliveries SET retry_at = NULL WHERE account_id = $1 AND delivery_id = $2 AND retry_at IS NOT NULL RETURNING mailed_at)
+               UPDATE account.alert_deliveries SET mailed_at = now(), retry_at = NULL
+               WHERE account_id = $1 AND delivery_id = $2 AND retry_at IS NOT NULL RETURNING mailed_at)
              UPDATE account.alert_finds f SET mailed_at = sent.mailed_at, delivery_id = NULL FROM sent
              WHERE f.account_id = $1 AND f.delivery_id = $2`, [id, deliveryId],
           );

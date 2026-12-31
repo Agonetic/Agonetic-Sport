@@ -555,3 +555,45 @@ test("L13: a refusal after a lost response cannot release the first delivery or 
   assert.equal((await at.run()).mailed, 1);
   assert.equal(at.mails[3].subject, "Alerte Agon : Joueur 3");
 });
+
+test("L5: the hour starts when a delayed retry succeeds", { skip }, async () => {
+  await forget();
+  const id = await person("late-success");
+  await startAlert(id);
+  const at = outside({ up: [riser(1)] });
+  at.answer = { ok: false, status: 503 };
+  assert.equal((await at.run()).unsent, 1);
+  await later(2);
+  at.answer = { ok: true, status: 200 };
+  assert.equal((await at.run()).mailed, 1);
+  await later(3 / 60);
+  at.up = [riser(1), riser(2)];
+  const { mailed, held } = await at.run();
+  assert.deepEqual([mailed, held, at.mails.length], [0, 1, 2]);
+  const { alerts } = await store.call("export", { accountId: id });
+  const first = alerts.list[0].finds.find(({ mark }) => mark === find(1).mark);
+  assert.ok(Date.now() - Date.parse(first.mailedAt) < 60_000);
+  await later(1);
+  assert.equal((await at.run()).mailed, 1);
+  assert.equal(at.mails[2].subject, "Alerte Agon : Joueur 2");
+});
+
+test("L5: a late success counts toward the next rolling day", { skip }, async () => {
+  await forget();
+  await startAlert(await person("late-daily"));
+  const at = outside({ up: [riser(1)] });
+  at.answer = { ok: false, status: 503 };
+  assert.equal((await at.run()).unsent, 1);
+  await later(22);
+  at.answer = { ok: true, status: 200 };
+  assert.equal((await at.run()).mailed, 1);
+  for (const n of [2, 3, 4]) {
+    await later(n === 2 ? 2.1 : 1.1);
+    at.up.push(riser(n));
+    const { mailed, held } = await at.run();
+    assert.deepEqual([mailed, held], n === 4 ? [0, 1] : [1, 0]);
+  }
+  await later(20);
+  assert.equal((await at.run()).mailed, 1);
+  assert.equal(at.mails.at(-1).subject, "Alerte Agon : Joueur 4");
+});

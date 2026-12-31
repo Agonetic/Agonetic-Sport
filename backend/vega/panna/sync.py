@@ -684,11 +684,15 @@ def run_sync(
                 scheduled=scheduled,
                 native_squads=native_squads,
             )
+            recheck = None
             if current and handler == "opta_match_actions":
                 if action_publications.relinked(conn, name):
                     current = False
                 else:
                     total_written += action_publications.resolve_players(conn, name)
+                    recheck = action_publications.previous_hold(conn, name)
+                    if recheck:
+                        current = False
             if native_reconcile and not dry_run:
                 prior = conn.execute(
                     """SELECT checkpoint, asset_sha256 FROM ops.panna_sync_state
@@ -851,7 +855,8 @@ def run_sync(
                     # The only file with a period: it settles the halves of its matches' events and shots (PN-124).
                     halves = defaultdict(RawHalves)
                     selected, observations = action_publications.inspect(
-                        conn, local_path, name, recent_days=eff_recent_days, started=asset_cutoff)
+                        conn, local_path, name, recent_days=eff_recent_days, started=asset_cutoff,
+                        held_only=bool(recheck and len(mat) >= 4 and recheck == mat[2]))
                     r_proc, r_writ = load_match_actions(
                         conn, local_path, selected=selected, halves=halves,
                     )
@@ -874,6 +879,8 @@ def run_sync(
                         ckpt = _NATIVE_SQUADS
                     elif native_reconcile:
                         ckpt = evidence_checkpoint
+                    if handler == "opta_match_actions" and details[name]["partial_actions_held"]:
+                        ckpt += action_publications.COUNT_CHECK
                     _set_state(conn, verified_asset, "ok", rows_processed=r_proc, rows_written=r_writ, checkpoint=ckpt)
                 processed += 1
                 total_written += r_writ

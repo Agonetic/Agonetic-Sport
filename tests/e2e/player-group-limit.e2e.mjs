@@ -1,4 +1,4 @@
-// Run on a seeded player overview with whole profile groups.
+// Run on a seeded Plus player comparison (?plan=plus&playerView=compare) with whole profile groups.
 // PLAYWRIGHT_CORE=... node tests/e2e/player-group-limit.e2e.mjs URL
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -38,7 +38,12 @@ for (const denied of [3, 2])
           const target = new URL(route.request().url()),
             q = target.searchParams;
           if (target.hostname !== url.hostname) return route.abort();
-          if (target.pathname !== "/api/read/players" || !q.has("whole"))
+          // An initial public view can be superseded by Plus as the plan loads.
+          if (
+            target.pathname !== "/api/read/players" ||
+            !q.has("whole") ||
+            q.get("depth") !== "full"
+          )
             return route.continue();
           const number = Number(q.get("page") || 1);
           pages.push(number);
@@ -79,13 +84,18 @@ for (const denied of [3, 2])
         const limit = page.waitForResponse(
           (r) =>
             r.status() === status &&
+            new URL(r.url()).pathname === "/api/read/players" &&
+            new URL(r.url()).searchParams.get("depth") === "full" &&
             new URL(r.url()).searchParams.get("page") === String(denied),
           { timeout: 12000 },
         );
         await page.goto(link.href, { waitUntil: "domcontentloaded" });
         await limit;
-        await page.waitForLoadState("networkidle");
+        // Wait until the comparison itself has handled the whole pair.
+        const notice = page.locator('p[role="alert"].notice-warning');
+        await notice.waitFor({ timeout: 8000 });
         assert.deepEqual(pages.sort(), [1, 2, 3]);
+        assert.match(await notice.textContent(), /Wait/);
       });
     }
   }

@@ -530,17 +530,56 @@ test("a player group cannot silently follow a new publication after leaving a sh
     assert.equal(ordinary.generation, undefined);
     assert.equal(ordinary.detail, cohort ? "profile" : undefined);
     assert.equal(link.generation, "41");
-    assert.equal(link.detail, undefined);
+    assert.equal(link.detail, cohort ? "profile" : undefined);
     assert.equal(link.whole, cohort ? 1 : undefined);
     const calls = [];
     await assert.rejects(readCompactPages("players", link, {
       fetcher: async (url) => {
         const query = params(url);
-        assert.ok(!query.has("versioned") && !query.has("detail") && !query.has("v"));
+        assert.ok(!query.has("versioned") && !query.has("v"));
+        assert.equal(query.has("detail"), cohort);
         calls.push(query.get("generation"));
         return changed();
       },
     }), { status: 409 });
-    assert.deepEqual(calls, ["41"]);
+    assert.deepEqual(calls, [cohort ? null : "41"]);
+  }
+});
+
+test("linked profiles stay compact on every page and replace a stale selection from page one", async () => {
+  const request = { generation: "41", versioned: 0, whole: 1, detail: "profile", group: "D", depth: "full" };
+  const version = "1234567890abcdef";
+  for (const mismatch of ["none", "first", "last", "meta", "pagination", "refused", "wrong", "aborted"]) {
+    const calls = [], controller = new AbortController();
+    const read = readCompactPages("players", request, {
+      signal: controller.signal,
+      fetcher: async (url) => {
+        const q = params(url);
+        const page = Number(q.get("page")), light = q.has("detail");
+        assert.ok(!q.has("versioned"));
+        assert.equal(q.get("generation"), light ? null : "41");
+        assert.equal(q.get("v"), light && page === 2 ? version : null);
+        assert.equal(q.get("depth"), "full");
+        assert.equal(q.get("group"), "D");
+        calls.push([light, page]);
+        if (!light && mismatch === "refused") return changed();
+        const stale = light ? mismatch !== "none" && page === (mismatch === "last" ? 2 : 1) : mismatch === "wrong";
+        const data = await playersPage(page, stale ? "42" : "41", 2).json();
+        if (light) data.meta.version = version;
+        if (mismatch === "meta") data.pagination.generation = "41";
+        if (mismatch === "pagination") data.meta.generation = "41";
+        if (mismatch === "aborted") controller.abort();
+        return Response.json(data);
+      },
+    });
+    if (mismatch === "aborted") await assert.rejects(read, { name: "AbortError" });
+    else if (mismatch === "refused") await assert.rejects(read, { status: 409 });
+    else if (mismatch === "wrong") await assert.rejects(read, /publication/);
+    else assert.deepEqual((await read).pages.flatMap(p => p.players.map(r => r.playerId)), ["p_141", "p_241"]);
+    const expected = [[true, 1]];
+    if (["none", "last"].includes(mismatch)) expected.push([true, 2]);
+    if (!["none", "aborted"].includes(mismatch)) expected.push([false, 1]);
+    if (!["none", "aborted", "refused", "wrong"].includes(mismatch)) expected.push([false, 2]);
+    assert.deepEqual(calls, expected, mismatch);
   }
 });

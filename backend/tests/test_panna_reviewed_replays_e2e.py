@@ -179,6 +179,83 @@ class ReviewedReplays(unittest.TestCase):
                 reader(self.db, path)
                 self.assertEqual(self.snapshot(), before)
 
+    def test_both_clubs_are_recalculated_when_the_goal_list_becomes_complete(self):
+        self.review()
+        self.x("DELETE FROM ops.dirty_scopes")
+        self.x("DELETE FROM core.match_events WHERE match_id=%s AND seq=3", (self.mid,))
+        path = events_file(self.path, GOALS)
+        for reader in (ingest.load_events, ingest.repair_opta_events):
+            with self.subTest(reader=reader.__name__), self.db.transaction(force_rollback=True):
+                self.x("SET LOCAL ROLE vega_collect")
+                reader(self.db, path)
+                self.assertEqual(self.x("SELECT team_id FROM ops.dirty_scopes WHERE scope_kind='team_season' ORDER BY 1").fetchall(),
+                                 [(self.home,), (self.away,)])
+                current = self.snapshot()
+                reader(self.db, path)
+                self.assertEqual(self.snapshot(), current)
+
+    def test_the_right_final_score_does_not_make_an_early_winner_possible(self):
+        key, h, a = "9e43bqxsl3tzf8ou1l9ykgaok", "cwrbejtw543riskmyc1ly1xo9", "7y82tded43yfjmcn7bnucl5vf"
+        mid, edition, home, away = self.game((key, h, a, 2024, "2024-10-31", (1, 1, None, None, None, None, None, None)))
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  SELECT 'competition','opta','Magyar_Kupa',competition_id FROM core.competition_seasons WHERE id=%s""", (edition,))
+        self.x("UPDATE core.matches SET home_score_ht=1,away_score_ht=0 WHERE id=%s", (mid,))
+        self.assertEqual(self.apply(self.command("--dry-run"))["updated"], 2)
+        for minute in [15, 70, 115]:
+            attempts = [(key, n, clock, 0, club, None, GOAL)
+                        for n, (clock, club) in enumerate([(35,h), (57,a), (107,a), (minute,a)], 1)]
+            events = events_file(self.path, [(key, "goal", x[2], 0, x[4], None, None) for x in attempts])
+            for reader, source, table in [(ingest.load_events,events,"match_events"),
+                                          (ingest.repair_opta_events,events,"match_events"),
+                                          (self.shots,attempts,"shots")]:
+                with self.subTest(minute=minute, reader=reader.__name__), self.db.transaction(force_rollback=True):
+                    self.shots(source) if table == "shots" else reader(self.db, source)
+                    self.assertEqual(self.x(f"SELECT count(*) FROM core.{table} WHERE match_id=%s", (mid,)).fetchone(),
+                                     (4 if minute == 115 else 0,))
+
+    def test_a_replay_versions_new_archive_goals_and_keeps_enriched_source_minutes(self):
+        key, h, a, *_ = fixture.BRISTOL
+        mid, _, home, away = self.game(fixture.BRISTOL)
+        self.assertEqual(self.apply(self.command("--dry-run"))["updated"], 2)
+        self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period)
+                  VALUES(2021,%s,1,%s,'goal',40,'first_half')""", (mid, home))
+        path = events_file(self.path, [(key, "goal", 40, 0, h, None, None), (key, "goal", 60, 0, a, None, None)])
+        def revision():
+            return self.x("""SELECT version FROM ops.resource_versions
+                             WHERE resource_kind='archive_season' AND resource_id=2021""").fetchone()[0]
+        for enriched in (False, True):
+            for reader in (ingest.load_events, ingest.repair_opta_events):
+                with self.subTest(reader=reader.__name__, enriched=enriched), self.db.transaction(force_rollback=True):
+                    if enriched:
+                        self.x("""UPDATE core.match_events SET source_minute='40',player_name='Archived',score_home=1,score_away=0,
+                                  score_disagreement=false WHERE match_id=%s""", (mid,))
+                    before = revision()
+                    reader(self.db, path)
+                    if enriched:
+                        self.assertEqual(self.x("""SELECT source_minute,player_name,score_home,score_away,score_disagreement
+                                               FROM core.match_events WHERE match_id=%s AND minute=40""", (mid,)).fetchone(),
+                                         ("40","Archived",1,0,False))
+                    else:
+                        self.assertEqual(revision(), before + 1)
+                        self.assertEqual(self.x("SELECT count(*) FROM core.match_events WHERE match_id=%s", (mid,)).fetchone(), (2,))
+                    after = self.snapshot()
+                    reader(self.db, path)
+                    self.assertEqual(self.snapshot(), after)
+
+    def test_a_late_first_card_or_miss_cannot_invent_extra_time_before_direct_kicks(self):
+        key, h, *_ = fixture.BRAVO
+        mid, *_ = self.game(fixture.BRAVO)
+        self.assertEqual(self.apply(self.command("--dry-run"))["updated"], 2)
+        path = events_file(self.path, [(key, "yellow_card", 108, 0, h, None, None)])
+        attempts = [(key, 9401, 108, 0, h, None, MISS)]
+        for reader, source, table in [(ingest.load_events,path,"match_events"),
+                                      (ingest.repair_opta_events,path,"match_events"),
+                                      (self.shots,attempts,"shots")]:
+            with self.subTest(reader=reader.__name__), self.db.transaction(force_rollback=True):
+                self.shots(source) if table == "shots" else reader(self.db, source)
+                self.assertEqual(self.x(f"SELECT period::text FROM core.{table} WHERE match_id=%s", (mid,)).fetchall(),
+                                 [("second_half",)])
+
     def test_a_complete_goal_list_cannot_discard_a_card_or_its_known_player(self):
         self.review()
         self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period,player_id)

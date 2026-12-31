@@ -144,18 +144,37 @@ class ReviewedOwnGoals(unittest.TestCase):
                 seat_events(self.db, 2021, [mid], facts=facts, appended=False)
                 self.assertEqual(self.state(), unchanged)
 
-    def file(self, report, rows):
+    def file(self, report, rows, others=()):
         import pyarrow as pa
         import pyarrow.parquet as pq
 
         events_file(self.path, [(report["match"], "goal", minute, second, report["clubs"][side == "away"], key, None)
-                                for side, key, minute, second, _ in rows])
+                                for side, key, minute, second, _ in rows] + list(others))
         data = pq.read_table(self.path)
         for column in ("season", "competition"):
-            values = pa.array([report[column]] * len(rows), type=pa.large_string())
+            values = pa.array([report[column]] * len(data), type=pa.large_string())
             data = data.set_column(data.schema.get_field_index(column), column, values)
         pq.write_table(data, self.path)
         return self.path
+
+    def test_a_reviewed_own_goal_is_no_authority_to_change_the_players_on_a_card_or_substitution(self):
+        from vega.panna.ingest import load_events, repair_opta_events
+
+        mid = self.seed(AUSTRIA, credited=True)
+        p, q, r = list(dict.fromkeys(g[1] for g in AUSTRIA["goals"]))[:3]
+        key, team = AUSTRIA["match"], AUSTRIA["clubs"][1]
+        self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period,player_id,related_player_id)
+                  VALUES(2021,%s,9,%s,'substitution',61,'second_half',%s,%s),
+                        (2021,%s,10,%s,'yellow_card',62,'second_half',%s,NULL)""",
+               (mid, self.ids[team], self.ids[p], self.ids[q], mid, self.ids[team], self.ids[p]))
+        for off, on, warned in [(p, None, p), (p, r, p), (None, q, p), (r, q, p), (p, q, None), (p, q, q)]:
+            path = self.file(AUSTRIA, AUSTRIA["goals"], [
+                (key, "substitution", 61, 0, team, off, on), (key, "yellow_card", 62, 0, team, warned, None)])
+            for reader in (load_events, repair_opta_events):
+                with self.subTest(reader=reader.__name__, actors=(off,on,warned)), self.db.transaction(force_rollback=True):
+                    before = self.state()
+                    reader(self.db, path)
+                    self.assertEqual(self.state(), before)
 
     def test_calendar_repair_and_import_cannot_erase_the_credit_or_accept_a_partial_file(self):
         from vega.panna.ingest import load_events, repair_opta_events

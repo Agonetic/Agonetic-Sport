@@ -13,7 +13,7 @@
  */
 import { createDataVersions } from "../data-versions.mjs";
 import { reject, validateParams } from "../http.mjs";
-import { isWinter, LEAST, logit, MOST, percent, price, translate } from "../signing.mjs";
+import { isWinter, logit, percent, price, translate } from "../signing.mjs";
 
 const PLAYER = /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/, TEAM = /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/;
 const STATS = ["goals", "shots", "box_touches", "key_passes", "assists", "dribbles", "passes", "final_third_passes", "tackles", "interceptions"];
@@ -28,6 +28,8 @@ const USUAL_FEE = 15;
 const NEAREST = 7, PAST = 8;
 const put = (o, k, v) => (v === null || v === undefined ? o : ((o[k] = v), o));
 const round = (v, d) => Math.round(v * 10 ** d) / 10 ** d;
+const sliderFee = (fee) => fee.map((v) => round(v, 4));
+const sliderLogit = (z) => round(z, 3);
 const share = (v) => Math.min(100, Math.round(100 * v));
 
 const READS = ["api.signing_models", "api.signing_runs", "api.signing_players", "api.signing_clubs", "api.signing_arrivals"];
@@ -123,17 +125,18 @@ async function everyClub(read, { model, row, ideas }) {
   const [best] = [...clubs].sort((a, b) => likely(b) - likely(a) || b.data.elo - a.data.elo);
   // A stat both his league and every club's publish.
   const stats = SHOWN[data.line].filter((s) => clubs.every((c) => translate(payload, data, c.data, STATS.indexOf(s), winter)));
+  const [base, , slope, hinge] = sliderFee(payload.fee);
   return {
     ...answer,
     player: { ...person(row), role: data.role, ...(row.birth_date && { age: Math.floor(data.age) }), share: share(data.share), price: millions,
       team: club(row.team_id, row.team, row.team_image_url) },
     stats,
     now: stats.map((s) => round(data.rates[STATS.indexOf(s)][0], 3)),
-    clubs: clubs.map((c) => ({ ...club(c.team_id, c.name, c.image_url), league: c.competition_id, z: round(chances.get(c), 3),
+    clubs: clubs.map((c) => ({ ...club(c.team_id, c.name, c.image_url), league: c.competition_id, z: sliderLogit(chances.get(c)),
       to: stats.map((s) => translate(payload, data, c.data, STATS.indexOf(s), winter).map((v) => round(v, 3))) })),
     leagues: leaguesOf(clubs),
     best: best?.team_id,
-    fee: [payload.fee[0], payload.fee[2], payload.fee[3]].map((v) => round(v, 4)),
+    fee: [base, slope, hinge],
     record: { arrivals: payload.judged, since: payload.since, bars: payload.bars },
     past: past.map(arrival),
   };
@@ -147,8 +150,11 @@ async function oneClub(read, { model, row, to }) {
   const z = logit(payload, data, there.data, winter);
   // The neighbours are looked for at a usual price; the player himself is no neighbour of his.
   const near = await read(NEAR_SQL, [model.id, data.line, z + price(payload.fee, USUAL_FEE), data.share, data.age, (there.data.elo - data.elo) / 100, winter, row.player_key]);
-  const low = percent(z + price(payload.fee, 0)), high = percent(z + price(payload.fee, TOP_FEE)), dots = {};
-  for (let pc = Math.max(LEAST, Math.min(low, high)); pc <= Math.min(MOST, Math.max(low, high)); pc++) dots[pc] = payload.dots[pc];
+  // The page sees rounded inputs. The slope can reverse at €15m, between the two ends of the slider.
+  const fee = sliderFee(payload.fee), shown = sliderLogit(z);
+  const reach = [0, 15, TOP_FEE].map((millions) => percent(shown + price(fee, millions)));
+  const dots = {}, high = Math.max(...reach);
+  for (let pc = Math.min(...reach); pc <= high; pc++) dots[pc] = payload.dots[pc];
   return { near: near.map(arrival).sort((a, b) => a.share - b.share), dots };
 }
 

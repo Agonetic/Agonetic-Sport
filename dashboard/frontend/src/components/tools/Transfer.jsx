@@ -13,7 +13,7 @@ import { useI18n } from "../../i18n/I18nProvider.jsx";
 import { useTools } from "../../i18n/tools.js";
 import { again } from "../../services/again.js";
 import { json, useResource } from "../../services/resources.js";
-import { readState } from "../../services/tool-state.js";
+import { readState, writeState } from "../../services/tool-state.js";
 import {
   chanceAt,
   exampleAddress,
@@ -179,27 +179,39 @@ function Map({ data, clubs, club, league, axis, onPick }) {
   const { tl } = useTools();
   const [box, W, H] = useBoxWidth(SERVED.width);
   const phone = W < 560,
-    P = { l: phone ? 36 : 46, r: 14, t: 16, b: 44 },
+    P = { l: phone ? 36 : 46, t: 16, b: 44 },
     height = H || SERVED.height;
   const { marks, x, y, tx, ty, d } = useMemo(() => {
-    const goals = clubs.map((c) => c.to[0][0]),
+    // With no common per-90 figure the crests share a row, placed by chance alone.
+    const goals = axis ? clubs.map((c) => c.to[0][0]) : [0],
       low = Math.min(...goals),
       high = Math.max(...goals),
       pad = (high - low || 1) * 0.07,
-      // The axis holds still while the price moves.
-      far = Math.max(...clubs.map((c) => chanceAt(data.fee, c.z, TOP))),
-      x = scale(0, Math.min(100, 10 * Math.ceil(far / 10 + 0.2)), P.l, W - P.r),
+      // The same club leads at every price, but its peak can be at either end or the €15m bend.
+      best = Math.max(...clubs.map((c) => c.z)),
+      far = Math.max(
+        ...[0, 15, TOP].map((fee) => chanceAt(data.fee, best, fee)),
+      ),
+      radius = phone ? 26 : 33,
+      x = scale(
+        0,
+        Math.max(50, 10 * Math.ceil(far / 10)),
+        P.l + radius,
+        W - radius,
+      ),
       y = scale(low - pad, high + pad, height - P.b, P.t);
     const seen = clubs.filter(
       (c) => !league || c.league === league || c.id === club.id,
     );
-    const ty = ticks(low - pad, high + pad, 6);
+    const ty = axis ? ticks(low - pad, high + pad, 6) : [];
     return {
       x,
       y,
-      tx: ticks(0, 100, phone ? 5 : 10).filter((v) => x(v) <= W - P.r + 1),
+      tx: ticks(0, 100, phone ? 5 : 10).filter((v) => x(v) <= W - radius + 1),
       ty,
-      d: Math.min(2, Math.max(0, Math.ceil(-Math.log10(ty[1] - ty[0]) - 1e-9))),
+      d: axis
+        ? Math.min(2, Math.max(0, Math.ceil(-Math.log10(ty[1] - ty[0]) - 1e-9)))
+        : 0,
       marks: spread(
         seen.map((c) => {
           const held = c.id === club.id;
@@ -207,15 +219,15 @@ function Map({ data, clubs, club, league, axis, onPick }) {
             c,
             held,
             x: x(c.chance),
-            y: y(c.to[0][0]),
-            r: held ? (phone ? 26 : 33) : phone ? 11 : 15,
+            y: y(axis ? c.to[0][0] : 0),
+            r: held ? radius : phone ? 11 : 15,
           };
         }),
         [P.l, 0, W, height - P.b],
       ),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, clubs, club, league, W, height]);
+  }, [data, clubs, club, league, axis, W, height]);
   return (
     <div className="tr-plot" ref={box} data-served={!H || undefined}>
       <svg
@@ -242,9 +254,11 @@ function Map({ data, clubs, club, league, axis, onPick }) {
         <text data-axis="" x={W} y={height - 3} textAnchor="end">
           {tl("transfer.axis")} →
         </text>
-        <text data-axis="" x={P.l + 8} y="12">
-          ↑ {tl("transfer.per90", { stat: axis })}
-        </text>
+        {axis && (
+          <text data-axis="" x={P.l + 8} y="12">
+            ↑ {tl("transfer.per90", { stat: axis })}
+          </text>
+        )}
       </svg>
       {marks.map(({ c, x, y }) => (
         <button
@@ -252,7 +266,10 @@ function Map({ data, clubs, club, league, axis, onPick }) {
           key={c.id}
           aria-label={`${c.name}, ${c.chance} %`}
           aria-pressed={c.id === club.id}
-          data-tip={`${c.name}\n${c.chance} % ${tl("transfer.chance")}\n${axis} : ${fmt(c.to[0][0], digits(c.to[0][0]))}`}
+          data-tip={
+            `${c.name}\n${c.chance} % ${tl("transfer.chance")}` +
+            (axis ? `\n${axis} : ${fmt(c.to[0][0], digits(c.to[0][0]))}` : "")
+          }
           style={
             H
               ? { transform: `translate(${x}px,${y}px)` }
@@ -288,10 +305,12 @@ const Side = ({ team, share, of, rate, unit }) => (
         <dt>{of}</dt>
         <dd>{share} %</dd>
       </div>
-      <div>
-        <dt>{unit}</dt>
-        <dd>{fmt(rate, digits(rate))}</dd>
-      </div>
+      {unit && (
+        <div>
+          <dt>{unit}</dt>
+          <dd>{fmt(rate, digits(rate))}</dd>
+        </div>
+      )}
     </dl>
   </div>
 );
@@ -311,7 +330,7 @@ function Poster({
   const { t, lang } = useI18n();
   const { player, record } = data,
     span = data.winter ? "winter" : "summer",
-    unit = `${inside(axis, lang)} / 90 min`,
+    unit = axis && `${inside(axis, lang)} / 90 min`,
     bar = 100 / Math.max(...record.bars.flatMap(([, ...both]) => both));
   const window = (day) =>
     tl(`transfer.window.${day.slice(5, 7) === "01" ? "winter" : "summer"}`, {
@@ -349,7 +368,7 @@ function Poster({
           team={club}
           share={shares ? shares[50] : "–"}
           of={tl("transfer.expected")}
-          rate={club.to[0][0]}
+          rate={club.to[0]?.[0]}
           unit={unit}
         />
       </section>
@@ -385,21 +404,23 @@ function Poster({
       </Card>
       <div className="tr-two">
         <div>
-          <Card
-            title={tl("transfer.does")}
-            aside={
-              <span className="tr-key">
-                <i data-mark="o" />
-                {player.team.name}
-                <i data-mark="b" />
-                {club.name}
-                <i data-mark="w" />
-                {tl("transfer.range")}
-              </span>
-            }
-          >
-            <Stats data={data} club={club} />
-          </Card>
+          {axis && (
+            <Card
+              title={tl("transfer.does")}
+              aside={
+                <span className="tr-key">
+                  <i data-mark="o" />
+                  {player.team.name}
+                  <i data-mark="b" />
+                  {club.name}
+                  <i data-mark="w" />
+                  {tl("transfer.range")}
+                </span>
+              }
+            >
+              <Stats data={data} club={club} />
+            </Card>
+          )}
           <Card
             title={tl("transfer.record")}
             className="tr-record"
@@ -533,15 +554,21 @@ function Tool() {
     return () => window.removeEventListener("popstate", back);
   }, [patch]);
   const show = (vue) => {
-    window.history.pushState(null, "", window.location.href);
-    patch({ vue, club: club.id });
+    const change = { vue, club: club.id };
+    const { pathname, search, hash } = window.location;
+    const url = (next) => pathname + writeState(SHAPE, next, search) + hash;
+    // A slider edit may still be waiting for useToolState's delayed write.
+    window.history.replaceState(null, "", url(state));
+    window.history.pushState(null, "", url({ ...state, ...change }));
+    patch(change);
     window.scrollTo({ top: 0 });
   };
   const pick = (id) => patch({ club: id });
   if (read.error) return <ToolFailed onRetry={read.retry} />;
   if (!data) return <Skeleton label={t("ui.loading")} lines={12} />;
   const { player } = data,
-    axis = player && tl(`transfer.stat.${data.stats[0]}`);
+    axis =
+      player && data.stats.length ? tl(`transfer.stat.${data.stats[0]}`) : null;
   return (
     <>
       <IfOld resource={signingKey(exampleAddress(""))}>
@@ -554,7 +581,7 @@ function Tool() {
             suggestions={data.ideas.map((p) => ({ ...p, meta: p.team }))}
             onSelect={(p) => patch({ joueur: p.id, club: "", prix: -1 })}
           />
-        ) : access === "locked" ? (
+        ) : !player ? null : access === "locked" ? (
           <PlansLink plan="pro" data-plan-lock="transfer">
             <Portrait player={player} />
             {player.name}
@@ -643,13 +670,23 @@ function Tool() {
                 </output>
                 <p>{tl("transfer.chance")}</p>
                 {shares && <Seasons shares={shares} chance={club.chance} />}
-                <Stats data={data} club={club} keys={data.stats.slice(0, 5)} />
+                {axis && (
+                  <Stats
+                    data={data}
+                    club={club}
+                    keys={data.stats.slice(0, 5)}
+                  />
+                )}
                 <button type="button" onClick={() => show("affiche")}>
                   {tl("transfer.open")}
                 </button>
               </section>
               <Card
-                title={tl(`transfer.map.${data.stats[0]}`)}
+                title={
+                  axis
+                    ? tl(`transfer.map.${data.stats[0]}`)
+                    : tl("transfer.chance")
+                }
                 aside={
                   <Segments
                     label={tl("transfer.league")}

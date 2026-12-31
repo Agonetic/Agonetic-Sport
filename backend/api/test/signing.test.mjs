@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { isWinter, logit, percent, price, translate, vector } from "../src/signing.mjs";
+import { createSigningRoute } from "../src/routes/signing.mjs";
 import { counting, get, skip } from "./context.mjs";
 
 const { model, players, clubs, pairs } = JSON.parse(readFileSync(new URL("../../tests/fixtures/signing_pairs.json", import.meta.url), "utf8"));
@@ -39,6 +40,29 @@ const ABROAD = 9301, MODEL_ID = 41;
 const FORWARD = { ...players.forward, club: 3, league: ABROAD }, MIDFIELDER = { ...players.midfielder, club: 4, league: ABROAD };
 const DEFENDER = { ...players.defender, club: 1, league: 1 };
 const THERE = { 1: { ...clubs.strong, league: 1 }, 2: { ...clubs.weak, league: 1 } };
+
+for (const [label, intercept, fee, low, high] of [
+  ["the peak at fifteen million", -0.575, [0, 0, 0.24, -0.6], 36, 52],
+  ["the rounded inputs on the page", 0.0204, [0.00004, 0, 0, 0], 50, 50],
+]) test(`one transfer includes every chance the slider can show, including ${label}`, async () => {
+  const payload = { ...model, coef: model.coef.map(() => 0), intercept, fee };
+  let neighbour;
+  const read = async (sql, args) => {
+    if (sql.includes("api.signing_models")) return [{ id: MODEL_ID, as_of: "2025-09-01", payload }];
+    if (sql.includes("api.signing_players")) return [{ player_key: 103, team_key: 3, data: FORWARD }];
+    if (sql.includes("api.signing_arrivals")) {
+      neighbour = args[2];
+      return [];
+    }
+    if (sql.includes("api.signing_clubs")) return [{ team_key: 1, data: THERE[1] }];
+    assert.fail(sql);
+  };
+  const route = createSigningRoute(read, { versioned: (_req, _params, _spec, answer) => answer(read) });
+  const { dots } = await route({}, "/api/forecasts/signing", new URLSearchParams("player=p_aaaab3&club=t_aaaaa1"));
+  near(neighbour, intercept + price(fee, 15), "nearest past transfers use the full fit");
+  assert.deepEqual(Object.keys(dots).map(Number), Array.from({ length: high - low + 1 }, (_, i) => low + i));
+  for (const shares of Object.values(dots)) assert.equal(shares.length, 100);
+});
 
 before(async () => {
   if (skip) return;

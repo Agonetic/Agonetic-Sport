@@ -159,6 +159,71 @@ class MatchReportsTest(OptaFilesCase):
     def provider(self, **kw):
         return Provider({"FR1:2026": [listed("4646290", self.DAY)]}, {"4646290": report("4646290", self.ACTIONS, **kw)})
 
+    def _quarantine_away(self):
+        self.db.execute("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,
+                           quarantined_at,quarantine_reason) VALUES('team','transfermarkt',%s,%s,'club',now(),'review')
+                           ON CONFLICT (entity_type,provider,provider_key) DO UPDATE SET
+                           quarantined_at=now(),quarantine_reason='review'""", (AWAY, self.team[A]))
+
+    def test_a_draw_cannot_confirm_a_report_after_one_of_the_two_clubs_is_quarantined(self):
+        mid = self.match("om", score=(0, 0))
+        cards = self.EVENTS[1:3]
+        self.sync(events=cards)
+        before = self.halves(mid)
+        self.assertEqual(before, [("yellow_card", 47, None)] * 2)
+        provider = Provider({"FR1:2026": [listed("4646290", self.DAY, score=(0, 0))]},
+                            {"4646290": report("4646290", self.ACTIONS[1:3], score=(0, 0))})
+        self.read(provider)
+        self.assertIn("4646290", provider.asked)
+        self.db.execute("UPDATE core.matches SET home_team_id=away_team_id,away_team_id=home_team_id WHERE id=%s", (mid,))
+        self._quarantine_away()
+        self.sync(events=[("other", "goal", 3, 0, H, "h1", None)])
+        self.assertEqual(self.halves(mid), before)
+
+    def test_a_single_crossed_key_cannot_supply_a_new_club_link(self):
+        old = self.match("older", score=(0, 0), days=35)
+        self.db.execute("""INSERT INTO ops.provider_games(game_key,competition_code,season_year,played_on,home_club,
+                          away_club,home_score,away_score,minutes,shoot_out,match_id)
+                          VALUES('889','FR1',2026,%s,%s,%s,0,0,90,false,%s)""", (TODAY-timedelta(days=35), AWAY, HOME, old))
+        self._quarantine_away()
+        other = self.db.execute("INSERT INTO core.teams(name) VALUES('Other') RETURNING id").fetchone()[0]
+        self.match("om", score=(1, 0), away_team_id=other)
+        self.sync(events=self.EVENTS)
+        provider = Provider()
+        with mock.patch.dict(mr.CODES, {"Ligue_1": ()}):
+            self.read(provider)
+        self.assertNotIn(f"{AWAY}:2026", provider.asked)
+        self.assertIn(f"{HOME}:2026", provider.asked)
+
+    def test_a_reversed_report_stays_on_its_clubs_when_the_match_order_is_corrected(self):
+        mid = self.match("om", score=(1, 0))
+        self.sync(events=self.EVENTS)
+        self.read(self.provider())
+        before = self.db.execute("SELECT xmin::text,* FROM ops.match_report_actions WHERE match_id=%s ORDER BY n",
+                                 (mid,)).fetchall()
+        self.assertTrue(before)
+        self.db.execute("""UPDATE core.matches SET home_team_id=away_team_id,away_team_id=home_team_id,
+                           home_score=away_score,away_score=home_score,home_score_ht=away_score_ht,away_score_ht=home_score_ht
+                           WHERE id=%s""", (mid,))
+        self.sync(events=[("other", "goal", 3, 0, H, "h1", None)])
+        self.assertEqual(self.halves(mid), self.AFTER)
+        self.assertEqual(before, self.db.execute(
+            "SELECT xmin::text,* FROM ops.match_report_actions WHERE match_id=%s ORDER BY n", (mid,)).fetchall())
+
+    def test_an_existing_reversed_pair_does_not_spoil_the_club_lookup_for_the_next_match(self):
+        old = self.match("older", score=(0, 1), days=35)
+        self.db.execute("""INSERT INTO ops.provider_games(game_key,competition_code,season_year,played_on,home_club,
+                          away_club,home_score,away_score,minutes,shoot_out,match_id)
+                          VALUES('889','FR1',2026,%s,%s,%s,1,0,90,false,%s)""", (TODAY-timedelta(days=35), AWAY, HOME, old))
+        mid = self.match("om", score=(1, 0))
+        self.sync(events=self.EVENTS)
+        provider = Provider({f"{HOME}:2026": [listed("4646290", self.DAY)]}, {"4646290": report("4646290", self.ACTIONS)})
+        with mock.patch.dict(mr.CODES, {"Ligue_1": ()}):
+            self.read(provider)
+        self.assertIn(f"{HOME}:2026", provider.asked)
+        self.sync(events=[("other", "goal", 3, 0, H, "h1", None)])
+        self.assertEqual(self.halves(mid), self.AFTER)
+
     def test_a_report_gives_the_halves_the_files_leave_out(self):
         """PN-170, PN-172, PN-176, PN-177, PN-178, from the reader's queue to the next night's sync."""
         mid = self.match("om", score=(1, 0))
@@ -216,6 +281,46 @@ class MatchReportsTest(OptaFilesCase):
         self.read(provider, clock=lambda: now)
         self.assertEqual([k for k in provider.asked if k in "123"], ["1"])
         self.assertEqual(self.db.execute("SELECT count(*), count(match_id) FROM ops.provider_games").fetchone(), (3, 3))
+
+    def test_club_evidence_stays_on_requested_teams_when_other_competitions_have_reports(self):
+        x = self.db.execute
+        mid = self.match("om", score=(1, 0))
+        self.sync(events=self.EVENTS)
+        x("""INSERT INTO core.teams(name) SELECT 'other-'||n FROM generate_series(1,400) n""")
+        x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+             SELECT 'team','transfermarkt', (id+50000)::text, id FROM core.teams WHERE starts_with(name,'other-')""")
+        x("""WITH other AS (SELECT id,lead(id) OVER (ORDER BY id) AS second FROM core.teams WHERE starts_with(name,'other-')),
+                  games AS (INSERT INTO core.matches(competition_season_id,season_id,match_date,home_team_id,away_team_id,
+                                                    status,source,home_score,away_score)
+                            SELECT %s,2026,CURRENT_DATE-d,id,second,'finished','opta',0,0
+                            FROM other CROSS JOIN generate_series(1,10) d WHERE second IS NOT NULL
+                            RETURNING id,home_team_id,away_team_id,match_date)
+             INSERT INTO ops.provider_games(game_key,competition_code,season_year,played_on,home_club,away_club,
+                                            home_score,away_score,minutes,shoot_out,match_id)
+             SELECT (id+90000)::text,'TEST',2026,match_date,(home_team_id+50000)::text,(away_team_id+50000)::text,
+                    0,0,90,false,id FROM games""", (self.ed,))
+        for table in ("core.matches", "core.provider_ids", "ops.provider_games"):
+            x("ANALYZE " + table)
+        x("SET ROLE vega_collect")
+        x("SET random_page_cost = 1.1")
+        db = mock.Mock(wraps=self.db)
+        with mock.patch.dict(mr.CODES, {"Ligue_1": ()}):
+            self.assertEqual(mr.enqueue(db, datetime.combine(TODAY, datetime.min.time(), timezone.utc), 2026), 1)
+        self.assertEqual(x("SELECT provider_key FROM ops.transfermarkt_reads WHERE kind='fixtures'").fetchall(),
+                         [(f"{HOME}:2026",)])
+        [(query, args)] = [call.args for call in db.execute.call_args_list if "LEFT JOIN one" in call.args[0]]
+        self.assertEqual(x(f"""WITH actual AS ({query}), expected AS (
+                               SELECT id,match_date,'371'::text,'208'::text FROM core.matches WHERE id={mid})
+                               (TABLE actual EXCEPT ALL TABLE expected) UNION ALL
+                               (TABLE expected EXCEPT ALL TABLE actual)""", args).fetchall(), [])
+        plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, args).fetchone()[0][0]["Plan"]
+        self.assertEqual(plan["Temp Written Blocks"], 0)
+        nodes = [plan]
+        while nodes:
+            node = nodes.pop()
+            nodes.extend(node.get("Plans", []))
+            if node.get("Relation Name") in {"matches", "provider_games"}:
+                self.assertLess(node["Actual Rows"] * node["Actual Loops"], 50, node["Relation Name"])
 
     def test_planner_only_checks_seasons_with_opta_events(self):
         """PN-175: even the same competition can have different providers by year and by family."""

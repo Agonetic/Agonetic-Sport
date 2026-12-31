@@ -255,12 +255,36 @@ def own_goals(rows, actions, facts) -> set[int]:
     return out
 
 
+# Reports keep the order in the provider's game. Resolve both sides together:
+# one missing link, a quarantine or a single disagreement cannot establish a swap.
+_CLUBS = """
+    SELECT entity_id AS team, provider_key AS club FROM core.provider_ids i
+    WHERE entity_type = 'team' AND provider = 'transfermarkt' AND is_current
+      AND NOT EXISTS (SELECT 1 FROM ops.provider_links l WHERE l.entity_type = 'team' AND l.provider = 'transfermarkt'
+                      AND l.provider_key = i.provider_key AND l.quarantined_at IS NOT NULL)"""
+_CROSS_LINKS = """
+    LEFT JOIN clubs h ON h.team=m.home_team_id AND h.club=g.away_club
+    LEFT JOIN clubs a ON a.team=m.away_team_id AND a.club=g.home_club
+    LEFT JOIN ops.provider_links qh ON qh.entity_type='team' AND qh.provider='transfermarkt'
+         AND qh.provider_key=g.home_club AND qh.quarantined_at IS NOT NULL
+    LEFT JOIN ops.provider_links qa ON qa.entity_type='team' AND qa.provider='transfermarkt'
+         AND qa.provider_key=g.away_club AND qa.quarantined_at IS NOT NULL"""
+
+
 def load(conn, sid: int, mids) -> dict[int, list[Action]]:
-    """The reports read of the matches of `mids`."""
+    """Read the reports in the order of the current fixtures, leaving raw actions intact."""
     out: dict[int, list[Action]] = defaultdict(list)
     for mid, *row in conn.execute(
-        """SELECT match_id, kind, home, minute, added, own_goal, scored, player_key FROM ops.match_report_actions
-           WHERE season_id = %s AND match_id = ANY(%s) ORDER BY match_id, n""", (sid, list(mids))).fetchall():
+        f"""WITH clubs AS NOT MATERIALIZED ({_CLUBS}), sides AS (
+              SELECT m.id,h.team<>a.team AS flipped,
+                     (h.team IS NULL)<>(a.team IS NULL) OR qh.provider_key IS NOT NULL OR qa.provider_key IS NOT NULL AS unsure
+              FROM ops.provider_games g JOIN core.matches m ON m.id=g.match_id {_CROSS_LINKS}
+              WHERE m.season_id=%(sid)s AND m.id=ANY(%(mids)s))
+            SELECT r.match_id, r.kind, CASE WHEN f.flipped THEN NOT r.home ELSE r.home END,
+                   r.minute, r.added, r.own_goal, r.scored, r.player_key
+            FROM ops.match_report_actions r LEFT JOIN sides f ON f.id=r.match_id
+            WHERE r.season_id=%(sid)s AND r.match_id=ANY(%(mids)s) AND f.unsure IS NOT TRUE ORDER BY r.match_id, r.n""",
+        {"sid": sid, "mids": list(mids)}).fetchall():
         out[mid].append(Action(*row))
     return out
 
@@ -325,19 +349,28 @@ def _at_their_clubs(conn, wanted: dict[int, tuple[set[str], set[int]]]) -> set[s
         "SELECT provider_key FROM ops.transfermarkt_reads WHERE kind = 'fixtures' AND read_at IS NOT NULL AND provider_key = ANY(%s)",
         (sorted(set().union(*(keys for keys, _years in wanted.values()))),)).fetchall()}
     missing = [mid for mid, (keys, _years) in wanted.items() if keys <= read]
+    if not missing:
+        return set()
     out = set()
     for mid, day, first, second in conn.execute(
-        """WITH known AS (
-             SELECT entity_id AS team, provider_key AS club FROM core.provider_ids i
-             WHERE entity_type = 'team' AND provider = 'transfermarkt' AND is_current
-               AND NOT EXISTS (SELECT 1 FROM ops.provider_links l WHERE l.entity_type = 'team' AND l.provider = 'transfermarkt'
-                               AND l.provider_key = i.provider_key AND l.quarantined_at IS NOT NULL)
-             UNION SELECT m.home_team_id, g.home_club FROM ops.provider_games g JOIN core.matches m ON m.id = g.match_id
-             UNION SELECT m.away_team_id, g.away_club FROM ops.provider_games g JOIN core.matches m ON m.id = g.match_id),
+        f"""WITH requested AS MATERIALIZED (
+             SELECT m.id, m.match_date, m.home_team_id, m.away_team_id FROM core.matches m
+             WHERE m.id = ANY(%s) AND NOT EXISTS (SELECT 1 FROM ops.provider_games g WHERE g.match_id = m.id)),
+           wanted AS (
+             SELECT home_team_id AS team FROM requested UNION SELECT away_team_id FROM requested),
+           clubs AS NOT MATERIALIZED ({_CLUBS}), known AS (
+             SELECT team,club FROM clubs JOIN wanted USING(team)
+             UNION
+             SELECT w.team,CASE WHEN m.home_team_id=w.team THEN g.home_club ELSE g.away_club END
+             FROM wanted w CROSS JOIN LATERAL (
+                 SELECT id,home_team_id,away_team_id FROM core.matches WHERE home_team_id=w.team
+                 UNION ALL
+                 SELECT id,home_team_id,away_team_id FROM core.matches WHERE away_team_id=w.team) m
+             JOIN ops.provider_games g ON g.match_id=m.id {_CROSS_LINKS}
+             WHERE h.team IS NULL AND a.team IS NULL AND qh.provider_key IS NULL AND qa.provider_key IS NULL),
            one AS (SELECT team, min(club) AS club FROM known GROUP BY team HAVING count(DISTINCT club) = 1)
-           SELECT m.id, m.match_date, h.club, a.club FROM core.matches m
-           LEFT JOIN one h ON h.team = m.home_team_id LEFT JOIN one a ON a.team = m.away_team_id
-           WHERE m.id = ANY(%s) AND NOT EXISTS (SELECT 1 FROM ops.provider_games g WHERE g.match_id = m.id)""", (missing,)).fetchall():
+           SELECT m.id, m.match_date, h.club, a.club FROM requested m
+           LEFT JOIN one h ON h.team = m.home_team_id LEFT JOIN one a ON a.team = m.away_team_id""", (missing,)).fetchall():
         if club := first or second:
             out.update(f"{club}:{year}" for year in wanted[mid][1])
     return out

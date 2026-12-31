@@ -19,6 +19,7 @@ LAGO = "ba0unfmc067922evykkfrut5g"
 EJIKE = "bgy5os106vd85o91q4qs43sb8"
 OMRI = "6khv8876ihwy551be5372ubys"
 FRANCA = "bnu1cr06qtywwavrkvkosjdas"
+ZARZIS = "6zabn41l3bcm4l5dx82rjvgus"
 
 
 @unittest.skipUnless(DSN, "local test database")
@@ -47,11 +48,14 @@ class GoalAttributions(unittest.TestCase):
                 (None, 86, "P. Ejike", "bjtr35t49epv2yed1uavi4vf8")]),
             OMRI: ("10-10", ("9h6b0x2q2pon2kcm65pjz73ry", "1owjf2cxeccbbsfcus5g9nsqr"), (1, 0), (1, 0), [
                 (0, 30, "M. Omri", "bnpdikngtsfjkcgi3pfdelpg4"), (0, 30, "M. Omri", "b1ba2youltc8il80sorzf5xxw")]),
+            ZARZIS: ("12-22", ("3s830ae09zdviu2cnqxixflq1", "25ts9gzqoq19m95udz7hjz1d7"), (3, 0), (2, 0), [
+                (0, 8, "Y. Belaïli", "dfdq5f5mrzq9zaj1mrfhk5905"), (0, 46, None, None),
+                (0, 77, "A. Alilet", "6h2ook9hxtzchc47twwn4ipnu")]),
             FRANCA: ("11-30", ("1xbvyokv7i6retzwi0gyp5zx0", "e3c3aotjsfoewbuow17vqm0kq"), (0, 4), (0, 2), [
                 (1, 44, "Sandro Lima", "7v3gbz56454fadpqntuay5l91"), (1, 47, "Sandro Lima", "7v3gbz56454fadpqntuay5l91"),
                 (1, 50, "Zidane Banjaqui", "6l3qxy394ay9e61daa1j6h42x"), (1, 88, None, None)]),
         }[key]
-        code = "Tunisian_Ligue_1" if key == OMRI else "Armenian_Premier"
+        code = "Tunisian_Ligue_1" if key in (OMRI, ZARZIS) else "Armenian_Premier"
         cid = self.link("competition", code, self.x(
             "INSERT INTO core.competitions(name,kind) VALUES ('Test','league') RETURNING id").fetchone()[0])
         self.ed = self.x("""INSERT INTO core.competition_seasons(competition_id, season_id)
@@ -74,7 +78,8 @@ class GoalAttributions(unittest.TestCase):
             if player and player not in players:
                 players[player] = self.link("player", player, self.x(
                     "INSERT INTO core.players(name) VALUES (%s) RETURNING id", (name,)).fetchone()[0])
-            phase = "first_half" if minute <= 45 or key == FRANCA and minute == 47 else "second_half"
+            stoppage = (key, minute) in ((FRANCA, 47), (ZARZIS, 46))
+            phase = "first_half" if minute <= 45 or stoppage else "second_half"
             self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,minute,period,event_type,
                          player_id,is_own_goal,is_penalty) VALUES(2026,%s,%s,%s,%s,%s,'goal',%s,false,false)""",
                    (self.mid, 2*i+1, self.ids[side] if side is not None else None, minute, phase, players.get(player)))
@@ -182,6 +187,60 @@ class GoalAttributions(unittest.TestCase):
         self.publish(EJIKE)
         self.x("UPDATE core.provider_ids SET is_current=false WHERE entity_type='team' AND entity_id=%s", (self.ids[1],))
         self.assertIsNone(self.views()[0][-1][2])
+        self.run_report("--dry-run", status="conflict")
+
+    def test_new_shot_evidence_ends_a_previous_scorer_decision(self):
+        self.publish(OMRI)
+        self.x("""INSERT INTO core.shots(season_id,match_id,team_id,shot_no,minute,period,outcome)
+                  VALUES (2026,%s,%s,1,30,'first_half','goal')""", (self.mid, self.ids[0]))
+        self.run_report("--dry-run", status="conflict")
+        self.assertEqual(len(self.views()[1]), 2)
+
+    def test_merged_fixture_can_no_longer_rely_on_the_old_evidence(self):
+        self.publish(LAGO)
+        self.x("INSERT INTO core.match_redirects(old_match_id,match_id) VALUES (5002,%s)", (self.mid,))
+        self.run_report("--dry-run", status="conflict")
+        self.assertEqual(self.views()[2], [(1, "away"), (3, "away")])
+
+    def test_league_key_is_part_of_the_public_proof(self):
+        self.publish(EJIKE)
+        self.x("""UPDATE core.provider_ids SET is_current=false
+                  WHERE entity_type='competition' AND provider='opta' AND provider_key='Armenian_Premier'""")
+        self.run_report("--dry-run", status="conflict")
+        self.assertIsNone(self.views()[0][-1][2])
+        self.assertIsNone(self.views()[1][0][3])
+        self.assertIsNone(self.views()[2][0][1])
+
+    def test_one_withdrawn_scorer_key_restores_the_original_pair(self):
+        self.publish(OMRI)
+        self.x("""UPDATE core.provider_ids SET is_current=false
+                  WHERE entity_type='player' AND provider='opta' AND provider_key='b1ba2youltc8il80sorzf5xxw'""")
+        self.run_report("--dry-run", status="conflict")
+        events, goals, live = self.views()
+        self.assertEqual((len(events), len(goals), len(live)), (3, 2, 2))
+        self.assertTrue(all(row[2] for row in goals))
+
+    def test_scorer_merged_since_the_review_cancels_the_repeated_entry_decision(self):
+        _, goals, _ = self.publish(OMRI)
+        self.assertEqual(len(goals), 1)
+        ids = [row[1]["player_id"] for row in self.original()[1:]]
+        self.x("UPDATE core.players SET merged_into=%s WHERE id=%s", tuple(ids))
+        self.assertEqual(len(self.views()[1]), 2)
+        self.run_report("--dry-run", status="conflict")
+
+    def test_regulation_penalty_belongs_to_the_reported_goal_only(self):
+        events, _, live = self.publish(ZARZIS)
+        self.assertEqual(events[2][3:5], ("R. Chikhaoui", None))
+        self.assertEqual(live, [(1, "home"), (3, "home"), (5, "home")])
+        for view in ("match_goals", "match_event_rows"):
+            with self.db.transaction():
+                self.x("SET LOCAL ROLE vega_read")
+                flags = self.x(f"""SELECT seq,is_penalty FROM api.{view}
+                                     WHERE season_id=2026 AND match_id=%s AND seq>0 ORDER BY seq""",
+                               (self.mid,)).fetchall()
+                self.assertEqual(flags, [(1, True), (3, False), (5, False)])
+        self.x("UPDATE core.match_events SET is_penalty=true WHERE season_id=2026 AND match_id=%s AND seq=3", (self.mid,))
+        self.assertIsNone(self.views()[0][2][3])
         self.run_report("--dry-run", status="conflict")
 
     def test_untouched_events_keep_values_and_partition_pruning(self):

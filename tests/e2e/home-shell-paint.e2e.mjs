@@ -382,7 +382,15 @@ for (const fallback of [false, true]) {
   );
 }
 
-test("an expired table can be replaced without moving the shot chart on a phone", async (t) => {
+// Optionally pass a second home URL served without the featured competition's
+// table (the server timed out but the browser can still read /api/standings).
+test("an expired table can be replaced without moving the shot chart on a phone", (t) =>
+  stableChart(t, base.href, true));
+if (process.argv[3])
+  test("a missing table can be loaded without moving the shot chart on a phone", (t) =>
+    stableChart(t, process.argv[3], false));
+
+async function stableChart(t, home, expired) {
   const page = await browser.newPage({
     viewport: { width: 412, height: 823 },
     isMobile: true,
@@ -390,10 +398,11 @@ test("an expired table can be replaced without moving the shot chart on a phone"
   t.after(() => page.close());
   // An old copy can be served during revalidation. Hold just the updated
   // standings until the rest of the weekly match is ready.
-  await page.addInitScript(() => {
-    const now = Date.now.bind(Date);
-    Date.now = () => now() + 90000;
-  });
+  if (expired)
+    await page.addInitScript(() => {
+      const now = Date.now.bind(Date);
+      Date.now = () => now() + 90000;
+    });
   let release;
   const gate = new Promise((resolve) => {
     release = resolve;
@@ -405,7 +414,7 @@ test("an expired table can be replaced without moving the shot chart on a phone"
     await route.continue();
   });
   await Promise.all([
-    page.goto(base.href, { waitUntil: "domcontentloaded" }),
+    page.goto(home, { waitUntil: "domcontentloaded" }),
     waiting,
   ]);
   await page.waitForFunction(() =>
@@ -429,7 +438,7 @@ test("an expired table can be replaced without moving the shot chart on a phone"
   assert.equal(
     await page.evaluate(positions),
     0,
-    "old ranks must not remain visible",
+    "unavailable ranks must not be visible",
   );
   release();
   await page.waitForFunction(
@@ -445,4 +454,4 @@ test("an expired table can be replaced without moving the shot chart on a phone"
     Math.abs(after - during) <= 1,
     "shot chart moved from " + during + " to " + after,
   );
-});
+}

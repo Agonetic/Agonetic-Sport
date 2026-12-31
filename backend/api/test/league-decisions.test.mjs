@@ -106,3 +106,15 @@ test("future fixtures cannot mask a gap in either a live or an old league", asyn
   sample.games.splice(sample.games.findIndex(g => g[5] === "not_started"),1);
   assert.equal((await standings(sample)).tables[0].incomplete, true);
 });
+
+test("neither a truncated nor a repeated group can supply the missing return leg", async () => {
+  const sample = structuredClone(seasons.find(s => s.league === "l_v0000286"));
+  const n = sample.clubs.length * (sample.clubs.length - 1);
+  const former = sample.games.slice(0, n).find(g => g[5] === "canceled");
+  former.splice(3, 3, 1, 0, "finished");
+  const next = sample.games[n];
+  sample.games.slice(0, n).find(g => g[1] === next[1] && g[2] === next[2]).splice(3, 3, null, null, "canceled");
+  for (const games of [sample.games.slice(0, n + 1), [...sample.games, sample.games.at(-1)]]) {
+    await assert.rejects(standings({ ...sample, games }), e => e.status === 404);
+  }
+});

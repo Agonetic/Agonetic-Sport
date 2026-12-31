@@ -223,3 +223,13 @@ test("what the read refuses", { skip }, async () => {
   assert.equal(await status("/api/teams/t_9a9101/similar?season=2025/2026&league=ligue1"), 400);
   assert.equal(await status("/api/teams/t_9a9101/similar?season=2025/2026&level=all"), 400);
 });
+
+test("club comparisons use the same played-match total as replacement profiles", { skip }, async () => {
+  // Eight matches have style coverage in Alfa, twenty in Beta. Alfa actually played more.
+  await owner.query(`INSERT INTO agg.team_season_stats
+    (team_id,competition_season_id,season_id,matches,won,drawn,lost,goals_for,goals_against,points,clean_sheets)
+    VALUES (9115,9101,2025,21,0,0,21,0,21,0,0), (9115,9102,2025,20,0,0,20,0,20,0,0)`);
+  const data = await similar("t_9a9101/similar?season=2025/2026");
+  assert.equal(data.similar[0].id, "t_9a9115");
+  assert.equal(data.similar[0].league.id, "l_9aaaaa");
+});

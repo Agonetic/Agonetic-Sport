@@ -225,10 +225,14 @@ async function associations(read, params) {
   };
 }
 
-export const ROLE_LABEL = {
-  centre_forward: "Avant-centre", winger: "Ailier / milieu offensif", central_midfielder: "Milieu central",
-  defensive_midfielder: "Milieu défensif", full_back: "Latéral / piston", centre_back: "Défenseur central", goalkeeper: "Gardien",
+// The level's nine positions (vega/level.py), in French.
+export const POSITION_LABEL = {
+  centre_forward: "Avant-centre", attacking_midfielder: "Milieu offensif", winger: "Ailier", wide_midfielder: "Milieu excentré",
+  central_midfielder: "Milieu central", defensive_midfielder: "Milieu défensif", full_back: "Latéral / piston", centre_back: "Défenseur central",
+  goalkeeper: "Gardien",
 };
+// Historical ratings group wingers and attacking midfielders in a single role.
+export const ROLE_LABEL = { ...POSITION_LABEL, winger: "Ailier / milieu offensif" };
 const round = (v, d) => (v === null || v === undefined ? null : Math.round(v * 10 ** d) / 10 ** d);
 const put = (o, k, v) => (v === null || v === undefined ? o : ((o[k] = v), o));
 /** A club's season in Elo terms (§ 3). */
@@ -1154,12 +1158,6 @@ export function powerRow(kind, r, reference) {
   };
 }
 
-// The level's nine positions (vega/level.py), in French.
-export const POSITION_LABEL = {
-  centre_forward: "Avant-centre", attacking_midfielder: "Milieu offensif", winger: "Ailier", wide_midfielder: "Milieu excentré",
-  central_midfielder: "Milieu central", defensive_midfielder: "Milieu défensif", full_back: "Latéral / piston", centre_back: "Défenseur central",
-  goalkeeper: "Gardien",
-};
 const LEVEL_BLOCKS = ["finishing", "creation", "progression", "defence", "retention"];
 /** Why a level's rank is provisional, the first that holds: « minutes » (under the season's bar), « league » (men, a
  * league whose level is not measured), « keeper_data » (a keeper without goals prevented on half his minutes in goal:

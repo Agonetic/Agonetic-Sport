@@ -111,14 +111,15 @@ function finalPoolStage(matches, teamId) {
   return POOL_PLACES[position ?? 0];
 }
 
+const keyedEditions = (matches) => matches.filter((match) => match.edition).map((match) => ({ ...tournamentOf(match), date: match.date }));
+
 /**
  * A nation's runs in the major tournaments, oldest first: per edition, the stage its last match
  * reached and how it ended (a final or third-place match with no score claims nothing).
  * `matches`: the nation's matches ({date, competition, edition, round, home, away, scores}).
  */
-export function tournamentRuns(matches, teamId) {
+export function tournamentRuns(matches, teamId, keyed = keyedEditions(matches)) {
   const editions = new Map();
-  const keyed = matches.filter((match) => match.edition).map((match) => ({ ...tournamentOf(match), date: match.date }));
   for (const match of matches) {
     const of = editionOf(match, keyed);
     if (!of) continue;
@@ -232,8 +233,8 @@ async function nationLines(read, params) {
     `WITH sk AS MATERIALIZED (SELECT season_id FROM api.season_keys WHERE season=$1),
      asked AS MATERIALIZED (
        SELECT n.team_id, n.team_key, n.name
-       FROM unnest($2::text[]) a(id)
-       CROSS JOIN LATERAL api.nation_summary((SELECT season_id FROM sk), api.internal_id('team', a.id)) n
+       FROM (SELECT DISTINCT api.internal_id('team', key) AS team FROM unnest($2::text[]) key) a
+       CROSS JOIN LATERAL api.nation_summary((SELECT season_id FROM sk), a.team) n
      )
      SELECT n.team_id, n.name,
        coalesce((SELECT jsonb_agg(jsonb_build_object('date', e.match_date, 'elo', e.elo) ORDER BY e.ordinality)
@@ -303,6 +304,7 @@ async function nationAnswer(read, path, params) {
     const matchRows = snap.matches || [], eloRows = snap.elo || [], playerRows = snap.players || [], goalRows = snap.goals || [];
     const scorers = scorersBy(goalRows, (r) => r.match_id);
     const matches = matchRows.map((r) => withScorers(matchOf(r), scorers.get(r.match_id)));
+    const keyed = keyedEditions(matches);
     const data = {
       ...nationOf(own),
       season,
@@ -310,11 +312,13 @@ async function nationAnswer(read, path, params) {
       record: seasonRecord(matches, own.team_id, season),
       elo: eloRows.map((r) => ({ date: r.match_date ? String(r.match_date).slice(0, 10) : null, elo: num(r.elo), result: num(r.result) })),
       matches,
-      tournaments: tournamentRuns(matches, own.team_id),
+      tournaments: tournamentRuns(matches, own.team_id, keyed),
     };
     if (playerRows.length) {
       const first = playerRows[0];
-      const of = tournamentOf({ competition: first.competition, edition: first.edition, date: first.last_date ? String(first.last_date).slice(0, 10) : null });
+      const of = editionOf({
+        competition: first.competition, edition: first.edition, date: first.last_date ? String(first.last_date).slice(0, 10) : null,
+      }, keyed);
       data.players = {
         competition: of ? `${of.tournament.label} ${of.year}` : first.competition,
         rows: playerRows.map((r) => {

@@ -125,6 +125,7 @@ def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
                                     AND pg_try_advisory_xact_lock(hashtext('vega.archives.apply'))""").fetchone()[0]:
                 return {"status": "locked"}
             report, changes = _plan(conn, lock=not dry_run)
+            report.update(dry_run=dry_run, updated=0)
             if dry_run:
                 return report
             if report["plan_sha256"] != plan_sha256 or len(changes) > at_most:
@@ -145,6 +146,6 @@ def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
                 ON CONFLICT (resource_kind,resource_id) DO UPDATE SET
                     version=ops.resource_versions.version+1, updated_at=now()""",
                 (sorted({row[2] for row in changes}),))
-            return report
+            return report | {"updated": len(changes)}
     except psycopg.errors.LockNotAvailable:
         return {"status": "locked"}

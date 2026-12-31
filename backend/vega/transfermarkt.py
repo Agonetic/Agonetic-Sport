@@ -105,7 +105,6 @@ PLAN_EVERY = timedelta(hours=1)
 CLUB_VOTES, CLUB_SHARE, SPAN_MARGIN = 3, 0.6, 30
 SEARCH_CANDIDATES, SEARCH_MATCHES = 3, 5
 MIN_TOKEN = 3
-MIN_AGE, MAX_AGE = 15, 45
 # Within a priority, the kinds in this order. Injuries come right after the profiles and the
 # clubs: every player page shows them, and nothing else gives them (16 Nov 2026).
 # The suspensions (lot 1 « Blessés et suspendus », FAILURE_MODES.md §59) right after the injuries, for the same reason.
@@ -583,11 +582,7 @@ def pick_clubs(votes, names, team_names, linked_clubs, linked_teams):
     return links, conflicts
 
 
-def _age(birth, day):
-    return day.year - birth.year - ((day.month, day.day) < (birth.month, birth.day))
-
-
-def pick_players(ours, theirs):
+def pick_players(ours, theirs, *, allow_previous=True):
     """Inside one club: ours [(player, name, short name, birth date, seasons, first day, last
     day)], theirs [(key, name, birth date, seasons)] -> {key: (player, rule)}.
     - the only pair of a birth date with the same name (full or short): club_name_birth;
@@ -614,29 +609,29 @@ def pick_players(ours, theirs):
             out[pairs[0][0][0]] = (pairs[0][1][0], "club_name_birth")
         elif not pairs and len(candidates) == 1 and len(mine) == 1 and tokens(candidates[0][1]) & (tokens(mine[0][1]) | tokens(mine[0][2])):
             out[candidates[0][0]] = (mine[0][0], "club_birth_name_token")
-    # Without a birth date of ours: the exact name, each the only one of it in the club.
-    our, their = {p[0]: p for p in ours}, {t[0]: t for t in theirs}
+    # Resolve all spellings before choosing. A short name and a full name can identify different members.
+    their = {t[0]: t for t in theirs}
     ours_by_name, theirs_by_name = defaultdict(set), defaultdict(set)
-    for p in ours:
-        for n in names(p[1], p[2]):
-            ours_by_name[n].add(p[0])
-    for t in theirs:
-        for n in names(t[1]):
-            theirs_by_name[n].add(t[0])
-    linked = {p for p, _ in out.values()}
-    for n, mine in ours_by_name.items():
-        found = theirs_by_name.get(n, set())
-        if len(mine) != 1 or len(found) != 1:
+    for player, name, short, *_ in ours:
+        for n in names(name, short):
+            ours_by_name[n].add(player)
+    for key, name, *_ in theirs:
+        for n in names(name):
+            theirs_by_name[n].add(key)
+    for player, name, short, birth, seasons, first, last in ours:
+        if birth is not None:
             continue
-        p, t = our[next(iter(mine))], their[next(iter(found))]
-        if p[3] is not None or t[0] in out or p[0] in linked:
+        found = {key for n in names(name, short) for key in theirs_by_name.get(n, ())}
+        if len(found) != 1:
             continue
-        if not any(y in (s_, s_ - 1) for y in t[3] for s_ in p[4]):
+        key, member, born, years = their[found.pop()]
+        if key in out or len(ours_by_name[normalize(member)]) != 1:
             continue
-        if t[2] is not None and not (MIN_AGE <= _age(t[2], p[5]) and _age(t[2], p[6]) <= MAX_AGE):
+        if not any(s in years or (allow_previous and s - 1 in years) for s in seasons):
             continue
-        out[t[0]] = (p[0], "club_season_name")
-        linked.add(p[0])
+        if born is not None and not plausible(born, first, last):
+            continue
+        out[key] = (player, "club_season_name")
     return out
 
 
@@ -769,7 +764,7 @@ class Reader:
             self._has_reep_links_cache = True
         return found
 
-    def _quarantine_anti_join(self, entity_type, *, key_expr=None, entity_expr=None):
+    def _quarantine_anti_join(self, entity_type, *, key_expr=None, entity_expr=None, correcting_birth=False):
         """SQL predicate excluding key-level AND entity-level quarantines across ops.provider_links and ops.reep_links (P1-10)."""
         if entity_type not in ("player", "team"):
             raise ValueError(entity_type)
@@ -782,18 +777,25 @@ class Reader:
             rl_conds.append(f"_ql_rl.entity_id = {entity_expr}")
         if not pl_conds:
             raise ValueError("key_expr or entity_expr required")
+        # Only the birth mismatch for this exact pair is cleared by _settle.
+        pl_exception = rl_exception = ""
+        if correcting_birth:
+            pl_exception = (f" AND (_ql_pl.provider_key, _ql_pl.entity_id, _ql_pl.quarantine_reason)"
+                            f" IS DISTINCT FROM ({key_expr}, {entity_expr}, 'birth_date_differs')")
+            rl_exception = (f" AND (_ql_rl.target_key, _ql_rl.entity_id, _ql_rl.status_reason)"
+                            f" IS DISTINCT FROM ({key_expr}, {entity_expr}, 'birth_date_differs')")
         clause = (
             f"NOT EXISTS ("
             f"SELECT 1 FROM ops.provider_links _ql_pl "
             f"WHERE _ql_pl.entity_type = '{entity_type}' AND _ql_pl.provider = 'transfermarkt' "
-            f"AND _ql_pl.quarantined_at IS NOT NULL AND ({' OR '.join(pl_conds)}))"
+            f"AND _ql_pl.quarantined_at IS NOT NULL AND ({' OR '.join(pl_conds)}){pl_exception})"
         )
         if self._has_reep_links():
             clause += (
                 f" AND NOT EXISTS ("
                 f"SELECT 1 FROM ops.reep_links _ql_rl "
                 f"WHERE _ql_rl.entity_type = '{entity_type}' AND _ql_rl.target_provider = 'transfermarkt' "
-                f"AND _ql_rl.status = 'quarantined' AND ({' OR '.join(rl_conds)}))"
+                f"AND _ql_rl.status = 'quarantined' AND ({' OR '.join(rl_conds)}){rl_exception})"
             )
         return clause
 
@@ -841,8 +843,11 @@ class Reader:
         player_q = self._quarantine_anti_join("player", key_expr="i.provider_key", entity_expr="i.entity_id")
         votes = self.conn.execute(
             f"""WITH linked AS (
-                 SELECT i.entity_id AS player_id, i.provider_key FROM core.provider_ids i
+                 SELECT i.entity_id AS player_id, pp.provider_club, pp.read_on FROM core.provider_ids i
+                 JOIN core.players p ON p.id = i.entity_id
+                 LEFT JOIN core.provider_players pp ON pp.provider = i.provider AND pp.provider_key = i.provider_key
                  WHERE i.entity_type = 'player' AND i.provider = 'transfermarkt' AND i.is_current
+                   AND (p.birth_date IS NULL OR pp.birth_date IS NULL OR p.birth_date = pp.birth_date)
                    AND {player_q}),
                spans AS (
                  SELECT s.player_id, s.team_id, s.season_id, min(m.match_date) AS first_day, max(m.match_date) AS last_day
@@ -856,9 +861,7 @@ class Reader:
                  SELECT v.player_id, v.provider_club, v.valued_at AS day FROM core.player_market_values v
                  WHERE v.source = 'transfermarkt' AND v.provider_club IS NOT NULL
                  UNION ALL
-                 SELECT l.player_id, pp.provider_club, pp.read_on FROM linked l
-                 JOIN core.provider_players pp ON pp.provider = 'transfermarkt' AND pp.provider_key = l.provider_key
-                 WHERE pp.provider_club IS NOT NULL)
+                 SELECT player_id, provider_club, read_on FROM linked WHERE provider_club IS NOT NULL)
                SELECT o.provider_club, sp.team_id, count(DISTINCT o.player_id)::int
                FROM seen o
                JOIN spans sp ON sp.player_id = o.player_id AND o.day BETWEEN sp.first_day - %s::int AND sp.last_day + %s::int
@@ -931,14 +934,19 @@ class Reader:
         ).fetchall():
             theirs[club].append((key, name, birth, set(seasons)))
         claims, found = defaultdict(set), {}
-        for club in theirs:
-            for key, (player, rule) in pick_players(ours.get(club, []), theirs[club]).items():
+        for club, members in theirs.items():
+            births = {key: birth for key, _, birth, _ in members}
+            for key, (player, rule) in pick_players(ours.get(club, []), members).items():
                 claims[key].add(player)
                 claims[("player", player)].add(key)
-                found[key] = (player, rule)
+                found[key] = (player, rule, births[key])
         # Across clubs, a key claimed for two players, or a player for two keys, links nobody.
-        return sum(self._link("player", key, player, rule, 1) for key, (player, rule) in found.items()
-                   if len(claims[key]) == 1 and len(claims[("player", player)]) == 1)
+        unique = [(key, player, rule, birth) for key, (player, rule, birth) in found.items()
+                  if len(claims[key]) == 1 and len(claims[("player", player)]) == 1]
+        proposed = {player: birth for _, player, rule, birth in unique if rule == "club_season_name" and birth}
+        careers = career_dates(self.conn, proposed)
+        return sum(self._link("player", key, player, rule, 1) for key, player, rule, _ in unique
+                   if player not in proposed or (player in careers and plausible(proposed[player], *careers[player])))
 
     def settle_namesakes(self, *, dry_run=False):
         """A player of ours holding a namesake's birth date gets his own back.
@@ -947,19 +955,25 @@ class Reader:
         has one member of our player's name in a season he played, neither side has another, and that member was born over two years
         apart, our date is a namesake's. A date that a squad of any of his clubs confirms is never touched.
         Returns the players settled and those `left`: proved too, but linked to somebody else on either side."""
-        names = r"regexp_replace(normalize(lower(pp.name), NFD), U&'[\0300-\036F]', '', 'g')"  # core.players.search_name's own expression
+        names = r"regexp_replace(normalize(lower({column}), NFD), U&'[\0300-\036F]', '', 'g')"  # core.players.search_name's own expression
         found = self.conn.execute(
             f"""WITH {self._clubs_played()},
                     members AS MATERIALIZED (
-                      SELECT DISTINCT q.club_key AS club, pp.birth_date, {names} AS name FROM core.provider_squads q
+                      SELECT DISTINCT q.club_key AS club, q.player_key, pp.birth_date, {names.format(column='pp.name')} AS name FROM core.provider_squads q
                       JOIN clubs c ON c.club = q.club_key
                       JOIN core.provider_players pp ON pp.provider = q.provider AND pp.provider_key = q.player_key
                       WHERE q.provider = 'transfermarkt' AND q.absent_since IS NULL AND pp.birth_date IS NOT NULL),
                     confirmed AS (SELECT u.player_id FROM played u JOIN core.players p ON p.id = u.player_id
-                                  JOIN members m ON m.club = u.club AND m.birth_date = p.birth_date)
-               SELECT DISTINCT u.club, p.id, p.birth_date FROM played u JOIN core.players p ON p.id = u.player_id
-               JOIN members m ON m.club = u.club AND m.name = p.search_name
-               WHERE p.birth_date IS NOT NULL AND p.id NOT IN (SELECT player_id FROM confirmed)""").fetchall()
+                                  JOIN members m ON m.club = u.club AND m.birth_date = p.birth_date),
+                    suspects AS (
+                      SELECT DISTINCT u.player_id, p.birth_date, m.player_key
+                      FROM played u JOIN core.players p ON p.id = u.player_id
+                      JOIN members m ON m.club = u.club AND m.name IN (p.search_name, {names.format(column='p.short_name')})
+                      WHERE p.birth_date IS NOT NULL AND p.id NOT IN (SELECT player_id FROM confirmed))
+               -- Check every club of the player and every club where another player could claim the same key.
+               SELECT u.club, s.player_id, s.birth_date FROM suspects s JOIN played u USING (player_id)
+               UNION
+               SELECT m.club, s.player_id, s.birth_date FROM suspects s JOIN members m USING (player_key)""").fetchall()
         doubted, clubs = {player: birth for _, player, birth in found}, sorted({club for club, _, _ in found})
         ours, theirs = defaultdict(list), defaultdict(list)
         for club, *player in self.conn.execute(
@@ -978,12 +992,10 @@ class Reader:
             people[key] = (birth, height, foot)
         claims = defaultdict(set)
         for club in clubs:
-            for key, (player, _) in pick_players(ours[club], theirs[club]).items():
-                # A second club can support the stored date with a slight discrepancy. Count
-                # every claim before deciding whether the sole claimant is a namesake.
-                if player in doubted:
-                    claims[player].add(key)
-                    claims[key].add(player)
+            for key, (player, _) in pick_players(ours[club], theirs[club], allow_previous=False).items():
+                # An exact birthday in another squad is a competing claim too.
+                claims[player].add(key)
+                claims[key].add(player)
         proved = {player: next(iter(claims[player])) for player in sorted(doubted) if len(claims[player]) == 1}
         proved = {player: key for player, key in proved.items()
                   if len(claims[key]) == 1 and people[key][0] is not None and two_people(doubted[player], people[key][0])}
@@ -994,6 +1006,11 @@ class Reader:
             """SELECT entity_id, provider_key FROM core.provider_ids WHERE entity_type = 'player' AND provider = 'transfermarkt'
                AND (provider_key = ANY(%s) OR (is_current AND entity_id = ANY(%s)))""", (list(proved.values()), list(proved))).fetchall()
         elsewhere = {player for player, key in proved.items() if any((player == one) != (key == other) for one, other in links)}
+        if proved:
+            allowed = self._quarantine_anti_join("player", key_expr="c.key", entity_expr="c.player", correcting_birth=True)
+            elsewhere.update(player for player, in self.conn.execute(
+                f"""SELECT c.player FROM unnest(%s::integer[], %s::text[]) c(player, key)
+                    WHERE NOT ({allowed})""", (list(proved), list(proved.values()))))
         said = {"settled": [], "left": []}
         for player, key in proved.items():
             birth, height, foot = people[key]

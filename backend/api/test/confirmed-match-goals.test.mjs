@@ -111,7 +111,8 @@ test("a shot-only correction invalidates the event and prediction validators", {
 
 test("no partial deletion on ambiguous evidence or an inconsistent score progression", { skip }, async () => {
   const ask = counting();
-  const update = (table, set) => db.query("UPDATE core." + table + " SET " + set.replace(" WHERE ", " WHERE season_id=2025 AND match_id=890001 AND "));
+  const update = (table, row, change) =>
+    db.query(`UPDATE core.${table} SET ${change} WHERE season_id=2025 AND match_id=890001 AND ${row}`);
   for (const [table, row, change, undo] of [
     ["shots", "shot_no=4", "minute_added=5", "minute_added=6"],
     ["shots", "shot_no=4", "period='extra_time'", "period='second_half'"],
@@ -127,13 +128,19 @@ test("no partial deletion on ambiguous evidence or an inconsistent score progres
     ["match_events", "seq=7", "minute_added=7", "minute_added=6"],
     ["match_coverage", "true", "shots='pending'", "shots='ok'"],
   ]) {
-    await update(table, change + " WHERE " + row);
+    await update(table, row, change);
     try {
       const one = await ask(events(ids[0]));
       assert.equal(one.body.data.events.length, 8, table + " " + change);
+      if (table === "match_coverage") {
+        assert.equal(one.statements.length, 2, "the sheet already says the shots are pending");
+        const group = await ask("/api/matches/events?ids=" + ids[0] + ",m_aaaaa1");
+        assert.equal(group.statements.length, 3, "pending shots need no further checks for a group either");
+        assert.deepEqual(group.body.data[ids[0]], one.body);
+      }
       assert.equal((await ask(curve(ids[0]))).status, 404, table + " " + change);
     } finally {
-      await update(table, undo + " WHERE " + row);
+      await update(table, row, undo);
     }
   }
   assert.equal((await ask(events(ids[0]))).body.data.events.length, 6);
@@ -176,10 +183,12 @@ test("one bounded read for the affected matches of a season, none for a settled 
   assert.deepEqual(await versions(), before);
   assert.equal(trace.length, 4);
   const [sql, args] = trace.at(-1);
-  assert.deepEqual(args, [2025, [890001, 890002]]);
+  assert.deepEqual([args[0], [...args[1]].sort()], [2025, [890001, 890002]]);
   await ask(curves + ",m_aaaaa1");
   assert.equal(trace.length, 3);
-  assert.deepEqual(trace.at(-1), [sql, args]);
+  const [forecastSql, [season, matches]] = trace.at(-1);
+  assert.equal(forecastSql, sql);
+  assert.deepEqual([season, [...matches].sort()], [2025, [890001, 890002]]);
   const diff = await read(`WITH grouped AS (SELECT to_jsonb(g) FROM (${sql}) g),
       singles AS (SELECT to_jsonb(s) FROM unnest($2::int[]) wanted(id)
         CROSS JOIN LATERAL (${sql.replaceAll("$2::int[]", "ARRAY[wanted.id]")}) s)

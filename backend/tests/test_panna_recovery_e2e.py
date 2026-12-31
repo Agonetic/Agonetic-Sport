@@ -54,16 +54,88 @@ class NativeLineupRecovery(unittest.TestCase):
             (self.year,self.mid,team,self.player))
         sql("SET vega.native_identity_batch='27897dd9-bfcd-4fe9-9aa4-a956e19041c8'")
 
-    def load(self, shirts):
+    def lineups(self, rows, bios=None):
         from vega.panna import ingest
-        n = len(shirts) + 1
+        games, teams, players, shirts = zip(*rows)
         path = _write_parquet(self.root, "lineups.parquet", {
-            "match_id": ["game"]*n, "team_id": ["north"]*n, "team_position": ["home"]*n,
-            "player_id": ["first"]+["new"]*len(shirts), "player_name": ["Alex First"]+["Alice New"]*len(shirts),
-            "shirt_number": [7]+shirts, "is_starter": [True]*n,
+            "match_id": games, "team_id": teams, "team_position": ["home" if team == "north" else "away" for team in teams],
+            "player_id": players, "player_name": ["Alex First" if key == "first" else "Alice New" for key in players],
+            "shirt_number": shirts, "is_starter": [True]*len(rows),
         })
         with patch.object(ingest, "BATCH_SIZE", 1):
-            return ingest.load_lineups(self.db, path, {}, set())
+            return ingest.load_lineups(self.db, path, bios or {}, set())
+
+    def load(self, shirts):
+        return self.lineups([("game","north","first",7)] + [("game","north","new",shirt) for shirt in shirts])
+
+    def test_prelinked_player_disputes_keep_the_independent_lineup(self):
+        sql = self.db.execute
+        sql("RESET vega.native_identity_batch")
+        first = sql("SELECT entity_id FROM core.provider_ids WHERE provider_key='first'").fetchone()[0]
+        sql("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('player','opta','new',%s)",
+            (self.player,))
+        lineup = "SELECT xmin::text,* FROM core.lineup_players ORDER BY player_id"
+        original = sql(lineup).fetchall()
+        for bridge in (False, True):
+            with self.subTest(bridge=bridge), self.db.transaction(force_rollback=True):
+                if bridge:
+                    sql("""INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+                                release_sha256,direction,anchor_tier,anchor_provider,anchor_key,status)
+                           VALUES ('player','opta','first',%s,'R_FIRST','2026-11-23.1',%s,'forward','tier0a',
+                                   'transfermarkt','222','active')""", (first, "0"*64))
+                sql("SET LOCAL vega.native_identity_batch='27897dd9-bfcd-4fe9-9aa4-a956e19041c8'")
+                self.assertEqual(self.lineups([("game","north","new",8), ("game","north","first",99)]), (2,0))
+                self.assertEqual(sql(lineup).fetchall(), original)
+                self.assertEqual(sql("SELECT provider_key,reason FROM ops.native_identity_candidates").fetchall(),
+                                 [("first","contradictory_lineup")])
+                self.assertEqual(sql("SELECT entity_id FROM core.provider_ids WHERE provider_key='first'").fetchone(), (first,))
+                self.assertIsNone(sql("SELECT 1 FROM ops.family_provenance WHERE family='lineups' AND provider='opta'").fetchone())
+
+    def test_first_appearance_cannot_override_a_bio_link_or_an_opposing_pitch_player(self):
+        from datetime import date
+        from vega.panna.reconcile import reconcile_players_from_bios_chunked
+
+        sql = self.db.execute
+        sql("RESET vega.native_identity_batch")
+        sql("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) SELECT 'team','opta','south',away_team_id FROM core.matches")
+        sql("UPDATE core.players SET birth_date='1999-02-01' WHERE id=%s", (self.player,))
+        bio = dict(player_id="new", player_name="Alice New", full_name="Alice New", dob=date(1999,2,1))
+        for prelinked, team, shirt in ((True, "north", 99), (True, "south", 8), (False, "south", 8)):
+            with self.subTest(prelinked=prelinked, team=team), self.db.transaction(force_rollback=True):
+                if prelinked:
+                    reconcile_players_from_bios_chunked(self.db, [bio], set())
+                    self.assertEqual(sql("SELECT entity_id FROM core.provider_ids WHERE provider_key='new'").fetchone(), (self.player,))
+                self.lineups([("game",team,"new",shirt)], {"new":bio})
+                self.assertIsNone(sql("SELECT 1 FROM core.provider_ids WHERE provider_key='new' AND entity_id=%s",
+                                      (self.player,)).fetchone())
+                self.assertIsNone(sql("SELECT 1 FROM core.opta_lineup_details WHERE player_id=%s", (self.player,)).fetchone())
+
+    def test_a_late_shirt_or_opposing_side_disputes_the_whole_claim(self):
+        sql = self.db.execute
+        sql("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+               SELECT 'team',src::core.provider,k,away_team_id FROM core.matches
+               CROSS JOIN (VALUES ('opta','south'),('pitchapi','t_BBBBBB')) t(src,k)""")
+        games = ["game"]
+        for i in range(1,26):
+            mid = sql("""INSERT INTO core.matches(competition_season_id,season_id,match_date,home_team_id,away_team_id,
+                             status,source,home_score,away_score)
+                         SELECT competition_season_id,season_id,match_date-%s,home_team_id,away_team_id,status,source,2,1
+                         FROM core.matches WHERE id=%s RETURNING id""", (3*i,self.mid)).fetchone()[0]
+            games.append(f"game{i}")
+            sql("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                   VALUES ('match','opta',%s,%s), ('match','pitchapi',%s,%s)""", (games[-1],mid,f"m_TTTT{i:02}",mid))
+            sql("INSERT INTO ops.family_state(match_id,family,status) VALUES (%s,'lineups','ok')", (mid,))
+            sql("""INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,shirt_number)
+                   SELECT season_id,%s,team_id,player_id,shirt_number FROM core.lineup_players WHERE match_id=%s AND player_id=%s""",
+                (mid,self.mid,self.player))
+        for n, team, shirt in ((26,"north",9), (6,"south",8)):
+            with self.subTest(n=n), self.db.transaction(force_rollback=True):
+                rows = [(game,"north","new",8) for game in games[:n-1]]
+                self.lineups(rows + [(games[n-1],team,"new",shirt)])
+                self.assertIsNone(sql("SELECT 1 FROM core.provider_ids WHERE provider_key='new'").fetchone())
+                self.assertIsNone(sql("SELECT 1 FROM ops.native_identity_evidence").fetchone())
+        self.assertEqual(self.lineups([(game,"north","new",8) for game in games]), (26,26))
+        self.assertEqual(sql("SELECT observations FROM ops.native_identity_evidence").fetchall(), [(26,)])
 
     def test_conflicting_duplicates_abstain_in_both_orders(self):
         for shirts in ([8,9], [9,8], [8]*25+[9]):
@@ -71,6 +143,11 @@ class NativeLineupRecovery(unittest.TestCase):
                 self.load(shirts)
                 self.assertIsNone(self.db.execute("SELECT entity_id FROM core.provider_ids WHERE provider_key='new'").fetchone())
                 self.assertEqual(self.db.execute("SELECT count(*) FROM ops.native_identity_additions").fetchone()[0],0)
+        self.db.execute("RESET vega.native_identity_batch")
+        for shirts in ([8,9], [9,8]):
+            with self.subTest(legacy=shirts), self.db.transaction(force_rollback=True):
+                self.load(shirts)
+                self.assertIsNone(self.db.execute("SELECT entity_id FROM core.provider_ids WHERE provider_key='new'").fetchone())
 
     def test_partial_file_preserves_independent_lineup_for_late_claim(self):
         sql = self.db.execute

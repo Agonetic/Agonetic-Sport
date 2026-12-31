@@ -8183,7 +8183,8 @@ def _timeline_pairs(left, right, columns):
             key = columns.index("provider_shot_key")
             for old in unmatched_a:
                 for paired, kept in shared:
-                    if old[key] in (None, kept[key] or paired[key]) and compatible(old, kept):
+                    combined = tuple(a if a is not None else b for a, b in zip(kept, paired))
+                    if (combined[key] is None or old[key] in (None, combined[key])) and compatible(old, combined):
                         return None
         for new_id, item in unmatched_b.items():
             if new_id not in used and any(not item[2] or not old[2] or item[2] == old[2] for old in unmatched_a):

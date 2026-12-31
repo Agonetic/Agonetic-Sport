@@ -652,6 +652,37 @@ class TwoSources(Base):
                 self.assertTrue(store.save_family(separate, family, partial))
                 self.assertEqual(self.count(table, separate), 1)
 
+    def test_later_corrections_can_withdraw_a_card_and_a_disallowed_goal(self):
+        from vega.normalize import NormalizedFamily
+        from vega.store import Store, StoreError
+        ours, theirs = self.final()
+        players = self.players("A", "B", "C", "D")
+        self.told(ours, players[:1], 12)
+        self.told(theirs, players, 11)
+        teams = [self.one("SELECT provider_key FROM core.provider_ids WHERE entity_type='team' AND provider='pitchapi' AND entity_id=%s", t)
+                 for t in (self.home, self.away)]
+        events = [dict(team_id=teams[i % 2], player_id=self.key("player", "pitchapi", p), seq=i, minute=12 + i * 10,
+                       event_type="goal" if i < 3 else "yellow_card") for i, p in enumerate(players)]
+        store = Store(self.db)
+        def save(rows):
+            return store.save_family(ours, "events", NormalizedFamily(rows={"core.match_events": rows}))
+        self.assertTrue(save(events[:1]))
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertGone(theirs, ours)
+        # Reusing the old fingerprint must not certify a partial response.
+        with self.assertRaisesRegex(StoreError, "PARTIAL_AFTER_MERGE"):
+            save(events[:1])
+        self.assertTrue(save(events))
+        self.assertTrue(save(events[:3]))
+        self.assertFalse(save(events[:3]))
+        with self.assertRaisesRegex(StoreError, "PARTIAL_AFTER_MERGE"):
+            save(events[:1])
+        self.assertEqual(self.count("match_events", ours), 3)
+        self.x("UPDATE core.matches SET away_score=0 WHERE id=%s", ours)
+        self.assertTrue(save([events[0], events[2]]))
+        self.assertFalse(save([events[0], events[2]]))
+        self.assertEqual(self.count("match_events", ours), 2)
+
     def test_external_shot_replay_after_a_merge_preserves_retired_key_evidence(self):
         from tempfile import TemporaryDirectory
         import pyarrow as pa
@@ -1009,7 +1040,13 @@ class TwoSources(Base):
             self.x("""INSERT INTO core.shots(season_id, match_id, team_id, shot_no, provider_shot_key, minute, outcome, x, y, xg)
                       VALUES (%s,%s,%s,%s,%s,68,'saved',91,50,%s)""", SEASON, mid, self.home, n, key, xg)
         self.assertNothing(self.edition)
-        self.x("UPDATE core.shots SET provider_shot_key='52' WHERE season_id=%s AND match_id=%s AND shot_no=10", SEASON, theirs)
+        # Reverse the keyed and unkeyed observations. The first pair still
+        # consumes the only possible partner for the second save.
+        self.x("""UPDATE core.shots SET provider_shot_key=CASE WHEN shot_no=10 THEN '52' END
+                  WHERE season_id=%s AND match_id IN (%s,%s)""", SEASON, ours, theirs)
+        self.assertNothing(self.edition)
+        self.x("""UPDATE core.shots SET provider_shot_key='51' WHERE season_id=%s
+                  AND match_id IN (%s,%s) AND shot_no<>10""", SEASON, ours, theirs)
         self.assertEqual(self.settle()["merged"], 1)
         self.assertEqual(self.x("SELECT provider_shot_key,xg FROM core.shots WHERE season_id=%s AND match_id=%s ORDER BY 1",
                                 SEASON, ours).fetchall(), [("51", None), ("52", 0.6)])

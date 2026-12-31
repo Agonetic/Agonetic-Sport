@@ -432,14 +432,11 @@ def observe(conn, match_id, *, kickoff_at, status, now):
         # any provider-imposed quota/billing deferral floor (GH #348 / P1-18).
         conn.execute(
             """UPDATE ops.fetch_jobs
-               SET run_after = CASE
-                     WHEN last_error_code IN ('DAILY_QUOTA_EXCEEDED', 'SUBSCRIPTION_SUSPENDED')
-                     THEN GREATEST(run_after, %s)
-                     ELSE %s
-                   END,
+               SET run_after = GREATEST(%s, COALESCE(provider_retry_at,
+                   CASE WHEN last_error_code IN ('DAILY_QUOTA_EXCEEDED', 'SUBSCRIPTION_SUSPENDED') THEN run_after END)),
                    updated_at = %s
                WHERE family='summary' AND entity_type='match' AND entity_id=%s AND state='pending'""",
-            (next_at, next_at, instant, match_id),
+            (next_at, instant, match_id),
         )
     return new_state
 

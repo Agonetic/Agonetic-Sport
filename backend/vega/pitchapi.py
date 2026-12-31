@@ -491,6 +491,7 @@ class PitchClient:
         self._last_actual = None
         self._own_interval, self._slowed_at = interval, None
         self._on_attempt = on_attempt
+        self._provider_paused_until = None
         self._pacer = pacer
         self._jitter = jitter or _default_jitter
         self._stop = stop
@@ -751,7 +752,7 @@ class PitchClient:
         threading.Thread(target=send, name="pitchapi-ahead", daemon=True).start()
         return call
 
-    def fetch(self, endpoint, params=None, *, timeout=None, wall_clock=None, ahead=None):
+    def fetch(self, endpoint, params=None, *, timeout=None, wall_clock=None, ahead=None, defer_long_retries=False):
         """`ahead`: the same request already sent by ahead(), read as the first attempt and never tried again here."""
         url = self._url(endpoint, params)
         req_timeout = self.timeout if timeout is None else timeout
@@ -911,9 +912,13 @@ class PitchClient:
                 _header(headers, "Retry-After"), cap=None, now=headers_received_at
             )
             quota = _parse_quota_headers(headers)
+            # The worker can release the lease until the full deadline instead of sleeping past the client's cap.
+            can_retry = attempt < retries and not (
+                defer_long_retries and raw_retry_after is not None and raw_retry_after > self._max_retry_after
+            )
             if status == 503 and code == "LIVE_UNAVAILABLE":
                 emit(status, "LIVE_UNAVAILABLE", request_id)
-                if attempt < retries:
+                if can_retry:
                     delay = _retry_delay(_header(headers, "Retry-After"), cap=self._max_retry_after, now=_wall())
                     self._wait(max(self._jitter(0.5 * 2**attempt), delay or 0))
                     continue
@@ -967,7 +972,7 @@ class PitchClient:
             elif status == 403 and code not in known:
                 safe_code = "HTTP_ACCESS_DENIED"
             emit(status, safe_code, request_id)
-            if (status == 429 or 500 <= status <= 599) and attempt < retries:
+            if (status == 429 or 500 <= status <= 599) and can_retry:
                 delay = _retry_delay(_header(headers, "Retry-After"), cap=self._max_retry_after, now=_wall())
                 self._wait(max(self._jitter(0.5 * 2**attempt), delay or 0))
                 continue

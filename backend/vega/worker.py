@@ -560,7 +560,6 @@ class Worker:
         self._persisted_retry_at = {}  # persisted step name -> retry_at loaded from ops.daily_steps (#164)
         self._last_daily_errors = []  # step names that failed during the current/last daily() pass (OP-01)
         self._last_publish_error = None  # error_code from the last publish() call if it failed (OP-01)
-        self._provider_paused_until = None  # process-wide pause after DAILY_QUOTA_EXCEEDED / SUBSCRIPTION_SUSPENDED
         self._ended = {}  # matches this process saw end and has not published since -> when (ended)
         self._ahead = Counter()  # matches published ahead of the rhythm -> how many times (ENDED_TIMES)
         self._deferred_rollups = deferred_rollups if deferred_rollups is not None else {}  # competition_season_id -> (first_seen, last_seen) monotonic timestamps (PERF-WRK-4)
@@ -695,6 +694,10 @@ class Worker:
                 read["ahead"] = self._answer
             self._answer = None
         try:
+            if not read and self._provider_paused_until is not None and self.clock() < self._provider_paused_until:
+                raise PitchError("PROVIDER_PAUSED")
+            if isinstance(self.client, PitchClient):
+                read["defer_long_retries"] = True
             return self.client.fetch(endpoint, params, **read)
         finally:
             if late:
@@ -780,7 +783,7 @@ class Worker:
             answer = None
             # The sixth and later tries get just one short, logged request.
             # Do not first send the normal thirty-second speculative call.
-            if job["family"] in DETAIL_ENDPOINTS and job["attempts"] <= MAX_ATTEMPTS:
+            if job["family"] in DETAIL_ENDPOINTS and job["attempts"] <= MAX_ATTEMPTS and job["provider_retry_at"] is None:
                 try:
                     endpoint = "/matches/" + self._provider_key("match", job["entity_id"]) + DETAIL_ENDPOINTS[job["family"]][0]
                     wait = self.client._pacer.acquire(interval)
@@ -850,13 +853,19 @@ class Worker:
         job["lease_until"] = now + timedelta(seconds=seconds)
         return True
 
+    @property
+    def _provider_paused_until(self):
+        # The HTTP client outlives a database reconnect.
+        return getattr(self.client, "_provider_paused_until", None)
+
     def _pause_provider(self, until):
         if self._provider_paused_until is None or until > self._provider_paused_until:
-            self._provider_paused_until = until
+            self.client._provider_paused_until = until
 
-    def _release(self, job, *, run_after=None):
+    def _release(self, job, *, provider_retry_at=None, keep_order=False):
         try:
-            return release(self.conn, job["id"], job["lease_token"], now=self.clock(), run_after=run_after)
+            return release(self.conn, job["id"], job["lease_token"], now=self.clock(),
+                           run_after=None if keep_order else provider_retry_at, provider_retry_at=provider_retry_at)
         except psycopg.Error:
             return None  # its lease ends by itself
 
@@ -894,7 +903,7 @@ class Worker:
         if self._provider_paused_until is not None:
             if now < self._provider_paused_until:
                 return None
-            self._provider_paused_until = None
+            self.client._provider_paused_until = None
         for lane in self.lanes:
             if looked and lane in AHEAD_LANES:
                 continue
@@ -938,6 +947,10 @@ class Worker:
         except Exception as error:  # a bug must not crash-loop on the same job
             code = "WORKER_" + type(error).__name__.upper()[:50]
         self.results[(family, code)] += 1
+        if code == "PROVIDER_PAUSED":
+            # Use completed answers, but a missing team or changed key must wait for another request.
+            self._release(job, provider_retry_at=self._provider_paused_until)
+            return True
         if refused or (ahead is not None and ahead.seconds > AHEAD_SLOW):
             limited = code == "RATE_LIMIT_EXCEEDED"
             if ahead is not None and limited:
@@ -954,8 +967,9 @@ class Worker:
             # without delaying unrelated matches or other providers.
             # A rate limit already pauses this whole queue. Keep its original
             # order instead of moving a refused score behind newer jobs.
-            due = self.clock() + timedelta(seconds=retry_after) if retry_after and code != "RATE_LIMIT_EXCEEDED" else None
-            self._release(job, run_after=due)
+            limited = code == "RATE_LIMIT_EXCEEDED"
+            due = self._provider_paused_until if limited else self.clock() + timedelta(seconds=retry_after or 0)
+            self._release(job, provider_retry_at=due, keep_order=limited or not retry_after)
             return True
         if code in ("STOPPED", "REQUEST_BUDGET_EXHAUSTED"):
             # A local limit can be reached between calls in the same job. The unsent
@@ -988,6 +1002,7 @@ class Worker:
                     job["lease_token"],
                     now=now,
                     run_after=pause_until,
+                    provider_retry_at=pause_until,
                     code=code,
                 )
             except psycopg.Error:
@@ -1015,7 +1030,8 @@ class Worker:
             )
             return True
         if code not in ("ok", "LEASE_LOST"):
-            self.failed(job, code)
+            deadline = self.clock() + timedelta(seconds=retry_after) if retry_after else None
+            self.failed(job, code, provider_retry_at=deadline)
             print(f"family={family} job={job['id']} error={code}" + (f" reason={reason}" if reason else ""), flush=True)
         emit_metric(
             f"job_{family}",
@@ -1027,7 +1043,7 @@ class Worker:
         )
         return True
 
-    def failed(self, job, code):
+    def failed(self, job, code, *, provider_retry_at=None):
         retry = code in TRANSIENT and job["attempts"] < (OUTAGE_ATTEMPTS if self._outlasts(job, code) else MAX_ATTEMPTS)
         lease = (job["id"], job["lease_token"])
         family = job["family"]
@@ -1035,7 +1051,7 @@ class Worker:
             if family in ("team", "player"):
                 try:
                     key = profiles.current_key(self.conn, family, job["entity_id"])
-                    profiles.record_failure(self.store, family, key, code, lease, retry=retry)
+                    profiles.record_failure(self.store, family, key, code, lease, retry=retry, provider_retry_at=provider_retry_at)
                 except StoreError as error:
                     if str(error) != "UNRESOLVED_REFERENCE":
                         raise
@@ -1061,7 +1077,7 @@ class Worker:
                         ),
                     )
                 longest = WHISTLE_WAIT if family == "summary" and job["attempts"] < WHISTLE_ATTEMPTS else 3600
-                fail(self.conn, *lease, code, retry=retry, now=self.clock(), max_seconds=longest)
+                fail(self.conn, *lease, code, retry=retry, now=self.clock(), max_seconds=longest, provider_retry_at=provider_retry_at)
         except (LeaseLost, StoreError):
             self.results[(family, "LEASE_LOST")] += 1
 

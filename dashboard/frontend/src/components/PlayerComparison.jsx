@@ -556,23 +556,15 @@ function ComparisonContent({
       });
     });
   }, [paired, keys, samples, cohorts, basis]);
-  // The same ranks feed the radar, coverage warnings and median tooltips.
-  // A highlight does not change them. A duel can also ask for other axes.
-  const metrics = useMemo(
-    () =>
-      samples.map(({ profile }, i) =>
-        Object.fromEntries(
-          keys.map((key) => [key, rankMetric(profile, key, cohorts[i])]),
-        ),
-      ),
-    [samples, cohorts, keys],
-  );
+  // The duel also displays ranks outside the totals. Reuse each requested
+  // metric until the players or the minimum playing time change.
+  const metric = useMemo(() => {
+    const ranks = samples.map(() => Object.create(null));
+    return (i, key) =>
+      (ranks[i][key] ??= rankMetric(samples[i].profile, key, cohorts[i]));
+  }, [samples, cohorts]);
   const rank = (i, key) =>
-    displayMetricPercentile(
-      key,
-      (metrics[i][key] ?? rankMetric(samples[i].profile, key, cohorts[i]))
-        .percentile,
-    );
+    displayMetricPercentile(key, metric(i, key).percentile);
   const value = (item, i, key) =>
     basis === "centiles"
       ? rank(i, key)
@@ -594,7 +586,7 @@ function ComparisonContent({
   const rows = keys.map((key, index) => {
     const values = samples.map((item, i) => value(item, i, key));
     const medians = tableMedians[index] || [];
-    const counts = metrics.map((item) => item[key].count);
+    const counts = samples.map((_, i) => metric(i, key).count);
     const inverse = basis !== "centiles" && SCOUT_METRICS[key].lowerIsBetter;
     const ordered = values
       .map((v, i) => ({ v, i }))
@@ -641,7 +633,7 @@ function ComparisonContent({
                 <MetricInfo metric={key} />
               </th>
               {samples.map((item, i) => {
-                const result = metrics[i][key];
+                const result = metric(i, key);
                 const v = values[i];
                 const delta =
                   reference >= 0 &&

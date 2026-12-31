@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { runFantasyAutoSync } from "../dashboard/frontend/src/services/fantasy-autosync.js";
 import {
   clearFantasyCache,
   fetchFantasyLeagueStandings,
@@ -156,6 +157,76 @@ test("Cartola FC live sync filters coach, falls back to previous round, and supp
   const search = await searchCartolaTeams("flamengo", { fetchImpl: fetcher });
   assert.equal(search.ok, true);
   assert.equal(search.teams[0].slug, "meu-time-fc");
+});
+
+async function assertFantraxTeamKept(rosters) {
+  clearFantasyCache();
+  const fetchImpl = async (url) => mockJsonResponse(String(url).includes("getTeamRosters")
+    ? { rosters } : {});
+  const syncFn = (params) => syncFantasyTeam({ ...params, season: "2026/2027" }, { fetchImpl });
+  const writes = [];
+  const saved = { teamId: "leagueABC123:tm2", subTeamId: "tm2", teamName: "Mine", players: [{ name: "Player" }] };
+  const result = await runFantasyAutoSync({
+    readLinks: () => ({ fantrax: saved.teamId }), readSquads: () => ({ fantrax: saved }),
+    writeSquads: (value) => writes.push(value), getAttempts: () => ({}), setAttempt: () => {}, syncFn,
+  });
+  assert.deepEqual(writes, []);
+  assert.deepEqual(result, { synced: [], skipped: ["fantrax"] });
+  return { syncFn, saved };
+}
+
+test("a missing Fantrax selection never switches to the last team in a league", async () => {
+  const { syncFn, saved } = await assertFantraxTeamKept({ tm3: { teamName: "Other", rosterItems: [] } });
+  const first = await syncFn({ providerId: "fantrax", teamId: "leagueABC123" });
+  assert.equal(first.teamId, "leagueABC123:tm3");
+  const retry = await syncFn({ providerId: "fantrax", teamId: saved.teamId });
+  assert.equal(retry.needsTeamSelection, true);
+  assert.deepEqual(retry.teams.map((team) => team.id), ["tm3"]);
+});
+
+test("a missing Fantrax roster cannot empty a saved team on refresh", async () => {
+  const { syncFn, saved } = await assertFantraxTeamKept({ tm2: { teamName: "Mine" } });
+  const retry = await syncFn({ providerId: "fantrax", teamId: saved.teamId });
+  assert.equal(retry.code, "UPSTREAM_UNAVAILABLE");
+});
+
+test("Fantrax checks the whole roster before accepting names or declaring the players unavailable", async () => {
+  const rosterItems = Array.from({ length: 9 }, (_, i) => ({ id: "p" + i }));
+  const teamId = "leagueABC123:tm2";
+  const read = async (catalog) => {
+    clearFantasyCache();
+    const fetchImpl = async (url) => {
+      const u = String(url);
+      if (u.includes("getTeamRosters")) return mockJsonResponse({ rosters: { tm2: { rosterItems } } });
+      if (u.includes("getPlayerIds?sport=MLS")) return mockJsonResponse({ p0: { name: "" } });
+      if (u.includes("getPlayerIds?sport=EPL")) return mockJsonResponse(catalog);
+      if (u.includes("/api/search?")) return mockJsonResponse({ players: [], clubs: [] });
+      return mockJsonResponse({});
+    };
+    return syncFantasyTeam({ providerId: "fantrax", teamId, season: "2026/2027" }, { fetchImpl });
+  };
+  const ninth = await read({ p8: { name: "Player, Ninth" } });
+  assert.deepEqual(ninth.players.map((p) => p.name), ["Ninth Player"]);
+  assert.equal((await read({})).code, "UPSTREAM_UNAVAILABLE");
+});
+
+test("Cartola verifies both provider responses and slug-to-ID lookups before replacing a team", async () => {
+  clearFantasyCache();
+  const other = { time_id: 99, slug: "different-team", nome: "Other" };
+  const mine = { time_id: 45, slug: "my-team", nome: "Mine" };
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.endsWith("/mercado/status")) return mockJsonResponse({ rodada_atual: 2 });
+    if (u.includes("/times?q=")) return mockJsonResponse([other, mine]);
+    if (u.includes("/time/id/45")) return mockJsonResponse({ time: mine, atletas: [{ posicao_id: 6 }] });
+    if (u.includes("/time/id/") || u.includes("/time/slug/wrong-team"))
+      return mockJsonResponse({ time: other, atletas: [{ posicao_id: 6 }] });
+    return mockJsonResponse({}, 404);
+  };
+  const read = (teamId) => syncFantasyTeam({ providerId: "cartola", teamId, season: "2026/2027" }, { fetchImpl });
+  for (const teamId of ["missing-team", "wrong-team", "12"])
+    assert.equal((await read(teamId)).code, "TEAM_NOT_FOUND", teamId);
+  assert.equal((await read("my-team")).teamId, "my-team");
 });
 
 test("Fantrax live sync prompts for team selection when league has multiple teams, then resolves roster", async () => {

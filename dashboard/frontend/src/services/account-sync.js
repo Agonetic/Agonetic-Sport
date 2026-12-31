@@ -73,7 +73,7 @@ export function createAccountApi({
   fetch: fetchImpl = (...args) => globalThis.fetch(...args),
   base = "/api/account",
 } = {}) {
-  // The sign-out flush and regular saves share this client and the same pause.
+  // A conflict read, a regular save and the sign-out flush share the same pause.
   let blocked;
   async function call(
     method,
@@ -85,8 +85,8 @@ export function createAccountApi({
       type = "application/json",
     } = {},
   ) {
-    const saving = path === "/preferences" && method === "PUT";
-    if (saving && blocked?.retryAt > Date.now()) throw blocked;
+    const preferences = path === "/preferences";
+    if (preferences && blocked?.retryAt > Date.now()) throw blocked;
     const headers = { accept: "application/json" };
     if (method !== "GET") headers["content-type"] = type;
     if (ifMatch !== undefined && ifMatch !== null)
@@ -116,7 +116,7 @@ export function createAccountApi({
     }
     if (!response.ok) {
       const error = new AccountApiError(response.status, data);
-      if (saving && response.status === 429) {
+      if (preferences && response.status === 429) {
         error.retryAt = retryAt(response.headers?.get?.("retry-after"));
         blocked = error;
       }
@@ -315,9 +315,16 @@ function unpackUnsent({ id, revision, base, packed }) {
   }
   return kept;
 }
-function readUnsent(storage, accountId) {
+function pendingRecord(storage) {
   try {
-    const saved = JSON.parse(storage?.getItem(UNSENT_KEY) || "null");
+    return storage?.getItem(UNSENT_KEY) ?? null;
+  } catch {
+    return null;
+  }
+}
+function readUnsent(record, accountId) {
+  try {
+    const saved = JSON.parse(record || "null");
     if (saved?.id !== accountId) return null;
     // A full record is authoritative, even if a page left an unrelated property on it.
     if (saved.mine !== undefined) delete saved.packed;
@@ -331,27 +338,39 @@ function readUnsent(storage, accountId) {
     return null;
   }
 }
-/** `id`: only that account's is removed; the late answer of a person who left must not erase the next one's. */
-function writeUnsent(storage, kept, id) {
+/** A late answer may replace only the exact pending record this tab last saw. */
+function writeUnsent(storage, kept, id, expected) {
+  if (!storage) return null;
   const own = (record) => record?.startsWith(`{"id":${JSON.stringify(id)},`);
   if (kept) {
     try {
       // Older tabs can read every record that fit before.
-      return storage?.setItem(UNSENT_KEY, JSON.stringify(kept));
+      const full = JSON.stringify(kept);
+      if (pendingRecord(storage) !== expected) return expected;
+      storage.setItem(UNSENT_KEY, full);
+      return full;
     } catch {}
     try {
       const compact = JSON.stringify(packUnsent(kept));
       // Another tab may have signed out or changed accounts while we were packing the lists.
-      const pending = storage?.getItem(UNSENT_KEY);
-      if (!hasMerged(storage, id) || (pending && !own(pending))) return;
-      return storage?.setItem(UNSENT_KEY, compact);
+      if (
+        !hasMerged(storage, id) ||
+        pendingRecord(storage) !== expected ||
+        (expected && !own(expected))
+      )
+        return expected;
+      storage.setItem(UNSENT_KEY, compact);
+      return compact;
     } catch {}
   }
   // Also when it could not be written: an older one would bring back what was undone since.
   try {
-    if (!id || own(storage?.getItem(UNSENT_KEY)))
-      storage?.removeItem(UNSENT_KEY);
+    if (!id || (own(expected) && pendingRecord(storage) === expected)) {
+      storage.removeItem(UNSENT_KEY);
+      return null;
+    }
   } catch {}
+  return expected;
 }
 
 const browserStorage = () => {
@@ -401,21 +420,25 @@ export function createAccountAdapter({
   const merge = (from, mine, theirs) =>
     mergeThreeWay(from, mine, theirs, onFull);
   let base = null,
+    submitted = null,
     revision = null,
     loaded = false,
     queue = Promise.resolve();
-  let left = readUnsent(storage, accountId), // by an earlier page
+  let pending = pendingRecord(storage),
+    left = readUnsent(pending, accountId), // by an earlier page
     unsent = left ?? { base: opened };
-  const keep = (patch) => {
+  const keep = (patch, edit = false) => {
     unsent = { ...unsent, ...patch };
     // Not merged: the first sign-in unites everything, and after a sign-out nothing of the account stays here.
     const waits =
       hasMerged(storage, accountId) &&
       (unsent.sent || !sameSnapshot(unsent.mine, unsent.base));
-    writeUnsent(
+    pending = writeUnsent(
       storage,
       waits ? { id: accountId, ...unsent } : null,
       accountId,
+      // Applying a sync answer fires the same listener as a user edit.
+      edit && waits ? pendingRecord(storage) : pending,
     );
   };
   /**
@@ -522,8 +545,12 @@ export function createAccountAdapter({
     }
   }
 
-  async function saveOnce(contract) {
+  async function saveOnce(contract, flushOver) {
     if (!loaded) throw new Error("Synchronisation pas encore chargée.");
+    // A final save can be queued before the stores have applied a sign-in or
+    // conflict merge. Keep only the edits made since that request left.
+    if (flushOver !== undefined && flushOver !== base && submitted)
+      contract = merge(submitted, contract, base);
     let rejected;
     let sending = contract,
       from = base,
@@ -535,6 +562,7 @@ export function createAccountAdapter({
     for (let round = 0; ; round++) {
       try {
         await put(sending, revision, over);
+        submitted = contract;
         // Only report the merge that actually won the revision race.
         if (rejected) onFull(rejected);
         const mine =
@@ -572,18 +600,21 @@ export function createAccountAdapter({
         try {
           const out = await loadOnce();
           loaded = true;
-          if (readable(out)) status("synced");
+          if (readable(out)) {
+            submitted = left ? shared(left, out) : opened;
+            status("synced");
+          }
           return out;
         } catch (error) {
           return failed(error);
         }
       }),
-    save: (contract) =>
+    save: (contract, flushOver) =>
       serial(async () => {
         status("syncing");
         const known = revision;
         try {
-          const out = await saveOnce(contract);
+          const out = await saveOnce(contract, flushOver);
           status("synced");
           return out;
         } catch (error) {
@@ -602,10 +633,13 @@ export function createAccountAdapter({
     keep() {
       const local = readLocal();
       if (local)
-        keep({
-          mine:
-            loaded || !left ? local : mergeThreeWay(opened, local, left.mine),
-        });
+        keep(
+          {
+            mine:
+              loaded || !left ? local : mergeThreeWay(opened, local, left.mine),
+          },
+          true,
+        );
     },
     /** The contract just loaded, with this browser's changes that the account never received. */
     rebase(theirs) {
@@ -627,7 +661,7 @@ export function createAccountAdapter({
     /** The sign-out's last save: { ok, error }, never a throw. */
     async flush(contract) {
       try {
-        await adapter.save(contract);
+        await adapter.save(contract, base);
         return { ok: true, error: null };
       } catch (error) {
         return { ok: false, error };
@@ -650,7 +684,7 @@ export function createWaitingAdapter({
   ended,
   again,
 }) {
-  const base = readUnsent(storage, accountId)?.base ?? opened;
+  const base = readUnsent(pendingRecord(storage), accountId)?.base ?? opened;
   // What the account had and the browser still showed when the page opened.
   const held = mergeThreeWay(withAdditions(base, opened), opened, base);
   const local = () => {

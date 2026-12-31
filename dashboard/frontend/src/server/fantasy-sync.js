@@ -565,12 +565,12 @@ async function matchRoster(players, season, deps) {
 }
 
 /** The answer when a roster could not be looked up: the team the visitor already has stays as it is. */
-function searchUnavailable() {
+function searchUnavailable(message = "Player search temporarily unavailable.") {
   return {
     ok: false,
     status: 502,
     code: "UPSTREAM_UNAVAILABLE",
-    message: "Player search temporarily unavailable.",
+    message,
   };
 }
 
@@ -932,6 +932,9 @@ async function fetchCartolaTeamPayload(provider, teamId, rodada, deps) {
     if (
       res.ok &&
       res.data?.time &&
+      (isNumeric
+        ? String(res.data.time.time_id) === teamId
+        : res.data.time.slug === teamId) &&
       Array.isArray(res.data.atletas) &&
       res.data.atletas.length > 0
     ) {
@@ -963,11 +966,10 @@ async function syncCartolaProvider(provider, teamId, season, deps) {
       `${provider.apiBase}/times?q=${encodeURIComponent(teamId)}`,
       deps,
     );
-    const match = Array.isArray(searchRes.data)
-      ? searchRes.data.find(
-          (t) => t.slug === teamId || foldText(t.nome) === foldText(teamId),
-        ) || searchRes.data[0]
-      : null;
+    const match =
+      searchRes.ok && Array.isArray(searchRes.data)
+        ? searchRes.data.find((t) => t?.slug === teamId)
+        : null;
     if (match?.time_id) {
       found = await fetchCartolaTeamPayload(
         provider,
@@ -1184,12 +1186,11 @@ async function syncFantraxProvider(
   }
 
   const leagueName = infoRes.data?.leagueName || "";
-  const targetTeamId =
-    chosenTeamId && rosters[chosenTeamId]
-      ? chosenTeamId
-      : teams.length === 1
-        ? teams[0].id
-        : "";
+  const targetTeamId = chosenTeamId
+    ? teams.find((team) => team.id === chosenTeamId)?.id
+    : teams.length === 1
+      ? teams[0].id
+      : "";
   if (!targetTeamId) {
     return {
       ok: true,
@@ -1202,37 +1203,26 @@ async function syncFantraxProvider(
   }
 
   const rosterEntry = rosters[targetTeamId];
-  const rosterItems = Array.isArray(rosterEntry?.rosterItems)
-    ? rosterEntry.rosterItems
-    : [];
-  const sampleIds = rosterItems
-    .map((i) => i.id)
-    .filter(Boolean)
-    .slice(0, 8);
+  const rosterItems = rosterEntry?.rosterItems;
+  if (!Array.isArray(rosterItems))
+    return searchUnavailable("Fantrax roster temporarily unavailable.");
+  const roster = rosterItems
+    .filter((item) => item?.id)
+    .slice(0, MAX_ROSTER_ITEMS);
 
   // Detect which soccer catalog holds this league's player IDs (MLS, EPL, or ITA).
   let playerCatalog = null;
-  let unread = false;
   for (const sport of FANTRAX_SPORTS) {
     const map = await getFantraxPlayerMap(provider, sport, deps);
-    if (!map) unread = true;
-    else if (sampleIds.some((id) => Boolean(map[id]))) {
+    if (map && roster.some(({ id }) => flipLastFirst(map[id]?.name))) {
       playerCatalog = map;
       break;
     }
   }
-  // Names no list gives are not an empty team when a list could not be read.
-  if (!playerCatalog && unread && sampleIds.length) {
-    return {
-      ok: false,
-      status: 502,
-      code: "UPSTREAM_UNAVAILABLE",
-      message: "Fantrax player lists temporarily unavailable.",
-    };
-  }
-  playerCatalog ||= {};
-
-  const rawPlayers = rosterItems
+  // An unresolved roster must not replace the saved squad with an empty one.
+  if (!playerCatalog && rosterItems.length)
+    return searchUnavailable("Fantrax player lists temporarily unavailable.");
+  const rawPlayers = roster
     .map((item) => {
       const meta = playerCatalog[item.id];
       const fullName = flipLastFirst(meta?.name || "");

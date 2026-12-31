@@ -5,7 +5,7 @@ import hashlib
 
 import pyarrow.parquet as pq
 
-from .ingest import _opta_effective_match_map, _opta_team_map, _opta_player_map, safe_str
+from .ingest import _opta_effective_match_map, _opta_team_map, _opta_player_map, _only_matches, safe_bigint, safe_str
 
 # Exclude release dates, technical columns and translated names.
 _COLUMNS = (
@@ -56,7 +56,55 @@ def relinked(conn, asset):
     )
 
 
-def inspect(conn, path, asset, *, recent_days, started):
+COUNT_CHECK = ":action-counts"
+
+
+def previous_hold(conn, asset):
+    """Check pre-upgrade holds once, even if the supplier republishes the same bytes."""
+    row = conn.execute(
+        """SELECT asset_sha256 FROM ops.panna_sync_state p
+           WHERE release_tag='opta-latest' AND asset_name=%s AND status='ok'
+             AND position(%s in coalesce(checkpoint,''))=0
+             AND EXISTS (SELECT 1 FROM ops.action_publications a WHERE a.asset_name=p.asset_name AND a.held)""",
+        (asset, COUNT_CHECK),
+    ).fetchone()
+    return (row[0] or "").lower().removeprefix("sha256:") if row else None
+
+
+def _complete_ids(pf, candidates, counts):
+    """Only matching event identifiers can disprove a suspected missing tail.
+
+    Older numbering can start at one or have gaps. Do not weaken the hold
+    when a replacement has the right length but different or missing IDs.
+    """
+    if not candidates or "event_id" not in pf.schema_arrow.names:
+        return set()
+    # Different actions can reuse one event number. For a growing stream
+    # compare the action as well, so a replayed block cannot pass as growth.
+    growing = {key for key, ids in candidates.items() if counts[key] > len(ids)}
+    columns = ["match_id", "event_id"]
+    if growing:
+        columns.extend(name for name in _COLUMNS[2:8] if name in pf.schema_arrow.names)
+    seen = defaultdict(set)
+    actions = defaultdict(set)
+    ambiguous = set()
+    for batch in pf.iter_batches(batch_size=50000, columns=columns):
+        batch = _only_matches(batch, candidates.__contains__)
+        for row in zip(*(col.to_pylist() for col in batch.columns)):
+            key = safe_str(row[0])
+            eid = safe_bigint(row[1], strict_exact=True)
+            if eid is None:
+                ambiguous.add(key)
+            if key in growing:
+                action = (eid, *row[2:])
+                if action in actions[key]:
+                    ambiguous.add(key)
+                actions[key].add(action)
+            seen[key].add(eid)
+    return {key for key, ids in candidates.items() if key not in ambiguous and ids <= seen[key]}
+
+
+def inspect(conn, path, asset, *, recent_days, started, held_only=False):
     """Preflight a verified file without changing the last good publication.
 
     Hash the fields the loader can actually import, in file order. Include
@@ -73,6 +121,7 @@ def inspect(conn, path, asset, *, recent_days, started):
             (asset,),
         )
     }
+    review = {k for k,state in previous.items() if state[-1]} if held_only else None
     counts = Counter()
     end = {}
     located = set()
@@ -83,6 +132,10 @@ def inspect(conn, path, asset, *, recent_days, started):
     pf = pq.ParquetFile(path)
     fields = [k for k in _COLUMNS if k in pf.schema_arrow.names]
     for batch in pf.iter_batches(batch_size=50000, columns=fields):
+        if review is not None:
+            batch = _only_matches(batch, review.__contains__)
+            if not batch.num_rows:
+                continue
         columns = batch.to_pydict()
         for row in zip(*(columns.get(k) if k in columns else [None] * batch.num_rows for k in _COLUMNS)):
             key = safe_str(row[0])
@@ -113,6 +166,8 @@ def inspect(conn, path, asset, *, recent_days, started):
                     blocks[key] = hashlib.sha256()
     published = {}
     lost_locations = set()
+    candidates = {}
+    actual_counts = {}
     if counts:
         by_season = defaultdict(set)
         for key in counts.keys() & games.keys():
@@ -126,7 +181,8 @@ def inspect(conn, path, asset, *, recent_days, started):
             if k not in located
             or (
                 k in incomplete
-                and (k not in previous or previous[k][3] != fingerprints[k].digest() or games[k] != previous[k][:2])
+                and (k not in previous or previous[k][-1] or previous[k][3] != fingerprints[k].digest()
+                     or games[k] != previous[k][:2])
             )
         }
         for sid, ids in by_season.items():
@@ -154,6 +210,30 @@ def inspect(conn, path, asset, *, recent_days, started):
                     {"sid": sid, "ids": sorted(ids)},
                 ).fetchall()
             )
+        # Keep the indexed last-event probe for ordinary games. Read the
+        # actual rows only when that probe suspects a cut or repeated block.
+        verify = defaultdict(list)
+        for key in counts.keys() & games.keys():
+            mid, sid = games[key]
+            limit = published.get(mid, (0, None))[0]
+            known = previous.get(key)
+            baseline = known[2] if known and known[2] else limit
+            if limit and (held_only or counts[key] < limit or counts[key] >= 2 * min(limit, baseline) or repeats[key] >= 2):
+                verify[sid].append(key)
+        for sid, keys in verify.items():
+            stored = defaultdict(list)
+            for mid, event in conn.execute(
+                """SELECT match_id,event_id FROM core.match_actions
+                   WHERE season_id=%s AND match_id=ANY(%s)""", (sid, sorted({games[k][0] for k in keys})),
+            ):
+                stored[mid].append(event)
+            for key in keys:
+                mid = games[key][0]
+                ids = stored[mid]
+                actual_counts[mid] = len(ids)
+                if ids and len(ids) <= counts[key] and None not in ids and len(set(ids)) == len(ids):
+                    candidates[key] = set(ids)
+    complete = _complete_ids(pf, candidates, counts)
     from .ingest import _settled_historical_matches
 
     settled = _settled_historical_matches(conn, recent_days, sync_started_at=started)
@@ -161,12 +241,14 @@ def inspect(conn, path, asset, *, recent_days, started):
     for key, n in counts.items():
         mid, sid = games.get(key, (None, None))
         digest = fingerprints[key].digest()
-        previous_count, last = published.get(mid, (0, None))
+        upper, last = published.get(mid, (0, None))
+        previous_count = actual_counts.get(mid, upper)
         # A withdrawn event inside a finished stream is a correction. Losing the
         # end of the stream, or repeating whole blocks, needs a better release.
         held = (
             mid in lost_locations
-            or (n < previous_count and (last is None or end[key] != last))
+            or (mid in actual_counts and key not in complete
+                and (held_only or n >= previous_count or last is None or end[key] != last))
             or (previous_count and n >= 2 * previous_count and repeats[key] >= 2)
         )
         held = bool(held)

@@ -1266,6 +1266,20 @@
     "r:engsoccerdata/leaguecup/all/2018:84": [[1,1],null,null,"eng","explicit_direct",["https://www.11v11.com/matches/leicester-city-v-manchester-city-18-december-2018-360720/","https://www.11v11.com/competitions/league-cup/2019/matches/","https://rsssf.org/tablese/eng2019.html","https://www.brentfordfc.com/en/news/extra-time-removed-from-carabao-cup-matches_285382","https://www.efl.com/documents/efl-handbook.pdf#page=321"],"925e067de29a6d97c834cbd7d00c90caa12d3dec14d1f37ef5bb63a36f6273a2"],
     "r:engsoccerdata/leaguecup/all/2018:91": [[2,1],null,null,"eng","explicit_direct",["https://www.11v11.com/matches/chelsea-v-tottenham-hotspur-24-january-2019-361289/","https://www.11v11.com/competitions/league-cup/2019/matches/","https://rsssf.org/tablese/eng2019.html","https://www.brentfordfc.com/en/news/extra-time-removed-from-carabao-cup-matches_285382","https://www.skysports.com/football/news/11616341/chelsea-2-1-tottenham-2-2-on-agg-4-2-on-pens-blues-reach-carabao-cup-final"],"cc9aed632f2033c32651615aba9e3ed98c83a9ed4a7d057c4c8d11fa849a0318"]
   },
+  "fbref": {
+    "g:dfb-pokal:2022-07-30:299": ["31ed7941", "5cb328f2", "bc357bf7"],
+    "g:dfb-pokal:2022-07-31:309": ["b5d57d83", "8107958d", "2818f8bc"],
+    "g:esp-copa-del-rey:2022-11-13:1481": ["6fd365a8", "dd03f618", "fa36ed9b"],
+    "g:fra-coupe-de-france:2021-11-13:2164": ["848ab518", "0fbf559f", "3ac615e7"],
+    "g:fra-coupe-de-france:2021-11-14:2198": ["035f2712", "d8a93eb9", "0af85f95"],
+    "g:fra-coupe-de-france:2022-10-28:2161": ["37e97e2a", "dc1dd993", "7f608a0a"],
+    "g:fra-coupe-de-france:2022-10-29:2170": ["4d630cd7", "7a512320", "6883bc02"],
+    "g:fra-coupe-de-france:2022-10-29:2176": ["adf52718", "732037ae", "5dca7789"],
+    "g:fra-coupe-de-france:2022-10-29:2183": ["81cf3b3a", "65d4f9f5", "34e7850d"],
+    "g:fra-coupe-de-france:2022-10-29:2199": ["a1d2185f", "d5eb3384", "27aba251"],
+    "g:fra-coupe-de-france:2022-10-29:2205": ["96906d03", "b7109505", "5c2737db"],
+    "g:fra-coupe-de-france:2022-11-30:2279": ["23376dcf", "3df0eb96", "ecb276d9"]
+  },
   "sheets": {
     "g:dfb-pokal:1970-12-23:301": [420090,1,"db764ff2c9af525c2b6e255f4b376a025eea234350d695f5341335ff754babc8","5fa9fae1e95eba5398216caea9fb59f9d9163519b8d2e7297903f928379a5820","i.E.",[3,1],null,null,null,"dfb-pokal.csv.gz",[882,883],null,"b0c4be44bc4c12ad0af2f071f6a0b002c2a65b282d2bf1b8b8fc1570f277fa0e"],
     "g:dfb-pokal:1973-12-04:308": [433235,1,"f7f50a83323e92981010738ee2b7a602c31b9807d78a746fe7a99f4ff69db708","7afc0d97b780d09f3a235ec3452493074829f6b38516c7c16abb0b588ae6393c","i.E.",[1,4],null,null,null,"dfb-pokal.csv.gz",[1994,1995],null,"6aab22ae8cd31d22173afa31bdac2c9e41cd8911fbea2c5b4463ad49f8cc7a9e"],

@@ -156,12 +156,13 @@ _TABLES = ("match_coverage", "shots", "lineups", "lineup_players", "team_heatmap
            "pass_network_nodes", "player_physical_match",
            *(t for t in UNINDEXED_MIG188_TEAM_TABLES if t != "opta_lineup_details"))
 # One indexed probe per fixture, stopping at the first positive fact.
-_OTHER = """
-SELECT m.mid FROM unnest(%(mids)s::int[]) m(mid)
-WHERE (SELECT true FROM core.provider_ids WHERE entity_type='match' AND entity_id=m.mid LIMIT 1)
-   OR """ + " OR ".join(
+_PROBES = " OR ".join(
     f"(SELECT true FROM core.{name} WHERE season_id=%(sid)s::smallint AND match_id=m.mid LIMIT 1)"
     for name in _TABLES)
+_SCOPE = "SELECT m.mid FROM unnest(%(mids)s::int[]) m(mid) WHERE "
+_DEPENDENTS = _SCOPE + _PROBES
+_OTHER = _SCOPE + """(SELECT true FROM core.provider_ids WHERE entity_type='match' AND entity_id=m.mid LIMIT 1)
+   OR """ + _PROBES
 
 
 def _plan(conn, *, lock):

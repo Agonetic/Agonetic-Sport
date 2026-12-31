@@ -216,6 +216,72 @@ class ArchiveStagesTest(unittest.TestCase):
         self.cli("--plan-sha256", plan["plan_sha256"], "--at-most", "5", status="plan_changed")
         self.assertEqual(self.snapshot(), before)
 
+    def linked_cups(self):
+        self.seed((
+            (732964, 2021, 6597, "g:fra-coupe-de-france:2021-11-14:2198", "France", "2021-11-14", None, 1087,
+             (12794, "RC Champigneulles", "RC Champigneulles", True),
+             (12650, "FC Soleil Bischheim", "FC Soleil Bischheim", True),
+             ((12, "Justin Umbdenstock", 1, 0), (43, "Lucas Molter", 1, 1)), (1, 1, None, None, 2, 4)),
+            (734286, 2022, 6605, "g:esp-copa-del-rey:2022-11-13:1481", "Espagne", "2022-11-13", None, 720,
+             (4531, "Coruxo FC", "Coruxo FC", True), (515, "CD Eldense", "CD Eldense", True),
+             ((3, "Chiqui", 1, 0), (90, "Chris Montes", 1, 1), (113, "Clemente", 1, 2), (120, "Toni", 2, 2)),
+             (1, 1, 2, 2, 2, 4)),
+        ))
+        self.x("DELETE FROM ops.identity_baseline_keys WHERE provider='fbref'")
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+                 ('match','fbref','035f2712',732964),('team','fbref','d8a93eb9',12794),
+                 ('team','fbref','0af85f95',12650),('match','fbref','6fd365a8',734286),
+                 ('team','fbref','dd03f618',4531),('team','fbref','fa36ed9b',515)""")
+        self.x("""INSERT INTO ops.identity_baseline_keys
+                  SELECT entity_type,provider,provider_key,entity_id,true,false,false
+                  FROM core.provider_ids WHERE provider='fbref'""")
+
+    def test_registered_cups_read_back_their_own_deciders_without_retiming_goals(self):
+        self.linked_cups()
+        before = self.snapshot()
+        plan = self.cli("--dry-run")
+        self.assertEqual((plan["matches"], plan["held"]), (7, {}))
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(self.cli("--at-most", "7", "--plan-sha256", plan["plan_sha256"])["updated"], 7)
+        after = self.snapshot()
+        self.assertEqual(before[1:-1], after[1:-1])
+        with self.db.transaction():
+            self.x("SET LOCAL ROLE vega_read")
+            self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90,
+                     home_score_et,away_score_et,home_penalty_score,away_penalty_score
+                     FROM api.archive_matches WHERE match_id IN (732964,734286) ORDER BY match_id""").fetchall(),
+                             [(1, 1, 1, 1, None, None, 2, 4), (2, 2, 1, 1, 2, 2, 2, 4)])
+        again = self.cli("--dry-run")
+        self.assertEqual((again["known"], again["matches"]), (7, 0))
+        self.assertEqual(self.snapshot(), after)
+
+    def test_changed_bindings_or_live_dependencies_stop_the_archival_write(self):
+        self.linked_cups()
+        plan = self.cli("--dry-run")
+        self.assertEqual(plan["matches"], 7)
+        self.x("UPDATE core.provider_ids SET entity_id=944 WHERE provider='fbref' AND provider_key='fa36ed9b'")
+        self.x("UPDATE ops.identity_baseline_keys SET withheld=true WHERE provider_key='035f2712'")
+        before = self.snapshot()
+        self.cli("--at-most", "7", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
+        self.assertEqual(self.cli("--dry-run")["matches"], 5)
+        self.assertEqual(before, self.snapshot())
+        self.x("UPDATE core.provider_ids SET entity_id=515 WHERE provider='fbref' AND provider_key='fa36ed9b'")
+        self.x("UPDATE ops.identity_baseline_keys SET withheld=false WHERE provider_key='035f2712'")
+        self.x("INSERT INTO core.match_coverage(season_id,match_id) VALUES(2021,732964)")
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                  VALUES('match','opta','retired',734286,false)""")
+        self.assertEqual(self.cli("--dry-run")["matches"], 5)
+
+    def test_retired_removed_or_rewritten_match_binding_is_not_a_new_approval(self):
+        self.linked_cups()
+        plan = self.cli("--dry-run")
+        self.assertEqual(plan["matches"], 7)
+        self.x("UPDATE core.provider_ids SET is_current=true WHERE provider_key='035f2712'")
+        self.cli("--at-most", "7", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
+        self.x("DELETE FROM core.provider_ids WHERE provider_key='035f2712'")
+        self.x("UPDATE ops.identity_baseline_keys SET is_current=false WHERE provider_key='dd03f618'")
+        self.assertEqual(self.cli("--dry-run")["matches"], 5)
+
     def test_scoped_plan_and_no_cross_season_scan(self):
         plan = self.cli("--dry-run")
         from vega.panna import archive_stages

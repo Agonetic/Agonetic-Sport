@@ -84,37 +84,14 @@ def book():
     return data
 
 
-# Supplement the shared archive checks for modern ownership and derived scores.
-_CLAIMS = """
-SELECT m.id FROM core.matches m
-JOIN core.competition_seasons cs ON cs.id=m.competition_season_id AND cs.season_id=m.season_id
-WHERE m.id=ANY(%s::int[]) AND (
-       m.computed_extra_time IS NOT NULL OR m.kickoff_at IS NOT NULL
-       OR m.referee_id IS NOT NULL OR m.venue_id IS NOT NULL OR cs.cup_key IS NOT NULL
-       OR EXISTS (SELECT 1 FROM ops.identity_blocked_entities b WHERE b.entity_type='match' AND b.entity_id=m.id)
-       OR EXISTS (SELECT 1 FROM ops.archive_removals a WHERE a.kind='match'
-                  AND (a.id=m.id OR (a.season_id=m.season_id AND a.archive_key=m.archive_key)))
-       OR EXISTS (SELECT 1 FROM ops.match_observations a WHERE a.match_id=m.id)
-       OR EXISTS (SELECT 1 FROM ops.stat_observations a WHERE a.match_id=m.id)
-       OR EXISTS (SELECT 1 FROM ops.match_reports a WHERE a.match_id=m.id)
-       OR EXISTS (SELECT 1 FROM ops.provider_games a WHERE a.match_id=m.id)
-       OR EXISTS (SELECT 1 FROM core.match_highlights a WHERE a.match_id=m.id))
-"""
-_ACTIONS = """
-SELECT match_id FROM core.match_actions WHERE season_id=%(sid)s::smallint AND match_id=ANY(%(mids)s::int[])
-UNION ALL
-SELECT match_id FROM ops.match_report_actions WHERE season_id=%(sid)s::smallint AND match_id=ANY(%(mids)s::int[])
-"""
-
-
 def _plan(conn, *, lock):
     data = book()
     sheets = data["sheets"]
     ids = sorted(r.mid for r in sheets.values())
-    protected = {mid for mid, in conn.execute(_CLAIMS, (ids,))}
+    protected = {mid for mid, in conn.execute(archive_stage_proof._CLAIMS, (ids,))}
     for sid in sorted({r.season for r in sheets.values()}):
         params = dict(sid=sid, mids=sorted(r.mid for r in sheets.values() if r.season == sid))
-        for probe in (archive_goal_pairs._EXTRA, _ACTIONS):
+        for probe in (archive_goal_pairs._EXTRA, archive_stage_proof._ACTIONS):
             protected.update(mid for mid, in conn.execute(probe, params))
 
     verified = set()

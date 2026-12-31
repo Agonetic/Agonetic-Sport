@@ -6,7 +6,7 @@ from typing import NamedTuple
 
 from . import archive_sides as sides
 from .archive_beneficiaries import _RETIRED
-from .archive_club_proof import _OTHER
+from .archive_club_proof import _DEPENDENTS, _OTHER
 from .archive_decisions import _CONTEXT
 from .archive_regulation import _BY_ID
 
@@ -82,6 +82,75 @@ def _check(row, sheet, context, goals, bindings, retired, propose):
     return "known" if known else patch
 
 
+# Supplement the shared archive checks for modern ownership and derived scores.
+_CLAIMS = """
+SELECT m.id FROM core.matches m
+JOIN core.competition_seasons cs ON cs.id=m.competition_season_id AND cs.season_id=m.season_id
+WHERE m.id=ANY(%s::int[]) AND (
+       m.computed_extra_time IS NOT NULL OR m.kickoff_at IS NOT NULL
+       OR m.referee_id IS NOT NULL OR m.venue_id IS NOT NULL OR cs.cup_key IS NOT NULL
+       OR EXISTS (SELECT 1 FROM ops.identity_blocked_entities b WHERE b.entity_type='match' AND b.entity_id=m.id)
+       OR EXISTS (SELECT 1 FROM ops.archive_removals a WHERE a.kind='match'
+                  AND (a.id=m.id OR (a.season_id=m.season_id AND a.archive_key=m.archive_key)))
+       OR EXISTS (SELECT 1 FROM ops.match_observations a WHERE a.match_id=m.id)
+       OR EXISTS (SELECT 1 FROM ops.stat_observations a WHERE a.match_id=m.id)
+       OR EXISTS (SELECT 1 FROM ops.match_reports a WHERE a.match_id=m.id)
+       OR EXISTS (SELECT 1 FROM ops.provider_games a WHERE a.match_id=m.id)
+       OR EXISTS (SELECT 1 FROM core.match_highlights a WHERE a.match_id=m.id))
+"""
+_ACTIONS = """
+SELECT match_id FROM core.match_actions WHERE season_id=%(sid)s::smallint AND match_id=ANY(%(mids)s::int[])
+UNION ALL
+SELECT match_id FROM ops.match_report_actions WHERE season_id=%(sid)s::smallint AND match_id=ANY(%(mids)s::int[])
+"""
+
+
+def _registered(conn, rows, reviewed, lock):
+    """A provider reference on its own is neither a result nor a clock.
+
+    Permit only the sealed fixture and both clubs in their original order.
+    No other binding (even inactive), modern report or statistic may coexist.
+    The command never writes an identity or reads provider playing minutes.
+    """
+    from .archive_goal_pairs import _EXTRA
+    from .reviewed_own_goals import confirmed_owners
+
+    linked = {r[0]: r for r in rows if r[4] in reviewed}
+    if not linked:
+        return {}, []
+    ids = sorted(linked)
+    held = {mid for mid, in conn.execute(_CLAIMS, (ids,))}
+    for sid in sorted({r[2] for r in linked.values()}):
+        params = dict(sid=sid, mids=[mid for mid in ids if linked[mid][2] == sid])
+        for check in (_DEPENDENTS, _EXTRA, _ACTIONS):
+            held.update(mid for mid, in conn.execute(check, params))
+    expected = {}
+    for mid, row in linked.items():
+        match, home, away = reviewed[row[4]]
+        expected[mid] = {("match", match): mid, ("team", home): row[5], ("team", away): row[6]}
+    keys = sorted(set().union(*(set(d) for d in expected.values())))
+    actual = confirmed_owners(conn, keys, provider="fbref")
+    # Lock both club and match rows. A new approval must bind the physical
+    # versions, even for an identical rewrite of a match key.
+    receipts = conn.execute("""
+        SELECT p.entity_type::text,p.provider::text,p.provider_key,p.entity_id,p.is_current,p.xmin::text,
+               b.entity_id,b.is_current,b.withheld,b.redirected,b.xmin::text
+        FROM core.provider_ids p LEFT JOIN ops.identity_baseline_keys b USING(entity_type,provider,provider_key)
+        WHERE (p.entity_type='match' AND p.entity_id=ANY(%s::integer[]))
+           OR (p.entity_type='team' AND p.provider='fbref' AND p.entity_id=ANY(%s::integer[]))
+        ORDER BY p.entity_type,p.entity_id,p.provider,p.provider_key""" + (" FOR SHARE OF p" if lock else ""),
+        (ids, sorted({team for r in linked.values() for team in r[5:7]}))).fetchall()
+    seen = defaultdict(list)
+    for kind, provider, key, owner, live, _, original, active, withheld, redirected, _ in receipts:
+        valid = (provider == "fbref" and live and active and original == owner and not withheld
+                 and not redirected and actual.get((kind, key)) == owner)
+        seen[kind, owner].append(key if valid else None)
+    allowed = {mid: mid not in held and len(group) == 3 and
+               all(seen[kind, owner] == [key] for (kind, key), owner in group.items())
+               for mid, group in expected.items()}
+    return allowed, receipts
+
+
 def plan(conn, *, lock, book, proof, propose):
     """Bind all preimages to the preview. Only propose() chooses the permitted score pairs."""
     sheets = book["sheets"]
@@ -106,9 +175,15 @@ def plan(conn, *, lock, book, proof, propose):
     for row in rows:
         seasons[row[2]].append(row)
     facts = []
+    registered, receipts = _registered(conn, rows, book.get("fbref", {}), lock)
+    if receipts:
+        facts.append(receipts)
     for sid, fixtures in sorted(seasons.items()):
         mids = [f[0] for f in fixtures]
-        modern = {r[0] for r in conn.execute(_OTHER, {"sid": sid, "mids": mids})}
+        ordinary = [mid for mid in mids if mid not in registered]
+        modern = {mid for mid in mids if not registered.get(mid, True)}
+        if ordinary:
+            modern.update(r[0] for r in conn.execute(_OTHER, {"sid": sid, "mids": ordinary}))
         goals = defaultdict(list)
         for event in conn.execute(sides._EVENTS + (" FOR SHARE" if lock else ""), (sid, mids)):
             goals[event[0]].append(event[1:])

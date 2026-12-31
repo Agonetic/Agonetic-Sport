@@ -1021,6 +1021,28 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                     if source == "pitchapi":
                         self.assertFalse(table.startswith("opta_lineup_details"), table)
 
+    def test_preview_counts_only_compatible_lineup_witnesses(self):
+        from vega.panna.ownership import repair_player_ownership
+
+        for case in ("team", "role", "key", "action", "agree"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as td:
+                mid, away, ids, files = self._collision(td, conflict=case, sub=case == "action")
+                if case == "team":
+                    self.db.execute("""UPDATE core.lineup_players SET team_id=%s
+                                       WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (away, mid, ids["w"]))
+                elif case == "role":
+                    self.db.execute("""UPDATE core.lineup_players SET is_starter=false
+                                       WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, ids["w"]))
+                elif case == "key":
+                    self.db.execute("""UPDATE core.opta_lineup_details SET opta_player_key='other'
+                                       WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, ids["w"]))
+                preview = repair_player_ownership(self.db, **files, dry_run=True)
+                acted = repair_player_ownership(self.db, **files)
+                expected = int(case == "agree")
+                self.assertEqual(acted["contaminated_rows_purged"], expected)
+                self.assertEqual(preview["contaminated_rows_found"], expected)
+                self.assertEqual(sum(r["matches_to_purge"] for r in preview["sample_contaminated"]), expected)
+
     def test_conflicting_lineups_preserve_the_appearance_and_actor(self):
         from vega.panna.ownership import repair_player_ownership
 

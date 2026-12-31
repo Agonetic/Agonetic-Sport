@@ -5,6 +5,7 @@ from contextlib import nullcontext
 from datetime import date
 from difflib import SequenceMatcher
 from functools import cache, wraps
+from itertools import chain
 import gc
 import json
 import math
@@ -233,9 +234,7 @@ def _scan_opta_lineups_verified(
     opta_teams: dict[str, int],
     watched_okeys: set[str],
     *,
-    return_sub_coverage: bool = False,
-    return_starter_coverage: bool = False,
-    coverage_mids: set[int] | None = None,
+    coverage_mids: set[int],
 ):
     """Stream opta_lineups.parquet once, asserting completeness and returning:
     - attested_mids: vega match_ids with a current Opta match key and >= 11 DISTINCT raw opta_player_ids
@@ -244,9 +243,9 @@ def _scan_opta_lineups_verified(
       (is_starter preserves None when NULL/missing in Parquet!).
     - raw_colisted_okeys: {(min(k1, k2), max(k1, k2))} for ANY two watched_okeys co-appearing anywhere in the
       SAME match (same team OR opponents, INCLUDING shirt_number = 0!).
-    - mt_has_sub (when return_sub_coverage or return_starter_coverage): {(vega_mid, vega_tid)} sides where raw Opta
+    - mt_has_sub: {(vega_mid, vega_tid)} sides where raw Opta
       lineups include substitutes.
-    - mt_complete_starters (when return_starter_coverage): {(vega_mid, vega_tid)} sides with >= 11 DISTINCT
+    - mt_complete_starters: {(vega_mid, vega_tid)} sides with >= 11 DISTINCT
       uncontradicted explicit starters. Detailed coverage is needed only for matches with shirt collisions.
     """
     pf = pq.ParquetFile(path)
@@ -299,7 +298,7 @@ def _scan_opta_lineups_verified(
             raw_st = cols["is_starter"][i] if has_st else None
             if raw_st is False:
                 mt_has_sub.add(mt)
-            check_role = return_starter_coverage and (coverage_mids is None or vmid in coverage_mids)
+            check_role = vmid in coverage_mids
             sh = safe_smallint(cols["shirt_number"][i]) if has_sh and (watched or check_role) else None
             if check_role and raw_st is not None:
                 (mt_starters if raw_st else mt_reserves)[mt].add(opid)
@@ -369,11 +368,7 @@ def _scan_opta_lineups_verified(
                     raw_colisted_okeys.add((s[idx_a], s[idx_b]))
     watched_by_mid.clear()
 
-    if return_starter_coverage:
-        return attested_mids, okey_apps, raw_colisted_okeys, mt_has_sub, mt_complete_starters
-    if return_sub_coverage:
-        return attested_mids, okey_apps, raw_colisted_okeys, mt_has_sub
-    return attested_mids, okey_apps, raw_colisted_okeys
+    return attested_mids, okey_apps, raw_colisted_okeys, mt_has_sub, mt_complete_starters
 
 
 def _load_player_anchors(conn, pids: list[int]) -> dict[int, dict]:
@@ -1973,6 +1968,38 @@ def _defer_history_conflict(cur, dup_pid: int, canon_pid: int, *, dry_run: bool 
     return False
 
 
+def _remaining_player_fks(conn):
+    """These tables have dedicated merge rules. Discover all other live references at runtime."""
+    handled_core = {
+        ("core", "players", "merged_into"),
+        ("core", "lineup_players", "player_id"),
+        ("core", "opta_lineup_details", "player_id"),
+        ("core", "opta_player_match_extra", "player_id"),
+        ("core", "opta_player_xmetrics", "player_id"),
+        ("core", "opta_shot_aggregates", "player_id"),
+        ("core", "player_match_stats", "player_id"),
+        ("core", "player_match_advanced", "player_id"),
+        ("core", "player_match_half_stats", "player_id"),
+        ("core", "player_physical_match", "player_id"),
+        ("core", "player_heatmaps", "player_id"),
+        ("core", "pass_network_nodes", "player_id"),
+        ("core", "pass_network_edges", "from_player_id"),
+        ("core", "pass_network_edges", "to_player_id"),
+        ("core", "match_events", "player_id"),
+        ("core", "match_events", "related_player_id"),
+        ("core", "shots", "player_id"),
+        ("core", "shots", "keeper_id"),
+        ("core", "match_actions", "player_id"),
+        ("core", "fbref_player_match_stats", "player_id"),
+        ("core", "fbref_shots", "player_id"),
+        ("core", "understat_player_match_stats", "player_id"),
+        ("core", "understat_shots", "player_id"),
+        ("core", "international_goals", "player_id"),
+        ("core", "league_player_seasons", "player_id"),
+    }
+    return [fk for fk in _load_player_fks(conn) if fk[0] in ("core", "ops") and fk not in handled_core]
+
+
 def _merge_player_full(
     cur,
     dup_pid: int,
@@ -2715,13 +2742,6 @@ def _adoption_reep_compatible(
         return False
     if tm_name and not any(_names_match_strict(tm_name, bn) for bn in bio_names):
         return False
-    strong_bio_name = _has_strong_name_pair(cand_names, bio_names)
-    bio_dob = bio.get("dob")
-    if bio_dob is not None:
-        if pdob is not None and not _dobs_compatible(pdob, bio_dob, strong_name=strong_bio_name):
-            return False
-        if tm_dob is not None and not _dobs_compatible(tm_dob, bio_dob, strong_name=strong_bio_name):
-            return False
     if pdob is not None and tm_dob is not None and not _dobs_compatible(pdob, tm_dob, strong_name=_has_strong_name_pair([pname], [tm_name])):
         return False
     if not _countries_compatible_safe(bio.get("country_code"), pcc):
@@ -2828,23 +2848,17 @@ def _create_hijacker_row(cur, okey: str, bio: dict) -> int:
     ).fetchone()[0]
 
 
-_ASSET_LOCAL_FILENAMES: dict[str, tuple[str, ...]] = {
-    "opta_fixtures": ("opta_fixtures.parquet",),
-    "opta_players": ("opta_players.parquet",),
-    "opta_lineups": ("opta_lineups.parquet",),
-    "opta_events": ("opta_events.parquet",),
-    "opta_shot_events": ("opta_shot_events.parquet",),
-    "opta_player_stats": ("opta_player_stats.parquet",),
-    "opta_xmetrics_bymatch": ("opta_xmetrics_bymatch.parquet",),
+_LOCAL_PARQUET_KINDS = {
+    "opta_fixtures", "opta_players", "opta_lineups", "opta_events",
+    "opta_shot_events", "opta_player_stats", "opta_xmetrics_bymatch",
 }
 
 
 def _materialize_asset_if_needed(asset_kind: str, scratch: Path, token: str | None) -> tuple[Path, bool]:
     from .sync import _materialize_ephemeral
 
-    # P2-2: Reuse already-present local scratch asset before hitting GitHub API!
-    for local_name in _ASSET_LOCAL_FILENAMES.get(asset_kind, ()):
-        cand = scratch / local_name
+    if asset_kind in _LOCAL_PARQUET_KINDS:
+        cand = scratch / f"{asset_kind}.parquet"
         if cand.is_file():
             return cand, False
 
@@ -2865,8 +2879,6 @@ def _iter_parquet_filtered_batches(path: Path, target_omids: set[str], wanted_co
     if "match_id" not in schema_names:
         return
     avail_cols = [c for c in wanted_cols if c in schema_names]
-    if "match_id" not in avail_cols:
-        avail_cols.insert(0, "match_id")
     f_type = dset.schema.field("match_id").type
     omids_sorted = sorted(target_omids)
     if pa.types.is_string(f_type) or pa.types.is_large_string(f_type):
@@ -5067,8 +5079,6 @@ def _sweep_residual_unindexed_refs(
 
                         for d_pid in valid_sibling_dups:
                             d_by_s = _group_by_season(sorted(active_by_dup[d_pid]))
-                            if not d_by_s:
-                                continue
                             # External stats: payload-comparing conflict-preserving merge (Astra P0-7 + P1-2)!
                             for ext_tbl in ("fbref_player_match_stats", "understat_player_match_stats"):
                                 if _merge_match_fact_table_preserving_conflicts(cur, ext_tbl, d_pid, canon_pid, d_by_s) > 0:
@@ -5267,8 +5277,6 @@ def _repair_player_ownership_impl(
     _can_del_agg_cache: list[bool] = []
 
     def _can_del_agg_lazy() -> bool:
-        if dry_run:
-            return False
         if not _can_del_agg_cache:
             _can_del_agg_cache.append(_can_delete_agg(agg_target))
         return _can_del_agg_cache[0]
@@ -5359,11 +5367,17 @@ def _repair_player_ownership_impl(
         cand_pids = {pid for p1, p2, _s, _q in pair_rows for pid in (p1, p2)}
         # Restrict starter and shirt evidence to the matches Pass 2 might repair.
         okey_col_sql = "o.opta_player_key" if has_opta_player_key else "NULL::text AS opta_player_key"
-        collision_sql = f"""WITH active_old AS (
+        # The Opta match key, not the calendar, identifies the raw lineup feed on shared fixtures.
+        collision_sql = f"""WITH match_feeds AS (
+                 SELECT entity_id AS match_id, provider AS source
+                 FROM core.provider_ids WHERE entity_type = 'match' AND is_current
+               ), active_old AS (
                  SELECT o.season_id, o.match_id, o.team_id, o.player_id, lp.shirt_number, lp.is_starter, {okey_col_sql}
                  FROM core.opta_lineup_details o
+                 JOIN match_feeds f ON f.match_id = o.match_id AND f.source = 'opta'
                  JOIN core.lineup_players lp
                    ON lp.season_id = o.season_id AND lp.match_id = o.match_id AND lp.player_id = o.player_id
+                  AND lp.team_id = o.team_id
                  JOIN core.players p ON p.id = o.player_id AND p.merged_into IS NULL
                  WHERE lp.shirt_number > 0 AND o.season_id >= 2021
                )
@@ -5402,7 +5416,7 @@ def _repair_player_ownership_impl(
 
         opta_teams = _opta_team_map(conn)
         attested_mids, okey_apps, raw_colisted_okeys, mt_has_sub, mt_complete_starters = _scan_opta_lineups_verified(
-            Path(opta_lineups_path), current_opta_matches, opta_teams, watched_okeys, return_starter_coverage=True,
+            Path(opta_lineups_path), current_opta_matches, opta_teams, watched_okeys,
             coverage_mids=coverage_mids,
         )
         okey_mids: dict[str, set[int]] = {ok: {vmid for (vmid, _vt) in apps} for ok, apps in okey_apps.items()}
@@ -5606,35 +5620,7 @@ def _repair_player_ownership_impl(
             seconds=round(time.monotonic() - t0, 1),
         )
 
-        all_fks = _load_player_fks(conn)
-        handled_core = {
-            ("core", "players", "merged_into"),
-            ("core", "lineup_players", "player_id"),
-            ("core", "opta_lineup_details", "player_id"),
-            ("core", "opta_player_match_extra", "player_id"),
-            ("core", "opta_player_xmetrics", "player_id"),
-            ("core", "opta_shot_aggregates", "player_id"),
-            ("core", "player_match_stats", "player_id"),
-            ("core", "player_match_advanced", "player_id"),
-            ("core", "player_match_half_stats", "player_id"),
-            ("core", "player_physical_match", "player_id"),
-            ("core", "player_heatmaps", "player_id"),
-            ("core", "pass_network_nodes", "player_id"),
-            ("core", "pass_network_edges", "from_player_id"),
-            ("core", "pass_network_edges", "to_player_id"),
-            ("core", "match_events", "player_id"),
-            ("core", "match_events", "related_player_id"),
-            ("core", "shots", "player_id"),
-            ("core", "shots", "keeper_id"),
-            ("core", "match_actions", "player_id"),
-            ("core", "fbref_player_match_stats", "player_id"),
-            ("core", "fbref_shots", "player_id"),
-            ("core", "understat_player_match_stats", "player_id"),
-            ("core", "understat_shots", "player_id"),
-            ("core", "international_goals", "player_id"),
-            ("core", "league_player_seasons", "player_id"),
-        }
-        other_core_ops_fks = [(s, t, c) for s, t, c in all_fks if s in ("core", "ops") and (s, t, c) not in handled_core]
+        other_core_ops_fks = _remaining_player_fks(conn)
 
         # Track fact-changed players & exact changed player-match / season scopes SEPARATELY from Pass 5 profile-only fixes!
         fact_changed_pids: set[int] = set()
@@ -5660,8 +5646,6 @@ def _repair_player_ownership_impl(
             l_eds: set[int] = set()
             l_teams: set[int] = set()
             l_seasons: set[int] = set()
-            if not pids_list:
-                return l_mids, l_eds, l_teams, l_seasons
             for sid, mid, ed, tid in conn.execute(
                 """SELECT DISTINCT x.season_id, x.match_id, m.competition_season_id, x.team_id
                    FROM (
@@ -6171,7 +6155,6 @@ def _repair_player_ownership_impl(
                         adopted_tx = False
                         h_pid_tx = None
                         joint_resolution_kind: str | None = None
-                        eff_eds_tx: set[int] = set()
                         changed_mids_tx: set[int] = set()
                         changed_seasons_tx: set[int] = set()
                         changed_recent_tx: set[tuple[int, int]] = set()
@@ -6588,8 +6571,8 @@ def _repair_player_ownership_impl(
                                                 (bh_dob_w is None or (c_rec.get("tm_dob") is not None and _dobs_compatible(c_rec["tm_dob"], bh_dob_w, strong_name=tm_strong_h)))
                                                 and (not c_rec.get("tm_name") or not bh_names_w or any(_names_match_strict(c_rec["tm_name"], bn) for bn in bh_names_w))
                                             )
+                                            set_cur_tm = bool(tm_matches_h and not h_has_tm)
                                             for tmk in tm_keys_detach:
-                                                set_cur_tm = bool(tm_matches_h and not h_has_tm)
                                                 cur.execute(
                                                     """UPDATE core.provider_ids
                                                        SET entity_id = %s, is_current = %s, updated_at = now()
@@ -6601,8 +6584,6 @@ def _repair_player_ownership_impl(
                                                     cur, "player", "transfermarkt", tmk, h_pid_tx,
                                                     is_current=set_cur_tm, reason="wrong_homonym_tm_detached",
                                                 )
-                                                if set_cur_tm:
-                                                    h_has_tm = True
                                             # PN-74 / P1-10: Move (when tm_matches_h) or delete wrong-homonym TM observations
                                             # and TM histories off c_pid BEFORE _merge_player_full(d_pid -> c_pid)!
                                             _cleanup_wrong_homonym_tm_history_tx(
@@ -6861,7 +6842,7 @@ def _repair_player_ownership_impl(
         if missing_okeys or not recheck_mids.issubset(coverage_mids):
             watched_okeys |= missing_okeys
             attested_mids, okey_apps, raw_colisted_okeys, mt_has_sub, mt_complete_starters = _scan_opta_lineups_verified(
-                Path(opta_lineups_path), current_opta_matches, opta_teams, watched_okeys, return_starter_coverage=True,
+                Path(opta_lineups_path), current_opta_matches, opta_teams, watched_okeys,
                 coverage_mids=recheck_mids,
             )
             okey_mids = {ok: {vmid for (vmid, _vt) in apps} for ok, apps in okey_apps.items()}
@@ -7025,6 +7006,8 @@ def _repair_player_ownership_impl(
                     continue
                 cand_ok2 = _planned_candidate(p2, k2, k1)
                 if _player_absent_from_match(r2, mid):
+                    if st1 != st2 or okey1 not in (None, k1):
+                        continue
                     is_starter_p = (st2 is True and app1[1] is True and (mid, tid) in mt_complete_starters)
                     is_sub_p = (
                         st2 is False and app1[1] is False and (mid, tid) in mt_has_sub
@@ -7046,6 +7029,8 @@ def _repair_player_ownership_impl(
                     continue
                 cand_ok1 = _planned_candidate(p1, k1, k2)
                 if _player_absent_from_match(r1, mid):
+                    if st2 != st1 or okey2 not in (None, k2):
+                        continue
                     is_starter_p = (st1 is True and app2[1] is True and (mid, tid) in mt_complete_starters)
                     is_sub_p = (
                         st1 is False and app2[1] is False and (mid, tid) in mt_has_sub
@@ -7067,6 +7052,18 @@ def _repair_player_ownership_impl(
         _planned_candidate.cache_clear()
 
         if dry_run and purge_by_pid:
+            # Apply records a review for active substitutes, so its locked checks must still run.
+            subs = [(pid, sid, mid) for pid, rows in purge_by_pid.items()
+                    for (sid, mid), row in rows.items() if row[-1]]
+            if subs:
+                aliases = _load_player_opta_aliases(conn, {pid for pid, _, _ in subs})
+                provenance, linked = _load_match_family_provenance(conn, sorted({mid for _, _, mid in subs}))
+                for pid, sid, mid in subs:
+                    if (not _is_opta_owned(mid, "lineups", provenance, linked)
+                            or _player_has_match_activity(conn, sid, mid, pid, aliases.get(pid))):
+                        del purge_by_pid[pid][sid, mid]
+                        if not purge_by_pid[pid]:
+                            del purge_by_pid[pid]
             for cpid, entries in purge_by_pid.items():
                 for _wpid, wkey, _ckey, _tid, _sh, _is_sub in entries.values():
                     w_dob = (bio_by_okey.get(wkey) or {}).get("dob")
@@ -7922,17 +7919,17 @@ def _repair_player_ownership_impl(
             # Build strict bidirectional unique-best 1-to-1 candidates (TIES ARE VETOED!)
             cands_for_p: dict[int, list[tuple[int, int]]] = defaultdict(list)
             cands_for_po: dict[int, list[tuple[int, int]]] = defaultdict(list)
-            valid_c3: dict[tuple[int, int], tuple[int, int, bool, list[str]]] = {}
+            valid_c3: dict[tuple[int, int], tuple[int, int, bool]] = {}
 
             for p_pid, po_pid, same_sh, measured_slots, slot_eq in p_vs_po_rows:
                 ra = c3_anchors.get(p_pid)
                 rb = c3_anchors.get(po_pid)
                 if not ra or not rb:
                     continue
-                ok_p3, detach_tm_p3, stale_pa_p3 = _pass3_pair_eligible(conn, ra, rb, same_sh, measured_slots, slot_eq, (p_pid, po_pid) in diff_coapp_pairs)
+                ok_p3, detach_tm_p3, _ = _pass3_pair_eligible(conn, ra, rb, same_sh, measured_slots, slot_eq, (p_pid, po_pid) in diff_coapp_pairs)
                 if not ok_p3:
                     continue
-                valid_c3[(p_pid, po_pid)] = (same_sh, slot_eq, detach_tm_p3, stale_pa_p3)
+                valid_c3[(p_pid, po_pid)] = (same_sh, slot_eq, detach_tm_p3)
                 cands_for_p[p_pid].append((same_sh, po_pid))
                 cands_for_po[po_pid].append((same_sh, p_pid))
 
@@ -7940,7 +7937,7 @@ def _repair_player_ownership_impl(
             best_po = _unique_shirt_partners(conn, cands_for_po, c3_anchors, "pitchapi", dry_run)
 
             dual_pitch_plans: list[dict] = []
-            for (p_pid, po_pid), (same_sh, slot_eq, detach_tm_p3, _stale_pa_p3) in sorted(valid_c3.items(), key=lambda kv: (-kv[1][0], kv[0])):
+            for (p_pid, po_pid), (same_sh, slot_eq, detach_tm_p3) in sorted(valid_c3.items(), key=lambda kv: (-kv[1][0], kv[0])):
                 if best_p.get(p_pid) != po_pid or best_po.get(po_pid) != p_pid:
                     continue
                 ra, rb = c3_anchors[p_pid], c3_anchors[po_pid]
@@ -8023,9 +8020,6 @@ def _repair_player_ownership_impl(
                                                 lambda a, b, *counts: _pass3_pair_eligible(cur, a, b, *counts, False)[0],
                                             )
                                             still_valid, live_detach_tm, live_stale_pa = _pass3_pair_eligible(cur, l_ra, l_rb, *scores, False)
-                                        else:
-                                            live_detach_tm = False
-                                            live_stale_pa = []
                                         # PN-69: Confirmed same-player Pass 3 merge no longer defers on conflicting
                                         # first_z grades; survivor s_pid's published first_z wins in Pass 6!
                                         if still_valid and not _defer_history_conflict(cur, l_pid, s_pid):
@@ -8179,8 +8173,8 @@ def _repair_player_ownership_impl(
             missing_g_okeys = {k for r in g_anchors.values() for k in r.get("all_opta_keys", ())} - watched_okeys
             if missing_g_okeys:
                 watched_okeys |= missing_g_okeys
-                attested_mids, okey_apps, raw_colisted_okeys = _scan_opta_lineups_verified(
-                    Path(opta_lineups_path), current_opta_matches, opta_teams, watched_okeys,
+                attested_mids, okey_apps, raw_colisted_okeys, _, _ = _scan_opta_lineups_verified(
+                    Path(opta_lineups_path), current_opta_matches, opta_teams, watched_okeys, coverage_mids=set(),
                 )
 
             g_diff: set[tuple[int, int]] = set()
@@ -9396,11 +9390,8 @@ def _repair_player_ownership_impl(
                                     agg_chunks_failed = True
                                 else:
                                     mig_rows, del_m_rows = pmg_res
-                                    for r_s, r_m in mig_rows:
-                                        checkpoint_refresh_seasons.add(int(r_s))
-                                        fact_touched_mids.add(int(r_m))
                                     summary["agg_rows_deleted"] += len(del_m_rows)
-                                    for r_s, r_m in del_m_rows:
+                                    for r_s, r_m in chain(mig_rows, del_m_rows):
                                         checkpoint_refresh_seasons.add(int(r_s))
                                         fact_touched_mids.add(int(r_m))
 
@@ -9946,8 +9937,6 @@ def _repair_player_ownership_impl(
                             _olog("pass6_final_tx_lock_retry_failed", error=type(exc).__name__)
                             summary["status"] = "incomplete"
                             break
-        else:
-            summary["dirty_editions_queued"] = len(dirty_eds_all)
 
         if approval:
             summary.update(approval)
@@ -10713,35 +10702,7 @@ def merge_reep_zero_fact_stubs(
             fill_dob = rs["tm_dob"] or ro["dob"] or (bio_o or {}).get("dob")
         return True, fill_dob, rid_g
 
-    all_fks = _load_player_fks(conn)
-    handled_core = {
-        ("core", "players", "merged_into"),
-        ("core", "lineup_players", "player_id"),
-        ("core", "opta_lineup_details", "player_id"),
-        ("core", "opta_player_match_extra", "player_id"),
-        ("core", "opta_player_xmetrics", "player_id"),
-        ("core", "opta_shot_aggregates", "player_id"),
-        ("core", "player_match_stats", "player_id"),
-        ("core", "player_match_advanced", "player_id"),
-        ("core", "player_match_half_stats", "player_id"),
-        ("core", "player_physical_match", "player_id"),
-        ("core", "player_heatmaps", "player_id"),
-        ("core", "pass_network_nodes", "player_id"),
-        ("core", "pass_network_edges", "from_player_id"),
-        ("core", "pass_network_edges", "to_player_id"),
-        ("core", "match_events", "player_id"),
-        ("core", "match_events", "related_player_id"),
-        ("core", "shots", "player_id"),
-        ("core", "shots", "keeper_id"),
-        ("core", "match_actions", "player_id"),
-        ("core", "fbref_player_match_stats", "player_id"),
-        ("core", "fbref_shots", "player_id"),
-        ("core", "understat_player_match_stats", "player_id"),
-        ("core", "understat_shots", "player_id"),
-        ("core", "international_goals", "player_id"),
-        ("core", "league_player_seasons", "player_id"),
-    }
-    other_core_ops_fks = [(s, t, c) for s, t, c in all_fks if s in ("core", "ops") and (s, t, c) not in handled_core]
+    other_core_ops_fks = _remaining_player_fks(conn)
 
     class _AbortStubMerge(Exception):
         pass
@@ -12900,35 +12861,7 @@ def repair_pitchapi_lineup_duplicates(
             return summary
 
         # P0 #1: Filter _load_player_fks strictly to unhandled core/ops tables (NEVER agg.* inside core tx!)
-        all_fks = _load_player_fks(conn)
-        handled_core = {
-            ("core", "players", "merged_into"),
-            ("core", "lineup_players", "player_id"),
-            ("core", "opta_lineup_details", "player_id"),
-            ("core", "opta_player_match_extra", "player_id"),
-            ("core", "opta_player_xmetrics", "player_id"),
-            ("core", "opta_shot_aggregates", "player_id"),
-            ("core", "player_match_stats", "player_id"),
-            ("core", "player_match_advanced", "player_id"),
-            ("core", "player_match_half_stats", "player_id"),
-            ("core", "player_physical_match", "player_id"),
-            ("core", "player_heatmaps", "player_id"),
-            ("core", "pass_network_nodes", "player_id"),
-            ("core", "pass_network_edges", "from_player_id"),
-            ("core", "pass_network_edges", "to_player_id"),
-            ("core", "match_events", "player_id"),
-            ("core", "match_events", "related_player_id"),
-            ("core", "shots", "player_id"),
-            ("core", "shots", "keeper_id"),
-            ("core", "match_actions", "player_id"),
-            ("core", "fbref_player_match_stats", "player_id"),
-            ("core", "fbref_shots", "player_id"),
-            ("core", "understat_player_match_stats", "player_id"),
-            ("core", "understat_shots", "player_id"),
-            ("core", "international_goals", "player_id"),
-            ("core", "league_player_seasons", "player_id"),
-        }
-        other_core_ops_fks = [(s, t, c) for s, t, c in all_fks if s in ("core", "ops") and (s, t, c) not in handled_core]
+        other_core_ops_fks = _remaining_player_fks(conn)
 
         merged_map: dict[int, int] = {}
         for dup_pid, canon_pid, same_sh, orig_p1, orig_p2 in approved:

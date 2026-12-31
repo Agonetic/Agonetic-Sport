@@ -1543,7 +1543,7 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
             "3dcf773c87e26c5c",  # _classify_joint_match_separation
             # _repair_player_ownership_impl
             "ba5d280cbcdd4b7a", "7968b5933132e69f", "7d7b3a3629a196b5", "7968b5933132e69f",
-            "115824c8c002bc41", "688824a79a488970", "f64826289d9cbdb0", "ed0a81fe732f463f",
+            "115824c8c002bc41", "688824a79a488970", "ed0a81fe732f463f",
             "4c826674aa87249b", "b6ae4453d3cef537", "6220720f2cc5a25b", "9930d3491333cc8e",
             "df987487e61ef1a1",  # merge_reep_zero_fact_stubs._stub_has_zero_facts
             "56ecbdbed67ed944", "9768c72b443b25d3",  # purge_phantom_pms

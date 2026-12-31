@@ -87,27 +87,32 @@ export const rows = (all) =>
     ` class="rows line" style="margin:28px 0;border-bottom:1px solid ${LINE}"`,
   );
 
-/** People or matches between thin lines, each a link, with a figure on the right: [{ name, url, about, value, below }]. */
+/** People or matches between thin lines, each a link, with a figure on the right: [{ name, url, about, value, below }].
+ *  Wide apart and in large: they are what the e-mail is for (the owner found the first ones too tight). */
 export const people = (all) =>
   table(
     all
       .map(({ name, url, about, value, below }) => {
         const small = (text) =>
           text
-            ? `<br><span class="soft" style="font-size:13px;font-weight:400;color:${SOFT}">${escapeHtml(text)}</span>`
+            ? `<div class="soft" style="padding-top:8px;font-size:15px;line-height:1.5;font-weight:400;color:${SOFT}">${escapeHtml(text)}</div>`
             : "";
         return (
-          `<tr><td class="ink line" valign="top" style="padding:14px 16px 14px 0;border-top:1px solid ${LINE};font-size:15px;line-height:1.5;color:${INK}"><a class="ink" href="${escapeHtml(url)}" style="color:${INK};text-decoration:none;font-weight:500">${escapeHtml(name)}</a>${small(about)}</td>` +
-          `<td class="ink line" valign="top" align="right" style="padding:14px 0;border-top:1px solid ${LINE};font-size:15px;line-height:1.5;font-weight:500;white-space:nowrap;color:${INK}">${escapeHtml(value ?? "")}${small(below)}</td></tr>`
+          `<tr><td class="ink line" valign="top" style="padding:30px 24px 30px 0;border-top:1px solid ${LINE};font-size:19px;line-height:1.4;color:${INK}"><a class="ink" href="${escapeHtml(url)}" style="color:${INK};text-decoration:none;font-weight:500">${escapeHtml(name)}</a>${small(about)}</td>` +
+          `<td class="ink line" valign="top" align="right" style="padding:30px 0;border-top:1px solid ${LINE};font-size:19px;line-height:1.4;font-weight:500;white-space:nowrap;color:${INK}">${escapeHtml(value ?? "")}${small(below)}</td></tr>`
         );
       })
       .join(""),
-    ` class="rows line" style="margin:28px 0 14px;border-bottom:1px solid ${LINE}"`,
+    ` class="rows line" style="margin:40px 0 32px;border-bottom:1px solid ${LINE}"`,
   );
+
+/** What the figures of `people` mean, or why the e-mail came. */
+export const note = (text) =>
+  `<p class="soft" style="margin:0 0 24px;font-size:15px;line-height:1.7;text-wrap:pretty;color:${SOFT}">${prose(text)}</p>`;
 
 /** The name of a part of the e-mail, where it has several. */
 export const heading = (text) =>
-  `<p class="ink" style="margin:40px 0 0;font-size:15px;line-height:1.5;font-weight:500;color:${INK}">${prose(text)}</p>`;
+  `<p class="ink" style="margin:64px 0 0;font-size:19px;line-height:1.4;font-weight:500;color:${INK}">${prose(text)}</p>`;
 
 /** The one thing to do. */
 export const button = (label, url) =>

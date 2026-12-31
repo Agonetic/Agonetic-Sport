@@ -2,7 +2,7 @@
  * The e-mail of what an account's alerts found: one for all of them, the names first (texts: alert-texts.mjs). The players'
  * pages are the public site's; the alerts are deleted in « Mon compte ».
  */
-import { button, footLines, heading, links, mailPage, paragraph, people } from "../../../dashboard/shared/mail-page.js";
+import { button, footLines, heading, links, mailPage, note, people } from "../../../dashboard/shared/mail-page.js";
 import { ALERT_MAILS } from "./alert-texts.mjs";
 import { LOCALES } from "./mails.mjs";
 
@@ -51,8 +51,8 @@ export function writeAlertMail({ lang, finds }, { site, contact }) {
     const rest = list.length - LINES_MAX;
     const lines = list.slice(0, LINES_MAX).map((one) => lineOf(one, { copy, locale, site }));
     // A match whose grade never came has no figure to explain.
-    const note = lines.some(({ value }) => value) ? fill(copy[kind], { stat: copy.stats[stat] }) : "";
-    return { name, lines, notes: [rest > 0 ? `+${rest}` : "", note].filter(Boolean) };
+    const meaning = lines.some(({ value }) => value) ? fill(copy[kind], { stat: copy.stats[stat] }) : "";
+    return { name, lines, notes: [rest > 0 ? `+${rest}` : "", meaning].filter(Boolean) };
   });
   // A single line: its page is the thing to open. Several: each name is its own link.
   const only = finds.length === 1 ? [finds[0].kind === "player" ? copy.match : copy.page, parts[0].lines[0].url] : null;
@@ -73,10 +73,10 @@ export function writeAlertMail({ lang, finds }, { site, contact }) {
       site,
       contact,
       inner:
-        parts.map(({ name, lines, notes }) => (isOne ? "" : heading(name)) + people(lines) + notes.map((note) => paragraph(note, true)).join("")).join("") +
+        parts.map(({ name, lines, notes }) => (isOne ? "" : heading(name)) + people(lines) + notes.map(note).join("")).join("") +
         (only ? button(...only) : "") +
-        `<div style="height:${only ? 0 : 14}px;line-height:0"></div>` +
-        paragraph(why, true) +
+        `<div style="height:${only ? 16 : 40}px;line-height:0"></div>` +
+        note(why) +
         links([[copy.manage, ALERTS_PAGE]]),
     }),
   };

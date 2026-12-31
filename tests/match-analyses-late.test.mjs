@@ -102,6 +102,42 @@ test("LA-6 an old empty match explains missing figures even if it has no other a
   assert.match(html, /avancées|figuresAbsent/);
 });
 
+test("shortening the time range restarts a no-shot replay whose last pass disappeared", async (t) => {
+  const { openPage } = await import("./support/drive-component.mjs");
+  const { tree } = await import("./support/render-tree.mjs");
+  const { defaultI18nStub } = await import("./support/render-component.mjs");
+  const page = openPage(t);
+  const match = ended(40, { home: { id: "a", name: "Home" }, away: { id: "b", name: "Away" } });
+  const step = { kind: "pass", name: "Lee", side: "home", period: 1, chain: 1, x: 87, y: 45, ex: 90, ey: 50, complete: true };
+  const actions = [{ ...step, seq: 0, at: 476 }, { ...step, seq: 1, at: 481 }];
+  const data = { actions, markers: [], finishes: [] };
+  const load = tree({
+    "next/navigation": { useSearchParams: () => new URLSearchParams("layer=noShot&period=custom&lo=0&hi=9") },
+    "hooks/FootballContext.jsx": { useFootballData: () => ({}) },
+    "i18n/I18nProvider.jsx": defaultI18nStub,
+    "hooks/useMatchAnalysis.js": {
+      __esModule: true, topics: { sequences: "sequences" }, RESERVED: {}, TOPIC_ART: {},
+      default: () => ({ pending: {}, available: {}, reads: {}, contributors: [] }),
+    },
+    "hooks/useMatchSection.js": () => ({ data: null }),
+    "services/resources.js": { useResource: () => ({}) },
+    "components/MatchPhases.jsx": { useEventWindows: () => ({ data, read: {} }) },
+  });
+  const { NoShot } = load("components/MatchLens.jsx");
+  const head = await page.mount(load("components/MatchAnalyses.jsx").default, { match, review: { rows: [], match, goals: [] } });
+  const replay = () => head.find((node) => node.type === NoShot);
+  const before = replay();
+  await head.fire((node) => node.props.onRange, "onRange", { mode: "custom", lo: 0, hi: 8 });
+  const after = replay();
+  for (const [node, count] of [[before, 2], [after, 1]]) {
+    const [attack] = node.props.view.attacks;
+    assert.equal(attack.dangerous, true);
+    assert.equal(attack.start.seq, 0);
+    assert.equal(attack.steps.length, count);
+  }
+  assert.notEqual(after.key, before.key, "the replay starts at the last remaining step");
+});
+
 test("the pass topic opens with only actions and draws actual attempts, even without any shots", async () => {
   const { tree } = await import("./support/render-tree.mjs");
   const { defaultI18nStub } = await import("./support/render-component.mjs");

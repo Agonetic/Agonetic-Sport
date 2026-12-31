@@ -59,10 +59,13 @@ const instant = (m) => {
   return Number.isFinite(value) ? new Date(value) : null;
 };
 const finished = (m) =>
-  withoutResult(m) ||
   ["finished", "abandoned", "awarded", "canceled", "postponed"].includes(
     m.status,
   );
+const needsLiveScore = (m, now) =>
+  m.status === "in_play" ||
+  isLiveWindow(m, now) ||
+  isProvisionalFallbackWindow(m, now);
 const played = (m) =>
   m.status !== "not_started" && m.home.score != null && m.away.score != null;
 const day = (m, locale, timeZone = "Europe/Paris") =>
@@ -172,7 +175,11 @@ function matchDisplay(
   timeZone,
   current = false,
 ) {
-  const isFinished = finished(match);
+  // An unplayed fixture can expire on the calendar before its provisional final expires.
+  const isFinished =
+    finished(match) ||
+    (withoutResult(match) &&
+      !(terminalFeed(liveData) && isProvisionalFallbackWindow(match, now)));
   const coreScore = played(match);
   const inWindow = now == null || isLiveWindow(match, now);
   const hasFeedLive = Boolean(liveData && liveData.status !== "scheduled");
@@ -843,16 +850,7 @@ export default function MatchHead({
   const tiles = useMemo(() => windowOf(groups, match.id), [groups, match.id]);
   const allMatches = useMemo(() => groups.flatMap((g) => g.matches), [groups]);
   const liveTileIds = useMemo(
-    () =>
-      allMatches
-        .filter(
-          (m) =>
-            !finished(m) &&
-            (m.status === "in_play" ||
-              isLiveWindow(m, now) ||
-              isProvisionalFallbackWindow(m, now)),
-        )
-        .map((m) => m.id),
+    () => allMatches.filter((m) => needsLiveScore(m, now)).map((m) => m.id),
     [allMatches, now],
   );
   useEffect(() => {
@@ -861,7 +859,7 @@ export default function MatchHead({
       return () => window.clearInterval(id);
     }
     const curNow = Math.max(now, Date.now());
-    if (allMatches.some((m) => !finished(m) && isLiveWindow(m, curNow))) {
+    if (allMatches.some((m) => needsLiveScore(m, curNow))) {
       setNow(curNow);
       return undefined;
     }

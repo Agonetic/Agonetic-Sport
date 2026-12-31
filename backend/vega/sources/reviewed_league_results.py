@@ -105,8 +105,7 @@ def reconcile(conn, edition, year, review, fresh, counted, now):
     if any(slot is not None for slot, team in fresh):
         return
     rows = {team: row for (_, team), row in fresh.items()}
-    if {r["position"] for r in rows.values()} != set(range(1, len(rows) + 1)):
-        return
+    complete_order = {r["position"] for r in rows.values()} == set(range(1, len(rows) + 1))
     owners = _owners(conn, edition, review)
     changed, reorder = [], False
     for sheet in review["sheets"]:
@@ -143,6 +142,10 @@ def reconcile(conn, edition, year, review, fresh, counted, now):
                     rows[team]["points"] -= 3 * int(goals > against) + int(goals == against)
                 reorder = True
                 continue
+        # Reviewed withdrawals can be applied without ranking unrelated tied clubs.
+        # Keep the stronger proof for recording a new result.
+        if not complete_order:
+            continue
         mid = _record(conn, edition, year, h, a, sheet, now, mid)
         if mid is not None:
             changed.append((mid, h, a))
@@ -155,6 +158,8 @@ def reconcile(conn, edition, year, review, fresh, counted, now):
         counted.update({team: tuple(results) for team, results in conn.execute(
             "SELECT team_id, results FROM core.table_results(%s)", (edition,))})
     if reorder:
+        ranks = {}
         for i, row in enumerate(sorted(rows.values(), key=lambda r: (-r["points"], r["position"])), 1):
-            row["position"] = i
-    _restore_order(rows, review.get("order"), owners)
+            row["position"] = ranks.setdefault((row["points"], row["position"]), i)
+    if complete_order:
+        _restore_order(rows, review.get("order"), owners)

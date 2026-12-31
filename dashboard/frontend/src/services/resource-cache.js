@@ -140,7 +140,11 @@ export function createResourceCache({
     return pending;
   }
   const cache = {
-    seed(key, value, { updatedAt = now(), force = false } = {}) {
+    seed(
+      key,
+      value,
+      { updatedAt = now(), force = false, supersede = false } = {},
+    ) {
       const item = entry(key);
       // A navigation already in flight owns its result; hydration cannot replace it unless forced.
       if (
@@ -148,6 +152,12 @@ export function createResourceCache({
         (item.pending || (item.hasValue && item.updatedAt >= updatedAt))
       )
         return;
+      // Earlier readers can still receive their answer, but it no longer owns this entry.
+      if (supersede) {
+        item.pending = null;
+        item.controller = null;
+        item.failure = null;
+      }
       item.hasValue = true;
       item.updatedAt = Math.max(updatedAt, item.updatedAt);
       publish(item, { key, value, loading: false, refreshing: false });

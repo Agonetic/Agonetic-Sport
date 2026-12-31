@@ -1145,14 +1145,13 @@ def _first_observation(conn, key, edition, season, native_label, kind, name, cou
     """Admit only a full roster of a supported, independently evidenced first phase."""
     unpacked = [_unpack_table(entry) for entry in tables]
     multi_phase = any(stage is not None for stage, _, _ in unpacked)
-    if multi_phase:
-        proposed = {(stage, _group_key(label)): {linked[row["name"]] for row in rows} for stage, label, rows in unpacked}
-        if len(proposed) != len(unpacked):
-            raise SourceError("UNVERIFIED_TABLE", f"edition {edition}: ambiguous phase/group names")
-    else:
-        proposed = {_group_key(label): {linked[row["name"]] for row in rows} for _, label, rows in unpacked}
-        if len(proposed) != len(unpacked):
-            raise SourceError("UNVERIFIED_TABLE", f"edition {edition}: ambiguous group names")
+    proposed = {
+        ((stage, _group_key(label)) if multi_phase else _group_key(label)): {linked[row["name"]] for row in rows}
+        for stage, label, rows in unpacked
+    }
+    if len(proposed) != len(unpacked):
+        kind = "phase/group" if multi_phase else "group"
+        raise SourceError("UNVERIFIED_TABLE", f"edition {edition}: ambiguous {kind} names")
     present = set().union(*proposed.values())
 
     phases = defaultdict(set)
@@ -1344,10 +1343,13 @@ def compare(conn, edition, retired, fresh, stored, members, names, counted, now_
     for table, clubs in accepted.items():
         if table in now:
             kept[table] = table
-        else:
+        elif (*retired, table) not in RETIRED_TABLES:
             same = [t for t, c in now.items() if t not in accepted and c == clubs]
             if len(same) == 1:
                 kept[table] = same[0]
+    # Two halves can have identical rosters. One successor cannot preserve both records.
+    if len(set(kept.values())) != len(kept):
+        raise SourceError("INCOMPLETE_TABLE", f"edition {edition}: multiple accepted tables share a successor")
     # A single table may split without losing a club or a result: matches may have been played since,
     # and a club's record only grows. Disjoint names or changed memberships alone cannot retire
     # existing groups or a cross-group table.

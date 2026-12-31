@@ -15,8 +15,7 @@ import {
   withWeeklyMatchdays,
 } from "./competition-matchdays.js";
 
-const finiteXg = (value) =>
-  typeof value === "number" && Number.isFinite(value) ? value : null;
+const finiteXg = (value) => (Number.isFinite(value) ? value : null);
 
 const side = (team, score, xg) => ({
   id: team?.id,
@@ -101,9 +100,13 @@ export async function loadMatchNav(
           { signal, manifest: f.manifest, nav: true },
         )
   ).filter((row) => row?.id);
+  return withRounds(rows, league, season, signal, cached?.rounds);
+}
+
+async function withRounds(rows, league, season, signal, cached) {
   const matches = rows.map(navMatch);
   const rounds = {
-    ...(cached?.rounds || {}),
+    ...cached,
     ...Object.fromEntries(
       matches.filter((m) => m.round).map((m) => [m.id, m.round]),
     ),
@@ -150,25 +153,7 @@ export async function recoverMatchNavUnpinned(
       }
     }
   }
-  const rows = [...byId.values()];
-  const matches = rows.map(navMatch);
-  const rounds = Object.fromEntries(
-    matches.filter((m) => m.round).map((m) => [m.id, m.round]),
-  );
-  if (
-    rows.some((row) => !rounds[row.id] && !Object.hasOwn(row, "round_name"))
-  ) {
-    const published = await json(
-      `/api/matchdays?competition=${encodeURIComponent(league)}&season=${encodeURIComponent(season)}`,
-      { signal },
-    ).catch((error) => {
-      if (error.name === "AbortError") throw error;
-      return { matches: {} };
-    });
-    for (const [id, round] of Object.entries(published.matches || {}))
-      rounds[id] ||= round;
-  }
-  return { matches, rounds };
+  return withRounds([...byId.values()], league, season, signal);
 }
 
 const sideKey = (side) => side?.id || side?.name || null;

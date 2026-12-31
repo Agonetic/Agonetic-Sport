@@ -79,6 +79,7 @@ export default function MatchWinProbability({ match, chart, bare = false }) {
     end,
     live,
     extra,
+    shootout,
     penalties,
   } = chart;
   const home = match.home?.name || t("filters.venue.home"),
@@ -97,7 +98,7 @@ export default function MatchWinProbability({ match, chart, bare = false }) {
       awayPct,
     });
   };
-  const estimating = Boolean(live && !penalties);
+  const estimating = Boolean(live && !shootout);
   const goalShare = (minute, side) => {
     const point = series.find((p) => p.minute === minute);
     return shareTriplet(point.home, point.draw, point.away, estimating)[side];
@@ -134,16 +135,16 @@ export default function MatchWinProbability({ match, chart, bare = false }) {
     point.score ? `${point.score[0]}–${point.score[1]}` : "";
   // The end of a match that went past the 90th: « a.p. » after extra time, the shoot-out's score after one.
   const pens = penalties ? `${penalties[0]}–${penalties[1]}` : "";
-  const after = penalties
-    ? ` · ${td("match.pensAbbr")} ${pens}`
+  const after = shootout
+    ? ` · ${td("match.pensAbbr")}${pens ? ` ${pens}` : ""}`
     : extra
       ? ` ${td("match.aetAbbr")}`
       : "";
   const head = at
     ? `${minuteLabel(at.minute)}′${at.score ? ` · ${scoreText(at)}` : ""}`
     : live
-      ? penalties
-        ? `${td("match.shootoutTitle")} · ${pens}`
+      ? shootout
+        ? `${td("match.shootoutTitle")}${pens ? ` · ${pens}` : ""}`
         : `${td("match.inPlayMinute", { minute: minuteLabel(live.minute) })}${end.score ? ` · ${scoreText(end)}` : ""}`
       : `${td("match.endLabel")}${end.score ? ` · ${scoreText(end)}` : ""}${after}`;
   const ticks = extra

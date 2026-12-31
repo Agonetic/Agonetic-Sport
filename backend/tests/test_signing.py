@@ -132,7 +132,8 @@ def football(db):
     """Three leagues, the third outside the five: each club plays each other twice in a half, from July 2021 to today."""
     rng = random.Random(11)
     x = db.execute
-    for year in range(2021, 2027):
+    # July 2022 can only use consolidated roles from an award year ending before July.
+    for year in range(2020, 2027):
         x("INSERT INTO core.seasons(id, label) VALUES (%s, %s) ON CONFLICT DO NOTHING", (year, f"{year}/{year + 1}"))
         x("SELECT core.ensure_season_partitions(%s)", (year,))
     x("INSERT INTO agg.power_runs(id, kind, status, method_version) VALUES (1, 'elo', 'published', 'test')")
@@ -192,7 +193,7 @@ def football(db):
         cur.executemany("""INSERT INTO core.player_transfers(player_id, from_team_id, to_team_id, transfer_date, kind, fee_eur, source, as_of)
                            VALUES (%s, %s, %s, %s, %s, %s, 'transfermarkt', '2026-09-01')""", transfers)
         cur.executemany("""INSERT INTO agg.player_power(season_id, player_id, role, matches, minutes, total, rate, eligible, run_id)
-                           VALUES (%s, %s, %s, 20, 1800, 0, 0, true, 1)""", [(year, p, r) for p, r in role.items() for year in range(2021, 2027)])
+                           VALUES (%s, %s, %s, 20, 1800, 0, 0, true, 1)""", [(year, p, r) for p, r in role.items() for year in range(2020, 2027)])
 
 
 @required(DSN and psycopg, "requires VEGA_V2_SIGNING_TEST_DSN and psycopg")
@@ -228,6 +229,87 @@ class Database(unittest.TestCase):
         return sorted(p for (p,) in self.db.execute("""SELECT p.player_key FROM api.signing_players p
             WHERE NOT p.data->'league' <@ (SELECT jsonb_agg(DISTINCT c.data->'league') FROM api.signing_clubs c)
             ORDER BY p.market_value_eur DESC NULLS LAST, (p.data->>'elo')::float8 DESC, p.player_key LIMIT %s""", (SMALL["IDEAS"],)))
+
+    def test_january_features_ignore_the_following_summer(self):
+        day = date(2026, 1, 1)
+        older = signing.read_half(self.db, date(2025, 1, 1), date(2025, 7, 1))
+        newer = signing.read_half(self.db, date(2025, 7, 1), day)
+
+        def before():
+            return signing.read_before(self.db, day, older, newer, {}, set())
+
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""INSERT INTO agg.league_level_seasons(competition_id,season_id,level,opening_level,teams,run_id)
+                               VALUES (1,2025,1600,1510,6,1)""")
+            original = before()
+            self.assertIn(1, original.levels)
+            self.assertIn(2, original.levels)
+            self.assertTrue(original.roles)
+            self.db.execute("UPDATE agg.league_level_seasons SET level=1990 WHERE season_id=2025")
+            self.db.execute("UPDATE agg.league_levels SET level=1910 WHERE competition_id=2")
+            self.db.execute("UPDATE agg.player_power SET role='winger', minutes=2500 WHERE season_id=2025")
+            changed = before()
+            with self.subTest("league with a season record"):
+                self.assertEqual(original.levels[1], changed.levels[1])
+            with self.subTest("league without a season record"):
+                self.assertEqual(original.levels[2], changed.levels[2])
+            with self.subTest("roles and peer groups"):
+                self.assertEqual(original.roles, changed.roles)
+                self.assertEqual(original.rivals, changed.rivals)
+
+    def test_a_debutant_keeps_the_role_seen_before_the_window(self):
+        day = date(2026, 1, 1)
+        with self.db.transaction(force_rollback=True):
+            player, club = self.one(
+                """SELECT s.player_id, s.team_id FROM core.player_match_stats s
+                   JOIN core.matches m ON m.id=s.match_id AND m.season_id=s.season_id
+                   WHERE s.season_id=2025 AND m.match_date < %s AND s.minutes_played > 0
+                   ORDER BY 1,2 LIMIT 1""", day)
+            self.db.execute("DELETE FROM agg.player_power WHERE player_id=%s", (player,))
+            self.db.execute("""UPDATE core.lineup_players SET position_id=35
+                               WHERE season_id=2025 AND player_id=%s AND team_id=%s""", (player, club))
+            older = signing.read_half(self.db, date(2025, 1, 1), date(2025, 7, 1))
+            newer = signing.read_half(self.db, date(2025, 7, 1), day)
+            before = signing.read_before(self.db, day, older, newer, {}, set())
+            self.assertEqual(before.roles.get(player), "centre_back")
+            self.assertIn((club, "centre_back"), before.rivals)
+
+    def test_a_penalty_without_measured_touches_cannot_cancel_another_goal(self):
+        start, end = date(2025, 7, 1), date(2026, 1, 1)
+        with self.db.transaction(force_rollback=True):
+            player, club, ids = self.one(
+                """SELECT s.player_id, s.team_id, array_agg(s.match_id ORDER BY s.match_id)
+                   FROM core.player_match_stats s JOIN core.matches m ON (s.season_id,s.match_id)=(m.season_id,m.id)
+                   WHERE s.season_id=2025 AND m.match_date >= %s AND m.match_date < %s
+                   GROUP BY 1,2 HAVING count(*) >= 3 ORDER BY 1,2 LIMIT 1""", start, end)
+            self.db.execute("""UPDATE core.player_match_stats SET goals=(match_id=ANY(%s))::int,
+                               touches=CASE WHEN match_id=%s THEN NULL ELSE 40 END
+                               WHERE season_id=2025 AND player_id=%s AND team_id=%s AND match_id=ANY(%s)""",
+                            (ids[:2], ids[0], player, club, ids))
+            self.db.execute("""INSERT INTO core.match_events(season_id,match_id,team_id,player_id,seq,event_type,minute,period,is_own_goal,is_penalty)
+                               VALUES (2025,%s,%s,%s,1,'goal',67,'second_half',false,true)""", (ids[0], club, player))
+            for measured in (False, True):
+                if measured:
+                    self.db.execute("""UPDATE core.player_match_stats SET touches=40
+                                       WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (ids[0], player))
+                half = signing.read_half(self.db, start, end)
+                index = list(zip(half.player, half.team)).index((player, club))
+                with self.subTest(measured=measured):
+                    self.assertEqual(half.sums[index][signing.COL["goals"]], 1)
+
+    def test_a_permanent_transfer_without_a_price_ends_the_loan(self):
+        with self.db.transaction(force_rollback=True):
+            day = date(2026, 1, 1)
+            first = next(a for a in signing.read_arrivals(self.db, TODAY) if a["window"] == day)
+            player, club = first["player"], first["club"]
+            self.db.execute("""UPDATE core.player_transfers SET kind='loan', fee_eur=NULL
+                               WHERE player_id=%s AND to_team_id=%s AND transfer_date='2026-01-11'""", (player, club))
+            self.db.execute("""INSERT INTO core.player_transfers(player_id,from_team_id,to_team_id,transfer_date,kind,fee_eur,source,as_of)
+                               VALUES (%s,%s,%s,'2026-03-30','transfer',NULL,'transfermarkt','2026-06-30')""",
+                            (player, first["origin"], club))
+            last = next(a for a in signing.read_arrivals(self.db, TODAY)
+                        if (a["window"], a["player"], a["club"]) == (day, player, club))
+            self.assertEqual((last["fee"], last["loan"]), (None, False))
 
     def test_the_whole_calculation_and_its_rhythm(self):
         fitted, players, clubs = signing.daily(self.db, TODAY)

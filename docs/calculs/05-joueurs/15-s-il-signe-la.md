@@ -18,6 +18,8 @@ Chaque arrivée depuis juillet 2022 : un joueur que le club n'avait pas aligné 
 
 Les gardiens ne sont pas traités. Toutes les ligues suivies servent à apprendre ; seuls les clubs des cinq grands championnats sont proposés.
 
+Depuis `signing-v3`, chaque club compte dans le dernier championnat où il a joué avant la date étudiée. Le niveau du championnat est la moyenne des derniers Elo connus de ces clubs. Le poste retenu est celui où le joueur a cumulé le plus de minutes observées sur douze mois. Sans placement connu, on utilise son poste le plus joué sur une des deux dernières années de classement terminées au 31 juillet. Les résultats publiés pour les versions antérieures restent ceux de ces versions.
+
 ## La chance
 
 Une régression logistique sur 26 valeurs connues le jour de l'arrivée, chacune centrée et réduite, avec un a priori normal de précision 1 :

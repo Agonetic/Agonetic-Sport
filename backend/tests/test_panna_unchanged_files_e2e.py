@@ -88,6 +88,92 @@ class UnchangedFilesTest(OptaFilesCase):
         self.assertEqual(self.queued(), set(self.team.values()) if mids else set())
         return moved
 
+    def test_a_played_keeper_gets_the_first_measured_zero_even_on_an_unchanged_metrics_file(self):
+        from vega.panna import ingest
+        path = self.dir / "opta_xmetrics_bymatch.parquet"
+        pq.write_table(pa.table({"match_id": ["m1", "m1"], "team_id": [H, H], "player_id": ["h1", "h2"],
+                                 "gsaa": [0.0, 0.0], "xgot_faced": [0.0, 0.0]}), path)
+        ingest.load_xmetrics(self.db, path)
+        self.db.execute("""INSERT INTO core.player_match_stats
+                           (season_id, match_id, team_id, player_id, position_id, minutes_played, updated_at)
+                           VALUES (2026,%s,%s,%s,11,90,now()-interval '5 minutes'),
+                                  (2026,%s,%s,%s,75,90,now()-interval '5 minutes')""",
+                        (self.m1, self.team[H], self.player["h1"], self.m1, self.team[H], self.player["h2"]))
+
+        def stats():
+            return self.db.execute("""SELECT goals_prevented, xgot_faced, updated_at FROM core.player_match_stats
+                                      WHERE season_id=2026 AND match_id=%s ORDER BY player_id""", (self.m1,)).fetchall()
+
+        for expected in ((self.m1,), ()):
+            self.db.execute("DELETE FROM ops.dirty_scopes")
+            before, previous = self.published(), stats()
+            ingest.load_xmetrics(self.db, path)
+            current = stats()
+            self.assertEqual([row[:2] for row in current], [(0, 0), (None, None)])
+            self.assertGreater(current[0][2], previous[0][2])
+            moved = self.assert_published(before, *expected)
+            self.assertEqual(moved["player", self.player["h1"]], len(expected))
+
+    def test_metrics_and_shot_sync_count_actual_primary_row_changes(self):
+        from vega.panna.sync import run_sync
+
+        for name, table in (("opta_shots.parquet", "opta_shot_aggregates"),
+                            ("opta_xmetrics_bymatch.parquet", "opta_player_xmetrics")):
+            path = self.dir / name
+            old = {}
+            for value, expected in ((0, 8), (0, 0), (1, 1), (1, 0)):
+                with self.subTest(asset=name, expected=expected):
+                    rows = [dict(match_id=m, team_id=team, player_id=pid, goals=value if idx == 0 else 0)
+                            for idx, (m, team, pid, *_) in enumerate(XMETRICS)]
+                    pq.write_table(pa.Table.from_pylist(rows), path)
+                    asset = dict(release_tag="opta-latest", name=name, path=str(path), size=path.stat().st_size)
+                    done = run_sync(self.db, assets=[asset], scratch_dir=self.dir / "scratch", force=True)
+                    self.assertEqual(done["status"], "ok", done)
+                    latest = {(mid, pid): xmin for mid, pid, xmin in self.db.execute(
+                        f"SELECT match_id, player_id, xmin FROM core.{table} WHERE season_id=2026")}
+                    self.assertEqual(sum(old.get(k) != v for k, v in latest.items()), expected)
+                    old = latest
+                    stored = self.db.execute("""SELECT rows_processed, rows_written FROM ops.panna_sync_state
+                                                WHERE release_tag='opta-latest' AND asset_name=%s""", (name,)).fetchone()
+                    self.assertEqual((stored, done["rows_written"]), ((8, expected), expected))
+
+    def test_metrics_keep_mixed_provider_roles_without_reading_unrelated_seasons(self):
+        from vega.panna import ingest
+        self.key("match", "m_mixed_2026", self.m1, provider="pitchapi")
+        self.db.execute("UPDATE core.matches SET source='pitchapi' WHERE id=%s", (self.m1,))
+        self.db.execute("""INSERT INTO core.opta_lineup_details(season_id, match_id, player_id, sub_position)
+                           VALUES (2026, %s, %s, 'Goalkeeper')""", (self.m1, self.player["h1"]))
+        self.db.execute("""INSERT INTO core.player_match_stats
+                           (season_id, match_id, team_id, player_id, position_id, minutes_played, goals_prevented)
+                           VALUES (2026,%s,%s,%s,75,12,0.75), (2026,%s,%s,%s,75,78,NULL)""",
+                        (self.m1, self.team[H], self.player["h1"], self.m1, self.team[H], self.player["h2"]))
+        path = self.dir / "opta_xmetrics_bymatch.parquet"
+        pq.write_table(pa.table({"match_id": ["m1", "m1"], "team_id": [H, H], "player_id": ["h1", "h2"],
+                                 "gsaa": [0.0, 0.0], "xgot_faced": [0.0, 0.0]}), path)
+        with self.db.transaction():
+            ingest.load_xmetrics(self.db, path)
+            delta = self.db.execute(
+                """WITH expected(player_id, prevented, faced) AS (VALUES (%s::int,0.75::real,0::real), (%s,NULL,NULL)),
+                         actual AS (SELECT player_id, goals_prevented, xgot_faced FROM core.player_match_stats
+                                    WHERE season_id=2026 AND match_id=%s)
+                   (TABLE expected EXCEPT ALL TABLE actual) UNION ALL (TABLE actual EXCEPT ALL TABLE expected)""",
+                (self.player["h1"], self.player["h2"], self.m1)).fetchall()
+            self.assertEqual(delta, [])
+            plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + ingest._PLAYER_XMETRICS,
+                                   {"sid": 2026}).fetchone()[0][0]["Plan"]
+            stack, checked = [plan], set()
+            while stack:
+                node = stack.pop()
+                self.assertEqual(node["Temp Written Blocks"], 0)
+                table = node.get("Relation Name", "")
+                if node["Actual Loops"] and table.startswith(("lineup_players_", "player_match_stats_", "opta_lineup_details_")):
+                    self.assertTrue(table.endswith("s2026"), table)
+                    self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 4)
+                    checked.add(table)
+                stack.extend(node.get("Plans", []))
+            self.assertIn("player_match_stats_s2026", checked)
+            self.assertIn("opta_lineup_details_s2026", checked)
+
     def test_the_same_files_again_write_and_publish_nothing(self):
         """N1, N8, N10. The expected goals still date their rows of player_match_stats again (their own UPDATE)."""
         for but in (("xmetrics",), ()):

@@ -2700,6 +2700,7 @@ def load_shot_aggregates(
                     rows,
                     ["season_id", "match_id", "player_id"],
                     returning_col=("season_id", "match_id"),
+                    return_rowcount=True,
                     changed_out=changed,
                 )
                 _publish_matches_tx(conn, changed)
@@ -3351,6 +3352,88 @@ def load_player_stats(
     return total_rows, written
 
 
+# Renew every played row's timestamp, but publish only changes to measured
+# figures. Clearing an outfield placeholder is not a new keeper measurement.
+_PLAYER_XMETRICS = """
+WITH latest AS (
+  SELECT DISTINCT ON (match_id, player_id) *
+  FROM pg_temp._panna_xm_pms
+  WHERE season_id=%(sid)s
+  ORDER BY match_id, player_id, _stage_ord DESC
+), evidence AS (
+  SELECT d.*,
+         (fp.provider='opta' AND NOT EXISTS (
+            SELECT 1 FROM core.provider_ids pa
+            WHERE pa.entity_type='match' AND pa.provider='pitchapi' AND pa.is_current AND pa.entity_id=d.match_id
+         )) AS opta_owned,
+         (lp.position_id=11 OR s.position_id=11
+          OR lower(od.position)='goalkeeper' OR lower(od.sub_position)='goalkeeper'
+          OR (coalesce(lp.position_id, s.position_id)=0
+              AND coalesce(s.position_id,0) IN (0,11) AND coalesce(pl.position_id,0) IN (0,11))
+          OR (coalesce(lp.position_id, s.position_id) IS NULL AND (
+                pl.position_id IN (0,11) OR EXISTS (
+                  SELECT 1 FROM core.seasons hist
+                  WHERE EXISTS (
+                    SELECT 1 FROM core.lineup_players prior
+                    WHERE prior.season_id=hist.id AND prior.player_id=d.player_id AND prior.position_id=11
+                  )
+                )
+              ))
+          OR greatest(s.saves, s.diving_saves, s.high_claims, s.punches, s.saves_inside_box,
+                      s.sweeper_actions, s.penalties_saved, s.shootout_penalties_saved, d.xgot_faced)>0
+          OR d.goals_prevented<>0) AS keeper,
+         (coalesce(s.saves,0)=0 AND coalesce(s.diving_saves,0)=0 AND coalesce(s.high_claims,0)=0
+          AND coalesce(s.punches,0)=0 AND coalesce(s.saves_inside_box,0)=0 AND coalesce(s.sweeper_actions,0)=0
+          AND coalesce(s.penalties_saved,0)=0 AND coalesce(s.shootout_penalties_saved,0)=0
+          AND coalesce(s.xgot_faced,0)=0 AND coalesce(s.goals_prevented,0)=0) AS empty_keeper_stats
+  FROM latest d
+  JOIN core.matches m ON m.id=d.match_id
+  JOIN core.player_match_stats s
+    ON s.season_id=%(sid)s AND s.match_id=d.match_id AND s.player_id=d.player_id
+  LEFT JOIN ops.family_provenance fp ON fp.match_id=d.match_id AND fp.family='player_stats'
+  LEFT JOIN core.lineup_players lp
+    ON lp.season_id=%(sid)s AND lp.match_id=d.match_id AND lp.player_id=d.player_id
+  LEFT JOIN LATERAL (
+    SELECT o.position, o.sub_position FROM core.opta_lineup_details o
+    WHERE o.season_id=%(sid)s AND o.match_id=d.match_id AND o.player_id=d.player_id
+      AND (m.source='opta' OR EXISTS (
+        SELECT 1 FROM core.provider_ids p
+        WHERE p.entity_type='match' AND p.provider='opta' AND p.is_current AND p.entity_id=d.match_id
+      ))
+    LIMIT 1
+  ) od ON true
+  LEFT JOIN core.players pl ON pl.id=d.player_id
+  WHERE s.minutes_played>0
+), patched AS (
+  UPDATE core.player_match_stats t
+  SET xg=CASE WHEN v.opta_owned THEN coalesce(v.xg, t.xg) ELSE coalesce(t.xg, v.xg) END,
+      npxg=CASE WHEN v.opta_owned THEN coalesce(v.npxg, t.npxg) ELSE coalesce(t.npxg, v.npxg) END,
+      xgot=CASE WHEN v.opta_owned THEN coalesce(v.xgot, t.xgot) ELSE coalesce(t.xgot, v.xgot) END,
+      xa=CASE WHEN v.opta_owned THEN coalesce(v.xa, t.xa) ELSE coalesce(t.xa, v.xa) END,
+      goals_prevented=CASE
+        WHEN v.keeper AND v.opta_owned THEN coalesce(v.goals_prevented, t.goals_prevented)
+        WHEN v.keeper THEN coalesce(t.goals_prevented, v.goals_prevented)
+        WHEN v.opta_owned AND v.empty_keeper_stats THEN NULL
+        ELSE t.goals_prevented END,
+      xgot_faced=CASE
+        WHEN v.keeper AND v.opta_owned THEN coalesce(v.xgot_faced, t.xgot_faced)
+        WHEN v.keeper THEN coalesce(t.xgot_faced, v.xgot_faced)
+        WHEN v.opta_owned AND v.empty_keeper_stats THEN NULL
+        ELSE t.xgot_faced END,
+      updated_at=now()
+  FROM evidence v
+  WHERE t.season_id=%(sid)s AND t.match_id=v.match_id AND t.player_id=v.player_id AND t.minutes_played>0
+  RETURNING WITH (OLD AS prev, NEW AS curr)
+    curr.season_id, curr.match_id,
+    (prev.xg, prev.npxg, prev.xgot, prev.xa, prev.goals_prevented, prev.xgot_faced)
+      IS DISTINCT FROM
+    (curr.xg, curr.npxg, curr.xgot, curr.xa, coalesce(curr.goals_prevented, prev.goals_prevented),
+     coalesce(curr.xgot_faced, prev.xgot_faced)) AS changed
+)
+SELECT DISTINCT season_id, match_id FROM patched WHERE changed
+"""
+
+
 @_again_after_deadlock
 def load_xmetrics(
     conn,
@@ -3449,6 +3532,7 @@ def load_xmetrics(
                     xm_rows,
                     ["season_id", "match_id", "player_id"],
                     returning_col=("season_id", "match_id"),
+                    return_rowcount=True,
                     changed_out=changed,
                 )
                 with conn.cursor() as cur:
@@ -3472,136 +3556,8 @@ def load_xmetrics(
                     ) as copy:
                         for sid_, vmid_, _vtid, vpid_, xg_, npxg_, xgot_, xa_, gsaa_, xgot_f_ in pms_patch:
                             copy.write_row((sid_, vmid_, vpid_, xg_, npxg_, xgot_, xa_, gsaa_, xgot_f_))
-                    # PN-39 + Codex #310 + GH #379: UPDATE ONLY existing played core.player_match_stats rows (never insert phantom bench rows).
-                    # Refresh revised Opta metrics on Opta-owned matches; preserve calibrated non-NULL PitchAPI metrics on PitchAPI matches.
-                    # Never write Opta's 0.0 goals_prevented / xgot_faced sentinels onto outfield players.
-                    # The matches where a played player's figures are about to move: what follows writes them all, equal or not.
-                    # (An outfield player's 0.0 that becomes NULL shows nothing, and is not counted.)
-                    changed.update(cur.execute(
-                        """SELECT DISTINCT t.season_id, t.match_id
-                           FROM (SELECT DISTINCT ON (season_id, match_id, player_id) * FROM pg_temp._panna_xm_pms
-                                 ORDER BY season_id, match_id, player_id, _stage_ord DESC) v
-                           JOIN core.player_match_stats t ON t.season_id = v.season_id AND t.match_id = v.match_id AND t.player_id = v.player_id
-                           CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM ops.family_provenance fp WHERE fp.match_id = v.match_id
-                                                                AND fp.family = 'player_stats' AND fp.provider = 'opta')
-                                               AND NOT EXISTS (SELECT 1 FROM core.provider_ids pa WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi'
-                                                                 AND pa.is_current AND pa.entity_id = v.match_id) AS opta) o
-                           CROSS JOIN LATERAL (VALUES (v.xg, t.xg), (v.npxg, t.npxg), (v.xgot, t.xgot), (v.xa, t.xa),
-                                                      (nullif(v.goals_prevented, 0), t.goals_prevented), (nullif(v.xgot_faced, 0), t.xgot_faced)) x(given, stored)
-                           WHERE t.minutes_played > 0 AND x.given IS NOT NULL AND x.given IS DISTINCT FROM x.stored AND (o.opta OR x.stored IS NULL)"""
-                    ).fetchall())
-                    cur.execute(
-                        """UPDATE core.player_match_stats t
-                           SET xg = CASE WHEN v.opta_owned THEN coalesce(v.xg, t.xg) ELSE coalesce(t.xg, v.xg) END,
-                               npxg = CASE WHEN v.opta_owned THEN coalesce(v.npxg, t.npxg) ELSE coalesce(t.npxg, v.npxg) END,
-                               xgot = CASE WHEN v.opta_owned THEN coalesce(v.xgot, t.xgot) ELSE coalesce(t.xgot, v.xgot) END,
-                               xa = CASE WHEN v.opta_owned THEN coalesce(v.xa, t.xa) ELSE coalesce(t.xa, v.xa) END,
-                               goals_prevented = CASE
-                                 WHEN (
-                                   v.is_gk_row
-                                   OR coalesce(t.saves, 0) > 0
-                                   OR coalesce(t.diving_saves, 0) > 0
-                                   OR coalesce(t.high_claims, 0) > 0
-                                   OR coalesce(t.punches, 0) > 0
-                                   OR coalesce(t.saves_inside_box, 0) > 0
-                                   OR coalesce(t.sweeper_actions, 0) > 0
-                                   OR coalesce(t.penalties_saved, 0) > 0
-                                   OR coalesce(t.shootout_penalties_saved, 0) > 0
-                                   OR coalesce(v.xgot_faced, 0) > 0
-                                   OR coalesce(v.goals_prevented, 0) <> 0
-                                 ) THEN CASE WHEN v.opta_owned THEN coalesce(v.goals_prevented, t.goals_prevented) ELSE coalesce(t.goals_prevented, v.goals_prevented) END
-                                 WHEN v.opta_owned
-                                   AND coalesce(t.saves, 0) = 0
-                                   AND coalesce(t.diving_saves, 0) = 0
-                                   AND coalesce(t.high_claims, 0) = 0
-                                   AND coalesce(t.punches, 0) = 0
-                                   AND coalesce(t.saves_inside_box, 0) = 0
-                                   AND coalesce(t.sweeper_actions, 0) = 0
-                                   AND coalesce(t.penalties_saved, 0) = 0
-                                   AND coalesce(t.shootout_penalties_saved, 0) = 0
-                                   AND coalesce(t.xgot_faced, 0) = 0
-                                   AND coalesce(t.goals_prevented, 0) = 0
-                                 THEN NULL
-                                 ELSE t.goals_prevented
-                               END,
-                               xgot_faced = CASE
-                                 WHEN (
-                                   v.is_gk_row
-                                   OR coalesce(t.saves, 0) > 0
-                                   OR coalesce(t.diving_saves, 0) > 0
-                                   OR coalesce(t.high_claims, 0) > 0
-                                   OR coalesce(t.punches, 0) > 0
-                                   OR coalesce(t.saves_inside_box, 0) > 0
-                                   OR coalesce(t.sweeper_actions, 0) > 0
-                                   OR coalesce(t.penalties_saved, 0) > 0
-                                   OR coalesce(t.shootout_penalties_saved, 0) > 0
-                                   OR coalesce(v.xgot_faced, 0) > 0
-                                   OR coalesce(v.goals_prevented, 0) <> 0
-                                 ) THEN CASE WHEN v.opta_owned THEN coalesce(v.xgot_faced, t.xgot_faced) ELSE coalesce(t.xgot_faced, v.xgot_faced) END
-                                 WHEN v.opta_owned
-                                   AND coalesce(t.saves, 0) = 0
-                                   AND coalesce(t.diving_saves, 0) = 0
-                                   AND coalesce(t.high_claims, 0) = 0
-                                   AND coalesce(t.punches, 0) = 0
-                                   AND coalesce(t.saves_inside_box, 0) = 0
-                                   AND coalesce(t.sweeper_actions, 0) = 0
-                                   AND coalesce(t.penalties_saved, 0) = 0
-                                   AND coalesce(t.shootout_penalties_saved, 0) = 0
-                                   AND coalesce(t.xgot_faced, 0) = 0
-                                   AND coalesce(t.goals_prevented, 0) = 0
-                                 THEN NULL
-                                 ELSE t.xgot_faced
-                               END,
-                               updated_at = now()
-                           FROM (
-                             SELECT d.*,
-                                    (
-                                      coalesce(lp.position_id, -1) = 11
-                                      OR coalesce(pms0.position_id, -1) = 11
-                                      OR lower(coalesce(old.position, '')) = 'goalkeeper'
-                                      OR lower(coalesce(old.sub_position, '')) = 'goalkeeper'
-                                      OR (
-                                        coalesce(lp.position_id, pms0.position_id, -1) = 0
-                                        AND NOT (pms0.position_id IS NOT NULL AND pms0.position_id NOT IN (0, 11))
-                                        AND NOT (pl.position_id IS NOT NULL AND pl.position_id NOT IN (0, 11))
-                                      )
-                                      OR (
-                                        coalesce(lp.position_id, pms0.position_id) IS NULL
-                                        AND (
-                                          coalesce(pl.position_id, -1) IN (0, 11)
-                                          OR EXISTS (
-                                            SELECT 1 FROM core.lineup_players lp2
-                                            WHERE lp2.player_id = d.player_id AND lp2.position_id = 11
-                                          )
-                                        )
-                                      )
-                                    ) AS is_gk_row,
-                                    (fp.provider = 'opta' AND NOT EXISTS (
-                                      SELECT 1 FROM core.provider_ids pa
-                                      WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi'
-                                        AND pa.is_current AND pa.entity_id = d.match_id
-                                    )) AS opta_owned
-                             FROM (
-                               SELECT DISTINCT ON (season_id, match_id, player_id) *
-                               FROM pg_temp._panna_xm_pms
-                               ORDER BY season_id, match_id, player_id, _stage_ord DESC
-                             ) d
-                             JOIN core.player_match_stats pms0
-                               ON pms0.season_id = d.season_id AND pms0.match_id = d.match_id AND pms0.player_id = d.player_id
-                             LEFT JOIN ops.family_provenance fp
-                               ON fp.match_id = d.match_id AND fp.family = 'player_stats'
-                             LEFT JOIN core.lineup_players lp
-                               ON lp.season_id = d.season_id AND lp.match_id = d.match_id AND lp.player_id = d.player_id
-                             LEFT JOIN core.opta_lineup_details old
-                               ON old.season_id = d.season_id AND old.match_id = d.match_id AND old.player_id = d.player_id
-                             LEFT JOIN core.players pl
-                               ON pl.id = d.player_id
-                           ) v
-                           WHERE t.season_id = v.season_id
-                             AND t.match_id = v.match_id
-                             AND t.player_id = v.player_id
-                             AND t.minutes_played > 0"""
-                    )
+                    for sid in sorted({row[0] for row in pms_patch}):
+                        changed.update(cur.execute(_PLAYER_XMETRICS, {"sid": sid}).fetchall())
                 _publish_matches_tx(conn, changed)
 
     team_xg: dict[tuple[int, int, int], list[float | None]] = {}
@@ -3622,199 +3578,154 @@ def load_xmetrics(
     for sm in sorted(touched_xm_matches.keys()):
         by_touched_vmid[sm[1]].append(sm)
 
-    sorted_xg_vmids = sorted(set(by_xg_vmid.keys()) | set(by_touched_vmid.keys()))
-    if sorted_xg_vmids:
-        for chunk_start in range(0, len(sorted_xg_vmids), 500):
-            chunk_vmids = sorted_xg_vmids[chunk_start:chunk_start + 500]
-            chunk_items = [item for vmid in chunk_vmids for item in by_xg_vmid.get(vmid, ())]
-            chunk_touched = [sm for vmid in chunk_vmids for sm in by_touched_vmid.get(vmid, ())]
-            chunk_omid_pairs = (
-                {(omid, tk[1]) for tk, _v in chunk_items for omid in team_xg_omids.get(tk, ())}
-                | {(omid, sm[1]) for sm in chunk_touched for omid in touched_xm_matches.get(sm, ())}
-            )
-            with conn.transaction():
-                live_tx_pairs = _lock_and_verify_current_opta_matches(conn, chunk_omid_pairs)
-                # PN-82 / OP-05: Mirror player_match_stats's opta_owned guard on team_match_stats so
-                # calibrated PitchAPI team xg/npxg/xgot are NEVER overwritten on PitchAPI-linked matches!
-                opta_owned_mids = {
+    sorted_xg_vmids = sorted(by_touched_vmid)
+    for chunk_start in range(0, len(sorted_xg_vmids), 500):
+        chunk_vmids = sorted_xg_vmids[chunk_start:chunk_start + 500]
+        chunk_items = [item for vmid in chunk_vmids for item in by_xg_vmid.get(vmid, ())]
+        chunk_touched = [sm for vmid in chunk_vmids for sm in by_touched_vmid[vmid]]
+        chunk_omid_pairs = {(omid, sm[1]) for sm in chunk_touched for omid in touched_xm_matches[sm]}
+        with conn.transaction():
+            live_tx_pairs = _lock_and_verify_current_opta_matches(conn, chunk_omid_pairs)
+            # PN-82 / OP-05: Mirror player_match_stats's opta_owned guard on team_match_stats so
+            # calibrated PitchAPI team xg/npxg/xgot are NEVER overwritten on PitchAPI-linked matches!
+            opta_owned_mids = {
+                int(r[0])
+                for r in conn.execute(
+                    """SELECT fp.match_id
+                       FROM ops.family_provenance fp
+                       WHERE fp.match_id = ANY(%s)
+                         AND fp.family = 'team_stats'
+                         AND fp.provider = 'opta'
+                         AND NOT EXISTS (
+                           SELECT 1 FROM core.provider_ids pa
+                           WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi'
+                             AND pa.is_current AND pa.entity_id = fp.match_id
+                         )""",
+                    (chunk_vmids,),
+                ).fetchall()
+            }
+            opta_rows = []
+            pitch_preserve_rows = []
+            for (sid, vmid, vtid), v in chunk_items:
+                if not any((omid, vmid) in live_tx_pairs for omid in team_xg_omids.get((sid, vmid, vtid), ())):
+                    continue
+                row_tup = (sid, vmid, vtid, "all", v[0], v[1], v[2])
+                if vmid in opta_owned_mids:
+                    opta_rows.append(row_tup)
+                else:
+                    pitch_preserve_rows.append(row_tup)
+            upsert_changed_mids: set[int] = set()
+            if opta_rows:
+                _copy_upsert(
+                    conn, "team_match_stats",
+                    ["season_id", "match_id", "team_id", "period", "xg", "npxg", "xgot"],
+                    opta_rows,
+                    ["season_id", "match_id", "team_id", "period"],
+                    coalesce_update=True,
+                    returning_col="match_id",
+                    changed_out=upsert_changed_mids,
+                )
+            if pitch_preserve_rows:
+                _copy_upsert(
+                    conn, "team_match_stats",
+                    ["season_id", "match_id", "team_id", "period", "xg", "npxg", "xgot"],
+                    pitch_preserve_rows,
+                    ["season_id", "match_id", "team_id", "period"],
+                    preserve_cols={"xg", "npxg", "xgot"},
+                    returning_col="match_id",
+                    changed_out=upsert_changed_mids,
+                )
+            # R6-P1-1 + R6-P1-2 + R7-P1-2: Unified crash-idempotent Opta-only stale-team xG reconciliation
+            # across every touched Opta-owned match: for any column with 0 non-NULL core.opta_player_xmetrics
+            # rows, converge xg/xgot to the exact core.shots sum (or NULL if no shots, untouched when already
+            # equal within 1e-4!) and reset npxg to NULL! Never touches PitchAPI-linked matches.
+            reconciled_mids: set[int] = set()
+            live_opta_touched = [
+                (sid, vmid)
+                for sid, vmid in chunk_touched
+                if vmid in opta_owned_mids
+                and any((omid, vmid) in live_tx_pairs for omid in touched_xm_matches.get((sid, vmid), ()))
+            ]
+            if live_opta_touched:
+                # R8-P1-2: Reconcile NULL -> known shot sums too!
+                reconciled_mids = {
                     int(r[0])
                     for r in conn.execute(
-                        """SELECT fp.match_id
-                           FROM ops.family_provenance fp
-                           WHERE fp.match_id = ANY(%s)
-                             AND fp.family = 'team_stats'
-                             AND fp.provider = 'opta'
-                             AND NOT EXISTS (
-                               SELECT 1 FROM core.provider_ids pa
-                               WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi'
-                                 AND pa.is_current AND pa.entity_id = fp.match_id
-                             )""",
-                        (chunk_vmids,),
+                        """WITH targets AS (
+                             SELECT k.season_id, k.match_id
+                             FROM unnest(%s::smallint[], %s::integer[]) AS k(season_id, match_id)
+                           ),
+                           base AS (
+                             SELECT t.season_id, t.match_id, t.team_id, t.xg, t.npxg, t.xgot,
+                                    EXISTS (
+                                      SELECT 1 FROM core.opta_player_xmetrics ox
+                                      WHERE ox.season_id = t.season_id AND ox.match_id = t.match_id
+                                        AND ox.team_id = t.team_id AND ox.xg IS NOT NULL
+                                    ) AS has_ox_xg,
+                                    EXISTS (
+                                      SELECT 1 FROM core.opta_player_xmetrics ox
+                                      WHERE ox.season_id = t.season_id AND ox.match_id = t.match_id
+                                        AND ox.team_id = t.team_id AND ox.npxg IS NOT NULL
+                                    ) AS has_ox_npxg,
+                                    EXISTS (
+                                      SELECT 1 FROM core.opta_player_xmetrics ox
+                                      WHERE ox.season_id = t.season_id AND ox.match_id = t.match_id
+                                        AND ox.team_id = t.team_id AND ox.xgot IS NOT NULL
+                                    ) AS has_ox_xgot,
+                                    (
+                                      SELECT sum(sh.xg)::real FROM core.shots sh  -- PN-138: no shoot-out kick
+                                      WHERE sh.season_id = t.season_id AND sh.match_id = t.match_id
+                                        AND sh.period IS DISTINCT FROM 'penalties'
+                                        AND sh.team_id = t.team_id AND sh.xg IS NOT NULL
+                                    ) AS sh_xg,
+                                    (
+                                      SELECT sum(sh.xgot)::real FROM core.shots sh
+                                      WHERE sh.season_id = t.season_id AND sh.match_id = t.match_id
+                                        AND sh.period IS DISTINCT FROM 'penalties'
+                                        AND sh.team_id = t.team_id AND sh.xgot IS NOT NULL
+                                    ) AS sh_xgot
+                             FROM core.team_match_stats t
+                             JOIN targets k ON k.season_id = t.season_id AND k.match_id = t.match_id
+                             WHERE t.period = 'all'
+                           ),
+                           flags AS (
+                             SELECT season_id, match_id, team_id, sh_xg, sh_xgot,
+                                    (NOT has_ox_xg AND (
+                                      ((xg IS NULL) <> (sh_xg IS NULL))
+                                      OR (xg IS NOT NULL AND sh_xg IS NOT NULL AND abs(xg - sh_xg) > 1e-4)
+                                    )) AS fix_xg,
+                                    (NOT has_ox_npxg AND npxg IS NOT NULL) AS fix_npxg,
+                                    (NOT has_ox_xgot AND (
+                                      ((xgot IS NULL) <> (sh_xgot IS NULL))
+                                      OR (xgot IS NOT NULL AND sh_xgot IS NOT NULL AND abs(xgot - sh_xgot) > 1e-4)
+                                    )) AS fix_xgot
+                             FROM base
+                           )
+                           UPDATE core.team_match_stats t
+                           SET xg = CASE WHEN f.fix_xg THEN f.sh_xg ELSE t.xg END,
+                               npxg = CASE WHEN f.fix_npxg THEN NULL ELSE t.npxg END,
+                               xgot = CASE WHEN f.fix_xgot THEN f.sh_xgot ELSE t.xgot END,
+                               updated_at = now()
+                           FROM flags f
+                           WHERE t.season_id = f.season_id
+                             AND t.match_id = f.match_id
+                             AND t.team_id = f.team_id
+                             AND t.period = 'all'
+                             AND (f.fix_xg OR f.fix_npxg OR f.fix_xgot)
+                           RETURNING t.match_id""",
+                        (
+                            [k[0] for k in live_opta_touched],
+                            [k[1] for k in live_opta_touched],
+                        ),
                     ).fetchall()
                 }
-                opta_rows = []
-                pitch_preserve_rows = []
-                for (sid, vmid, vtid), v in chunk_items:
-                    if not any((omid, vmid) in live_tx_pairs for omid in team_xg_omids.get((sid, vmid, vtid), ())):
-                        continue
-                    row_tup = (sid, vmid, vtid, "all", v[0], v[1], v[2])
-                    if vmid in opta_owned_mids:
-                        opta_rows.append(row_tup)
-                    else:
-                        pitch_preserve_rows.append(row_tup)
-                upsert_changed_mids: set[int] = set()
-                if opta_rows:
-                    _copy_upsert(
-                        conn, "team_match_stats",
-                        ["season_id", "match_id", "team_id", "period", "xg", "npxg", "xgot"],
-                        opta_rows,
-                        ["season_id", "match_id", "team_id", "period"],
-                        coalesce_update=True,
-                        returning_col="match_id",
-                        changed_out=upsert_changed_mids,
-                    )
-                if pitch_preserve_rows:
-                    _copy_upsert(
-                        conn, "team_match_stats",
-                        ["season_id", "match_id", "team_id", "period", "xg", "npxg", "xgot"],
-                        pitch_preserve_rows,
-                        ["season_id", "match_id", "team_id", "period"],
-                        preserve_cols={"xg", "npxg", "xgot"},
-                        returning_col="match_id",
-                        changed_out=upsert_changed_mids,
-                    )
-                # R6-P1-1 + R6-P1-2 + R7-P1-2: Unified crash-idempotent Opta-only stale-team xG reconciliation
-                # across every touched Opta-owned match: for any column with 0 non-NULL core.opta_player_xmetrics
-                # rows, converge xg/xgot to the exact core.shots sum (or NULL if no shots, untouched when already
-                # equal within 1e-4!) and reset npxg to NULL! Never touches PitchAPI-linked matches.
-                reconciled_mids: set[int] = set()
-                live_opta_touched = [
-                    (sid, vmid)
-                    for sid, vmid in chunk_touched
-                    if vmid in opta_owned_mids
-                    and any((omid, vmid) in live_tx_pairs for omid in touched_xm_matches.get((sid, vmid), ()))
-                ]
-                if live_opta_touched:
-                    # R8-P1-2: Reconcile NULL -> known shot sums too!
-                    reconciled_mids = {
-                        int(r[0])
-                        for r in conn.execute(
-                            """WITH targets AS (
-                                 SELECT k.season_id, k.match_id
-                                 FROM unnest(%s::smallint[], %s::integer[]) AS k(season_id, match_id)
-                               ),
-                               base AS (
-                                 SELECT t.season_id, t.match_id, t.team_id, t.xg, t.npxg, t.xgot,
-                                        EXISTS (
-                                          SELECT 1 FROM core.opta_player_xmetrics ox
-                                          WHERE ox.season_id = t.season_id AND ox.match_id = t.match_id
-                                            AND ox.team_id = t.team_id AND ox.xg IS NOT NULL
-                                        ) AS has_ox_xg,
-                                        EXISTS (
-                                          SELECT 1 FROM core.opta_player_xmetrics ox
-                                          WHERE ox.season_id = t.season_id AND ox.match_id = t.match_id
-                                            AND ox.team_id = t.team_id AND ox.npxg IS NOT NULL
-                                        ) AS has_ox_npxg,
-                                        EXISTS (
-                                          SELECT 1 FROM core.opta_player_xmetrics ox
-                                          WHERE ox.season_id = t.season_id AND ox.match_id = t.match_id
-                                            AND ox.team_id = t.team_id AND ox.xgot IS NOT NULL
-                                        ) AS has_ox_xgot,
-                                        (
-                                          SELECT sum(sh.xg)::real FROM core.shots sh  -- PN-138: no shoot-out kick
-                                          WHERE sh.season_id = t.season_id AND sh.match_id = t.match_id
-                                            AND sh.period IS DISTINCT FROM 'penalties'
-                                            AND sh.team_id = t.team_id AND sh.xg IS NOT NULL
-                                        ) AS sh_xg,
-                                        (
-                                          SELECT sum(sh.xgot)::real FROM core.shots sh
-                                          WHERE sh.season_id = t.season_id AND sh.match_id = t.match_id
-                                            AND sh.period IS DISTINCT FROM 'penalties'
-                                            AND sh.team_id = t.team_id AND sh.xgot IS NOT NULL
-                                        ) AS sh_xgot
-                                 FROM core.team_match_stats t
-                                 JOIN targets k ON k.season_id = t.season_id AND k.match_id = t.match_id
-                                 WHERE t.period = 'all'
-                               ),
-                               flags AS (
-                                 SELECT season_id, match_id, team_id, sh_xg, sh_xgot,
-                                        (NOT has_ox_xg AND (
-                                          ((xg IS NULL) <> (sh_xg IS NULL))
-                                          OR (xg IS NOT NULL AND sh_xg IS NOT NULL AND abs(xg - sh_xg) > 1e-4)
-                                        )) AS fix_xg,
-                                        (NOT has_ox_npxg AND npxg IS NOT NULL) AS fix_npxg,
-                                        (NOT has_ox_xgot AND (
-                                          ((xgot IS NULL) <> (sh_xgot IS NULL))
-                                          OR (xgot IS NOT NULL AND sh_xgot IS NOT NULL AND abs(xgot - sh_xgot) > 1e-4)
-                                        )) AS fix_xgot
-                                 FROM base
-                               )
-                               UPDATE core.team_match_stats t
-                               SET xg = CASE WHEN f.fix_xg THEN f.sh_xg ELSE t.xg END,
-                                   npxg = CASE WHEN f.fix_npxg THEN NULL ELSE t.npxg END,
-                                   xgot = CASE WHEN f.fix_xgot THEN f.sh_xgot ELSE t.xgot END,
-                                   updated_at = now()
-                               FROM flags f
-                               WHERE t.season_id = f.season_id
-                                 AND t.match_id = f.match_id
-                                 AND t.team_id = f.team_id
-                                 AND t.period = 'all'
-                                 AND (f.fix_xg OR f.fix_npxg OR f.fix_xgot)
-                               RETURNING t.match_id""",
-                            (
-                                [k[0] for k in live_opta_touched],
-                                [k[1] for k in live_opta_touched],
-                            ),
-                        ).fetchall()
-                    }
-                # R8-P1-3 + R9-P1-2: Whenever EITHER team_match_stats upsert (Opta OR PitchAPI NULL->filled)
-                # OR shot reconciliation actually modifies a row, bump core.matches.revision, enqueue
-                # 'team_season' for BOTH participating clubs (ordered (ed, tid)), and bump ops.resource_versions!
-                # Identical / preserved no-op replays produce an empty set -> 0 invalidation writes!
-                changed_tms_mids = sorted({int(m) for m in upsert_changed_mids} | reconciled_mids)
-                if changed_tms_mids:
-                    conn.execute(
-                        "SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE",
-                        (changed_tms_mids,),
-                    )
-                    conn.execute(
-                        "UPDATE core.matches SET revision = revision + 1, updated_at = now() WHERE id = ANY(%s)",
-                        (changed_tms_mids,),
-                    )
-                    rec_meta = conn.execute(
-                        """SELECT competition_season_id, home_team_id, away_team_id
-                           FROM core.matches
-                           WHERE id = ANY(%s) AND competition_season_id IS NOT NULL""",
-                        (changed_tms_mids,),
-                    ).fetchall()
-                    rec_eds = sorted({int(r[0]) for r in rec_meta})
-                    rec_team_ed_pairs = sorted({
-                        (int(ed), int(tid))
-                        for ed, htid, atid in rec_meta
-                        for tid in (htid, atid)
-                        if tid is not None
-                    })
-                    if rec_team_ed_pairs:
-                        conn.execute(
-                            """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
-                               SELECT 'team_season'::ops.scope_kind, NULL::integer, u.tid, u.ed
-                               FROM unnest(%s::integer[], %s::integer[]) AS u(ed, tid)
-                               ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id) DO UPDATE
-                               SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
-                            ([ed for ed, _ in rec_team_ed_pairs], [tid for _, tid in rec_team_ed_pairs]),
-                        )
-                    ver_pairs = sorted(
-                        {("home", 1)}
-                        | {("match", m) for m in changed_tms_mids}
-                        | {("competition_season", e) for e in rec_eds}
-                    )
-                    conn.execute(
-                        """INSERT INTO ops.resource_versions(resource_kind, resource_id)
-                           SELECT k::ops.resource_kind, i FROM unnest(%s::text[], %s::integer[]) AS t(k, i)
-                           ON CONFLICT (resource_kind, resource_id) DO UPDATE
-                           SET version = ops.resource_versions.version + 1, updated_at = now()""",
-                        ([k for k, _ in ver_pairs], [i for _, i in ver_pairs]),
-                    )
+            changed_tms_mids = {int(m) for m in upsert_changed_mids} | reconciled_mids
+            if changed_tms_mids:
+                conn.execute(
+                    "SELECT id FROM core.matches WHERE id=ANY(%s) ORDER BY id FOR NO KEY UPDATE",
+                    (sorted(changed_tms_mids),),
+                )
+                _bump_matches_tx(conn, changed_tms_mids, calculate=changed_tms_mids)
     return total_rows, written
 
 

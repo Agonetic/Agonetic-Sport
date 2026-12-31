@@ -118,6 +118,44 @@ class Base(unittest.TestCase):
 
 
 class KnockoutTimes(Base):
+    def test_incomplete_replays_cannot_cancel_a_known_decider(self):
+        from vega.panna.reconcile import reconcile_matches
+
+        ed, (home, away) = self.league("Returns Cup", 2, kind="cup")
+        comp = self.one("SELECT competition_id FROM core.competition_seasons WHERE id=%s", ed)
+        key = self.key("competition", "opta", comp)
+        h, a = self.key("team", "opta", home), self.key("team", "opta", away)
+        for i, (prior, received, missing, score) in enumerate([
+            ((0, 0), (0, None), None, (1, 1)),
+            ((0, 0), (None, 0), None, (1, 1)),
+            ((0, None), (0, 0), None, (1, 1)),
+            ((1, 0), (0, 0), None, (1, 1)),
+            ((0, 0), (2, 0), None, (1, 1)),
+            ((0, 0), (0, 0), "away_score_90", (1, 1)),
+            ((0, 0), (0, 0), "home_score_et", (1, 1)),
+            ((0, 0), (0, 0), "away_penalty_score", (1, 1)),
+            ((0, 0), (None, 0), None, (0, 0)),  # a genuine change to the known regulation result
+        ]):
+            with self.subTest(prior=prior, received=received, missing=missing, score=score):
+                day = date(SEASON, 1, 10) + timedelta(days=31 * i)
+                mid = self.match(ed, home, away, day, score=(2, 2), ht=prior)
+                match = self.key("match", "opta", mid)
+                self.x("""UPDATE core.matches SET source='opta', home_score_90=1,away_score_90=1,
+                          home_score_et=2,away_score_et=2,home_penalty_score=4,away_penalty_score=3 WHERE id=%s""", mid)
+                if missing:
+                    self.x(f"UPDATE core.matches SET {missing}=NULL WHERE id=%s", mid)
+                query = """SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,away_score_et,
+                                  home_penalty_score,away_penalty_score FROM core.matches WHERE id=%s"""
+                expected = self.x(query, mid).fetchone() if score == (1, 1) else (*score, *(None,) * 6)
+                fx = dict(match_id=match, competition=key, season_id=SEASON, season_raw=f"{SEASON}/{SEASON+1}",
+                          match_date=day, match_status="Played", home_team_id=h, away_team_id=a,
+                          home_team="A", away_team="B", attendance=None, home_score=score[0], away_score=score[1],
+                          home_score_ht=received[0], away_score_ht=received[1])
+                for _ in range(2):
+                    with self.db.transaction():
+                        reconcile_matches(self.db, [fx], {key: comp}, {h: home, a: away}, {SEASON})
+                    self.assertEqual(self.x(query, mid).fetchone(), expected)
+
     def test_a_pitch_calendar_key_alone_is_not_an_independent_extra_time_result(self):
         from vega.panna.reconcile import reconcile_matches
 

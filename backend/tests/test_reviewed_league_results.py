@@ -235,6 +235,20 @@ class ReviewedLeagueResults(unittest.TestCase):
         self.read(rows)
         self.assertEqual(self.schedule()[-1][3:6], ("finished", 2, 2))
 
+    def test_an_unrelated_tie_cannot_restore_an_annulled_win(self):
+        self.league(TUN)
+        self.game(0, 1, date(2026, 9, 12), (None, None), "postponed", "6jl3vbkgefh5pqjgz1cu7cutw")
+        rows = self.widget((0, 1, 1, 0))
+        for row in rows:
+            if row["team"] in ("Northport", "Southport"):
+                row["pos"] = 3
+        self.read(rows)
+        table = self.table()
+        self.assertEqual(table["AS Marsa"][:2], (1, 1))
+        self.assertEqual(table["Etoile Sahel"][:2], (1, 1))
+        self.assertEqual(table["Northport"][2], table["Southport"][2])
+        self.assertEqual(self.read(rows), (0, 0))
+
     def test_tunisia_replay_is_pending_and_later_a_final(self):
         self.league(TUN)
         mid = self.game(0, 1, date(2026, 9, 12), (None, None), "postponed", "6jl3vbkgefh5pqjgz1cu7cutw")

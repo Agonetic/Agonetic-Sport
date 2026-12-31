@@ -27,7 +27,12 @@ export function officialTable(
   fetchJson,
   league,
   season,
-  { current, revalidate = TABLE_READ.revalidate },
+  {
+    current,
+    revalidate = TABLE_READ.revalidate,
+    onHeaders,
+    waitMs = TABLE_READ.waitMs,
+  },
 ) {
   if (!SPORTSCORE_LEAGUES[league]) return null;
   return readBeside(
@@ -35,19 +40,34 @@ export function officialTable(
     `/api/standings?${new URLSearchParams({ competition: league, season })}`,
     {
       ...TABLE_READ,
+      waitMs,
       revalidate,
+      onHeaders,
       says: (body) => !(current && body?.source === "Vega"),
     },
   );
 }
 
 /** By club, the points taken by `table` (officialTable). Null when no answer says it within `ms`. */
-export async function pointsTaken(table, ms) {
+export async function pointsTaken(table, ms, onFresh) {
   if (!table) return new Map();
+  // A kept answer may carry deductions for a day, but not the current positions.
+  let kept = false;
   return within(
-    table({ now: true, sure: true, keptS: TAKEN_S }).then((body) =>
-      body === undefined ? null : deductionsOf(body),
-    ),
+    table({
+      // Only a page displaying positions needs the immediate renewal. The
+      // fallback still supplies deductions if the renewal misses its window.
+      now: !onFresh || ms <= 0,
+      sure: true,
+      keptS: TAKEN_S,
+      onAt: () => {
+        kept = true;
+      },
+    }).then((body) => {
+      if (body === undefined) return null;
+      if (!kept && body) onFresh?.(body);
+      return deductionsOf(body);
+    }),
     Math.max(LOOK_MS, ms),
   );
 }

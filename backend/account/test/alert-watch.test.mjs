@@ -29,7 +29,7 @@ function world(answers, today = "2026-12-31") {
   };
   return { asked, context: { read, catalogue: async () => CATALOGUE, today, birthOf: createBirths() } };
 }
-const riser = (n, more = {}) => ({ id: `p_aaaaa${n}`, name: `Joueur ${n}`, team: { id: "t_aaaaa1", name: "Club" }, position: "Avant-centre", grade_before: 48, grade_last: 58, delta: 10, injury_return: false, ...more });
+const riser = (n, more = {}) => ({ id: `p_aaaaa${n}`, name: `Joueur ${n}`, team: { id: "t_aaaaa1", name: "Club" }, position: "Avant-centre", grade_before: 48, grade_last: 58, delta: 10, injury_return: false, image_url: "https://cdn.pitchapi.dev/images/players/1.webp", grades: [40, 50, 45, 55, 50, 58, 60, 55, 57, 60], ...more });
 const born = (n, birth_date) => ({ [`/api/players/p_aaaaa${n}`]: { birth_date } });
 const names = ({ finds }) => finds.map(({ detail }) => detail.name);
 
@@ -42,7 +42,11 @@ test("L8: who rises: high enough, by enough, not back from an injury, of the age
   const { asked, context } = world({ "/api/player-form": { up }, ...born(1, "2005-03-01"), ...born(2, "1999-03-01"), ...born(6, "2006-03-01"), ...born(7, null) });
   const out = await findsOf({ kind: "rise", leagues: [LIGUE_2], ageMax: 22 }, context);
   assert.deepEqual(names(out), ["Joueur 1", "Joueur 6"]);
-  assert.deepEqual(out.finds[0], { mark: "p_aaaaa1:2026/2027", detail: { id: "p_aaaaa1", name: "Joueur 1", team: "Club", before: 48, last: 58, age: 21 } });
+  assert.deepEqual(out.finds[0], {
+    mark: "p_aaaaa1:2026/2027",
+    // What the e-mail shows of him: his photo, his club's crest and his ten grades.
+    detail: { id: "p_aaaaa1", name: "Joueur 1", team: "Club", before: 48, last: 58, photo: up[0].image_url, club: "t_aaaaa1", league: LIGUE_2.id, lastTen: up[0].grades, age: 21 },
+  });
   // L9: nobody of unknown age passes for a youngster; they are named apart.
   assert.deepEqual(out.undated, ["Joueur 7"]);
   assert.deepEqual(names(await findsOf({ kind: "rise", leagues: [LIGUE_2], line: "D" }, context)), ["Joueur 6"]);
@@ -84,7 +88,7 @@ test("L11: a player's matches: played, finished, of the last days, once their fi
   assert.deepEqual(await found("goal"), ["m_aaaaa1"]);
   assert.deepEqual(await found("involved"), ["m_aaaaa1", "m_aaaaa3"]);
   const [{ detail }] = (await findsOf({ kind: "player", player, on: "goal" }, context)).finds;
-  assert.deepEqual(detail, { id: "p_aaaaa1", name: "Élie Durand", match: "m_aaaaa1", date: "2026-12-28", score: "A 2-1 B", minutes: 90, goals: 1, assists: 0, grade: 61.2 });
+  assert.deepEqual(detail, { id: "p_aaaaa1", name: "Élie Durand", match: "m_aaaaa1", date: "2026-12-28", score: "A 2-1 B", minutes: 90, goals: 1, assists: 0, grade: 61.2, lastTen: [61.2, 61.2] });
   // Nobody of this name has played this season: nothing, and no fault.
   assert.deepEqual((await findsOf({ kind: "player", player, on: "goal" }, world({}).context)).finds, []);
 });
@@ -96,16 +100,39 @@ const PLACES = { site: "https://app.agonetic.com", contact: "hello@agonetic.com"
 test("the e-mail: the names first, each a link to its page, what the figure is, where to stop it", () => {
   const one = writeAlertMail({ lang: "fr", finds: rises(1) }, PLACES);
   assert.equal(one.subject, "Alerte Agon : Joueur 0");
-  for (const text of ["21 ans · Club", "58,0", "48,0 avant", "https://app.agonetic.com/joueurs/?id=p_aaaaa0", "https://beta.agonetic.com/compte#assistants", "merci de ne pas y répondre"]) {
+  for (const text of ["21 ans · Club", "58,0", "48,0", "cinq matchs d", "https://app.agonetic.com/joueurs/?id=p_aaaaa0", "https://beta.agonetic.com/compte#assistants", "merci de ne pas y répondre"]) {
     assert.ok(one.html.includes(text), text);
     assert.ok(one.text.includes(text), text);
   }
   assert.ok(one.html.includes("Un jeune &lt;explose&gt;") && !one.html.includes("<explose>"));
   const many = writeAlertMail({ lang: "fr", finds: [...rises(20), { alertId: "b", title: "Ses matchs", kind: "player", mark: "x", detail: { id: "p_aaaaa1", name: "Joueur 1", match: "m_aaaaa1", date: "2026-12-28", score: "A 2-1 B", minutes: 90, goals: 1, assists: 0 } }] }, PLACES);
   assert.equal(many.subject, "Alerte Agon : Joueur 0, Joueur 1, Joueur 2 +17");
-  assert.ok(many.text.includes("Vos alertes Agon") && many.text.includes("\n\n+5\n\n") && many.text.includes("A 2-1 B · 28 décembre · 90 min · Buts : 1"));
+  assert.ok(many.text.includes("Ses matchs") && many.text.includes("\n\n+4\n\n") && many.text.includes("A 2-1 B · 28 décembre · 90 min · Buts : 1"));
   // No grade came: no figure, so nothing says what it is.
   assert.doesNotMatch(many.text, /sur 100/);
+});
+
+const FILES = ["a", "b"].map((letter) => `${letter.repeat(64)}.webp`);
+const TEN = [40, 50, 60, 30, 50, 60, 70, 55, 45, 60];
+const DRAWN = { photo: FILES[0], crest: FILES[1], bars: TEN, lit: 5, isDrawn: true, colour: "#093877", changes: [{ key: "duels", unit: "percent", before: 41, last: 55 }] };
+
+test("L19: the e-mail opens on one player: his picture, his two halves, what changed; the others come under him", () => {
+  const [low, high] = rises(2);
+  high.detail.last = 70;
+  const { subject, html, text } = writeAlertMail({ lang: "fr", finds: [low, high], story: DRAWN }, PLACES);
+  assert.equal(subject, "Alerte Agon : Joueur 1, Joueur 0");
+  const picture = `https://app.agonetic.com/api/alert-image?photo=${FILES[0]}&amp;crest=${FILES[1]}&amp;bars=40-50-60-30-50-60-70-55-45-60&amp;lit=5`;
+  for (const part of [`src="${picture}"`, `src="https://app.agonetic.com/api/alert-image?crest=${FILES[1]}"`, "#093877", "48,0", "70,0", "Chaque colonne est un match", "Dans la même alerte"]) assert.ok(html.includes(part), part);
+  assert.match(text, /Joueur 1 gagne maintenant 55\s% de ses duels, contre 41\s% avant\./);
+  assert.ok(html.indexOf("Joueur 0", html.indexOf("Dans la même alerte")) > 0 && !html.slice(html.indexOf("Dans la même alerte")).includes(">Joueur 1<"));
+});
+
+test("L20: without its picture the e-mail says the same, and nothing of columns that are not there", () => {
+  for (const story of [undefined, {}, { ...DRAWN, isDrawn: false }]) {
+    const { html } = writeAlertMail({ lang: "fr", finds: rises(1), story }, PLACES);
+    assert.ok(html.includes("58,0") && html.includes("Voir sa fiche"));
+    assert.doesNotMatch(html, /alert-image|Chaque colonne|undefined|null/);
+  }
 });
 
 test("L12: every language says everything, with the site's own words for the statistics", async () => {
@@ -116,9 +143,13 @@ test("L12: every language says everything, with the site's own words for the sta
     assert.deepEqual(Object.keys(copy.stats), STATS, lang);
     const { default: site } = await import(`../../../dashboard/frontend/src/i18n/messages-core/${lang}.js`);
     for (const stat of STATS.filter((key) => key !== "grade")) assert.equal(copy.stats[stat], site[`metrics.${stat}`], `${lang} ${stat}`);
-    for (const finds of [rises(2), [{ ...rises(1)[0], kind: "starter" }], [{ ...rises(1)[0], kind: "stat", stat: "goals", detail: { id: "p_aaaaa1", name: "J", value: 10 } }]]) {
-      const { subject, text, html } = writeAlertMail({ lang, finds }, PLACES);
-      assert.doesNotMatch(subject + text + html, /\{\w+\}|undefined|NaN|null/, lang);
-    }
+    const match = { id: "p_aaaaa1", name: "J", match: "m_aaaaa1", date: "2026-12-28", score: "A 2-1 B", minutes: 90, goals: 1, assists: 1, grade: 61.2 };
+    for (const finds of [rises(2), [{ ...rises(1)[0], kind: "starter" }], [{ ...rises(1)[0], kind: "stat", stat: "goals", detail: { id: "p_aaaaa1", name: "J", value: 10 } }], [{ ...rises(1)[0], kind: "player", detail: match }]])
+      for (const key of Object.keys(ALERT_MAILS.fr.changes)) {
+        const story = { ...DRAWN, changes: [{ key, unit: key === "duels" ? "percent" : "count", before: 2, last: 7 }] };
+        const { subject, text, html } = writeAlertMail({ lang, finds, story }, PLACES);
+        assert.doesNotMatch(subject + text + html, /\{\w+\}|undefined|NaN|null/, lang);
+      }
+    assert.deepEqual(Object.keys(copy.changes), Object.keys(ALERT_MAILS.fr.changes), lang);
   }
 });

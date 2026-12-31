@@ -23,7 +23,7 @@ after(async () => {
   await db?.end();
 });
 const one = async (sql, values) => Object.values((await db.query(sql, values)).rows[0])[0];
-const NONE = { accounts: 0, preferences: 0, stripe_customers: 0, subscriptions: 0, grants: 0, withdrawals: 0, assistant_attempts: 0, assistant_usage: 0, assistant_conversations: 0, assistant_turns: 0, alert_targets: 0, alerts: 0, alert_finds: 0, mcp_apps: 0, mcp_keys: 0, mcp_usage: 0, weekly_matches: 0, erasures: 0 };
+const NONE = { accounts: 0, preferences: 0, stripe_customers: 0, subscriptions: 0, grants: 0, withdrawals: 0, assistant_attempts: 0, assistant_usage: 0, assistant_conversations: 0, assistant_turns: 0, alert_targets: 0, alerts: 0, alert_finds: 0, alert_deliveries: 0, mcp_apps: 0, mcp_keys: 0, mcp_usage: 0, weekly_matches: 0, erasures: 0 };
 const ok = async (command) => {
   const out = await store.handle(command);
   assert.equal(out.ok, true, JSON.stringify(out).slice(0, 300));

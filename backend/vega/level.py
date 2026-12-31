@@ -792,11 +792,7 @@ def _apply_block_covariance(talents, prices, corr_matrix, *, bounds=CORR_SCALE_B
     euclid = sqrt(sum(float(w) * float(w) for w in prices))
     if corr_matrix is None or euclid <= 1e-12:
         return sum(float(p) * float(z) for p, z in zip(prices, talents))
-    quad = 0.0
-    for i, pi in enumerate(prices):
-        row = corr_matrix[i]
-        for j, pj in enumerate(prices):
-            quad += float(pi) * float(row[j]) * float(pj)
+    quad = unified_engine.projected_variance(prices, corr_matrix)
     if quad <= 1e-12:
         return sum(float(p) * float(z) for p, z in zip(prices, talents))
     ratio = sqrt(quad / (euclid * euclid))

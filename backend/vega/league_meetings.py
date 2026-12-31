@@ -19,14 +19,25 @@ def published_goal_keys(conn, mids):
             OR EXISTS (SELECT 1 FROM ops.match_observations o WHERE o.match_id=p.entity_id
                        AND o.provider='vega' AND o.family='events' AND o.provider_key=p.provider_key
                        AND o.good_at IS NOT NULL))
-        """, (sorted(mids),)).fetchall())
+        UNION ALL
+        SELECT m.id,CASE WHEN f.match_id IS NULL OR core.reviewed_league_goals(m.season_id,m.id)
+                         THEN o.provider_key END
+        FROM core.matches m
+        LEFT JOIN ops.family_provenance f ON f.match_id=m.id AND f.family='events' AND f.provider='vega'
+        LEFT JOIN ops.match_observations o ON o.match_id=m.id AND o.provider='vega' AND o.family='events'
+            AND o.good_at IS NOT NULL AND o.provider_key LIKE 'matchday-sheet:%%'
+        WHERE m.id=ANY(%s) AND m.source='open_matchday' AND (f.match_id IS NOT NULL OR o.match_id IS NOT NULL)
+        """, (sorted(mids), sorted(mids))).fetchall())
 
 
 def permits_event_refresh(conn, sid, mid, batch):
     """Check under the incoming key locks, before a spelling update can rename a scorer."""
-    key = published_goal_keys(conn, [mid]).get(mid)
-    if not key:
+    keys = published_goal_keys(conn, [mid])
+    if mid not in keys:
         return True
+    key = keys[mid]
+    if not key:
+        return False  # A suspended report is still protected from partial replays.
     from .panna.native_identity import _identity_holds
 
     stored = conn.execute("""
@@ -93,6 +104,12 @@ def _original_dates():
     }
 
 
+@cache
+def _matchday_keys():
+    reviews = json.loads((Path(__file__).parent / "sources/data/reviewed_league_results.json").read_text())
+    return [s["match"] for r in reviews for s in r.get("matchday_goals", ()) if "scorers" in s]
+
+
 class ReviewedMeetings:
     def __init__(self, conn, edition=None):
         self.ids = set()
@@ -103,10 +120,16 @@ class ReviewedMeetings:
             """SELECT m.id,m.competition_season_id,m.match_date,m.home_team_id,m.away_team_id,
                       m.status::text,m.home_score,m.away_score,p.provider_key
                FROM core.provider_ids p JOIN core.matches m ON m.id=p.entity_id
-               WHERE p.entity_type='match' AND p.provider='vega' AND p.is_current
-                 AND p.provider_key LIKE 'league-sheet:%%' AND m.source='vega'"""
+               WHERE p.entity_type='match' AND p.is_current AND (
+                 (p.provider='vega' AND p.provider_key LIKE 'league-sheet:%%' AND m.source='vega')
+                 OR (p.provider='open_matchday' AND p.provider_key=ANY(%s) AND m.source='open_matchday'
+                     AND (EXISTS (SELECT 1 FROM ops.family_provenance f WHERE f.match_id=m.id
+                                  AND f.family='events' AND f.provider='vega')
+                       OR EXISTS (SELECT 1 FROM ops.match_observations o WHERE o.match_id=m.id
+                                  AND o.family='events' AND o.provider='vega' AND o.good_at IS NOT NULL
+                                  AND o.provider_key LIKE 'matchday-sheet:%%'))))"""
             + (" AND m.competition_season_id=%s" if edition is not None else ""),
-            (edition,) if edition is not None else (),
+            (_matchday_keys(), edition) if edition is not None else (_matchday_keys(),),
         ):
             self.ids.add(mid)
             self.previous[mid] = _original_dates().get((key, day))

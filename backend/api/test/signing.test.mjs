@@ -92,19 +92,25 @@ before(async () => {
 
 const PLAYER = "/api/forecasts/signing?player=", EXAMPLE = "/api/forecasts/signing-example";
 
+function checkProjections(body, player) {
+  assert.deepEqual(body.clubs.map((c) => c.id).sort(), ["t_aaaaa1", "t_aaaaa2"]);
+  for (const club of body.clubs) {
+    const data = THERE[club.id.at(-1)];
+    assert.equal(club.league, "l_3FJFUl");
+    assert.ok(Math.abs(club.z - logit(model, player, data, true)) < 1e-3);
+    const expected = body.stats.map((stat) =>
+      translate(model, player, data, STATS.indexOf(stat), true).map((value) => Math.round(value * 1000) / 1000));
+    assert.deepEqual(club.to, expected, `${body.player.id} at ${club.id}`);
+  }
+}
+
 test("the example is the dearest player outside the five leagues, at every club, at his value", { skip }, async () => {
   const { response, body } = await get(EXAMPLE);
   assert.equal(response.status, 200);
   assert.deepEqual([body.asOf, body.winter, body.player.id, body.player.name, body.player.team.id], ["2025-09-06", true, "p_aaaab3", "Hugo Sud", "t_aaaaa3"]);
   assert.equal(body.player.price, 20); // 21.4 M€, by steps of five
   assert.deepEqual(body.stats, ["goals", "shots", "box_touches", "key_passes", "dribbles", "passes", "tackles"]);
-  assert.deepEqual(body.clubs.map((c) => c.id).sort(), ["t_aaaaa1", "t_aaaaa2"]);
-  for (const club of body.clubs) {
-    const data = THERE[club.id.at(-1)];
-    assert.equal(club.league, "l_3FJFUl");
-    assert.ok(Math.abs(club.z - logit(model, FORWARD, data, true)) < 1e-3);
-    club.to.forEach((row, i) => translate(model, FORWARD, data, STATS.indexOf(body.stats[i]), true).forEach((v, j) => assert.ok(Math.abs(v - row[j]) < 1e-3)));
-  }
+  checkProjections(body, FORWARD);
   assert.deepEqual(body.leagues, [{ id: "l_3FJFUl", name: "Ligue 1" }]);
   // The club it opens on: the strongest where he would start, else the one with his best chance.
   const chance = (c) => percent(c.z + price(model.fee, 20));
@@ -128,6 +134,7 @@ test("a player asked for: his own club is not a destination, a stat his league d
   assert.deepEqual([defender.stats, defender.now, defender.clubs[0].to], [[], [], []]);
   const midfielder = (await get(`${PLAYER}p_aaaab2`)).body;
   assert.deepEqual(midfielder.stats, ["key_passes", "goals", "shots", "passes", "tackles", "interceptions"]); // assists: not fitted
+  checkProjections(midfielder, MIDFIELDER);
   assert.deepEqual(midfielder.ideas.map((p) => p.id), ["p_aaaab3"]);
 });
 

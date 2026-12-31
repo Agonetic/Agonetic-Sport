@@ -858,11 +858,9 @@ class PitchClient:
                 value = json.loads(raw)
             except (ValueError, TypeError):
                 value = None
-            code = (
-                value.get("error", {}).get("code")
-                if isinstance(value, dict) and isinstance(value.get("error"), dict)
-                else None
-            )
+            envelope = value if isinstance(value, dict) else {}
+            error = envelope.get("error")
+            code = error.get("code") if isinstance(error, dict) else None
             known = (
                 "RESOURCE_NOT_FOUND",
                 "INVALID_PARAMETER",
@@ -874,17 +872,9 @@ class PitchClient:
                 "INTERNAL_SERVER_ERROR",
                 "PLAN_UPGRADE_REQUIRED",
             )
-            data_present = (
-                isinstance(value, dict)
-                and "data" in value
-                and value["data"] is not None
-            )
-            error_present = (
-                isinstance(value, dict)
-                and "error" in value
-                and value["error"] is not None
-            )
-            valid = isinstance(value, dict) and data_present != error_present
+            data_present = envelope.get("data") is not None
+            error_present = error is not None
+            valid = data_present != error_present
             if value is None:
                 shape = "root_null_or_invalid_json"
             elif isinstance(value, list):

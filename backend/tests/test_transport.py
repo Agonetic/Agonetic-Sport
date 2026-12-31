@@ -142,6 +142,9 @@ class TransportTest(unittest.TestCase):
         self.assertEqual(c.fetch("/leagues").data, {"leagues": []})
         for payload, shape in [
             (b"[]", "root_array"),
+            (b"false", "root_scalar"),
+            (b'{"data":false,"error":0}', "object_both"),
+            (b'{"data":null,"error":false}', "object_error"),
             (b'{"secret":"payload"}', "object_neither"),
             (b'{"data":[],"error":{"code":"x"}}', "object_both"),
         ]:

@@ -13,7 +13,7 @@ import psycopg
 from psycopg import sql
 
 from . import joined_details, ml_observations
-from .league_meetings import ReviewedMeetings, permits_event_refresh
+from .league_meetings import ReviewedMeetings, permits_event_refresh, published_goal_keys
 from .normalize import NormalizedFamily, number
 from .period_scores import SCORE_FIELDS, SCORE_PHASES, consistent
 from .seasons import LAST_ARCHIVE_SEASON, season_id, sporting_season
@@ -43,6 +43,7 @@ CALCULATED = {
 }
 # The statuses whose matches the aggregates count (calculator.py, models.py): nothing of another match moves a figure.
 COUNTED_STATUSES = ("finished", "awarded")
+SUMMARY_FIELDS = ("status", "home_score", "away_score", "home_penalty_score", "away_penalty_score")
 # The tables that say who played a match: at the final whistle these players' seasons count it.
 PLAYED = ("player_match_stats", "player_match_advanced", "lineup_players")
 # Cells of core.matches that no edition aggregate reads: often filled hours after the final whistle.
@@ -413,6 +414,13 @@ def migrate(conn, *, vector=False, brief=frozenset()):
             conn.execute("SELECT ops.track_data_changes()")
 
 
+def _scores_compatible(home, away, other_home, other_away):
+    return (
+        (home is None or other_home is None or home == other_home)
+        and (away is None or other_away is None or away == other_away)
+    )
+
+
 def digest(batch):
     # JSON is a transient canonical serializer for a hash, never a stored response.
     def encode(value):
@@ -467,8 +475,7 @@ class Store:
                  AND has_table_privilege(c.oid,'SELECT')"""
         ).fetchone()[0]
 
-    @contextlib.contextmanager
-    def _observation_savepoint(self, family):
+    def _capture_observation(self, family, write):
         """Keep fixture ordering under the existing lock, but isolate shadow errors and contention."""
         try:
             with self.conn.transaction():
@@ -476,7 +483,7 @@ class Store:
                     "SELECT current_setting('lock_timeout'), current_setting('statement_timeout')"
                 ).fetchone()
                 self.conn.execute("SET LOCAL lock_timeout='100ms'; SET LOCAL statement_timeout='500ms'")
-                yield
+                write()
                 self.conn.execute(
                     "SELECT set_config('lock_timeout',%s,true), set_config('statement_timeout',%s,true)",
                     (old_lock, old_statement),
@@ -499,18 +506,12 @@ class Store:
             # One statement covers a whole lineup, even on a fingerprint hit.
             if frame["player_spellings"]:
                 self._write_spellings(frame["player_spellings"])
-        except BaseException:
+        finally:
             self._cache_stack.pop()
-            raise
-        else:
-            self._cache_stack.pop()
-            if self._cache_stack:
-                parent = self._cache_stack[-1]
-                parent["resolve"].update(frame["resolve"])
-                parent["key_current"].update(frame["key_current"])
-                parent["countries"].update(frame["countries"])
-                parent["assets"].update(frame["assets"])
-                parent["opta"].update(frame["opta"])
+        if self._cache_stack:
+            parent = self._cache_stack[-1]
+            for bucket in ("resolve", "key_current", "countries", "assets", "opta"):
+                parent[bucket].update(frame[bucket])
 
     def _cache_get(self, bucket, key):
         for frame in reversed(self._cache_stack):
@@ -661,58 +662,31 @@ class Store:
         if not persisted:
             return 0
         htid, atid, mday, hs, as_ = persisted
-        if isinstance(mday, datetime):
-            mday = mday.date()
-        elif isinstance(mday, str):
-            try:
-                mday = date.fromisoformat(mday[:10])
-            except ValueError:
-                return 0
         if not htid or not atid or not isinstance(mday, date):
             return 0
-        has_team_merge = "merged_into" in self.columns.get("teams", ())
-        if has_team_merge:
-            rows = self.conn.execute(
-                """SELECT m.id, m.home_score, m.away_score
-                   FROM core.matches m
-                   JOIN core.provider_ids op
-                     ON op.entity_type = 'match' AND op.provider = 'opta' AND op.entity_id = m.id AND op.is_current
-                   LEFT JOIN core.teams th ON th.id = m.home_team_id
-                   LEFT JOIN core.teams ta ON ta.id = m.away_team_id
-                   WHERE m.competition_season_id = %s AND m.season_id = %s
-                     AND m.id <> %s
-                     AND coalesce(th.merged_into, m.home_team_id) = %s
-                     AND coalesce(ta.merged_into, m.away_team_id) = %s
-                     AND m.match_date IS NOT NULL
-                     AND abs(m.match_date - %s::date) <= 2
-                     AND NOT EXISTS (
-                       SELECT 1 FROM core.provider_ids pa
-                       WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi' AND pa.entity_id = m.id AND pa.is_current
-                     )""",
-                (competition_season_id, sid, mid, htid, atid, mday),
-            ).fetchall()
-        else:
-            rows = self.conn.execute(
-                """SELECT m.id, m.home_score, m.away_score
-                   FROM core.matches m
-                   JOIN core.provider_ids op
-                     ON op.entity_type = 'match' AND op.provider = 'opta' AND op.entity_id = m.id AND op.is_current
-                   WHERE m.competition_season_id = %s AND m.season_id = %s
-                     AND m.id <> %s
-                     AND m.home_team_id = %s AND m.away_team_id = %s
-                     AND m.match_date IS NOT NULL
-                     AND abs(m.match_date - %s::date) <= 2
-                     AND NOT EXISTS (
-                       SELECT 1 FROM core.provider_ids pa
-                       WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi' AND pa.entity_id = m.id AND pa.is_current
-                     )""",
-                (competition_season_id, sid, mid, htid, atid, mday),
-            ).fetchall()
+        rows = self.conn.execute(
+            """SELECT m.id, m.home_score, m.away_score
+               FROM core.matches m
+               JOIN core.provider_ids op
+                 ON op.entity_type = 'match' AND op.provider = 'opta' AND op.entity_id = m.id AND op.is_current
+               LEFT JOIN core.teams th ON th.id = m.home_team_id
+               LEFT JOIN core.teams ta ON ta.id = m.away_team_id
+               WHERE m.competition_season_id = %s AND m.season_id = %s
+                 AND m.id <> %s
+                 AND coalesce(th.merged_into, m.home_team_id) = %s
+                 AND coalesce(ta.merged_into, m.away_team_id) = %s
+                 AND m.match_date IS NOT NULL
+                 AND abs(m.match_date - %s::date) <= 2
+                 AND NOT EXISTS (
+                   SELECT 1 FROM core.provider_ids pa
+                   WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi' AND pa.entity_id = m.id AND pa.is_current
+                 )""",
+            (competition_season_id, sid, mid, htid, atid, mday),
+        ).fetchall()
         hits = [
             int(omid)
             for omid, em_hs, em_as in rows
-            if (hs is None or em_hs is None or hs == em_hs)
-            and (as_ is None or em_as is None or as_ == em_as)
+            if _scores_compatible(hs, as_, em_hs, em_as)
         ]
         if len(hits) != 1:
             return 0
@@ -737,14 +711,48 @@ class Store:
         )
         return 1
 
+    _SPLIT_OVERLAPS = """
+        WITH slots AS (
+          SELECT slot.tid, slot.side, slot.opp, m.match_date,
+                 (m.status IN ('not_started', 'postponed', 'canceled')
+                  AND m.home_score IS NULL AND m.away_score IS NULL
+                  AND m.home_score_ht IS NULL AND m.away_score_ht IS NULL
+                  AND m.home_score_90 IS NULL AND m.away_score_90 IS NULL
+                  AND m.home_score_et IS NULL AND m.away_score_et IS NULL
+                  AND m.home_penalty_score IS NULL AND m.away_penalty_score IS NULL) AS is_ghost
+          FROM core.matches m
+          CROSS JOIN LATERAL (VALUES (m.home_team_id, 'H', m.away_team_id),
+                                     (m.away_team_id, 'A', m.home_team_id)) slot(tid,side,opp)
+          WHERE m.competition_season_id = %(edition)s AND m.season_id = %(season)s
+            AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL
+            AND m.match_date IS NOT NULL
+        )
+        SELECT s2.tid, count(DISTINCT (s1.side, s1.opp)) AS shared_slots
+        FROM slots s1
+        JOIN slots s2
+          ON s2.side = s1.side AND s2.opp = s1.opp AND s2.tid <> s1.tid
+         AND abs(s1.match_date - s2.match_date) <= 3
+         AND (s1.is_ghost OR s2.is_ghost)
+        JOIN core.teams t2 ON t2.id = s2.tid
+        JOIN core.provider_ids p2
+          ON p2.entity_type = 'team' AND p2.provider = 'pitchapi' AND p2.entity_id = s2.tid AND p2.is_current
+        WHERE s1.tid = %(team)s AND t2.merged_into IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM core.matches h2h
+            WHERE h2h.competition_season_id = %(edition)s AND h2h.season_id = %(season)s
+              AND ((h2h.home_team_id = %(team)s AND h2h.away_team_id = s2.tid)
+                   OR (h2h.home_team_id = s2.tid AND h2h.away_team_id = %(team)s))
+          )
+        GROUP BY s2.tid
+        HAVING count(DISTINCT (s1.side, s1.opp)) >= 2
+        ORDER BY shared_slots DESC, s2.tid ASC"""
+
     def _flag_same_provider_team_split(self, competition_season_id, sid, team_ids):
         """Queue deduplicated SAME_PROVIDER_TEAM_SPLIT when a PitchAPI team shares >= 2 identical (side, opponent)
         slots within 3 days (at least one unplayed scoreless ghost per slot) with a single other active PitchAPI team
         in the same edition without ever playing head-to-head (PN-110)."""
         if not team_ids or not self._has_provenance or not self._has_identity_review:
             return 0
-        has_merge = "merged_into" in self.columns.get("teams", ())
-        merge_filter = "AND t2.merged_into IS NULL" if has_merge else ""
         flagged = 0
         for tid in sorted(int(t) for t in team_ids if t):
             p_row = self.conn.execute(
@@ -759,53 +767,7 @@ class Store:
                 continue
             pkey, tname = str(p_row[0]), str(p_row[1] or f"team:{tid}")
             overlaps = self.conn.execute(
-                f"""WITH slots AS (
-                      SELECT home_team_id AS tid, 'H' AS side, away_team_id AS opp,
-                             match_date,
-                             (status IN ('not_started', 'postponed', 'canceled')
-                              AND home_score IS NULL AND away_score IS NULL
-                              AND home_score_ht IS NULL AND away_score_ht IS NULL
-                              AND home_score_90 IS NULL AND away_score_90 IS NULL
-                              AND home_score_et IS NULL AND away_score_et IS NULL
-                              AND home_penalty_score IS NULL AND away_penalty_score IS NULL) AS is_ghost
-                      FROM core.matches
-                      WHERE competition_season_id = %s AND season_id = %s
-                        AND home_team_id IS NOT NULL AND away_team_id IS NOT NULL
-                        AND match_date IS NOT NULL
-                      UNION ALL
-                      SELECT away_team_id AS tid, 'A' AS side, home_team_id AS opp,
-                             match_date,
-                             (status IN ('not_started', 'postponed', 'canceled')
-                              AND home_score IS NULL AND away_score IS NULL
-                              AND home_score_ht IS NULL AND away_score_ht IS NULL
-                              AND home_score_90 IS NULL AND away_score_90 IS NULL
-                              AND home_score_et IS NULL AND away_score_et IS NULL
-                              AND home_penalty_score IS NULL AND away_penalty_score IS NULL) AS is_ghost
-                      FROM core.matches
-                      WHERE competition_season_id = %s AND season_id = %s
-                        AND home_team_id IS NOT NULL AND away_team_id IS NOT NULL
-                        AND match_date IS NOT NULL
-                    )
-                    SELECT s2.tid, count(DISTINCT (s1.side, s1.opp)) AS shared_slots
-                    FROM slots s1
-                    JOIN slots s2
-                      ON s2.side = s1.side AND s2.opp = s1.opp AND s2.tid <> s1.tid
-                     AND abs(s1.match_date - s2.match_date) <= 3
-                     AND (s1.is_ghost OR s2.is_ghost)
-                    JOIN core.teams t2 ON t2.id = s2.tid
-                    JOIN core.provider_ids p2
-                      ON p2.entity_type = 'team' AND p2.provider = 'pitchapi' AND p2.entity_id = s2.tid AND p2.is_current
-                    WHERE s1.tid = %s {merge_filter}
-                      AND NOT EXISTS (
-                        SELECT 1 FROM core.matches h2h
-                        WHERE h2h.competition_season_id = %s AND h2h.season_id = %s
-                          AND ((h2h.home_team_id = %s AND h2h.away_team_id = s2.tid)
-                               OR (h2h.home_team_id = s2.tid AND h2h.away_team_id = %s))
-                      )
-                    GROUP BY s2.tid
-                    HAVING count(DISTINCT (s1.side, s1.opp)) >= 2
-                    ORDER BY shared_slots DESC, s2.tid ASC""",
-                (competition_season_id, sid, competition_season_id, sid, tid, competition_season_id, sid, tid, tid),
+                self._SPLIT_OVERLAPS, {"edition": competition_season_id, "season": sid, "team": tid}
             ).fetchall()
             if not overlaps:
                 continue
@@ -822,7 +784,11 @@ class Store:
                      reason = EXCLUDED.reason,
                      context = EXCLUDED.context,
                      updated_at = now()
-                   WHERE ops.identity_review.status = 'pending'""",
+                   WHERE ops.identity_review.status = 'pending'
+                     AND (ops.identity_review.provider_name, ops.identity_review.candidate_entity_ids,
+                          ops.identity_review.reason, ops.identity_review.context)
+                         IS DISTINCT FROM
+                         (EXCLUDED.provider_name, EXCLUDED.candidate_entity_ids, EXCLUDED.reason, EXCLUDED.context)""",
                 (
                     pkey,
                     tname,
@@ -960,40 +926,23 @@ class Store:
         status = row.get("status")
         hs = row.get("home_score")
         as_ = row.get("away_score")
-        has_team_merge = "merged_into" in self.columns.get("teams", ())
-        if has_team_merge:
-            candidates = self.conn.execute(
-                """SELECT m.id, m.match_date, m.home_score, m.away_score, m.status::text
-                   FROM core.matches m
-                   JOIN core.provider_ids op
-                     ON op.entity_type='match' AND op.entity_id=m.id AND op.provider='opta' AND op.is_current
-                   LEFT JOIN core.teams th ON th.id = m.home_team_id
-                   LEFT JOIN core.teams ta ON ta.id = m.away_team_id
-                   WHERE m.competition_season_id = %s AND m.season_id = %s
-                     AND coalesce(th.merged_into, m.home_team_id) = %s
-                     AND coalesce(ta.merged_into, m.away_team_id) = %s
-                     AND m.match_date IS NOT NULL
-                     AND NOT EXISTS (
-                       SELECT 1 FROM core.provider_ids pa
-                       WHERE pa.entity_type='match' AND pa.entity_id=m.id AND pa.provider='pitchapi'
-                     )""",
-                (competition_season_id, sid, htid, atid),
-            ).fetchall()
-        else:
-            candidates = self.conn.execute(
-                """SELECT m.id, m.match_date, m.home_score, m.away_score, m.status::text
-                   FROM core.matches m
-                   JOIN core.provider_ids op
-                     ON op.entity_type='match' AND op.entity_id=m.id AND op.provider='opta' AND op.is_current
-                   WHERE m.competition_season_id = %s AND m.season_id = %s
-                     AND m.home_team_id = %s AND m.away_team_id = %s
-                     AND m.match_date IS NOT NULL
-                     AND NOT EXISTS (
-                       SELECT 1 FROM core.provider_ids pa
-                       WHERE pa.entity_type='match' AND pa.entity_id=m.id AND pa.provider='pitchapi'
-                     )""",
-                (competition_season_id, sid, htid, atid),
-            ).fetchall()
+        candidates = self.conn.execute(
+            """SELECT m.id, m.match_date, m.home_score, m.away_score, m.status::text
+               FROM core.matches m
+               JOIN core.provider_ids op
+                 ON op.entity_type='match' AND op.entity_id=m.id AND op.provider='opta' AND op.is_current
+               LEFT JOIN core.teams th ON th.id = m.home_team_id
+               LEFT JOIN core.teams ta ON ta.id = m.away_team_id
+               WHERE m.competition_season_id = %s AND m.season_id = %s
+                 AND coalesce(th.merged_into, m.home_team_id) = %s
+                 AND coalesce(ta.merged_into, m.away_team_id) = %s
+                 AND m.match_date IS NOT NULL
+                 AND NOT EXISTS (
+                   SELECT 1 FROM core.provider_ids pa
+                   WHERE pa.entity_type='match' AND pa.entity_id=m.id AND pa.provider='pitchapi'
+                 )""",
+            (competition_season_id, sid, htid, atid),
+        ).fetchall()
         if not candidates:
             return None
 
@@ -1004,16 +953,10 @@ class Store:
             if exact:
                 return exact[0] if len(exact) == 1 else None
 
-        def _scores_compatible(em_hs, em_as):
-            return (
-                (hs is None or em_hs is None or hs == em_hs)
-                and (as_ is None or em_as is None or as_ == em_as)
-            )
-
         unplayed = {"not_started", "postponed"}
         tier1 = [
             mid for mid, em_day, em_hs, em_as, _em_st in candidates
-            if abs((mday - em_day).days) <= 2 and _scores_compatible(em_hs, em_as)
+            if abs((mday - em_day).days) <= 2 and _scores_compatible(hs, as_, em_hs, em_as)
         ]
         if len(tier1) == 1:
             return tier1[0]
@@ -1032,7 +975,7 @@ class Store:
             mid for mid, em_day, em_hs, em_as, em_st in candidates
             if abs((mday - em_day).days) <= 21
             and status in unplayed and em_st in unplayed
-            and _scores_compatible(em_hs, em_as)
+            and _scores_compatible(hs, as_, em_hs, em_as)
         ]
         return tier3[0] if len(tier3) == 1 else None
 
@@ -1080,16 +1023,10 @@ class Store:
         if not candidates:
             return None
 
-        def _scores_compatible(em_hs, em_as):
-            return (
-                (hs is None or em_hs is None or hs == em_hs)
-                and (as_ is None or em_as is None or as_ == em_as)
-            )
-
         # Rule A: exact same day (unless both finished with conflicting scores)
         same_day = [
             (mid, em_st) for mid, em_day, em_hs, em_as, em_st in candidates
-            if mday == em_day and not (status == "finished" and em_st == "finished" and not _scores_compatible(em_hs, em_as))
+            if mday == em_day and not (status == "finished" and em_st == "finished" and not _scores_compatible(hs, as_, em_hs, em_as))
         ]
         if len(same_day) == 1:
             return same_day[0]
@@ -1099,7 +1036,7 @@ class Store:
         close_2d = [
             (mid, em_st) for mid, em_day, em_hs, em_as, em_st in candidates
             if abs((mday - em_day).days) <= 2
-            and _scores_compatible(em_hs, em_as)
+            and _scores_compatible(hs, as_, em_hs, em_as)
             and not (status == "finished" and em_st == "finished")
         ]
         return close_2d[0] if len(close_2d) == 1 else None
@@ -1111,17 +1048,13 @@ class Store:
         hit, cached = self._cache_get("resolve", (kind, key))
         cur_hit, cached_cur = self._cache_get("key_current", (kind, key))
         if hit and cur_hit:
-            if kind in ("team", "player", "match") and self._has_provenance:
-                opta_hit, is_opta = self._cache_get("opta", (kind, cached))
-                if not opta_hit:
-                    is_opta = self._is_opta_entity(kind, cached)
-                return cached, is_opta, bool(cached_cur)
-            return cached, False, bool(cached_cur)
+            return cached, self._is_opta_entity(kind, cached), bool(cached_cur)
         # Coaches, referees and venues have only a name at PitchAPI: that name is their
         # provider key, so homonyms can later be split by another source (Wikidata QID).
         table = ENTITY_TABLE.get(kind)
         follow_merge = kind in ("team", "player") and "merged_into" in self.columns.get(table, ())
-        if kind in ("team", "player", "match") and self._has_provenance:
+        check_opta = self._has_provenance and kind in ("team", "player", "match")
+        if check_opta:
             if follow_merge:
                 row = self.conn.execute(
                     sql.SQL(
@@ -1148,17 +1081,10 @@ class Store:
                        FROM core.provider_ids WHERE entity_type=%s AND provider='pitchapi' AND provider_key=%s""",
                     (kind, key),
                 ).fetchone()
-            if not row:
-                raise StoreError("UNRESOLVED_REFERENCE")
-            ident, is_opta, is_cur = row[0], bool(row[1]), bool(row[2])
-            self._cache_set("resolve", (kind, key), ident)
-            self._cache_set("key_current", (kind, key), is_cur)
-            self._cache_set("opta", (kind, ident), is_opta)
-            return ident, is_opta, is_cur
-        if follow_merge:
+        elif follow_merge:
             row = self.conn.execute(
                 sql.SQL(
-                    """SELECT coalesce(e.merged_into, p.entity_id), (p.is_current AND e.merged_into IS NULL)
+                    """SELECT coalesce(e.merged_into, p.entity_id), false, (p.is_current AND e.merged_into IS NULL)
                        FROM core.provider_ids p
                        LEFT JOIN core.{} e ON e.id = p.entity_id
                        WHERE p.entity_type=%s AND p.provider='pitchapi' AND p.provider_key=%s"""
@@ -1167,24 +1093,20 @@ class Store:
             ).fetchone()
         else:
             row = self.conn.execute(
-                "SELECT entity_id, is_current FROM core.provider_ids WHERE entity_type=%s AND provider='pitchapi' AND provider_key=%s",
+                "SELECT entity_id, false, is_current FROM core.provider_ids WHERE entity_type=%s AND provider='pitchapi' AND provider_key=%s",
                 (kind, key),
             ).fetchone()
         if not row:
             raise StoreError("UNRESOLVED_REFERENCE")
-        ident, is_cur = row[0], bool(row[1])
+        ident, is_opta, is_cur = row[0], bool(row[1]), bool(row[2])
         self._cache_set("resolve", (kind, key), ident)
         self._cache_set("key_current", (kind, key), is_cur)
-        return ident, False, is_cur
-
-    def _resolve_entry(self, kind, key):
-        """Resolve a PitchAPI provider key (following merged_into on teams/players) and its Opta flag."""
-        ident, is_opta, _ = self._resolve_entry_with_current(kind, key)
-        return ident, is_opta
+        if check_opta:
+            self._cache_set("opta", (kind, ident), is_opta)
+        return ident, is_opta, is_cur
 
     def resolve(self, kind, key):
-        ident, _ = self._resolve_entry(kind, key)
-        return ident
+        return self._resolve_entry_with_current(kind, key)[0]
 
     def has(self, kind, key):
         try:
@@ -1452,9 +1374,10 @@ class Store:
             queue_first_seen(self.conn, kind, ident)
         return ident
 
-    def references(self, batch, *, reviewed_match=None):
+    @staticmethod
+    def _reference_fields(references):
         grouped = {}
-        for ref in batch.references:
+        for ref in references:
             if ref.entity_type == "match":
                 continue
             key = ref.provider_key or ref.natural_name
@@ -1464,6 +1387,10 @@ class Store:
             fields.update({k: v for k, v in ref.fields.items() if v is not None})
             if ref.natural_name:
                 fields["name"] = ref.natural_name
+        return grouped
+
+    def references(self, batch, *, reviewed_match=None):
+        grouped = self._reference_fields(batch.references)
         items = sorted(grouped.items())
         # Acquire per-key advisory locks in sorted (kind, key) order first, then pre-lock existing
         # entity rows in ascending numeric id order per kind to prevent AB/BA deadlocks against repair.
@@ -1484,32 +1411,21 @@ class Store:
                 continue
             follow_merge = kind in ("team", "player") and "merged_into" in self.columns.get(table, ())
             if follow_merge:
-                resolved_ids = sorted({
-                    r[0]
-                    for r in self.conn.execute(
-                        sql.SQL(
-                            """SELECT DISTINCT coalesce(e.merged_into, p.entity_id)
-                               FROM core.provider_ids p
-                               LEFT JOIN core.{} e ON e.id = p.entity_id
-                               WHERE p.entity_type=%s AND p.provider='pitchapi'
-                                 AND p.provider_key = ANY(%s) AND p.is_current"""
-                        ).format(sql.Identifier(table)),
-                        (kind, kind_keys),
-                    ).fetchall()
-                    if r[0] is not None
-                })
+                query = sql.SQL(
+                    """SELECT DISTINCT coalesce(e.merged_into, p.entity_id)
+                       FROM core.provider_ids p
+                       LEFT JOIN core.{} e ON e.id = p.entity_id
+                       WHERE p.entity_type=%s AND p.provider='pitchapi'
+                         AND p.provider_key = ANY(%s) AND p.is_current"""
+                ).format(sql.Identifier(table))
             else:
-                resolved_ids = sorted({
-                    r[0]
-                    for r in self.conn.execute(
-                        """SELECT DISTINCT entity_id
-                           FROM core.provider_ids
-                           WHERE entity_type=%s AND provider='pitchapi'
-                             AND provider_key = ANY(%s) AND is_current""",
-                        (kind, kind_keys),
-                    ).fetchall()
-                    if r[0] is not None
-                })
+                query = sql.SQL(
+                    """SELECT DISTINCT entity_id
+                       FROM core.provider_ids
+                       WHERE entity_type=%s AND provider='pitchapi'
+                         AND provider_key = ANY(%s) AND is_current"""
+                )
+            resolved_ids = [ident for (ident,) in self.conn.execute(query, (kind, kind_keys))]
             if resolved_ids:
                 self.conn.execute(
                     sql.SQL("SELECT id FROM core.{} WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE").format(
@@ -1812,23 +1728,42 @@ class Store:
                     raise StoreError("UNEXPECTED_REFERENCE_TABLE")
             self._flush_versions()
 
+    def _summary_days(self, bound_keys):
+        """Once /matches/{id} has given a final result, calendars no longer rewrite it.
+
+        A calendar can be staler than the match endpoint: without this, a day's
+        calendar would put back the score that the +24 h correction just fixed.
+        """
+        return dict(
+            self.conn.execute(
+                """SELECT p.provider_key, coalesce(m.match_date, (m.kickoff_at AT TIME ZONE 'UTC')::date)
+                   FROM core.provider_ids p
+                   JOIN core.matches m ON m.id = p.entity_id
+                   JOIN ops.family_state f ON f.match_id = m.id AND f.family = 'summary'
+                   LEFT JOIN ops.independent_fixture_results r ON r.match_key = p.provider_key
+                   WHERE p.entity_type = 'match' AND p.provider = 'pitchapi'
+                     AND (f.status = 'ok' OR (r.family = 'summary' AND r.status = 'finished' AND r.match_date=m.match_date))
+                     AND p.provider_key = ANY(%s) AND m.status = 'finished'""",
+                (sorted(bound_keys),),
+            )
+        )
+
     def save_matches(self, batch, competition_season_id, *, family="summary"):
         """Catalogue/summary match anchors, with explicit season identity."""
         extra_lock_mids = set()
-        for attempt in range(6):
+        for _ in range(6):
             try:
                 return self._save_matches_once(
                     batch,
                     competition_season_id,
                     family=family,
                     extra_lock_mids=extra_lock_mids,
-                    can_relock=(attempt < 5),
                 )
             except _RelockMatches as relock:
                 extra_lock_mids = relock.mids
         raise StoreError("MATCH_LOCK_ORDER_RETRY_EXHAUSTED")
 
-    def _save_matches_once(self, batch, competition_season_id, *, family="summary", extra_lock_mids=(), can_relock=True):
+    def _save_matches_once(self, batch, competition_season_id, *, family="summary", extra_lock_mids=()):
         with self.conn.transaction(), self._tx_cache():
             self._versions.clear()
             self._dirty_queue.clear()
@@ -1854,12 +1789,12 @@ class Store:
             ).fetchone()
             locked_mids = set()
             reviewed = None
+            bound_keys = set()
             if match_keys:
                 # Astra R4 P1-2 + R5 P1-1: Resolve BOTH existing provider-key bindings AND natural-match
                 # candidates (Opta-only & existing PitchAPI duplicates) BEFORE acquiring ANY core.matches row lock,
                 # then lock the complete ascending numeric ID set (ORDER BY id FOR UPDATE)!
                 resolved_mids = set(extra_lock_mids)
-                bound_keys = set()
                 for pkey, mid_b in self.conn.execute(
                     """SELECT p.provider_key, m.id
                        FROM core.matches m
@@ -1875,22 +1810,14 @@ class Store:
                     # even when the provider has yet to supply its first team references.
                     reviewed = ReviewedMeetings(self.conn, competition_season_id)
                     resolved_mids.update(reviewed.ids)
-                ref_teams = {}
-                for ref in batch.references:
-                    if ref.entity_type == "team":
-                        rk = ref.provider_key or ref.natural_name
-                        if rk is not None:
-                            rf = ref_teams.setdefault(rk, {})
-                            rf.update({k: v for k, v in ref.fields.items() if v is not None})
-                            if ref.natural_name:
-                                rf["name"] = ref.natural_name
+                ref_teams = self._reference_fields(ref for ref in batch.references if ref.entity_type == "team")
                 for source in raw_sources:
                     if source["id"] in bound_keys:
                         continue
                     ht_key = source.get("home_team_id")
                     at_key = source.get("away_team_id")
-                    ht_id = self._resolve_team_readonly(ht_key, ref_teams.get(ht_key))
-                    at_id = self._resolve_team_readonly(at_key, ref_teams.get(at_key))
+                    ht_id = self._resolve_team_readonly(ht_key, ref_teams.get(("team", ht_key)))
+                    at_id = self._resolve_team_readonly(at_key, ref_teams.get(("team", at_key)))
                     if ht_id and at_id:
                         probe = {
                             "home_team_id": ht_id,
@@ -1907,19 +1834,27 @@ class Store:
                         if pm is not None:
                             resolved_mids.add(pm[0])
                 if resolved_mids:
-                    sorted_mids = sorted(resolved_mids)
-                    self.conn.execute(
+                    locked_mids = {mid for (mid,) in self.conn.execute(
                         "SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
-                        (sorted_mids,),
-                    )
-                    locked_mids = set(sorted_mids)
+                        (sorted(resolved_mids),),
+                    )}
             self.references(batch)
             prepared = []
             # One edition and one attempt only. The first occurrence locks the round until
             # commit, so later fixtures can reuse its id without rewriting the same name.
             round_ids = {}
+            # Defer after locking known fixtures. Keep the unmodified calendar
+            # as evidence for reviewed metadata, never as a replacement result.
+            summary_days = (
+                self._summary_days(bound_keys) if bound_keys and family in ("calendar", "league_matches") else {}
+            )
             for orig_idx, source in enumerate(raw_sources):
                 key = source["id"]
+                if key in summary_days:
+                    # Check before stripping the status. A stale cancellation must not move the replay.
+                    if obsolete_cancellation(source.get("status"), cancellation_day(source), "finished", summary_days[key]):
+                        continue
+                    source = {k: v for k, v in source.items() if k not in SUMMARY_FIELDS}
                 if (
                     source.get("provider_season") is not None
                     and source["provider_season"] != label
@@ -1979,23 +1914,21 @@ class Store:
                 ).fetchone()
                 prepared.append((orig_idx, key, row, source, existing_key))
 
-            # Astra R6 lock_alias #2 + Claude R6 P2: If self.references(batch) or concurrent commits exposed ANY
-            # existing match NOT already prelocked BEFORE references(), restart from the top of the transaction BEFORE
-            # locking any core.matches row while holding entity/advisory locks from references()!
-            if can_relock:
-                post_ref_mids = set()
-                for _orig_idx, _key, row, _source, existing_key in prepared:
-                    if existing_key is not None:
-                        post_ref_mids.add(existing_key[0])
-                    else:
-                        om = self._match_opta_only_match(competition_season_id, sid, row)
-                        if om is not None:
-                            post_ref_mids.add(om)
-                        pm = self._match_existing_pitchapi_match(competition_season_id, sid, row)
-                        if pm is not None:
-                            post_ref_mids.add(pm[0])
-                if post_ref_mids - locked_mids:
-                    raise _RelockMatches(locked_mids | post_ref_mids)
+            # References or concurrent aliases may expose another match. Reacquire
+            # all existing match locks in ID order before taking any reference locks.
+            post_ref_mids = set()
+            for _orig_idx, _key, row, _source, existing_key in prepared:
+                if existing_key is not None:
+                    post_ref_mids.add(existing_key[0])
+                else:
+                    om = self._match_opta_only_match(competition_season_id, sid, row)
+                    if om is not None:
+                        post_ref_mids.add(om)
+                    pm = self._match_existing_pitchapi_match(competition_season_id, sid, row)
+                    if pm is not None:
+                        post_ref_mids.add(pm[0])
+            if post_ref_mids - locked_mids:
+                raise _RelockMatches(locked_mids | post_ref_mids)
 
             # Deterministic same-batch ordering: existing current DB keys first, then smallest new key (order-independent!).
             prepared.sort(key=lambda item: (0 if (item[4] and item[4][1]) else (1 if item[4] else 2), item[1], item[0]))
@@ -2010,9 +1943,8 @@ class Store:
                 ).fetchone()
                 if key_row is not None:
                     mid = key_row[0]
-                    if can_relock and mid not in locked_mids:
+                    if mid not in locked_mids:
                         raise _RelockMatches(locked_mids | {mid})
-                    locked_mids.add(mid)
                     is_current_key = bool(key_row[1])
                     if not is_current_key:
                         # PN-48: Historical alias keys resolve cleanly without overwriting canonical match — EXCEPT
@@ -2090,7 +2022,7 @@ class Store:
                     if matched_mid is not None:
                         if reviewed and matched_mid in reviewed.ids and sheet is None:
                             raise StoreError("MATCH_KEY_CONFLICT")
-                        if can_relock and matched_mid not in locked_mids:
+                        if matched_mid not in locked_mids:
                             raise _RelockMatches(locked_mids | {matched_mid})
                         # Lock the candidate Opta match and atomically claim its PitchAPI slot so concurrent keys cannot collide.
                         locked = self.conn.execute(
@@ -2099,7 +2031,6 @@ class Store:
                                       home_penalty_score, away_penalty_score, match_date FROM core.matches WHERE id=%s FOR UPDATE""",
                             (matched_mid,),
                         ).fetchone()
-                        locked_mids.add(matched_mid)
                         if locked:
                             locked, match_day = locked[:-1], locked[-1]
                             if obsolete_cancellation(row.get("status"), cancellation_day(row), locked[0], match_day):
@@ -2156,14 +2087,13 @@ class Store:
                         matched_mid, existing_status = pa_match
                         if reviewed and matched_mid in reviewed.ids:
                             raise StoreError("MATCH_KEY_CONFLICT")
-                        if can_relock and matched_mid not in locked_mids:
+                        if matched_mid not in locked_mids:
                             raise _RelockMatches(locked_mids | {matched_mid})
                         # Lock parent match row first (honoring 151_snapshot_match_ownership.sql).
                         locked = self.conn.execute(
                             "SELECT id, status::text, match_date FROM core.matches WHERE id=%s FOR UPDATE",
                             (matched_mid,),
                         ).fetchone()
-                        locked_mids.add(matched_mid)
                         if locked:
                             cur_status = locked[1]
                             incoming_status = row.get("status")
@@ -2243,12 +2173,17 @@ class Store:
                         continue
                     # The reviewed sheet owns the fixture and its scores until that decision is retired.
                     # A later calendar may supply other details, but a completed stale result is still stale.
-                    if current[4] == "vega" and live_status in ("finished", "awarded") and (decided := self.conn.execute(
+                    reviewed_matchday = (current[4] == "open_matchday" and self._has_provenance
+                                         and mid in published_goal_keys(self.conn, [mid]))
+                    if (current[4] == "vega" or reviewed_matchday) and live_status in ("finished", "awarded") and (decided := self.conn.execute(
                         """SELECT m.home_score,m.away_score,m.has_playoff FROM core.provider_ids p JOIN core.matches m ON m.id=p.entity_id
-                           WHERE p.entity_type='match' AND p.provider='vega' AND p.entity_id=%s
-                             AND p.is_current AND p.provider_key LIKE 'league-sheet:%%'""", (mid,)
+                           WHERE p.entity_type='match' AND p.provider=%s AND p.entity_id=%s
+                             AND p.is_current AND (p.provider='open_matchday' OR p.provider_key LIKE 'league-sheet:%%')""",
+                        (current[4], mid)
                     ).fetchone()):
-                        if (incoming_status != live_status or (row.get("home_score"), row.get("away_score")) != decided[:2]
+                        reported = raw_sources[orig_idx]
+                        if (reported.get("status") != live_status
+                                or (reported.get("home_score"), reported.get("away_score")) != decided[:2]
                                 or current[:4] != (competition_season_id, sid, row.get("home_team_id"), row.get("away_team_id"))
                                 or incoming_day is not None and incoming_day != live_date):
                             ids_out[orig_idx] = mid
@@ -2505,6 +2440,8 @@ class Store:
                         ),
                         list(row.values()),
                     ).fetchone()[0]
+                    # A second key on this page may resolve to our own insert.
+                    locked_mids.add(mid)
                     self.conn.execute(
                         "INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('match','pitchapi',%s,%s)",
                         (key, mid),
@@ -2595,10 +2532,13 @@ class Store:
                 mids = sorted({mid for mid in ids_out if mid is not None})
                 size = ml_observations.SCHEDULE_BATCH_LIMIT
                 received_at = getattr(batch, "collector_received_at", None)
-                with self._observation_savepoint(family):
+
+                def capture_page():
                     for start in range(0, len(mids), size):
                         ml_observations.capture_schedule_batch(
                             self.conn, match_ids=mids[start:start + size], received_at=received_at)
+
+                self._capture_observation(family, capture_page)
             return ids_out
 
     PRE_MATCH_FAMILIES = ("lineups", "h2h")
@@ -2709,6 +2649,15 @@ class Store:
                     return True
         return False
 
+    def _check_match_lease(self, lease, family, mid):
+        if lease and not self.conn.execute(
+            """SELECT id FROM ops.fetch_jobs
+               WHERE id=%s AND lease_token=%s AND state='leased' AND lease_until>clock_timestamp()
+                 AND family=%s AND entity_type='match' AND entity_id=%s FOR UPDATE""",
+            (*lease, family, mid),
+        ).fetchone():
+            raise StoreError("LEASE_LOST")
+
     def save_family(self, mid, family, batch, *, lease=None, provider_key=None):
         if family not in FAMILY_TABLES or batch.coverage not in ("ok", "unavailable"):
             raise StoreError("INVALID_FAMILY")
@@ -2722,13 +2671,7 @@ class Store:
         with self.conn.transaction(), self._tx_cache():
             self._versions.clear()
             self._dirty_queue.clear()
-            if lease:
-                job_id, token = lease
-                if not self.conn.execute(
-                    "SELECT id FROM ops.fetch_jobs WHERE id=%s AND lease_token=%s AND state='leased' AND lease_until>clock_timestamp() AND family=%s AND entity_type='match' AND entity_id=%s FOR UPDATE",
-                    (job_id, token, family, mid),
-                ).fetchone():
-                    raise StoreError("LEASE_LOST")
+            self._check_match_lease(lease, family, mid)
             # PN-07: Opta owns this family on this match -> keep Opta's rows intact and ack the lease cleanly.
             if self._family_owned_by_opta(mid, family):
                 if lease:
@@ -2736,10 +2679,9 @@ class Store:
 
                     ack(self.conn, *lease)
                 return False
-            key_row = self.conn.execute(
-                "SELECT provider_key FROM core.provider_ids WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s AND is_current",
-                (mid,),
-            ).fetchone()
+            key_query = """SELECT provider_key FROM core.provider_ids
+                           WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s AND is_current"""
+            key_row = self.conn.execute(key_query, (mid,)).fetchone()
             if key_row is None or (provider_key is not None and key_row[0] != provider_key):
                 if lease:
                     from .jobs import ack
@@ -2765,20 +2707,14 @@ class Store:
             sid, eid, home, away, status, source = match_row
             # PN-52: Re-verify BOTH Opta family ownership AND current PitchAPI key UNDER the parent match lock
             # (handles concurrent Opta takeover and key demotion even when provider_key was not passed explicitly).
-            for frame in self._cache_stack:
-                frame["opta"].pop(("family", mid, family), None)
             if self._family_owned_by_opta(mid, family):
                 if lease:
                     from .jobs import ack
 
                     ack(self.conn, *lease)
                 return False
-            expected_key = provider_key if provider_key is not None else key
-            live_key = self.conn.execute(
-                "SELECT provider_key FROM core.provider_ids WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s AND is_current",
-                (mid,),
-            ).fetchone()
-            if live_key is None or live_key[0] != expected_key:
+            live_key = self.conn.execute(key_query, (mid,)).fetchone()
+            if live_key is None or live_key[0] != key:
                 if lease:
                     from .jobs import ack
 
@@ -2795,7 +2731,7 @@ class Store:
                 # rows of an accepted answer: refused, the rows kept; the failure path makes the family due again
                 # (FAILURE_MODES.md §37, E02d). A first empty answer is written as before.
                 raise StoreError("EMPTY_AFTER_OBSERVATION")
-            review = (sid, mid) if source == "vega" and family == "events" else None
+            review = (sid, mid) if source in ("vega", "open_matchday") and family == "events" else None
             self.references(batch, reviewed_match=review)
             self._unknown(family, batch)
             fingerprint = digest(batch)
@@ -2904,11 +2840,13 @@ class Store:
             # HTTP metadata and a withdrawal may change without any core diff.
             # Resolve raw provider keys with the same transaction cache as _row.
             if self._has_ml_observations and family == "lineups":
-                with self._observation_savepoint(family):
-                    ml_observations.capture_match_lineup_snapshot(
+                self._capture_observation(
+                    family,
+                    lambda: ml_observations.capture_match_lineup_snapshot(
                         self.conn, season_id=sid, match_id=mid, home_team_id=home, away_team_id=away,
                         batch=batch, resolve=self.resolve, received_at=receipt,
-                    )
+                    ),
+                )
             return changed
 
     def _note_missing(self, mid, family, reason):
@@ -2933,14 +2871,7 @@ class Store:
         if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", code):
             code = "INGESTION_ERROR"
         with self.conn.transaction():
-            if (
-                lease
-                and not self.conn.execute(
-                    "SELECT id FROM ops.fetch_jobs WHERE id=%s AND lease_token=%s AND state='leased' AND lease_until>clock_timestamp() AND family=%s AND entity_type='match' AND entity_id=%s FOR UPDATE",
-                    (*lease, family, mid),
-                ).fetchone()
-            ):
-                raise StoreError("LEASE_LOST")
+            self._check_match_lease(lease, family, mid)
             self.conn.execute(
                 "SELECT id FROM core.matches WHERE id=%s FOR UPDATE", (mid,)
             )
@@ -2963,7 +2894,8 @@ class Store:
                         """INSERT INTO ops.missing_match_data(match_id,family,reason,requests)
                            SELECT m.id,%s,'error',0 FROM core.matches m
                            LEFT JOIN core.match_coverage c ON c.season_id=m.season_id AND c.match_id=m.id
-                           WHERE m.id=%s AND m.status='finished' AND c.{} IS DISTINCT FROM 'ok' ON CONFLICT DO NOTHING"""
+                           WHERE m.id=%s AND m.status='finished' AND c.{} IS DISTINCT FROM 'ok'
+                           ON CONFLICT(match_id,family) DO UPDATE SET reason='error', next_request_at=NULL, last_request_at=now()"""
                     ).format(sql.Identifier(family)),
                     (family, mid),
                 )

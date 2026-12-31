@@ -12,7 +12,7 @@ import { clubLabel } from "../../../../dashboard/frontend/src/services/club-name
 import { seasonGrade } from "../../../../dashboard/frontend/src/services/grades.js";
 import { optional } from "../tools/players.mjs";
 import { byKickoff, fixtures } from "../tools/population.mjs";
-import { ToolRefusal } from "../tools/scope.mjs";
+import { seasonOf, ToolRefusal } from "../tools/scope.mjs";
 import { clean, recordOf, round } from "../tools/shape.mjs";
 
 /** A change of what a dossier holds: those already kept are written again instead of read. */
@@ -217,17 +217,22 @@ function wholePercents(shares) {
 }
 
 /** The figures of the match `id`: { content, told }. Refuses a match already begun, or one of which too little is known. */
-export async function factsOf(id, { read }) {
+export async function factsOf(id, { read, catalogue }) {
   const { data: m } = await read(`/api/matches/${id}`);
   if (m.status !== "not_started") throw new ToolRefusal("Un dossier se prépare avant le match, et celui-ci a commencé ou n'aura pas lieu : lire match pour en parler.");
   const teams = { home: m.home_team, away: m.away_team };
   const kickoff = m.time_utc ?? `${m.date}T12:00:00Z`;
+  // The match and standings use the native edition. Club reads need its sporting season.
+  // A single year can name a league starting that year or a tournament filed in the preceding season.
+  const known = catalogue && !/^\d{4}[/-]\d{4}$/.test(m.season) ? await catalogue(read) : {};
+  const competition = known.competitions?.find((c) => c.id === m.league.id);
+  const { label } = seasonOf(known, m.season, competition);
   const [forecast, preview, lineup, standings, seasons, absences, met] = await Promise.all([
     optional(read("/api/forecasts/match", { match: id })),
     optional(read(`/api/matches/${id}/preview`)),
     optional(read(`/api/matches/${id}/lineups/probable`)),
     optional(read("/api/standings", { competition: m.league.id })),
-    Promise.all(SIDES.map((side) => seasonOfClub(read, teams[side].id, m.season))),
+    Promise.all(SIDES.map((side) => seasonOfClub(read, teams[side].id, label))),
     Promise.all(SIDES.map((side) => optional(read(`/api/teams/${teams[side].id}/absences`)))),
     optional(fixtures(read, { teams: `${teams.home.id},${teams.away.id}`, status: "played", order: "desc" })),
   ]);

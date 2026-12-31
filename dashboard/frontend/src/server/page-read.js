@@ -77,7 +77,15 @@ export async function within(work, ms) {
 export function readBeside(
   fetchJson,
   path,
-  { waitMs, bareMs = waitMs, budgetMs, keptS: usual, revalidate, says },
+  {
+    waitMs,
+    bareMs = waitMs,
+    budgetMs,
+    keptS: usual,
+    revalidate,
+    says,
+    onHeaders,
+  },
 ) {
   let got, readAt, written;
   const read = fetchJson(path, {
@@ -85,6 +93,7 @@ export function readBeside(
     last: true,
     ...(revalidate && { revalidate }),
     ...(says && { says }),
+    ...(onHeaders && { onHeaders }),
     onKept: (at) => {
       readAt = at;
     },
@@ -237,6 +246,17 @@ export function pageReader({
   return read;
 }
 
+/** Count the upstream response age from the original fetch, also on cache hits. */
+export function responseTime(headers, at, now) {
+  const date = Date.parse(headers.get("date"));
+  const age = Number(headers.get("age")) * 1000;
+  return Math.min(
+    now,
+    Number.isFinite(date) ? date : at,
+    at - (Number.isFinite(age) && age > 0 ? age : 0),
+  );
+}
+
 /**
  * The same reader for one page made at `now`, and that page's own time: `now`, or when the oldest kept answer it was
  * given was read. The browser counts the age of what it was sent from there, and reads it again at once.
@@ -256,15 +276,7 @@ export function pageReads(fetchJson, now) {
         onHeaders: !onReadAt
           ? onHeaders
           : (headers, at = now) => {
-              const date = Date.parse(headers.get("date"));
-              const age = Number(headers.get("age")) * 1000;
-              onReadAt(
-                Math.min(
-                  now,
-                  Number.isFinite(date) ? date : at,
-                  at - (Number.isFinite(age) && age > 0 ? age : 0),
-                ),
-              );
+              onReadAt(responseTime(headers, at, now));
               onHeaders?.(headers, at);
             },
       });

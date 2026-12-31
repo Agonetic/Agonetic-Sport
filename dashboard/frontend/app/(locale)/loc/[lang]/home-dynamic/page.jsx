@@ -1,4 +1,3 @@
-import "../../../../../src/match-analysis.css";
 import Page from "../../../../../src/views/OverviewPage.jsx";
 import { cookies, headers } from "next/headers";
 import Providers from "../../../../providers.jsx";

@@ -94,13 +94,46 @@ export function anchorTicker(nav) {
       left = start(ticks[at - k]);
       break;
     }
-  nav.scrollLeft = left;
+  if (nav.scrollLeft !== left) nav.scrollLeft = left;
   nav.__vegaTickerLeft = nav.scrollLeft;
   return left;
 }
-// Run as the server's HTML is parsed. Inside a boundary React streams hidden, the strip has no width yet: it waits
-// for the reveal (a DOM move, seen by a mutation observer before the next frame is painted).
-const ANCHOR_SCRIPT = `(function(n,a){if(n.clientWidth)return a(n);var o=new MutationObserver(function(){if(n.clientWidth){o.disconnect();a(n)}});o.observe(document,{childList:true,subtree:true});setTimeout(function(){o.disconnect()},30000)})(document.currentScript.parentNode.previousElementSibling,${anchorTicker})`;
+// Self-contained like anchorTicker. The document may still be streaming
+// inside a hidden boundary. Wait until the strip has a measured width, after
+// layout but before paint, instead of forcing layout from the parser.
+function watchTicker(nav, anchor) {
+  function stop() {
+    observer.disconnect();
+    clearTimeout(timer);
+    nav.__vegaTickerPending = false;
+  }
+  function place() {
+    stop();
+    if (!nav.scrollLeft) anchor(nav);
+  }
+  function ready() {
+    return !nav.closest("[hidden]") && nav.clientWidth;
+  }
+  var observer, timer;
+  if (typeof ResizeObserver === "function") {
+    observer = new ResizeObserver(function (entries) {
+      if (entries[0].contentRect.width > 0) {
+        nav.__vegaTickerWidth = entries[0].contentRect.width;
+        place();
+      }
+    });
+  } else {
+    if (ready()) return anchor(nav);
+    observer = new MutationObserver(function () {
+      if (ready()) place();
+    });
+  }
+  nav.__vegaTickerPending = true;
+  timer = setTimeout(stop, 30_000);
+  if (typeof ResizeObserver === "function") observer.observe(nav);
+  else observer.observe(document, { childList: true, subtree: true });
+}
+const ANCHOR_SCRIPT = `(${watchTicker})(document.currentScript.parentNode.previousElementSibling,${anchorTicker})`;
 
 /**
  * The strip (doc "Accueil", « Le bandeau »; home-insights.js, scoreboardTicker). Results only: the week's scores,
@@ -136,24 +169,99 @@ export function HomeTicker({
       now,
     },
   );
-  // Client renders, and a new anchor: open on it, unless the visitor has moved the strip since it was last set.
+  // The initial HTML may have been positioned on a wider screen. Reuse
+  // its position until the anchor or width changes, unless the visitor moved it.
+  const previousAnchor = useRef(anchor);
   useLayoutEffect(() => {
     const nav = ref.current;
+    let changed = previousAnchor.current !== anchor;
+    previousAnchor.current = anchor;
     if (!nav || !anchor) return;
-    if (Math.abs(nav.scrollLeft - (nav.__vegaTickerLeft ?? 0)) > 1) return;
-    anchorTicker(nav);
+    // On a wider screen the browser clamps scrollLeft to the new end of
+    // the strip. Only a move away from that reachable position is a choice.
+    let moved = false;
+    const rememberScroll = () => {
+      if (nav.__vegaTickerPending || moved) return;
+      const end = nav.scrollWidth - nav.clientWidth;
+      const expected = Math.min(nav.__vegaTickerLeft ?? 0, end);
+      if (Math.abs(nav.scrollLeft - expected) > 1) moved = true;
+    };
+    const position = () => {
+      rememberScroll();
+      if (!nav.__vegaTickerPending && !moved) anchorTicker(nav);
+    };
+    if (typeof ResizeObserver === "undefined") {
+      position();
+      return;
+    }
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width;
+      if (!width || (!changed && width === nav.__vegaTickerWidth)) return;
+      changed = false;
+      nav.__vegaTickerWidth = width;
+      position();
+    });
+    nav.addEventListener("scroll", rememberScroll);
+    observer.observe(nav);
+    return () => {
+      nav.removeEventListener("scroll", rememberScroll);
+      observer.disconnect();
+    };
   }, [anchor]);
+  // A phone browser may fetch lazy images several screens down a horizontal
+  // strip. Unblock each distant pair together one card before it is shown.
+  const ids = days.flatMap(({ matches }) => matches.map((match) => match.id));
+  // Moving a match to another day remounts its card, even when the IDs stay
+  // in the same order. A scheduled match becoming a result also swaps nodes.
+  const order = days
+    .map(({ day, matches }) =>
+      [
+        day,
+        ...matches.map((m) => (m.tick ? "+" : m.national ? "*" : "-") + m.id),
+      ].join(),
+    )
+    .join("|");
+  useLayoutEffect(() => {
+    const nav = ref.current;
+    if (!nav) return;
+    const pending = nav.querySelectorAll("[data-later]:not([data-nearby])");
+    if (typeof IntersectionObserver === "undefined") {
+      pending.forEach((el) => {
+        el.dataset.nearby = "";
+      });
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const { target, isIntersecting } of entries) {
+          if (!isIntersecting) continue;
+          target.dataset.nearby = "";
+          observer.unobserve(target);
+        }
+      },
+      { root: nav, rootMargin: "0px 240px" },
+    );
+    nav.dataset.watch = "";
+    pending.forEach((el) => observer.observe(el));
+    return () => {
+      observer.disconnect();
+      delete nav.dataset.watch;
+    };
+  }, [order, anchor]);
   if (!days.length) return null;
   // The strip opens up to two matches before the anchor. Keep those crests in the HTML.
-  const ids = days.flatMap(({ matches }) => matches.map((match) => match.id));
   const start = Math.max(0, ids.indexOf(anchor) - 2);
-  const initial = new Set(ids.slice(start, start + 10));
+  const positions = new Map(ids.map((id, i) => [id, i]));
   // A phone's width holds one match before the anchor, the anchor and the next one's edge: the others' crests are off it.
   const shown = Math.max(0, ids.indexOf(anchor) - 1);
-  const imagesOf = (id) => ({
-    deferImages: !initial.has(id),
-    imagesLater: ![0, 1, 2].includes(ids.indexOf(id) - shown) && "phone",
-  });
+  const imagesOf = (id) => {
+    const i = positions.get(id);
+    return {
+      deferImages: i < start || i >= start + 10,
+      imagesLater:
+        i >= start + 8 ? "edge" : (i < shown || i > shown + 2) && "phone",
+    };
+  };
   const range = `${period ? weekPeriodLabel(period, lang) : t("home.tickerOfWeek")}${period?.current === false ? t("common.archivesSuffix") : ""}`;
   return (
     <>
@@ -326,53 +434,43 @@ function ComingTick({
           awayPct: odds.away,
         })
       : null,
-    liveAriaBase = live
-      ? `${compLabel} — ${home.name} – ${away.name}, ${
-          tickLive.tone === "live" && tickLive.clock !== t("common.live")
-            ? `${t("common.live")} ${tickLive.clock}`
-            : tickLive.clock
-        }`
-      : null,
-    topAriaLabel = live
-      ? oddsAriaLabel
-        ? `${liveAriaBase} — ${oddsAriaLabel}`
-        : liveAriaBase
-      : oddsAriaLabel ||
-        t("home.viewMatchAria", { home: home.name, away: away.name });
+    draw = odds ? `${t("filters.result.draw")} ${odds.draw} %` : "",
+    matchName = t("home.viewMatchAria", { home: home.name, away: away.name }),
+    liveLabel =
+      live && tickLive.tone === "live" && tickLive.clock !== t("common.live")
+        ? t("common.live")
+        : "",
+    purpose = [liveLabel, oddsAriaLabel || matchName]
+      .filter(Boolean)
+      .join(" · ");
   return (
     <div
       className="home-tick"
       data-tick={live ? "live" : "upcoming"}
+      data-later={imagesLater || undefined}
       data-live-tone={tickLive.tone || undefined}
       data-ticker-anchor={anchor ? "" : undefined}
     >
-      <Link
-        className="home-tick-top"
-        href={href}
-        prefetch={false}
-        aria-label={topAriaLabel}
-      >
-        <span>{compLabel}</span>
-        {odds && (
-          <small className="home-tick-draw">
-            {`${t("filters.result.draw")} ${odds.draw} %`}
-          </small>
-        )}
+      <Link className="home-tick-top" href={href} prefetch={false}>
+        <span>{compLabel}</span>{" "}
+        {odds && <small className="home-tick-draw">{draw}</small>}{" "}
         {/* The page is kept: opened later, the match has started or is over. */}
         {!tickLive.scores && !tickLive.isOver && (
           <>
-            {!live && (
+            {(!live || oddsAriaLabel) && (
               <LiveFirstPlace
                 className="home-tick-live"
                 id={fixture.id}
                 data-tone="live"
               >
                 <i className="home-tick-dot" aria-hidden="true" />
-                <span>{t("common.live")}</span>
+                <span>{t("common.live")}</span>{" "}
+                <span className="sr-only">{matchName}</span>
               </LiveFirstPlace>
             )}
             <LiveFirstPlace id={fixture.id} when="final provisional">
               {t("common.finished")}
+              <span className="sr-only"> {matchName}</span>
             </LiveFirstPlace>
           </>
         )}
@@ -385,7 +483,9 @@ function ComingTick({
           </span>
         ) : (
           <span>{tickLive.clock}</span>
-        )}
+        )}{" "}
+        {/* The early score hides the hour and this forecast together. */}
+        <span className="sr-only">{purpose}</span>
       </Link>
       {[home, away].map((team, i) => {
         const score = tickLive.scores ? tickLive.scores[i] : null,
@@ -411,7 +511,7 @@ function ComingTick({
             >
               <Media
                 defer={deferImages}
-                afterCode={imagesLater}
+                afterCode={imagesLater && "phone"}
                 name={team.name}
                 url={team.image_url}
                 className="crest home-crest-xs"
@@ -490,22 +590,27 @@ function ClubTick({ match: m, competitions, f, deferImages, imagesLater }) {
     ax = Number.isFinite(m.away.xg) ? m.away.xg : null,
     hasXg = hx != null && ax != null && hx + ax > 0,
     competition = competitions.get(leagueOf(m)),
+    label = shortCompetition(leagueOf(m), competition?.name || m.league),
     href = matchHref(f, m);
   return (
-    <div className="home-tick" data-tick="result">
+    <div
+      className="home-tick"
+      data-tick="result"
+      data-later={imagesLater || undefined}
+    >
       <Link
         className="home-tick-top"
         href={href}
         prefetch={false}
-        aria-label={t("home.viewMatchAria", {
-          home: m.home.name,
-          away: m.away.name,
-        })}
+        aria-label={`${label} ${t("common.finished")} · ${t(
+          "home.viewMatchAria",
+          {
+            home: m.home.name,
+            away: m.away.name,
+          },
+        )}`}
       >
-        <span>
-          {shortCompetition(leagueOf(m), competition?.name || m.league)}
-        </span>
-        <span>{t("common.finished")}</span>
+        <span>{label}</span> <span>{t("common.finished")}</span>
       </Link>
       {[m.home, m.away].map((team, i) => {
         const other = i ? m.home : m.away,
@@ -522,7 +627,7 @@ function ClubTick({ match: m, competitions, f, deferImages, imagesLater }) {
             >
               <Media
                 defer={deferImages}
-                afterCode={imagesLater}
+                afterCode={imagesLater && "phone"}
                 name={team.name}
                 url={team.imageUrl}
                 className="crest home-crest-xs"
@@ -617,7 +722,11 @@ function XgRace({ match, timeline, active, onActive, onPin, visible }) {
     );
     if (commit) {
       setHover(null);
-      if (near) onPin(near.id);
+      // Outside the plot the two margins act like Home and End. Inside it,
+      // keep resolving simultaneous shots by their height on the two curves.
+      const picked =
+        vx < P.l ? choices[0] : vx > W - P.r ? choices.at(-1) : near;
+      if (picked) onPin(picked.id);
       return;
     }
     setHover({ minute: near?.minute ?? Math.round(minute), shot: near });
@@ -1072,6 +1181,46 @@ function ShotReader({ chosen, match, onPlayer, onStep, onLog }) {
   );
 }
 
+/**
+ * A team's place in the match's competition (FAILURE_MODES § 68): the served rank when it is that competition's, else
+ * the competition's table for the match's season; never another competition's rank. Its own read, which does not draw
+ * the match again.
+ */
+function ClubPlace({ id, match, served, name }) {
+  const { lang } = useI18n(),
+    { leagueId, season } = match,
+    own = served && served.leagueId === leagueId,
+    url =
+      "/api/standings?" +
+      new URLSearchParams({
+        competition: leagueId || "",
+        ...(season && { season: String(season) }),
+      }),
+    needsTable = Boolean(leagueId) && !own,
+    { value, loading } = useResource(
+      "home-competition-table:" + url,
+      () => json(url),
+      needsTable,
+    ),
+    place = own
+      ? served.rank
+      : preferredOverallTables(value?.tables)
+          .map((table) => table.rows?.find((row) => row.id === id)?.position)
+          .find(Number.isFinite);
+  // The official table may be late or expired. Reserve the line only
+  // while this competition is loading, without showing a stale position.
+  if (place == null) {
+    return needsTable && loading ? (
+      <small aria-hidden="true">{"\u00a0"}</small>
+    ) : null;
+  }
+  return (
+    <small>
+      {ordinal(place, lang)} · {shortCompetition(leagueId, name)}
+    </small>
+  );
+}
+
 /** The match of the week told by its data: score, expected goals over time, shots and key figures. */
 export function MatchOfTheWeek({
   match,
@@ -1117,37 +1266,6 @@ export function MatchOfTheWeek({
     );
   // Each team in its crest's colour, as on the match page (FAILURE_MODES § 66).
   const teamColours = useCrestColours(h, a, { charts: false });
-  // Each team's place in the match's competition (FAILURE_MODES § 68): the served rank when it is that competition's,
-  // else the competition's table for the match's season; never another competition's rank.
-  const leagueId = match.leagueId;
-  const served = (t) => {
-    const rank = ranks.get(t.id);
-    return rank && rank.leagueId === leagueId ? rank : null;
-  };
-  const elsewhere = Boolean(leagueId) && (!served(h) || !served(a));
-  const standingsUrl =
-    "/api/standings?" +
-    new URLSearchParams({
-      competition: leagueId || "",
-      ...(match.season && { season: String(match.season) }),
-    });
-  const competitionTable = useResource(
-    "home-competition-table:" + standingsUrl,
-    () => json(standingsUrl),
-    elsewhere,
-  );
-  const rankOf = (t) => {
-    const own = served(t);
-    if (own) return own;
-    for (const table of preferredOverallTables(
-      competitionTable.value?.tables,
-    )) {
-      const row = table.rows?.find((item) => item.id === t.id);
-      if (row && Number.isFinite(row.position))
-        return { rank: row.position, form: [] };
-    }
-    return null;
-  };
   const [statsOpen, setStatsOpen] = useState(true);
   const halfTime = halfTimeScore(rows);
   const scorers = (side) =>
@@ -1174,36 +1292,34 @@ export function MatchOfTheWeek({
           </button>
         </React.Fragment>
       ));
-  const team = (club, side) => {
-    const rank = rankOf(club);
-    return (
-      <div className={`home-score-team is-${side}`}>
-        <Link
-          className={`home-match-side is-${side}`}
-          href={f.href("/clubs/", { id: club.id })}
-          prefetch={false}
-        >
-          {/* On a phone, the largest image of the home's first screen. Asked for first, it delayed the first paint. */}
-          <Media
-            name={club.name}
-            url={club.imageUrl}
-            className="crest home-crest-lg"
-            priority="low"
+  const team = (club, side) => (
+    <div className={`home-score-team is-${side}`}>
+      <Link
+        className={`home-match-side is-${side}`}
+        href={f.href("/clubs/", { id: club.id })}
+        prefetch={false}
+      >
+        {/* Reuse the large marks' two requests, including their colour sampling mode. */}
+        <Media
+          name={club.name}
+          url={club.imageUrl}
+          className="crest home-crest-lg"
+          sampleColours
+          priority="low"
+        />
+        <span>
+          <strong title={club.name}>{clubLabel(club.name)}</strong>
+          <ClubPlace
+            id={club.id}
+            match={match}
+            served={ranks.get(club.id)}
+            name={competition?.name || match.league}
           />
-          <span>
-            <strong title={club.name}>{clubLabel(club.name)}</strong>
-            {rank && (
-              <small>
-                {ordinal(rank.rank, lang)} ·{" "}
-                {shortCompetition(leagueId, competition?.name || match.league)}
-              </small>
-            )}
-          </span>
-        </Link>
-        <span className="home-goal-names">{scorers(side)}</span>
-      </div>
-    );
-  };
+        </span>
+      </Link>
+      <span className="home-goal-names">{scorers(side)}</span>
+    </div>
+  );
   const hasShots = timeline.events.length > 0;
   const text = verdict(match, t);
   return (
@@ -1217,7 +1333,10 @@ export function MatchOfTheWeek({
           {t("home.motwKicker")}
           {period?.current === false && t("common.archivesSuffix")}
         </Kicker>
-        <span className="home-meta" data-league={shortCompetition(leagueId)}>
+        <span
+          className="home-meta"
+          data-league={shortCompetition(match.leagueId)}
+        >
           <Media
             name={competition?.name || match.league}
             url={competition?.imageUrl}
@@ -1235,6 +1354,8 @@ export function MatchOfTheWeek({
               name={team.name}
               url={team.imageUrl}
               kind="club"
+              sampleColours
+              priority
               initials={false}
             />
           ))}
@@ -1247,7 +1368,7 @@ export function MatchOfTheWeek({
               prefetch={false}
               className="home-score-value"
               href={matchHref(f, match)}
-              aria-label={t("home.scoreAria", { home: h.score, away: a.score })}
+              aria-label={`${h.score} – ${a.score} · ${t("home.viewMatchAria", { home: h.name, away: a.name })}`}
             >
               {h.score}
               <i>–</i>

@@ -120,6 +120,24 @@ class Lineup(unittest.TestCase):
             self.assertEqual(str(caught.exception), code)
         self.assertFalse(self.calls)
 
+    def test_missing_shirt_or_conflicting_names_do_not_choose_a_player(self):
+        for name, shirt in (("P. Silva", None), ("Gaby Silva West", "5"), ("Gaby Silva", "5")):
+            with self.subTest(name=name), self.assertRaisesRegex(lineup.LineupGap, "unknown_player"):
+                roster = copy.deepcopy(ROSTER)
+                roster["h"][key("h", 11)] = ["Pedro Silva", None, "Striker"]
+                payload = self.broken(lambda p: p["home"]["starters"][4].update(name=name, shirt_number=shirt))
+                self.forecast(payload, dict(READY, roster=roster))
+        self.assertFalse(self.calls)
+
+    def test_both_keeper_slots_count(self):
+        payload = self.broken(lambda p: p["home"]["starters"][0].update(position_id=0))
+        self.forecast(payload)
+        self.assertEqual(self.calls[0]["h_starters"][0], [key("h", 0), "Goalkeeper"])
+        payload["home"]["starters"][1]["position_id"] = 11
+        with self.assertRaisesRegex(lineup.LineupGap, "goalkeeper"):
+            self.forecast(payload)
+        self.assertEqual(len(self.calls), 1)
+
     def test_identities(self):
         squad = {
             "a": ["Gabriel Magalhães", 6, "Defender"],
@@ -142,6 +160,8 @@ class Lineup(unittest.TestCase):
             ("Gabriel", None, None),
             ("Gabriel", "44", None),
             ("M. Odegaard", "8", "c"),
+            ("Martin Odegard", "8", "c"),
+            ("Peter Odegard", "8", None),
             ("Son Heung-Min", None, "d"),
             ("Silva", "3", "f"),
             ("B. Silva", None, "e"),

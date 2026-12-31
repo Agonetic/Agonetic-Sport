@@ -658,9 +658,8 @@ input[type="date"] {
   font-size: var(--pill-text, var(--text-sm));
   font-weight: 500;
   white-space: nowrap;
-  transition:
-    background-color 0.16s ease,
-    color 0.16s ease;
+  /* Text and fill invert together. Interpolating them erases the label midway. */
+  transition: none;
 }
 .segmented-control button:hover {
   background: var(--pill-quiet);

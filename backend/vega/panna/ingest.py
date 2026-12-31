@@ -2122,7 +2122,7 @@ def load_shot_events(
             if ev_id in shot_boundaries.catalog():
                 clock_sources[vmid, omid][ev_id] = otid, opid, situation, is_blk
             elif minute is not None and (((vtid is None or vpid is None) and 45 <= minute <= 57)
-                                        or (minute >= 90 and (vtid is None or vpid is None or situation == "penalty"))):
+                                        or (minute >= 90 and (vtid is None or vpid is None or is_goal or situation == "penalty"))):
                 clock_sources[vmid, omid][ev_id] = otid, opid
             row_tup = (
                 minute if minute is not None else -1, second, ev_id, vtid, None, minute, vpid, x, y, xg, xgot,
@@ -2197,7 +2197,9 @@ def load_shot_events(
                     # What settle_shots_by_order adds to these rows (PN-182), before they are compared with the base.
                     told = order_halves([(s[2], s[5], s[1]) for s in shots])
                 halves = kept.shots(vmid, incoming[vmid], takers=penalty_takers.get((vmid, omid)),
-                                    sources=clock_sources.get((vmid, omid)))
+                                    sources=clock_sources.get((vmid, omid)), whole_file=True)
+                if halves is None:
+                    continue
                 keys = Counter(s[2] for s in shots) if vmid in kept.reviewed else None
                 shots = sorted(((*s[:4], half, *s[5:]) for s, half in zip(shots, halves)), key=_sh_sort_key)
                 touched.add((vmid, sid))

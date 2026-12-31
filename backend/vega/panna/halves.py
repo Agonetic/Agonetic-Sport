@@ -209,7 +209,7 @@ def _kicks(rows: list[Row]) -> set[int]:
 
 def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None = None, last: int | None = None,
                  *, keys=None, raw=None, previous=None, game_goals=None, takers=None, guarded=None,
-                 clock_links=None, retained=None, replay=None, clubs=None) -> list[str | None]:
+                 clock_links=None, retained=None, clubs=None) -> list[str | None] | None:
     """The periods of all the shots of a match. `goals`: {(player, minute): half} of its goal events; `last`: their last minute."""
     clocks = raw.kick_clocks(rows, keys, takers, facts, previous=previous) if raw and keys else {}
     played = (raw.played_goal_clocks(rows, keys, takers, facts, game_goals, clock_links, previous=previous, clubs=clubs)
@@ -234,10 +234,7 @@ def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None 
         if not phases or not raw.agrees_on_decision(timed, keys, takers, played, clubs=clubs, stored=previous is not None):
             # Do not let a heuristic or partial publication move an existing
             # decision after the independent evidence has contradicted it.
-            if previous is not None:
-                return previous
-            if replay is not None:
-                return replay
+            return previous  # None tells a whole-file importer to keep the current publication.
     if phases is None and game_goals and not played:
         phases = confirmed_conversions(rows, facts, game_goals, keys, raw, by_clock=previous is not None,
                                        clocks=clocks, retained=retained)
@@ -804,25 +801,21 @@ class KeptHalves:
         return (tick is not None and row.second in (None, tick) and
                 any(self._stored_shot(mid, key, row._replace(second=v)) == "penalties" for v in (None, tick)))
 
-    def shots(self, mid, rows, *, takers=None, sources=None, guarded=None) -> list[str | None]:
-        """The halves of all the shots of a match rewritten whole: `rows` of (event id, Row)."""
+    def shots(self, mid, rows, *, takers=None, sources=None, guarded=None, whole_file=False) -> list[str | None] | None:
+        """Time the shots together. A contradicted whole file cannot replace the published list."""
         keys = Counter(key for key, _ in rows)
         raw = self.raw_shots.get(mid)
         extra = self.facts[mid].extra if mid in self.fixed_duration else (True if raw and raw.extra else None)
         taken, retained = [], set()
-        replay = clubs = None
+        clubs = None
         if raw and raw.kick_keys and raw.held_goal_keys():
             takers = dict(takers or {})
-            clubs, replay = [], []
-            for key, row in rows:
+            clubs = []
+            for key, _ in rows:
                 source = sources.get(key) if sources else None
                 clubs.append(source[0] if source else None)
                 if source and source[1]:
                     takers.setdefault(key, source[1])
-                prior = self._stored_shot(mid, key, row)
-                if prior is None and row.second is not None:
-                    prior = self._stored_shot(mid, key, row._replace(second=None))
-                replay.append(prior if keys[key] == 1 else None)
         for key, row in rows:
             source = sources.get(key) if sources else None
             phase = None
@@ -835,11 +828,24 @@ class KeptHalves:
                     retained.add(key)
                 phase = self._shot_period(mid, key, row, source)
             taken.append(row._replace(period=phase))
-        return settle_shots(taken, self.facts.get(mid, Facts()),
-                            self.goals.get(mid, {}), extra=extra, last=self.last.get(mid),
-                            keys=[key for key, _ in rows], raw=raw, game_goals=self.game_goals.get(mid),
-                            takers=takers, guarded=guarded, clock_links=self.clock_links, retained=retained,
-                            replay=replay, clubs=clubs)
+        phases = settle_shots(taken, self.facts.get(mid, Facts()),
+                              self.goals.get(mid, {}), extra=extra, last=self.last.get(mid),
+                              keys=[key for key, _ in rows], raw=raw, game_goals=self.game_goals.get(mid),
+                              takers=takers, guarded=guarded, clock_links=self.clock_links, retained=retained, clubs=clubs)
+        if phases is not None or whole_file:
+            return phases
+        # A partial identity repair only needs the prior phases of its
+        # own rows. A single missing second is not a contradictory tick.
+        prior = []
+        for key, row in rows:
+            known = self.known.get((mid, key), ())
+            phase = None
+            if keys[key] == 1 and len(known) == 1:
+                tick = known[0][5]
+                if row.second is None or tick in (None, row.second):
+                    phase = self._stored_shot(mid, key, row._replace(second=tick))
+            prior.append(phase)
+        return prior
 
 
 class Event(NamedTuple):

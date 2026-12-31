@@ -98,10 +98,39 @@ export function anchorTicker(nav) {
   nav.__vegaTickerLeft = nav.scrollLeft;
   return left;
 }
-// Run as the server's HTML is parsed. Inside a boundary React streams hidden, the strip has no width yet: it waits
-// for the reveal (a DOM move, seen by a mutation observer before the next frame is painted). `closest` comes first: a
-// width asked for while hidden lays the page out for nothing, at each piece of HTML received.
-const ANCHOR_SCRIPT = `(function(n,a){function w(){return !n.closest("[hidden]")&&n.clientWidth}if(w())return a(n);var o=new MutationObserver(function(){if(w()){o.disconnect();a(n)}});o.observe(document,{childList:true,subtree:true});setTimeout(function(){o.disconnect()},30000)})(document.currentScript.parentNode.previousElementSibling,${anchorTicker})`;
+// Self-contained like anchorTicker. The document may still be streaming
+// inside a hidden boundary. Wait until the strip has a measured width, after
+// layout but before paint, instead of forcing layout from the parser.
+function watchTicker(nav, anchor) {
+  function stop() {
+    observer.disconnect();
+    clearTimeout(timer);
+    nav.__vegaTickerPending = false;
+  }
+  function place() {
+    stop();
+    if (!nav.scrollLeft) anchor(nav);
+  }
+  function ready() {
+    return !nav.closest("[hidden]") && nav.clientWidth;
+  }
+  var observer, timer;
+  if (typeof ResizeObserver === "function") {
+    observer = new ResizeObserver(function (entries) {
+      if (entries[0].contentRect.width > 0) place();
+    });
+  } else {
+    if (ready()) return anchor(nav);
+    observer = new MutationObserver(function () {
+      if (ready()) place();
+    });
+  }
+  nav.__vegaTickerPending = true;
+  timer = setTimeout(stop, 30_000);
+  if (typeof ResizeObserver === "function") observer.observe(nav);
+  else observer.observe(document, { childList: true, subtree: true });
+}
+const ANCHOR_SCRIPT = `(${watchTicker})(document.currentScript.parentNode.previousElementSibling,${anchorTicker})`;
 
 /**
  * The strip (doc "Accueil", « Le bandeau »; home-insights.js, scoreboardTicker). Results only: the week's scores,
@@ -140,21 +169,64 @@ export function HomeTicker({
   // Client renders, and a new anchor: open on it, unless the visitor has moved the strip since it was last set.
   useLayoutEffect(() => {
     const nav = ref.current;
-    if (!nav || !anchor) return;
+    if (!nav || !anchor || nav.__vegaTickerPending) return;
     if (Math.abs(nav.scrollLeft - (nav.__vegaTickerLeft ?? 0)) > 1) return;
     anchorTicker(nav);
   }, [anchor]);
+  // A phone browser may fetch lazy images several screens down a horizontal
+  // strip. Unblock each distant pair together one card before it is shown.
+  const ids = days.flatMap(({ matches }) => matches.map((match) => match.id));
+  // Moving a match to another day remounts its card, even when the IDs stay
+  // in the same order. A scheduled match becoming a result also swaps nodes.
+  const order = days
+    .map(({ day, matches }) =>
+      [
+        day,
+        ...matches.map((m) => (m.tick ? "+" : m.national ? "*" : "-") + m.id),
+      ].join(),
+    )
+    .join("|");
+  useLayoutEffect(() => {
+    const nav = ref.current;
+    if (!nav) return;
+    const pending = nav.querySelectorAll("[data-later]:not([data-nearby])");
+    if (typeof IntersectionObserver === "undefined") {
+      pending.forEach((el) => {
+        el.dataset.nearby = "";
+      });
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const { target, isIntersecting } of entries) {
+          if (!isIntersecting) continue;
+          target.dataset.nearby = "";
+          observer.unobserve(target);
+        }
+      },
+      { root: nav, rootMargin: "0px 240px" },
+    );
+    nav.dataset.watch = "";
+    pending.forEach((el) => observer.observe(el));
+    return () => {
+      observer.disconnect();
+      delete nav.dataset.watch;
+    };
+  }, [order, anchor]);
   if (!days.length) return null;
   // The strip opens up to two matches before the anchor. Keep those crests in the HTML.
-  const ids = days.flatMap(({ matches }) => matches.map((match) => match.id));
   const start = Math.max(0, ids.indexOf(anchor) - 2);
-  const initial = new Set(ids.slice(start, start + 10));
+  const positions = new Map(ids.map((id, i) => [id, i]));
   // A phone's width holds one match before the anchor, the anchor and the next one's edge: the others' crests are off it.
   const shown = Math.max(0, ids.indexOf(anchor) - 1);
-  const imagesOf = (id) => ({
-    deferImages: !initial.has(id),
-    imagesLater: ![0, 1, 2].includes(ids.indexOf(id) - shown) && "phone",
-  });
+  const imagesOf = (id) => {
+    const i = positions.get(id);
+    return {
+      deferImages: i < start || i >= start + 10,
+      imagesLater:
+        i >= start + 8 ? "edge" : (i < shown || i > shown + 2) && "phone",
+    };
+  };
   const range = `${period ? weekPeriodLabel(period, lang) : t("home.tickerOfWeek")}${period?.current === false ? t("common.archivesSuffix") : ""}`;
   return (
     <>
@@ -327,23 +399,21 @@ function ComingTick({
           awayPct: odds.away,
         })
       : null,
-    liveAriaBase = live
-      ? `${compLabel} — ${home.name} – ${away.name}, ${
-          tickLive.tone === "live" && tickLive.clock !== t("common.live")
-            ? `${t("common.live")} ${tickLive.clock}`
-            : tickLive.clock
-        }`
-      : null,
-    topAriaLabel = live
-      ? oddsAriaLabel
-        ? `${liveAriaBase} — ${oddsAriaLabel}`
-        : liveAriaBase
-      : oddsAriaLabel ||
-        t("home.viewMatchAria", { home: home.name, away: away.name });
+    draw = odds ? `${t("filters.result.draw")} ${odds.draw} %` : "",
+    // Voice commands must match the text of the link, in display order.
+    visible = [compLabel, draw, tickLive.clock].filter(Boolean).join(" "),
+    liveLabel =
+      live && tickLive.tone === "live" && tickLive.clock !== t("common.live")
+        ? t("common.live")
+        : "",
+    purpose =
+      oddsAriaLabel ||
+      t("home.viewMatchAria", { home: home.name, away: away.name });
   return (
     <div
       className="home-tick"
       data-tick={live ? "live" : "upcoming"}
+      data-later={imagesLater || undefined}
       data-live-tone={tickLive.tone || undefined}
       data-ticker-anchor={anchor ? "" : undefined}
     >
@@ -351,14 +421,10 @@ function ComingTick({
         className="home-tick-top"
         href={href}
         prefetch={false}
-        aria-label={topAriaLabel}
+        aria-label={[visible, liveLabel, purpose].filter(Boolean).join(" · ")}
       >
-        <span>{compLabel}</span>
-        {odds && (
-          <small className="home-tick-draw">
-            {`${t("filters.result.draw")} ${odds.draw} %`}
-          </small>
-        )}
+        <span>{compLabel}</span>{" "}
+        {odds && <small className="home-tick-draw">{draw}</small>}{" "}
         {/* The page is kept: opened later, the match has started or is over. */}
         {!tickLive.scores && !tickLive.isOver && (
           <>
@@ -412,7 +478,7 @@ function ComingTick({
             >
               <Media
                 defer={deferImages}
-                afterCode={imagesLater}
+                afterCode={imagesLater && "phone"}
                 name={team.name}
                 url={team.image_url}
                 className="crest home-crest-xs"
@@ -491,22 +557,27 @@ function ClubTick({ match: m, competitions, f, deferImages, imagesLater }) {
     ax = Number.isFinite(m.away.xg) ? m.away.xg : null,
     hasXg = hx != null && ax != null && hx + ax > 0,
     competition = competitions.get(leagueOf(m)),
+    label = shortCompetition(leagueOf(m), competition?.name || m.league),
     href = matchHref(f, m);
   return (
-    <div className="home-tick" data-tick="result">
+    <div
+      className="home-tick"
+      data-tick="result"
+      data-later={imagesLater || undefined}
+    >
       <Link
         className="home-tick-top"
         href={href}
         prefetch={false}
-        aria-label={t("home.viewMatchAria", {
-          home: m.home.name,
-          away: m.away.name,
-        })}
+        aria-label={`${label} ${t("common.finished")} · ${t(
+          "home.viewMatchAria",
+          {
+            home: m.home.name,
+            away: m.away.name,
+          },
+        )}`}
       >
-        <span>
-          {shortCompetition(leagueOf(m), competition?.name || m.league)}
-        </span>
-        <span>{t("common.finished")}</span>
+        <span>{label}</span> <span>{t("common.finished")}</span>
       </Link>
       {[m.home, m.away].map((team, i) => {
         const other = i ? m.home : m.away,
@@ -523,7 +594,7 @@ function ClubTick({ match: m, competitions, f, deferImages, imagesLater }) {
             >
               <Media
                 defer={deferImages}
-                afterCode={imagesLater}
+                afterCode={imagesLater && "phone"}
                 name={team.name}
                 url={team.imageUrl}
                 className="crest home-crest-xs"
@@ -618,7 +689,11 @@ function XgRace({ match, timeline, active, onActive, onPin, visible }) {
     );
     if (commit) {
       setHover(null);
-      if (near) onPin(near.id);
+      // Outside the plot the two margins act like Home and End. Inside it,
+      // keep resolving simultaneous shots by their height on the two curves.
+      const picked =
+        vx < P.l ? choices[0] : vx > W - P.r ? choices.at(-1) : near;
+      if (picked) onPin(picked.id);
       return;
     }
     setHover({ minute: near?.minute ?? Math.round(minute), shot: near });
@@ -1252,7 +1327,7 @@ export function MatchOfTheWeek({
               prefetch={false}
               className="home-score-value"
               href={matchHref(f, match)}
-              aria-label={t("home.scoreAria", { home: h.score, away: a.score })}
+              aria-label={`${h.score} – ${a.score} · ${t("home.viewMatchAria", { home: h.name, away: a.name })}`}
             >
               {h.score}
               <i>–</i>

@@ -736,9 +736,17 @@ a.home-tick-team:hover span:not(.crest),
   margin: 0;
   color: var(--ink-strong);
 }
+/* The last two pairs in the initial HTML are outside a laptop's viewport.
+   Keep the full strip available without scripting. */
+@media (max-width: 1440px) and (scripting: enabled) {
+  .home-ticker [data-later="edge"]:not([data-nearby]) .home-tick-club img {
+    display: none;
+  }
+}
 /* The match already linked in the document keeps its crest before hydration.
    On a phone the row shares one visibility observer, even for later matches. */
 @media (max-width: 480px) and (scripting: enabled) {
+  .home-ticker[data-watch] [data-later]:not([data-nearby]) .home-tick-club img,
   .home-potw-form:not([data-nearby]) .home-potw-bar time img {
     display: none;
   }

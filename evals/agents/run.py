@@ -135,10 +135,13 @@ def drive(root, repo, case, model, effort, env):
     cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", model, "--effort", effort, "--setting-sources", "project", "--no-session-persistence",
            "--permission-mode", "acceptEdits", "--settings", str(root / "settings.json"), "--strict-mcp-config", "--mcp-config", str(root / "mcp.json"), "--allowedTools", ",".join(TOOLS + ["mcp__vega"])]
     if (root / "system.md").read_text().strip(): cmd += ["--append-system-prompt-file", str(root / "system.md")]
-    p = subprocess.Popen(cmd, cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(root / "stderr.txt", "w"), text=True, bufsize=1, start_new_session=True)
+    with (root / "stderr.txt").open("w") as err:
+        p = subprocess.Popen(cmd, cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=err, text=True, bufsize=1, start_new_session=True)
     q, events, t0 = queue.Queue(), [], time.time(); threading.Thread(target=lambda: ([q.put(l) for l in p.stdout], q.put(None)), daemon=True).start()
     turns, status, limit = list(case["turns"]), "ok", case.get("timeout", 900)
     def say(x): p.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": x}]}}, ensure_ascii=False) + "\n"); p.stdin.flush()
+    answered = 0
     say(turns.pop(0)); idle = None
     log = open(root / "events.jsonl", "w")
     while True:
@@ -146,7 +149,9 @@ def drive(root, repo, case, model, effort, env):
         if idle and time.time() > idle: break
         try: l = q.get(timeout=1)
         except queue.Empty: continue
-        if l is None: status = status if events and any(e.get("type") == "result" for e in events) else "crash"; break
+        if l is None:
+            if answered < len(case["turns"]): status = "crash"
+            break
         l = SECRET.sub("<redacted>", l)
         try: e = json.loads(l)
         except ValueError: continue
@@ -156,15 +161,24 @@ def drive(root, repo, case, model, effort, env):
         if status == "offline": break
         if e.get("type") == "result":
             if e.get("is_error") or LIMIT.search(str(e.get("result"))[:200]): status = "limit" if LIMIT.search(str(e.get("result"))) else "error"; break
-            if turns: say(turns.pop(0)); idle = None
+            answered += 1
+            if turns:
+                try: say(turns.pop(0))
+                except BrokenPipeError:
+                    status = "crash"
+                    break
+                idle = None
             else: idle = time.time() + case.get("linger", 1)   # linger: stay open so that a background task can wake the agent
         elif e.get("type") in ("assistant", "user"): idle = None
+    log.close()
     try: p.stdin.close()
     except Exception: pass
     try: p.wait(5)
     except subprocess.TimeoutExpired: pass
     try: os.killpg(p.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError): pass
+    p.wait()
+    p.stdout.close()
     return events, status, round(time.time() - t0)
 
 def connected():
@@ -176,7 +190,7 @@ def wait_online(pause=0):
     t = time.time(); STOP.wait(pause)
     while not connected() and not STOP.is_set() and time.time() - t < 43200: STOP.wait(30)
 
-def offline(events, status, seconds):
+def offline(events, status, seconds, *, turns=1):
     """Did the connection to Claude spoil this run? It then says nothing about the agent: not graded, and run again next time."""
     if status == "offline": return True
     if status == "error": return any(e.get("type") == "result" and "API Error" in str(e.get("result")) for e in events)
@@ -184,16 +198,30 @@ def offline(events, status, seconds):
     open_, last, silence, idle = set(), 0, 0, False   # silence: the longest wait for the model, without the time a tool runs or the agent rests between two turns
     for e in events + [{"_t": seconds}]:
         if not open_ and not idle: silence = max(silence, e["_t"] - last)
-        last, idle = e["_t"], e.get("type") == "result"; c = e["message"].get("content") if isinstance(e.get("message"), dict) else None
+        last = e["_t"]
+        if e.get("type") == "result":
+            turns -= 1
+            idle = turns <= 0
+        elif e.get("type") in ("assistant", "user"):
+            idle = False
+        c = e["message"].get("content") if isinstance(e.get("message"), dict) else None
         for x in c if isinstance(c, list) else []:
             if x.get("type") == "tool_use": open_.add(x["id"])
             elif x.get("type") == "tool_result": open_.discard(x.get("tool_use_id"))
     return silence > 120 or any(e.get("subtype") == "api_retry" for e in events)
 
+def simulation_shell(cid):
+    shell = os.environ.get("EVAL_SHELL") or shutil.which("zsh") or "bash"
+    if cid.startswith("zsh-") and Path(shell).name != "zsh":
+        raise RuntimeError(f"{cid} needs zsh to reproduce shell diagnostics")
+    return shell
+
+
 def simulate(cid, env, sim):
     """Replay scripted steps instead of Claude, to test a case's checks without spending tokens (see README)."""
+    shell = simulation_shell(cid)
     cd = HERE / "cases" / cid; case = json.loads((cd / "case.json").read_text()); root = Path(tempfile.mkdtemp(prefix="sim-")).resolve() / "r"; root.mkdir(); steps = json.loads((cd / sim).read_text())
-    repo, e = prepare(root, cd, case, env); shell = os.environ.get("EVAL_SHELL") or shutil.which("zsh") or "bash"; ev, n, t0 = [], 0, time.time()
+    repo, e = prepare(root, cd, case, env); ev, n, t0 = [], 0, time.time()
     e = {**clean_env(), "EVAL_ROOT": str(root)}
     def add(x): ev.append({**x, "_t": round(time.time() - t0, 1)})
     for s in [s for s in steps if "judge" not in s]:
@@ -226,8 +254,10 @@ def one(env, cid, trial, a, again=0):
     if STOP.is_set(): return {"env": env, "case": cid, "trial": trial, "status": "skipped"}
     shutil.rmtree(root, ignore_errors=True); root.mkdir(parents=True); r = {"env": env, "case": cid, "trial": trial, "group": case.get("group", ""), "split": case.get("split", "dev")}
     try:
-        repo, e = prepare(root, cd, case, env); ev, r["status"], r["seconds"] = drive(root, repo, case, case.get("model", a.model), a.effort, e)
-        if offline(ev, r["status"], r["seconds"]):
+        r.update(model=case.get("model", a.model), effort=a.effort)
+        repo, e = prepare(root, cd, case, env)
+        ev, r["status"], r["seconds"] = drive(root, repo, case, r["model"], r["effort"], e)
+        if offline(ev, r["status"], r["seconds"], turns=len(case["turns"])):
             r["status"] = "offline"; (root / "result.json").write_text(json.dumps(r, indent=1))
             if again < 3 and not STOP.is_set(): print(f"      {env} {cid} #{trial}: connection lost, again in {(again + 1) * 2} min or when it is back", flush=True); wait_online((again + 1) * 120); return one(env, cid, trial, a, again + 1)
         if r["status"] == "limit": STOP.set()
@@ -240,8 +270,27 @@ def one(env, cid, trial, a, again=0):
 def grade(root, cd, case, events):
     s = importlib.util.spec_from_file_location("check_" + cd.name.replace("-", "_"), cd / "check.py"); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
     c = m.check(Run(root, case, events))   # {"name": (ok, detail), ...}; names starting with "seen:" describe the original failure, ok=False means it came back
+    if len(case.get("turns", ())) > sum(e.get("type") == "result" for e in events):
+        c["All requested turns answered"] = (False, "Conversation ended before the last answer")
     out = {k: [bool(v[0]), str(v[1])[:400]] for k, v in c.items()}
     return {"passed": all(v[0] for v in out.values()), "same_failure": any(k.startswith("seen:") and not v[0] for k, v in out.items()), "checks": out}
+
+def trial_description(rows):
+    counts = {}
+    for row in rows:
+        counts.setdefault((row["env"], row["case"]), set()).add(row["trial"])
+    if not counts:
+        return "No trials."
+    sizes = {len(trials) for trials in counts.values()}
+    n = min(sizes) if len(sizes) == 1 else f"{min(sizes)}–{max(sizes)}"
+    details = []
+    for field in ("model", "effort"):
+        values = {row.get(field) for row in rows}
+        if None not in values:
+            details.append(f"{field} {', '.join(sorted(values))}")
+    details.append(f"{n} trial{'s' if n != 1 else ''} per case and environment")
+    return ", ".join(details) + "."
+
 
 def summary(rs):
     keys = sorted({(r["env"], r["case"]) for r in rs}); envs = sorted({k[0] for k in keys}); L = ["| case | " + " | ".join(envs) + " |", "|---|" + "---|" * len(envs)]
@@ -280,5 +329,5 @@ def main():
             for f in cf.as_completed([ex.submit(one, *j, a) for j in jobs]):
                 r = f.result(); rs.append(r); print(f"[{len(rs)}/{len(jobs)}] {r['env']} {r['case']} #{r['trial']}: {r['status']} {'PASS' if r.get('passed') else 'FAIL' if 'passed' in r else ''} {r.get('seconds','')}s", *( [k + ': ' + v[1][:160] for k, v in r.get('checks', {}).items() if not v[0]] or [r.get('error', '')[-300:]]), sep=" | ", flush=True)
     rs.sort(key=lambda r: (r["env"], r["case"], r["trial"])); (HERE / "results").mkdir(exist_ok=True); s = summary(rs); print("\n" + s)
-    if not a.preflight: (HERE / "results" / f"{a.name}.json").write_text(json.dumps(rs, indent=1, ensure_ascii=False)); (HERE / "results" / f"{a.name}.md").write_text(f"# {a.name}\n\nModel {a.model}, effort {a.effort}, {a.trials} trials.\n\n{s}\n")
+    if not a.preflight: (HERE / "results" / f"{a.name}.json").write_text(json.dumps(rs, indent=1, ensure_ascii=False)); (HERE / "results" / f"{a.name}.md").write_text(f"# {a.name}\n\n{trial_description(rs)}\n\n{s}\n")
 if __name__ == "__main__": main()

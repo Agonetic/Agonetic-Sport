@@ -289,6 +289,14 @@ export async function composeSummary(read, params, label) {
   return { snapshot, data };
 }
 
+function validSummary(label, data, meta) {
+  return data?.season === label && data.generation === meta.generation &&
+    Array.isArray(data.leagues) && Array.isArray(data.uefa) && Array.isArray(data.women) &&
+    data.levels !== null && typeof data.levels === "object" && !Array.isArray(data.levels) &&
+    Array.isArray(data.clubs) && data.clubs.every((club) =>
+      Number.isInteger(club?.domestic?.played) && Array.isArray(club.european?.matchIds));
+}
+
 export function createEuropeRoute(read, { clock = Date.now } = {}) {
   return async (req, path, params) => {
     if (path !== "/api/clubs/europe" && path !== "/api/clubs/europe/matches" && path !== "/api/clubs/europe/summary") return null;
@@ -318,7 +326,9 @@ export function createEuropeRoute(read, { clock = Date.now } = {}) {
     if (summaryRead) {
       // The summary kept ready serves while its version is the current one, the rule of every 304 of this route; replaced since
       // the version was read, or unreadable, it leaves the live read.
-      const held = gate && summary.kept?.version === gate.version ? await keptAnswer(read, summaryKey(label), "summary") : null;
+      const held = gate && summary.kept?.version === gate.version
+        ? await keptAnswer(read, summaryKey(label), "summary", (data, meta) => validSummary(label, data, meta))
+        : null;
       const kept = held && held.version === gate.version ? held : null;
       const { snapshot, data } = kept ?? (await composeSummary(read, params, label));
       const response = readResponse(req, params, snapshot, data, {

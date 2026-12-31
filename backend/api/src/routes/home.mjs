@@ -1113,11 +1113,13 @@ export async function composeHome(read, filters, params, now, editions) {
 
 /** The answer kept under a key (a home's, or europe.mjs's summary): its version and what its live read gave. Null without one, and
  * when it cannot be read: a kept answer saves a live read, it never costs an answer. */
-export async function keptAnswer(read, key, name = "home") {
+export async function keptAnswer(read, key, name = "home", valid = (data) => Array.isArray(data?.results)) {
   try {
     const [row] = await read("SELECT h.version,h.body FROM api.home_snapshots h WHERE h.scope_key=$1 AND h.form=$2", [key, REPRESENTATION]);
     if (!row) return null;
     const { meta, data } = JSON.parse(row.body);
+    // A valid JSON document can still be an incomplete answer. Let the usual live read replace it.
+    if (typeof meta?.generation !== "string" || !/^\d+$/.test(meta.generation) || !valid(data, meta)) return null;
     return { version: row.version, snapshot: meta, data };
   } catch (error) {
     console.error(`kept ${name} unreadable`, error.code || error.name);

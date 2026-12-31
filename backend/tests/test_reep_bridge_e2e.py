@@ -1100,6 +1100,46 @@ class ReepBridgeE2ETest(unittest.TestCase):
             "team_official_json": [None] * 5,
         })
         country_cache = {r[0] for r in self.db.execute("SELECT code FROM core.countries")}
+        # Neither an opponent without a teammate nor a second copy disputing
+        # the shirt can turn an unconfirmed bridge into a verified link.
+        for target, team, shirts in (
+            ("optapaspas00000000000002", "optatbetis00000000000002", [10]),
+            ("optapaspas00000000000002", "optatcelta00000000000001", [10, 13]),
+            ("optapshcf000000000000005", "optatcelta00000000000001", [7, 99]),
+        ):
+            with self.subTest(target=target, shirts=shirts), self.db.transaction(force_rollback=True):
+                n = len(shirts)
+                conflict = _write_parquet(self.tmp, "disputed.parquet", {
+                    "match_id": ["optamshared0000000000001"] * n, "team_id": [team] * n,
+                    "player_id": [target] * n, "player_name": [bio_map[target]["player_name"]] * n,
+                    "shirt_number": shirts, "is_starter": [True] * n,
+                })
+                load_lineups(self.db, conflict, bio_map, country_cache.copy(), reep_index=idx)
+                self.assertIsNotNone(self.db.execute(
+                    """SELECT 1 FROM ops.identity_review WHERE entity_type='player' AND provider='opta'
+                         AND provider_key=%s AND reason='REEP_SHIRT_CONFLICT'""", (target,)
+                ).fetchone())
+                self.assertIsNone(self.db.execute("SELECT 1 FROM core.opta_lineup_details WHERE match_id=%s", (m_shared,)).fetchone())
+        # If the target is merged or put on hold just before publication,
+        # the ordinary matcher cannot retry a refused bridge as a fresh key.
+        claim = reep.claim_reep_link
+        key = "optapaspas00000000000002"
+
+        def claim_after_change(conn, **proposal):
+            if proposal["target_key"] == key:
+                conn.execute(change, params)
+            return claim(conn, **proposal)
+
+        for change, params in (
+            ("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason,status)
+                VALUES ('player','opta',%s,'Iago Aspas',%s,'REEP_ANCHOR_DISAGREEMENT','pending')""", (key,[p_patha])),
+            ("UPDATE core.players SET merged_into=%s WHERE id=%s", (p_pathb,p_patha)),
+        ):
+            with self.subTest(change=change), self.db.transaction(force_rollback=True):
+                with patch.object(reep, "claim_reep_link", claim_after_change):
+                    load_lineups(self.db, lineups_path, bio_map, country_cache.copy(), reep_index=idx)
+                self.assertIsNone(self.db.execute("SELECT 1 FROM core.provider_ids WHERE provider_key=%s", (key,)).fetchone())
+                self.assertIsNone(self.db.execute("SELECT 1 FROM core.opta_lineup_details WHERE player_id=%s", (p_patha,)).fetchone())
         load_lineups(self.db, lineups_path, bio_map, country_cache, reep_index=idx)
 
         # 1) Inverted Hugo Alvarez trap: NOT linked to p_hugo AND NOT auto-created as a duplicate!

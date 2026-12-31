@@ -960,55 +960,38 @@ def _reconcile_players_two_pass(
     scan_cols = [c for c in ("match_id", "team_id", "player_id", "player_name", "shirt_number") if c in avail]
     if native and "minutes_played" in avail:
         scan_cols.append("minutes_played")
-    unlinked_obs: dict[str, list[dict]] = defaultdict(list)
+    # One observation per player and game. A later copy can dispute a vote,
+    # never add another one. A player's last game matters as much as the first.
+    observations: dict[str, dict[int, dict]] = defaultdict(dict)
     unlinked_fallback: dict[str, dict] = {}
-    reep_verify_obs: dict[str, list[dict]] = defaultdict(list)
-    reep_verify_seen: set[tuple[str, int, int]] = set()
     linked_seen: set[str] = set()
 
     for batch in pf.iter_batches(batch_size=BATCH_SIZE, columns=scan_cols):
         batch = _only_matches(batch, match_map.__contains__)
         cols = batch.to_pydict()
-        n = batch.num_rows
         has_name = "player_name" in cols
         has_shirt = "shirt_number" in cols
         has_team = "team_id" in cols
-        for i in range(n):
+        for i in range(batch.num_rows):
             omid = safe_str(cols["match_id"][i])
+            vmid = match_map[omid][0]
             opid = safe_str(cols["player_id"][i]) if "player_id" in cols else None
-            if native and protected_lineups is not None and match_map[omid][0] in pitch_mids:
-                # Provenance belongs to the whole fixture. Record missing
-                # keys across ALL batches before writing even its first row.
-                tid = team_map.get(safe_str(cols["team_id"][i]) or "") if has_team else None
-                if not tid or opid not in already_linked:
-                    protected_lineups[match_map[omid][0]].add(opid if tid else None)
+            vtid = team_map.get(safe_str(cols["team_id"][i]) or "") if has_team else None
+            if native and protected_lineups is not None and vmid in pitch_mids:
+                # A prelinked player can be held by the comparison below.
+                # A teammate must not then take over the entire fixture.
+                protected_lineups[vmid].add(opid if vtid else None)
             if not opid or opid in quarantined_opids:
                 continue
-            if opid in already_linked:
+            linked = opid in already_linked
+            if linked:
                 if unlinked_only:
                     continue
-                if opid in reep_unverified_opids:
-                    vtid = team_map.get(safe_str(cols["team_id"][i]) or "") if has_team else None
-                    vmid, _sid = match_map[omid]
-                    if vtid and (vmid, already_linked[opid]) in reep_unverified_pitch_mp:
-                        if (opid, vmid, vtid) not in reep_verify_seen:
-                            reep_verify_seen.add((opid, vmid, vtid))
-                            reep_verify_obs[opid].append({
-                                "vega_match_id": vmid,
-                                "vega_team_id": vtid,
-                                "player_id": opid,
-                                "player_name": safe_str(cols["player_name"][i]) if has_name else None,
-                                "shirt_number": safe_smallint(cols["shirt_number"][i]) if has_shirt else None,
-                            })
-                    else:
-                        linked_seen.add(opid)
-                else:
+                if not vtid or (vmid not in pitch_mids and (vmid, already_linked[opid]) not in reep_unverified_pitch_mp):
                     linked_seen.add(opid)
-                continue
-            vtid = team_map.get(safe_str(cols["team_id"][i]) or "") if has_team else None
+                    continue
             if not vtid:
                 continue
-            vmid, _sid = match_map[omid]
             obs = {
                 "vega_match_id": vmid,
                 "vega_team_id": vtid,
@@ -1019,33 +1002,21 @@ def _reconcile_players_two_pass(
             if native:
                 minutes = safe_smallint(cols["minutes_played"][i]) if "minutes_played" in cols else None
                 obs["played"] = minutes > 0 if minutes is not None and minutes >= 0 else None
-            if vmid in pitch_mids or (reep_index is not None and vmid in reep_verify_pitch_mids):
-                bucket = unlinked_obs[opid]
-                if native:
-                    prior = next((r for r in bucket if r["vega_match_id"] == vmid), None)
-                    if prior is not None:
-                        if any(prior[k] != obs[k] for k in ("vega_team_id", "player_name", "shirt_number", "played")):
-                            prior["conflicting_copy"] = True
-                        continue
-                if len(bucket) < 25:
-                    bucket.append(obs)
+            if linked or vmid in reep_verify_pitch_mids:
+                prior = observations[opid].setdefault(vmid, obs)
+                if prior != obs:
+                    prior["conflicting_copy"] = True
             elif opid not in unlinked_fallback:
                 unlinked_fallback[opid] = obs
 
-    unlinked_and_verify_obs: list[dict] = []
-    for opid, rows in unlinked_obs.items():
-        unlinked_and_verify_obs.extend(rows)
-    for opid, obs in unlinked_fallback.items():
-        if opid not in unlinked_obs:
-            unlinked_and_verify_obs.append(obs)
-    for opid, rows in reep_verify_obs.items():
-        unlinked_and_verify_obs.extend(rows)
+    unlinked_and_verify_obs = [row for games in observations.values() for row in games.values()]
+    unlinked_and_verify_obs.extend(obs for opid, obs in unlinked_fallback.items() if opid not in observations)
 
     linked_bio_rows: list[dict] = []
     from .native_identity import native_holds
     if bio_map and native_holds(conn, "player") is None:
         for opid in sorted(linked_seen):
-            if opid in bio_map and opid not in reep_verify_obs:
+            if opid in bio_map and opid not in observations:
                 b = bio_map[opid]
                 linked_bio_rows.append(b if "player_id" in b else {"player_id": opid, **b})
 

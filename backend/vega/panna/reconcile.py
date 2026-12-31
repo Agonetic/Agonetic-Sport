@@ -3947,6 +3947,29 @@ def _enrich_player_bio(
             locked_rows[vega_pid] = updated
 
 
+def _conflicting_appearances(rows):
+    by_game = {}
+    for row in rows:
+        mid = row.get("vega_match_id")
+        if not mid:
+            continue
+        signature = (row.get("vega_team_id"), row.get("player_name"), row.get("shirt_number"), row.get("played"))
+        if row.get("conflicting_copy") or by_game.setdefault(mid, signature) != signature:
+            return True
+    return False
+
+
+def _opposing_appearance(rows, player, teams_by_match):
+    # An opposing lineup is evidence even when no teammate of the proposed
+    # player was observed on the side reported in the file.
+    for row in rows:
+        team = row.get("vega_team_id")
+        sides = teams_by_match.get(row.get("vega_match_id"), {}).get(player, ())
+        if team and sides and sides != {team}:
+            return True
+    return False
+
+
 def reconcile_players_for_appearances(
     conn,
     appearances: list[dict],
@@ -4044,6 +4067,10 @@ def reconcile_players_for_appearances(
         else:
             linked_apps_by_opid[opid].append(app)
 
+    conflicting_copies = {
+        key for group in (by_opta_pid, linked_apps_by_opid)
+        for key, rows in group.items() if _conflicting_appearances(rows)
+    }
     reep_unverified_opids = load_unverified_reep_opta_players(conn)
     reep_unverified_skip_enrich: set[str] = set()
     native_contradictions = []
@@ -4104,14 +4131,14 @@ def reconcile_players_for_appearances(
                 same_team = 0
                 same_team_shirt_checked = 0
                 opp_team = 0
-                sample_detail = ""
+                sample_detail = "conflicting copies" if opid in conflicting_copies else ""
                 for a in rows:
                     mid, tid, sh = a.get("vega_match_id"), a.get("vega_team_id"), a.get("shirt_number")
                     if not mid or not tid:
                         continue
                     pteams = pitch_teams_by_mp.get((mid, vpid))
                     if pteams:
-                        if tid in pteams:
+                        if pteams == {tid}:
                             same_team += 1
                             psh = pitch_shirt_by_mtp.get((mid, tid, vpid))
                             if psh is None or psh <= 0:
@@ -4129,14 +4156,14 @@ def reconcile_players_for_appearances(
                             sample_detail = f"opposing_team={sorted(pteams)[0]};opta_team={tid}"
                 if is_reep_link and is_reep_unverified:
                     # P0-2 / R2-P0-3: Strict parity with Path A — ANY positive shirt or opposing-team conflict quarantines!
-                    if diff_sh > 0 or opp_team > 0:
+                    if diff_sh > 0 or opp_team > 0 or opid in conflicting_copies:
                         suspect_opids.append((opid, vpid, sample_detail))
                     elif same_team_shirt_checked >= 1:
                         verified_reep_opids.append((opid, vpid, same_team_shirt_checked))
                     else:
                         # Defer bio enrichment & keep lineup_verified=false until actually shirt-checked on PitchAPI!
                         reep_unverified_skip_enrich.add(opid)
-                elif not is_reep_link and diff_sh > 0 and same_sh == 0:
+                elif not is_reep_link and (opp_team or opid in conflicting_copies or (diff_sh and not same_sh)):
                     suspect_opids.append((opid, vpid, sample_detail))
 
             if native is None:
@@ -4179,7 +4206,7 @@ def reconcile_players_for_appearances(
                         "REEP_SHIRT_CONFLICT", context=detail,
                     )
                 else:
-                    # Non-Reep bio-only pre-link contradicted by live lineup positive shirt
+                    # The first independent lineup contradicts the bio-only link.
                     conn.execute(
                         "DELETE FROM core.provider_ids WHERE entity_type = 'player' AND provider = 'opta' AND provider_key = %s AND entity_id = %s",
                         (opid, vpid),
@@ -4415,6 +4442,11 @@ def reconcile_players_for_appearances(
             opta_comps_p = {match_comp_names[m] for m, _t in mt_obs_p if m in match_comp_names}
             opta_g_p = infer_gender_signal([canonical_name, bio_full_name], opta_comps_p)
             pitch_mts_p = [mt for mt in mt_obs_p if mt in stage0_lineups]
+            if opid in conflicting_copies or _opposing_appearance(rows_p, prop.vega_pid, stage0_player_teams):
+                record_review(conn, "player", "opta", opid, canonical_name, [prop.vega_pid],
+                              "REEP_SHIRT_CONFLICT", context="conflicting copies or opposing team")
+                quarantined_opids.add(opid)
+                continue
             path_a_verified = False
             commit_ok = False
             evidence_cnt = 0
@@ -4433,14 +4465,9 @@ def reconcile_players_for_appearances(
                 shared_same = 0
                 shared_shirt_checked = 0
                 sh_conflict = 0
-                opp_conflict = 0
                 sample_ctx = ""
                 for mid, tid in pitch_mts_p:
                     _on, sh = mt_obs_p[(mid, tid)]
-                    vteams = stage0_player_teams[mid].get(prop.vega_pid)
-                    if vteams and any(vt != tid for vt in vteams):
-                        opp_conflict += 1
-                        sample_ctx = f"opposing_team;mid={mid};opta_team={tid}"
                     for vpid_l, _vn, vsh in stage0_lineups[(mid, tid)]:
                         if vpid_l == prop.vega_pid:
                             shared_same += 1
@@ -4452,7 +4479,7 @@ def reconcile_players_for_appearances(
                                 else:
                                     sh_conflict += 1
                                     sample_ctx = f"pitch_shirt={vsh};opta_shirt={sh}"
-                if sh_conflict > 0 or opp_conflict > 0:
+                if sh_conflict > 0:
                     record_review(
                         conn, "player", "opta", opid, canonical_name, [prop.vega_pid],
                         "REEP_SHIRT_CONFLICT", context=sample_ctx,
@@ -4510,7 +4537,8 @@ def reconcile_players_for_appearances(
                             vega_players, country_cache, opta_pid=opid,
                         )
                         enriched_pids.add(opid)
-                elif claim.reason in ("ownership_discrepancy", "retired_key_conflict", "entity_already_has_provider"):
+                elif claim.reason in ("ownership_discrepancy", "retired_key_conflict", "entity_already_has_provider",
+                                      "quarantined_or_conflicted_entity", "merged_or_missing"):
                     quarantined_opids.add(opid)
 
         for opid in stage0_claimed_opids:
@@ -4531,18 +4559,20 @@ def reconcile_players_for_appearances(
         country = bio.get("country_code") if bio else None
         height = bio.get("height_cm") if bio else None
         opta_meta[opid] = (canonical_name, bio_name, dob, country, height, bio_full_name)
+        if native is None and opid in conflicting_copies:
+            record_review(conn, "player", "opta", opid, canonical_name, [], "AMBIGUOUS_PLAYER_LINEUP",
+                          context="conflicting copies of one appearance")
+            quarantined_opids.add(opid)
+            continue
 
         # Deduplicate appearances per (match_id, team_id)
         mt_obs: dict[tuple[int, int], tuple[str, int | None]] = {}
         participation = {}
-        conflicting_copy = False
         for r in rows:
             mid, tid = r.get("vega_match_id"), r.get("vega_team_id")
             if not mid or not tid:
                 continue
             observation = (r.get("player_name") or canonical_name or "", r.get("shirt_number"))
-            if native and (r.get("conflicting_copy") or mt_obs.get((mid, tid), observation) != observation):
-                conflicting_copy = True
             mt_obs.setdefault((mid, tid), observation)
             if native and r.get("played") is not None:
                 participation[mid, tid] = r["played"]
@@ -4641,9 +4671,9 @@ def reconcile_players_for_appearances(
             sh_conf = cand_shirt_conflict.get(vpid, 0)
             sh_same = cand_same_shirt.get(vpid, 0)
             if native:
-                if (conflicting_copy or vpid in native.blocked_entities or not sh_same
+                if (opid in conflicting_copies or vpid in native.blocked_entities or not sh_same
                         or (sh_same < 2 and vpid not in exact_alias) or shared_cnt * 4 < n_pitch_mts * 3
-                        or any(match_player_teams[mid].get(vpid, set()) - {team} for mid, team in pitch_mts)):
+                        or _opposing_appearance(rows, vpid, match_player_teams)):
                     continue
                 name_edges[opid][vpid] = sh_same
                 corroboration[opid,vpid] = sh_same
@@ -4653,6 +4683,8 @@ def reconcile_players_for_appearances(
                 continue
             # Coverage check (PN-46): when Opta player has >= 2 PitchAPI-covered matches, candidate must appear on >= 75%
             if n_pitch_mts >= 2 and (shared_cnt / n_pitch_mts) < 0.75:
+                continue
+            if _opposing_appearance(rows, vpid, match_player_teams):
                 continue
             v_info = vega_players.get(vpid)
             v_dob = v_info[1] if v_info else None
@@ -4770,6 +4802,7 @@ def reconcile_players_for_appearances(
             if p not in used_vega_ids
             and (opid, p) not in global_vetoed_pairs
             and _player_names_compatible(dob_check_name, vn, same_shirt=False, allow_skeleton=True)
+            and not _opposing_appearance(by_opta_pid[opid], p, match_player_teams)
         ]
         if len(cands) == 1:
             dob_cands_by_op[opid] = cands

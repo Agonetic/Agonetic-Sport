@@ -498,7 +498,14 @@ def save(conn, kind, competition, season, body, now):
                       home_team_name=m["home"] or None, away_team_name=m["away"] or None,
                       round_id=_round(conn, edition, m["round"]) if m["round"] else None, group_name=m["group"],
                       match_number=m["number"], archive_position=m["position"], source=provider)
-        _, outcome = snapshot.write(conn, provider, key, values, before.get(key))
+        previous = before.get(key)
+        # Another feed can own a finished cup result while the cup keeps its
+        # active key. Reading that same result must not transfer ownership.
+        # Any actual change (even position alone) still goes through _claim.
+        if (previous and previous["status"] == "finished" and previous["source"] != provider
+                and any(owner == previous["source"] and active for owner, _, active in previous["keys"])):
+            values["source"] = previous["source"]
+        _, outcome = snapshot.write(conn, provider, key, values, previous)
         changes += outcome in ("inserted", "updated")
         keep.add(key)
     changes += snapshot.remove(conn, provider, before, keep)

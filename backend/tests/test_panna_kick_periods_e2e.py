@@ -207,5 +207,16 @@ class KickPeriods(OptaFilesCase):
                 with self.subTest(scenario=scenario, old=old):
                     self.db.execute("""UPDATE core.shots SET period=%s::core.period
                         WHERE season_id=2026 AND match_id=%s AND situation='penalty'""", (old, mid))
-                    self.sync(raw=[(owner, 99, CARD, 2, 82, 0, H, "h1")])
+                    self.sync(raw=[(owner, 99, CARD, 2, 82, 0 if old is None else 2, H, "h1")])
                     self.assertEqual(self.phases(mid), expected)
+
+    def test_a_save_in_extra_time_stays_out_when_a_stale_label_says_the_shoot_out_started_early(self):
+        mid = self.match("stale", score=(0, 0), home_penalty_score=3, away_penalty_score=0)
+        shots = [("stale", 80, 104, 49, H, "h1", SAVED, "Penalty")]
+        shots.extend(("stale", 90+i, 120+i, 2, (A, H)[i%2], ("a1", "h2")[i%2],
+                      (SAVED, GOAL)[i%2], "Penalty") for i in range(6))
+        self.sync(shots=shots)
+        self.db.execute("""UPDATE core.shots SET period='penalties'
+                        WHERE season_id=2026 AND match_id=%s""", (mid,))
+        self.sync(raw=[("stale", 99, CARD, 4, 116, 0, H, "h1")])
+        self.assertEqual(self.phases(mid), {80: "extra_time", **dict.fromkeys(range(90, 96), "penalties")})

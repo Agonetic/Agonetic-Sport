@@ -287,6 +287,23 @@ class OwnGoalsTest(OptaFilesCase):
         self.assertEqual(repair_match_pairs(self.db, pairs=[(d, c)], allow_same_provider=True, dry_run=False)["matches_merged"], 1)
         self.assertEqual(self.goals(c), self.CREDITED)
 
+    def test_a_credit_difference_requires_two_opta_reports_and_independent_proof(self):
+        from vega.panna.identity_cli import repair_match_pairs
+
+        d, c = [self.match(key, score=(2, 1), days=20) for key in ("d1", "c1")]
+        self.sync(events=[(key, *r[1:]) for key in ("d1", "c1") for r in self.EVENTS],
+                  shots=[("d1", *r[1:]) for r in self.SHOTS])
+        self.assertEqual(self.goals(d), self.CREDITED)
+        for source in ("pitchapi", "opta"):
+            with self.subTest(source=source):
+                self.db.execute("UPDATE ops.family_provenance SET provider=%s WHERE family='events' AND match_id=%s", (source, c))
+                if source == "opta":
+                    self.db.execute("DELETE FROM core.shots WHERE season_id=2026 AND match_id=%s", (d,))
+                before = self.goals(d), self.goals(c)
+                done = repair_match_pairs(self.db, pairs=[(d, c)], allow_same_provider=True, dry_run=False)
+                self.assertEqual(done["matches_merged"], 0)
+                self.assertEqual((self.goals(d), self.goals(c)), before)
+
     def old_rows(self):
         """Matches as production holds them: outside the nightly window, every goal with its scorer's team."""
         mids = {k: self.match(k, score=s, days=d, **more) for k, s, d, more in (

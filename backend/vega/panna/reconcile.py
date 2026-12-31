@@ -7890,6 +7890,36 @@ def _league_excess_goals(goals, teams, final, half, normal, penalties):
     return False
 
 
+def _compare_opta_credits(cur, sid, loser, keeper, left, right, opposite):
+    """Compare the same Opta goal before and after the own-goal correction (PN-146).
+
+    Only the comparison changes. The merge seats the events again once
+    the shots and figures are on the surviving fixture.
+    """
+    decisions = seat_events(cur, sid, [loser, keeper], appended=False, dry_run=True)
+    if len(decisions) != 2:  # Both event families must belong to Opta.
+        return left, right
+
+    def credit(rows, other, decision):
+        if decision.proof not in ("shots", "figures") or any(
+            (old.team, old.own) != (new.team, new.own) for old, new in decision.changes
+        ):
+            return rows
+        confirmed = {(r[0], r[4], r[3]) for r in other
+                     if r[5] and r[6] == "goal" and r[2] != "penalties" and None not in (r[0], r[3], r[4])}
+        counts = Counter((r[0], r[4]) for r in rows if r[6] == "goal")
+        result = []
+        for r in rows:
+            minute, _, period, team, player, own, kind = r[:7]
+            if (kind == "goal" and not own and period != "penalties" and counts[minute, player] == 1
+                    and (minute, player, opposite.get(team)) in confirmed):
+                r = (*r[:3], opposite[team], player, True, *r[6:])
+            result.append(r)
+        return result
+
+    return credit(left, right, decisions[keeper]), credit(right, left, decisions[loser])
+
+
 def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None, team_id_remap=None, allow_missing_leg=False):
     """LD-2 / CD-5. Inspect both feeds against the combined score. Only
     align corroborated aliases and one-to-one observations. A populated
@@ -8072,6 +8102,8 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
         left, right = rows(table, columns)
         if aliases and any(r[4] in aliases or r[7] in aliases for r in left + right):
             return table
+        if table == "match_events" and left and right and any(r[5] for r in left + right):
+            left, right = _compare_opta_credits(cur, sid, loser, keeper, left, right, opposite)
         pairs = _timeline_pairs(left, right, columns)
         if pairs is None:
             return table

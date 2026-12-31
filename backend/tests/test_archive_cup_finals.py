@@ -358,6 +358,24 @@ class ArchiveCupLegsTest(unittest.TestCase):
         self.assertFalse(self.reload(1971, lambda rows: rows.pop(1))["wrote"])
         self.assertEqual(self.snapshot(), old)
 
+    def test_missing_leg_replay_cannot_recreate_a_club_round_or_match_from_the_old_key(self):
+        for mid, year, _, key, *_ in LEGS:
+            with self.subTest(mid=mid), self.db.transaction(force_rollback=True):
+                self.x("DELETE FROM core.match_events WHERE season_id=%s AND match_id=%s", (year, mid))
+                self.x("DELETE FROM core.matches WHERE season_id=%s AND id=%s", (year, mid))
+                before = self.snapshot()
+
+                def isolate(rows):
+                    rows[:] = [row for row in rows if row["key"] == key]
+                    rows[0].update(change)
+
+                for change in ({}, dict(team2="Unverified replacement", round="Unverified round")):
+                    with self.subTest(change=change), self.db.transaction(force_rollback=True):
+                        result = self.reload(year, isolate)
+                        self.assertEqual([r["class"] for r in result["matches"]], ["held"])
+                        self.assertFalse(result["wrote"])
+                        self.assertEqual(self.snapshot(), before)
+
     def test_legs_a_stale_witness_invalidates_the_receipt_even_if_the_score_is_restored(self):
         preview = self.cli("--dry-run")
         self.x("UPDATE core.match_events SET minute=minute WHERE season_id=1971 AND match_id=422234 AND seq=3")

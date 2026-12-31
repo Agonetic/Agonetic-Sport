@@ -8,6 +8,7 @@ import { ASSISTANT_PLANS, QUESTION_HELD, QUESTION_MAX } from "../../../dashboard
 import { AUTH_URL, DSN, event, freshBase, jwksServer, makeKey, NOW, skipDb, token } from "../../account/test/support.mjs";
 import { createPool, createStore } from "../../account/src/store.mjs";
 import { localInvoker } from "../../account/src/store-client.mjs";
+import { createAddressSeal } from "../../account/src/alert-address.mjs";
 import { createKeyring, verifyPass } from "../../account/src/pass.mjs";
 import { clientOf, createAssistantFromEnv, HISTORY_MAX, messagesOf, PATH, questionOf, TURN_MAX } from "../src/agent/handler.mjs";
 import { nodeListener, lambdaHandler } from "../src/agent/http.mjs";
@@ -285,6 +286,36 @@ test("the reader's favourites reach the model and the links, and neither the log
   assert.deepEqual(out.events.at(-2)[1], { questions: ["Et Mbappé ?"] });
   assert.doesNotMatch(kept(s)[0].answer, /suites|Mbappé/);
   assert.doesNotMatch(JSON.stringify(s.logs), /PSG|Paris|Mbapp|France|t_41iFW3/);
+});
+
+test("an alert goes to the session's own address, sealed, in the site's language; what the model writes chooses neither", async (t) => {
+  const ALERT = { content: [{ type: "tool_use", id: "a", name: "creer_alerte", input: { quoi: "joueur", titre: "Les buts de Durand", joueur: "p_aaaab1", evenement: "but" } }], stop_reason: "tool_use" };
+  const answers = { createAlert: ({ title }) => ({ ok: true, value: { alert: { id: "4350855c-dced-47a2-8980-99a5edb7e499", title }, isNew: true, left: 4 } }) };
+  const fetch = async (url) => {
+    const { pathname } = new URL(url);
+    return pathname === "/api/dashboard/manifest" ? Response.json(MANIFEST) : pathname === "/api/players/p_aaaab1" ? Response.json({ data: { name: "Élie Durand" } }) : Response.json({}, { status: 404 });
+  };
+  const s = await stage({ turns: [ALERT, say("C'est fait.")], store: answers, fetch });
+  t.after(s.close);
+  const { text } = await run(s, { ...QUESTION, lang: "en" });
+  assert.equal(text, "C'est fait.");
+  const [, made] = s.commands.find(([command]) => command === "createAlert");
+  assert.deepEqual([made.accountId, made.lang, made.title, made.known, made.rule], ["acc-1", "en", "Les buts de Durand", [], { kind: "player", player: { id: "p_aaaab1", name: "Élie Durand" }, on: "goal" }]);
+  assert.doesNotMatch(JSON.stringify([s.commands, s.logs, s.model.requests]), /person@example/);
+  assert.equal(createAddressSeal(createKeyring({ current: "p1", keys: { p1: PASS_KEY } })).open("acc-1", made.sealed), "person@example.com");
+  // An address nobody confirmed takes no alert, and the model is told why.
+  const other = await stage({ turns: [ALERT, say("Impossible.")], store: answers, fetch });
+  t.after(other.close);
+  await run(other, QUESTION, { session: token(key, { emailVerified: false }) });
+  assert.ok(!other.commands.some(([command]) => command === "createAlert"));
+  assert.match(JSON.stringify(other.model.requests[1].body.messages), /pas confirmée/);
+  // The most of the plan, and the base silent: said to the model, never a broken answer.
+  for (const [answer, says] of [[() => ({ ok: false, code: "ALERTS_LIMIT", message: "", max: 5 }), /déjà 5 alertes/], [() => Promise.reject(new Error("down")), /rien n'a changé/]]) {
+    const refused = await stage({ turns: [ALERT, say("Impossible.")], store: { createAlert: answer }, fetch });
+    t.after(refused.close);
+    assert.equal((await run(refused)).text, "Impossible.");
+    assert.match(JSON.stringify(refused.model.requests[1].body.messages), says);
+  }
 });
 
 test("the turn cannot be kept: the answer ends all the same, and says so (H2)", async (t) => {

@@ -1,4 +1,4 @@
-/* The assistant's past conversations: words on the page's own ground, one fill for the open one. */
+/* The assistant's alerts and past conversations: words on the page's own ground, one fill for the open one. */
 .list {
   font-size: 14px;
 }
@@ -73,6 +73,37 @@
   text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* An alert: what it watches, then whom it found last. */
+/* Its two lines' height, kept while it asks before it deletes. */
+.list .alerts li {
+  min-height: calc(14px + 1.4em + 17.5px);
+}
+.list li > p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 7px 0 7px 10px;
+  line-height: 1.4;
+}
+.list li > p,
+.list small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.list small {
+  display: block;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.list .more {
+  height: 32px;
+  padding: 0 10px;
+  color: var(--muted);
+}
+.list .more:hover {
+  color: var(--ink-strong);
 }
 .list .fresh:enabled:hover,
 .list li:has(button:enabled:hover) {
@@ -155,7 +186,7 @@
 .panel .list {
   font-size: 15.5px;
 }
-.panel .list :is(li, .fresh) {
+.panel .list :is(section:not(.alerts) li, .fresh) {
   min-height: 44px;
 }
 .panel .list .bin {

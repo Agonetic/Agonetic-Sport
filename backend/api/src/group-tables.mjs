@@ -77,7 +77,7 @@ export const GROUP_LEAGUES = Object.freeze({
   l_3zsMpo: two(2, 6, 6, [2, 2], { tie: byMeetingsThenAwayGoals }, { half: "down" }), // Austria
   l_4d6Bwl: [...two(3, 6, 6, [1, 1]), { meetings: 4, groups: [] }], // Switzerland, ten clubs and no group before 2023/24
   l_16Sq13: two(2, 6, 8, [2, 1]), // Israel
-  l_2xBPKk: two(2, 8, 8, [1, 1], { tie: byDirectGamesAndPairAwayGoals, groupTie: byPlace }), // Serbia
+  l_2xBPKk: two(2, 8, 8, [1, 1], { tie: byMeetings, groupTie: byPlace }), // Serbia
   l_4MU9Yh: two(2, 6, 6, [2, 2], { tie: byMeetings }), // Slovakia
   l_3Ci5Cg: two(2, 6, 6, [(year) => year >= 2025 ? 2 : 1, 1]), // Finland expanded its title group in 2025
   l_0kSJLz: two(2, 6, 10, [2, 1], { tie: byMeetings, groupTie: byPlace }, { half: "up", own: true }), // Romania

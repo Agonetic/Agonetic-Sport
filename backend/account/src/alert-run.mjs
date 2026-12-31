@@ -10,6 +10,7 @@ import { createCatalogue } from "../../assistant/src/tools/scope.mjs";
 import { posterPath } from "../../../dashboard/shared/alert-poster.js";
 import { writeAlertMail } from "./alert-mails.mjs";
 import { leadOf, storyOf } from "./alert-story.mjs";
+import { FINDS_MAX } from "./alert-store.mjs";
 import { createBirths, findsOf } from "./alert-watch.mjs";
 import { ALREADY_LEFT } from "./mails.mjs";
 import { StoreRefusal, StoreUnavailable } from "./store-client.mjs";
@@ -79,19 +80,23 @@ export function createAlertRun({ store, origin, keyring, seal, mailer, site, now
   async function check() {
     const started = now(), today = new Date(started).toISOString().slice(0, 10), held = new Map();
     const told = { due: 0, checked: 0, failed: 0, found: 0, mailed: 0, plain: 0, unsent: 0, unreadable: 0, held: 0 };
+    const signal = AbortSignal.timeout(times.check);
     const due = await store.call("dueAlerts");
     told.due = due.length;
     for (const { accountId, alertId, level, rule } of due) {
-      if (now() - started > times.check) break;
+      if (signal.aborted || now() - started > times.check) break;
       let finds = [];
       try {
-        ({ finds } = await findsOf(rule, { read: shared(api.reader({ accountId, level }), held, level), catalogue, today, birthOf }));
+        ({ finds } = await findsOf(rule, { read: shared(api.reader({ accountId, level, signal }), held, level), catalogue, today, birthOf, checking: true }));
         told.checked += 1;
       } catch {
         // Written as checked all the same: one that always fails must not stay ahead of the others.
         told.failed += 1;
       }
-      told.found += (await write("recordFinds", { accountId, alertId, finds }))?.added ?? 0;
+      // Keep each store call bounded. Even an empty or failed check must move to the back of the queue.
+      for (let i = 0; i === 0 || i < finds.length; i += FINDS_MAX) {
+        told.found += (await write("recordFinds", { accountId, alertId, finds: finds.slice(i, i + FINDS_MAX) }))?.added ?? 0;
+      }
     }
 
     const { mails, held: waiting } = await store.call("owedAlerts");

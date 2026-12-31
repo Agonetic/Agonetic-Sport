@@ -277,7 +277,7 @@ def main(argv=None) -> int:
             "repair-incompatible-merges", "unmerge-false-positives",
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
             "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-kick-periods",
-            "repair-league-results", "link-league-archives", "recover-league-reports", "repair-shot-names",
+            "repair-league-results", "link-league-archives", "recover-league-reports", "align-league-fixtures", "repair-shot-names",
             "settle-match-reports", "settle-namesakes",
             "repair-phase3-cleanup",
             "merge-reep-zero-fact-stubs", "purge-phantom-pms", "repair-stranded-pfo",
@@ -400,8 +400,10 @@ def main(argv=None) -> int:
             summary = repair(conn, dry_run=args.dry_run, at_most=args.at_most)
         print(json.dumps(summary))
         return 0 if summary["status"] == "ok" else 1
-    if args.mode in ("repair-league-results", "recover-league-reports"):
-        if args.mode == "recover-league-reports":
+    if args.mode in ("repair-league-results", "recover-league-reports", "align-league-fixtures"):
+        if args.mode == "align-league-fixtures":
+            from ..sources.league_fixture_order import repair
+        elif args.mode == "recover-league-reports":
             from ..sources.league_reports import repair
         else:
             from ..sources.historical_league_results import repair

@@ -1,0 +1,230 @@
+[
+  {
+    "league": "l_v0000310",
+    "opta": "Maltese_Premier",
+    "season": 2026,
+    "calendar": "https://stats.maltafootball.info/calendar/vbet-malta-premier-fixtures-2026-27",
+    "results": "https://stats.maltafootball.info/calendar/vbet-malta-premier-results-2026-27",
+    "source": "sha256:031483efaf3517f210236ff3dcf1ca4d0b6460ee877ea98edf6117a196cbac80",
+    "fixtures": [
+      {
+        "key": "9wx6eccyakdy99r86oeu54ys4",
+        "day": "2026-12-11",
+        "home": "bdd46gvlzs61006ojuan7sd5g",
+        "away": "89blxap1blnfc2uc98eh6v9fl",
+        "score": [
+          1,
+          0
+        ],
+        "half": [
+          1,
+          0
+        ]
+      },
+      {
+        "key": "9xefbylxse4pfwihy8lnig0t0",
+        "day": "2026-12-11",
+        "home": "53y6fz220x4anrn8v9txzng9n",
+        "away": "ekns2ebi23uvfv11fk9v0e157",
+        "score": [
+          1,
+          4
+        ],
+        "half": [
+          1,
+          1
+        ]
+      },
+      {
+        "key": "bceczamfc0xv1bbn72y1deihg",
+        "day": "2026-12-13",
+        "home": "3vhm73i3q75b60tu6kle2e7ue",
+        "away": "d3jgrr02bhmrht5ifgdgz08ah",
+        "score": [
+          1,
+          1
+        ],
+        "half": [
+          0,
+          1
+        ]
+      },
+      {
+        "key": "7rbhyflfk2binfyp2pohh7n6c",
+        "day": "2027-01-16",
+        "home": "acdg6tq939mzvm80c0z90uxbi",
+        "away": "bdd46gvlzs61006ojuan7sd5g",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "7t2awfm9l7bousn7i5pvrv2ms",
+        "day": "2027-01-17",
+        "home": "ekns2ebi23uvfv11fk9v0e157",
+        "away": "89blxap1blnfc2uc98eh6v9fl",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "7rnz581ie99yqsfdcjsulrvo4",
+        "day": "2027-01-17",
+        "home": "53y6fz220x4anrn8v9txzng9n",
+        "away": "3vhm73i3q75b60tu6kle2e7ue",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "7ugiv1vugg415aam74y4cg7is",
+        "day": "2027-01-23",
+        "home": "5bz1ztljswyldczi7yeo5638",
+        "away": "dqozqjr2ywegdja15vlcuyob5",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "7treb3l3ize1x9s8autza3v2s",
+        "day": "2027-01-23",
+        "home": "cvdi6jj9pdy3uee5218wd21zf",
+        "away": "bdd46gvlzs61006ojuan7sd5g",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "7u3v9rpssc7f6u3uijv1rwyl0",
+        "day": "2027-01-24",
+        "home": "3vhm73i3q75b60tu6kle2e7ue",
+        "away": "acdg6tq939mzvm80c0z90uxbi",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "7wv4aczomz0wm2jdjkfyuo55g",
+        "day": "2027-01-30",
+        "home": "bdd46gvlzs61006ojuan7sd5g",
+        "away": "arwk1v84zq6t2swdjr3iv2dvz",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "7w6c7je9yy5mc0zaai72355hw",
+        "day": "2027-01-30",
+        "home": "5bz1ztljswyldczi7yeo5638",
+        "away": "89blxap1blnfc2uc98eh6v9fl",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "7vtzlnyak0azoexk3fjkauj2s",
+        "day": "2027-01-31",
+        "home": "d3jgrr02bhmrht5ifgdgz08ah",
+        "away": "dqozqjr2ywegdja15vlcuyob5",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "7x7fg9tqh46cai86pyz42lfys",
+        "day": "2027-02-01",
+        "home": "3vhm73i3q75b60tu6kle2e7ue",
+        "away": "cvdi6jj9pdy3uee5218wd21zf",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "7zac8iqfko9jgt3npsluxss2c",
+        "day": "2027-02-05",
+        "home": "bdd46gvlzs61006ojuan7sd5g",
+        "away": "53y6fz220x4anrn8v9txzng9n",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "7yxxl4vbi14glgcn5hdt2qihg",
+        "day": "2027-02-06",
+        "home": "acdg6tq939mzvm80c0z90uxbi",
+        "away": "cvdi6jj9pdy3uee5218wd21zf",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "7ylo8fb7vztpqxxp3g90d2uxg",
+        "day": "2027-02-07",
+        "home": "arwk1v84zq6t2swdjr3iv2dvz",
+        "away": "89blxap1blnfc2uc98eh6v9fl",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "7y9a9p9zevv0qv5qz5m8n26tw",
+        "day": "2027-02-07",
+        "home": "3vhm73i3q75b60tu6kle2e7ue",
+        "away": "d3jgrr02bhmrht5ifgdgz08ah",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "80ntodbud04n1y47s43o4j8k4",
+        "day": "2027-02-14",
+        "home": "bdd46gvlzs61006ojuan7sd5g",
+        "away": "3vhm73i3q75b60tu6kle2e7ue",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "83ev828yd6etwu0h2oblxqiok",
+        "day": "2027-02-18",
+        "home": "89blxap1blnfc2uc98eh6v9fl",
+        "away": "d3jgrr02bhmrht5ifgdgz08ah",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "854obt1gzwzwy1ty37nfpy2hg",
+        "day": "2027-02-20",
+        "home": "53y6fz220x4anrn8v9txzng9n",
+        "away": "acdg6tq939mzvm80c0z90uxbi",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "84s85dm5gnl21xsk7yho250yc",
+        "day": "2027-02-22",
+        "home": "dqozqjr2ywegdja15vlcuyob5",
+        "away": "ekns2ebi23uvfv11fk9v0e157",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "87jae3ldpyfkux5q0bc1broyc",
+        "day": "2027-02-26",
+        "home": "ekns2ebi23uvfv11fk9v0e157",
+        "away": "bdd46gvlzs61006ojuan7sd5g",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "86uk03lg1ps623mq3gfeo6pec",
+        "day": "2027-02-28",
+        "home": "arwk1v84zq6t2swdjr3iv2dvz",
+        "away": "3vhm73i3q75b60tu6kle2e7ue",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "89lcopk8mzqilaph9focfu2ac",
+        "day": "2027-03-07",
+        "home": "arwk1v84zq6t2swdjr3iv2dvz",
+        "away": "ekns2ebi23uvfv11fk9v0e157",
+        "score": null,
+        "half": null
+      },
+      {
+        "key": "88k9mf2cnn7a1epl0rl21p05w",
+        "day": "2027-03-07",
+        "home": "89blxap1blnfc2uc98eh6v9fl",
+        "away": "53y6fz220x4anrn8v9txzng9n",
+        "score": null,
+        "half": null
+      }
+    ]
+  }
+]

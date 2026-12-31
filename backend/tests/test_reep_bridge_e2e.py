@@ -1229,6 +1229,103 @@ class ReepBridgeE2ETest(unittest.TestCase):
     # ------------------------------------------------------------------
     # 7. PN-59: Two-connection atomic claim race & retired-key guard
     # ------------------------------------------------------------------
+    def _claim_player(self, player, key):
+        from vega.panna.reep import claim_reep_link
+
+        return claim_reep_link(
+            self.db, entity_type="player", target_provider="opta", target_key=key,
+            entity_id=player, reep_id="R_RECLAIM", release_stamp="2026-11-23.1",
+            release_sha256="a" * 64, direction="forward", anchor_tier="tier0a",
+            anchor_provider="transfermarkt", anchor_key="80011",
+        )
+
+    def test_claim_keeps_an_operator_removal_until_explicit_restoration(self):
+        from vega.panna import reep
+
+        store = self._seed_countries_and_season()
+        player = store.entity("player", "p_hold", {"name": "On Hold"})
+        with self.db.transaction():
+            self.db.execute("SET LOCAL vega.identity_correction = 'operator'")
+            self.db.execute("INSERT INTO core.provider_ids (entity_type, provider, provider_key, entity_id) "
+                            "VALUES ('player','opta','removed',%s)", (player,))
+            self.db.execute("DELETE FROM core.provider_ids WHERE provider_key='removed'")
+        self.assertFalse(self._claim_player(player, "removed").claimed)
+        self.assertIn("removed", reep.load_quarantined_reep_keys(self.db, "player", "opta"))
+        self.assertTrue(self._claim_player(player, "unrelated").claimed)
+
+    def test_claim_cannot_overwrite_a_hold_committed_after_preflight(self):
+        from vega.panna import reep
+
+        store = self._seed_countries_and_season()
+        other = store.entity("player", "p_held", {"name": "Held"})
+        original = reep._entity_has_live_block
+        for kind in ("quarantine", "pending", "ignored"):
+            player = store.entity("player", f"p_rival_{kind}", {"name": "Rival"})
+            with self.subTest(kind=kind), psycopg.connect(DSN, autocommit=True) as concurrent:
+                def hold_after_read(*args):
+                    blocked = original(*args)
+                    if not blocked:
+                        if kind == "quarantine":
+                            concurrent.execute(
+                                """INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at,quarantine_reason)
+                                   VALUES ('player','opta',%s,%s,'reep_bridge',now(),'birth_date_differs')""", (kind, other))
+                        else:
+                            concurrent.execute(
+                                """INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason,status)
+                                   VALUES ('player','opta',%s,'Held',%s,'REEP_KEY_OWNERSHIP_DISCREPANCY',%s)""", (kind, [other], kind))
+                    return blocked
+
+                with patch.object(reep, "_entity_has_live_block", side_effect=hold_after_read):
+                    result = self._claim_player(player, kind)
+                self.assertEqual(result.reason, "quarantined_or_conflicted_entity")
+                self.assertIsNone(self.db.execute("SELECT 1 FROM core.provider_ids WHERE provider_key=%s", (kind,)).fetchone())
+                self.assertIsNone(self.db.execute("SELECT 1 FROM ops.reep_links WHERE target_key=%s", (kind,)).fetchone())
+
+    def test_reclaimed_link_replaces_stale_owner_and_evidence(self):
+        from vega.panna import reep
+
+        store = self._seed_countries_and_season()
+        old = store.entity("player", "p_old", {"name": "Former"})
+        new = store.entity("player", "p_new", {"name": "Current"})
+        self.assertTrue(self._claim_player(old, "reclaimed").claimed)
+        with self.db.transaction():
+            self.db.execute("UPDATE ops.provider_links SET evidence=7 WHERE provider_key='reclaimed'")
+            self.db.execute("DELETE FROM core.provider_ids WHERE provider_key='reclaimed'")
+            reep.rebind_reep_link_key(self.db, entity_type="player", provider="opta",
+                                      provider_key="reclaimed", new_entity_id=None, reason="detached")
+        self.assertTrue(self._claim_player(new, "reclaimed").claimed)
+        self.assertEqual(self.db.execute(
+            """SELECT i.entity_id,l.entity_id,r.entity_id,l.evidence
+               FROM core.provider_ids i JOIN ops.provider_links l USING(entity_type,provider,provider_key)
+               JOIN ops.reep_links r ON r.target_key=i.provider_key AND r.target_provider=i.provider AND r.entity_type=i.entity_type
+               WHERE i.provider_key='reclaimed' AND r.status='active'""").fetchone(), (new, new, new, 1))
+
+    def test_retryable_claim_timeout_reaches_the_caller(self):
+        player = self._seed_countries_and_season().entity("player", "p_locked", {"name": "Busy"})
+        with psycopg.connect(DSN) as holder, self.db.transaction():
+            holder.execute("SELECT id FROM core.players WHERE id=%s FOR UPDATE", (player,))
+            self.db.execute("SET LOCAL lock_timeout='100ms'")
+            with self.assertRaises(psycopg.errors.LockNotAvailable):
+                self._claim_player(player, "locked")
+        self.assertTrue(self._claim_player(player, "locked").claimed)
+
+    def test_dissent_keeps_an_opta_key_that_has_two_owners_in_the_source(self):
+        from vega.panna import reep
+
+        sl = reep.ReepEntitySlice("player")
+        index = reep.ReepIndex("stamp", "a" * 64, True, False, {"player": sl}, {})
+        for rid, provider in (("R1", "transfermarkt"), ("R2", "wikidata")):
+            index.entities[rid] = reep.ReepEntityMeta(rid, "player", "A", None, None)
+            sl.ext_to_rid[provider]["key"] = rid
+            sl.rid_to_ext[provider][rid] = "key"
+            sl.rid_to_ext["opta"][rid] = "shared"
+        sl.ext_to_rid["opta"]["shared"] = reep._MULTI
+        claim, reason, blocked = reep._evaluate_entity_anchors(
+            index, "player", [("transfermarkt", "key"), ("wikidata", "key")],
+            entity_blocked=False, quarantined_keys=set(), reep_created_keys=set(),
+            tier0a_providers=("transfermarkt",))
+        self.assertEqual((claim, reason, blocked), (None, "anchor_disagreement", ["shared"]))
+
     def test_pn59_two_connection_atomic_claim_race_and_retired_key_non_reactivation(self):
         from vega.panna import reep
 
@@ -1926,6 +2023,33 @@ class ReepBridgeE2ETest(unittest.TestCase):
                           ('transfermarkt', '182893', 'Seko Fofana', '1995-05-08', '2026-11-28')"""  # 1-day DOB diff -> MUST NOT promote!
             )
 
+        # A proposal made before the source or recipient changes must wait for a fresh plan.
+        original = reep.claim_reep_link
+        for change in ("anchor", "recipient", "fetched", "provenance"):
+            def changed_before_claim(conn, **proposal):
+                kind = proposal["entity_type"]
+                if change == "anchor":
+                    conn.execute("UPDATE core.provider_ids SET is_current=false WHERE entity_type=%s AND provider='opta' AND provider_key=%s",
+                                 (kind, proposal["anchor_key"]))
+                elif change == "recipient":
+                    sql = ("UPDATE core.teams SET is_national=true WHERE id=%s" if kind == "team" else
+                           "UPDATE core.players SET birth_date=birth_date+1 WHERE id=%s")
+                    conn.execute(sql, (proposal["entity_id"],))
+                elif change == "fetched":
+                    sql = ("UPDATE core.provider_clubs SET is_national=true WHERE provider='transfermarkt' AND provider_key=%s"
+                           if kind == "team" else
+                           "UPDATE core.provider_players SET birth_date=birth_date+1 WHERE provider='transfermarkt' AND provider_key=%s")
+                    conn.execute(sql, (proposal["target_key"],))
+                else:
+                    conn.execute("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule)
+                                    VALUES (%s,'opta',%s,%s,'reep_bridge')""",
+                                 (kind, proposal["anchor_key"], proposal["entity_id"]))
+                return original(conn, **proposal)
+
+            with self.subTest(change=change), self.db.transaction(force_rollback=True), \
+                    patch.object(reep, "claim_reep_link", side_effect=changed_before_claim):
+                stale = reep.promote_staged_reverse_transfermarkt(self.db, idx)
+                self.assertEqual((stale["clubs_promoted"], stale["players_promoted"], stale["skipped"]), (0, 0, 2))
         promo = reep.promote_staged_reverse_transfermarkt(self.db, idx)
         self.assertEqual(promo["clubs_promoted"], 1)
         self.assertEqual(promo["players_promoted"], 1)

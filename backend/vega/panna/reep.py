@@ -2276,10 +2276,12 @@ def load_reep_created_keys(conn, entity_type: str) -> set[tuple[str, str]]:
 
 
 def load_retired_native_keys(conn, entity_type: str) -> set[tuple[str, str]]:
-    """Only explicit batch rollbacks are unusable. Historical aliases remain valid."""
+    """Block administrative removals and batch rollbacks. Historical aliases remain valid."""
     return set(conn.execute(
         """SELECT provider::text, provider_key FROM ops.native_identity_additions
-           WHERE entity_type=%s AND retired_at IS NOT NULL""", (entity_type,)
+           WHERE entity_type=%s AND retired_at IS NOT NULL
+           UNION ALL SELECT provider::text, provider_key FROM ops.identity_corrected_keys
+           WHERE entity_type=%s AND entity_id IS NULL""", (entity_type, entity_type)
     ))
 
 
@@ -2472,6 +2474,12 @@ def _entity_has_live_block(conn, entity_type: str, entity_id: int, target_provid
     has_block = bool(
         conn.execute(
             """SELECT EXISTS (
+                 SELECT 1 FROM ops.identity_corrected_keys
+                 WHERE entity_type=%s AND provider=%s AND provider_key=%s AND entity_id IS NULL
+               ) OR EXISTS (
+                 SELECT 1 FROM ops.native_identity_additions
+                 WHERE entity_type=%s AND provider=%s AND provider_key=%s AND retired_at IS NOT NULL
+               ) OR EXISTS (
                  SELECT 1 FROM ops.provider_links l
                  WHERE l.entity_type = %s AND l.quarantined_at IS NOT NULL
                    AND (
@@ -2513,6 +2521,7 @@ def _entity_has_live_block(conn, entity_type: str, entity_id: int, target_provid
                    )
                )""",
             (
+                entity_type, target_provider, target_key, entity_type, target_provider, target_key,
                 entity_type, entity_id, target_provider, target_key, entity_type, entity_id,
                 entity_type, entity_id, target_provider, target_key, entity_type, entity_id,
                 entity_type, entity_id, entity_id, target_provider, target_key, entity_type, entity_id,
@@ -2554,6 +2563,62 @@ class _AbortClaim(Exception):
         self.reason = reason
 
 
+@dataclass(frozen=True)
+class _ReverseEvidence:
+    recipient: tuple
+    fetched: tuple
+    names: frozenset[str]
+    anchors: frozenset[tuple[str, str]]
+
+    def still_matches(self, conn, kind, eid, profile, opta_key, market_key):
+        if profile != self.recipient:
+            return False
+        current = conn.execute(
+            """SELECT provider::text, provider_key FROM core.provider_ids
+               WHERE entity_type=%s AND entity_id=%s AND is_current AND provider=ANY(%s::core.provider[])
+               ORDER BY provider,provider_key FOR SHARE""",
+            (kind, eid, list(_CANON_PROVIDERS_BY_ENTITY[kind])),
+        )
+        if set(current) != self.anchors | {("opta", opta_key)}:
+            return False
+        # A concurrent bridge must not turn its own output into independent evidence.
+        if conn.execute(
+            """SELECT 1 FROM ops.provider_links WHERE entity_type=%s AND provider='opta'
+               AND provider_key=%s AND rule=%s
+               UNION ALL SELECT 1 FROM ops.reep_links WHERE entity_type=%s
+               AND target_provider='opta' AND target_key=%s""",
+            (kind, opta_key, RULE_REEP_BRIDGE, kind, opta_key),
+        ).fetchone():
+            return False
+        aliases = conn.execute(
+            "SELECT name FROM core.entity_names WHERE entity_type=%s AND entity_id=%s FOR SHARE", (kind, eid),
+        )
+        if {name for name, in aliases if name} != self.names:
+            return False
+        sql = ("""SELECT name,country_key,is_national FROM core.provider_clubs
+                  WHERE provider='transfermarkt' AND provider_key=%s FOR SHARE""" if kind == "team" else
+               """SELECT name,birth_date FROM core.provider_players
+                  WHERE provider='transfermarkt' AND provider_key=%s FOR SHARE""")
+        return conn.execute(sql, (market_key,)).fetchone() == self.fetched
+
+
+def _write_provider_link(conn, entity_type, target_provider, target_key, entity_id, evidence):
+    """Replace the previous owner's evidence only on a confirmed claim, preserving quarantines."""
+    return conn.execute(
+        """INSERT INTO ops.provider_links
+             (entity_type, provider, provider_key, entity_id, rule, evidence, linked_at)
+           VALUES (%s, %s, %s, %s, %s, %s, now())
+           ON CONFLICT (entity_type, provider, provider_key) DO UPDATE
+           SET entity_id = EXCLUDED.entity_id,
+               rule = EXCLUDED.rule,
+               evidence = EXCLUDED.evidence,
+               linked_at = now()
+           WHERE ops.provider_links.quarantined_at IS NULL
+           RETURNING entity_id""",
+        (entity_type, target_provider, target_key, entity_id, RULE_REEP_BRIDGE, max(0, int(evidence))),
+    ).fetchone()
+
+
 def claim_reep_link(
     conn,
     *,
@@ -2573,6 +2638,7 @@ def claim_reep_link(
     check_pn55_match: bool = False,
     check_pn55_team: bool = False,
     expected_team: tuple[str, str | None, bool] | None = None,
+    expected_reverse: _ReverseEvidence | None = None,
     record_discrepancy_review: bool = True,
     lineup_verified: bool = False,
 ) -> ClaimResult:
@@ -2592,7 +2658,7 @@ def claim_reep_link(
             # 1. Lock target entity in Phase 2 lock order & re-verify active + PN-55 boundary
             if entity_type == "player":
                 row = conn.execute(
-                    "SELECT merged_into FROM core.players WHERE id = %s FOR NO KEY UPDATE",
+                    "SELECT merged_into, name, birth_date FROM core.players WHERE id = %s FOR NO KEY UPDATE",
                     (entity_id,),
                 ).fetchone()
                 if not row or row[0] is not None:
@@ -2655,6 +2721,11 @@ def claim_reep_link(
                     ):
                         return ClaimResult(claimed=False, reason="archive_boundary_skip")
 
+            if expected_reverse is not None and not expected_reverse.still_matches(
+                conn, entity_type, entity_id, row[1:], anchor_key, target_key,
+            ):
+                return ClaimResult(claimed=False, reason="reverse_evidence_changed")
+
             # 2. Re-verify zero live quarantine/conflict/pending-review rows under lock
             if _entity_has_live_block(conn, entity_type, entity_id, target_provider, target_key):
                 return ClaimResult(claimed=False, reason="quarantined_or_conflicted_entity")
@@ -2690,13 +2761,8 @@ def claim_reep_link(
 
             if claimed_row is not None:
                 claimed_eid = int(claimed_row[0])
-                conn.execute(
-                    """INSERT INTO ops.provider_links
-                         (entity_type, provider, provider_key, entity_id, rule, evidence)
-                       VALUES (%s, %s, %s, %s, %s, %s)
-                       ON CONFLICT (entity_type, provider, provider_key) DO NOTHING""",
-                    (entity_type, target_provider, target_key, claimed_eid, RULE_REEP_BRIDGE, max(0, int(evidence))),
-                )
+                if _write_provider_link(conn, entity_type, target_provider, target_key, claimed_eid, evidence) is None:
+                    raise _AbortClaim("quarantined_or_conflicted_entity")
                 ledger_row = conn.execute(
                     """INSERT INTO ops.reep_links
                          (entity_type, target_provider, target_key, entity_id, reep_id,
@@ -2729,7 +2795,8 @@ def claim_reep_link(
                         anchor_provider, anchor_key, bool(lineup_verified),
                     ),
                 ).fetchone()
-                if ledger_row is None:
+                # A review may have committed between preflight and acquiring the key.
+                if ledger_row is None or _entity_has_live_block(conn, entity_type, claimed_eid, target_provider, target_key):
                     raise _AbortClaim("quarantined_or_conflicted_entity")
                 return ClaimResult(claimed=True, entity_id=claimed_eid, reason="claimed")
 
@@ -2768,6 +2835,9 @@ def claim_reep_link(
             return ClaimResult(claimed=False, entity_id=entity_id, reason="entity_already_has_provider")
     except _AbortClaim as abort:
         return ClaimResult(claimed=False, reason=abort.reason)
+    except (psycopg.errors.LockNotAvailable, psycopg.errors.QueryCanceled, psycopg.errors.SerializationFailure, psycopg.errors.DeadlockDetected):
+        # The scheduler must retry the transaction, not report a successful pass.
+        raise
     except psycopg.Error as exc:
         # R2-P2-3: Never swallow a dead/broken DB connection as db_error!
         if getattr(conn, "closed", False) or getattr(conn, "broken", False):
@@ -3121,19 +3191,7 @@ def record_reep_derived_link(
     try:
         with tx_owner.transaction():
             # 1. Universal lock order: upsert ops.provider_links FIRST (abort savepoint if quarantined!)
-            pl_row = conn.execute(
-                """INSERT INTO ops.provider_links
-                     (entity_type, provider, provider_key, entity_id, rule, evidence, linked_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, now())
-                   ON CONFLICT (entity_type, provider, provider_key) DO UPDATE
-                   SET entity_id = EXCLUDED.entity_id,
-                       rule = EXCLUDED.rule,
-                       evidence = EXCLUDED.evidence,
-                       linked_at = now()
-                   WHERE ops.provider_links.quarantined_at IS NULL
-                   RETURNING entity_id""",
-                (entity_type, target_provider, target_key, entity_id, RULE_REEP_BRIDGE, max(0, int(evidence))),
-            ).fetchone()
+            pl_row = _write_provider_link(conn, entity_type, target_provider, target_key, entity_id, evidence)
             if pl_row is None:
                 raise _AbortDerivedLink()
 
@@ -3448,8 +3506,9 @@ def _evaluate_entity_anchors(
         # Count EVERY non-Reep anchor (including quarantined anchors!) toward canonical reep_id consensus!
         if not is_reep_derived:
             all_rids.add(rid)
-            _r, tkey, terr = reep_index.resolve_1to1_detailed(entity_type, prov, key, target_provider)
-            if terr is None and tkey is not None:
+            # A disputed target still needs a veto even when its reverse lookup has multiple owners.
+            tkey = sl.rid_to_ext.get(target_provider, {}).get(rid) if sl is not None else None
+            if isinstance(tkey, str):
                 dissent_target_keys.add(tkey)
             if not is_quarantined and not entity_blocked:
                 tier = "tier0a" if prov in tier0a_providers else "tier0b"
@@ -4514,7 +4573,7 @@ def _preview_reverse_transfermarkt(conn, reep_index: ReepIndex) -> dict:
     ).fetchall()
 
     clubs_to_queue: list[tuple[str, int, str, str]] = []     # (tm_key, tid, opta_key, reep_id)
-    clubs_to_promote: list[tuple[str, int, str, str, str]] = []  # (tm_key, tid, opta_key, reep_id, name)
+    clubs_to_promote: list[tuple[str, int, str, str, str, _ReverseEvidence]] = []
     club_eligible = 0
     club_bijection = 0
     seen_tm_clubs: set[str] = set()
@@ -4590,7 +4649,9 @@ def _preview_reverse_transfermarkt(conn, reep_index: ReepIndex) -> dict:
             elif not pc_name:
                 vetoes["name_conflict"] += 1
                 continue
-            clubs_to_promote.append((tm_key, tid, opta_key, rid, tname or pc_name or tm_key))
+            evidence = _ReverseEvidence((tname, tcountry, is_nat), fetched_clubs[tm_key],
+                                        frozenset(team_names.get(tid, ())), frozenset(team_anchors.get(tid, ())))
+            clubs_to_promote.append((tm_key, tid, opta_key, rid, tname or pc_name or tm_key, evidence))
         elif tm_key not in queued_clubs:
             clubs_to_queue.append((tm_key, tid, opta_key, rid))
 
@@ -4609,7 +4670,7 @@ def _preview_reverse_transfermarkt(conn, reep_index: ReepIndex) -> dict:
     ).fetchall()
 
     players_to_queue: list[tuple[str, int, str, str]] = []
-    players_to_promote: list[tuple[str, int, str, str, str]] = []
+    players_to_promote: list[tuple[str, int, str, str, str, _ReverseEvidence]] = []
     player_eligible = 0
     player_bijection = 0
     seen_tm_players: set[str] = set()
@@ -4687,7 +4748,9 @@ def _preview_reverse_transfermarkt(conn, reep_index: ReepIndex) -> dict:
             if is_placeholder_dob(pdob) and not any(_is_strong_full_player_name_pair(pp_name, vn) for vn in p_all_names):
                 vetoes["dob_conflict"] += 1
                 continue
-            players_to_promote.append((tm_key, pid, opta_key, rid, pname or pp_name))
+            evidence = _ReverseEvidence((pname, pdob), fetched_players[tm_key],
+                                        frozenset(player_extra_names.get(pid, ())), frozenset(player_anchors.get(pid, ())))
+            players_to_promote.append((tm_key, pid, opta_key, rid, pname or pp_name, evidence))
         elif tm_key not in queued_profiles:
             players_to_queue.append((tm_key, pid, opta_key, rid))
 
@@ -4834,7 +4897,7 @@ def _promote_staged_reverse_transfermarkt_impl(
     clubs_promoted = 0
     players_promoted = 0
     skipped = 0
-    for tm_key, tid, opta_key, rid, tname in plan["clubs_to_promote"]:
+    for tm_key, tid, opta_key, rid, tname, evidence in plan["clubs_to_promote"]:
         res = claim_reep_link(
             conn,
             entity_type="team",
@@ -4850,13 +4913,14 @@ def _promote_staged_reverse_transfermarkt_impl(
             anchor_key=opta_key,
             entity_name=tname,
             check_pn55_team=True,
+            expected_reverse=evidence,
         )
         if res.claimed:
             clubs_promoted += 1
         else:
             skipped += 1
 
-    for tm_key, pid, opta_key, rid, pname in plan["players_to_promote"]:
+    for tm_key, pid, opta_key, rid, pname, evidence in plan["players_to_promote"]:
         res = claim_reep_link(
             conn,
             entity_type="player",
@@ -4871,6 +4935,7 @@ def _promote_staged_reverse_transfermarkt_impl(
             anchor_provider="opta",
             anchor_key=opta_key,
             entity_name=pname,
+            expected_reverse=evidence,
         )
         if res.claimed:
             players_promoted += 1

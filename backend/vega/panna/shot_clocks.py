@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 import psycopg
 
+from . import shot_boundaries
 from . import shot_clock_proof as proof
 from .halves import Row, _action_ids, _by_season
 from .ingest import _bump_matches_tx, _lock_and_verify_current_opta_matches
@@ -38,7 +39,7 @@ class Change(NamedTuple):
     witness: str
 
 
-def _period(stored, action, attempt, fixture, links):
+def _period(stored, action, attempt, fixture, links, boundary=None):
     mid, no, key, team, player, minute, second, result, x, y, blocked, own, how, label, revision, prior = stored
     _, tick, _, club, ordered, at, actor, sx, sy, _, _, _, _, _, outcome, situation, _, block, og, name = attempt
     side = links.get(("team", club))
@@ -52,6 +53,10 @@ def _period(stored, action, attempt, fixture, links):
         return None
     row = Row("shot", at, tick, team, player, penalty=how == "penalty", goal=result == "goal",
               own=own, outcome=result, x=x, y=y)
+    if key in shot_boundaries.catalog():
+        if not boundary or boundary.clock != action:
+            return None
+        return shot_boundaries.period(key, boundary, row, source=(club, actor, situation, block), stored=(label, how, blocked))
     if not actor:
         # Only a goal with its own independently reviewed period is admissible without a taker.
         if (not has_reviewed_goal_period(fixture[0], key) or action.actor or player is not None
@@ -88,9 +93,14 @@ def _plan(conn, owners, source, *, lock=False):
                 if attempt and action:
                     checks.append((s, action, attempt, fixture))
             links = proof.bindings(conn, (a._replace(club=r[3], actor=r[6]) for _, a, r, _ in checks), lock=lock)
+            boundaries = shot_boundaries.load(conn, sid, ((s[0], s[2]) for s, *_ in checks), lock=lock)
             for s, action, attempt, fixture in checks:
-                if phase := _period(s, action, attempt, fixture, links):
-                    yield Change(sid, s[0], fixture[0], s[1], s[2], phase, _digest([s, action, fixture]))
+                boundary = boundaries.get((s[0], s[2]))
+                if phase := _period(s, action, attempt, fixture, links, boundary):
+                    evidence = [s, action, fixture]
+                    if boundary:
+                        evidence.append(boundary)
+                    yield Change(sid, s[0], fixture[0], s[1], s[2], phase, _digest(evidence))
 
 
 def _apply(conn, planned, source):

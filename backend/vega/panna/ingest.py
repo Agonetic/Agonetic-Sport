@@ -40,7 +40,7 @@ from .catalog import (
     safe_smallint,
     safe_str,
 )
-from . import reviewed_own_goals, reviewed_replays, reviewed_results
+from . import reviewed_own_goals, reviewed_replays, reviewed_results, shot_boundaries
 from .extra_time import settle_extra_time
 from .halves import ACTIONS, KeptHalves, RawHalves, Row, _without_raw, credit_own_goals, facts_of, order_halves
 from .shot_evidence import goal_action, prior_credits, same_credit, shot_outcome as _map_shot_outcome, taker_label
@@ -2078,7 +2078,9 @@ def load_shot_events(
             is_blk = bool(cols["is_blocked"][i]) if "is_blocked" in cols and cols["is_blocked"][i] is not None else None
             if opid and ev_id and situation == "penalty" and minute is not None and minute >= 90:
                 penalty_takers[vmid, omid][ev_id] = opid
-            if (vtid is None or vpid is None) and minute is not None and (45 <= minute <= 57 or minute >= 90):
+            if ev_id in shot_boundaries.catalog():
+                clock_sources[vmid, omid][ev_id] = otid, opid, situation, is_blk
+            elif (vtid is None or vpid is None) and minute is not None and (45 <= minute <= 57 or minute >= 90):
                 clock_sources[vmid, omid][ev_id] = otid, opid
             row_tup = (
                 minute if minute is not None else -1, second, ev_id, vtid, None, minute, vpid, x, y, xg, xgot,

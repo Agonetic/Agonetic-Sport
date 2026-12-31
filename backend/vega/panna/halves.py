@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .. import match_reports
-from . import reviewed_own_goals
+from . import reviewed_own_goals, shot_boundaries
 from . import shot_clock_proof as clocks
 from .catalog import normalize_opta_shot_coords, safe_bigint, safe_real, safe_smallint, safe_str
 from .own_goals import Evidence, other_side, own_goals
@@ -363,14 +363,18 @@ class RawHalves:
 
 def read_raw_halves(path: Path, match_map: dict, team_map: dict, player_map: dict) -> dict[tuple[int, int], RawHalves]:
     """{(season, match): RawHalves} of a raw file, including the shot evidence available in it."""
+    import pyarrow as pa
     import pyarrow.dataset as ds
 
     columns = ["match_id", "event_id", "type_id", "period_id", "minute", "team_id", "player_id"]
     data = ds.dataset(path, format="parquet")
     optional = ["second", "x", "y"]
     out: dict[tuple[int, int], RawHalves] = defaultdict(RawHalves)
-    for batch in data.to_batches(columns=columns + [c for c in optional if c in data.schema.names],
-                                 filter=ds.field("type_id").isin(list(ACTIONS))):
+    # A pass reusing a reviewed event id must be seen even in an otherwise empty file.
+    event_type = data.schema.field("event_id").type
+    identifier = str if pa.types.is_string(event_type) or pa.types.is_large_string(event_type) else int
+    relevant = ds.field("type_id").isin(list(ACTIONS)) | ds.field("event_id").isin(list(map(identifier, shot_boundaries.catalog())))
+    for batch in data.to_batches(columns=columns + [c for c in optional if c in data.schema.names], filter=relevant):
         values = batch.to_pydict()
         for col in optional:
             if col not in values:
@@ -387,7 +391,7 @@ def read_raw_halves(path: Path, match_map: dict, team_map: dict, player_map: dic
                 source_team=safe_str(team))
     # Avoid keeping a season of passes in memory. Probe the two key columns only
     # for possible collisions with an attempt from the first pass.
-    keys = {int(k) for raw in out.values() for k, action in raw.shots.items()
+    keys = {identifier(k) for raw in out.values() for k, action in raw.shots.items()
             if action is not None or k in raw.unlinked_kicks or k in raw.unlinked_clocks}
     if keys:
         others = ~ds.field("type_id").isin(list(ACTIONS)) & ds.field("event_id").isin(list(keys))
@@ -396,6 +400,7 @@ def read_raw_halves(path: Path, match_map: dict, team_map: dict, player_map: dic
                 target = match_map.get(safe_str(match))
                 if target and (raw := out.get((target[1], target[0]))) is not None:
                     raw.discard(str(safe_bigint(event, strict_exact=True)))
+    shot_boundaries.check_file(data, match_map, out)
     return out
 
 
@@ -477,6 +482,7 @@ class KeptHalves:
         self.known: dict[tuple, list] = defaultdict(list)
         self.raw_shots: dict[int, RawHalves] = {}
         self.clock_links = {}
+        self.boundaries = {}
         self.reviewed = {}
         self.fixed_duration = set()
         self.goals: dict[int, dict] = defaultdict(dict)
@@ -495,11 +501,16 @@ class KeptHalves:
                 self.attested.update(mid for mid, in conn.execute(
                     "SELECT match_id FROM core.archive_match_attestations WHERE match_id = ANY(%s)", (mids,)))
                 self.reviewed.update(reviewed_fixtures(conn, set(mids) - self.attested, incoming_shots))
+                # The action publication might now be missing altogether. Only
+                # a reviewed key can carry its unchanged, already published half.
+                prior = stored + [m for m in mids if m in bare and m not in self.attested and any(
+                    key in shot_boundaries.catalog() for key, _ in (incoming_shots or {}).get(m, ()))]
                 for mid, key, *shot in conn.execute(
                     """SELECT match_id, provider_shot_key, team_id, player_id, minute, outcome::text, period::text, second, x, y
                        FROM core.shots WHERE season_id = %s AND match_id = ANY(%s)""",
-                    (sid, stored)).fetchall():
-                    self.known[(mid, key)].append(shot)
+                    (sid, prior)).fetchall():
+                    if mid not in bare or key in shot_boundaries.catalog():
+                        self.known[(mid, key)].append(shot)
                 # The consolidated file can arrive after raw actions, including after a
                 # match merge. Unchanged action files are skipped on the next import.
                 # A later action replay may have corrected the only evidence for an ambiguous minute.
@@ -514,6 +525,9 @@ class KeptHalves:
                     keys.update(key for mid, key in self.known if mid in wanted)
                     for (_, mid), raw in _stored_actions(conn, sid, missing, keys).items():
                         self.raw_shots[mid] = raw
+                    self.boundaries.update(shot_boundaries.load(conn, sid, (
+                        (mid, key) for mid in missing if mid in self.raw_shots for key in self.raw_shots[mid].shots
+                        if key in shot_boundaries.catalog())))
                 held_clubs = set()
                 if incoming_sources and incoming_shots:
                     for m in missing:
@@ -623,6 +637,17 @@ class KeptHalves:
 
     def _shot_period(self, mid, key, row, source=None) -> str | None:
         raw = self.raw_shots.get(mid)
+        if key in shot_boundaries.catalog():
+            if raw is not None and key in raw.shots:
+                return shot_boundaries.period(key, self.boundaries.get((mid, key)), row, raw=raw, source=source)
+            if not shot_boundaries.same_attempt(key, row, source=source):
+                return None
+            # A partial action publication may omit the shot. Preserve its verified
+            # half even if the consolidated file adds a previously missing second.
+            previous = self._stored_shot(mid, key, row)
+            if previous is None and source:
+                previous = self._stored_shot(mid, key, row._replace(second=None))
+            return previous if previous == PERIODS[shot_boundaries.catalog()[key][2]["phase"]] else None
         if row.goal and mid in self.reviewed:
             phase = reviewed_goal_period(self.reviewed[mid], key, row, raw)
             if phase:
@@ -630,7 +655,7 @@ class KeptHalves:
         if raw is not None and key in raw.shots:
             if mid in self.facts and (clock := raw.unlinked_clock(key, row)):
                 facts = self.facts[mid]
-                club, actor = source or (None, None)
+                club, actor = source[:2] if source else (None, None)
                 return clocks.clock_period(clock, row, self.clock_links, (facts.home, facts.away),
                                            club=club, actor=actor, previous=self._stored_shot(mid, key, row))
             return raw.shot(key, row)
@@ -937,7 +962,8 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
     events, shots, evidence = _events(conn, sid, mids), defaultdict(list), _own_goal_evidence(conn, sid, mids)
     for mid, *row in conn.execute(
         """SELECT s.match_id, s.shot_no, s.provider_shot_key, s.player_id, s.minute, s.period::text, s.situation::text, s.outcome::text,
-                  s.team_id, s.x, s.y, s.second, s.is_own_goal, s.reported_player_key, s.reported_player_name, s.reviewed_scorer
+                  s.team_id, s.x, s.y, s.second, s.is_own_goal, s.reported_player_key, s.is_blocked,
+                  s.reported_player_name, s.reviewed_scorer
            FROM core.shots s
            JOIN ops.family_provenance p ON p.match_id = s.match_id AND p.family = 'shots' AND p.provider = 'opta'
            WHERE s.season_id = %s AND s.match_id = ANY(%s)
@@ -957,6 +983,7 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
            WHERE entity_type='player' AND provider='opta' AND is_current AND provider_key=ANY(%s::text[])""",
         (actors,))) if actors else set()
     clock_links = clocks.bindings(conn, (c for m in mids for c in halves[sid, m].unlinked_clocks.values()))
+    boundaries = shot_boundaries.load(conn, sid, ((m, r[1]) for m, attempts in shots.items() for r in attempts))
     reports = match_reports.load(conn, sid, mids)
     own_reviews = reviewed_own_goals.load(conn, events, facts)
     confirmed = reviewed_results.applied(conn, mids)
@@ -971,7 +998,7 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
         rows = [Row(e.kind, e.minute, None, team, e.player, PERIODS.get(code), own=bool(e.own)) for e, team, code in zip(stored, teams, codes)]
         keys = Counter(shot[1] for shot in shots[mid])
         taken, takers = [], {}
-        for _no, key, player, minute, old, situation, outcome, team, x, y, second, own, label, _, _review in shots[mid]:
+        for _no, key, player, minute, old, situation, outcome, team, x, y, second, own, label, blocked, _, _review in shots[mid]:
             shot = Row("shot", minute, second, team, player, penalty=situation == "penalty", goal=outcome == "goal",
                        own=bool(own), outcome=outcome, x=x, y=y)
             if key in raw.unlinked_kicks:
@@ -982,7 +1009,14 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
                     takers[key] = actor
             period = None
             if key is not None and keys[key] == 1:
-                if key in raw.shots:
+                if key in shot_boundaries.catalog():
+                    details = (label, situation, blocked)
+                    if key in raw.shots:
+                        period = shot_boundaries.period(key, boundaries.get((mid, key)), shot, raw=raw, stored=details)
+                    elif (old == PERIODS[shot_boundaries.catalog()[key][2]["phase"]]
+                          and shot_boundaries.same_attempt(key, shot, stored=details)):
+                        period = old
+                elif key in raw.shots:
                     period = raw.shot(key, shot)
                     if clock := raw.unlinked_clock(key, shot):
                         period = clocks.clock_period(clock, shot, clock_links,

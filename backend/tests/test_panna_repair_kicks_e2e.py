@@ -668,6 +668,34 @@ class RepairKicks(OptaFilesCase):
         self.assertIsNotNone(x("""SELECT second FROM core.shots WHERE season_id=2026
             AND match_id=%s AND provider_shot_key='104'""", (mid,)).fetchone()[0])
 
+    def test_a_reissue_still_needs_every_kick_after_the_last_player_is_identified(self):
+        mid = self.crossed_clocks(17)
+        x = self.db.execute
+        x("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.assertEqual(self.apply(self.command("--dry-run"), limit=1)["updated"], 1)
+        x("""UPDATE core.match_actions SET player_id=%s,source_player_key=NULL
+             WHERE season_id=2026 AND match_id=%s AND event_id=104""", (self.player["a2"], mid))
+        prior = self.state()
+        for attempts in (self.file[:-1], [*self.file[:-1], self.file[-2]]):
+            with self.subTest(last=attempts[-1][1]):
+                self.sync(shots=attempts)
+                self.assertEqual(self.state(), prior)
+        self.sync(shots=self.file)
+        self.assertEqual(self.shots(mid)[104][1], "penalties")
+        self.assertIsNotNone(x("""SELECT second FROM core.shots WHERE season_id=2026
+            AND match_id=%s AND provider_shot_key='104'""", (mid,)).fetchone()[0])
+
+    def test_reordering_only_the_kicks_restores_incomplete_played_probabilities(self):
+        mid = self.crossed_clocks(17)
+        self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.publish_scores()
+        self.assertEqual(self.apply(self.command("--dry-run"), limit=1)["updated"], 1)
+        self.db.execute("DELETE FROM agg.shot_xg WHERE season_id=2026 AND match_id=%s AND shot_no=1", (mid,))
+        self.sync(shots=self.file)
+        self.assertEqual(self.db.execute("""SELECT id,vega_xg FROM api.match_shot_rows
+            WHERE season_id=2026 AND match_id=%s AND vega_xg IS NOT NULL ORDER BY id""", (mid,)).fetchall(),
+            [("4", 0.5), ("5", 0.75)])
+
     def test_a_changed_played_shot_still_requires_the_normal_full_recalculation(self):
         mid = self.crossed_clocks(17)
         self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))

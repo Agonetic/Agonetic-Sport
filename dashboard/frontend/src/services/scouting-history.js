@@ -39,15 +39,14 @@ export async function playerRoutes(
     if (unique.length) params.set(key, unique.join(","));
   }
   if (!params.size) return { routes: {}, clubRoutes: {} };
-  const key = `${compactGeneration(manifest) || manifest?.retrievedAt || "legacy"}:${params}`;
+  const pageGeneration = compactGeneration(manifest) || manifest?.retrievedAt;
+  const key = `${pageGeneration || "legacy"}:${params}`;
   return historyCache(fetcher).read(
     key,
     async ({ signal: sharedSignal }) => {
       const response = await publicApiFetch(
         apiUrl("/api/scouting/routes?" + params),
-        {
-          signal: sharedSignal,
-        },
+        { signal: sharedSignal, pageGeneration },
         fetcher,
       );
       if (!response.ok)

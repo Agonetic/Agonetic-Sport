@@ -208,6 +208,12 @@ class _NoRedirect(HTTPRedirectHandler):
 _OPENER = build_opener(_NoRedirect)
 
 
+def _endpoint_path(endpoint_id):
+    if not ENDPOINT_ID_RE.fullmatch(endpoint_id or ""):
+        raise ValueError("invalid endpoint_id")
+    return f"/webhook-endpoints/{endpoint_id}"
+
+
 class WebhookApiClient:
     """Thin HTTPS client for `/v1/webhook-endpoints*` (management plane only)."""
 
@@ -237,12 +243,13 @@ class WebhookApiClient:
                 parsed = json.loads(raw.decode("utf-8"))
                 return parsed.get("data", parsed)
         except HTTPError as err:
-            detail = ""
             try:
                 body_err = json.loads(err.read().decode("utf-8"))
                 detail = body_err.get("error", {}).get("code") or body_err.get("error", {}).get("message") or str(err.reason)
             except Exception:
                 detail = str(err.reason)
+            finally:
+                err.close()
             raise WebhookApiError(err.code, detail) from None
         except URLError as err:
             raise WebhookApiError(0, str(err.reason)) from None
@@ -263,24 +270,16 @@ class WebhookApiClient:
         )
 
     def update(self, endpoint_id, **fields):
-        if not ENDPOINT_ID_RE.fullmatch(endpoint_id or ""):
-            raise ValueError("invalid endpoint_id")
-        return self._request("PATCH", f"/webhook-endpoints/{endpoint_id}", fields)
+        return self._request("PATCH", _endpoint_path(endpoint_id), fields)
 
     def delete(self, endpoint_id):
-        if not ENDPOINT_ID_RE.fullmatch(endpoint_id or ""):
-            raise ValueError("invalid endpoint_id")
-        return self._request("DELETE", f"/webhook-endpoints/{endpoint_id}")
+        return self._request("DELETE", _endpoint_path(endpoint_id))
 
     def rotate_secret(self, endpoint_id):
-        if not ENDPOINT_ID_RE.fullmatch(endpoint_id or ""):
-            raise ValueError("invalid endpoint_id")
-        return self._request("POST", f"/webhook-endpoints/{endpoint_id}/secret")
+        return self._request("POST", _endpoint_path(endpoint_id) + "/secret")
 
     def deliveries(self, endpoint_id):
-        if not ENDPOINT_ID_RE.fullmatch(endpoint_id or ""):
-            raise ValueError("invalid endpoint_id")
-        return self._request("GET", f"/webhook-endpoints/{endpoint_id}/deliveries")
+        return self._request("GET", _endpoint_path(endpoint_id) + "/deliveries")
 
     def redeliver(self, endpoint_id, delivery_id):
         if not ENDPOINT_ID_RE.fullmatch(endpoint_id or "") or not DELIVERY_ID_RE.fullmatch(delivery_id or ""):
@@ -347,27 +346,20 @@ def main(argv=None):
     reg.add_argument("--description", default="Agonetic-Sport production webhook receiver")
     reg.add_argument("--ssm-param", default="/vega/v2/pitchapi-webhook-secret")
 
-    rot = sub.add_parser("rotate-secret")
-    rot.add_argument("endpoint_id")
+    endpoints = {cmd: sub.add_parser(cmd) for cmd in ("rotate-secret", "deliveries", "redeliver", "update", "delete")}
+    for command in endpoints.values():
+        command.add_argument("endpoint_id")
+    endpoints["redeliver"].add_argument("delivery_id")
+
+    rot = endpoints["rotate-secret"]
     rot.add_argument("--ssm-param", default="/vega/v2/pitchapi-webhook-secret")
     rot.add_argument("--keep-previous", action="store_true", help="Keep previous secret alongside new one during rollout")
 
-    deliv = sub.add_parser("deliveries")
-    deliv.add_argument("endpoint_id")
-
-    redel = sub.add_parser("redeliver")
-    redel.add_argument("endpoint_id")
-    redel.add_argument("delivery_id")
-
-    upd = sub.add_parser("update")
-    upd.add_argument("endpoint_id")
+    upd = endpoints["update"]
     upd.add_argument("--url")
     upd.add_argument("--events")
     upd.add_argument("--description")
     upd.add_argument("--active", choices=("true", "false"))
-
-    rm = sub.add_parser("delete")
-    rm.add_argument("endpoint_id")
 
     args = parser.parse_args(argv)
     api = WebhookApiClient(_load_api_key(args.api_key_ssm, region=args.region))
@@ -428,7 +420,6 @@ def main(argv=None):
         api.delete(args.endpoint_id)
         print(json.dumps({"status": "deleted", "endpoint_id": args.endpoint_id}, indent=2))
         return 0
-    return 1
 
 
 if __name__ == "__main__":

@@ -914,7 +914,7 @@ class ReepBridgeE2ETest(unittest.TestCase):
     #    and _reconcile_players_two_pass shirt-conflict quarantine (no DELETE)
     # ------------------------------------------------------------------
     def test_pn58_pn61_forward_players_lineup_gated_hugo_alvarez_dissent_and_two_pass_shirt_conflict(self):
-        from vega.panna import reep
+        from vega.panna import native_identity, reep
         from vega.panna.ingest import load_lineups
 
         store = self._seed_countries_and_season("2025/2026")
@@ -1120,10 +1120,47 @@ class ReepBridgeE2ETest(unittest.TestCase):
                          AND provider_key=%s AND reason='REEP_SHIRT_CONFLICT'""", (target,)
                 ).fetchone())
                 self.assertIsNone(self.db.execute("SELECT 1 FROM core.opta_lineup_details WHERE match_id=%s", (m_shared,)).fetchone())
-        # If the target is merged or put on hold just before publication,
-        # the ordinary matcher cannot retry a refused bridge as a fresh key.
+        # If the evidence changes just before publication, the ordinary
+        # matcher cannot retry a refused bridge as a fresh key.
         claim = reep.claim_reep_link
         key = "optapaspas00000000000002"
+        self.assertEqual(reep.forward_lineups(self.db, [m_shared, m_cup]), {
+            m_shared: {p_patha: (t_celta, 10), p_shirt_conf: (t_celta, 7)}, m_cup: {},
+        })
+        with self.db.transaction(force_rollback=True):
+            # Retiring the match key cannot make a former Opta detail
+            # independent evidence for either the claim or the validation pass.
+            self.db.execute(
+                """INSERT INTO core.opta_lineup_details(season_id, match_id, player_id, team_id)
+                   VALUES (2025,%s,%s,%s)""", (m_shared, p_patha, t_celta),
+            )
+            self.db.execute(
+                """UPDATE core.provider_ids SET is_current=false
+                   WHERE entity_type='match' AND provider='opta' AND entity_id=%s""", (m_shared,),
+            )
+            with self.subTest("forward"):
+                self.assertEqual(reep.forward_lineups(self.db, [m_shared])[m_shared], {p_shirt_conf: (t_celta, 7)})
+            with self.subTest("validation"):
+                rows = self.db.execute(native_identity.LINEUP_SQL, (2025, [m_shared])).fetchall()
+                self.assertEqual(rows, [(m_shared, t_celta, p_shirt_conf, 7)])
+
+        plan = self.db.execute(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + reep._FORWARD_LINEUPS_SQL, (2025, [m_shared, m_cup]),
+        ).fetchone()[0][0]["Plan"]
+        self.assertEqual(plan["Temp Written Blocks"], 0)
+        self.assertEqual(plan["Actual Rows"], 2)
+        pending = [plan]
+        while pending:
+            node = pending.pop()
+            pending.extend(node.get("Plans", []))
+            table = node.get("Relation Name", "")
+            if table.startswith(("lineup_players", "opta_lineup_details")) and node["Actual Loops"]:
+                self.assertTrue(table.endswith("_s2025"), table)
+                self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 2)
+
+        replacement = self.db.execute(
+            "INSERT INTO core.players(name) VALUES ('Corrected Owner') RETURNING id"
+        ).fetchone()[0]
 
         def claim_after_change(conn, **proposal):
             if proposal["target_key"] == key:
@@ -1134,12 +1171,43 @@ class ReepBridgeE2ETest(unittest.TestCase):
             ("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason,status)
                 VALUES ('player','opta',%s,'Iago Aspas',%s,'REEP_ANCHOR_DISAGREEMENT','pending')""", (key,[p_patha])),
             ("UPDATE core.players SET merged_into=%s WHERE id=%s", (p_pathb,p_patha)),
+            ("UPDATE core.players SET name='Paul Green' WHERE id=%s", (p_patha,)),
+            ("UPDATE core.players SET birth_date='2000-08-01' WHERE id=%s", (p_patha,)),
+            ("UPDATE core.provider_ids SET is_current=false WHERE provider='transfermarkt' AND provider_key='72047'", ()),
+            ("UPDATE core.provider_ids SET entity_id=%s WHERE provider='transfermarkt' AND provider_key='72047'", (replacement,)),
+            ("UPDATE core.lineup_players SET team_id=%s WHERE season_id=2025 AND match_id=%s AND player_id=%s",
+             (t_opp, m_shared, p_patha)),
+            ("DELETE FROM core.lineup_players WHERE season_id=2025 AND match_id=%s AND player_id=%s",
+             (m_shared, p_patha)),
         ):
             with self.subTest(change=change), self.db.transaction(force_rollback=True):
                 with patch.object(reep, "claim_reep_link", claim_after_change):
                     load_lineups(self.db, lineups_path, bio_map, country_cache.copy(), reep_index=idx)
                 self.assertIsNone(self.db.execute("SELECT 1 FROM core.provider_ids WHERE provider_key=%s", (key,)).fetchone())
                 self.assertIsNone(self.db.execute("SELECT 1 FROM core.opta_lineup_details WHERE player_id=%s", (p_patha,)).fetchone())
+
+        with psycopg.connect(DSN, autocommit=True) as concurrent:
+            concurrent.execute("SET ROLE vega_collect")
+            concurrent.execute("SET statement_timeout = '2s'")
+            shirt_sql = """UPDATE core.lineup_players SET shirt_number=%s
+                           WHERE season_id=2025 AND match_id=%s AND player_id=%s"""
+
+            def correct_shirt(conn, **proposal):
+                if proposal["target_key"] == key:
+                    concurrent.execute(shirt_sql, (17, m_shared, p_patha))
+                return claim(conn, **proposal)
+
+            with self.db.transaction(force_rollback=True):
+                with patch.object(reep, "claim_reep_link", correct_shirt):
+                    load_lineups(self.db, lineups_path, bio_map, country_cache.copy(), reep_index=idx)
+                self.assertEqual(self.db.execute(
+                    """SELECT shirt_number FROM core.lineup_players
+                       WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (m_shared, p_patha)
+                ).fetchone(), (17,))
+                self.assertIsNone(self.db.execute("SELECT 1 FROM ops.reep_links WHERE target_key=%s", (key,)).fetchone())
+                self.assertIsNone(self.db.execute("SELECT 1 FROM core.provider_ids WHERE provider_key=%s", (key,)).fetchone())
+            concurrent.execute(shirt_sql, (10, m_shared, p_patha))
+
         load_lineups(self.db, lineups_path, bio_map, country_cache, reep_index=idx)
 
         # 1) Inverted Hugo Alvarez trap: NOT linked to p_hugo AND NOT auto-created as a duplicate!

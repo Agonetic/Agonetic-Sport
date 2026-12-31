@@ -3862,9 +3862,11 @@ def reconcile_players_for_appearances(
     )
     from .reep import (
         RULE_REEP_BRIDGE,
+        ForwardPlayerEvidence,
         _has_reep_links_table,
         _player_full_names_contradict,
         claim_reep_link,
+        forward_lineups,
         infer_gender_signal,
         load_quarantined_reep_keys,
         load_unverified_reep_opta_players,
@@ -4221,36 +4223,10 @@ def reconcile_players_for_appearances(
     if native is None and reep_index is not None and by_opta_pid:
         # R2-P0-3 (Case 3C): Stage 0 Path A reads un-overwritten PitchAPI core.lineup_players rows on family_state='ok'
         # matches EVEN WHEN another player already set ops.family_provenance(mid,'lineups','opta')!
-        stage0_lineups: dict[tuple[int, int], list[tuple[int, str, int | None]]] = defaultdict(list)
-        stage0_player_teams: dict[int, dict[int, set[int]]] = defaultdict(lambda: defaultdict(set))
+        stage0_games = forward_lineups(conn, touched_mids)
+        stage0_sides = {(mid, tid) for mid, game in stage0_games.items() for tid, _ in game.values()}
         match_comp_names: dict[int, str] = {}
         if touched_mids:
-            for i in range(0, len(touched_mids), 5000):
-                chunk = touched_mids[i : i + 5000]
-                for mid, tid, pid, pname, shirt in conn.execute(
-                    """SELECT lp.match_id, lp.team_id, lp.player_id, p.name, lp.shirt_number
-                       FROM core.lineup_players lp
-                       JOIN core.players p ON p.id = lp.player_id AND p.merged_into IS NULL
-                       WHERE lp.match_id = ANY(%s)
-                         AND NOT EXISTS (
-                           SELECT 1 FROM core.opta_lineup_details o
-                           WHERE o.season_id = lp.season_id AND o.match_id = lp.match_id AND o.player_id = lp.player_id
-                         )
-                         AND (
-                           EXISTS (
-                             SELECT 1 FROM ops.family_provenance fp
-                             WHERE fp.match_id = lp.match_id AND fp.family = 'lineups' AND fp.provider <> 'opta'
-                           )
-                           OR EXISTS (
-                             SELECT 1 FROM ops.family_state fs
-                             WHERE fs.match_id = lp.match_id AND fs.family = 'lineups' AND fs.status = 'ok'
-                           )
-                         )""",
-                    (chunk,),
-                ):
-                    if tid and pname:
-                        stage0_lineups[(mid, tid)].append((pid, pname, shirt))
-                        stage0_player_teams[mid][pid].add(tid)
             for mid_c, cname_c in conn.execute(
                 """SELECT m.id, c.name
                    FROM core.matches m
@@ -4298,8 +4274,12 @@ def reconcile_players_for_appearances(
             # Enforce full tri-state player gender parity (R2-P1-1: vega_gender=None with 0 prior matches is valid!)
             opta_comps_p = {match_comp_names[m] for m, _t in mt_obs_p if m in match_comp_names}
             opta_g_p = infer_gender_signal([canonical_name, bio_full_name], opta_comps_p)
-            pitch_mts_p = [mt for mt in mt_obs_p if mt in stage0_lineups]
-            if opid in conflicting_copies or _opposing_appearance(rows_p, prop.vega_pid, stage0_player_teams):
+            pitch_mts_p = [mt for mt in mt_obs_p if mt in stage0_sides]
+            opposing = any(
+                prop.vega_pid in stage0_games.get(mid, {}) and stage0_games[mid][prop.vega_pid][0] != tid
+                for mid, tid in mt_obs_p
+            )
+            if opid in conflicting_copies or opposing:
                 record_review(conn, "player", "opta", opid, canonical_name, [prop.vega_pid],
                               "REEP_SHIRT_CONFLICT", context="conflicting copies or opposing team")
                 quarantined_opids.add(opid)
@@ -4325,17 +4305,19 @@ def reconcile_players_for_appearances(
                 sample_ctx = ""
                 for mid, tid in pitch_mts_p:
                     _on, sh = mt_obs_p[(mid, tid)]
-                    for vpid_l, _vn, vsh in stage0_lineups[(mid, tid)]:
-                        if vpid_l == prop.vega_pid:
-                            shared_same += 1
-                            if vsh is None or vsh <= 0:
-                                shared_shirt_checked += 1
-                            elif sh is not None and sh > 0:
-                                if sh == vsh:
-                                    shared_shirt_checked += 1
-                                else:
-                                    sh_conflict += 1
-                                    sample_ctx = f"pitch_shirt={vsh};opta_shirt={sh}"
+                    game = stage0_games[mid]
+                    if prop.vega_pid not in game:
+                        continue
+                    _, vsh = game[prop.vega_pid]
+                    shared_same += 1
+                    if vsh is None or vsh <= 0:
+                        shared_shirt_checked += 1
+                    elif sh is not None and sh > 0:
+                        if sh == vsh:
+                            shared_shirt_checked += 1
+                        else:
+                            sh_conflict += 1
+                            sample_ctx = f"pitch_shirt={vsh};opta_shirt={sh}"
                 if sh_conflict > 0:
                     record_review(
                         conn, "player", "opta", opid, canonical_name, [prop.vega_pid],
@@ -4382,6 +4364,9 @@ def reconcile_players_for_appearances(
                     evidence=evidence_cnt,
                     entity_name=canonical_name,
                     lineup_verified=path_a_verified,
+                    expected_forward=ForwardPlayerEvidence(
+                        vega_players[prop.vega_pid][:2], {mid: stage0_games.get(mid, {}) for mid, _ in mt_obs_p},
+                    ),
                 )
                 if claim.claimed:
                     linked[opid] = prop.vega_pid
@@ -4395,7 +4380,8 @@ def reconcile_players_for_appearances(
                         )
                         enriched_pids.add(opid)
                 elif claim.reason in ("ownership_discrepancy", "retired_key_conflict", "entity_already_has_provider",
-                                      "quarantined_or_conflicted_entity", "merged_or_missing"):
+                                      "quarantined_or_conflicted_entity", "merged_or_missing",
+                                      "forward_evidence_changed"):
                     quarantined_opids.add(opid)
 
         for opid in stage0_claimed_opids:

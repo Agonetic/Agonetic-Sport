@@ -471,7 +471,11 @@ class Store:
         ).fetchall()
         hits = []
         for cid, cname, ccountry, ckind in candidates:
-            if normalize(cname) != norm:
+            # Two unrelated names can both lose every letter during transliteration.
+            if norm:
+                if normalize(cname) != norm:
+                    continue
+            elif cname != name or not any(ch.isalnum() for ch in name):
                 continue
             if kind and ckind and kind != ckind:
                 continue
@@ -2352,7 +2356,9 @@ class Store:
     def _move(self, mid, old_edition, old_season, edition, season):
         """Move a match to another edition; its detail rows live in the season's partition."""
         if self.conn.execute(
-            "SELECT 1 FROM ops.family_state WHERE match_id=%s AND family <> 'summary' AND NOT (family = ANY(%s)) AND status IN ('ok','unavailable')",
+            """SELECT 1 FROM ops.family_state WHERE match_id=%s AND family <> 'summary'
+               AND NOT (family = ANY(%s))
+               AND (status IN ('ok','unavailable') OR last_success_at IS NOT NULL)""",
             (mid, list(self.PRE_MATCH_FAMILIES)),
         ).fetchone():
             raise StoreError("MATCH_SEASON_CHANGED")

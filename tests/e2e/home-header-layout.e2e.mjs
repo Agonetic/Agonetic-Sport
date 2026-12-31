@@ -97,3 +97,84 @@ test("phone highlights the current link without reading back the width it just s
   });
   assert.equal(await page.evaluate(() => window.lensReadbacks), 0);
 });
+
+// The banner, the glass and the anchored results strip share the first layout.
+// Count what the application asks the browser to do before user input.
+test("reuse the delivered sizes and the server's position on a phone", async (t) => {
+  const page = await browser.newPage({
+    viewport: { width: 412, height: 823 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  t.after(() => page.close());
+  await page.addInitScript(() => {
+    const count = (window.placements = { strip: 0, banner: 0, bar: 0 });
+    const left = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "scrollLeft",
+    );
+    Object.defineProperty(Element.prototype, "scrollLeft", {
+      ...left,
+      set(value) {
+        if (this.matches(".home-ticker")) count.strip++;
+        left.set.call(this, value);
+      },
+    });
+    let measuredBanner = false;
+    const Observer = window.ResizeObserver;
+    window.ResizeObserver = class extends Observer {
+      constructor(fn) {
+        super((entries, observer) => {
+          if (entries.some((e) => e.target.matches(".consent")))
+            measuredBanner = true;
+          fn(entries, observer);
+        });
+      }
+    };
+    for (const name of ["offsetWidth", "offsetHeight"]) {
+      const size = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name);
+      Object.defineProperty(HTMLElement.prototype, name, {
+        ...size,
+        get() {
+          if (this.matches(".consent") && !measuredBanner) count.banner++;
+          if (this.matches(".tabbar")) count.bar++;
+          return size.get.call(this);
+        },
+      });
+    }
+  });
+  await page.goto(home, { waitUntil: "networkidle" });
+  await page.waitForFunction(() => {
+    const nav = document.querySelector(".home-ticker");
+    const banner = document.querySelector(".consent");
+    const bar = document.querySelector(".tabbar");
+    return (
+      nav?.hasAttribute("data-watch") &&
+      banner &&
+      bar &&
+      parseFloat(
+        document.documentElement.style.getPropertyValue("--consent-h"),
+      ) > 0
+    );
+  });
+  const result = await page.evaluate(() => {
+    const bounds = (selector) =>
+      document.querySelector(selector).getBoundingClientRect();
+    const strip = bounds(".home-ticker");
+    const next = bounds(".home-ticker [data-ticker-anchor]");
+    const consent = bounds(".consent");
+    const bar = bounds(".tabbar");
+    return {
+      fits: next.left >= strip.left - 1 && next.right <= strip.right + 1,
+      separate: consent.bottom <= bar.top + 1,
+      ...window.placements,
+    };
+  });
+  assert.deepEqual(result, {
+    fits: true,
+    separate: true,
+    strip: 1,
+    banner: 0,
+    bar: 0,
+  });
+});

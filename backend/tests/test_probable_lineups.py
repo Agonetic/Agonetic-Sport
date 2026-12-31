@@ -366,6 +366,43 @@ class V3Test(unittest.TestCase):
     def v(self, method, window=None, absent=None, gone=(), five=True, **kw):
         return self.p.predict(window or self.win, target(five=five), mr3, absent or {}, set(gone), method=method, **kw)
 
+    def test_an_unlabelled_keeper_slot_does_not_go_to_the_lower_numbered_forward(self):
+        xi = (15, *XI_A[1:])
+        for position in (11, 0, None):
+            with self.subTest(position=position):
+                window = [e433(k, xi, bench=(13,)) for k in range(6)]
+                for entry in window:
+                    entry.spots[15] = (position, .1, .5)
+                result = self.v("probable-v3", window)
+                self.assertEqual(xi_of(result), sorted(xi))
+                self.assertEqual(slots_of(result)[15], position)
+                if position != 11:
+                    self.assertEqual(result, self.v("probable-v2", window))
+
+    def test_missing_coordinates_use_the_line_and_leave_single_zeroes_intact(self):
+        spot = self.p._opta_fallback_spot
+        for position, x in enumerate((.1, .3, .55, .87)):
+            with self.subTest(position=position):
+                self.assertEqual(spot(position, None, None, None, None, None), (position, x, .5))
+                self.assertEqual(spot(position, 0, .4, None, None, None), (position, 0, .4))
+                self.assertEqual(spot(position, .2, 0, None, None, None), (position, .2, 0))
+        left = spot(32, 0, 0, "Defender", "Left", None)
+        right = spot(38, 0, 0, "Defender", "Right", None)
+        self.assertEqual((left, right), ((32, .3, .12), (38, .3, .88)))
+        self.assertEqual(spot(32, .35, None, "Defender", "Left", None, source="pitchapi"), (32, .35, .12))
+        self.assertEqual(spot(38, None, .23, None, None, None, source="pitchapi"), (38, .3, .23))
+
+    def test_opta_centre_backs_keep_their_own_lanes(self):
+        for sides in (("Left", "Left/Centre", "Centre/Right", "Right"),
+                      ("Left", "Centre/Left", "Right/Centre", "Right")):
+            back = [self.p._opta_fallback_spot(None, None, None, "Defender", side, None, "4-3-3")
+                    for side in sides]
+            self.assertEqual([pos for pos, _, _ in back], [32, 34, 36, 38])
+            lanes = [y for _, _, y in back]
+            self.assertEqual(lanes, sorted(set(lanes)))
+            self.assertLess(lanes[1], .5)
+            self.assertGreater(lanes[2], .5)
+
     def test_61aj_labels_by_hand(self):
         p = self.p
         f532 = {1: (11, .1, .5), 2: (51, .37, .89), 3: (33, .36, .7), 4: (35, .36, .5), 5: (37, .36, .31), 6: (59, .37, .11),
@@ -864,6 +901,21 @@ class RefreshTest(RefreshBase):
             self.assertTrue(self.run_step()["skipped"])
             self.assertEqual(versions(), version)
 
+    def test_fullbacks_keep_the_side_of_their_feed_when_coordinates_are_missing(self):
+        self.addCleanup(probable().reset_refresh_cache)
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            for missing in (None, 0):
+                x("""UPDATE core.lineup_players SET pitch_x=%s, pitch_y=%s
+                     WHERE season_id=2026 AND team_id=%s AND player_id IN (102,105)""", (missing, missing, PSG))
+                for source in ("pitchapi", "opta"):
+                    x("UPDATE core.matches SET source=%s WHERE season_id=2026 AND status='finished' AND home_team_id=%s", (source, PSG))
+                    self.run_step(method="probable-v3")
+                    starters = self.starters()
+                    with self.subTest(source=source, missing=missing):
+                        self.assertEqual((starters[102][2] > .5, starters[105][2] > .5),
+                                         (source == "pitchapi", source == "opta"))
+
     def test_uncoded_opta_starters_keep_the_catalogue_position_for_the_formation(self):
         from vega.panna.catalog import opta_position_id
 
@@ -946,6 +998,22 @@ class RefreshTest(RefreshBase):
         self.assertEqual((pos, round(x, 2), round(y, 2), rep), (34, 0.36, 0.63, 103))
         self.assertAlmostEqual(share, 0.2)
         self.assertEqual(self.absent(), [(103, "injury", "Thigh injury", date(2026, 12, 6), None)])
+
+    def test_an_unranked_reserve_can_cover_an_injured_keeper_by_his_sheet_position(self):
+        self.addCleanup(probable().reset_refresh_cache)
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("DELETE FROM agg.player_level WHERE player_id=101")
+            x("""INSERT INTO core.player_injuries(player_id, kind, label, start_date, source, as_of)
+                 VALUES (100, 'injury', 'Knee', '2026-11-24', 'transfermarkt', '2026-11-24')""")
+            for position in (11, 0):
+                x("UPDATE core.lineup_players SET position_id=%s WHERE season_id=2026 AND player_id=101", (position,))
+                for method in ("probable-v1", "probable-v2", "probable-v3"):
+                    with self.subTest(position=position, method=method):
+                        self.run_step(method=method)
+                        starters = self.starters()
+                        self.assertEqual(set(starters), set(BASE) - {100} | {101})
+                        self.assertEqual((starters[101][0], starters[101][4]), (11, 100))
 
     def test_61ar_a_bench_goalkeeper_s_old_injury(self):
         """Production, 25 Dec 2026: 17 of the 43 absent of ten Premier League matches were bench goalkeepers, for injuries ended

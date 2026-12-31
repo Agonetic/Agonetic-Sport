@@ -278,7 +278,7 @@ def main(argv=None) -> int:
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
             "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-kick-periods", "repair-shootout-xg", "repair-shot-clocks",
             "repair-league-results", "link-league-archives", "restore-season-results", "restore-league-goals", "recover-league-reports", "align-league-fixtures", "repair-shot-names",
-            "repair-reviewed-results", "repair-cup-overlap",
+            "repair-reviewed-results", "repair-cup-overlap", "restore-reviewed-goals",
             "settle-match-reports", "settle-namesakes", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
             "repair-archive-repeated-goals", "repair-archive-goal-scores", "repair-archive-decisions", "repair-archive-cup-finals", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries",
             "repair-archive-austria",
@@ -293,7 +293,7 @@ def main(argv=None) -> int:
         ),
         default="sync",
     )
-    parser.add_argument("--season", type=int, help="Season start year for dated-player-backfill, restore-season-results, restore-league-goals, repair-league-results or repair-shot-clocks")
+    parser.add_argument("--season", type=int, help="Season start year for dated-player-backfill, restore-season-results, restore-league-goals, restore-reviewed-goals, repair-league-results or repair-shot-clocks")
     parser.add_argument("--batch-size", type=int, help="Matches per transaction, at most 128")
     parser.add_argument("--max-batches", type=int, help="Maximum number of backfill transactions, at most 128")
     parser.add_argument("--since", help="ISO cutoff for unmerge-false-positives or first date for native-identity-replay")
@@ -307,7 +307,7 @@ def main(argv=None) -> int:
     parser.add_argument("--opta-players", default=None, help="Optional path to opta_players.parquet for unmerge-false-positives / repair-incompatible-merges / phase3")
     parser.add_argument("--opta-lineups", default=None, help="Optional path to opta_lineups.parquet for --mode purge-phantom-pms / repair-over11-starters / repair-phase3-cleanup")
     parser.add_argument("--opta-shot-events", default=None, help="Optional path to opta_shot_events.parquet for --mode repair-shot-coords / repair-shot-situations / repair-shot-names / repair-kick-periods")
-    parser.add_argument("--plan-sha256", help="Digest from --dry-run for restore-season-results or restore-league-goals (one --season, 1..1000), repair-shot-names (1..10000), repair-kick-periods (1..1000), repair-archive-sides (1..1000), repair-archive-regulation or repair-reviewed-results (1..2000), repair-cup-overlap or other repair-archive modes (up to the reviewed match count), with --at-most")
+    parser.add_argument("--plan-sha256", help="Digest from --dry-run for restore-season-results, restore-league-goals or restore-reviewed-goals (one --season, 1..1000), repair-shot-names (1..10000), repair-kick-periods (1..1000), repair-archive-sides (1..1000), repair-archive-regulation or repair-reviewed-results (1..2000), repair-cup-overlap or other repair-archive modes (up to the reviewed match count), with --at-most")
     parser.add_argument("--opta-events", default=None, help="Optional path to opta_events.parquet for --mode repair-opta-events / repair-opta-halves")
     parser.add_argument("--opta-actions", action="append", default=None, help="Local events_<competition>.parquet for --mode repair-opta-halves, in place of the release's files (repeatable)")
     parser.add_argument("--opta-player-stats", default=None, help="Optional path to opta_player_stats.parquet for --mode purge-phantom-pms / repair-over11-starters / repair-phase3-cleanup / load-opta-goal-figures")
@@ -329,7 +329,7 @@ def main(argv=None) -> int:
     # Operator review buffer & entity-alias management flags (PN-104..PN-105)
     parser.add_argument("--entity-type", choices=("team", "player", "match", "competition"), default=None, help="Entity type filter/target for review, resolve-item, or entity-alias")
     parser.add_argument("--provider", default=None, help="Provider filter/target for review or resolve-item")
-    parser.add_argument("--provider-key", default=None, help="Provider key for resolve-item, a current Opta match for repair-missing-shot-periods, or a league paired with --season for repair-league-results")
+    parser.add_argument("--provider-key", default=None, help="Provider key for resolve-item, a current Opta match for repair-missing-shot-periods, or a league paired with --season for repair-league-results or restore-reviewed-goals")
     parser.add_argument("--reason", default=None, help="Reason filter for review (supports trailing '*' prefix)")
     parser.add_argument("--review-status", choices=("pending", "linked", "created", "ignored", "all"), default="pending", help="Status filter for --mode review")
     parser.add_argument("--limit", type=int, default=200, help="Max rows returned by --mode review (1..1000)")
@@ -459,18 +459,24 @@ def main(argv=None) -> int:
                              at_most=args.at_most, plan_sha256=args.plan_sha256, **kwargs)
         print(json.dumps(summary))
         return 0 if summary["status"] == "ok" else 1
-    if args.mode in ("restore-season-results", "restore-league-goals"):
-        if args.mode == "restore-league-goals":
+    if args.mode in ("restore-season-results", "restore-league-goals", "restore-reviewed-goals"):
+        allowed = {"--mode", "--database-url", "--season", "--dry-run", "--at-most", "--plan-sha256"}
+        scope = {}
+        if args.mode == "restore-reviewed-goals":
+            from ..sources.reviewed_league_goals import repair
+            allowed.add("--provider-key")
+            scope["league"] = args.provider_key
+        elif args.mode == "restore-league-goals":
             from ..sources.league_goals import repair
         else:
             from ..sources.season_results import repair
-        allowed = {"--mode", "--database-url", "--season", "--dry-run", "--at-most", "--plan-sha256"}
         options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
         if not set(options) <= allowed or len(set(options)) != len(options) or args.season is None:
             print(json.dumps({"status": "invalid_scope"}))
             return 1
         with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
-            summary = repair(conn, season=args.season, dry_run=args.dry_run, at_most=args.at_most, plan_sha256=args.plan_sha256)
+            summary = repair(conn, season=args.season, dry_run=args.dry_run, at_most=args.at_most,
+                             plan_sha256=args.plan_sha256, **scope)
         print(json.dumps(summary))
         return 0 if summary["status"] == "ok" else 1
     if args.plan_sha256 is not None:

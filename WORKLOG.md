@@ -9,6 +9,18 @@
 - Both open with Plus. Not seen yet: the real model with these tools, and what they cost a reader.
 - To put online: the common Deploy with the four other threads, then the page on the beta.
 
+# Agon goes further, the server half (31 December 2026, `claude/agon-serveur-5-points`)
+
+- Question (owner): « permettre à Agon de faire des trucs sympas et poussés », then « lance les 5 points alors ». The pages stay on `claude/agent-ia-et-mcp` (#654), shown on the private beta alone.
+- Find a player: a new read of the API (`/api/read/players/scout`), several statistics at once, each placed among the players of the same position. Reserved to Plus, like the figures it reads. Who looks like him, and a comparison of two to six.
+- Why a club concedes, scores or wins less: its figures against its championship and its season before, the gap in goals shared out among its causes.
+- « Et si… ? »: the end of a season played again 10,000 times with the results asked, and a transfer by the site's own two reads. Nothing new in the base.
+- A match prepared: a page under a drawn address, open to whoever has it. It holds only what everybody reads for free; having one written asks for Plus. $0.045 to $0.050 each. Account migration 013.
+- Alerts: « préviens-moi quand… », looked at every hour, 5 in Plus and 20 in Pro, three e-mails a day at most. The reader's address is kept enciphered while one alert lives. Account migration 014, a new hourly rule on AWS.
+- Also: match hours in the reader's time zone; a long list starts over when the data moves on between two pages, where it failed for up to a minute; a birth date taken from the linked profile when ours is missing (migration 341, a view).
+- Agon's own tools are in a file the MCP server never loads: its package had gone past its limit.
+- To put online: a whole Deploy, then the pages on the beta. Nothing changes on the public site.
+
 # Our logo in Claude and ChatGPT (31 December 2026, `claude/logo-plugins`)
 
 - Question (owner): « on met logo de agonetic » in place of the « M » beside the tool's name in Claude.

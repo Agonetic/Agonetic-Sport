@@ -2176,7 +2176,9 @@ class Store:
                         if not owned or not self._align_opta_sides(mid, current, row, source, incoming_day):
                             self._hold_fixture_sides(key, row, [mid])
                             continue
-                    elif crossed and live_status in COUNTED_STATUSES:
+                    elif (live_status in COUNTED_STATUSES and any(
+                            old is not None and row.get(field, old) != old
+                            for old, field in zip(current[2:4], ("home_team_id", "away_team_id")))):
                         self._hold_fixture_sides(key, row, [mid])
                         continue
                     first_final = incoming_status in COUNTED_STATUSES and live_status not in COUNTED_STATUSES

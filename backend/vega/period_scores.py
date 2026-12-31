@@ -7,6 +7,8 @@ SCORE_FIELDS = tuple(f"{side}_{phase}" for phase in SCORE_PHASES for side in ("h
 def consistent(scores):
     """Validate the known cells without deducing any phase from another."""
     final, half, ninety, extra, kicks = (scores[i:i + 2] for i in range(0, 10, 2))
+    if None in final and any(v is not None for v in (*ninety, *extra, *kicks)):
+        return False
     for i in (0, 1):
         if extra[i] is not None and final[i] is not None and extra[i] != final[i]:
             return False

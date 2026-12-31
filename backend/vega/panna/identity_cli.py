@@ -21,6 +21,7 @@ from typing import Iterable
 import psycopg
 from psycopg import sql
 
+from ..period_scores import combine
 from ..sources import normalize, team_name_key
 from .reconcile import _parse_review_context
 
@@ -1829,12 +1830,12 @@ def parse_match_pair_specs(specs: Iterable[str | tuple[int, int]]) -> list[tuple
 
 
 def _score_phases_compatible(rec_a: tuple, rec_b: tuple) -> bool:
-    """Return True iff every non-NULL score phase (FT, HT, 90, ET, penalties) & leg agrees."""
-    for idx in (6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19):
-        va, vb = rec_a[idx], rec_b[idx]
-        if va is not None and vb is not None and va != vb:
-            return False
-    return True
+    if rec_a[13] is not None and rec_b[13] is not None and rec_a[13] != rec_b[13]:
+        return False
+    return combine(
+        (*rec_a[6:8], *rec_a[11:13], *rec_a[14:20]),
+        (*rec_b[6:8], *rec_b[11:13], *rec_b[14:20]),
+    )
 
 
 def _has_any_score_phase(r: tuple) -> bool:

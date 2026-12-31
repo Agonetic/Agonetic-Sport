@@ -14,7 +14,8 @@ import psycopg
 from .identity_cli import _MATCH_REC_SELECT, _close_identity_reviews, _copy_loser_forecasts_prelock, _rollback_unmerged_copied_forecasts
 from .reconcile import (
     _SAME_DAY_KNOCKOUT_ROUND_RE, _can_delete_agg, _different_forecasts, _drain_fixture_agg_pending,
-    _execute_match_merges, _find_fk_table_conflict, _league_coverage_conflict, _league_shot_annotations, _load_core_match_table_cols,
+    _execute_match_merges, _find_fk_table_conflict, _find_played_fact_mids, _league_coverage_conflict, _league_shot_annotations,
+    _load_core_match_table_cols,
 )
 
 NEAR = 2  # days between the two sources' dates of one match
@@ -170,6 +171,11 @@ def _known_once(conn, meetings):
             yield gone, stays, "OPTA_MAY_NOT_HAVE_FOLLOWED"
         else:
             moving[gone.id] = (gone, stays)
+    # A postponement with a recorded event stays on the calendar. It can still
+    # be reported as held, but it cannot excuse another gap in Opta's coverage.
+    played = _find_played_fact_mids(
+        conn, [(gone.rec[1], gone.id) for gone, _ in moving.values()], ignore_pre_match=True,
+    ) if len(moving) > 1 else set()
     while moving:
         before = len(moving)
         for gone, stays in list(moving.values()):
@@ -180,7 +186,7 @@ def _known_once(conn, meetings):
             calendars = [calendar[stays.edition, club] for club in stays.rec[4:6]]
             if (not all(any(has and mid != stays.id and first <= day <= last + timedelta(days=AROUND)
                             for day, mid, has in games) for games in calendars)
-                    or any(not has and mid not in moving for games in calendars
+                    or any(not has and mid != gone.id and (mid not in moving or mid in played) for games in calendars
                            for day, mid, has in games if first <= day <= last)):
                 del moving[gone.id]
                 yield gone, stays, "OPTA_HAS_NOT_THEIR_OTHER_MATCHES"

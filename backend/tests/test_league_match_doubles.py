@@ -1084,6 +1084,180 @@ class TwoSources(Base):
                 self.assertNothing(edition)
 
 
+class MatchRepairs(Base):
+    def repair(self, dry_run=False, **kwargs):
+        from vega.panna.reconcile import repair_duplicate_entities
+
+        with psycopg.connect(DSN, autocommit=True) as calc, contextlib.redirect_stderr(io.StringIO()):
+            calc.execute("SET ROLE vega_calc")
+            self.x("SET ROLE vega_collect")
+            try:
+                return repair_duplicate_entities(self.db, calc_conn=calc, dry_run=dry_run, **kwargs)
+            finally:
+                self.x("RESET ROLE")
+
+    def postponed(self, label, later="not_started"):
+        edition, (home, away, *_) = self.league(label)
+        gone = self.match(edition, home, away, date(SEASON, 9, 1), "postponed", round="6")
+        stays = self.match(edition, home, away, date(SEASON, 9, 13), later, score=(2, 1), round="6")
+        if later == "finished":
+            self.x("UPDATE core.matches SET first_finished_at=match_date WHERE id=%s", stays)
+        return gone, stays
+
+    def test_postponements_with_scores_cannot_be_discarded_as_empty_dates(self):
+        for later in ("not_started", "finished"):
+            for phase in ("home_score_ht=3,away_score_ht=0", "away_score_90=0",
+                          "home_score_et=0", "home_penalty_score=5,away_penalty_score=4"):
+                old, _ = self.postponed(f"{later} {phase}", later)
+                self.x(f"UPDATE core.matches SET {phase} WHERE id=%s", old)
+        before = self.state()
+        self.assertEqual(self.repair(dry_run=True)["pitch_dup_matches_found"], 0)
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 0)
+        self.assertEqual(self.state(), before)
+        old, replacement = self.postponed("Empty date")
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 1)
+        self.assertGone(old, replacement)
+
+    def test_postponement_rechecks_scores_written_after_planning(self):
+        from vega.panna import reconcile
+
+        old, replacement = self.postponed("Late result")
+        merge = reconcile._execute_match_merges
+
+        def late_score(*args, **kwargs):
+            with psycopg.connect(DSN, autocommit=True) as other:
+                other.execute("SET ROLE vega_collect")
+                other.execute("SET lock_timeout='2s'")
+                other.execute("UPDATE core.matches SET home_score_ht=3,away_score_ht=0 WHERE id=%s", (old,))
+            return merge(*args, **kwargs)
+
+        with patch.object(reconcile, "_execute_match_merges", late_score):
+            done = self.repair()
+        self.assertEqual((done["pitch_dup_matches_found"], done["pitch_dup_matches_merged"]), (1, 0))
+        self.assertEqual(self.one("SELECT home_score_ht FROM core.matches WHERE id=%s", old), 3)
+        self.assertIsNone(self.one("SELECT home_score_ht FROM core.matches WHERE id=%s", replacement))
+
+    def test_dual_provider_suspension_yields_to_the_later_result_and_its_points(self):
+        from vega import calculator
+
+        edition, (home, away, *_) = self.league()
+        day = date(SEASON, 9, 11)
+        suspended = self.match(edition, home, away, day, "suspended", by="both")
+        played = self.match(edition, home, away, day, score=(2, 1))
+        stamp = self.one("UPDATE core.matches SET first_finished_at=match_date WHERE id=%s RETURNING first_finished_at", played)
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 1)
+        self.assertGone(played, suspended)
+        self.assertEqual(self.x("SELECT status,home_score,away_score,first_finished_at FROM core.matches WHERE id=%s",
+                                suspended).fetchone(), ("finished", 2, 1, stamp))
+        with psycopg.connect(DSN, autocommit=True) as calc:
+            calc.execute("SET ROLE vega_calc")
+            calculator.process_dirty(calc)
+        self.assertEqual(self.one("SELECT points FROM agg.standings WHERE competition_season_id=%s AND team_id=%s", edition, home), 3)
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 0)
+
+    def test_non_ghost_merges_keep_the_only_leg_and_playoff_flag(self):
+        keep = []
+        for i, (status, later, provider) in enumerate((
+            ("finished", "finished", "pitchapi"), ("not_started", "finished", "pitchapi"),
+            ("not_started", "not_started", "opta"),
+        )):
+            edition, (home, away, *_) = self.league(f"Playoff {i}")
+            day = date(SEASON, 9, 11)
+            keep.append(self.match(edition, home, away, day, status, by="pitchapi" if provider == "opta" else "both"))
+            old = self.match(edition, home, away, day, later, by=provider)
+            self.x("UPDATE core.matches SET leg=2,has_playoff=true WHERE id=%s", old)
+        self.repair()
+        self.assertEqual(self.x("SELECT id,leg,has_playoff FROM core.matches ORDER BY id").fetchall(),
+                         [(mid, 2, True) for mid in keep])
+
+    def test_one_canceled_survivor_blocks_all_the_leagues_postponements(self):
+        from vega.panna import reconcile
+
+        edition, teams = self.league(kind="league")
+        schedule = self.once(edition, teams)
+        for sides in list(schedule)[:2]:
+            self.match(edition, *sides, date(SEASON, 12, 19), "postponed")
+        before = self.ids(edition)
+        merge = reconcile._execute_match_merges
+
+        def cancel(*args, **kwargs):
+            with psycopg.connect(DSN, autocommit=True) as other:
+                other.execute("SET ROLE vega_collect")
+                other.execute("SET lock_timeout='2s'")
+                other.execute("""UPDATE core.matches SET status='canceled', home_score=NULL, away_score=NULL, first_finished_at=NULL
+                                 WHERE id=%s""", (next(iter(schedule.values())),))
+            return merge(*args, **kwargs)
+
+        with patch.object(reconcile, "_execute_match_merges", cancel):
+            done = self.repair()
+        self.assertEqual((done["pitch_dup_matches_found"], done["pitch_dup_matches_merged"]), (2, 0))
+        self.assertEqual(self.ids(edition), before)
+        self.assertFalse(self.one("SELECT 1 FROM core.match_redirects"))
+
+    def test_complete_home_and_away_schedule_holds_the_whole_edition_for_one_played_date(self):
+        edition, teams = self.league(kind="league")
+        schedule = self.once(edition, teams, by="both")
+        old = [self.match(edition, *sides, date(SEASON, 12, 19), "postponed") for sides in list(schedule)[:2]]
+        self.x("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute)
+                  VALUES (%s, %s, %s, 0, 'goal', 9)""", SEASON, old[0], teams[0])
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 0)
+        self.x("DELETE FROM core.match_events WHERE season_id=%s AND match_id=%s", SEASON, old[0])
+        self.assertEqual(self.repair(dry_run=True)["pitch_dup_matches_found"], 2)
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 2)
+        self.assertEqual(self.ids(edition), set(schedule.values()))
+
+    def test_retired_opta_keys_cannot_replace_the_results_current_identifier(self):
+        from datetime import datetime, timezone
+        from vega.panna import reconcile
+
+        edition, teams = self.league()
+        day = datetime.now(timezone.utc).date() - timedelta(days=8)
+        old, played = [], []
+        for away in teams[1:4]:
+            old.append(self.match(edition, teams[0], away, day, "postponed", by="opta"))
+            played.append(self.match(edition, teams[0], away, day, by="opta"))
+        merge = reconcile._execute_match_merges
+
+        def retire(*args, **kwargs):
+            with psycopg.connect(DSN, autocommit=True) as other:
+                other.execute("SET ROLE vega_collect")
+                other.execute("SET lock_timeout='2s'")
+                other.execute("""UPDATE core.provider_ids SET is_current=false
+                                 WHERE entity_type='match' AND provider='opta' AND entity_id=ANY(%s)""", ([old[0], played[1]],))
+            return merge(*args, **kwargs)
+
+        with patch.object(reconcile, "_execute_match_merges", retire):
+            done = self.repair()
+        self.assertEqual((done["opta_vs_opta_matches_found"], done["opta_vs_opta_matches_merged"]), (3, 1))
+        self.assertGone(old[2], played[2])
+        self.assertEqual(self.ids(edition), set(played + old[:2]))
+        self.assertFalse(self.one("""SELECT 1 FROM core.provider_ids WHERE entity_type='match' AND provider='opta'
+                                     AND entity_id=%s AND is_current""", played[1]))
+
+    def test_short_withdrawal_window_still_requires_the_remaining_opta_calendar(self):
+        from datetime import datetime, timezone
+        from tempfile import TemporaryDirectory
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        edition, (home, away, rival, *_) = self.league()
+        competition = self.one("SELECT competition_id FROM core.competition_seasons WHERE id=%s", edition)
+        code = self.key("competition", "opta", competition, current=False)
+        day = datetime.now(timezone.utc).date() - timedelta(days=5)
+        old = self.match(edition, home, away, day, "postponed", by="opta")
+        keeps = [self.match(edition, home, other, day, by="opta") for other in (away, rival)]
+        keys = [key for key, in self.x("""SELECT provider_key FROM core.provider_ids WHERE entity_type='match'
+                                          AND provider='opta' AND entity_id=ANY(%s) ORDER BY entity_id""", keeps)]
+        self.assertEqual(self.repair()["opta_vs_opta_matches_merged"], 0)
+        with TemporaryDirectory() as root:
+            path = Path(root) / "opta_fixtures.parquet"
+            for count, expected in ((1, 0), (2, 1)):
+                pq.write_table(pa.table({"match_id": keys[:count], "competition": [code] * count,
+                                         "season": [f"{SEASON}/{SEASON + 1}"] * count}), path)
+                self.assertEqual(self.repair(opta_fixtures_path=path)["opta_vs_opta_matches_merged"], expected)
+        self.assertGone(old, keeps[0])
+
+
 class Postponed(Base):
     """LD-4, LD-9 to LD-13: a postponed row and the other match of its round."""
 
@@ -1376,6 +1550,36 @@ class KnownOnce(Base):
                 self.arrived([self.beside(edition, list(held.values())[index], **case)], 0 if "came first" in label else 30)
                 self.assertEqual(len(self.assertNothing(edition)["unsure"]), unsure)
                 self.x("DELETE FROM core.provider_ids WHERE entity_type = 'match'")
+
+    def test_a_postponed_goal_cannot_fill_a_neighbours_missing_date(self):
+        from vega.panna import fixture_doubles
+
+        edition, (a, b, c, d, e, *_) = self.league()
+        first = self.match(edition, a, b, date(SEASON, 12, 1), "postponed")
+        self.match(edition, a, b, date(SEASON, 12, 8), "not_started", by="both")
+        held = self.match(edition, a, c, date(SEASON, 12, 4), "postponed")
+        self.match(edition, b, d, date(SEASON, 11, 28), by="both")
+        self.match(edition, c, e, date(SEASON, 12, 2), by="both")
+        self.match(edition, a, c, date(SEASON, 12, 11), "not_started", by="both")
+        self.assertEqual(self.settle(dry_run=True)["found"], 2)
+        before = self.state()
+        merge = fixture_doubles._merge
+
+        def late_goal(*args):
+            with psycopg.connect(DSN, autocommit=True) as other:
+                other.execute("SET ROLE vega_collect")
+                other.execute("SET lock_timeout='2s'")
+                other.execute("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute)
+                                 VALUES (%s, %s, %s, 0, 'goal', 9)""", (SEASON, held, a))
+            return merge(*args)
+
+        with patch.object(fixture_doubles, "_merge", late_goal):
+            self.assertEqual(self.settle()["merged"], 0)
+        self.assertEqual(self.state(), before)
+        self.assertNotIn(first, [pair["gone"] for pair in self.settle(dry_run=True)["pairs"]])
+        self.assertEqual(self.settle()["merged"], 0)
+        self.x("DELETE FROM core.match_events WHERE season_id=%s AND match_id=%s", SEASON, held)
+        self.assertEqual(self.settle()["merged"], 2)
 
     def test_ld14_one_pair_refused(self):
         edition, teams, held = self.league_of()

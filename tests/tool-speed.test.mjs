@@ -11,6 +11,7 @@ import * as i18nConfig from "../dashboard/frontend/src/i18n/config.js";
 import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-preferences.js";
 import * as playerMatchesPage from "../dashboard/frontend/src/services/player-matches-page.js";
 import * as viewPages from "../dashboard/frontend/src/services/view-pages.js";
+import * as visitorOffer from "../dashboard/frontend/src/services/visitor-offer.js";
 import { publicPathname } from "../dashboard/frontend/src/services/route-data.js";
 import * as findsList from "../dashboard/frontend/src/services/finds-list.js";
 import * as stylesList from "../dashboard/frontend/src/services/styles-list.js";
@@ -31,6 +32,7 @@ async function loadProxy() {
     "./src/services/home-bootstrap-preferences.js": homePrefs,
     "./src/services/player-matches-page.js": playerMatchesPage,
     "./src/services/view-pages.js": viewPages,
+    "./src/services/visitor-offer.js": visitorOffer,
   });
   return proxy;
 }

@@ -8,6 +8,7 @@ import * as i18nConfig from "../dashboard/frontend/src/i18n/config.js";
 import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-preferences.js";
 import * as playerMatchesPage from "../dashboard/frontend/src/services/player-matches-page.js";
 import * as viewPages from "../dashboard/frontend/src/services/view-pages.js";
+import * as visitorOffer from "../dashboard/frontend/src/services/visitor-offer.js";
 import { runWithDeadline } from "../dashboard/frontend/src/server/bootstrap-deadline.js";
 import {
   routePrefetchTarget,
@@ -39,6 +40,7 @@ async function loadProxy() {
     "./src/services/home-bootstrap-preferences.js": homePrefs,
     "./src/services/player-matches-page.js": playerMatchesPage,
     "./src/services/view-pages.js": viewPages,
+    "./src/services/visitor-offer.js": visitorOffer,
   });
   return proxy;
 }

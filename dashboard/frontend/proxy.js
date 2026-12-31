@@ -17,6 +17,7 @@ import {
   playerMatchesSegment,
 } from "./src/services/player-matches-page.js";
 import { viewPage, viewQuery } from "./src/services/view-pages.js";
+import { OFFER_COOKIE, hasOwnOffer } from "./src/services/visitor-offer.js";
 
 const INTERNAL_PREFIX = "/loc";
 const PUBLIC_ROUTES = new Set([
@@ -126,6 +127,9 @@ function resolveInternalTarget(
       : "_";
     return `${INTERNAL_PREFIX}/${lang}/home/${countryPart}~${canonicalFocus || "_"}~${seasonPart}`;
   }
+  // The plans of a country with prices of its own: a page of its own, as the pages are the same for every country.
+  if (cleanPath === "/offres" && hasOwnOffer(country))
+    return `${INTERNAL_PREFIX}/${lang}/offres/${country.toLowerCase()}`;
   const entityPattern = ENTITY_ID_PATTERNS[cleanPath];
   if (entityPattern) {
     const rawId = (searchParams.get("id") || "").trim();
@@ -212,6 +216,8 @@ export function proxy(request) {
       stripped = "/joueurs/matchs";
       for (const [name, value] of query || [])
         redirectUrl.searchParams.set(name, value);
+    } else if (/^\/offres\/[a-z]{2}$/.test(stripped)) {
+      stripped = "/offres";
     } else if (/^\/(joueurs|clubs|matchs)\/(?:d|s)$/.test(stripped)) {
       stripped = stripped.slice(0, -2);
     } else if (/^\/(?:joueurs|clubs|matchs)\/v\/[^/]+$/.test(stripped)) {
@@ -294,6 +300,19 @@ export function proxy(request) {
   const response = NextResponse.rewrite(rewriteUrl, {
     request: { headers: requestHeaders },
   });
+
+  // The country, for what a page shared by all says of a price (src/services/visitor-offer.js): written for the
+  // countries with an offer of their own alone, and taken back once the visitor is elsewhere.
+  const toldCountry = request.cookies.get(OFFER_COOKIE)?.value || "";
+  const ownCountry = hasOwnOffer(trimmedCountry) ? trimmedCountry : "";
+  if (!isRsc && toldCountry !== ownCountry) {
+    response.cookies.set(OFFER_COOKIE, ownCountry, {
+      path: "/",
+      ...(!ownCountry && { maxAge: 0 }),
+      sameSite: "lax",
+      secure: request.nextUrl?.protocol === "https:",
+    });
+  }
 
   // Persist the resolved language on the first HTML visit that detected it (browser or IP) so later visits keep it.
   if (

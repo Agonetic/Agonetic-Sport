@@ -130,6 +130,7 @@ test("P5 a locked tab's card keeps two lines for a sentence that takes two", asy
       "../hooks/useAccess.js": partly({ useLevel: () => 0 }),
       "../i18n/tools.js": { useTools: () => ({ tl: () => text }) },
       "../services/plan-access.js": partly({ planOf: () => "plus" }),
+      "../services/visitor-offer.js": await src("services/visitor-offer.js"),
     });
     return renderToStaticMarkup(h(PlanLock, { feature: "physical", plan: "plus", says, title: "Physique", level: 0 }));
   };

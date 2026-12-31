@@ -55,6 +55,12 @@ def read_edition(results, goals):
 
 
 class Edition(unittest.TestCase):
+    def test_operator_rejects_unrelated_or_repeated_options_before_connection(self):
+        for extra in (("--provider-key", "other"), ("--dry-run", "--dry-run")):
+            result = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-archive-austria", *extra],
+                                    env=dict(os.environ, V2_DATABASE_URL=""), capture_output=True, timeout=30, text=True)
+            self.assertEqual((result.returncode, result.stdout.strip()), (1, '{"status": "invalid_scope"}'))
+
     def test_one_foreign_partial_match_cannot_take_a_country_or_the_scorer(self):
         data = read_edition(*files())
         matches = {r["key"]: r for r in data["matches"]}

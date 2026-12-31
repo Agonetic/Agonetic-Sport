@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +36,6 @@ class PureTest(unittest.TestCase):
     def test_manual_defaults_and_explicit_worker_paths_for_each_builder(self):
         import argparse
         import runpy
-        from unittest.mock import patch
 
         class Parsed(Exception):
             pass
@@ -187,27 +187,18 @@ class ImportTest(unittest.TestCase):
         data = {"competitions": [tier(1), tier(2), tier(4)], "matches": [game(1, 0), game(1, 1), game(2, 0), game(4, 0)]}
         self.assertIn("engsoccerdata/scotland/2", scope.REMOVED_ARCHIVES)
         self.assertNotIn("engsoccerdata/scotland/1", scope.REMOVED_ARCHIVES)
-        try:
+        with self.db.transaction(force_rollback=True):
+            with patch.dict(scope.REMOVED_ARCHIVES, clear=True), self.db.transaction():
+                written(self.db, "2005/2006", data, "engsoccerdata")
+            keys = lambda: sorted(r[0] for r in x("SELECT archive_key FROM core.competition_seasons WHERE archive_key LIKE 'engsoccerdata/scotland/%'"))
+            self.assertEqual(len(keys()), 3)
+            self.assertEqual(scope.purge(self.db, self.db), {"competitions": 2, "editions": 2, "matches": 2})
+            self.assertEqual(keys(), ["engsoccerdata/scotland/1/2005"])
+            self.assertEqual(x("SELECT count(*) FROM core.provider_ids WHERE provider_key LIKE 'archive:engsoccerdata/scotland/%'").fetchone()[0], 1)
             with self.db.transaction():
-                removed = dict(scope.REMOVED_ARCHIVES)
-                try:
-                    scope.REMOVED_ARCHIVES.clear()
-                    with self.db.transaction():
-                        written(self.db, "2005/2006", data, "engsoccerdata")
-                finally:
-                    scope.REMOVED_ARCHIVES.update(removed)
-                keys = lambda: sorted(r[0] for r in x("SELECT archive_key FROM core.competition_seasons WHERE archive_key LIKE 'engsoccerdata/scotland/%'"))
-                self.assertEqual(len(keys()), 3)
-                self.assertEqual(scope.purge(self.db, self.db), {"competitions": 2, "editions": 2, "matches": 2})
-                self.assertEqual(keys(), ["engsoccerdata/scotland/1/2005"])
-                self.assertEqual(x("SELECT count(*) FROM core.provider_ids WHERE provider_key LIKE 'archive:engsoccerdata/scotland/%'").fetchone()[0], 1)
-                with self.db.transaction():
-                    self.assertEqual(written(self.db, "2005/2006", data, "engsoccerdata"), 2)
-                self.assertEqual(keys(), ["engsoccerdata/scotland/1/2005"])
-                self.assertEqual(x("SELECT count(*) FROM core.matches WHERE archive_key LIKE 'r:engsoccerdata/scotland/%'").fetchone()[0], 2)
-                raise psycopg.Rollback()  # the other tests start from the base as it was
-        except psycopg.Rollback:
-            pass
+                self.assertEqual(written(self.db, "2005/2006", data, "engsoccerdata"), 2)
+            self.assertEqual(keys(), ["engsoccerdata/scotland/1/2005"])
+            self.assertEqual(x("SELECT count(*) FROM core.matches WHERE archive_key LIKE 'r:engsoccerdata/scotland/%'").fetchone()[0], 2)
 
     def test_stored_goal_twins_become_one_match(self):
         # The archive base kept some matches twice (18 Nov 2026, measured in production: 64 in the
@@ -229,24 +220,20 @@ class ImportTest(unittest.TestCase):
             {"key": "g:por:2006-01-01:11", "competitionId": comp, "date": "2006-01-01", "team1": "Celtic", "team2": "Rangers", "score": [1, 0],
              "goals": [goal("Celtic", "44")]},
         ]}
-        try:
-            with self.db.transaction():
-                written(self.db, "2005/2006", data, "engsoccerdata")
-                version = lambda: x("SELECT version FROM ops.resource_versions WHERE resource_kind='archive_season' AND resource_id=2005").fetchone()[0]
-                before = version()
-                rows = lambda: x("SELECT archive_key, match_date::text, home_team_name FROM core.matches WHERE season_id=2005 AND archive_key LIKE ANY(ARRAY['r:t/%%','g:por:%%']) ORDER BY 1").fetchall()
-                self.assertEqual(len(rows()), 5)
-                self.assertEqual(archives.merge_twins(self.db), {"2005/2006": 2})
-                self.assertEqual(rows(), [("g:por:2006-01-01:11", "2006-01-01", "Celtic"),
-                                          (f"r:{comp}:1", "2006-03-05", "Sp Lisbon"), (f"r:{comp}:2", "2006-07-26", "Arsenal FC")])
-                lisbon = x("SELECT id, home_team_id FROM core.matches WHERE archive_key=%s", (f"r:{comp}:1",)).fetchone()
-                self.assertEqual(x("SELECT count(*), count(*) FILTER (WHERE team_id=%s) FROM core.match_events WHERE match_id=%s",
-                                   (lisbon[1], lisbon[0])).fetchone(), (2, 2))
-                self.assertEqual(version(), before + 1)
-                self.assertEqual(archives.merge_twins(self.db), {})
-                raise psycopg.Rollback()
-        except psycopg.Rollback:
-            pass
+        with self.db.transaction(force_rollback=True):
+            written(self.db, "2005/2006", data, "engsoccerdata")
+            version = lambda: x("SELECT version FROM ops.resource_versions WHERE resource_kind='archive_season' AND resource_id=2005").fetchone()[0]
+            before = version()
+            rows = lambda: x("SELECT archive_key, match_date::text, home_team_name FROM core.matches WHERE season_id=2005 AND archive_key LIKE ANY(ARRAY['r:t/%%','g:por:%%']) ORDER BY 1").fetchall()
+            self.assertEqual(len(rows()), 5)
+            self.assertEqual(archives.merge_twins(self.db), {"2005/2006": 2})
+            self.assertEqual(rows(), [("g:por:2006-01-01:11", "2006-01-01", "Celtic"),
+                                      (f"r:{comp}:1", "2006-03-05", "Sp Lisbon"), (f"r:{comp}:2", "2006-07-26", "Arsenal FC")])
+            lisbon = x("SELECT id, home_team_id FROM core.matches WHERE archive_key=%s", (f"r:{comp}:1",)).fetchone()
+            self.assertEqual(x("SELECT count(*), count(*) FILTER (WHERE team_id=%s) FROM core.match_events WHERE match_id=%s",
+                               (lisbon[1], lisbon[0])).fetchone(), (2, 2))
+            self.assertEqual(version(), before + 1)
+            self.assertEqual(archives.merge_twins(self.db), {})
 
     def test_recent_seasons_fill_what_pitchapi_lacks(self):
         from vega.store import Store
@@ -273,8 +260,6 @@ class ImportTest(unittest.TestCase):
             x("INSERT INTO core.competition_seasons(competition_id, season_id, native_label) VALUES (%s, 2022, '2022/2023')", (league,))
             self.assertEqual(run(), {"2021/2022": 2})
             self.assertEqual(version(2021), (1,))
-            # Once PitchAPI has that season of the league, its archive edition goes: the cup
-            # stays, and PitchAPI's own match and goal are left alone.
             edition = x("INSERT INTO core.competition_seasons(competition_id, season_id, native_label) VALUES (%s, 2021, '2021/2022') RETURNING id",
                         (league,)).fetchone()[0]
             match = x("INSERT INTO core.matches(competition_season_id, season_id, status, source) VALUES (%s, 2021, 'finished', 'pitchapi') RETURNING id",

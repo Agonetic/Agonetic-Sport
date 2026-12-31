@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.parse import urlparse
 import zipfile
 
@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from vega import archives  # noqa: E402
-from archive_fixtures import GOALS, make_sources  # noqa: E402
+from archive_fixtures import GOALS, PREMIER_LEAGUE, make_sources  # noqa: E402
 from template_base import fresh  # noqa: E402
 
 try:
@@ -85,6 +85,47 @@ class QuarantineListTest(unittest.TestCase):
         self.assertEqual(q["g:fra-coupe-de-france:2021-12-17:2247"]["production_id"], 732633)
         self.assertEqual(q["g:eng-league-cup:1990-10-10:389"]["production_id"], 516140)
         self.assertEqual(len(q), 35)
+
+
+@unittest.skipUnless(NODE, "requires node")
+class FreshImportTest(unittest.TestCase):
+    def test_an_edition_added_during_preflight_cannot_reach_the_writer(self):
+        with tempfile.TemporaryDirectory() as work:
+            source = Path(work)
+            snapshot = source / "openfootball/football-json-test.zip"
+            snapshot.parent.mkdir()
+            rows = json.dumps(PREMIER_LEAGUE)
+            with zipfile.ZipFile(snapshot, "w") as archive:
+                archive.writestr("football.json-test/2015-16/en.1.json", rows)
+
+            checked = []
+
+            def execute(sql, params=()):
+                cursor = MagicMock()
+                if "core.source_revisions" in sql:
+                    cursor.fetchall.return_value = [("results",)]
+                else:
+                    self.assertIn("core.matches", sql)
+                    checked.append(params[0])
+                    cursor.fetchone.return_value = (1,) if params[0] == 2016 else None
+                    if len(checked) == 1:
+                        with zipfile.ZipFile(snapshot, "a") as archive:
+                            archive.writestr("football.json-test/2016-17/en.1.json",
+                                             rows.replace("2015/16", "2016/17").replace("2015-", "2016-"))
+                return cursor
+
+            db = MagicMock()
+            db.execute.side_effect = execute
+            done = dict(refused=None, wrote=False, selected=1, counts={"held": 0})
+            with patch.object(archives, "_season", return_value=done) as writer:
+                archives.fresh(db, source)
+                self.assertEqual(checked, [2015])
+                written = [(c.args[1], c.kwargs["write"]) for c in writer.call_args_list]
+                self.assertEqual(written, [(SEASON, True)])
+                with self.assertRaisesRegex(archives.ArchiveError, "2016/2017"):
+                    archives.fresh(db, source)
+                self.assertEqual(checked, [2015, 2015, 2016])
+                writer.assert_called_once()
 
 
 @unittest.skipUnless(DSN and psycopg and NODE, "requires a disposable local archive corrections DB (VEGA_V2_ARCHIVE_CORRECTIONS_TEST_DSN), psycopg and node")

@@ -1732,8 +1732,10 @@ class Worker:
         requested_stop = stop or (lambda: False)
 
         def stop():
+            if requested_stop():
+                return True
             limit = getattr(self.client, "max_requests", None)
-            return requested_stop() or (limit is not None and self.client.requests >= limit)
+            return limit is not None and self.client.requests >= limit
 
         done = 0
         if self.backfill is not None and not stop():

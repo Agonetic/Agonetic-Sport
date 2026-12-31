@@ -145,6 +145,18 @@ def _keep_pitch_periods(row, existing):
             row.pop(field, None)
 
 
+def _pitch_restart(row, current, day):
+    """Pitch can withdraw its own early whistle, never a decided tie or an award."""
+    if current[6] != "finished" or day is None or current[5] is None or any(v is not None for v in current[12:]):
+        return False
+    if row.get("status") == "not_started":
+        return day > current[5] and all(row.get(field) is None for field in SCORE_FIELDS)
+    if row.get("status") != "in_play" or day != current[5]:
+        return False
+    return all(row.get(field) is not None and (value is None or row[field] >= value)
+               for field, value in zip(SCORE_FIELDS[:2], current[8:10], strict=True))
+
+
 def _terminal_periods(row, previous=()):
     """Keep the first final result independent of a running shoot-out or an impossible split."""
     awarded = row.get("status") == "awarded"
@@ -2183,7 +2195,10 @@ class Store:
                         if not owned or not self._align_opta_sides(mid, current, row, source, incoming_day):
                             self._hold_fixture_sides(key, row, [mid])
                             continue
-                    elif (live_status in COUNTED_STATUSES and any(
+                    elif (live_status in COUNTED_STATUSES
+                          and (owned or governed or live_status == "awarded" or incoming_status != "finished"
+                               or row.get("home_score") is None or any(value is not None for value in current[10:]))
+                          and any(
                             old is not None and row.get(field, old) != old
                             for old, field in zip(current[2:4], ("home_team_id", "away_team_id")))):
                         self._hold_fixture_sides(key, row, [mid])
@@ -2200,8 +2215,9 @@ class Store:
                                 _terminal_periods(row, current[8:])
                             elif (live_status == "awarded" or incoming_status in (
                                     "in_play", "not_started", "postponed", "suspended", "awarded")):
-                                ids_out[orig_idx] = mid
-                                continue
+                                if governed or not _pitch_restart(row, current, incoming_day):
+                                    ids_out[orig_idx] = mid
+                                    continue
                             elif incoming_status in (None, "finished"):
                                 _keep_pitch_periods(row, current[8:])
                             elif any(value is not None for value in current[12:]):

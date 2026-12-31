@@ -170,3 +170,53 @@ class RepairKicks(OptaFilesCase):
             self.assertIn(rel + "s2026", json.dumps(plan))
             self.assertNotIn(rel + "s2027", json.dumps(plan))
             self.assertLessEqual(plan["Actual Rows"], 9)
+
+    def test_a_period_or_team_contradiction_blocks_the_entire_match(self):
+        mid = self.seed()
+        x = self.db.execute
+        x("""UPDATE core.match_events SET period='extra_time' WHERE season_id=2026 AND match_id=%s AND minute=91""", (mid,))
+        with self.subTest(evidence="event phase"):
+            self.assertEqual(self.command("--dry-run")["shots"], 0)
+        x("""UPDATE core.match_events SET period='second_half', team_id=%s
+             WHERE season_id=2026 AND match_id=%s AND minute=91""", (self.team[H], mid))
+        with self.subTest(evidence="scoring side"):
+            self.assertEqual(self.command("--dry-run")["shots"], 0)
+        x("""UPDATE core.match_events SET team_id=%s WHERE season_id=2026 AND match_id=%s AND minute=91""",
+          (self.team[A], mid))
+        x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,event_id,team_id,player_id,minute,second,type_code,period_code)
+             VALUES (2026,%s,1,5,%s,%s,91,45,16,1)""", (mid, self.team[A], self.player["a3"]))
+        with self.subTest(evidence="impossible raw period"):
+            self.assertEqual(self.command("--dry-run")["shots"], 0)
+        x("DELETE FROM core.match_actions WHERE season_id=2026 AND match_id=%s", (mid,))
+        x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,event_id,team_id,player_id,minute,second,type_code,period_code)
+             VALUES (2026,%s,1,800,%s,%s,94,50,15,5)""", (mid, self.team[A], self.player["a1"]))
+        with self.subTest(evidence="another kick absent from both shot copies"):
+            self.assertEqual(self.command("--dry-run")["shots"], 0)
+
+    def test_the_actual_shot_permissions_are_checked_before_writing(self):
+        self.seed()
+        plan = self.command("--dry-run")
+        before = self.state()
+        self.db.execute("REVOKE DELETE ON agg.shot_xg FROM vega_calc")
+        self.apply(plan, status="calculation_access_required")
+        self.assertEqual(self.state(), before)
+
+    def test_a_raw_kick_without_a_unique_identifier_can_hide_an_omitted_miss(self):
+        mid = self.seed()
+        for keys in [(None,), (800, 800), (104, 104)]:
+            for n, key in enumerate(keys, 1):
+                self.db.execute("""INSERT INTO core.match_actions(season_id,match_id,ordinal,event_id,team_id,player_id,
+                                minute,second,type_code,period_code) VALUES (2026,%s,%s,%s,%s,%s,93,10,15,5)""",
+                                (mid, n, key, self.team[A], self.player["a2"]))
+            with self.subTest(keys=keys):
+                self.assertEqual(self.command("--dry-run")["shots"], 0)
+            self.db.execute("DELETE FROM core.match_actions WHERE season_id=2026 AND match_id=%s", (mid,))
+
+    def test_only_confirmed_clubs_and_goal_credits_can_separate_overlapping_attempts(self):
+        self.seed()
+        for kind, key, owner in (("team", H, self.team[H]), ("player", "a3", self.player["a3"])):
+            self.db.execute("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,candidate_entity_ids)
+                           VALUES (%s,'opta',%s,'N','AMBIGUOUS',ARRAY[%s]::int[])""", (kind, key, owner))
+            with self.subTest(kind=kind):
+                self.assertEqual(self.command("--dry-run")["shots"], 0)
+            self.db.execute("DELETE FROM ops.identity_review WHERE entity_type=%s AND provider_key=%s", (kind, key))

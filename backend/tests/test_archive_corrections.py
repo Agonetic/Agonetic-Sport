@@ -670,6 +670,44 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
         self.assertEqual((self.state(), self.events(), self.published()), snapshot)
         self.assertEqual(self.x("SELECT home_score_et,away_score_et FROM core.matches").fetchone(), (None, None))
 
+    def test_an_archive_date_can_cross_a_vacant_slot_but_cannot_cross_an_unverified_match(self):
+        # A retired sheet can leave a gap between the last two matchdays.
+        original = self.cup_result(1994, 44, "1994-11-22", "Runcorn", "Halifax Town", [1, 3], None)
+        next_day = self.cup_result(1994, 45, "1994-11-22", "A", "B", [1, 2], None)
+        same_day = self.cup_result(1994, 43, "1994-11-21", "C", "D", [1, 2], None)
+        outside = self.cup_result(1994, 31, "1994-11-20", "E", "F", [1, 2], None)
+        raw = [original, next_day, same_day, outside]
+        self.historical_sheet(1994, raw)
+        for game, pos in zip(raw, (100, 101, 103, 105)):
+            self.x("""UPDATE core.matches SET archive_position=%s,match_date=%s,
+                      home_score_90=NULL,away_score_90=NULL WHERE archive_key=%s""",
+                   (pos, game["date"], game["key"]))
+
+        def actual():
+            return self.x("""SELECT home_team_name,match_date::text,archive_position,home_score_90,away_score_90
+                             FROM core.matches ORDER BY archive_position,id""").fetchall()
+        def move(game, pos):
+            self.x("UPDATE core.matches SET archive_position=%s WHERE archive_key=%s", (pos, game["key"]))
+        before = actual(), self.published()
+        preview = self.decision_command("--dry-run")
+        self.assertEqual((preview["matches"], preview["positions"]), (1, 3))
+        self.assertEqual((actual(), self.published()), before)
+        for game, pos, reset in [(outside, 102, 105), (outside, 101, 105), (same_day, 101, 103),
+                                 (same_day, None, 103)]:
+            with self.subTest(key=game["key"], pos=pos):
+                move(game, pos)
+                self.assertEqual(self.decision_command("--dry-run")["held"], {"order": 1})
+                self.decision_command("--at-most", "1", "--plan-sha256", preview["plan_sha256"],
+                                      status="plan_changed")
+                move(game, reset)
+                self.assertEqual((actual(), self.published()), before)
+        self.decision_command("--at-most", "1", "--plan-sha256", preview["plan_sha256"])
+        self.assertEqual(actual(), [("A", "1994-11-22", 100, None, None),
+                                    ("C", "1994-11-21", 101, None, None),
+                                    ("Runcorn", "1994-11-21", 103, 1, 1),
+                                    ("E", "1994-11-20", 105, None, None)])
+        self.assertEqual(self.decision_command("--dry-run")["matches"], 0)
+
     def test_an_explicit_archive_date_moves_only_the_positions_it_crosses(self):
         old = self.cup_result(1992, 67, "1992-12-15", "Salisbury City", "Marlow", [2, 2], [3, 4])
         others = [self.cup_result(1992, i, day, "A", "B", [1, 1], [4, 3])

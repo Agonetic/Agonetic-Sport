@@ -66,6 +66,18 @@ def _identity_holds(conn, kind):
     return NativeHolds(blocked_keys, blocked_entities, provider_keys)
 
 
+def withheld_opta_matches(conn):
+    """Include the current owner of a held Opta key, even for an action-only replay."""
+    holds = _identity_holds(conn, "match")
+    blocked = set(holds.blocked_entities)
+    if holds.blocked_keys:
+        blocked.update(mid for mid, in conn.execute(
+            """SELECT entity_id FROM core.provider_ids WHERE entity_type='match'
+               AND provider='opta' AND is_current AND provider_key=ANY(%s::text[])""",
+            (sorted(holds.blocked_keys),)))
+    return blocked
+
+
 def undisputed_keys(conn, kind):
     """The current Opta keys that nothing disputes, neither themselves nor their owner. An open question about another key holds
     back every club it names, and the sealed registry withholds the keys these clubs had that day: they are no evidence for a

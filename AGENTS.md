@@ -27,7 +27,7 @@ Football analytics dashboard (Next.js), Node Read/Account APIs, Python worker, a
 - Never a fixed `sleep` (command or tool) before looking, nor a loop that greps a log. A sleep is for a time of day: a scheduled import, a kick-off.
 
 ## The beta
-- `beta.agonetic.com` shows the branch `beta`, to the members of the Vercel team alone. It is `main` plus what the owner wants to try before the public: a new design, the assistant, the MCP. Fixes and speed go to `main` as always; `beta.yml` merges `main` into `beta` every hour.
+- `beta.agonetic.com` shows the branch `beta`, to the members of the Vercel team alone. It is `main` plus what the owner wants to try before the public: a new design, the assistant, the MCP. Fixes and speed go to `main` as always; `beta.yml` merges `main` into `beta` when the site changes there, once an hour at most.
 - Work for the beta keeps its own branch, made from `main`. Put it on the beta with a merge commit: `git checkout beta && git pull && git merge --no-ff <branch> && git push origin beta`. A fast-forward shows nothing, since Vercel passes over a commit it already saw.
 - Never merge `beta` into `main`: once the owner likes a feature, its own branch goes to `main` by its pull request, alone.
 - The beta reads the real data and the real accounts: what is changed in an account there is changed on the public site. Payments are refused there. It never needs a change of a table that `main` uses.

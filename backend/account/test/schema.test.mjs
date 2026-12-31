@@ -15,7 +15,7 @@ const DSN = process.env.VEGA_V2_ACCOUNT_TEST_DSN;
 const skip = !DSN && "requires VEGA_V2_ACCOUNT_TEST_DSN (local vega_v2_account_test)";
 // Every file of sql/, in order: what a deployment applies (001 the tables, 002 the account API's additions).
 const MIGRATION = migrations().map((m) => m.sql).join("\n");
-const TABLES = ["accounts", "preferences", "stripe_customers", "subscriptions", "stripe_events", "erasures", "grants", "withdrawals", "weekly_matches", "assistant_attempts", "assistant_usage", "assistant_conversations", "assistant_turns", "mcp_keys", "mcp_usage"];
+const TABLES = ["accounts", "preferences", "stripe_customers", "subscriptions", "stripe_events", "erasures", "grants", "withdrawals", "weekly_matches", "assistant_attempts", "assistant_usage", "assistant_conversations", "assistant_turns", "mcp_apps", "mcp_keys", "mcp_usage"];
 const OTHERS = ["vega_read", "vega_collect", "vega_calc"];
 let db;
 

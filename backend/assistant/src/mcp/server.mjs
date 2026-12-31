@@ -1,6 +1,6 @@
 /**
- * The MCP server: the twelve reading tools for the reader's own Claude, ChatGPT or other client, without any model on
- * our side. Streamable HTTP without sessions: each request stands alone, whatever copy of the function takes it. The SDK
+ * The MCP server: the twelve reading tools for the reader's own Claude, ChatGPT or other client, with questions ready to
+ * pick (prompts.mjs) and the charts of the reads (charts.mjs), without any model on our side. Streamable HTTP without sessions: each request stands alone, whatever copy of the function takes it. The SDK
  * speaks the protocol, the revision of 2026-07-28 and those of 2025; this file holds what the SDK leaves to its host:
  * who asks (a personal key, or an OAuth token when an issuer is set), what the plan opens, what is counted.
  * Failure modes: FAILURE_MODES.md, section 5.
@@ -12,6 +12,8 @@ import { createStoreClient, lambdaInvoker, StoreRefusal, StoreUnavailable } from
 import { createApi } from "../tools/api.mjs";
 import { runTool, TOOLS } from "../tools/index.mjs";
 import { createCatalogue } from "../tools/scope.mjs";
+import { drawnTool, registerChartView, withChart } from "./charts.mjs";
+import { PROMPTS } from "./prompts.mjs";
 import { createTokenVerifier, isToken } from "./tokens.mjs";
 
 /** A call is a few hundred bytes; no client has more to say. */
@@ -22,13 +24,14 @@ const METADATA = "/.well-known/oauth-protected-resource";
 const LOCAL = new Set(["localhost", "127.0.0.1"]);
 const BEARER = /^Bearer +(\S+)$/i;
 /** What a log line may name of a request: the rest is the caller's own text. */
-const METHODS = new Set(["initialize", "notifications/initialized", "notifications/cancelled", "ping", "server/discover", "tools/list", "tools/call"]);
+const METHODS = new Set(["initialize", "notifications/initialized", "notifications/cancelled", "ping", "server/discover", "tools/list", "tools/call", "prompts/list", "prompts/get", "resources/list", "resources/templates/list", "resources/read"]);
 
 const INSTRUCTIONS = [
   "Données de football d'Agonetic Sport : joueurs, clubs, sélections, matchs, classements et prévisions statistiques.",
-  "Les fiches demandent un identifiant : appeler d'abord rechercher, ou calendrier pour un match.",
+  "Un joueur ou un club se donne par son nom complet ; un match, par son identifiant ou par ses clubs. rechercher sert quand un nom est ambigu.",
   "Chaque résultat donne l'adresse de sa page sur Agonetic Sport (page), qui est sa source.",
   "Les prévisions sont des estimations d'un modèle. Ne jamais en tirer un conseil de pari.",
+  "meilleurs_joueurs et prevision_saison montrent aussi un graphique à la personne, dans les applications qui savent l'afficher (Claude, ChatGPT) : dire ce qui ressort, sans recopier toute la liste ni redessiner le graphique.",
   "Quand un outil ne trouve pas une donnée, le dire au lieu de la compléter de mémoire.",
   "Chaque compte reçoit ce que son offre ouvre. Quand un résultat dit une donnée hors de l'offre du compte, le dire sans l'estimer.",
 ].join("\n");
@@ -62,15 +65,15 @@ export function createMcp({ store, api, siteOrigin, address, tokens = null, cloc
 
   /** One request's server. `extra` is what `open` below learnt of the caller. */
   function serverFor({ authInfo: { clientId: accountId, extra: { level, refusal, note } } }) {
-    const server = new McpServer({ name: "agonetic-sport", title: "Agonetic Sport", version: "1.0.0", websiteUrl: siteOrigin }, { instructions: INSTRUCTIONS, capabilities: { tools: { listChanged: false } } });
+    const server = new McpServer({ name: "agonetic-sport", title: "Agonetic Sport", version: "1.0.0", websiteUrl: siteOrigin }, { instructions: INSTRUCTIONS, capabilities: { tools: { listChanged: false }, prompts: { listChanged: false }, resources: { listChanged: false } } });
     const context = { read: api.reader({ accountId, level, namesPlans: false }), catalogue, today: parisDay.format(clock() * 1000), redistributes: true };
     for (const [name, tool] of Object.entries(TOOLS)) {
-      server.registerTool(name, { title: tool.title, description: tool.description, inputSchema: tool.input, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }, async (input) => {
-        const say = (value, isError) => ({ content: [{ type: "text", text: JSON.stringify(value) }], ...(isError && { isError }) });
+      server.registerTool(name, { title: tool.title, description: tool.description, inputSchema: tool.input, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, ...(tool.isDrawable && { _meta: drawnTool }) }, async (input) => {
+        const say = (value, isError, chart) => ({ content: [{ type: "text", text: JSON.stringify(value) }], ...(isError && { isError }), ...(chart && { _meta: withChart(chart) }) });
         if (refusal) return say({ erreur: spent(refusal) }, true);
         try {
-          const { ok, value } = await runTool(name, input, context);
-          return say(withAddress(value, siteOrigin), !ok);
+          const { ok, value, chart } = await runTool(name, input, context, { isDrawn: true });
+          return say(withAddress(value, siteOrigin), !ok, withAddress(chart, siteOrigin));
         } catch (error) {
           // A fault of ours: the SDK would hand its message to the client.
           note.reason = "exception";
@@ -79,6 +82,9 @@ export function createMcp({ store, api, siteOrigin, address, tokens = null, cloc
         }
       });
     }
+    for (const [name, { title, description, input, ask }] of Object.entries(PROMPTS))
+      server.registerPrompt(name, { title, description, argsSchema: input }, (given) => ({ messages: [{ role: "user", content: { type: "text", text: ask(given) } }] }));
+    registerChartView(server, siteOrigin);
     return server;
   }
   // `subscriptions/listen` holds a connection open for changes that never come here: refused.
@@ -97,7 +103,7 @@ export function createMcp({ store, api, siteOrigin, address, tokens = null, cloc
       note.reason = found.reason;
       if (found.reason === "unavailable") return refuse(503, "AUTH_UNAVAILABLE", "Connexion momentanément indisponible.", { "retry-after": "30" });
       if (found.reason) return unknown("invalid_token");
-      used.fields.accountId = found.accountId;
+      Object.assign(used.fields, found);
     }
     try {
       const { accountId, level } = await store.call(used.command, used.fields);
@@ -109,7 +115,7 @@ export function createMcp({ store, api, siteOrigin, address, tokens = null, cloc
       }
       if (!(error instanceof StoreRefusal)) throw error;
       note.reason = error.code;
-      if (error.code === "KEY_INVALID" || error.code === "ACCOUNT_ERASED") return unknown("invalid_token");
+      if (["KEY_INVALID", "APP_UNKNOWN", "ACCOUNT_ERASED"].includes(error.code)) return unknown("invalid_token");
       if (error.code === "LEVEL_REQUIRED") return refuse(403, "LEVEL_REQUIRED", "L'offre de ce compte n'ouvre pas le serveur MCP d'Agonetic Sport.");
       // The key is good and the plan opens the server: the model is told, in the call's own answer.
       if (error.code === "QUOTA_REACHED") return { refusal: error.details };

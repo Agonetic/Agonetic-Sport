@@ -351,3 +351,89 @@ test("C9: Vercel builds main and beta, and another branch only when its name ask
   ])
     assert.equal(built(branch), false, branch);
 });
+
+test("C10: what starts a merge into beta is what Vercel would build", () => {
+  const read = (file) => readFileSync(path.join(ROOT, file), "utf8");
+  const skipped = read("dashboard/frontend/vercel-ignore.sh")
+    .match(/':\(top,exclude(?:,glob)?\)[^']+'/g)
+    .map((name) => name.slice(1, -1).replace(/^:\([^)]*\)/, ""));
+  const [, ignored] = read(".github/workflows/beta.yml").match(
+    /^ {4}paths-ignore: (\[.*\])$/m,
+  );
+  assert.deepEqual(
+    JSON.parse(ignored).map((name) => name.replace(/\/\*\*$/, "")),
+    skipped,
+  );
+});
+
+// Execute the workflow's shell with a fake clock and GitHub. Each Actions
+// step runs in its own shell, so exiting the wait step cannot skip a merge.
+const betaWorkflow = readFileSync(
+  path.join(ROOT, ".github/workflows/beta.yml"),
+  "utf8",
+);
+function followBeta(event, { age, ahead = 1, movedWhileWaiting = false }) {
+  const cwd = mkdtempSync(path.join(work, "follow-"));
+  const simulation = `
+    function gh() {
+      case "$2" in
+        */compare/beta...main) echo "$AHEAD" ;;
+        */commits/beta) cat moved ;;
+        */merges) echo merge >> calls ;;
+        *) exit 99 ;;
+      esac
+    }
+    function date() {
+      if [ "$1" = -d ]; then echo "$2"; else cat now; fi
+    }
+    function sleep() {
+      echo "wait $1" >> calls
+      echo "$(( $(cat now) + $1 ))" > now
+      if [ "$MOVED" = yes ]; then cat now > moved; fi
+    }
+  `;
+  writeFileSync(path.join(cwd, "now"), "10000");
+  writeFileSync(path.join(cwd, "moved"), String(10000 - age));
+  writeFileSync(path.join(cwd, "calls"), "");
+  const output = path.join(cwd, "output");
+  writeFileSync(output, "");
+  for (const step of betaWorkflow.split(/^      - name: /m).slice(1)) {
+    if (step.startsWith("Say a conflict")) break;
+    if (step.includes("if: github.event_name == 'push'") && event !== "push")
+      continue;
+    const script = step.split("        run: |\n")[1];
+    assert.ok(script);
+    execFileSync("bash", ["-e", "-c", simulation + script], {
+      cwd,
+      env: {
+        ...env,
+        GH_REPO: "local/test",
+        GITHUB_EVENT_NAME: event,
+        GITHUB_OUTPUT: output,
+        AHEAD: String(ahead),
+        MOVED: movedWhileWaiting ? "yes" : "no",
+      },
+      timeout: 5000,
+    });
+  }
+  return readFileSync(path.join(cwd, "calls"), "utf8").trim();
+}
+
+test("C11: automatic beta updates share one queue and the hourly limit", () => {
+  assert.equal(followBeta("schedule", { age: 3599 }), "");
+  assert.equal(followBeta("schedule", { age: 3600 }), "merge");
+  assert.equal(followBeta("push", { age: 50 }), "wait 3550\nmerge");
+  assert.equal(followBeta("workflow_dispatch", { age: 20 }), "merge");
+  const group = betaWorkflow.match(/^  group: (.+)$/m)[1];
+  assert.match(group, /github\.event_name == 'workflow_dispatch'/);
+  assert.equal(group.match(/github\.event_name/g).length, 1);
+});
+
+test("C12: waiting cannot merge over a recent beta update or close an unresolved conflict", () => {
+  assert.equal(
+    followBeta("push", { age: 10, movedWhileWaiting: true }),
+    "wait 3590",
+  );
+  assert.equal(followBeta("push", { age: 10, ahead: 0 }), "");
+  assert.match(betaWorkflow, /if: steps\.merge\.outputs\.deferred != '1'/);
+});

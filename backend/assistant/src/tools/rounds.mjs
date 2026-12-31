@@ -9,8 +9,9 @@ const seasonBefore = (label) => label.replace(/\d+/g, (year) => String(Number(ye
 
 /**
  * `season`: the one asked; when nobody asked for one (`isAsked` false) and the round is still to come, the one before.
- * Gives { season, day, early }, `early` being the matches of an earlier round played on that day or later, which dates
- * alone cannot leave out (a World Cup starts a round the day the last one ends).
+ * Gives { season, day, early, instead }: `instead` says so when it is the one before, and `early` counts the matches of
+ * an earlier round played on that day or later, which dates alone cannot leave out (a World Cup starts a round the day
+ * the last one ends).
  */
 export async function roundStart(read, competition, season, round, { isAsked }) {
   const [stage, words] = ROUNDS[round];
@@ -24,7 +25,12 @@ export async function roundStart(read, competition, season, round, { isAsked }) 
       const kind = stageKind(m.round_name);
       return kind !== "third" && ORDER.indexOf(kind) < ORDER.indexOf(stage);
     };
-    return { season: label, day, early: played.filter((m) => m.date >= day && isEarlier(m)).length };
+    return {
+      season: label,
+      day,
+      early: played.filter((m) => m.date >= day && isEarlier(m)).length,
+      instead: label === season ? null : `Aucun match joué en ${season} pour ${words} : la saison lue est ${label}.`,
+    };
   }
   throw new ToolRefusal(`Agonetic n'a aucun match joué pour ${words} de ${competition.name} en ${seasons.join(" ni en ")}.`);
 }

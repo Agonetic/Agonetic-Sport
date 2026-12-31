@@ -75,6 +75,31 @@ def _legal_order(rows, order, home):
     return shoot_out_score([(rows[i].team == home, rows[i].goal) for i in order])
 
 
+def attested_kicks(rows, order, keys, raw, facts, takers, clubs, *, stored=False):
+    """Verify membership, not timing, when the two feeds repeat a crossed clock.
+
+    Every attempt must already be an explicit period-five action. Use the
+    numeric event sequence only to cross-check the published decision. It
+    cannot supply a missing action, a score, a new shot order or a clock.
+    """
+    if (not raw or not facts.shoot_out or None in facts.penalties or len(order) < 6
+            or len(order) != len(raw.kick_keys) or set(raw.kick_keys) != {keys[i] for i in order}):
+        return False
+    for i in order:
+        key, row = keys[i], rows[i]
+        if (not key or not key.isascii() or not key.isdecimal() or key[0] == "0"
+                or row.minute < (120 if facts.extra else 90) or row.second is None
+                or clubs and key in raw.kick_clubs and clubs[i] != raw.kick_clubs[key]):
+            return False
+        taker = takers.get(key) if takers else None
+        if raw.matching_kick_clock(key, row, taker, stored=stored) != row.second:
+            return False
+    sequence = sorted(order, key=lambda i: (len(keys[i]), keys[i]))
+    if any(rows[i].team == rows[j].team for i, j in zip(sequence, sequence[1:])):
+        return False
+    return shoot_out_score([(rows[i].team == facts.home, rows[i].goal) for i in sequence]) == facts.penalties
+
+
 def rebound_periods(rows, goals, keys, raw, previous=None):
     """A penalty followed by the same player's in-play goal is a save in play.
 
@@ -100,7 +125,8 @@ def rebound_periods(rows, goals, keys, raw, previous=None):
     return found
 
 
-def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None, clocks=None):
+def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None, clocks=None, played_clocks=None,
+                      takers=None, clubs=None, verified_score=False):
     """Split late penalties only when both the played score and the whole decision agree.
 
     The provider's clock restarts at 90 or 120. An equaliser and a kick can even
@@ -132,7 +158,8 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None, clocks=No
             return None
         explicit = None
         if raw is not None and key in raw.shots:
-            explicit = "penalties" if clocks and key in clocks else raw.shot(key, row)
+            explicit = ("penalties" if clocks and key in clocks else
+                        played_clocks[key] if played_clocks and key in played_clocks else raw.shot(key, row))
             if explicit not in ("second_half", "extra_time", "penalties"):
                 return None  # conflicting ID, clock, taker or outcome
         actor = row.player, row.minute
@@ -183,6 +210,9 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None, clocks=No
                 and shorter is not None and (not facts.shoot_out or shorter == facts.penalties)):
             periods[order.pop()] = played
             score = shorter
+    if (score is None and verified_score and certain == set(order)
+            and attested_kicks(rows, order, keys, raw, facts, takers, clubs, stored=previous is not None)):
+        score = facts.penalties
     if score is None or facts.shoot_out and score != facts.penalties:
         return None
     if (order[0] not in certain and not rows[order[0]].goal
@@ -197,7 +227,7 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None, clocks=No
             periods[order.pop(0)] = "extra_time"
         elif known is not None or rows[first].minute < 120 <= rows[order[1]].minute:
             periods[order.pop(0)] = known
-    if clocks and {keys[i] for i in order} != set(raw.kick_keys):
+    if (clocks or played_clocks) and {keys[i] for i in order} != set(raw.kick_keys):
         return None
     periods.update(dict.fromkeys(order, "penalties"))
     played = [r for i, r in enumerate(rows) if r.goal and periods.get(i) != "penalties"]
@@ -221,7 +251,7 @@ def conversion_owners(conn, mids, *, lock=False):
         (sorted(mids),))}
 
 
-def confirmed_conversions(rows, facts, events, keys, raw, *, by_clock=False, clocks=None):
+def confirmed_conversions(rows, facts, events, keys, raw, *, by_clock=False, clocks=None, retained=None):
     """Some Opta files contain only successful kicks, even labelled OpenPlay.
 
     Never infer a decision from that list. Require a reported score, a period-five
@@ -239,13 +269,16 @@ def confirmed_conversions(rows, facts, events, keys, raw, *, by_clock=False, clo
         return None
     # Only the original file has the two clocks in separate blocks. A sorted
     # replay can interleave stoppage time and the first few conversions.
-    if not by_clock and identities != set(keys[-n:]):
+    # A refreshed file may permute an existing decision. Allow this only
+    # when every raw conversion still matches its previously published shot.
+    replay = identities == retained
+    if not replay and not by_clock and identities != set(keys[-n:]):
         return None
     teams = facts.home, facts.away
     scored, played, attempts = Counter(), Counter(), Counter()
     phases = {}
     minute_only = True
-    last = None
+    last, seen = None, set()
     for i, row in enumerate(rows):
         if row.team not in teams or row.own:
             return None
@@ -255,7 +288,7 @@ def confirmed_conversions(rows, facts, events, keys, raw, *, by_clock=False, clo
                 return None
             if row.goal:
                 # This goal can have the same club and clock as an actual kick.
-                if last is not None and raw.shot(keys[i], row) not in ("second_half", "extra_time"):
+                if not replay and last is not None and raw.shot(keys[i], row) not in ("second_half", "extra_time"):
                     return None
                 minute_only &= row.second in (None, 0)
                 played[row.team] += 1
@@ -273,9 +306,10 @@ def confirmed_conversions(rows, facts, events, keys, raw, *, by_clock=False, clo
         else:
             return None
         if (second is None or not 0 <= second < 60 or row.second not in (None, second)
-                or last is not None and (minute, second) <= last):
+                or (minute, second) in seen or not replay and last is not None and (minute, second) <= last):
             return None
         last = minute, second
+        seen.add(last)
         scored[team] += 1
         phases[i] = "penalties"
     if tuple(scored[t] for t in teams) != facts.penalties or tuple(played[t] for t in teams) != facts.final:

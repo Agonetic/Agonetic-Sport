@@ -16,7 +16,7 @@ import { createApi } from "../src/tools/api.mjs";
 import { createMcp } from "../src/mcp/server.mjs";
 import { createTokenVerifier } from "../src/mcp/tokens.mjs";
 import { fakeApi, json } from "./fixtures/api.mjs";
-import { ADDRESS, ISSUER, issuerKey, listen, NOW, SITE } from "./mcp-support.mjs";
+import { ADDRESS, APP, ISSUER, issuerKey, listen, NOW, SITE } from "./mcp-support.mjs";
 
 const skip = !process.env.VEGA_V2_ACCOUNT_TEST_DSN && "requires VEGA_V2_ACCOUNT_TEST_DSN (local vega_v2_account_test)";
 const PRO = "acc-pro",
@@ -62,6 +62,8 @@ async function connect(bearer, mode = "legacy") {
   await client.connect(new StreamableHTTPClientTransport(server.url, { requestInit: { headers: { authorization: `Bearer ${bearer}` } } }));
   return client;
 }
+/** The answer « Autoriser » gives on the site (dashboard/frontend/src/components/Authorize.jsx). */
+const letIn = (id, clientId = APP) => account(id, "POST", "/account/apps", { clientId, name: "Claude", host: "claude.ai" });
 const counted = async () => (await db.query("SELECT coalesce(sum(calls), 0)::int AS n FROM account.mcp_usage WHERE account_id = $1", [PRO])).rows[0].n;
 
 test("M19 a key made in « Mon compte » opens the server, is counted, reaches its limit, and closes when revoked", { skip }, async () => {
@@ -101,6 +103,7 @@ test("M20 an access token opens it for its own account, at its plan of the momen
     assert.ok(!isError, content[0].text);
     return JSON.parse(content[0].text);
   };
+  for (const id of [PRO, FREE]) assert.deepEqual((await letIn(id)).body, { isNew: true });
   const client = await connect(issuer.token({ sub: PRO }), "auto");
   assert.ok((await forecast(client)).buts_attendus);
   const free = await forecast(await connect(issuer.token({ sub: FREE })));
@@ -110,14 +113,38 @@ test("M20 an access token opens it for its own account, at its plan of the momen
   assert.ok(!("buts_attendus" in (await forecast(client))));
 });
 
-test("M21 somebody who signed up from the application and never opened the site is counted like the others; an erased account stays closed", { skip }, async () => {
+test("M21 somebody who signs up from the application is counted like the others; an erased account stays closed", { skip }, async () => {
   const held = async (id) => (await db.query("SELECT 1 FROM account.accounts WHERE account_id = $1", [id])).rowCount;
+  await assert.rejects(connect(issuer.token({ sub: "acc-new" })));
+  assert.equal(await held("acc-new"), 0, "a token alone opens nothing and writes nothing");
+  assert.equal((await letIn("acc-new")).status, 200);
   const client = await connect(issuer.token({ sub: "acc-new" }));
-  assert.equal(await held("acc-new"), 0, "connecting writes nothing");
   assert.ok(!(await client.callTool({ name: "ballon_or", arguments: {} })).isError);
-  assert.equal(await held("acc-new"), 1);
   await db.query("DELETE FROM account.accounts WHERE account_id = 'acc-new'");
   await db.query("INSERT INTO account.erasures (account_id) VALUES ('acc-new')");
   await assert.rejects(client.callTool({ name: "ballon_or", arguments: {} }));
   assert.equal(await held("acc-new"), 0);
+});
+
+test("M24 « Déconnecter » closes the server to one application, from its next request, and leaves the others and the keys", { skip }, async () => {
+  const OTHER = "https://other.test/client.json";
+  const ask = (client) => client.callTool({ name: "ballon_or", arguments: {} });
+  for (const clientId of [APP, OTHER]) await letIn(PRO, clientId);
+  const key = await connect((await account(PRO, "POST", "/account/keys", { name: "Mac" })).body.key);
+  const [one, other] = await Promise.all([APP, OTHER].map((client_id) => connect(issuer.token({ sub: PRO, client_id }))));
+  for (const client of [one, other, key]) assert.ok(!(await ask(client)).isError);
+  const { apps } = (await account(PRO, "GET", "/account/keys")).body;
+  assert.deepEqual(apps.map((app) => app.clientId).sort(), [APP, OTHER].sort());
+  assert.ok(apps.every((app) => app.name === "Claude" && app.host === "claude.ai" && app.lastUsedOn === new Date().toISOString().slice(0, 10)));
+
+  assert.deepEqual((await account(PRO, "POST", "/account/apps/remove", { clientId: APP })).body, { removed: true });
+  await assert.rejects(ask(one));
+  // A token renewed since is a new one, for the same application.
+  await assert.rejects(connect(issuer.token({ sub: PRO, iat: NOW })));
+  for (const client of [other, key]) assert.ok(!(await ask(client)).isError);
+  // Somebody else's agreement is their own.
+  assert.ok(!(await ask(await connect(issuer.token({ sub: FREE })))).isError);
+  // Let in again, it works again.
+  await letIn(PRO);
+  assert.ok(!(await ask(one)).isError);
 });

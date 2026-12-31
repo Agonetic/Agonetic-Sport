@@ -43,7 +43,8 @@ async function bounded(response, limit) {
 /**
  * `origin`: the read API's address (CloudFront); `keyring`: the pass keys. `reader({ accountId, level })` gives the
  * `read(path, params)` of one person, and what their plan leaves out of it; `namesPlans`: false when no answer may name
- * the plan that opens a figure (the applications' stores refuse a plugin that recommends one). `fetch`, `clock` (whole seconds): for tests.
+ * the plan that opens a figure (the applications' stores refuse a plugin that recommends one); `onBody`: told of each answer read,
+ * whole, for what the page shows beside the model's words (agent/names.mjs), never for the model. `fetch`, `clock` (whole seconds): for tests.
  */
 export function createApi({ origin, keyring, fetch: ask = fetch, clock = () => Math.floor(Date.now() / 1000), timeoutMs = TIMEOUT_MS, maxBytes = MAX_BYTES }) {
   const base = new URL(origin);
@@ -72,7 +73,11 @@ export function createApi({ origin, keyring, fetch: ask = fetch, clock = () => M
   }
 
   return {
-    reader({ accountId, level, signal = null, namesPlans = true }) {
+    reader({ accountId, level, signal = null, namesPlans = true, onBody = null }) {
+      const heard = (body) => {
+        onBody?.(body);
+        return body;
+      };
       async function read(path, params = {}) {
         if (!PATH.test(path)) throw new ReadRefusal("invalid");
         const url = new URL(path, base);
@@ -80,12 +85,12 @@ export function createApi({ origin, keyring, fetch: ask = fetch, clock = () => M
         url.searchParams.sort();
         const pass = signPass({ accountId, level, ...passTimes(clock()) }, keyring);
         try {
-          return await once(url, pass, signal);
+          return heard(await once(url, pass, signal));
         } catch (error) {
           if (error instanceof ReadRefusal && error.kind === "reserved" && !namesPlans) error.level = UNNAMED;
           // A publication that changed under the read (409), or a cold base (503): once more.
           if (!(error instanceof ReadRefusal) || error.kind !== "busy") throw error;
-          return once(url, pass, signal);
+          return heard(await once(url, pass, signal));
         }
       }
       /**

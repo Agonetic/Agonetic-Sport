@@ -3,7 +3,8 @@
  * People and models write « Ligue 1 », « 2026 » or « Espagne »; the reads take ids and Agonetic's season labels.
  */
 import { clubSeason } from "../../../../dashboard/frontend/src/services/club-season.js";
-import { sameNationalTeam } from "../../../../dashboard/frontend/src/services/national-flags.js";
+import { nationalFlagCode, sameNationalTeam } from "../../../../dashboard/frontend/src/services/national-flags.js";
+import { regionCodes, regionName } from "../../../../dashboard/frontend/src/i18n/region-names.js";
 
 /** A question the tool cannot answer as asked, said to the model with what would work. */
 export class ToolRefusal extends Error {
@@ -14,6 +15,7 @@ export class ToolRefusal extends Error {
 }
 
 const MANIFEST_TTL_MS = 5 * 60 * 1000;
+const MANIFEST_STALE_MS = 60 * 60 * 1000;
 export const fold = (text) =>
   String(text ?? "")
     .normalize("NFD")
@@ -41,14 +43,29 @@ const BY_COUNTRY = Object.entries({
 }).map(([word, [name, country]]) => [word, { name, country }]);
 const KNOWN = new Map([...ALIASES, ...BY_COUNTRY]);
 
-/** The catalogue of seasons and competitions, read once in a while: public, the same for everyone. */
+/**
+ * The catalogue of seasons and competitions, read once in a while: public, the same for everyone. Past its time it still
+ * answers while the next one is read, so that no reader waits for it; past MANIFEST_STALE_MS it does not.
+ */
 export function createCatalogue({ now = Date.now } = {}) {
-  let held = null;
-  return async function catalogue(read) {
-    if (held && held.until > now()) return held.value;
+  let held = null,
+    isRefreshing = false;
+  // Each reader waits on their own read: one who leaves cancels it, and must not cancel another's.
+  const load = async (read) => {
     const { defaultSeason, seasons, competitions, clubsAhead } = await read("/api/dashboard/manifest");
-    held = { value: { defaultSeason, seasons, competitions, clubsAhead }, until: now() + MANIFEST_TTL_MS };
+    held = { value: { defaultSeason, seasons, competitions, clubsAhead }, readAt: now() };
     return held.value;
+  };
+  return async function catalogue(read) {
+    const age = held ? now() - held.readAt : Infinity;
+    if (age >= MANIFEST_STALE_MS) return load(read);
+    const { value } = held;
+    if (age >= MANIFEST_TTL_MS && !isRefreshing) {
+      isRefreshing = true;
+      // One that fails is tried again by the next question.
+      load(read).catch(() => {}).finally(() => (isRefreshing = false));
+    }
+    return value;
   };
 }
 
@@ -119,8 +136,25 @@ export function editionOf(competition, { label, year, exact }) {
 
 const TEAM_ID = /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/;
 
-/** The national team named in any language the site knows, or identified, among the season's list. */
+/** The flag of each country by its name in the site's other languages: the site's own table reads French and English. */
+const HOME_NATIONS = {
+  "gb-eng": "Inglaterra England Inghilterra Engeland Англия",
+  "gb-sct": "Escocia Schottland Scozia Schotland Шотландия",
+  "gb-wls": "Gales Wales Galles Уэльс",
+};
+let abroad;
+function flagAbroad(text) {
+  abroad ??= new Map([
+    ...["es", "de", "it", "nl", "pt", "ru"].flatMap((lang) => regionCodes().map((code) => [fold(regionName(code, lang)), nationalFlagCode(regionName(code, "en"))])),
+    ...Object.entries(HOME_NATIONS).flatMap(([code, words]) => words.split(" ").map((word) => [fold(word), code])),
+  ]);
+  return abroad.get(fold(text));
+}
+
+/** The national team named in any of the site's languages, or identified, among the season's list. */
 export function nationOf(nations, text) {
   if (TEAM_ID.test(text)) return nations.find((n) => n.id === text) ?? null;
-  return nations.find((n) => sameNationalTeam(n.name, text)) ?? nations.find((n) => fold(n.name) === fold(text)) ?? null;
+  const known = nations.find((n) => sameNationalTeam(n.name, text)) ?? nations.find((n) => fold(n.name) === fold(text));
+  const flag = known ? null : flagAbroad(text);
+  return known ?? (flag && nations.find((n) => nationalFlagCode(n.name) === flag)) ?? null;
 }

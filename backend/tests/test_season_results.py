@@ -110,8 +110,9 @@ class SeasonResults(unittest.TestCase):
         )
         if "--dry-run" in args:
             env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        scope = [] if mode == "resolve-item" else ["--season", str(self.year)]
         res = subprocess.run(
-            [sys.executable, "-m", "vega.panna", "--mode", mode, "--season", str(self.year), *args],
+            [sys.executable, "-m", "vega.panna", "--mode", mode, *scope, *args],
             env=env,
             cwd=self.base,
             capture_output=True,
@@ -132,6 +133,12 @@ class SeasonResults(unittest.TestCase):
             (data / "season_results.json").read_text()
         )}
         packs = json.loads((data / "league_goals.json").read_text())
+        # Include the case where a whole Icelandic season disappears.
+        self.assertCountEqual(
+            [v["year"] for v in packs if v["competition"] == "Icelandic_Premier"],
+            [year for (league, year), edition in catalog.items() if league == "Icelandic_Premier"
+             and any(row[3] + row[4] for row in edition["results"])],
+        )
         self.assertTrue(packs)
         original_year = self.year
         self.x("INSERT INTO core.countries(code) VALUES ('ISL') ON CONFLICT DO NOTHING")
@@ -170,10 +177,53 @@ class SeasonResults(unittest.TestCase):
                 self.x("""INSERT INTO ops.provider_link_conflicts(entity_type,provider,provider_key,entity_id,reason)
                           VALUES ('team',%s,%s,%s,'other_provider')""", (provider, key, clubs[int(team)]))
                 held.add((team, provider, key))
+            pins = {str(clubs[int(k)]): pin for k, pin in self.review.get("resolved_external", {}).items()}
+            self.review["resolved_external"] = pins
+            for team, (opta, provider, key) in pins.items():
+                if (team, provider, key) in held:
+                    continue
+                tid = int(team)
+                self.link("team", opta, tid)
+                self.x("""INSERT INTO ops.identity_baseline_keys VALUES
+                          ('team','opta',%s,%s,true,true,false)""", (opta, tid))
+                self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                          VALUES ('team',%s,%s,%s)""", (provider, key, tid))
+                self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,
+                          candidate_entity_ids,reason,status) VALUES ('team',%s,%s,'Participant',%s,
+                          'REEP_STUB_MERGE_CANDIDATE','pending')""", (provider, key, [tid]))
+                self.command("--dry-run", mode="restore-league-goals", status="conflict")
+                self.command("--entity-type", "team", "--provider", provider, "--provider-key", key,
+                             "--action", "link", "--target-id", team, "--resolved-by", "test", mode="resolve-item")
+                held.add((team, provider, key))
             with self.subTest(year=self.year):
                 plan = self.command("--dry-run", mode="restore-league-goals")
+                # Every scoring fixture in the reviewed Icelandic backfill has a list.
+                # Compare with the independent results, including the missing sheet case.
+                if pack["competition"] == "Icelandic_Premier":
+                    scored = {row[5] for row in self.review["results"] if row[3] + row[4]}
+                    self.assertSetEqual(set(pack["sheets"]), scored)
                 self.assertEqual(plan["matches"], len(pack["sheets"]))
                 self.assertEqual(plan["goals"], sum(map(len, pack["sheets"].values())))
+                for team, (opta, provider, key) in pins.items():
+                    self.assertTrue(any(int(team) in row[1:3] and row[5] in pack["sheets"]
+                                        for row in self.review["results"]))
+                    for feed, code in ((provider, key), ("opta", opta)):
+                        change = """UPDATE core.provider_ids SET is_current=%s WHERE entity_type='team'
+                                    AND provider=%s AND provider_key=%s"""
+                        self.x(change, (False, feed, code))
+                        self.command("--dry-run", mode="restore-league-goals", status="conflict")
+                        self.command("--at-most", str(plan["matches"]), "--plan-sha256", plan["plan_sha256"],
+                                     mode="restore-league-goals", status="conflict")
+                        self.x(change, (True, feed, code))
+                        self.x("""INSERT INTO ops.native_identity_conflicts(entity_type,provider,provider_key,batch,proposal)
+                                  VALUES ('team',%s,%s,gen_random_uuid(),'{}')""", (feed, code))
+                        self.command("--dry-run", mode="restore-league-goals", status="conflict")
+                        self.x("""DELETE FROM ops.native_identity_conflicts WHERE entity_type='team'
+                                  AND provider=%s AND provider_key=%s""", (feed, code))
+                written = self.command("--at-most", str(plan["matches"]), "--plan-sha256", plan["plan_sha256"],
+                                       mode="restore-league-goals")
+                self.assertEqual(written["updated"], plan["matches"])
+                self.assertEqual(self.command("--dry-run", mode="restore-league-goals")["matches"], 0)
 
     def test_publish_reviewed_goals_only_for_an_unchanged_result(self):
         token = self.command("--dry-run")["plan_sha256"]
@@ -326,16 +376,7 @@ class SeasonResults(unittest.TestCase):
         self.assertEqual(self.command("--dry-run")["matches"], 0)
         self.assertEqual(self.x("SELECT count(*) FROM core.team_seasons WHERE team_id=%s", (guest,)).fetchone(), (3,))
 
-    def test_only_a_pinned_unrelated_provider_warning_on_an_established_participant(self):
-        a, b = self.clubs[:2]
-        self.review["external"] = {str(a): ["A", "transfermarkt", "1234"]}
-        self.x(
-            """INSERT INTO ops.provider_link_conflicts(entity_type,provider,provider_key,entity_id,reason)
-                   VALUES ('team','transfermarkt','1234',%s,'other_provider')""",
-            (a,),
-        )
-        self.x("""INSERT INTO ops.identity_baseline_keys VALUES ('team','opta','A',%s,true,true,false)""", (a,))
-        self.command("--dry-run", status="conflict")
+    def extend_calendar(self, a, b):
         for day in range(10, 18):
             when = date(self.year, 3, day)
             mid = self.x(
@@ -347,6 +388,58 @@ class SeasonResults(unittest.TestCase):
             self.link("match", f"m{day}", mid)
             self.original.append([mid, str(when), "finished", a, b, 2, 1, None, None])
         self.review["native"] = sha256(json.dumps(self.original, separators=(",", ":")).encode()).hexdigest()
+
+    def test_confirmed_merged_team_keeps_its_results_without_reassigning_a_key(self):
+        a, b = self.clubs[:2]
+        stub = self.x("INSERT INTO core.teams(name,merged_into) VALUES('Old A',%s) RETURNING id", (a,)).fetchone()[0]
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  VALUES ('team','uefa','1234',%s)""", (a,))
+        self.x("""INSERT INTO ops.identity_baseline_keys VALUES ('team','opta','A',%s,true,true,false)""", (a,))
+        self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,
+                    candidate_entity_ids,reason,status)
+                  VALUES ('team','uefa','1234','Old A',%s,'REEP_STUB_MERGE_CANDIDATE','pending')""", ([stub, a],))
+        self.extend_calendar(a, b)
+        self.review["external"] = {str(a): ["A", "uefa", "1234"]}
+        plan = self.command("--dry-run")
+        self.assertEqual(self.command("--at-most", "3", "--plan-sha256", plan["plan_sha256"])["updated"], 3)
+        self.review["resolved_external"] = self.review.pop("external")
+        args = ("--entity-type", "team", "--provider", "uefa", "--provider-key", "1234",
+                "--action", "link", "--target-id", str(a), "--resolved-by", "test")
+        keys = self.state()[1]
+        self.assertEqual(self.command(*args, "--dry-run", mode="resolve-item")["key_mode"], "already_bound")
+        self.command("--dry-run", status="conflict")
+        linked = self.command(*args, mode="resolve-item")
+        self.assertEqual((linked["key_mode"], linked["resolved_entity_id"]), ("already_bound", a))
+        self.assertEqual(self.state()[1], keys)
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+
+        self.x("""INSERT INTO ops.native_identity_conflicts(entity_type,provider,provider_key,batch,proposal)
+                  VALUES ('team','uefa','1234',gen_random_uuid(),'{}')""")
+        self.command("--dry-run", status="conflict")
+        self.x("DELETE FROM ops.native_identity_conflicts WHERE entity_type='team' AND provider='uefa'")
+        self.review["resolved_external"][str(a)][2] = "5678"
+        self.command("--dry-run", status="conflict")
+        self.review["resolved_external"][str(a)][2] = "1234"
+        self.x("""UPDATE core.provider_ids SET is_current=false
+                  WHERE entity_type='team' AND provider='uefa' AND provider_key='1234'""")
+        self.command("--dry-run", status="conflict")
+        self.x("""UPDATE core.provider_ids SET is_current=true
+                  WHERE entity_type='team' AND provider='uefa' AND provider_key='1234'""")
+        self.x("""INSERT INTO ops.provider_link_conflicts(entity_type,provider,provider_key,entity_id,reason)
+                  VALUES ('team','uefa','1234',%s,'other_owner')""", (a,))
+        self.command("--dry-run", status="conflict")
+
+    def test_only_a_pinned_unrelated_provider_warning_on_an_established_participant(self):
+        a, b = self.clubs[:2]
+        self.review["external"] = {str(a): ["A", "transfermarkt", "1234"]}
+        self.x(
+            """INSERT INTO ops.provider_link_conflicts(entity_type,provider,provider_key,entity_id,reason)
+                   VALUES ('team','transfermarkt','1234',%s,'other_provider')""",
+            (a,),
+        )
+        self.x("""INSERT INTO ops.identity_baseline_keys VALUES ('team','opta','A',%s,true,true,false)""", (a,))
+        self.command("--dry-run", status="conflict")
+        self.extend_calendar(a, b)
         self.assertEqual(self.command("--dry-run")["matches"], 3)
         self.x(
             """INSERT INTO ops.provider_link_conflicts(entity_type,provider,provider_key,entity_id,reason)

@@ -9,7 +9,7 @@ import { eventsBody, lineupsBody, probableLineupsBody } from "../../api/src/matc
 import { createKeyring, verifyPass } from "../../account/src/pass.mjs";
 import { createApi, ReadRefusal } from "../src/tools/api.mjs";
 import { inputSchemaOf, runTool, TOOLS } from "../src/tools/index.mjs";
-import { competitionOf, createCatalogue, seasonOf, ToolRefusal } from "../src/tools/scope.mjs";
+import { competitionOf, createCatalogue, nationOf, seasonOf, ToolRefusal } from "../src/tools/scope.mjs";
 import { ANSWERS, CALLS, fakeApi, FORBIDDEN, json } from "./fixtures/api.mjs";
 
 const NOW = 1_798_100_000; // 2026-12-24
@@ -108,6 +108,110 @@ test("A10 a club's name gives the strongest club first, whatever the alphabet an
   assert.equal((await run("rechercher", { texte: "OM" }, { instead: down })).ok, false, "never « no such club » for a read that failed");
 });
 
+test("A15 a player or a club is read by its name, in the same call", async () => {
+  const same = async (name, named, known) => assert.deepEqual((await run(name, named)).value, (await run(name, known)).value, name);
+  await same("fiche_joueur", { joueur: "Élie Durand" }, { joueur: "p_aaaaa1" });
+  await same("fiche_club", { club: "Paris" }, { club: "t_aaaaa1" });
+  await same("meilleurs_joueurs", { statistique: "buts", club: "paris" }, { statistique: "buts", club: "t_aaaaa1" });
+  await same("calendrier", { club: "Paris", statut: "joues" }, { club: "t_aaaaa1", statut: "joues" });
+  const { context, asked } = setup();
+  await runTool("calendrier", { club: "Paris", adversaire: "Lyon" }, context);
+  assert.equal(asked.at(-1).query.get("teams"), "t_aaaaa1,t_aaaaa2");
+});
+
+test("A15 a name several players share is never read for one of them", async () => {
+  const people = (...rows) => (url) => url.pathname === "/api/search" && json({ players: rows.map(([id, name, rank, meta = "Paris"]) => ({ id, name, rank, meta })), clubs: [], playersHasMore: false });
+  const [paris, genoa] = [["p_aaaaa1", "Vitinha", 0], ["p_aaaaa2", "Vítinha", 0, "Genoa"]];
+  const ask = (joueur, ...rows) => run("fiche_joueur", { joueur }, { instead: people(...rows) });
+  const shared = await ask("Vitinha", paris, genoa);
+  assert.equal(shared.ok, false);
+  assert.deepEqual(shared.value.joueurs, [{ id: "p_aaaaa1", nom: "Vitinha", club: "Paris" }, { id: "p_aaaaa2", nom: "Vítinha", club: "Genoa" }]);
+  // One whose whole name it is, beside others who only carry it: he is read, and they are told.
+  const alone = await ask("Vitinha", paris, ["p_aaaaa3", "Vitinha Costa", 1, "Porto"]);
+  assert.deepEqual([alone.ok, alone.value.id, alone.value.homonymes], [true, "p_aaaaa1", [{ id: "p_aaaaa3", nom: "Vitinha Costa", club: "Porto" }]]);
+  // « P. Martin » alone answers « Paul Martin » by its initial: it may be Pierre.
+  assert.equal((await ask("Paul Martin", ["p_aaaaa1", "P. Martin", 2])).ok, false);
+  assert.equal((await ask("Martin Paris", ["p_aaaaa1", "P. Martin", 2])).ok, true, "the club asked with the name is his");
+  assert.match((await run("fiche_joueur", { joueur: "Personne" })).value.erreur, /Aucun joueur de ce nom en 2026\/2027/);
+});
+
+test("A15 the club a question gives tells the namesakes apart, whatever people call it", async () => {
+  const asked = [];
+  const paris = { id: "p_aaaaa1", name: "Vitinha", rank: 0, meta: "Paris Saint-Germain" };
+  const others = [{ id: "p_aaaaa2", name: "Vítinha", rank: 0, meta: "Genoa" }, { id: "p_aaaaa3", name: "Vitinha", rank: 0, meta: "" }];
+  // The one asked for is not among the first the search lists: it is asked again with his club.
+  const instead = (listed) => (url) => {
+    if (url.pathname !== "/api/search") return null;
+    asked.push(url.searchParams.get("q"));
+    return json({ players: url.searchParams.get("q") === "Vitinha" ? listed : [paris], clubs: [], playersHasMore: listed.length < 3 });
+  };
+  const ask = (club, listed = [...others, paris]) => run("fiche_joueur", { joueur: "Vitinha", club }, { instead: instead(listed) });
+  for (const club of ["Paris Saint-Germain FC", "Paris Saint-Germain", "PSG"]) assert.equal((await ask(club)).value.id, "p_aaaaa1", club);
+  assert.equal((await ask("Porto")).ok, false, "a club none of them plays for names nobody");
+  asked.length = 0;
+  assert.equal((await ask("PSG", others)).value.id, "p_aaaaa1");
+  assert.deepEqual(asked, ["Vitinha", "Vitinha Paris Saint-Germain"]);
+});
+
+test("A19 a list of matches and a ranking give the page of their competition: the model made one up", async () => {
+  const page = "/competitions/?id=l_3FJFUl";
+  for (const [name, input] of [["calendrier", {}], ["meilleurs_joueurs", { statistique: "buts" }], ["meilleurs_joueurs", { statistique: "forme" }]]) {
+    const one = (await run(name, name === "calendrier" ? { ...input, competition: "Ligue 1" } : { ...input, competitions: ["Ligue 1"] })).value;
+    assert.equal(one.page, page, name);
+    assert.equal((await run(name, name === "calendrier" ? { club: "Paris" } : input)).value.page, undefined, name);
+  }
+});
+
+test("A20 a figure that means nothing alone says what it is", async () => {
+  const club = (await run("classement_agonetic", { liste: "clubs" })).value.lignes[0];
+  assert.ok("variation_elo_depuis_le_debut_de_saison" in club, JSON.stringify(club));
+});
+
+test("A16 the men's club is meant unless the question says otherwise: the women's have a ranking of their own", async () => {
+  const listed = [["t_women1", "Chelsea FC Women", "Women's Super League", 1], ["t_men001", "Chelsea FC", "Premier League", 16]];
+  const instead = (url) => {
+    if (url.pathname === "/api/search") return json({ players: [], clubs: [], playersHasMore: false });
+    if (url.pathname === "/api/read/clubs") return json({ data: { clubs: listed.map(([id, name, league, rank]) => ({ id, name, league, power: { rank } })) } });
+  };
+  const first = async (texte) => (await run("rechercher", { texte }, { instead })).value.clubs[0].id;
+  assert.equal(await first("Chelsea"), "t_men001");
+  for (const texte of ["Chelsea Women", "Chelsea féminines", "Chelsea femenino"]) assert.equal(await first(texte), "t_women1", texte);
+});
+
+test("A17 a match is found by its clubs: the last, the next, the one of a day", async () => {
+  const found = async (input, name = "match") => {
+    const { ok, value } = await run(name, input);
+    return ok ? (value.id ?? value.match) : value.erreur;
+  };
+  assert.equal(await found({ club: "Paris", quand: "prochain" }), "m_aaaaa3");
+  assert.equal(await found({ club: "Paris" }, "prevision_match"), "m_aaaaa3");
+  assert.equal(await found({ club: "Paris", date: "2026-11-07" }), "m_aaaaa1");
+  assert.equal(await found({ club: "Paris", adversaire: "Lyon", date: "2026-11-07" }), "m_aaaaa1");
+  assert.match(await found({ club: "Paris", date: "2026-11-08" }), /Aucun match pour ces critères/);
+  assert.match(await found({ club: "Paris", quand: "en_cours" }), /Aucun match pour ces critères/);
+  assert.match(await found({}), /au moins un club/);
+  for (const club of ["France", "Espagne", "Spain"]) assert.match(await found({ club }), /équipe nationale : appeler fiche_selection/, "never « Racing Club de France »");
+  const { context, asked } = setup();
+  await runTool("match", { club: "Paris" }, context);
+  assert.ok(asked.some((a) => a.path === "/api/matches/m_aaaaa2"), "the last one played");
+});
+
+test("A18 a reader never waits for a catalogue that was already read this hour", async () => {
+  let now = 0, count = 0;
+  const catalogue = createCatalogue({ now: () => now });
+  const read = async () => ({ defaultSeason: `season ${(count += 1)}`, seasons: [], competitions: [], clubsAhead: null });
+  const season = async (reading = read) => (await catalogue(reading)).defaultSeason;
+  assert.equal(await season(), "season 1");
+  now = 6 * 60_000;
+  assert.equal(await season(() => Promise.reject(new Error("down"))), "season 1", "a refresh that fails is nobody's problem");
+  await new Promise(setImmediate);
+  assert.equal(await season(), "season 1", "answered with the one held, the next one on its way");
+  await new Promise(setImmediate);
+  assert.equal(await season(), "season 2");
+  now += 61 * 60_000;
+  assert.equal(await season(), "season 3", "too old: waited for");
+});
+
 test("A1 the pass is signed at the reader's own level, for the account", async () => {
   for (const level of [1, 2, 3, 4]) {
     const { context, asked } = setup({ level });
@@ -139,7 +243,7 @@ test("A13 a free account gets the public half, is told what a plan adds, and nev
   assert.deepEqual(forecast.chances_pourcent, { domicile: 65.5, nul: 20.3, exterieur: 14.2 });
   for (const key of ["buts_attendus", "score_le_plus_probable", "scores_probables", "scores_groupes"]) assert.ok(!(key in forecast), key);
   const [paris] = (await free(season)).clubs;
-  assert.deepEqual([paris.points_projetes, paris.place_la_plus_probable, "chances_pourcent" in paris], [78.2, 1, false]);
+  assert.deepEqual([paris.points_projetes, paris.place_la_plus_frequente, "chances_pourcent" in paris], [78.2, 1, false]);
   const totals = (await free(player)).saison_total;
   assert.deepEqual([totals.buts, "recuperations" in totals], [1, false]);
   for (const [name, input] of [match, season, player]) {
@@ -210,6 +314,14 @@ test("A6 the reads go to one exact origin, with no redirect followed and no path
   await assert.rejects(context.read("/api/../account"), ReadRefusal);
 });
 
+test("A10 a national team is found in each of the site's languages: a refusal costs one more turn", async () => {
+  for (const selection of ["France", "Francia", "Frankreich", "Frankrijk", "França", "Франция"])
+    assert.equal((await run("fiche_selection", { selection })).value.nom, "France", selection);
+  const home = [{ id: "t_eng001", name: "England" }, { id: "t_sco001", name: "Scotland" }, { id: "t_usa001", name: "USA" }, { id: "t_rus001", name: "Russia" }];
+  for (const [text, id] of [["Inglaterra", "t_eng001"], ["Schottland", "t_sco001"], ["Estados Unidos", "t_usa001"], ["Rusia", "t_rus001"], ["Шотландия", "t_sco001"], ["Atlántida", undefined]])
+    assert.equal(nationOf(home, text)?.id, id, text);
+});
+
 test("A7 what does not exist is said, not made up", async () => {
   assert.deepEqual(await run("fiche_joueur", { joueur: "p_zzzzzz" }), { ok: false, value: { erreur: "Agonetic n'a pas cette donnée." } });
   assert.deepEqual(await run("fiche_selection", { selection: "Atlantide" }), { ok: false, value: { erreur: "Sélection inconnue d'Agonetic." } });
@@ -218,7 +330,7 @@ test("A7 what does not exist is said, not made up", async () => {
 
 test("A8 an input outside the schema never reaches a read", async () => {
   for (const [name, input] of [
-    ["fiche_joueur", { joueur: "../../ops" }],
+    ["match", { match: "../../ops" }],
     ["fiche_joueur", { joueur: "p_aaaaa1", colonnes: "*" }],
     ["meilleurs_joueurs", { statistique: "valeur_marchande" }],
     ["ballon_or", { limite: 500 }],
@@ -229,6 +341,14 @@ test("A8 an input outside the schema never reaches a read", async () => {
     const { context, asked } = setup();
     assert.equal((await runTool(name, input, context)).ok, false, name);
     assert.equal(asked.length, 0, name);
+  }
+});
+
+test("A6 a text given for a name is only ever searched", async () => {
+  for (const [name, input] of [["fiche_joueur", { joueur: "../../ops" }], ["fiche_club", { club: "/api/ops?x=1" }], ["match", { club: "t_../ops" }]]) {
+    const { context, asked } = setup();
+    assert.equal((await runTool(name, input, context)).ok, false, name);
+    assert.deepEqual(asked.filter((a) => !["/api/dashboard/manifest", "/api/search", "/api/read/clubs"].includes(a.path)), [], name);
   }
 });
 
@@ -517,12 +637,14 @@ test("a cup from one of its rounds: the day it began, the last season that reach
     return { ...out, query: asked.findLast((a) => a.path === "/api/read/players")?.query };
   };
   const quarters = await ask({ a_partir_du_tour: "quarts", minutes_minimum: 34 }, { isDrawn: true });
-  assert.deepEqual([quarters.value.saison, quarters.value.du, quarters.value.remarque], ["2025/2026", "2026-07-09", undefined]);
+  assert.deepEqual([quarters.value.saison, quarters.value.du], ["2025/2026", "2026-07-09"]);
+  assert.equal(quarters.value.remarque, "Aucun match joué en 2026/2027 pour les quarts de finale : la saison lue est 2025/2026.");
+  assert.equal((await ask({ a_partir_du_tour: "quarts", saison: "2025/2026" })).value.remarque, undefined, "the season asked needs no word");
   assert.deepEqual(["season", "from", "to", "minTotalMinutes", "depth"].map((key) => quarters.query.get(key)), ["2025/2026", "2026-07-09", null, "34", "full"]);
   assert.deepEqual([quarters.chart.scope, quarters.chart.round, quarters.chart.minutes], [["Ligue 1", "2025/2026"], "quarts", 34]);
   assert.match(quarters.value.joueurs[0].page, /season=2025\/2026/);
   // A round that starts the day the one before ends: dates cannot tell them apart, and the answer says so.
-  assert.match((await ask({ a_partir_du_tour: "huitiemes" })).value.remarque, /^1 match/);
+  assert.match((await ask({ a_partir_du_tour: "huitiemes" })).value.remarque, /1 match/);
   const coming = await ask({ a_partir_du_tour: "quarts", saison: "2026/2027" });
   assert.deepEqual([coming.ok, coming.query], [false, undefined]);
   assert.match(coming.value.erreur, /quarts de finale de Ligue 1 en 2026\/2027/);
@@ -550,4 +672,31 @@ test("a chart holds the read's own figures, more lines than the model reads, and
   assert.equal(projection.value.clubs.length, 1);
   assert.deepEqual(projection.chart.measures.map((m) => m.key), ["champion", "podium", "projectedPoints"]);
   assert.deepEqual(projection.chart.rows[1], { name: "Lyon", page: "/clubs/?id=t_aaaaa2", values: [40, 60, 77.2] });
+});
+
+test("a list cut among equals says who else has the last line's figure (A21)", async () => {
+  const goals = [8, 6, 6, 6, 6, 6, 6, 5];
+  const players = goals.map((n, i) => ({ id: `p_equal${i}`, name: `Joueur ${i + 1}`, team: "Paris", matches: 6, goals: n }));
+  const instead = (url) => (url.pathname === "/api/read/players" ? json({ data: { players: players.slice(0, Number(url.searchParams.get("limit"))) }, pagination: { total: players.length } }) : null);
+  const top = async (input, options) => (await runTool("meilleurs_joueurs", { statistique: "buts", ...input }, setup({ instead }).context, options)).value;
+  const cut = await top({ limite: 5 });
+  assert.equal(cut.joueurs.length, 5);
+  assert.deepEqual(cut.a_egalite_avec_la_derniere_ligne, { nombre: 2, joueurs: ["Joueur 6 (Paris)", "Joueur 7 (Paris)"] });
+  assert.deepEqual((await top({ limite: 5 }, { isDrawn: true })).a_egalite_avec_la_derniere_ligne, cut.a_egalite_avec_la_derniere_ligne);
+  assert.equal((await top({ limite: 7 })).a_egalite_avec_la_derniere_ligne, undefined, "the next one has less");
+  assert.equal((await top({ limite: 8 })).a_egalite_avec_la_derniere_ligne, undefined, "the whole list");
+  assert.deepEqual(cut.joueurs.map((r) => r.rang), [1, 2, 2, 2, 2], "equals share their place");
+  // More equals than were read: how many is not known, and is not said.
+  const zeros = Array.from({ length: 60 }, (_, i) => ({ id: `p_zero${String(i).padStart(2, "0")}`, name: `Joueur ${i}`, matches: 1, goals: 0 }));
+  const many = (await runTool("meilleurs_joueurs", { statistique: "buts", limite: 5 }, setup({ instead: (url) => (url.pathname === "/api/read/players" ? json({ data: { players: zeros.slice(0, Number(url.searchParams.get("limit"))) }, pagination: { total: 60 } }) : null) }).context)).value;
+  assert.equal(many.a_egalite_avec_la_derniere_ligne.nombre, "plus de 10");
+  assert.equal(many.a_egalite_avec_la_derniere_ligne.joueurs, undefined);
+});
+
+test("a projection's place is the site's, by its points; where a club ends most often is said apart (A22)", async () => {
+  const teams = [["Paris", 83.2, 1], ["Monaco", 58.7, 3], ["Marseille", 57.8, 2]].map(([name, projectedPoints, place], i) => ({ id: `t_aaaaa${i + 1}`, name, projectedPoints, place }));
+  const instead = (url) => (url.pathname === "/api/forecasts/season" ? json({ season: "2026/2027", format: "league", teams }) : null);
+  const { value } = await run("prevision_saison", { competition: "Ligue 1" }, { instead });
+  assert.deepEqual(value.clubs.map((c) => [c.club, c.rang, c.place_la_plus_frequente]), [["Paris", 1, 1], ["Monaco", 2, 3], ["Marseille", 3, 2]]);
+  assert.equal((await run("prevision_saison", { competition: "Ligue 1", limite: 1, page: 2 }, { instead })).value.clubs[0].rang, 2);
 });

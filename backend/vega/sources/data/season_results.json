@@ -112,7 +112,7 @@
     "year": 2021,
     "reference": "https://www.rsssf.org/tablesi/ijs2021.html",
     "native": "f400c7b0f8d27ce47b72024df152fac66a903c6061383995f66ca201ee7a132b",
-    "external": {
+    "resolved_external": {
       "5169": [
         "c6hu27u143y4z4te8b4036bae",
         "uefa",
@@ -178,7 +178,7 @@
     "year": 2022,
     "reference": "https://www.rsssf.org/tablesi/ijs2022.html",
     "native": "7a55f5269342ae9fe64e04a7dd993c9907db45766f80165c3c44fd37da842c9c",
-    "external": {
+    "resolved_external": {
       "5169": [
         "c6hu27u143y4z4te8b4036bae",
         "uefa",
@@ -271,7 +271,7 @@
     "year": 2023,
     "reference": "https://www.rsssf.org/tablesi/ijs2023.html",
     "native": "17deccd4bc59d37d9274fa2a247dc3beb4ae107452cbfe4d283c37d0e1d8329b",
-    "external": {
+    "resolved_external": {
       "5169": [
         "c6hu27u143y4z4te8b4036bae",
         "uefa",

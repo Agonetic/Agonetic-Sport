@@ -150,6 +150,22 @@ class AssistantDeployTest(unittest.TestCase):
         self.assertEqual([w for w in both.writes() if w == ("npm", "ci --ignore-scripts --prefix backend/assistant")],
                          [("npm", "ci --ignore-scripts --prefix backend/assistant")])
 
+    def test_the_function_s_own_address_serves_the_private_beta(self):
+        """An application cannot pass the sign-in the beta stands behind: the address it types is the function's (M32)."""
+        first = self.deploy(prepared(mcp="on"))
+        self.assertEqual(first.code, 0, first.log)
+        own = {"/vega/v2/mcp-address": ("String", "https://mcpurl.lambda-url.us-east-2.on.aws/mcp")}
+        run = self.deploy(prepared(mcp="on", values=own, state=account.json.loads(account.json.dumps(first.state))))
+        self.assertEqual(run.code, 0, run.log)
+        given, _ = run.overrides(STACK)
+        # The pages a tool names stay the site's.
+        self.assertEqual((given["McpAddress"], given["SiteOrigin"]), (own["/vega/v2/mcp-address"][1], "https://vegasport.vercel.app"))
+        # Another function's, or this one's before it exists, is refused.
+        for state, address in ((first.state, "https://other.lambda-url.us-east-2.on.aws/mcp"), (None, own["/vega/v2/mcp-address"][1])):
+            with self.subTest(address=address, exists=state is not None):
+                run = self.deploy(prepared(mcp="on", values={"/vega/v2/mcp-address": ("String", address)}, state=state and account.json.loads(account.json.dumps(state))))
+                self.assert_refused(run, "/vega/v2/mcp-address: neither a path of the site")
+
     def test_off_after_on_deletes_the_function_and_its_secret_and_keeps_the_other(self):
         first = self.deploy(prepared(assistant="on", mcp="on"))
         self.assertEqual(first.code, 0, first.log)
@@ -193,7 +209,7 @@ class AssistantDeployTest(unittest.TestCase):
         self.assertNotIn(bad["/vega/v2/anthropic-api-key"][1], run.log)
         # An address that is not the site's would send the pages a tool names elsewhere.
         run = self.deploy(prepared(mcp="on", values={"/vega/v2/mcp-address": ("String", "https://mcp.example.com/mcp")}))
-        self.assert_refused(run, "/vega/v2/mcp-address: its origin is not one of the site's")
+        self.assert_refused(run, "/vega/v2/mcp-address: neither a path of the site")
         # A free account may use the MCP server: with the paywall off, the read API would answer it everything.
         for paywall in (None, "off"):
             with self.subTest(paywall=paywall):

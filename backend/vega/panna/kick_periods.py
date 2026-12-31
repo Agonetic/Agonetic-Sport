@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 import psycopg
 
+from . import shot_clock_proof
 from .halves import Row, _by_season, _stored_actions, facts_of
 from .ingest import (_bump_matches_tx, _drain_shots_agg_pending, _journal_shots_agg_tx,
                      _lock_and_verify_current_opta_matches, _opta_team_map)
@@ -15,7 +16,7 @@ from .missing_shot_periods import _LOCK, _OWNERS, _can_refresh_shot_xg, _pending
 from .native_identity import _identity_holds, sealed_candidate_clubs
 from .ownership import _scan_opta_shots_for_omids
 from .reviewed_own_goals import confirmed_owners
-from .shoot_outs import confirmed_conversions, confirmed_periods, conversion_owners
+from .shoot_outs import attested_kicks, confirmed_conversions, confirmed_periods, conversion_owners
 from .shot_names import _asset, _same_block_marker, _same_position
 
 SHOTS_SQL = """SELECT match_id, shot_no, provider_shot_key, team_id, player_id, reported_player_key, minute,
@@ -49,7 +50,7 @@ def _owners(conn, scope, *, lock=False):
                 yield sid, mid, owner
 
 
-def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta_events=False):
+def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta_events=False, clock_links=None):
     """Match the entire file by key, then read the provider's order independently of shot_no."""
     rows, keys, credits, takers = [], [], {}, {}
     stored = {s[1]: s for s in shots}
@@ -73,19 +74,26 @@ def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta
         if actor:
             takers[key] = actor
         if player is not None and minute >= 90 and outcome == "goal" and not own:
-            credits.setdefault((player, minute), set()).add((team, actor))
+            credits.setdefault((player, minute), []).append(len(rows) - 1)
+    clubs = [s[3] for s in source]
+    played = (raw.played_goal_clocks(rows, keys, takers, facts, events, clock_links, clubs=clubs)
+              if raw and opta_events else {})
+    if raw and not raw.agrees_on_decision(rows, keys, takers, played, clubs=clubs):
+        return []
     goals = {}
     for player, minute, phase, club, own in events:
         if player is not None and not own and club in (facts.home, facts.away):
             k = player, minute
             if k in credits and (phase == "first_half" or phase == "extra_time" and not facts.extra
-                                 or any(team != club or confirmed.get(("player", actor)) != player
-                                        for team, actor in credits[k])):
+                                 or any(rows[i].team != club or (
+                                     confirmed.get(("player", source[i][6])) != player
+                                     and (len(credits[k]) != 1 or keys[i] not in played)) for i in credits[k])):
                 return []
             goals[k] = None if k in goals else phase
     clocks = raw.kick_clocks(rows, keys, takers, facts) if raw else {}
-    phases = confirmed_periods(rows, facts, goals, keys, raw, clocks=clocks)
-    conversions = not phases and opta_events
+    phases = confirmed_periods(rows, facts, goals, keys, raw, clocks=clocks, played_clocks=played,
+                               takers=takers, clubs=clubs, verified_score=opta_events)
+    conversions = not phases and opta_events and not played
     if conversions:
         phases = confirmed_conversions(rows, facts, events, keys, raw, clocks=clocks)
         if phases and any(source[i][6] is not None and rows[i].player is None for i in phases):
@@ -97,12 +105,13 @@ def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta
         return []
     if any(phase == "extra_time" and not facts.extra for phase in phases.values()):
         return []
-    # The independent file has to end with these very kicks in this order.
-    if any((rows[i].minute, rows[i].second) >= (rows[j].minute, rows[j].second) for i, j in zip(kicks, kicks[1:])):
+    # Only a complete, explicitly marked decision can override a clock conflict.
+    if (any((rows[i].minute, rows[i].second) >= (rows[j].minute, rows[j].second) for i, j in zip(kicks, kicks[1:]))
+            and (conversions or not opta_events or not attested_kicks(rows, kicks, keys, raw, facts, takers, clubs))):
         return []
     changes = []
     for i, row in enumerate(rows):
-        if row.period == "penalties" and i not in phases:
+        if row.period == "penalties" and phases.get(i) is None:
             return []
         target = phases.get(i)
         if target is None or target == row.period:
@@ -161,15 +170,24 @@ def _plan(conn, owners, files, *, lock=False):
                 confirmed.update((("team", key), candidates["team", key]) for key in missing
                                  if ("team", key) in candidates)
             independent = conversion_owners(conn, {m for (_, m), r in raw.items() if r.kick_keys}, lock=lock)
+            clock_links = shot_clock_proof.bindings(conn, (
+                c for (_, m), r in raw.items() if m in independent
+                for c in r.unlinked_clocks.values() if c.kind == 16 and c.minute >= 90), lock=lock)
             for mid in batch:
                 owner = owners[sid, mid]
                 actions = raw.get((sid, mid))
                 moves = _changes(facts[mid], shots[mid], events[mid], files[owner[0]], actions, links, teams, confirmed,
-                                 opta_events=mid in independent)
+                                 opta_events=mid in independent, clock_links=clock_links)
                 if moves:
                     relevant = [(s[1], actions.shots[s[1]]) for s in shots[mid] if actions and s[1] in actions.shots]
                     if actions and actions.unlinked_kicks:
                         relevant.extend(sorted(actions.unlinked_kicks.items()))
+                    if actions and actions.unlinked_clocks:
+                        relevant.extend(sorted(actions.unlinked_clocks.items()))
+                    if actions and actions.kick_clubs:
+                        relevant.extend(sorted(actions.kick_clubs.items()))
+                    if actions and actions.linked_kick_sources:
+                        relevant.extend(sorted(actions.linked_kick_sources.items()))
                     proof = _digest([owner, facts[mid], shots[mid], events[mid], relevant])
                     yield Change(sid, mid, owner[0], proof, moves)
 

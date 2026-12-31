@@ -1514,12 +1514,20 @@ class Worker:
                     print(f"usual lineups year={year} clubs={clubs}", flush=True)
             # A complementary source changed what the Elo reads (elo_due): due without a native season (§37, E04k).
             _, stale_elo = self._daily_step(("elo due",), now, lambda: elo_due(self.calc_conn))
-            if (seasons or stale_elo) and not stop():
+            if stop():
+                return seasons
+            if seasons or stale_elo:
                 # The Elo covers every match in order: once for the pass, never once per season
                 # (with ~140 archive seasons due at once it rewrote agg.team_elo 95 times).
                 from . import power
 
-                ready, _ = self._daily_step(("elo",), now, lambda: power.refresh_elo(self.calc_conn))
+                def refresh_elo():
+                    # Corrections use the database clock. Capture the cutoff before the first read.
+                    cutoff = self.calc_conn.execute("SELECT clock_timestamp()").fetchone()[0]
+                    power.refresh_elo(self.calc_conn)
+                    return cutoff
+
+                ready, read_at = self._daily_step(("elo",), now, refresh_elo)
                 if not ready:
                     # A published season would consume the correction that should wake Elo on retry.
                     seasons = []
@@ -1536,7 +1544,7 @@ class Worker:
                 if stop():
                     return seasons
                 ok, _ = self._daily_step(("season", season), now, lambda s=season: models.refresh_daily(
-                    self.calc_conn, s, elo=False, global_models=False, started_at=now
+                    self.calc_conn, s, elo=False, global_models=False, started_at=read_at
                 ))
                 gc.collect()
                 if ok:

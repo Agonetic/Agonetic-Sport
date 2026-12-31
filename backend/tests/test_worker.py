@@ -1016,9 +1016,13 @@ class WorkerTest(unittest.TestCase):
         self.now += RETRY_DAILY_AFTER + timedelta(minutes=1)
         restarted = Worker(Store(self.db), self.worker.client, calc_conn=self.db, clock=lambda: self.now)
         with unittest.mock.patch.object(power, "refresh_elo") as elo, unittest.mock.patch.object(models, "refresh_daily") as refresh:
+            before = self.db.execute("SELECT clock_timestamp()").fetchone()[0]
             restarted.daily()
             elo.assert_called_once()
-            refresh.assert_called_once_with(self.db, season, elo=False, global_models=False, started_at=self.now)
+            cutoff = refresh.call_args.kwargs["started_at"]
+            self.assertLessEqual(before, cutoff)
+            self.assertLessEqual(cutoff, self.db.execute("SELECT clock_timestamp()").fetchone()[0])
+            refresh.assert_called_once_with(self.db, season, elo=False, global_models=False, started_at=cutoff)
 
     def test_a_failing_model_waits_an_hour_instead_of_every_round(self):
         season = self.due_season()

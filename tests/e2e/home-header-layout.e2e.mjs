@@ -152,9 +152,8 @@ test("reuse the delivered sizes and the server's position on a phone", async (t)
       nav?.hasAttribute("data-watch") &&
       banner &&
       bar &&
-      parseFloat(
-        document.documentElement.style.getPropertyValue("--consent-h"),
-      ) > 0
+      parseFloat(getComputedStyle(document.body).paddingBottom) ===
+        banner.offsetHeight + 12
     );
   });
   const result = await page.evaluate(() => {
@@ -392,5 +391,58 @@ test("only the phone page edge needs the consent height, including after a resiz
   assert.deepEqual(
     states,
     Array.from({ length: 3 }, () => ({ height: 0, reads: 0 })),
+  );
+});
+
+// A change of line count in the banner should only move the page edge.
+// Measure the style work on the settled page, excluding the initial load. A single
+// update reaching even half the main content indicates a page-wide restyle.
+test("a taller consent bar leaves the match list's styles alone", async (t) => {
+  const page = await browser.newPage({
+    viewport: { width: 412, height: 823 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  t.after(() => page.close());
+  await page.goto(home, { waitUntil: "networkidle" });
+  const bar = page.locator(".consent");
+  await bar.waitFor();
+  const metrics = () =>
+    page.evaluate(() => ({
+      nodes: document.querySelectorAll("main *").length,
+      height: document.querySelector(".consent").offsetHeight,
+      space: parseFloat(getComputedStyle(document.body).paddingBottom),
+      top: document.querySelector(".home-ticker").getBoundingClientRect().top,
+    }));
+  const before = await metrics();
+  assert.ok(before.nodes > 0 && before.space === before.height + 12);
+  const cdp = await page.context().newCDPSession(page);
+  const styles = [];
+  cdp.on("Tracing.dataCollected", ({ value }) => {
+    for (const e of value)
+      if (e.name === "UpdateLayoutTree") styles.push(e.args.elementCount);
+  });
+  await cdp.send("Tracing.start", {
+    transferMode: "ReportEvents",
+    categories: "devtools.timeline",
+  });
+  await bar.evaluate((e) => {
+    e.style.minHeight = e.offsetHeight + 20 + "px";
+  });
+  await page.waitForFunction(
+    (old) =>
+      parseFloat(getComputedStyle(document.body).paddingBottom) === old + 20,
+    before.space,
+  );
+  const current = await metrics();
+  const complete = new Promise((ok) => cdp.once("Tracing.tracingComplete", ok));
+  await cdp.send("Tracing.end");
+  await complete;
+  assert.equal(current.top, before.top);
+  assert.equal(current.space, current.height + 12);
+  assert.ok(
+    styles.length && Math.max(...styles) < before.nodes / 2,
+    "resized banner restyled the page " +
+      JSON.stringify({ styles, main: before.nodes }),
   );
 });

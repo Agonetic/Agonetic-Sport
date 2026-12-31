@@ -1506,7 +1506,7 @@ function playerRow({ p, x, a, v }) {
 }
 
 /** A player's profile of the selection: what the site's scouting reads (season-player.js). */
-function playerProfile(row) {
+function playerProfile(row, projectIdentity = identity) {
   const role = roleDefinitions[row.role_code] || null;
   const stats = {},
     ratios = {};
@@ -1548,8 +1548,8 @@ function playerProfile(row) {
     gradeCount: Number(row.grade_count),
     stats,
     ratios,
-    identity: identity(row.identity, row.player_id),
-    latest: identity(row.latest, row.player_id),
+    identity: projectIdentity(row.identity, row.player_id),
+    latest: projectIdentity(row.latest, row.player_id),
     rows: [],
   };
 }
@@ -1585,14 +1585,14 @@ export function playerReadRecord(parts) {
   };
 }
 
+const clubIdentity = (row) => row ? { teamId: row.team_id } : null;
+
 /** `detail=profile`: the profile alone. A player's page compares him with his group's
  * profiles and reads nothing else of a list's record (3.2 kB of it, of which 2.7 kB the
  * profile, on 11 November 2026). Of `identity` and `latest`, only the club is read. */
 export function playerProfileRecord(parts) {
-  const row = playerRow(parts),
-    profile = playerProfile(row),
-    club = (seen) => seen && { teamId: seen.teamId };
-  return { id: row.player_id, profile: { ...profile, identity: club(profile.identity), latest: club(profile.latest) } };
+  const row = playerRow(parts);
+  return { id: row.player_id, profile: playerProfile(row, clubIdentity) };
 }
 
 // What a selection of profiles is made of besides its data; a change of the record

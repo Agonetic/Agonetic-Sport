@@ -53,10 +53,10 @@
  * keeps its tenth; `gradeExact` is the visible, finite grade read from the same SQL row.
  *
  * GET /api/rankings/level?season=&universe=&position=&limit=&page= — the players' level of a
- * season (Score Agonetic v9, vega/level.py, docs/calculs/10-score-vega-v9): how many Elo points a
- * club gains with the player, `own` (what he does at his positions and how often he starts)
- * and `club` (the level he plays at), and the score out of 100 on the level's curve. Read
- * beside the power ranking, which it does not change. `position` is one of nine: a winger
+ * season. Score Agonetic uses the method published by vega/level.py and vega/power.py
+ * (score-vega-v11.1). The power ranking reuses that score and rank while preserving
+ * own_total for lineup models. The level combines `own` (individual contribution) and
+ * `club` (club context) in Elo points, with a score out of 100. Of the nine positions, a winger
  * of the power ranking is a winger, an attacking midfielder or a wide midfielder. A rank is
  * provisional under the minutes bar, in a league whose level is not measured, or (v9.1) for a
  * keeper without goals prevented on half his minutes in goal (`provisionalReason`).
@@ -64,11 +64,10 @@
  * each position he played: judged (its share, value and talents by block, in standard
  * deviations) or not (too few minutes over two seasons).
  *
- * GET /api/rankings/award?season=&limit=&page= — the Ballon d'Or race on the level (vega/award.py,
- * FAILURE_MODES §60, docs/calculs/10-score-vega-v9/04): the ranked players in their order, 30 a page
- * by default (200 at most), each with his score and the raw parts it is made of: `individual` and
- * `level` in Elo points, `collective` in honour points, `fairPlay` in card points per 90 (negative).
- * Read beside the power ranking's race, which it does not change.
+ * GET /api/rankings/award?season=&limit=&page= — the Ballon d'Or race uses its own method
+ * (vega/award.py, vega-award-v3.1). A page lists 30 players by default (200 at most), each
+ * with his score and the raw parts it is made of. `individual` and `level` are in Elo points,
+ * `collective` in honour points and `fairPlay` in card points per 90 (negative).
  * GET /api/rankings/award/player?season=&player= — one player's race: his parts and their z, his
  * card points and covered minutes, his rank or the reason he is out of the race, and his honours.
  */
@@ -1069,11 +1068,10 @@ async function matchGrades(read, params) {
      ORDER BY g.match_index DESC, g.player_id`,
     [fixture.season_id, fixture.match_id],
   );
-  const rows = grades.map((r) => ({ ...fixture, ...r }));
-  if (!rows.length) reject(404, "Donnée indisponible.");
+  if (!grades.length) reject(404, "Donnée indisponible.");
   // The grades shown first, best first; the others after them, by minutes.
   const shown = (r) => r.minutes >= GRADE_MINUTES || Math.abs(r.match_index) >= 1;
-  const ordered = [...rows.filter(shown), ...rows.filter((r) => !shown(r)).sort((a, b) => b.minutes - a.minutes)];
+  const ordered = [...grades.filter(shown), ...grades.filter((r) => !shown(r)).sort((a, b) => b.minutes - a.minutes)];
   // Standard competition tie-ranking (1, 1, 3) on equal match_index for visible grades.
   let seen = 0, lastRank = 0, lastIndex = null;
   return {
@@ -1091,10 +1089,10 @@ async function matchGrades(read, params) {
         }
         rank = lastRank;
       }
-      const isHomeMerged = r.team_id != null && r.team_id === r.home_raw_team_id && r.home_team_id != null;
-      const isAwayMerged = r.team_id != null && r.team_id === r.away_raw_team_id && r.away_team_id != null;
-      const teamId = isHomeMerged ? r.home_team_id : isAwayMerged ? r.away_team_id : (r.team_id ?? null);
-      const teamName = isHomeMerged ? (r.home_name ?? r.team ?? null) : isAwayMerged ? (r.away_name ?? r.team ?? null) : (r.team ?? null);
+      const isHomeMerged = r.team_id != null && r.team_id === fixture.home_raw_team_id && fixture.home_team_id != null;
+      const isAwayMerged = r.team_id != null && r.team_id === fixture.away_raw_team_id && fixture.away_team_id != null;
+      const teamId = isHomeMerged ? fixture.home_team_id : isAwayMerged ? fixture.away_team_id : (r.team_id ?? null);
+      const teamName = isHomeMerged ? (fixture.home_name ?? r.team ?? null) : isAwayMerged ? (fixture.away_name ?? r.team ?? null) : (r.team ?? null);
       return {
         playerId: r.player_id, teamId, name: r.name ?? null, imageUrl: r.image_url ?? null, team: teamName,
         role: r.role, position: ROLE_LABEL[r.role] ?? r.role, minutes: r.minutes, goals: r.goals ?? null, assists: r.assists ?? null,

@@ -171,6 +171,8 @@ export function writeMail(kind, sub, { site, contact, terms = [], next = null, l
   };
 }
 
+/** Resend's word when a key comes back with another text within the day: the first one has left (resend.com/docs/api-reference/errors). */
+export const ALREADY_LEFT = "invalid_idempotent_request";
 /** E-mails sent in the day from which each one says so: Resend's free plan stops at 100. */
 export const DAILY_WARNING = 80;
 
@@ -203,7 +205,7 @@ export function createMailer({ apiKey, from, fetch = globalThis.fetch, timeoutMs
       }).catch(() => ({ status: 0 }));
     let answer = await ask();
     // 409: this very mail is leaving, for the events of one purchase come together. Asked again, Resend gives its answer.
-    for (let tries = 4; answer.status === 409 && tries > 0; tries -= 1) {
+    for (let tries = 4; answer.status === 409 && answer.name !== ALREADY_LEFT && tries > 0; tries -= 1) {
       await pause(pauseMs);
       answer = await ask();
     }

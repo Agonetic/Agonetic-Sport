@@ -7,13 +7,18 @@
 import { createHash } from "node:crypto";
 import { createApi } from "../../assistant/src/tools/api.mjs";
 import { createCatalogue } from "../../assistant/src/tools/scope.mjs";
+import { posterPath } from "../../../dashboard/shared/alert-poster.js";
 import { writeAlertMail } from "./alert-mails.mjs";
+import { leadOf, storyOf } from "./alert-story.mjs";
 import { createBirths, findsOf } from "./alert-watch.mjs";
+import { ALREADY_LEFT } from "./mails.mjs";
 import { StoreRefusal, StoreUnavailable } from "./store-client.mjs";
 
 /** Of the function's 60 s: when no more alert is begun, and when no more e-mail is. */
 export const CHECK_MS = 30_000;
-export const MAIL_MS = 48_000;
+export const MAIL_MS = 36_000;
+/** For what an e-mail shows of its player, reads and picture together: past it, the e-mail leaves without. */
+export const STORY_MS = 8_000;
 
 /** The same read for all who have the same plan: a hundred alerts on Ligue 2 cost one. A read that failed is asked again. */
 function shared(read, held, level) {
@@ -29,7 +34,7 @@ function shared(read, held, level) {
 }
 
 /** `origin`: the read API's; `seal`: createAddressSeal; `mailer`: createMailer, or null: nothing leaves, all stays owed. `now`: milliseconds. */
-export function createAlertRun({ store, origin, keyring, seal, mailer, site, now = Date.now, log = () => {}, fetch, times = { check: CHECK_MS, mail: MAIL_MS } }) {
+export function createAlertRun({ store, origin, keyring, seal, mailer, site, now = Date.now, log = () => {}, fetch, draw = globalThis.fetch, times = { check: CHECK_MS, mail: MAIL_MS, story: STORY_MS } }) {
   const api = createApi({ origin, keyring, clock: () => Math.floor(now() / 1000), ...(fetch && { fetch }) });
   const catalogue = createCatalogue({ now });
   const birthOf = createBirths();
@@ -45,9 +50,35 @@ export function createAlertRun({ store, origin, keyring, seal, mailer, site, now
     }
   }
 
+  /**
+   * The story of a find, with `isDrawn` and the club's `colour` once the site has drawn its picture: asked before the e-mail
+   * leaves, it is ready when the e-mail is opened, and one that cannot be drawn is left out.
+   */
+  async function drawn(find, read) {
+    const story = await storyOf(find, read);
+    const path = posterPath(story);
+    if (!path) return story;
+    try {
+      const response = await draw(site + path, { redirect: "error", signal: AbortSignal.timeout(times.story) });
+      const size = (await response.arrayBuffer()).byteLength;
+      if (!response.ok || !size || response.headers.get("content-type") !== "image/png") return story;
+      const colour = response.headers.get("x-club-colour");
+      return { ...story, isDrawn: true, colour: /^#[0-9a-f]{6}$/.test(colour ?? "") ? colour : null };
+    } catch {
+      return story;
+    }
+  }
+
+  /** Nothing of the story once its time is up. */
+  async function storyInTime(find, read) {
+    let timer;
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, times.story, {})));
+    return Promise.race([drawn(find, read), late]).finally(() => clearTimeout(timer));
+  }
+
   async function check() {
     const started = now(), today = new Date(started).toISOString().slice(0, 10), held = new Map();
-    const told = { due: 0, checked: 0, failed: 0, found: 0, mailed: 0, unsent: 0, unreadable: 0, held: 0 };
+    const told = { due: 0, checked: 0, failed: 0, found: 0, mailed: 0, plain: 0, unsent: 0, unreadable: 0, held: 0 };
     const due = await store.call("dueAlerts");
     told.due = due.length;
     for (const { accountId, alertId, level, rule } of due) {
@@ -78,10 +109,15 @@ export function createAlertRun({ store, origin, keyring, seal, mailer, site, now
       }
       // The same finds give the same key: should the base not hear that they left, Resend sends them once.
       const key = `vega-alert-${createHash("sha256").update(JSON.stringify([accountId, lang, finds])).digest("hex").slice(0, 48)}`;
-      if (!(await mailer.deliver(to, writeAlertMail({ lang, finds }, { site, contact: mailer.contact }), key)).ok) {
+      // What it reads is open to everybody: no plan is asked for.
+      const story = await storyInTime(leadOf(finds), shared(api.reader({ accountId, level: 1 }), held, 1));
+      const { ok, name } = await mailer.deliver(to, writeAlertMail({ lang, finds, story }, { site, contact: mailer.contact }), key);
+      // The same finds, another picture than an hour ago: that one has left, and the base did not hear it.
+      if (!ok && name !== ALREADY_LEFT) {
         told.unsent += 1;
         continue;
       }
+      if (!story.isDrawn) told.plain += 1;
       await write("markMailed", { accountId, finds: finds.map(({ alertId, mark }) => ({ alertId, mark })) });
       told.mailed += 1;
     }

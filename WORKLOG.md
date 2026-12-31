@@ -1,3 +1,11 @@
+# The assistant's server, switched off (31 December 2026, `claude/assistant-serveur`)
+
+- Choice (owner, 31 Dec, on a card): the assistant goes on the private beta first, on the same AWS, invisible on the public site. A Deploy runs from main alone, so its server half comes to main without the pages; these, the plugins and their notes stay on `claude/agent-ia-et-mcp` (PR 654).
+- In it: `backend/assistant` (assistant and MCP server), the account's counts and keys (migrations 006 and 008, four new tables), `account-ai.yaml` and its step of the Deploy.
+- Off by default: without `/vega/v2/assistant-deploy` and `/vega/v2/mcp-deploy`, a Deploy adds the four empty tables and no function. The steps to open are in `backend/assistant/DEPLOYMENT.md`; on the beta, `ASSISTANT_API_ORIGIN` goes to the branch `beta` alone.
+- The site reads the same answers as before. What the assistant asks more of the read API is asked for by name: `playedFor` and `measured` (players), `team=club` (search). A player's full page gains one field, `teamIsNational`, which no page reads.
+- To put online: a whole Deploy, which stops the worker and the backfill during its migrations. Not during matches, nor between 01:00 and 02:30 UTC.
+
 # A player's page in one light answer (30 December 2026, `claude/player-pages`)
 
 - Question (owner, 29 and 30 Dec): every page in 2 to 3 s at most, whatever the crowd; then test live matches, clubs and players. A simulation said that live matches and clubs hold, and that more than one player's page in two would miss a block.

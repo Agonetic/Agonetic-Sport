@@ -15,7 +15,7 @@ const DSN = process.env.VEGA_V2_ACCOUNT_TEST_DSN;
 const skip = !DSN && "requires VEGA_V2_ACCOUNT_TEST_DSN (local vega_v2_account_test)";
 // Every file of sql/, in order: what a deployment applies (001 the tables, 002 the account API's additions).
 const MIGRATION = migrations().map((m) => m.sql).join("\n");
-const TABLES = ["accounts", "preferences", "stripe_customers", "subscriptions", "stripe_events", "erasures", "grants", "withdrawals", "weekly_matches"];
+const TABLES = ["accounts", "preferences", "stripe_customers", "subscriptions", "stripe_events", "erasures", "grants", "withdrawals", "weekly_matches", "assistant_attempts", "assistant_usage", "mcp_keys", "mcp_usage"];
 const OTHERS = ["vega_read", "vega_collect", "vega_calc"];
 let db;
 
@@ -80,7 +80,7 @@ test("S2: the account role is granted the account schema and nothing else", { sk
     assert.match(grant, /TO vega_account$/, grant);
     if (grant.includes("account.withdrawals")) assert.equal(grant, "GRANT SELECT, INSERT, UPDATE (paid, due, currency, refused) ON account.withdrawals TO vega_account");
     else if (grant.includes("account.weekly_matches")) assert.equal(grant, "GRANT SELECT, INSERT, UPDATE (match_id, opened_at) ON account.weekly_matches TO vega_account");
-    else assert.match(grant, /\b(SCHEMA account|account\.[a-z_]+\()/, grant);
+    else assert.match(grant, /\b(SCHEMA account|account\.[a-z_]+[(, ])/, grant);
     assert.doesNotMatch(grant, /\b(core|agg|ops|api|public)\b/, grant);
   }
   assert.doesNotMatch(MIGRATION, /SECURITY DEFINER/i);
@@ -105,7 +105,7 @@ test("S3: deleting an account erases every row that names it", { skip }, async (
   for (const table of ["preferences", "stripe_customers", "subscriptions"])
     assert.equal(await one(`SELECT count(*)::int FROM account.${table} WHERE account_id = $1`, [id]), 0, table);
   assert.equal(await one("SELECT count(*)::int FROM account.preferences WHERE account_id = $1", [other]), 1); // the other account's stays
-  // Every table but the list of handled events and the erasures (S16) hangs from an account.
+  // Every table except anonymous daily totals, handled events and erasures (S16) hangs from an account.
   const hanging = await rows(
     "SELECT c.relname FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid WHERE k.contype = 'f' AND k.confdeltype = 'c' AND c.relnamespace = 'account'::regnamespace",
   );

@@ -154,6 +154,7 @@
 "test_award": 0.4,
 "test_award_v22_trophy_weighting": 5.2,
 "test_aws_cost_optimization": 0.0,
+"test_assistant_deploy": 35.2,
 "test_bdd_optimisations": 13.7,
 "test_breakout_percentiles": 1.0,
 "test_breakout_publish": 2.7,

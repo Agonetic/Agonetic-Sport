@@ -330,7 +330,13 @@ export function createActorRoute(read, { clock = Date.now } = {}) {
     const request = actorQuery(kind, scope, actor, includes, pagination, params.get("generation"), resolved, { played: playedOnly, detail });
     const [snapshot] = await read(request.sql, request.values);
     checkReadGeneration(params, snapshot?.generation);
-    const appearances = (snapshot.appearances || []).map((a) => appearanceRecord(a, { omitNulls: true, core }));
+    const appearances = (snapshot.appearances || []).map((a) => {
+      const row = appearanceRecord(a, { omitNulls: true, core });
+      // For the assistant (backend/assistant), in the full detail alone: the summary is a part of the pages kept ready
+      // (player-page.mjs), whose shape stays as it is.
+      if (kind === "player" && detail === "full" && a.team_is_national === true) row.teamIsNational = true;
+      return row;
+    });
     const ids = new Map();
     for (const a of appearances) ids.set(a.matchId, [...(ids.get(a.matchId) || []), a.id]);
     const matches = (snapshot.records || [])

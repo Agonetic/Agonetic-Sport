@@ -10,6 +10,28 @@ from test_panna_kick_periods_e2e import conversion_match, conversions, series
 
 
 class RepairKicks(OptaFilesCase):
+    def test_missing_block_information_does_not_exclude_a_whole_legacy_decision(self):
+        import pyarrow.parquet as pq
+
+        mid = self.seed()
+        path = self.dir / "opta_shot_events.parquet"
+        baseline = self.command("--dry-run")
+        self.assertEqual(baseline["shots"], 3)
+        pq.write_table(pq.read_table(path).drop(["is_blocked"]), path)
+        previous = self.state()
+        absent = self.command("--dry-run")
+        self.assertEqual(self.state(), previous)
+        self.assertEqual(absent["moves"], baseline["moves"])
+        change = "UPDATE core.shots SET is_blocked=%s WHERE season_id=2026 AND match_id=%s AND provider_shot_key='104'"
+        self.db.execute(change, (None, mid))
+        unknown = self.command("--dry-run")
+        self.assertEqual(unknown["moves"], baseline["moves"])
+        self.assertNotEqual(absent["plan"], unknown["plan"])
+        self.db.execute(change, (True, mid))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.apply(unknown, status="changed")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM core.shots WHERE is_blocked").fetchone()[0], 1)
+
     def test_a_period_five_goal_can_be_timed_without_resolving_its_player(self):
         mid = self.seed()
         # The equaliser and the second kick are at 91:45. Only the latter

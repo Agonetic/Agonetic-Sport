@@ -13,6 +13,27 @@ from test_panna_halves_e2e import A, DSN, GOAL, H, MISS, SAVED, OptaFilesCase, s
 
 
 class ReportedShotNames(OptaFilesCase):
+    def test_legacy_default_for_an_omitted_block_marker_keeps_the_reported_name(self):
+        mid = self.match("final", score=(0, 0))
+        rows = [("final", 811, 98, 1, H, "outside", MISS, "Recorded name")]
+        self.sync(shots=[r[:-1] for r in rows])
+        path = self.file(rows)
+        pq.write_table(pq.read_table(path).drop(["is_blocked"]), path)
+        update = "UPDATE core.shots SET is_blocked=%s WHERE season_id=2026 AND match_id=%s"
+        self.db.execute(update, (True, mid))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.db.execute(update, (False, mid))
+        plan = self.command("--dry-run")
+        self.assertEqual(plan["shots"], 1)
+        self.db.execute(update, (None, mid))
+        self.command("--at-most", "1", "--plan-sha256", plan["plan"], status="changed")
+        plan = self.command("--dry-run")
+        self.assertEqual(plan["shots"], 1)
+        self.command("--at-most", "1", "--plan-sha256", plan["plan"])
+        self.assertEqual(self.labels(mid)[0][1:], (None, "Recorded name", None, "Recorded name"))
+        self.assertEqual(self.db.execute("SELECT is_blocked FROM core.shots WHERE match_id=%s", (mid,)).fetchall(),
+                         [(None,)])
+
     def replay(self, mid, path, *, preview=False):
         from vega.panna.ownership import _replay_opta_match_facts_from_parquets
         return _replay_opta_match_facts_from_parquets(

@@ -3723,20 +3723,20 @@ def _crossed_pair_kick(cur, sid, mid, rows, pair_pids):
     raw = _stored_actions(cur, sid, [mid], shots).get((sid, mid))
     if not raw or not raw.kick_keys:
         return False
-    for key, team, club, minute, second, result, how, x, y, blocked, own, label in cur.execute(
+    for key, team, club, minute, second, result, how, x, y, blocked, own, label, player in cur.execute(
         """SELECT s.provider_shot_key,s.team_id,k.provider_key,s.minute,s.second,s.outcome::text,
-                  s.situation::text,s.x,s.y,s.is_blocked,s.is_own_goal,s.reported_player_key
+                  s.situation::text,s.x,s.y,s.is_blocked,s.is_own_goal,s.reported_player_key,s.player_id
            FROM core.shots s LEFT JOIN core.provider_ids k ON k.entity_id=s.team_id
                AND k.provider='opta' AND k.entity_type='team' AND k.is_current
            WHERE s.season_id=%s AND s.match_id=%s AND s.player_id=ANY(%s)
              AND (s.period='penalties' OR (s.situation='penalty' AND s.minute>=90)
                   OR s.provider_shot_key=ANY(%s::text[]))""", (sid, mid, pair_pids, raw.kick_keys)).fetchall():
-        if key not in raw.unlinked_kicks:
+        if key not in raw.kick_keys:
             if raw.shots.get(key) is None:
                 return True  # part of a series is missing or the key was reused
             continue
         r = shots[key]
-        row = Row("shot", r[5], r[1], team, penalty=r[15] == "penalty", goal=r[14] == "goal",
+        row = Row("shot", r[5], r[1], team, player, penalty=r[15] == "penalty", goal=r[14] == "goal",
                   own=r[18], outcome=r[14], x=r[7], y=r[8])
         if (not club or (club, minute, result, how) != (r[3], r[5], r[14], r[15])
                 or second not in (None, r[1]) or label not in (None, r[6])

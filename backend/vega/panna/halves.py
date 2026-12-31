@@ -250,12 +250,13 @@ def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None 
 class RawHalves:
     """The periods of one match's raw shots, goals, cards and substitutions."""
 
-    __slots__ = ("shots", "actions", "actors", "extra", "kick_keys", "unlinked_kicks", "unlinked_clocks")
+    __slots__ = ("shots", "actions", "actors", "extra", "kick_keys", "unlinked_kicks", "linked_kick_sources", "unlinked_clocks")
 
     def __init__(self, whole: bool = True):
         self.shots: dict[str, tuple | None] = {}
         self.kick_keys: list[str | None] = []
         self.unlinked_kicks: dict[str, tuple] = {}
+        self.linked_kick_sources: dict[str, str] = {}
         self.unlinked_clocks: dict[str, clocks.Clock] = {}
         self.actions: dict[tuple, set[int | None]] = defaultdict(set)
         self.actors: set[tuple] = set()
@@ -285,6 +286,8 @@ class RawHalves:
                   and player is None and source_player):
                 # This cannot supply a player link or prove a shot on its own.
                 self.unlinked_kicks[key] = (team, source_player, minute, second, x, y, type_code)
+            elif period_code == 5 and player is not None and source_player:
+                self.linked_kick_sources[key] = source_player
             elif (period_code in (1, 2, 3, 4) and type_code in (13, 14, 15, 16)
                   and (team is None or player is None) and minute is not None
                   and (45 <= minute <= 57 or minute >= 90)):
@@ -303,11 +306,21 @@ class RawHalves:
     def discard(self, key):
         self.shots[key] = None
         self.unlinked_kicks.pop(key, None)
+        self.linked_kick_sources.pop(key, None)
         self.unlinked_clocks.pop(key, None)
 
     def matching_kick_clock(self, key, row, taker, *, retain=False):
         """A single clock can reject a replay. Only a complete series can prove the phase."""
-        team, actor, minute, second, x, y, kind = self.unlinked_kicks[key]
+        if key in self.unlinked_kicks:
+            team, actor, minute, second, x, y, kind = self.unlinked_kicks[key]
+        else:
+            # A profile may have appeared since the pair replay was planned.
+            # Both links must still describe the selected shot.
+            action = self.shots.get(key)
+            if not action or action[4] != 5 or action[1] is None or action[1] != row.player:
+                return None
+            team, _, minute, kind, _, x, y, second = action
+            actor = self.linked_kick_sources.get(key, taker)
         if (not actor or (not retain and taker != actor) or team is None or team != row.team
                 or row.goal != (kind == 16) or row.outcome != shot_outcome(False, kind) or row.own or not row.penalty
                 or minute is None or minute < 90 or row.minute != minute or second is None

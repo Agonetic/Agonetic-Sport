@@ -2196,6 +2196,36 @@ def record_reep_attribution(conn, release_files: ReepReleaseFiles) -> None:
         raise
 
 
+def external_fixture_evidence(conn, match_ids: list[int] | None = None) -> dict[int, tuple]:
+    """Read the same fixture evidence during discovery and under the claim locks."""
+    scope = sql.SQL("AND m.id = ANY(%s)") if match_ids is not None else sql.SQL("")
+    query = sql.SQL(
+        """SELECT m.id, m.season_id, m.competition_season_id, m.match_date,
+                  coalesce(th.merged_into, m.home_team_id),
+                  coalesce(ta.merged_into, m.away_team_id),
+                  m.home_score, m.away_score, m.status::text,
+                  c.name, c.country_code, c.kind::text, c.tier
+           FROM core.matches m
+           JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
+           JOIN core.competitions c ON c.id = cs.competition_id
+           LEFT JOIN core.teams th ON th.id = m.home_team_id
+           LEFT JOIN core.teams ta ON ta.id = m.away_team_id
+           WHERE m.season_id >= 2021
+             AND m.match_date IS NOT NULL
+             AND m.archive_key IS NULL
+             AND cs.archive_key IS NULL
+             AND cs.cup_key IS NULL
+             AND m.source <> 'open_matchday'::core.provider
+             {scope}"""
+    ).format(scope=scope)
+    rows = conn.execute(query, (match_ids,) if match_ids is not None else None)
+    return {
+        mid: (sid, ed, day, home, away, hs, aws, status, (name, country, kind, tier))
+        for mid, sid, ed, day, home, away, hs, aws, status, name, country, kind, tier in rows
+        if home and away
+    }
+
+
 def load_pn55_protected_matches_and_teams(conn) -> tuple[set[int], set[int]]:
     """Return (protected_match_ids, protected_team_ids) enforcing the exact PN-55 archive/cup/OMD boundary (incl. mixed-use teams)."""
     omd_ids = list(_OMD_PROTECTED_IDS)
@@ -2709,6 +2739,7 @@ def claim_reep_link(
     check_pn55_match: bool = False,
     check_pn55_team: bool = False,
     expected_team: tuple[str, str | None, bool] | None = None,
+    expected_match: tuple | None = None,
     expected_reverse: _ReverseEvidence | None = None,
     expected_forward: ForwardPlayerEvidence | None = None,
     record_discrepancy_review: bool = True,
@@ -2787,6 +2818,8 @@ def claim_reep_link(
                 # Return cleanly so the savepoint releases core.matches FOR UPDATE without lock-order inversion.
                 if m_row[2] != ed_id:
                     return ClaimResult(claimed=False, reason="edition_moved_retry")
+                if expected_match is not None and external_fixture_evidence(conn, [entity_id]).get(entity_id) != expected_match:
+                    return ClaimResult(claimed=False, reason="match_evidence_changed")
                 if check_pn55_match:
                     if (
                         m_row[0] is not None

@@ -3304,7 +3304,7 @@ def _scan_opta_shots_for_omids(
             body_part = _map_body_part(safe_str(cols["body_part"][i])) if "body_part" in cols else None
             situation = _map_situation(safe_str(cols["situation"][i])) if "situation" in cols else None
             is_og = bool(cols["is_own_goal"][i]) if "is_own_goal" in cols and cols["is_own_goal"][i] is not None else False
-            is_blk = bool(cols["is_blocked"][i]) if "is_blocked" in cols and cols["is_blocked"][i] is not None else False
+            is_blk = bool(cols["is_blocked"][i]) if "is_blocked" in cols and cols["is_blocked"][i] is not None else None
             rows_by_omid[omid].append((
                 minute if minute is not None else -1, second, ev_id, otid, None, minute, op_pid, x, y, xg, xgot,
                 is_on_target, gy, gz, outcome, situation, body_part, is_blk, is_og,
@@ -4480,7 +4480,7 @@ def _apply_joint_opta_parquet_tx(
                 vpid = _resolve_pid(op_pid)
                 resolved_shots.append((
                     m_ord, sec, ev_id, vtid, by_order, minute, vpid, x, y, xg, xgot,
-                    is_ot, gy, gz, outcome, situation, body_part, is_blk, is_og,
+                    is_ot, gy, gz, outcome, situation, body_part, bool(is_blk), is_og,
                 ))
             resolved_shots.sort(
                 key=lambda s: (

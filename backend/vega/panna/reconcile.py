@@ -7191,7 +7191,7 @@ def _club_identities(db, pair=None):
 
 
 def _repoint_team_on_matches(cur, from_tid: int, to_tid: int, matches_by_season: dict[int, list[int]]):
-    """Repoint a team across core.matches and all 25 per-match tables using indexed (season_id, match_id) lookups."""
+    """Repoint a team across matches and their reports using indexed (season_id, match_id) lookups."""
     if not matches_by_season:
         return
     all_mids = [mid for mids in matches_by_season.values() for mid in mids]
@@ -7231,6 +7231,10 @@ def _repoint_team_on_matches(cur, from_tid: int, to_tid: int, matches_by_season:
             move(tbl, sid, mids)
         for tbl in _PER_MATCH_TEAM_COL_TABLES:
             move(tbl, sid, mids)
+        cur.execute(
+            "UPDATE ops.opta_goal_figures SET team_id = %s WHERE season_id = %s AND match_id = ANY(%s) AND team_id = %s",
+            (to_tid, sid, mids, from_tid),
+        )
         cur.execute(
             "UPDATE core.match_h2h_meetings SET home_team_id = %s WHERE season_id = %s AND match_id = ANY(%s) AND home_team_id = %s",
             (to_tid, sid, mids, from_tid),
@@ -8117,6 +8121,14 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
             if _league_excess_goals(goals, teams, final, half, normal, penalties):
                 return table
     if aliases:
+        # A shirt match does not establish a replacement for the Opta
+        # player behind an independently recorded goal.
+        if cur.execute(
+            """SELECT 1 FROM ops.opta_goal_figures
+               WHERE season_id=%s AND match_id IN (%s,%s) AND player_id=ANY(%s) LIMIT 1""",
+            (sid, loser, keeper, sorted(aliases)),
+        ).fetchone():
+            return "opta_goal_figures"
         # The ordinary keyed conflict check joins on player_id. Check the
         # two differently numbered copies of this shirt before aligning them.
         for table in ("lineup_players", "player_match_stats"):
@@ -8342,6 +8354,7 @@ def _find_fk_table_conflict(
     core_table_cols: dict[str, list[str]] | None = None,
     skip_tables: frozenset[str] = frozenset(),
     team_id_remap: dict[int, int] | None = None,
+    lock_figures: bool = False,
 ) -> str | None:
     """Astra R5 P0-5: Preflight ALL FK-cascading keyed match tables for conflicting non-NULL payloads on PK collisions.
 
@@ -8352,6 +8365,18 @@ def _find_fk_table_conflict(
     """
     if core_table_cols is None:
         core_table_cols = _load_core_match_table_cols(cur)
+
+    # Each nonempty file is the whole report, including players with no
+    # minutes. Combining different files could invent an extra own goal.
+    figures = sql.SQL("""SELECT match_id, player_id, team_id, goals, own_goals FROM ops.opta_goal_figures
+                         WHERE season_id=%s AND match_id IN (%s,%s) ORDER BY match_id, player_id""")
+    if lock_figures:
+        figures += sql.SQL(" FOR UPDATE")
+    reports = defaultdict(set)
+    for mid, player, team, goals, own in cur.execute(figures, (sid, d_mid, c_mid)):
+        reports[mid].add((player, (team_id_remap or {}).get(team, team), goals, own))
+    if len(reports) == 2 and reports[d_mid] != reports[c_mid]:
+        return "opta_goal_figures"
 
     def _norm_expr(alias: str, col: str) -> sql.Composable:
         col_ref = sql.SQL("{a}.{c}").format(a=sql.SQL(alias), c=sql.Identifier(col))
@@ -8544,6 +8569,8 @@ def _execute_match_merges(
     """
     if not match_merge_pairs:
         return 0
+
+    from .shot_merges import SHOTS, UNDERSTAT_SHOTS
 
     # Astra P1 #2: migration 195 (core.match_redirects) is MANDATORY before deleting duplicate matches!
     if not conn.execute("SELECT to_regclass('core.match_redirects') IS NOT NULL").fetchone()[0]:
@@ -9246,6 +9273,7 @@ def _execute_match_merges(
                         c_mid,
                         core_table_cols=core_table_cols,
                         skip_tables=pair_skip_tables,
+                        lock_figures=True,
                     )
                     if conflict_tbl is not None:
                         record_review(
@@ -9749,6 +9777,19 @@ def _execute_match_merges(
                         (sid, d_mid),
                     )
 
+                # This table intentionally has no match FK. Move its proof
+                # before the events are credited, leaving duplicate reports
+                # untouched on the keeper. The preflight locked both copies.
+                cur.execute(
+                    """DELETE FROM ops.opta_goal_figures d USING ops.opta_goal_figures c
+                       WHERE d.season_id=%s AND d.match_id=%s AND c.season_id=d.season_id AND c.match_id=%s
+                         AND c.player_id=d.player_id AND c.team_id IS NOT DISTINCT FROM d.team_id
+                         AND (c.goals,c.own_goals)=(d.goals,d.own_goals)""",
+                    (sid, d_mid, c_mid),
+                )
+                cur.execute("UPDATE ops.opta_goal_figures SET match_id=%s WHERE season_id=%s AND match_id=%s",
+                            (c_mid, sid, d_mid))
+
                 # 8b. core.match_events: preserve distinct & conflicting timeline payloads across ALL factual columns
                 #     with gap-safe smallint seq allocation (Astra P0 history + Astra R6 fixtures.py #2!)
                 canon_has_events = cur.execute(
@@ -9966,523 +10007,11 @@ def _execute_match_merges(
                     if (upd_sh.rowcount or 0) > 0:
                         moved_families.add("shots")
                 else:
-                    # Pass A (Astra R5 P0-6): Same non-NULL provider_shot_key -> coalesce ALL compatible NULL factual
-                    # fields onto c ONLY when ALL non-NULL factual fields agree AND the key pair is strictly 1-to-1!
-                    shot_changes = cur.execute(
-                        """WITH same_key_pairs AS (
-                             SELECT c.shot_no AS c_sn, d.shot_no AS d_sn,
-                                    d.minute, d.minute_added, d.team_id, d.player_id, d.x, d.y, d.outcome,
-                                    d.period, d.second, d.keeper_id, d.xg, d.xgot, d.is_on_target,
-                                    d.goal_crossed_y, d.goal_crossed_z, d.is_inside_box, d.situation, d.body_part,
-                                    d.is_blocked, d.blocked_x, d.blocked_y, d.is_own_goal, d.is_saved_off_line,
-                                    count(*) OVER (PARTITION BY c.shot_no) AS c_deg,
-                                    count(*) OVER (PARTITION BY d.shot_no) AS d_deg
-                             FROM core.shots c
-                             JOIN core.shots d
-                               ON c.season_id = %s AND c.match_id = %s
-                              AND d.season_id = %s AND d.match_id = %s
-                              AND c.provider_shot_key IS NOT NULL
-                              AND d.provider_shot_key = c.provider_shot_key
-                              AND (c.minute IS NULL OR d.minute IS NULL OR c.minute = d.minute)
-                              AND (c.minute_added IS NULL OR d.minute_added IS NULL OR c.minute_added = d.minute_added)
-                              AND (c.team_id IS NULL OR d.team_id IS NULL OR c.team_id = d.team_id)
-                              AND (c.player_id IS NULL OR d.player_id IS NULL OR c.player_id = d.player_id)
-                              AND (c.x IS NULL OR d.x IS NULL OR c.x = d.x)
-                              AND (c.y IS NULL OR d.y IS NULL OR c.y = d.y)
-                              AND (c.outcome IS NULL OR d.outcome IS NULL OR c.outcome = d.outcome)
-                              AND (c.period IS NULL OR d.period IS NULL OR c.period = d.period)
-                              AND (c.second IS NULL OR d.second IS NULL OR c.second = d.second)
-                              AND (c.keeper_id IS NULL OR d.keeper_id IS NULL OR c.keeper_id = d.keeper_id)
-                              AND (c.xg IS NULL OR d.xg IS NULL OR c.xg = d.xg)
-                              AND (c.xgot IS NULL OR d.xgot IS NULL OR c.xgot = d.xgot)
-                              AND (c.is_on_target IS NULL OR d.is_on_target IS NULL OR c.is_on_target = d.is_on_target)
-                              AND (c.goal_crossed_y IS NULL OR d.goal_crossed_y IS NULL OR c.goal_crossed_y = d.goal_crossed_y)
-                              AND (c.goal_crossed_z IS NULL OR d.goal_crossed_z IS NULL OR c.goal_crossed_z = d.goal_crossed_z)
-                              AND (c.is_inside_box IS NULL OR d.is_inside_box IS NULL OR c.is_inside_box = d.is_inside_box)
-                              AND (c.situation IS NULL OR d.situation IS NULL OR c.situation = d.situation)
-                              AND (c.body_part IS NULL OR d.body_part IS NULL OR c.body_part = d.body_part)
-                              AND (c.is_blocked IS NULL OR d.is_blocked IS NULL OR c.is_blocked = d.is_blocked)
-                              AND (c.blocked_x IS NULL OR d.blocked_x IS NULL OR c.blocked_x = d.blocked_x)
-                              AND (c.blocked_y IS NULL OR d.blocked_y IS NULL OR c.blocked_y = d.blocked_y)
-                              AND (c.is_own_goal IS NULL OR d.is_own_goal IS NULL OR c.is_own_goal = d.is_own_goal)
-                              AND (c.is_saved_off_line IS NULL OR d.is_saved_off_line IS NULL OR c.is_saved_off_line = d.is_saved_off_line)
-                           ),
-                           matched_key AS (
-                             SELECT * FROM same_key_pairs WHERE c_deg = 1 AND d_deg = 1
-                           )
-                           UPDATE core.shots c
-                           SET minute = coalesce(c.minute, m.minute),
-                               minute_added = coalesce(c.minute_added, m.minute_added),
-                               team_id = coalesce(c.team_id, m.team_id),
-                               player_id = coalesce(c.player_id, m.player_id),
-                               x = coalesce(c.x, m.x),
-                               y = coalesce(c.y, m.y),
-                               outcome = coalesce(c.outcome, m.outcome),
-                               period = coalesce(c.period, m.period),
-                               second = coalesce(c.second, m.second),
-                               keeper_id = coalesce(c.keeper_id, m.keeper_id),
-                               xg = coalesce(c.xg, m.xg),
-                               xgot = coalesce(c.xgot, m.xgot),
-                               is_on_target = coalesce(c.is_on_target, m.is_on_target),
-                               goal_crossed_y = coalesce(c.goal_crossed_y, m.goal_crossed_y),
-                               goal_crossed_z = coalesce(c.goal_crossed_z, m.goal_crossed_z),
-                               is_inside_box = coalesce(c.is_inside_box, m.is_inside_box),
-                               situation = coalesce(c.situation, m.situation),
-                               body_part = coalesce(c.body_part, m.body_part),
-                               is_blocked = coalesce(c.is_blocked, m.is_blocked),
-                               blocked_x = coalesce(c.blocked_x, m.blocked_x),
-                               blocked_y = coalesce(c.blocked_y, m.blocked_y),
-                               is_own_goal = coalesce(c.is_own_goal, m.is_own_goal),
-                               is_saved_off_line = coalesce(c.is_saved_off_line, m.is_saved_off_line),
-                               updated_at = now()
-                           FROM matched_key m
-                           WHERE c.season_id = %s AND c.match_id = %s AND c.shot_no = m.c_sn""",
-                        (sid, c_mid, sid, d_mid, sid, c_mid),
-                    ).rowcount
-                    # Pass B1: Keyed loser -> unkeyed keeper (unambiguous 1-to-1)
+                    shot_changes = cur.execute(SHOTS.same_key, (sid, c_mid, sid, d_mid, sid, c_mid)).rowcount
+                    shot_changes += cur.execute(SHOTS.keyed_donor, (sid, c_mid, sid, c_mid, sid, d_mid, sid, c_mid, sid, d_mid, sid, c_mid)).rowcount
+                    shot_changes += cur.execute(SHOTS.unkeyed_donor, (sid, c_mid, sid, c_mid, sid, d_mid, sid, d_mid, sid, d_mid, sid, c_mid)).rowcount
                     shot_changes += cur.execute(
-                        """WITH c_unkeyed AS (
-                             SELECT c.shot_no, c.minute, c.minute_added, c.team_id, c.player_id, c.x, c.y, c.outcome,
-                                    c.period, c.second, c.keeper_id, c.xg, c.xgot, c.is_on_target,
-                                    c.goal_crossed_y, c.goal_crossed_z, c.is_inside_box, c.situation, c.body_part,
-                                    c.is_blocked, c.blocked_x, c.blocked_y, c.is_own_goal, c.is_saved_off_line
-                             FROM core.shots c
-                             WHERE c.season_id = %s AND c.match_id = %s AND c.provider_shot_key IS NULL
-                               AND NOT EXISTS (
-                                 SELECT 1 FROM core.shots c2
-                                 WHERE c2.season_id = %s AND c2.match_id = %s AND c2.shot_no <> c.shot_no
-                                   AND c2.minute IS NOT DISTINCT FROM c.minute
-                                   AND c2.minute_added IS NOT DISTINCT FROM c.minute_added
-                                   AND c2.team_id IS NOT DISTINCT FROM c.team_id
-                                   AND c2.player_id IS NOT DISTINCT FROM c.player_id
-                                   AND c2.x IS NOT DISTINCT FROM c.x
-                                   AND c2.y IS NOT DISTINCT FROM c.y
-                                   AND c2.outcome IS NOT DISTINCT FROM c.outcome
-                               )
-                           ),
-                           d_keyed AS (
-                             SELECT d.shot_no, d.provider_shot_key, d.period, d.second, d.keeper_id, d.xg, d.xgot, d.is_on_target,
-                                    d.goal_crossed_y, d.goal_crossed_z, d.is_inside_box, d.situation, d.body_part,
-                                    d.is_blocked, d.blocked_x, d.blocked_y, d.is_own_goal, d.is_saved_off_line,
-                                    d.minute, d.minute_added, d.team_id, d.player_id, d.x, d.y, d.outcome
-                             FROM core.shots d
-                             WHERE d.season_id = %s AND d.match_id = %s AND d.provider_shot_key IS NOT NULL
-                               AND NOT EXISTS (
-                                 SELECT 1 FROM core.shots c2
-                                 WHERE c2.season_id = %s AND c2.match_id = %s
-                                   AND c2.provider_shot_key = d.provider_shot_key
-                               )
-                               AND NOT EXISTS (
-                                 SELECT 1 FROM core.shots d2
-                                 WHERE d2.season_id = %s AND d2.match_id = %s AND d2.shot_no <> d.shot_no
-                                   AND d2.minute IS NOT DISTINCT FROM d.minute
-                                   AND d2.minute_added IS NOT DISTINCT FROM d.minute_added
-                                   AND d2.team_id IS NOT DISTINCT FROM d.team_id
-                                   AND d2.player_id IS NOT DISTINCT FROM d.player_id
-                                   AND d2.x IS NOT DISTINCT FROM d.x
-                                   AND d2.y IS NOT DISTINCT FROM d.y
-                                   AND d2.outcome IS NOT DISTINCT FROM d.outcome
-                               )
-                           ),
-                           matched_1to1 AS (
-                             SELECT cu.shot_no AS c_sn, dk.*
-                             FROM c_unkeyed cu
-                             JOIN d_keyed dk
-                               ON cu.minute IS NOT DISTINCT FROM dk.minute
-                              AND cu.minute_added IS NOT DISTINCT FROM dk.minute_added
-                              AND cu.team_id IS NOT DISTINCT FROM dk.team_id
-                              AND cu.player_id IS NOT DISTINCT FROM dk.player_id
-                              AND cu.x IS NOT DISTINCT FROM dk.x
-                              AND cu.y IS NOT DISTINCT FROM dk.y
-                              AND cu.outcome IS NOT DISTINCT FROM dk.outcome
-                              AND (cu.period IS NULL OR dk.period IS NULL OR cu.period = dk.period)
-                              AND (cu.second IS NULL OR dk.second IS NULL OR cu.second = dk.second)
-                              AND (cu.keeper_id IS NULL OR dk.keeper_id IS NULL OR cu.keeper_id = dk.keeper_id)
-                              AND (cu.xg IS NULL OR dk.xg IS NULL OR cu.xg = dk.xg)
-                              AND (cu.xgot IS NULL OR dk.xgot IS NULL OR cu.xgot = dk.xgot)
-                              AND (cu.is_on_target IS NULL OR dk.is_on_target IS NULL OR cu.is_on_target = dk.is_on_target)
-                              AND (cu.goal_crossed_y IS NULL OR dk.goal_crossed_y IS NULL OR cu.goal_crossed_y = dk.goal_crossed_y)
-                              AND (cu.goal_crossed_z IS NULL OR dk.goal_crossed_z IS NULL OR cu.goal_crossed_z = dk.goal_crossed_z)
-                              AND (cu.is_inside_box IS NULL OR dk.is_inside_box IS NULL OR cu.is_inside_box = dk.is_inside_box)
-                              AND (cu.situation IS NULL OR dk.situation IS NULL OR cu.situation = dk.situation)
-                              AND (cu.body_part IS NULL OR dk.body_part IS NULL OR cu.body_part = dk.body_part)
-                              AND (cu.is_blocked IS NULL OR dk.is_blocked IS NULL OR cu.is_blocked = dk.is_blocked)
-                              AND (cu.blocked_x IS NULL OR dk.blocked_x IS NULL OR cu.blocked_x = dk.blocked_x)
-                              AND (cu.blocked_y IS NULL OR dk.blocked_y IS NULL OR cu.blocked_y = dk.blocked_y)
-                              AND (cu.is_own_goal IS NULL OR dk.is_own_goal IS NULL OR cu.is_own_goal = dk.is_own_goal)
-                              AND (cu.is_saved_off_line IS NULL OR dk.is_saved_off_line IS NULL OR cu.is_saved_off_line = dk.is_saved_off_line)
-                           )
-                           UPDATE core.shots c
-                           SET provider_shot_key = m.provider_shot_key,
-                               period = coalesce(c.period, m.period),
-                               second = coalesce(c.second, m.second),
-                               keeper_id = coalesce(c.keeper_id, m.keeper_id),
-                               xg = coalesce(c.xg, m.xg),
-                               xgot = coalesce(c.xgot, m.xgot),
-                               is_on_target = coalesce(c.is_on_target, m.is_on_target),
-                               goal_crossed_y = coalesce(c.goal_crossed_y, m.goal_crossed_y),
-                               goal_crossed_z = coalesce(c.goal_crossed_z, m.goal_crossed_z),
-                               is_inside_box = coalesce(c.is_inside_box, m.is_inside_box),
-                               situation = coalesce(c.situation, m.situation),
-                               body_part = coalesce(c.body_part, m.body_part),
-                               is_blocked = coalesce(c.is_blocked, m.is_blocked),
-                               blocked_x = coalesce(c.blocked_x, m.blocked_x),
-                               blocked_y = coalesce(c.blocked_y, m.blocked_y),
-                               is_own_goal = coalesce(c.is_own_goal, m.is_own_goal),
-                               is_saved_off_line = coalesce(c.is_saved_off_line, m.is_saved_off_line),
-                               updated_at = now()
-                           FROM matched_1to1 m
-                           WHERE c.season_id = %s AND c.match_id = %s AND c.shot_no = m.c_sn""",
-                        (sid, c_mid, sid, c_mid, sid, d_mid, sid, c_mid, sid, d_mid, sid, c_mid),
-                    ).rowcount
-                    # Pass B2 (Astra R4 P0-9): Unkeyed loser -> ANY unique keeper (keyed OR unkeyed), unambiguous 1-to-1
-                    shot_changes += cur.execute(
-                        """WITH c_unique AS (
-                             SELECT c.shot_no, c.minute, c.minute_added, c.team_id, c.player_id, c.x, c.y, c.outcome,
-                                    c.period, c.second, c.keeper_id, c.xg, c.xgot, c.is_on_target,
-                                    c.goal_crossed_y, c.goal_crossed_z, c.is_inside_box, c.situation, c.body_part,
-                                    c.is_blocked, c.blocked_x, c.blocked_y, c.is_own_goal, c.is_saved_off_line
-                             FROM core.shots c
-                             WHERE c.season_id = %s AND c.match_id = %s
-                               AND NOT EXISTS (
-                                 SELECT 1 FROM core.shots c2
-                                 WHERE c2.season_id = %s AND c2.match_id = %s AND c2.shot_no <> c.shot_no
-                                   AND c2.minute IS NOT DISTINCT FROM c.minute
-                                   AND c2.minute_added IS NOT DISTINCT FROM c.minute_added
-                                   AND c2.team_id IS NOT DISTINCT FROM c.team_id
-                                   AND c2.player_id IS NOT DISTINCT FROM c.player_id
-                                   AND c2.x IS NOT DISTINCT FROM c.x
-                                   AND c2.y IS NOT DISTINCT FROM c.y
-                                   AND c2.outcome IS NOT DISTINCT FROM c.outcome
-                               )
-                               AND NOT EXISTS (
-                                 SELECT 1 FROM core.shots dk
-                                 WHERE dk.season_id = %s AND dk.match_id = %s
-                                   AND c.provider_shot_key IS NOT NULL
-                                   AND dk.provider_shot_key = c.provider_shot_key
-                                   AND (c.minute IS NULL OR dk.minute IS NULL OR c.minute = dk.minute)
-                                   AND (c.minute_added IS NULL OR dk.minute_added IS NULL OR c.minute_added = dk.minute_added)
-                                   AND (c.team_id IS NULL OR dk.team_id IS NULL OR c.team_id = dk.team_id)
-                                   AND (c.player_id IS NULL OR dk.player_id IS NULL OR c.player_id = dk.player_id)
-                                   AND (c.x IS NULL OR dk.x IS NULL OR c.x = dk.x)
-                                   AND (c.y IS NULL OR dk.y IS NULL OR c.y = dk.y)
-                                   AND (c.outcome IS NULL OR dk.outcome IS NULL OR c.outcome = dk.outcome)
-                                   AND (c.period IS NULL OR dk.period IS NULL OR c.period = dk.period)
-                                   AND (c.second IS NULL OR dk.second IS NULL OR c.second = dk.second)
-                                   AND (c.keeper_id IS NULL OR dk.keeper_id IS NULL OR c.keeper_id = dk.keeper_id)
-                                   AND (c.xg IS NULL OR dk.xg IS NULL OR c.xg = dk.xg)
-                                   AND (c.xgot IS NULL OR dk.xgot IS NULL OR c.xgot = dk.xgot)
-                                   AND (c.is_on_target IS NULL OR dk.is_on_target IS NULL OR c.is_on_target = dk.is_on_target)
-                                   AND (c.goal_crossed_y IS NULL OR dk.goal_crossed_y IS NULL OR c.goal_crossed_y = dk.goal_crossed_y)
-                                   AND (c.goal_crossed_z IS NULL OR dk.goal_crossed_z IS NULL OR c.goal_crossed_z = dk.goal_crossed_z)
-                                   AND (c.is_inside_box IS NULL OR dk.is_inside_box IS NULL OR c.is_inside_box = dk.is_inside_box)
-                                   AND (c.situation IS NULL OR dk.situation IS NULL OR c.situation = dk.situation)
-                                   AND (c.body_part IS NULL OR dk.body_part IS NULL OR c.body_part = dk.body_part)
-                                   AND (c.is_blocked IS NULL OR dk.is_blocked IS NULL OR c.is_blocked = dk.is_blocked)
-                                   AND (c.blocked_x IS NULL OR dk.blocked_x IS NULL OR c.blocked_x = dk.blocked_x)
-                                   AND (c.blocked_y IS NULL OR dk.blocked_y IS NULL OR c.blocked_y = dk.blocked_y)
-                                   AND (c.is_own_goal IS NULL OR dk.is_own_goal IS NULL OR c.is_own_goal = dk.is_own_goal)
-                                   AND (c.is_saved_off_line IS NULL OR dk.is_saved_off_line IS NULL OR c.is_saved_off_line = dk.is_saved_off_line)
-                               )
-                           ),
-                           d_unkeyed AS (
-                             SELECT d.shot_no, d.period, d.second, d.keeper_id, d.xg, d.xgot, d.is_on_target,
-                                    d.goal_crossed_y, d.goal_crossed_z, d.is_inside_box, d.situation, d.body_part,
-                                    d.is_blocked, d.blocked_x, d.blocked_y, d.is_own_goal, d.is_saved_off_line,
-                                    d.minute, d.minute_added, d.team_id, d.player_id, d.x, d.y, d.outcome
-                             FROM core.shots d
-                             WHERE d.season_id = %s AND d.match_id = %s AND d.provider_shot_key IS NULL
-                               AND NOT EXISTS (
-                                 SELECT 1 FROM core.shots d2
-                                 WHERE d2.season_id = %s AND d2.match_id = %s AND d2.shot_no <> d.shot_no
-                                   AND d2.minute IS NOT DISTINCT FROM d.minute
-                                   AND d2.minute_added IS NOT DISTINCT FROM d.minute_added
-                                   AND d2.team_id IS NOT DISTINCT FROM d.team_id
-                                   AND d2.player_id IS NOT DISTINCT FROM d.player_id
-                                   AND d2.x IS NOT DISTINCT FROM d.x
-                                   AND d2.y IS NOT DISTINCT FROM d.y
-                                   AND d2.outcome IS NOT DISTINCT FROM d.outcome
-                               )
-                           ),
-                           matched_rev AS (
-                             SELECT cu.shot_no AS c_sn, du.*
-                             FROM c_unique cu
-                             JOIN d_unkeyed du
-                               ON cu.minute IS NOT DISTINCT FROM du.minute
-                              AND cu.minute_added IS NOT DISTINCT FROM du.minute_added
-                              AND cu.team_id IS NOT DISTINCT FROM du.team_id
-                              AND cu.player_id IS NOT DISTINCT FROM du.player_id
-                              AND cu.x IS NOT DISTINCT FROM du.x
-                              AND cu.y IS NOT DISTINCT FROM du.y
-                              AND cu.outcome IS NOT DISTINCT FROM du.outcome
-                              AND (cu.period IS NULL OR du.period IS NULL OR cu.period = du.period)
-                              AND (cu.second IS NULL OR du.second IS NULL OR cu.second = du.second)
-                              AND (cu.keeper_id IS NULL OR du.keeper_id IS NULL OR cu.keeper_id = du.keeper_id)
-                              AND (cu.xg IS NULL OR du.xg IS NULL OR cu.xg = du.xg)
-                              AND (cu.xgot IS NULL OR du.xgot IS NULL OR cu.xgot = du.xgot)
-                              AND (cu.is_on_target IS NULL OR du.is_on_target IS NULL OR cu.is_on_target = du.is_on_target)
-                              AND (cu.goal_crossed_y IS NULL OR du.goal_crossed_y IS NULL OR cu.goal_crossed_y = du.goal_crossed_y)
-                              AND (cu.goal_crossed_z IS NULL OR du.goal_crossed_z IS NULL OR cu.goal_crossed_z = du.goal_crossed_z)
-                              AND (cu.is_inside_box IS NULL OR du.is_inside_box IS NULL OR cu.is_inside_box = du.is_inside_box)
-                              AND (cu.situation IS NULL OR du.situation IS NULL OR cu.situation = du.situation)
-                              AND (cu.body_part IS NULL OR du.body_part IS NULL OR cu.body_part = du.body_part)
-                              AND (cu.is_blocked IS NULL OR du.is_blocked IS NULL OR cu.is_blocked = du.is_blocked)
-                              AND (cu.blocked_x IS NULL OR du.blocked_x IS NULL OR cu.blocked_x = du.blocked_x)
-                              AND (cu.blocked_y IS NULL OR du.blocked_y IS NULL OR cu.blocked_y = du.blocked_y)
-                              AND (cu.is_own_goal IS NULL OR du.is_own_goal IS NULL OR cu.is_own_goal = du.is_own_goal)
-                              AND (cu.is_saved_off_line IS NULL OR du.is_saved_off_line IS NULL OR cu.is_saved_off_line = du.is_saved_off_line)
-                           )
-                           UPDATE core.shots c
-                           SET period = coalesce(c.period, m.period),
-                               second = coalesce(c.second, m.second),
-                               keeper_id = coalesce(c.keeper_id, m.keeper_id),
-                               xg = coalesce(c.xg, m.xg),
-                               xgot = coalesce(c.xgot, m.xgot),
-                               is_on_target = coalesce(c.is_on_target, m.is_on_target),
-                               goal_crossed_y = coalesce(c.goal_crossed_y, m.goal_crossed_y),
-                               goal_crossed_z = coalesce(c.goal_crossed_z, m.goal_crossed_z),
-                               is_inside_box = coalesce(c.is_inside_box, m.is_inside_box),
-                               situation = coalesce(c.situation, m.situation),
-                               body_part = coalesce(c.body_part, m.body_part),
-                               is_blocked = coalesce(c.is_blocked, m.is_blocked),
-                               blocked_x = coalesce(c.blocked_x, m.blocked_x),
-                               blocked_y = coalesce(c.blocked_y, m.blocked_y),
-                               is_own_goal = coalesce(c.is_own_goal, m.is_own_goal),
-                               is_saved_off_line = coalesce(c.is_saved_off_line, m.is_saved_off_line),
-                               updated_at = now()
-                           FROM matched_rev m
-                           WHERE c.season_id = %s AND c.match_id = %s AND c.shot_no = m.c_sn""",
-                        (sid, c_mid, sid, c_mid, sid, d_mid, sid, d_mid, sid, d_mid, sid, c_mid),
-                    ).rowcount
-                    # Pass C (Astra R5 P0-6): Unified 1-to-1 counterpart reservation across keyed & unkeyed rows.
-                    # Every keeper row can satisfy AT MOST ONE loser row; conflicting same-key payloads AND ambiguous
-                    # 2-to-1 unkeyed partial matches are ALWAYS preserved on c_mid!
-                    shot_changes += cur.execute(
-                        """WITH base AS (
-                             SELECT coalesce(max(shot_no), 0) AS max_sn
-                             FROM core.shots
-                             WHERE season_id = %s AND match_id = %s
-                           ),
-                           c_rows AS (
-                             SELECT shot_no, provider_shot_key,
-                                    minute, minute_added, team_id, player_id, x, y, outcome,
-                                    period, second, keeper_id, xg, xgot, is_on_target,
-                                    goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
-                                    is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
-                             FROM core.shots
-                             WHERE season_id = %s AND match_id = %s
-                           ),
-                           d_rows AS (
-                             SELECT shot_no, provider_shot_key,
-                                    minute, minute_added, team_id, player_id, x, y, outcome,
-                                    period, second, keeper_id, xg, xgot, is_on_target,
-                                    goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
-                                    is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
-                             FROM core.shots
-                             WHERE season_id = %s AND match_id = %s
-                           ),
-                           c_k_rn AS (
-                             SELECT *, row_number() OVER (
-                               PARTITION BY provider_shot_key,
-                                            minute, minute_added, team_id, player_id, x, y, outcome,
-                                            period, second, keeper_id, xg, xgot, is_on_target,
-                                            goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
-                                            is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
-                               ORDER BY shot_no
-                             ) AS rn
-                             FROM c_rows
-                             WHERE provider_shot_key IS NOT NULL
-                           ),
-                           d_k_rn AS (
-                             SELECT *, row_number() OVER (
-                               PARTITION BY provider_shot_key,
-                                            minute, minute_added, team_id, player_id, x, y, outcome,
-                                            period, second, keeper_id, xg, xgot, is_on_target,
-                                            goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
-                                            is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
-                               ORDER BY shot_no
-                             ) AS rn
-                             FROM d_rows
-                             WHERE provider_shot_key IS NOT NULL
-                           ),
-                           keyed_exact AS (
-                             SELECT d.shot_no AS d_sn, c.shot_no AS c_sn
-                             FROM d_k_rn d
-                             JOIN c_k_rn c
-                               ON c.provider_shot_key = d.provider_shot_key
-                              AND c.minute IS NOT DISTINCT FROM d.minute
-                              AND c.minute_added IS NOT DISTINCT FROM d.minute_added
-                              AND c.team_id IS NOT DISTINCT FROM d.team_id
-                              AND c.player_id IS NOT DISTINCT FROM d.player_id
-                              AND c.x IS NOT DISTINCT FROM d.x
-                              AND c.y IS NOT DISTINCT FROM d.y
-                              AND c.outcome IS NOT DISTINCT FROM d.outcome
-                              AND c.period IS NOT DISTINCT FROM d.period
-                              AND c.second IS NOT DISTINCT FROM d.second
-                              AND c.keeper_id IS NOT DISTINCT FROM d.keeper_id
-                              AND c.xg IS NOT DISTINCT FROM d.xg
-                              AND c.xgot IS NOT DISTINCT FROM d.xgot
-                              AND c.is_on_target IS NOT DISTINCT FROM d.is_on_target
-                              AND c.goal_crossed_y IS NOT DISTINCT FROM d.goal_crossed_y
-                              AND c.goal_crossed_z IS NOT DISTINCT FROM d.goal_crossed_z
-                              AND c.is_inside_box IS NOT DISTINCT FROM d.is_inside_box
-                              AND c.situation IS NOT DISTINCT FROM d.situation
-                              AND c.body_part IS NOT DISTINCT FROM d.body_part
-                              AND c.is_blocked IS NOT DISTINCT FROM d.is_blocked
-                              AND c.blocked_x IS NOT DISTINCT FROM d.blocked_x
-                              AND c.blocked_y IS NOT DISTINCT FROM d.blocked_y
-                              AND c.is_own_goal IS NOT DISTINCT FROM d.is_own_goal
-                              AND c.is_saved_off_line IS NOT DISTINCT FROM d.is_saved_off_line
-                              AND c.rn = d.rn
-                           ),
-                           keyed_partial_edges AS (
-                             SELECT d.shot_no AS d_sn, c.shot_no AS c_sn,
-                                    count(*) OVER (PARTITION BY d.shot_no) AS d_deg,
-                                    count(*) OVER (PARTITION BY c.shot_no) AS c_deg
-                             FROM d_rows d
-                             JOIN c_rows c
-                               ON d.provider_shot_key IS NOT NULL
-                              AND c.provider_shot_key = d.provider_shot_key
-                              AND (d.minute IS NULL OR c.minute = d.minute)
-                              AND (d.minute_added IS NULL OR c.minute_added = d.minute_added)
-                              AND (d.team_id IS NULL OR c.team_id = d.team_id)
-                              AND (d.player_id IS NULL OR c.player_id = d.player_id)
-                              AND (d.x IS NULL OR c.x = d.x)
-                              AND (d.y IS NULL OR c.y = d.y)
-                              AND (d.outcome IS NULL OR c.outcome = d.outcome)
-                              AND (d.period IS NULL OR c.period = d.period)
-                              AND (d.second IS NULL OR c.second = d.second)
-                              AND (d.keeper_id IS NULL OR c.keeper_id = d.keeper_id)
-                              AND (d.xg IS NULL OR c.xg = d.xg)
-                              AND (d.xgot IS NULL OR c.xgot = d.xgot)
-                              AND (d.is_on_target IS NULL OR c.is_on_target = d.is_on_target)
-                              AND (d.goal_crossed_y IS NULL OR c.goal_crossed_y = d.goal_crossed_y)
-                              AND (d.goal_crossed_z IS NULL OR c.goal_crossed_z = d.goal_crossed_z)
-                              AND (d.is_inside_box IS NULL OR c.is_inside_box = d.is_inside_box)
-                              AND (d.situation IS NULL OR c.situation = d.situation)
-                              AND (d.body_part IS NULL OR c.body_part = d.body_part)
-                              AND (d.is_blocked IS NULL OR c.is_blocked = d.is_blocked)
-                              AND (d.blocked_x IS NULL OR c.blocked_x = d.blocked_x)
-                              AND (d.blocked_y IS NULL OR c.blocked_y = d.blocked_y)
-                              AND (d.is_own_goal IS NULL OR c.is_own_goal = d.is_own_goal)
-                              AND (d.is_saved_off_line IS NULL OR c.is_saved_off_line = d.is_saved_off_line)
-                             WHERE d.shot_no NOT IN (SELECT d_sn FROM keyed_exact)
-                               AND c.shot_no NOT IN (SELECT c_sn FROM keyed_exact)
-                           ),
-                           keyed_partial AS (
-                             SELECT d_sn, c_sn FROM keyed_partial_edges WHERE d_deg = 1 AND c_deg = 1
-                           ),
-                           used_c_after_keyed AS (
-                             SELECT c_sn FROM keyed_exact
-                             UNION
-                             SELECT c_sn FROM keyed_partial
-                           ),
-                           c_u_rn AS (
-                             SELECT *, row_number() OVER (
-                               PARTITION BY minute, minute_added, team_id, player_id, x, y, outcome,
-                                            period, second, keeper_id, xg, xgot, is_on_target,
-                                            goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
-                                            is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
-                               ORDER BY shot_no
-                             ) AS rn
-                             FROM c_rows
-                             WHERE shot_no NOT IN (SELECT c_sn FROM used_c_after_keyed)
-                           ),
-                           d_u_rn AS (
-                             SELECT *, row_number() OVER (
-                               PARTITION BY minute, minute_added, team_id, player_id, x, y, outcome,
-                                            period, second, keeper_id, xg, xgot, is_on_target,
-                                            goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
-                                            is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
-                               ORDER BY shot_no
-                             ) AS rn
-                             FROM d_rows
-                             WHERE provider_shot_key IS NULL
-                           ),
-                           unkeyed_exact AS (
-                             SELECT d.shot_no AS d_sn, c.shot_no AS c_sn
-                             FROM d_u_rn d
-                             JOIN c_u_rn c
-                               ON c.minute IS NOT DISTINCT FROM d.minute
-                              AND c.minute_added IS NOT DISTINCT FROM d.minute_added
-                              AND c.team_id IS NOT DISTINCT FROM d.team_id
-                              AND c.player_id IS NOT DISTINCT FROM d.player_id
-                              AND c.x IS NOT DISTINCT FROM d.x
-                              AND c.y IS NOT DISTINCT FROM d.y
-                              AND c.outcome IS NOT DISTINCT FROM d.outcome
-                              AND c.period IS NOT DISTINCT FROM d.period
-                              AND c.second IS NOT DISTINCT FROM d.second
-                              AND c.keeper_id IS NOT DISTINCT FROM d.keeper_id
-                              AND c.xg IS NOT DISTINCT FROM d.xg
-                              AND c.xgot IS NOT DISTINCT FROM d.xgot
-                              AND c.is_on_target IS NOT DISTINCT FROM d.is_on_target
-                              AND c.goal_crossed_y IS NOT DISTINCT FROM d.goal_crossed_y
-                              AND c.goal_crossed_z IS NOT DISTINCT FROM d.goal_crossed_z
-                              AND c.is_inside_box IS NOT DISTINCT FROM d.is_inside_box
-                              AND c.situation IS NOT DISTINCT FROM d.situation
-                              AND c.body_part IS NOT DISTINCT FROM d.body_part
-                              AND c.is_blocked IS NOT DISTINCT FROM d.is_blocked
-                              AND c.blocked_x IS NOT DISTINCT FROM d.blocked_x
-                              AND c.blocked_y IS NOT DISTINCT FROM d.blocked_y
-                              AND c.is_own_goal IS NOT DISTINCT FROM d.is_own_goal
-                              AND c.is_saved_off_line IS NOT DISTINCT FROM d.is_saved_off_line
-                              AND c.rn = d.rn
-                           ),
-                           used_c_after_uexact AS (
-                             SELECT c_sn FROM used_c_after_keyed
-                             UNION
-                             SELECT c_sn FROM unkeyed_exact
-                           ),
-                           unkeyed_partial_edges AS (
-                             SELECT d.shot_no AS d_sn, c.shot_no AS c_sn,
-                                    count(*) OVER (PARTITION BY d.shot_no) AS d_deg,
-                                    count(*) OVER (PARTITION BY c.shot_no) AS c_deg
-                             FROM d_rows d
-                             JOIN c_rows c
-                               ON d.provider_shot_key IS NULL
-                              AND c.minute IS NOT DISTINCT FROM d.minute
-                              AND c.minute_added IS NOT DISTINCT FROM d.minute_added
-                              AND c.team_id IS NOT DISTINCT FROM d.team_id
-                              AND c.player_id IS NOT DISTINCT FROM d.player_id
-                              AND c.x IS NOT DISTINCT FROM d.x
-                              AND c.y IS NOT DISTINCT FROM d.y
-                              AND c.outcome IS NOT DISTINCT FROM d.outcome
-                              AND (d.period IS NULL OR c.period = d.period)
-                              AND (d.second IS NULL OR c.second = d.second)
-                              AND (d.keeper_id IS NULL OR c.keeper_id = d.keeper_id)
-                              AND (d.xg IS NULL OR c.xg = d.xg)
-                              AND (d.xgot IS NULL OR c.xgot = d.xgot)
-                              AND (d.is_on_target IS NULL OR c.is_on_target = d.is_on_target)
-                              AND (d.goal_crossed_y IS NULL OR c.goal_crossed_y = d.goal_crossed_y)
-                              AND (d.goal_crossed_z IS NULL OR c.goal_crossed_z = d.goal_crossed_z)
-                              AND (d.is_inside_box IS NULL OR c.is_inside_box = d.is_inside_box)
-                              AND (d.situation IS NULL OR c.situation = d.situation)
-                              AND (d.body_part IS NULL OR c.body_part = d.body_part)
-                              AND (d.is_blocked IS NULL OR c.is_blocked = d.is_blocked)
-                              AND (d.blocked_x IS NULL OR c.blocked_x = d.blocked_x)
-                              AND (d.blocked_y IS NULL OR c.blocked_y = d.blocked_y)
-                              AND (d.is_own_goal IS NULL OR c.is_own_goal = d.is_own_goal)
-                              AND (d.is_saved_off_line IS NULL OR c.is_saved_off_line = d.is_saved_off_line)
-                             WHERE d.shot_no NOT IN (SELECT d_sn FROM unkeyed_exact)
-                               AND c.shot_no NOT IN (SELECT c_sn FROM used_c_after_uexact)
-                           ),
-                           suppressed_d AS (
-                             SELECT d_sn FROM keyed_exact
-                             UNION
-                             SELECT d_sn FROM keyed_partial
-                             UNION
-                             SELECT d_sn FROM unkeyed_exact
-                             UNION
-                             SELECT d_sn FROM unkeyed_partial_edges WHERE d_deg = 1 AND c_deg = 1
-                           ),
-                           moved_raw AS (
-                             SELECT d.shot_no AS old_sn,
-                                    row_number() OVER (ORDER BY d.shot_no) AS rn,
-                                    count(*) OVER () AS cnt
-                             FROM d_rows d
-                             WHERE d.shot_no NOT IN (SELECT d_sn FROM suppressed_d)
-                           ),
-                           free_slots AS (
+                        SHOTS.reservations + sql.SQL("""free_slots AS (
                              SELECT g::smallint AS slot, row_number() OVER (ORDER BY g) AS rn
                              FROM generate_series(1, 32767) AS g
                              WHERE (SELECT max_sn FROM base) + coalesce((SELECT max(cnt) FROM moved_raw), 0) > 32767
@@ -10501,7 +10030,7 @@ def _execute_match_merges(
                            UPDATE core.shots d
                            SET match_id = %s, shot_no = tm.new_sn
                            FROM to_move tm
-                           WHERE d.season_id = %s AND d.match_id = %s AND d.shot_no = tm.old_sn AND tm.new_sn IS NOT NULL""",
+                           WHERE d.season_id = %s AND d.match_id = %s AND d.shot_no = tm.old_sn AND tm.new_sn IS NOT NULL"""),
                         (sid, c_mid, sid, c_mid, sid, d_mid, c_mid, sid, d_mid),
                     ).rowcount
                     if shot_changes:
@@ -10519,362 +10048,11 @@ def _execute_match_merges(
                         (c_mid, sid, d_mid),
                     )
                 else:
-                    # Pass A (Astra R5 P0-6): Same non-NULL understat_shot_id -> coalesce ALL compatible NULL factual
-                    # fields onto c ONLY when ALL non-NULL factual fields agree AND the key pair is strictly 1-to-1!
+                    cur.execute(UNDERSTAT_SHOTS.same_key, (sid, c_mid, sid, d_mid, sid, c_mid))
+                    cur.execute(UNDERSTAT_SHOTS.keyed_donor, (sid, c_mid, sid, c_mid, sid, d_mid, sid, c_mid, sid, d_mid, sid, c_mid))
+                    cur.execute(UNDERSTAT_SHOTS.unkeyed_donor, (sid, c_mid, sid, c_mid, sid, d_mid, sid, d_mid, sid, d_mid, sid, c_mid))
                     cur.execute(
-                        """WITH same_key_pairs AS (
-                             SELECT c.shot_no AS c_sn, d.shot_no AS d_sn,
-                                    d.minute, d.team_id, d.player_id, d.x, d.y, d.result,
-                                    d.xg, d.situation, d.shot_type, d.last_action, d.assist_player_name,
-                                    count(*) OVER (PARTITION BY c.shot_no) AS c_deg,
-                                    count(*) OVER (PARTITION BY d.shot_no) AS d_deg
-                             FROM core.understat_shots c
-                             JOIN core.understat_shots d
-                               ON c.season_id = %s AND c.match_id = %s
-                              AND d.season_id = %s AND d.match_id = %s
-                              AND c.understat_shot_id IS NOT NULL
-                              AND d.understat_shot_id = c.understat_shot_id
-                              AND (c.minute IS NULL OR d.minute IS NULL OR c.minute = d.minute)
-                              AND (c.team_id IS NULL OR d.team_id IS NULL OR c.team_id = d.team_id)
-                              AND (c.player_id IS NULL OR d.player_id IS NULL OR c.player_id = d.player_id)
-                              AND (c.x IS NULL OR d.x IS NULL OR c.x = d.x)
-                              AND (c.y IS NULL OR d.y IS NULL OR c.y = d.y)
-                              AND (c.result IS NULL OR d.result IS NULL OR c.result = d.result)
-                              AND (c.xg IS NULL OR d.xg IS NULL OR c.xg = d.xg)
-                              AND (c.situation IS NULL OR d.situation IS NULL OR c.situation = d.situation)
-                              AND (c.shot_type IS NULL OR d.shot_type IS NULL OR c.shot_type = d.shot_type)
-                              AND (c.last_action IS NULL OR d.last_action IS NULL OR c.last_action = d.last_action)
-                              AND (c.assist_player_name IS NULL OR d.assist_player_name IS NULL OR c.assist_player_name = d.assist_player_name)
-                           ),
-                           matched_key AS (
-                             SELECT * FROM same_key_pairs WHERE c_deg = 1 AND d_deg = 1
-                           )
-                           UPDATE core.understat_shots c
-                           SET minute = coalesce(c.minute, m.minute),
-                               team_id = coalesce(c.team_id, m.team_id),
-                               player_id = coalesce(c.player_id, m.player_id),
-                               x = coalesce(c.x, m.x),
-                               y = coalesce(c.y, m.y),
-                               result = coalesce(c.result, m.result),
-                               xg = coalesce(c.xg, m.xg),
-                               situation = coalesce(c.situation, m.situation),
-                               shot_type = coalesce(c.shot_type, m.shot_type),
-                               last_action = coalesce(c.last_action, m.last_action),
-                               assist_player_name = coalesce(c.assist_player_name, m.assist_player_name)
-                           FROM matched_key m
-                           WHERE c.season_id = %s AND c.match_id = %s AND c.shot_no = m.c_sn""",
-                        (sid, c_mid, sid, d_mid, sid, c_mid),
-                    )
-                    # Pass B1: Keyed loser -> unkeyed keeper (unambiguous 1-to-1)
-                    cur.execute(
-                        """WITH c_unkeyed AS (
-                             SELECT c.shot_no, c.minute, c.team_id, c.player_id, c.x, c.y, c.xg, c.result,
-                                    c.situation, c.shot_type, c.last_action, c.assist_player_name
-                             FROM core.understat_shots c
-                             WHERE c.season_id = %s AND c.match_id = %s AND c.understat_shot_id IS NULL
-                               AND NOT EXISTS (
-                                 SELECT 1 FROM core.understat_shots c2
-                                 WHERE c2.season_id = %s AND c2.match_id = %s AND c2.shot_no <> c.shot_no
-                                   AND c2.minute IS NOT DISTINCT FROM c.minute
-                                   AND c2.team_id IS NOT DISTINCT FROM c.team_id
-                                   AND c2.player_id IS NOT DISTINCT FROM c.player_id
-                                   AND c2.x IS NOT DISTINCT FROM c.x
-                                   AND c2.y IS NOT DISTINCT FROM c.y
-                                   AND c2.result IS NOT DISTINCT FROM c.result
-                               )
-                           ),
-                           d_keyed AS (
-                             SELECT d.shot_no, d.understat_shot_id, d.minute, d.team_id, d.player_id, d.x, d.y, d.xg, d.result,
-                                    d.situation, d.shot_type, d.last_action, d.assist_player_name
-                             FROM core.understat_shots d
-                             WHERE d.season_id = %s AND d.match_id = %s AND d.understat_shot_id IS NOT NULL
-                               AND NOT EXISTS (
-                                 SELECT 1 FROM core.understat_shots c2
-                                 WHERE c2.season_id = %s AND c2.match_id = %s
-                                   AND c2.understat_shot_id = d.understat_shot_id
-                               )
-                               AND NOT EXISTS (
-                                 SELECT 1 FROM core.understat_shots d2
-                                 WHERE d2.season_id = %s AND d2.match_id = %s AND d2.shot_no <> d.shot_no
-                                   AND d2.minute IS NOT DISTINCT FROM d.minute
-                                   AND d2.team_id IS NOT DISTINCT FROM d.team_id
-                                   AND d2.player_id IS NOT DISTINCT FROM d.player_id
-                                   AND d2.x IS NOT DISTINCT FROM d.x
-                                   AND d2.y IS NOT DISTINCT FROM d.y
-                                   AND d2.result IS NOT DISTINCT FROM d.result
-                               )
-                           ),
-                           matched_1to1 AS (
-                             SELECT cu.shot_no AS c_sn, dk.*
-                             FROM c_unkeyed cu
-                             JOIN d_keyed dk
-                               ON cu.minute IS NOT DISTINCT FROM dk.minute
-                              AND cu.team_id IS NOT DISTINCT FROM dk.team_id
-                              AND cu.player_id IS NOT DISTINCT FROM dk.player_id
-                              AND cu.x IS NOT DISTINCT FROM dk.x
-                              AND cu.y IS NOT DISTINCT FROM dk.y
-                              AND cu.result IS NOT DISTINCT FROM dk.result
-                              AND (cu.xg IS NULL OR dk.xg IS NULL OR cu.xg = dk.xg)
-                              AND (cu.situation IS NULL OR dk.situation IS NULL OR cu.situation = dk.situation)
-                              AND (cu.shot_type IS NULL OR dk.shot_type IS NULL OR cu.shot_type = dk.shot_type)
-                              AND (cu.last_action IS NULL OR dk.last_action IS NULL OR cu.last_action = dk.last_action)
-                              AND (cu.assist_player_name IS NULL OR dk.assist_player_name IS NULL OR cu.assist_player_name = dk.assist_player_name)
-                           )
-                           UPDATE core.understat_shots c
-                           SET understat_shot_id = m.understat_shot_id,
-                               xg = coalesce(c.xg, m.xg),
-                               situation = coalesce(c.situation, m.situation),
-                               shot_type = coalesce(c.shot_type, m.shot_type),
-                               last_action = coalesce(c.last_action, m.last_action),
-                               assist_player_name = coalesce(c.assist_player_name, m.assist_player_name)
-                           FROM matched_1to1 m
-                           WHERE c.season_id = %s AND c.match_id = %s AND c.shot_no = m.c_sn""",
-                        (sid, c_mid, sid, c_mid, sid, d_mid, sid, c_mid, sid, d_mid, sid, c_mid),
-                    )
-                    # Pass B2 (Astra R4 P0-9): Unkeyed loser -> ANY unique keeper (keyed OR unkeyed), unambiguous 1-to-1
-                    cur.execute(
-                        """WITH c_unique AS (
-                             SELECT c.shot_no, c.minute, c.team_id, c.player_id, c.x, c.y, c.xg, c.result,
-                                    c.situation, c.shot_type, c.last_action, c.assist_player_name
-                             FROM core.understat_shots c
-                             WHERE c.season_id = %s AND c.match_id = %s
-                               AND NOT EXISTS (
-                                 SELECT 1 FROM core.understat_shots c2
-                                 WHERE c2.season_id = %s AND c2.match_id = %s AND c2.shot_no <> c.shot_no
-                                   AND c2.minute IS NOT DISTINCT FROM c.minute
-                                   AND c2.team_id IS NOT DISTINCT FROM c.team_id
-                                   AND c2.player_id IS NOT DISTINCT FROM c.player_id
-                                   AND c2.x IS NOT DISTINCT FROM c.x
-                                   AND c2.y IS NOT DISTINCT FROM c.y
-                                   AND c2.result IS NOT DISTINCT FROM c.result
-                               )
-                               AND NOT EXISTS (
-                                 SELECT 1 FROM core.understat_shots dk
-                                 WHERE dk.season_id = %s AND dk.match_id = %s
-                                   AND c.understat_shot_id IS NOT NULL
-                                   AND dk.understat_shot_id = c.understat_shot_id
-                                   AND (c.minute IS NULL OR dk.minute IS NULL OR c.minute = dk.minute)
-                                   AND (c.team_id IS NULL OR dk.team_id IS NULL OR c.team_id = dk.team_id)
-                                   AND (c.player_id IS NULL OR dk.player_id IS NULL OR c.player_id = dk.player_id)
-                                   AND (c.x IS NULL OR dk.x IS NULL OR c.x = dk.x)
-                                   AND (c.y IS NULL OR dk.y IS NULL OR c.y = dk.y)
-                                   AND (c.result IS NULL OR dk.result IS NULL OR c.result = dk.result)
-                                   AND (c.xg IS NULL OR dk.xg IS NULL OR c.xg = dk.xg)
-                                   AND (c.situation IS NULL OR dk.situation IS NULL OR c.situation = dk.situation)
-                                   AND (c.shot_type IS NULL OR dk.shot_type IS NULL OR c.shot_type = dk.shot_type)
-                                   AND (c.last_action IS NULL OR dk.last_action IS NULL OR c.last_action = dk.last_action)
-                                   AND (c.assist_player_name IS NULL OR dk.assist_player_name IS NULL OR c.assist_player_name = dk.assist_player_name)
-                               )
-                           ),
-                           d_unkeyed AS (
-                             SELECT d.shot_no, d.minute, d.team_id, d.player_id, d.x, d.y, d.xg, d.result,
-                                    d.situation, d.shot_type, d.last_action, d.assist_player_name
-                             FROM core.understat_shots d
-                             WHERE d.season_id = %s AND d.match_id = %s AND d.understat_shot_id IS NULL
-                               AND NOT EXISTS (
-                                 SELECT 1 FROM core.understat_shots d2
-                                 WHERE d2.season_id = %s AND d2.match_id = %s AND d2.shot_no <> d.shot_no
-                                   AND d2.minute IS NOT DISTINCT FROM d.minute
-                                   AND d2.team_id IS NOT DISTINCT FROM d.team_id
-                                   AND d2.player_id IS NOT DISTINCT FROM d.player_id
-                                   AND d2.x IS NOT DISTINCT FROM d.x
-                                   AND d2.y IS NOT DISTINCT FROM d.y
-                                   AND d2.result IS NOT DISTINCT FROM d.result
-                               )
-                           ),
-                           matched_rev AS (
-                             SELECT cu.shot_no AS c_sn, du.*
-                             FROM c_unique cu
-                             JOIN d_unkeyed du
-                               ON cu.minute IS NOT DISTINCT FROM du.minute
-                              AND cu.team_id IS NOT DISTINCT FROM du.team_id
-                              AND cu.player_id IS NOT DISTINCT FROM du.player_id
-                              AND cu.x IS NOT DISTINCT FROM du.x
-                              AND cu.y IS NOT DISTINCT FROM du.y
-                              AND cu.result IS NOT DISTINCT FROM du.result
-                              AND (cu.xg IS NULL OR du.xg IS NULL OR cu.xg = du.xg)
-                              AND (cu.situation IS NULL OR du.situation IS NULL OR cu.situation = du.situation)
-                              AND (cu.shot_type IS NULL OR du.shot_type IS NULL OR cu.shot_type = du.shot_type)
-                              AND (cu.last_action IS NULL OR du.last_action IS NULL OR cu.last_action = du.last_action)
-                              AND (cu.assist_player_name IS NULL OR du.assist_player_name IS NULL OR cu.assist_player_name = du.assist_player_name)
-                           )
-                           UPDATE core.understat_shots c
-                           SET xg = coalesce(c.xg, m.xg),
-                               situation = coalesce(c.situation, m.situation),
-                               shot_type = coalesce(c.shot_type, m.shot_type),
-                               last_action = coalesce(c.last_action, m.last_action),
-                               assist_player_name = coalesce(c.assist_player_name, m.assist_player_name)
-                           FROM matched_rev m
-                           WHERE c.season_id = %s AND c.match_id = %s AND c.shot_no = m.c_sn""",
-                        (sid, c_mid, sid, c_mid, sid, d_mid, sid, d_mid, sid, d_mid, sid, c_mid),
-                    )
-                    # Pass C (Astra R5 P0-6): Unified 1-to-1 counterpart reservation across keyed & unkeyed rows!
-                    cur.execute(
-                        """WITH base AS (
-                             SELECT coalesce(max(shot_no), 0) AS max_sn
-                             FROM core.understat_shots
-                             WHERE season_id = %s AND match_id = %s
-                           ),
-                           c_rows AS (
-                             SELECT shot_no, understat_shot_id,
-                                    minute, team_id, player_id, x, y, xg, result,
-                                    situation, shot_type, last_action, assist_player_name
-                             FROM core.understat_shots
-                             WHERE season_id = %s AND match_id = %s
-                           ),
-                           d_rows AS (
-                             SELECT shot_no, understat_shot_id,
-                                    minute, team_id, player_id, x, y, xg, result,
-                                    situation, shot_type, last_action, assist_player_name
-                             FROM core.understat_shots
-                             WHERE season_id = %s AND match_id = %s
-                           ),
-                           c_k_rn AS (
-                             SELECT *, row_number() OVER (
-                               PARTITION BY understat_shot_id,
-                                            minute, team_id, player_id, x, y, xg, result,
-                                            situation, shot_type, last_action, assist_player_name
-                               ORDER BY shot_no
-                             ) AS rn
-                             FROM c_rows
-                             WHERE understat_shot_id IS NOT NULL
-                           ),
-                           d_k_rn AS (
-                             SELECT *, row_number() OVER (
-                               PARTITION BY understat_shot_id,
-                                            minute, team_id, player_id, x, y, xg, result,
-                                            situation, shot_type, last_action, assist_player_name
-                               ORDER BY shot_no
-                             ) AS rn
-                             FROM d_rows
-                             WHERE understat_shot_id IS NOT NULL
-                           ),
-                           keyed_exact AS (
-                             SELECT d.shot_no AS d_sn, c.shot_no AS c_sn
-                             FROM d_k_rn d
-                             JOIN c_k_rn c
-                               ON c.understat_shot_id = d.understat_shot_id
-                              AND c.minute IS NOT DISTINCT FROM d.minute
-                              AND c.team_id IS NOT DISTINCT FROM d.team_id
-                              AND c.player_id IS NOT DISTINCT FROM d.player_id
-                              AND c.x IS NOT DISTINCT FROM d.x
-                              AND c.y IS NOT DISTINCT FROM d.y
-                              AND c.xg IS NOT DISTINCT FROM d.xg
-                              AND c.result IS NOT DISTINCT FROM d.result
-                              AND c.situation IS NOT DISTINCT FROM d.situation
-                              AND c.shot_type IS NOT DISTINCT FROM d.shot_type
-                              AND c.last_action IS NOT DISTINCT FROM d.last_action
-                              AND c.assist_player_name IS NOT DISTINCT FROM d.assist_player_name
-                              AND c.rn = d.rn
-                           ),
-                           keyed_partial_edges AS (
-                             SELECT d.shot_no AS d_sn, c.shot_no AS c_sn,
-                                    count(*) OVER (PARTITION BY d.shot_no) AS d_deg,
-                                    count(*) OVER (PARTITION BY c.shot_no) AS c_deg
-                             FROM d_rows d
-                             JOIN c_rows c
-                               ON d.understat_shot_id IS NOT NULL
-                              AND c.understat_shot_id = d.understat_shot_id
-                              AND (d.minute IS NULL OR c.minute = d.minute)
-                              AND (d.team_id IS NULL OR c.team_id = d.team_id)
-                              AND (d.player_id IS NULL OR c.player_id = d.player_id)
-                              AND (d.x IS NULL OR c.x = d.x)
-                              AND (d.y IS NULL OR c.y = d.y)
-                              AND (d.xg IS NULL OR c.xg = d.xg)
-                              AND (d.result IS NULL OR c.result = d.result)
-                              AND (d.situation IS NULL OR c.situation = d.situation)
-                              AND (d.shot_type IS NULL OR c.shot_type = d.shot_type)
-                              AND (d.last_action IS NULL OR c.last_action = d.last_action)
-                              AND (d.assist_player_name IS NULL OR c.assist_player_name = d.assist_player_name)
-                             WHERE d.shot_no NOT IN (SELECT d_sn FROM keyed_exact)
-                               AND c.shot_no NOT IN (SELECT c_sn FROM keyed_exact)
-                           ),
-                           keyed_partial AS (
-                             SELECT d_sn, c_sn FROM keyed_partial_edges WHERE d_deg = 1 AND c_deg = 1
-                           ),
-                           used_c_after_keyed AS (
-                             SELECT c_sn FROM keyed_exact
-                             UNION
-                             SELECT c_sn FROM keyed_partial
-                           ),
-                           c_u_rn AS (
-                             SELECT *, row_number() OVER (
-                               PARTITION BY minute, team_id, player_id, x, y, xg, result,
-                                            situation, shot_type, last_action, assist_player_name
-                               ORDER BY shot_no
-                             ) AS rn
-                             FROM c_rows
-                             WHERE shot_no NOT IN (SELECT c_sn FROM used_c_after_keyed)
-                           ),
-                           d_u_rn AS (
-                             SELECT *, row_number() OVER (
-                               PARTITION BY minute, team_id, player_id, x, y, xg, result,
-                                            situation, shot_type, last_action, assist_player_name
-                               ORDER BY shot_no
-                             ) AS rn
-                             FROM d_rows
-                             WHERE understat_shot_id IS NULL
-                           ),
-                           unkeyed_exact AS (
-                             SELECT d.shot_no AS d_sn, c.shot_no AS c_sn
-                             FROM d_u_rn d
-                             JOIN c_u_rn c
-                               ON c.minute IS NOT DISTINCT FROM d.minute
-                              AND c.team_id IS NOT DISTINCT FROM d.team_id
-                              AND c.player_id IS NOT DISTINCT FROM d.player_id
-                              AND c.x IS NOT DISTINCT FROM d.x
-                              AND c.y IS NOT DISTINCT FROM d.y
-                              AND c.xg IS NOT DISTINCT FROM d.xg
-                              AND c.result IS NOT DISTINCT FROM d.result
-                              AND c.situation IS NOT DISTINCT FROM d.situation
-                              AND c.shot_type IS NOT DISTINCT FROM d.shot_type
-                              AND c.last_action IS NOT DISTINCT FROM d.last_action
-                              AND c.assist_player_name IS NOT DISTINCT FROM d.assist_player_name
-                              AND c.rn = d.rn
-                           ),
-                           used_c_after_uexact AS (
-                             SELECT c_sn FROM used_c_after_keyed
-                             UNION
-                             SELECT c_sn FROM unkeyed_exact
-                           ),
-                           unkeyed_partial_edges AS (
-                             SELECT d.shot_no AS d_sn, c.shot_no AS c_sn,
-                                    count(*) OVER (PARTITION BY d.shot_no) AS d_deg,
-                                    count(*) OVER (PARTITION BY c.shot_no) AS c_deg
-                             FROM d_rows d
-                             JOIN c_rows c
-                               ON d.understat_shot_id IS NULL
-                              AND c.minute IS NOT DISTINCT FROM d.minute
-                              AND c.team_id IS NOT DISTINCT FROM d.team_id
-                              AND c.player_id IS NOT DISTINCT FROM d.player_id
-                              AND c.x IS NOT DISTINCT FROM d.x
-                              AND c.y IS NOT DISTINCT FROM d.y
-                              AND c.result IS NOT DISTINCT FROM d.result
-                              AND (d.xg IS NULL OR c.xg = d.xg)
-                              AND (d.situation IS NULL OR c.situation = d.situation)
-                              AND (d.shot_type IS NULL OR c.shot_type = d.shot_type)
-                              AND (d.last_action IS NULL OR c.last_action = d.last_action)
-                              AND (d.assist_player_name IS NULL OR c.assist_player_name = d.assist_player_name)
-                             WHERE d.shot_no NOT IN (SELECT d_sn FROM unkeyed_exact)
-                               AND c.shot_no NOT IN (SELECT c_sn FROM used_c_after_uexact)
-                           ),
-                           suppressed_d AS (
-                             SELECT d_sn FROM keyed_exact
-                             UNION
-                             SELECT d_sn FROM keyed_partial
-                             UNION
-                             SELECT d_sn FROM unkeyed_exact
-                             UNION
-                             SELECT d_sn FROM unkeyed_partial_edges WHERE d_deg = 1 AND c_deg = 1
-                           ),
-                           moved_raw AS (
-                             SELECT d.shot_no AS old_sn,
-                                    row_number() OVER (ORDER BY d.shot_no) AS rn,
-                                    count(*) OVER () AS cnt
-                             FROM d_rows d
-                             WHERE d.shot_no NOT IN (SELECT d_sn FROM suppressed_d)
-                           ),
-                           free_slots AS (
+                        UNDERSTAT_SHOTS.reservations + sql.SQL("""free_slots AS (
                              SELECT g::smallint AS slot, row_number() OVER (ORDER BY g) AS rn
                              FROM generate_series(1, 32767) AS g
                              WHERE (SELECT max_sn FROM base) + coalesce((SELECT max(cnt) FROM moved_raw), 0) > 32767
@@ -10893,7 +10071,7 @@ def _execute_match_merges(
                            UPDATE core.understat_shots d
                            SET match_id = %s, shot_no = tm.new_sn
                            FROM to_move tm
-                           WHERE d.season_id = %s AND d.match_id = %s AND d.shot_no = tm.old_sn AND tm.new_sn IS NOT NULL""",
+                           WHERE d.season_id = %s AND d.match_id = %s AND d.shot_no = tm.old_sn AND tm.new_sn IS NOT NULL"""),
                         (sid, c_mid, sid, c_mid, sid, d_mid, c_mid, sid, d_mid),
                     )
                     cur.execute(

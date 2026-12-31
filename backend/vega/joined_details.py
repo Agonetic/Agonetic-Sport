@@ -71,7 +71,7 @@ def previous(conn, table, pairs):
             by_season[sid].append(mid)
     fields = (*_FIELDS[table], "is_own_goal")
     if table == "match_events":
-        fields += ("related_player_id", "is_penalty")
+        fields += ("related_player_id", "is_penalty", "score_home", "score_away")
     else:
         fields += ("provider_shot_key",)
     query = sql.SQL("""SELECT match_id, team_id, player_id, minute, {kind}, {details} FROM core.{table}
@@ -88,35 +88,74 @@ def previous(conn, table, pairs):
             reused = _reused_ids((r[0], r[at]) for r in rows)
         for row in rows:
             key = row[:5]
-            if None not in key:
+            if None not in key or (table == "shots" and key[2] is None and key.count(None) == 1):
                 ambiguous = key in known or (table == "shots" and (row[0], row[at]) in reused)
                 known[key] = None if ambiguous else dict(zip(fields, row[5:]))
     return known
 
 
-def enrich(table, known, rows, *, rejects_joined_shot=None):
+def _restore_goal_scores(conn, rows, candidates):
+    """Keep a reported running score only when the new sequence and final agree."""
+    goals = defaultdict(list)
+    for row in rows:
+        if row.get("event_type") == "goal" and row.get("period") != "penalties":
+            goals[row["match_id"]].append(row)
+    for mid, home, away, hs, aws in conn.execute(
+        "SELECT id, home_team_id, away_team_id, home_score, away_score FROM core.matches WHERE id=ANY(%s)",
+        (sorted(candidates),),
+    ):
+        sides = Counter(row.get("team_id") for row in goals[mid])
+        if sides.keys() - {home, away} or (sides[home], sides[away]) != (hs, aws):
+            continue
+        tally = Counter()
+        for row in sorted(goals[mid], key=lambda r: r["seq"]):
+            tally[row["team_id"]] += 1
+            score = candidates[mid].get(row["seq"])
+            if score == (tally[home], tally[away]):
+                row["score_home"], row["score_away"] = score
+
+
+def enrich(conn, table, known, rows, *, rejects_joined_shot=None):
     """Fill omitted details only for a unique match. Never use a name or the clock alone."""
     keys = [_key(table, row) for row in rows]
     counts = Counter(keys)
+    scores = defaultdict(dict)
     if table == "shots":
         reused = _reused_ids((r["match_id"], r.get("provider_shot_key")) for r in rows)
     for key, row in zip(keys, rows):
         old = known.get(key)
+        if table == "shots" and key not in known and key[4] == "goal" and None not in key:
+            # Both feeds can round a named goal to adjacent minutes. Neither
+            # side may have another candidate in that window.
+            adjacent = [(*key[:3], key[3] + offset, "goal") for offset in (-1, 1)]
+            matches = [k for k in adjacent if k in known]
+            if len(matches) == 1 and sum(counts[(*key[:3], matches[0][3] + d, "goal")] for d in (-1, 0, 1)) == 1:
+                old = known[matches[0]]
         if not old or counts[key] != 1:
             continue
         if any(old.get(col) is not None and row.get(col) is not None and old[col] != row[col]
                for col in ("period", "minute_added", "second", "is_own_goal", "related_player_id", "is_penalty")):
             continue
         if table == "shots":
+            if key[2] is None and any(r.get(c) is None for r in (old, row) for c in ("x", "y")):
+                continue
             if (row["match_id"], row.get("provider_shot_key")) in reused or not _same_shot(old, row):
                 continue
             # An explicit rejection by the raw action or the historical review
             # is different from a feed that never supplied the period.
             if rejects_joined_shot and rejects_joined_shot(row, old):
                 continue
+        elif row.get("event_type") == "goal" and all(
+            old[c] is not None and row.get(c) is None for c in ("score_home", "score_away")
+        ):
+            scores[row["match_id"]][row["seq"]] = (old["score_home"], old["score_away"])
         for col in _FIELDS[table]:
+            if col in ("blocked_x", "blocked_y") and row.get("is_blocked") is False:
+                continue
             if old[col] is not None and row.get(col) is None:
                 row[col] = old[col]
+    if scores:
+        _restore_goal_scores(conn, rows, scores)
 
 
 def supplement(conn, table, columns, rows, *, rejects_joined_shot=None):
@@ -126,8 +165,9 @@ def supplement(conn, table, columns, rows, *, rejects_joined_shot=None):
         return columns, rows
     selected = {key[0] for key in known}
     enriched = {i: dict(zip(columns, row)) for i, row in enumerate(rows) if row[1] in selected}
-    enrich(table, known, enriched.values(), rejects_joined_shot=rejects_joined_shot)
-    extra = [c for c in _FIELDS[table] if c not in columns and any(c in row for row in enriched.values())]
+    enrich(conn, table, known, enriched.values(), rejects_joined_shot=rejects_joined_shot)
+    available = _FIELDS[table] + (("score_home", "score_away") if table == "match_events" else ())
+    extra = [c for c in available if c not in columns and any(c in row for row in enriched.values())]
     fields = [*columns, *extra]
     empty = (None,) * len(extra)
     return fields, [tuple(enriched[i].get(c) for c in fields) if i in enriched else row + empty for i, row in enumerate(rows)]

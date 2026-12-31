@@ -109,8 +109,15 @@ def _qkey_sql(qid: str) -> str:
     return f"(a.qualifiers ~ '{_qkey_pattern(qid)}')"
 
 
-REFRESH_SEASON_TRAJECTORIES_SQL = f"""
-WITH opta_shots AS (
+def _refresh_trajectories_sql(*, changed_only: bool) -> str:
+    # Select actions, shots and obsolete predictions from exactly the same
+    # matches. A short pass cannot disprove evidence outside that set.
+    def scope(alias):
+        return f" AND {alias}.match_id = ANY(%(matches)s)" if changed_only else ""
+
+    materialized = "MATERIALIZED " if changed_only else ""
+    return f"""
+WITH opta_shots AS {materialized}(
   SELECT
     a.season_id,
     a.match_id,
@@ -138,7 +145,7 @@ WITH opta_shots AS (
     END AS technique,
     {_qkey_sql("133")} AS is_deflected
   FROM core.match_actions a
-  WHERE a.season_id = %(sid)s::smallint
+  WHERE a.season_id = %(sid)s::smallint{scope("a")}
     AND a.type_code IN (13, 14, 15, 16)
     AND a.event_id IS NOT NULL
     AND a.qualifiers IS NOT NULL
@@ -167,7 +174,7 @@ matched AS (
     ON o.season_id = s.season_id
    AND o.match_id = s.match_id
    AND o.provider_shot_key = s.provider_shot_key
-  WHERE s.season_id = %(sid)s::smallint
+  WHERE s.season_id = %(sid)s::smallint{scope("s")}
     AND s.provider_shot_key IS NOT NULL
   ORDER BY s.season_id, s.match_id, s.shot_no
 ),
@@ -261,49 +268,81 @@ scored AS (
       )::real
     END AS agonetic_xgot
   FROM features f
+),
+-- The same slot may now hold a different shot. Reuse this pass's key
+-- matches so the short pass never has to scan a season of actions.
+unsupported AS (
+  SELECT t.season_id, t.match_id, t.shot_no
+  FROM agg.shot_trajectories t
+  WHERE t.season_id = %(sid)s::smallint{scope("t")}
+    AND t.source = 'opta_qualifiers'
+    AND NOT EXISTS (
+      SELECT 1 FROM matched m
+      WHERE (m.season_id, m.match_id, m.shot_no) = (t.season_id, t.match_id, t.shot_no)
+    )
+),
+discarded AS (
+  DELETE FROM agg.shot_trajectories t USING unsupported u
+  WHERE (t.season_id, t.match_id, t.shot_no) = (u.season_id, u.match_id, u.shot_no)
+    AND t.source = 'opta_qualifiers' AND t.swerve_signed_m IS NULL
+  RETURNING 1
+),
+-- An independent measurement can share a row with generated facts.
+cleared AS (
+  UPDATE agg.shot_trajectories t
+  SET curve_label = NULL, vertical_label = NULL, technique = NULL, is_deflected = false,
+      agonetic_xgot = NULL, updated_at = now()
+  FROM unsupported u
+  WHERE (t.season_id, t.match_id, t.shot_no) = (u.season_id, u.match_id, u.shot_no)
+    AND t.source = 'opta_qualifiers' AND t.swerve_signed_m IS NOT NULL
+    AND (t.curve_label IS NOT NULL OR t.vertical_label IS NOT NULL OR t.technique IS NOT NULL
+         OR t.is_deflected OR t.agonetic_xgot IS NOT NULL)
+  RETURNING 1
+),
+written AS (
+  INSERT INTO agg.shot_trajectories (
+    season_id, match_id, shot_no, curve_label, vertical_label, technique, is_deflected,
+    agonetic_xgot, source, model_version
+  )
+  SELECT
+    sc.season_id, sc.match_id, sc.shot_no,
+    sc.curve_label, sc.vertical_label, sc.technique, sc.is_deflected,
+    sc.agonetic_xgot, 'opta_qualifiers', %(model_version)s
+  FROM scored sc
+  ON CONFLICT (season_id, match_id, shot_no) DO UPDATE SET
+    curve_label = EXCLUDED.curve_label,
+    vertical_label = EXCLUDED.vertical_label,
+    technique = EXCLUDED.technique,
+    is_deflected = EXCLUDED.is_deflected,
+    agonetic_xgot = EXCLUDED.agonetic_xgot,
+    source = EXCLUDED.source,
+    model_version = EXCLUDED.model_version,
+    updated_at = now()
+  WHERE agg.shot_trajectories.source = 'opta_qualifiers'
+    AND (
+      agg.shot_trajectories.curve_label,
+      agg.shot_trajectories.vertical_label,
+      agg.shot_trajectories.technique,
+      agg.shot_trajectories.is_deflected,
+      agg.shot_trajectories.agonetic_xgot,
+      agg.shot_trajectories.model_version
+    ) IS DISTINCT FROM (
+      EXCLUDED.curve_label,
+      EXCLUDED.vertical_label,
+      EXCLUDED.technique,
+      EXCLUDED.is_deflected,
+      EXCLUDED.agonetic_xgot,
+      EXCLUDED.model_version
+    )
+  RETURNING 1
 )
-INSERT INTO agg.shot_trajectories (
-  season_id, match_id, shot_no, curve_label, vertical_label, technique, is_deflected,
-  agonetic_xgot, source, model_version
-)
-SELECT
-  sc.season_id, sc.match_id, sc.shot_no,
-  sc.curve_label, sc.vertical_label, sc.technique, sc.is_deflected,
-  sc.agonetic_xgot, 'opta_qualifiers', %(model_version)s
-FROM scored sc
-ON CONFLICT (season_id, match_id, shot_no) DO UPDATE SET
-  curve_label = EXCLUDED.curve_label,
-  vertical_label = EXCLUDED.vertical_label,
-  technique = EXCLUDED.technique,
-  is_deflected = EXCLUDED.is_deflected,
-  agonetic_xgot = EXCLUDED.agonetic_xgot,
-  source = EXCLUDED.source,
-  model_version = EXCLUDED.model_version,
-  updated_at = now()
-WHERE agg.shot_trajectories.source = 'opta_qualifiers'
-  AND (
-    agg.shot_trajectories.curve_label,
-    agg.shot_trajectories.vertical_label,
-    agg.shot_trajectories.technique,
-    agg.shot_trajectories.is_deflected,
-    agg.shot_trajectories.agonetic_xgot,
-    agg.shot_trajectories.model_version
-  ) IS DISTINCT FROM (
-    EXCLUDED.curve_label,
-    EXCLUDED.vertical_label,
-    EXCLUDED.technique,
-    EXCLUDED.is_deflected,
-    EXCLUDED.agonetic_xgot,
-    EXCLUDED.model_version
-  );
+SELECT (SELECT count(*) FROM written) + (SELECT count(*) FROM cleared),
+       (SELECT count(*) FROM discarded)
 """
 
-# The same for some matches only: each one's actions are read once, by the primary key.
-REFRESH_MATCHES_TRAJECTORIES_SQL = (
-    REFRESH_SEASON_TRAJECTORIES_SQL.replace("WITH opta_shots AS (", "WITH opta_shots AS MATERIALIZED (", 1)
-    .replace("WHERE a.season_id = %(sid)s::smallint", "WHERE a.season_id = %(sid)s::smallint AND a.match_id = ANY(%(matches)s)", 1)
-    .replace("WHERE s.season_id = %(sid)s::smallint", "WHERE s.season_id = %(sid)s::smallint AND s.match_id = ANY(%(matches)s)", 1)
-)
+
+REFRESH_SEASON_TRAJECTORIES_SQL = _refresh_trajectories_sql(changed_only=False)
+REFRESH_MATCHES_TRAJECTORIES_SQL = _refresh_trajectories_sql(changed_only=True)
 
 # A season's actions fill several GB. A pass reads them all when none has in WHOLE_EVERY (ops.daily_steps keeps the date), and
 # otherwise only those of the matches changed since that one: every writer of core.shots and core.match_actions dates the match,
@@ -352,7 +391,7 @@ def refresh_season_trajectories(
 ) -> tuple[int, int]:
     """Populate `agg.shot_trajectories` and prune season orphans in one atomic transaction.
 
-    Returns `(rows_changed, orphans_pruned)`. Other coefficients than the model's read the whole season and leave no date.
+    Returns `(rows_changed, rows_pruned)`. Other coefficients than the model's read the whole season and leave no date.
     """
     params = sql_params_for_season(season, coefficients=coefficients)
     if coefficients:
@@ -365,8 +404,8 @@ def refresh_season_trajectories(
         if whole:
             since = {"sid": int(season), "since": whole[0] - OVERLAP}
             params["matches"] = [match for (match,) in conn.execute(CHANGED_MATCHES_SQL, since).fetchall()]
-        upserted = conn.execute(REFRESH_MATCHES_TRAJECTORIES_SQL if whole else REFRESH_SEASON_TRAJECTORIES_SQL, params).rowcount or 0
-        pruned = conn.execute(PRUNE_SEASON_ORPHAN_TRAJECTORIES_SQL, {"sid": int(season)}).rowcount or 0
+        changed, pruned = conn.execute(REFRESH_MATCHES_TRAJECTORIES_SQL if whole else REFRESH_SEASON_TRAJECTORIES_SQL, params).fetchone()
+        pruned += conn.execute(PRUNE_SEASON_ORPHAN_TRAJECTORIES_SQL, {"sid": int(season)}).rowcount
         if coefficients:
             # The next published pass must replace every study prediction even
             # when no underlying match has changed. Roll back both on failure.
@@ -378,7 +417,7 @@ def refresh_season_trajectories(
                      last_success_at = EXCLUDED.last_success_at, updated_at = now()""",
                 (step,),
             )
-    return int(upserted), int(pruned)
+    return int(changed), int(pruned)
 
 
 def refresh(conn, season: int) -> tuple[int, int]:

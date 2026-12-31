@@ -240,6 +240,13 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
     if not rows:
         return 0, set()
     cols, rows = joined_details.supplement(conn, target_table, cols, rows, rejects_joined_shot=rejects_joined_shot)
+    if target_table == "shots" and "is_blocked" in cols:
+        # A missing flag can be filled from the joined feed before applying
+        # the file loader's default for an otherwise unknown block.
+        flag = cols.index("is_blocked")
+        for i, row in enumerate(rows):
+            if row[flag] is None:
+                rows[i] = (*row[:flag], False, *row[flag + 1:])
     table, stage = sql.Identifier("core", target_table), sql.Identifier("pg_temp", "_panna_matches")
     compared = [c for c in _table_columns(conn, "core", target_table) if c != "updated_at"]
     names = dict(t=table, s=stage, cols=sql.SQL(", ").join(map(sql.Identifier, cols)), no=sql.Identifier(cols[2]),
@@ -2066,7 +2073,7 @@ def load_shot_events(
             body_part = _map_body_part(safe_str(cols["body_part"][i])) if "body_part" in cols else None
             situation = _map_situation(safe_str(cols["situation"][i])) if "situation" in cols else None
             is_og = bool(cols["is_own_goal"][i]) if "is_own_goal" in cols and cols["is_own_goal"][i] is not None else False
-            is_blk = bool(cols["is_blocked"][i]) if "is_blocked" in cols and cols["is_blocked"][i] is not None else False
+            is_blk = bool(cols["is_blocked"][i]) if "is_blocked" in cols and cols["is_blocked"][i] is not None else None
             row_tup = (
                 minute if minute is not None else -1, second, ev_id, vtid, None, minute, vpid, x, y, xg, xgot,
                 is_on_target, gy, gz, outcome, situation, body_part, is_blk, is_og, source,
@@ -4395,6 +4402,7 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
     from .reep import (
         _OMD_PROTECTED_IDS,
         claim_reep_link,
+        external_fixture_evidence,
         is_team_pn55_protected_live,
         load_pn55_protected_matches_and_teams,
         load_quarantined_reep_keys,
@@ -4413,6 +4421,15 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
         if is_cur:
             used_vega_mids.add(mid)
 
+    # Read the fixtures before the name index so a newly added club counts
+    # towards ambiguity alongside the other candidates for the same day.
+    vega_match_info = external_fixture_evidence(conn)
+    for mid in pn55_mids:
+        vega_match_info.pop(mid, None)
+    by_day: dict = defaultdict(list)
+    for mid, (sid, ed_id, mday, htid, atid, hs, as_, st, comp_meta) in vega_match_info.items():
+        by_day[mday].append((mid, sid, ed_id, htid, atid, hs, as_, st, comp_meta))
+
     team_keys: dict[int, set[str]] = defaultdict(set)
     team_cores: dict[int, list[tuple[str, frozenset[str]]]] = defaultdict(list)
 
@@ -4429,44 +4446,17 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
         if name:
             _index_team(tid, name)
 
-    # Load active, PN-55-clean Agonetic matches (season >= 2021) with competition metadata for P1-3 edition verification
-    by_day: dict = defaultdict(list)
-    vega_match_info: dict[int, tuple] = {}
-    for mid, sid, ed_id, mday, htid, atid, hs, as_, st, cname, ccountry, ckind, ctier in conn.execute(
-        """SELECT m.id, m.season_id, m.competition_season_id, m.match_date,
-                  coalesce(th.merged_into, m.home_team_id),
-                  coalesce(ta.merged_into, m.away_team_id),
-                  m.home_score, m.away_score, m.status::text,
-                  c.name, c.country_code, c.kind::text, c.tier
-           FROM core.matches m
-           JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-           JOIN core.competitions c ON c.id = cs.competition_id
-           LEFT JOIN core.teams th ON th.id = m.home_team_id
-           LEFT JOIN core.teams ta ON ta.id = m.away_team_id
-           WHERE m.season_id >= 2021
-             AND m.match_date IS NOT NULL
-             AND m.archive_key IS NULL
-             AND cs.archive_key IS NULL
-             AND cs.cup_key IS NULL
-             AND m.source <> 'open_matchday'::core.provider"""
-    ):
-        if mid in pn55_mids or not htid or not atid:
-            continue
-        comp_meta = (cname, ccountry, ckind, ctier)
-        by_day[mday].append((mid, sid, ed_id, htid, atid, hs, as_, st, comp_meta))
-        vega_match_info[mid] = (sid, ed_id, mday, htid, atid, hs, as_, st, comp_meta)
-
     ext_key_cache: dict[str, tuple[set[str], str, frozenset[str]]] = {}
 
     def _team_matches(ext_name: str | None, tid: int) -> bool:
-        if not ext_name:
+        if not ext_name or tid not in team_keys:
             return False
         parsed = ext_key_cache.get(ext_name)
         if parsed is None:
             parsed = _name_keys(ext_name)
             ext_key_cache[ext_name] = parsed
         ekeys, ecore, eforms = parsed
-        if ekeys and (ekeys & team_keys.get(tid, ())):
+        if ekeys and (ekeys & team_keys[tid]):
             return True
         if ecore:
             for tcore, tforms in team_cores.get(tid, ()):
@@ -4601,6 +4591,7 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
                 anchor_key=akey,
                 entity_name=f"{r.get('home_team')} vs {r.get('away_team')}",
                 check_pn55_match=True,
+                expected_match=vega_match_info[vmid],
                 record_discrepancy_review=False,
             )
             if claim.claimed:
@@ -4677,6 +4668,8 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
                 conn.execute("SELECT id FROM core.competition_seasons WHERE id = ANY(%s) ORDER BY id FOR SHARE", (fb_eds,))
             fb_mids = sorted({mid for _k, mid in match_links})
             conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR UPDATE", (fb_mids,))
+            current = external_fixture_evidence(conn, fb_mids)
+            match_links = [(key, mid) for key, mid in match_links if current.get(mid) == vega_match_info[mid]]
             res = conn.execute(
                 """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
                    SELECT 'match'::core.entity_type, %s::core.provider, t.k, m.id, true
@@ -5061,15 +5054,15 @@ def load_fbref_asset(conn, asset_name: str, path: Path, *, reep_index=None) -> t
                     vtid = atid
                     vpid = _resolve_match_player(pidx, vmid, atid, pname)
                 else:
-                    # No unambiguous team hint -> check BOTH sides and require unambiguous resolution (NEVER blindly pick home!)
-                    hp = _resolve_match_player(pidx, vmid, htid, pname)
-                    ap = _resolve_match_player(pidx, vmid, atid, pname)
-                    if hp and not ap:
-                        vpid, vtid = hp, htid
-                    elif ap and not hp:
-                        vpid, vtid = ap, atid
-                    else:
-                        vpid, vtid = None, None
+                    # Several namesakes on one side must not look like zero
+                    # candidates when the other side has just one.
+                    candidates = {
+                        (tid, pid)
+                        for tid in (htid, atid)
+                        for pid, name, _ in pidx.get((vmid, tid), ())
+                        if pname and _player_names_compatible(pname, name, same_shirt=False)
+                    }
+                    vtid, vpid = candidates.pop() if len(candidates) == 1 else (None, None)
                 by_match[(sid, vmid)].append((
                     vtid, vpid, fbid,
                     safe_str(cols["minute"][i]) if "minute" in cols else None,

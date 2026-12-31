@@ -65,6 +65,21 @@ class Proof(Base):
         self.assertEqual(self.merged(), {self.gone: self.stays})
         self.assertEqual(sorted(m for (m,) in self.x("SELECT match_id FROM core.player_match_stats WHERE player_id = %s", self.stays)), sorted((self.told, self.tie)))
 
+    def test_calendar_player_merge_keeps_published_rank_and_records_the_lost_rank(self):
+        self.x("""INSERT INTO agg.league_rounds(competition_season_id,round_key,season_id,label,window_start,window_end,
+                         matches,played,excused,last_match_at,status,closed_at)
+                  VALUES (%s,'R1',2026,'First','2026-09-20','2026-09-21',1,1,0,'2026-09-20','closed',now())""", self.league_)
+        self.x("""INSERT INTO agg.round_season_race(competition_season_id,round_key,rank,player_id,z,matches,minutes)
+                  VALUES (%s,'R1',1,%s,1.3,1,90),(%s,'R1',2,%s,0.5,1,90)""",
+               self.league_, self.gone, self.league_, self.stays)
+        expected = f"table=agg.round_season_race;edition={self.league_};round=R1;dropped_ord=1"
+        for count in (1, 0):
+            self.assertEqual(self.settle()["joined"], count)
+            self.assertEqual(self.x("SELECT rank,player_id FROM agg.round_season_race").fetchall(), [(2, self.stays)])
+            self.assertEqual(self.x("""SELECT context,candidate_entity_ids FROM ops.identity_review
+                                       WHERE reason='FROZEN_ROUND_SIBLING_COLLISION'""").fetchall(),
+                             [(expected, sorted([self.stays, self.gone]))])
+
     def test_pd1_in_one_match_that_both_sources_tell(self):
         self.x("DELETE FROM core.lineup_players WHERE player_id = %s", self.stays)
         self.x("DELETE FROM core.player_match_stats WHERE player_id = %s", self.stays)

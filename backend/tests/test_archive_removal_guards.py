@@ -131,6 +131,21 @@ class GuardTest(unittest.TestCase):
                     with self.db.transaction():
                         self.x(statement, (self.copy,))
 
+    def test_an_unreviewed_round_slot_holds_the_edition_and_cannot_reappear_after_removal(self):
+        writer = self.other("vega_calc")
+        insert = """INSERT INTO ops.player_round_displacements
+                    VALUES ('round_teams', %s, 'R1', 17, 18, 2)"""
+        with writer.transaction():
+            writer.execute(insert, (self.edition,))
+        self.assertEqual(self.plan()["editions_removed"], [])
+        collector = self.other()
+        with collector.transaction():
+            collector.execute("DELETE FROM ops.player_round_displacements WHERE competition_season_id = %s",
+                              (self.edition,))
+        self.assertEqual(self.apply(self.plan()), "applied")
+        with self.assertRaises(psycopg.errors.ForeignKeyViolation), writer.transaction():
+            writer.execute(insert, (self.edition,))
+
     def test_24c_an_edition_with_a_dependent_stays(self):
         self.x("INSERT INTO ops.resource_versions(resource_kind, resource_id) VALUES ('competition_season', %s)", (self.edition,))
         plan = self.plan()

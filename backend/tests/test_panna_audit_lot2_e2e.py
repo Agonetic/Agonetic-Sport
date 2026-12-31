@@ -243,6 +243,7 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                  core.teams, core.players, core.provider_ids, core.entity_names,
                  ops.family_provenance, ops.dirty_scopes, ops.resource_versions,
                  ops.panna_sync_state, ops.identity_review, ops.reep_links, ops.provider_links,
+                 ops.player_round_displacements,
                  agg.player_match_grades, agg.player_grade_exclusions, agg.player_grade_editions,
                  agg.player_season_stats, agg.player_power, agg.power_runs
                RESTART IDENTITY CASCADE"""
@@ -693,9 +694,8 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                 return None, None, "miss"
 
         def run(**kwargs):
-            return ownership.merge_reep_zero_fact_stubs(
-                self.db, reep_index=Index(), calc_conn=None if deferred else self.calc_db, **kwargs,
-            )
+            kwargs.setdefault("calc_conn", None if deferred else self.calc_db)
+            return ownership.merge_reep_zero_fact_stubs(self.db, reep_index=Index(), **kwargs)
         return run, source, target, mid, team
 
     def test_cached_action_owner_is_safe_when_a_stub_repair_interleaves(self):
@@ -1119,6 +1119,285 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
             scoped_only=dob, player_scopes={(ed, src, team), (ed, dst, team)},
         )
         return mid, src, dst
+
+    def _round_slots(self, mid, occupants, *, race=False):
+        x = self.calc_db.execute
+        ed = x("""INSERT INTO agg.league_rounds(competition_season_id,round_key,season_id,label,window_start,window_end,
+                      matches,played,excused,last_match_at,status,closed_at)
+                  SELECT competition_season_id,'r1',2025,'Round 1',now(),now(),1,1,0,now(),'closed',now()
+                  FROM core.matches WHERE id=%s RETURNING competition_season_id""", (mid,)).fetchone()[0]
+        for slot, pid in enumerate(occupants, 1):
+            x("""INSERT INTO agg.round_teams(competition_season_id,round_key,slot,line,slot_role,formation,
+                       player_id,match_id,season_id,role,minutes,z)
+                 VALUES (%s,'r1',%s,2,'midfielder','4-3-3',%s,%s,2025,'midfielder',90,%s)""",
+              (ed, slot, pid, mid, slot))
+            if race:
+                x("""INSERT INTO agg.round_season_race(competition_season_id,round_key,rank,player_id,z,matches,minutes)
+                     VALUES (%s,'r1',%s,%s,%s,1,90)""", (ed, slot, pid, slot))
+        return ed
+
+    def _round_displacements(self):
+        return self.db.execute("""SELECT context,candidate_entity_ids FROM ops.identity_review
+                              WHERE reason='FROZEN_ROUND_SIBLING_COLLISION' ORDER BY context""").fetchall()
+
+    def test_round_collision_records_each_displaced_ordinal(self):
+        from vega.panna import ownership
+
+        mid, ids = self._overfull_side(duplicates=True)
+        dst, src = ids[0], ids[11]
+        ed = self._round_slots(mid, [dst, src, src], race=True)
+        self.db.execute("SET ROLE vega_collect")
+        self.assertEqual(ownership.repair_pitchapi_lineup_duplicates(self.db, calc_conn=self.calc_db)["pairs_merged"], 2)
+        expected = [(f"table=agg.{table};edition={ed};round=r1;dropped_ord={slot}", sorted((dst, src)))
+                    for table in ("round_season_race", "round_teams") for slot in (2, 3)]
+        self.assertEqual(self._round_displacements(), expected)
+        self.assertEqual(self.calc_db.execute("SELECT slot,player_id FROM agg.round_teams").fetchall(), [(1, dst)])
+        self.assertEqual(self.calc_db.execute("SELECT rank,player_id FROM agg.round_season_race").fetchall(), [(1, dst)])
+
+    def test_dob_split_reviews_both_frozen_conflicts_on_direct_and_batch_retry(self):
+        from vega.panna import ownership
+
+        for direct in (True, False):
+            with self.subTest(direct=direct):
+                mid, src, dst = self._split_grades(dob=True)
+                ed = self._round_slots(mid, [src, dst, src], race=True)
+                if direct:
+                    self.assertEqual(ownership.repair_false_dob_merges(self.db, calc_conn=self.calc_db)["status"], "ok")
+                else:
+                    self._replay_grades()
+                expected = [(1, src), (2, dst), (3, src)]
+                self.assertEqual(self.calc_db.execute("SELECT slot,player_id FROM agg.round_teams ORDER BY slot").fetchall(), expected)
+                self.assertEqual(self.calc_db.execute("SELECT rank,player_id FROM agg.round_season_race ORDER BY rank").fetchall(), expected)
+                rows = self.db.execute("""SELECT reason,context,candidate_entity_ids FROM ops.identity_review
+                                       WHERE reason LIKE 'FROZEN_ROUND_SPLIT%' ORDER BY reason""").fetchall()
+                scope = f"edition={ed};round=r1;match_id={mid}"
+                self.assertEqual(rows, [
+                    ("FROZEN_ROUND_SPLIT_CONFLICT", f"table=agg.round_teams;{scope};slot=1,3", sorted((src, dst))),
+                    ("FROZEN_ROUND_SPLIT_RACE_REVIEW", f"table=agg.round_season_race;{scope};rank=1,3", sorted((src, dst))),
+                ])
+                self.assertFalse(self.db.execute("SELECT 1 FROM ops.panna_sync_state WHERE release_tag=%s",
+                                                 (ownership._AGG_PENDING_TAG,)).fetchone())
+
+    def test_missing_index_still_serializes_replay_with_the_importer(self):
+        from vega.panna import ownership
+
+        begin, src, dst, mid, _ = self._stub_repair(deferred=True)
+        self._grade(mid, src, 2.5)
+        self.db.execute("SET ROLE vega_collect")
+        self.assertEqual(begin()["merged"], 1)
+
+        def replay(**kwargs):
+            return ownership.merge_reep_zero_fact_stubs(self.db, reep_index=None, calc_conn=self.calc_db, **kwargs)["status"]
+
+        with psycopg.connect(DSN, autocommit=True) as importer:
+            importer.execute("SET ROLE vega_collect")
+            self.assertTrue(importer.execute("SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0])
+            self.assertEqual(replay(dry_run=True), "ok")
+            self.assertEqual(replay(), "locked")
+            self.assertEqual(self._grades(mid), [(src, 2.5, 2.5)])
+            self.assertTrue(self.db.execute("SELECT 1 FROM ops.panna_sync_state WHERE release_tag=%s",
+                                            (ownership._AGG_PENDING_TAG,)).fetchone())
+            self.assertTrue(importer.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0])
+        self.assertEqual(replay(), "ok")
+        self.assertEqual(self._grades(mid), [(dst, 2.5, 2.5)])
+
+    def test_round_displacements_are_identical_for_direct_merge_and_recovery(self):
+        from vega.panna import ownership
+
+        for deferred in (False, True):
+            with self.subTest(deferred=deferred):
+                mid, ids = self._overfull_side(duplicates=True)
+                root, dup, other = ids[0], ids[11], ids[2]
+                ed = self._round_slots(mid, [root, dup, other], race=True)
+                self.db.execute("SET ROLE vega_collect")
+                result = ownership.repair_pitchapi_lineup_duplicates(self.db, calc_conn=None if deferred else self.calc_db)
+                self.assertEqual(result["pairs_merged"], 2, result)
+                if deferred:
+                    self._replay_grades()
+                expected = [(f"table=agg.{table};edition={ed};round=r1;dropped_ord=2", sorted((root, dup)))
+                            for table in ("round_season_race", "round_teams")]
+                self.assertEqual(self._round_displacements(), expected)
+                read = """SELECT provider_key,xmin::text,updated_at FROM ops.identity_review
+                          WHERE reason='FROZEN_ROUND_SIBLING_COLLISION' ORDER BY provider_key"""
+                before = self.db.execute(read).fetchall()
+                self._replay_grades()
+                self.assertEqual(self.db.execute(read).fetchall(), before)
+                for query in ("SELECT slot,player_id FROM agg.round_teams ORDER BY slot",
+                              "SELECT rank,player_id FROM agg.round_season_race ORDER BY rank"):
+                    self.assertEqual(self.calc_db.execute(query).fetchall(), [(1, root), (3, other)])
+
+    def test_surviving_slots_after_a_split_are_never_reported_as_lost(self):
+        mid, root, dst = self._split_grades()
+        self.db.execute("RESET ROLE")
+        dup = self._mk_player("Former Duplicate")
+        self.db.execute("UPDATE core.players SET merged_into=%s WHERE id=%s", (root, dup))
+        self._round_slots(mid, [root, dup])
+        self.db.execute("SET ROLE vega_collect")
+        self._replay_grades()
+        self.assertEqual(self.calc_db.execute("SELECT slot,player_id FROM agg.round_teams ORDER BY slot").fetchall(),
+                         [(1, dst), (2, root)])
+        self.assertEqual(self._round_displacements(), [])
+
+    def test_a_late_displacement_survives_an_interrupted_repair(self):
+        from vega.panna import ownership
+
+        mid, ids = self._overfull_side(duplicates=True)
+        self.db.execute("SET ROLE vega_collect")
+        result = ownership.repair_pitchapi_lineup_duplicates(self.db)
+        self.assertEqual(result["pairs_merged"], 2, result)
+        run = ownership._run_agg_tx_with_retry
+        inserted = []
+
+        def interrupt_after_delete(agg, fn, *, label, **kwargs):
+            if not inserted and "round_teams" in label:
+                inserted.append(self._round_slots(mid, [ids[0], ids[11]]))
+                self.assertTrue(run(agg, fn, label=label, **kwargs)[0])
+                raise InterruptedError("calculator committed")
+            return run(agg, fn, label=label, **kwargs)
+
+        with patch.object(ownership, "_run_agg_tx_with_retry", interrupt_after_delete):
+            with self.assertRaises(InterruptedError):
+                self._replay_grades()
+        counts = "SELECT count(*) FROM ops.player_round_displacements"
+        self.assertEqual(self.db.execute(counts).fetchone(), (1,))
+        self.assertEqual(self._round_displacements(), [])
+        self._replay_grades()
+        self.assertEqual(self.db.execute(counts).fetchone(), (0,))
+        self.assertEqual(self._round_displacements(),
+                         [(f"table=agg.round_teams;edition={inserted[0]};round=r1;dropped_ord=2", sorted((ids[0], ids[11])))])
+
+    def test_only_a_dated_projection_does_not_reopen_the_finished_match(self):
+        self._reset()
+        _, _, home, _, mid = self._seed_comp_teams_match()
+        dup, root = self._mk_player("Duplicate"), self._mk_player("Current")
+        self.db.execute("UPDATE core.players SET merged_into=%s WHERE id=%s", (root, dup))
+        self.calc_db.execute("""INSERT INTO agg.dated_player_facts(season_id,match_id,player_id,team_id,has_stats)
+                                VALUES(2025,%s,%s,%s,true)""", (mid, dup, home))
+        self.db.execute("SET ROLE vega_collect")
+        read = "SELECT revision,updated_at FROM core.matches WHERE id=%s"
+        expected = self.db.execute(read, (mid,)).fetchone()
+        for _ in range(2):
+            self._replay_grades()
+            self.assertEqual(self.db.execute(read, (mid,)).fetchone(), expected)
+
+    def test_a_changed_redirect_keeps_the_pending_repair_and_original_grade(self):
+        from vega.panna import ownership
+
+        mid, ids = self._overfull_side(duplicates=True)
+        self._grade(mid, ids[11], 1.5)
+        self.db.execute("SET ROLE vega_collect")
+        self.assertEqual(ownership.repair_pitchapi_lineup_duplicates(self.db)["pairs_merged"], 2)
+        self.db.execute("UPDATE core.players SET merged_into=NULL WHERE id=%s", (ids[11],))
+        self.assertEqual(ownership.repair_pitchapi_lineup_duplicates(self.db, calc_conn=self.calc_db)["status"], "incomplete")
+        self.assertEqual(self._grades(mid), [(ids[11], 1.5, 1.5)])
+        self.assertEqual(self.db.execute("""SELECT count(*) FROM ops.panna_sync_state WHERE status='pending'
+                                           AND starts_with(asset_name,'pa_dup_merge:')""").fetchone(), (2,))
+
+    def test_frozen_round_projection_records_only_committed_slots_without_spilling(self):
+        from psycopg import sql
+        from vega.panna import ownership
+
+        mid, ids = self._overfull_side(duplicates=True)
+        root, dup, other = ids[0], ids[11], ids[2]
+        self._round_slots(mid, [root, dup, other])
+        self.db.execute("SET ROLE vega_collect")
+        permissions = """SELECT has_table_privilege('ops.player_round_displacements', 'INSERT'),
+                                has_table_privilege('ops.player_round_displacements', 'DELETE')"""
+        self.assertEqual(self.db.execute(permissions).fetchone(), (False, True))
+        self.assertEqual(self.calc_db.execute(permissions).fetchone(), (True, False))
+        x = self.calc_db.execute
+        plans = []
+
+        class Inspect:
+            def execute(_, stmt, params=None):
+                if "WITH all_proj" in stmt.as_string():
+                    plan = x(sql.SQL("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ") + stmt, params)
+                    plans.append(plan.fetchone()[0][0]["Plan"])
+                    return plan
+                return x(stmt, params)
+
+        before = x("SELECT slot,xmin::text FROM agg.round_teams ORDER BY slot").fetchall()
+        with self.calc_db.transaction(force_rollback=True):
+            x("CREATE TEMP TABLE _agg_merge_map(dup_pid integer, canon_pid integer) ON COMMIT DROP")
+            x("INSERT INTO _agg_merge_map VALUES (%s,%s)", (dup, root))
+            x("CREATE TEMP TABLE wanted ON COMMIT DROP AS SELECT * FROM agg.round_teams WHERE slot<>2")
+            ownership._project_player_rounds(Inspect(), [dup, root], "round_teams", sql.Identifier("slot"),
+                                             ownership._pk_order_sql(["competition_season_id", "round_key", "slot"], "t"))
+            self.assertEqual(x("""(TABLE wanted EXCEPT ALL TABLE agg.round_teams)
+                                  UNION ALL (TABLE agg.round_teams EXCEPT ALL TABLE wanted)""").fetchall(), [])
+        self.assertTrue(plans)
+        while plans:
+            node = plans.pop()
+            plans.extend(node.get("Plans", []))
+            self.assertEqual(node["Temp Written Blocks"], 0)
+            if node.get("Relation Name", "").startswith("round_teams"):
+                self.assertEqual(node["Relation Name"], "round_teams")
+                self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 6)
+        self.assertEqual(before, x("SELECT slot,xmin::text FROM agg.round_teams ORDER BY slot").fetchall())
+        self.assertEqual(self.db.execute("SELECT count(*) FROM ops.player_round_displacements").fetchone(), (0,))
+
+    def test_idle_repairs_replay_their_own_calculator_work_only(self):
+        from functools import partial
+        from vega.panna import ownership
+
+        for kind in ("reep_stub", "pa_dup_merge", "phantom_pms", "dob_unmerge"):
+            with self.subTest(kind=kind):
+                if kind == "reep_stub":
+                    first, src, dst, mid, team = self._stub_repair(deferred=True)
+                    self._grade(mid, src, 2.5)
+                    self._round_slots(mid, [dst, src])
+                    self.db.execute("SET ROLE vega_collect")
+                    self.assertEqual(first()["merged"], 1)
+                    retry = first
+                elif kind == "pa_dup_merge":
+                    mid, ids = self._overfull_side(duplicates=True)
+                    src, dst = ids[11], ids[0]
+                    self._grade(mid, src, 2.5)
+                    self._grade(mid, dst, 1.5, day=2)
+                    self.db.execute("SET ROLE vega_collect")
+                    self.assertEqual(ownership.repair_pitchapi_lineup_duplicates(self.db)["pairs_merged"], 2)
+                    retry = partial(ownership.repair_pitchapi_lineup_duplicates, self.db)
+                elif kind == "dob_unmerge":
+                    mid, src, dst = self._split_grades(dob=True)
+                    self._round_slots(mid, [src])
+                    retry = partial(ownership.repair_false_dob_merges, self.db)
+                else:
+                    self._reset()
+                    _, ed, team, _, mid = self._seed_comp_teams_match()
+                    src = self._mk_player("Unused Substitute")
+                    self._grade(mid, src, 2.5)
+                    self.db.execute("SET ROLE vega_collect")
+                    ownership._record_agg_pending_tx(self.db, f"phantom_pms:2025:{mid}:test", scoped_only=True,
+                                                     pids={src}, eds={ed}, changed_pm={(2025, mid, src)},
+                                                     player_scopes={(ed, src, team)})
+                    retry = partial(ownership.purge_phantom_pms, self.db)
+
+                ownership._record_agg_pending_tx(self.db, "unrelated:test")
+                pending = "SELECT asset_name FROM ops.panna_sync_state WHERE status='pending' AND release_tag=%s"
+                def read():
+                    return self.db.execute(pending, (ownership._AGG_PENDING_TAG,)).fetchall()
+
+                self.assertGreater(len(read()), 1)
+                before = self._grades(mid)
+                self.assertEqual(retry()["status"], "incomplete")
+                self.assertEqual(retry(calc_conn=self.calc_db, dry_run=True)["status"], "ok")
+                self.assertEqual(self._grades(mid), before)
+                self.assertGreater(len(read()), 1)
+                for _ in range(2):
+                    self.assertEqual(retry(calc_conn=self.calc_db)["status"], "ok")
+                    self.assertEqual(read(), [("unrelated:test",)])
+                    if kind == "reep_stub":
+                        self.assertEqual(self._grades(mid), [(dst, 2.5, 2.5)])
+                        self.assertEqual(len(self._round_displacements()), 1)
+                    elif kind == "pa_dup_merge":
+                        self.assertEqual(self._grades(mid), [(dst, 2.5, 1.5)])
+                    elif kind == "dob_unmerge":
+                        self.assertEqual(self._grades(mid), [])
+                        self.assertEqual(self.calc_db.execute("SELECT player_id FROM agg.round_teams").fetchall(), [(dst,)])
+                    else:
+                        self.assertEqual(self._grades(mid), [])
+                        self.assertEqual(self.db.execute("""SELECT competition_season_id,player_id,team_id
+                                 FROM ops.dirty_scopes WHERE scope_kind='player_season'""").fetchall(), [(ed, src, team)])
 
     def test_interrupted_birth_date_correction_invalidates_the_old_grade(self):
         for published in (False, True):

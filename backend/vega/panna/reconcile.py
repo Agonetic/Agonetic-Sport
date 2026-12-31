@@ -6646,7 +6646,7 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
         t_s = time.monotonic()
         from .ownership import (
             _merge_player_grades_tx, _pending_grade_holds, _pk_order_sql,
-            _project_player_rounds, _run_agg_tx_with_retry,
+            _project_player_rounds, _publish_round_displacements, _run_agg_tx_with_retry,
         )
 
         def clean_statistics():
@@ -6680,10 +6680,10 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                     )
                     deleted += len(discarded)
                     for table, field in (("round_teams", "slot"), ("round_season_race", "rank")):
-                        deleted += len(_project_player_rounds(
-                            agg_target, players, sql.Identifier(table), sql.Identifier(field),
+                        deleted += _project_player_rounds(
+                            agg_target, players, table, sql.Identifier(field),
                             _pk_order_sql(["competition_season_id", "round_key", field], "t"),
-                        ))
+                        )
                 for schema, tbl, col in agg_fks:
                     if tbl in {"player_match_grades", "round_teams", "round_season_race"}:
                         continue
@@ -6759,6 +6759,7 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
             if not ok:
                 raise RuntimeError("player statistics cleanup could not commit after retries")
             summary["agg_rows_deleted"] += deleted
+            _publish_round_displacements(conn)
             if confirmed:
                 conn.execute(
                     """DELETE FROM ops.panna_sync_state WHERE release_tag=%s AND asset_name=ANY(%s) AND status='pending'""",

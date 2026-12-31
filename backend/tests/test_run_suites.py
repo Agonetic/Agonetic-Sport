@@ -61,6 +61,16 @@ def alive(pid):
 
 
 class RunSuitesTest(unittest.TestCase):
+    def test_the_first_api_part_also_runs_the_assistant_with_both_databases(self):
+        import run_suites
+        for target in ("api", "api-1", "api-2", str(ROOT / "backend/assistant/test/tools-contract.test.mjs")):
+            with self.subTest(target=target):
+                databases, commands = run_suites.plan(target)
+                if target.startswith("api"):
+                    self.assertEqual(sum(cmd[-1] == "backend/assistant" for cmd, _ in commands), int(target != "api-2"))
+                if target != "api-2":
+                    self.assertTrue({"VEGA_V2_ACCOUNT_TEST_DSN", "VEGA_V2_API_NODE_TEST_DSN"} <= set(databases))
+
     def setUp(self):
         work = tempfile.TemporaryDirectory(prefix="vega-run-suites-")
         self.addCleanup(work.cleanup)

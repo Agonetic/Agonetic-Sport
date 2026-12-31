@@ -87,7 +87,10 @@ export function paywallProblem(env = process.env) {
     : "";
 }
 
-/** What next.config.mjs puts in the bundle: flags, never a value. */
+/**
+ * What next.config.mjs puts in the bundle: flags, never a value but one. On a preview (the private beta), /mcp stands behind
+ * Vercel's sign-in, which an application cannot pass: « Mon compte » gives the server's own address there.
+ */
 export function buildFlags(env = process.env) {
   const { auth, sync, assistant, mcp } = accountFeatures(env);
   return {
@@ -96,6 +99,8 @@ export function buildFlags(env = process.env) {
     NEXT_PUBLIC_VEGA_ACCOUNT_SYNC: sync ? "1" : "",
     NEXT_PUBLIC_VEGA_ASSISTANT: assistant ? "1" : "",
     NEXT_PUBLIC_VEGA_MCP: mcp ? "1" : "",
+    NEXT_PUBLIC_VEGA_MCP_ADDRESS:
+      mcp && env.VERCEL_ENV === "preview" ? `${mcpOrigin(env)}/mcp` : "",
   };
 }
 

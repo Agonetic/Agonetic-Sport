@@ -28,7 +28,7 @@ const FRONT = "https://abcdefgh.lambda-url.us-east-2.on.aws";
 const ASSISTANT = "https://ijkl.lambda-url.us-east-2.on.aws";
 const MCP = "https://mnop.lambda-url.us-east-2.on.aws";
 const NONE = { assistant: false, mcp: false };
-const NO_FLAG = { NEXT_PUBLIC_VEGA_ASSISTANT: "", NEXT_PUBLIC_VEGA_MCP: "" };
+const NO_FLAG = { NEXT_PUBLIC_VEGA_ASSISTANT: "", NEXT_PUBLIC_VEGA_MCP: "", NEXT_PUBLIC_VEGA_MCP_ADDRESS: "" };
 const env = (values) => ({ NODE_ENV: "production", ...values });
 
 test("W1 without valid Neon settings, accounts are off", () => {
@@ -148,6 +148,10 @@ test("W4 the assistant and the MCP server each need the accounts and their own o
   assert.equal(flags.NEXT_PUBLIC_VEGA_ASSISTANT, "1");
   assert.equal(flags.NEXT_PUBLIC_VEGA_MCP, "1");
   assert.ok(!JSON.stringify(flags).includes("lambda-url"));
+  // The private beta alone: its /mcp is behind Vercel's sign-in, so « Mon compte » names the server itself.
+  const at = (VERCEL_ENV, values) => buildFlags(env({ ...accounts, ...values, VERCEL_ENV })).NEXT_PUBLIC_VEGA_MCP_ADDRESS;
+  assert.equal(at("preview", { VEGA_MCP_ORIGIN: MCP }), `${MCP}/mcp`);
+  assert.deepEqual([at("production", { VEGA_MCP_ORIGIN: MCP }), at("preview", {})], ["", ""]);
   assert.ok(MCP_PATHS.includes("/mcp"));
 });
 

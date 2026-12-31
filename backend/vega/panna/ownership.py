@@ -4629,6 +4629,127 @@ def _run_agg_tx_with_retry(agg_target, fn, *, label: str, max_attempts: int | No
     return False, None
 
 
+def _split_grade_review(agg, move, timestamp):
+    sid, mid, src, dst = move
+    grades = agg.execute(
+        f"""SELECT player_id, first_z, {timestamp} FROM agg.player_match_grades
+            WHERE season_id = %s AND match_id = %s AND player_id = ANY(%s)
+            ORDER BY {timestamp}, player_id""",
+        (sid, mid, [src, dst]),
+    ).fetchall()
+    if len(grades) == 2 and grades[0][1] != grades[1][1]:
+        detail = ",".join(f"{pid}:{z}@{ts}" for pid, z, ts in grades)
+        return (
+            f"grade_first_z_split_conflict:{sid}:{mid}:{src}:{dst}",
+            f"player:{dst}", sorted((src, dst)), "CONFLICTING_FIRST_Z_GRADE",
+            f"season={sid};match_id={mid};grades={detail}",
+        )
+
+
+def _pending_grade_holds(conn) -> dict[int, set[tuple[int, int]]]:
+    """The review protects the source grade even if the recipient has since moved."""
+    holds = defaultdict(set)
+    for (key,) in conn.execute(
+        """SELECT provider_key FROM ops.identity_review
+           WHERE entity_type = 'player' AND reason = 'CONFLICTING_FIRST_Z_GRADE'
+             AND status = 'pending' AND provider_key LIKE 'grade_first_z_split_conflict:%'"""
+    ):
+        try:
+            sid, mid, src, _dst = map(int, key.split(":")[1:])
+        except ValueError:
+            continue
+        holds[src].add((sid, mid))
+    return holds
+
+
+def _grade_hold_arrays(holds, pids):
+    rows = [(sid, mid, pid) for pid in pids for sid, mid in holds.get(pid, ())]
+    return ([r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows])
+
+
+def _merge_player_grades_tx(agg, dups, roots, holds, policies, columns, pk_order):
+    """Keep the original merge policy on retry, locking all siblings in primary key order."""
+    players = sorted(set(dups) | {roots[d] for d in dups})
+    agg.execute(
+        sql.SQL("SELECT 1 FROM agg.player_match_grades g WHERE g.player_id = ANY(%s) ORDER BY {} FOR UPDATE").format(pk_order),
+        (players,),
+    )
+    agg.execute(
+        """CREATE TEMP TABLE _agg_merge_map(
+                dup_pid integer PRIMARY KEY, canon_pid integer NOT NULL, policy text
+           ) ON COMMIT DROP"""
+    )
+    agg.execute(
+        "INSERT INTO _agg_merge_map SELECT * FROM unnest(%s::integer[], %s::integer[], %s::text[])",
+        (dups, [roots[d] for d in dups], [policies.get(d) for d in dups]),
+    )
+    guard = canon_guard = ""
+    held = _grade_hold_arrays(holds, players)
+    if held[0]:
+        agg.execute(
+            """CREATE TEMP TABLE _agg_grade_holds ON COMMIT DROP AS
+               SELECT * FROM unnest(%s::smallint[], %s::integer[], %s::integer[]) h(season_id, match_id, player_id)""",
+            held,
+        )
+        guard = "AND (g.season_id, g.match_id, g.player_id) NOT IN (SELECT * FROM _agg_grade_holds)"
+        canon_guard = "AND (c.season_id, c.match_id, c.player_id) NOT IN (SELECT * FROM _agg_grade_holds)"
+
+    dated = "graded_at" in columns
+    order = "g.season_id, g.match_id, m.canon_pid, " + ("g.graded_at, " if dated else "") + "g.changed_at, g.player_id"
+    if "first_z" in columns:
+        # Both repairs keep the earliest publication date. Only PitchAPI replaces a published first_z.
+        earlier = "OR (m.policy IS NOT NULL AND g.graded_at < c.graded_at)" if dated else ""
+        select_date = ", g.graded_at" if dated else ""
+        set_date = ", graded_at = least(c.graded_at, coal.graded_at)" if dated else ""
+        agg.execute(
+            f"""WITH coal AS (
+                  SELECT DISTINCT ON (g.season_id, g.match_id, m.canon_pid)
+                         g.season_id, g.match_id, m.canon_pid,
+                         CASE WHEN m.policy = 'reep_stub' THEN coalesce(c.first_z, g.first_z)
+                              ELSE g.first_z END AS first_z{select_date}
+                  FROM agg.player_match_grades g
+                  JOIN _agg_merge_map m ON m.dup_pid = g.player_id
+                  JOIN agg.player_match_grades c ON c.season_id = g.season_id AND c.match_id = g.match_id
+                                               AND c.player_id = m.canon_pid
+                  WHERE g.first_z IS NOT NULL AND (c.first_z IS NULL {earlier}) {guard} {canon_guard}
+                  ORDER BY {order}
+                )
+                UPDATE agg.player_match_grades c SET first_z = coal.first_z{set_date}
+                FROM coal WHERE c.season_id = coal.season_id AND c.match_id = coal.match_id
+                            AND c.player_id = coal.canon_pid"""
+        )
+    # A REEP stub has no stats of its own. OFFSET 0 keeps other lookups on the grade's season.
+    moved = agg.execute(
+        f"""WITH cand AS (
+              SELECT DISTINCT ON (g.season_id, g.match_id, m.canon_pid)
+                     g.season_id, g.match_id, g.player_id AS dup_pid, m.canon_pid
+              FROM agg.player_match_grades g
+              JOIN _agg_merge_map m ON m.dup_pid = g.player_id
+              WHERE (m.policy = 'reep_stub' OR EXISTS (
+                SELECT 1 FROM core.player_match_stats pms
+                WHERE pms.season_id = g.season_id AND pms.match_id = g.match_id AND pms.player_id = m.canon_pid
+                OFFSET 0
+              ))
+              AND NOT EXISTS (
+                SELECT 1 FROM agg.player_match_grades c
+                WHERE c.season_id = g.season_id AND c.match_id = g.match_id AND c.player_id = m.canon_pid
+              )
+              {guard}
+              ORDER BY {order}
+            )
+            UPDATE agg.player_match_grades g SET player_id = cand.canon_pid
+            FROM cand
+            WHERE g.season_id = cand.season_id AND g.match_id = cand.match_id AND g.player_id = cand.dup_pid
+            RETURNING g.season_id, g.match_id"""
+    ).fetchall()
+    deleted = agg.execute(
+        f"""DELETE FROM agg.player_match_grades g WHERE g.player_id = ANY(%s) {guard}
+            RETURNING g.season_id, g.match_id""",
+        (dups,),
+    ).fetchall()
+    return moved, deleted
+
+
 def _sweep_residual_unindexed_refs(
     conn,
     merged_pairs: list[tuple[int, int]],
@@ -8701,9 +8822,16 @@ def _repair_player_ownership_impl(
                     ).fetchall()
                 }
 
+            grade_moves = fact_migrated_pm.copy()
+            pass2_removals = fact_changed_pm.copy()
+            grade_policies: dict[int, str] = {}
             for asset_name, data, is_scoped_asset in parsed_pending:
                 if data is None:
                     continue
+                if asset_name.startswith(("pa_dup_merge:", "reep_stub:")):
+                    policy, dup = asset_name.split(":", 2)[:2]
+                    if dup.isdecimal():
+                        grade_policies[int(dup)] = policy
                 if data.get("purged_witness_dobs"):
                     witness_dob_assets.add(asset_name)
                 j_pids = [int(p) for p in (data.get("pids") or ())]
@@ -8920,10 +9048,17 @@ def _repair_player_ownership_impl(
                         fact_touched_shot_sid_mids.add((int(pair[0]), int(pair[1])))
                 for trip in data.get("changed_pm") or ():
                     if isinstance(trip, (list, tuple)) and len(trip) == 3:
-                        fact_changed_pm.add((int(trip[0]), int(trip[1]), int(trip[2])))
+                        appearance = (int(trip[0]), int(trip[1]), int(trip[2]))
+                        fact_changed_pm.add(appearance)
+                        if asset_name.startswith("p2:"):
+                            pass2_removals.add(appearance)
                 for quad in data.get("migrated_pm") or ():
                     if isinstance(quad, (list, tuple)) and len(quad) == 4:
-                        fact_migrated_pm.add((int(quad[0]), int(quad[1]), int(quad[2]), int(quad[3])))
+                        move = (int(quad[0]), int(quad[1]), int(quad[2]), int(quad[3]))
+                        fact_migrated_pm.add(move)
+                        # DOB repairs move frozen round slots but invalidate the old grade.
+                        if not asset_name.startswith("dob_unmerge:"):
+                            grade_moves.add(move)
                 raw_ps = data.get("pid_seasons")
                 row_ps: list[tuple[int, int]] = []
                 if raw_ps:
@@ -9099,29 +9234,12 @@ def _repair_player_ownership_impl(
                                         f"table=agg.round_season_race;edition={cs_id};round={rkey};match_id={m_mid};rank={rank_v}",
                                     ))
 
-                    # 3. Preflight agg.player_match_grades differing first_z collisions STRICTLY for Pass 1
-                    #    migrated_pm cross-identity splits (c_pid -> h_pid)! Confirmed same-player merges
-                    #    follow PN-69 (survivor's published first_z wins, redundant duplicate loser row deleted).
-                    if "player_match_grades" in agg_table_cols and "first_z" in agg_table_cols["player_match_grades"]:
-                        g_cols = agg_table_cols["player_match_grades"]
-                        g_ts_sql = "graded_at" if "graded_at" in g_cols else "changed_at"
-                        if fact_migrated_pm:
-                            for m_sid, m_mid, m_from, m_to in sorted(fact_migrated_pm):
-                                sp_grades = agg_target.execute(
-                                    f"""SELECT player_id, first_z, {g_ts_sql}
-                                        FROM agg.player_match_grades
-                                        WHERE season_id = %s AND match_id = %s AND player_id = ANY(%s)""",
-                                    (m_sid, m_mid, [m_from, m_to]),
-                                ).fetchall()
-                                if len(sp_grades) > 1 and len({r[1] for r in sp_grades}) > 1:
-                                    detail = ",".join(f"{r[0]}:{r[1]}@{r[2]}" for r in sorted(sp_grades, key=lambda x: (str(x[2]), x[0])))
-                                    preflight_reviews.append((
-                                        f"grade_first_z_split_conflict:{m_sid}:{m_mid}:{m_from}:{m_to}",
-                                        f"player:{m_to}",
-                                        sorted({m_from, m_to}),
-                                        "CONFLICTING_FIRST_Z_GRADE",
-                                        f"season={m_sid};match_id={m_mid};grades={detail}",
-                                    ))
+                    if grade_moves and "first_z" in agg_table_cols.get("player_match_grades", ()):
+                        g_ts_sql = "graded_at" if "graded_at" in agg_table_cols["player_match_grades"] else "changed_at"
+                        for move in sorted(grade_moves):
+                            review = _split_grade_review(agg_target, move, g_ts_sql)
+                            if review:
+                                preflight_reviews.append(review)
 
                 preflight_review_keys = {rk for rk, _rn, _rc, _rr, _rx in preflight_reviews}
                 if preflight_reviews:
@@ -9135,28 +9253,7 @@ def _repair_player_ownership_impl(
                 # calculator replaces a whole match and publishes readiness
                 # together. A delayed cleanup must never punch holes in it.
                 special_agg_tbls = {"dated_player_facts", "round_teams", "round_season_race", "player_match_grades", "player_grade_exclusions"}
-                # PN-69 P1 + R14-P2-2: Collect ALL cross-identity split first_z guards from BOTH this run's
-                # `fact_migrated_pm` AND durable pending `grade_first_z_split_conflict:*` reviews BEFORE
-                # pre-purge discovery so BOTH pre-purge discovery AND Step 2b skip protected retained first_z rows!
-                split_guard_by_from: dict[int, set[tuple[int, int, int]]] = defaultdict(set)
-                for m_sid, m_mid, m_from, m_to in fact_migrated_pm:
-                    split_guard_by_from[int(m_from)].add((int(m_sid), int(m_mid), int(m_to)))
-                if merged_pids_all:
-                    for (rk_sg,) in conn.execute(
-                        """SELECT provider_key
-                           FROM ops.identity_review
-                           WHERE entity_type = 'player'
-                             AND reason = 'CONFLICTING_FIRST_Z_GRADE'
-                             AND status = 'pending'
-                             AND provider_key LIKE 'grade_first_z_split_conflict:%'"""
-                    ).fetchall():
-                        parts_sg = str(rk_sg).split(":")
-                        if len(parts_sg) == 5:
-                            try:
-                                sg_sid, sg_mid, sg_from, sg_to = int(parts_sg[1]), int(parts_sg[2]), int(parts_sg[3]), int(parts_sg[4])
-                                split_guard_by_from[sg_from].add((sg_sid, sg_mid, sg_to))
-                            except ValueError:
-                                pass
+                grade_holds = _pending_grade_holds(conn) if merged_pids_all or grade_moves or fact_changed_pm else {}
 
                 # R12-P1-1 + R12-P2-1 + R12-P2-2 + R13-P1-1 + R13-P2-1 + R14-P1-1 + R14-P1-2 + R14-P2-1 + R14-P2-2:
                 # 1) Compute uncovered_full_ps strictly from editionless_full_pid_seasons (never subtracting
@@ -9224,50 +9321,14 @@ def _repair_player_ownership_impl(
                         if merged_pids_all:
                             for dup_chunk_d in _chunked(merged_pids_all, p6_chunk_sz):
                                 if tbl_d == "player_match_grades" and "first_z" in tcols_d:
-                                    chunk_sg_d = sorted({
-                                        (sg_sid, sg_mid, int(d_p), sg_to)
-                                        for d_p in dup_chunk_d
-                                        for (sg_sid, sg_mid, sg_to) in split_guard_by_from.get(int(d_p), ())
-                                    })
-                                    if chunk_sg_d:
-                                        pmg_disc_rows = agg_target.execute(
-                                            sql.SQL(
-                                                """SELECT DISTINCT g.season_id
-                                                   FROM {s}.{t} g
-                                                   WHERE g.{c} = ANY(%s)
-                                                     AND g.season_id IS NOT NULL
-                                                     AND NOT EXISTS (
-                                                       SELECT 1
-                                                       FROM unnest(%s::smallint[], %s::integer[], %s::integer[], %s::integer[])
-                                                         AS sg(season_id, match_id, from_pid, to_pid)
-                                                       JOIN agg.player_match_grades sp
-                                                         ON sp.season_id = sg.season_id
-                                                        AND sp.match_id = sg.match_id
-                                                        AND sp.player_id = sg.to_pid
-                                                       WHERE sg.season_id = g.season_id
-                                                         AND sg.match_id = g.match_id
-                                                         AND sg.from_pid = g.{c}
-                                                         AND sp.first_z IS DISTINCT FROM g.first_z
-                                                     )"""
-                                            ).format(s=sch_id_d, t=tbl_id_d, c=col_id_d),
-                                            (
-                                                dup_chunk_d,
-                                                [q[0] for q in chunk_sg_d],
-                                                [q[1] for q in chunk_sg_d],
-                                                [q[2] for q in chunk_sg_d],
-                                                [q[3] for q in chunk_sg_d],
-                                            ),
-                                        ).fetchall()
-                                    else:
-                                        pmg_disc_rows = agg_target.execute(
-                                            sql.SQL(
-                                                """SELECT DISTINCT season_id
-                                                   FROM {s}.{t}
-                                                   WHERE {c} = ANY(%s)
-                                                     AND season_id IS NOT NULL"""
-                                            ).format(s=sch_id_d, t=tbl_id_d, c=col_id_d),
-                                            (dup_chunk_d,),
-                                        ).fetchall()
+                                    pmg_disc_rows = agg_target.execute(
+                                        """SELECT DISTINCT season_id FROM agg.player_match_grades
+                                           WHERE player_id = ANY(%s)
+                                             AND (season_id, match_id, player_id) NOT IN (
+                                               SELECT * FROM unnest(%s::smallint[], %s::integer[], %s::integer[])
+                                             )""",
+                                        (dup_chunk_d, *_grade_hold_arrays(grade_holds, dup_chunk_d)),
+                                    ).fetchall()
                                     for (sid_u,) in pmg_disc_rows:
                                         discovered_seasons.add(int(sid_u))
                                         checkpoint_refresh_seasons.add(int(sid_u))
@@ -9516,12 +9577,11 @@ def _repair_player_ownership_impl(
                     # 2. Match-level grades with immutable first_z (agg.player_match_grades & exclusions) — Astra P0-10 & R5 P0-7 + PN-69 + PN-71:
                     if "player_match_grades" in agg_table_cols:
                         g_cols = agg_table_cols["player_match_grades"]
-                        has_graded_at = "graded_at" in g_cols
                         has_first_z = "first_z" in g_cols
                         pmg_pk_cols = agg_table_pks.get("player_match_grades")
                         pmg_pk_sql = _pk_order_sql(pmg_pk_cols, "g")
                         # 2a. Explicit Pass 1 split migrations (from_pid -> to_pid) preserving first_z!
-                        if fact_migrated_pm:
+                        if grade_moves:
                             fz_guard_sp = (
                                 """AND NOT EXISTS (
                                      SELECT 1 FROM agg.player_match_grades c
@@ -9531,7 +9591,9 @@ def _repair_player_ownership_impl(
                                 if has_first_z
                                 else ""
                             )
-                            for c_idx, mig_chunk in enumerate(_chunked(sorted(fact_migrated_pm), p6_chunk_sz)):
+                            live_moves = sorted((s, m, src, dst) for s, m, src, dst in grade_moves
+                                                if (s, m) not in grade_holds.get(src, ()))
+                            for c_idx, mig_chunk in enumerate(_chunked(live_moves, p6_chunk_sz)):
                                 def _tx_pmg_mig(_chunk=mig_chunk):
                                     lock_triples = sorted({
                                         (s, m, p) for s, m, mf, mt in _chunk for p in (mf, mt)
@@ -9547,8 +9609,9 @@ def _repair_player_ownership_impl(
                                         ([x[0] for x in lock_triples], [x[1] for x in lock_triples], [x[2] for x in lock_triples]),
                                     )
                                     del_cnt = 0
+                                    late_reviews = []
                                     for m_sid, m_mid, m_from, m_to in _chunk:
-                                        agg_target.execute(
+                                        moved = agg_target.execute(
                                             """UPDATE agg.player_match_grades g
                                                SET player_id = %s
                                                WHERE g.season_id = %s AND g.match_id = %s AND g.player_id = %s
@@ -9574,133 +9637,35 @@ def _repair_player_ownership_impl(
                                             params_md,
                                         )
                                         del_cnt += r_md.rowcount or 0
-                                    return del_cnt
+                                        if has_first_z and not moved.rowcount and not r_md.rowcount:
+                                            # A calculator publication can arrive after preflight but before the PK locks.
+                                            move = (m_sid, m_mid, m_from, m_to)
+                                            review = _split_grade_review(agg_target, move, g_ts_sql)
+                                            if review:
+                                                late_reviews.append((move, review))
+                                    return del_cnt, late_reviews
 
-                                ok_tx, del_cnt = _run_agg_tx_with_retry(
+                                ok_tx, mig_result = _run_agg_tx_with_retry(
                                     agg_target, _tx_pmg_mig, label=f"player_match_grades:mig:{c_idx}",
                                 )
                                 if not ok_tx:
                                     agg_chunks_failed = True
                                 else:
+                                    del_cnt, late_reviews = mig_result
+                                    if late_reviews:
+                                        with conn.transaction():
+                                            for (sid, mid, src, _), (key, name, candidates, reason, context) in late_reviews:
+                                                record_review(conn, "player", "opta", key, name, candidates, reason, context=context)
+                                                grade_holds[src].add((sid, mid))
                                     summary["agg_rows_deleted"] += int(del_cnt or 0)
 
-                        # 2b. Merged losers (PN-69 + PN-71): survivor's published first_z wins! Chunked by canonical root,
-                        #     PK-locked before coalescing NULLs, migrating where survivor lacks a grade, and deleting duplicates.
-                        #     Strictly preserves any row protected by a cross-identity Pass 1 split CONFLICTING_FIRST_Z_GRADE!
+                        # 2b. Merge siblings together and preserve any unresolved cross-identity grade.
                         if merged_canon_chunks:
-                            order_sql = (
-                                "g.season_id, g.match_id, m.canon_pid, g.graded_at ASC, g.changed_at ASC, g.player_id ASC"
-                                if has_graded_at
-                                else "g.season_id, g.match_id, m.canon_pid, g.changed_at ASC, g.player_id ASC"
-                            )
-                            set_ga_sql = ", graded_at = least(c.graded_at, coal.graded_at)" if has_graded_at else ""
-                            sel_ga_sql = ", g.graded_at" if has_graded_at else ""
                             for c_idx, dup_chunk in enumerate(merged_canon_chunks):
-                                chunk_canons = sorted({merged_root_map[d] for d in dup_chunk})
-                                chunk_split_quads = sorted({
-                                    (sg_sid, sg_mid, int(d), sg_to)
-                                    for d in dup_chunk
-                                    for (sg_sid, sg_mid, sg_to) in split_guard_by_from.get(int(d), ())
-                                })
-                                chunk_all_pids = sorted(
-                                    set(dup_chunk) | set(chunk_canons) | {q[3] for q in chunk_split_quads}
-                                )
-
-                                def _tx_pmg_merged(_dups=dup_chunk, _all=chunk_all_pids, _sg_quads=chunk_split_quads):
-                                    agg_target.execute(
-                                        "CREATE TEMP TABLE _agg_merge_map(dup_pid integer PRIMARY KEY, canon_pid integer NOT NULL) ON COMMIT DROP"
+                                def _tx_pmg_merged(_dups=dup_chunk):
+                                    return _merge_player_grades_tx(
+                                        agg_target, _dups, merged_root_map, grade_holds, grade_policies, g_cols, pmg_pk_sql,
                                     )
-                                    agg_target.execute(
-                                        "INSERT INTO _agg_merge_map(dup_pid, canon_pid) SELECT * FROM unnest(%s::integer[], %s::integer[]) ON CONFLICT DO NOTHING",
-                                        (_dups, [merged_root_map[d] for d in _dups]),
-                                    )
-                                    agg_target.execute(
-                                        sql.SQL("SELECT 1 FROM agg.player_match_grades g WHERE g.player_id = ANY(%s) ORDER BY {ord} FOR UPDATE").format(
-                                            ord=pmg_pk_sql,
-                                        ),
-                                        (_all,),
-                                    )
-                                    has_sg = bool(has_first_z and _sg_quads)
-                                    if has_sg:
-                                        agg_target.execute(
-                                            """CREATE TEMP TABLE _agg_split_fz_guard(
-                                                 season_id smallint NOT NULL,
-                                                 match_id integer NOT NULL,
-                                                 from_pid integer NOT NULL,
-                                                 to_pid integer NOT NULL
-                                               ) ON COMMIT DROP"""
-                                        )
-                                        agg_target.execute(
-                                            """INSERT INTO _agg_split_fz_guard(season_id, match_id, from_pid, to_pid)
-                                               SELECT * FROM unnest(%s::smallint[], %s::integer[], %s::integer[], %s::integer[])""",
-                                            (
-                                                [q[0] for q in _sg_quads],
-                                                [q[1] for q in _sg_quads],
-                                                [q[2] for q in _sg_quads],
-                                                [q[3] for q in _sg_quads],
-                                            ),
-                                        )
-                                    sg_excl_sql = (
-                                        """AND NOT EXISTS (
-                                             SELECT 1 FROM _agg_split_fz_guard sg
-                                             JOIN agg.player_match_grades sp
-                                               ON sp.season_id = sg.season_id AND sp.match_id = sg.match_id
-                                              AND sp.player_id = sg.to_pid
-                                             WHERE sg.season_id = g.season_id AND sg.match_id = g.match_id
-                                               AND sg.from_pid = g.player_id
-                                               AND sp.first_z IS DISTINCT FROM g.first_z
-                                           )"""
-                                        if has_sg
-                                        else ""
-                                    )
-                                    if has_first_z:
-                                        agg_target.execute(
-                                            f"""WITH coal AS (
-                                                  SELECT DISTINCT ON (g.season_id, g.match_id, m.canon_pid)
-                                                         g.season_id, g.match_id, m.canon_pid, g.first_z{sel_ga_sql}
-                                                  FROM agg.player_match_grades g
-                                                  JOIN _agg_merge_map m ON m.dup_pid = g.player_id
-                                                  WHERE g.first_z IS NOT NULL
-                                                    {sg_excl_sql}
-                                                  ORDER BY {order_sql}
-                                                )
-                                                UPDATE agg.player_match_grades c
-                                                SET first_z = coal.first_z{set_ga_sql}
-                                                FROM coal
-                                                WHERE c.season_id = coal.season_id AND c.match_id = coal.match_id
-                                                  AND c.player_id = coal.canon_pid AND c.first_z IS NULL"""
-                                        )
-                                    mig_rows = agg_target.execute(
-                                        f"""WITH cand AS (
-                                              SELECT DISTINCT ON (g.season_id, g.match_id, m.canon_pid)
-                                                     g.season_id, g.match_id, g.player_id AS dup_pid, m.canon_pid
-                                              FROM agg.player_match_grades g
-                                              JOIN _agg_merge_map m ON m.dup_pid = g.player_id
-                                              WHERE EXISTS (
-                                                SELECT 1 FROM core.player_match_stats pms
-                                                WHERE pms.season_id = g.season_id AND pms.match_id = g.match_id AND pms.player_id = m.canon_pid
-                                              )
-                                              AND NOT EXISTS (
-                                                SELECT 1 FROM agg.player_match_grades c
-                                                WHERE c.season_id = g.season_id AND c.match_id = g.match_id AND c.player_id = m.canon_pid
-                                              )
-                                              {sg_excl_sql}
-                                              ORDER BY {order_sql}
-                                            )
-                                            UPDATE agg.player_match_grades g
-                                            SET player_id = cand.canon_pid
-                                            FROM cand
-                                            WHERE g.season_id = cand.season_id AND g.match_id = cand.match_id AND g.player_id = cand.dup_pid
-                                            RETURNING g.season_id, g.match_id"""
-                                    ).fetchall()
-                                    del_rows = agg_target.execute(
-                                        f"""DELETE FROM agg.player_match_grades g
-                                            WHERE g.player_id = ANY(%s)
-                                              {sg_excl_sql}
-                                            RETURNING g.season_id, g.match_id""",
-                                        (_dups,),
-                                    ).fetchall()
-                                    return mig_rows, del_rows
 
                                 ok_tx, pmg_res = _run_agg_tx_with_retry(
                                     agg_target, _tx_pmg_merged, label=f"player_match_grades:merged:{c_idx}",
@@ -9717,23 +9682,31 @@ def _repair_player_ownership_impl(
                                         checkpoint_refresh_seasons.add(int(r_s))
                                         fact_touched_mids.add(int(r_m))
 
-                        # 2c. Explicitly invalidated live player-match rows (ONLY when source player_match_stats was actually removed — Astra R4 P0-5!)
+                        # Pass 2 can remove Opta stats while the PitchAPI lineup still attests the appearance.
                         if fact_changed_pm:
                             pmg_sch_id, pmg_tbl_id = sql.Identifier("agg"), sql.Identifier("player_match_grades")
                             pmg_live_w = sql.SQL(
                                 """(g.season_id, g.match_id, g.player_id) IN (
-                                     SELECT * FROM unnest(%s::smallint[], %s::integer[], %s::integer[])
+                                     SELECT sid, mid, pid FROM unnest(%s::smallint[], %s::integer[], %s::integer[], %s::boolean[])
+                                       AS removed(sid, mid, pid, check_lineup)
+                                     WHERE NOT check_lineup OR NOT EXISTS (
+                                       SELECT 1 FROM core.lineup_players lp
+                                       WHERE lp.season_id = removed.sid AND lp.match_id = removed.mid AND lp.player_id = removed.pid
+                                       OFFSET 0
+                                     )
                                    )
                                    AND NOT EXISTS (
                                      SELECT 1 FROM core.player_match_stats pms
                                      WHERE pms.season_id = g.season_id AND pms.match_id = g.match_id AND pms.player_id = g.player_id
                                    )"""
                             )
-                            for c_idx, pm_chunk in enumerate(_chunked(sorted(fact_changed_pm), p6_chunk_sz)):
+                            invalidated = sorted((s, m, p) for s, m, p in fact_changed_pm if (s, m) not in grade_holds.get(p, ()))
+                            for c_idx, pm_chunk in enumerate(_chunked(invalidated, p6_chunk_sz)):
                                 def _tx_pmg_live(_chunk=pm_chunk):
                                     return _delete_agg_pk_ordered(
                                         agg_target, pmg_sch_id, pmg_tbl_id, "g", pmg_pk_cols, pmg_live_w,
-                                        ([x[0] for x in _chunk], [x[1] for x in _chunk], [x[2] for x in _chunk]),
+                                        ([x[0] for x in _chunk], [x[1] for x in _chunk], [x[2] for x in _chunk],
+                                         [x in pass2_removals for x in _chunk]),
                                     )
 
                                 ok_tx, del_cnt = _run_agg_tx_with_retry(
@@ -10968,51 +10941,21 @@ def merge_reep_zero_fact_stubs(
                     else:
                         summary["agg_rows_deleted"] += int(dc or 0)
 
-            # 2. agg.player_match_grades: coalesce NULL first_z & least(graded_at) onto survivor BEFORE deleting duplicates!
             if "player_match_grades" in agg_tables:
-                g_cols = agg_table_cols["player_match_grades"]
-                has_first_z = "first_z" in g_cols
-                has_graded_at = "graded_at" in g_cols
+                grade_holds = _pending_grade_holds(conn)
                 pmg_pko = _pk_order_sql(agg_pks.get("player_match_grades"), "g")
                 for c_idx, dup_chunk in enumerate(merged_chunks):
-                    chunk_canons = sorted({merged_map[d] for d in dup_chunk})
-                    chunk_all_pids = sorted(set(dup_chunk) | set(chunk_canons))
-
-                    def _tx_pmg(_dups=dup_chunk, _all=chunk_all_pids):
-                        agg_target.execute(
-                            sql.SQL("SELECT 1 FROM agg.player_match_grades g WHERE g.player_id = ANY(%s) ORDER BY {ord} FOR UPDATE").format(ord=pmg_pko),
-                            (_all,),
+                    def _tx_pmg(_dups=dup_chunk):
+                        return _merge_player_grades_tx(
+                            agg_target, _dups, merged_map, grade_holds, dict.fromkeys(_dups, "reep_stub"),
+                            agg_table_cols["player_match_grades"], pmg_pko,
                         )
-                        for dp in _dups:
-                            cp = merged_map[dp]
-                            if has_first_z:
-                                set_ga = ", graded_at = least(c.graded_at, d.graded_at)" if has_graded_at else ""
-                                agg_target.execute(
-                                    f"""UPDATE agg.player_match_grades c
-                                        SET first_z = coalesce(c.first_z, d.first_z){set_ga}
-                                        FROM agg.player_match_grades d
-                                        WHERE c.season_id = d.season_id AND c.match_id = d.match_id
-                                          AND c.player_id = %s AND d.player_id = %s""",
-                                    (cp, dp),
-                                )
-                            agg_target.execute(
-                                """UPDATE agg.player_match_grades g
-                                   SET player_id = %s
-                                   WHERE g.player_id = %s
-                                     AND NOT EXISTS (
-                                       SELECT 1 FROM agg.player_match_grades c
-                                       WHERE c.season_id = g.season_id AND c.match_id = g.match_id AND c.player_id = %s
-                                     )""",
-                                (cp, dp, cp),
-                            )
-                        r_d = agg_target.execute("DELETE FROM agg.player_match_grades WHERE player_id = ANY(%s)", (_dups,))
-                        return r_d.rowcount or 0
 
-                    ok_tx, dc = _run_agg_tx_with_retry(agg_target, _tx_pmg, label=f"reep_stub:pmg:{c_idx}")
+                    ok_tx, result = _run_agg_tx_with_retry(agg_target, _tx_pmg, label=f"reep_stub:pmg:{c_idx}")
                     if not ok_tx:
                         all_ok = False
                     else:
-                        summary["agg_rows_deleted"] += int(dc or 0)
+                        summary["agg_rows_deleted"] += len(result[1])
             # PN-95: Dynamically discover ALL agg.* base tables referencing core.players (FKs + naming fallback)
             # and cascade-delete parent agg.match_probable_lineups (no 10-man probable side, incl. replaces_player_id)
             # BEFORE clearing _ownership_agg_pending!
@@ -13583,67 +13526,20 @@ def repair_pitchapi_lineup_duplicates(
                 # 2. agg.player_match_grades: PK-ordered FOR UPDATE + coalesce first_z/least(graded_at) + migrate non-colliding
                 #    strictly on PK (season_id, match_id, player_id) WITHOUT run_id & requiring live core.player_match_stats!
                 if "player_match_grades" in agg_tables:
-                    g_cols = agg_table_cols["player_match_grades"]
-                    has_first_z = "first_z" in g_cols
-                    has_graded_at = "graded_at" in g_cols
+                    grade_holds = _pending_grade_holds(conn)
                     pmg_pko = _pk_order_sql(agg_pks.get("player_match_grades"), "g")
                     for c_idx, dup_chunk in enumerate(merged_chunks):
-                        chunk_canons = sorted({merged_map[d] for d in dup_chunk})
-                        chunk_all_pids = sorted(set(dup_chunk) | set(chunk_canons))
-
-                        def _tx_pa_pmg(_dups=dup_chunk, _all=chunk_all_pids):
-                            agg_target.execute(
-                                sql.SQL("SELECT 1 FROM agg.player_match_grades g WHERE g.player_id = ANY(%s) ORDER BY {ord} FOR UPDATE").format(ord=pmg_pko),
-                                (_all,),
+                        def _tx_pa_pmg(_dups=dup_chunk):
+                            return _merge_player_grades_tx(
+                                agg_target, _dups, merged_map, grade_holds, dict.fromkeys(_dups, "pa_dup_merge"),
+                                agg_table_cols["player_match_grades"], pmg_pko,
                             )
-                            for dp in _dups:
-                                cp = merged_map[dp]
-                                if has_first_z:
-                                    if has_graded_at:
-                                        agg_target.execute(
-                                            """UPDATE agg.player_match_grades c
-                                               SET first_z = CASE
-                                                     WHEN c.first_z IS NULL THEN d.first_z
-                                                     WHEN d.first_z IS NOT NULL AND d.graded_at < c.graded_at THEN d.first_z
-                                                     ELSE c.first_z
-                                                   END,
-                                                   graded_at = least(c.graded_at, d.graded_at)
-                                               FROM agg.player_match_grades d
-                                               WHERE c.season_id = d.season_id AND c.match_id = d.match_id
-                                                 AND c.player_id = %s AND d.player_id = %s""",
-                                            (cp, dp),
-                                        )
-                                    else:
-                                        agg_target.execute(
-                                            """UPDATE agg.player_match_grades c
-                                               SET first_z = coalesce(c.first_z, d.first_z)
-                                               FROM agg.player_match_grades d
-                                               WHERE c.season_id = d.season_id AND c.match_id = d.match_id
-                                                 AND c.player_id = %s AND d.player_id = %s""",
-                                            (cp, dp),
-                                        )
-                                agg_target.execute(
-                                    """UPDATE agg.player_match_grades g
-                                       SET player_id = %s
-                                       WHERE g.player_id = %s
-                                         AND EXISTS (
-                                           SELECT 1 FROM core.player_match_stats pms
-                                           WHERE pms.season_id = g.season_id AND pms.match_id = g.match_id AND pms.player_id = %s
-                                         )
-                                         AND NOT EXISTS (
-                                           SELECT 1 FROM agg.player_match_grades c
-                                           WHERE c.season_id = g.season_id AND c.match_id = g.match_id AND c.player_id = %s
-                                         )""",
-                                    (cp, dp, cp, cp),
-                                )
-                            r_d = agg_target.execute("DELETE FROM agg.player_match_grades WHERE player_id = ANY(%s)", (_dups,))
-                            return r_d.rowcount or 0
 
-                        ok_tx, dc = _run_agg_tx_with_retry(agg_target, _tx_pa_pmg, label=f"pa_dup:pmg:{c_idx}")
+                        ok_tx, result = _run_agg_tx_with_retry(agg_target, _tx_pa_pmg, label=f"pa_dup:pmg:{c_idx}")
                         if not ok_tx:
                             all_ok = False
                         else:
-                            summary["agg_rows_deleted"] += int(dc or 0)
+                            summary["agg_rows_deleted"] += len(result[1])
 
                 # 3. agg.match_probable_lineup_players -> delete parent agg.match_probable_lineups (ON DELETE CASCADE)
                 if "match_probable_lineups" in agg_tables and "match_probable_lineup_players" in agg_tables:

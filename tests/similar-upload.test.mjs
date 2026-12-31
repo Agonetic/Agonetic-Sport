@@ -460,6 +460,36 @@ test("the full ranking travels in fewer bytes only when the comparison reader su
   assert.ok(bytes(replies[0]) < bytes(full), "send fewer bytes for the same rankings");
 });
 
+test("reopening a ranking keeps the validated IDs and scores independently of the response", async (t) => {
+  const ids = ["one", "two"];
+  const scores = [992000, 850000];
+  const ranking = (stride) => {
+    const indices = Buffer.alloc(2 * stride);
+    indices.set([1, 7]);
+    indices.set([1, 5], stride);
+    return { format: "application/json; rankings=v1", ids, scores, keys: indices.toString("base64") };
+  };
+  const calls = t.mock.method(globalThis, "fetch", async () => ({
+    ok: true,
+    json: async () => ({ data: { all: ranking(16), roles: { build: ranking(4) } } }),
+  }));
+  // Force the same path as a read after collection, without relying on GC timing.
+  const original = globalThis.WeakRef;
+  try {
+    globalThis.WeakRef = undefined;
+    const result = await askAnalysis(kind, percentiles);
+    const expected = [["one", 99.2, [7]], ["two", 85, [5]]];
+    assert.deepEqual(result.all, expected);
+    ids.reverse();
+    scores.fill(0);
+    assert.deepEqual(result.all, expected);
+    assert.deepEqual(result.roles.build, expected);
+    assert.equal(calls.mock.callCount(), 1);
+  } finally {
+    globalThis.WeakRef = original;
+  }
+});
+
 test("an incomplete comparison cannot give one player the next player's metrics", async (t) => {
   let all;
   const calls = t.mock.method(globalThis, "fetch", async () =>

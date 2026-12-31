@@ -42,7 +42,7 @@ function compact(owner, name, maxParts, metrics) {
   const packed = rows?.format === RANKINGS;
   const columns = packed ? rows : rankingColumns(rows, maxParts);
   if (!columns) return;
-  const { ids, scores } = columns;
+  let { ids, scores } = columns;
   const keys = packed ? Uint8Array.fromBase64(columns.keys) : columns.keys;
   const stride = 1 + maxParts;
   if (
@@ -54,6 +54,13 @@ function compact(owner, name, maxParts, metrics) {
       keys.length !== ids.length * stride)
   )
     throw new Error();
+
+  // Own the two JSON arrays just like the decoded keys. A later read after
+  // collection can use these dense copies without consulting the response.
+  if (packed) {
+    ids = ids.slice();
+    scores = scores.slice();
+  }
 
   // Validate incoming columns while expanding them. Subsequent reads use
   // only our private, already checked arrays.

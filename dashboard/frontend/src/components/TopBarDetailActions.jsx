@@ -2,15 +2,21 @@
 /* A detail page's usual actions as top-bar icons (GH #422; TopBarActions.jsx says where they are drawn). Kept apart
  * from TopBarActions.jsx so the top bar, on every page, does not load the research buttons. */
 import Link from "next/link";
+import AskLink from "./AskLink.jsx";
 import Icon from "./Icon.jsx";
 import TopBarActions from "./TopBarActions.jsx";
 import { BookmarkButton, ComparePlayerButton } from "./ResearchUI.jsx";
 
 /**
  * A detail page's usual actions, as top-bar icons: its bookmark (the props of BookmarkButton), a player's
- * compare toggle (the props of ComparePlayerButton), its report (`{ href, label }`).
+ * compare toggle (the props of ComparePlayerButton), its report (`{ href, label }`), the assistant (AskLink's `about`).
  */
-export default function TopBarDetailActions({ bookmark, compare, report }) {
+export default function TopBarDetailActions({
+  bookmark,
+  compare,
+  report,
+  about,
+}) {
   return (
     <TopBarActions>
       {bookmark && <BookmarkButton {...bookmark} compact />}
@@ -26,6 +32,7 @@ export default function TopBarDetailActions({ bookmark, compare, report }) {
           <Icon name="report" />
         </Link>
       )}
+      {about && <AskLink about={about} compact />}
     </TopBarActions>
   );
 }

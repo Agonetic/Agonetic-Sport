@@ -8,6 +8,8 @@
 //  C3 what is told again: answered turns only, six, bounded, never half of a character.
 //  M1 the MCP server's addresses reach their rewrite (next.config.mjs) when it is on, whatever the language; off, they
 //     are pages that do not exist. /assistant is a public page of the visitor's language.
+//  Q1 the question a player's or a match's page opens the assistant with: read from an address, so bounded, and null
+//     when the address asks nothing. Once asked it leaves the address, where the site's season stays.
 //  L1 every language has every text, with the same holes; the tools named are the assistant's own.
 //  L2 the keys' texts are in every language's file, and every one the panel reads exists.
 import test from "node:test";
@@ -15,6 +17,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { blocksOf, inline } from "../dashboard/frontend/src/services/assistant-text.js";
 import { TURNS_TOLD, askAssistant, eventsOf, historyOf } from "../dashboard/frontend/src/services/assistant-client.js";
+import { questionAbout, withoutQuestion } from "../dashboard/frontend/src/services/assistant-about.js";
 import { assistantCopy, assistantPlansCopy } from "../dashboard/frontend/src/i18n/assistant-server.js";
 import * as i18nConfig from "../dashboard/frontend/src/i18n/config.js";
 import * as accountSwitch from "../dashboard/frontend/src/services/account-switch.js";
@@ -175,4 +178,23 @@ test("L2 the keys' texts, in every language", () => {
       assert.equal(holes(pack[key]), holes(reference[key]), `${lang} ${key}`);
     }
   }
+});
+
+test("Q1 the question a player's or a match's page writes, in every language", () => {
+  const ask = (query, lang = "fr", locale = "fr-FR") => questionAbout(`?${new URLSearchParams(query)}`, assistantCopy(lang).about, { lang, locale });
+  assert.equal(ask({ player: "Jean Durand", club: "FC Test", season: "2026/2027" }), "Que faut-il retenir de la saison 2026/2027 de Jean Durand (FC Test) ?");
+  assert.equal(ask({ player: "Jean Durand" }), "Que faut-il retenir de la saison de Jean Durand ?");
+  const match = { home: "FC Test", away: "AS Essai", date: "2027-08-01" };
+  assert.equal(ask(match), "Que faut-il retenir de FC Test – AS Essai, le 1er août 2027 ?");
+  assert.match(ask({ ...match, next: "1" }), /^Que faut-il savoir avant FC Test/);
+  // The site's own `season` asks nothing, nor does a match without its day.
+  for (const query of [{}, { season: "2026/2027" }, { home: "FC Test", away: "AS Essai" }, { ...match, date: "2027-13-45" }, { ...match, date: "demain" }]) assert.equal(ask(query), null);
+  // An address can be written by anyone: one line, of a name's length.
+  assert.ok(ask({ player: `a\n\n${"b".repeat(5000)}` }).length < 160);
+  for (const lang of SUPPORTED_LANGUAGES) {
+    assert.match(ask({ player: "Jean Durand", season: "2026/2027" }, lang, lang), /2026\/2027.*Jean Durand|Jean Durand.*2026\/2027/);
+    assert.match(ask(match, lang, lang), /FC Test – AS Essai.*2027/);
+  }
+  assert.equal(withoutQuestion(`?${new URLSearchParams({ ...match, q: "x", next: 1, season: "2026/2027" })}`), "?season=2026%2F2027");
+  assert.equal(withoutQuestion("?player=a&club=b"), "");
 });

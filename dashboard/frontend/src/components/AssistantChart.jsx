@@ -29,6 +29,8 @@ export default memo(function AssistantChart({ chart, copy }) {
   const [chosen, setChosen] = useState(0);
   const [minutes, setMinutes] = useState(range?.min ?? 0);
   const [shown, setShown] = useState(ROWS_SHOWN);
+  const [isSharing, setIsSharing] = useState(false);
+  const figure = useRef(null);
   // The line whose figures are open, by its place among `rows`.
   const [open, setOpen] = useState(null);
   const list = useRef(null);
@@ -79,28 +81,69 @@ export default memo(function AssistantChart({ chart, copy }) {
 
   const lines = linesOf(rows, measure, minutes);
   const highest = lines[0]?.value || 1;
-  const title = isOneStat
-    ? [
-        labelOf(measure),
-        ranked.length < 2 &&
-          measure.base &&
-          measure.base !== "total" &&
-          baseOf(measure),
-      ]
-    : [scope[0]];
-  const under = [
-    ...(isOneStat ? scope : scope.slice(1)),
+  // What the bars are, whole; on the page the buttons already say what they let choose.
+  const ranking = [
+    labelOf(measure),
+    isOneStat && measure.base && measure.base !== "total" && baseOf(measure),
+  ];
+  const title = !isOneStat
+    ? [scope[0]]
+    : ranked.length < 2
+      ? ranking
+      : ranking.slice(0, 1);
+  const limits = [
     chart.round && copy.rounds[chart.round],
     chart.from && say("since", { date: day(chart.from) }),
     chart.to && say("until", { date: day(chart.to) }),
   ];
+  const under = [...(isOneStat ? scope : scope.slice(1)), ...limits];
   const joined = (parts) => parts.filter(Boolean).join(" · ");
+  const played = say("minutes", { count: whole.format(minutes) });
+
+  /** What is on the screen, as a picture. */
+  async function share() {
+    setIsSharing(true);
+    try {
+      const { shareChart } = await import("../services/chart-image.js");
+      await shareChart(
+        {
+          title: joined(ranking),
+          under: joined([...scope, ...limits, minutes > 0 && played]),
+          lines: lines.slice(0, shown).map(({ row, value }) => ({
+            name: row.name,
+            team: row.team,
+            value: text(measure, value),
+            share: value / highest,
+          })),
+        },
+        figure.current,
+      );
+    } finally {
+      setIsSharing(false);
+    }
+  }
 
   return (
-    <figure className={s.chart} aria-label={joined([...title, ...under])}>
+    <figure
+      ref={figure}
+      className={s.chart}
+      aria-label={joined([...title, ...under])}
+    >
       <figcaption>
         <strong>{joined(title)}</strong> {joined(under)}
       </figcaption>
+      <button
+        type="button"
+        className={s.share}
+        aria-label={copy.share}
+        title={copy.share}
+        disabled={isSharing}
+        onClick={share}
+      >
+        <svg viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M10 12.5V2.8M6.6 6 10 2.6 13.4 6M4 10v6.2h12V10" />
+        </svg>
+      </button>
       {(ranked.length > 1 || range) && (
         <div className={s.controls}>
           {ranked.length > 1 && (
@@ -134,7 +177,7 @@ export default memo(function AssistantChart({ chart, copy }) {
                   setOpen(null);
                 }}
               />
-              <span>{say("minutes", { count: whole.format(minutes) })}</span>
+              <span>{played}</span>
             </label>
           )}
         </div>

@@ -3,6 +3,7 @@ import "../season-profile.css";
 import "../player-profile-redesign.css";
 
 import { playerStudyStyles } from "./player-study-styles.js";
+import AskLink from "./AskLink.jsx";
 import TopBarDetailActions from "./TopBarDetailActions.jsx";
 import { CompetitionPicker } from "./CompetitionPicker.jsx";
 import { expectPlayerPage } from "../services/player-page-reads.js";
@@ -736,6 +737,11 @@ export default function PlayerSeasonProfile({
       matches={f.data?.matches}
     />
   );
+  const about = {
+    player: actionProfile.name,
+    club: team?.name,
+    season: f.season,
+  };
   const playerActions = (
     <div className="research-toolbar player-actions">
       <BookmarkButton
@@ -754,6 +760,7 @@ export default function PlayerSeasonProfile({
         <Icon name="eye" />
         {t("research.report")}
       </Link>
+      <AskLink about={about} />
     </div>
   );
   // The player's bar on the title's line, beside « ← Joueurs » (§ 87: never a second line under the tabs).
@@ -872,6 +879,7 @@ export default function PlayerSeasonProfile({
             href: f.href("/rapport/", { id }),
             label: t("research.report"),
           }}
+          about={about}
         />
         <ProfileLayout
           id={id}

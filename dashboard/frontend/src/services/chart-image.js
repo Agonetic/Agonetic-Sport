@@ -1,0 +1,163 @@
+/**
+ * The chart of an answer as a picture to share: what the reader has on the screen (measure, minutes, lines), drawn
+ * again on a canvas in the page's own colours and type, and signed. Loaded by the button of
+ * components/AssistantChart.jsx, so the page does not carry it. Tests: tests/assistant-chart.test.mjs.
+ */
+
+import { SITE_HOST } from "../brand-config.js";
+
+const WIDTH = 1080,
+  EDGE = 60,
+  ROW = 78,
+  NAMES = 400,
+  VALUES = 110,
+  LOGO = { width: 170, height: 37 };
+
+/** `text` cut to `room`, with an ellipsis; `measure` gives a text's width. */
+export function fit(text, room, measure) {
+  if (measure(text) <= room) return text;
+  const letters = [...text];
+  while (letters.length && measure(`${letters.join("").trimEnd()}…`) > room)
+    letters.pop();
+  return `${letters.join("").trimEnd()}…`;
+}
+
+/** `text` in lines no wider than `room`, cut between its parts (« a · b ») while each holds on a line. */
+export function wrap(text, room, measure) {
+  const parts = text.split(" · ");
+  if (parts.length > 1 && parts.every((part) => measure(`${part} ·`) <= room))
+    text = parts.map((part) => part.replaceAll(" ", "\u00a0")).join("\u00a0· ");
+  const lines = [];
+  for (const word of text.split(" ")) {
+    const longer = lines.length ? `${lines.at(-1)} ${word}` : word;
+    if (lines.length && measure(longer) <= room)
+      lines[lines.length - 1] = longer;
+    else lines.push(word);
+  }
+  return lines;
+}
+
+/** The picture's file name, from what it shows: whole words, 80 letters at most. */
+export function fileNameOf(...parts) {
+  const words = ["agonetic", ...parts]
+    .join(" ")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .match(/[\p{L}\p{N}]+/gu);
+  let name = words[0];
+  for (const word of words.slice(1)) {
+    if (name.length + word.length >= 80) break;
+    name += `-${word}`;
+  }
+  return `${name}.png`;
+}
+
+const pictureOf = (src) =>
+  new Promise((resolve) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    // Without its mark the picture is still worth sharing.
+    image.onerror = () => resolve(null);
+    image.src = src;
+  });
+
+/** `lines`: [{ name, team?, value, share }], the value as it is read and its share of the longest bar. */
+async function draw({ title, under, lines }, figure) {
+  const colour = (node) => getComputedStyle(node).color;
+  const ink = colour(figure.querySelector("strong"));
+  const muted = colour(figure.querySelector("figcaption"));
+  const { fontFamily } = getComputedStyle(figure);
+  const isDark = document.documentElement.dataset.theme !== "light";
+  const logo = await pictureOf(
+    `/branding/agonetic/logo-${isDark ? "dark" : "light"}.svg`,
+  );
+  const canvas = document.createElement("canvas");
+  const pen = canvas.getContext("2d");
+  const type = (size, weight = 400) => `${weight} ${size}px ${fontFamily}`;
+  const widthIn = (font) => (text) => {
+    pen.font = font;
+    return pen.measureText(text).width;
+  };
+  const write = (text, x, y, font, fill) => {
+    pen.font = font;
+    pen.fillStyle = fill;
+    pen.fillText(text, x, y);
+  };
+  const room = WIDTH - 2 * EDGE;
+  const heads = wrap(title, room, widthIn(type(44, 600)));
+  const subs = wrap(under, room, widthIn(type(26)));
+  const top = EDGE + heads.length * 54 + subs.length * 36 + 34;
+  canvas.width = WIDTH;
+  canvas.height = top + lines.length * ROW + 40 + LOGO.height + EDGE;
+
+  pen.fillStyle = getComputedStyle(document.body).backgroundColor;
+  pen.fillRect(0, 0, WIDTH, canvas.height);
+  heads.forEach((line, i) =>
+    write(line, EDGE, EDGE + 40 + i * 54, type(44, 600), ink),
+  );
+  subs.forEach((line, i) =>
+    write(line, EDGE, EDGE + heads.length * 54 + 28 + i * 36, type(26), muted),
+  );
+
+  const from = EDGE + NAMES + 24;
+  const longest = WIDTH - EDGE - VALUES - from;
+  lines.forEach(({ name, team, value, share }, i) => {
+    const middle = top + i * ROW + ROW / 2;
+    const cut = (text, font) => fit(text, NAMES, widthIn(font));
+    write(
+      cut(name, type(28, 500)),
+      EDGE,
+      middle + (team ? -4 : 10),
+      type(28, 500),
+      ink,
+    );
+    if (team) write(cut(team, type(21)), EDGE, middle + 25, type(21), muted);
+    pen.fillStyle = ink;
+    pen.beginPath();
+    pen.roundRect(
+      from,
+      middle - 9,
+      Math.max(2, longest * share),
+      18,
+      [0, 6, 6, 0],
+    );
+    pen.fill();
+    write(value, from + longest * share + 14, middle + 10, type(28, 600), ink);
+  });
+
+  const foot = canvas.height - EDGE;
+  if (logo)
+    pen.drawImage(logo, EDGE, foot - LOGO.height, LOGO.width, LOGO.height);
+  pen.textAlign = "right";
+  write(SITE_HOST, WIDTH - EDGE, foot - 9, type(24), muted);
+  return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+}
+
+function save(file) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(file);
+  link.download = file.name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+}
+
+/** The picture given to the phone's own share sheet, or saved where there is a mouse. */
+export async function shareChart(shown, figure) {
+  const file = new File(
+    [await draw(shown, figure)],
+    fileNameOf(shown.title, shown.under),
+    { type: "image/png" },
+  );
+  if (
+    !matchMedia("(pointer: coarse)").matches ||
+    !navigator.canShare?.({ files: [file] })
+  )
+    return save(file);
+  try {
+    await navigator.share({ files: [file] });
+  } catch (error) {
+    // Closed by the reader; anything else, the picture is saved instead.
+    if (error.name !== "AbortError") save(file);
+  }
+}

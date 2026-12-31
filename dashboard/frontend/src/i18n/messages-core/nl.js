@@ -22,6 +22,7 @@ export default {
   "nav.calendar": "Programma",
   "nav.matches": "Wedstrijden",
   "nav.assistant": "Assistent",
+  "nav.ask": "Vraag het de AI",
   "nav.backTo": "Terug: {label}",
   "nav.segmentAllCompetitions": "Alle",
   "nav.segmentAllPlayers": "Alle",

@@ -10,6 +10,7 @@ import MatchSummary, {
   SummaryBanner,
   useSummaryReview,
 } from "./MatchSummary.jsx";
+import AskLink from "./AskLink.jsx";
 import TopBarDetailActions from "./TopBarDetailActions.jsx";
 import { editionArtworkUrl } from "../services/competition-artwork.js";
 import React, {
@@ -973,6 +974,13 @@ export default function MatchDetail({ match: initialMatch }) {
   const competition = f.allCompetitions.find((c) => c.id === match.leagueId);
   const homeName = match.home.name ?? td("match.teamUnknown");
   const awayName = match.away.name ?? td("match.teamUnknown");
+  const about = match.home.name &&
+    match.away.name && {
+      home: homeName,
+      away: awayName,
+      date: match.date,
+      next: upcoming && 1,
+    };
   const liveScore = running
     ? live.status === "abandoned" &&
       live.score?.home == null &&
@@ -1229,6 +1237,7 @@ export default function MatchDetail({ match: initialMatch }) {
           href: f.href("/rapport/", { id: match.id }),
           label: td("match.reportLink"),
         }}
+        about={about}
       />
       <MatchNav
         renderBanner={
@@ -1318,6 +1327,7 @@ export default function MatchDetail({ match: initialMatch }) {
                 match={unset === false ? match : { ...match, timeUtc: null }}
               />
             )}
+            {about && <AskLink about={about} />}
           </>
         }
       />

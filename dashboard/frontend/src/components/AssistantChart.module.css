@@ -1,11 +1,13 @@
 /* The chart of an answer: bars of one ink on no frame, the figure at the end of its bar. */
 .chart {
+  position: relative;
   margin: 22px 0 0;
   color: var(--ink);
   font-size: 14px;
   line-height: 1.4;
 }
 .chart figcaption {
+  padding-right: 48px;
   color: var(--muted);
   font-size: 13px;
   line-height: 1.5;
@@ -169,6 +171,29 @@
 }
 .chart .more {
   margin-top: 12px;
+}
+.chart .share {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+}
+.share svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.share:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 /* A phone: the name over its bar. Nothing moves there. */

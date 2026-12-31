@@ -96,7 +96,7 @@ const PLACES = { site: "https://app.agonetic.com", contact: "hello@agonetic.com"
 test("the e-mail: the names first, each a link to its page, what the figure is, where to stop it", () => {
   const one = writeAlertMail({ lang: "fr", finds: rises(1) }, PLACES);
   assert.equal(one.subject, "Alerte Agon : Joueur 0");
-  for (const text of ["21 ans · Club", "58,0", "48,0 avant", "https://app.agonetic.com/joueurs/?id=p_aaaaa0", "https://beta.agonetic.com/agon", "merci de ne pas y répondre"]) {
+  for (const text of ["21 ans · Club", "58,0", "48,0 avant", "https://app.agonetic.com/joueurs/?id=p_aaaaa0", "https://beta.agonetic.com/compte#assistants", "merci de ne pas y répondre"]) {
     assert.ok(one.html.includes(text), text);
     assert.ok(one.text.includes(text), text);
   }

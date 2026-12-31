@@ -1,9 +1,9 @@
 "use client";
 // Beside the assistant (AssistantChat.jsx), a column on a computer and a panel on a phone: the alerts it keeps for the
-// reader, then the past conversations. One is opened by its first question; both are deleted in two steps, in their own line.
+// reader (also in their settings, account/AccountAlerts.jsx), then the past conversations. One is opened by its first question; both are deleted in two steps, in their own line.
 import { useLayoutEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-import { groupsOf } from "../services/assistant-conversations.js";
+import { groupsOf, newsOf } from "../services/assistant-conversations.js";
 import { dialogOpener } from "../services/dialog-opener.js";
 import s from "./AssistantConversations.module.css";
 
@@ -62,10 +62,6 @@ function Line({ title, copy, isBusy, onDelete, children }) {
 function Alerts({ copy, alerts, isPaused, isBusy, onDelete }) {
   const { locale } = useI18n();
   const [isWhole, setIsWhole] = useState(false);
-  const day = new Intl.DateTimeFormat(locale, {
-    day: "numeric",
-    month: "short",
-  });
   return (
     <section className={s.alerts}>
       <h2>{copy.alerts}</h2>
@@ -82,13 +78,7 @@ function Alerts({ copy, alerts, isPaused, isBusy, onDelete }) {
             >
               <p title={title}>
                 {title}
-                <small>
-                  {isPaused
-                    ? copy.paused
-                    : last
-                      ? `${day.format(new Date(last.at))} · ${last.names.join(", ")}`
-                      : copy.quiet}
-                </small>
+                <small>{newsOf({ last, isPaused }, copy, locale)}</small>
               </p>
             </Line>
           ))}

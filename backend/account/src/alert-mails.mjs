@@ -1,13 +1,16 @@
 /**
  * The e-mail of what an account's alerts found: one for all of them, the names first (texts: alert-texts.mjs). The players'
- * pages are the public site's; the alerts themselves are where Agon is.
+ * pages are the public site's; the alerts are deleted in « Mon compte ».
  */
 import { button, footLines, heading, links, mailPage, paragraph, people } from "../../../dashboard/shared/mail-page.js";
 import { ALERT_MAILS } from "./alert-texts.mjs";
 import { LOCALES } from "./mails.mjs";
 
-/** The alerts beside Agon, where it answers: the beta until it opens to the public (backend/assistant/DEPLOYMENT.md). */
-export const AGON = "https://beta.agonetic.com/agon#alertes";
+/**
+ * Where the reader sees and deletes them: « Mon compte », open where Agon is not (Russia), so that nobody receives e-mails
+ * without a way to end them. The beta's until Agon opens to the public (backend/assistant/DEPLOYMENT.md).
+ */
+export const ALERTS_PAGE = "https://beta.agonetic.com/compte#assistants";
 /** The names in the subject, and the lines of one alert: past them, how many more. */
 const NAMES_MAX = 3;
 const LINES_MAX = 15;
@@ -60,7 +63,7 @@ export function writeAlertMail({ lang, finds }, { site, contact }) {
       title,
       ...parts.flatMap(({ name, lines, notes }) => [...(isOne ? [] : [name]), ...lines.map((l) => [joined([l.name, l.about]), joined([l.value, l.below]), l.url].filter(Boolean).join("\n")), ...notes]),
       why,
-      `${copy.manage} : ${AGON}`,
+      `${copy.manage} : ${ALERTS_PAGE}`,
       footLines(lang, contact).join("\n"),
     ].join("\n\n"),
     html: mailPage({
@@ -74,7 +77,7 @@ export function writeAlertMail({ lang, finds }, { site, contact }) {
         (only ? button(...only) : "") +
         `<div style="height:${only ? 0 : 14}px;line-height:0"></div>` +
         paragraph(why, true) +
-        links([[copy.manage, AGON]]),
+        links([[copy.manage, ALERTS_PAGE]]),
     }),
   };
 }

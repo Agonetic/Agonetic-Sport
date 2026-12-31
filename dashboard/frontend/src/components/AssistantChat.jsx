@@ -51,8 +51,6 @@ const fetchAlerts = () => call("GET", "/alerts").catch(() => null);
 /** The tools that change the account's alerts, or may (backend/assistant/src/tools/alerts.mjs). */
 const isAlerts = ({ tool }) =>
   tool === "creer_alerte" || tool === "mes_alertes";
-/** Where the alerts' e-mails lead (AGON, backend/account/src/alert-mails.mjs): on a phone, the list open. */
-const ALERTS_HASH = "#alertes";
 /** Goes to an address of the assistant without leaving the page; the season the visitor browses stays. */
 const goTo = (path, how = "pushState") => {
   const to = path + withoutQuestion(location.search);
@@ -221,12 +219,6 @@ export default function AssistantChat({ copy, isPast }) {
       new URLSearchParams(location.search).get("q");
     setText(field.current?.value || suggested?.slice(0, QUESTION_MAX) || "");
     setHere(location.pathname + location.search);
-    // The column has them on a wide screen.
-    if (
-      location.hash === ALERTS_HASH &&
-      !matchMedia("(min-width: 1000px)").matches
-    )
-      setIsListOpen(true);
     refreshSession();
     return () => {
       shown.current = null;

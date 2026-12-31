@@ -522,5 +522,10 @@
   "lock.preStyle": "Vor dem Spiel: wo jedes Team angreift, und was das andere zulässt",
   "mcp.add": "So fügen Sie es hinzu",
   "mcp.disconnect": "Trennen",
-  "mcp.leaves": "Die App verliert sofort den Zugriff."
+  "mcp.leaves": "Die App verliert sofort den Zugriff.",
+  "agon.alert": "Agon-Alarm",
+  "agon.quiet": "Nichts Neues",
+  "agon.paused": "Pausiert, ohne Plus oder Pro",
+  "agon.delete": "Löschen",
+  "agon.failed": "Der Server hat nicht geantwortet."
 }

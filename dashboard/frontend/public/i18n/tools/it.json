@@ -522,5 +522,10 @@
   "lock.preStyle": "Prima della partita: dove attacca ogni squadra, e cosa concede l’altra",
   "mcp.add": "Come aggiungerlo",
   "mcp.disconnect": "Scollega",
-  "mcp.leaves": "Perde subito l’accesso."
+  "mcp.leaves": "Perde subito l’accesso.",
+  "agon.alert": "Avviso di Agon",
+  "agon.quiet": "Niente di nuovo",
+  "agon.paused": "In pausa, senza piano Plus o Pro",
+  "agon.delete": "Elimina",
+  "agon.failed": "Il server non ha risposto."
 }

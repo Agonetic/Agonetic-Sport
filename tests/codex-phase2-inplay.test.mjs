@@ -76,8 +76,16 @@ test("a live reader keeps only the observed score per minute and remains exact a
   const all = ctmcReader(1.6, 1.1, V3);
   const expected = states.map((state) => all(...state));
   const live = ctmcReader(1.6, 1.1, V3, { singleScore: true });
-  const slice = Array.prototype.slice;
-  let copies = 0;
+  const slice = Array.prototype.slice, map = Array.prototype.map;
+  let copies = 0, triplets = 0;
+  // The UI can check the rounded forecast, but not how many snapshots
+  // are made while walking backwards through unobserved minutes.
+  Array.prototype.map = function (...args) {
+    const values = Reflect.apply(map, this, args);
+    if (this.length === 3 && this.every((cells) => cells?.length === 2 * CTMC_MAX_DIFF + 1)
+      && values.every(Number.isFinite)) triplets++;
+    return values;
+  };
   Array.prototype.slice = function (...args) {
     if (!args.length && this.length === 2 * CTMC_MAX_DIFF + 1) copies++;
     return Reflect.apply(slice, this, args);
@@ -86,9 +94,11 @@ test("a live reader keeps only the observed score per minute and remains exact a
   try {
     actual = states.map((state) => live(...state));
   } finally {
+    Array.prototype.map = map;
     Array.prototype.slice = slice;
   }
   assert.deepEqual(actual, expected);
+  assert.ok(triplets <= states.length, `built ${triplets} probability arrays for ${states.length} live readings`);
   assert.equal(copies, 0, "avoid duplicating every possible score for each minute");
 });
 

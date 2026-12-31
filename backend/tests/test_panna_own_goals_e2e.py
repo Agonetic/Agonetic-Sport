@@ -37,6 +37,22 @@ class OwnGoalsTest(OptaFilesCase):
     def as_filed(self, *rows):
         return [(minute, team, player, False) for _m, _k, minute, _s, team, player, _on in rows]
 
+    def test_shot_replay_moves_the_own_goal_credit_with_its_marker(self):
+        from test_panna_halves_e2e import shots_file
+        from vega.panna.ownership import _replay_opta_match_facts_from_parquets
+
+        mid = self.match("om", score=(2, 1))
+        self.sync(events=self.EVENTS, shots=self.SHOTS)
+        self.assertEqual(self.goals(mid), self.CREDITED)
+        path = shots_file(self.dir / "run1/opta_shot_events.parquet", [
+            self.SHOTS[0], shot("om", 2, 40, A, "a1"), shot("om", 3, 70, A, "a2", True)])
+        for _ in range(2):
+            done = _replay_opta_match_facts_from_parquets(
+                self.db, [(2026, mid, "om")], replay_actions=False, replay_shots=True,
+                opta_shot_events_path=path, allow_remote=False)
+            self.assertEqual(done["replayed_shots_mids"], {mid})
+            self.assertEqual(self.goals(mid), [(20, H, "h1", False), (40, A, "a1", False), (70, H, "a2", True)])
+
     def test_a_proven_own_goal_goes_to_the_other_side(self):
         """PN-140, PN-141, in one nightly sync."""
         mid = self.match("om", score=(2, 1))

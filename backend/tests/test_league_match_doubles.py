@@ -21,6 +21,7 @@ try:
 except ImportError:
     psycopg = None
 
+import test_club_doubles as clubs  # noqa: E402
 from template_base import fresh, is_disposable_local_dsn  # noqa: E402
 
 DSN = os.environ.get("VEGA_V2_PANNADATA_E2E_DSN") or os.environ.get("VEGA_V2_PANNA_TEST_DSN")
@@ -2826,7 +2827,7 @@ class KnownOnce(Base):
         self.assertGone(free, matches[26])
 
 
-class Nightly(Base):
+class Nightly(clubs.NightlyCommand, Base):
     """LD-15: after Opta's import, every night."""
 
     def setUp(self):
@@ -2834,16 +2835,6 @@ class Nightly(Base):
         self.edition, teams = self.league("Liga MX", 4)
         self.ours = self.match(self.edition, *teams[:2], date(2026, 12, 3), score=(2, 1))
         self.theirs = self.match(self.edition, *teams[:2], date(2026, 12, 3), score=(2, 1), by="opta")
-
-    def run_cli(self, *argv, result=None):
-        from vega.panna import __main__ as cli
-        out, err = io.StringIO(), io.StringIO()
-        with patch.object(cli, "run_sync", return_value=dict(result or {"status": "ok", "errors": 0, "identity_source": "disabled", "assets_processed": 1, "calendar_ready": True})) as sync:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = cli.main(["--database-url", DSN, "--calc-database-url", DSN, *argv])
-        self.synced = sync
-        lines = [line for line in out.getvalue().splitlines() if line.startswith("{")]
-        return code, out.getvalue(), json.loads(lines[-1]) if lines and lines[-1].endswith("}") else None
 
     def test_incomplete_or_empty_sync_does_not_run_destructive_repairs(self):
         before = self.state()

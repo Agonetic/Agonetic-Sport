@@ -1125,21 +1125,28 @@ class HistoricalEvidence(Base):
         self.assertEqual(self.table(edition), prior)
 
 
-class Nightly(Rovers):
+class NightlyCommand:
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ, {"V2_FIXTURE_DOUBLES": ""}))
+
+    def run_cli(self, *argv, result=None):
+        from vega.panna import __main__ as cli
+        out = io.StringIO()
+        summary = result or {"status": "ok", "errors": 0, "identity_source": "disabled", "assets_processed": 1, "calendar_ready": True}
+        with patch.object(cli, "run_sync", return_value=dict(summary)):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                code = cli.main(["--database-url", DSN, "--calc-database-url", DSN, *argv])
+        lines = [line for line in out.getvalue().splitlines() if line.startswith("{")]
+        return code, out.getvalue(), json.loads(lines[-1]) if lines and lines[-1].endswith("}") else None
+
+
+class Nightly(NightlyCommand, Rovers):
     """CD-10 to CD-12: the night's own command."""
 
     def setUp(self):
         super().setUp()
         self.pairs = self.games()
-
-    def run_cli(self, *argv):
-        from vega.panna import __main__ as cli
-        out = io.StringIO()
-        with patch.object(cli, "run_sync", return_value={"status": "ok", "errors": 0, "identity_source": "disabled", "assets_processed": 1, "calendar_ready": True}):
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-                code = cli.main(["--database-url", DSN, "--calc-database-url", DSN, *argv])
-        lines = [line for line in out.getvalue().splitlines() if line.startswith("{")]
-        return code, out.getvalue(), json.loads(lines[-1]) if lines and lines[-1].endswith("}") else None
 
     def test_cd10_after_the_import(self):
         from vega.normalize import EntityRef, NormalizedFamily

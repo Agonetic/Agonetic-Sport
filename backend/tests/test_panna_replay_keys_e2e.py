@@ -57,6 +57,32 @@ class ReplayKeys(OptaFilesCase):
                 "h1", ["h2"], self.team, is_po_vs_po=True, shots_touched_out=touched)
         return result, touched
 
+    def test_pair_split_preserves_unique_joined_details_without_lending_them(self):
+        self.sync(events=[("om", "yellow_card", 52, 4, H, "h1", None)], shots=[("om", 2, 52, 6, H, "h1", SAVED)])
+        old = self.match("old", days=11)
+        self.key("match", "pitch-final", self.mid, provider="pitchapi")
+        x = self.db.execute
+        x("INSERT INTO core.match_redirects(old_match_id,match_id) VALUES (%s,%s)", (old, self.mid))
+        x("UPDATE core.match_events SET minute_added=7 WHERE season_id=2026 AND match_id=%s", (self.mid,))
+        x("UPDATE core.shots SET minute_added=7,is_inside_box=true WHERE season_id=2026 AND match_id=%s", (self.mid,))
+        plan = self.plan("events", "shots")
+        self.assertEqual(plan["mode"], "opta_parquet", plan)
+        self.assertEqual(self.apply_pair(plan), ([(2026, self.mid)], {(2026, self.mid)}))
+        self.assertEqual(x("SELECT minute_added FROM core.match_events WHERE season_id=2026 AND match_id=%s",
+                           (self.mid,)).fetchall(), [(7,)])
+        extras = "SELECT minute_added,is_inside_box,second FROM core.shots WHERE season_id=2026 AND match_id=%s"
+        self.assertEqual(x(extras, (self.mid,)).fetchall(), [(7, True, 6)])
+        shots_file(self.files / "opta_shot_events.parquet", [("om", 2, 52, 6, H, "h2", SAVED)])
+        self.assertEqual(self.apply_pair(self.plan("events", "shots")), ([(2026, self.mid)], {(2026, self.mid)}))
+        self.assertEqual(x(extras, (self.mid,)).fetchall(), [(None, None, 6)])
+
+    def test_unchanged_replay_is_attested_without_invalidating_any_versions(self):
+        self.sync(events=[("om", "substitution", 67, 0, H, "h1", "h2")])
+        self.assertEqual(self.replay("events", False)["replayed_events_mids"], {self.mid})
+        before = self.state(self.mid)
+        self.assertEqual(self.replay("events", False)["replayed_events_mids"], {self.mid})
+        self.assertEqual(self.state(self.mid), before)
+
     def test_a_replay_cannot_restore_an_opta_team_key_held_by_the_importer(self):
         from vega.panna.ingest import _opta_team_map
         from vega.panna.reconcile import record_review

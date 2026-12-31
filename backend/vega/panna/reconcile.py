@@ -13443,6 +13443,18 @@ def repair_zeroed_team_xmetrics(conn, *, dry_run: bool = False, chunk_size: int 
     return summary
 
 
+def _finish_lineup_shots(conn, calc, summary):
+    """A committed shot can outlive the extra starter that first prompted replay."""
+    from .ingest import _SHOTS_AGG_PENDING_TAG, _drain_shots_agg_pending
+
+    _drain_shots_agg_pending(conn, calc_conn=calc, prefix="replay_shots:")
+    if conn.execute(
+        """SELECT 1 FROM ops.panna_sync_state WHERE release_tag=%s AND status='pending'
+           AND starts_with(asset_name, 'replay_shots:') LIMIT 1""", (_SHOTS_AGG_PENDING_TAG,),
+    ).fetchone():
+        summary["status"] = "incomplete"
+
+
 def _finish_lineup_grades(conn, calc, summary):
     """Retry committed lineup purges even after the starting eleven is correct."""
     from .ownership import (
@@ -13610,6 +13622,7 @@ def repair_opta_over11_starters(
     ephemeral_scratch: Path | None = None
     try:
         if not dry_run:
+            _finish_lineup_shots(conn, calc_conn or conn, summary)
             _finish_lineup_grades(conn, calc_conn or conn, summary)
             if summary["status"] != "ok":
                 return summary
@@ -14270,20 +14283,8 @@ def repair_opta_over11_starters(
             )
         summary["opta_replayed_matches"] = len(replayed_mids_all)
 
-        # Shot invalidation is recorded atomically inside each shot-replay tx; drain agg.shot_xg cleanly here!
         if not dry_run and replayed_sh_mids:
-            from .ingest import _SHOTS_AGG_PENDING_TAG, _drain_shots_agg_pending
-
-            agg_sh_target = calc_conn or conn
-            if not _can_delete_agg(agg_sh_target):
-                summary["status"] = "incomplete"
-            else:
-                _drain_shots_agg_pending(conn, calc_conn=calc_conn)
-                if conn.execute(
-                    "SELECT EXISTS (SELECT 1 FROM ops.panna_sync_state WHERE release_tag = %s AND status = 'pending')",
-                    (_SHOTS_AGG_PENDING_TAG,),
-                ).fetchone()[0]:
-                    summary["status"] = "incomplete"
+            _finish_lineup_shots(conn, calc_conn or conn, summary)
 
         def _player_has_extra_pitch_facts(
             cur_q,

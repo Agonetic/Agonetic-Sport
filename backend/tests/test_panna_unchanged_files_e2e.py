@@ -765,6 +765,24 @@ class UnchangedFilesTest(OptaFilesCase):
         with self.assertRaisesRegex(ValueError, "LOSSY_INT_CONVERSION"):
             catalog.safe_bigint("123.000000000000001", strict_exact=True)
 
+    def test_a_pass_replacing_the_only_shot_invalidates_its_period_on_import(self):
+        shots = [("m1", 1, 47, 2, H, "h1", MISS), ("m2", 1, 49, 1, H, "h1", MISS),
+                 ("m2", 2, 46, 2, A, "a1", MISS), ("m2", 3, 108, 30, A, "a2", MISS)]
+        self.sync(shots=shots, raw=[("m1", 1, MISS, 1, 47, 2, H, "h1")])
+        self.assertEqual(self.shots(self.m1)[1][1], "first_half")
+        # A pass unrelated to m2's shots says nothing about the order at the break or about extra time.
+        other = self.shots(self.m2)
+        self.assertEqual({k: p for k, (_, p) in other.items()}, {1: "first_half", 2: "second_half", 3: None})
+        passes = [("m1", 1, 1, 1, 47, 2, H, "h1"), ("m2", 4, 1, 1, 18, 0, A, "a1")]
+        self.sync(raw=passes)
+        self.assertEqual(self.db.execute("SELECT event_id, type_code FROM core.match_actions WHERE match_id=%s",
+                                         (self.m1,)).fetchall(), [(1, 1)])
+        self.assertIsNone(self.shots(self.m1)[1][1])
+        self.assertEqual(self.shots(self.m2), other)
+        settled = self.state(self.m1, self.m2)
+        self.sync(raw=passes)
+        self.assertEqual(self.state(self.m1, self.m2), settled)
+
     def test_raw_actions_cut_between_two_batches(self):
         """N12: a match is compared batch by batch: whatever moves, the base ends with the file's rows and nothing else."""
         from vega.panna import ingest

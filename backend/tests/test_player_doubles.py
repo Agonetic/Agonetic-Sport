@@ -2,9 +2,7 @@
 
 A disposable PostgreSQL 18, the collector's and the calculator's own roles, and the night's own command."""
 
-import contextlib
 from datetime import date, timedelta
-import io
 import json
 import os
 from pathlib import Path
@@ -181,18 +179,11 @@ class Proof(Base):
             self.assertEqual(self.settle()["found"], 0)
 
 
-class Nightly(Base):
-    def run_cli(self, *argv):
-        from vega.panna import __main__ as cli
-        out = io.StringIO()
-        with patch.object(cli, "run_sync", return_value={"status": "ok", "errors": 0, "identity_source": "disabled", "assets_processed": 1, "calendar_ready": True}):
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-                code = cli.main(["--database-url", clubs.DSN, "--calc-database-url", clubs.DSN, *argv])
-        return code, out.getvalue()
-
+class Nightly(clubs.NightlyCommand, Base):
     def night(self):
-        code, out = self.run_cli("--mode", "sync")
-        return code, json.loads([line for line in out.splitlines() if line.startswith("{")][-1])
+        code, out, result = self.run_cli("--mode", "sync")
+        self.assertIsNotNone(result, out)
+        return code, result
 
     def _computed(self):
         from vega import calculator
@@ -245,7 +236,7 @@ class Nightly(Base):
         self.assertEqual(self.merged(), {self.gone: self.stays})
         self.assertEqual(self.one("SELECT last_value FROM ops.player_cleanup_attempts"), 2)
         self.assertEqual(self.one("SELECT minutes FROM agg.player_season_stats WHERE player_id=%s", self.gone), 90)
-        trial, out = self.run_cli("--mode", "repair-player-doubles", "--dry-run")
+        trial, out, _ = self.run_cli("--mode", "repair-player-doubles", "--dry-run")
         self.assertEqual((trial, json.loads(out)["found"]), (0, 0), out)
         self.assertEqual(self.one("SELECT last_value FROM ops.player_cleanup_attempts"), 2)
         code, result = self.night()
@@ -272,13 +263,13 @@ class Nightly(Base):
         args = ("--mode", "repair-duplicate-players", "--pair", f"{self.gone}:{self.stays}")
         with patch("vega.panna.__main__._check_calc_privilege_ephemeral", return_value=False):
             self.assertEqual(self.run_cli(*args, "--dry-run")[0], 0)
-            code, out = self.run_cli(*args)
+            code, out, _ = self.run_cli(*args)
         self.assertEqual((code, json.loads(out).get("status"), self.merged()), (1, "error", {}))
 
     def test_wrong_owner_is_not_a_successful_recovery(self):
         other = self.player("Another", "pitchapi")
         self.assertEqual(self.night()[0], 0)
-        code, out = self.run_cli("--mode", "repair-duplicate-players", "--pair", f"{self.gone}:{other}")
+        code, out, _ = self.run_cli("--mode", "repair-duplicate-players", "--pair", f"{self.gone}:{other}")
         self.assertEqual((code, json.loads(out)["not_found"]), (1, [[self.gone, other]]))
         self.assertEqual(self.merged(), {self.gone: self.stays})
 
@@ -311,7 +302,7 @@ class Nightly(Base):
             return discover(conn)
 
         with patch.object(reconcile, "_load_player_fks", side_effect=concurrent_change):
-            code, out = self.run_cli("--mode", "repair-duplicate-players", "--pair", f"{self.gone}:{self.stays}")
+            code, out, _ = self.run_cli("--mode", "repair-duplicate-players", "--pair", f"{self.gone}:{self.stays}")
         self.assertEqual(self.merged(), {self.stays: other})
         self.assertEqual(self.one("SELECT minutes FROM agg.player_season_stats WHERE player_id=%s", self.gone), 90)
         self.assertEqual(self.one("SELECT player_id FROM core.match_actions WHERE match_id=%s", self.tie), self.gone)
@@ -324,12 +315,12 @@ class Nightly(Base):
         # A merge made by a version which had no pending checkpoint yet.
         self.x("DELETE FROM ops.panna_sync_state WHERE release_tag='_player_agg_pending'")
         args = ("--mode", "repair-duplicate-players", "--pair", f"{self.gone}:{self.stays}")
-        code, out = self.run_cli(*args, "--dry-run")
+        code, out, _ = self.run_cli(*args, "--dry-run")
         self.assertEqual((code, json.loads(out)["already_merged"]), (0, [[self.gone, self.stays]]))
         self.assertEqual(json.loads(out)["not_found"], [])
         self.assertEqual(self.one("SELECT last_value FROM ops.player_cleanup_attempts"), 1)
         for _ in range(2):
-            code, out = self.run_cli(*args)
+            code, out, _ = self.run_cli(*args)
             self.assertEqual((code, json.loads(out)["merged"]), (0, 0), out)
             self._cleared(2)
 
@@ -362,10 +353,10 @@ class Nightly(Base):
         self.assertEqual((code, result["errors"], result["status"], self.merged()), (1, 1, "partial", {}), result)
 
     def test_pd11_the_command(self):
-        code, out = self.run_cli("--mode", "repair-player-doubles", "--dry-run")
+        code, out, _ = self.run_cli("--mode", "repair-player-doubles", "--dry-run")
         plan = json.loads(out)
         self.assertEqual((code, plan["found"], plan["joined"], plan["held"], self.merged()), (0, 1, 0, [], {}), out)
-        code, out = self.run_cli("--mode", "repair-player-doubles")
+        code, out, _ = self.run_cli("--mode", "repair-player-doubles")
         self.assertEqual((code, self.merged()), (0, {self.gone: self.stays}), out)
 
 

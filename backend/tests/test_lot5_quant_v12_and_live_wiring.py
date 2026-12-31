@@ -23,6 +23,17 @@ class Lot5QuantUpgradesUnitTest(unittest.TestCase):
         expected = sum(weights) / math.sqrt(sum(w * w for w in weights))
         self.assertAlmostEqual(val_none, expected, places=9)
 
+    def test_a_positive_projection_does_not_make_an_indefinite_matrix_a_covariance(self):
+        matrix = [[1, .9, .9], [.9, 1, -.9], [.9, -.9, 1]]
+        weights = [1, 1, 1]
+        self.assertAlmostEqual(ue.covariance_normalized_blend(weights, weights, matrix), math.sqrt(3))
+        # A rank-one covariance is valid even with two zero eigenvalues.
+        self.assertAlmostEqual(ue.covariance_normalized_blend(weights, weights, [[1] * 3] * 3), 1.0)
+
+    def test_an_indefinite_correlation_cannot_adjust_the_score_even_past_the_clamp(self):
+        matrix = [[1, .9, .9], [.9, 1, -.9], [.9, -.9, 1]]
+        self.assertAlmostEqual(level._apply_block_covariance([1, 1, 1], [.1, 1, 1], matrix), 2.1)
+
 
 class Lot5CompleteLiveWiringTest(unittest.TestCase):
     """L5-7 live wiring of the goalkeeper's four blocks."""

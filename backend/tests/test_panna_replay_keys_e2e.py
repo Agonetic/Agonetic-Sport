@@ -395,6 +395,33 @@ class ReplayKeys(OptaFilesCase):
                 self.assertEqual(self.apply_pair(plan)[0], [(2026, self.mid)])
                 self.assertEqual(self.shots(self.mid)[50][1], "penalties")
 
+    def test_a_player_link_does_not_override_a_disputed_shootout_club(self):
+        attempts = self.legacy_shootout(50, 51)
+        plan = self.plan("shots")
+        for actor in (None, self.player[attempts[0][5]]):
+            with self.subTest(actor=actor), self.db.transaction(force_rollback=True):
+                self.db.execute("""UPDATE core.match_actions SET player_id=%s, source_player_key=%s,
+                     source_team_key='other' WHERE season_id=2026 AND match_id=%s AND event_id=50""",
+                     (actor, attempts[0][5] if actor is None else None, self.mid))
+                before = self.snapshot()
+                self.assertEqual(self.apply_pair(plan), ([], set()))
+                self.assertEqual(self.snapshot(), before)
+                self.assertEqual(self.plan("shots")["mode"], "unseparable")
+        self.assertEqual(self.apply_pair(plan)[0], [(2026, self.mid)])
+
+    def test_a_partial_replay_cannot_borrow_a_clock_from_another_disputed_club(self):
+        self.legacy_shootout(50, 51)
+        self.db.execute("""UPDATE core.shots SET period='extra_time' WHERE season_id=2026
+                        AND match_id=%s AND provider_shot_key='50'""", (self.mid,))
+        plan = self.plan("shots")
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""UPDATE core.match_actions SET source_team_key='other'
+                            WHERE season_id=2026 AND match_id=%s AND event_id=51""", (self.mid,))
+            self.apply_pair(plan)
+            self.assertEqual(self.shots(self.mid)[50][1], "extra_time")
+        self.assertEqual(self.apply_pair(plan)[0], [(2026, self.mid)])
+        self.assertEqual(self.shots(self.mid)[50][1], "penalties")
+
     def test_replays_distinguish_unknown_seconds_from_the_start_of_a_minute(self):
         self.sync(shots=[("om", 1, 47, None, H, "h1", MISS), ("om", 2, 47, 0, H, "h2", MISS)],
                   raw=[self.action, ("om", 2, MISS, 1, 47, 2, H, "h2")])

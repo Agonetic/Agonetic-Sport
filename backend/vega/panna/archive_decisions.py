@@ -59,12 +59,22 @@ def _positions(conn, row, target, lock):
         return [], []
     window = conn.execute(_WINDOW + (" FOR UPDATE" if lock else ""),
                           (row[2], *sorted((row[14], target)))).fetchall()
-    if not window or len(window) > 1200 or window[0][3] is None:
+    if not window or len(window) > 1200:
         return None
     shifted = reordered([(r[1], r[2]) for r in window], row[4], target)
-    if not shifted or any(r[3] != i for i, r in enumerate(window, window[0][3])):
+    slots = [r[3] for r in window]
+    if not shifted or None in slots or len(set(slots)) != len(window):
         return None
-    positions = {key: i for i, key in enumerate(shifted, window[0][3])}
+    # A retired sheet can leave an empty slot. Permute only occupied slots,
+    # after checking that no other date sits inside this part of the season.
+    overlap = conn.execute("""
+        SELECT 1 FROM core.matches
+        WHERE season_id=%s AND archive_key IS NOT NULL AND archive_position BETWEEN %s AND %s
+          AND NOT (id=ANY(%s::integer[])) LIMIT 1""",
+        (row[2], slots[0], slots[-1], [r[0] for r in window])).fetchone()
+    if overlap:
+        return None
+    positions = dict(zip(shifted, slots, strict=True))
     return window, [(mid, pos, positions[key]) for mid, key, _, pos, _ in window if pos != positions[key]]
 
 

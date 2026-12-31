@@ -16,7 +16,7 @@ from .missing_shot_periods import _LOCK, _OWNERS, _can_refresh_shot_xg, _pending
 from .native_identity import _identity_holds, sealed_candidate_clubs
 from .ownership import _scan_opta_shots_for_omids
 from .reviewed_own_goals import confirmed_owners
-from .shoot_outs import confirmed_conversions, confirmed_periods, conversion_owners
+from .shoot_outs import attested_kicks, confirmed_conversions, confirmed_periods, conversion_owners
 from .shot_names import _asset, _same_block_marker, _same_position
 
 SHOTS_SQL = """SELECT match_id, shot_no, provider_shot_key, team_id, player_id, reported_player_key, minute,
@@ -91,7 +91,8 @@ def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta
                 return []
             goals[k] = None if k in goals else phase
     clocks = raw.kick_clocks(rows, keys, takers, facts) if raw else {}
-    phases = confirmed_periods(rows, facts, goals, keys, raw, clocks=clocks, played_clocks=played)
+    phases = confirmed_periods(rows, facts, goals, keys, raw, clocks=clocks, played_clocks=played,
+                               takers=takers, clubs=clubs, verified_score=opta_events)
     conversions = not phases and opta_events and not played
     if conversions:
         phases = confirmed_conversions(rows, facts, events, keys, raw, clocks=clocks)
@@ -104,12 +105,13 @@ def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta
         return []
     if any(phase == "extra_time" and not facts.extra for phase in phases.values()):
         return []
-    # The independent file has to end with these very kicks in this order.
-    if any((rows[i].minute, rows[i].second) >= (rows[j].minute, rows[j].second) for i, j in zip(kicks, kicks[1:])):
+    # Only a complete, explicitly marked decision can override a clock conflict.
+    if (any((rows[i].minute, rows[i].second) >= (rows[j].minute, rows[j].second) for i, j in zip(kicks, kicks[1:]))
+            and (conversions or not opta_events or not attested_kicks(rows, kicks, keys, raw, facts, takers, clubs))):
         return []
     changes = []
     for i, row in enumerate(rows):
-        if row.period == "penalties" and i not in phases:
+        if row.period == "penalties" and phases.get(i) is None:
             return []
         target = phases.get(i)
         if target is None or target == row.period:

@@ -177,7 +177,8 @@ class ReviewedResults(unittest.TestCase):
         appeal = self.cup_overlap("appeal")[0]
         legacy = self.game(BRAVO)[0]
         standalone = self.command("--dry-run")
-        self.assertEqual((standalone["matches"], standalone["phases"]["penalties"]), (1, 0))
+        self.assertEqual((standalone["matches"], standalone["phases"]["penalties"]), (1, 1))
+        self.assertEqual(self.command("--dry-run", "--provider-key", BRAVO[0])["matches"], 1)
         self.assertEqual(self.read(french), (1, 1) + (None,) * 6)
         self.x("""CREATE FUNCTION core.keep_cup_results() RETURNS trigger LANGUAGE plpgsql
                   AS $$ BEGIN RAISE EXCEPTION 'A clock is not a new final result'; END $$""")
@@ -276,6 +277,9 @@ class ReviewedResults(unittest.TestCase):
                (ed, home, away))
         self.x("""INSERT INTO core.match_events(season_id,match_id,team_id,seq,minute,event_type)
                   SELECT 2021,id,home_team_id,0,11,'yellow_card' FROM core.matches WHERE id<>%s""", (mid,))
+        self.x("""INSERT INTO ops.archive_removals(kind,id,season_id,archive_key)
+                  SELECT 'match',900000+i,1998,'old:'||i FROM generate_series(1,14000) i""")
+        self.x("ANALYZE ops.archive_removals")
         self.x("ANALYZE core.matches")
         self.x("ANALYZE core.match_events")
         self.x("CREATE TEMP TABLE others AS SELECT xmin::text AS original,* FROM core.matches WHERE id<>%s", (mid,))
@@ -311,6 +315,30 @@ class ReviewedResults(unittest.TestCase):
                 reconcile_matches(self.db, [fx], {"Coupe_de_France": comp}, {h: home, a: away}, {season})
                 expected = (*score, 1, 1, None, None, 4, 2) if score == (1, 1) else (*score,) + (None,) * 6
                 self.assertEqual(self.read(mid), expected)
+
+    def test_overlap_a_later_attempt_cannot_be_destroyed_by_a_partial_file(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import MISS, shots_file
+        from vega.panna import ingest
+
+        mode = "repair-cup-overlap"
+        mid, _ed, home, _away = self.cup_overlap("qrm")
+        key, _, visiting = self.cups["qrm"][:3]
+        self.assertEqual(self.apply(self.command("--dry-run", mode=mode), mode=mode)["updated"], 1)
+        # A later provider file can add an attempt. A partial replacement
+        # must not remove it or cause the match to fall out of replay protection.
+        self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES(%s,'shots','opta')", (mid,))
+        self.x("""INSERT INTO core.shots(season_id,match_id,team_id,shot_no,provider_shot_key,minute,
+                  period,outcome,situation) VALUES(2021,%s,%s,1,'92',126,'penalties','goal','penalty')""", (mid, home))
+        with TemporaryDirectory() as work, self.db.transaction():
+            path = shots_file(Path(work) / "opta_shot_events.parquet",
+                              [(key, 91, 125, 0, visiting, None, MISS, "Penalty")])
+            self.x("SET LOCAL ROLE vega_collect")
+            before = self.snapshot()
+            ingest.load_shot_events(self.db, path)
+            self.assertEqual(self.snapshot(), before)
+            self.assertEqual(self.read(mid), (1, 1, 1, 1, None, None, 4, 2))
 
     def test_overlap_the_collector_fails_closed_on_a_changed_report_or_wrong_scope(self):
         from pathlib import Path

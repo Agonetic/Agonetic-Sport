@@ -100,14 +100,17 @@ test("the public example ranks the full market without sorting every player's pr
       } finally { await x("ROLLBACK"); }
       assert.deepEqual((await marks()).rows, state);
       const reads = planNow["Shared Hit Blocks"] + planNow["Shared Read Blocks"];
-      const prices = [];
+      const prices = [], scans = [];
       const visit = n => {
-        if (n["Relation Name"]==="player_market_values") prices.push(n["Actual Loops"]);
+        if (n["Relation Name"]==="player_market_values") {
+          prices.push(n["Actual Loops"]);
+          if (n["Actual Loops"]>0) scans.push([n["Node Type"], n["Rows Removed by Filter"] ?? 0]);
+        }
         n.Plans?.forEach(visit);
       };
       visit(planNow);
       t.diagnostic(label+" "+JSON.stringify({ reads, prices }));
-      return { reads, prices, current };
+      return { reads, prices, scans, current };
     };
     const first = await proof("outsider");
     assert.equal(first.current.body.player.name, "Player 41051");
@@ -128,5 +131,22 @@ test("the public example ranks the full market without sorting every player's pr
     await proof("fewer than nine");
     assert.ok(first.prices.length && Math.max(...first.prices)<256, "avoid a valuation index probe for each player during an import");
     assert.ok(first.reads < now.Plan["Shared Hit Blocks"] / 2);
+
+    // Few high observations in a long price history. At the index boundary a
+    // tie from an unlisted club can win. One euro below it all clubs must run.
+    await x("UPDATE agg.signing_models SET payload=jsonb_set(payload,'{ideas,players}',$1::jsonb)", [JSON.stringify(kept)]);
+    await x(`UPDATE core.player_market_values SET value_eur=value_eur/10;
+      UPDATE core.player_market_values SET value_eur=25000000
+      WHERE valued_at='2025-09-09' AND (player_id BETWEEN 51958 AND 51970 OR player_id=41051);
+      ANALYZE core.player_market_values`);
+    const edge = await proof("at boundary");
+    assert.equal(edge.current.body.player.name, "Player 41051");
+    await x("UPDATE core.player_market_values SET value_eur=24999999 WHERE value_eur=25000000");
+    const below = await proof("below boundary");
+    assert.equal(below.current.body.player.name, "Player 41051");
+    assert.ok(edge.scans.every(([kind,removed]) => kind!=="Seq Scan" && removed<256),
+      "do not walk all historical prices to find the few high ones");
+    assert.ok(Math.max(...edge.prices)<256);
+    assert.ok(Math.max(...below.prices)>10000);
   });
 });

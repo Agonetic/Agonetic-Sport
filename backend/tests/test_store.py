@@ -426,6 +426,8 @@ class StoreTest(unittest.TestCase):
             ("in_play", (1, 1), (2, 2), {}, (None, None, 2, 2)),
             ("finished", (2, 1), (4, 3), dict(phases, home_score_90=1, away_score_90=0,
                                              away_score_et=1, leg=2), (2, 1, 4, 3)),
+            ("finished", (2, 2), (4, 4), phases, (2, 2, None, None)),
+            ("finished", (2, 2), (4, 3), dict(phases, home_score_ht=2, away_score_ht=0), (2, 2, 4, 3)),
         ]):
             day, key = (date(2025, 6, 1) + timedelta(days=32 * (i + 6))).isoformat(), f"m_00704{i}"
             body = dict(self._away_first(key, day, score), status=state)
@@ -436,6 +438,10 @@ class StoreTest(unittest.TestCase):
                 self.assertEqual(x("""SELECT home_score,away_score,home_score_et,away_score_et,home_penalty_score,
                                       away_penalty_score FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
                                  (*score, *expected))
+                if expected[0] is not None:
+                    self.assertEqual(x("""SELECT home_score_90,away_score_90,home_score_ht,away_score_ht
+                                          FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
+                                     (parts["home_score_90"], parts["away_score_90"], None, None))
 
     def test_the_final_shootout_replaces_the_running_tally_on_a_joint_fixture(self):
         fixture = self._opta_calendar()

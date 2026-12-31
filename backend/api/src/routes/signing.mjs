@@ -37,12 +37,15 @@ const PLAYER_ROW = `SELECT p.* FROM api.signing_players p WHERE p.player_key = a
 /** The dearest player of each club outside the five leagues, the dearest of them first: he is the example. `among`: of whom. */
 const IDEAS = 9;
 const ideaRows = (among) => {
-  // When the shortlist is stale, sort keys and prices only. Fetch full profiles for the nine winners.
-  const fields = among ? "p.*" : "p.player_key, p.market_value_eur, p.data->>'elo' AS elo";
+  // On a stale shortlist, project the keys and prices before sorting. Without
+  // the boundary even the team join can carry every profile to a disk sort.
+  const fields = among ? "r.*" : "r.player_key, r.team_key, r.market_value_eur, r.data->>'elo' AS elo";
   const order = `x.market_value_eur DESC NULLS LAST, (${among ? "x.data->>'elo'" : "x.elo"})::float8 DESC, x.player_key`;
   const ranked = `SELECT x.* FROM (
-    SELECT DISTINCT ON (p.team_key) ${fields} FROM api.signing_players p
-    WHERE ${among}NOT p.data->'league' <@ (SELECT jsonb_agg(DISTINCT c.data->'league') FROM api.signing_clubs c)
+    SELECT DISTINCT ON (p.team_key) p.* FROM (
+      SELECT ${fields} FROM api.signing_players r
+      WHERE ${among}NOT r.data->'league' <@ (SELECT jsonb_agg(DISTINCT c.data->'league') FROM api.signing_clubs c)
+      ${among ? "" : "OFFSET 0"}) p
     ORDER BY p.team_key, p.market_value_eur DESC NULLS LAST, p.player_key) x
   ORDER BY ${order} LIMIT ${IDEAS}`;
   return among ? ranked : `SELECT p.* FROM (${ranked}) x
@@ -51,7 +54,7 @@ const ideaRows = (among) => {
 };
 /** Among all, the last value of each of thousands of players is read, a page of the disk at a time: among those the worker kept
  * beside the model when it wrote the day (`dearest`), a hundred pages. Nine clubs found among them are the nine dearest. */
-const IDEA_ROWS = ideaRows(`p.player_key = ANY(ARRAY(SELECT jsonb_array_elements_text(m.payload->'ideas'->'players')::integer
+const IDEA_ROWS = ideaRows(`r.player_key = ANY(ARRAY(SELECT jsonb_array_elements_text(m.payload->'ideas'->'players')::integer
       FROM api.signing_models m JOIN api.signing_runs r ON r.as_of = m.payload->'ideas'->>'asOf')) AND `), EVERY_IDEA_ROWS = ideaRows("");
 const MODEL = `SELECT m.id, m.payload, r.as_of FROM api.signing_models m CROSS JOIN api.signing_runs r ORDER BY m.id DESC LIMIT 1`;
 

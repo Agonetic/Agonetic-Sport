@@ -381,3 +381,68 @@ for (const fallback of [false, true]) {
     },
   );
 }
+
+test("an expired table can be replaced without moving the shot chart on a phone", async (t) => {
+  const page = await browser.newPage({
+    viewport: { width: 412, height: 823 },
+    isMobile: true,
+  });
+  t.after(() => page.close());
+  // An old copy can be served during revalidation. Hold just the updated
+  // standings until the rest of the weekly match is ready.
+  await page.addInitScript(() => {
+    const now = Date.now.bind(Date);
+    Date.now = () => now() + 90000;
+  });
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  t.after(release);
+  const waiting = page.waitForRequest(/\/api\/standings\?/, { timeout: 8000 });
+  await page.route(/\/api\/standings\?/, async (route) => {
+    await gate;
+    await route.continue();
+  });
+  await Promise.all([
+    page.goto(base.href, { waitUntil: "domcontentloaded" }),
+    waiting,
+  ]);
+  await page.waitForFunction(() =>
+    document.querySelector(".home-motw")?.style.getPropertyValue("--home"),
+  );
+  const chartTop = () =>
+    page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+      return document
+        .querySelector(".home-motw-content")
+        .getBoundingClientRect().top;
+    });
+  const during = await chartTop();
+  const positions = () =>
+    [
+      ...document.querySelectorAll(".home-score-team .home-match-side small"),
+    ].filter((e) => e.textContent.trim()).length;
+  assert.equal(
+    await page.evaluate(positions),
+    0,
+    "old ranks must not remain visible",
+  );
+  release();
+  await page.waitForFunction(
+    () =>
+      [
+        ...document.querySelectorAll(".home-score-team .home-match-side small"),
+      ].filter((e) => e.textContent.trim()).length === 2,
+    null,
+    { timeout: 6000 },
+  );
+  const after = await chartTop();
+  assert.ok(
+    Math.abs(after - during) <= 1,
+    "shot chart moved from " + during + " to " + after,
+  );
+});

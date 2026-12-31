@@ -105,18 +105,245 @@ class ReviewedLeagueResults(unittest.TestCase):
         return self.x("""SELECT id,xmin::text,revision,updated_at FROM core.matches
                          WHERE competition_season_id=%s ORDER BY id""", (self.ed,)).fetchall()
 
-    def scorers(self, *args, status="ok", year=None):
+    def scorers(self, *args, status="ok", year=None, mode="restore-reviewed-goals"):
         env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect")
         if "--dry-run" in args:
             env["PGOPTIONS"] = "-c default_transaction_read_only=on"
         result = subprocess.run(
-            [sys.executable, "-m", "vega.panna", "--mode", "restore-reviewed-goals", "--season", str(year or self.year),
+            [sys.executable, "-m", "vega.panna", "--mode", mode, "--season", str(year or self.year),
              "--provider-key", self.key, *args], cwd=ROOT, env=env, text=True, capture_output=True, timeout=30)
         self.assertNotIn(DSN, result.stdout + result.stderr)
         self.assertEqual(result.returncode, 0 if status == "ok" else 1, result.stderr[-400:] or result.stdout[-210:])
         info = json.loads(result.stdout)
         self.assertEqual(info["status"], status, info)
         return info
+
+    def matchday_sheets(self):
+        extra = [
+            ("Septemvri Sofia", "4c7h8bsug5a4unc8x6eo80kmt"), ("Arda", "5y0ugwe1fh4wt4nsen0n47cxl"),
+            ("Ludogorets", "6uhzci0mwrzly1e4trka6k4ea"), ("Lok. Plovdiv", "3j83f5kj3zeed0f5qg85d3lws"),
+            ("Botev Vratsa", "a209967pc0sb0o2gocc4grf5s"), ("Cherno More", "8dvknzmkpm7sdaxjpqoawxis"),
+            ("Botev Plovdiv", "4410w9r2fza5ruwgcv0b2kz3"), ("Lok. Sofia", "aq7e6kamphe8xgeacluqpll28"),
+        ]
+        self.league(BUL, extra=extra)
+        mids = []
+        for i, (day, score) in enumerate([(18, (1, 1)), (18, (1, 0)), (19, (1, 1)), (21, (1, 1))]):
+            h = 4 + i * 2
+            played = date(2026, 7, day)
+            mid = self.game(h, h + 1, played, score)
+            key = f"BUL_1_efbet-liga:2026/2027:{played}|{self.teams[h][0]}|{self.teams[h+1][0]}"
+            self.x("UPDATE core.matches SET source='open_matchday' WHERE id=%s", (mid,))
+            self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                      VALUES ('match','open_matchday',%s,%s)""", (key, mid))
+            mids.append(mid)
+        self.game(5, 4, date(2026, 12, 1), (1, 1))
+        return mids
+
+    def matchday_goals(self, *args, **kwargs):
+        return self.scorers(*args, mode="restore-matchday-goals", **kwargs)
+
+    def test_supplement_reports_keep_the_original_links_scores_and_stoppage_times(self):
+        mids = self.matchday_sheets()
+        def contents():
+            return self.x("""SELECT m.id,m.source,m.match_date,m.home_score,m.away_score,p.provider,p.provider_key
+                FROM core.matches m JOIN core.provider_ids p ON p.entity_id=m.id AND p.entity_type='match'
+                WHERE m.competition_season_id=%s ORDER BY m.id,p.provider""", (self.ed,)).fetchall()
+        before, original = contents(), self.snapshot()
+        self.matchday_goals("--dry-run", year=2027, status="invalid_scope")
+        plan = self.matchday_goals("--dry-run")
+        self.assertEqual((plan["matches"], plan["goals"], plan["updated"]), (4, 7, 0))
+        self.matchday_goals("--at-most", "3", "--plan-sha256", plan["plan_sha256"], status="over_limit")
+        self.assertEqual(original, self.snapshot())
+        self.assertEqual(self.matchday_goals("--at-most", "4", "--plan-sha256", plan["plan_sha256"])["updated"], 4)
+        self.assertEqual(contents(), before)
+        self.assertEqual(self.x("""SELECT match_id,player_name,minute,coalesce(minute_added,0),period,score_home,score_away
+            FROM api.match_event_rows WHERE season_id=2026 AND event_type='goal' AND player_id IS NULL ORDER BY match_id,seq""").fetchall(), [
+            (mids[0], "Birsent Karagaren", 17, 0, "first_half", 0, 1),
+            (mids[0], "Sebas Wade", 53, 0, "second_half", 1, 1),
+            (mids[1], "Ivaylo Chochev", 45, 1, "first_half", 1, 0),
+            (mids[2], "Vasil Panayotov", 70, 0, "second_half", 0, 1),
+            (mids[2], "Martin Petkov", 90, 4, "second_half", 1, 1),
+            (mids[3], "Dimitar Kostadinov", 49, 0, "second_half", 0, 1),
+            (mids[3], "Carlos Meotti", 79, 0, "second_half", 1, 1),
+        ])
+        self.assertEqual(self.x("""SELECT detail_collected,events_ok,shots_ok FROM api.match_detail_state
+            WHERE season_id=2026 AND match_id=ANY(%s)""", (mids,)).fetchall(), [(True, False, False)] * 4)
+        after = self.snapshot()
+        self.assertEqual(self.matchday_goals("--dry-run")["matches"], 0)
+        self.assertEqual(self.matchday_goals("--at-most", "4", "--plan-sha256", plan["plan_sha256"])["updated"], 0)
+        self.assertEqual(after, self.snapshot())
+
+    def test_supplement_does_not_replace_a_feed_or_move_to_a_different_fixture(self):
+        mids = self.matchday_sheets()
+        plan = self.matchday_goals("--dry-run")
+        for sql, undo in [
+                ("UPDATE core.matches SET home_score=3 WHERE id=%s", "UPDATE core.matches SET home_score=1 WHERE id=%s"),
+                ("UPDATE core.matches SET home_score_ht=1 WHERE id=%s", "UPDATE core.matches SET home_score_ht=NULL WHERE id=%s"),
+                ("UPDATE core.matches SET source='opta' WHERE id=%s", "UPDATE core.matches SET source='open_matchday' WHERE id=%s"),
+                ("UPDATE core.provider_ids SET is_current=false WHERE entity_type='match' AND entity_id=%s",
+                 "UPDATE core.provider_ids SET is_current=true WHERE entity_type='match' AND entity_id=%s"),
+                ("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'events','opta')",
+                 "DELETE FROM ops.family_provenance WHERE family='events' AND match_id=%s"),
+                ("INSERT INTO core.match_coverage(season_id,match_id,events) VALUES (2026,%s,'ok')",
+                 "DELETE FROM core.match_coverage WHERE season_id=2026 AND match_id=%s"),
+                ("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('match','opta','new',%s)",
+                 "DELETE FROM core.provider_ids WHERE provider_key='new' AND entity_id=%s")]:
+            with self.subTest(sql=sql):
+                self.x(sql, (mids[3],))
+                self.matchday_goals("--at-most", "4", "--plan-sha256", plan["plan_sha256"], status="conflict")
+                self.assertEqual(self.x("SELECT count(*) FROM core.match_events WHERE season_id=2026").fetchone(), (0,))
+                self.x(undo, (mids[3],))
+        self.game(11, 10, date(2026, 7, 20), (1, 1))
+        self.matchday_goals("--dry-run", status="conflict")
+
+    def test_supplement_requires_the_sealed_club_when_only_an_unrelated_key_is_in_review(self):
+        self.matchday_sheets()
+        owner = self.ids[6]
+        self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason)
+                  VALUES ('team','pitchapi','other','unconfirmed',%s,'duplicate')""", ([owner],))
+        self.matchday_goals("--dry-run", status="conflict")
+        self.x("""INSERT INTO ops.identity_baseline_keys(entity_type,provider,provider_key,entity_id,is_current,withheld,redirected)
+                  VALUES ('team','opta',%s,%s,true,true,false)""", (self.teams[6][1], owner))
+        self.assertEqual(self.matchday_goals("--dry-run")["matches"], 4)
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                  VALUES ('team','pitchapi','other',%s,false)""", (owner,))
+        self.matchday_goals("--dry-run", status="conflict")
+
+    def test_supplement_stops_displaying_scorers_if_the_result_key_or_date_moves(self):
+        mids = self.matchday_sheets()
+        plan = self.matchday_goals("--dry-run")
+        self.matchday_goals("--at-most", "4", "--plan-sha256", plan["plan_sha256"])
+        self.x("UPDATE core.matches SET match_date=match_date+1 WHERE id=%s", (mids[0],))
+        self.x("UPDATE core.provider_ids SET provider_key='different' WHERE entity_type='match' AND entity_id=%s", (mids[1],))
+        self.x("UPDATE core.matches SET away_team_id=%s WHERE id=%s", (self.ids[1], mids[2]))
+        self.x("UPDATE core.matches SET home_score_ht=1 WHERE id=%s", (mids[3],))
+        self.assertEqual(self.x("SELECT count(*) FROM api.match_event_rows WHERE season_id=2026 AND match_id=ANY(%s)",
+                                (mids,)).fetchone(), (0,))
+
+    def test_supplement_requires_the_exact_observation_and_protects_later_feed_reads(self):
+        from test_panna_halves_e2e import events_file
+        from vega.panna.ingest import load_events
+
+        mids = self.matchday_sheets()
+        plan = self.matchday_goals("--dry-run")
+        self.x("UPDATE core.matches SET revision=revision+1 WHERE id=%s", (mids[0],))
+        self.matchday_goals("--at-most", "4", "--plan-sha256", plan["plan_sha256"], status="changed_plan")
+        plan = self.matchday_goals("--dry-run")
+        self.matchday_goals("--at-most", "4", "--plan-sha256", plan["plan_sha256"])
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+                ('match','opta','late-opta',%s),('match','pitchapi','m_123456',%s)""", (mids[0], mids[1]))
+        with TemporaryDirectory() as tmp, self.db.transaction():
+            path = events_file(Path(tmp) / "events.parquet", [("late-opta", "yellow", 20, 0, self.teams[4][1], None, None)])
+            self.x("SET LOCAL ROLE vega_collect")
+            self.assertEqual(load_events(self.db, path), (1, 0))
+        card = normalize_family("events", {"events": [{"event_type": "yellow_card", "minute": 5}]}, match_id="m_123456")
+        with self.assertRaisesRegex(StoreError, "PARTIAL_AFTER_REVIEW"):
+            self.store.save_family(mids[1], "events", card, provider_key="m_123456")
+        self.assertEqual(self.x("""SELECT count(*) FROM api.match_event_rows WHERE season_id=2026
+            AND match_id=ANY(%s) AND event_type='goal' AND player_name IS NOT NULL""", (mids,)).fetchone(), (7,))
+        self.x("UPDATE ops.match_observations SET fingerprint=NULL WHERE match_id=%s", (mids[0],))
+        self.x("UPDATE core.match_events SET player_name='Changed' WHERE season_id=2026 AND match_id=%s", (mids[1],))
+        self.x("UPDATE ops.match_observations SET provider_key='league-sheet:https://example.org/unreviewed' WHERE match_id=%s", (mids[2],))
+        self.x("UPDATE core.match_events SET minute=80 WHERE season_id=2026 AND match_id=%s AND minute=79", (mids[3],))
+        self.assertEqual(self.x("SELECT count(*) FROM api.match_event_rows WHERE season_id=2026 AND match_id=ANY(%s)",
+                                (mids,)).fetchone(), (0,))
+
+    def test_supplement_suspended_report_survives_partial_feed_reads(self):
+        from test_panna_halves_e2e import events_file
+        from vega.panna.ingest import load_events
+
+        mids = self.matchday_sheets()
+        plan = self.matchday_goals("--dry-run")
+        self.matchday_goals("--at-most", "4", "--plan-sha256", plan["plan_sha256"])
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+                ('match','opta','late-opta',%s),('match','pitchapi','m_123456',%s)""", (mids[0], mids[1]))
+        self.x("""UPDATE ops.match_observations SET provider_key='invalid' WHERE match_id=ANY(%s)
+                   AND provider='vega' AND family='events'""", (mids[:2],))
+        with TemporaryDirectory() as tmp, self.db.transaction():
+            path = events_file(Path(tmp) / "events.parquet", [("late-opta", "yellow", 20, 0, self.teams[4][1], None, None)])
+            self.x("SET LOCAL ROLE vega_collect")
+            self.assertEqual(load_events(self.db, path), (1, 0))
+        card = normalize_family("events", {"events": [{"event_type": "yellow_card", "minute": 5}]}, match_id="m_123456")
+        with self.assertRaisesRegex(StoreError, "PARTIAL_AFTER_REVIEW"):
+            self.store.save_family(mids[1], "events", card, provider_key="m_123456")
+        self.assertEqual(self.x("""SELECT count(*) FROM core.match_events WHERE season_id=2026
+            AND match_id=ANY(%s) AND event_type='goal' AND player_name IS NOT NULL""", (mids,)).fetchone(), (7,))
+
+    def test_supplement_shares_the_matchday_calendar_lock(self):
+        self.matchday_sheets()
+        plan = self.matchday_goals("--dry-run")
+        with self.db.transaction():
+            self.x("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                   ("open-matchday:BUL_1_efbet-liga:2026/2027",))
+            self.matchday_goals("--at-most", "4", "--plan-sha256", plan["plan_sha256"], status="busy")
+            self.game(5, 4, date(2026, 7, 19), (1, 1))
+        self.matchday_goals("--at-most", "4", "--plan-sha256", plan["plan_sha256"], status="conflict")
+        self.assertEqual(self.x("SELECT count(*) FROM core.match_events WHERE season_id=2026").fetchone(), (0,))
+
+    def test_supplement_stops_displaying_scorers_on_a_changed_club_or_added_player(self):
+        mids = self.matchday_sheets()
+        plan = self.matchday_goals("--dry-run")
+        self.matchday_goals("--at-most", "4", "--plan-sha256", plan["plan_sha256"])
+        def shown():
+            return self.x("""SELECT DISTINCT match_id FROM api.match_event_rows
+                             WHERE season_id=2026 AND match_id=ANY(%s) ORDER BY match_id""", (mids,)).fetchall()
+        self.x("UPDATE core.teams SET merged_into=%s WHERE id=%s", (self.ids[1], self.ids[4]))
+        self.x("UPDATE core.provider_ids SET is_current=false WHERE entity_type='team' AND entity_id=%s", (self.ids[6],))
+        self.assertEqual(shown(), [(mids[2],), (mids[3],)])
+        pid = self.x("INSERT INTO core.players(name) VALUES ('Unreviewed') RETURNING id").fetchone()[0]
+        self.x("UPDATE core.match_events SET related_player_id=%s WHERE season_id=2026 AND match_id=%s", (pid, mids[2]))
+        self.x("UPDATE core.match_events SET player_id=%s,player_name=NULL WHERE season_id=2026 AND match_id=%s AND seq=0",
+               (pid, mids[3]))
+        self.x("UPDATE core.match_events SET player_name=NULL WHERE season_id=2026 AND match_id=%s AND seq=1", (mids[3],))
+        self.assertEqual(shown(), [])
+
+    def test_supplement_survives_opta_fixture_then_card(self):
+        from test_panna_halves_e2e import events_file
+        from vega.panna.ingest import load_events
+        from vega.panna.reconcile import reconcile_matches
+
+        mids = self.matchday_sheets()
+        plan = self.matchday_goals("--dry-run")
+        self.matchday_goals("--at-most", "4", "--plan-sha256", plan["plan_sha256"])
+        cid = self.x("SELECT competition_id FROM core.competition_seasons WHERE id=%s", (self.ed,)).fetchone()[0]
+        home, away = self.teams[4:6]
+        fixture = dict(match_id="new-opta", competition="Bulgarian_First_League", season_id=self.year,
+                       season_raw="2026/2027", match_date=date(2026, 7, 18), match_status="Played",
+                       home_team_id=home[1], away_team_id=away[1], home_team=home[0], away_team=away[0],
+                       home_score=1, away_score=1, home_score_ht=0, away_score_ht=1, attendance=None)
+        with self.db.transaction():
+            self.x("SET LOCAL ROLE vega_collect")
+            reconcile_matches(self.db, [fixture], {"Bulgarian_First_League": cid},
+                              {home[1]: self.ids[4], away[1]: self.ids[5]}, {self.year})
+        self.assertEqual(self.x("""SELECT p.entity_id,m.source FROM core.provider_ids p JOIN core.matches m ON m.id=p.entity_id
+                        WHERE p.entity_type='match' AND p.provider='opta' AND p.provider_key='new-opta'""").fetchall(),
+                         [(mids[0], "open_matchday")])
+        with TemporaryDirectory() as tmp, self.db.transaction():
+            path = events_file(Path(tmp) / "events.parquet", [("new-opta", "yellow", 20, 0, home[1], None, None)])
+            self.x("SET LOCAL ROLE vega_collect")
+            self.assertEqual(load_events(self.db, path), (1, 0))
+        self.assertEqual(self.x("SELECT count(*) FROM api.match_event_rows WHERE season_id=2026 AND match_id=ANY(%s)",
+                                (mids,)).fetchone(), (7,))
+
+    def test_supplement_survives_pitch_calendar_then_card(self):
+        mids = self.matchday_sheets()
+        plan = self.matchday_goals("--dry-run")
+        self.matchday_goals("--at-most", "4", "--plan-sha256", plan["plan_sha256"])
+        for i in (4, 5):
+            self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                      VALUES ('team','pitchapi',%s,%s)""", (f"t_00000{i}", self.ids[i]))
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  VALUES ('match','pitchapi','m_000004',%s)""", (mids[0],))
+        home, away = (dict(id=f"t_00000{i}", name=self.teams[i][0]) for i in (4, 5))
+        match = dict(id="m_000004", home_team=home, away_team=away, date="2026-07-18",
+                     status="finished", score_home=1, score_away=1)
+        self.assertEqual(self.store.save_matches(normalize_family("summary", match, match_id="m_000004"), self.ed), [mids[0]])
+        self.assertEqual(self.x("SELECT source FROM core.matches WHERE id=%s", (mids[0],)).fetchone(), ("open_matchday",))
+        card = normalize_family("events", {"events": [{"event_type": "yellow_card", "minute": 5}]}, match_id="m_000004")
+        with self.assertRaisesRegex(StoreError, "PARTIAL_AFTER_REVIEW"):
+            self.store.save_family(mids[0], "events", card, provider_key="m_000004")
+        self.assertEqual(self.x("SELECT count(*) FROM api.match_event_rows WHERE season_id=2026 AND match_id=ANY(%s)",
+                                (mids,)).fetchone(), (7,))
 
     def check_scorers(self, expected):
         original, schedule, table = self.snapshot(), self.schedule(), self.table()

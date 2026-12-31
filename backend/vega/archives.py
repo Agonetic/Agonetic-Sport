@@ -37,12 +37,12 @@ import re
 import subprocess
 import sys
 import tempfile
-import unicodedata
 
 from . import scope
 from .store import Store
 
 from . import archive_attestations, archive_regulation
+from .panna import archive_sides
 
 LAST_ARCHIVE_SEASON = 2020
 # After LAST_ARCHIVE_SEASON, each archive competition names the PitchAPI competition that
@@ -97,7 +97,8 @@ def code_manifest():
     files = {"vega/archives.py": HERE / "archives.py", "vega/scope.py": HERE / "scope.py", "vega/store.py": HERE / "store.py",
              "archives/edition.mjs": EDITION, "archives/twins.mjs": TWINS}
     files.update({f"shared/{name}": shared / name for name in SHARED_FILES})
-    for path in (HERE / "archive_regulation.py", archive_regulation.BOOK):
+    for path in (HERE / "archive_regulation.py", archive_regulation.BOOK,
+                 HERE / "panna/archive_sides.py", archive_sides.BOOK):
         files[f"vega/{path.resolve().relative_to(HERE)}"] = path
     for attachment in (HERE / "archive_attestations.py", archive_attestations.BUNDESLIGA_PATH, archive_attestations.SCOTLAND_PATH):
         files[f"vega/{attachment.name}"] = attachment
@@ -194,9 +195,7 @@ def edition(results_file, goals_file, keep_file=None):
     return json.loads(_run(["node", str(EDITION), str(results_file or "-"), str(goals_file or "-"), str(keep_file or "-")]))
 
 
-def normalize(value):
-    folded = unicodedata.normalize("NFKD", value or "").encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9]+", " ", folded).strip()
+normalize = archive_sides.normalize
 
 
 def family(competition_id):
@@ -753,6 +752,10 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         before = None if known is None else {"row": dict(zip(columns, known[1])), "goals": [list(g) for g in goals_stored.get(known[0], [])],
                                               "events": events_stored.get(known[0], [])}
         reason = held_matches.get(key) or (QUARANTINE.get(key) or {}).get("reason") or (match.get("held") if known is not None else None)
+        if not reason and key.startswith("g:") and key not in historical:
+            existing = known and goal_rows(match, known[3], known[4])
+            reason = archive_sides.replay_hold(match, before, loader, edition_id,
+                                               [[_pg_text(v) for v in g] for g in existing or []])
         if reason:
             entry = {"key": key, "class": "held", "held": reason}
             if known is not None:

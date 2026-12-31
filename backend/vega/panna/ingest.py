@@ -4290,7 +4290,19 @@ def _external_veto(conn, provider, kind):
     return lambda key, owner: owner in holds.blocked_entities or (provider, key) in holds.provider_keys
 
 
-def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_index=None) -> int:
+def _consistent_reports(rows):
+    """Keep one copy of identical reports. A contradictory key has no winning row."""
+    first, conflicts = {}, set()
+    for row in rows:
+        key = row["ext_id"]
+        if first.setdefault(key, row) != row:
+            conflicts.add(key)
+    for key in conflicts:
+        del first[key]
+    return first
+
+
+def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_index=None, consistent=None) -> int:
     """Match FBref/Understat metadata rows to existing Agonetic matches (season_id >= 2021) via Stage 0 Reep + date ± 1d + teams (PN-55/PN-59).
 
     Enforces exact PN-55 archive/cup/open_matchday boundary, competition/edition compatibility, played-vs-unplayed status check,
@@ -4306,6 +4318,9 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
         load_reep_created_keys,
     )
 
+    # Conflicting rows still compete with other keys for the same fixture.
+    if consistent is None:
+        consistent = _consistent_reports(rows)
     pn55_mids, pn55_teams = load_pn55_protected_matches_and_teams(conn)
 
     existing_links: set[str] = set()
@@ -4472,7 +4487,8 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
         held = _external_veto(conn, provider, "match")
         for ext_id, cand in sorted(unique_s0.items()):
             vmid, htid, atid, m_rid, aprob, akey, r = cand
-            if len(s0_by_vmid[vmid]) != 1 or vmid in used_vega_mids or held(ext_id, vmid):
+            if (ext_id not in consistent or len(s0_by_vmid[vmid]) != 1
+                    or vmid in used_vega_mids or held(ext_id, vmid)):
                 continue
             claim = claim_reep_link(
                 conn,
@@ -4513,7 +4529,7 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
 
     # --- Fallback Heuristic Matcher (PN-55 filtered, league/score-checked, two-way unique!) ---
     fb_by_ext: dict[str, tuple[int, int, int, dict]] = {}
-    fb_by_vmid: dict[int, list[str]] = defaultdict(list)
+    fb_by_vmid: dict[int, set[str]] = defaultdict(set)
     for r in rows:
         ext_id = r["ext_id"]
         if ext_id in existing_links:
@@ -4538,12 +4554,12 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
         if len(hits) == 1:
             mid, htid, atid = hits[0]
             fb_by_ext[ext_id] = (mid, htid, atid, r)
-            fb_by_vmid[mid].append(ext_id)
+            fb_by_vmid[mid].add(ext_id)
 
     match_links: list[tuple[str, int]] = []
     fb_meta_by_ext: dict[str, tuple[int, int, dict]] = {}
     for ext_id, (mid, htid, atid, r) in sorted(fb_by_ext.items()):
-        if len(fb_by_vmid[mid]) != 1 or mid in used_vega_mids:
+        if ext_id not in consistent or len(fb_by_vmid[mid]) != 1 or mid in used_vega_mids:
             continue
         match_links.append((ext_id, mid))
         fb_meta_by_ext[ext_id] = (htid, atid, r)
@@ -4811,7 +4827,6 @@ def load_fbref_asset(conn, asset_name: str, path: Path, *, reep_index=None) -> t
 
     if asset_name == "metadata.parquet":
         rows = []
-        captain_obs: list[tuple[str, str, str]] = []  # (fbref_match_id, side, fbref_captain_id)
         for batch in pf.iter_batches(batch_size=BATCH_SIZE):
             cols = batch.to_pydict()
             n = batch.num_rows
@@ -4838,15 +4853,14 @@ def load_fbref_asset(conn, asset_name: str, path: Path, *, reep_index=None) -> t
                     "home_score": safe_smallint(cols[hs_col][i]) if (has_hs and hs_col) else None,
                     "away_score": safe_smallint(cols[as_col][i]) if as_col else None,
                 })
-                if "home_captain_id" in cols:
-                    hcap = safe_str(cols["home_captain_id"][i])
-                    if hcap:
-                        captain_obs.append((ext_id, "home", hcap))
-                if "away_captain_id" in cols:
-                    acap = safe_str(cols["away_captain_id"][i])
-                    if acap:
-                        captain_obs.append((ext_id, "away", acap))
-        written = _match_external_fixtures(conn, "fbref", rows, reep_index=reep_index)
+                for side in ("home", "away"):
+                    field = side + "_captain_id"
+                    if field in cols:
+                        rows[-1][field] = safe_str(cols[field][i])
+        consistent = _consistent_reports(rows)
+        written = _match_external_fixtures(conn, "fbref", rows, reep_index=reep_index, consistent=consistent)
+        captain_obs = [(key, side, captain) for key, row in consistent.items() for side in ("home", "away")
+                       if (captain := row.get(side + "_captain_id"))]
 
         # Side-strict Stage 0 FBref captain linking (PN-57 non-circularity + PN-61 captain/side ONLY + PN-55 protected!)
         if reep_index is not None and captain_obs:
@@ -5107,7 +5121,6 @@ def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) 
 
     if asset_name == "understat_metadata.parquet":
         meta_rows = []
-        stat_by_ext = {}
         for batch in pf.iter_batches(batch_size=BATCH_SIZE):
             cols = batch.to_pydict()
             n = batch.num_rows
@@ -5133,7 +5146,7 @@ def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) 
                     "home_score": safe_smallint(cols[hs_col][i]) if hs_col else None,
                     "away_score": safe_smallint(cols[as_col][i]) if as_col else None,
                 })
-                stat_by_ext[usid] = (
+                meta_rows[-1]["statistics"] = (
                     safe_real(cols["home_xg"][i]) if "home_xg" in cols else None,
                     safe_real(cols["away_xg"][i]) if "away_xg" in cols else None,
                     safe_smallint(cols["home_shots"][i]) if "home_shots" in cols else None,
@@ -5145,9 +5158,11 @@ def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) 
                     safe_real(cols["home_ppda"][i]) if "home_ppda" in cols else None,
                     safe_real(cols["away_ppda"][i]) if "away_ppda" in cols else None,
                 )
-        _match_external_fixtures(conn, "understat", meta_rows, reep_index=reep_index)
+        consistent = _consistent_reports(meta_rows)
+        _match_external_fixtures(conn, "understat", meta_rows, reep_index=reep_index, consistent=consistent)
         mmap = _external_match_map(conn, "understat")
-        rows = [(sid, vmid, usid, *vals) for usid, vals in stat_by_ext.items() if usid in mmap for vmid, sid, _, _ in [mmap[usid]]]
+        rows = [(sid, vmid, usid, *report["statistics"]) for usid, report in consistent.items()
+                if usid in mmap for vmid, sid, _, _ in [mmap[usid]]]
         with conn.transaction():
             written = _copy_upsert(
                 conn, "understat_match_stats",

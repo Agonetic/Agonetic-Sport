@@ -1392,9 +1392,10 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                 ):
                     with self.assertRaisesRegex(PermissionError, "cleanup failed"):
                         repair(self.db, scratch_dir=Path(td))
+                # Release the probe at statement end, before the next repair tries the lock.
                 with psycopg.connect(DSN, autocommit=True) as other:
                     self.assertTrue(other.execute(
-                        "SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync',0))"
+                        "SELECT pg_try_advisory_xact_lock(hashtextextended('vega_v2_panna_sync',0))"
                     ).fetchone()[0])
 
     def test_lineup_cleanup_error_does_not_hold_the_import_lock(self):
@@ -1410,7 +1411,7 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                 self._repair_lineup(files)
         with psycopg.connect(DSN, autocommit=True) as other:
             self.assertTrue(other.execute(
-                "SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync',0))"
+                "SELECT pg_try_advisory_xact_lock(hashtextextended('vega_v2_panna_sync',0))"
             ).fetchone()[0])
 
     def test_lineup_substitute_on_other_team_preserves_starter(self):

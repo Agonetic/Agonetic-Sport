@@ -42,8 +42,9 @@ from . import scope
 from .store import Store
 
 from . import archive_attestations, archive_regulation
-from .panna import archive_austria
-from .panna import archive_beneficiaries, archive_cup_finals, archive_cup_ties, archive_decision_proof, archive_goal_pairs, archive_knockouts, archive_sides, archive_stages
+from .panna import (archive_austria, archive_beneficiaries, archive_cup_finals, archive_cup_ties, archive_decision_proof,
+                    archive_goal_pairs, archive_knockouts, archive_repeated_goals, archive_sides, archive_stages)
+from .panna.archive_plans import ArchiveError, canonical, store_plan, _stored
 
 LAST_ARCHIVE_SEASON = 2020
 # After LAST_ARCHIVE_SEASON, each archive competition names the PitchAPI competition that
@@ -109,6 +110,7 @@ def code_manifest():
                  HERE / "panna/archive_knockouts.py", archive_knockouts.BOOK,
                  HERE / "panna/archive_goal_pairs.py", archive_goal_pairs.BOOK,
                  HERE / "panna/archive_stages.py", archive_stages.BOOK, HERE / "panna/archive_stage_proof.py",
+                 HERE / "panna/archive_plans.py", HERE / "panna/archive_repeated_goals.py", archive_repeated_goals.BOOK,
                  HERE / "panna/archive_decision_proof.py", HERE / "panna/archive_decisions.py",
                  HERE / "panna/archive_regulation.py", archive_decision_proof.BOOK):
         files[f"vega/{path.resolve().relative_to(HERE)}"] = path
@@ -157,10 +159,6 @@ QUARANTINE = {
 }
 
 
-class ArchiveError(RuntimeError):
-    pass
-
-
 def twin_keep():
     """{archive key: why} of the keys main's twin pass never merges, in the edition and in merge_twins: the reviewed
     quarantine and both attestation ledgers' keys (their own reviewed path), FAILURE_MODES.md §35."""
@@ -173,6 +171,7 @@ def twin_keep():
     out.update(dict.fromkeys(QUARANTINE, "quarantine"))
     out.update(dict.fromkeys(archive_goal_pairs.protected_keys(), "reviewed_goal_pair"))
     out.update(dict.fromkeys(archive_austria.protected_keys(), "reviewed_archive_edition"))
+    out.update(dict.fromkeys(archive_repeated_goals.protected_keys(), "reviewed_goal_sequence"))
     return out
 
 
@@ -575,6 +574,7 @@ class Loader:
         start = int(label[:4])
         keep, kept = {m["key"] for m in matches} | set(QUARANTINE), {c["id"] for c in competitions}
         keep.update(archive_goal_pairs.protected_keys())
+        keep.update(archive_repeated_goals.protected_keys())
         candidates, held, refused, twins = [], [], [], []
         absorbed = absorbed or {}
         for key, mid, edition in self.conn.execute(
@@ -750,6 +750,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         "SELECT competition_season_id, name, id FROM core.rounds WHERE competition_season_id = ANY(%s)", (known_ids,)).fetchall()}
     stored = goals_stored = events_stored = columns = None
     paired_goals = archive_goal_pairs.protected_keys()
+    sequences = archive_repeated_goals.protected_keys()
     for position, (match, row) in enumerate(zip(matches, rows)):
         key, edition_id = match["key"], editions[match["competitionId"]]
         if stored is None:
@@ -770,7 +771,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         cup_final = known and archive_cup_finals.book()["sheets"].get(key)
         stage = known and archive_stages.book()["sheets"].get(key)
         round_id = None
-        if match.get("round") and key not in paired_goals:
+        if match.get("round") and key not in paired_goals and key not in sequences:
             round_id = rounds.get((edition_id, match["round"]))
             if round_id is None:
                 if write and not stage and not cup_final:
@@ -801,6 +802,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         # Keep both keys before side resolution can create or reassign a club.
         if not reason and key in paired_goals:
             reason = "reviewed_goal_pair"
+        if not reason and key in sequences:
+            reason = "reviewed_goal_sequence"
         if not reason and key.startswith("g:") and key not in historical:
             existing = known and goal_rows(match, known[3], known[4])
             reason = archive_sides.replay_hold(match, before, loader, edition_id,
@@ -1331,10 +1334,6 @@ def plan(conn, sources, seasons=None):
     return result
 
 
-def canonical(value):
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-
-
 def _overall(outcomes):
     values = list(outcomes.values())
     if values and all(v == "applied" for v in values):
@@ -1442,22 +1441,6 @@ def psycopg_errors():
     import psycopg
 
     return psycopg.errors
-
-
-def store_plan(conn, approved):
-    """Keep a plan's exact canonical bytes in ops.archive_plans under their SHA-256 (migration 134); returns it."""
-    body = canonical(approved) + "\n"
-    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    with conn.transaction():
-        conn.execute("INSERT INTO ops.archive_plans(sha256, plan) VALUES (%s, %s) ON CONFLICT (sha256) DO NOTHING", (digest, body))
-    return digest
-
-
-def _stored(conn, digest):
-    row = conn.execute("SELECT plan, applied_at FROM ops.archive_plans WHERE sha256 = %s", (digest,)).fetchone()
-    if row is None or hashlib.sha256(row[0].encode("utf-8")).hexdigest() != digest:
-        raise ArchiveError(f"no stored plan {digest}")
-    return json.loads(row[0]), row[1]
 
 
 def apply_stored(conn, sources, digest, seasons=None):

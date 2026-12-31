@@ -179,6 +179,18 @@ test("each piece of conflicting or missing evidence withdraws only the unsupport
 });
 
 for (const [label, change, restore] of [
+  ["goal at half-time", "UPDATE core.matches SET home_score_ht=1,away_score_ht=0 WHERE id=96504",
+    "UPDATE core.matches SET home_score_ht=NULL,away_score_ht=NULL WHERE id=96504"],
+  ["decision explicitly marked as played without a shoot-out", "UPDATE core.matches SET decided_on_penalties=false WHERE id=96504",
+    "UPDATE core.matches SET decided_on_penalties=NULL WHERE id=96504"],
+  ["round belonging to a different edition", `
+    INSERT INTO core.rounds(id,competition_season_id,name) VALUES (340210,9652,'Other round');
+    UPDATE core.matches SET round_id=340210 WHERE id=96504`,
+    "UPDATE core.matches SET round_id=NULL WHERE id=96504; DELETE FROM core.rounds WHERE id=340210"],
+  ["pair with ambiguous labels", "UPDATE core.matches SET home_team_name=' Squad 9654 ' WHERE id=96504",
+    "UPDATE core.matches SET home_team_name=NULL WHERE id=96504"],
+  ["public identifier already in use", "INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('match','pitchapi','m_v0096504',96502)",
+    "DELETE FROM core.provider_ids WHERE provider_key='m_v0096504'"],
   ["disputed key on another provider", `
     INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('team','pitchapi','t_sample',9653);
     INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at)
@@ -196,7 +208,7 @@ for (const [label, change, restore] of [
     "DELETE FROM core.matches WHERE id=96509",
   ]),
 ]) {
-  test("hide an unsupported decision on a " + label, { skip }, async () => {
+  test("withdraw an unsupported decision on detecting " + label, { skip }, async () => {
     const old = await query(cup);
     await write(change);
     try {

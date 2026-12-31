@@ -3,7 +3,11 @@
 import LegalShell from "../components/LegalShell.jsx";
 import PlanChoice from "../components/PlanChoice.jsx";
 import PlanDrawing from "../components/PlanDrawing.jsx";
-import { ASSISTANT_PLANS, MCP_PLANS } from "../../../shared/assistant-plans.js";
+import {
+  ALERT_PLANS,
+  ASSISTANT_PLANS,
+  MCP_PLANS,
+} from "../../../shared/assistant-plans.js";
 import { FEATURES, LEVELS } from "../../../shared/plan-access.js";
 import { BRAND_NAME, BRAND_SHARE_IMAGE, SITE_URL } from "../brand-config.js";
 import { DEFAULT_LANGUAGE, LANGUAGE_META } from "../i18n/config.js";
@@ -41,19 +45,23 @@ export function plansMetadata(lang = DEFAULT_LANGUAGE) {
   };
 }
 
-/** The assistant and the MCP server, each once it is on: how much of it a plan has, from the numbers the servers count with.
+/** The assistant, its alerts and the MCP server, each once it is on: how much of it a plan has, from the numbers the servers count with.
  *  The assistant's week is an amount of ours, not said: the first plan has it, the next ones so many times more. */
 function AssistantRows({ lang, no }) {
   const copy = assistantPlansCopy(lang);
   const rows = [
     assistantOn() && ["assistant", ASSISTANT_PLANS],
+    assistantOn() && ["alerts", ALERT_PLANS],
     mcpOn() && ["mcp", MCP_PLANS],
   ].filter(Boolean);
   if (!rows.length) return null;
   const count = (value) =>
     new Intl.NumberFormat(LANGUAGE_META[lang]?.locale || lang).format(value);
   const weeks = Object.values(ASSISTANT_PLANS).map(({ week }) => week);
-  const amount = ({ month, week }) => {
+  const amount = (own) => {
+    // So many alerts at a time.
+    if (typeof own === "number") return count(own);
+    const { month, week } = own;
     if (month) return translate(copy, "month", { count: count(month) }, lang);
     const times = week / Math.min(...weeks);
     return times > 1

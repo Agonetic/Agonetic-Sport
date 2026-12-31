@@ -14,6 +14,9 @@ const COPY = {
     fresh: "Nouvelle conversation",
     conversations: "Conversations",
     remove: "Supprimer",
+    alerts: "Alertes",
+    quiet: "Rien de nouveau",
+    paused: "En pause, sans offre Plus ou Pro",
     offer: "Agon est compris dans les offres Plus et Pro.",
     week: "Utilisé cette semaine : {share}",
     reset: "Remise à zéro : {date}",
@@ -40,6 +43,7 @@ const COPY = {
       "Qui marque le plus en Ligue 1 cette saison ?",
       "Quelles chances Arsenal a-t-il d’être champion ?",
       "Compare Ousmane Dembélé et Bukayo Saka",
+      "Préviens-moi quand un jeune explose en Ligue 2",
     ],
     tools: {
       rechercher: "Recherche",
@@ -54,6 +58,8 @@ const COPY = {
       prevision_match: "Pronostic du match",
       prevision_saison: "Projection de la saison",
       ballon_or: "Course au Ballon d’Or",
+      creer_alerte: "Création de l’alerte",
+      mes_alertes: "Vos alertes",
     },
     chart: {
       minutes: "{count} minutes au moins",
@@ -85,6 +91,10 @@ const COPY = {
         "Agon, l’assistant",
         "Il répond avec les données du site, dans une limite par semaine",
       ],
+      alerts: [
+        "Alertes",
+        "Agon vous écrit quand un joueur remplit votre condition",
+      ],
       mcp: [
         "Agonetic dans votre assistant",
         "Demandes de Claude, ChatGPT ou Gemini aux données de votre offre",
@@ -104,6 +114,9 @@ const COPY = {
     fresh: "New conversation",
     conversations: "Conversations",
     remove: "Delete",
+    alerts: "Alerts",
+    quiet: "Nothing new yet",
+    paused: "Paused, without a Plus or Pro plan",
     offer: "Agon comes with the Plus and Pro plans.",
     week: "Used this week: {share}",
     reset: "Resets {date}",
@@ -129,6 +142,7 @@ const COPY = {
       "Who scores the most in Ligue 1 this season?",
       "What are Arsenal’s chances of winning the title?",
       "Compare Ousmane Dembélé and Bukayo Saka",
+      "Tell me when a young player breaks through in Ligue 2",
     ],
     tools: {
       rechercher: "Search",
@@ -143,6 +157,8 @@ const COPY = {
       prevision_match: "Match forecast",
       prevision_saison: "Season projection",
       ballon_or: "Ballon d’Or race",
+      creer_alerte: "Creating the alert",
+      mes_alertes: "Your alerts",
     },
     chart: {
       minutes: "At least {count} minutes",
@@ -174,6 +190,7 @@ const COPY = {
         "Agon, the assistant",
         "It answers from the site’s data, within a weekly limit",
       ],
+      alerts: ["Alerts", "Agon e-mails you when a player meets your condition"],
       mcp: [
         "Agonetic in your own assistant",
         "Requests from Claude, ChatGPT or Gemini to your plan’s data",
@@ -193,6 +210,9 @@ const COPY = {
     fresh: "Nueva conversación",
     conversations: "Conversaciones",
     remove: "Eliminar",
+    alerts: "Alertas",
+    quiet: "Nada nuevo",
+    paused: "En pausa, sin plan Plus o Pro",
     offer: "Agon está incluido en los planes Plus y Pro.",
     week: "Usado esta semana: {share}",
     reset: "Se reinicia: {date}",
@@ -218,6 +238,7 @@ const COPY = {
       "¿Quién marca más en la Ligue 1 esta temporada?",
       "¿Qué opciones tiene el Arsenal de ser campeón?",
       "Compara a Ousmane Dembélé y Bukayo Saka",
+      "Avísame cuando un joven explote en la Ligue 2",
     ],
     tools: {
       rechercher: "Búsqueda",
@@ -232,6 +253,8 @@ const COPY = {
       prevision_match: "Pronóstico del partido",
       prevision_saison: "Proyección de la temporada",
       ballon_or: "Carrera por el Balón de Oro",
+      creer_alerte: "Creación de la alerta",
+      mes_alertes: "Tus alertas",
     },
     chart: {
       minutes: "Al menos {count} minutos",
@@ -263,6 +286,10 @@ const COPY = {
         "Agon, el asistente",
         "Responde con los datos del sitio, con un límite semanal",
       ],
+      alerts: [
+        "Alertas",
+        "Agon te escribe cuando un jugador cumple tu condición",
+      ],
       mcp: [
         "Agonetic en tu asistente",
         "Consultas de Claude, ChatGPT o Gemini a los datos de tu plan",
@@ -282,6 +309,9 @@ const COPY = {
     fresh: "Neue Unterhaltung",
     conversations: "Unterhaltungen",
     remove: "Löschen",
+    alerts: "Alarme",
+    quiet: "Nichts Neues",
+    paused: "Pausiert, ohne Plus oder Pro",
     offer: "Agon ist in den Tarifen Plus und Pro enthalten.",
     week: "Diese Woche genutzt: {share}",
     reset: "Zurückgesetzt: {date}",
@@ -307,6 +337,7 @@ const COPY = {
       "Wer trifft in der Ligue 1 diese Saison am häufigsten?",
       "Wie stehen Arsenals Chancen auf den Titel?",
       "Vergleiche Ousmane Dembélé und Bukayo Saka",
+      "Sag mir Bescheid, wenn ein junger Spieler in der Ligue 2 durchstartet",
     ],
     tools: {
       rechercher: "Suche",
@@ -321,6 +352,8 @@ const COPY = {
       prevision_match: "Spielprognose",
       prevision_saison: "Saisonprognose",
       ballon_or: "Rennen um den Ballon d’Or",
+      creer_alerte: "Alarm wird erstellt",
+      mes_alertes: "Ihre Alarme",
     },
     chart: {
       minutes: "Mindestens {count} Minuten",
@@ -352,6 +385,10 @@ const COPY = {
         "Agon, der Assistent",
         "Er antwortet mit den Daten der Website, mit einem Wochenlimit",
       ],
+      alerts: [
+        "Alarme",
+        "Agon schreibt Ihnen, wenn ein Spieler Ihre Bedingung erfüllt",
+      ],
       mcp: [
         "Agonetic in Ihrem Assistenten",
         "Abfragen von Claude, ChatGPT oder Gemini an die Daten Ihres Tarifs",
@@ -371,6 +408,9 @@ const COPY = {
     fresh: "Nuova conversazione",
     conversations: "Conversazioni",
     remove: "Elimina",
+    alerts: "Avvisi",
+    quiet: "Niente di nuovo",
+    paused: "In pausa, senza piano Plus o Pro",
     offer: "Agon è incluso nei piani Plus e Pro.",
     week: "Usato questa settimana: {share}",
     reset: "Si azzera: {date}",
@@ -397,6 +437,7 @@ const COPY = {
       "Chi segna di più in Ligue 1 in questa stagione?",
       "Che possibilità ha l’Arsenal di vincere il titolo?",
       "Confronta Ousmane Dembélé e Bukayo Saka",
+      "Avvisami quando un giovane esplode in Ligue 2",
     ],
     tools: {
       rechercher: "Ricerca",
@@ -411,6 +452,8 @@ const COPY = {
       prevision_match: "Pronostico della partita",
       prevision_saison: "Proiezione della stagione",
       ballon_or: "Corsa al Pallone d’Oro",
+      creer_alerte: "Creazione dell’avviso",
+      mes_alertes: "I tuoi avvisi",
     },
     chart: {
       minutes: "Almeno {count} minuti",
@@ -442,6 +485,10 @@ const COPY = {
         "Agon, l’assistente",
         "Risponde con i dati del sito, con un limite settimanale",
       ],
+      alerts: [
+        "Avvisi",
+        "Agon ti scrive quando un giocatore soddisfa la tua condizione",
+      ],
       mcp: [
         "Agonetic nel tuo assistente",
         "Richieste di Claude, ChatGPT o Gemini ai dati del tuo piano",
@@ -461,6 +508,9 @@ const COPY = {
     fresh: "Nieuw gesprek",
     conversations: "Gesprekken",
     remove: "Verwijderen",
+    alerts: "Meldingen",
+    quiet: "Niets nieuws",
+    paused: "Gepauzeerd, zonder Plus of Pro",
     offer: "Agon zit in de abonnementen Plus en Pro.",
     week: "Deze week gebruikt: {share}",
     reset: "Opnieuw vanaf: {date}",
@@ -486,6 +536,7 @@ const COPY = {
       "Wie scoort dit seizoen het meest in de Ligue 1?",
       "Hoe groot is de kans dat Arsenal kampioen wordt?",
       "Vergelijk Ousmane Dembélé en Bukayo Saka",
+      "Laat het me weten als een jonge speler doorbreekt in de Ligue 2",
     ],
     tools: {
       rechercher: "Zoeken",
@@ -500,6 +551,8 @@ const COPY = {
       prevision_match: "Wedstrijdprognose",
       prevision_saison: "Seizoensprognose",
       ballon_or: "Strijd om de Ballon d’Or",
+      creer_alerte: "Melding aanmaken",
+      mes_alertes: "Je meldingen",
     },
     chart: {
       minutes: "Minstens {count} minuten",
@@ -531,6 +584,10 @@ const COPY = {
         "Agon, de assistent",
         "Antwoordt met de data van de site, met een weeklimiet",
       ],
+      alerts: [
+        "Meldingen",
+        "Agon mailt je wanneer een speler aan je voorwaarde voldoet",
+      ],
       mcp: [
         "Agonetic in je eigen assistent",
         "Verzoeken van Claude, ChatGPT of Gemini aan de gegevens van je abonnement",
@@ -550,6 +607,9 @@ const COPY = {
     fresh: "Nova conversa",
     conversations: "Conversas",
     remove: "Excluir",
+    alerts: "Alertas",
+    quiet: "Nada de novo",
+    paused: "Em pausa, sem plano Plus ou Pro",
     offer: "O Agon está incluído nos planos Plus e Pro.",
     week: "Usado nesta semana: {share}",
     reset: "Reinicia: {date}",
@@ -575,6 +635,7 @@ const COPY = {
       "Quem marca mais gols na Ligue 1 nesta temporada?",
       "Quais as chances do Arsenal de ser campeão?",
       "Compare Ousmane Dembélé e Bukayo Saka",
+      "Avise-me quando um jovem explodir na Ligue 2",
     ],
     tools: {
       rechercher: "Busca",
@@ -589,6 +650,8 @@ const COPY = {
       prevision_match: "Prognóstico da partida",
       prevision_saison: "Projeção da temporada",
       ballon_or: "Corrida pela Bola de Ouro",
+      creer_alerte: "Criação do alerta",
+      mes_alertes: "Seus alertas",
     },
     chart: {
       minutes: "Pelo menos {count} minutos",
@@ -620,6 +683,10 @@ const COPY = {
         "Agon, o assistente",
         "Responde com os dados do site, com um limite semanal",
       ],
+      alerts: [
+        "Alertas",
+        "O Agon escreve para você quando um jogador atende à sua condição",
+      ],
       mcp: [
         "Agonetic no seu assistente",
         "Consultas do Claude, do ChatGPT ou do Gemini aos dados do seu plano",
@@ -639,6 +706,9 @@ const COPY = {
     fresh: "Новый разговор",
     conversations: "Разговоры",
     remove: "Удалить",
+    alerts: "Уведомления",
+    quiet: "Пока ничего нового",
+    paused: "На паузе, без тарифа Plus или Pro",
     offer: "Agon входит в тарифы Plus и Pro.",
     week: "Использовано за неделю: {share}",
     reset: "Сброс: {date}",
@@ -664,6 +734,7 @@ const COPY = {
       "Кто больше всех забивает в Лиге 1 в этом сезоне?",
       "Каковы шансы «Арсенала» стать чемпионом?",
       "Сравни Усмана Дембеле и Букайо Саку",
+      "Сообщи, когда молодой игрок раскроется в Лиге 2",
     ],
     tools: {
       rechercher: "Поиск",
@@ -678,6 +749,8 @@ const COPY = {
       prevision_match: "Прогноз матча",
       prevision_saison: "Прогноз сезона",
       ballon_or: "Гонка за «Золотой мяч»",
+      creer_alerte: "Создание уведомления",
+      mes_alertes: "Ваши уведомления",
     },
     chart: {
       minutes: "Не менее {count} мин",
@@ -708,6 +781,10 @@ const COPY = {
       assistant: [
         "Agon, ассистент",
         "Отвечает по данным сайта, с недельным лимитом",
+      ],
+      alerts: [
+        "Уведомления",
+        "Agon напишет вам, когда игрок выполнит ваше условие",
       ],
       mcp: [
         "Agonetic в вашем ассистенте",

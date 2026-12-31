@@ -158,7 +158,7 @@ test("M1 the proxy leaves the MCP server's addresses alone, and only while it is
 });
 
 test("L1 the texts, in every language", async () => {
-  const { TOOLS } = await import("../backend/assistant/src/tools/index.mjs").catch((error) => {
+  const { AGENT_TOOLS } = await import("../backend/assistant/src/tools/index.mjs").catch((error) => {
     if (error.code === "ERR_MODULE_NOT_FOUND") return {};
     throw error;
   });
@@ -174,7 +174,7 @@ test("L1 the texts, in every language", async () => {
       }
     }
   }
-  if (TOOLS) assert.deepEqual(Object.keys(assistantCopy("fr").tools).sort(), Object.keys(TOOLS).sort());
+  if (AGENT_TOOLS) assert.deepEqual(Object.keys(assistantCopy("fr").tools).sort(), Object.keys(AGENT_TOOLS).sort());
 });
 
 test("L2 the keys' texts, in every language", () => {

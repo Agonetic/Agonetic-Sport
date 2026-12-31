@@ -6,8 +6,8 @@ import { button, footLines, heading, links, mailPage, paragraph, people } from "
 import { ALERT_MAILS } from "./alert-texts.mjs";
 import { LOCALES } from "./mails.mjs";
 
-/** Where Agon answers: the beta until it opens to the public (backend/assistant/DEPLOYMENT.md). */
-export const AGON = "https://beta.agonetic.com/agon";
+/** The alerts beside Agon, where it answers: the beta until it opens to the public (backend/assistant/DEPLOYMENT.md). */
+export const AGON = "https://beta.agonetic.com/agon#alertes";
 /** The names in the subject, and the lines of one alert: past them, how many more. */
 const NAMES_MAX = 3;
 const LINES_MAX = 15;

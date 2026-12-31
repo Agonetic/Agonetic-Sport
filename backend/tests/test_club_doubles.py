@@ -480,6 +480,181 @@ class SourceMerges(Base):
         self.assertEqual(self.table(live), {replacement: (1, 3), second: (1, 0)})
 
 
+class CheckedTeams(Base):
+    def setUp(self):
+        super().setUp()
+        self.kept = self.club("Rovers", "IRL", pitchapi="t_456789")
+        self.extra = self.club("Rovers", "IRL", opta="4444")
+        self.rival = self.club("Dundalk")
+        self.league_id = self.league("Premier Division", 2025)
+
+    def repair(self, dry_run=False):
+        from vega.panna.reconcile import repair_duplicate_entities
+        with self.roles() as calc:
+            return repair_duplicate_entities(self.db, calc_conn=calc, dry_run=dry_run)
+
+    def womens_league(self):
+        edition = self.league("National Division", 2025)
+        self.x("""UPDATE core.competitions SET gender='women' WHERE id=(
+                  SELECT competition_id FROM core.competition_seasons WHERE id=%s)""", edition)
+        return edition
+
+    def test_same_spelling_does_not_override_club_or_league_gender(self):
+        self.match(self.league_id, self.kept, self.rival, DAY, (1, 0), "pitchapi")
+        self.x("UPDATE core.teams SET is_women=true WHERE id=%s", self.extra)
+        self.assertEqual(self.repair(dry_run=True)["teams_found"], 0)
+        self.x("UPDATE core.teams SET is_women=false WHERE id=%s", self.extra)
+        edition = self.womens_league()
+        self.x("INSERT INTO core.team_seasons(team_id,competition_season_id) VALUES (%s,%s)", self.extra, edition)
+        self.assertEqual(self.repair(dry_run=True)["teams_found"], 0)
+        self.match(edition, self.extra, self.club("City"), DAY, (2, 0), "opta")
+        before = self.state()
+        self.assertEqual(self.repair()["teams_merged"], 0)
+        self.assertEqual(self.state(), before)
+
+    def test_two_womens_clubs_keep_their_gender_when_their_records_join(self):
+        self.x("UPDATE core.teams SET gender='women' WHERE id=%s", self.kept)
+        self.x("UPDATE core.teams SET is_women=true WHERE id=%s", self.extra)
+        self.assertEqual(self.repair()["teams_merged"], 1)
+        self.assertEqual(self.x("SELECT gender,is_women FROM core.teams WHERE id=%s", self.kept).fetchone(), ("women", True))
+
+    def late_change(self, sql, *args):
+        from vega.panna import reconcile
+
+        original = reconcile._name_keys
+        changed = False
+        with psycopg.connect(DSN, autocommit=True) as concurrent:
+            concurrent.execute("SET ROLE vega_collect")
+            concurrent.execute("SET lock_timeout='2s'")
+
+            def during_plan(name):
+                nonlocal changed
+                if name == "Rovers" and not changed:
+                    self.assertEqual(concurrent.execute(sql, args).rowcount, 1)
+                    changed = True
+                return original(name)
+
+            with patch.object(reconcile, "_name_keys", during_plan):
+                result = self.repair()
+        self.assertTrue(changed)
+        self.assertEqual(result["teams_found"], 1)
+        self.assertEqual(result["teams_merged"], 0)
+        self.assertIsNone(self.one("SELECT merged_into FROM core.teams WHERE id=%s", self.extra))
+
+    def test_a_late_opponent_correction_cannot_make_a_club_play_itself(self):
+        game = self.match(self.league_id, self.kept, self.rival, DAY, (2, 0), "pitchapi")
+        self.late_change("UPDATE core.matches SET away_team_id=%s WHERE id=%s", self.extra, game)
+        self.assertEqual(self.x("SELECT home_team_id,away_team_id FROM core.matches WHERE id=%s", game).fetchone(),
+                         (self.kept, self.extra))
+
+    def test_a_youth_label_added_after_planning_prevents_a_club_merge(self):
+        self.late_change("UPDATE core.teams SET name='Rovers U19' WHERE id=%s", self.extra)
+
+    def test_a_retired_key_cannot_authorise_a_club_merge(self):
+        self.late_change("UPDATE core.provider_ids SET is_current=false WHERE entity_type='team' AND entity_id=%s", self.kept)
+
+    def schedule(self):
+        self.x("UPDATE core.teams SET name='Town' WHERE id=%s", self.extra)
+        self.key("team", "opta", self.kept, "3333")
+        self.match(self.league_id, self.rival, self.kept, DAY, (2, 1), "pitchapi")
+        for day in (DAY, DAY + timedelta(days=2)):
+            self.match(self.league_id, self.rival, self.extra, day, (2, 1), "opta")
+
+    def test_two_opta_copies_of_one_pitch_fixture_cannot_reclaim_a_club(self):
+        self.schedule()
+        self.assertEqual(self.repair(dry_run=True)["teams_hijacked_found"], 0)
+        self.assertEqual(self.repair()["teams_merged"], 0)
+        self.assertEqual(self.one("SELECT name FROM core.teams WHERE id=%s", self.kept), "Rovers")
+        self.assertEqual(self.one("SELECT entity_id FROM core.provider_ids WHERE provider_key='3333'"), self.kept)
+
+    def test_two_independent_pairs_reclaim_the_club_and_keep_the_detached_womens_side(self):
+        self.schedule()
+        self.match(self.league_id, self.rival, self.kept, DAY - timedelta(days=2), (2, 1), "pitchapi")
+        edition = self.womens_league()
+        game = self.match(edition, self.kept, self.club("City"), DAY, (3, 0), "opta")
+        self.dirty(edition)
+        self.assertEqual(self.table(edition)[self.kept], (1, 3))
+        self.assertEqual(self.repair()["teams_unhijacked"], 1)
+        self.assertEqual(self.repair()["teams_merged"], 0)
+        separated = self.one("SELECT entity_id FROM core.provider_ids WHERE provider_key='3333'")
+        self.assertNotEqual(separated, self.kept)
+        self.assertEqual(self.one("SELECT home_team_id FROM core.matches WHERE id=%s", game), separated)
+        self.assertEqual(self.x("SELECT gender,is_women FROM core.teams WHERE id=%s", separated).fetchone(), ("women", True))
+        table = self.table(edition)
+        self.assertNotIn(self.kept, table)
+        self.assertEqual(table[separated], (1, 3))
+
+    def test_detaching_one_club_preserves_partial_tables(self):
+        self.schedule()
+        self.match(self.league_id, self.rival, self.kept, DAY - timedelta(days=2), (2, 1), "pitchapi")
+        edition = self.womens_league()
+        self.match(edition, self.kept, self.club("United"), DAY, (1, 0), "opta")
+        unseen = self.partial_table(edition)
+        self.assertEqual(self.repair()["teams_unhijacked"], 1)
+        self.assertEqual(self.table(edition), {unseen: (7, 15)})
+        self.assertTrue(self.one("""SELECT version FROM ops.resource_versions WHERE resource_kind='competition_season'
+                                    AND resource_id=%s""", edition))
+
+    def partial_table(self, edition=None):
+        unseen = self.club("City")
+        self.x("""INSERT INTO agg.standings(competition_season_id,team_id,position,played,won,drawn,lost,goals_for,goals_against,points)
+                  VALUES (%s,%s,1,7,5,0,2,6,2,15)""", edition or self.league_id, unseen)
+        return unseen
+
+    def test_partial_table_survives_a_fixture_merge_and_its_recovery(self):
+        from vega.panna import reconcile
+
+        unseen = self.partial_table()
+        self.x("UPDATE core.teams SET name='Town' WHERE id=%s", self.extra)
+        for provider in ("pitchapi", "opta"):
+            self.match(self.league_id, self.kept, self.rival, DAY, (2, 1), provider)
+        with patch.object(reconcile, "_drain_fixture_agg_pending", return_value=0):
+            self.assertEqual(self.repair()["matches_merged"], 1)
+        self.assertEqual(self.one("SELECT count(*) FROM ops.panna_sync_state WHERE release_tag=%s",
+                                  reconcile._FIXTURE_AGG_PENDING_TAG), 1)
+        with self.subTest(stage="commit"):
+            self.assertEqual(self.table(self.league_id), {unseen: (7, 15)})
+        self.assertEqual(self.repair()["matches_merged"], 0)
+        self.assertEqual(self.one("SELECT count(*) FROM ops.panna_sync_state WHERE release_tag=%s",
+                                  reconcile._FIXTURE_AGG_PENDING_TAG), 0)
+        self.assertEqual(self.table(self.league_id), {unseen: (7, 15)})
+
+    def test_fixture_merge_counts_the_deleted_grade_marker_on_the_survivor(self):
+        self.x("UPDATE core.teams SET name='Town' WHERE id=%s", self.extra)
+        keeper = self.match(self.league_id, self.kept, self.rival, DAY, (2, 1), "pitchapi")
+        self.match(self.league_id, self.kept, self.rival, DAY, (2, 1), "opta")
+        run = self.one("""INSERT INTO agg.power_runs(kind,season_id,method_version,status)
+                          VALUES ('elo',2025,'test','published') RETURNING id""")
+        self.x("""INSERT INTO agg.match_grade_arrivals(season_id,match_id,stats_at,run_id,players)
+                  VALUES (2025,%s,now(),%s,22)""", keeper, run)
+        result = self.repair()
+        self.assertEqual(result["matches_merged"], 1)
+        self.assertEqual(self.one("SELECT count(*) FROM agg.match_grade_arrivals"), 0)
+        self.assertEqual(result["agg_rows_deleted"], 1)
+        self.assertEqual(self.repair()["agg_rows_deleted"], 0)
+
+    def test_partial_table_keeps_unseen_rows_and_refreshes_match_links(self):
+        unseen = self.partial_table()
+        game = self.match(self.league_id, self.rival, self.extra, DAY, (2, 1), "opta")
+        revision = self.one("SELECT revision FROM core.matches WHERE id=%s", game)
+        self.assertEqual(self.repair()["teams_merged"], 1)
+        with self.subTest(check="published standings"):
+            self.assertEqual(self.table(self.league_id), {unseen: (7, 15)})
+        self.assertTrue(self.one("""SELECT version FROM ops.resource_versions WHERE resource_kind='competition_season'
+                                    AND resource_id=%s""", self.league_id))
+        self.assertEqual(self.repair()["teams_merged"], 0)
+        self.assertEqual(self.x("SELECT away_team_id,revision FROM core.matches WHERE id=%s", game).fetchone(),
+                         (self.kept, revision + 1))
+
+    def test_complete_table_rebuilds_after_repointing_a_home_team(self):
+        game = self.match(self.league_id, self.extra, self.rival, DAY, (2, 1), "opta")
+        revision = self.one("SELECT revision FROM core.matches WHERE id=%s", game)
+        self.assertEqual(self.repair()["teams_merged"], 1)
+        self.assertEqual(self.table(self.league_id), {self.kept: (1, 3), self.rival: (1, 0)})
+        self.assertEqual(self.x("SELECT home_team_id,revision FROM core.matches WHERE id=%s", game).fetchone(),
+                         (self.kept, revision + 1))
+
+
 class HistoricalEvidence(Base):
     def test_postponed_return_leg_is_not_proof_a_missing_home_result_was_counted_twice(self):
         from vega.panna import fixture_doubles

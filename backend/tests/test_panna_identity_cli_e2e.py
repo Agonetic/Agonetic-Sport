@@ -1318,6 +1318,34 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
                 self.assertEqual(apply()["status"], "ok")
             self.assertTrue(importer.execute(acquire).fetchone()[0])
 
+    def test_unhijack_keeps_partial_tables_even_when_retrying_the_purge(self):
+        from vega import calculator
+        from vega.panna import reconcile
+        from vega.panna.identity_cli import unhijack_team
+
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted):
+                self._two_clubs_and_an_opponent()
+                x = self.db.execute
+                x("INSERT INTO core.teams(name) VALUES ('Unrelated')")
+                x("""INSERT INTO agg.standings(competition_season_id,team_id,position,played,won,drawn,lost,goals_for,goals_against,points)
+                     VALUES (1,4,1,7,5,0,2,6,2,15)""")
+                with psycopg.connect(DSN, autocommit=True) as collect, psycopg.connect(DSN, autocommit=True) as calc:
+                    collect.execute("SET ROLE vega_collect")
+                    calc.execute("SET ROLE vega_calc")
+                    if interrupted:
+                        with patch.object(reconcile, "purge_merged_team_agg", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+                            unhijack_team(collect, canon_id=1, dup_id=2, calc_conn=calc)
+                    result = unhijack_team(collect, canon_id=1, dup_id=2, calc_conn=calc)
+                    self.assertEqual(result["agg_status"], "ok")
+                    self.assertEqual(bool(result.get("resumed")), interrupted)
+                    calculator.process_dirty(calc)
+                self.assertEqual(x("SELECT team_id, played, points FROM agg.standings WHERE competition_season_id=1").fetchall(),
+                                 [(4, 7, 15)])
+                self.assertTrue(x("""SELECT version FROM ops.resource_versions
+                                     WHERE resource_kind='competition_season' AND resource_id=1""").fetchone())
+                self.assertFalse(x("SELECT 1 FROM ops.panna_sync_state WHERE release_tag='_unhijack_agg_pending'").fetchone())
+
     def test_unhijack_recovers_only_the_interrupted_cleanup_with_split_roles(self):
         from vega.panna import reconcile
         from vega.panna.identity_cli import unhijack_team

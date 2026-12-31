@@ -1335,6 +1335,8 @@ def _unhijack_locked(conn, canon_id, dup_id, canon_name, detached_name, calc_con
         _merge_entity_names,
         _merge_team_history,
         _repoint_team_on_matches,
+        _mark_entities_changed,
+        filter_safe_rebuild_editions,
         purge_merged_team_agg,
     )
     from .reep import rebind_reep_link_key, rebind_reep_links_on_merge
@@ -1753,19 +1755,10 @@ def _unhijack_locked(conn, canon_id, dup_id, canon_name, detached_name, calc_con
     if agg_ok:
         with conn.transaction():
             conn.execute("DELETE FROM ops.panna_sync_state WHERE release_tag=%s AND asset_name=%s", journal)
-            if not touched_editions:
-                return plan
-            conn.execute(
-                """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
-                   SELECT 'competition_season'::ops.scope_kind, NULL::integer, NULL::integer, e
-                   FROM unnest(%s::integer[]) AS e
-                   ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id) DO UPDATE
-                   SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
-                (sorted(touched_editions),),
+            _mark_entities_changed(
+                conn, touched_editions, set(), set(),
+                rebuild=filter_safe_rebuild_editions(conn, touched_editions, agg_conn=agg_target),
             )
-            for ed_id in sorted(touched_editions):
-                _bump_resource_version(conn, "competition_season", ed_id)
-            _bump_resource_version(conn, "home", 1)
 
     return plan
 

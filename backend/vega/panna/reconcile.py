@@ -6904,19 +6904,82 @@ _PER_MATCH_TEAM_COL_TABLES = (
 )
 
 
+def _shared_fixture_count(candidates: dict[int, set[int]]) -> int:
+    """Each provider fixture can corroborate at most one fixture on the other calendar."""
+    assigned: dict[int, int] = {}
+
+    def place(opta_id, visited):
+        for pitch_id in sorted(candidates[opta_id]):
+            if pitch_id in visited:
+                continue
+            visited.add(pitch_id)
+            if pitch_id not in assigned or place(assigned[pitch_id], visited):
+                assigned[pitch_id] = opta_id
+                return True
+        return False
+
+    for opta_id in sorted(candidates):
+        place(opta_id, set())
+    return len(assigned)
+
+
+def _club_identities(db, pair=None):
+    """Compare the planned identities with current rows under the club locks."""
+    args = (pair,) if pair else None
+    team_scope = " AND t.id = ANY(%s) ORDER BY t.id FOR UPDATE" if pair else ""
+    entity_scope = " AND entity_id = ANY(%s) FOR SHARE" if pair else ""
+    teams = {
+        tid: {"name": name, "country": country, "is_national": national, "women": women,
+              "all_names": {name} if name else set(), "pitch_spelling": None}
+        for tid, name, country, national, women in db.execute(
+            """SELECT t.id, t.name, t.country_code, coalesce(t.is_national,false),
+                      t.is_women OR t.gender='women' OR EXISTS (
+                          SELECT 1 FROM core.team_seasons ts
+                          JOIN core.competition_seasons cs ON cs.id=ts.competition_season_id
+                          JOIN core.competitions c ON c.id=cs.competition_id
+                          WHERE ts.team_id=t.id AND (c.is_women OR c.gender='women')
+                      )
+               FROM core.teams t WHERE t.merged_into IS NULL""" + team_scope, args,
+        )
+    }
+    for tid, name, kind, source in db.execute(
+        """SELECT entity_id, name, kind::text, source::text FROM core.entity_names
+           WHERE entity_type='team'""" + entity_scope, args,
+    ):
+        if tid in teams and name:
+            teams[tid]["all_names"].add(name)
+            if kind == "source_spelling" and source == "pitchapi":
+                teams[tid]["pitch_spelling"] = min(name, teams[tid]["pitch_spelling"] or name)
+    for tid, provider, key in db.execute(
+        """SELECT entity_id, provider::text, provider_key FROM core.provider_ids
+           WHERE entity_type='team' AND provider IN ('pitchapi','opta') AND is_current""" + entity_scope, args,
+    ):
+        if tid in teams:
+            teams[tid][provider] = key
+    return teams
+
+
 def _repoint_team_on_matches(cur, from_tid: int, to_tid: int, matches_by_season: dict[int, list[int]]):
     """Repoint a team across core.matches and all 25 per-match tables using indexed (season_id, match_id) lookups."""
     if not matches_by_season:
         return
     all_mids = [mid for mids in matches_by_season.values() for mid in mids]
     cur.execute(
-        "UPDATE core.matches SET home_team_id = %s, updated_at = now() WHERE id = ANY(%s) AND home_team_id = %s",
-        (to_tid, all_mids, from_tid),
+        """UPDATE core.matches
+           SET home_team_id = CASE WHEN home_team_id = %(old)s THEN %(new)s ELSE home_team_id END,
+               away_team_id = CASE WHEN away_team_id = %(old)s THEN %(new)s ELSE away_team_id END,
+               revision = revision + 1, updated_at = now()
+           WHERE id = ANY(%(matches)s) AND %(old)s IN (home_team_id, away_team_id) AND %(old)s <> %(new)s""",
+        {"old": from_tid, "new": to_tid, "matches": all_mids},
     )
-    cur.execute(
-        "UPDATE core.matches SET away_team_id = %s, updated_at = now() WHERE id = ANY(%s) AND away_team_id = %s",
-        (to_tid, all_mids, from_tid),
-    )
+
+    def move(table, season, matches):
+        cur.execute(
+            sql.SQL("UPDATE core.{t} SET team_id = %s WHERE season_id = %s AND match_id = ANY(%s) AND team_id = %s")
+               .format(t=sql.Identifier(table)),
+            (to_tid, season, matches, from_tid),
+        )
+
     for sid, mids in sorted(matches_by_season.items()):
         for tbl, extra_pk in _PER_MATCH_TEAM_PK_TABLES:
             extra_cond = sql.SQL("").join(
@@ -6934,19 +6997,9 @@ def _repoint_team_on_matches(cur, from_tid: int, to_tid: int, matches_by_season:
                 ).format(t=sql.Identifier(tbl), extra=extra_cond),
                 (sid, mids, from_tid, to_tid),
             )
-            cur.execute(
-                sql.SQL(
-                    "UPDATE core.{t} SET team_id = %s WHERE season_id = %s AND match_id = ANY(%s) AND team_id = %s"
-                ).format(t=sql.Identifier(tbl)),
-                (to_tid, sid, mids, from_tid),
-            )
+            move(tbl, sid, mids)
         for tbl in _PER_MATCH_TEAM_COL_TABLES:
-            cur.execute(
-                sql.SQL(
-                    "UPDATE core.{t} SET team_id = %s WHERE season_id = %s AND match_id = ANY(%s) AND team_id = %s"
-                ).format(t=sql.Identifier(tbl)),
-                (to_tid, sid, mids, from_tid),
-            )
+            move(tbl, sid, mids)
         cur.execute(
             "UPDATE core.match_h2h_meetings SET home_team_id = %s WHERE season_id = %s AND match_id = ANY(%s) AND home_team_id = %s",
             (to_tid, sid, mids, from_tid),
@@ -7265,13 +7318,11 @@ def _drain_fixture_agg_pending(conn, agg_target, summary: dict) -> int:
             cur_m = redir_map[cur_m]
         return cur_m
 
-    resolved_pairs: list[tuple[int, int, int]] = []
-    seen_p: set[tuple[int, int, int]] = set()
-    for d_mid, c_mid, sid in all_pairs:
-        fc = _final_mid(c_mid)
-        if fc != d_mid and (d_mid, fc, sid) not in seen_p:
-            seen_p.add((d_mid, fc, sid))
-            resolved_pairs.append((d_mid, fc, sid))
+    resolved_pairs = list(dict.fromkeys(
+        (d_mid, final, sid)
+        for d_mid, c_mid, sid in all_pairs
+        if (final := _final_mid(c_mid)) != d_mid
+    ))
     resolved_canon_wins: set[tuple[int, int, int]] = {
         (d_mid, _final_mid(c_mid), sid) for d_mid, c_mid, sid in all_canon_wins_raw
     }
@@ -7529,10 +7580,11 @@ def _drain_fixture_agg_pending(conn, agg_target, summary: dict) -> int:
                     (s_, m_),
                 )
 
-            ok, _cnt = _run_agg_tx_with_retry(agg_target, _do_del_arr, label="fixture_agg_del:match_grade_arrivals")
+            ok, cnt = _run_agg_tx_with_retry(agg_target, _do_del_arr, label="fixture_agg_del:match_grade_arrivals")
             if not ok:
                 all_chunks_ok = False
                 break
+            summary["agg_rows_deleted"] += int(cnt or 0)
 
     if not all_chunks_ok:
         summary["status"] = "incomplete"
@@ -7560,23 +7612,7 @@ def _drain_fixture_agg_pending(conn, agg_target, summary: dict) -> int:
                 [c_mid, d_mid],
                 "CONFLICTING_ROUND_TEAM_SELECTION",
             )
-        if all_eds:
-            live_eds = sorted({
-                r[0]
-                for r in conn.execute(
-                    "SELECT id FROM core.competition_seasons WHERE id = ANY(%s)",
-                    (sorted(all_eds),),
-                ).fetchall()
-            })
-            if live_eds:
-                conn.execute(
-                    """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
-                       SELECT 'competition_season'::ops.scope_kind, NULL::integer, NULL::integer, e
-                       FROM unnest(%s::integer[]) AS e
-                       ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id) DO UPDATE
-                       SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
-                    (live_eds,),
-                )
+        _queue_repair_editions(conn, filter_safe_rebuild_editions(conn, all_eds, agg_conn=agg_target))
         conn.execute(
             "DELETE FROM ops.panna_sync_state WHERE release_tag = %s AND asset_name = ANY(%s)",
             (_FIXTURE_AGG_PENDING_TAG, asset_names),
@@ -8989,10 +9025,8 @@ def _execute_match_merges(
                 if c_ed and sid >= 2025:
                     touched_editions.add(c_ed)
                     local_touched_eds.add(c_ed)
-                touched_teams.add(c_rec[4])
-                touched_teams.add(c_rec[5])
-                local_touched_teams.add(c_rec[4])
-                local_touched_teams.add(c_rec[5])
+                touched_teams.update(c_rec[4:6])
+                local_touched_teams.update(c_rec[4:6])
 
                 # 4. Enrich canonical core.matches row (for 2A pitch_rescheduled_ghost & team_rotation_ghost:
                 #    SKIP UPDATE core.matches completely so obsolete ghost fields NEVER touch keeper! PN-56i / PN-110)
@@ -10694,27 +10728,9 @@ def _execute_match_merges(
                     eds=sorted(local_touched_eds),
                     first_z_canon_wins_pairs=committed_canon_wins,
                 )
-                if local_touched_eds:
-                    cur.execute(
-                        """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
-                           SELECT 'competition_season'::ops.scope_kind, NULL::integer, NULL::integer, e
-                           FROM unnest(%s::integer[]) AS e
-                           ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id) DO UPDATE
-                           SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
-                        (sorted(local_touched_eds),),
-                    )
-                ver_pairs = sorted(
-                    {("home", 1)}
-                    | {("competition_season", e) for e in local_touched_eds}
-                    | {("team", t) for t in local_touched_teams}
-                    | {("match", m) for m in local_touched_mids}
-                )
-                cur.execute(
-                    """INSERT INTO ops.resource_versions(resource_kind, resource_id)
-                       SELECT k::ops.resource_kind, i FROM unnest(%s::text[], %s::integer[]) AS t(k, i)
-                       ON CONFLICT (resource_kind, resource_id) DO UPDATE
-                       SET version = ops.resource_versions.version + 1, updated_at = now()""",
-                    ([k for k, _ in ver_pairs], [i for _, i in ver_pairs]),
+                _mark_entities_changed(
+                    conn, local_touched_eds, local_touched_teams, local_touched_mids,
+                    rebuild=filter_safe_rebuild_editions(conn, local_touched_eds, agg_conn=agg_target),
                 )
 
     # Step C (agg_target): idempotently drain durable _fixture_agg_pending journals (moving first_z grades,
@@ -10756,19 +10772,22 @@ def repair_duplicate_entities(
                 pass
 
 
-def _mark_entities_changed(conn, touched_editions: set[int], touched_teams: set[int], touched_matches: set[int]) -> None:
-    """Dirty scopes strictly before resource versions (Astra R5 P1-2!)."""
+def _queue_repair_editions(conn, editions):
+    if editions:
+        conn.execute(
+            """INSERT INTO ops.dirty_scopes(scope_kind, competition_season_id)
+               SELECT 'competition_season'::ops.scope_kind, e FROM unnest(%s::integer[]) AS e
+               ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id) DO UPDATE
+               SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
+            (sorted(editions),),
+        )
+
+
+def _mark_entities_changed(conn, touched_editions, touched_teams, touched_matches, *, rebuild=None) -> None:
+    """Queue rebuildable tables before versions. Even partial tables need their validators invalidated."""
     if touched_editions or touched_teams or touched_matches:
         with conn.transaction():
-            if touched_editions:
-                conn.execute(
-                    """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
-                       SELECT 'competition_season'::ops.scope_kind, NULL::integer, NULL::integer, e
-                       FROM unnest(%s::integer[]) AS e
-                       ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id) DO UPDATE
-                       SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
-                    (sorted(touched_editions),),
-                )
+            _queue_repair_editions(conn, touched_editions if rebuild is None else rebuild)
             ver_pairs = sorted(
                 {("home", 1)}
                 | {("competition_season", e) for e in touched_editions}
@@ -11342,35 +11361,9 @@ def _repair_duplicate_entities_impl(
         return summary
 
     # STAGE 2: HIJACKED & DUPLICATE CLUBS (t_v* -> canonical PitchAPI t_*)
-    active_teams = {}
-    for tid, name, country, is_nat in conn.execute(
-        "SELECT id, name, country_code, coalesce(is_national, false) FROM core.teams WHERE merged_into IS NULL"
-    ):
-        active_teams[tid] = {
-            "name": name,
-            "country": country,
-            "is_national": is_nat,
-            "all_names": {name} if name else set(),
-            "pitch_spelling": None,
-        }
-    for tid, ename, ekind, esrc in conn.execute(
-        "SELECT entity_id, name, kind::text, source::text FROM core.entity_names WHERE entity_type='team'"
-    ):
-        if tid in active_teams and ename:
-            active_teams[tid]["all_names"].add(ename)
-            if ekind == "source_spelling" and esrc == "pitchapi" and active_teams[tid]["pitch_spelling"] is None:
-                active_teams[tid]["pitch_spelling"] = ename
-
-    team_pitch_keys: dict[int, str] = dict(
-        conn.execute(
-            "SELECT entity_id, provider_key FROM core.provider_ids WHERE entity_type='team' AND provider='pitchapi' AND is_current"
-        ).fetchall()
-    )
-    team_opta_keys: dict[int, str] = dict(
-        conn.execute(
-            "SELECT entity_id, provider_key FROM core.provider_ids WHERE entity_type='team' AND provider='opta' AND is_current"
-        ).fetchall()
-    )
+    active_teams = _club_identities(conn)
+    team_pitch_keys = {tid: team["pitchapi"] for tid, team in active_teams.items() if "pitchapi" in team}
+    team_opta_keys = {tid: team["opta"] for tid, team in active_teams.items() if "opta" in team}
     tier3_team_ids = {
         r[0]
         for r in conn.execute(
@@ -11429,12 +11422,13 @@ def _repair_duplicate_entities_impl(
     canon_amateur_counts: Counter = Counter()
     dup_cup_only_flags: dict[int, bool] = {}
     dup_comp_kinds: dict[int, set[str]] = defaultdict(set)
-    # Index PitchAPI-only matches by (date, is_home, opp_tid) -> [(canon_tid, hs, as_)]
-    pitch_only_matches_by_key: dict[tuple[date, bool, int], list[tuple[int, int | None, int | None]]] = defaultdict(list)
+    womens_fixtures: set[int] = set()
+    pitch_only_matches_by_key: dict[tuple[date, bool, int], list[tuple[int, int, int | None, int | None]]] = defaultdict(list)
     opta_only_team_matches: dict[int, list[tuple[int, date, bool, int, int | None, int | None]]] = defaultdict(list)
 
-    for mid, mday, htid, atid, hs, as_, msrc, ckind in conn.execute(
-        """SELECT m.id, m.match_date, m.home_team_id, m.away_team_id, m.home_score, m.away_score, m.source::text, c.kind::text
+    for mid, mday, htid, atid, hs, as_, msrc, ckind, women in conn.execute(
+        """SELECT m.id, m.match_date, m.home_team_id, m.away_team_id, m.home_score, m.away_score, m.source::text, c.kind::text,
+                  c.is_women OR c.gender='women'
            FROM core.matches m
            JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
            JOIN core.competitions c ON c.id = cs.competition_id
@@ -11442,25 +11436,23 @@ def _repair_duplicate_entities_impl(
     ):
         is_p = mid in pitch_mids
         is_o = mid in opta_mids
-        for tid in (htid, atid):
-            if tid in active_teams:
-                dup_comp_kinds[tid].add(ckind)
-                if is_p and is_o:
-                    canon_shared_counts[tid] += 1
-                elif is_o and not is_p and msrc == "opta" and tid in team_pitch_keys:
-                    canon_amateur_counts[tid] += 1
-        if mday is None:
-            continue
-        if is_p and not is_o:
-            if htid in team_pitch_keys and htid in active_teams:
-                pitch_only_matches_by_key[(mday, True, atid)].append((htid, hs, as_))
-            if atid in team_pitch_keys and atid in active_teams:
-                pitch_only_matches_by_key[(mday, False, htid)].append((atid, hs, as_))
-        elif is_o and not is_p:
-            if htid in team_opta_keys and htid not in team_pitch_keys and htid in active_teams:
-                opta_only_team_matches[htid].append((mid, mday, True, atid, hs, as_))
-            if atid in team_opta_keys and atid not in team_pitch_keys and atid in active_teams:
-                opta_only_team_matches[atid].append((mid, mday, False, htid, hs, as_))
+        for tid, is_home, opp in ((htid, True, atid), (atid, False, htid)):
+            if tid not in active_teams:
+                continue
+            dup_comp_kinds[tid].add(ckind)
+            if is_p and is_o:
+                canon_shared_counts[tid] += 1
+            elif is_o and msrc == "opta" and tid in team_pitch_keys:
+                canon_amateur_counts[tid] += 1
+            # An Opta-only game on a hijacked club can belong to the side we are about to detach.
+            if women and (is_p or tid not in team_pitch_keys or tid not in team_opta_keys):
+                womens_fixtures.add(tid)
+            if mday is None:
+                continue
+            if is_p and not is_o and tid in team_pitch_keys:
+                pitch_only_matches_by_key[(mday, is_home, opp)].append((tid, mid, hs, as_))
+            elif is_o and not is_p and tid in team_opta_keys and tid not in team_pitch_keys:
+                opta_only_team_matches[tid].append((mid, mday, is_home, opp, hs, as_))
 
     for tid, kinds in dup_comp_kinds.items():
         dup_cup_only_flags[tid] = bool(kinds) and kinds == {"cup"}
@@ -11496,6 +11488,9 @@ def _repair_duplicate_entities_impl(
         )
     }
 
+    def womens_team(tid, name):
+        return active_teams[tid]["women"] or tid in womens_fixtures or bool(_WOMENS_NAME_RE.search(name or ""))
+
     def _teams_trait_compatible(dup_tid: int, canon_tid: int) -> bool:
         if dup_tid in archive_or_omd_tids or canon_tid in archive_or_omd_tids:
             return False
@@ -11510,23 +11505,21 @@ def _repair_duplicate_entities_impl(
         c_ref_name = c["pitch_spelling"] or c["name"] or ""
         if _is_youth_name(d["name"]) != _is_youth_name(c_ref_name):
             return False
-        if bool(_WOMENS_NAME_RE.search(d["name"] or "")) != bool(_WOMENS_NAME_RE.search(c_ref_name)):
-            return False
-        return True
+        return womens_team(dup_tid, d["name"]) == womens_team(canon_tid, c_ref_name)
 
-    # Method 1: Multi-pass schedule overlap (counting DISTINCT Opta match IDs; handles hijacked & unlinked clubs!)
+    # Method 1: Multi-pass schedule overlap.
     team_merge_map: dict[int, tuple[int, str, bool, int]] = {}  # dup_tid -> (canon_tid, method, reclaim_opta, overlap)
     claimed_canon_teams: set[int] = set()
 
     for _pass in range(3):
-        votes_mids_by_dup: dict[int, dict[int, set[int]]] = defaultdict(lambda: defaultdict(set))
+        votes_mids_by_dup = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
         for dup_tid in opta_only_tids:
             if dup_tid in team_merge_map:
                 continue
             for omid, mday, is_home, opp_tid, hs, as_ in opta_only_team_matches.get(dup_tid, ()):
                 mapped_opp = team_merge_map[opp_tid][0] if opp_tid in team_merge_map else opp_tid
                 for delta in (0, -1, 1, -2, 2):
-                    for canon_tid, p_hs, p_as in pitch_only_matches_by_key.get((mday + timedelta(days=delta), is_home, mapped_opp), ()):
+                    for canon_tid, pmid, p_hs, p_as in pitch_only_matches_by_key.get((mday + timedelta(days=delta), is_home, mapped_opp), ()):
                         if canon_tid in claimed_canon_teams:
                             continue
                         if (hs is not None and p_hs is not None and hs != p_hs) or (as_ is not None and p_as is not None and as_ != p_as):
@@ -11536,11 +11529,11 @@ def _repair_duplicate_entities_impl(
                         if canon_tid in team_opta_keys and canon_shared_counts[canon_tid] > 0:
                             # Never hijack a working canonical club that already shares PitchAPI+Opta matches!
                             continue
-                        votes_mids_by_dup[dup_tid][canon_tid].add(omid)
+                        votes_mids_by_dup[dup_tid][canon_tid][omid].add(pmid)
 
         candidates_ranked = []
         for dup_tid, cand_sets in votes_mids_by_dup.items():
-            counts = sorted(((len(mids), cid) for cid, mids in cand_sets.items()), reverse=True)
+            counts = sorted(((_shared_fixture_count(mids), cid) for cid, mids in cand_sets.items()), reverse=True)
             best_cnt, best_canon = counts[0]
             second_cnt = counts[1][0] if len(counts) > 1 else 0
             if second_cnt > 0 and best_cnt < 2 * second_cnt:
@@ -11602,9 +11595,8 @@ def _repair_duplicate_entities_impl(
         if dcore:
             for cid, cforms in unlinked_pitch_by_core.get((d["is_national"], cc, dcore), ()):
                 forms_ok = (
-                    (not dforms or dforms <= (cforms | _GENERIC_CLUB_FORMS))
-                    and (not cforms or cforms <= (dforms | _GENERIC_CLUB_FORMS))
-                    and (not dforms or not cforms or dforms <= cforms or cforms <= dforms)
+                    dforms - _GENERIC_CLUB_FORMS == cforms - _GENERIC_CLUB_FORMS
+                    and (dforms <= cforms or cforms <= dforms)
                 )
                 if forms_ok:
                     hits.add(cid)
@@ -11665,71 +11657,64 @@ def _repair_duplicate_entities_impl(
                     # Astra R3 P0-9: Lock ALL descendant core.matches (matches BEFORE teams to match Store.save_matches
                     # lock order!) -> core.teams FOR UPDATE (looping if a new match arrived before team lock) ->
                     # affected competition_seasons FOR SHARE, holding ALL locks through guard & reparenting!
+                    pair = sorted((dup_tid, canon_tid))
                     locked_s2_mids: set[int] = set()
                     while True:
-                        cand_s2_mids = [
-                            r[0]
-                            for r in cur.execute(
+                        new_s2_mids = [
+                            mid for mid, in cur.execute(
                                 "SELECT id FROM core.matches WHERE home_team_id = ANY(%s) OR away_team_id = ANY(%s) ORDER BY id",
-                                ([dup_tid, canon_tid], [dup_tid, canon_tid]),
-                            ).fetchall()
+                                (pair, pair),
+                            ) if mid not in locked_s2_mids
                         ]
-                        new_s2_mids = [m for m in cand_s2_mids if m not in locked_s2_mids]
                         if new_s2_mids:
                             cur.execute(
                                 "SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
-                                (sorted(new_s2_mids),),
+                                (new_s2_mids,),
                             )
                             locked_s2_mids.update(new_s2_mids)
-                        cur.execute(
-                            "SELECT id FROM core.teams WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
-                            (sorted((dup_tid, canon_tid)),),
-                        )
+                        current = _club_identities(cur, pair)
                         after_s2_mids = {
-                            r[0]
-                            for r in cur.execute(
+                            mid for mid, in cur.execute(
                                 "SELECT id FROM core.matches WHERE home_team_id = ANY(%s) OR away_team_id = ANY(%s)",
-                                ([dup_tid, canon_tid], [dup_tid, canon_tid]),
-                            ).fetchall()
+                                (pair, pair),
+                            )
                         }
                         if after_s2_mids <= locked_s2_mids:
                             break
+                    if current != {dup_tid: dup_info, canon_tid: canon_info}:
+                        continue
                     if locked_s2_mids:
-                        s2_ed_ids = sorted({
-                            r[0]
-                            for r in cur.execute(
-                                "SELECT DISTINCT competition_season_id FROM core.matches WHERE id = ANY(%s) AND competition_season_id IS NOT NULL",
-                                (sorted(locked_s2_mids),),
-                            ).fetchall()
-                        })
-                        if s2_ed_ids:
-                            cur.execute(
-                                "SELECT id FROM core.competition_seasons WHERE id = ANY(%s) ORDER BY id FOR SHARE",
-                                (s2_ed_ids,),
-                            )
+                        cur.execute(
+                            """SELECT id FROM core.competition_seasons
+                               WHERE id IN (SELECT competition_season_id FROM core.matches WHERE id = ANY(%s))
+                               ORDER BY id FOR SHARE""",
+                            (sorted(locked_s2_mids),),
+                        )
                     if cur.execute(
                         """SELECT EXISTS (
                              SELECT 1 FROM core.matches m
                              JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
                              WHERE (m.home_team_id = ANY(%s) OR m.away_team_id = ANY(%s))
                                AND (
-                                 cs.archive_key IS NOT NULL OR cs.cup_key IS NOT NULL
+                                 (m.home_team_id = ANY(%s) AND m.away_team_id = ANY(%s))
+                                 OR cs.archive_key IS NOT NULL OR cs.cup_key IS NOT NULL
                                  OR m.source::text IN ('open_matchday', 'archive')
                                  OR m.id = ANY(%s)
                                  OR EXISTS (SELECT 1 FROM core.archive_match_attestations a WHERE a.match_id = m.id)
                                  OR EXISTS (SELECT 1 FROM core.team_side_corrections t WHERE t.match_id = m.id)
                                )
                            )""",
-                        ([dup_tid, canon_tid], [dup_tid, canon_tid], sorted(_OMD_PROTECTED_IDS)),
+                        (pair, pair, pair, pair, sorted(_OMD_PROTECTED_IDS)),
                     ).fetchone()[0]:
                         continue
                     touched_teams.add(canon_tid)
                     merged_dup_tids.append(dup_tid)
+                    am_editions: set[int] = set()
 
                     if reclaim:
                         # Isolate any genuine amateur/women Opta-only matches (>= 2021) on canon_tid onto a clean separate team row
                         amateur_rows = cur.execute(
-                            """SELECT m.id, m.season_id, m.competition_season_id, c.name
+                            """SELECT m.id, m.season_id, m.competition_season_id, c.name, c.is_women OR c.gender='women'
                                FROM core.matches m
                                JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
                                JOIN core.competitions c ON c.id = cs.competition_id
@@ -11744,16 +11729,15 @@ def _repair_duplicate_entities_impl(
                         ).fetchall()
                         old_opta_key = team_opta_keys.get(canon_tid)
                         if amateur_rows and old_opta_key:
-                            am_comp_names = {r[3] or "" for r in amateur_rows}
-                            all_womens = bool(am_comp_names) and all(
-                                _WOMENS_COMP_RE.search(cn) or _WOMENS_NAME_RE.search(cn) for cn in am_comp_names
-                            )
+                            all_womens = all(women or _womens_competition(name or "") for *_, name, women in amateur_rows)
                             am_name = old_canon_name or f"Detached {old_opta_key}"
                             if all_womens and not _WOMENS_NAME_RE.search(am_name):
                                 am_name = f"{am_name} Women"
                             amateur_tid = cur.execute(
-                                "INSERT INTO core.teams(name, country_code, is_national) VALUES (%s, %s, %s) RETURNING id",
-                                (am_name, canon_info["country"], canon_info["is_national"]),
+                                """INSERT INTO core.teams(name, country_code, is_national, is_women, gender)
+                                   VALUES (%s, %s, %s, %s, %s) RETURNING id""",
+                                (am_name, canon_info["country"], canon_info["is_national"], all_womens,
+                                 "women" if all_womens else "men"),
                             ).fetchone()[0]
                             moved_t_keys = [
                                 str(r[0])
@@ -11769,12 +11753,14 @@ def _repair_duplicate_entities_impl(
                                     cur, "team", "opta", tk_m, amateur_tid, is_current=True, reason="team_unhijacked",
                                 )
                             am_by_season: dict[int, list[int]] = defaultdict(list)
-                            am_editions: set[int] = set()
-                            for mid, sid, ed_id, _cname in amateur_rows:
+                            for mid, sid, ed_id, *_ in amateur_rows:
                                 am_by_season[sid].append(mid)
                                 isolated_amateur_mids.append((sid, mid))
                                 if ed_id:
                                     am_editions.add(ed_id)
+                            # The published wins still name the original team.
+                            # Check coverage while its locked games still do too.
+                            rebuild_am = filter_safe_rebuild_editions(conn, am_editions, agg_conn=agg_target)
                             _repoint_team_on_matches(cur, canon_tid, amateur_tid, am_by_season)
                             for ed_id in sorted(am_editions):
                                 cur.execute(
@@ -11820,14 +11806,16 @@ def _repair_duplicate_entities_impl(
                         )
 
                     # Restore/promote real Opta name on canon_tid and enrich NULL metadata (preserve crest!)
+                    women = womens_team(dup_tid, dup_name)
                     cur.execute(
                         """UPDATE core.teams c
                            SET name = coalesce(%s, c.name),
                                country_code = coalesce(c.country_code, d.country_code),
+                               is_women = %s, gender = %s,
                                updated_at = now()
                            FROM core.teams d
                            WHERE c.id = %s AND d.id = %s""",
-                        (dup_name, canon_tid, dup_tid),
+                        (dup_name, women, "women" if women else "men", canon_tid, dup_tid),
                     )
                     if dup_name:
                         cur.execute(
@@ -11848,6 +11836,7 @@ def _repair_duplicate_entities_impl(
                     by_season: dict[int, list[int]] = defaultdict(list)
                     for mid, sid, ed_id in dup_match_rows:
                         by_season[sid].append(mid)
+                        touched_matches.add(mid)
                         if ed_id and sid >= 2025:
                             touched_editions.add(ed_id)
                     _repoint_team_on_matches(cur, dup_tid, canon_tid, by_season)
@@ -11862,6 +11851,10 @@ def _repair_duplicate_entities_impl(
                         (canon_tid, dup_tid, dup_tid),
                     )
                     _rebind_reep_links_safe(cur, "team", int(dup_tid), int(canon_tid), reason="team_merged")
+                    if am_editions:
+                        _mark_entities_changed(
+                            conn, am_editions, {amateur_tid}, {mid for mid, *_ in amateur_rows}, rebuild=rebuild_am,
+                        )
                     summary["teams_merged"] += 1
 
         # Beat 2 (agg): self-healing PK-ordered chunked deadlock-resilient purge of merged-team agg.* rows (PN-77)
@@ -12857,7 +12850,10 @@ def _repair_duplicate_entities_impl(
                 summary["agg_rows_deleted"] += res_arr.rowcount or 0
 
     if not dry_run:
-        _mark_entities_changed(conn, touched_editions, touched_teams, touched_matches)
+        _mark_entities_changed(
+            conn, touched_editions, touched_teams, touched_matches,
+            rebuild=filter_safe_rebuild_editions(conn, touched_editions, agg_conn=agg_target),
+        )
 
     # Self-healing PN-73 sweep for any already-merged team_id rows stranded in FK-free Migration-188 tables
     mig188_sw = _sweep_merged_team_mig188_refs(conn, dry_run=dry_run)

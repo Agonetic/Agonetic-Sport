@@ -2056,22 +2056,23 @@ class Store:
                             (matched_mid,),
                         ).fetchone()
                         locked_mids.add(matched_mid)
-                        if (not sheet and locked and locked[0] in ("finished", "awarded")
-                                and any(row.get(c) is not None for c in SCORE_FIELDS[4:])
-                                and (row.get("status") != "finished" or _periods_conflict(row, locked[1:]))):
-                            self._hold_fixture_sides(key, row, [matched_mid])
-                            continue
                         active = self.conn.execute(
                             """SELECT bool_or(is_current) FROM core.provider_ids
                                WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s""",
                             (matched_mid,),
                         ).fetchone()[0]
+                        confirmed = (not sheet and locked and orig_idx in exact and active is None
+                                     and locked[0] == row.get("status") == "finished"
+                                     and _confirmed_extra_time(row, locked[1:]))
+                        if (not sheet and locked and locked[0] in ("finished", "awarded") and not confirmed
+                                and any(row.get(c) is not None for c in SCORE_FIELDS[4:])
+                                and (row.get("status") != "finished" or _periods_conflict(row, locked[1:]))):
+                            self._hold_fixture_sides(key, row, [matched_mid])
+                            continue
                         if not sheet and locked and orig_idx in exact:
                             final = row.get("home_score"), row.get("away_score")
                             different = None not in (*final, *locked[1:3]) and final != locked[1:3]
-                            if locked[0] != "finished" or active is False or (
-                                different and (active is not None or not _confirmed_extra_time(row, locked[1:]))
-                            ):
+                            if locked[0] != "finished" or active is False or (different and not confirmed):
                                 self._hold_fixture_sides(key, row, [matched_mid])
                                 continue
                         if sheet and active:

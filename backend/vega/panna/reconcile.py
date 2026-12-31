@@ -8539,7 +8539,9 @@ def _execute_match_merges(
                         and d_ed is not None and d_ed == c_ed
                         and d_ht == c_ht and d_at == c_at
                         and d_st == "finished" and c_st == "finished"
-                        and (c_h90, c_a90, c_het, c_aet) == (d_hs, d_as, c_hs, c_as)
+                        and (c_het, c_aet) == (c_hs, c_as)
+                        and c_rec[14:20] == (c_h90, c_a90, c_het, c_aet, c_hpen, c_apen)
+                        and d_rec[14:20] == (d_h90, d_a90, d_het, d_aet, d_hpen, d_apen)
                         and d_mid not in loser_has_pitch_key
                     ):
                         continue
@@ -12500,7 +12502,9 @@ def _repair_duplicate_entities_impl(
                 continue
             if d_leg is not None and c_leg is not None and d_leg != c_leg:
                 continue
-            if (c_h90, c_a90, c_het, c_aet) != (d_hs, d_as, c_hs, c_as):
+            # The stored Opta result can supply a missing 90 only on the
+            # lineup-confirmed path with an explicit second provider ET pair.
+            if (c_het, c_aet) != (c_hs, c_as):
                 continue
             r_meta_c = round_meta.get(c_rid, (None, None)) if c_rid is not None else (None, None)
             if not _is_aet_knockout_eligible(r_meta_c[0], r_meta_c[1], c_comp_meta[0], c_comp_meta[1]):

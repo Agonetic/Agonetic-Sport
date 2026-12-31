@@ -10,6 +10,7 @@ import {
   formatLocalizedNumber,
   localizePeerGroup,
 } from "../i18n/details-client.js";
+import DotLoader from "./DotLoader.jsx";
 import styles from "./PlayerOverviewRadar.module.css";
 
 const center = [210, 166];
@@ -298,7 +299,7 @@ export default function PlayerOverviewRadar({ profile, cohorts, comparison }) {
       ))}
       {comparison?.loading ? (
         <p className={styles.note} role="status">
-          {td("player.radar.loading")}
+          <DotLoader>{td("player.radar.loading")}</DotLoader>
         </p>
       ) : comparison?.error ? (
         <p className={styles.note} role="alert">

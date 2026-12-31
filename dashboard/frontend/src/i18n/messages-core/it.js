@@ -918,7 +918,6 @@ export default {
   "report.winProbCaption": "Probabilità",
   "report.minuteCol": "Minuto",
   "legal.toc": "Sommario",
-  "notFound.sparkLogoAria": "Fai brillare il logo Agonetic",
   "notFound.title": "Calci di rigore",
   "notFound.lead":
     "Questa pagina è in fuorigioco. Hai {shots} tiri per battere il portiere.",

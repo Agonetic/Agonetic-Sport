@@ -18,7 +18,7 @@
 import { createHash } from "node:crypto";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
-import { foldSql, foldText, readPageArgs } from "../publication.mjs";
+import { foldSql, foldText, readPageArgs, seasonPlan } from "../publication.mjs";
 import { editionArtworkFields } from "../edition-artwork.mjs";
 
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -70,15 +70,36 @@ const goal = (g, m) => ({
   team: g.team ?? "",
 });
 
-const metaSql = `SELECT
-  (SELECT version FROM api.versions WHERE resource_kind='archive_season' AND resource_id=$1::int) AS version,
-  (SELECT coalesce(json_agg(r ORDER BY r.source),'[]'::json) FROM api.source_revisions r WHERE r.source IN ('results','goals')) AS sources,
-  EXISTS(SELECT 1 FROM api.archive_matches WHERE season=$2) AS present`;
+// A native match may change without a new archive revision. Bind both
+// snapshots (including the early HEAD/304) to the same visible contribution.
+const decisions = (year, season) => `decisions AS MATERIALIZED (
+  SELECT * FROM api.archive_scoreless_decisions WHERE season_id=${year}::smallint AND season=${season}
+)`;
+const versionFields = (year) => `
+  (SELECT version FROM api.versions WHERE resource_kind='archive_season' AND resource_id=${year}::int) AS version,
+  (SELECT json_agg(d ORDER BY d.match_id) FROM decisions d) AS decisions,
+  (SELECT coalesce(json_agg(r ORDER BY r.source),'[]'::json) FROM api.source_revisions r WHERE r.source IN ('results','goals')) AS sources`;
+const metaSql = `WITH ${decisions("$1", "$2")} SELECT ${versionFields("$1")},
+  EXISTS(SELECT 1 FROM api.archive_matches WHERE season_id=$1::smallint AND season=$2) AS present`;
+
+// Keep every position from the archive build. Only the additional rows
+// need an anchor. Compute it before filtering so pages and searches agree.
+const snapshot = (year) => `${decisions(year, "$1")},
+  snap AS (SELECT ${versionFields(year)}),
+  original AS MATERIALIZED (SELECT * FROM api.archive_matches WHERE season_id=${year}::smallint AND season=$1),
+  m AS MATERIALIZED (
+    SELECT x.*, x.position AS sort_at, false AS added FROM original x
+    UNION ALL
+    SELECT d.*, (SELECT min(x.position) FROM original x WHERE x.date<d.date OR x.date IS NULL), true FROM decisions d
+  ),
+  ed AS MATERIALIZED (SELECT * FROM api.archive_editions WHERE season=$1)`;
+const sortOrder = (r) => `${r}.sort_at NULLS LAST, ${r}.added DESC, ${r}.date DESC, ${r}.key`;
+const archivePlan = seasonPlan({ leagueIds: null });
 
 function buildArchiveMeta(season, row) {
   const sources = Object.fromEntries((row.sources || []).map((s) => [s.source, { digest: s.revision, publishedAt: s.retrieved_at }]));
   return {
-    version: hash(["edition-artwork-periods", season, String(row.version ?? 0), sources]),
+    version: hash(["edition-artwork-periods", season, String(row.version ?? 0), sources, ...(row.decisions?.length ? [row.decisions] : [])]),
     sourceDigests: Object.fromEntries(Object.entries(sources).map(([k, v]) => [k, v.digest])),
     sources,
   };
@@ -124,25 +145,21 @@ export async function archiveRead(req, params, read) {
   if (matchKey) {
     // Single atomic CTE snapshot: overview + match + goals + version check (PERF-API-3: 4 -> 2 queries).
     const [snap] = await read(
-      `WITH snap AS (
-         SELECT (SELECT version FROM api.versions WHERE resource_kind='archive_season' AND resource_id=$2::int) AS version,
-                (SELECT coalesce(json_agg(r ORDER BY r.source),'[]'::json) FROM api.source_revisions r WHERE r.source IN ('results','goals')) AS sources
-       ),
-       m AS MATERIALIZED (SELECT * FROM api.archive_matches WHERE season=$1),
-       ed AS MATERIALIZED (SELECT * FROM api.archive_editions WHERE season=$1),
+      `WITH ${snapshot("$2")},
        picked AS (
          SELECT to_json(x) AS match,
                 (SELECT coalesce(json_agg(g ORDER BY g.seq),'[]'::json) FROM api.archive_goals g
-                 WHERE g.season_id=x.season_id AND g.match_id=x.match_id) AS goals
-         FROM m x WHERE x.key=$3 OR EXISTS(SELECT 1 FROM api.archive_match_aliases a
+                 WHERE g.season_id=$2::smallint AND g.season_id=x.season_id AND g.match_id=x.match_id) AS goals
+         FROM original x WHERE x.key=$3 OR EXISTS(SELECT 1 FROM api.archive_match_aliases a
            WHERE a.season_id=x.season_id AND a.match_id=x.match_id AND ($3=a.former_key OR $3=a.former_public_id))
          LIMIT 1
        )
-       SELECT snap.version, snap.sources, ${OVERVIEW_SELECT},
+       SELECT snap.version, snap.sources, snap.decisions, ${OVERVIEW_SELECT},
               (SELECT match FROM picked) AS match,
               (SELECT goals FROM picked) AS goals
        FROM snap`,
       [season, seasonYear, matchKey],
+      archivePlan,
     );
     verifySameVersion(snap);
     if (!snap?.goals?.length) reject(404, "Aucun but archivé pour ce match.");
@@ -159,29 +176,26 @@ export async function archiveRead(req, params, read) {
   }
   const needle = foldText(q).trim();
   const filter = `($2='all' OR m.competition_id=$2) AND ($3='' OR position($3 IN ${foldSql("m.team1||' '||m.team2")})>0
-     OR EXISTS(SELECT 1 FROM api.archive_goals g WHERE g.season_id=m.season_id AND g.match_id=m.match_id AND position($3 IN ${foldSql("g.player")})>0)
+     OR (m.goal_count>0 AND EXISTS(SELECT 1 FROM api.archive_goals g
+          WHERE g.season_id=$4::smallint AND g.season_id=m.season_id AND g.match_id=m.match_id AND position($3 IN ${foldSql("g.player")})>0))
      OR EXISTS(SELECT 1 FROM api.archive_match_aliases a WHERE a.season_id=m.season_id AND a.match_id=m.match_id
           AND position($3 IN ${foldSql("a.former_home||' '||a.former_away")})>0))`;
   // Single atomic CTE snapshot: overview + total + clamped page + version check (PERF-API-3: 5 -> 2 queries).
   const [snap] = await read(
-    `WITH snap AS (
-       SELECT (SELECT version FROM api.versions WHERE resource_kind='archive_season' AND resource_id=$4::int) AS version,
-              (SELECT coalesce(json_agg(r ORDER BY r.source),'[]'::json) FROM api.source_revisions r WHERE r.source IN ('results','goals')) AS sources
-     ),
-     m AS MATERIALIZED (SELECT * FROM api.archive_matches WHERE season=$1),
-     ed AS MATERIALIZED (SELECT * FROM api.archive_editions WHERE season=$1),
+    `WITH ${snapshot("$4")},
      filtered AS MATERIALIZED (SELECT m.* FROM m WHERE ${filter}),
      stats AS (SELECT count(*)::int AS total, greatest(1, ceil(count(*)::numeric / $5::int)::int) AS pages FROM filtered),
      paged AS (
        SELECT f.* FROM filtered f
-       ORDER BY f.position
+       ORDER BY ${sortOrder("f")}
        LIMIT $5::int OFFSET (SELECT (least($6::int, pages) - 1) * $5::int FROM stats)
      )
-     SELECT snap.version, snap.sources, stats.total, stats.pages, least($6::int, stats.pages)::int AS page,
+     SELECT snap.version, snap.sources, snap.decisions, stats.total, stats.pages, least($6::int, stats.pages)::int AS page,
             ${OVERVIEW_SELECT},
-            coalesce((SELECT json_agg(p ORDER BY p.position) FROM paged p), '[]'::json) AS rows
+            coalesce((SELECT json_agg(p ORDER BY ${sortOrder("p")}) FROM paged p), '[]'::json) AS rows
      FROM snap, stats`,
     [season, competition, needle, seasonYear, paging.limit, paging.page],
+    archivePlan,
   );
   verifySameVersion(snap);
   const competitions = snap.competitions.map(({ emblem, ...edition }) => ({ ...edition, ...editionArtworkFields(emblem) }));

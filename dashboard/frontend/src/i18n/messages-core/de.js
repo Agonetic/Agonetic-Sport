@@ -915,7 +915,6 @@ export default {
   "report.winProbCaption": "Wahrscheinlichkeiten",
   "report.minuteCol": "Minute",
   "legal.toc": "Inhalt",
-  "notFound.sparkLogoAria": "Agonetic-Logo funkeln lassen",
   "notFound.title": "Elfmeterschießen",
   "notFound.lead":
     "Diese Seite steht im Abseits. Du hast {shots} Schüsse gegen den Torwart.",

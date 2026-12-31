@@ -124,6 +124,57 @@ class SeasonResults(unittest.TestCase):
         self.assertEqual(result["status"], status, result)
         return result
 
+    def test_packaged_goal_lists_can_run_with_the_results_known_team_holds(self):
+        # A reviewed score may be retained despite a pinned external warning.
+        # Such a club would block the whole batch in the stricter goals command.
+        data = self.base / "vega/sources/data"
+        catalog = {(v["competition"], v["year"]): v for v in json.loads(
+            (data / "season_results.json").read_text()
+        )}
+        packs = json.loads((data / "league_goals.json").read_text())
+        self.assertTrue(packs)
+        original_year = self.year
+        self.x("INSERT INTO core.countries(code) VALUES ('ISL') ON CONFLICT DO NOTHING")
+        self.x("UPDATE core.competitions SET name='Besta deild',country_code='ISL' WHERE id=%s", (self.cid,))
+        self.x("""UPDATE core.provider_ids SET provider_key='Icelandic_Premier'
+                  WHERE entity_type='competition' AND entity_id=%s AND provider='opta'""", (self.cid,))
+        clubs = {}
+        held = set()
+        for pack in packs:
+            self.year = pack["year"]
+            self.review = catalog[pack["competition"], self.year]
+            self.review["league"] = f"l_v{self.cid:07d}"
+            Store(self.db).season(f"{self.year}/{self.year + 1}")
+            ed = self.ed if self.year == original_year else self.edition(self.year)
+            for row in self.review["results"]:
+                for side in (1, 2):
+                    team = row[side]
+                    if team not in clubs:
+                        clubs[team] = self.x("INSERT INTO core.teams(name) VALUES(%s) RETURNING id",
+                                             (f"Participant {team}",)).fetchone()[0]
+                    row[side] = clubs[team]
+                day, home, away, hs, gs, key = row[:6]
+                if key not in pack["sheets"]:
+                    continue
+                mid = self.x("""INSERT INTO core.matches(competition_season_id,season_id,source,status,
+                                match_date,home_team_id,away_team_id,home_score,away_score)
+                                VALUES (%s,%s,'vega','finished',%s,%s,%s,%s,%s) RETURNING id""",
+                             (ed, self.year, day, home, away, hs, gs)).fetchone()[0]
+                self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                          VALUES ('match','vega',%s,%s)""", ("league-sheet:" + key, mid))
+                self.x("""INSERT INTO core.match_coverage(season_id, match_id)
+                          VALUES (%s, %s) ON CONFLICT DO NOTHING""", (self.year, mid))
+            for team, (_, provider, key) in self.review.get("external", {}).items():
+                if (team, provider, key) in held:
+                    continue
+                self.x("""INSERT INTO ops.provider_link_conflicts(entity_type,provider,provider_key,entity_id,reason)
+                          VALUES ('team',%s,%s,%s,'other_provider')""", (provider, key, clubs[int(team)]))
+                held.add((team, provider, key))
+            with self.subTest(year=self.year):
+                plan = self.command("--dry-run", mode="restore-league-goals")
+                self.assertEqual(plan["matches"], len(pack["sheets"]))
+                self.assertEqual(plan["goals"], sum(map(len, pack["sheets"].values())))
+
     def test_publish_reviewed_goals_only_for_an_unchanged_result(self):
         token = self.command("--dry-run")["plan_sha256"]
         self.command("--at-most", "3", "--plan-sha256", token)

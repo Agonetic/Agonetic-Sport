@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { compile, defaultI18nStub, React, renderToStaticMarkup, root, src } from "./support/render-component.mjs";
+import { compile, defaultI18nStub, DotLoader, React, renderToStaticMarkup, root, src } from "./support/render-component.mjs";
 import { lateReads, openPage, says } from "./support/drive-component.mjs";
 import { mount, tree } from "./support/render-tree.mjs";
 
@@ -447,7 +447,7 @@ test("the search of a Cartola team stops turning when its text is erased while i
   const wait = () => React.act(() => t.mock.timers.tick(300));
   await row.fire((element) => element.props.className === "account-help-trigger");
   const field = (element) => element.type === "input" && element.props.type === "search";
-  const turning = () => row.has((element) => element.props.className === "account-spin");
+  const turning = () => row.has((element) => element.type === DotLoader);
   await row.fire(field, "onChange", typed("fla"));
   await wait();
   assert.ok(turning(), "the search runs");

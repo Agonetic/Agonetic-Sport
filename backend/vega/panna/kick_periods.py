@@ -216,6 +216,8 @@ def repair(conn, *, calc_conn=None, path=None, dry_run=False, at_most=None, plan
     if not conn.execute(f"SELECT pg_try_advisory_lock({_LOCK})").fetchone()[0]:
         return report | {"status": "locked"}
     try:
+        if _pending(conn, periods_only=True):
+            return report | {"status": "pending_calculations"}
         scope = _by_season(conn.execute(
             """SELECT season_id,id FROM core.matches WHERE status='finished' AND computed_shootout IS NULL
                AND home_penalty_score IS NOT NULL AND away_penalty_score IS NOT NULL

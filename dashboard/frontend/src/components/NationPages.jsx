@@ -21,6 +21,7 @@ import Apart from "./Apart.jsx";
 import { codeOf, part } from "../services/part-code.js";
 import IfOld from "./IfOld.jsx";
 import Link from "next/link";
+import DotLoader from "./DotLoader.jsx";
 import { Empty, Media, Pager, Segments, Skeleton } from "./UI.jsx";
 import {
   Banner,
@@ -535,7 +536,9 @@ function NationBoard({ rows, all, scope, count, empty, reveal, canReveal }) {
           </button>
         </p>
       ) : current.loading ? (
-        <p role="status">{t("nations.loading")}</p>
+        <p role="status">
+          <DotLoader>{t("nations.loading")}</DotLoader>
+        </p>
       ) : null}
     </div>
   );

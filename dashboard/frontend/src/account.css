@@ -817,7 +817,7 @@ html[data-theme="light"] .account {
 .account-input-icon {
   position: absolute;
   top: 50%;
-  right: 18px;
+  right: 40px; /* before the browser's own clearing cross */
   color: var(--muted-light);
   translate: 0 -50%;
   pointer-events: none;
@@ -1151,14 +1151,6 @@ html:not([data-theme="light"]) .account-switch-thumb {
   gap: 8px;
   padding-top: 6px;
   border-top: 1px dashed var(--acc-line);
-}
-.account-spin {
-  animation: account-spin 0.85s linear infinite;
-}
-@keyframes account-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 /* Synced squad preview card & player chip strip */

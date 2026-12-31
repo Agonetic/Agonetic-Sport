@@ -914,7 +914,6 @@ export default {
   "report.winProbCaption": "Probabilités",
   "report.minuteCol": "Minute",
   "legal.toc": "Sommaire",
-  "notFound.sparkLogoAria": "Faire scintiller le logo Agonetic",
   "notFound.title": "Tirs au but",
   "notFound.lead":
     "Cette page est hors-jeu. Vous avez {shots} tirs pour battre le gardien.",

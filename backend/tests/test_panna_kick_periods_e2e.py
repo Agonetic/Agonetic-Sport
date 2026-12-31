@@ -55,6 +55,27 @@ def conversion_match(test, case, *, published=True):
 
 
 class KickPeriods(OptaFilesCase):
+    def test_a_real_goal_and_a_conversion_at_129_for_the_same_club_stay_separate(self):
+        owner = "overlap"
+        mid = self.match(owner, days=8, score=(1, 2), home_score_90=0, away_score_90=1,
+                         home_score_et=1, away_score_et=2, home_penalty_score=6, away_penalty_score=5)
+        played = [(2649198771, 72, A, "a1", 2), (2649198833, 105, A, "a2", 3), (2649198727, 129, H, "h1", 4)]
+        kicks = [(2649199111, 122, A), (2649199169, 123, H), (2649199235, 124, A), (2649199293, 125, H),
+                 (2649199351, 126, A), (2649199651, 127, H), (2649199733, 128, A), (2649199787, 129, H),
+                 (2649199881, 133, H), (2649199931, 134, A), (2649200103, 137, H)]
+        raw = [(owner, key, GOAL, phase, m, 0, t, p) for key, m, t, p, phase in played]
+        raw.extend((owner, k, GOAL, 5, m, 0, t, None) for k, m, t in kicks)
+        shots = [(owner, key, m, 0, t, p, GOAL) for key, m, t, p, _ in played]
+        shots.extend((owner, k, m, 0, t, None, GOAL, "Penalty") for k, m, t in kicks)
+        events = [(owner, "goal", m, 0, t, p, None) for _, m, t, p, _ in played]
+        self.sync(events=events, shots=shots, raw=raw)
+        self.db.execute("""UPDATE core.shots SET period='penalties' WHERE season_id=2026 AND match_id=%s
+                        AND situation='penalty'""", (mid,))
+        self.sync(raw=[*raw, (owner, 80, CARD, 2, 70, 0, H, "h1")])
+        self.assertEqual(self.phases(mid), {2649198771: "second_half", 2649198833: "extra_time",
+                                           2649198727: "extra_time", **{k: "penalties" for k, _, _ in kicks}})
+        self.assertEqual(self.score(mid), (1, 2, 6, 5))
+
     def test_only_the_recorded_conversions_survive_an_action_and_a_shot_file_replay(self):
         for case in ("cup-a", "cup-b", "cup-c"):
             with self.subTest(case=case):

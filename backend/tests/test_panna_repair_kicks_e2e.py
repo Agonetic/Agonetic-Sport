@@ -10,6 +10,39 @@ from test_panna_kick_periods_e2e import conversion_match, conversions, series
 
 
 class RepairKicks(OptaFilesCase):
+    def test_a_minute_only_file_and_an_event_clock_require_the_same_scorers_and_one_convention(self):
+        owner = "clock"
+        mid = self.match(owner, days=8, score=(2, 2), home_score_90=2, away_score_90=2, home_score_et=2,
+                         away_score_et=2, home_penalty_score=6, away_penalty_score=7)
+        game = [(2636726491, 64, 6, A, "a1"), (2636726541, 76, 42, A, "a2"),
+                (2636726379, 88, 23, H, "h1"), (2636726453, 91, 41, H, "h2")]
+        kicks = [2636726739, 2636726951, 2636727021, 2636727105, 2636728283, 2636728397, 2636728473,
+                 2636728557, 2636728647, 2636728695, 2636728761, 2636728841, 2636728945]
+        file = [(owner, key, m+1, 0, t, actor, GOAL) for key, m, _, t, actor in game]
+        file.extend((owner, k, 121+i, 0, (A, H)[i%2], ("a1", "h2", "a2", "h1", "a3", "h3")[i%6], GOAL, "Penalty")
+                    for i, k in enumerate(kicks))
+        raw = [(owner, k, GOAL, 5 if k in kicks else 2, m, s, t, actor) for _, k, m, s, t, actor, *_ in file]
+        self.sync(shots=file, raw=raw, events=[(owner, "goal", m, s, t, p, None) for _, m, s, t, p in game])
+        self.replace(file)
+        self.db.execute("""UPDATE core.shots SET period='extra_time' WHERE season_id=2026 AND match_id=%s
+                           AND provider_shot_key='2636728397'""", (mid,))
+        plan = self.command("--dry-run")
+        self.assertEqual(plan["moves"], [["2636728397", "extra_time", "penalties"]])
+        for sql in [
+            "UPDATE core.match_events SET minute=65 WHERE minute=64",
+            "UPDATE core.match_events SET player_id=NULL WHERE minute=64",
+            "UPDATE core.match_events SET player_id=(SELECT max(id) FROM core.players) WHERE minute=64",
+            "UPDATE core.match_actions SET player_id=NULL WHERE event_id=2636728397",
+        ]:
+            with self.subTest(sql=sql), self.db.transaction(force_rollback=True):
+                from vega.panna.kick_periods import repair
+
+                self.assertEqual(self.db.execute(sql).rowcount, 1)
+                result = repair(self.db, path=self.dir / "opta_shot_events.parquet", dry_run=True)
+                self.assertEqual(result["shots"], 0)
+        self.assertEqual(self.apply(plan)["updated"], 1)
+        self.assertEqual(self.shots(mid)[2636726453][1], "second_half")
+
     def test_repair_only_conversions_with_a_matching_raw_action_and_independent_game_goals(self):
         files, keys, matches = [], [], []
         for case in ("cup-a", "cup-b", "cup-c"):

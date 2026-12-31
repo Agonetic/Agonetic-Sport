@@ -5,12 +5,15 @@ import { mount, tree } from "./support/render-tree.mjs";
 import { readDuel } from "../dashboard/frontend/src/services/duel.js";
 import { METRIC_PRESETS } from "../dashboard/frontend/src/services/scouting.js";
 
+import { comparisonKey } from "../dashboard/frontend/src/services/research-storage.js";
+import { EUROPE_FOCUS } from "../dashboard/shared/competition-scope.js";
+
 const overview = ["xg", "chancesCreated", "passesAccurate", "duelsWon"];
 const none = () => null;
 
 // Mount the comparison with its chart and radar. Count stats reads for the
 // players outside the cards to catch rescans on every highlight.
-async function comparison(t, { saved = false, size = 3 } = {}) {
+async function comparison(t, { saved = false, size = 3, from = "" } = {}) {
   const { render, act } = await mount(t);
   const element = document.createElement;
   document.createElement = document.createElementNS = (...args) => ({
@@ -50,14 +53,22 @@ async function comparison(t, { saved = false, size = 3 } = {}) {
     name: profile.id,
     profile,
     profiles,
-    available: [],
-    scope: { league: "all" },
+    available: [EUROPE_FOCUS[0].id],
+    season: "2026/2027",
+    scope: { league: "all", from },
   }));
+  state.saved = samples;
+  state.act = act;
   const Comparison = tree({
     react: {
       ...React,
       createElement(type, props, ...children) {
         if (type === "style") return null;
+        if (props?.index === 0 && props?.onRemove) state.first = props;
+        if (props?.duel) {
+          state.duel = props.duel;
+          state.reference = props.reference;
+        }
         const axis = props?.["data-radar-axis"];
         if (axis) state.axes.set(axis, props);
         if (props?.style?.["--m"]) state.bars.push(props.style);
@@ -75,8 +86,12 @@ async function comparison(t, { saved = false, size = 3 } = {}) {
     "hooks/ResearchContext.jsx": {
       useResearch: () => ({
         data: {
-          comparison: samples,
+          comparison: state.saved,
           settings: { comparisonMetrics: state.selected },
+        },
+        toggleComparison: (entry) => (state.removed = comparisonKey(entry)),
+        update: (apply) => {
+          state.saved = apply({ comparison: state.saved }).comparison;
         },
       }),
     },
@@ -89,6 +104,7 @@ async function comparison(t, { saved = false, size = 3 } = {}) {
     "services/resources.js": {
       useResource(key, loader, enabled) {
         if (enabled) state.readKeys.push(key);
+        state[key.split(":")[0]] = key;
         return { value: samples };
       },
     },
@@ -116,8 +132,17 @@ async function comparison(t, { saved = false, size = 3 } = {}) {
   state.show = async (open, selected = state.selected) => {
     state.selected = selected;
     state.open = open;
+    state.football.manifest = {
+      ...state.football.manifest,
+      depth: open ? "full" : undefined,
+    };
     state.readKeys = [];
-    await render(React.createElement(Comparison, saved ? {} : { ids }));
+    await render(
+      React.createElement(
+        Comparison,
+        saved ? { onClose: () => (state.closed = true) } : { ids },
+      ),
+    );
   };
   state.switchToAttack = () => act(() => state.attack());
   state.pick = (keys) => act(() => state.picker.onChange(keys));
@@ -243,3 +268,47 @@ for (const size of [2, 3, 4]) {
     assert.ok(!current.includes(directory[0]));
   });
 }
+test("the domestic switch removes the saved entry even when its period is locked", async (t) => {
+  const view = await comparison(t, {
+    saved: true,
+    size: 2,
+    from: "2026-10-01",
+  });
+  const saved = comparisonKey(view.saved[0]);
+  await view.act(() => view.duel.quickScope.switchTo(true));
+  assert.equal(view.duel.quickScope.domestic, true);
+  view.first.onRemove();
+  assert.equal(view.removed, saved);
+  assert.equal(view.closed, true);
+});
+
+test("editing a season after a reorder targets the saved selection and leaves any replacement alone", async (t) => {
+  const view = await comparison(t, { saved: true });
+  const [a, b] = view.saved;
+  view.saved = [b, a];
+  view.first.onChange({ season: "2027/2028" });
+  assert.deepEqual(view.saved, [b, { ...a, season: "2027/2028" }]);
+  view.saved = [b];
+  view.first.onChange({ season: "2027/2028" });
+  assert.deepEqual(view.saved, [b]);
+});
+
+test("unlocking figures asks again for both the comparison and its match log", async (t) => {
+  const view = await comparison(t, { saved: true, size: 2 });
+  const key = view.comparison,
+    log = view["duel-games"];
+  await view.show(true);
+  assert.notEqual(view.comparison, key);
+  assert.notEqual(view["duel-games"], log);
+});
+
+test("the card and comparison use the current replacement reference with cached numbers", async (t) => {
+  const view = await comparison(t, { saved: true, size: 2 });
+  const [a, b] = view.saved;
+  for (const replaces of [true, false]) {
+    view.saved = [{ ...a, replaces }, b];
+    await view.show(false);
+    assert.equal(view.first.replaces, replaces);
+    assert.equal(view.reference, replaces ? 0 : -1);
+  }
+});

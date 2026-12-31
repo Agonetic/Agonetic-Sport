@@ -48,7 +48,6 @@ import {
   rankSeasonPlayers,
 } from "../services/player-leaderboard.js";
 import {
-  playerAverage,
   playerDirectoryScope,
   searchPlayerAverages,
   sortPlayerAverages,
@@ -102,6 +101,34 @@ function usePlayerFirst(id, season, comparisonKey) {
   return sent?.key === comparisonKey && !old ? sent : null;
 }
 
+// A squad needs the same scored rows and filters as the table. Ranking and search
+// are applied after keeping just its members, across all pages of that selection.
+function squadRead(params, manifest, fantasy) {
+  const leagueIds = fantasy.leagueIds || [];
+  const teamIds = fantasy.teamIds || [];
+  const teams = teamIds.length <= 60 ? teamIds.join(",") : "";
+  const chunks = manifest?.seasons?.find((s) => s.id === params.season)?.chunks;
+  const published =
+    leagueIds.length &&
+    leagueIds.every(
+      (id) => !chunks?.length || chunks.some((chunk) => chunk.leagueId === id),
+    );
+  return {
+    ...params,
+    leagues:
+      published && (fantasy.hasSingleLeagueLive || !teams)
+        ? leagueIds.join(",")
+        : teams
+          ? "all"
+          : params.leagues,
+    teams,
+    whole: 1,
+    ranking: "",
+    q: "",
+    limit: 100,
+  };
+}
+
 /** `Transfer`: the tool « S'il signe là », from the page whose HTML already shows it. */
 export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
   const { t } = useI18n();
@@ -113,7 +140,6 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
     [manualSort, setManualSort] = useEntryState("players:sort", null),
     [fantasyOnly, setFantasyOnly] = useState(false),
     fantasy = useFantasySquads() || {},
-    activeFantasyFilter = Boolean(fantasyOnly && fantasy.hasFantasyPlayers),
     // Its page, with the publication it was read in: « back » finds the same rows, without a new read.
     [directoryPage, setDirectoryPage] = useEntryState(
       "players:page",
@@ -161,6 +187,9 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
           params.get("playersView") || (duel.length && "compare"),
         );
   const comparing = !id && directoryView === "compare";
+  const activeFantasyFilter = Boolean(
+    directoryView === "table" && fantasyOnly && fantasy.hasFantasyPlayers,
+  );
   // Effect 10: the league filter starts on the followed league when exactly one is followed.
   usePreselect("players", {
     ready: Boolean(
@@ -252,11 +281,16 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
       page: undefined,
       generation: undefined,
     }),
-    requestedPage = directoryPage.key === queryKey ? directoryPage.page : 1,
+    requestedPage =
+      directoryView === "table" && directoryPage.key === queryKey
+        ? directoryPage.page
+        : 1,
     fence =
       directoryFence.key === queryKey ? directoryFence : directoryPage.fence,
     activeFence =
-      fence?.key === queryKey && requestedPage !== fence.sourcePage
+      directoryView === "table" &&
+      fence?.key === queryKey &&
+      requestedPage !== fence.sourcePage
         ? fence.version
         : "",
     baseDirectoryParams = { ...pageFilters, page: requestedPage },
@@ -269,74 +303,16 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
       refreshManifest: f.refreshManifest,
       clock: directoryParams.generation ? "" : compactGeneration(f.manifest),
     }),
-    fantasyDirectoryParams = useMemo(() => {
-      const leagueIds = fantasy.leagueIds || [];
-      const teamIds = fantasy.teamIds || [];
-      const publishedLeagues = new Set(
-        f.manifest?.seasons
-          ?.find((s) => s.id === f.season)
-          ?.chunks?.map((c) => c.leagueId) || [],
-      );
-      const scopedLeagues = leagueIds.filter(
-        (lid) => !publishedLeagues.size || publishedLeagues.has(lid),
-      );
-      if (
-        fantasy.hasSingleLeagueLive &&
-        scopedLeagues.length > 0 &&
-        scopedLeagues.length === leagueIds.length
-      ) {
-        return {
-          season: f.season,
-          leagues: scopedLeagues.join(","),
-          teams: teamIds.slice(0, 60).join(","),
-          whole: 1,
-          minutes: 0,
-          basis: mode,
-          sort: sort?.key || "score",
-          direction: sort?.direction || "desc",
-          page: 1,
-          limit: 100,
-        };
-      }
-      if (teamIds.length > 0) {
-        return {
-          season: f.season,
-          leagues: "all",
-          teams: teamIds.slice(0, 60).join(","),
-          whole: 1,
-          detail: "profile",
-          minutes: 0,
-          page: 1,
-          limit: 100,
-        };
-      }
-      return {
-        season: f.season,
-        leagues: scopedLeagues.length
-          ? scopedLeagues.join(",")
-          : baseDirectoryParams.leagues,
-        whole: 1,
-        detail: "profile",
-        minutes: 0,
-        page: 1,
-        limit: 100,
-      };
-    }, [
-      f.manifest,
-      f.season,
-      fantasy.hasSingleLeagueLive,
-      fantasy.leagueIds,
-      fantasy.teamIds,
-      mode,
-      sort?.key,
-      sort?.direction,
-      baseDirectoryParams.leagues,
-    ]),
-    fantasyDirectory = useCompactRead("players", fantasyDirectoryParams, {
-      enabled: f.compactMode && directoryRead && activeFantasyFilter,
-      refreshManifest: f.refreshManifest,
-      clock: compactGeneration(f.manifest),
-    });
+    fantasyDirectory = useCompactRead(
+      "players",
+      activeFantasyFilter ? squadRead(pageFilters, f.manifest, fantasy) : {},
+      {
+        enabled: f.compactMode && directoryRead && activeFantasyFilter,
+        refreshManifest: f.refreshManifest,
+        clock: compactGeneration(f.manifest),
+        allPages: true,
+      },
+    );
   useEffect(() => {
     const version = directory.value?.meta?.version;
     if (baseDirectoryParams.generation) return;
@@ -466,42 +442,30 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
     [cohort.value, everyFigure],
   );
   const directoryRows = useMemo(() => {
-    if (f.compactMode && directoryRead && activeFantasyFilter) {
-      const raw = fantasyDirectory.value?.data.players || [];
-      const rows =
-        fantasyDirectoryParams.detail === "profile"
-          ? raw
-              .filter((row) => fantasy.playerIds.has(row.id || row.playerId))
-              .map((row) => playerAverage(row.profile, mode))
-          : raw
-              .filter((row) => fantasy.playerIds.has(row.playerId || row.id))
-              .map((row) => ({
-                ...row,
-                score: row.power?.score ?? null,
-              }));
-      const searched = searchPlayerAverages(rows, filters.query);
-      return ranking
-        ? rankSeasonPlayers(searched, ranking)
-        : sortPlayerAverages(searched, sort);
-    }
-    if (f.compactMode && directoryRead) {
-      return (directory.value?.data.players || []).map((row) => ({
-        ...row,
-        score: row.power?.score ?? null,
-      }));
-    }
-    return [];
+    if (!f.compactMode || !directoryRead) return [];
+    const read = activeFantasyFilter ? fantasyDirectory : directory;
+    const raw = read.value?.data.players || [];
+    const members = activeFantasyFilter
+      ? raw.filter((row) => fantasy.playerIds.has(row.playerId || row.id))
+      : raw;
+    const rows = members.map((row) => ({
+      ...row,
+      score: row.power?.score ?? null,
+    }));
+    if (!activeFantasyFilter) return rows;
+    const searched = searchPlayerAverages(rows, filters.query);
+    return ranking
+      ? rankSeasonPlayers(searched, ranking)
+      : sortPlayerAverages(searched, sort);
   }, [
     filters.query,
     sort,
     ranking,
-    mode,
     f.compactMode,
     directoryRead,
     directory.value,
     activeFantasyFilter,
     fantasyDirectory.value,
-    fantasyDirectoryParams.detail,
     fantasy.playerIds,
   ]);
   const visibleDirectory = useMemo(

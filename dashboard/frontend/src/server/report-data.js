@@ -10,6 +10,19 @@ import { careerMoves } from "../services/career-moves.js";
 import { publicProjection } from "../services/public-half.js";
 import { reportImageUrl, reportUrl } from "../services/report-urls.js";
 import { clubLeagues } from "../services/club-league.js";
+import { clubMatchIndex } from "../services/club-competitions.js";
+import { withoutResult } from "../services/fixtures.js";
+import {
+  GRADE_SEASON_MINUTES,
+  gradeOf as gradeFromZ,
+  seasonGrade,
+} from "../services/grades.js";
+import {
+  aggregateSeason,
+  finishedAppearances,
+  seasonMetric,
+} from "../services/season-player.js";
+import { mergeActorPages } from "../services/compact-reads.js";
 import { SUPPORTED_LANGUAGES } from "../i18n/config.js";
 
 const ID = {
@@ -18,8 +31,6 @@ const ID = {
   match: /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/,
 };
 const SEASON = /^\d{4}\/\d{4}$/;
-// A season grade as the site gives it: matches of 20 minutes or more (docs/calculs 08 § 5.7).
-const GRADE_MINUTES = 20;
 // The phases of play of a level (vega/level.py), named and ordered as on the player's page.
 const PHASES = {
   creation: "player.family.creation",
@@ -41,31 +52,14 @@ export function currentSeason(today = new Date()) {
     : `${year - 1}/${year}`;
 }
 
-const num = (value) =>
-  typeof value === "number" && Number.isFinite(value) ? value : null;
+const num = (value) => (Number.isFinite(value) ? value : null);
 const sum = (rows, key) =>
   rows.reduce((total, row) => total + (num(row[key]) ?? 0), 0);
 const round = (value, digits = 1) =>
   value == null ? null : Math.round(value * 10 ** digits) / 10 ** digits;
-const per90 = (value, minutes) =>
-  minutes > 0 ? round((value * 90) / minutes, 2) : null;
-/** A grade out of 100 from a standardised score (the Elo's form, four sd for ten to one). */
-export const gradeOf = (z) =>
-  z == null ? null : round(100 / (1 + 10 ** (-z / 4)), 1);
-
-function seasonGrade(appearances) {
-  const graded = appearances.filter(
-    (a) => num(a.gradeZ) != null && (a.minutes ?? 0) >= GRADE_MINUTES,
-  );
-  const minutes = sum(graded, "minutes");
-  if (!minutes) return { grade: null, graded: 0 };
-  return {
-    grade: gradeOf(
-      graded.reduce((total, a) => total + a.minutes * a.gradeZ, 0) / minutes,
-    ),
-    graded: graded.length,
-  };
-}
+const observedSum = (rows, key) =>
+  rows.some((row) => num(row[key]) != null) ? sum(rows, key) : null;
+export const gradeOf = (z) => (z == null ? null : round(gradeFromZ(z), 1));
 
 function sideOf(match, teamId) {
   if (!match) return null;
@@ -113,11 +107,11 @@ function age(birth, today) {
 // Player ---------------------------------------------------------------------
 
 export function buildPlayerReport(
-  { id, season, read, power, profile, values, transfers },
+  { id, requested = id, season, read, power, profile, values, transfers },
   today = new Date(),
 ) {
   const data = read?.data || {};
-  const matches = new Map((data.matches || []).map((m) => [m.id, m]));
+  const matches = new Map(clubMatchIndex(data).matches.map((m) => [m.id, m]));
   const apps = (data.appearances || [])
     .filter((a) => a.playerId === id && (a.minutes ?? 0) > 0)
     .map((a) => ({
@@ -128,24 +122,26 @@ export function buildPlayerReport(
     .sort((a, b) =>
       String(a.match?.date || "").localeCompare(String(b.match?.date || "")),
     );
-  const minutes = sum(apps, "minutes");
-  const totals = Object.fromEntries(
-    [
-      "goals",
-      "assists",
-      "xg",
-      "xa",
-      "shots",
-      "shotsOnTarget",
-      "chancesCreated",
-      "passesAccurate",
-      "duelsWon",
-      "duelsLost",
-      "tackles",
-      "interceptions",
-      "dribbles",
-    ].map((key) => [key, round(sum(apps, key), 2)]),
-  );
+  // The log keeps the match in progress. Season totals and best grades wait for its result.
+  const played = aggregateSeason(finishedAppearances(data, apps), id);
+  const metrics = (mode) =>
+    Object.fromEntries(
+      [
+        "goals",
+        "assists",
+        "xg",
+        "xa",
+        "shots",
+        "shotsOnTarget",
+        "chancesCreated",
+        "passesAccurate",
+        "duelsWon",
+        "duelsLost",
+        "tackles",
+        "interceptions",
+        "dribbles",
+      ].map((key) => [key, round(seasonMetric(played, key, mode).value, 2)]),
+    );
   const last = apps.at(-1);
   const p = power?.player || null;
   const talents = p?.positions?.find(
@@ -157,7 +153,7 @@ export function buildPlayerReport(
   );
   const appearance = (a) => ({
     matchId: a.matchId,
-    date: a.match?.date || null,
+    date: a.match?.date || a.date || null,
     league: a.league || a.match?.league || null,
     team: a.team,
     opponent: a.side?.opponent?.name || null,
@@ -169,6 +165,7 @@ export function buildPlayerReport(
         : null,
     minutes: a.minutes,
     grade: num(a.grade) == null ? null : round(a.grade, 1),
+    gradeExact: num(a.grade),
     goals: a.goals ?? 0,
     assists: a.assists ?? 0,
     xg: num(a.xg),
@@ -180,12 +177,12 @@ export function buildPlayerReport(
     duelsWon: a.duelsWon ?? null,
     touches: a.touches ?? null,
   });
-  const graded = apps.filter(
-    (a) => num(a.grade) != null && a.minutes >= GRADE_MINUTES,
+  const graded = played.rows.filter(
+    (a) => num(a.grade) != null && a.minutes >= GRADE_SEASON_MINUTES,
   );
   return {
     kind: "player",
-    id,
+    id: requested,
     season,
     generatedAt: today.toISOString(),
     title: person.name || last?.name || "Joueur",
@@ -217,17 +214,14 @@ export function buildPlayerReport(
         }
       : null,
     seasonStats: {
-      matches: apps.length,
-      minutes,
-      starts: apps.filter((a) => a.minutes >= 60).length,
-      ...seasonGrade(apps),
-      totals,
-      per90: Object.fromEntries(
-        Object.entries(totals).map(([key, value]) => [
-          key,
-          per90(value, minutes),
-        ]),
-      ),
+      matches: played.matches,
+      minutes: played.minutes,
+      starts: played.rows.filter((a) => a.starter === true && a.minutes >= 60)
+        .length,
+      grade: round(played.grade),
+      graded: played.gradeCount,
+      totals: metrics("total"),
+      per90: metrics("per90"),
     },
     appearances: apps.map(appearance),
     last: apps.slice(-10).map(appearance),
@@ -259,16 +253,13 @@ const reportLeague = (data, id) =>
   clubLeagues(data || {}, id).league || data?.competitions?.[0] || null;
 
 export function buildClubReport(
-  { id, season, read, clubs, projection },
+  { id, requested = id, season, read, clubs, projection },
   today = new Date(),
 ) {
   const data = read?.data || {};
   const team = (data.teams || []).find((t) => t.id === id) || null;
-  const played = (data.matches || [])
-    .filter(
-      (m) =>
-        m.status === "finished" && (m.home?.id === id || m.away?.id === id),
-    )
+  const played = (clubMatchIndex(data).byClub.get(id) || [])
+    .filter((m) => m.status === "finished")
     .map((m) => ({
       ...sideOf(m, id),
       id: m.id,
@@ -284,34 +275,35 @@ export function buildClubReport(
     losses: played.filter((m) => m.result === "D").length,
     goalsFor: sum(played, "scored"),
     goalsAgainst: sum(played, "conceded"),
-    xgFor: round(sum(played, "xgFor"), 1),
-    xgAgainst: round(sum(played, "xgAgainst"), 1),
+    xgFor: round(observedSum(played, "xgFor"), 1),
+    xgAgainst: round(observedSum(played, "xgAgainst"), 1),
   };
   // The club's players: their season with it (grades of 20 minutes or more, as the site).
   const byPlayer = new Map();
-  for (const a of data.appearances || []) {
+  for (const a of finishedAppearances(data)) {
     if (a.teamId !== id || !(a.minutes > 0)) continue;
     if (!byPlayer.has(a.playerId)) byPlayer.set(a.playerId, []);
     byPlayer.get(a.playerId).push(a);
   }
   const players = [...byPlayer.entries()]
-    .map(([playerId, apps]) => ({
-      id: playerId,
-      name: apps[0].name || apps[0].playerName || null,
-      imageUrl: apps.find((a) => a.imageUrl)?.imageUrl || null,
-      matches: apps.length,
-      minutes: sum(apps, "minutes"),
-      goals: sum(apps, "goals"),
-      assists: sum(apps, "assists"),
-      xg: round(sum(apps, "xg"), 2),
-      xa: round(sum(apps, "xa"), 2),
-      ...seasonGrade(apps),
-    }))
+    .map(([playerId, apps]) => {
+      const { grade, count } = seasonGrade(apps);
+      return {
+        id: playerId,
+        name: apps[0].name || apps[0].playerName || null,
+        imageUrl: apps.find((a) => a.imageUrl)?.imageUrl || null,
+        matches: apps.length,
+        minutes: sum(apps, "minutes"),
+        goals: sum(apps, "goals"),
+        assists: sum(apps, "assists"),
+        xg: round(observedSum(apps, "xg"), 2),
+        xa: round(observedSum(apps, "xa"), 2),
+        grade: round(grade),
+        graded: count,
+      };
+    })
     .sort((a, b) => b.minutes - a.minutes);
-  const regular = Math.max(
-    270,
-    0.3 * Math.max(0, ...players.map((p) => p.minutes)),
-  );
+  const regular = Math.max(270, 0.3 * (players[0]?.minutes || 0));
   const top = players
     .filter((p) => p.grade != null && p.minutes >= regular)
     .sort((a, b) => b.grade - a.grade)
@@ -350,6 +342,7 @@ export function buildClubReport(
     .filter(
       (f) =>
         f.status === "not_started" &&
+        !withoutResult(f, today) &&
         (f.home_team?.id === id || f.away_team?.id === id),
     )
     .sort((a, b) =>
@@ -377,7 +370,7 @@ export function buildClubReport(
     });
   return {
     kind: "club",
-    id,
+    id: requested,
     season,
     generatedAt: today.toISOString(),
     title: team?.name || "Club",
@@ -660,11 +653,50 @@ const ENTITY = {
   match: (id) => `/api/matches/${id}`,
 };
 
+/** The actor's own version fences the remaining pages, or its publication on older reads. */
+async function reportRead(get, path, query) {
+  const first = await get(path, query);
+  if (!(first?.pagination?.pages > 1)) return first;
+  const { pages, total, generation } = first.pagination;
+  const version = first.meta?.version;
+  if (!(version || generation) || !Number.isInteger(pages) || pages > total)
+    throw new Error("Invalid report pagination");
+  const parts = [first.data];
+  for (let page = 2; page <= pages; page++) {
+    const result = await get(path, {
+      ...query,
+      page,
+      ...(version ? { v: version } : { generation }),
+    });
+    const cursor = result?.pagination;
+    if (
+      cursor?.page !== page ||
+      cursor.pages !== pages ||
+      cursor.total !== total ||
+      (version
+        ? result.meta?.version !== version
+        : cursor.generation !== generation)
+    )
+      throw new Error("Inconsistent report publication");
+    parts.push(result.data);
+  }
+  const data = mergeActorPages(
+    { pages: parts, meta: first.meta },
+    {},
+    query.season,
+  );
+  if (
+    new Set([...data.matches, ...data.fixtures].map((m) => m.id)).size !== total
+  )
+    throw new Error("Incomplete report season");
+  return { data };
+}
+
 /** A report, or null (404) for an id of no kind, a season the site does not publish or an entity the
  * API does not know: the season is checked first, then the entity is read, and only then the rest.
  * A part that cannot be read is left out, and `missed` is told. */
 export async function loadReport(
-  id,
+  requested,
   { season = null, get = apiGet, today = new Date(), missed = () => {} } = {},
 ) {
   const quiet = (promise) =>
@@ -672,7 +704,7 @@ export async function loadReport(
       missed();
       return null;
     });
-  const kind = reportKind(id);
+  const kind = reportKind(requested);
   if (!kind) return null;
   let s = currentSeason(today);
   if (season != null) {
@@ -680,11 +712,13 @@ export async function loadReport(
       return null;
     s = season;
   }
-  const entity = await get(ENTITY[kind](id));
+  const entity = await get(ENTITY[kind](requested));
   if (!entity) return null;
+  // Old links resolve through the profile. Keep their URL on the report and its images.
+  const id = kind === "match" ? requested : entity.data?.id || requested;
   if (kind === "player") {
     const [read, power, values, transfers] = await Promise.all([
-      get("/api/read/player", {
+      reportRead(get, "/api/read/player", {
         season: s,
         player: id,
         leagues: "all",
@@ -697,13 +731,22 @@ export async function loadReport(
     ]);
     if (!read) return null;
     return buildPlayerReport(
-      { id, season: s, read, power, profile: entity, values, transfers },
+      {
+        id,
+        requested,
+        season: s,
+        read,
+        power,
+        profile: entity,
+        values,
+        transfers,
+      },
       today,
     );
   }
   if (kind === "club") {
     const [read, clubs] = await Promise.all([
-      get("/api/read/club", {
+      reportRead(get, "/api/read/club", {
         season: s,
         team: id,
         leagues: "all",
@@ -723,7 +766,10 @@ export async function loadReport(
           get("/api/forecasts/season", { competition: league.id, season: s }),
         )
       : null;
-    return buildClubReport({ id, season: s, read, clubs, projection }, today);
+    return buildClubReport(
+      { id, requested, season: s, read, clubs, projection },
+      today,
+    );
   }
   const [stats, grades, live] = await Promise.all([
     quiet(get(`/api/matches/${id}/stats`)),

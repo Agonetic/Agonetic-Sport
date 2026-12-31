@@ -112,6 +112,32 @@ test("MC-04b: default, populated, and 'system' theme contracts pass checkContrac
   assert.equal(roundTripped.homePriority, "location");
 });
 
+test("a null setting defaults locally without clearing lists, views or comparisons", () => {
+  const saved = toContract({
+    research: {
+      lists: [{ id: "main", name: "Scouting", entries: [entry("clubs", "t_aaaaa1")] }],
+      views: [{ id: "v1", name: "Stars", query: "minutes=900" }, { id: "v2", name: "Youth", query: "age=20" }],
+      comparison: [entry("players", "p_aaaab1", { season: "2026/2027" })],
+    },
+  });
+  assert.equal(saved.lists[0].entries[0].id, "t_aaaaa1");
+  assert.equal(saved.views.length, 2);
+  assert.equal(saved.comparison.length, 1);
+  for (const change of [
+    (doc) => { doc.researchSettings = null; },
+    (doc) => { doc.views[1].settings = null; },
+    (doc) => { doc.comparison[0].scope = null; },
+  ]) {
+    const raw = structuredClone(saved);
+    change(raw);
+    const restored = validateContract(JSON.parse(checkContract(raw)));
+    assert.deepEqual(restored.lists, saved.lists);
+    assert.deepEqual(restored.views, saved.views);
+    assert.deepEqual(restored.comparison, saved.comparison);
+    assert.deepEqual(restored.researchSettings, saved.researchSettings);
+  }
+});
+
 test("MC-04c: maximum-bound site contract stays accepted by backend checkContract within MAX_DOCUMENT_BYTES", () => {
   const many = (n, fn) => Array.from({ length: n }, (_, i) => fn(i));
   const maxDoc = validateContract({

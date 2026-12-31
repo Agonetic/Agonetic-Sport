@@ -43,7 +43,7 @@ import { isNumber } from "../services/format.js";
 import { usePlayerPower } from "../services/ballon-dor.js";
 import {
   EUROPE_FOCUS,
-  EUROPE_FOCUS_IDS,
+  europeFocusIds,
 } from "../../../shared/competition-scope.js";
 import { AsyncState, Empty, Media, Modal } from "./UI.jsx";
 import { MetricInfo, MetricPicker } from "./ResearchUI.jsx";
@@ -88,6 +88,9 @@ export async function comparisonSamples(
       fetch,
       { signal },
     ),
+    europe = entries.some((entry) => entry.scope.focus === "europe")
+      ? europeFocusIds(f.manifest)
+      : null,
     cohorts = new Map(),
     needs = own
       ? peerNeeds(
@@ -108,7 +111,7 @@ export async function comparisonSamples(
             (entry.scope.league === "all" || entry.scope.league === id) &&
             (!entry.scope.leagues?.length ||
               entry.scope.leagues.includes(id)) &&
-            (entry.scope.focus !== "europe" || EUROPE_FOCUS_IDS.has(id)),
+            (entry.scope.focus !== "europe" || europe.has(id)),
         ),
         context = {
           ...EMPTY_ADVANCED,
@@ -268,6 +271,7 @@ const BASE_KEYS = [
 /** A player's card: who, which season and competitions, his matches, minutes and note. */
 function PlayerCard({
   entry,
+  replaces,
   index,
   sample,
   seasons,
@@ -298,7 +302,7 @@ function PlayerCard({
         <span>
           <strong>
             {entry.name}
-            {entry.replaces && (
+            {replaces && (
               <span className={c.tag}>{td("player.cmp.toReplace")}</span>
             )}
           </strong>
@@ -513,6 +517,7 @@ export function ComparisonRadar({
 
 function ComparisonContent({
   samples,
+  reference,
   basis,
   keys,
   withMedian,
@@ -582,7 +587,6 @@ function ComparisonContent({
     samples.map((_, i) =>
       Object.fromEntries(keys.map((key) => [key, rank(i, key)])),
     );
-  const reference = samples.findIndex((sample) => sample.replaces);
   const rows = keys.map((key, index) => {
     const values = samples.map((item, i) => value(item, i, key));
     const medians = tableMedians[index] || [];
@@ -845,7 +849,11 @@ export default function PlayerComparison({ onClose, ids }) {
         compactReads,
       ])
     : "client:" + f.client.id;
-  const selection = source + ":" + entries.map(comparisonKey).join("|");
+  const selection = [
+    source,
+    f.manifest?.depth,
+    ...entries.map(comparisonKey),
+  ].join("|");
   // Their own matches: the role and minutes that narrow what is read of the others, then the duel's match by match.
   const ownKey = `duel-games:${selection}`;
   const readOwn = ({ signal }) =>
@@ -895,13 +903,15 @@ export default function PlayerComparison({ onClose, ids }) {
             : entry,
         ),
       );
-    else
+    else {
+      const key = comparisonKey(kept[index]);
       r.update((previous) => ({
         ...previous,
-        comparison: previous.comparison.map((item, i) =>
-          i === index ? { ...item, ...patch } : item,
+        comparison: previous.comparison.map((item) =>
+          comparisonKey(item) === key ? { ...item, ...patch } : item,
         ),
       }));
+    }
   };
   const preset = Object.entries(METRIC_PRESETS).find(
     ([, item]) =>
@@ -966,8 +976,9 @@ export default function PlayerComparison({ onClose, ids }) {
       <div className={c.cards}>
         {entries.map((entry, i) => (
           <PlayerCard
-            key={comparisonKey(entry)}
+            key={comparisonKey(kept[i])}
             entry={resource.value?.[i] || entry}
+            replaces={entry.replaces}
             index={i}
             settingsOnly={paired}
             sample={resource.value?.[i]}
@@ -980,7 +991,7 @@ export default function PlayerComparison({ onClose, ids }) {
                   ? null
                   : () => setPreview(entries.filter((_, idx) => i !== idx))
                 : () => {
-                    r.toggleComparison(entry);
+                    r.toggleComparison(kept[i]);
                     if (paired) onClose();
                   }
             }
@@ -1089,6 +1100,7 @@ export default function PlayerComparison({ onClose, ids }) {
           {(samples) => (
             <ComparisonContent
               samples={samples}
+              reference={kept.findIndex((entry) => entry.replaces)}
               basis={basis}
               duel={
                 paired

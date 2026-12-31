@@ -706,62 +706,43 @@ export default function MatchDetail({ match: initialMatch }) {
     const matchId = core.id;
     const cfg = peekLiveConfig();
     const warm = cfg ? peekLiveMatch(matchId, { origin: cfg.origin }) : null;
-    const warmDoc =
-      warm &&
-      !warm._scoreOnlySeed &&
-      (warm.status === "finished" || warm.status === "abandoned")
-        ? warm
-        : null;
-    // Seed immediately from warm cache (zero flicker on navigation/4.5 h crossing), but still revalidate
-    // once when score family is still "live" so corrections/handoffs are never suppressed (Astra P2 #8).
-    if (warmDoc) {
-      setFallbackState({ id: matchId, data: warmDoc, done: true });
-      if (
-        warmDoc.families?.score === "core" &&
-        warmDoc.families?.events !== "live" &&
-        warmDoc.families?.stats !== "live"
-      ) {
-        return undefined;
-      }
-    }
+    // The last score seen here outlives the short cache. Revalidate it even when the cache expired.
+    const retained = lastTerminalLiveRef.current;
+    const resolve = (doc) =>
+      resolveProvisionalFallbackDoc(
+        retained.id === matchId ? retained.data : null,
+        warm?._scoreOnlySeed ? null : warm,
+        doc,
+      );
+    const seed = resolve();
+    const settle = (data = seed.data) => {
+      lastTerminalLiveRef.current = data
+        ? { id: matchId, data }
+        : { id: "", data: null };
+      setFallbackState({ id: matchId, data, done: true });
+    };
+    if (seed.data || seed.cleared) settle();
+    if (
+      seed.data === warm &&
+      warm?.families?.score === "core" &&
+      warm.families?.events !== "live" &&
+      warm.families?.stats !== "live"
+    )
+      return undefined;
     const ac = new AbortController();
     let active = true;
     let retryTimer = null;
     const capTimer = setTimeout(() => {
-      if (active) {
-        setFallbackState((prev) =>
-          prev.id === matchId && prev.done
-            ? prev
-            : { id: matchId, data: warmDoc, done: true },
-        );
-      }
+      if (active && !seed.data) settle();
     }, 1_800);
     const runRead = async (retriesLeft) => {
       try {
         const config = await loadLiveConfig();
-        if (!active || ac.signal.aborted || !liveConfigured(config)) {
-          if (active)
-            setFallbackState((prev) => ({
-              id: matchId,
-              data: prev.id === matchId ? prev.data : warmDoc,
-              done: true,
-            }));
-          return;
-        }
-        const doc = await readLive(matchId, { config, signal: ac.signal });
         if (!active || ac.signal.aborted) return;
-        const retainedRef =
-          lastTerminalLiveRef.current.id === matchId
-            ? lastTerminalLiveRef.current.data
-            : warmDoc;
-        if (resolveProvisionalFallbackDoc(retainedRef, doc).cleared) {
-          lastTerminalLiveRef.current = { id: "", data: null };
-        }
-        setFallbackState((prev) => {
-          const retained = prev.id === matchId ? prev.data : warmDoc;
-          const { data } = resolveProvisionalFallbackDoc(retained, doc);
-          return { id: matchId, data, done: true };
-        });
+        const doc = liveConfigured(config)
+          ? await readLive(matchId, { config, signal: ac.signal })
+          : null;
+        if (active && !ac.signal.aborted) settle(resolve(doc).data);
       } catch (err) {
         if (!active || ac.signal.aborted) return;
         if (err?.retryable && retriesLeft > 0) {
@@ -772,11 +753,7 @@ export default function MatchDetail({ match: initialMatch }) {
           retryTimer = window.setTimeout(() => runRead(retriesLeft - 1), wait);
           return;
         }
-        setFallbackState((prev) => ({
-          id: matchId,
-          data: prev.id === matchId ? prev.data : warmDoc,
-          done: true,
-        }));
+        settle();
       } finally {
         clearTimeout(capTimer);
       }

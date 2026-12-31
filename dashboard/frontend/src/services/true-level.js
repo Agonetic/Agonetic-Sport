@@ -109,12 +109,7 @@ export const LEVELS = {
   },
 };
 export const STATS = Object.keys(LEVELS);
-/** Success rates: what is won, out of what is tried. */
-const RATES = {
-  passAccuracy: ["passesAccurate", (row) => row.passesAttempted],
-  duelRate: ["duelsWon", (row) => row.duelsWon + row.duelsLost],
-};
-/** The totals a success rate is read from. */
+/** The observations needed together for each success rate. */
 export const SOURCES = {
   passAccuracy: ["passesAccurate", "passesAttempted"],
   duelRate: ["duelsWon", "duelsLost"],
@@ -125,7 +120,7 @@ export const CARRY = 0.6;
 export const FEWER = new Set(["fouls"]);
 /** Whole events, whose next ones can be counted. */
 export const COUNTS = new Set(
-  STATS.filter((key) => !RATES[key] && key !== "xg" && key !== "xa"),
+  STATS.filter((key) => !SOURCES[key] && key !== "xg" && key !== "xa"),
 );
 
 const finite = Number.isFinite;
@@ -134,23 +129,28 @@ const SILENT = new Set(["xa", "xg", "assists", "goals"]);
 const known = (key, row) =>
   finite(row[key]) || (SILENT.has(key) && finite(row.touches));
 
+const paired = (won, tried) =>
+  finite(won) && finite(tried) && won >= 0 && won <= tried && tried > 0
+    ? tried
+    : 0;
+
 /** The play behind one match's figure: 90 minutes are 1, or the attempts of a success rate. */
 export function exposure(key, row) {
-  if (RATES[key]) {
-    const tried = RATES[key][1](row);
-    return finite(tried) && tried > 0 ? tried : 0;
-  }
-  return finite(row.minutes) && row.minutes > 0 ? row.minutes / 90 : 0;
+  const sources = SOURCES[key];
+  if (!sources)
+    return finite(row.minutes) && row.minutes > 0 ? row.minutes / 90 : 0;
+  const won = row[sources[0]],
+    other = row[sources[1]];
+  return paired(won, key === "duelRate" && finite(other) ? won + other : other);
 }
 
 /** A player's total and the play behind it, over the matches that know the measure. */
 export function sampleOf(key, rows) {
-  const source = RATES[key]?.[0] ?? key,
+  const source = SOURCES[key]?.[0] ?? key,
     sample = { sum: 0, exposure: 0, matches: 0 };
   for (const row of rows) {
     const play = exposure(key, row);
-    if (!play || !(RATES[key] ? finite(row[source]) : known(key, row)))
-      continue;
+    if (!play || !known(source, row)) continue;
     sample.sum += row[source] || 0;
     sample.exposure += play;
     sample.matches++;
@@ -180,7 +180,7 @@ const RANGE = 1.2816; // 80 % of a normal law
 export function belief(key, role, { sum, exposure: seen }, before) {
   const level = LEVELS[key]?.[role];
   if (!level) return null;
-  const scale = RATES[key] ? 100 : 1,
+  const scale = SOURCES[key] ? 100 : 1,
     [average, spread, noise] = level,
     needed = (noise / spread) ** 2,
     play = seen + CARRY * (before?.exposure || 0),
@@ -190,7 +190,7 @@ export function belief(key, role, { sum, exposure: seen }, before) {
     value =
       average + weight * ((play ? (scale * total) / play : average) - average),
     sd = spread * Math.sqrt(1 - weight),
-    top = RATES[key] ? 100 : Infinity;
+    top = SOURCES[key] ? 100 : Infinity;
   return {
     raw,
     value,
@@ -198,7 +198,7 @@ export function belief(key, role, { sum, exposure: seen }, before) {
     low: Math.max(0, value - RANGE * sd),
     high: Math.min(top, value + RANGE * sd),
     weight,
-    needed: RATES[key] ? needed : 90 * needed,
+    needed: SOURCES[key] ? needed : 90 * needed,
   };
 }
 
@@ -255,23 +255,31 @@ export function atLeastNext({ value, sd }, matches) {
   return out;
 }
 
-/** The same from a season's totals, as the player lists hold them: { sum, minutes } by measure. */
-export function sampleOfTotals(key, stats) {
-  const rate = RATES[key],
-    total = stats?.[rate?.[0] ?? key];
-  if (!finite(total?.sum) || !(total.minutes > 0))
-    return { sum: 0, exposure: 0, matches: 0 };
-  const tried =
-    rate &&
-    exposure(
-      key,
-      Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, v?.sum])),
-    );
-  return {
-    sum: total.sum,
-    exposure: rate ? tried : total.minutes / 90,
-    matches: total.count || 0,
-  };
+/** The paired totals use only matches that measured both parts of the rate. */
+export function sampleOfTotals(key, { stats, ratios, matches }) {
+  const empty = { sum: 0, exposure: 0, matches: 0 };
+  const pair = ratios?.[key];
+  if (pair)
+    return paired(pair.numerator, pair.denominator)
+      ? { sum: pair.numerator, exposure: pair.denominator, matches: pair.count }
+      : empty;
+  const sources = SOURCES[key];
+  const total = stats?.[sources?.[0] ?? key];
+  if (!finite(total?.sum) || !(total.minutes > 0)) return empty;
+  if (!sources)
+    return {
+      sum: total.sum,
+      exposure: total.minutes / 90,
+      matches: total.count || 0,
+    };
+  // Older lists have only the separate counts. They coincide only with complete coverage.
+  if (!matches || sources.some((name) => stats[name]?.count !== matches))
+    return empty;
+  const tried = exposure(
+    key,
+    Object.fromEntries(sources.map((name) => [name, stats[name].sum])),
+  );
+  return tried ? { sum: total.sum, exposure: tried, matches } : empty;
 }
 
 const SEASON = 38;
@@ -279,7 +287,7 @@ const SEASON = 38;
  * staying as believed: 0 when it is settled, Infinity beyond a season. */
 export function toSettle(key, roleA, roleB, a, b) {
   const gap = Math.abs(a.value - b.value),
-    unit = RATES[key] ? { passAccuracy: 45, duelRate: 9 }[key] : 1;
+    unit = SOURCES[key] ? { passAccuracy: 45, duelRate: 9 }[key] : 1;
   const left = (role, { weight }, matches) => {
     const [, spread, noise] = LEVELS[key][role],
       needed = (noise / spread) ** 2,

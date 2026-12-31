@@ -679,7 +679,7 @@ function playerCard(r, n, images, lang = "fr") {
                     color: gradeColor(a.grade),
                   }}
                 >
-                  {grade10(a.grade, lang)}
+                  {grade10(matchGradeForDisplay(a), lang)}
                 </div>
               </div>
             ))}
@@ -921,7 +921,7 @@ function playerCard(r, n, images, lang = "fr") {
                 {`${cardFormat(copy.goalsShort, { count: a.goals })} · ${cardFormat(copy.assistsShort, { count: a.assists })} · ${num(a.xg, 2)} xG · ${cardFormat(copy.shotsShort, { count: a.shots })} · ${a.minutes} ${copy.minUnit}`}
               </div>
             </div>
-            <Pill value={a.grade} size={44} lang={lang} />
+            <Pill value={matchGradeForDisplay(a)} size={44} lang={lang} />
           </div>
         ))
       ) : (

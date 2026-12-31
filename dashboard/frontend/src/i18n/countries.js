@@ -414,15 +414,8 @@ export function localizeCountry(value, lang = DEFAULT_LANGUAGE) {
     return SPECIAL_REGIONS[specialKey][code] || SPECIAL_REGIONS[specialKey].fr;
   }
 
-  if (upper in CODE_TO_ISO2) {
-    const iso2 = CODE_TO_ISO2[upper];
-    if (code === "fr") {
-      // Preserve competition-selector's familiar French names when possible.
-      const formatted = formatRegionName(iso2, "fr");
-      return formatted || raw;
-    }
-    return formatRegionName(iso2, code) || raw;
-  }
+  if (upper in CODE_TO_ISO2)
+    return formatRegionName(CODE_TO_ISO2[upper], code) || raw;
 
   const mapped = frenchKey(foldFrench(raw));
   if (mapped) {
@@ -440,19 +433,16 @@ export function localizeCountry(value, lang = DEFAULT_LANGUAGE) {
   return raw;
 }
 
-/** Localizes a competition's country/confederation label without touching backend-shared competition-selector.js. */
-export function localizeCompetitionCountry(
-  competition,
-  lang = DEFAULT_LANGUAGE,
-) {
-  if (!competition) return "";
-  const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
-  const rawLabel = competitionCountryLabel(competition);
-  if (code === "fr") return rawLabel;
-  const rawCode = competitionCountry(competition);
-  if (rawCode) {
-    const localized = localizeCountry(rawCode, code);
-    if (localized && localized !== rawCode) return localized;
-  }
-  return localizeCountry(rawLabel, code);
+// Prefer the provider code. Archives with no code have a French label
+// that localizeCountry resolves through the same region table.
+export function localizeCompetitionCountry(competition, lang) {
+  return competition
+    ? localizeCountry(
+        competitionCountry(competition) || competitionCountryLabel(competition),
+        lang,
+      )
+    : "";
 }
+
+export const competitionLabel = (competition, lang) =>
+  `${competition.name} · ${localizeCompetitionCountry(competition, lang)}`;

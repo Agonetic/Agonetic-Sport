@@ -147,15 +147,31 @@ export const competitionCountry = (competition) =>
       competition.country_code ||
       competition.countryCode ||
       "";
-export function competitionCountryLabel(competition, lang) {
+// The archive can omit the country from both the catalogue and match summaries.
+// Use the domestic competition's stable id, independent of its seasons and clubs.
+// These display names do not change provider keys or the scope of country filters.
+const archiveRegions = {
+  [ARMENIAN_PREMIER]: "AM",
+  l_v0000265: "AZ",
+  l_v0000267: "BA",
+  l_v0000268: "MA",
+  l_v0000270: "BG",
+  l_v0000286: "CY",
+  l_v0000294: "GI",
+  l_v0000303: "KZ",
+  l_v0000304: "XK",
+  l_v0000308: "MK",
+  l_v0000310: "MT",
+  l_v0000314: "NZ",
+  l_v0000332: "TN",
+};
+export function competitionCountryLabel(competition) {
   const country = competitionCountry(competition);
-  // Historical match summaries can carry the competition id alone.
-  if (competition.id === ARMENIAN_PREMIER && (!country || country === "ARM"))
-    return regionName("AM", lang);
+  const region = archiveRegions[competition.id];
+  if (region && (!country || (region === "AM" && country === "ARM")))
+    return regionName(region, "fr");
   return countryLabel(country);
 }
-export const competitionLabel = (competition, lang) =>
-  `${competition.name} · ${competitionCountryLabel(competition, lang)}`;
 const countryOrder = new Intl.Collator("fr", {
   sensitivity: "base",
   numeric: true,

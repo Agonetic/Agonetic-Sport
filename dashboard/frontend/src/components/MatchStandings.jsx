@@ -7,7 +7,7 @@ import {
   validateMatchPublication,
 } from "../services/match-resources.js";
 import { seasonSnapshotFixtures } from "../services/season-snapshot-fixtures.js";
-import { competitionLabel } from "../services/competition-selector.js";
+import { competitionLabel } from "../i18n/countries.js";
 import CompetitionStandings from "./CompetitionStandings.jsx";
 import { Card, Empty } from "./UI.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";

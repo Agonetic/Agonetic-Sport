@@ -50,8 +50,14 @@ def read(season, key, match):
     decision = DECISIONS.get(key)
     if decision:
         if (season != decision["edition"] or match.get("date") != decision["date"]
-                or [match.get("homeId"), match.get("awayId")] != decision["sides"]
-                or match.get("status") != "finished"):
+                or [match.get("homeId"), match.get("awayId")] != decision["sides"]):
+            raise SourceError("PERIODS_CONFLICT", f"{key}: attested edition, sides or date changed")
+        # A later report may describe a fixture that was still unplayed in
+        # the sealed calendar. Do not publish the report from that old feed.
+        # The snapshot guard rejects a downgrade of an already stored result.
+        if decision.get("initial_status") == "scheduled" and match.get("status") == "scheduled" and not parts:
+            return {}
+        if match.get("status") != "finished":
             raise SourceError("PERIODS_CONFLICT", f"{key}: attested edition, sides, date or status changed")
         official, observed = decision["official"], decision["observed"]
         for label in COLUMNS.keys() - {"final"}:

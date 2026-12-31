@@ -1726,6 +1726,81 @@
         "104",
         "175"
       ]
+    },
+    "88751": {
+      "date": "2026-12-02",
+      "dfb_id": "2431932",
+      "dfb_sha256": "2717cbac54065540eaacac1c11ef647e5e925e72e5a00a3acc88d6fc075fecd3",
+      "dfb_url": "https://datencenter.dfb.de/datencenter/dfb-pokal/2026-27/achtelfinale/bayer-leverkusen-rb-leipzig-2431932",
+      "edition": "2026/2027",
+      "initial_status": "scheduled",
+      "native_results": [
+        {
+          "pointsTeam1": 1,
+          "pointsTeam2": 2,
+          "resultDescription": "Ergebnis nach Ende der ersten Halbzeit",
+          "resultID": 132062,
+          "resultName": "Halbzeit",
+          "resultOrderID": 1,
+          "resultTypeID": 1,
+          "resultTypeKind": "HalfTime"
+        },
+        {
+          "pointsTeam1": 3,
+          "pointsTeam2": 3,
+          "resultDescription": "Ergebnis nach Ende der offiziellen Spielzeit",
+          "resultID": 132063,
+          "resultName": "Endergebnis",
+          "resultOrderID": 2,
+          "resultTypeID": 2,
+          "resultTypeKind": "After90Minutes"
+        },
+        {
+          "pointsTeam1": 4,
+          "pointsTeam2": 5,
+          "resultDescription": "Ergebnis nach Verlängerung",
+          "resultID": 132069,
+          "resultName": "Verlängerung",
+          "resultOrderID": 3,
+          "resultTypeID": 4,
+          "resultTypeKind": "AfterExtraTime"
+        }
+      ],
+      "observed": {
+        "et": [
+          4,
+          5
+        ],
+        "ft": [
+          3,
+          3
+        ],
+        "ht": [
+          1,
+          2
+        ]
+      },
+      "official": {
+        "et": [
+          4,
+          5
+        ],
+        "ft": [
+          3,
+          3
+        ],
+        "ht": [
+          1,
+          2
+        ],
+        "p": null
+      },
+      "provider": "openligadb",
+      "sides": [
+        "6",
+        "1635"
+      ],
+      "source_body_sha256": "494fcd1aeb1dc1a24938f6509a37dc53c2c39574df2aac6deec58434ac63c908"
     }
   },
   "source_body_sha256": {

@@ -584,6 +584,7 @@ class RepairKicks(OptaFilesCase):
 
     def held_equaliser(self, *, penalty=True):
         mid = self.held_actions(5, 102, 104, 106, 107)
+        self.db.execute("UPDATE core.matches SET home_score_90=home_score,away_score_90=away_score WHERE id=%s", (mid,))
         # A player with an unresolved profile scored in stoppage time and
         # also took a kick. Only the shot sheet retains the existing credit.
         self.db.execute("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,candidate_entity_ids)
@@ -622,6 +623,7 @@ class RepairKicks(OptaFilesCase):
             "DELETE FROM core.match_actions WHERE event_id IN (102,104,106,107)",
             "DELETE FROM core.match_actions WHERE event_id=101",
             "DELETE FROM core.match_actions WHERE event_id=5",
+            "DELETE FROM ops.family_provenance WHERE family='events'",
             "UPDATE core.match_events SET period='first_half' WHERE minute=91",
             "UPDATE core.provider_ids SET is_current=false WHERE entity_type='player' AND provider_key='a3'",
             "UPDATE core.shots SET period='penalties' WHERE season_id=2026 AND provider_shot_key='5'",

@@ -1,6 +1,7 @@
 "use client";
 // Players side by side in an answer: each criterion with its figure, and under it a bar for the place among the players
-// of the same position, from the read itself (backend/assistant/src/tools/recruiter.mjs). In the read's own order.
+// of the same position, from the read itself (backend/assistant/src/tools/recruiter.mjs). In the read's own order. Or a
+// club beside its season before and its championship's average, its place being among the clubs (investigation.mjs).
 import { memo, useRef, useState } from "react";
 import Link from "next/link";
 import { translate } from "../i18n/engine.js";
@@ -14,7 +15,10 @@ export default memo(function AssistantComparison({ chart, copy }) {
   const [isSharing, setIsSharing] = useState(false);
   const figure = useRef(null);
   const { rows, scope, measures, position } = chart;
-  const highest = bestOf(chart);
+  const isClub = chart.kind === "club";
+  const said = isClub ? copy.comparison.clubs : copy.comparison;
+  // Of a club's figures the highest is not always the best, and nobody is to be chosen.
+  const highest = isClub ? [] : bestOf(chart);
   const format = (value, options) =>
     new Intl.NumberFormat(locale, options).format(value);
   // « Buts attendus · xG »: the head of a column has room for the short one.
@@ -24,12 +28,11 @@ export default memo(function AssistantComparison({ chart, copy }) {
   const text = (index, value) => {
     if (value == null) return "–";
     const isShare = measures[index].unit === "percent";
+    const valueOf = (row) => row.values[index];
+    const isLarge = rows.some((row) => valueOf(row) >= 10);
     const digits = isShare
       ? 0
-      : digitsOf(rows, {
-          base: "per90",
-          valueOf: (row) => row.values[index],
-        });
+      : digitsOf(rows, { base: isLarge ? "total" : "per90", valueOf });
     return format(isShare ? value / 100 : value, {
       style: isShare ? "percent" : "decimal",
       minimumFractionDigits: digits,
@@ -37,16 +40,21 @@ export default memo(function AssistantComparison({ chart, copy }) {
     });
   };
   const joined = (parts) => parts.filter(Boolean).join(" · ");
-  const title = position
-    ? t(`ranking.role.${position}`)
-    : copy.comparison.title;
+  const title = isClub
+    ? labels[0]
+    : position
+      ? t(`ranking.role.${position}`)
+      : copy.comparison.title;
   const under = joined([
     chart.isEurope && t("home.top7Europe"),
     ...scope,
-    translate(copy, "minutes", { count: format(chart.minutes) }, lang),
+    chart.minutes &&
+      translate(copy, "minutes", { count: format(chart.minutes) }, lang),
   ]);
+  const nameOf = (row) => (row.isAverage ? said.average : row.name);
   const aboutOf = (row) =>
     joined([
+      row.isAverage && row.name,
       row.team,
       row.age != null &&
         format(row.age, { style: "unit", unit: "year", unitDisplay: "long" }),
@@ -71,7 +79,7 @@ export default memo(function AssistantComparison({ chart, copy }) {
           under,
           heads: labels,
           lines: rows.map((row) => ({
-            name: row.name,
+            name: nameOf(row),
             team: aboutOf(row),
             cells: cellsOf(row),
           })),
@@ -126,10 +134,10 @@ export default memo(function AssistantComparison({ chart, copy }) {
               <th role="rowheader" scope="row">
                 {row.page ? (
                   <Link prefetch={false} href={row.page}>
-                    {row.name}
+                    {nameOf(row)}
                   </Link>
                 ) : (
-                  row.name
+                  nameOf(row)
                 )}
                 <small>{aboutOf(row)}</small>
               </th>
@@ -146,7 +154,7 @@ export default memo(function AssistantComparison({ chart, copy }) {
                       <i style={{ "--place": cell.place }} />
                       <span>
                         {translate(
-                          copy.comparison,
+                          said,
                           "better",
                           { share: format(cell.place, { style: "percent" }) },
                           lang,
@@ -160,7 +168,9 @@ export default memo(function AssistantComparison({ chart, copy }) {
           ))}
         </tbody>
       </table>
-      <p className={s.note}>{copy.comparison.note}</p>
+      <p className={s.note}>
+        {translate(said, "note", { count: chart.clubs }, lang)}
+      </p>
     </figure>
   );
 });

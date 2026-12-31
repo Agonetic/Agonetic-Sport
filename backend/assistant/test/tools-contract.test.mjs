@@ -59,6 +59,7 @@ const CALLS = [
   ["prevision_saison", { competition: "Ligue 1" }, (v) => v.clubs[0].points_projetes > 0],
   ["ballon_or", {}, (v) => v.lignes[0].note > 0],
   ["chercher_joueurs", { criteres: ["buts", "tirs"], minutes_minimum: 90, partout: true }, (v) => v.joueurs_retenus > 0 && v.joueurs[0].valeurs.buts >= 0 && v.joueurs[0].moyenne >= 0],
+  ["analyser_club", { club: "t_aaaaa1", sujet: "buts_marques" }, (v) => v.matchs === 3 && v.chiffres.buts_marques.club > 0 && v.chiffres.buts_marques.rang >= 1],
   ["joueurs_ressemblants", { joueur: "p_aaaab1", limite: 5 }, (v) => Array.isArray(v.joueurs) && v.joueurs[0].ressemblance >= 0],
   ["comparer_joueurs", { joueurs: ["p_aaaab1", "p_aaaab3"], criteres: ["buts"], minutes_minimum: 90 }, (v) => v.joueurs.length === 2],
 ];
@@ -114,8 +115,8 @@ test("every statistic, base and position the schema offers is one the API ranks"
   }
 });
 
-/** A scout's work is Plus from the first line: no part of it answers a free account. */
-const PLUS = new Set(["chercher_joueurs", "joueurs_ressemblants", "comparer_joueurs"]);
+/** A scout's work and the inquiry on a club are Plus from the first line: no part of them answers a free account. */
+const PLUS = new Set(["chercher_joueurs", "joueurs_ressemblants", "comparer_joueurs", "analyser_club"]);
 
 test("a free account: every tool answers behind the real gate, and what a plan opens stays out", { skip }, async () => {
   for (const [name, input, holds] of CALLS) {

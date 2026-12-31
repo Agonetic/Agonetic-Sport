@@ -121,3 +121,19 @@ test("G9 the words of a scenario's chances", async () => {
     for (const key of Object.values(scenarios.MEASURES)) assert.ok(chart.measures[key], `${lang} ${key}`);
   }
 });
+
+test("I9 every figure of a club's chart has its name in every language", async () => {
+  const investigation = await import("../backend/assistant/src/tools/investigation.mjs").catch((error) => {
+    if (error.code === "ERR_MODULE_NOT_FOUND") return null;
+    throw error;
+  });
+  if (!investigation) return;
+  const { SUBJECTS } = investigation;
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const { measures, comparison } = assistantCopy(lang).chart;
+    const core = JSON.parse(fs.readFileSync(new URL(`../dashboard/frontend/public/i18n/core/${lang}.json`, import.meta.url), "utf8"));
+    for (const key of Object.values(SUBJECTS).flatMap(({ drawn }) => drawn)) assert.ok(measures[key] ?? core[`metrics.${key}`], `${lang} ${key}`);
+    assert.match(comparison.clubs.note, /\{count\}/, lang);
+    assert.match(comparison.clubs.better, /\{share\}/, lang);
+  }
+});

@@ -2,6 +2,7 @@
  * The read API as the tools see it, played from a few invented answers in its real shapes (test/tools-contract.test.mjs
  * holds the same tools against the real handler). Every field a tool must never repeat carries INTERDIT.
  */
+import { clubRead, leagueRead } from "./league.mjs";
 import { SEASON_ANSWERS } from "./season.mjs";
 
 export const FORBIDDEN = "INTERDIT";
@@ -97,12 +98,13 @@ export const ANSWERS = {
   "/api/rankings/power": { rows: [{ rank: 1, teamId: PARIS.id, name: "Paris", country: "FRA", score: 96.1, elo: 1903.2, eloChange: 4.1, crest: image }, { rank: 2, teamId: LYON.id, name: "Lyon", country: "FRA", score: 81, elo: 1702, eloChange: -3 }] },
   "/api/rankings/award": { total: 1, rows: [{ rank: 1, playerId: "p_aaaaa1", name: "Élie Durand", team: "Paris", position: "Avant-centre", score: 91.2, individualScore: 55, collectiveScore: 27, fairPlayScore: 9, image }] },
   "/api/rankings/match": { grades: [{ playerId: "p_aaaaa1", name: "Élie Durand", team: "Paris", grade: 78.2, minutes: 90, goals: 1, assists: 0, image }] },
-  "/api/read/club": (q) => ({
+  "/api/read/club": (q) => (q.has("played") ? clubRead(q) : {
     data: {
       teams: [PARIS, LYON, LILLE], competitions: [{ id: LIGUE_1.id, name: "Ligue 1", country: "FRA", imageUrl: image }], fixtures: q.get("team") === PARIS.id ? FIXTURES : [],
       matches: [{ id: "m_aaaaa1", date: "2026-11-07", status: "finished", home: side(PARIS, 2, 1.9), away: side(LYON, 0, 0.4) }],
     },
   }),
+  "/api/read/league": leagueRead,
   "/api/read/clubs": (q) => ({ data: { clubs: DIRECTORY.filter((c) => !q.has("q") || plain(c.name).includes(plain(q.get("q")))) } }),
   "/api/read/players": (q) => ({ data: { players: Array.from({ length: Number(q.get("limit")) + 5 }, (_, i) => player(`p_rank${String(i).padStart(2, "0")}`, `Joueur ${i + 1}`, { [q.get("sort")]: Math.max(0, 20 - i / 3) })) }, pagination: { total: 512 } }),
   "/api/read/players/scout": (q) => {
@@ -180,4 +182,6 @@ export const CALLS = [
   ["simuler_saison", { hypotheses: [{ club: "Bonn", resultat: "victoire", prochains: 3 }] }],
   ["simuler_transfert", { joueur: "p_wtf5A0", club: "Bonn" }],
   ["simuler_transfert", { joueur: "p_wtf1A0" }],
+  ["analyser_club", { club: "t_aaaaa1", sujet: "buts_encaisses" }],
+  ["analyser_club", { club: "Paris", sujet: "resultats" }],
 ];

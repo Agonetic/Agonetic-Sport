@@ -9,6 +9,7 @@
 import { z } from "zod";
 import { ReadRefusal } from "./api.mjs";
 import { chartOf } from "./chart.mjs";
+import { analyser_club } from "./investigation.mjs";
 import { rechercher } from "./search.mjs";
 import { fiche_joueur, meilleurs_joueurs } from "./players.mjs";
 import { classement, fiche_club, fiche_selection } from "./teams.mjs";
@@ -40,6 +41,7 @@ export const TOOLS = Object.freeze({
   comparer_joueurs,
   simuler_saison,
   simuler_transfert,
+  analyser_club,
 });
 
 /**
@@ -64,6 +66,7 @@ const REFUSALS = {
   not_found: () => ({ erreur: "Agonetic n'a pas cette donnée." }),
   invalid: () => ({ erreur: "Demande refusée : vérifier les identifiants et les filtres." }),
   busy: () => ({ erreur: "Donnée momentanément indisponible. Réessayer dans un instant." }),
+  changed: () => ({ erreur: "Les données viennent d'être mises à jour pendant la lecture. Réessayer dans un instant." }),
   reserved: ({ level }) => ({ erreur: level === UNNAMED ? "Donnée hors de l'offre de ce compte." : `Donnée réservée à l'offre ${planName(level)}.`, reserve: true }),
 };
 

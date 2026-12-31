@@ -13,7 +13,7 @@ const MAX_BYTES = 2 * 1024 * 1024;
 const TIMEOUT_MS = 8000;
 const PATH = /^\/api\/[a-z0-9/_-]+$/i;
 
-/** Why a read gave nothing: `kind` is not_found, reserved, busy or invalid. */
+/** Why a read gave nothing: `kind` is not_found, reserved, busy, changed (another publication than the one named) or invalid. */
 export class ReadRefusal extends Error {
   constructor(kind, { level = null } = {}) {
     super(kind);
@@ -22,7 +22,7 @@ export class ReadRefusal extends Error {
   }
 }
 
-const KINDS = { 400: "invalid", 401: "reserved", 403: "reserved", 404: "not_found" };
+const KINDS = { 400: "invalid", 401: "reserved", 403: "reserved", 404: "not_found", 409: "changed" };
 
 /** The body as text, or null past the limit. */
 async function bounded(response, limit) {
@@ -88,8 +88,10 @@ export function createApi({ origin, keyring, fetch: ask = fetch, clock = () => M
           return heard(await once(url, pass, signal));
         } catch (error) {
           if (error instanceof ReadRefusal && error.kind === "reserved" && !namesPlans) error.level = UNNAMED;
-          // A publication that changed under the read (409), or a cold base (503): once more.
-          if (!(error instanceof ReadRefusal) || error.kind !== "busy") throw error;
+          // A cold base (503), or a publication that changed under the read (409): once more. A page that names an older
+          // publication would be refused again: its list starts over (population.mjs).
+          const isPinned = Boolean(params.generation ?? params.cursor);
+          if (!(error instanceof ReadRefusal) || !(error.kind === "busy" || (error.kind === "changed" && !isPinned))) throw error;
           return heard(await once(url, pass, signal));
         }
       }

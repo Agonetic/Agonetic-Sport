@@ -75,21 +75,11 @@ def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta
             takers[key] = actor
         if player is not None and minute >= 90 and outcome == "goal" and not own:
             credits.setdefault((player, minute), []).append(len(rows) - 1)
-    played = (raw.played_goal_clocks(rows, keys, takers, facts, events, clock_links,
-                                     clubs=[s[3] for s in source]) if raw and opta_events else {})
-    if raw:
-        for i, key in enumerate(keys):
-            row = rows[i]
-            if (key in raw.unlinked_clocks and row.goal and not row.own and row.minute >= 90
-                    and row.player is not None and confirmed.get(("player", source[i][6])) != row.player
-                    and key not in played):
-                return []  # missing or changed independent in-play credit
-            if key in raw.kick_clubs and raw.kick_clubs[key] != source[i][3]:
-                return []
-            if played and key in raw.kick_keys:
-                # Check all attempts, including those already linked to a profile.
-                if row.second is None or raw.matching_kick_clock(key, row, takers.get(key)) != row.second:
-                    return []
+    clubs = [s[3] for s in source]
+    played = (raw.played_goal_clocks(rows, keys, takers, facts, events, clock_links, clubs=clubs)
+              if raw and opta_events else {})
+    if raw and not raw.agrees_on_decision(rows, keys, takers, played, clubs=clubs):
+        return []
     goals = {}
     for player, minute, phase, club, own in events:
         if player is not None and not own and club in (facts.home, facts.away):

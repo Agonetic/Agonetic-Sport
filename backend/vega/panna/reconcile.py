@@ -2427,7 +2427,7 @@ def reconcile_matches(
         if is_cur and ed_id and chtid and catid and pkey not in opta_keys_by_ed[ed_id]:
             opta_keys_by_ed[ed_id][pkey] = (
                 pkey, sid, chtid, catid, mday, status, hs, as_,
-                bool(fin_at is not None or hs_ht is not None or as_ht is not None),
+                any(v is not None for v in (fin_at, hs_ht, as_ht, h90, a90, het, aet, hpen, apen)),
             )
     opta_linked_mids: set[int] = {mid for pkey, (mid, _) in linked.items() if pkey not in alias_opta_keys}
     if coverage is not None:
@@ -2470,7 +2470,7 @@ def reconcile_matches(
             if mid in pitch_mids and ed_id:
                 pitch_rows_by_ed[ed_id].append((
                     mid, sid, chtid, catid, mday, status, hs, as_,
-                    bool(fin_at is not None or hs_ht is not None or as_ht is not None),
+                    any(v is not None for v in (fin_at, hs_ht, as_ht, h90, a90, het, aet, hpen, apen)),
                 ))
         if mid not in existing_rows:
             existing_rows[mid] = (
@@ -8330,6 +8330,32 @@ def _occupied_fixture_days(cur, pairs):
     )}
 
 
+def _matching_fixture_reports(reports):
+    """Two departing records can disagree even when each fills a blank in the survivor."""
+    from itertools import combinations
+
+    rounds, legs, scores = zip(*reports, strict=True)
+    return (len(set(rounds) - {None}) <= 1 and len(set(legs) - {None}) <= 1
+            and all(combine(left, right) for left, right in combinations(scores, 2)))
+
+
+def _disputed_pitch_groups(pairs, matches, pitch, opta):
+    groups = defaultdict(set)
+    for departing, kept, _, rule, *_ in pairs:
+        if rule in ("pitch_same_day", "pitch_close_2d", "pitch_same_day_result", "pitch_postponed_replacement"):
+            groups[kept].update((departing, kept))
+    disputed = set()
+    for kept, group in groups.items():
+        owners = group & opta
+        if len(owners) > 1 or not owners.issubset(pitch) or any(mid not in matches for mid in group):
+            disputed.add(kept)
+        elif len(group) > 2:
+            locked = (matches[mid] for mid in group)
+            if not _matching_fixture_reports((row[11], row[12], row[7:11] + row[13:19]) for row in locked):
+                disputed.add(kept)
+    return disputed
+
+
 def _execute_match_merges(
     conn,
     agg_target,
@@ -8628,6 +8654,7 @@ def _execute_match_merges(
             # Both parents can be unchanged even though a new third match,
             # a return leg or a calendar gap invalidates the proposed pair.
             league_pairs = recheck_league() if recheck_league else {}
+            disputed_pitch = _disputed_pitch_groups(match_merge_pairs, live_matches, pitch, opta)
             occupied = _occupied_fixture_days(cur, match_merge_pairs)
             details_by_loser = {}
             # Re-check played facts under FOR UPDATE lock for ghost, postponed replacement, & 2B rules!
@@ -8660,7 +8687,8 @@ def _execute_match_merges(
             })
             for d_mid, c_mid, sid, rule, d_rec, c_rec in match_merge_pairs:
                 if (
-                    d_mid in occupied or c_mid in occupied
+                    c_mid in disputed_pitch
+                    or d_mid in occupied or c_mid in occupied
                     or d_mid not in live_matches
                     or c_mid not in live_matches
                     or d_mid in locked_score_sel_dups
@@ -12425,6 +12453,23 @@ def _repair_duplicate_entities_impl(
     v_team_map = {d: c for d, (c, _m, _r, _o) in team_merge_map.items()} if dry_run else {}
 
     team_name_lookup = dict(conn.execute("SELECT id, name FROM core.teams").fetchall())
+
+    def match_samples(pairs, *, opta_only=False):
+        samples = []
+        for duplicate, kept, season, rule, old, current in pairs[:40]:
+            item = {
+                "dup_mid": duplicate, "canon_mid": kept, "season_id": season, "rule": rule,
+                "dup_date": str(old[3]), "canon_date": str(current[3]),
+                "home_team": team_name_lookup.get(current[4]), "away_team": team_name_lookup.get(current[5]),
+            }
+            if not opta_only:
+                item.update(dup_score=list(old[6:8]), canon_score=list(current[6:8]))
+            item.update(dup_status=old[8], canon_status=current[8])
+            if opta_only:
+                item["canon_score"] = list(current[6:8])
+            samples.append(item)
+        return samples
+
     governed_ht_mids = {
         r[0] for r in conn.execute("SELECT match_id FROM core.match_score_selections WHERE score_phase = 'half_time'")
     }
@@ -12574,19 +12619,7 @@ def _repair_duplicate_entities_impl(
                 # Reject date chains spanning > 2 days
                 if (max(r[3] for r in comp_recs) - min(r[3] for r in comp_recs)).days > 2:
                     continue
-            # Astra P0 #2 & legs_and_halves: component-wide veto on ANY contradictory score phase, round_id, or leg!
-            conflict_score = False
-            for a_i in range(len(comp_recs)):
-                for b_i in range(a_i + 1, len(comp_recs)):
-                    if not _score_phases_compatible(comp_recs[a_i], comp_recs[b_i]):
-                        conflict_score = True
-                        break
-                if conflict_score:
-                    break
-            if conflict_score:
-                continue
-            known_rounds = {r[9] for r in comp_recs if r[9] is not None}
-            if len(known_rounds) > 1:
+            if not _matching_fixture_reports((r[9], r[13], r[6:8] + r[11:13] + r[14:20]) for r in comp_recs):
                 continue
             rule_name = sorted(comp_rules)[0]
             raw_s3a_components.append((rule_name, comp_recs))
@@ -12668,8 +12701,6 @@ def _repair_duplicate_entities_impl(
         )
         for loser in comp_recs:
             if loser[0] == winner[0]:
-                continue
-            if loser[0] in protected_mids:
                 continue
             pitch_dup_pairs.append((loser[0], winner[0], winner[1], rule_name, loser, winner))
             stage3a_dup_mids.add(loser[0])
@@ -12779,21 +12810,7 @@ def _repair_duplicate_entities_impl(
                 stage3a_dup_mids.add(g[0])
 
     summary["pitch_dup_matches_found"] = len(pitch_dup_pairs)
-    for d_mid, c_mid, sid, rule, d_rec, c_rec in pitch_dup_pairs[:40]:
-        summary["sample_pitch_dup_matches"].append({
-            "dup_mid": d_mid,
-            "canon_mid": c_mid,
-            "season_id": sid,
-            "rule": rule,
-            "dup_date": str(d_rec[3]),
-            "canon_date": str(c_rec[3]),
-            "home_team": team_name_lookup.get(c_rec[4]),
-            "away_team": team_name_lookup.get(c_rec[5]),
-            "dup_score": [d_rec[6], d_rec[7]],
-            "canon_score": [c_rec[6], c_rec[7]],
-            "dup_status": d_rec[8],
-            "canon_status": c_rec[8],
-        })
+    summary["sample_pitch_dup_matches"] = match_samples(pitch_dup_pairs)
 
     if not dry_run and by_ed_2a:
         t_s3a2 = time.monotonic()
@@ -12815,21 +12832,7 @@ def _repair_duplicate_entities_impl(
     )
     used_dup_mids = {row[0] for row in match_merge_pairs}
     summary["matches_found"] = len(match_merge_pairs)
-    for d_mid, c_mid, sid, rule, d_rec, c_rec in match_merge_pairs[:40]:
-        summary["sample_matches"].append({
-            "dup_mid": d_mid,
-            "canon_mid": c_mid,
-            "season_id": sid,
-            "rule": rule,
-            "dup_date": str(d_rec[3]),
-            "canon_date": str(c_rec[3]),
-            "home_team": team_name_lookup.get(c_rec[4]),
-            "away_team": team_name_lookup.get(c_rec[5]),
-            "dup_score": [d_rec[6], d_rec[7]],
-            "canon_score": [c_rec[6], c_rec[7]],
-            "dup_status": d_rec[8],
-            "canon_status": c_rec[8],
-        })
+    summary["sample_matches"] = match_samples(match_merge_pairs)
 
     if not dry_run and match_merge_pairs:
         def recheck_cross_provider():
@@ -12957,12 +12960,11 @@ def _repair_duplicate_entities_impl(
         def _is_opta_finished(r):
             return r[8] == "finished" and r[6] is not None and r[7] is not None
 
-        ghost, keeper = (None, None)
         if _is_opta_ghost(r0) and _is_opta_finished(r1):
             ghost, keeper = r0, r1
         elif _is_opta_ghost(r1) and _is_opta_finished(r0):
             ghost, keeper = r1, r0
-        if ghost is None or keeper is None:
+        else:
             continue
         g_okey = opta_key_by_mid.get(ghost[0])
         if g_okey:
@@ -13028,20 +13030,7 @@ def _repair_duplicate_entities_impl(
             opta_vs_opta_pairs.append((ghost[0], keeper[0], keeper[1], "opta_vs_opta_superseded_ghost", ghost, keeper))
 
     summary["opta_vs_opta_matches_found"] = len(opta_vs_opta_pairs)
-    for d_mid, c_mid, sid, rule, d_rec, c_rec in opta_vs_opta_pairs[:40]:
-        summary["sample_opta_vs_opta_matches"].append({
-            "dup_mid": d_mid,
-            "canon_mid": c_mid,
-            "season_id": sid,
-            "rule": rule,
-            "dup_date": str(d_rec[3]),
-            "canon_date": str(c_rec[3]),
-            "home_team": team_name_lookup.get(c_rec[4]),
-            "away_team": team_name_lookup.get(c_rec[5]),
-            "dup_status": d_rec[8],
-            "canon_status": c_rec[8],
-            "canon_score": [c_rec[6], c_rec[7]],
-        })
+    summary["sample_opta_vs_opta_matches"] = match_samples(opta_vs_opta_pairs, opta_only=True)
     stage3c_dup_mids: set[int] = {d for d, *_ in opta_vs_opta_pairs} if dry_run else set()
     if not dry_run and opta_vs_opta_pairs:
         t_s3c = time.monotonic()

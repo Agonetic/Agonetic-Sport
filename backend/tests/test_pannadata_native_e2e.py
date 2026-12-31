@@ -3097,6 +3097,15 @@ class PannaDataNativeE2ETest(unittest.TestCase):
 
         self.db.execute("SET ROLE vega_collect")
         try:
+            for home, away in (("home_score_90", "away_score_90"), ("home_score_et", "away_score_et"),
+                               ("home_penalty_score", "away_penalty_score")):
+                with self.subTest(phase=home), self.db.transaction(force_rollback=True):
+                    self.db.execute(f"UPDATE core.matches SET {home}=4, {away}=3 WHERE id=%s", (m_twente_pa,))
+                    linked, _ = reconcile_matches(self.db, opta_fixtures, comp_map, team_map, {2026})
+                    self.assertNotEqual(linked.get("op_ned_m_0_1", (None,))[0], m_twente_pa)
+                    row = self.db.execute(f"SELECT match_date,{home},{away} FROM core.matches WHERE id=%s",
+                                          (m_twente_pa,)).fetchone()
+                    self.assertEqual(row, (date(2026, 12, 12), 4, 3))
             with self.db.transaction():
                 linked_ned, _ = reconcile_matches(self.db, opta_fixtures + opta_split, comp_map, team_map, {2026})
             # Regular Eredivisie 56-day reschedule MUST link (30 matches total, NOT 31!) and adopt Opta's 2027-02-06 date!

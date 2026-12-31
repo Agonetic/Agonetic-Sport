@@ -1315,6 +1315,104 @@ class MatchRepairs(Base):
         with patch.object(reconcile, "_execute_match_merges", apply):
             return self.repair()
 
+    def test_second_opta_key_arriving_before_the_match_locks_stops_retirement(self):
+        league, (home, away, *_) = self.league("Two providers")
+        day = date(SEASON, 10, 4)
+        kept = self.match(league, home, away, day, by="both")
+        other = self.match(league, home, away, day)
+        self.assertEqual(self.repair(dry_run=True)["pitch_dup_matches_found"], 1)
+        result = self.before_merging(lambda: self.key("match", "opta", other))
+        self.assertEqual(result["pitch_dup_matches_merged"], 0)
+        self.assertEqual(self.ids(league), {kept, other})
+        self.assertEqual(self.repair()["pitch_dup_matches_found"], 0)
+        self.assertEqual(self.x("""SELECT entity_id FROM core.provider_ids WHERE entity_type='match'
+                                    AND provider='opta' AND is_current ORDER BY entity_id""").fetchall(),
+                         [(kept,), (other,)])
+
+    def test_a_shared_survivor_cannot_hide_conflicting_half_times(self):
+        groups = []
+        for label in ("Disputed half", "Agreement"):
+            league, (home, away, *_) = self.league(label)
+            games = [self.match(league, home, away, date(SEASON, 10, 4), score=(3, 0)) for _ in range(3)]
+            groups.append((league, games))
+
+        def change():
+            for i, (_, (_, first, second)) in enumerate(groups):
+                self.x("UPDATE core.matches SET home_score_ht=1,away_score_ht=0 WHERE id=%s", first)
+                self.x("UPDATE core.matches SET home_score_ht=%s,away_score_ht=0 WHERE id=%s", 2 - i, second)
+
+        result = self.before_merging(change)
+        self.assertEqual((result["pitch_dup_matches_found"], result["pitch_dup_matches_merged"]), (4, 2))
+        disputed, conflict = groups[0]
+        agreed, complete = groups[1]
+        self.assertEqual(self.ids(disputed), set(conflict))
+        self.assertEqual(self.ids(agreed), {complete[0]})
+        self.assertEqual(self.one("SELECT home_score_ht FROM core.matches WHERE id=%s", complete[0]), 1)
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 0)
+
+    def test_long_reschedule_keeps_an_isolated_away_score_in_each_phase(self):
+        protected = []
+        for field in ("away_score_90", "away_score_et", "away_penalty_score"):
+            edition, _, changes = self.long_reschedule(field)
+            old, kept = changes[0]
+            self.x(f"UPDATE core.matches SET {field}=1 WHERE id=%s", kept)
+            protected.append((edition, self.ids(edition), field, kept))
+        control, _, accepted = self.long_reschedule("No score")
+        preview = self.repair(dry_run=True)
+        self.assertEqual([(row["dup_mid"], row["canon_mid"]) for row in preview["sample_matches"]], accepted)
+        self.assertEqual(self.repair()["matches_merged"], 2)
+        self.assertEqual(len(self.ids(control)), 30)
+        for edition, before, field, kept in protected:
+            self.assertEqual(self.ids(edition), before)
+            self.assertEqual(self.one(f"SELECT {field} FROM core.matches WHERE id=%s", kept), 1)
+
+    def test_an_unrelated_long_reschedule_cannot_decide_a_ten_day_tie(self):
+        edition, teams = self.league("Two meetings", kind="league")
+        first = date(SEASON, 10, 1)
+        for home in teams:
+            for away in teams:
+                if home == away:
+                    continue
+                if (home, away) == (teams[0], teams[1]):
+                    continue
+                self.match(edition, home, away, first - timedelta(days=70), by="both")
+                if (home, away) == (teams[2], teams[3]):
+                    self.match(edition, home, away, first, "postponed")
+                    self.match(edition, home, away, first + timedelta(days=56), "not_started", by="opta")
+                else:
+                    self.match(edition, home, away, first + timedelta(days=72), by="both")
+        home, away = teams[:2]
+        earlier = self.match(edition, home, away, first, "not_started", round="1")
+        later = self.match(edition, home, away, first + timedelta(days=20), "not_started", round="2")
+        tied = self.match(edition, home, away, first + timedelta(days=10), "not_started", by="opta", round="2")
+        disputed = self.match(edition, home, away, first - timedelta(days=6), "not_started", by="opta", round="3")
+        before = self.ids(edition)
+        for dry in (True, False, False):
+            result = self.repair(dry_run=dry)
+            self.assertNotIn(tied, {row["dup_mid"] for row in result["sample_matches"]})
+            self.assertEqual(result["matches_merged"], 0)
+            self.assertEqual(self.ids(edition), before)
+            self.assertEqual(self.one("SELECT match_date FROM core.matches WHERE id=%s", later), first + timedelta(days=20))
+        self.x("UPDATE core.matches SET round_id=(SELECT round_id FROM core.matches WHERE id=%s) WHERE id=%s",
+               earlier, disputed)
+        self.assertEqual(self.repair()["matches_merged"], 1)
+        self.assertGone(disputed, earlier)
+
+    def test_each_repair_pass_keeps_its_published_summary_fields(self):
+        from datetime import datetime, timezone
+
+        self.postponed("New date")
+        self.long_reschedule("No scores")
+        season, (home, away, *_) = self.league("Superseded")
+        day = datetime.now(timezone.utc).date() - timedelta(days=8)
+        self.match(season, home, away, day, "postponed", by="opta")
+        self.match(season, home, away, day, by="opta")
+        preview = self.repair(dry_run=True)
+        fields = ["dup_mid", "canon_mid", "season_id", "rule", "dup_date", "canon_date", "home_team", "away_team"]
+        for key in ("sample_pitch_dup_matches", "sample_matches"):
+            self.assertEqual(list(preview[key][0]), fields + ["dup_score", "canon_score", "dup_status", "canon_status"])
+        self.assertEqual(list(preview["sample_opta_vs_opta_matches"][0]), fields + ["dup_status", "canon_status", "canon_score"])
+
     def test_long_reschedule_checks_every_row_and_all_playoff_labels(self):
         editions = []
         for label in ("Play Offs", "Play-Offs", "Finals", "Apertura", None):

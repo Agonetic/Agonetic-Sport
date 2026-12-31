@@ -188,6 +188,44 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
     def entries(self, plan, season=SEASON):
         return {m["key"]: m for m in plan["seasons"][season]["matches"]}
 
+    def period_file(self, ft):
+        body = copy.deepcopy(PREMIER_LEAGUE)
+        parts = body["matches"][2]["score"]
+        if ft is None:
+            parts.pop("ft")
+        else:
+            parts["ft"] = ft
+        with patch("archive_fixtures.PREMIER_LEAGUE", body):
+            return self.sources()
+
+    def test_explicit_regulation_and_extra_time_survive_import_and_incomplete_replays(self):
+        key = "r:2015-16/en.1:2"
+        def result():
+            return self.x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,away_score_et,
+                                    home_penalty_score,away_penalty_score FROM core.matches WHERE archive_key=%s""", (key,)).fetchone()
+        self.fresh(self.period_file([0, 0]))
+        self.assertEqual(result(), (2, 2, 0, 0, 2, 2, 4, 3))
+        before = self.state()
+        for ft in (None, [0, 0], [1, 1]):
+            source = self.period_file(ft)
+            plan = archives.plan(self.db, source, {SEASON})
+            if ft == [1, 1]:
+                self.assertEqual(self.entries(plan)[key]["held"], "phase_change")
+            else:
+                self.assertNotIn(key, self.entries(plan))
+            archives.apply(self.db, source, plan, {SEASON})
+            self.assertEqual(result(), (2, 2, 0, 0, 2, 2, 4, 3))
+            self.assertEqual(self.state(), before)
+
+    def test_missing_and_inconsistent_earlier_scores_are_not_copied_from_the_final(self):
+        self.fresh(self.period_file(None))
+        self.assertFalse(self.x("SELECT 1 FROM core.matches WHERE home_score_90 IS NOT NULL OR away_score_90 IS NOT NULL").fetchone())
+        self.fresh(self.period_file([3, 3]))
+        self.assertFalse(self.x("SELECT 1 FROM core.matches WHERE home_score_90 IS NOT NULL OR away_score_90 IS NOT NULL").fetchone())
+        self.fresh(self.period_file([1, 1]))
+        self.assertEqual(self.x("""SELECT home_score_90,away_score_90 FROM core.matches
+                                   WHERE home_score_90 IS NOT NULL OR away_score_90 IS NOT NULL""").fetchall(), [(1, 1)])
+
     # -- events and goals --
     def test_22g_a_goal_team_the_candidate_would_clear_holds_the_match(self):
         self.fresh(self.sources())

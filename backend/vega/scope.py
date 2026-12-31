@@ -1,12 +1,12 @@
 """The competitions Agonetic does not hold.
 
-The user removed these on 18 November 2026: leagues outside the product's scope (Asia but
-Saudi Arabia and Qatar, most of South America, Africa), the second divisions it does not
-follow, women's football (men only for now) and some smaller European leagues. Their
-sources still list them; nothing of them is written (worker.py, sources/open_matchday.py),
-and what was written before goes with purge(). Taking a key off a list brings the league
-back at the next collection.
+Apply country exclusions to domestic competitions across all sources. A club
+can still appear in a foreign or continental competition. Some countries also
+have narrower exclusions by division or provider key. A reviewed operator
+plan withdraws all editions; ordinary imports keep the same scope on replay.
 """
+
+from contextlib import contextmanager
 
 # PitchAPI's league keys (core.provider_ids, provider 'pitchapi').
 REMOVED = {
@@ -57,6 +57,51 @@ REMOVED_ARCHIVES = {
 }
 
 
+# Competition country, never a participant's nationality. The six other countries
+# with excluded divisions explicitly keep their senior divisions and cups.
+EXCLUDED_COUNTRIES = frozenset({
+    "BOL", "CHI", "CHN", "CYP", "EGY", "IND", "JPN", "KAZ", "KOR",
+    "LVA", "PAR", "PER", "RSA", "SVN", "SWE", "THA", "VEN",
+})
+# The public archives use names, including French; providers also use ISO codes.
+_COUNTRIES = {
+    "BOL": ("Bolivia", "Bolivie"), "CHI": ("Chile", "Chili", "CHL"),
+    "CHN": ("China", "Chine"), "CYP": ("Cyprus", "Chypre"), "EGY": ("Egypt", "Égypte"),
+    "IND": ("India", "Inde"), "JPN": ("Japan", "Japon"), "KAZ": ("Kazakhstan",),
+    "KOR": ("South Korea", "Korea Republic", "Corée du Sud"), "LVA": ("Latvia", "Lettonie"),
+    "PAR": ("Paraguay", "PRY"), "PER": ("Peru", "Pérou"), "RSA": ("South Africa", "Afrique du Sud", "ZAF"),
+    "SVN": ("Slovenia", "Slovénie"), "SWE": ("Sweden", "Suède"), "THA": ("Thailand", "Thaïlande"),
+    "VEN": ("Venezuela",),
+}
+_ALIASES = {alias.upper(): code for code, aliases in _COUNTRIES.items() for alias in aliases}
+
+# Stable source identities for historical rows which lack a country. Do not
+# infer the country from a name fragment, e.g. a tournament's host or sponsor.
+OPTA_COUNTRIES = {
+    "Allsvenskan": "SWE", "Svenska_Cupen": "SWE", "Cyprus_First": "CYP",
+    "Kazakhstan_Premier": "KAZ", "Slovenian_Liga": "SVN", "Slovenian_Cup": "SVN",
+    "J1_League": "JPN", "K_League_1": "KOR",
+}
+
+
+def excluded(country):
+    code = country.strip().upper() if isinstance(country, str) else ""
+    return _ALIASES.get(code, code) in EXCLUDED_COUNTRIES
+
+
+def excluded_opta(code, country=None):
+    return excluded(country) or excluded(OPTA_COUNTRIES.get(code))
+
+
+def excluded_folder(folder):
+    return folder in REMOVED_FOLDERS or excluded(folder.split("_", 1)[0])
+
+
+def league_country(item):
+    league = item.get("league", item) if isinstance(item, dict) else None
+    return league.get("country_code") or league.get("country") if isinstance(league, dict) else None
+
+
 def league_key(item):
     """The PitchAPI league key of a match or league payload item, or None."""
     if not isinstance(item, dict):
@@ -69,7 +114,7 @@ def league_key(item):
 
 def kept(items):
     """The payload items (matches or leagues) of a league Agonetic holds."""
-    return [item for item in items if league_key(item) not in REMOVED]
+    return [item for item in items if league_key(item) not in REMOVED and not excluded(league_country(item))]
 
 
 def _referrers(conn, table):
@@ -147,7 +192,216 @@ def _lock(conn):
     return conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended('vega_scope_purge', 0))").fetchone()[0]
 
 
-def purge(conn, calc):
+def country_plan(conn):
+    """Plan a dedicated, reviewed withdrawal. Never decide from a club's country.
+
+    A source key is a fallback for older competitions with no country. A
+    contradictory country is an error, never a reason to delete another league.
+    """
+    plan = []
+    for cid, name, country, keys, archives, pitch_keys, folders in conn.execute(
+        """SELECT c.id,c.name,c.country_code,
+                  ARRAY(SELECT provider_key FROM core.provider_ids p
+                        WHERE p.entity_type='competition' AND p.provider='opta'
+                          AND p.entity_id=c.id AND p.is_current ORDER BY provider_key),
+                  ARRAY(SELECT DISTINCT archive_country FROM core.competition_seasons s
+                        WHERE s.competition_id=c.id AND archive_country IS NOT NULL ORDER BY 1),
+                  ARRAY(SELECT provider_key FROM core.provider_ids p
+                        WHERE p.entity_type='competition' AND p.provider='pitchapi'
+                          AND p.entity_id=c.id AND p.is_current ORDER BY provider_key),
+                  ARRAY(SELECT provider_key FROM core.provider_ids p
+                        WHERE p.entity_type='competition' AND p.provider='vega'
+                          AND p.entity_id=c.id AND p.is_current
+                          AND provider_key LIKE 'cup:open-matchday:%%' ORDER BY provider_key)
+           FROM core.competitions c
+           WHERE NOT c.is_international AND c.kind IS DISTINCT FROM 'international'
+           ORDER BY c.id"""
+    ):
+        countries = {OPTA_COUNTRIES[k] for k in keys if k in OPTA_COUNTRIES}
+        labels = [country, *archives, *(key.rsplit(":", 1)[-1].split("_", 1)[0] for key in folders)]
+        for label in labels:
+            if label and label.strip():
+                value = label.strip().upper()
+                countries.add(_ALIASES.get(value, value))
+        if not countries.intersection(EXCLUDED_COUNTRIES):
+            continue
+        if len(countries) != 1:
+            raise RuntimeError("COUNTRY_CONFLICT")
+        editions, matches, seasons = _scope(conn, cid)
+        plan.append(dict(competition=cid, name=name, country=countries.pop(), keys=keys,
+                         editions=sorted(editions), matches=sorted(matches), seasons=seasons,
+                         country_code=country, archives=archives, pitch_keys=pitch_keys, folders=folders))
+    return plan
+
+
+def _signature(plan):
+    import hashlib
+    import json
+    from . import match_reports
+
+    payload = [plan, sorted(EXCLUDED_COUNTRIES), sorted(match_reports.removed_codes())]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def operate(token=None):
+    """Use only the worker's existing limited roles. Never take IDs from a caller."""
+    import os
+    from .store import connect
+
+    with connect(os.environ["V2_DATABASE_URL"]) as conn:
+        plan = country_plan(conn)
+        signature = _signature(plan)
+        if token is None:
+            targets = [dict(id=row["competition"], country=row["country"], name=row["name"],
+                            matches=len(row["matches"]), editions=len(row["editions"])) for row in plan]
+            return dict(status="ok", sha256=signature, targets=targets)
+        if token != signature:
+            return dict(status="changed")
+        with connect(os.environ["V2_CALC_DATABASE_URL"]) as calc:
+            removed = purge(conn, calc, country_plan=plan)
+        return dict(status="ok", sha256=signature, removed=removed)
+
+
+def _check_targets(expected, editions, matches):
+    if sorted(editions) != expected["editions"] or sorted(matches) != expected["matches"]:
+        raise RuntimeError("COUNTRY_PLAN_CHANGED")
+
+
+def _calculated(calc, editions, matches, seasons):
+    # These derived rows do not follow a foreign key. Player rankings can
+    # refer to the preceding edition of a calendar-year league.
+    for table in ("league_round_matches", "match_forecasts", "match_pages", "team_elo", "player_power_matches",
+                  "round_teams", "match_zeros", "player_grade_exclusions", "match_forecast_terms", "shot_trajectories",
+                  "player_match_grades", "pass_link_rechecks"):
+        if table in ("league_round_matches", "match_forecasts", "match_pages"):
+            calc.execute(f"DELETE FROM agg.{table} WHERE match_id=ANY(%s)", (matches,))
+        else:
+            window = sorted({s + offset for s in seasons for offset in (-1, 0, 1)})
+            calc.execute(f"DELETE FROM agg.{table} WHERE season_id=ANY(%s::smallint[]) AND match_id=ANY(%s)", (window, matches))
+    for table in ("team_attacking_zones", "team_conceded_by_position", "withdrawn_round_teams"):
+        calc.execute(f"DELETE FROM agg.{table} WHERE competition_season_id=ANY(%s)", (editions,))
+
+
+def _reports(conn, plan):
+    from . import match_reports
+    from .weekly import withdraw_editions
+
+    mids = [mid for row in plan for mid in row["matches"]]
+    codes = sorted(match_reports.removed_codes())
+    if conn.execute("""SELECT 1 FROM ops.provider_games WHERE competition_code=ANY(%s)
+                         AND match_id IS NOT NULL AND NOT (match_id=ANY(%s)) LIMIT 1""", (codes, mids)).fetchone():
+        raise RuntimeError("SHARED_REPORT_CODE")
+    conn.execute("""DELETE FROM ops.transfermarkt_reads WHERE
+                 (kind='fixtures' AND split_part(provider_key,':',1)=ANY(%s))
+                 OR (kind='report' AND provider_key IN
+                    (SELECT game_key FROM ops.provider_games WHERE match_id=ANY(%s) OR competition_code=ANY(%s)))""",
+                 (codes, mids, codes))
+    conn.execute("DELETE FROM ops.provider_games WHERE match_id=ANY(%s) OR competition_code=ANY(%s)", (mids, codes))
+    keys = [key for row in plan for key in row["pitch_keys"]]
+    withdraw_editions(conn, league_keys=keys)
+    # The independent result journal retains only a withdrawal to prevent
+    # a delayed response from making the fixture visible again.
+    conn.execute("""UPDATE ops.independent_fixture_results SET status='withdrawn',
+                     observed_at=greatest(observed_at,clock_timestamp()),competition_key=NULL,
+                     season_label=NULL,match_date=NULL,home_key=NULL,away_key=NULL,
+                     home_name=NULL,away_name=NULL,home_score=NULL,away_score=NULL
+                   WHERE competition_key=ANY(%s) OR match_key IN (
+                     SELECT provider_key FROM core.provider_ids WHERE provider='pitchapi'
+                       AND entity_type='match' AND entity_id=ANY(%s))""", (keys, mids))
+
+
+def _details(conn, row):
+    """Remove unkeyed report, lineup and action rows for the reviewed IDs only."""
+    from .panna.catalog import UNINDEXED_MIG188_TEAM_TABLES
+
+    mids, seasons = row["matches"], row["seasons"]
+    for table in ("match_report_actions", "match_reports", "opta_goal_figures", "family_provenance",
+                  "match_observations", "stat_observations", "live_discrepancies", "weekly_fixtures"):
+        conn.execute(f"DELETE FROM ops.{table} WHERE match_id=ANY(%s)", (mids,))
+    assets = ["events_" + code + ".parquet" for code in row["keys"]]
+    conn.execute("DELETE FROM ops.action_publications WHERE match_id=ANY(%s) OR (match_id IS NULL AND asset_name=ANY(%s))",
+                 (mids, assets))
+    conn.execute("DELETE FROM ops.panna_sync_state WHERE release_tag='opta-latest' AND asset_name=ANY(%s)", (assets,))
+    for table in (*UNINDEXED_MIG188_TEAM_TABLES, "understat_match_stats"):
+        # Limit the transition table of the pass-link trigger to a few matches.
+        batch = 8 if table == "match_actions" else 128
+        for start in range(0, len(mids), batch):
+            conn.execute(f"DELETE FROM core.{table} WHERE season_id=ANY(%s::smallint[]) AND match_id=ANY(%s)",
+                         (seasons, mids[start:start+batch]))
+    for table in ("fetch_log", "parse_failures"):
+        conn.execute(f"""DELETE FROM ops.{table} WHERE competition_season_id=ANY(%s)
+                        OR (entity_type='match' AND entity_id=ANY(%s))
+                        OR (entity_type='competition' AND entity_id=%s)""", (row["editions"], mids, row["competition"]))
+    conn.execute("""DELETE FROM ops.resource_versions WHERE
+                    (resource_kind='match' AND resource_id=ANY(%s))
+                    OR (resource_kind='competition_season' AND resource_id=ANY(%s))""", (mids, row["editions"]))
+
+
+def _withdraw(conn, competition, matches):
+    # Only the two scoped deletions are operator corrections. Leave the
+    # baseline and approvals for every unrelated key unchanged.
+    old, = conn.execute("SELECT current_setting('vega.identity_correction',true)").fetchone()
+    conn.execute("SELECT set_config('vega.identity_correction','country-scope',true)")
+    conn.execute("""DELETE FROM core.provider_ids WHERE (entity_type='match' AND entity_id=ANY(%s))
+                    OR (entity_type='competition' AND entity_id=%s)""", (matches, competition))
+    conn.execute("SELECT set_config('vega.identity_correction',%s,true)", (old or "",))
+
+
+def _blocking(conn, competition, editions, matches):
+    return sorted(set(
+        _protected(conn, "core.matches", "id = ANY(%s)", (matches,), ("agg",))
+        + _protected(conn, "core.rounds", "competition_season_id = ANY(%s)", (editions,), ("agg",))
+        + _protected(conn, "core.competition_seasons", "id = ANY(%s)", (editions,), ("agg",))
+        + _protected(conn, "core.competitions", "id = %s", (competition,), ("agg",))))
+
+
+def _reviewed(expected, conn):
+    if country_plan(conn) != expected:
+        raise RuntimeError("COUNTRY_PLAN_CHANGED")
+    return {r["competition"]: r for r in expected}
+
+
+@contextmanager
+def _locked_plan(conn, country_plan):
+    """The daily sweep only handles legacy keys. A separate operator run
+    withdraws countries under a reviewed plan, excluding both importers."""
+    if country_plan is None:
+        yield None
+        return
+    with conn.transaction():
+        conn.execute("SET LOCAL lock_timeout='3s'")
+        if not _lock(conn):
+            raise RuntimeError("PURGE_BUSY")
+        for lock in ("vega_v2_panna_sync", "vega_v2_backfill_planner"):
+            if not conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))", (lock,)).fetchone()[0]:
+                raise RuntimeError("COLLECTION_BUSY")
+        approved = _reviewed(country_plan, conn)
+        if not approved:
+            yield {}
+            return
+        ids = sorted(approved)
+        # Pin the exact ownership and edition set before either role writes.
+        conn.execute("SELECT id FROM core.competitions WHERE id=ANY(%s) ORDER BY id FOR UPDATE", (ids,))
+        conn.execute("""SELECT entity_id FROM core.provider_ids WHERE entity_type='competition'
+                        AND entity_id=ANY(%s) ORDER BY entity_id,provider,provider_key FOR UPDATE""", (ids,))
+        conn.execute("""SELECT id FROM core.competition_seasons WHERE competition_id=ANY(%s)
+                        ORDER BY id FOR UPDATE""", (ids,))
+        conn.execute("""SELECT id FROM core.matches WHERE competition_season_id=ANY(%s)
+                        ORDER BY id FOR UPDATE""", ([eid for row in country_plan for eid in row["editions"]],))
+        _reviewed(country_plan, conn)
+        for row in country_plan:
+            if _blocking(conn, row["competition"], row["editions"], row["matches"]):
+                raise RuntimeError("PROTECTED_COMPETITION")
+        _reports(conn, country_plan)
+        # Reuse the immutable removal ledger. No scores, teams or names.
+        conn.execute("""INSERT INTO ops.archive_removals(kind,id,season_id,archive_key,plan_sha256)
+                        SELECT 'match',id,season_id,'country-scope',%s FROM core.matches
+                        WHERE competition_season_id=ANY(%s)""",
+                     (_signature(country_plan), [eid for row in country_plan for eid in row["editions"]]))
+        yield approved
+
+
+def purge(conn, calc, *, country_plan=None):
     """Remove from the base every competition of the lists above, one competition at a time:
     its matches (with everything that cascades from them: statistics, events, line-ups,
     watches…), rounds, editions (standings, aggregates, projections, jobs) and the competition
@@ -163,96 +417,103 @@ def purge(conn, calc):
     A competition a row of a table the collection role may not delete from names (a reviewed
     proof: 142, 143, 146) is held before either half runs: nothing of it is removed, agg
     included; it is printed with the tables and counted as `held` (FAILURE_MODES.md §35)."""
-    folders = ["cup:open-matchday:" + folder for folder in REMOVED_FOLDERS] + ["archive:" + family for family in REMOVED_ARCHIVES]
-    competitions = [
-        row[0]
-        for row in conn.execute(
-            """SELECT DISTINCT entity_id FROM core.provider_ids WHERE entity_type = 'competition'
-               AND ((provider = 'pitchapi' AND provider_key = ANY(%s)) OR (provider = 'vega' AND provider_key = ANY(%s)))
-               ORDER BY 1""",
-            (list(REMOVED), folders),
-        )
-    ]
-    counts = {}
-    for competition in competitions:
-        with conn.transaction():
-            editions, matches, _ = _scope(conn, competition)
-            protected = sorted(set(
-                _protected(conn, "core.matches", "id = ANY(%s)", (matches,), ("agg",))
-                + _protected(conn, "core.rounds", "competition_season_id = ANY(%s)", (editions,), ("agg",))
-                + _protected(conn, "core.competition_seasons", "id = ANY(%s)", (editions,), ("agg",))
-                + _protected(conn, "core.competitions", "id = %s", (competition,), ("agg",))))
-        if protected:
-            print(f"scope purge held competition={competition} tables={','.join(protected)}", flush=True)
-            counts["held"] = counts.get("held", 0) + 1
-            continue
-        with calc.transaction():
-            if not _lock(calc):
-                break  # another task purges now
-            editions, matches, _ = _scope(calc, competition)
-            # Each season these matches were played in is ranked again (power.stale_rankings):
-            # a past season's player ranking is otherwise never computed again, and its
-            # players from these leagues would stay in it. The club Elo is rebuilt every run.
-            calc.execute(
-                """UPDATE agg.power_runs SET method_version = 'purged' WHERE kind = 'players' AND status = 'published'
-                   AND season_id IN (
-                       SELECT season_id FROM core.matches WHERE id = ANY(%(matches)s)
-                       UNION
-                       SELECT season_id - 1 FROM core.matches
-                       WHERE id = ANY(%(matches)s) AND match_date < make_date(season_id, 8, 1)
-                       UNION
-                       SELECT pp.season_id FROM agg.player_power_matches pp
-                       JOIN core.matches m ON m.id = pp.match_id
-                       WHERE m.id = ANY(%(matches)s) AND pp.season_id = m.season_id - 1)""",
-                {"matches": matches},
+    with _locked_plan(conn, country_plan) as approved:
+        folders = ["cup:open-matchday:" + folder for folder in REMOVED_FOLDERS] + ["archive:" + family for family in REMOVED_ARCHIVES]
+        competitions = sorted(approved) if approved is not None else [
+            row[0]
+            for row in conn.execute(
+                """SELECT DISTINCT entity_id FROM core.provider_ids WHERE entity_type = 'competition'
+                   AND ((provider = 'pitchapi' AND provider_key = ANY(%s)) OR (provider = 'vega' AND provider_key = ANY(%s)))
+                   ORDER BY 1""",
+                (list(REMOVED), folders),
             )
-            _clear(calc, "core.matches", "id = ANY(%s)", (matches,))
-            _clear(calc, "core.rounds", "competition_season_id = ANY(%s)", (editions,))
-            _clear(calc, "core.competition_seasons", "id = ANY(%s)", (editions,))
-            _clear(calc, "core.competitions", "id = %s", (competition,))
-        with conn.transaction():
-            if not _lock(conn):
-                break
-            editions, matches, seasons = _scope(conn, competition)
-            teams = [r[0] for r in conn.execute(
-                "SELECT home_team_id FROM core.matches WHERE id = ANY(%s) UNION SELECT away_team_id FROM core.matches WHERE id = ANY(%s)",
-                (matches, matches),
-            ) if r[0] is not None]
-            players = [r[0] for r in conn.execute(
-                """SELECT player_id FROM core.player_match_stats WHERE season_id = ANY(%s) AND match_id = ANY(%s)
-                   UNION SELECT player_id FROM core.lineup_players WHERE season_id = ANY(%s) AND match_id = ANY(%s)""",
-                (seasons, matches, seasons, matches),
-            ) if r[0] is not None]
-            # Ids held without a foreign key.
-            conn.execute(
-                """DELETE FROM ops.fetch_jobs WHERE (entity_type = 'match' AND entity_id = ANY(%s))
-                   OR (entity_type = 'competition' AND entity_id = %s)""",
-                (matches, competition),
-            )
-            conn.execute(
-                """DELETE FROM core.provider_ids WHERE (entity_type = 'match' AND entity_id = ANY(%s))
-                   OR (entity_type = 'competition' AND entity_id = %s)""",
-                (matches, competition),
-            )
-            removed = {"matches": _delete(conn, "core.matches", "id = ANY(%s)", (matches,), ("agg",))}
-            _delete(conn, "core.rounds", "competition_season_id = ANY(%s)", (editions,), ("agg",))
-            removed["editions"] = _delete(conn, "core.competition_seasons", "id = ANY(%s)", (editions,), ("agg",))
-            removed["competitions"] = _delete(conn, "core.competitions", "id = %s", (competition,), ("agg",))
-            # A team or player seen only there is no longer read every month (profiles.enqueue_due):
-            # its profile stays, and a match of ours that names it again queues it again
-            # (profiles.queue_first_seen).
-            conn.execute(
-                """DELETE FROM ops.reference_state r WHERE r.provider = 'pitchapi' AND r.entity_type = 'team' AND r.entity_id = ANY(%s)
-                   AND NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.home_team_id = r.entity_id)
-                   AND NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.away_team_id = r.entity_id)""",
-                (teams,),
-            )
-            conn.execute(
-                """DELETE FROM ops.reference_state r WHERE r.provider = 'pitchapi' AND r.entity_type = 'player' AND r.entity_id = ANY(%s)
+        ]
+        counts = {}
+        for competition in competitions:
+            with conn.transaction():
+                editions, matches, _ = _scope(conn, competition)
+                protected = [] if approved is not None else _blocking(conn, competition, editions, matches)
+            if protected:
+                print(f"scope purge held competition={competition} tables={','.join(protected)}", flush=True)
+                counts["held"] = counts.get("held", 0) + 1
+                continue
+            with calc.transaction():
+                if approved is None and not _lock(calc):
+                    break  # another task purges now
+                editions, matches, seasons = _scope(calc, competition)
+                if approved is not None:
+                    _check_targets(approved[competition], editions, matches)
+                # Each season these matches were played in is ranked again (power.stale_rankings):
+                # a past season's player ranking is otherwise never computed again, and its
+                # players from these leagues would stay in it. The club Elo is rebuilt every run.
+                calc.execute(
+                    """UPDATE agg.power_runs SET method_version = 'purged' WHERE kind = 'players' AND status = 'published'
+                       AND season_id IN (
+                           SELECT season_id FROM core.matches WHERE id = ANY(%(matches)s)
+                           UNION
+                           SELECT season_id - 1 FROM core.matches
+                           WHERE id = ANY(%(matches)s) AND match_date < make_date(season_id, 8, 1)
+                           UNION
+                           SELECT pp.season_id FROM agg.player_power_matches pp
+                           JOIN core.matches m ON m.id = pp.match_id
+                           WHERE m.id = ANY(%(matches)s) AND pp.season_id = m.season_id - 1)""",
+                    {"matches": matches},
+                )
+                if approved is not None:
+                    _calculated(calc, editions, matches, seasons)
+                _clear(calc, "core.matches", "id = ANY(%s)", (matches,))
+                _clear(calc, "core.rounds", "competition_season_id = ANY(%s)", (editions,))
+                _clear(calc, "core.competition_seasons", "id = ANY(%s)", (editions,))
+                _clear(calc, "core.competitions", "id = %s", (competition,))
+            with conn.transaction():
+                if not _lock(conn):
+                    break
+                editions, matches, seasons = _scope(conn, competition)
+                if approved is not None:
+                    _check_targets(approved[competition], editions, matches)
+                    _details(conn, approved[competition])
+                teams = [r[0] for r in conn.execute(
+                    "SELECT home_team_id FROM core.matches WHERE id = ANY(%s) UNION SELECT away_team_id FROM core.matches WHERE id = ANY(%s)",
+                    (matches, matches),
+                ) if r[0] is not None]
+                players = [r[0] for r in conn.execute(
+                    """SELECT player_id FROM core.player_match_stats WHERE season_id = ANY(%s) AND match_id = ANY(%s)
+                       UNION SELECT player_id FROM core.lineup_players WHERE season_id = ANY(%s) AND match_id = ANY(%s)""",
+                    (seasons, matches, seasons, matches),
+                ) if r[0] is not None]
+                # Ids held without a foreign key.
+                conn.execute(
+                    """DELETE FROM ops.fetch_jobs WHERE (entity_type = 'match' AND entity_id = ANY(%s))
+                       OR (entity_type = 'competition' AND entity_id = %s)""",
+                    (matches, competition),
+                )
+                if approved is not None:
+                    _withdraw(conn, competition, matches)
+                else:
+                    conn.execute(
+                        """DELETE FROM core.provider_ids WHERE (entity_type = 'match' AND entity_id = ANY(%s))
+                           OR (entity_type = 'competition' AND entity_id = %s)""",
+                        (matches, competition),
+                    )
+                removed = {"matches": _delete(conn, "core.matches", "id = ANY(%s)", (matches,), ("agg",))}
+                _delete(conn, "core.rounds", "competition_season_id = ANY(%s)", (editions,), ("agg",))
+                removed["editions"] = _delete(conn, "core.competition_seasons", "id = ANY(%s)", (editions,), ("agg",))
+                removed["competitions"] = _delete(conn, "core.competitions", "id = %s", (competition,), ("agg",))
+                # A team or player seen only there is no longer read every month (profiles.enqueue_due):
+                # its profile stays, and a match of ours that names it again queues it again
+                # (profiles.queue_first_seen).
+                conn.execute(
+                    """DELETE FROM ops.reference_state r WHERE r.provider = 'pitchapi' AND r.entity_type = 'team' AND r.entity_id = ANY(%s)
+                       AND NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.home_team_id = r.entity_id)
+                       AND NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.away_team_id = r.entity_id)""",
+                    (teams,),
+                )
+                conn.execute(
+                    """DELETE FROM ops.reference_state r WHERE r.provider = 'pitchapi' AND r.entity_type = 'player' AND r.entity_id = ANY(%s)
                    AND NOT EXISTS (SELECT 1 FROM core.player_match_stats s WHERE s.player_id = r.entity_id)
                    AND NOT EXISTS (SELECT 1 FROM core.lineup_players l WHERE l.player_id = r.entity_id)""",
-                (players,),
-            )
-        for key, value in removed.items():
-            counts[key] = counts.get(key, 0) + value
-    return counts
+                    (players,),
+                )
+            for key, value in removed.items():
+                counts[key] = counts.get(key, 0) + value
+        return counts

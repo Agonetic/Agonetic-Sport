@@ -369,6 +369,25 @@ class OpenMatchdayTest(unittest.TestCase):
         except psycopg.Rollback:
             pass
 
+    def test_new_cup_in_excluded_country_is_skipped_before_file_reads(self):
+        summary = fake_get(open_matchday.RAW + "build_summary.json")
+        folder = "SWE_CUP_new-cup"
+        entry = dict(summary["leagues"][0], folder=folder)
+        requested = []
+
+        def get(url, as_text=False):
+            if url.endswith("build_summary.json"):
+                return dict(summary, leagues=[*summary["leagues"], entry])
+            requested.append(url)
+            if folder in url:
+                raise SourceError("HTTP_404")
+            return fake_get(url, as_text)
+
+        with self.db.transaction(force_rollback=True):
+            open_matchday.run(self.db, get, "europe", NOW)
+            self.assertTrue(requested)
+            self.assertFalse([url for url in requested if folder in url])
+
     def test_a_removed_league_is_not_read_and_what_was_written_goes(self):
         # The user removed some leagues (18 Nov 2026, scope.REMOVED_FOLDERS). One read before the
         # removal (here the fixture's Premier League stands in for one): the next read does not

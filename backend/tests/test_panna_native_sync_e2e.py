@@ -304,6 +304,26 @@ class NativeSync(unittest.TestCase):
     def checkpoints(self):
         return dict(self.db.execute("SELECT asset_name,xmin::text FROM ops.panna_sync_state"))
 
+    def test_mixed_calendar_skips_excluded_countries_before_creating_clubs_or_profiles(self):
+        import pyarrow.parquet as pq
+
+        name = "opta_fixtures.parquet"
+        fields = pq.read_table(self.assets[name]["path"]).to_pydict()
+        blocked = ("Cyprus_First", "Slovenian_Liga", "Slovenian_Cup", "Kazakhstan_Premier", "Allsvenskan", "Svenska_Cupen", "Future_Cup")
+        for code in blocked:
+            for field, column in fields.items():
+                column.append(code if field == "competition" else (code + field if field in {
+                    "match_id", "home_team", "home_team_id", "away_team", "away_team_id",
+                } else column[0]))
+        self.assets[name] = _asset_entry("opta-latest", _write_parquet(self.root, name, fields))
+        self.assets[name]["countries"] = {"Future_Cup": "Sweden"}
+        for _ in range(2):
+            self.load_facts()
+            found = dict(self.db.execute("""SELECT provider_key, entity_type::text FROM core.provider_ids
+                                           WHERE provider='opta'"""))
+            self.assertIn("Ligue_1", found)
+            self.assertFalse([key for key in found if key.startswith(blocked)])
+
     def test_scheduled_cleanup_needs_a_populated_calendar_even_on_a_cache_hit(self):
         # The catalog has all files and native identity is healthy, but no
         # fixture was processed on the previous import. Ordinary sync still runs.
@@ -876,7 +896,7 @@ class NativeSync(unittest.TestCase):
         self.assertEqual(self._match("m_recent")[1:], ("not_started", None, None))
 
     def test_a_cup_tie_whose_club_played_another_that_day_goes_and_does_not_come_back(self):
-        # Slovenian Cup, 26 August 2026: the draw was put right, and the source kept the two ties of the first one, still to come
+        # Reproduce the Slovenian draw with a competition still in scope: the draw was put right, and the source kept the two ties of the first one, still to come
         # and cancelled, beside those that were played.
         import pyarrow as pa
         import pyarrow.parquet as pq
@@ -885,7 +905,7 @@ class NativeSync(unittest.TestCase):
         table = pq.read_table(self.assets[name]["path"])
         blank = dict(table.to_pylist()[0], venue_neutral=False)
 
-        def fixture(key, home, away, status="Fixture", score=(None, None), cup="Slovenian_Cup", on=day):
+        def fixture(key, home, away, status="Fixture", score=(None, None), cup="Croatian_Cup", on=day):
             year = on.year if on.month >= 7 else on.year - 1
             return dict(blank, match_id=key, home_team=home, away_team=away, home_team_id=f"o_{home}", away_team_id=f"o_{away}", match_status=status,
                         home_score=score[0], away_score=score[1], home_score_ht=None, away_score_ht=None, competition=cup, match_date=on.isoformat(),
@@ -898,7 +918,7 @@ class NativeSync(unittest.TestCase):
 
         early, late = day - timedelta(days=20), date.today() - timedelta(days=1)
         clubs = ("Zarica", "Trzic", "Gorica", "Tolmin", "Sava", "Rence", "Izola", "Brda")
-        first = [fixture(f"round1_{a}", a, b, "Played", ("1", "0"), "Slovenian_Liga", early) for a, b in zip(clubs[::2], clubs[1::2])]
+        first = [fixture(f"round1_{a}", a, b, "Played", ("1", "0"), "Croatian_HNL", early) for a, b in zip(clubs[::2], clubs[1::2])]
         first += [fixture("friendly1", "Morocco", "Ghana", "Played", ("0", "0"), "Intl_Friendlies", early), fixture("friendly2", "Mali", "Kenya", "Played", ("0", "0"), "Intl_Friendlies", early),
                   fixture("league1", "Kyiv", "Bereh", "Played", ("2", "0"), "Ukrainian_Premier_League", early), fixture("league2", "Lviv", "Odesa", "Played", ("2", "0"), "Ukrainian_Premier_League", early)]
         drawn = [fixture("drawn", "Zarica", "Trzic"), fixture("cancelled", "Gorica", "Tolmin", "Cancelled"), fixture("both", "Izola", "Brda"),

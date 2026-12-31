@@ -250,8 +250,8 @@ class ReviewedReplays(unittest.TestCase):
                     self.assertEqual(self.snapshot(), after)
 
     def test_a_late_first_card_or_miss_cannot_invent_extra_time_before_direct_kicks(self):
-        key, h, *_ = fixture.BRAVO
-        mid, *_ = self.game(fixture.BRAVO)
+        key, h, *_ = fixture.SHOOTOUT
+        mid, *_ = self.game(fixture.SHOOTOUT)
         self.assertEqual(self.apply(self.command("--dry-run"))["updated"], 2)
         path = events_file(self.path, [(key, "yellow_card", 108, 0, h, None, None)])
         attempts = [(key, 9401, 108, 0, h, None, MISS)]

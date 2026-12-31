@@ -577,6 +577,18 @@ def _step(worker, sunday, now, catalogued, first_season):
     return False
 
 
+def withdraw_editions(db, sunday=None, league_keys=()):
+    """Discard both cursors, including fixtures with no local match yet."""
+    with db.transaction():
+        keys = set(league_keys) | set(scope.REMOVED)
+        keys.update(key for key, country in db.execute(
+            """SELECT DISTINCT league,country FROM ops.weekly_editions
+               WHERE (%s::date IS NULL OR sunday=%s)""", (sunday, sunday)) if scope.excluded(country))
+        for table in ("weekly_fixtures", "weekly_editions"):
+            db.execute(f"""DELETE FROM ops.{table} WHERE league=ANY(%s)
+                           AND (%s::date IS NULL OR sunday=%s)""", (sorted(keys), sunday, sunday))
+
+
 def advance(worker, *, limit=1, first_season=None):
     """At most limit calls. Hold the same session lock as the historical planner;
     never keep a database transaction open over HTTP."""
@@ -584,6 +596,7 @@ def advance(worker, *, limit=1, first_season=None):
     if not db.execute("SELECT pg_try_advisory_lock(hashtextextended(%s,0))", (LOCK,)).fetchone()[0]:
         return 0
     calls = 0
+    resumed = set()
     try:
         for _ in range(limit):
             now = worker.clock()
@@ -595,6 +608,9 @@ def advance(worker, *, limit=1, first_season=None):
                 break
             calls += 1
             try:
+                if catalogued and sunday not in resumed:
+                    withdraw_editions(db, sunday)
+                    resumed.add(sunday)
                 done = _step(worker, sunday, now, catalogued, first_season)
             except (
                 PitchError,

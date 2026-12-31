@@ -59,7 +59,7 @@ test("the public example ranks the full market without sorting every player's pr
   assert.equal(now.Plan["Temp Written Blocks"], 0);
   await x("ROLLBACK");
 
-  await t.test("a stale example reads current prices without a price lookup for every player", async () => {
+  await t.test("a stale example reads current prices without a price lookup for every player", async (t) => {
     const path = "/api/forecasts/signing-example";
     const kept = Array.from({ length: 40 }, (_, i) => 51997-i);
     await x("UPDATE agg.signing_models SET payload=jsonb_set(payload,'{ideas}',$1::jsonb)",
@@ -102,20 +102,39 @@ test("the public example ranks the full market without sorting every player's pr
       } finally { await x("ROLLBACK"); }
       assert.deepEqual((await marks()).rows, state);
       const reads = planNow["Shared Hit Blocks"] + planNow["Shared Read Blocks"];
-      const prices = [], scans = [];
+      const prices = [], scans = [], ranges = [];
       const visit = n => {
         if (n["Relation Name"]==="player_market_values") {
           prices.push(n["Actual Loops"]);
+          if (n["Index Name"]==="signing_price_range" && n["Actual Loops"]>0) {
+            ranges.push((n["Actual Rows"]+(n["Rows Removed by Filter"] ?? 0))*n["Actual Loops"]);
+          }
           if (n["Actual Loops"]>0) scans.push([n["Node Type"], n["Rows Removed by Filter"] ?? 0]);
         }
         n.Plans?.forEach(visit);
       };
       visit(planNow);
-      t.diagnostic(label+" "+JSON.stringify({ reads, prices }));
-      return { reads, prices, scans, current };
+      t.diagnostic(label+" "+JSON.stringify({ reads, prices, ranges }));
+      return { reads, prices, scans, ranges, current };
     };
     const first = await proof("outsider");
     assert.equal(first.current.body.player.name, "Player 41051");
+    await t.test("the read role can only get current eligible players from the price range", async () => {
+      await x("BEGIN READ ONLY; SET LOCAL ROLE vega_read");
+      try {
+        const players = await x("SELECT * FROM api.signing_price_candidates ORDER BY player_key");
+        assert.deepEqual(players.fields.map(f=>f.name), ["player_key","team_key","market_value_eur","elo"]);
+        assert.ok(players.rows.some(p=>Number(p.player_key)===41051));
+        assert.ok(!players.rows.some(p=>[41052,51987,51998,51999,52000].includes(Number(p.player_key))));
+        const delta = await x(`SELECT * FROM api.signing_price_candidates EXCEPT ALL
+          SELECT player_key,team_key,market_value_eur,data->>'elo' FROM api.signing_players`);
+        assert.equal(delta.rowCount, 0);
+        const access = await x(`SELECT has_table_privilege('api.signing_price_candidates','UPDATE') OR
+          has_table_privilege('core.player_market_values','SELECT') OR has_table_privilege('core.provider_ids','SELECT') OR
+          has_table_privilege('ops.provider_links','SELECT') AS leaked`);
+        assert.equal(access.rows[0].leaked, false);
+      } finally { await x("ROLLBACK"); }
+    });
     await x("UPDATE core.player_market_values SET value_eur=0 WHERE player_id=41051 AND valued_at='2025-09-07'");
     const refreshed = await ask(path, { "if-none-match": first.current.etag });
     assert.equal(refreshed.status, 200);
@@ -163,5 +182,12 @@ test("the public example ranks the full market without sorting every player's pr
       "do not walk all historical prices to find the few high ones");
     assert.ok(Math.max(...edge.prices)<256);
     assert.ok(Math.max(...below.prices)>10000);
+    // At a widespread tie, bound the raw observations before inspecting
+    // their owners. No arbitrary subset of tied players may decide a rank.
+    await x("UPDATE core.player_market_values SET value_eur=25000000; ANALYZE core.player_market_values");
+    const allTied = await proof("every observation at the index boundary");
+    assert.deepEqual(allTied.ranges, [8193]);
+    assert.ok(Math.max(...allTied.prices)>10000);
+    assert.equal((await x("SELECT * FROM api.signing_price_candidates")).rowCount, 0);
   });
 });

@@ -125,7 +125,6 @@
 }
 html[data-consent="open"]
   :is(
-    body,
     .app-shell,
     .site-footer,
     .legal-workspace,

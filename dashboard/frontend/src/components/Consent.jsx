@@ -120,6 +120,9 @@ export default function Consent() {
   useLayoutEffect(() => {
     const root = document.documentElement;
     if (!shown || !card.current) return;
+    // A height on the document root invalidates styles throughout the page
+    // even for a non-inherited property. Start at its first consumer instead.
+    const page = document.body;
     const banner = card.current;
     const phone = window.matchMedia("(max-width: 640px)");
     const measure = () => {
@@ -134,7 +137,7 @@ export default function Consent() {
         footer?.bottom > room
           ? Math.min(window.innerHeight - footer.top, room - EDGE)
           : 0;
-      root.style.setProperty("--consent-h", `${height}px`);
+      page.style.setProperty("--consent-h", `${height}px`);
       banner.style.setProperty(
         "--consent-up",
         `${Math.max(0, Math.round(lift))}px`,
@@ -152,13 +155,13 @@ export default function Consent() {
     if (observer) observer.observe(card.current);
     else measure();
     // The page may still be filling: the footer moves without a scroll.
-    observer?.observe(document.body);
+    observer?.observe(page);
     return () => {
       observer?.disconnect();
       window.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", measure);
       delete root.dataset.consent;
-      root.style.removeProperty("--consent-h");
+      page.style.removeProperty("--consent-h");
       banner.style.removeProperty("--consent-up");
     };
   }, [shown]);

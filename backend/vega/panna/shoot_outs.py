@@ -75,6 +75,31 @@ def _legal_order(rows, order, home):
     return shoot_out_score([(rows[i].team == home, rows[i].goal) for i in order])
 
 
+def rebound_periods(rows, goals, keys, raw, previous=None):
+    """A penalty followed by the same player's in-play goal is a save in play.
+
+    Check the provider's original order. After sorting on a stored replay,
+    also require a prior in-play label. The clock can restart inside a minute.
+    """
+    found = {}
+    if not goals or keys is None:
+        return found
+    for i, row in enumerate(rows[:-1]):
+        if (not row.penalty or row.outcome != "saved" or row.minute is None or row.minute < 90
+                or row.second is None or row.player is None or row.team is None):
+            continue
+        goal = rows[i+1]
+        period = goals.get((row.player, row.minute))
+        if (period in ("second_half", "extra_time") and goal.goal and not goal.penalty and not goal.own
+                and goal.player == row.player and goal.team == row.team and goal.minute == row.minute
+                and goal.second is not None and row.second < goal.second
+                and (previous is None or previous[i] == period)
+                and (raw is None or keys[i] not in raw.shots)
+                and None not in keys and len(set(keys)) == len(rows)):
+            found[i] = period
+    return found
+
+
 def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None):
     """Split late penalties only when both the played score and the whole decision agree.
 
@@ -93,8 +118,10 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None):
            or (r.penalty and r.minute is None) for i, r in enumerate(rows)):
         return None
     actors = Counter((r.player, r.minute) for r in rows if r.goal)
-    periods, order, certain, rebounds = {}, [], set(), {}
+    periods, order, certain = rebound_periods(rows, goals, keys, raw, previous), [], set()
     for i in late:
+        if i in periods:
+            continue
         row, key = rows[i], keys[i]
         if (row.own or row.team not in teams or row.outcome not in ("goal", "miss", "saved", "post")
                 or row.second is None or not 0 <= row.second < 60):
@@ -119,33 +146,23 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None):
             periods[i] = "extra_time" if row.minute > 102 else row.period if row.period != "penalties" else None
         else:
             order.append(i)
-            if row.outcome == "saved" and row.player is not None and goals.get(actor) in ("second_half", "extra_time") and any(
-                    s.goal and not s.penalty and s.team == row.team and s.player == row.player and s.minute == row.minute
-                    and s.second is not None and s.second > row.second for s in rows[i+1:i+2]):
-                rebounds[i] = goals[actor]
     if len(order) < 6:
         return None
     order.sort(key=lambda i: (rows[i].minute, rows[i].second))
     score = _legal_order(rows, order, facts.home)
-    if score is None and len(rebounds) == 1 and facts.shoot_out:
-        # A player might also score in stoppage time and then miss with a
-        # lower clock. A rebound needs consecutive shots AND a complete
-        # shoot-out without the save, never just the same player and minute.
-        remaining = [i for i in order if i not in rebounds]
-        if _legal_order(rows, remaining, facts.home) == facts.penalties:
-            periods.update(rebounds)
-            order, score = remaining, facts.penalties
     # After the clock reset, a saved penalty from play can appear even
     # later than the deciding kick. Require the complete provider suffix
     # or the same in-play period on a later replay of the action file.
-    if score is None and facts.shoot_out and not facts.extra and len(order) > 6:
+    if score is None and len(order) > 6:
         last = order[-1]
+        played = "extra_time" if facts.extra or rows[order[0]].minute >= 120 else "second_half"
+        shorter = _legal_order(rows, order[:-1], facts.home)
         if (last not in certain and not rows[last].goal
-                and (previous is None and order[:-1] == list(range(len(rows)-len(order)+1, len(rows)))
-                     or previous is not None and previous[last] == "second_half")
-                and _legal_order(rows, order[:-1], facts.home) == facts.penalties):
-            periods[order.pop()] = "second_half"
-            score = facts.penalties
+                and (previous is None and order[:-1] == list(range(len(rows) - len(order) + 1, len(rows)))
+                     or previous is not None and previous[last] == played)
+                and shorter is not None and (not facts.shoot_out or shorter == facts.penalties)):
+            periods[order.pop()] = played
+            score = shorter
     if score is None or facts.shoot_out and score != facts.penalties:
         return None
     if (order[0] not in certain and not rows[order[0]].goal

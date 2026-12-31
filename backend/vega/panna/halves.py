@@ -15,7 +15,7 @@ from .catalog import safe_bigint, safe_real, safe_smallint, safe_str
 from .own_goals import Evidence, other_side, own_goals
 from .shot_evidence import (PERIODS, has_review, recheck_taker, reviewed_fixtures, reviewed_goal_keys,
                             reviewed_goal_period, reviewed_period, shot_outcome, supported_period)
-from .shoot_outs import confirmed_periods, played_extra_time
+from .shoot_outs import confirmed_periods, played_extra_time, rebound_periods
 
 ACTIONS = {13: "shot", 14: "shot", 15: "shot", 16: "goal", 17: "card", 18: "substitution", 19: "substitution"}
 EVENTS = {"goal": "goal", "substitution": "substitution", "yellow_card": "card", "second_yellow": "card", "red_card": "card"}
@@ -208,7 +208,11 @@ def _kicks(rows: list[Row]) -> set[int]:
 def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None = None, last: int | None = None,
                  *, keys=None, raw=None, previous=None) -> list[str | None]:
     """The periods of all the shots of a match. `goals`: {(player, minute): half} of its goal events; `last`: their last minute."""
-    phases = confirmed_periods(rows, facts, goals, keys, raw, previous=previous) or dict.fromkeys(_kicks(rows), "penalties")
+    phases = confirmed_periods(rows, facts, goals, keys, raw, previous=previous)
+    if phases is None:
+        phases = dict.fromkeys(_kicks(rows), "penalties")
+        if phases:
+            phases.update(rebound_periods(rows, goals, keys, raw, previous))
     halves = [phases.get(i, row.period) for i, row in enumerate(rows)]
     if facts.first_kick is None and "penalties" in halves:  # the kicks of a file not stored yet
         first = [row.minute for row, half in zip(rows, halves) if half == "penalties"]

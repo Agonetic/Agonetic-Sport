@@ -2063,8 +2063,11 @@ def load_shot_events(
     recent_days: int | None = None,
     sync_started_at=None,
 ) -> tuple[int, int]:
+    from .native_identity import withheld_opta_matches
+
     match_map = _opta_effective_match_map(conn)
     skip_mids = _settled_skip_mids_by_provenance(conn, recent_days, "shots", sync_started_at=sync_started_at)
+    skip_mids = skip_mids | withheld_opta_matches(conn)
     if skip_mids:
         match_map = {k: v for k, v in match_map.items() if v[0] not in skip_mids}
     team_map = _opta_team_map(conn)
@@ -2166,6 +2169,23 @@ def load_shot_events(
             for (sid, vmid, omid), shots in chunk_:
                 if (omid, vmid) not in live_cur_pairs:
                     continue
+                if vmid in disputed:
+                    # A less precise reissue may still describe a previously
+                    # credited kick. Require the exact action and stored shot
+                    # before keeping the credit. Don't copy the action clock.
+                    multiplicity = Counter(s[2] for s in shots)
+                    for i, s in enumerate(shots):
+                        if s[1] is not None or not s[19] or multiplicity[s[2]] != 1:
+                            continue
+                        club, actor = s[19][:2]
+                        player = held.get(actor)
+                        if player is None:
+                            continue
+                        key, attempt = incoming[vmid][i]
+                        known = attempt._replace(player=player)
+                        if kept.replay_second(vmid, key, known, actor, club) is not None:
+                            shots[i] = (*s[:6], player, *s[7:19], None)
+                            incoming[vmid][i] = (key, known)
                 told = {}
                 if vmid not in kept.attested:
                     # What settle_shots_by_order adds to these rows (PN-182), before they are compared with the base.

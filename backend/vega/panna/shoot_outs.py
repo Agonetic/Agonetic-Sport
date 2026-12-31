@@ -222,7 +222,7 @@ def conversion_owners(conn, mids, *, lock=False):
         (sorted(mids),))}
 
 
-def confirmed_conversions(rows, facts, events, keys, raw, *, by_clock=False, clocks=None):
+def confirmed_conversions(rows, facts, events, keys, raw, *, by_clock=False, clocks=None, retained=None):
     """Some Opta files contain only successful kicks, even labelled OpenPlay.
 
     Never infer a decision from that list. Require a reported score, a period-five
@@ -240,13 +240,16 @@ def confirmed_conversions(rows, facts, events, keys, raw, *, by_clock=False, clo
         return None
     # Only the original file has the two clocks in separate blocks. A sorted
     # replay can interleave stoppage time and the first few conversions.
-    if not by_clock and identities != set(keys[-n:]):
+    # A refreshed file may permute an existing decision. Allow this only
+    # when every raw conversion still matches its previously published shot.
+    replay = identities == retained
+    if not replay and not by_clock and identities != set(keys[-n:]):
         return None
     teams = facts.home, facts.away
     scored, played, attempts = Counter(), Counter(), Counter()
     phases = {}
     minute_only = True
-    last = None
+    last, seen = None, set()
     for i, row in enumerate(rows):
         if row.team not in teams or row.own:
             return None
@@ -256,7 +259,7 @@ def confirmed_conversions(rows, facts, events, keys, raw, *, by_clock=False, clo
                 return None
             if row.goal:
                 # This goal can have the same club and clock as an actual kick.
-                if last is not None and raw.shot(keys[i], row) not in ("second_half", "extra_time"):
+                if not replay and last is not None and raw.shot(keys[i], row) not in ("second_half", "extra_time"):
                     return None
                 minute_only &= row.second in (None, 0)
                 played[row.team] += 1
@@ -274,9 +277,10 @@ def confirmed_conversions(rows, facts, events, keys, raw, *, by_clock=False, clo
         else:
             return None
         if (second is None or not 0 <= second < 60 or row.second not in (None, second)
-                or last is not None and (minute, second) <= last):
+                or (minute, second) in seen or not replay and last is not None and (minute, second) <= last):
             return None
         last = minute, second
+        seen.add(last)
         scored[team] += 1
         phases[i] = "penalties"
     if tuple(scored[t] for t in teams) != facts.penalties or tuple(played[t] for t in teams) != facts.final:

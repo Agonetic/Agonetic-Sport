@@ -453,11 +453,22 @@ def _parse_review_context(context: str | None) -> tuple[set[str], str | None]:
     return comps, country
 
 
+def _claim_review_key(conn, entity_type, provider, key, target, *, current=True):
+    """Keep the key, any new entity and the decision in the same savepoint."""
+    claimed = conn.execute(
+        """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+           VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING entity_id""",
+        (entity_type, provider, key, target, current),
+    ).fetchone()
+    if not claimed:
+        raise psycopg.Rollback()
+
+
 @guarded_repair
 def resolve_pending_team_reviews(conn, *, provider: str = "opta", resolved_by: str = "hugo-rule-20261129") -> dict:
     """Apply deterministic arbitration rules (PN-34) to pending team reviews and materialize linked/created rows."""
     rows = conn.execute(
-        """SELECT id, provider_key, provider_name, candidate_entity_ids, context
+        """SELECT id, provider_key, provider_name, candidate_entity_ids, context, xmin::text
            FROM ops.identity_review
            WHERE entity_type = 'team' AND provider = %s AND status = 'pending'
              AND reason NOT LIKE 'REEP\\_%%' ESCAPE '\\'
@@ -480,7 +491,7 @@ def resolve_pending_team_reviews(conn, *, provider: str = "opta", resolved_by: s
             "SELECT entity_id FROM core.provider_ids WHERE entity_type='team' AND provider='pitchapi' AND is_current"
         )
     }
-    all_cand_ids = sorted({cid for _rid, _pk, _pn, cands, _ctx in rows for cid in (cands or ())})
+    all_cand_ids = sorted({cid for _rid, _pk, _pn, cands, _ctx, _version in rows for cid in (cands or ())})
     team_meta: dict[int, tuple[str | None, str | None, bool]] = {}
     match_counts: Counter = Counter()
     tier3_cand_ids: set[int] = set()
@@ -537,21 +548,26 @@ def resolve_pending_team_reviews(conn, *, provider: str = "opta", resolved_by: s
 
     stats = {"linked": 0, "created": 0, "ignored": 0, "applied": 0, "decisions": []}
     with conn.transaction():
-        for rid, pkey, pname, cands, ctx in rows:
+        for rid, pkey, pname, cands, ctx, version in rows:
             comps, country = _parse_review_context(ctx)
-            is_non_euro_comp = bool(comps) and all(
-                c.startswith(("CAF_", "AFC_", "CONMEBOL_", "Concacaf_", "CONCACAF_", "Gulf_", "NZ_")) for c in comps
-            )
+            is_non_euro_comp = _is_non_euro_comp(comps)
             is_nat_comp = bool(comps) and all((c in _NAT_COMP_EXACT) or competition_meta(c)[5] for c in comps)
             is_womens = _is_womens_only(comps) or bool(_WOMENS_NAME_RE.search(pname or ""))
-            is_top10_youth = (not is_nat_comp) and bool(_YOUTH_RESERVE_RE.search(pname or "")) and (country in _TOP10_EURO_COUNTRIES)
+            is_top10_youth = not is_nat_comp and country in _TOP10_EURO_COUNTRIES and _is_youth_name(pname)
             is_pro_or_continental = bool(comps) and (not is_nat_comp) and any(_is_pro_or_continental_club_comp(c) for c in comps)
             is_domestic_cup = _is_domestic_cup_only(comps)
+            owner = conn.execute(
+                """SELECT entity_id, is_current FROM core.provider_ids
+                   WHERE entity_type='team' AND provider=%s AND provider_key=%s""",
+                (provider, pkey),
+            ).fetchone()
+            if owner and not owner[1]:
+                continue
 
             def _pick_candidates(*, require_national: bool = False, require_women: bool = False, require_tier3_or_pitch: bool = False) -> list[int]:
                 out_c = []
                 for cid in cands or ():
-                    if cid in used_opta or cid not in team_meta:
+                    if cid not in team_meta or (cid in used_opta and (not owner or cid != owner[0])):
                         continue
                     _cname, ccountry, cnat = team_meta[cid]
                     if require_national:
@@ -575,149 +591,82 @@ def resolve_pending_team_reviews(conn, *, provider: str = "opta", resolved_by: s
                 out_c.sort(key=lambda cid: (1 if cid in pitch_bound else 0, match_counts[cid], -cid), reverse=True)
                 return out_c
 
+            can_create = is_nat_comp or is_pro_or_continental or (is_top10_youth and not is_womens)
             if is_nat_comp:
                 valid = _pick_candidates(require_national=True)
-                if valid:
-                    chosen = valid[0]
-                    used_opta.add(chosen)
-                    conn.execute(
-                        """UPDATE ops.identity_review
-                           SET status='linked', resolved_entity_id=%s, resolved_by=%s, resolved_at=now(), updated_at=now()
-                           WHERE id=%s""",
-                        (chosen, resolved_by, rid),
-                    )
-                    stats["linked"] += 1
-                    stats["decisions"].append({"id": rid, "name": pname, "action": "linked", "entity_id": chosen})
-                else:
-                    # R2-P2-3: Guard against pre-existing core.provider_ids before creating a new national team row
-                    existing_nat = conn.execute(
-                        "SELECT entity_id FROM core.provider_ids WHERE entity_type='team' AND provider=%s AND provider_key=%s",
-                        (provider, pkey),
-                    ).fetchone()
-                    if existing_nat:
-                        chosen = existing_nat[0]
-                        used_opta.add(chosen)
-                        conn.execute(
-                            """UPDATE ops.identity_review
-                               SET status='linked', resolved_entity_id=%s, resolved_by=%s, resolved_at=now(), updated_at=now()
-                               WHERE id=%s""",
-                            (chosen, resolved_by, rid),
-                        )
-                        stats["linked"] += 1
-                        stats["decisions"].append({"id": rid, "name": pname, "action": "linked", "entity_id": chosen})
-                    else:
-                        # Create national team explicitly with is_national=true so apply_resolved_reviews never spawns an unmarked club
-                        new_nat_id = conn.execute(
-                            "INSERT INTO core.teams(name, is_national) VALUES (%s, true) RETURNING id", (pname,)
-                        ).fetchone()[0]
-                        conn.execute(
-                            """UPDATE ops.identity_review
-                               SET status='created', resolved_entity_id=%s, resolved_by=%s, resolved_at=now(), updated_at=now()
-                               WHERE id=%s""",
-                            (new_nat_id, resolved_by, rid),
-                        )
-                        stats["created"] += 1
-                        stats["decisions"].append({"id": rid, "name": pname, "action": "created", "entity_id": new_nat_id})
             elif is_womens:
-                valid_w = _pick_candidates(require_women=True)
-                if valid_w:
-                    chosen = valid_w[0]
-                    used_opta.add(chosen)
-                    conn.execute(
-                        """UPDATE ops.identity_review
-                           SET status='linked', resolved_entity_id=%s, resolved_by=%s, resolved_at=now(), updated_at=now()
-                           WHERE id=%s""",
-                        (chosen, resolved_by, rid),
-                    )
-                    stats["linked"] += 1
-                    stats["decisions"].append({"id": rid, "name": pname, "action": "linked", "entity_id": chosen})
-                elif is_pro_or_continental:
-                    conn.execute(
-                        """UPDATE ops.identity_review
-                           SET status='created', resolved_by=%s, resolved_at=now(), updated_at=now()
-                           WHERE id=%s""",
-                        (resolved_by, rid),
-                    )
-                    stats["created"] += 1
-                    stats["decisions"].append({"id": rid, "name": pname, "action": "created", "entity_id": None})
-                else:
-                    conn.execute(
-                        """UPDATE ops.identity_review
-                           SET status='ignored', resolved_by=%s, resolved_at=now(), updated_at=now()
-                           WHERE id=%s""",
-                        (resolved_by, rid),
-                    )
-                    stats["ignored"] += 1
+                valid = _pick_candidates(require_women=True)
             elif is_top10_youth:
-                conn.execute(
-                    """UPDATE ops.identity_review
-                       SET status='created', resolved_by=%s, resolved_at=now(), updated_at=now()
-                       WHERE id=%s""",
-                    (resolved_by, rid),
-                )
-                stats["created"] += 1
-                stats["decisions"].append({"id": rid, "name": pname, "action": "created", "entity_id": None})
+                valid = []
             elif is_pro_or_continental:
                 valid = _pick_candidates()
-                if valid:
-                    chosen = valid[0]
-                    used_opta.add(chosen)
-                    conn.execute(
-                        """UPDATE ops.identity_review
-                           SET status='linked', resolved_entity_id=%s, resolved_by=%s, resolved_at=now(), updated_at=now()
-                           WHERE id=%s""",
-                        (chosen, resolved_by, rid),
-                    )
-                    stats["linked"] += 1
-                    stats["decisions"].append({"id": rid, "name": pname, "action": "linked", "entity_id": chosen})
-                else:
-                    conn.execute(
-                        """UPDATE ops.identity_review
-                           SET status='created', resolved_by=%s, resolved_at=now(), updated_at=now()
-                           WHERE id=%s""",
-                        (resolved_by, rid),
-                    )
-                    stats["created"] += 1
-                    stats["decisions"].append({"id": rid, "name": pname, "action": "created", "entity_id": None})
             elif is_domestic_cup:
-                # P1-6: Domestic-cup-only D1-D3 / PitchAPI clubs link to their unused tier<=3/PitchAPI candidate;
-                # amateur D4+ cup clubs without a tier<=3/PitchAPI candidate are permanently ignored (never auto-created).
-                valid_t3 = _pick_candidates(require_tier3_or_pitch=True)
-                if valid_t3:
-                    chosen = valid_t3[0]
-                    used_opta.add(chosen)
-                    conn.execute(
-                        """UPDATE ops.identity_review
-                           SET status='linked', resolved_entity_id=%s, resolved_by=%s, resolved_at=now(), updated_at=now()
-                           WHERE id=%s""",
-                        (chosen, resolved_by, rid),
-                    )
-                    stats["linked"] += 1
-                    stats["decisions"].append({"id": rid, "name": pname, "action": "linked", "entity_id": chosen})
-                else:
-                    conn.execute(
-                        """UPDATE ops.identity_review
-                           SET status='ignored', resolved_by=%s, resolved_at=now(), updated_at=now()
-                           WHERE id=%s""",
-                        (resolved_by, rid),
-                    )
-                    stats["ignored"] += 1
+                valid = _pick_candidates(require_tier3_or_pitch=True)
             else:
-                conn.execute(
+                valid = []
+
+            chosen = valid[0] if valid else None
+            # A stale NO_MATCH for a national side can already have its own current key.
+            bound_nation = is_nat_comp and not cands and owner is not None
+            if bound_nation:
+                chosen = owner[0]
+            if owner and chosen != owner[0]:
+                continue
+            action = "linked" if chosen is not None else "created" if can_create else "ignored"
+
+            # Lock team and key before the review, in the same order as resolve-item.
+            # A lost key or changed review rolls back only this tentative decision.
+            with conn.transaction():
+                if chosen is not None:
+                    team = conn.execute(
+                        """SELECT name, country_code, coalesce(is_national, false)
+                           FROM core.teams WHERE id=%s AND merged_into IS NULL FOR NO KEY UPDATE""",
+                        (chosen,),
+                    ).fetchone()
+                    if bound_nation:
+                        if not team or not team[2] or team[0] != pname or (country and team[1] and country != team[1]):
+                            continue
+                    elif team != team_meta[chosen]:
+                        continue
+                elif can_create:
+                    chosen = conn.execute(
+                        "INSERT INTO core.teams(name, is_national) VALUES (%s, %s) RETURNING id",
+                        (pname, True if is_nat_comp else None),
+                    ).fetchone()[0]
+
+                if owner:
+                    if not conn.execute(
+                        """SELECT 1 FROM core.provider_ids WHERE entity_type='team' AND provider=%s
+                           AND provider_key=%s AND entity_id=%s AND is_current FOR SHARE""",
+                        (provider, pkey, chosen),
+                    ).fetchone():
+                        continue
+                elif chosen is not None:
+                    _claim_review_key(conn, "team", provider, pkey, chosen)
+
+                if not conn.execute(
                     """UPDATE ops.identity_review
-                       SET status='ignored', resolved_by=%s, resolved_at=now(), updated_at=now()
-                       WHERE id=%s""",
-                    (resolved_by, rid),
-                )
-                stats["ignored"] += 1
-        stats["applied"] = apply_resolved_reviews(conn, provider)
+                       SET status=%s, resolved_entity_id=%s, resolved_by=%s, resolved_at=now(), updated_at=now()
+                       WHERE id=%s AND status='pending' AND xmin::text=%s RETURNING id""",
+                    (action, chosen, resolved_by, rid, version),
+                ).fetchone():
+                    raise psycopg.Rollback()
+
+                stats[action] += 1
+                if chosen is not None:
+                    used_opta.add(chosen)
+                    stats["applied"] += int(owner is None)
+                    stats["decisions"].append({"id": rid, "name": pname, "action": action, "entity_id": chosen})
+        stats["applied"] += apply_resolved_reviews(conn, provider)
     return stats
 
 
 def apply_resolved_reviews(conn, provider: str = "opta") -> int:
     """Apply manually resolved ops.identity_review rows into core.provider_ids / core.*."""
+    from .identity_cli import _resolve_active_root
+
     rows = conn.execute(
-        """SELECT id, entity_type::text, provider_key, provider_name, status, resolved_entity_id
+        """SELECT id, entity_type::text, provider_key, provider_name, status, resolved_entity_id, xmin::text
            FROM ops.identity_review
            WHERE provider = %s AND status IN ('linked', 'created')
            ORDER BY id""",
@@ -728,92 +677,63 @@ def apply_resolved_reviews(conn, provider: str = "opta") -> int:
         provider == "pitchapi"
         and conn.execute("SELECT to_regclass('core.player_native_aliases') IS NOT NULL").fetchone()[0]
     )
-    for rid, etype, pkey, pname, status, target_id in rows:
+    for rid, etype, pkey, pname, status, target_id, version in rows:
         existing = conn.execute(
             "SELECT entity_id FROM core.provider_ids WHERE entity_type=%s AND provider=%s AND provider_key=%s",
             (etype, provider, pkey),
         ).fetchone()
         if existing:
             continue
-        was_existing_target = target_id is not None
         with conn.transaction():
-            if status == "created" and target_id is None:
-                if etype == "team":
-                    target_id = conn.execute(
-                        "INSERT INTO core.teams(name) VALUES (%s) RETURNING id", (pname,)
-                    ).fetchone()[0]
-                    conn.execute("UPDATE ops.identity_review SET resolved_entity_id=%s, updated_at=now() WHERE id=%s", (target_id, rid))
-                elif etype == "player":
-                    target_id = conn.execute(
-                        "INSERT INTO core.players(name) VALUES (%s) RETURNING id", (pname,)
-                    ).fetchone()[0]
-                    conn.execute("UPDATE ops.identity_review SET resolved_entity_id=%s, updated_at=now() WHERE id=%s", (target_id, rid))
-            if target_id is not None:
-                # Astra R6 lock_alias #1: Resolve merged_into to the active root BEFORE touching
-                # core.player_native_aliases or core.provider_ids so already-merged losers NEVER receive
-                # fabricated p_v* aliases or orphaned current keys!
-                active_id = target_id
-                target_is_active = True
-                if etype in ("player", "team"):
-                    tbl_ent = "players" if etype == "player" else "teams"
-                    seen_chain: set[int] = set()
-                    cur_eid = target_id
-                    while cur_eid not in seen_chain:
-                        seen_chain.add(cur_eid)
-                        m_row = conn.execute(
-                            sql.SQL("SELECT merged_into FROM core.{t} WHERE id = %s FOR SHARE").format(
-                                t=sql.Identifier(tbl_ent)
-                            ),
-                            (cur_eid,),
-                        ).fetchone()
-                        if not m_row:
-                            active_id = None
-                            target_is_active = False
-                            break
-                        if m_row[0] is None:
-                            active_id = cur_eid
-                            break
-                        target_is_active = False
-                        cur_eid = m_row[0]
-                if active_id is None:
+            if target_id is None:
+                if status != "created" or etype not in ("team", "player"):
                     continue
-                has_cur_key = bool(
-                    conn.execute(
-                        """SELECT 1 FROM core.provider_ids
-                           WHERE entity_type = %s AND provider = %s AND entity_id = %s AND is_current""",
-                        (etype, provider, active_id),
-                    ).fetchone()
-                )
-                # PN-56l / Astra R3 P1-5 / Astra R6 lock_alias #1: Preserve previously issued native p_v* handle
-                # ONLY for an active (merged_into IS NULL) pre-existing player root that has no current PitchAPI key yet!
-                if (
-                    was_existing_target
-                    and target_is_active
-                    and active_id == target_id
-                    and not has_cur_key
-                    and provider == "pitchapi"
-                    and etype == "player"
-                    and has_native_aliases
-                ):
-                    conn.execute(
-                        """INSERT INTO core.player_native_aliases(player_id)
-                           VALUES (%s)
-                           ON CONFLICT DO NOTHING""",
-                        (active_id,),
-                    )
+                table = "teams" if etype == "team" else "players"
+                active_id = conn.execute(
+                    sql.SQL("INSERT INTO core.{} (name) VALUES (%s) RETURNING id").format(sql.Identifier(table)),
+                    (pname,),
+                ).fetchone()[0]
+            elif etype in ("team", "player"):
+                try:
+                    active_id, _, _ = _resolve_active_root(conn, etype, target_id, lock=True)
+                except ValueError:  # Missing entity or a merge cycle.
+                    continue
+            else:
+                active_id = target_id
+
+            has_cur_key = conn.execute(
+                """SELECT 1 FROM core.provider_ids
+                   WHERE entity_type = %s AND provider = %s AND entity_id = %s AND is_current""",
+                (etype, provider, active_id),
+            ).fetchone()
+            # Preserve a previously issued native handle only on the original active player.
+            if has_native_aliases and etype == "player" and active_id == target_id and not has_cur_key:
                 conn.execute(
-                    """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
-                       VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
-                    (etype, provider, pkey, active_id, not has_cur_key),
+                    "INSERT INTO core.player_native_aliases(player_id) VALUES (%s) ON CONFLICT DO NOTHING",
+                    (active_id,),
                 )
-                if provider == "pitchapi" and etype == "competition":
-                    conn.execute(
-                        """INSERT INTO ops.resource_versions(resource_kind, resource_id)
-                           VALUES ('home', 1)
-                           ON CONFLICT (resource_kind, resource_id) DO UPDATE
-                           SET version = ops.resource_versions.version + 1, updated_at = now()"""
-                    )
-                applied += 1
+            _claim_review_key(conn, etype, provider, pkey, active_id, current=not has_cur_key)
+            if target_id is not None:
+                unchanged = conn.execute(
+                    "SELECT 1 FROM ops.identity_review WHERE id=%s AND xmin::text=%s FOR UPDATE",
+                    (rid, version),
+                ).fetchone()
+            else:
+                unchanged = conn.execute(
+                    """UPDATE ops.identity_review SET resolved_entity_id=%s, updated_at=now()
+                       WHERE id=%s AND xmin::text=%s RETURNING id""",
+                    (active_id, rid, version),
+                ).fetchone()
+            if not unchanged:
+                raise psycopg.Rollback()
+            if provider == "pitchapi" and etype == "competition":
+                conn.execute(
+                    """INSERT INTO ops.resource_versions(resource_kind, resource_id)
+                       VALUES ('home', 1)
+                       ON CONFLICT (resource_kind, resource_id) DO UPDATE
+                       SET version = ops.resource_versions.version + 1, updated_at = now()"""
+                )
+            applied += 1
     return applied
 
 

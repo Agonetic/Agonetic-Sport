@@ -4966,6 +4966,44 @@ def _find_shirt_conflict_pairs(conn, cand_pairs: set[tuple[int, int]]) -> set[tu
     return conflicts
 
 
+# The scorer of an own goal and the goalkeeper play against the credited side.
+# Keep the actor's side for the season/club test without changing the score.
+_SPLIT_APPEARANCES = sql.SQL("""
+    SELECT DISTINCT f.season_id, f.match_id,
+           CASE WHEN NOT f.opposite THEN f.team_id
+                WHEN f.team_id=m.home_team_id THEN m.away_team_id
+                WHEN f.team_id=m.away_team_id THEN m.home_team_id END,
+           m.competition_season_id
+    FROM ({facts}) f JOIN core.matches m ON m.id=f.match_id AND m.season_id=f.season_id
+    LEFT JOIN ops.family_provenance own ON own.match_id=m.id AND own.family::text=f.family
+    WHERE f.family IS NULL OR own.provider='opta'
+       OR (own.provider IS NULL AND m.source='opta' AND NOT EXISTS (
+            SELECT 1 FROM core.provider_ids p WHERE p.entity_type='match'
+              AND p.entity_id=m.id AND p.provider='pitchapi' AND p.is_current))
+""").format(facts=sql.SQL(" UNION ALL ").join(
+    sql.SQL("""SELECT season_id, match_id, team_id, {opposite} AS opposite, {family}::text AS family
+               FROM core.{table} WHERE season_id=ANY(%(years)s) AND {column}=%(player)s""").format(
+        table=sql.Identifier(table), column=sql.Identifier(column), family=sql.Literal(family),
+        opposite=sql.SQL("is_own_goal IS TRUE") if table == "match_events" else sql.Literal(column == "keeper_id"),
+    )
+    for table, column, family in (
+        ("opta_lineup_details", "player_id", None),
+        ("opta_player_match_extra", "player_id", None),
+        ("opta_player_xmetrics", "player_id", None),
+        ("opta_shot_aggregates", "player_id", None),
+        ("match_actions", "player_id", None),
+        ("lineup_players", "player_id", "lineups"),
+        ("player_match_stats", "player_id", "player_stats"),
+        ("player_match_advanced", "player_id", "advanced_players"),
+        ("player_match_half_stats", "player_id", "player_halves"),
+        ("player_heatmaps", "player_id", "heatmaps"),
+        ("match_events", "player_id", "events"),
+        ("shots", "player_id", "shots"),
+        ("shots", "keeper_id", "shots"),
+    )
+))
+
+
 _PLAYER_CLEANUP = "_player_agg_pending"
 
 
@@ -5279,12 +5317,13 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
            HAVING count(*) FILTER (WHERE lp1.shirt_number = lp2.shirt_number) >= 2"""
     ).fetchall()
 
-    uh_colisted = _find_opta_colisted_pairs(conn, {(r[0], r[4]) for r in uh_raw_rows})
+    uh_pairs = {(r[0], r[4]) for r in uh_raw_rows}
+    uh_vetoed = _find_opta_colisted_pairs(conn, uh_pairs) | _find_shirt_conflict_pairs(conn, uh_pairs)
     for (
         d_pid, d_name, d_dob, k_d, c_pid, c_name, c_dob, k_h,
         same_sh, conflict_sh, slot_chk, slot_mat, shared_t_arr, shared_st_arr,
     ) in uh_raw_rows:
-        if (d_pid, c_pid) in uh_colisted:
+        if (d_pid, c_pid) in uh_vetoed:
             continue
         if d_pid in merge_map or c_pid in claimed_canon:
             continue
@@ -5518,13 +5557,14 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
              )
            GROUP BY 1, 2, 3, 4, 5, 6"""
     ).fetchall()
-    reclaim_colisted = _find_opta_colisted_pairs(conn, {(r[0], r[3]) for r in reclaim_raw_rows})
+    reclaim_pairs = {(r[0], r[3]) for r in reclaim_raw_rows}
+    reclaim_vetoed = _find_opta_colisted_pairs(conn, reclaim_pairs) | _find_shirt_conflict_pairs(conn, reclaim_pairs)
     reclaim_votes: dict[int, Counter] = defaultdict(Counter)
     reclaim_shirt_ok: set[tuple[int, int]] = set()
     reclaim_shirt_conflict: set[tuple[int, int]] = set()
     reclaim_cnt: dict[tuple[int, int], int] = defaultdict(int)
     for dup_pid, dup_name, dup_shirt, canon_pid, canon_name, canon_shirt, cnt in reclaim_raw_rows:
-        if (dup_pid, canon_pid) in reclaim_colisted or (dup_pid, canon_pid) in step24_quarantined:
+        if (dup_pid, canon_pid) in reclaim_vetoed or (dup_pid, canon_pid) in step24_quarantined:
             continue
         if dup_pid in merge_map or canon_pid in claimed_canon:
             continue
@@ -5751,70 +5791,72 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
     hijacker_touched_matches: list[tuple[int, int, int]] = []
     skipped_unhijack_dups: set[int] = set()
     if unhijack_map:
+        from .ownership import _move_match_scoped_player_facts
+
         t_uh = time.monotonic()
+        split_seasons = [sid for sid, in conn.execute("SELECT DISTINCT season_id FROM core.competition_seasons")]
         for d_pid, (c_pid, uh_st) in sorted(unhijack_map.items()):
-            shared_teams = uh_st["shared_teams"]
+            shared_clubs = uh_st["shared_st"]
             exp_kh = uh_st["k_h"]
             exp_kd = uh_st["k_d"]
             with conn.transaction():
                 with conn.cursor() as cur:
                     cur.execute("SET LOCAL lock_timeout = '10s'")
                     cur.execute("SET LOCAL vega.allow_history_delete = 'on'")
-                    # Astra P1 player_match_lock_inversion: discover & lock affected core.matches FOR KEY SHARE FIRST
-                    # (BEFORE locking core.players FOR UPDATE) so lock order matches Store.save_family (matches -> players)!
+                    # Keep the same match -> player lock order as Store.save_family.
                     c_opta_slices = cur.execute(
-                        """SELECT DISTINCT x.season_id, x.match_id, x.team_id, m.competition_season_id,
-                                  NOT EXISTS (
-                                    SELECT 1 FROM core.provider_ids mp
-                                    WHERE mp.entity_type = 'match' AND mp.provider = 'pitchapi' AND mp.entity_id = x.match_id
-                                  ) AS is_pure_opta_match
-                           FROM (
-                             SELECT season_id, match_id, team_id FROM core.opta_lineup_details WHERE player_id = %s
-                             UNION
-                             SELECT season_id, match_id, team_id FROM core.opta_player_match_extra WHERE player_id = %s
-                             UNION
-                             SELECT season_id, match_id, team_id FROM core.opta_player_xmetrics WHERE player_id = %s
-                             UNION
-                             SELECT season_id, match_id, team_id FROM core.opta_shot_aggregates WHERE player_id = %s
-                             UNION
-                             SELECT season_id, match_id, team_id FROM core.match_actions WHERE player_id = %s
-                           ) x
-                           JOIN core.matches m ON m.id = x.match_id AND m.season_id = x.season_id""",
-                        (c_pid, c_pid, c_pid, c_pid, c_pid),
+                        _SPLIT_APPEARANCES, {"years": split_seasons, "player": c_pid},
                     ).fetchall()
                     uh_match_ids = sorted({r[1] for r in c_opta_slices})
                     if uh_match_ids:
-                        cur.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR KEY SHARE", (uh_match_ids,))
+                        cur.execute("SELECT id FROM core.matches WHERE id=ANY(%s) ORDER BY id FOR NO KEY UPDATE", (uh_match_ids,))
 
-                    locked = {
-                        r[0]: r[1:]
-                        for r in cur.execute(
-                            "SELECT id, name, birth_date, country_code, height_cm, merged_into FROM core.players WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
-                            ([d_pid, c_pid],),
-                        ).fetchall()
-                    }
-                    if c_pid not in locked or d_pid not in locked:
+                    pair_ids = sorted((c_pid, d_pid))
+                    locked = {pid: profile for pid, *profile in cur.execute(
+                        """SELECT id, name, birth_date, country_code, height_cm, birth_date_source_url,
+                                  preferred_foot, preferred_foot_source_url
+                           FROM core.players WHERE id = ANY(%s) AND merged_into IS NULL ORDER BY id FOR UPDATE""",
+                        (pair_ids,),
+                    )}
+                    if any(pid not in locked or tuple(locked[pid][:2]) != uh_meta[pid][:2] for pid in pair_ids):
                         skipped_unhijack_dups.add(d_pid)
                         continue
-                    c_name, c_dob, c_country, c_height, c_merged = locked[c_pid]
-                    d_name, d_dob, d_country, d_height, d_merged = locked[d_pid]
-                    if c_merged is not None or d_merged is not None:
-                        skipped_unhijack_dups.add(d_pid)
-                        continue
+                    c_name, c_dob, *c_facts = locked[c_pid]
+                    d_name, d_dob, *d_facts = locked[d_pid]
 
-                    # Astra P1 #7: verify BOTH expected Opta keys STILL belong to C and D under lock!
-                    k_h_row = cur.execute(
-                        "SELECT provider_key FROM core.provider_ids WHERE entity_type='player' AND provider='opta' AND entity_id=%s AND is_current",
-                        (c_pid,),
-                    ).fetchone()
-                    k_d_row = cur.execute(
-                        "SELECT provider_key FROM core.provider_ids WHERE entity_type='player' AND provider='opta' AND entity_id=%s AND is_current",
-                        (d_pid,),
-                    ).fetchone()
-                    if not k_h_row or not k_d_row or k_h_row[0] != exp_kh or k_d_row[0] != exp_kd:
+                    current = {(pid, provider): key for pid, provider, key in cur.execute(
+                        """SELECT entity_id, provider, provider_key FROM core.provider_ids
+                           WHERE entity_type='player' AND entity_id=ANY(%s) AND is_current
+                           ORDER BY entity_id, provider, provider_key FOR UPDATE""", (pair_ids,),
+                    )}
+                    if (current.get((c_pid, "opta")) != exp_kh or current.get((d_pid, "opta")) != exp_kd
+                            or (d_pid, "pitchapi") in current or (c_pid, "pitchapi") not in current):
                         skipped_unhijack_dups.add(d_pid)
                         continue
-                    k_h = k_h_row[0]
+                    k_h = exp_kh
+                    for relation in ("lineup_players", "player_match_stats"):
+                        cur.execute(sql.SQL("""SELECT 1 FROM core.{} WHERE season_id=ANY(%s) AND player_id=ANY(%s)
+                                               ORDER BY season_id, match_id, player_id FOR UPDATE""").format(
+                            sql.Identifier(relation)
+                        ), (split_seasons, pair_ids))
+                    old_details = cur.execute(
+                        """SELECT d.player_id, d.season_id, d.team_id, d.opta_player_key
+                           FROM core.opta_lineup_details d
+                           JOIN core.matches m ON m.season_id=d.season_id AND m.id=d.match_id
+                           WHERE d.season_id=ANY(%s) AND d.player_id=ANY(%s)
+                             AND (m.source='opta' OR EXISTS (
+                               SELECT 1 FROM core.provider_ids p WHERE p.entity_type='match'
+                                 AND p.entity_id=m.id AND p.provider='opta' AND p.is_current))
+                           ORDER BY d.season_id, d.match_id, d.player_id FOR UPDATE OF d""",
+                        (split_seasons, pair_ids),
+                    ).fetchall()
+                    pair = {(d_pid, c_pid)}
+                    if (any((sid, tid) in shared_clubs or (key and key != k_h)
+                            for pid, sid, tid, key in old_details if pid == c_pid)
+                            or _find_opta_colisted_pairs(conn, pair) or _find_shirt_conflict_pairs(conn, pair)
+                            or _find_player_appearance_conflicts(conn, pair)):
+                        skipped_unhijack_dups.add(d_pid)
+                        continue
 
                     # Determine victim C's restored canonical name from PitchAPI entity_names or D's bio
                     c_enames = cur.execute(
@@ -5846,8 +5888,10 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                     # 1. Create clean hijacker row H with C's hijacked Opta bio
                     h_name = c_name if name_was_hijacked else (c_name or f"Opta {k_h}")
                     h_pid = cur.execute(
-                        "INSERT INTO core.players(name, birth_date, country_code, height_cm) VALUES (%s, %s, %s, %s) RETURNING id",
-                        (h_name, c_dob, c_country, c_height),
+                        """INSERT INTO core.players(name, birth_date, country_code, height_cm, birth_date_source_url,
+                                                     preferred_foot, preferred_foot_source_url)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                        (h_name, c_dob, *c_facts),
                     ).fetchone()[0]
                     isolated_hijacker_ids.append(h_pid)
 
@@ -5855,9 +5899,12 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                     cur.execute(
                         """UPDATE core.provider_ids
                            SET entity_id = %s, updated_at = now()
-                           WHERE entity_type = 'player' AND provider = 'opta' AND provider_key = %s AND entity_id = %s""",
+                           WHERE entity_type = 'player' AND provider = 'opta' AND provider_key = %s AND entity_id = %s
+                             AND is_current""",
                         (h_pid, k_h, c_pid),
                     )
+                    if cur.rowcount != 1:
+                        raise RuntimeError("The displaced Opta player changed during repair")
                     from .reep import rebind_reep_link_key
 
                     rebind_reep_link_key(
@@ -5885,112 +5932,19 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                             cur, "player", ext_prov, ext_key, None, is_current=False, reason="unhijack_ext_key_deleted",
                         )
 
-                    # 3. Re-read per-family provenance on uh_match_ids so mixed PitchAPI/Opta matches NEVER move PitchAPI families (Astra P0 mixed_pitch_goals!)
-                    opta_prov_by_mf: set[tuple[int, str]] = set()
-                    if uh_match_ids:
-                        opta_prov_by_mf = {
-                            (r[0], r[1])
-                            for r in cur.execute(
-                                "SELECT match_id, family::text FROM ops.family_provenance WHERE match_id = ANY(%s) AND provider = 'opta'",
-                                (uh_match_ids,),
-                            ).fetchall()
-                        }
-
-                    # Move ALL Opta-native core.opta_* rows (NO season_id >= 2021 filter! Fable P0 #2)
-                    for opta_tbl in ("opta_lineup_details", "opta_player_match_extra", "opta_player_xmetrics", "opta_shot_aggregates"):
-                        cur.execute(
-                            sql.SQL("UPDATE core.{t} SET player_id = %s WHERE player_id = %s").format(
-                                t=sql.Identifier(opta_tbl)
-                            ),
-                            (h_pid, c_pid),
-                        )
-
-                    # 4. Identify pure hijacker slices:
-                    # - core.match_actions is Opta-native -> move all non-victim slices ((sid, mid) not in d_match_set & team not shared)
-                    # - shared PitchAPI/Opta tables -> ONLY move on pure-Opta matches OR when THAT SPECIFIC family's provenance == 'opta'!
-                    d_match_set = {
-                        (r[0], r[1])
-                        for r in cur.execute(
-                            "SELECT DISTINCT season_id, match_id FROM core.lineup_players WHERE player_id = %s",
-                            (d_pid,),
-                        ).fetchall()
-                    }
-                    opta_action_slices: list[tuple[int, int, int | None]] = []
-                    shared_table_slices: list[tuple[int, int, int | None, bool]] = []
-                    uh_local_eds: set[int] = set()
-                    uh_local_mids: set[int] = set()
-                    for sid, mid, tid, ed_id, is_pure_opta in c_opta_slices:
-                        hijacker_touched_matches.append((sid, mid, ed_id))
-                        if sid >= 2025:
-                            if ed_id:
-                                uh_local_eds.add(ed_id)
-                            uh_local_mids.add(mid)
-                        if (sid, mid) not in d_match_set and (tid is None or tid not in shared_teams):
-                            opta_action_slices.append((sid, mid, tid))
-                            shared_table_slices.append((sid, mid, tid, bool(is_pure_opta)))
-
-                    for sid, mid, tid in opta_action_slices:
-                        if tid is not None:
-                            cur.execute(
-                                "UPDATE core.match_actions SET player_id = %s WHERE season_id = %s AND match_id = %s AND team_id = %s AND player_id = %s",
-                                (h_pid, sid, mid, tid, c_pid),
-                            )
-                        else:
-                            cur.execute(
-                                "UPDATE core.match_actions SET player_id = %s WHERE season_id = %s AND match_id = %s AND player_id = %s",
-                                (h_pid, sid, mid, c_pid),
-                            )
-
-                    for sid, mid, tid, is_pure_opta in shared_table_slices:
-                        for tbl, fam in (
-                            ("lineup_players", "lineups"),
-                            ("player_match_stats", "player_stats"),
-                            ("player_match_advanced", "advanced_players"),
-                            ("player_match_half_stats", "player_halves"),
-                            ("player_physical_match", "player_stats"),
-                            ("player_heatmaps", "heatmaps"),
-                            ("pass_network_nodes", "network"),
-                        ):
-                            if not is_pure_opta and (mid, fam) not in opta_prov_by_mf:
-                                continue
-                            if tid is not None:
-                                cur.execute(
-                                    sql.SQL(
-                                        "UPDATE core.{t} SET player_id = %s WHERE season_id = %s AND match_id = %s AND team_id = %s AND player_id = %s"
-                                    ).format(t=sql.Identifier(tbl)),
-                                    (h_pid, sid, mid, tid, c_pid),
-                                )
-                            else:
-                                cur.execute(
-                                    sql.SQL(
-                                        "UPDATE core.{t} SET player_id = %s WHERE season_id = %s AND match_id = %s AND player_id = %s"
-                                    ).format(t=sql.Identifier(tbl)),
-                                    (h_pid, sid, mid, c_pid),
-                                )
-                        for tbl, col, fam in (
-                            ("pass_network_edges", "from_player_id", "network"),
-                            ("pass_network_edges", "to_player_id", "network"),
-                            ("match_events", "player_id", "events"),
-                            ("match_events", "related_player_id", "events"),
-                            ("shots", "player_id", "shots"),
-                            ("shots", "keeper_id", "shots"),
-                        ):
-                            if not is_pure_opta and (mid, fam) not in opta_prov_by_mf:
-                                continue
-                            if tid is not None and col in ("from_player_id", "to_player_id", "player_id"):
-                                cur.execute(
-                                    sql.SQL(
-                                        "UPDATE core.{t} SET {c} = %s WHERE season_id = %s AND match_id = %s AND team_id = %s AND {c} = %s"
-                                    ).format(t=sql.Identifier(tbl), c=sql.Identifier(col)),
-                                    (h_pid, sid, mid, tid, c_pid),
-                                )
-                            else:
-                                cur.execute(
-                                    sql.SQL(
-                                        "UPDATE core.{t} SET {c} = %s WHERE season_id = %s AND match_id = %s AND {c} = %s"
-                                    ).format(t=sql.Identifier(tbl), c=sql.Identifier(col)),
-                                    (h_pid, sid, mid, c_pid),
-                                )
+                    # One provider can own lineups while another owns events.
+                    # Use the same family checks as the dedicated ownership repair.
+                    joint = {(sid, mid) for sid, mid in cur.execute(
+                        """SELECT season_id, match_id FROM core.lineup_players
+                           WHERE season_id=ANY(%s) AND player_id=%s""", (split_seasons, d_pid),
+                    )}
+                    joint.update((sid, mid) for sid, mid, tid, _ in c_opta_slices if (sid, tid) in shared_clubs)
+                    separate = [(sid, mid, tid, ed) for sid, mid, tid, ed in c_opta_slices if (sid, mid) not in joint]
+                    games = sorted({(sid, mid) for sid, mid, _, _ in separate})
+                    _move_match_scoped_player_facts(cur, c_pid, h_pid, games, [], opta_key=k_h)
+                    hijacker_touched_matches.extend((sid, mid, ed) for sid, mid, _, ed in separate)
+                    uh_local_eds = {ed for sid, _, _, ed in separate if ed and sid >= 2025}
+                    uh_local_mids = {mid for _, mid, _, _ in separate}
 
                     # 5. Clean hijacker entity_names off C (moving incompatible aliases onto H) and restore C's canonical bio!
                     for en, esrc in c_enames:
@@ -6005,18 +5959,16 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                                 "DELETE FROM core.entity_names WHERE entity_type='player' AND entity_id=%s AND name=%s",
                                 (c_pid, en),
                             )
-                    restored_dob = d_dob if d_dob is not None else None
-                    restored_country = d_country if d_country is not None else None
-                    restored_height = d_height if d_height is not None else None
                     cur.execute(
                         """UPDATE core.players
-                           SET name = %s, birth_date = %s, country_code = %s, height_cm = %s, updated_at = now()
-                           WHERE id = %s""",
-                        (restored_name, restored_dob, restored_country, restored_height, c_pid),
+                           SET name=%s, birth_date=%s, country_code=%s, height_cm=%s, birth_date_source_url=%s,
+                               preferred_foot=%s, preferred_foot_source_url=%s, updated_at=now()
+                           WHERE id=%s""",
+                        (restored_name, d_dob, *d_facts, c_pid),
                     )
                     _bump_player_invalidation(
                         cur, uh_local_eds, uh_local_mids, {c_pid, h_pid},
-                        {(player, tid, ed_id) for _, _, tid, ed_id, _ in c_opta_slices
+                        {(player, tid, ed_id) for _, _, tid, ed_id in separate
                          if tid and ed_id in uh_local_eds for player in (c_pid, h_pid)},
                     )
                     summary["unhijack_repaired"] += 1

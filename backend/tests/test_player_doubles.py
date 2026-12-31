@@ -428,5 +428,169 @@ class Undo(Base):
         self.assertEqual(self.one("SELECT player_id FROM core.opta_lineup_details"), dated)
 
 
+class Split(Base):
+    def repair(self, dry_run=False):
+        from vega.panna.reconcile import repair_duplicate_players
+
+        with self.roles() as calc:
+            return repair_duplicate_players(self.db, calc_conn=calc, dry_run=dry_run)
+
+    def displaced(self):
+        return self.one("SELECT entity_id FROM core.provider_ids WHERE provider='opta' AND provider_key='displaced'")
+
+    def mislinked(self):
+        self.key("player", "opta", self.stays, "displaced")
+        self.x("""UPDATE core.players SET name='Luc Benoit', birth_date='1989-12-01',
+                  birth_date_source_url='https://example.org/luc', preferred_foot='left',
+                  preferred_foot_source_url='https://example.org/luc' WHERE id=%s""", self.stays)
+        self.x("""UPDATE core.players SET name='Ilan Daf', birth_date='1998-06-02',
+                  birth_date_source_url='https://example.org/ilan' WHERE id=%s""", self.gone)
+        self.x("""INSERT INTO core.entity_names(entity_type,entity_id,name,normalized,kind,source)
+                  VALUES ('player', %s, 'Ilan Daf', 'ilan daf', 'source_spelling', 'pitchapi')""", self.stays)
+        self.plays(self.told, self.gone, 20)
+        self.plays(self.tie, self.stays, 20)
+        third = self.match(self.league_, self.home, self.away, TODAY - timedelta(days=14), (1, 0), "both")
+        for player in (self.gone, self.stays):
+            self.plays(third, player, 20)
+
+    def test_an_unrelated_appearance_cannot_hide_a_positive_shirt_conflict(self):
+        self.key("player", "opta", self.stays, "displaced")
+        self.plays(self.tie, self.stays, 20)
+        old = self.league("Previous", 2025)
+        conflict = self.match(old, self.home, self.away, date(2025, 3, 5), (1, 0), "both")
+        self.plays(conflict, self.stays, 7)
+        self.plays(conflict, self.gone, 9)
+        self.assertEqual(self.repair(dry_run=True)["pairs_found"], 0)
+        extra = self.match(old, self.home, self.away, date(2025, 3, 12), (1, 0), "opta")
+        self.x("""INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id)
+                  VALUES (2025, %s, %s, %s)""", extra, self.home, self.stays)
+        planned = self.repair(dry_run=True)
+        finished = self.repair()
+        self.assertEqual((planned["pairs_found"], finished["merged"], self.merged()), (0, 0, {}))
+
+    def test_season_club_and_beneficiary_cannot_separate_a_players_attempts(self):
+        from vega.panna.reconcile import _SPLIT_APPEARANCES
+
+        self.mislinked()
+        old = self.league("Previous", 2025)
+        earlier = self.match(old, self.home, self.away, date(2025, 3, 5), (1, 1), "opta")
+        other = self.match(self.league_, self.home, self.away, TODAY - timedelta(days=11), (1, 1), "opta")
+        for season, game, team, opponent in ((2025, earlier, self.home, self.away), (2026, other, self.away, self.home)):
+            self.plays(game, self.stays, 6, club=team, minutes=76)
+            self.x("""INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, minutes_played)
+                      VALUES (%s, %s, %s, %s, 76)""", season, game, team, self.stays)
+            self.x("""INSERT INTO core.match_actions(season_id, match_id, team_id, player_id, ordinal)
+                      VALUES (%s, %s, %s, %s, 1)""", season, game, team, self.stays)
+            for seq, credited in enumerate((team, opponent), 1):
+                self.x("""INSERT INTO core.match_events(season_id, match_id, seq, team_id, player_id, event_type, is_own_goal)
+                          VALUES (%s, %s, %s, %s, %s, 'goal', %s)""", season, game, seq, credited, self.stays, seq == 2)
+        plan = self.db.execute(clubs.psycopg.sql.SQL("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ") + _SPLIT_APPEARANCES,
+                               {"years": [2025], "player": self.stays}).fetchone()[0][0]["Plan"]
+        self.assertEqual(plan["Temp Written Blocks"], 0)
+        nodes = [plan]
+        while nodes:
+            node = nodes.pop()
+            nodes.extend(node.get("Plans", []))
+            table = node.get("Relation Name", "")
+            if node["Actual Loops"] and table.endswith(("_s2021", "_s2025", "_s2026", "_archive")):
+                self.assertTrue(table.endswith("_s2025"), table)
+                self.assertLessEqual(node["Actual Rows"], 2)
+        self.assertEqual(self.repair()["unhijack_repaired"], 1)
+        owner = self.displaced()
+        self.assertNotEqual(owner, self.stays)
+        self.assertEqual(self.repair()["unhijack_repaired"], 0)
+        for table in ("lineup_players", "player_match_stats", "opta_lineup_details", "match_actions"):
+            with self.subTest(table=table):
+                self.assertEqual(self.x(f"SELECT player_id FROM core.{table} WHERE match_id=ANY(%s)",
+                                        [earlier, other]).fetchall(), [(owner,), (owner,)])
+        self.assertEqual(self.x("SELECT team_id, player_id FROM core.match_events ORDER BY season_id, seq").fetchall(),
+                         [(team, owner) for team in (self.home, self.away, self.away, self.home)])
+
+    def test_score_and_shot_only_files_still_follow_their_own_provider(self):
+        self.mislinked()
+        solo = self.match(self.league_, self.home, self.away, TODAY - timedelta(days=11), (0, 1), "opta")
+        mixed = self.match(self.league_, self.home, self.away, TODAY - timedelta(days=10), (0, 1), "both")
+        for game in (solo, mixed):
+            self.x("""INSERT INTO core.match_events(season_id, match_id, seq, team_id, player_id, event_type)
+                      VALUES (2026, %s, 1, %s, %s, 'goal')""", game, self.away, self.stays)
+            self.x("""INSERT INTO core.shots(season_id, match_id, shot_no, team_id, player_id)
+                      VALUES (2026, %s, 1, %s, %s)""", game, self.away, self.stays)
+            self.x("""INSERT INTO ops.family_provenance(match_id, family, provider)
+                      VALUES (%s, 'events', %s), (%s, 'shots', 'opta')""", game, "opta" if game == solo else "pitchapi", game)
+        self.assertEqual(self.repair()["unhijack_repaired"], 1)
+        owner = self.displaced()
+        self.assertEqual(self.x("SELECT player_id FROM core.match_events ORDER BY match_id").fetchall(), [(owner,), (self.stays,)])
+        self.assertEqual(self.x("SELECT player_id FROM core.shots ORDER BY match_id").fetchall(), [(owner,), (owner,)])
+        self.assertEqual(self.one("SELECT count(*) FROM ops.resource_versions WHERE resource_kind='match' AND resource_id=ANY(%s)",
+                                  [solo, mixed]), 2)
+
+    def test_birth_date_and_foot_follow_the_same_person_as_their_sources(self):
+        self.mislinked()
+        self.key("player", "transfermarkt", self.stays, "129")
+        self.assertEqual(self.repair()["unhijack_repaired"], 1)
+        profile = "SELECT birth_date, birth_date_source_url, preferred_foot, preferred_foot_source_url FROM core.players WHERE id=%s"
+        self.assertEqual(self.x(profile, self.stays).fetchone(), (date(1998, 6, 2), "https://example.org/ilan", None, None))
+        self.assertEqual(self.x(profile, self.displaced()).fetchone(),
+                         (date(1989, 12, 1), "https://example.org/luc", "left", "https://example.org/luc"))
+
+    def _repair_during(self, before_insert, change):
+        attempts = []
+
+        class Cursor(clubs.psycopg.Cursor):
+            def execute(cur, query, *args, **kwargs):
+                stmt = str(query)
+                target = ("INSERT INTO core.players(" in stmt if before_insert else
+                          "FROM core.players WHERE id = ANY(%s)" in stmt and "FOR UPDATE" in stmt)
+                if not attempts and target:
+                    attempts.append(True)
+                    with clubs.psycopg.connect(clubs.DSN, autocommit=True) as concurrent:
+                        concurrent.execute("SET lock_timeout='125ms'")
+                        try:
+                            change(concurrent)
+                        except clubs.psycopg.errors.LockNotAvailable:
+                            pass
+                return super().execute(query, *args, **kwargs)
+        self.db.cursor_factory = Cursor
+        result = self.repair()
+        self.assertTrue(attempts)
+        return result
+
+    def test_split_rechecks_late_positive_shirt_conflict(self):
+        self.mislinked()
+        result = self._repair_during(False, lambda other: other.execute(
+            "UPDATE core.lineup_players SET shirt_number=41 WHERE match_id=%s AND player_id=%s", (self.tie, self.stays)))
+        self.assertEqual((result["unhijack_repaired"], self.displaced(), self.merged()), (0, self.stays, {}))
+
+    def test_displaced_key_is_held_until_its_appearances_are_moved(self):
+        self.mislinked()
+        fourth = self.player("Another", "pitchapi")
+        result = self._repair_during(True, lambda other: other.execute(
+            "UPDATE core.provider_ids SET entity_id=%s WHERE provider='opta' AND provider_key='displaced'", (fourth,)))
+        self.assertEqual(result["unhijack_repaired"], 1)
+        self.assertNotIn(self.displaced(), (fourth, self.stays))
+
+    def test_a_late_second_match_key_protects_unconfirmed_events(self):
+        self.mislinked()
+        game = self.match(self.league_, self.home, self.away, TODAY - timedelta(days=11), (0, 1), "opta")
+        self.x("""INSERT INTO core.match_events(season_id, match_id, seq, team_id, player_id, event_type)
+                  VALUES (2026, %s, 1, %s, %s, 'goal')""", game, self.away, self.stays)
+        result = self._repair_during(True, lambda other: other.execute(
+            """INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+               VALUES ('match','pitchapi','second_match_key',%s)""", (game,)))
+        self.assertEqual(result["unhijack_repaired"], 1)
+        self.assertEqual(self.one("SELECT player_id FROM core.match_events WHERE match_id=%s", game), self.stays)
+
+    def test_split_rechecks_late_joint_opta_sheet(self):
+        self.mislinked()
+
+        def joint(other):
+            for player in (self.gone, self.stays):
+                other.execute("""INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id)
+                                 VALUES (2026, %s, %s, %s)""", (self.tie, self.home, player))
+
+        result = self._repair_during(False, joint)
+        self.assertEqual((result["unhijack_repaired"], self.displaced(), self.merged()), (0, self.stays, {}))
+
+
 if __name__ == "__main__":
     unittest.main()

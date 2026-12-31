@@ -90,3 +90,53 @@ test("The home filter names a single domestic league in the selected language", 
   await button.waitFor({ timeout: 15000 });
   assert.equal((await button.innerText()).trim(), "Botola Pro · Morocco");
 });
+
+// The same menu also lists domestic cups without a country in the archive.
+test("Archived domestic cups and international competitions in the home picker", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    locale: "fr",
+    viewport: { width: 390, height: 844 },
+  });
+  await page
+    .context()
+    .addCookies([{ name: "vega.lang", value: "fr", url: origin.href }]);
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "orion.preferences.v1",
+      JSON.stringify({
+        focus: "all",
+        favoriteLeagueIds: ["l_v0000268"],
+        onboardingComplete: true,
+      }),
+    );
+    localStorage.setItem(
+      "vega.consent.v1",
+      JSON.stringify({ measurement: false, at: new Date().toISOString() }),
+    );
+  });
+  await page.goto(origin.href, { waitUntil: "domcontentloaded" });
+  await page
+    .locator('.home-settings-segment[data-key="competitions"]:visible')
+    .filter({ hasText: "Botola" })
+    .first()
+    .click();
+  // Off-screen tiles are skipped by content-visibility until they enter view.
+  for (const [id, label] of [
+    ["l_v0000180", "France"],
+    ["l_v0000305", "Angleterre"],
+    ["l_v0000326", "Espagne"],
+    ["l_v0000311", "Maroc"],
+    ["l_v0000313", "Nouvelle-Zélande"],
+    ["l_v0000306", "International"],
+  ]) {
+    await t.test(id, async () => {
+      const tile = page
+        .locator(`.home-settings-tile[data-league="${id}"]`)
+        .first();
+      await tile.scrollIntoViewIfNeeded();
+      assert.equal(await tile.locator("small").textContent(), label);
+    });
+  }
+});

@@ -48,12 +48,26 @@ def bindings(conn, clocks, *, lock=False):
     return found
 
 
-def clock_period(c, shot, links, sides, *, club=None, actor=None, previous=None):
-    """The same unique action, outside a shoot-out. Do not copy its actor, second or position."""
+def agrees(c, shot, *, previous=None):
+    """Verify the action clock and location independently of any name or identity review."""
     if (c is None or c.code not in (1, 2, 3, 4) or c.kind not in (13, 14, 15, 16)
             or c.minute is None or shot.minute != c.minute or c.second is None or not 0 <= c.second < 60
             or shot.second not in (None, c.second) or shot.outcome != shot_outcome(False, c.kind)
-            or shot.goal != (c.kind == 16)):
+            or shot.goal != (c.kind == 16) or c.minute < (0, 45, 90, 105)[c.code - 1]
+            or (c.code == 1 and c.minute >= 90)):
+        return False
+    # A missing second can keep a prior decision but cannot establish a new one.
+    if shot.second is None and previous != PERIODS[c.code]:
+        return False
+    mx, my, _, _ = normalize_opta_shot_coords(c.x, c.y, None, None)
+    if None in (mx, my, shot.x, shot.y):
+        return c.kind == 16 and (c.x, c.y) == (0, 0) and (shot.x, shot.y) == (None, None)
+    return abs(mx - shot.x) <= 0.00011 and abs(my - shot.y) <= 0.00011
+
+
+def clock_period(c, shot, links, sides, *, club=None, actor=None, previous=None):
+    """The same unique action, outside a shoot-out. Do not copy its actor, second or position."""
+    if not agrees(c, shot, previous=previous):
         return None
     # A clock never legitimizes a new owner. Equal external keys suffice when neither
     # side has an actor, but a key must still match each existing internal credit.
@@ -74,15 +88,5 @@ def clock_period(c, shot, links, sides, *, club=None, actor=None, previous=None)
         return None
     people = {pid for pid in (c.player, shot.player) if pid is not None}
     if len(people) > 1 or (people and person_key and links.get(("player", person_key)) not in people):
-        return None
-    # A missing second on an old row can only keep a previous result, unless an
-    # independently verified file has supplied the actual tick to this comparison.
-    if shot.second is None and previous != target:
-        return None
-    mx, my, _, _ = normalize_opta_shot_coords(c.x, c.y, None, None)
-    if None in (mx, my, shot.x, shot.y):
-        if not (c.kind == 16 and (c.x, c.y) == (0, 0) and (shot.x, shot.y) == (None, None)):
-            return None
-    elif abs(mx - shot.x) > 0.00011 or abs(my - shot.y) > 0.00011:
         return None
     return target

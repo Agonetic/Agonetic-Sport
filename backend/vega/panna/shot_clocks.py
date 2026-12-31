@@ -12,7 +12,7 @@ from .ingest import _bump_matches_tx, _lock_and_verify_current_opta_matches
 from .kick_periods import _digest, _owners
 from .missing_shot_periods import _LOCK, MISSING_SQL
 from .ownership import _scan_opta_shots_for_omids
-from .shot_evidence import PERIODS, reviewed_goal_keys, taker_label
+from .shot_evidence import PERIODS, has_reviewed_goal_period, taker_label
 from .shot_names import _asset, _same_block_marker, _same_position
 
 SHOTS_SQL = """SELECT s.match_id,s.shot_no,s.provider_shot_key,s.team_id,s.player_id,s.minute,s.second,
@@ -48,19 +48,20 @@ def _period(stored, action, attempt, fixture, links):
             or not _same_position(x, sx) or not _same_position(y, sy)
             or ordered not in (None, PERIODS[action.code])):
         return None
-    if not actor:
-        # Only a goal with its own independently reviewed period is admissible without a taker.
-        if (key not in reviewed_goal_keys() or action.actor or player is not None or action.player is not None
-                or result != "goal" or action.kind != 16 or action.team != team):
-            return None
-        phase = PERIODS[action.code]
-        _, reviewed = taker_label((club, actor, name), fixture, key, team, at, tick, phase, result, own, sx, sy,
-                                  action=action[:8])
-        return phase if reviewed else None
-    if any(p is not None and links.get(("player", actor)) != p for p in (player, action.player)):
-        return None
     row = Row("shot", at, tick, team, player, penalty=how == "penalty", goal=result == "goal",
               own=own, outcome=result, x=x, y=y)
+    if not actor:
+        # Only a goal with its own independently reviewed period is admissible without a taker.
+        if (not has_reviewed_goal_period(fixture[0], key) or action.actor or player is not None
+                or action.player is not None or result != "goal" or action.kind != 16 or action.team != team
+                or not proof.agrees(action, row)):
+            return None
+        phase = PERIODS[action.code]
+        confirmed, reviewed = taker_label((club, actor, name), fixture, key, team, at, tick, phase, result, own, sx, sy,
+                                          action=action[:8])
+        return phase if confirmed and reviewed else None
+    if any(p is not None and links.get(("player", actor)) != p for p in (player, action.player)):
+        return None
     return proof.clock_period(action, row, links, fixture[1:3], club=club, actor=actor)
 
 

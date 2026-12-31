@@ -173,7 +173,11 @@ const config = {
   experimental: {
     staleTimes: { dynamic: 240 },
     // Keep small entries from paying for the styles of the match and scouting panels.
-    cssChunking: { type: "graph", requestCost: 24_000, weightDistribution: 1 },
+    cssChunking: {
+      type: "graph",
+      requestCost: 24_000,
+      weightDistribution: 0.1,
+    },
     // Balance entry requests and shared chunks against the site-wide gzip
     // budget. Check both the home page and lazy match and scouting panels.
     turbopackChunking: {

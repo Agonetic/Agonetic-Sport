@@ -117,7 +117,10 @@ function watchTicker(nav, anchor) {
   var observer, timer;
   if (typeof ResizeObserver === "function") {
     observer = new ResizeObserver(function (entries) {
-      if (entries[0].contentRect.width > 0) place();
+      if (entries[0].contentRect.width > 0) {
+        nav.__vegaTickerWidth = entries[0].contentRect.width;
+        place();
+      }
     });
   } else {
     if (ready()) return anchor(nav);
@@ -166,13 +169,32 @@ export function HomeTicker({
       now,
     },
   );
-  // Client renders, and a new anchor: open on it, unless the visitor has moved the strip since it was last set.
+  // The initial HTML may have been positioned on a wider screen. Reuse
+  // its position until the anchor or width changes, unless the visitor moved it.
+  const previousAnchor = useRef(anchor);
   useLayoutEffect(() => {
     const nav = ref.current;
-    if (!nav || !anchor || nav.__vegaTickerPending) return;
-    if (Math.abs(nav.scrollLeft - (nav.__vegaTickerLeft ?? 0)) > 1) return;
-    // The screen can have rotated since the strip first appeared.
-    anchorTicker(nav);
+    let changed = previousAnchor.current !== anchor;
+    previousAnchor.current = anchor;
+    if (!nav || !anchor) return;
+    const position = () => {
+      if (nav.__vegaTickerPending) return;
+      if (Math.abs(nav.scrollLeft - (nav.__vegaTickerLeft ?? 0)) > 1) return;
+      anchorTicker(nav);
+    };
+    if (typeof ResizeObserver === "undefined") {
+      position();
+      return;
+    }
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width;
+      if (!width || (!changed && width === nav.__vegaTickerWidth)) return;
+      changed = false;
+      nav.__vegaTickerWidth = width;
+      position();
+    });
+    observer.observe(nav);
+    return () => observer.disconnect();
   }, [anchor]);
   // A phone browser may fetch lazy images several screens down a horizontal
   // strip. Unblock each distant pair together one card before it is shown.

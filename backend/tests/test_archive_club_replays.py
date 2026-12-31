@@ -81,6 +81,23 @@ class ReviewedSideReplays(historical.Base):
             cups.save(self.db, "open-cups", "copa-del-rey-archive", "2024/2025", historical.copa_body(), historical.NOW)
         self.assertEqual(self.x("SELECT away_team_id FROM core.matches WHERE id=2250").fetchone()[0], 475)
 
+    def test_reviewed_cup_proof_cannot_be_used_on_another_score(self):
+        changed = historical.copa_body()
+        self.assertEqual(changed["matches"][0]["team1"], "UD Barbastro")
+        changed["matches"][0]["score"] = {"ft": [1, 4]}
+        self.as_role("vega_collect")
+        with self.assertRaises(SourceError), self.db.transaction():
+            cups.save(self.db, "open-cups", "copa-del-rey-archive", "2024/2025", changed, historical.NOW)
+
+    def test_reviewed_cup_proof_cannot_be_used_on_another_opponent(self):
+        self.as_role("vega_collect")
+        self.x("""UPDATE core.provider_ids SET entity_id=875 WHERE entity_type='team' AND provider='openfootball'
+                  AND provider_key='name:UD Barbastro'""")
+        with self.assertRaises(SourceError), self.db.transaction():
+            cups.save(self.db, "open-cups", "copa-del-rey-archive", "2024/2025", historical.copa_body(), historical.NOW)
+        self.assertEqual(self.x("SELECT home_team_id,away_team_id,home_score,away_score FROM core.matches WHERE id=2250").fetchone(),
+                         (1759, 740, 0, 4))
+
     def test_cup_replay_keeps_opta_ownership_and_the_finished_result(self):
         self.x("UPDATE core.matches SET source='opta' WHERE id=2276")
         self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)

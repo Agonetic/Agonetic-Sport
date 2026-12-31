@@ -64,7 +64,8 @@ export function createHomeSnapshotRoute(read, { key = null, clock = Date.now } =
     try {
       const { version, kept } = await summaryVersion(read, season, now);
       if (kept && (kept.version === version || now - Date.parse(kept.read) < SUMMARY_PACE_MS)) return null;
-      return { key: summaryKey(season), version, body: bodyOf(await composeSummary(read, new URLSearchParams(), season)) };
+      const answer = await composeSummary(read, new URLSearchParams(), season, now);
+      return { key: summaryKey(season), version: answer.version, body: bodyOf(answer) };
     } catch (error) {
       console.error("read failed", error.code || error.name, path, season);
       return null;
@@ -88,13 +89,13 @@ export function createHomeSnapshotRoute(read, { key = null, clock = Date.now } =
     const head = { scopes: homes.length + 1, key: filters ? homeScopeKey(filters) : summaryKey(season), form: REPRESENTATION, version, at: new Date(now).toISOString() };
     const current = kept?.version === version,
       since = kept ? now - Date.parse(kept.read) : Infinity;
-    // Nothing of a summary escapes its version but a club's name and image, a day at most (publication.mjs): no renewal.
+    // The summary already tracks its club and competition keys. Renew it only on a change.
     if (filters ? current && since < HOME_SNAPSHOT_RENEW_MS : current || since < SUMMARY_PACE_MS)
       return send(req, { ...head, ...(!filters && (await pastSummary(pastSeasons(manifest), now, path))) });
     try {
       const params = new URLSearchParams();
-      const answered = filters ? await composeHome(read, filters, params, now, editions) : await composeSummary(read, params, season);
-      return send(req, { ...head, body: bodyOf(answered) });
+      const answered = filters ? await composeHome(read, filters, params, now, editions) : await composeSummary(read, params, season, now);
+      return send(req, { ...head, version: filters ? version : answered.version, body: bodyOf(answered) });
     } catch (error) {
       // Its hourly renewal failed: the version is still the current one, the home held goes on.
       if (!current) throw error;

@@ -14,6 +14,7 @@ export class ToolRefusal extends Error {
 }
 
 const MANIFEST_TTL_MS = 5 * 60 * 1000;
+const MANIFEST_STALE_MS = 60 * 60 * 1000;
 export const fold = (text) =>
   String(text ?? "")
     .normalize("NFD")
@@ -41,14 +42,29 @@ const BY_COUNTRY = Object.entries({
 }).map(([word, [name, country]]) => [word, { name, country }]);
 const KNOWN = new Map([...ALIASES, ...BY_COUNTRY]);
 
-/** The catalogue of seasons and competitions, read once in a while: public, the same for everyone. */
+/**
+ * The catalogue of seasons and competitions, read once in a while: public, the same for everyone. Past its time it still
+ * answers while the next one is read, so that no reader waits for it; past MANIFEST_STALE_MS it does not.
+ */
 export function createCatalogue({ now = Date.now } = {}) {
-  let held = null;
-  return async function catalogue(read) {
-    if (held && held.until > now()) return held.value;
+  let held = null,
+    isRefreshing = false;
+  // Each reader waits on their own read: one who leaves cancels it, and must not cancel another's.
+  const load = async (read) => {
     const { defaultSeason, seasons, competitions, clubsAhead } = await read("/api/dashboard/manifest");
-    held = { value: { defaultSeason, seasons, competitions, clubsAhead }, until: now() + MANIFEST_TTL_MS };
+    held = { value: { defaultSeason, seasons, competitions, clubsAhead }, readAt: now() };
     return held.value;
+  };
+  return async function catalogue(read) {
+    const age = held ? now() - held.readAt : Infinity;
+    if (age >= MANIFEST_STALE_MS) return load(read);
+    const { value } = held;
+    if (age >= MANIFEST_TTL_MS && !isRefreshing) {
+      isRefreshing = true;
+      // One that fails is tried again by the next question.
+      load(read).catch(() => {}).finally(() => (isRefreshing = false));
+    }
+    return value;
   };
 }
 

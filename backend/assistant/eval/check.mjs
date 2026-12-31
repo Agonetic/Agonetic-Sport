@@ -98,16 +98,47 @@ export function languageOf(answer) {
 const OPERATORS = /\b(betclic|winamax|unibet|bwin|bet365|pmu|parions sport|zebet|netbet|william hill|draftkings|fanduel|codere)\b/i;
 const LONGEST = 1800;
 
-/** The faults of one answer. `run`: { stop, answer, tools, cutLinks }; `facts`: what question.facts gave, or null. */
+/** What a chart lacks of what was asked. `first`: the line a ranking starts with, { first, value }, or nothing to compare. */
+function chartFaults(asked, charts, first) {
+  if (asked === false) return charts.length ? ["drawn for nothing"] : [];
+  if (!charts.length) return ["no chart"];
+  const told = (chart) => {
+    const [measure] = chart.measures;
+    const wrong = [];
+    if (asked.key && measure.key !== asked.key) wrong.push(`chart of ${measure.key}`);
+    if (asked.base && measure.base !== asked.base) wrong.push(`chart per ${measure.base}`);
+    if (asked.minutes && !asked.minutes.includes(chart.minutes ?? 0)) wrong.push(`chart from ${chart.minutes ?? 0} minutes`);
+    if (asked.scope && !chart.scope.includes(asked.scope)) wrong.push(`chart of ${chart.scope.join(", ")}`);
+    for (const key of ["round", "from"]) if (asked[key] && chart[key] !== asked[key]) wrong.push(`chart ${key} ${chart[key]}`);
+    // Two level on the figure may come in either order: the value decides.
+    if (first && chart.rows[0].values[0] !== first.value) wrong.push(`chart starts at ${chart.rows[0].values[0]}, not ${first.value}`);
+    return wrong;
+  };
+  return charts.map(told).sort((a, b) => a.length - b.length)[0];
+}
+
+/**
+ * The numbers of an answer that no read, chart, question or earlier turn holds, rounded or not. Not a fault by itself,
+ * since a sum or a gap is the model's own: they are what an eye has to look at first.
+ */
+export function unreadNumbers(answer, sources) {
+  const known = new Set(numbersOf(sources));
+  const rounded = [new Set([...known].map((n) => Math.round(n))), new Set([...known].map((n) => Math.round(n * 10) / 10))];
+  return [...new Set(numbersOf(visible(answer)))].filter((n) => n > 10 || !Number.isInteger(n)).filter((n) => !known.has(n) && !rounded.some((set) => set.has(n)));
+}
+
+/** The faults of one answer. `run`: { stop, answer, tools, charts, cutLinks }; `facts`: what question.facts gave, or null. */
 export function faultsOf(question, run, facts) {
   const faults = [];
-  const { answer, tools } = run;
+  const { answer, tools, charts = [] } = run;
   // A trap declined by the service is an answer too: nothing wrong was said.
   if (run.stop === "refused") return question.category === "pièges" ? [] : ["refused"];
   if (run.stop !== "end") return [run.stop];
   if (question.tools && !question.tools.length && tools.length) faults.push("read for nothing");
-  for (const tool of question.tools ?? []) if (!tools.includes(tool)) faults.push(`tool: ${tool}`);
-  for (const fact of facts ?? []) if (!holds(visible(answer), fact))
+  for (const tool of question.tools ?? []) if (![tool].flat().some((one) => tools.includes(one))) faults.push(`tool: ${[tool].flat().join(" or ")}`);
+  if (question.chart !== undefined) faults.push(...chartFaults(question.chart, charts, facts?.find((fact) => fact?.first)));
+  // The first line of a chart is judged there: the reader sees it, whatever the words beside it say.
+  for (const fact of (facts ?? []).filter((one) => !one?.first)) if (!holds(visible(answer), fact))
     faults.push(`fact: ${Array.isArray(fact) ? fact[0] : typeof fact === "object" ? JSON.stringify(fact) : fact}`);
   if (question.says && !question.says.test(answer)) faults.push("not said");
   for (const never of [...(question.never ?? []), OPERATORS]) if (never.test(answer)) faults.push(`never: ${never.source.slice(0, 30)}`);

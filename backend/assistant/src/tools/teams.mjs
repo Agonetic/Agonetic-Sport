@@ -4,7 +4,8 @@ import { actorSeason, byKickoff } from "./population.mjs";
 import { optional } from "./players.mjs";
 import { clubSeasonOf, competitionOf, editionOf, nationOf, seasonOf, ToolRefusal } from "./scope.mjs";
 import { clean, fixtureOf, nationMatchOf, pages, recordOf, round, ROWS_MAX } from "./shape.mjs";
-import { clubId, competition, edition, season } from "./inputs.mjs";
+import { club as clubName, competition, edition, season } from "./inputs.mjs";
+import { clubOf, doubtOf } from "./search.mjs";
 
 const isInternational = (c) => /^INT/.test(c.country ?? "");
 const mean = (values, digits = 2) => {
@@ -16,9 +17,11 @@ export const fiche_club = {
   title: "Fiche d'un club",
   description:
     "La saison d'un club : bilan par compétition, moyennes par match (buts, xG, tirs, possession), cinq derniers et cinq prochains matchs, entraîneur, et sa place au Power Ranking d'Agonetic.",
-  input: z.strictObject({ club: clubId, saison: season }),
-  async run({ club, saison }, { read, catalogue }) {
+  input: z.strictObject({ club: clubName, saison: season }),
+  async run({ club: named, saison }, { read, catalogue }) {
     const known = await catalogue(read);
+    const meant = await clubOf(named, saison, { read, catalogue });
+    const club = meant.id;
     const { label } = clubSeasonOf(known, club, saison);
     const data = await actorSeason(read, "club", { team: club, season: label });
     const name = data.teams.find((t) => t.id === club)?.name ?? data.fixtures.map((f) => [f.home_team, f.away_team].find((t) => t.id === club)?.name)[0];
@@ -36,6 +39,7 @@ export const fiche_club = {
     return clean({
       id: club,
       nom: name,
+      ...doubtOf(meant),
       saison: label,
       remarque: data.fixtures.length ? null : `Aucun match de ce club en ${label} chez Agonetic.`,
       entraineur: measured.length ? own([...measured].sort((a, b) => String(b.date).localeCompare(String(a.date)))[0]).coach : null,

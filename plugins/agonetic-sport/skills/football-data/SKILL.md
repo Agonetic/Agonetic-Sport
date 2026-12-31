@@ -9,7 +9,7 @@ The Agonetic Sport server has twelve read-only tools. Their names and their answ
 
 | The question | The tool |
 | --- | --- |
-| Who is this player or club, and what is their identifier? | `rechercher`, one name at a time |
+| Which players or clubs share this name? | `rechercher`, one name at a time |
 | A player's season and last matches | `fiche_joueur` |
 | A club's season | `fiche_club` |
 | A national team | `fiche_selection` |
@@ -24,7 +24,7 @@ The Agonetic Sport server has twelve read-only tools. Their names and their answ
 
 ## Working through a question
 
-1. `fiche_joueur` and `fiche_club` need an identifier. Get it from `rechercher`.
+1. Give the tools the full name of the player or club (`Kylian Mbappé`, `Marseille`). When several share it, the tool lists them: call again with the identifier of the right one, or ask the person which one they mean.
 2. Ask for the one thing the question needs. To compare two players, read each one once.
 3. Give the figures as the tools give them, with the season they belong to. Each answer carries its page on the website (`page`), which is its source.
 

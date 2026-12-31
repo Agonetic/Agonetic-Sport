@@ -121,7 +121,7 @@ test("six reads, then told to answer, and in the end unable to read (L4)", async
 });
 
 test("an input the schema refuses is not read, and comes back as it was received (L5)", async () => {
-  const { requests, events, ran, outcome } = await play([use(call("a", "fiche_joueur", { joueur: "Durand" })), use(call("b", "effacer", { tout: true })), say("ok")], {
+  const { requests, events, ran, outcome } = await play([use(call("a", "fiche_joueur", { joueur: "D" })), use(call("b", "effacer", { tout: true })), say("ok")], {
     run: async () => ({ ok: false, value: { erreur: "Paramètres invalides." } }),
   });
   assert.equal(ran.length, 2, "runTool itself refuses it, with the reason");
@@ -129,7 +129,7 @@ test("an input the schema refuses is not read, and comes back as it was received
   assert.deepEqual(outcome.tools, []);
   const [refused] = requests[1].messages.at(-1).content;
   assert.equal(refused.is_error, true);
-  assert.deepEqual(JSON.parse(refused.content), { erreur: "Paramètres invalides.", INVALID_JSON: '{"joueur":"Durand"}' });
+  assert.deepEqual(JSON.parse(refused.content), { erreur: "Paramètres invalides.", INVALID_JSON: '{"joueur":"D"}' });
 });
 
 test("an input that is not JSON breaks the turn: sent again once, then given up (L5)", async () => {
@@ -301,7 +301,7 @@ test("the subject of a step: a name the reader typed or read, never an identifie
 });
 
 test("the tools' definitions stay small and the eight languages are the site's", () => {
-  assert.ok(JSON.stringify(TOOL_DEFINITIONS).length < 13_000);
+  assert.ok(JSON.stringify(TOOL_DEFINITIONS).length < 14_000);
   assert.deepEqual([...LANGS].sort(), [...SUPPORTED_LANGUAGES].sort());
 });
 

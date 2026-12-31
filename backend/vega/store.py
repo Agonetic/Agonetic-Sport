@@ -2670,6 +2670,43 @@ class Store:
             (*map(list, zip(*renamed)), sid, mid))
         return True
 
+    def _keeps_reviewed_goals(self, sid, mid, batch):
+        """Only a complete, attributed sequence may take over a published league sheet.
+
+        Check the persistent result key even after PitchAPI takes ownership of events.
+        Resolve players by their provider key. A printed name can veto a different
+        scorer on the first transfer, but can never create a player link.
+        """
+        stored = self.conn.execute(
+            """SELECT e.team_id,e.minute,coalesce(e.minute_added,0),e.period::text,
+                      e.score_home,e.score_away,coalesce(e.is_own_goal,false),coalesce(e.is_penalty,false),
+                      e.player_id,e.player_name
+               FROM core.match_events e
+               WHERE e.season_id=%s AND e.match_id=%s AND e.event_type='goal'
+                 AND EXISTS (SELECT 1 FROM core.provider_ids p WHERE p.entity_type='match'
+                             AND p.entity_id=e.match_id AND p.provider='vega' AND p.is_current
+                             AND p.provider_key LIKE 'league-sheet:%%')
+               ORDER BY e.seq""", (sid, mid)).fetchall()
+        if not stored:
+            return True
+        goals = [self._row(r) for r in batch.rows.get("core.match_events", ()) if r["event_type"] == "goal"]
+        if batch.coverage != "ok" or len(goals) != len(stored) or any(r["player_id"] is None for r in goals):
+            return False
+        names = dict(self.conn.execute("SELECT id,name FROM core.players WHERE id=ANY(%s)",
+                                      (sorted({r["player_id"] for r in goals}),)).fetchall())
+        for r, old in zip(goals, stored):
+            facts = (r["team_id"], r.get("minute"), r.get("minute_added") or 0, r.get("period"),
+                     r.get("score_home"), r.get("score_away"), bool(r.get("is_own_goal")), bool(r.get("is_penalty")))
+            name = (names.get(r["player_id"]) or "").strip()
+            if facts != old[:8] or not name:
+                return False
+            if old[8] is not None:
+                if r["player_id"] != old[8]:
+                    return False
+            elif name.casefold() != (old[9] or "").strip().casefold():
+                return False
+        return True
+
     def _partial_after_merge(self, sid, mid, family, batch, last_success):
         """A current key alone cannot withdraw the other feed's observations."""
         if family not in ("lineups", "player_stats", "events", "shots") or "match_redirects" not in self.columns:
@@ -2750,7 +2787,8 @@ class Store:
                 ("pitchapi:match:" + key,),
             )
             match_row = self.conn.execute(
-                "SELECT season_id,competition_season_id,home_team_id,away_team_id,status::text FROM core.matches WHERE id=%s FOR UPDATE",
+                """SELECT season_id,competition_season_id,home_team_id,away_team_id,status::text,source::text
+                   FROM core.matches WHERE id=%s FOR UPDATE""",
                 (mid,),
             ).fetchone()
             if match_row is None:
@@ -2759,7 +2797,7 @@ class Store:
 
                     ack(self.conn, *lease)
                 return False
-            sid, eid, home, away, status = match_row
+            sid, eid, home, away, status, source = match_row
             # PN-52: Re-verify BOTH Opta family ownership AND current PitchAPI key UNDER the parent match lock
             # (handles concurrent Opta takeover and key demotion even when provider_key was not passed explicitly).
             for frame in self._cache_stack:
@@ -2818,7 +2856,11 @@ class Store:
                 or prior[0] is None
                 or bytes(prior[0]) != fingerprint
                 or (self._has_provenance and batch.coverage == "ok" and prior_prov == "opta")
+                or (family == "events" and prior_prov == "vega")
             )
+            if (changed and family == "events" and source == "vega"
+                    and not self._keeps_reviewed_goals(sid, mid, batch)):
+                raise StoreError("PARTIAL_AFTER_REVIEW")
             if (changed and family == "shots" and prior_prov == "pitchapi" and batch.coverage == "ok"
                     and prior and prior[0] is not None and prior[1] == "ok"
                     and self._only_shot_names(sid, mid, batch, bytes(prior[0]))):

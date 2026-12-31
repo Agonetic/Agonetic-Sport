@@ -1,4 +1,4 @@
-"""Protect the published events and shots when Opta replays a reviewed cup result."""
+"""Protect published evidence when Opta replays a reviewed result."""
 
 from collections import Counter, defaultdict
 from typing import NamedTuple
@@ -29,9 +29,18 @@ class Replays:
         picked = {mid: (sid, key) for sid, mid, key, *_ in keys}
         applied = reviewed_results.applied(conn, [m for m, (_, k) in picked.items() if k in self.book])
         signed = {m for m in picked if own_reviews.get(m)}
-        archives = {m for m, in conn.execute(
-            "SELECT id FROM core.matches WHERE id=ANY(%s) AND archive_key IS NOT NULL", (sorted(picked),))}
-        mids = sorted(applied | signed | archives)
+        # A newly attached Opta key cannot reproduce the printed name, added time
+        # or running score of a league report. Apply this to regular and repair reads.
+        reports = {m for m, in conn.execute(
+            """SELECT m.id FROM core.matches m WHERE m.id=ANY(%s) AND (
+                 m.archive_key IS NOT NULL OR (m.source='vega' AND EXISTS (
+                    SELECT 1 FROM core.provider_ids p WHERE p.entity_type='match' AND p.entity_id=m.id
+                      AND p.provider='vega' AND p.is_current AND p.provider_key LIKE 'league-sheet:%%'
+                 ) AND EXISTS (
+                    SELECT 1 FROM ops.family_provenance f WHERE f.match_id=m.id
+                      AND f.family='events' AND f.provider<>'opta'
+                 )))""", (sorted(picked),))}
+        mids = sorted(applied | signed | reports)
         if not mids:
             return {}
         actors = {mid: self.actors.get(picked[mid][1], ()) for mid in mids}
@@ -56,13 +65,13 @@ class Replays:
                           coalesce(is_own_goal,false),coalesce(is_penalty,false)
                    FROM core.match_events WHERE season_id=%s AND match_id=ANY(%s)
                    ORDER BY match_id,seq""" + (" FOR NO KEY UPDATE" if lock else ""), (sid, ids)):
-                if enriched and mid in archives:
+                if enriched and mid in reports:
                     # The consolidated Opta file cannot reproduce the original
                     # minute or running score. Keep the complete archive list.
                     sheets[mid] = None
                 elif sheets[mid] is not None and (mid not in signed or event[1] != "goal"):
                     sheets[mid].events[tuple(event)] += 1
-        for mid in archives - applied - signed:
+        for mid in reports - applied - signed:
             if sheets[mid] is not None:
                 del sheets[mid]
         return sheets

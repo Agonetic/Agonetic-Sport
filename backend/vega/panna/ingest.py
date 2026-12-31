@@ -1708,7 +1708,7 @@ def _norm_shot_event_id(raw) -> str | None:
 
 
 def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, prefix: str = "") -> int:
-    """Drain pending `_shots_agg_pending` entries by purging ONLY stale `agg.shot_xg` in PK-ordered chunks (PN-80 / OP-03 / P1-4).
+    """Rescore period corrections and purge stale imports in PK-ordered chunks.
 
     Before deleting a match's `agg.shot_xg`, compares stored rows against the latest `agg.xg_models` scoring
     formula: if a match was ALREADY freshly rescored by `xg.refresh` (zero orphan shot_nos AND every valid
@@ -1730,6 +1730,7 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
         return 0
     asset_names: list[str] = []
     sid_mids: set[tuple[int, int]] = set()
+    period_changes: set[tuple[int, int]] = set()
     for aname, ckpt in rows:
         asset_names.append(aname)
         if not ckpt:
@@ -1738,20 +1739,25 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
             data = json.loads(ckpt)
         except ValueError:
             continue
+        periods_only = aname.partition(":")[0] in {"kick_periods", "missing_periods", "halves"}
         for pair in data.get("sid_mids") or ():
             if isinstance(pair, (list, tuple)) and len(pair) == 2:
-                sid_mids.add((int(pair[0]), int(pair[1])))
+                (period_changes if periods_only else sid_mids).add((int(pair[0]), int(pair[1])))
     agg_pks = _load_agg_table_pks(agg_target)
     has_xg_models_tbl = bool(agg_target.execute("SELECT to_regclass('agg.xg_models') IS NOT NULL").fetchone()[0])
     deleted = 0
     all_ok = True
-    for batch in _chunked(sorted(sid_mids), chunk_size):
+    # Broader imports can be partial. Keep their usual invalidation contract
+    # even when an older period journal for the same match is still pending.
+    batches = ((refresh, batch) for refresh, pairs in ((False, sid_mids), (True, period_changes - sid_mids))
+               for batch in _chunked(sorted(pairs), chunk_size))
+    for refresh, batch in batches:
         sids = [s for s, _m in batch]
         mids = [m for _s, m in batch]
 
         skipped_unknown_model = False
 
-        def _do_del(sids_=sids, mids_=mids):
+        def _do_del(sids_=sids, mids_=mids, rescore=refresh):
             nonlocal skipped_unknown_model
             if not sids_:
                 return 0
@@ -1764,7 +1770,7 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
                    FOR UPDATE""",
                 (sids_, mids_),
             ).fetchall()
-            if not locked_any:
+            if not locked_any and not rescore:
                 return 0
             latest_model = _xg_mod._latest(agg_target) if has_xg_models_tbl else None
             if latest_model is None and has_xg_models_tbl:
@@ -1780,6 +1786,15 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
                     "sids": sids_,
                     "mids": mids_,
                 }
+                if rescore:
+                    # A shoot-out is excluded from xG, but all on-pitch shots
+                    # retain their probabilities, even during a delayed retry.
+                    matches = defaultdict(list)
+                    for sid, mid in zip(sids_, mids_):
+                        matches[sid].append(mid)
+                    return sum(agg_target.execute(
+                        _xg_mod.REFRESH_MATCHES, dict(params_m, season=sid, matches=ids)
+                    ).fetchone()[0] for sid, ids in matches.items())
                 stale_rows = agg_target.execute(
                     f"""WITH cand(season_id, match_id) AS (
                           SELECT * FROM unnest(%(sids)s::smallint[], %(mids)s::integer[])

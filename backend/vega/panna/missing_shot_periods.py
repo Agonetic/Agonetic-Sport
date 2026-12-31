@@ -100,9 +100,10 @@ def _read(conn, scope, provider_key, counts, *, lock=False):
 
 
 def _can_refresh_shot_xg(target):
-    """Preflight what the post-commit drain reads, locks and invalidates."""
+    """Preflight what the post-commit drain reads, locks and rescores."""
     return _can_delete_agg(target) and bool(target.execute(
         """SELECT has_table_privilege(current_user, to_regclass('agg.shot_xg'), 'SELECT')
+              AND has_table_privilege(current_user, to_regclass('agg.shot_xg'), 'INSERT')
               AND has_table_privilege(current_user, to_regclass('agg.shot_xg'), 'UPDATE')
               AND has_table_privilege(current_user, to_regclass('agg.shot_xg'), 'DELETE')
               AND has_table_privilege(current_user, to_regclass('core.shots'), 'SELECT')

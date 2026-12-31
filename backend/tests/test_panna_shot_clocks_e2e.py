@@ -373,6 +373,21 @@ class ShotClocks(OptaFilesCase):
         ingest.load_shot_events(self.db, self.source)
         self.assertEqual(self.phases(), ["first_half"])
 
+    def test_text_identifiers_carry_the_same_collision_as_numeric_identifiers(self):
+        from vega.panna import halves
+
+        self.boundary_case()
+        self.x("UPDATE core.shots SET period='first_half'")
+        club = "7u6a9femhquay3jnk6ysgiwx9"
+        path = raw_file(self.dir / "events_Ligue_1.parquet", [
+            (self.owner, 2354407711, 1, 1, 23, 12, club, "h1"),
+            (self.owner, 123, 17, 1, 24, 21, club, "h2")])
+        table = pq.read_table(path)
+        column = table.schema.get_field_index("event_id")
+        pq.write_table(table.set_column(column, "event_id", pa.array(["2354407711", "123"])), path)
+        self.assertEqual(halves.repair_opta_halves(self.db, paths=[path])["matches_read"], 1)
+        self.assertEqual(self.phases(), [None])
+
     def test_a_replayed_actor_may_be_resolved_to_the_same_existing_player_but_no_one_else(self):
         from vega.panna import halves
 

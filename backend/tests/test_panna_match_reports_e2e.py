@@ -282,6 +282,46 @@ class MatchReportsTest(OptaFilesCase):
         self.assertEqual([k for k in provider.asked if k in "123"], ["1"])
         self.assertEqual(self.db.execute("SELECT count(*), count(match_id) FROM ops.provider_games").fetchone(), (3, 3))
 
+    def test_club_evidence_stays_on_requested_teams_when_other_competitions_have_reports(self):
+        x = self.db.execute
+        mid = self.match("om", score=(1, 0))
+        self.sync(events=self.EVENTS)
+        x("""INSERT INTO core.teams(name) SELECT 'other-'||n FROM generate_series(1,400) n""")
+        x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+             SELECT 'team','transfermarkt', (id+50000)::text, id FROM core.teams WHERE starts_with(name,'other-')""")
+        x("""WITH other AS (SELECT id,lead(id) OVER (ORDER BY id) AS second FROM core.teams WHERE starts_with(name,'other-')),
+                  games AS (INSERT INTO core.matches(competition_season_id,season_id,match_date,home_team_id,away_team_id,
+                                                    status,source,home_score,away_score)
+                            SELECT %s,2026,CURRENT_DATE-d,id,second,'finished','opta',0,0
+                            FROM other CROSS JOIN generate_series(1,10) d WHERE second IS NOT NULL
+                            RETURNING id,home_team_id,away_team_id,match_date)
+             INSERT INTO ops.provider_games(game_key,competition_code,season_year,played_on,home_club,away_club,
+                                            home_score,away_score,minutes,shoot_out,match_id)
+             SELECT (id+90000)::text,'TEST',2026,match_date,(home_team_id+50000)::text,(away_team_id+50000)::text,
+                    0,0,90,false,id FROM games""", (self.ed,))
+        for table in ("core.matches", "core.provider_ids", "ops.provider_games"):
+            x("ANALYZE " + table)
+        x("SET ROLE vega_collect")
+        x("SET random_page_cost = 1.1")
+        db = mock.Mock(wraps=self.db)
+        with mock.patch.dict(mr.CODES, {"Ligue_1": ()}):
+            self.assertEqual(mr.enqueue(db, datetime.combine(TODAY, datetime.min.time(), timezone.utc), 2026), 1)
+        self.assertEqual(x("SELECT provider_key FROM ops.transfermarkt_reads WHERE kind='fixtures'").fetchall(),
+                         [(f"{HOME}:2026",)])
+        [(query, args)] = [call.args for call in db.execute.call_args_list if "LEFT JOIN one" in call.args[0]]
+        self.assertEqual(x(f"""WITH actual AS ({query}), expected AS (
+                               SELECT id,match_date,'371'::text,'208'::text FROM core.matches WHERE id={mid})
+                               (TABLE actual EXCEPT ALL TABLE expected) UNION ALL
+                               (TABLE expected EXCEPT ALL TABLE actual)""", args).fetchall(), [])
+        plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, args).fetchone()[0][0]["Plan"]
+        self.assertEqual(plan["Temp Written Blocks"], 0)
+        nodes = [plan]
+        while nodes:
+            node = nodes.pop()
+            nodes.extend(node.get("Plans", []))
+            if node.get("Relation Name") in {"matches", "provider_games"}:
+                self.assertLess(node["Actual Rows"] * node["Actual Loops"], 50, node["Relation Name"])
+
     def test_planner_only_checks_seasons_with_opta_events(self):
         """PN-175: even the same competition can have different providers by year and by family."""
         x = self.db.execute

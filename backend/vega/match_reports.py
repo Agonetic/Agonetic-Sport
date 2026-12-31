@@ -349,18 +349,28 @@ def _at_their_clubs(conn, wanted: dict[int, tuple[set[str], set[int]]]) -> set[s
         "SELECT provider_key FROM ops.transfermarkt_reads WHERE kind = 'fixtures' AND read_at IS NOT NULL AND provider_key = ANY(%s)",
         (sorted(set().union(*(keys for keys, _years in wanted.values()))),)).fetchall()}
     missing = [mid for mid, (keys, _years) in wanted.items() if keys <= read]
+    if not missing:
+        return set()
     out = set()
     for mid, day, first, second in conn.execute(
-        f"""WITH clubs AS ({_CLUBS}), known AS (
-             SELECT team,club FROM clubs
+        f"""WITH requested AS MATERIALIZED (
+             SELECT m.id, m.match_date, m.home_team_id, m.away_team_id FROM core.matches m
+             WHERE m.id = ANY(%s) AND NOT EXISTS (SELECT 1 FROM ops.provider_games g WHERE g.match_id = m.id)),
+           wanted AS (
+             SELECT home_team_id AS team FROM requested UNION SELECT away_team_id FROM requested),
+           clubs AS NOT MATERIALIZED ({_CLUBS}), known AS (
+             SELECT team,club FROM clubs JOIN wanted USING(team)
              UNION
-             SELECT v.team,v.club FROM ops.provider_games g JOIN core.matches m ON m.id=g.match_id {_CROSS_LINKS}
-             CROSS JOIN LATERAL (VALUES (m.home_team_id,g.home_club), (m.away_team_id,g.away_club)) v(team,club)
+             SELECT w.team,CASE WHEN m.home_team_id=w.team THEN g.home_club ELSE g.away_club END
+             FROM wanted w CROSS JOIN LATERAL (
+                 SELECT id,home_team_id,away_team_id FROM core.matches WHERE home_team_id=w.team
+                 UNION ALL
+                 SELECT id,home_team_id,away_team_id FROM core.matches WHERE away_team_id=w.team) m
+             JOIN ops.provider_games g ON g.match_id=m.id {_CROSS_LINKS}
              WHERE h.team IS NULL AND a.team IS NULL AND qh.provider_key IS NULL AND qa.provider_key IS NULL),
            one AS (SELECT team, min(club) AS club FROM known GROUP BY team HAVING count(DISTINCT club) = 1)
-           SELECT m.id, m.match_date, h.club, a.club FROM core.matches m
-           LEFT JOIN one h ON h.team = m.home_team_id LEFT JOIN one a ON a.team = m.away_team_id
-           WHERE m.id = ANY(%s) AND NOT EXISTS (SELECT 1 FROM ops.provider_games g WHERE g.match_id = m.id)""", (missing,)).fetchall():
+           SELECT m.id, m.match_date, h.club, a.club FROM requested m
+           LEFT JOIN one h ON h.team = m.home_team_id LEFT JOIN one a ON a.team = m.away_team_id""", (missing,)).fetchall():
         if club := first or second:
             out.update(f"{club}:{year}" for year in wanted[mid][1])
     return out

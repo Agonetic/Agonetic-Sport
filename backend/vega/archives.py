@@ -872,6 +872,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         goals_changed = known is None or goals_stored.get(known[0], []) != goals_text
         if known is not None:
             problem = _hold(before["row"], values, goals_stored.get(known[0], []), goals_text, before["events"], goals_changed)
+            if not problem and key in archive_austria.protected_keys() and (kind == "changed" or goals_changed):
+                problem = "reviewed_archive_edition"
             if not problem and key in archive_beneficiaries.sheets() and (
                     goals_changed or [home, away] != list(known[3:5])):
                 problem = "reviewed_goals"

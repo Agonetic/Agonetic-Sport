@@ -138,8 +138,9 @@ _NEIGHBOURS = {594367 + i: f"g:cze-1-fotbalova-liga:2003-09-13:{3581+i}" for i i
 _LIMIT = 170  # 162 corrected + German source + Austrian destination + 6 positions
 
 
+@cache
 def protected_keys():
-    return {_ORIGIN, *_book()[0]}
+    return frozenset({_ORIGIN, *_book()[0]})
 
 
 def _require(condition, reason):
@@ -362,6 +363,63 @@ def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
     return sides._repair(conn, _plan, _LIMIT, dry_run=dry_run, at_most=at_most, plan_sha256=plan_sha256, apply=_apply)
 
 
+def _clean_import(conn, rows, present, write):
+    """The ordinary importer can also start from an empty database. It allocates
+    its own IDs, but it may never reinterpret or overwrite a legacy sheet."""
+    from .archive_club_proof import _REGISTRY
+
+    fixtures, clubs = _book()
+    old = [sides._alias("Allemagne", name) for name in clubs]
+    _require(not conn.execute("""
+        SELECT 1 FROM core.provider_ids WHERE entity_type='team' AND provider='vega' AND provider_key=ANY(%s::text[])
+        UNION ALL SELECT 1 FROM ops.identity_baseline_keys
+            WHERE entity_type='team' AND provider='vega' AND provider_key=ANY(%s::text[])
+        UNION ALL SELECT 1 FROM core.matches WHERE season_id=2003 AND id=ANY(%s::int[])
+            AND archive_key=ANY(%s::text[]) LIMIT 1""",
+        (old, old, [_DE_MATCH, *(f.mid for f in fixtures.values() if f.mid)], sorted(rows))).fetchone(),
+        "reviewed Austrian season requires an intact repair")
+
+    def owners(kind, names):
+        keys = sorted(names)
+        links = conn.execute("""
+            SELECT p.provider_key,p.entity_id,k.is_current AND NOT k.withheld AND NOT k.redirected,
+                   CASE WHEN p.entity_type='team' THEN t.name ELSE c.name END
+            FROM core.provider_ids p JOIN ops.identity_live_keys k USING(entity_type,provider,provider_key,entity_id)
+            LEFT JOIN core.teams t ON p.entity_type='team' AND t.id=p.entity_id
+            LEFT JOIN core.competitions c ON p.entity_type='competition' AND c.id=p.entity_id
+            WHERE p.entity_type=%s AND p.provider='vega' AND p.provider_key=ANY(%s::text[])
+            ORDER BY p.provider_key""" + (" FOR SHARE OF p" if write else ""), (kind, keys)).fetchall()
+        found = {k: owner for k, owner, current, name in links if current and name in names[k]}
+        _require(len(set(found.values())) == len(links) and (not present or found.keys() == names.keys()),
+                 "unverified archive owner")
+        registry = conn.execute(_REGISTRY.replace("'team'", f"'{kind}'"), (["vega"] * len(keys), keys))
+        for _, key, owner, current, correction, _, _, blocked, linked in registry:
+            _require(not correction and not blocked and linked is None
+                     and (owner is None or current and owner == found.get(key)), "disputed archive owner")
+        return found
+
+    labels = {sides._alias("Autriche", name): (name, value[2]) for name, value in clubs.items()}
+    for name in ("Wacker Burghausen", "Rot Weiss Ahlen"):
+        labels[sides._alias("Allemagne", name)] = (name,)
+    teams = owners("team", labels)
+    comps = owners("competition", {"archive:" + _EDITION: (_AT["name"],),
+                                    "archive:engsoccerdata/germany2/2": (_DE["name"],)})
+    if present:
+        stored = conn.execute("""
+            SELECT m.archive_key,m.home_team_id,m.away_team_id,cs.competition_id,cs.archive_key,
+                   cs.archive_name,cs.archive_country,m.revision
+            FROM core.matches m JOIN core.competition_seasons cs ON cs.id=m.competition_season_id
+            WHERE m.season_id=2003 AND (m.archive_key=%s OR m.archive_key LIKE 'g:aut-bundesliga:%%')
+            ORDER BY m.id""" + (" FOR UPDATE OF m FOR SHARE OF cs" if write else ""), (_ORIGIN,)).fetchall()
+        _require({r[0] for r in stored} == rows.keys(), "partial archive rebuild")
+        for key, *facts in stored:
+            row = rows[key]
+            comp = "archive:engsoccerdata/germany2/2" if key == _ORIGIN else "archive:" + _EDITION
+            ids = [teams[sides._alias(row["country"], row[side])] for side in ("team1", "team2")]
+            _require(facts == [*ids, comps[comp], row["competitionId"], row["competition"], row["country"], 1],
+                     "different archive owner")
+
+
 def check_replay(conn, label, competitions, matches, write):
     if label != _SEASON:
         return
@@ -370,7 +428,15 @@ def check_replay(conn, label, competitions, matches, write):
           AND (archive_key=%s OR archive_key LIKE 'g:aut-bundesliga:%%') LIMIT 1""", (_ORIGIN,)).fetchone()
     if not present and not any(_appearance(m) for m in matches):
         return
-    _records(matches, False)
-    _require(_DE in competitions and _AT in competitions, "unverified competition")
-    if present:
-        _require(_plan(conn, lock=write)[0]["known"] == 164, "reviewed Austrian season requires an intact repair")
+    rows = _records(matches, False)
+    _require([c for c in competitions if c["id"] in (_GERMAN, _EDITION)] == [_DE, _AT],
+             "unverified competition")
+    _require(list(rows) == sorted(rows, key=lambda k: (-int(rows[k]["date"].replace("-", "")), k)),
+             "unverified fixture order")
+    if present and _plan(conn, lock=write)[0]["known"] == 164:
+        keys = [m["key"] for m in matches]
+        pos = keys.index(_NEW)
+        _require(keys[pos-1:pos+7] == [_EDITION + ":2003-09-13:880", _NEW, *_NEIGHBOURS.values()],
+                 "unverified neighbour order")
+    else:
+        _clean_import(conn, rows, present, write)

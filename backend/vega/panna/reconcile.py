@@ -5699,8 +5699,11 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
 
     def _bump_player_invalidation(cur, dirty_ed_ids: set[int], dirty_m_ids: set[int], dirty_p_ids: set[int], dirty_spells=()):
         # Astra R5 P1-2: Universal lock order — ops.dirty_scopes (store.dirty_scope_order in each edition) BEFORE ops.resource_versions!
+        # A recent season can also be partial. Keep each player request
+        # and every version bump even when a full pass would erase a club.
+        complete = filter_safe_rebuild_editions(conn, dirty_ed_ids, agg_conn=calc_conn)
         scopes = sorted(
-            [(e, "competition_season", None, None) for e in dirty_ed_ids if e] + [(e, "player_season", p, t) for p, t, e in dirty_spells],
+            [(e, "competition_season", None, None) for e in complete] + [(e, "player_season", p, t) for p, t, e in dirty_spells],
             key=lambda scope: (scope[0], dirty_scope_order(*scope[1:])),
         )
         if scopes:
@@ -5996,7 +5999,11 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                            WHERE id = %s""",
                         (restored_name, restored_dob, restored_country, restored_height, c_pid),
                     )
-                    _bump_player_invalidation(cur, uh_local_eds, uh_local_mids, {c_pid, h_pid})
+                    _bump_player_invalidation(
+                        cur, uh_local_eds, uh_local_mids, {c_pid, h_pid},
+                        {(player, tid, ed_id) for _, _, tid, ed_id, _ in c_opta_slices
+                         if tid and ed_id in uh_local_eds for player in (c_pid, h_pid)},
+                    )
                     summary["unhijack_repaired"] += 1
         _rlog("step2_4_unhijack_done", repaired=summary["unhijack_repaired"], seconds=round(time.monotonic() - t_uh, 1))
 

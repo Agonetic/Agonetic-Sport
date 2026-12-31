@@ -52,8 +52,8 @@ function cacheGet(key, now = Date.now()) {
 }
 
 function cacheSet(key, value, ttl = CACHE_TTL_MS, now = Date.now()) {
-  if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
   cache.set(key, { value, expires: now + ttl });
+  if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
 }
 
 const CLUB_ALIASES = Object.freeze({
@@ -62,7 +62,6 @@ const CLUB_ALIASES = Object.freeze({
   "man united": "manchester united",
   spurs: "tottenham hotspur",
   "nottm forest": "nottingham forest",
-  "nott'm forest": "nottingham forest",
   wolves: "wolverhampton wanderers",
   "west ham": "west ham united",
   newcastle: "newcastle united",
@@ -242,8 +241,9 @@ function vegaSearchQuery(value) {
  * Whether the site's own search answers, over one roster. Each player asks up to four times and four are read at once:
  * a search that says nothing for 10 s would hold the visitor for minutes, then hand back a team without a player.
  */
-function searchHealth() {
+function searchHealth(count) {
   const health = {
+    batchSize: Math.min(SEARCH_CONCURRENCY, count),
     unresolved: 0,
     clubsOnly: null,
     failures: 0,
@@ -343,7 +343,7 @@ async function searchVega(
   if (!body && res.status !== 400) {
     if (!health.failures++) health.failingSince = asked;
     if (
-      health.failures >= SEARCH_CONCURRENCY &&
+      health.failures >= health.batchSize &&
       Date.now() - health.failingSince >= SEARCH_PATIENCE_MS
     )
       health.stop();
@@ -378,6 +378,18 @@ export function scorePlayerCandidate(candidate, player) {
   const candFull = candTokens.join(" ");
   const candSurname = candTokens[candTokens.length - 1];
   const candFirst = candTokens[0];
+
+  // Club hints cannot disambiguate a surname when the two full first names disagree.
+  if (
+    targetSurname === candSurname &&
+    targetFirst.length > 1 &&
+    candFirst.length > 1 &&
+    candTokens.length > 1 &&
+    !candTokens.includes(targetFirst) &&
+    !targetTokens.includes(candFirst) &&
+    !webTokens.includes(candFirst)
+  )
+    return -100;
 
   let score = 0;
 
@@ -506,7 +518,7 @@ export async function matchPlayersToVega(players, season, deps = {}) {
 /** matchPlayersToVega, and `unavailable`: the site's search did not answer, « unmatched » then says nothing of the names. */
 async function matchRoster(players, season, deps) {
   const safeSeason = await resolveSeason(season, deps);
-  const health = searchHealth();
+  const health = searchHealth(players.length);
   const resolved = await mapConcurrent(
     players.slice(0, MAX_ROSTER_ITEMS),
     SEARCH_CONCURRENCY,
@@ -704,7 +716,6 @@ function normalizePulseliveBootstrap(data) {
     nextEvent: nextEventObj
       ? {
           id: Number(nextEventObj.id) || null,
-          name: String(nextEventObj.name || "").slice(0, 40),
           deadlineTime:
             typeof nextEventObj.deadline_time === "string"
               ? nextEventObj.deadline_time
@@ -750,7 +761,32 @@ function normalizePulseliveLeagues(entry) {
     if (ap !== bp) return bp - ap;
     return (a.rank || 0) - (b.rank || 0);
   });
-  return all.slice(0, 25);
+  return all;
+}
+
+async function pulselivePicks(provider, teamId, requested, deps) {
+  const read = (week) =>
+    fetchJson(
+      `${provider.apiBase}/api/entry/${encodeURIComponent(teamId)}/event/${week}/picks/`,
+      deps,
+    );
+  const picksRes = await read(requested);
+  if (!picksRes.ok && requested > 1)
+    return { gw: requested - 1, picksRes: await read(requested - 1) };
+  return { gw: requested, picksRes };
+}
+
+// Entry summaries belong to the current week. Older picks carry their own history.
+function pulseliveScores(entry, history, isCurrent) {
+  return {
+    totalPoints:
+      (isCurrent ? entry.summary_overall_points : history?.total_points) ??
+      null,
+    overallRank:
+      (isCurrent ? entry.summary_overall_rank : history?.overall_rank) ?? null,
+    eventPoints:
+      (isCurrent ? entry.summary_event_points : history?.points) ?? null,
+  };
 }
 
 async function syncPulseliveProvider(provider, teamId, season, deps) {
@@ -781,18 +817,13 @@ async function syncPulseliveProvider(provider, teamId, season, deps) {
     };
   }
   const entry = entryRes.data;
-  let gw = entry.current_event || boot.currentEvent || 1;
-  let picksRes = await fetchJson(
-    `${provider.apiBase}/api/entry/${encodeURIComponent(teamId)}/event/${gw}/picks/`,
+  const current = Number(entry.current_event || boot.currentEvent);
+  const { gw, picksRes } = await pulselivePicks(
+    provider,
+    teamId,
+    current,
     deps,
   );
-  if (!picksRes.ok && gw > 1) {
-    gw -= 1;
-    picksRes = await fetchJson(
-      `${provider.apiBase}/api/entry/${encodeURIComponent(teamId)}/event/${gw}/picks/`,
-      deps,
-    );
-  }
   if (!picksRes.ok || !Array.isArray(picksRes.data?.picks)) {
     return {
       ok: false,
@@ -864,15 +895,16 @@ async function syncPulseliveProvider(provider, teamId, season, deps) {
     teamName: entry.name || `${provider.shortName} #${teamId}`,
     managerName,
     gameweek: gw,
-    totalPoints: entry.summary_overall_points ?? null,
-    overallRank: entry.summary_overall_rank ?? null,
-    previousRank: overallLeague?.lastRank ?? null,
+    ...pulseliveScores(entry, picksRes.data.entry_history, gw === current),
+    previousRank: gw === current ? (overallLeague?.lastRank ?? null) : null,
     totalManagers: boot.totalPlayers ?? overallLeague?.totalEntries ?? null,
-    eventPoints: entry.summary_event_points ?? null,
-    eventRank: entry.summary_event_rank ?? null,
+    eventRank:
+      (gw === current
+        ? entry.summary_event_rank
+        : picksRes.data.entry_history?.rank) ?? null,
     nextGameweek: boot.nextEvent?.id ?? null,
     nextDeadline: boot.nextEvent?.deadlineTime ?? "",
-    leagues,
+    leagues: leagues.slice(0, 25),
     standings: null,
     syncMode: "live_api",
     syncedAt: new Date().toISOString(),
@@ -904,7 +936,6 @@ async function getCartolaMeta(provider, deps) {
   const fechamentoTs = Number(statusRes.data.fechamento?.timestamp);
   const meta = {
     rodadaAtual: Number(statusRes.data.rodada_atual) || 1,
-    statusMercado: Number(statusRes.data.status_mercado) || 1,
     nextDeadline:
       Number.isFinite(fechamentoTs) && fechamentoTs > 0
         ? new Date(fechamentoTs * 1000).toISOString()
@@ -1253,12 +1284,12 @@ async function syncFantraxProvider(
   const rawStandings = Array.isArray(standingsRes?.data)
     ? standingsRes.data
     : [];
-  const standings = rawStandings.slice(0, 30).map((row, idx) => ({
+  const standings = rawStandings.map((row, idx) => ({
     rank: Number(row.rank) || idx + 1,
     lastRank: null,
     teamId: String(row.teamId || ""),
     teamName: String(row.teamName || ""),
-    managerName: String(row.points || ""),
+    managerName: typeof row.managerName === "string" ? row.managerName : "",
     totalPoints: Number.isFinite(
       Number(row.pointsFor ?? row.totalPoints ?? row.points),
     )
@@ -1283,21 +1314,22 @@ async function syncFantraxProvider(
     totalManagers: standings.length || teams.length || null,
     eventPoints: null,
     eventRank: null,
-    leagues: leagueName
-      ? [
-          {
-            id: leagueId,
-            name: leagueName,
-            kind: "classic",
-            scope: "private",
-            rank: myStanding?.rank ?? 1,
-            lastRank: null,
-            totalEntries: standings.length || teams.length,
-            percentile: null,
-          },
-        ]
-      : [],
-    standings: standings.length ? standings : null,
+    leagues:
+      leagueName && myStanding
+        ? [
+            {
+              id: leagueId,
+              name: leagueName,
+              kind: "classic",
+              scope: "private",
+              rank: myStanding.rank,
+              lastRank: null,
+              totalEntries: standings.length || teams.length,
+              percentile: null,
+            },
+          ]
+        : [],
+    standings: standings.length ? standings.slice(0, 30) : null,
     syncMode: "live_api",
     syncedAt: new Date().toISOString(),
     players,
@@ -1406,21 +1438,14 @@ export async function fetchFantasyRivalSquad(
   }
   const entry = entryRes.data;
   const reqGw = Number(gameweek);
-  let gw =
-    Number.isInteger(reqGw) && reqGw > 0
-      ? reqGw
-      : entry.current_event || boot.currentEvent || 1;
-  let picksRes = await fetchJson(
-    `${provider.apiBase}/api/entry/${encodeURIComponent(cleanId)}/event/${gw}/picks/`,
+  const current = Number(entry.current_event || boot.currentEvent);
+  const requested = Number.isInteger(reqGw) && reqGw > 0 ? reqGw : current;
+  const { gw, picksRes } = await pulselivePicks(
+    provider,
+    cleanId,
+    requested,
     deps,
   );
-  if (!picksRes.ok && gw > 1) {
-    gw -= 1;
-    picksRes = await fetchJson(
-      `${provider.apiBase}/api/entry/${encodeURIComponent(cleanId)}/event/${gw}/picks/`,
-      deps,
-    );
-  }
   if (!picksRes.ok || !Array.isArray(picksRes.data?.picks)) {
     return {
       ok: false,
@@ -1476,12 +1501,11 @@ export async function fetchFantasyRivalSquad(
     managerName:
       `${entry.player_first_name || ""} ${entry.player_last_name || ""}`.trim(),
     gameweek: gw,
-    totalPoints: entry.summary_overall_points ?? null,
-    overallRank: entry.summary_overall_rank ?? null,
-    eventPoints: entry.summary_event_points ?? null,
+    ...pulseliveScores(entry, picksRes.data.entry_history, gw === current),
     players,
   };
-  if (!unavailable) cacheSet(cacheKey, payload, 5 * 60 * 1000);
+  if (!unavailable && gw === requested)
+    cacheSet(cacheKey, payload, 5 * 60 * 1000);
   return payload;
 }
 
@@ -1698,12 +1722,10 @@ export async function fetchFantasyLiveGameweek(
       const st = liveByEl.get(Number(el.id)) || {};
       const teamFx = fixturesByTeam.get(el.team) || [];
       const primaryFx =
-        teamFx.find((x) => x.state === "live") || teamFx[0] || null;
-      const state = teamFx.some((x) => x.state === "live")
-        ? "live"
-        : teamFx.length && teamFx.every((x) => x.state === "finished")
-          ? "finished"
-          : "upcoming";
+        teamFx.find((x) => x.state === "live") ||
+        teamFx.find((x) => x.state === "upcoming") ||
+        teamFx.at(-1);
+      const state = primaryFx?.state ?? "upcoming";
       if (state === "live") anyLive = true;
 
       const isBench = Number(pick.position) > 11;
@@ -1917,23 +1939,22 @@ export async function syncFantasyTeam(
 export function parseRosterText(raw) {
   if (typeof raw !== "string") return [];
   const chunks = raw
+    .replace(
+      /[ \t]+(?:[€$£]\s*\d+(?:[.,]\d+)?[ \t]*[mk]?|\d+(?:[.,]\d+)?[ \t]*(?:m|k|€|\$|£|pts?))(?=[\s,;]|$)/gi,
+      "",
+    )
     .split(/[\r\n,;]+/)
     .map((line) => line.trim())
     .filter(Boolean);
   const out = [];
   const seen = new Set();
   for (const chunk of chunks) {
-    const isCaptain = /(?:\(\s*c\s*\)|\[\s*c\s*\]|©|\bcaptain\b|\bcap\b)/i.test(
-      chunk,
-    );
+    const captain = /(?:\(\s*c\s*\)|\[\s*c\s*\]|©|\s+cap(?:tain)?$)/i;
+    const isCaptain = captain.test(chunk);
     const cleaned = chunk
       .replace(/^\s*(?:\d{1,2}\s*[.):-]\s*|[-•*]\s*)/, "")
-      .replace(/\s*(?:\(\s*c\s*\)|\[\s*c\s*\]|©)/gi, "")
+      .replace(captain, "")
       .replace(/\s*(?:\([^)]{1,24}\)|\[[^\]]{1,24}\])/g, "")
-      .replace(
-        /\s+(?:[€$£]\s*\d+(?:[.,]\d+)?\s*[mk]?|\d+(?:[.,]\d+)?\s*(?:m|k|€|\$|£|pts?))(?=\s|$)/gi,
-        "",
-      )
       .replace(/\s+/g, " ")
       .trim();
     if (cleaned.length < 2 || cleaned.length > 72) continue;

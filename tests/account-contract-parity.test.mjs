@@ -209,3 +209,17 @@ test("MC-04d: invalid versions, non-objects, NUL bytes, and lone surrogates are 
   };
   assert.ok(checkContract(validUnicode));
 });
+
+test("a fantasy list name clipped beside an emoji still passes the Account API validator", async () => {
+  const { cleanFantasySquad, syncSquadToResearchLists } = await import("../dashboard/frontend/src/services/fantasy-squads.js");
+  for (const width of [38, 39, 40]) {
+    const prefix = "A".repeat(width);
+    const squad = cleanFantasySquad("fpl", {
+      teamId: "7", teamName: prefix + "🏆", players: [{ name: "One", vegaPlayerId: "p_1" }],
+    });
+    const research = syncSquadToResearchLists(EMPTY_RESEARCH, "fpl", squad);
+    const doc = toContract({ research });
+    assert.doesNotThrow(() => checkContract(doc));
+    assert.ok(doc.lists.at(-1).name.endsWith(width === 38 ? "🏆" : prefix));
+  }
+});

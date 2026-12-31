@@ -287,3 +287,16 @@ for (const [name, run] of Object.entries(IMPORTS)) {
     assert.deepEqual([empty.ok, empty.matchedCount], [true, 0]);
   });
 }
+
+for (const size of [1, 2, 3]) {
+  test("a silent search times out only once for " + size + " pasted names", async (t) => {
+    clearFantasyCache();
+    const { deps } = world((_q, signal) =>
+      new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))));
+    const { result, waited } = await onFastClock(t, () => resolveManualRoster({
+      providerId: "mpg", names: NAMES.slice(0, size), season: SEASON,
+    }, deps));
+    assert.equal(result.code, "UPSTREAM_UNAVAILABLE");
+    assert.equal(waited, 10_000);
+  });
+}

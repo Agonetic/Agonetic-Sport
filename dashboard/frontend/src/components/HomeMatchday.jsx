@@ -1183,11 +1183,12 @@ export function MatchOfTheWeek({
         href={f.href("/clubs/", { id: club.id })}
         prefetch={false}
       >
-        {/* On a phone, the largest image of the home's first screen. Asked for first, it delayed the first paint. */}
+        {/* Reuse the large marks' two requests, including their colour sampling mode. */}
         <Media
           name={club.name}
           url={club.imageUrl}
           className="crest home-crest-lg"
+          sampleColours
           priority="low"
         />
         <span>
@@ -1237,6 +1238,8 @@ export function MatchOfTheWeek({
               name={team.name}
               url={team.imageUrl}
               kind="club"
+              sampleColours
+              priority
               initials={false}
             />
           ))}

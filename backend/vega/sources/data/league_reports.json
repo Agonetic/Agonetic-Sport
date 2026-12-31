@@ -17,7 +17,8 @@
       "4091083",
       "4091084"
     ],
-    "calendar": "d2caacb859a84395fd0938063469c55df3d2ba4fa044b6ecd5d2db60af742dca"
+    "calendar": "d2caacb859a84395fd0938063469c55df3d2ba4fa044b6ecd5d2db60af742dca",
+    "bindings": "8b3c47ab7f94e220c87da07ae90b041bb33d21c13909d46fd8cbe69ac0088cb0"
   },
   {
     "league": "l_v0000324",
@@ -37,7 +38,8 @@
       "4372309"
     ],
     "calendar": "c022ab88591231ec07550de721cd4928545f8855803f3ef0e601f2ba11e7d44b",
-    "date_evidence": "https://www.nzs.si/podrocja/novinarji/novice/zmaji-v-uvodni-preizkusnji-prvenstva-premagali-sinove-burje-250089"
+    "date_evidence": "https://www.nzs.si/podrocja/novinarji/novice/zmaji-v-uvodni-preizkusnji-prvenstva-premagali-sinove-burje-250089",
+    "bindings": "29e055f4633d931e84b37d6bb80b2ad4173b29a6c76fb7215064193902aeca59"
   },
   {
     "league": "l_v0000324",
@@ -49,7 +51,8 @@
       "4899237",
       "4899239"
     ],
-    "calendar": "807468084c42630cc461c499a86a1f29a4dd4d9b5c6e576d00435c8daf356a5e"
+    "calendar": "807468084c42630cc461c499a86a1f29a4dd4d9b5c6e576d00435c8daf356a5e",
+    "bindings": "2b48f0d3cc47af4ccfbb3d928120d47de30813ba315675018a6661ffbf04e6d1"
   },
   {
     "league": "l_2xBPKk",
@@ -67,7 +70,8 @@
       "4134750",
       "4134747"
     ],
-    "calendar": "36eea8c04fa08131ae832a6457ce43861cbaa733c2e4a38a0257298f9add0f08"
+    "calendar": "36eea8c04fa08131ae832a6457ce43861cbaa733c2e4a38a0257298f9add0f08",
+    "bindings": "80fe2e56f2610b5e489f2a197a6384b2036876b2f4e7868e7ee93c28311c8d16"
   },
   {
     "league": "l_v0000267",
@@ -80,7 +84,8 @@
       "4100655",
       "4100658"
     ],
-    "calendar": "8f52c74ab98b091b5020efd53f4e6ae566f1e7da0d4598abda1f0562dfcdb4ea"
+    "calendar": "8f52c74ab98b091b5020efd53f4e6ae566f1e7da0d4598abda1f0562dfcdb4ea",
+    "bindings": "37ed161a3c6ce95e0fa5ff9f155427ef7a71982be42d7b91a13509b241ba1cae"
   },
   {
     "league": "l_v0000303",
@@ -156,7 +161,8 @@
     ],
     "calendar": "6905c2416e4eb4978adb91972356342e4dfa984d0f9697aab1efbacd55bbe8d2",
     "closing": true,
-    "source_year": 2022
+    "source_year": 2022,
+    "bindings": "6b675f78a3b17cc958ec12acf3055554b3a951401a4c1208db5ad7c8b437e948"
   },
   {
     "league": "l_v0000303",
@@ -239,7 +245,8 @@
     ],
     "calendar": "56b1a7fd86337fb5214f9ec46b26685639d4fa19156ce30fee974b84b1a7a937",
     "closing": true,
-    "source_year": 2023
+    "source_year": 2023,
+    "bindings": "212725be91e2caf5dc40969f8999d99d5c6b4133926e8791c87e68930f26169b"
   },
   {
     "league": "l_v0000303",
@@ -309,7 +316,8 @@
     ],
     "calendar": "5c4fe4faeffe46c79b0bc1e5b7b214784490ecec9a4025580f478dbb0d3174a6",
     "closing": true,
-    "source_year": 2024
+    "source_year": 2024,
+    "bindings": "f245be3edb402f556329723585e0068a3d56bc50028127a3568217f78ba4ecb1"
   },
   {
     "league": "l_v0000265",
@@ -477,7 +485,8 @@
         "2xq0zo6rok5dsx7wxfd5vx0yc",
         "2026-05-22"
       ]
-    }
+    },
+    "bindings": "35f7a54febd955e2fa71b16568fc0e26418c4df5c360ba0957d8cce82ddea4d7"
   },
   {
     "league": "l_v0000308",
@@ -640,6 +649,77 @@
         "d0eqr5xt18qc1j1fqwwz1rpck",
         "2026-05-24"
       ]
-    }
+    },
+    "bindings": "417bf7db07248855bebbc9ed5586dd7bd4647f607427c7ece12a473e42595805"
+  },
+  {
+    "league": "l_v0000314",
+    "year": 2024,
+    "competition": "NZ_National_League",
+    "code": "NZNL",
+    "closing": true,
+    "reference": "https://www.rsssf.org/tablesn/nz2024.html",
+    "reports": [
+      "4458500",
+      "4458501",
+      "4458502",
+      "4458503",
+      "4458504",
+      "4458507",
+      "4458508",
+      "4458509",
+      "4458510",
+      "4458511",
+      "4458520",
+      "4458521",
+      "4458522",
+      "4458523",
+      "4458524",
+      "4458528",
+      "4458529",
+      "4458530",
+      "4458531",
+      "4458532",
+      "4458546",
+      "4458547",
+      "4458548",
+      "4458549",
+      "4458550",
+      "4458562",
+      "4458563",
+      "4458564",
+      "4458565",
+      "4458566",
+      "4458567",
+      "4458568",
+      "4458569",
+      "4458570",
+      "4458571",
+      "4458572",
+      "4458573",
+      "4458574",
+      "4458575",
+      "4458576",
+      "4458577",
+      "4458578",
+      "4458579",
+      "4458580",
+      "4458581"
+    ],
+    "national": {
+      "anchors": [
+        2025,
+        2026
+      ],
+      "final": "4498686",
+      "code": "NNLP",
+      "regular": [
+        1,
+        1
+      ],
+      "reference": "https://www.nzfootball.co.nz/newsarticle/148036?newsfeedId=1275538"
+    },
+    "calendar": "ccead9c4b67ffda466573cc25f8ed1509a6b7a4bfe36afcd05163f5693c62721",
+    "bindings": "f509c30bfdbe0d9add063859119baa2d0d8ef46b6e6994c858d68ed90ed72a8b"
   }
 ]

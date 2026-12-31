@@ -65,6 +65,18 @@ class MissingRounds(unittest.TestCase):
         self.review = dict(competition="Slovenian_Liga", code="SL1", year=y, league=f"l_v{cid:07d}",
                            reports=["1", "2"], calendar=sha256("\n".join(sorted(rows)).encode()).hexdigest())
 
+        self.bindings()
+
+    def bindings(self):
+        phase = self.review.get("national", {})
+        keys = self.review["reports"] + ([phase["final"]] if phase else [])
+        pairs = self.x("""SELECT game_key,played_on,home_club,away_club,home_score,away_score,minutes
+                 FROM ops.provider_games WHERE game_key=ANY(%s) ORDER BY game_key""", (keys,))
+        data = [" ".join(map(str,row)) for row in pairs]
+        if phase:
+            data.append("regular " + " ".join(map(str,phase["regular"])))
+        self.review["bindings"] = sha256("\n".join(sorted(data)).encode()).hexdigest()
+
     def link(self, kind, key, uid):
         self.x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES (%s,'opta',%s,%s)",
                (kind, key, uid))
@@ -153,6 +165,7 @@ class MissingRounds(unittest.TestCase):
         self.x("UPDATE core.matches SET status='finished',home_score=0,away_score=0 WHERE status='not_started'")
         self.x("UPDATE ops.provider_games SET played_on=played_on+10 WHERE game_key IN ('1','2')")
         self.review["closing"] = True
+        self.bindings()
         games = [(11,"AB"), (12,"CD"), *enumerate(("AC","BD","AD","BC","CA","DB","BA"), 3)]
         rows = [f"{date(y,7,n)} {h} {a} finished {(n-10 if n>10 else n)%3} 0" for n,(h,a) in games]
         self.review["calendar"] = sha256("\n".join(sorted(rows)).encode()).hexdigest()
@@ -219,4 +232,103 @@ class MissingRounds(unittest.TestCase):
         self.review["reports"].append("2")
         self.assertEqual(self.command("--dry-run")["matches"],2)
         self.x("UPDATE ops.provider_games SET match_id=(SELECT min(id) FROM core.matches WHERE status='not_started') WHERE game_key='2'")
+        self.rejected()
+
+    def national(self):
+        # The regional calendar and national round have no games in common.
+        # Only the later edition links the national reports to the same clubs.
+        from itertools import combinations
+        self.closing()
+        y = self.year
+        self.x("UPDATE core.provider_ids SET provider_key='NZ_National_League' WHERE entity_type='competition'")
+        cid = self.x("SELECT competition_id FROM core.competition_seasons WHERE id=%s", (self.ed,)).fetchone()[0]
+        Store(self.db).season(f"{y+1}/{y+2}")
+        later = self.x("""INSERT INTO core.competition_seasons(competition_id,season_id,is_current)
+                          VALUES(%s,%s,false) RETURNING id""", (cid, y+1)).fetchone()[0]
+        for club in "EF":
+            uid = self.x("INSERT INTO core.teams(name) VALUES(%s) RETURNING id", (club,)).fetchone()[0]
+            self.ids[club] = uid
+            self.link("team", club, uid)
+            self.x("INSERT INTO core.team_seasons(team_id,competition_season_id) VALUES (%s,%s)", (uid, self.ed))
+        for uid in self.ids.values():
+            self.x("INSERT INTO core.team_seasons(team_id,competition_season_id) VALUES (%s,%s)", (uid, later))
+        rows = [f"{date(y,7,n)} {h} {a} finished {n%3} 0" for n,(h,a) in
+                enumerate(("AC","BD","AD","BC","CA","DB","BA"), 3)]
+        reports = []
+        for n, (h, a) in enumerate(combinations("ABCDEF", 2), 1):
+            reports.append(str(100+n))
+            rows.append(f"{date(y,9,n)} {h} {a} finished 2 0")
+            mid = self.x("""INSERT INTO core.matches(competition_season_id,season_id,source,status,
+                         match_date,home_team_id,away_team_id,home_score,away_score)
+                         VALUES(%s,%s,'opta','finished',%s,%s,%s,3,1) RETURNING id""",
+                         (later, y+1, date(y+1,9,n), self.ids[h], self.ids[a])).fetchone()[0]
+            self.link("match", "anchor"+str(n), mid)
+            for year, key, scores, target in [(y, 100+n, (2,0), None), (y+1, 200+n, (3,1), mid)]:
+                self.x("""INSERT INTO ops.provider_games(game_key,competition_code,season_year,played_on,home_club,
+                          away_club,home_score,away_score,minutes,shoot_out,match_id)
+                          VALUES(%s,'NZNL',%s,%s,%s,%s,%s,%s,90,false,%s)""",
+                       (str(key), year, date(year,9,n), str(ord(h)), str(ord(a)), *scores, target))
+        self.x("""INSERT INTO ops.provider_games(game_key,competition_code,season_year,played_on,home_club,
+                  away_club,home_score,away_score,minutes,shoot_out)
+                  VALUES('150','NNLP',%s,%s,'65','66',1,2,120,false)""", (y, date(y,10,1)))
+        rows.append(f"{date(y,10,1)} A B finished 1 2")
+        self.review.update(competition="NZ_National_League", code="NZNL", reports=reports,
+                           national=dict(anchors=[y+1], final="150", code="NNLP", regular=[1,1],
+                                         reference="https://www.nzfootball.co.nz/final"),
+                           calendar=sha256("\n".join(sorted(rows)).encode()).hexdigest())
+
+        self.bindings()
+
+    def test_swapping_two_reports_keeps_the_calendar_but_loses_the_binding(self):
+        self.x("UPDATE ops.provider_games SET game_key='98' WHERE game_key='1'")
+        self.x("UPDATE ops.provider_games SET game_key='1' WHERE game_key='2'")
+        self.x("UPDATE ops.provider_games SET game_key='2' WHERE game_key='98'")
+        self.rejected()
+
+    def test_changing_a_draw_only_in_regulation_is_not_a_valid_final(self):
+        self.national()
+        self.review["national"]["regular"] = [0,0]
+        self.command("--dry-run", status="conflict")
+
+    def test_national_round_uses_later_results_and_keeps_final_separate(self):
+        self.national()
+        before = self.state()
+        self.assertEqual(self.command("--dry-run")["matches"],16)
+        self.command("--at-most","15",status="over_limit")
+        self.assertEqual(before,self.state())
+        self.assertEqual(self.command("--at-most","16")["updated"],16)
+        after = self.state()
+        self.assertTrue(all(g in after[0] for g in before[0]))
+        self.assertEqual(after[3],before[3])
+        self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,
+            away_score_et,kickoff_at,home_score_ht FROM core.matches WHERE source='vega'
+            ORDER BY match_date DESC LIMIT 1""").fetchone(), (1,2,1,1,1,2,None,None))
+        self.assertEqual(self.command("--at-most","16")["updated"],0)
+        self.assertEqual(self.state(),after)
+        self.x("UPDATE core.matches SET home_score_90=0 WHERE home_score_et IS NOT NULL")
+        self.rejected()
+
+    def test_national_round_requires_distinct_confirmed_clubs_and_complete_reports(self):
+        self.national()
+        def change(sql, undo):
+            self.x(sql)
+            self.rejected()
+            self.x(undo)
+        change("UPDATE ops.provider_games SET home_club='66' WHERE game_key='202'",
+               "UPDATE ops.provider_games SET home_club='65' WHERE game_key='202'")
+        change("UPDATE ops.provider_games SET home_score=4 WHERE game_key='202'",
+               "UPDATE ops.provider_games SET home_score=3 WHERE game_key='202'")
+        change("UPDATE ops.provider_games SET competition_code='XX' WHERE home_club='65' AND game_key IN ('201','202','203')",
+               "UPDATE ops.provider_games SET competition_code='NZNL' WHERE competition_code='XX'")
+        change("UPDATE ops.provider_games SET competition_code='XX' WHERE game_key='150'",
+               "UPDATE ops.provider_games SET competition_code='NNLP' WHERE game_key='150'")
+        change("UPDATE ops.provider_games SET shoot_out=true WHERE game_key='150'",
+               "UPDATE ops.provider_games SET shoot_out=false WHERE game_key='150'")
+        change("UPDATE core.competition_seasons SET is_current=true WHERE is_current=false",
+               "UPDATE core.competition_seasons SET is_current=false WHERE is_current=true")
+        original = self.review["national"]["regular"]
+        self.review["national"]["regular"] = [2,2]
+        self.rejected()
+        self.review["national"]["regular"] = original
+        self.review["reports"].pop()
         self.rejected()

@@ -594,6 +594,7 @@ export function summaryMatch(r) {
       shots: (r.shots || []).map(camelRow),
       stats,
       coverage: {
+        ...(r.families?.events === "ok" && r.state.events_ok === false ? { events: false } : {}),
         players: Boolean(r.state.player_stats_ok) && n.listed > 0,
         playerStats: n.played > 0,
         grades: n.graded > 0,
@@ -613,7 +614,7 @@ export function summaryMatch(r) {
 }
 
 // Representation suffix for summary ETag invalidation across schema/label fixes (GH #417 Astra #9).
-const SUMMARY_TAG_VER = "s3";
+const SUMMARY_TAG_VER = "s4";
 // Coverage is evaluated before the visitor's plan is applied. Missing history
 // between two clubs is normal. A failed read is never evidence of absence.
 const statistics = ["lineups","team_stats","player_stats","events","shots","player_halves","advanced","advanced_players","network","heatmaps","momentum"];
@@ -634,6 +635,7 @@ function notice(r, now) {
     return "partial";
 }
 const summaryTag = (row, now) => row.version + ":" + SUMMARY_TAG_VER + ":" +
+  Number(!!row.detail_collected) + ":" + Number(!!row.events_ok) + ":" +
   Number(row.status === "finished" && now - Date.parse(row.kickoff_at ?? row.day) < 16 * 3600e3);
 
 export async function summary(req, mid, read, clock = Date.now) {
@@ -662,7 +664,7 @@ export async function summary(req, mid, read, clock = Date.now) {
   match.leadingPlayers = (r.leaders || []).map(camelRow);
   const ttl = summaryTtl(r.fixture, r.state, clock());
   return send(req, { data: { version: 1, state, match } }, 200, {
-    etag: tag(req, summaryTag({ ...r.fixture, version: r.version }, clock())),
+    etag: tag(req, summaryTag({ ...r.fixture, ...r.state, version: r.version }, clock())),
     maxBytes: 256 * 1024,
     ttl,
   });

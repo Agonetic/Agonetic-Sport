@@ -2340,6 +2340,12 @@ class Store:
                                 else:
                                     # Only a plain Opta result observed before the first
                                     # decider can be the baseline. Never splice two feeds.
+                                    # When the second feed reports the same complete score,
+                                    # a later partial event import cannot withdraw that result.
+                                    reported = tuple(row.get(k) for k in SCORE_FIELDS[:2] + SCORE_FIELDS[4:8])
+                                    if (incoming_status == "finished" and None not in reported
+                                            and reported == ex_scores[:2] + ex_scores[4:8]):
+                                        row["computed_extra_time"] = None
                                     first_kicks = (
                                         None not in (ex_hs, ex_as)
                                         and (row.get("home_score"), row.get("away_score")) == (ex_hs, ex_as)

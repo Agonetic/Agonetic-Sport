@@ -3152,7 +3152,14 @@ def reconcile_matches(
                     stats["quarantined_match"] += 1
                     continue
                 status, day = values[:2]
-                writes.append((status, day, corrected, *values[2:], h90, a90, round_id, counted, mid))
+                # Changing one regulation draw to another leaves an independently
+                # reported shoot-out valid. Calculated kicks need fresh evidence.
+                keep_draw_kicks = (mid not in pitch_mids and previous[9] == "opta"
+                                   and status == previous[0] == "finished"
+                                   and previous[2] == previous[3] and previous[2] is not None
+                                   and values[2] == values[3] and values[2] is not None
+                                   and None not in previous[19:21])
+                writes.append((status, day, corrected, keep_draw_kicks, *values[2:], h90, a90, round_id, counted, mid))
                 if day is not None and day != previous[1] and status in unplayed_statuses:
                     rescheduled_watch_updates.append((day, mid))
                 stats["updated"] += 1
@@ -3164,7 +3171,8 @@ def reconcile_matches(
                 teams.update((previous[10], team) for team in previous[12:14])
 
             cur.executemany(
-                """WITH incoming AS (SELECT %s::core.match_status AS status, %s::date AS day, %s::boolean AS reset_phases)
+                """WITH incoming AS (SELECT %s::core.match_status AS status, %s::date AS day, %s::boolean AS reset_phases,
+                                          %s::boolean AS keep_draw_kicks)
                    UPDATE core.matches
                    SET status=i.status, match_date=i.day, home_score=%s, away_score=%s,
                        home_score_ht = CASE WHEN EXISTS (SELECT 1 FROM core.match_score_selections s
@@ -3175,8 +3183,11 @@ def reconcile_matches(
                        home_score_90=%s, away_score_90=%s,
                        home_score_et = CASE WHEN i.reset_phases THEN NULL ELSE home_score_et END,
                        away_score_et = CASE WHEN i.reset_phases THEN NULL ELSE away_score_et END,
-                       home_penalty_score = CASE WHEN i.reset_phases THEN NULL ELSE home_penalty_score END,
-                       away_penalty_score = CASE WHEN i.reset_phases THEN NULL ELSE away_penalty_score END,
+                       computed_extra_time = CASE WHEN i.reset_phases THEN NULL ELSE computed_extra_time END,
+                       (home_penalty_score, away_penalty_score) = (
+                           SELECT home_penalty_score, away_penalty_score
+                           WHERE NOT i.reset_phases OR (i.keep_draw_kicks AND
+                                 computed_shootout IS DISTINCT FROM ARRAY[home_penalty_score, away_penalty_score])),
                        computed_shootout = CASE WHEN i.reset_phases THEN NULL ELSE computed_shootout END,
                        kickoff_at = CASE WHEN kickoff_at IS NOT NULL AND match_date IS DISTINCT FROM i.day
                             AND (kickoff_at AT TIME ZONE 'UTC')::date <> i.day THEN NULL ELSE kickoff_at END,

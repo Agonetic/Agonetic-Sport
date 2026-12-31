@@ -397,6 +397,7 @@ export function eventsBody(f, rows) {
     events: rows.map((e) => {
       const out = { minute: e.minute, period: PERIOD[e.period] ?? null, team_id: scorerTeam(e), event_type: EVENT_TYPE[e.event_type] ?? null };
       if (e.player_id) out.player = person(e.player_id, e.player_name, e.player_image_url);
+      else if (e.player_name) out.player = { name: e.player_name };
       if (e.related_id) out.sub_in_player = person(e.related_id, e.related_name, e.related_image_url);
       for (const k of ["is_penalty", "is_own_goal", "minute_added", "score_home", "score_away"]) put(out, k, e[k]);
       return out;

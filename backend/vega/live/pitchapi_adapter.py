@@ -418,6 +418,7 @@ def _flip_side(side):
 def _same_actor(a_key, a_name, b_key, b_name):
     if a_key and b_key:
         return a_key == b_key
+    a_name, b_name = clean_player_name(a_name), clean_player_name(b_name)
     a_norm = normalize_name(a_name) if a_name else ""
     b_norm = normalize_name(b_name) if b_name else ""
     return bool(a_norm and b_norm and a_norm == b_norm)
@@ -3254,6 +3255,14 @@ class PitchApiLiveAdapter(LiveAdapter):
                             # R5 P1-1: enforce dedicated non-priority (Tier >= 2) rolling 60s budget against
                             # `max_rpm - reserved_rpm` so Tier <= 1 keeps its full reserve against T-5m bursts
                             # AND Tier >= 2 uses all remaining spare capacity with zero starvation!
+                            # An earlier wave or an opened match can use the last spare call.
+                            # Recheck before dispatch records a read, keeping ordinary polls eligible.
+                            if self.spare_share and state.get("status") == "in_play" and self._in_play_lane(state, wave_now) != "hot":
+                                if self._spare_refused(wave_now) is None:
+                                    self._reserve_spare_calls(wave_now)
+                                if self._spare_refused(wave_now) and not self.poll_due(state, wave_now):
+                                    pending.popleft()
+                                    continue
                             is_priority = self._is_priority_state(state, fixture.key, wave_now)
                             self._prune_dispatch_window(wave_now)
                             if not is_priority and reserved_rpm > 0 and len(self._non_priority_dispatch_times) >= non_priority_cap:

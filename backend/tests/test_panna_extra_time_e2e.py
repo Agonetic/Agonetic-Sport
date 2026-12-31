@@ -236,6 +236,74 @@ class ExtraTimeTest(CupFilesCase):
     # The scorers' figures, in rows the import leaves out of the statistics: they prove that no goal is an own goal.
     FIGURES = [("om", H, "h1", 1.0, None, False), ("om", H, "h2", 1.0, None, False), ("om", A, "a1", 1.0, None, False)]
 
+    def test_one_shot_cannot_confirm_two_extra_time_goals(self):
+        from vega.panna.extra_time import ShootOut, after_extra_time
+        from vega.panna.halves import Facts, Row
+        from vega.panna.own_goals import Evidence
+
+        rows = [Row("goal", minute, team=1, player=9, period="extra_time") for minute in (105, 106)]
+        for minutes, scored, expected in (
+            ([], 0, None), ([105], 0, None), ([106], 1, None), ([106, 105], 0, (2, 0)),
+            ([106, 104], 0, (2, 0)), ([], 2, (2, 0)),
+        ):
+            with self.subTest(shots=minutes, goals=scored):
+                evidence = Evidence(goal_shots=[(1, 9, m) for m in minutes], scored={9: scored})
+                self.assertEqual(after_extra_time(rows, Facts(home=1, away=2, at_90=(0, 0)),
+                                                 evidence, ShootOut(), True), expected)
+
+    def test_a_corrected_draw_keeps_supplied_kicks_but_discards_computed_kicks(self):
+        for day, key in enumerate(("given", "computed"), 10):
+            mid = self.match(key, days=day, score=(1, 1), home_score_90=1, away_score_90=1,
+                             home_score_et=1, away_score_et=1, home_penalty_score=5, away_penalty_score=4)
+            if key == "computed":
+                self.db.execute("UPDATE core.matches SET computed_shootout=ARRAY[5,4] WHERE id=%s", (mid,))
+            for _ in range(2):
+                self.sync(fixtures=[self.file_row(key, (2, 2), days=day)])
+                result = self.db.execute("""SELECT home_score, away_score, home_penalty_score, away_penalty_score
+                                            FROM core.matches WHERE id=%s""", (mid,)).fetchone()
+                self.assertEqual(result, (2, 2, 5, 4) if key == "given" else (2, 2, None, None))
+
+    def test_a_second_source_confirming_both_scores_takes_precedence_over_a_partial_replay(self):
+        from vega.normalize import NormalizedFamily
+        from vega.store import Store
+
+        mid = self.match("om")
+        self.key("match", "m_cup", mid, provider="pitchapi")
+        self.key("team", "t_home", self.team[H], provider="pitchapi")
+        self.key("team", "t_away", self.team[A], provider="pitchapi")
+        fixtures = [self.file_row("om", (1, 1))]
+        self.sync(fixtures=fixtures, events=self.EVENTS, figures=self.FIGURES)
+        self.assertEqual(self.scores(mid), self.WON)
+        row = dict(id="m_cup", status="finished", home_team_id="t_home", away_team_id="t_away",
+                   match_date=TODAY - timedelta(days=10), home_score=2, away_score=1, home_score_90=1, away_score_90=1,
+                   home_score_et=2, away_score_et=1)
+        for report, expected in ((dict(row, away_score_et=None), [1, 1, 2, 1]), (row, None), (row, None)):
+            with self.db.transaction():
+                self.db.execute("SET LOCAL ROLE vega_collect")
+                Store(self.db).save_matches(NormalizedFamily(rows={"core.matches": [report]}), self.ed)
+            self.assertEqual(self.db.execute("SELECT computed_extra_time FROM core.matches WHERE id=%s", (mid,)).fetchone()[0],
+                             expected)
+        self.sync(fixtures=fixtures, events=self.EVENTS[:2], figures=[self.FIGURES[0], self.FIGURES[2]])
+        self.assertEqual(self.scores(mid), self.WON)
+
+    def test_a_secondary_key_does_not_freeze_a_withdrawn_extra_time_winner(self):
+        for day, key in enumerate(("current", "retired"), 10):
+            with self.subTest(key=key):
+                mid = self.match(key, days=day, score=(1, 1))
+                self.key("match", "pitch-" + key, mid, provider="pitchapi")
+                if key == "retired":
+                    self.db.execute("""UPDATE core.provider_ids SET is_current=false
+                                       WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s""", (mid,))
+                fixtures = [self.file_row(key, (1, 1), days=day)]
+                events = [(key, *row[1:]) for row in self.EVENTS]
+                figures = [(key, *row[1:]) for row in self.FIGURES]
+                self.sync(fixtures=fixtures, events=events, figures=figures)
+                self.assertEqual(self.scores(mid), self.WON)
+                corrected = [(m, t, p, 0.0 if p == "h2" else g, own, starter) for m, t, p, g, own, starter in figures]
+                for _ in range(2):
+                    self.sync(fixtures=fixtures, events=[*events[:2], card(key, 88)], figures=corrected)
+                    self.assertEqual(self.scores(mid)[0], (1, 1))
+
     def test_a_match_won_in_extra_time_gets_its_score_and_its_periods(self):
         """PN-150, PN-151, PN-155, through the nightly sync, fixtures first."""
         mid = self.match("om", score=(1, 1))

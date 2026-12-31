@@ -549,3 +549,10 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - Five questions ready to pick in Claude, « Prépare-moi le match de ce soir » first, and the site's chart shown inside Claude and ChatGPT. Their rules allow it. The chart travels beside the figures, so the model reads no more than before.
 - The private beta stands behind Vercel's sign-in, which no application passes: there the server is reached at its function's own address, and the Deploy now accepts it.
 - To put online: a Deploy (one empty table, everything still off for the public), then the beta's site, then Neon's OAuth server, which touches the live sign-in: hugo's agreement first.
+
+# The site opens in Russia (31 December 2026, `claude/relais-russie`, on the beta first)
+
+- Hugo, from Moscow: « le site principal n'est pas fonctionnel en Russie genre il load pas »; with a VPN it works. Vercel and its firewall refuse nobody: the network there freezes each connection to many foreign hosts after about 16 KB. Measured beside the VPN on one provider (MGTS): five of Vercel's six addresses and the API's distribution freeze, `76.76.21.21` serves everything.
+- Two halves. The site's address is a DNS record (`beta` → `76.76.21.21`, that name alone). The API's reads and image copies come through the site for a visitor of `RELAY_COUNTRIES`, by a cookie and a script of the head; nothing changes for the others.
+- Vercel keeps what it relays, by default for a project of this age: a paid answer would have been served to everyone. `/relay/api` and `/relay/live` are never kept there; the distribution still checks each pass.
+- Not covered: the live score's socket (AppSync). The score is read again every 30 s. Other Russian providers and 4G are not measured, and some are said to cut `76.76.21.21` too.

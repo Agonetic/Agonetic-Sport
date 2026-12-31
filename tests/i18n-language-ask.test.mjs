@@ -38,6 +38,7 @@ import * as i18nConfig from "../dashboard/frontend/src/i18n/config.js";
 import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-preferences.js";
 import * as accountSwitch from "../dashboard/frontend/src/services/account-switch.js";
 import * as playerMatchesPage from "../dashboard/frontend/src/services/player-matches-page.js";
+import * as relay from "../dashboard/frontend/src/services/relay.js";
 import * as viewPages from "../dashboard/frontend/src/services/view-pages.js";
 
 const { LANG_ASK_COOKIE, LANG_COOKIE, languageCorrection, resolveLanguage } = i18nConfig;
@@ -60,6 +61,7 @@ async function loadProxy() {
     "./src/services/account-switch.js": accountSwitch,
     "./src/services/player-matches-page.js": playerMatchesPage,
     "./src/services/assistant-path.js": await import("../dashboard/frontend/src/services/assistant-path.js"),
+    "./src/services/relay.js": relay,
     "./src/services/view-pages.js": viewPages,
   });
   return proxy;

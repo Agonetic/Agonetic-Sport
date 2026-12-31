@@ -590,6 +590,12 @@ export const privacy = {
                 "5 minutes au plus",
               ],
               [
+                <code>vega.relay</code>,
+                "Cookie",
+                "Lecture des données et des images par notre propre adresse, si votre pays bloque l'autre",
+                "Jusqu'à la fermeture du navigateur",
+              ],
+              [
                 <code>statarena.language</code>,
                 "Stockage local",
                 "Langue choisie",

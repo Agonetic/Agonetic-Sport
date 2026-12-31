@@ -8,6 +8,7 @@ import {
 } from "./src/services/account-switch.js";
 import { feedbackConfigured } from "./src/server/feedback.js";
 import { textsVersion } from "./src/server/texts-version.js";
+import { RELAY_PATH, relayedOrigin } from "./src/services/relay.js";
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const wrong = paywallProblem();
 if (wrong) throw new Error(wrong);
@@ -92,11 +93,31 @@ const config = {
       })),
     ];
   },
+  // The public paths of the API's distribution through the site, for the visitors whose network cuts it
+  // (src/services/relay.js). Not its operations. /relay/api/assets is a route of its own (app/relay).
+  async rewrites() {
+    return [
+      {
+        source: `${RELAY_PATH}/:kind(data|live)/:path*`,
+        destination: `${relayedOrigin}/:kind/:path*`,
+      },
+      {
+        source: `${RELAY_PATH}/api/:path((?!ops(?:/|$)).*)`,
+        destination: `${relayedOrigin}/api/:path`,
+      },
+    ];
+  },
   // Every response, pages, routes and static files alike (security-headers.mjs),
   // plus long-lived Cache-Control for static public assets.
   async headers() {
     return [
       { source: "/:path*", headers: securityHeaders() },
+      {
+        // The distribution checks a member's pass at each request, and its answers may be kept by any cache: the site's
+        // host, which keeps what it relays, would serve a paid answer to everyone. The images are the same for all.
+        source: `${RELAY_PATH}/:kind(api|live)/:path*`,
+        headers: [{ key: "x-vercel-enable-rewrite-caching", value: "0" }],
+      },
       {
         source: "/fonts/:path*",
         headers: [

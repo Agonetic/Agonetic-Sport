@@ -1606,8 +1606,7 @@ class Store:
         self.conn.execute("SELECT core.ensure_season_partitions(%s)", (sid,))
         return sid
 
-    def edition(self, competition_id, native_label):
-        """A provider edition becomes a competition-season of its Agonetic sporting season."""
+    def _edition_label(self, competition_id, native_label):
         found = self.conn.execute(
             "SELECT c.name,p.provider_key FROM core.competitions c LEFT JOIN core.provider_ids p ON p.entity_type='competition' AND p.provider='pitchapi' AND p.entity_id=c.id AND p.is_current WHERE c.id=%s",
             (competition_id,),
@@ -1616,12 +1615,30 @@ class Store:
         label = sporting_season(native_label, key, name)
         if label is None:
             raise StoreError("INVALID_SEASON")
-        sid = self.season(label)
-        eid = self.conn.execute(
-            "INSERT INTO core.competition_seasons(competition_id,season_id,native_label) VALUES(%s,%s,%s) ON CONFLICT(competition_id,season_id) DO UPDATE SET native_label=EXCLUDED.native_label RETURNING id",
+        return label
+
+    def known_edition(self, competition_id, native_label):
+        sid = season_id(self._edition_label(competition_id, native_label))
+        return self._edition_id(competition_id, sid)
+
+    def _edition_id(self, competition_id, sid):
+        row = self.conn.execute(
+            "SELECT id FROM core.competition_seasons WHERE competition_id=%s AND season_id=%s",
+            (competition_id, sid),
+        ).fetchone()
+        return row[0] if row else None
+
+    def edition(self, competition_id, native_label):
+        """A provider edition becomes a competition-season of its Agonetic sporting season."""
+        sid = self.season(self._edition_label(competition_id, native_label))
+        row = self.conn.execute(
+            """INSERT INTO core.competition_seasons AS existing(competition_id,season_id,native_label)
+               VALUES(%s,%s,%s)
+               ON CONFLICT(competition_id,season_id) DO UPDATE SET native_label=EXCLUDED.native_label
+               WHERE existing.native_label IS DISTINCT FROM EXCLUDED.native_label RETURNING id""",
             (competition_id, sid, native_label),
-        ).fetchone()[0]
-        return eid, sid
+        ).fetchone()
+        return (row[0] if row else self._edition_id(competition_id, sid)), sid
 
     def round(self, competition_season_id, name):
         """A matchday, cup round or group stage, keyed by its name within the edition."""

@@ -140,11 +140,12 @@ const inEditions = (alias, seasonParam, leagues, seasonId = SEASON_ID(seasonPara
 
 // The pool: every club with a fixture of a Top 7 league in the season, in the league it
 // plays most (a club promoted mid-history keeps one league).
-const POOL_SQL = (scopeParam, leagues, seasonId) => `pool AS MATERIALIZED (
+const poolFrom = (dates, editions, where) => `pool AS MATERIALIZED (
   SELECT DISTINCT ON (team_id) team_id,league_id FROM (
-    SELECT s.team_id,e.league_id FROM api.home_match_dates x JOIN api.edition_keys e ON e.competition_season_id=x.competition_season_id
-    CROSS JOIN LATERAL (VALUES (x.home_internal_id),(x.away_internal_id)) s(team_id) WHERE ${inEditions("x", scopeParam, leagues, seasonId)}) s
+    SELECT s.team_id,e.league_id FROM ${dates} x JOIN ${editions} e ON e.competition_season_id=x.competition_season_id
+    CROSS JOIN LATERAL (VALUES (x.home_internal_id),(x.away_internal_id)) s(team_id) WHERE ${where}) s
   WHERE team_id IS NOT NULL GROUP BY team_id,league_id ORDER BY team_id,count(*) DESC,league_id)`;
+const POOL_SQL = (seasonParam, leagues) => poolFrom("api.home_match_dates", "api.edition_keys", inEditions("x", seasonParam, leagues));
 
 /** The key of a season's summary among the answers kept ready (home-snapshots.mjs). */
 export const summaryKey = (label) => createHash("sha256").update(JSON.stringify(["europe-summary", label])).digest("hex");
@@ -199,7 +200,16 @@ export async function composeSummary(read, params, label) {
   // have none, look the season up: a label that is no season's gives none.
   const seasonId = `${bindValue(values, Number(label.slice(0, 4)))}::smallint`;
   const [snapshot] = await read(
-    `WITH publication AS MATERIALIZED (${publication}), ${POOL_SQL(seasonParam, leagues, seasonId)},
+    `WITH publication AS MATERIALIZED (${publication}),
+     selected AS MATERIALIZED (
+       SELECT e.competition_season_id,e.league_id FROM api.edition_keys e
+       WHERE e.season=${seasonParam} AND e.league_id=ANY(${allLeagues}::text[])),
+     -- Scheduled games still count for membership. Only finished ones enter the statistics below.
+     dates AS MATERIALIZED (
+       SELECT x.match_id,x.competition_season_id,x.day,x.kickoff_at,x.status,x.home_internal_id,x.away_internal_id,x.score_home,x.score_away
+       FROM api.home_match_dates x WHERE x.season_id=${seasonId}
+         AND x.competition_season_id=ANY(ARRAY(SELECT competition_season_id FROM selected))),
+     ${poolFrom("dates", "selected", `e.league_id=ANY(${leagues}::text[])`)},
      strengths AS MATERIALIZED (
        SELECT w.team_key,w.team_id,w.elo,w.rank,w.computed_at,w.scope,w.women
        FROM api.power_clubs w WHERE w.season_id=${SEASON_ID(seasonParam)} AND (w.scope='clubs' OR w.women)),
@@ -208,8 +218,8 @@ export async function composeSummary(read, params, label) {
          WHERE kind='uefa-clubs' AND provider='UEFA' ORDER BY edition DESC LIMIT 1)),
      -- What the summary keeps of a match: no name, logo, referee or stadium, looked up for 1,600 matches otherwise.
      f AS MATERIALIZED (
-       SELECT x.*,d.team_stats_ok,d.events_ok,d.shots_ok FROM api.home_match_dates x JOIN api.match_detail_state d ON d.season_id=x.season_id AND d.match_id=x.match_id
-       WHERE ${inEditions("x", seasonParam, allLeagues, seasonId)} AND x.status='finished' AND d.detail_collected
+       SELECT x.*,d.team_stats_ok,d.events_ok,d.shots_ok FROM dates x JOIN api.match_detail_state d ON d.season_id=${seasonId} AND d.match_id=x.match_id
+       WHERE x.status='finished' AND d.detail_collected
          AND (x.home_internal_id IN (SELECT team_id FROM pool) OR x.away_internal_id IN (SELECT team_id FROM pool))
      )
      SELECT publication.*,
@@ -225,17 +235,20 @@ export async function composeSummary(read, params, label) {
            to_char(f.kickoff_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'),f.status,f.home_internal_id,f.score_home,f.away_internal_id,f.score_away,
            f.team_stats_ok,f.events_ok,f.shots_ok) ORDER BY f.day,mk.public_id),'[]'::json)
          FROM f
-         JOIN api.match_keys mk ON mk.match_id=f.match_id
-         JOIN api.edition_keys e ON e.competition_season_id=f.competition_season_id) records,
+         JOIN (SELECT k.match_id,k.public_id FROM api.match_keys k WHERE k.match_id=${MATCH_IDS} OFFSET 0) mk ON mk.match_id=f.match_id
+         JOIN selected e ON e.competition_season_id=f.competition_season_id) records,
        -- One table a list, read once for all the matches, and joined below: joined here, a match was looked up on its own in each
        -- (37 pages a match), and the planner, which expects f to hold one row, may compare every row of two lists.
        (SELECT json_object_agg(k.team_id,k.public_id) FROM api.team_keys k
          WHERE k.team_id=ANY(ARRAY(SELECT home_internal_id FROM f UNION SELECT away_internal_id FROM f))) teams,
        (SELECT json_agg(json_build_array(s.match_id,s.team_id,s.total_shots,json_build_array(${POOL_STAT_KEYS.map(([, column]) => `s.${column}`).join(",")})))
          FROM api.match_team_stat_rows s WHERE s.season_id=${seasonId} AND s.match_id=${MATCH_IDS} AND s.period_name='all') sides,
+       -- Keep each bounded lookup separate from grouping. PostgreSQL otherwise reads scattered pages in
+       -- index order even with bitmapReads. Sort the minute totals once so the next group can stream them.
        (SELECT json_agg(json_build_array(g.match_id,g.team_id,g.goals,g.own,g.unflagged)) FROM (
          SELECT g.match_id,g.team_id,count(*) goals,count(*) FILTER (WHERE g.is_own_goal) own,count(*) FILTER (WHERE g.is_own_goal IS NULL) unflagged
-         FROM api.match_goals g WHERE g.season_id=${seasonId} AND g.match_id=${MATCH_IDS} GROUP BY g.match_id,g.team_id) g) goals,
+         FROM (SELECT match_id,team_id,is_own_goal FROM api.match_goals g
+               WHERE g.season_id=${seasonId} AND g.match_id=${MATCH_IDS} OFFSET 0) g GROUP BY g.match_id,g.team_id) g) goals,
        -- By minute first: the shots of one minute are one chance (outcomeOf). One reading of the shots for both.
        (SELECT json_agg(json_build_array(x.match_id,x.team_id,x.shots,x.own,x.goals,x.own_goals,x.penalties,x.unclassified,x.chances)) FROM (
          SELECT m.match_id,m.team_id,sum(m.shots) shots,sum(m.own) own,sum(m.goals) goals,sum(m.own_goals) own_goals,
@@ -247,8 +260,10 @@ export async function composeSummary(read, params, label) {
              count(*) FILTER (WHERE x.situation='penalty' AND x.is_own_goal IS NOT TRUE) penalties,
              count(*) FILTER (WHERE x.situation IS NULL AND x.is_own_goal IS NOT TRUE) unclassified,
              1-exp(sum(ln(greatest(1e-9,1-least(1,greatest(0,x.xg))))) FILTER (WHERE x.is_own_goal IS NOT TRUE AND x.xg IS NOT NULL)) chance
-           FROM api.match_shots x WHERE x.season_id=${seasonId} AND x.match_id=${MATCH_IDS} AND x.period IS DISTINCT FROM 'penalties'
-           GROUP BY x.match_id,x.team_id,x.period,x.minute,coalesce(x.minute_added,0)) m
+           FROM (SELECT match_id,team_id,xg,minute,minute_added,period,is_own_goal,is_goal,situation FROM api.match_shots x
+                 WHERE x.season_id=${seasonId} AND x.match_id=${MATCH_IDS} AND x.period IS DISTINCT FROM 'penalties' OFFSET 0) x
+           GROUP BY x.match_id,x.team_id,x.period,x.minute,coalesce(x.minute_added,0)
+           ORDER BY x.match_id,x.team_id) m
          GROUP BY m.match_id,m.team_id) x) shots
      FROM publication`,
     values,

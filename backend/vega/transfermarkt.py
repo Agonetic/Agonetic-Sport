@@ -1498,9 +1498,7 @@ class Reader:
                               accepted=kind not in NOT_FOUND_REFUSED)
             return "missing"
         except Failed as error:
-            with self.conn.transaction():
-                self.failed(kind, units, error)
-            return self._schema(error)
+            return self._defer_failed_read(kind, units, error)
         try:
             with self.conn.transaction():
                 self.conn.execute("SET LOCAL lock_timeout = '5s'")
@@ -1510,17 +1508,15 @@ class Reader:
             self.counts[kind] += len(units)
             return "ok"
         except Failed as error:
-            with self.conn.transaction():
-                self.failed(kind, units, error)
-            return self._schema(error)
+            return self._defer_failed_read(kind, units, error)
         except WRITE_REFUSED as error:
             # 59aq: the unit's transaction is rolled back; the unit fails and waits, the reader reads on.
             self.log(f"transfermarkt write_refused kind={kind} key={','.join(keys)} sqlstate={error.sqlstate}", flush=True)
-            with self.conn.transaction():
-                self.failed(kind, units, Failed("WRITE_REFUSED", 200))
-            return "failed"
+            return self._defer_failed_read(kind, units, Failed("WRITE_REFUSED", 200))
 
-    def _schema(self, error):
+    def _defer_failed_read(self, kind, units, error):
+        with self.conn.transaction():
+            self.failed(kind, units, error)
         if error.code != "SCHEMA_CHANGED":
             return "failed"
         self._schema_errors += 1

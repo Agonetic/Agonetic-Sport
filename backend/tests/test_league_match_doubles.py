@@ -827,6 +827,109 @@ class TwoSources(Base):
         self.assertFalse(save([events[0], events[2]]))
         self.assertEqual(self.count("match_events", ours), 2)
 
+    def test_a_fbref_shot_does_not_change_sides_when_a_second_namesake_plays(self):
+        from tempfile import TemporaryDirectory
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna import ingest
+        match = self.match(self.edition, self.home, self.away, date(SEASON, 12, 3))
+        key = self.key("match", "fbref", match)
+        one, other, visitor = self.players("Alan Smith", "John Smith", "James Smith")
+        self._starter(match, self.home, one, 1)
+        self._starter(match, self.away, visitor, 2)
+        away = self.one("SELECT name FROM core.teams WHERE id=%s", self.away)
+        with TemporaryDirectory() as root:
+            path = Path(root) / "shots.parquet"
+            pq.write_table(pa.table(dict(fbref_id=[key, key], player=["Smith", "Smith"],
+                                         squad=[None, away], minute=["11", "27"])), path)
+            for additional in (False, True):
+                if additional:
+                    self._starter(match, self.home, other, 3)
+                ingest.load_fbref_asset(self.db, path.name, path)
+                self.assertEqual(self.x("""SELECT team_id, player_id FROM core.fbref_shots WHERE season_id=%s
+                                           AND match_id=%s ORDER BY shot_no""", SEASON, match).fetchall(),
+                                 [(None, None), (self.away, visitor)])
+
+    def test_a_fixture_change_during_external_lookup_needs_a_fresh_claim(self):
+        from tempfile import TemporaryDirectory
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna import ingest
+        from vega.panna.reep import ReepEntityMeta, ReepEntitySlice, ReepIndex
+        day = date(SEASON, 12, 3)
+        match = self.match(self.edition, self.home, self.away, day)
+        teams = [self.one("SELECT name FROM core.teams WHERE id=%s", t) for t in (self.home, self.away)]
+        db = self.db
+        with TemporaryDirectory() as root, psycopg.connect(DSN, autocommit=True) as concurrent:
+            path = Path(root) / "understat_metadata.parquet"
+            row = dict(understat_id="changed", match_date=day.isoformat(), home_team=teams[0], away_team=teams[1],
+                       home_score=1, away_score=0, home_xg=1.6, season="2026-2027")
+            pq.write_table(pa.Table.from_pylist([row]), path)
+
+            class Changed:
+                changed = False
+
+                def __getattr__(self, prop):
+                    return getattr(db, prop)
+
+                def execute(self, query, params=None):
+                    if not self.changed and "pg_advisory_xact_lock" in str(query):
+                        with concurrent.transaction():
+                            concurrent.execute(query, params)
+                            concurrent.execute("UPDATE core.matches SET match_date=match_date-30, home_score=4 WHERE id=%s", (match,))
+                        self.changed = True
+                    return db.execute(query, params)
+
+            bridge = ReepEntitySlice("match")
+            for provider, key in (("understat", "changed"), ("opta", self.key("match", "opta", match))):
+                bridge.ext_to_rid[provider][key] = "R_TEST"
+                bridge.rid_to_ext[provider]["R_TEST"] = key
+            index = ReepIndex("fixture-test", "1" * 64, True, False, {"match": bridge},
+                              {"R_TEST": ReepEntityMeta("R_TEST", "match", None, None, None)})
+            for route, lookup in (("fallback", None), ("Reep", index)):
+                with self.subTest(route), self.db.transaction(force_rollback=True):
+                    first = Changed()
+                    ingest.load_understat_asset(first, path.name, path, reep_index=lookup)
+                    self.assertTrue(first.changed)
+                    self.assertEqual(self.one("SELECT home_score FROM core.matches WHERE id=%s", match), 4)
+                    self.assertIsNone(self.one("SELECT entity_id FROM core.provider_ids WHERE provider='understat' AND provider_key='changed'"))
+                    self.assertEqual(self.count("understat_match_stats", match), 0)
+                    self.x("UPDATE core.matches SET match_date=%s, home_score=1 WHERE id=%s", day, match)
+                    ingest.load_understat_asset(self.db, path.name, path, reep_index=lookup)
+                    self.assertEqual(self.count("understat_match_stats", match), 1)
+                    self.assertEqual(self.one("SELECT count(*) FROM ops.reep_links WHERE reep_id='R_TEST'"), int(lookup is not None))
+                self.x("UPDATE core.matches SET match_date=%s, home_score=1 WHERE id=%s", day, match)
+
+    def test_a_new_team_at_fixture_lookup_still_counts_towards_ambiguity(self):
+        from vega.panna import ingest
+        day = date(SEASON, 12, 3)
+        match = self.match(self.edition, self.home, self.away, day)
+        self.x("UPDATE core.teams SET name='Newly linked' WHERE id=%s", self.home)
+        other = self.match(self.edition, self.home, self.away, day + timedelta(days=1))
+        row = dict(ext_id="new-side", match_date=day, season_id=SEASON, home_team="Newly linked",
+                   away_team=self.one("SELECT name FROM core.teams WHERE id=%s", self.away), home_score=1, away_score=0)
+        db = self.db
+
+        class AddSide:
+            added = False
+
+            def __getattr__(self, prop):
+                return getattr(db, prop)
+
+            def execute(self, query, params=None):
+                if not self.added and "WHERE m.season_id >= 2021" in str(query):
+                    new = db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Newly linked', 'KSA') RETURNING id").fetchone()[0]
+                    db.execute("UPDATE core.matches SET home_team_id=%s WHERE id=%s", (new, match))
+                    self.added = True
+                return db.execute(query, params)
+
+        initial = AddSide()
+        self.assertEqual(ingest._match_external_fixtures(initial, "fbref", [row]), 0)
+        self.assertTrue(initial.added)
+        self.x("UPDATE core.matches SET match_date=match_date+10 WHERE id=%s", other)
+        self.assertEqual(ingest._match_external_fixtures(self.db, "fbref", [row]), 1)
+        self.assertEqual(self.one("SELECT entity_id FROM core.provider_ids WHERE provider='fbref' AND provider_key='new-side'"), match)
+
     def test_external_shot_replay_after_a_merge_preserves_retired_key_evidence(self):
         from tempfile import TemporaryDirectory
         import pyarrow as pa

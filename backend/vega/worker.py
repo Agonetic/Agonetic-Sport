@@ -39,7 +39,7 @@ from .normalize import NormalizedFamily, NormalizationError, normalize_family, n
 from .pilot import DETAILS, safe_code
 from .pitchapi import MAX_RETRY_AFTER, RECOVER_AFTER, DbPacer, PitchClient, PitchError
 from .seasons import LAST_ARCHIVE_SEASON, SPRINTS, provider_edition, vega_edition
-from .store import CONNECTION, Store, StoreError, connect, connect_local, migrate
+from .store import CONNECTION, Store, StoreError, cancellation_day, connect, connect_local, migrate, obsolete_cancellation
 
 DEFAULT_LANES = ("score", "details", "reference")
 LANE_ORDER = ("score", "details", "reference", "backfill")
@@ -2009,10 +2009,9 @@ class Worker:
         A calendar can be staler than the match endpoint: without this, a day's
         calendar would put back the score that the +24 h correction just fixed.
         """
-        final = {
-            key
-            for (key,) in self.conn.execute(
-                """SELECT p.provider_key FROM core.provider_ids p
+        final = dict(self.conn.execute(
+                """SELECT p.provider_key, coalesce(m.match_date, (m.kickoff_at AT TIME ZONE 'UTC')::date)
+                   FROM core.provider_ids p
                    JOIN core.matches m ON m.id = p.entity_id
                    JOIN ops.family_state f ON f.match_id = m.id AND f.family = 'summary'
                    LEFT JOIN ops.independent_fixture_results r ON r.match_key = p.provider_key
@@ -2020,11 +2019,12 @@ class Worker:
                      AND (f.status = 'ok' OR (r.family = 'summary' AND r.status = 'finished' AND r.match_date=m.match_date))
                      AND p.provider_key = ANY(%s) AND m.status = 'finished'""",
                 ([row["id"] for row in rows],),
-            )
-        }
+            ))
         return [
             {k: v for k, v in row.items() if k not in SUMMARY_FIELDS} if row["id"] in final else row
             for row in rows
+            # Check before stripping the status. Otherwise a stale withdrawal can still move the kickoff.
+            if not obsolete_cancellation(row.get("status"), cancellation_day(row), "finished", final.get(row["id"]))
         ]
 
     def _save_group(self, competition, season, rows, family, now, received_at=None):

@@ -67,6 +67,47 @@ class ReconciledResults(CupFilesCase):
         self.db.execute("UPDATE core.provider_ids SET provider='pitchapi' WHERE entity_type='match' AND entity_id=%s", (mid,))
         return mid
 
+    def test_a_cancelled_old_date_cannot_claim_the_replayed_match_as_a_new_link(self):
+        mid = self.pitch_game("played", score=(2, 1))
+        stale = self.fixture("old", score=(None, None), days=11, status="Cancelled")
+        for _ in range(2):
+            links, stats = self.reconcile(stale)
+            self.assertNotIn("old", links)
+            self.assertEqual((stats["quarantined_match"], stats["created"]), (1, 0))
+            self.assertEqual(self.db.execute("SELECT id FROM core.matches").fetchall(), [(mid,)])
+            self.assertFalse(self.db.execute("SELECT 1 FROM core.provider_ids WHERE entity_type='match' AND provider='opta'").fetchall())
+        links, _ = self.reconcile(self.fixture("real"))
+        self.assertEqual(links["real"][0], mid)
+
+    def test_grouped_opta_calendar_does_not_create_a_cancelled_duplicate_of_the_replay(self):
+        mid = self.pitch_game("current", score=(2, 1))
+        stale = self.fixture("old", score=(None, None), days=11, status="Cancelled")
+        real = self.fixture("real")
+        for batch in ((stale, real), (real, stale), (stale,)):
+            links, stats = self.reconcile(*batch)
+            self.assertNotIn("old", links)
+            self.assertEqual((stats["quarantined_match"], stats["created"]), (1, 0))
+            self.assertEqual(self.db.execute("SELECT id FROM core.matches").fetchall(), [(mid,)])
+            self.assertEqual(self.db.execute("SELECT provider_key FROM core.provider_ids WHERE entity_type='match' AND provider='opta'").fetchall(),
+                             [("real",)])
+
+    def test_the_same_opta_key_can_supply_the_corrected_match_after_a_cancelled_date(self):
+        mid = self.pitch_game("current", score=(2, 1))
+        stale = self.fixture("replay", score=(None, None), days=11, status="Cancelled")
+        links, _ = self.reconcile(stale)
+        self.assertNotIn("replay", links)
+        links, _ = self.reconcile(self.fixture("replay"))
+        self.assertEqual(links["replay"][0], mid)
+
+    def test_an_existing_opta_link_cannot_be_duplicated_by_a_late_cancellation(self):
+        mid = self.pitch_game("current", score=(2, 1))
+        real = self.fixture("real")
+        stale = self.fixture("stale", score=(None, None), days=11, status="Cancelled")
+        for batch in ((real,), (real, stale), (stale,)):
+            links, _ = self.reconcile(*batch)
+            self.assertNotIn("stale", links)
+            self.assertEqual(self.db.execute("SELECT id FROM core.matches").fetchall(), [(mid,)])
+
     def test_a_retired_key_cannot_supply_a_new_summary(self):
         from vega.store import connect_local
         mid = self.match("old", score=(None, None), status="not_started")
@@ -379,6 +420,42 @@ class ExtraTimeTest(CupFilesCase):
         self.assertEqual(x("""SELECT m.match_date,m.home_score_ht,m.away_score_ht,v.name,r.name,m.attendance
                               FROM core.matches m JOIN core.venues v ON m.venue_id=v.id JOIN core.referees r ON m.referee_id=r.id
                               WHERE m.id=%s""", (mid,)).fetchone(), (TODAY - timedelta(days=9), 2, 0, "Scheduled ground", "Scheduled referee", 15))
+
+    def test_cancelling_the_old_date_cannot_cancel_the_replayed_cup_match(self):
+        x = self.db.execute
+        played = self.match("played", score=(2, 1), home_score_90=1, away_score_90=1,
+                            home_score_et=2, away_score_et=1, attendance=3000)
+        decided = self.match("decision", score=(0, 3), days=12, status="awarded")
+        upcoming = self.match("future", days=-4, score=(None, None), status="not_started")
+
+        def held():
+            return x("SELECT m.xmin::text, m.* FROM core.matches m WHERE m.id=ANY(%s) ORDER BY m.id",
+                     ([played, decided],)).fetchall()
+
+        before = held()
+        for label in ("Canceled", "Cancelled", "Abandoned"):
+            with self.subTest(label=label):
+                self.sync(fixtures=[
+                    (*self.file_row("played", (0, 0), days=17), label, {"attendance": "25"}),
+                    (*self.file_row("decision", (None, None), days=19), label),
+                    (*self.file_row("future", (None, None), days=-4), "Cancelled"),
+                ])
+                self.assertEqual(x("SELECT status FROM core.matches WHERE id=%s", (upcoming,)).fetchone(), ("canceled",))
+                self.assertEqual(held(), before)
+
+    def test_a_correction_on_the_actual_match_date_still_applies(self):
+        mid = self.match("void", score=(1, 0), days=3)
+        self.sync(fixtures=[(*self.file_row("void", (None, None), days=3), "Abandoned")])
+        self.assertEqual(self.db.execute("SELECT status FROM core.matches WHERE id=%s", (mid,)).fetchone(),
+                         ("canceled",))
+
+    def test_a_cancelled_old_opta_date_cannot_replace_the_only_known_kickoff(self):
+        mid = self.match("played", score=(2, 1))
+        self.db.execute("""UPDATE core.matches SET kickoff_at = (match_date + time '21:00') AT TIME ZONE 'UTC',
+                           match_date=NULL WHERE id=%s""", (mid,))
+        self.sync(fixtures=[(*self.file_row("played", (None, None), days=13), "Abandoned")])
+        self.assertEqual(self.db.execute("SELECT status,match_date,home_score,away_score FROM core.matches WHERE id=%s",
+                                         (mid,)).fetchone(), ("finished", None, 2, 1))
 
     def test_an_earlier_status_keeps_the_shootout_and_its_owner(self):
         # The final and 90-minute scores can even be identical. No stale change to the metadata

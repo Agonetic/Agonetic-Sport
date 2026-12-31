@@ -145,6 +145,27 @@ def _keep_pitch_periods(row, existing):
             row.pop(field, None)
 
 
+def cancellation_day(row):
+    """If the two dates disagree, neither can withdraw a result played after the earlier date."""
+    if row.get("status") != "canceled":
+        return None
+    day, kickoff = row.get("match_date"), row.get("kickoff_at")
+    if isinstance(day, datetime):
+        day = day.date()
+    elif isinstance(day, str):
+        day = date.fromisoformat(day[:10])
+    if isinstance(kickoff, datetime):
+        utc = kickoff.astimezone(timezone.utc).date()
+        return min(day, utc) if day else utc
+    return day
+
+
+def obsolete_cancellation(status, day, stored_status, stored_day):
+    """Cancel the old date without withdrawing the result of a later replay."""
+    return (status == "canceled" and stored_status in COUNTED_STATUSES
+            and day is not None and stored_day is not None and day < stored_day)
+
+
 def _pitch_restart(row, current, day):
     """Pitch can withdraw its own early whistle, never a decided tie or an award."""
     if current[6] != "finished" or day is None or current[5] is None or any(v is not None for v in current[12:]):
@@ -2059,6 +2080,10 @@ class Store:
                     if matched_mid is None:
                         matched_mid = self._match_opta_only_match(competition_season_id, sid, row)
                         if matched_mid in reserved:
+                            # The same calendar gives the played fixture its own exact key.
+                            # An unbound cancellation cannot claim it or create a second match.
+                            if row.get("status") == "canceled":
+                                continue
                             matched_mid = None
                     if matched_mid is not None:
                         if reviewed and matched_mid in reviewed.ids and sheet is None:
@@ -2069,10 +2094,14 @@ class Store:
                         locked = self.conn.execute(
                             """SELECT status::text, home_score, away_score, home_score_ht, away_score_ht,
                                       home_score_90, away_score_90, home_score_et, away_score_et,
-                                      home_penalty_score, away_penalty_score FROM core.matches WHERE id=%s FOR UPDATE""",
+                                      home_penalty_score, away_penalty_score, match_date FROM core.matches WHERE id=%s FOR UPDATE""",
                             (matched_mid,),
                         ).fetchone()
                         locked_mids.add(matched_mid)
+                        if locked:
+                            locked, match_day = locked[:-1], locked[-1]
+                            if obsolete_cancellation(row.get("status"), cancellation_day(row), locked[0], match_day):
+                                continue
                         active = self.conn.execute(
                             """SELECT bool_or(is_current) FROM core.provider_ids
                                WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s""",
@@ -2136,6 +2165,8 @@ class Store:
                         if locked:
                             cur_status = locked[1]
                             incoming_status = row.get("status")
+                            if obsolete_cancellation(incoming_status, cancellation_day(row), cur_status, locked[2]):
+                                continue
                             row_day = row.get("match_date")
                             if isinstance(row_day, datetime):
                                 row_day = row_day.date()
@@ -2184,10 +2215,12 @@ class Store:
                     current = self.conn.execute(
                         """SELECT competition_season_id,season_id,home_team_id,away_team_id,source::text,match_date,status::text,first_finished_at,
                                   home_score,away_score,home_score_ht,away_score_ht,home_score_90,away_score_90,
-                                  home_score_et,away_score_et,home_penalty_score,away_penalty_score
+                                  home_score_et,away_score_et,home_penalty_score,away_penalty_score,
+                                  (kickoff_at AT TIME ZONE 'UTC')::date
                            FROM core.matches WHERE id=%s FOR UPDATE""",
                         (mid,),
                     ).fetchone()
+                    current, kickoff_day = current[:-1], current[-1]
                     live_date, live_status = current[5], current[6]
                     incoming_day = row.get("match_date")
                     if isinstance(incoming_day, datetime):
@@ -2198,6 +2231,9 @@ class Store:
                         except ValueError:
                             incoming_day = None
                     incoming_status = row.get("status")
+                    if obsolete_cancellation(incoming_status, cancellation_day(row), live_status, live_date or kickoff_day):
+                        ids_out[orig_idx] = mid
+                        continue
                     if (incoming_status == "finished" and live_status not in COUNTED_STATUSES
                             and row.get("home_score") is None):
                         # Do not freeze a provisional total as the final result.

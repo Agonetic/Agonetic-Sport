@@ -92,14 +92,45 @@ class RepairKicks(OptaFilesCase):
         mid = self.held_actions(102, 104)
         self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
         self.db.execute("UPDATE core.shots SET period='second_half' WHERE season_id=2026 AND match_id=%s", (mid,))
+        self.publish_scores()
         for order in (self.file[::-1], self.file):
             self.sync(shots=order)
             self.assertEqual({key: attempt[1] for key, attempt in self.shots(mid).items()},
                              {4: "second_half", 5: "second_half", **dict.fromkeys(range(101,108), "penalties")})
             self.assertEqual(self.db.execute("""SELECT event_id,player_id FROM core.match_actions WHERE season_id=2026
                AND match_id=%s AND event_id IN (102,104) ORDER BY event_id""", (mid,)).fetchall(), [(102,None),(104,None)])
+            self.assertEqual(self.db.execute("""SELECT id,vega_xg FROM api.match_shot_rows
+                WHERE season_id=2026 AND match_id=%s AND vega_xg IS NOT NULL ORDER BY id""", (mid,)).fetchall(),
+                [("4", 0.5), ("5", 0.75)])
 
-    def rebuild(self):
+    def publish_scores(self):
+        from vega import xg
+        x = self.db.execute
+        model = x(f"""INSERT INTO agg.xg_models(version,shots,goals,penalty,{','.join(xg.TERMS)})
+                      VALUES (%s,100,10,0.75,{','.join('0' for _ in xg.TERMS)}) RETURNING id""",
+                  (xg.MODEL_VERSION,)).fetchone()[0]
+        x("INSERT INTO agg.shot_xg SELECT season_id,match_id,shot_no,0.5,%s FROM core.shots", (model,))
+        return model
+
+    def test_a_period_repair_with_unpublished_calculations_never_claims_completion(self):
+        from vega import xg
+        mid = self.held_actions(102, 104)
+        model = self.publish_scores()
+        x = self.db.execute
+        x("UPDATE agg.xg_models SET version='other_version' WHERE id=%s", (model,))
+        plan = self.command("--dry-run")
+        self.assertEqual(self.apply(plan, status="incomplete")["updated"], 3)
+        self.assertEqual(self.command("--dry-run", status="pending_calculations")["shots"], 0)
+        self.rebuild(status="pending_calculations")
+        x("UPDATE agg.xg_models SET version=%s WHERE id=%s", (xg.MODEL_VERSION,model))
+        # A normal sync must recover the interrupted publication before
+        # the repair reports the already corrected period as complete.
+        self.sync(shots=self.file)
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.assertEqual(x("SELECT xg FROM agg.shot_xg WHERE season_id=2026 AND match_id=%s ORDER BY shot_no",
+                           (mid,)).fetchall(), [(0.5,), (0.75,)])
+
+    def rebuild(self, status="ok"):
         from test_panna_halves_e2e import CARD, raw_file
 
         raw = raw_file(self.dir / "events_Ligue_1.parquet", [("other", 99, CARD, 2, 70, 0, H, "h1")])
@@ -107,8 +138,10 @@ class RepairKicks(OptaFilesCase):
         env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
                    V2_CALC_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_calc")
         now = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
-        self.assertEqual(now.returncode, 0)
-        return json.loads(now.stdout)
+        self.assertEqual(now.returncode, 0 if status == "ok" else 1)
+        out = json.loads(now.stdout)
+        self.assertEqual(out["status"], status)
+        return out
 
     def test_the_period_rebuild_checks_stored_raw_takers_when_no_shot_file_is_present(self):
         mid = self.held_actions(102, 104)
@@ -339,7 +372,12 @@ class RepairKicks(OptaFilesCase):
         self.assertEqual(self.state(), before)
         self.assertEqual(self.apply(plan)["updated"], 3)
         self.assertEqual(self.unchanged_fields(mid), fields)
-        self.assertEqual(x("SELECT match_id FROM agg.shot_xg").fetchall(), [(other,)])
+        self.assertEqual(x("""SELECT m.match_id,m.id,m.vega_xg
+                              FROM api.match_shot_rows m WHERE m.season_id=2026 AND m.vega_xg IS NOT NULL
+                              ORDER BY 1,2""").fetchall(),
+                         [(mid, "4", 0.5), (mid, "5", 0.75), (other, "7", 0.5)])
+        # A phase-only change must not rewrite a fresh in-play probability.
+        self.assertIn(next(r for r in before[5] if r[2] == mid and r[3] == 1), self.state()[5])
         self.assertEqual(x("SELECT home_score,away_score,home_penalty_score,away_penalty_score FROM core.matches WHERE id=%s",
                            (mid,)).fetchone(), (1, 1, 4, 1))
         self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()},
@@ -456,6 +494,14 @@ class RepairKicks(OptaFilesCase):
         plan = self.command("--dry-run")
         before = self.state()
         self.db.execute("REVOKE DELETE ON agg.shot_xg FROM vega_calc")
+        self.apply(plan, status="calculation_access_required")
+        self.assertEqual(self.state(), before)
+
+    def test_missing_right_to_restore_played_shots_stops_before_changing_a_period(self):
+        self.seed()
+        plan = self.command("--dry-run")
+        before = self.state()
+        self.db.execute("REVOKE INSERT ON agg.shot_xg FROM vega_calc")
         self.apply(plan, status="calculation_access_required")
         self.assertEqual(self.state(), before)
 

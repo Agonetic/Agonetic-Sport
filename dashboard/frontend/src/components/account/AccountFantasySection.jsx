@@ -26,7 +26,6 @@ import {
   Copy,
   ExternalLink,
   GripVertical,
-  Loader2,
   MousePointerClick,
   Plus,
   RefreshCw,
@@ -35,6 +34,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import DotLoader from "../DotLoader.jsx";
 import { Media } from "../UI.jsx";
 import NationalFlag from "../NationalFlag.jsx";
 import { pluralKey } from "../../i18n/engine.js";
@@ -143,12 +143,11 @@ function SyncedSquadPanel({ squad, f, syncing, onRefresh, onEdit, t }) {
               onClick={onRefresh}
               disabled={syncing}
             >
-              <RefreshCw
-                size={13}
-                strokeWidth={2}
-                className={syncing ? "account-spin" : undefined}
-                aria-hidden="true"
-              />
+              {syncing ? (
+                <DotLoader />
+              ) : (
+                <RefreshCw size={13} strokeWidth={2} aria-hidden="true" />
+              )}
               <span>{t("account.fantasy.refreshAction")}</span>
             </button>
           )}
@@ -484,13 +483,7 @@ function SquadImportBuilder({
               placeholder={t("account.fantasy.searchPlayerPlaceholder")}
               autoComplete="off"
             />
-            {searching && (
-              <Loader2
-                size={14}
-                className="account-input-icon account-spin"
-                aria-hidden="true"
-              />
-            )}
+            {searching && <DotLoader className="account-input-icon" />}
           </div>
           {searchResults.length > 0 && (
             <ul className="account-builder-results">
@@ -547,13 +540,7 @@ function SquadImportBuilder({
               onClick={handlePasteImport}
               disabled={importing || !pasteText.trim()}
             >
-              {importing && (
-                <Loader2
-                  size={13}
-                  className="account-spin"
-                  aria-hidden="true"
-                />
-              )}
+              {importing && <DotLoader />}
               <span>{t("account.fantasy.importAction")}</span>
             </button>
           </div>
@@ -685,9 +672,7 @@ function SquadImportBuilder({
             onClick={handleSaveSquad}
             disabled={importing || !players.length}
           >
-            {importing && (
-              <Loader2 size={13} className="account-spin" aria-hidden="true" />
-            )}
+            {importing && <DotLoader />}
             <span>{t("account.fantasy.saveSquadAction")}</span>
           </button>
         </div>
@@ -888,9 +873,7 @@ function FantasyProviderRow({
             }
             disabled={syncing || !draft.trim() || (!isLive && !dirty)}
           >
-            {syncing && (
-              <Loader2 size={13} className="account-spin" aria-hidden="true" />
-            )}
+            {syncing && <DotLoader />}
             <span>
               {isLive ? t("account.fantasy.syncAction") : t("account.save")}
             </span>
@@ -949,13 +932,7 @@ function FantasyProviderRow({
                 onChange={(e) => setCartolaQuery(e.target.value)}
                 placeholder={t("account.fantasy.cartolaSearchPlaceholder")}
               />
-              {cartolaBusy && (
-                <Loader2
-                  size={14}
-                  className="account-spin"
-                  aria-hidden="true"
-                />
-              )}
+              {cartolaBusy && <DotLoader />}
               {cartolaHits.length > 0 && (
                 <ul className="account-builder-results">
                   {cartolaHits.map((hit) => (

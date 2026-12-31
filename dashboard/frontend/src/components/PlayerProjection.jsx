@@ -15,6 +15,7 @@ import {
   roleAssessments,
   SCOUT_METRICS,
 } from "../services/scouting.js";
+import DotLoader from "./DotLoader.jsx";
 import SelectPill from "./SelectPill.jsx";
 import { localizeMetricLabel } from "../i18n/domain.js";
 import { MIN_SEASON_MINUTES } from "../services/season-player.js";
@@ -323,7 +324,7 @@ export default function PlayerProjection({ profile, profiles, team, ready }) {
   if (!clubs || !ready)
     return (
       <p className="loading-state" data-page-loading="" role="status">
-        {td("player.proj.loading")}
+        <DotLoader>{td("player.proj.loading")}</DotLoader>
       </p>
     );
   if (!result?.own)

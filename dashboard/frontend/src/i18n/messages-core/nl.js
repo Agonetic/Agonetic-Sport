@@ -918,7 +918,6 @@ export default {
   "report.winProbCaption": "Kansen",
   "report.minuteCol": "Minuut",
   "legal.toc": "Inhoud",
-  "notFound.sparkLogoAria": "Laat het Agonetic-logo sprankelen",
   "notFound.title": "Strafschoppen",
   "notFound.lead":
     "Deze pagina staat buitenspel. Je hebt {shots} schoten om de doelman te passeren.",

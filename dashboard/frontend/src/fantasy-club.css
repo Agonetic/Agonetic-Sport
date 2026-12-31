@@ -605,6 +605,7 @@ button.fc-pill:hover {
   color: var(--pill-ink);
 }
 .fc-btn--accent:hover {
+  background: var(--pill-fill);
   opacity: 0.88;
 }
 .fc-btn--sm {

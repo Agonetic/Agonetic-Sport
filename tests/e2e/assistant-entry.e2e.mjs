@@ -14,6 +14,22 @@ assert.ok(
   ["localhost", "127.0.0.1", "[::1]"].includes(hostname),
   "use a local build",
 );
+/** Twelve scorers, each with less minutes than the one before: 360, 340… down to 140, so the last has the best rate. */
+const CHART = {
+  scope: ["Champions League", "2025/2026"],
+  round: "quarts",
+  minutes: 34,
+  isWhole: true,
+  measures: [{ key: "goals", base: "total" }],
+  rows: Array.from({ length: 12 }, (_, index) => ({
+    name: `Joueur ${index + 1}`,
+    team: "Paris",
+    page: "/joueurs/?id=p_000000",
+    matches: 3,
+    minutes: 360 - index * 20,
+    values: [30 - index],
+  })),
+};
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM_PATH,
 });
@@ -61,7 +77,9 @@ try {
           });
         return route.fulfill({
           contentType: "text/event-stream",
-          body: 'event: text\ndata: {"text":"Réponse simulée"}\n\nevent: done\ndata: {"stop":"end","used":7,"resetsOn":"2027-01-04"}\n\n',
+          body:
+            `event: chart\ndata: ${JSON.stringify(CHART)}\n\n` +
+            'event: text\ndata: {"text":"Réponse simulée"}\n\nevent: done\ndata: {"stop":"end","used":7,"resetsOn":"2027-01-04"}\n\n',
         });
       }
       const reply =
@@ -115,8 +133,32 @@ try {
       await shut();
       await figures.waitFor({ state: "detached" });
     }
+    // The chart: its lines, another measure, more minutes, a line's own figures, and all of it kept by a reload.
+    const chart = page.getByRole("figure", { name: /Buts · Champions League/ });
+    const names = () => chart.locator("li a").allInnerTexts();
+    assert.equal((await names()).length, 10);
+    assert.equal((await names())[0], "Joueur 1");
+    // A finger all along on a phone: a mouse left over a line would open it.
+    const per90 = chart.getByRole("button", { name: "Par 90 min" });
+    await (isPhone ? per90.tap() : per90.click());
+    assert.equal((await names())[0], "Joueur 12", "the least minutes");
+    await chart.getByRole("slider").fill("200");
+    assert.equal((await names())[0], "Joueur 9");
+    assert.equal((await names()).length, 9);
+    const line = chart.locator("li").first();
+    if (isPhone) await line.locator("b").tap();
+    else await line.hover();
+    // Hidden from screen readers, which find these figures on every line.
+    const said = chart.locator("[role=tooltip]");
+    assert.match(
+      await said.innerText(),
+      /3 matchs · 200 minutes · Total : 22/,
+    );
+    const bubble = await said.boundingBox();
+    assert.ok(bubble.x >= 0 && bubble.x + bubble.width <= width);
     await page.reload();
     await page.getByText("Réponse simulée").waitFor();
+    assert.equal((await names()).length, 10);
     assert.deepEqual(asked, [expected]);
     // The week used up in another tab: said with its day, and the conversation stays.
     await field.fill("Encore une");

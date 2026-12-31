@@ -55,9 +55,9 @@ export async function ask(question, { client, model, effort, api, catalogue, tod
     effort,
     system: systemOf({ today, season, lang: question.lang, level }),
     messages: messagesOf({ question: question.question, history: question.history ?? [] }),
-    run: async (name, input) => {
+    run: async (name, input, options) => {
       if (!open++) since = Date.now();
-      const out = await runTool(name, input, { read, catalogue, today, redistributes: false }).finally(() => {
+      const out = await runTool(name, input, { read, catalogue, today, redistributes: false }, options).finally(() => {
         if (!--open) reading += Date.now() - since;
       });
       const value = question.patch && out.ok ? question.patch(name, out.value) : out.value;

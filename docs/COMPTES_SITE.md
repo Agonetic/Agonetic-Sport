@@ -489,7 +489,7 @@ amount of money: the site shows its share used, and on `/offres` how many times 
 | C1 | The network cuts an event, or a letter, in two. | Put back together. |
 | C2 | The answer ends without its last event. | An error, with « Réessayer ». |
 | C3 | The conversation told again grows without end. | The last six answered turns, 4,000 characters each. |
-| C4 | The week used up is not said, or its date is wrong; the circle says less than was used. | The share the store gave after each answer, in a circle and in words, then the day it opens again (Monday, midnight UTC, in the person's time). Held by `tests/e2e/assistant-entry.e2e.mjs`. |
+| C4 | The week used up is not said, or its date is wrong; the ring says less than was used. | The share the store gave after each answer: a ring beside the field, and its figure with the day it starts again in a bubble (mouse, keyboard or finger). Used up, the day it opens again (Monday, midnight UTC, in the person's time). Held by `tests/e2e/assistant-entry.e2e.mjs`. |
 | C5 | The next person on this browser reads the conversation. | Kept in `sessionStorage` (`vega.assistant`), for this tab, and forgotten at sign-out. |
 | M1 | `/mcp` is taken for a page, and redirected to a language. | Passed on untouched while it is on; 404 while it is off. |
 | M2 | The site's cookies leave for the MCP server with a client's request. | Only the bearer, the origin and the protocol's headers go up. |

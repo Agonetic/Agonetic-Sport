@@ -21,6 +21,7 @@ import {
 } from "../services/assistant-client.js";
 import { PLANS_PATH, paywallMode } from "../services/plan-access.js";
 import AssistantAnswer from "./AssistantAnswer.jsx";
+import AssistantChart from "./AssistantChart.jsx";
 import s from "./AssistantChat.module.css";
 
 const HERE = "/assistant";
@@ -126,6 +127,9 @@ function Turn({ turn, copy, onRetry, last }) {
       ) : (
         read.length > 0 && <p className={s.step}>{read.join(" · ")}</p>
       )}
+      {turn.charts?.map((chart, index) => (
+        <AssistantChart key={index} chart={chart} copy={copy.chart} />
+      ))}
       <div className={s.answer} aria-live="polite" aria-busy={Boolean(running)}>
         <AssistantAnswer text={answer} isWriting={running} />
       </div>
@@ -233,9 +237,12 @@ export default function AssistantChat({ copy }) {
           on(name, data) {
             if (name === "step")
               change((turn) => ({ steps: [...turn.steps, data] }));
+            else if (name === "chart")
+              change((turn) => ({ charts: [...(turn.charts ?? []), data] }));
             else if (name === "text") written += data.text ?? "";
             else if (name === "reset") written = "";
-            if (name !== "step") frame ||= requestAnimationFrame(draw);
+            if (name === "text" || name === "reset")
+              frame ||= requestAnimationFrame(draw);
           },
         },
       );
@@ -244,7 +251,7 @@ export default function AssistantChat({ copy }) {
         answer: written,
         ...(end.name === "done"
           ? { stop: end.data.stop }
-          : { error: end.data, answer: "" }),
+          : { error: end.data, answer: "", charts: undefined }),
       });
       const { used, resetsOn } = end.data;
       if (resetsOn) setQuota((was) => ({ ...was, used, resetsOn }));
@@ -263,7 +270,12 @@ export default function AssistantChat({ copy }) {
         if (error.status === 401) refreshSession({ force: true });
         else if (error.code === "LEVEL_REQUIRED") setQuota({ level: 1 });
         else setQuota({ ...error.details, used: 100 });
-      } else close({ error: { retry: error.retry }, answer: "" });
+      } else
+        close({
+          error: { retry: error.retry },
+          answer: "",
+          charts: undefined,
+        });
     } finally {
       running.current = null;
     }

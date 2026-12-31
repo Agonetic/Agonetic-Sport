@@ -126,7 +126,7 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
         effort,
         system: systemOf({ today, season, lang: question.lang, level: asked.level }),
         messages: messagesOf(question),
-        run: (name, input) => runTool(name, input, context),
+        run: (name, input, options) => runTool(name, input, context, options),
         emit: send,
         signal,
         deadline,

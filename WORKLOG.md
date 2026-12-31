@@ -1,6 +1,6 @@
 # The assistant's week, counted in what it costs (31 December 2026, `claude/assistant-semaine`)
 
-- Question (owner): a weekly limit as at OpenAI or Anthropic, counted in the cost of use and not in questions, with a circle that shows the share used.
+- Question (owner): a weekly limit as at OpenAI or Anthropic, counted in the cost of use and not in questions, with a circle that shows the share used. Then: the circle alone, its figures on hover.
 - Done: the account's week starts on Monday (UTC). Each answer adds what its tokens cost at the model's price; an open question holds an ordinary one's cost, so that several sent together do not pass as one; a failed one costs nothing, five times a day at most.
 - Amounts (owner, 31 December): a dollar a month in Plus and three in Pro, so $0.23 and $0.69 a week, about 25 and 75 ordinary questions ($9.17 for 1,000, measured on 25 December). One line each in `dashboard/shared/assistant-plans.js`.
 - The site is told a share and a day, never an amount.

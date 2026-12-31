@@ -220,6 +220,37 @@ class ReviewedResults(unittest.TestCase):
         self.assertIn(CAMBRIDGE[0], self.command("--dry-run")["held"])
         self.assertEqual(self.read(mid), CAMBRIDGE[5])
 
+    def retired_sheet(self, case):
+        mid, ed, home, away = self.dual(case)
+        # Match the ordered array retained by _execute_match_merges.
+        return mid, [ed, case[3], case[4], home, away, "finished", *case[5][:2], None, None, None]
+
+    def test_retired_result_with_a_conflict_or_reverse_leg_cannot_authorise_the_repair(self):
+        mid, record = self.retired_sheet(RANGERS)
+        for changed in [None, record[:6] + [4, 1] + record[8:],
+                        record[:3] + [record[4], record[3], "finished", 1, 3] + record[8:],
+                        record[:2] + ["2022-04-07"] + record[3:], record[:5] + ["awarded"] + record[6:]]:
+            with self.subTest(retired=changed):
+                self.x("""INSERT INTO core.match_redirects(old_match_id,match_id,retired_result)
+                          VALUES(5002,%s,%s::jsonb) ON CONFLICT(old_match_id) DO UPDATE
+                          SET retired_result=EXCLUDED.retired_result""", (mid, json.dumps(changed) if changed else None))
+                plan = self.command("--dry-run")
+                self.assertEqual(plan["matches"], 0)
+                self.assertIn(RANGERS[0], plan["held"])
+                self.assertEqual(self.read(mid), RANGERS[-1])
+
+    def test_a_retired_copy_added_after_preview_requires_a_new_receipt(self):
+        mid, record = self.retired_sheet(MOLDE)
+        preview = self.command("--dry-run")
+        self.x("""INSERT INTO core.match_redirects(old_match_id,match_id,retired_result)
+                  VALUES(5003,%s,%s::jsonb)""", (mid, json.dumps(record)))
+        self.apply(preview, status="changed")
+        self.assertEqual(self.read(mid), MOLDE[-1])
+        new = self.command("--dry-run")
+        self.assertNotEqual(new["plan"], preview["plan"])
+        self.assertEqual(self.apply(new)["updated"], 1)
+        self.assertEqual(self.read(mid), (0, 1, 0, 1, 0, 1, 4, 5))
+
     def test_cambridge_release_a_disputed_review_to_the_normal_importer(self):
         # The same two clubs can meet again. The decision must still name both *current* sheets.
         mid, ed, *_ = self.dual(CAMBRIDGE)

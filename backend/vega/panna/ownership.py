@@ -11521,7 +11521,7 @@ def _replay_opta_match_facts_from_parquets(
                                     if by_order and mid_i not in kept_sh.attested:
                                         halves_sh = [known or by_order.get(sr[4]) for sr, known in zip(ins_sh, halves_sh)]
                                     report = kept_sh.reviewed.get(mid_i)
-                                    labels_only = set()
+                                    labels_only, period_changes = set(), set()
                                     _, changes = _replace_matches(
                                         conn, "shots",
                                         ["season_id", "match_id", "shot_no", "team_id", "provider_shot_key", "period", "minute", "second",
@@ -11534,11 +11534,11 @@ def _replay_opta_match_facts_from_parquets(
                                           sr[20][1] if sr[20] else None)
                                          for sr, per_sh in zip(ins_sh, halves_sh)],
                                         rejects_joined_shot=kept_sh.rejects_joined_shot,
-                                        labels_only=labels_only, preserve_missing_names=missing_names,
+                                        labels_only=labels_only, period_changes=period_changes, preserve_missing_names=missing_names,
                                     )
                                     _publish_shot_changes_tx(
                                         conn, {(sid_i, mid_i)}, changes, labels_only, asset_prefix="replay_shots",
-                                        players=old_sh_pids | sim_pids,
+                                        players=old_sh_pids | sim_pids, period_changes=period_changes,
                                     )
                                     committed_sh = True
                             if committed_sh:

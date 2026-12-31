@@ -86,8 +86,9 @@ GROUP BY z.situation, z.body, round(z.d::numeric), round((z.th * 20)::numeric)
 """
 PENALTIES = f"SELECT count(*)::integer, (count(*) FILTER (WHERE s.outcome = 'goal'))::integer {_SHOTS} AND s.situation = 'penalty'"
 
-# Every shot of the chosen seasons, scored with the model's coefficients.
-_SCORES = f"""
+def _scores(scope):
+    """Keep the geometry, eligibility and coefficients common to all refreshes."""
+    return f"""
 SELECT z.season_id, z.match_id, z.shot_no,
   -- The logit bounded at ±30 before the sigmoid, as probability() bounds it.
   CASE WHEN z.penalty THEN %(penalty)s::float8 ELSE 1 / (1 + exp(-greatest(-30::float8, least(30::float8,
@@ -100,22 +101,40 @@ SELECT z.season_id, z.match_id, z.shot_no,
   %(model)s
 FROM (SELECT s.season_id, s.match_id, s.shot_no, s.situation IS NOT DISTINCT FROM 'penalty' AS penalty,
         coalesce(s.situation::text, 'regular_play') AS situation, coalesce(s.body_part::text, 'right_foot') AS body, {_GEOMETRY}
-      {_SHOTS} AND (%(season)s::smallint IS NULL OR s.season_id = %(season)s::smallint)) z
+      {_SHOTS} AND {scope}) z
 WHERE NOT z.penalty OR %(penalty)s::float8 IS NOT NULL
 """
 
+_SCORES = _scores("(%(season)s::smallint IS NULL OR s.season_id = %(season)s::smallint)")
+MATCH_SCORES = _scores("s.season_id = %(season)s::smallint AND s.match_id = ANY(%(matches)s::integer[])")
 SCORE = "INSERT INTO agg.shot_xg(season_id, match_id, shot_no, xg, model_id)" + _SCORES
+
 
 # Share a snapshot between the count, stale keys and new scores. Inlining lets
 # PostgreSQL skip the geometry for the first two without storing a season of scores.
 # A separate anti-join keeps the delete scoped to one season even for an empty source.
 # Compare at the stored precision (real) so rounding alone never rewrites a score.
-REFRESH_SEASON = f"""
-WITH scores(season_id, match_id, shot_no, xg, model_id) AS NOT MATERIALIZED ({_SCORES}),
+def _refresh_sql(*, matches):
+    # A match repair reports stale rows removed. The daily task counts shots scored.
+    scores = MATCH_SCORES if matches else _SCORES
+    guard = "AND x.match_id = ANY(%(matches)s::integer[])" if matches else ""
+    # A match page may have been cached between the period update and this
+    # separate calculation. Republish only the changed matches in the same commit.
+    changed = """),
+notified AS (
+  INSERT INTO ops.resource_versions(resource_kind, resource_id)
+  SELECT 'match', match_id FROM (SELECT match_id FROM removed UNION SELECT match_id FROM published) d
+  ORDER BY match_id
+  ON CONFLICT (resource_kind, resource_id) DO UPDATE
+    SET version = ops.resource_versions.version + 1, updated_at = now()
+""" if matches else ""
+    return f"""
+WITH scores(season_id, match_id, shot_no, xg, model_id) AS NOT MATERIALIZED ({scores}),
 removed AS (
   DELETE FROM agg.shot_xg x
-  WHERE x.season_id = %(season)s::smallint
+  WHERE x.season_id = %(season)s::smallint {guard}
     AND NOT EXISTS (SELECT 1 FROM scores s WHERE (s.season_id, s.match_id, s.shot_no) = (x.season_id, x.match_id, x.shot_no))
+  {"RETURNING x.match_id" if matches else ""}
 ), published AS (
   MERGE INTO agg.shot_xg x USING scores s
   ON (x.season_id, x.match_id, x.shot_no) = (s.season_id, s.match_id, s.shot_no)
@@ -124,9 +143,14 @@ removed AS (
   WHEN NOT MATCHED THEN
     INSERT (season_id, match_id, shot_no, xg, model_id)
     VALUES (s.season_id, s.match_id, s.shot_no, s.xg, s.model_id)
-)
-SELECT count(*) FROM scores
+  {"RETURNING x.match_id" if matches else ""}
+{changed})
+SELECT count(*) FROM {"removed" if matches else "scores"}
 """
+
+
+REFRESH_SEASON = _refresh_sql(matches=False)
+REFRESH_MATCHES = _refresh_sql(matches=True)
 
 
 def features(situation, body, distance, angle):

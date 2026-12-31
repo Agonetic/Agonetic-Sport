@@ -100,20 +100,27 @@ def _read(conn, scope, provider_key, counts, *, lock=False):
 
 
 def _can_refresh_shot_xg(target):
-    """Preflight what the post-commit drain reads, locks and invalidates."""
+    """Preflight what the post-commit drain reads, locks and rescores."""
     return _can_delete_agg(target) and bool(target.execute(
         """SELECT has_table_privilege(current_user, to_regclass('agg.shot_xg'), 'SELECT')
+              AND has_table_privilege(current_user, to_regclass('agg.shot_xg'), 'INSERT')
               AND has_table_privilege(current_user, to_regclass('agg.shot_xg'), 'UPDATE')
               AND has_table_privilege(current_user, to_regclass('agg.shot_xg'), 'DELETE')
+              AND has_table_privilege(current_user, to_regclass('ops.resource_versions'), 'SELECT')
+              AND has_table_privilege(current_user, to_regclass('ops.resource_versions'), 'INSERT')
+              AND has_table_privilege(current_user, to_regclass('ops.resource_versions'), 'UPDATE')
               AND has_table_privilege(current_user, to_regclass('core.shots'), 'SELECT')
               AND (to_regclass('agg.xg_models') IS NULL OR
                    has_table_privilege(current_user, to_regclass('agg.xg_models'), 'SELECT'))""").fetchone()[0])
 
 
-def _pending(conn):
+def _pending(conn, *, periods_only=False):
+    from .ingest import _PERIOD_JOURNALS
     return conn.execute(
-        "SELECT EXISTS (SELECT 1 FROM ops.panna_sync_state WHERE release_tag = %s AND status = 'pending')",
-        (_SHOTS_AGG_PENDING_TAG,)).fetchone()[0]
+        """SELECT EXISTS (SELECT 1 FROM ops.panna_sync_state WHERE release_tag = %s AND status = 'pending'
+                          AND (NOT %s OR EXISTS (SELECT 1 FROM unnest(%s::text[]) AS p(prefix)
+                                                 WHERE starts_with(asset_name, p.prefix))))""",
+        (_SHOTS_AGG_PENDING_TAG, periods_only, list(_PERIOD_JOURNALS))).fetchone()[0]
 
 
 def _apply(conn, planned, kicks):
@@ -171,6 +178,8 @@ def repair_missing_shot_periods(conn, *, provider_key=None, at_most=None, dry_ru
                 planned.append(row)
         report.update(counts, matched_seasons=len(by_season), matches=len(matches), shots=sum(periods.values()),
                       shoot_outs=len(kicks), periods=dict(periods), shots_by_season=dict(by_season))
+        if _pending(conn, periods_only=True):
+            return report | {"status": "pending_calculations"}
         if dry_run or not planned:
             return report
         if report["shots"] > limit:

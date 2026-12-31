@@ -779,7 +779,8 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         from vega.live.pitchapi_adapter import PitchApiLiveAdapter
         from vega.live.store import INGESTOR, MemoryStore
 
-        kickoff = _utc() - timedelta(minutes=20)
+        started = _utc()
+        kickoff = started - timedelta(minutes=20)
         self._seed([(10, "m_strm01", kickoff, "in_play")])
         srv = FakePitchApi()
         self.addCleanup(srv.close)
@@ -846,7 +847,10 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         self.assertEqual(srv.count(stream=True), 1)
         opens = [r for r in srv.requests if r["stream"]]
         self.assertTrue(all(r["key_ok"] and r["accept"] == "text/event-stream" and "pk_" not in r["path"] for r in opens))
-        self.assertEqual(store.get_daily_quota(_utc().strftime("%Y-%m-%d"))["live_calls"], 1, "one open = one durable live call")
+        # A real stream can finish on the day after the open.
+        days = {started.date(), _utc().date()}
+        calls = sum((store.get_daily_quota(day.isoformat()) or {}).get("live_calls", 0) for day in days)
+        self.assertEqual(calls, 1, "one open = one durable live call")
         self.assertIsNotNone(st.get("last_stream_open_at"), "the open is a fenced, persisted dispatch")
         self.assertIsNone(st.get("last_polled_at"), "frames are not polls")
         # Change-to-commit: from the local server writing each frame to its revision being committed and broadcast.
@@ -1041,6 +1045,8 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         fallback = sorted(set(keys) - set(rig.adapter._streams))
         self.assertEqual(len(fallback), 3)
         for t in (20, 30, 40):
+            if t == 30:
+                before_midnight = len(rig.srv.requests)
             now["t"] = base + timedelta(seconds=t)
             rig.ing.step()
         self.assertEqual(rig.srv.count(stream=True), 8, "no open while the stream embargo runs")
@@ -1056,8 +1062,11 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
                         [l for l in rig.logs if "stream" in l][-12:])
         self.assertEqual(rig.srv.count(stream=True), 9)
         self.assertLessEqual(len(rig.adapter._streams), 8)
-        quota = rig.store.get_daily_quota(base.strftime("%Y-%m-%d"))
-        self.assertEqual(quota["live_calls"], len(rig.srv.requests), "every open and every poll is one durable live call")
+        days = (base.date(), now["t"].date())
+        self.assertNotEqual(*days)
+        calls = [rig.store.get_daily_quota(day.isoformat())["live_calls"] for day in days]
+        self.assertEqual(calls, [before_midnight, len(rig.srv.requests) - before_midnight],
+                         "count every open and poll on the UTC day it was made")
 
     # --- PL-38: disconnects, backoff, immediate reopen, heartbeat timeout ------------------------------------------------
 

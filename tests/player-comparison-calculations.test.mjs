@@ -32,11 +32,16 @@ const sample = (profiles, i) => ({
 async function comparison(t, samples) {
   const page = openPage(t);
   const calls = { builds: 0, medians: 0 };
+  let ranks = 0;
   const AsyncState = () => null;
   const stubs = {
     react: React,
     "../services/scouting.js": {
       ...scouting,
+      rankMetric(...args) {
+        ranks++;
+        return scouting.rankMetric(...args);
+      },
       buildCohorts(...args) {
         calls.builds++;
         return scouting.buildCohorts(...args);
@@ -88,6 +93,7 @@ async function comparison(t, samples) {
   const board = await page.mount(chart.type, props);
   return {
     calls,
+    ranks: () => ranks,
     board,
     draw(patch) {
       props = { ...props, ...patch };
@@ -172,4 +178,46 @@ test("the two-player board has no table medians to calculate", async (t) => {
   assert.equal(rows[1].gap, 1);
   assert.deepEqual(rows[1].counts, [5, 5]);
   assert.equal(rank(0, "fouls"), 98);
+});
+
+test("choosing a radar axis reuses the visible players’ ranks, but a new group changes them", async (t) => {
+  const profiles = group("M", 10);
+  const { board, ranks, draw } = await comparison(
+    t,
+    [0, 1, 2].map((i) => sample(profiles, i)),
+  );
+  const radar = () => board.find(({ props }) => props.centiles).props;
+  const first = ranks();
+  const values = structuredClone(radar().centiles);
+  await draw({ active: "goals" });
+  assert.equal(radar().active, "goals");
+  await draw({ active: "fouls" });
+  assert.equal(radar().active, "fouls");
+  assert.deepEqual(radar().centiles, values);
+  assert.equal(ranks(), first, "only the highlight changed");
+  await draw({ minMinutes: 901 });
+  assert.equal(radar().centiles[0].goals, null);
+  await draw({ minMinutes: 450, keys: ["xg", "fouls", "goals"] });
+  assert.deepEqual(radar().centiles[0], { xg: null, fouls: 98, goals: 50 });
+});
+
+test("duel highlights reuse ranks outside the totals, including a fresh public selection", async (t) => {
+  const profiles = group("M", 10);
+  const { board, ranks, draw } = await comparison(t, [
+    sample(profiles, 0),
+    sample(profiles, 1),
+  ]);
+  const duel = () => board.find(({ props }) => props.rows).props;
+  await draw({ keys: ["goals"], active: "goals" });
+  assert.equal(duel().rows.length, 1);
+  assert.equal(duel().rank(0, "fouls"), 98);
+  assert.equal(duel().rank(0, "xg"), null);
+  const first = ranks();
+  await draw({ keys: ["goals"], active: "fouls" });
+  assert.equal(duel().active, "fouls");
+  assert.equal(duel().rank(0, "fouls"), 98);
+  assert.equal(duel().rank(0, "xg"), null);
+  assert.equal(ranks(), first);
+  await draw({ minMinutes: 901 });
+  assert.equal(duel().rank(0, "fouls"), null);
 });

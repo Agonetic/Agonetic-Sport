@@ -15,6 +15,7 @@ import {
   displayMetricPercentile,
   median,
   METRIC_PRESETS,
+  metricPercentile,
   profileValue,
   rankMetric,
   SCOUT_METRICS,
@@ -543,8 +544,11 @@ function ComparisonContent({
         const group = cohorts[i].groups.get(profile.role?.group);
         if (!group) return null;
         if (!byGroup.has(group)) {
+          const distribution = group.distributions[key] || [];
           const values = group.profiles
-            .filter((p) => rankMetric(p, key, cohorts[i]).percentile != null)
+            .filter(
+              (p) => metricPercentile(p, key, cohorts[i], distribution) != null,
+            )
             .map((p) => profileValue(p, key, basis));
           byGroup.set(group, median(values));
         }
@@ -552,11 +556,15 @@ function ComparisonContent({
       });
     });
   }, [paired, keys, samples, cohorts, basis]);
+  // The duel also displays ranks outside the totals. Reuse each requested
+  // metric until the players or the minimum playing time change.
+  const metric = useMemo(() => {
+    const ranks = samples.map(() => Object.create(null));
+    return (i, key) =>
+      (ranks[i][key] ??= rankMetric(samples[i].profile, key, cohorts[i]));
+  }, [samples, cohorts]);
   const rank = (i, key) =>
-    displayMetricPercentile(
-      key,
-      rankMetric(samples[i].profile, key, cohorts[i]).percentile,
-    );
+    displayMetricPercentile(key, metric(i, key).percentile);
   const value = (item, i, key) =>
     basis === "centiles"
       ? rank(i, key)
@@ -578,9 +586,7 @@ function ComparisonContent({
   const rows = keys.map((key, index) => {
     const values = samples.map((item, i) => value(item, i, key));
     const medians = tableMedians[index] || [];
-    const counts = samples.map(
-      (item, i) => rankMetric(item.profile, key, cohorts[i]).count,
-    );
+    const counts = samples.map((_, i) => metric(i, key).count);
     const inverse = basis !== "centiles" && SCOUT_METRICS[key].lowerIsBetter;
     const ordered = values
       .map((v, i) => ({ v, i }))
@@ -627,7 +633,7 @@ function ComparisonContent({
                 <MetricInfo metric={key} />
               </th>
               {samples.map((item, i) => {
-                const result = rankMetric(item.profile, key, cohorts[i]);
+                const result = metric(i, key);
                 const v = values[i];
                 const delta =
                   reference >= 0 &&

@@ -194,22 +194,37 @@ export function buildCohorts(profiles, minMinutes = MIN_SEASON_MINUTES) {
   };
 }
 
+const distribution = (profile, key, cohorts) =>
+  cohorts.groups.get(profile.role?.group)?.distributions[key] || [];
+
+// A comparison of a whole position only needs the percentile. Keep the
+// eligibility rule shared with the detailed figures for a selected player.
+export function metricPercentile(
+  profile,
+  key,
+  cohorts,
+  values = distribution(profile, key, cohorts),
+  value = seasonMetric(profile, key, "per90"),
+) {
+  return SCOUT_METRICS[key]?.rankable &&
+    profile.minutes >= cohorts.minMinutes &&
+    completeMetric(profile, value) &&
+    values.length >= cohorts.minPeers
+    ? percentile(values, value.value)
+    : null;
+}
+
 export function rankMetric(
   profile,
   key,
   cohorts,
-  values = cohorts.groups.get(profile.role?.group)?.distributions[key] || [],
+  values = distribution(profile, key, cohorts),
 ) {
   const value = seasonMetric(profile, key, "per90");
-  const available =
-    SCOUT_METRICS[key]?.rankable &&
-    profile.minutes >= cohorts.minMinutes &&
-    completeMetric(profile, value) &&
-    values.length >= cohorts.minPeers;
   return {
     ...value,
     peers: values.length,
-    percentile: available ? percentile(values, value.value) : null,
+    percentile: metricPercentile(profile, key, cohorts, values, value),
     median: sortedMedian(values),
   };
 }
@@ -315,7 +330,7 @@ export function peerRoleScore(profile, cohorts, role) {
   for (const item of role.parts) {
     const score = indexScore(
       item,
-      rankMetric(profile, item.key, cohorts).percentile,
+      metricPercentile(profile, item.key, cohorts),
     );
     const contribution = indexContribution(item, score, total);
     if (!isNumber(contribution)) return null;

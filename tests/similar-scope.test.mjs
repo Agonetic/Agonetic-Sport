@@ -3,6 +3,7 @@ import test from "node:test";
 import { handleReservedAnalysis } from "../dashboard/frontend/src/server/reserved-analyses.js";
 import {
   buildCohorts,
+  rankMetric,
   roleAssessments,
   ROLE_PROFILES,
   SCOUT_METRICS,
@@ -164,4 +165,30 @@ test("each ranking reads the needed figures without copying every player for eve
   assert.deepEqual(await (await route(question)).json(), expected);
   assert.ok(copied <= 1, "validation must not make a spare copy of every player");
   assert.ok(iterated <= question.rows.length, `${iterated} row copies for ${question.rows.length} players`);
+});
+
+test("the comparison page locates a position once for the complete question", async (t) => {
+  const { profile, cohorts } = comparison("D");
+  // Use a question not already answered by another mounted comparison.
+  profile.id = "p_new001";
+  const peers = cohorts.groups.get("D").profiles;
+  const get = t.mock.method(cohorts.groups, "get");
+  let sent;
+  t.mock.method(globalThis, "fetch", async (_, { body }) => {
+    sent = JSON.parse(body);
+    return route(sent);
+  });
+  let read;
+  await openPage(t).mount(() => {
+    read = useSimilarProfiles(profile, cohorts);
+    return null;
+  }, {});
+  assert.ok(read.value.all.length > 8);
+  const count = get.mock.callCount();
+  get.mock.restore();
+  assert.deepEqual(sent.rows, peers.map((peer) => [
+    peer.id,
+    ...sent.keys.map((key) => rankMetric(peer, key, cohorts).percentile),
+  ]));
+  assert.equal(count, 1, "all candidates share the selected position");
 });

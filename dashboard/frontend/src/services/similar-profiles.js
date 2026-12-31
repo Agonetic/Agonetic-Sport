@@ -4,7 +4,7 @@
  */
 import { useMemo } from "react";
 import { useReservedAnalysis } from "./reserved-analysis.js";
-import { ROLE_PROFILES, STYLE_KEYS, rankMetric } from "./scouting.js";
+import { ROLE_PROFILES, STYLE_KEYS, metricPercentile } from "./scouting.js";
 
 const PLAYER = /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/;
 const KEYS = [
@@ -12,13 +12,12 @@ const KEYS = [
 ];
 
 export function similarQuestion(profile, cohorts) {
-  const peers = cohorts.groups.get(profile.role?.group)?.profiles || [];
+  const group = cohorts.groups.get(profile.role?.group);
+  const peers = group?.profiles || [];
+  const columns = KEYS.map((key) => group?.distributions[key] || []);
   const row = (player) => [
     player.id,
-    ...KEYS.map((key) => {
-      const { percentile } = rankMetric(player, key, cohorts);
-      return percentile == null ? null : Math.round(percentile * 100) / 100;
-    }),
+    ...KEYS.map((key, i) => metricPercentile(player, key, cohorts, columns[i])),
   ];
   return {
     keys: KEYS,

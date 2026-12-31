@@ -5,6 +5,7 @@ import {
   advancedMetric,
   rankMetric,
 } from "../dashboard/frontend/src/services/scouting.js";
+import { profilesOfLevel } from "../dashboard/frontend/src/services/player-cohort.js";
 
 const stat = (sum) => ({ sum, count: 5, minutes: 450 });
 const player = (id, sum) => ({
@@ -94,4 +95,17 @@ test("axis ranks count strict wins in each direction and preserve ties", () => {
       assert.equal(advancedMetric(target, key, cohorts).rank, expected);
     }
   }
+});
+
+test("an already filtered group keeps its identity until a club actually drops out", () => {
+  const subject = player("target", 2);
+  const local = { ...player("local", 4), teamIds: ["away", "here"] };
+  const away = { ...player("away", 6), teamIds: ["away"] };
+  const peers = { ids: new Set(["here"]) };
+  const selected = Object.freeze([subject, local]);
+  const all = Object.freeze([...selected, away]);
+  assert.equal(profilesOfLevel(all, null, subject.id), all);
+  assert.deepEqual(profilesOfLevel(all, peers, subject.id), selected);
+  assert.deepEqual(profilesOfLevel(all, peers, away.id), [local, away]);
+  assert.equal(profilesOfLevel(selected, peers, subject.id), selected);
 });

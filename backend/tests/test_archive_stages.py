@@ -68,7 +68,9 @@ def edition(key):
 
 
 @unittest.skipUnless(DSN, "requires a disposable local archive corrections DB")
-class ArchiveStagesTest(unittest.TestCase):
+class ArchiveStageFixture(unittest.TestCase):
+    cases = CASES
+
     @classmethod
     def setUpClass(cls):
         if not is_disposable_local_dsn(DSN, exact=("vega_v2_archive_corrections_test",)):
@@ -83,7 +85,7 @@ class ArchiveStagesTest(unittest.TestCase):
                  core.teams,ops.resource_versions,ops.archive_removals RESTART IDENTITY CASCADE""")
             x("""INSERT INTO ops.archive_removals(kind,id,season_id,archive_key)
                  VALUES ('match',544473,1996,'g:eng-league-cup:1996-09-24:454')""")
-        self.seed(CASES)
+        self.seed(self.cases)
 
     def seed(self, cases):
         x, store = self.x, Store(self.db)
@@ -100,9 +102,6 @@ class ArchiveStagesTest(unittest.TestCase):
                                 (eid, rnd)).fetchone()[0]
                 for team, label, name, current in (home, away):
                     alias = f"archive:{archives.normalize(country)}:{archives.normalize(label)}"
-                    # Millwall also plays in the next season's FA Cup fixture.
-                    if x("SELECT name FROM core.teams WHERE id=%s", (team,)).fetchone() == (name,):
-                        continue
                     x("INSERT INTO core.teams(id,name) VALUES (%s,%s)", (team, name))
                     x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
                          VALUES ('team','vega',%s,%s,%s)""", (alias, team, current))
@@ -164,6 +163,10 @@ class ArchiveStagesTest(unittest.TestCase):
         self.assertIsNone(result["refused"])
         return result
 
+
+class ArchiveGoalOrderTest(ArchiveStageFixture):
+    cases = ()
+
     def seed_order(self):
         cases = []
         for mid, sid, eid, cup, n, day, pos, former, line, home, away, hs, vs, _, _ in ORDER:
@@ -182,6 +185,40 @@ class ArchiveStagesTest(unittest.TestCase):
 
     def order_cli(self, *args, **kwargs):
         return self.cli(*args, mode="repair-archive-goal-order", **kwargs)
+
+    def test_a_fresh_import_can_still_install_the_original_fixture(self):
+        cases = self.seed_order()
+        self.x("DELETE FROM core.matches WHERE id=516189")
+        self.assertTrue(self.replay(1990, cases=cases)["wrote"])
+        self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90
+                                  FROM core.matches WHERE archive_key=%s""", (cases[0][3],)).fetchone(),
+                         (3, 1, None, None))
+        self.assertEqual(self.order_cli("--dry-run")["absent"], 1)
+
+    def test_both_recognized_orders_are_quiet_but_an_unrelated_permutation_is_held(self):
+        cases = self.seed_order()
+        self.assertEqual(self.replay(1990, cases=cases)["matches"], [])
+        self.assertEqual(self.cli("--dry-run")["known"], 7)
+        plan = self.order_cli("--dry-run")
+        self.order_cli("--at-most", "7", "--plan-sha256", plan["plan_sha256"])
+        before = self.snapshot()
+        self.assertEqual(self.cli("--dry-run")["known"], 7)
+        for sid in sorted({c[1] for c in cases}):
+            self.assertEqual(self.replay(sid, cases=cases)["matches"], [])
+
+        def reorder(match, positions):
+            goals = match["goals"]
+            score = [0, 0]
+            match["goals"] = []
+            for idx in positions:
+                goal = goals[idx]
+                score[goal["side"] == "away"] += 1
+                match["goals"].append(dict(goal, score=list(score)))
+
+        self.assertEqual(self.replay(1990, lambda m: reorder(m, (0, 3, 1, 2)), cases)["matches"], [])
+        drift = self.replay(1990, lambda m: reorder(m, (3, 0, 1, 2)), cases)
+        self.assertEqual(drift["matches"][0]["class"], "held")
+        self.assertEqual(before, self.snapshot())
 
     def test_confirmed_90_and_goal_order_publish_together_and_survive_replay(self):
         cases = self.seed_order()
@@ -234,6 +271,8 @@ class ArchiveStagesTest(unittest.TestCase):
         self.assertEqual((held["matches"], sum(held["held"].values())), (0, 7))
         self.assertEqual(self.snapshot(), before)
 
+
+class ArchiveStagesTest(ArchiveStageFixture):
     def test_reload_drift_cannot_create_clubs_or_change_goals_even_before_the_command(self):
         old = self.snapshot()
         for sid, mutate in ((1996, lambda m: m.update(team1="Unrelated FC", round="New")),

@@ -9,7 +9,7 @@ from datetime import datetime
 from . import lock_scope
 from .historical_league_results import Conflict, require
 from .league_goals import _apply, _check
-from .reviewed_league_results import REVIEWS
+from .reviewed_league_results import REVIEWS, _meeting
 from .season_results import _digest
 from .sportscore import OPTA_LEAGUES
 from ..models import _is_league
@@ -44,7 +44,8 @@ def _plan(conn, review, sheets, sid, lock):
         url = sheet["evidence"]
         require(sheet["decision"] in ("missing", "unplayed") and url.startswith("https://"), "unreviewed fixture")
         games = conn.execute("""
-            SELECT m.id,m.home_team_id,m.away_team_id,m.revision,m.home_score_ht,m.away_score_ht
+            SELECT m.id,m.home_team_id,m.away_team_id,m.revision,m.home_score_90,m.away_score_90,
+                   m.home_score_ht,m.away_score_ht
             FROM core.provider_ids k JOIN core.matches m ON m.id=k.entity_id
             JOIN core.provider_ids h ON h.entity_type='team' AND h.entity_id=m.home_team_id
             JOIN core.provider_ids a ON a.entity_type='team' AND a.entity_id=m.away_team_id
@@ -60,8 +61,11 @@ def _plan(conn, review, sheets, sid, lock):
             """ + (" FOR UPDATE OF m FOR SHARE OF k,h,a,th,ta" if lock else ""),
             ("league-sheet:" + url, ed, sid, day, provider, sheet["home"], provider, sheet["away"])).fetchall()
         require(len(games) == 1, "changed meeting")
-        mid, h, a, revision, *half = games[0]
+        mid, h, a, revision, h90, a90, *half = games[0]
         require(h != a and mid not in revisions and half == sheet["halftime"], "changed sides or half-time")
+        require([h90, a90] in ([None, None], sheet["score"]), "changed regulation score")
+        meetings = _meeting(conn, ed, h, a, day.date(), provider, sheet.get("match"), lock=lock)
+        require(len(meetings) == 1 and meetings[0][0] == mid, "ambiguous calendar")
         require(clubs.blocked_entities.isdisjoint((h, a)) and
                 all((provider, sheet[side]) not in clubs.provider_keys for side in ("home", "away")), "disputed team")
         expected = {("vega", "league-sheet:" + url)}
@@ -72,7 +76,7 @@ def _plan(conn, review, sheets, sid, lock):
             WHERE entity_type='match' AND entity_id=%s AND is_current
             """ + (" FOR SHARE" if lock else ""), (mid,)).fetchall()
         require(set(keys) == expected and matches.provider_keys.isdisjoint(expected), "changed match links")
-        revisions[mid] = revision
+        revisions[mid] = (revision, h90, a90)
         row = [day.date().isoformat(), h, a, *sheet["score"], url]
         change = _check(conn, ed, sid, row, sheet["scorers"], matches, lock)
         if change:

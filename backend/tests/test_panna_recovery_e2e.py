@@ -23,6 +23,7 @@ from contextlib import redirect_stdout, redirect_stderr
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import tempfile
 import unittest
@@ -222,37 +223,153 @@ class NativeLineupRecovery(unittest.TestCase):
 
 
 class ReepDownloadRecovery(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.source, self.digest = _build_reep_release_dir(
+            self.root / "source", entities=[("T", "team", "Test", None, None)],
+            bridges=[("T", "opta", "team", "opta11111111111111111111", "team")],
+        )
+        self.requests = []
+
+    def fetch(self, url, timeout):
+        name = url.rsplit("/", 1)[-1]
+        self.requests.append(name)
+        return io.BytesIO((self.source / name).read_bytes())
+
+    def prepare(self, scratch, *, fetch=None, min_free=1):
+        return reep.verify_and_prepare_reep_dir(
+            scratch_dir=scratch, expected_release_sha256=self.digest,
+            fetcher=fetch or self.fetch, min_free_bytes=min_free,
+        )
+
     def test_archived_reep_manifest_or_file_stops_immediately(self):
         from urllib.error import HTTPError
 
-        with tempfile.TemporaryDirectory() as td, patch("time.sleep"):
-            root = Path(td)
-            release, digest = _build_reep_release_dir(
-                root / "release", entities=[("T", "team", "Test", None, None)],
-                bridges=[("T", "opta", "team", "opta11111111111111111111", "team")],
-            )
+        with patch("time.sleep"):
             for missing, expected in (("release.json", 1), ("redirects.parquet", 2), (None, 6)):
-                requests = []
+                self.requests.clear()
 
                 def fetch(url, timeout):
-                    name = url.rsplit("/", 1)[-1]
-                    requests.append(name)
-                    if name == missing:
+                    data = self.fetch(url, timeout)
+                    if self.requests[-1] == missing:
                         raise HTTPError(url, 404, "archived", {}, None)
-                    if missing is None and len(requests) == 1:
+                    if missing is None and len(self.requests) == 1:
                         raise HTTPError(url, 504, "timeout", {}, None)
-                    return io.BytesIO((release / name).read_bytes())
+                    return data
 
                 with self.subTest(missing=missing):
-                    scratch = root / str(expected)
-                    options = dict(scratch_dir=scratch, expected_release_sha256=digest, fetcher=fetch, min_free_bytes=1)
+                    scratch = self.root / str(expected)
                     if missing:
                         with self.assertRaisesRegex(reep.ReepError, "404"):
-                            reep.verify_and_prepare_reep_dir(**options)
+                            self.prepare(scratch, fetch=fetch)
                     else:
-                        self.assertTrue(reep.verify_and_prepare_reep_dir(**options).verified_pin)
-                    self.assertEqual(len(requests), expected)
+                        self.assertTrue(self.prepare(scratch, fetch=fetch).verified_pin)
+                    self.assertEqual(len(self.requests), expected)
                     self.assertEqual(list(scratch.rglob("*.part")), [])
+
+    def test_optional_cli_index_failure_cleans_only_downloaded_files(self):
+        for local in (True, False):
+            with self.subTest(local=local):
+                release = (reep.verify_and_prepare_reep_dir(reep_dir=self.source, expected_release_sha256=self.digest)
+                           if local else self.prepare(self.root / "scratch"))
+                with patch.object(cli.psycopg, "connect"), \
+                     patch.object(cli, "verify_and_prepare_reep_dir", return_value=release), \
+                     patch.object(cli, "build_reep_index", side_effect=ValueError("invalid index")), \
+                     patch.object(cli, "repair_player_ownership", return_value={"status": "ok"}) as repair:
+                    code = cli.main(["--mode", "repair-player-ownership", "--dry-run", "--with-reep",
+                                     "--database-url", "postgresql://unused.invalid/test"])
+                self.assertEqual(code, 0)
+                self.assertIsNone(repair.call_args.kwargs["reep_index"])
+                self.assertEqual(release.directory.exists(), local)
+
+    def test_a_second_preparation_cannot_remove_a_pending_release(self):
+        for use_default in (False, True):
+            root = self.root / ("default" if use_default else "explicit")
+            scratch = None if use_default else root
+
+            def path(value):
+                return root if value == "/tmp/panna-scratch" else Path(value)
+
+            with self.subTest(default=use_default), patch.object(reep, "Path", side_effect=path):
+                first = self.prepare(scratch)
+                self.assertEqual(first.directory.parent, root)
+                self.assertTrue(first.is_ephemeral)
+                with self.assertRaises(reep.ReepDiskSpaceError):
+                    self.prepare(scratch, min_free=10**30)
+                self.assertEqual(list(root.iterdir()), [first.directory])
+                second = self.prepare(scratch)
+                self.assertNotEqual(first.directory, second.directory)
+                shutil.rmtree(second.directory)
+                self.assertEqual(first.files["bridges.parquet"].read_bytes(),
+                                 (self.source / "bridges.parquet").read_bytes())
+
+    def test_verified_scratch_files_are_reusable_but_not_ours_to_remove_or_replace(self):
+        shared = self.root / "reep"
+        shutil.copytree(self.source, shared)
+        local = reep.verify_and_prepare_reep_dir(reep_dir=shared, expected_release_sha256=self.digest, fetcher=self.fetch)
+        self.assertFalse(local.is_ephemeral)
+        self.assertEqual(self.requests, [])
+        stale = shared / "entities.parquet"
+        stale.write_bytes(b"x" * stale.stat().st_size)
+        remote = self.prepare(self.root)
+        self.assertEqual(self.requests, ["release.json", stale.name])
+        self.assertNotEqual(remote.directory, shared)
+        self.assertNotEqual(stale.read_bytes(), remote.files[stale.name].read_bytes())
+        (shared / "bridges.parquet").write_bytes(b"replaced")
+        self.assertEqual(remote.files["bridges.parquet"].read_bytes(),
+                         (self.source / "bridges.parquet").read_bytes())
+        shutil.rmtree(remote.directory)
+        self.assertTrue(stale.is_file())
+
+    def test_premature_http_eof_retries_only_the_incomplete_response(self):
+        from http.client import HTTPResponse
+
+        for target in ("release.json", "bridges.parquet"):
+            with self.subTest(target=target), patch("time.sleep"):
+                self.requests.clear()
+
+                def fetch(url, timeout):
+                    body = self.fetch(url, timeout).read()
+                    first = url.endswith(target) and self.requests.count(target) == 1
+
+                    class Socket:
+                        def makefile(self, mode):
+                            header = f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+                            return io.BytesIO(header + (body[:-1] if first else body))
+
+                    response = HTTPResponse(Socket())
+                    response.begin()
+                    return response
+
+                result = self.prepare(self.root / target, fetch=fetch)
+                self.assertTrue(result.verified_pin)
+                self.assertEqual(self.requests.count(target), 2)
+                self.assertEqual(len(self.requests), 2 + len(reep.REEP_REQUIRED_FILES))
+                self.assertEqual(list(result.directory.glob("*.part")), [])
+
+    def test_cancelled_download_leaves_no_partial_files(self):
+        def cancel(url, timeout):
+            if url.endswith("bridges.parquet"):
+                raise KeyboardInterrupt
+            return self.fetch(url, timeout)
+
+        scratch = self.root / "scratch"
+        with self.assertRaises(KeyboardInterrupt):
+            self.prepare(scratch, fetch=cancel)
+        self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_complete_but_wrong_content_stays_terminal(self):
+        def fetch(url, timeout):
+            result = self.fetch(url, timeout)
+            if url.endswith("bridges.parquet"):
+                result.write(b"BAD")
+                result.seek(0)
+            return result
+        scratch = self.root / "scratch"
+        with self.assertRaisesRegex(reep.ReepIntegrityError, "SHA-256 mismatch"):
+            self.prepare(scratch, fetch=fetch)
+        self.assertEqual(self.requests.count("bridges.parquet"), 1)
+        self.assertEqual(list(scratch.iterdir()), [])
 
 
 @unittest.skipUnless(DSN, "needs a disposable local PostgreSQL 18 database")

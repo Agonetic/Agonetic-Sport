@@ -789,10 +789,15 @@ def main(argv=None) -> int:
                 reep_dir=eff_r_dir,
                 scratch_dir=scratch_path,
             )
-            b_size = rf_r.files["bridges.parquet"].stat().st_size
-            cands_r = collect_db_candidate_keys(conn_r) if b_size > 20 * 1024 * 1024 else None
-            idx_r = build_reep_index(rf_r, candidate_keys=cands_r)
-            return idx_r, rf_r
+            try:
+                b_size = rf_r.files["bridges.parquet"].stat().st_size
+                cands_r = collect_db_candidate_keys(conn_r) if b_size > 20 * 1024 * 1024 else None
+                return build_reep_index(rf_r, candidate_keys=cands_r), rf_r
+            except BaseException:
+                # The caller only takes ownership once the index has been built.
+                if rf_r.is_ephemeral:
+                    shutil.rmtree(rf_r.directory, ignore_errors=True)
+                raise
 
         if args.mode == "repair-player-ownership":
             rf_own = None

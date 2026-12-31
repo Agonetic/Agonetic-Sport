@@ -636,6 +636,71 @@ class OptaHalvesTest(OptaFilesCase):
         self.sync(shots=shots)
         self.assertEqual(self.shots(mid)[1][1], "second_half")
 
+    def test_shot_repairs_need_one_attempt_on_each_side_of_the_key(self):
+        from vega.panna.ingest import repair_shot_coords, repair_shot_situations
+
+        match = self.match("om", score=(0, 0))
+        control = self.match("other", days=11, score=(0, 0))
+        stored = [("om", key, minute, 0, H, "h1", MISS) for minute, key in enumerate((1, 1, 2, 2, 3, 4), 1)]
+        self.sync(shots=[*stored, ("other", 1, 8, 0, A, "a1", MISS)])
+        # 1 repeats in both places, 2 only in storage, 3 and 4 only in the file
+        # (4 has equal values). The same id on another match is independent.
+        penalties = [("om", key, minute, 0, H, "h1", MISS, "Penalty")
+                     for minute, key in enumerate((1, 2, 3, 4, 4), 2)]
+        incoming = [stored[0], stored[4], *penalties, ("other", 1, 8, 0, A, "a1", MISS, "Penalty")]
+        path = shots_file(self.dir / "repair.parquet", incoming)
+        data = pq.read_table(path)
+        pq.write_table(data.set_column(data.schema.get_field_index("x"), "x",
+                                       pa.array([90., 90.] + [88.5] * 6)), path)
+        before = self.state(match)[:3]
+        for repair in (repair_shot_coords, repair_shot_situations):
+            held = self.state(match, control)
+            preview = repair(self.db, path, calc_conn=self.db, dry_run=True)
+            self.assertEqual(self.state(match, control), held)
+            applied = repair(self.db, path, calc_conn=self.db)
+            for result in (preview, applied):
+                with self.subTest(repair=repair.__name__, preview=result["dry_run"]):
+                    self.assertEqual((result["matches_updated"], result["rows_updated"]), (1, 1))
+            self.assertEqual(repair(self.db, path, calc_conn=self.db)["rows_updated"], 0)
+        self.assertEqual(self.state(match)[:3], before)
+        self.assertEqual(self.db.execute(
+            "SELECT x, situation FROM core.shots WHERE season_id=2026 AND match_id=%s", (control,)
+        ).fetchall(), [(94., "penalty")])
+
+    def test_retired_shot_aliases_must_agree_and_repair_only_the_selected_season(self):
+        from vega.panna.ingest import _STORED_SHOT_DUPLICATES, repair_shot_situations
+
+        match = self.match("old", score=(0, 0))
+        shots = [("old", key, key, 0, H, "h1", MISS) for key in (1, 2)]
+        self.sync(shots=shots)
+        run = self.db.execute
+        run("UPDATE core.provider_ids SET is_current=false WHERE entity_type='match' AND provider_key='old'")
+        run("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+               VALUES ('match', 'opta', 'alias', %s, false)""", (match,))
+        path = shots_file(self.dir / "repair.parquet", [
+            (*shots[0], "Penalty"), (*shots[1], "Penalty"),
+            ("alias", *shots[0][1:], "Corner"), ("alias", *shots[1][1:], "Penalty")])
+        run("INSERT INTO core.seasons(id,label) VALUES (2027,'2027/2028') ON CONFLICT DO NOTHING")
+        run("SELECT core.ensure_season_partitions(2027)")
+        root = run("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + _STORED_SHOT_DUPLICATES, (2026, [match])).fetchone()[0][0]["Plan"]
+        self.assertEqual(root["Temp Written Blocks"], 0)
+        nodes = [root]
+        while nodes:
+            node = nodes.pop()
+            nodes.extend(node.get("Plans", []))
+            if node.get("Relation Name") and node["Actual Loops"]:
+                self.assertTrue(node["Relation Name"].endswith("2026"), node)
+                self.assertLessEqual(node["Actual Rows"], 2)
+        for preview in (True, False):
+            report = repair_shot_situations(self.db, path, calc_conn=self.db, dry_run=preview)
+            self.assertEqual(report["rows_updated"], 1)
+        self.assertEqual(run(
+            "SELECT situation FROM core.shots WHERE season_id=2026 AND match_id=%s ORDER BY shot_no", (match,)
+        ).fetchall(), [("regular_play",), ("penalty",)])
+        self.assertEqual(run(
+            "SELECT reason FROM ops.identity_review WHERE provider_key=%s", (f"retired_shot_situation_conflict:{match}",)
+        ).fetchone(), ("CONFLICTING_RETIRED_SHOT_SITUATION",))
+
     def test_reused_attempts_cannot_inherit_a_period_or_hide_extra_time(self):
         mid = self.match("om", score=(1, 0))
         shots = [("om", 1, 47, 2, H, "h1", MISS), ("om", 2, 47, 5, H, "h2", MISS),

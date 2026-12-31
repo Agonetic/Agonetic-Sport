@@ -344,3 +344,19 @@ class ArchiveCupTies(unittest.TestCase):
                   home_score,away_score,status,source,archive_key)
                   VALUES(672970,1992,2877,'1993-01-12',5195,978,2,2,'finished','engsoccerdata','another')""")
         self.assertEqual(self.command("--dry-run")["matches"], 4)
+
+    def test_conflicting_round_on_a_supporting_sheet_cannot_approve_the_four_transfers(self):
+        self.x("""UPDATE core.matches SET round_id=(SELECT round_id FROM core.matches WHERE id=519514)
+                  WHERE id=519355""")
+        before = self.snapshot()
+        dry = self.command("--dry-run")
+        self.assertEqual((dry["matches"], dry["sides"]), (1, 0))
+        self.assertEqual(before, self.snapshot())
+
+    def test_new_modern_fact_on_a_supporting_sheet_rejects_the_approved_plan(self):
+        token = self.command("--dry-run")["plan_sha256"]
+        self.x("INSERT INTO core.shots(season_id,match_id,shot_no,team_id) VALUES(1991,520077,1,5980)")
+        before = self.snapshot()
+        self._apply(token, status="plan_changed")
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(self.command("--dry-run")["matches"], 1)

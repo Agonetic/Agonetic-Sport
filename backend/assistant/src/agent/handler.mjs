@@ -1,11 +1,13 @@
 /**
  * The assistant's request: POST /assistant/ask (README.md, The assistant's request). The session is verified, the
  * question is opened on the account's week before anything is spent, the answer is streamed, and the question is
- * closed at its cost whatever happened, given back when nothing was answered. No question, no answer and no account in any log.
- * Failure modes: FAILURE_MODES.md, sections 2 and 4.
+ * closed at its cost whatever happened, given back when nothing was answered. What was answered is kept in the
+ * account's own conversations when the page names one. No question, no answer and no account in any log.
+ * Failure modes: FAILURE_MODES.md, sections 2, 4 and 8.
  */
 import Anthropic from "@anthropic-ai/sdk";
 import { QUESTION_HELD, QUESTION_MAX } from "../../../../dashboard/shared/assistant-plans.js";
+import { isConversationId } from "../../../account/src/conversation-store.mjs";
 import { keyringOf } from "../../../account/src/front.mjs";
 import { createSessionVerifier } from "../../../account/src/session.mjs";
 import { createStoreClient, lambdaInvoker, StoreRefusal, StoreUnavailable } from "../../../account/src/store-client.mjs";
@@ -67,16 +69,17 @@ const isText = (value) => typeof value === "string" && value.isWellFormed();
 const isRecord = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every((key) => keys.includes(key));
 const cut = (text) => (text.length > TURN_MAX ? `${text.slice(0, TURN_MAX).toWellFormed()}…` : text);
 
-/** The body's question, or null: { question, history, lang }. */
+/** The body's question, or null: { question, history, lang, conversation }. `conversation`: the page's name for it, or null: nothing is kept. */
 export function questionOf(body) {
-  if (!isRecord(body, ["question", "history", "lang"])) return null;
-  const { question, history = [], lang } = body;
+  if (!isRecord(body, ["question", "history", "lang", "conversation"])) return null;
+  const { question, history = [], lang, conversation = null } = body;
+  if (conversation !== null && !isConversationId(conversation)) return null;
   if (!isText(question) || !question.trim() || [...question.trim()].length > QUESTION_MAX || !LANGS.includes(lang)) return null;
   if (!Array.isArray(history) || history.length > HISTORY_MAX) return null;
   if (!history.every((turn) => isRecord(turn, ["question", "answer"]) && isText(turn.question) && isText(turn.answer))) return null;
   // A turn that was never answered says nothing, and the API refuses an empty text.
   const answered = history.map((turn) => ({ question: cut(turn.question.trim()), answer: cut(turn.answer.trim()) })).filter((turn) => turn.question && turn.answer);
-  return { question: question.trim(), history: answered, lang };
+  return { question: question.trim(), history: answered, lang, conversation };
 }
 
 /** The conversation as the API takes it. The earlier answers are the browser's word: they can only mislead their own reader. */
@@ -107,8 +110,35 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
     return { closed: false, refunded: false, used: asked.used };
   }
 
+  /**
+   * The answered question put in its conversation: whether it is there. Never a reason to lose the answer, which the
+   * reader has already. Sent twice at most: the store keeps a turn once.
+   */
+  async function keep(accountId, asked, { question, history, conversation }, { answer, steps, charts }, stop) {
+    // The base's text holds no NUL, and a half of a character is no text.
+    const clean = (text) => text.replaceAll("\0", "").toWellFormed();
+    const turn = { conversationId: conversation, turnId: asked.attemptId, isFirst: !history.length, question: clean(question), answer: clean(answer), stop, steps, charts };
+    for (let i = 0; i < 2; i += 1) {
+      try {
+        return (await store.call("keepTurn", { accountId, ...turn })).kept;
+      } catch (error) {
+        if (!(error instanceof StoreUnavailable)) break;
+      }
+    }
+    return false;
+  }
+
   async function respond({ accountId, asked, question, signal, note, started }, write) {
     const send = (event, data) => write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    // What the reader was shown, as the page puts it together.
+    const shown = { answer: "", steps: [], charts: [] };
+    const show = (event, data) => {
+      if (event === "text") shown.answer += data.text;
+      else if (event === "reset") shown.answer = "";
+      else if (event === "step") shown.steps.push(data);
+      else if (event === "chart") shown.charts.push(data);
+      send(event, data);
+    };
     // First bytes at once: what stands between the function and the reader sends nothing on before them.
     write(": vega\n\n");
     const beat = setInterval(() => write(": …\n\n"), keepAliveMs);
@@ -127,7 +157,7 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
         system: systemOf({ today, season, lang: question.lang, level: asked.level }),
         messages: messagesOf(question),
         run: (name, input, options) => runTool(name, input, context, options),
-        emit: send,
+        emit: show,
         signal,
         deadline,
         ...(limits && { limits }),
@@ -143,13 +173,16 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
     const cost = Math.max(costOf(usage, model), stop === "left" && !isFree ? QUESTION_HELD : 0);
     // The base has the last word: it gives back so many a day of those that cost something.
     const { closed: isClosed, refunded, used } = await close(accountId, asked, { isRefunded, usage, cost });
+    // What was answered, a cut answer too: not a failure, nor a refusal.
+    const isAnswered = ["end", "length", "left"].includes(stop) && shown.answer.trim() !== "";
+    const isKept = question.conversation && isAnswered ? await keep(accountId, asked, question, shown, stop === "left" ? "stopped" : stop) : null;
     clearInterval(beat);
     const week = { used, resetsOn: asked.resetsOn };
     if (stop === "failed") {
       if (fault === "INTERNAL") send("reset", {});
       send("error", faultOf(fault, { ...week, refunded }));
-    } else if (stop !== "left") send("done", { ...week, stop, ...(stop === "refused" && { refunded }) });
-    log(JSON.stringify({ ...note, status: 200, ms: Date.now() - started, stop, ...(fault && { fault }), ...(reason && { reason }), ...(faults && { faults }), ...(cutLinks && { cutLinks }), ...(!isClosed && { closed: false }), level: asked.level, turns, tools, tokens: usage, cost, models }));
+    } else if (stop !== "left") send("done", { ...week, stop, ...(isKept !== null && { kept: isKept }), ...(stop === "refused" && { refunded }) });
+    log(JSON.stringify({ ...note, status: 200, ms: Date.now() - started, stop, ...(fault && { fault }), ...(reason && { reason }), ...(faults && { faults }), ...(cutLinks && { cutLinks }), ...(!isClosed && { closed: false }), ...(isKept === false && { kept: false }), level: asked.level, turns, tools, tokens: usage, cost, models }));
   }
 
   async function decide({ method, path, headers, body }, signal, note, started) {

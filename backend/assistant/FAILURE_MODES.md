@@ -161,3 +161,16 @@ page as an event, from the read itself: the model sees a few of them, and types 
 | G7 | Raising the minutes empties the chart. | The slider stops while three lines are left, ten when the list is longer than the chart. |
 | G8 | « 1 » above « 0,75 » and « 1,125 »; an order that changes from one drawing to the next. | One number of decimals for a measure; at the same figure, first the one who played the least. |
 | G9 | A measure or a round has no name in a language. | Checked for the 8. |
+
+## 8. The conversation kept in the account
+
+Written on 31 December 2026 with the list of past conversations. What the base does with a turn is `backend/account/FAILURE_MODES.md`,
+section 19. Tests: `test/assistant-handler.test.mjs`.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| H1 | What is found again is not what was shown: words taken back by `reset`, a chart or a read missing. | The turn is put together from the very events sent to the reader. |
+| H2 | The turn cannot be kept (the store fails, the conversation was deleted). | The answer ends as usual, with `kept: false`; tried twice under the question's receipt. |
+| H3 | A failed or declined question fills the list with nothing. | Kept only when something was answered. Stopped by the reader, up to where it stopped. |
+| H4 | A page that knows nothing of conversations (published before this function, or a program). | Without a name, nothing is kept, and nothing else changes. |
+| H5 | The page is published before this function, whose older version refuses the new field. | The function goes first (`DEPLOYMENT.md`). |

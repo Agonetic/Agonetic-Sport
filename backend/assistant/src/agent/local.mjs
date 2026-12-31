@@ -19,7 +19,7 @@ const level = Number(process.env.LOCAL_LEVEL ?? 2);
 const port = Number(process.env.PORT ?? 8791);
 const isFake = process.argv.includes("--fake");
 
-/** The store's two commands, counted in memory: a restart empties the week. */
+/** The store's commands, counted in memory: a restart empties the week. */
 function memoryStore() {
   const plan = ASSISTANT_PLANS[level];
   let spent = 0;
@@ -33,6 +33,8 @@ function memoryStore() {
         if (!isRefunded) spent += cost;
         return { closed: true, refunded: isRefunded, used: share(spent) };
       }
+      // Nothing is kept here: the page has its own tab for that.
+      if (command === "keepTurn") return { kept: false };
       if (!plan) throw new StoreRefusal("LEVEL_REQUIRED", "the plan does not open the assistant", { minimumLevel: ASSISTANT_LEVEL });
       if (spent >= plan.week) throw new StoreRefusal("QUOTA_REACHED", "the week is used up", { scope: "week", level, resetsOn });
       return { level, day, used: share(spent + QUESTION_HELD), resetsOn };

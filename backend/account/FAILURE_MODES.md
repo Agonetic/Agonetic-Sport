@@ -487,3 +487,21 @@ A reservation and its daily counters commit together. The account's own receipt 
 outcome, with no question or answer text. A lost settlement reply can be retried with that receipt without
 repeating a credit or token charge. A function killed before sending any settlement leaves the question
 open: it keeps an ordinary question's cost, and its tokens are unknown.
+
+## 19. The assistant's conversations (`src/conversation-store.mjs`, `sql/011_assistant_conversations.sql`, `test/conversations.test.mjs`)
+
+Written on 31 December 2026: a person finds a conversation again and goes on with it (the owner's request). Until then
+nothing of what was asked or answered was kept. The assistant writes a turn once its answer has ended; the page lists,
+opens and deletes. The question's receipt (`sql/008`) names the turn and still holds no text.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| V1 | Somebody reads, continues or deletes another account's conversation by its name. | The account is the session's, and every statement carries it: the same `404 CONVERSATION_GONE` as for a name that never was. Two accounts may choose the same name. |
+| V2 | A lost reply is sent again: the turn is there twice. | Its receipt is its key: kept once, and said kept. |
+| V3 | A conversation deleted in one window comes back because it goes on in another. | Only a first question makes a conversation; a later one whose conversation is gone is answered and not kept. |
+| V4 | The base grows without end; an export passes what a function may answer (6 MB). | 200 conversations and 3 MB an account: past either, the one left alone the longest goes first, never the one in use. |
+| V5 | The plan ends, and the person can no longer read or erase what they wrote. | Reading and deleting ask no plan. |
+| V6 | The conversations stay after the account, or are missing from its export. | They go with it, and the export holds them whole. |
+| V7 | A malformed command, half of an emoji, a NUL the base refuses. | Refused before any statement. |
+| V8 | A title of a thousand characters or of several lines. | The first question on one line, 80 characters, cut between two. |
+| V9 | A log keeps a title, a question or a conversation's name. | Never: the route and the status, as everywhere. |

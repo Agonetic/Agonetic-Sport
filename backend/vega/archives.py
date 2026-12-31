@@ -42,7 +42,7 @@ from . import scope
 from .store import Store
 
 from . import archive_attestations, archive_regulation
-from .panna import archive_knockouts, archive_sides
+from .panna import archive_decision_proof, archive_knockouts, archive_sides
 
 LAST_ARCHIVE_SEASON = 2020
 # After LAST_ARCHIVE_SEASON, each archive competition names the PitchAPI competition that
@@ -99,7 +99,9 @@ def code_manifest():
     files.update({f"shared/{name}": shared / name for name in SHARED_FILES})
     for path in (HERE / "archive_regulation.py", archive_regulation.BOOK,
                  HERE / "panna/archive_sides.py", archive_sides.BOOK,
-                 HERE / "panna/archive_knockouts.py", archive_knockouts.BOOK):
+                 HERE / "panna/archive_knockouts.py", archive_knockouts.BOOK,
+                 HERE / "panna/archive_decision_proof.py", HERE / "panna/archive_decisions.py",
+                 HERE / "panna/archive_regulation.py", archive_decision_proof.BOOK):
         files[f"vega/{path.resolve().relative_to(HERE)}"] = path
     for attachment in (HERE / "archive_attestations.py", archive_attestations.BUNDESLIGA_PATH, archive_attestations.SCOTLAND_PATH):
         files[f"vega/{attachment.name}"] = attachment
@@ -656,7 +658,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         if historic:
             matches = archive_attestations.project(matches, historic)
         rows = [match_row(m) for m in matches]
-    except ArchiveError as error:
+        matches, rows, unverified, reported = archive_decision_proof.project(conn, start, matches, rows, provider_of)
+    except (ArchiveError, archive_decision_proof.DisputedOrder) as error:
         out["refused"] = str(error)
         return out
     wrote = False
@@ -759,6 +762,16 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                                                [[_pg_text(v) for v in g] for g in existing or []])
         if not reason and known and key.startswith("g:") and key not in historical:
             reason = archive_knockouts.replay_hold(key, known[0], known[2], before, row)
+        if not reason and known and key in archive_decision_proof.reviewed():
+            # Never create a new club or change a stored identity on the
+            # strength of a file position.
+            aliases = archive_decision_proof.aliases(archive_decision_proof.reviewed()[key])
+            if (key in unverified or None in known[3:5] or known[3] == known[4]
+                    or [loader._key("team", k) for k in aliases] != list(known[3:5])
+                    or before["row"]["home_team_name"] != match.get("team1")
+                    or before["row"]["away_team_name"] != match.get("team2")
+                    or before["row"]["competition_season_id"] != str(edition_id)):
+                reason = "fixture_change"
         if reason:
             entry = {"key": key, "class": "held", "held": reason}
             if known is not None:
@@ -782,10 +795,10 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
             away = loader.side(match, "team2", bindings, known and known[4], write)
             values = candidate_values(match, row, edition_id, start, round_id, home, away, position, provider_of)
         if before and (values["home_score_90"] is None and values["away_score_90"] is None
-                       or key in archive_regulation.reviewed() and None in (
+                       or key not in reported and key in archive_regulation.reviewed() and None in (
                            before["row"]["home_score_90"], before["row"]["away_score_90"])):
-            # Only the locked, source-aware repair can backfill a stored sheet.
-            # Nor does an omission withdraw a published period.
+            # Backfills require a locked review. A provider-corrected clock
+            # undergoes the same review below. Never withdraw a published pair.
             for name in ("home_score_90", "away_score_90"):
                 old = before["row"][name]
                 values[name] = int(old) if old is not None else None
@@ -797,6 +810,10 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
             problem = _hold(before["row"], values, goals_stored.get(known[0], []), goals_text, before["events"], goals_changed)
             if not problem and goals_changed and key in archive_knockouts._book():
                 problem = "reviewed_goals"
+            if not problem and key in archive_decision_proof.reviewed() and (kind == "changed" or goals_changed):
+                from .panna import archive_decisions
+                if key not in reported or not archive_decisions.confirmed_clock(conn, key, known[0], lock=write):
+                    problem = "phase_change"
             # Use the incoming evidence, not the value carried over above.
             if (not problem and goals_changed and row["home_score_90"] is None
                     and before["row"]["home_score_90"] is not None and key in archive_regulation.reviewed()):

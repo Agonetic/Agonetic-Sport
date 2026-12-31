@@ -212,6 +212,23 @@ class ArchiveSides(unittest.TestCase):
         self.replay(NACIONAL)
         self.assertEqual(old, self.state())
 
+    def test_native_corrected_clock_needs_the_exact_unclaimed_return_leg(self):
+        self.seed(NACIONAL)
+        p = self.cli("--dry-run")
+        self.cli("--at-most", "2", "--plan-sha256", p["plan_sha256"])
+        self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (617004,'summary','opta')")
+        old = self.state()
+        self.assertEqual(self.replay(NACIONAL, reviewed=True)["counts"]["held"], 1)
+        self.assertEqual(old, self.state())
+        self.x("DELETE FROM ops.family_provenance WHERE match_id=617004")
+        self.assertEqual(self.replay(NACIONAL, reviewed=True)["counts"]["held"], 0)
+        self.assertEqual(self.x("""SELECT home_score_90,away_score_90,home_score_et,away_score_et
+                                    FROM api.archive_matches WHERE match_id=617004""").fetchone(), (1, 0, 1, 2))
+        after = self.state()
+        self.replay(NACIONAL, reviewed=True)
+        self.replay(NACIONAL)
+        self.assertEqual(after, self.state())
+
 
 if __name__ == "__main__":
     unittest.main()

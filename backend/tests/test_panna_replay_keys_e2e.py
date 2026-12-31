@@ -242,6 +242,62 @@ class ReplayKeys(OptaFilesCase):
             self.assertEqual(self.apply_pair(self.plan("shots"))[0], [(2026, self.mid)])
             self.assertEqual(self.shots(self.mid), expected)
 
+    def legacy_shootout(self, *withheld):
+        from test_panna_shoot_outs_e2e import kicks
+
+        self.db.execute("""UPDATE core.matches SET home_penalty_score=3, away_penalty_score=0,
+                           home_score_et=0, away_score_et=0, home_score_90=0, away_score_90=0
+                           WHERE season_id=2026 AND id=%s""", (self.mid,))
+        shots = kicks("om", "H+ A- H+ A- H+ A-")
+        shots[2] = (*shots[2][:5], "h4", *shots[2][6:])
+        self.sync(shots=shots)
+        for i, (_, key, minute, second, side, actor, kind, *_) in enumerate(shots, 1):
+            held = key in withheld
+            self.db.execute("""INSERT INTO core.match_actions(season_id, match_id, ordinal,
+                event_id, team_id, player_id, source_player_key, minute, second, type_code, period_code, x, y)
+                VALUES (2026,%s,%s,%s,%s,%s,%s,%s,%s,%s,5,90,50)""",
+                (self.mid, i, key, self.team[side], None if held else self.player[actor], actor if held else None,
+                 minute, second, kind))
+        self.db.execute("UPDATE core.shots SET second=NULL WHERE season_id=2026 AND match_id=%s", (self.mid,))
+        return shots
+
+    def test_player_correction_keeps_verified_kicks_with_legacy_seconds_and_unlinked_actions(self):
+        for held in ((50,), (50, 51)):
+            with self.subTest(held=held), self.db.transaction(force_rollback=True):
+                self.legacy_shootout(*held)
+                expected = {50 + pos: (pos + 1, "penalties") for pos in range(6)}
+                self.assertEqual(self.shots(self.mid), expected)
+                before, _ = self.snapshot()
+                for _ in range(2):
+                    plan = self.plan("shots")
+                    self.assertEqual(plan["mode"], "opta_parquet", plan)
+                    self.assertEqual(self.apply_pair(plan), ([(2026, self.mid)], {(2026, self.mid)}))
+                    self.assertEqual(self.shots(self.mid), expected)
+                    after, _ = self.snapshot()
+                    self.assertEqual(after[0][1:], before[0][1:])
+                    self.assertEqual(after[1:], before[1:])
+
+    def test_legacy_replay_cannot_borrow_a_kick_from_a_different_shot_or_taker(self):
+        shots = self.legacy_shootout(50, 51)
+        self.db.execute("""UPDATE core.shots SET period='extra_time' WHERE season_id=2026
+                           AND match_id=%s AND provider_shot_key='50'""", (self.mid,))
+        original = self.shots(self.mid)
+        for field, value in ((2, 122), (3, 10), (4, H), (5, "a3"), (6, SAVED), (7, "OpenPlay"), (8, True)):
+            with self.subTest(field=field), self.db.transaction(force_rollback=True):
+                attempts = list(shots)
+                attempts[1] = (*shots[1][:field], value, *shots[1][field + 1:])
+                shots_file(self.files / "opta_shot_events.parquet", attempts)
+                self.assertEqual(self.apply_pair(self.plan("shots"))[0], [(2026, self.mid)])
+                self.assertEqual(self.shots(self.mid), original)
+        shots_file(self.files / "opta_shot_events.parquet", shots)
+        for conflict in ("second=10", "type_code=15", "x=30", "source_player_key='a3'"):
+            with self.subTest(conflict=conflict), self.db.transaction(force_rollback=True):
+                self.db.execute("UPDATE core.match_actions SET " + conflict + " WHERE event_id=51")
+                self.assertEqual(self.apply_pair(self.plan("shots"))[0], [(2026, self.mid)])
+                self.assertEqual(self.shots(self.mid), original)
+        self.assertEqual(self.apply_pair(self.plan("shots"))[0], [(2026, self.mid)])
+        self.assertEqual(self.shots(self.mid)[50], (1, "penalties"))
+
     def test_replays_distinguish_unknown_seconds_from_the_start_of_a_minute(self):
         self.sync(shots=[("om", 1, 47, None, H, "h1", MISS), ("om", 2, 47, 0, H, "h2", MISS)],
                   raw=[self.action, ("om", 2, MISS, 1, 47, 2, H, "h2")])

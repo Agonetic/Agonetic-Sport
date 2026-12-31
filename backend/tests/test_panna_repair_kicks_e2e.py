@@ -665,3 +665,34 @@ class RepairKicks(OptaFilesCase):
                              {4: "second_half", 5: "second_half", **dict.fromkeys(range(101,108), "penalties")})
             self.assertEqual(self.db.execute("""SELECT player_id FROM core.match_actions WHERE season_id=2026
                AND match_id=%s AND event_id=5""", (mid,)).fetchone(), (None,))
+
+    def test_an_identical_shot_file_can_lose_seconds_without_losing_the_confirmed_decision(self):
+        mid = self.held_equaliser()
+        self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.db.execute("""UPDATE core.shots SET period='penalties'
+            WHERE season_id=2026 AND match_id=%s AND provider_shot_key IN ('104','107')""", (mid,))
+        self.publish_scores()
+        expected = {4: "second_half", 5: "second_half", **dict.fromkeys(range(101,108), "penalties")}
+        for missing in ({101}, {104}, {5}, set(expected)):
+            with self.subTest(missing=missing):
+                attempts = [(*s[:3], None, *s[4:]) if s[1] in missing else s for s in reversed(self.file)]
+                self.sync(shots=attempts)
+                self.assertEqual({k: v[1] for k, v in self.shots(mid).items()}, expected)
+                self.assertEqual(self.db.execute("""SELECT id,vega_xg FROM api.match_shot_rows
+                    WHERE season_id=2026 AND match_id=%s AND vega_xg IS NOT NULL ORDER BY id""", (mid,)).fetchall(),
+                                 [("4", 0.5), ("5", 0.75)])
+        self.assertEqual(self.db.execute("""SELECT player_id FROM core.match_actions WHERE season_id=2026
+           AND match_id=%s AND event_id=5""", (mid,)).fetchone(), (None,))
+
+    def test_reordered_replay_of_conversion_only_files_keeps_the_independent_confirmation(self):
+        for case in ("cup-a", "cup-b", "cup-c"):
+            mid = conversion_match(self, case)
+            score, _, file, _ = conversions(case)
+            self.db.execute("""UPDATE core.shots SET period='penalties'
+                           WHERE season_id=2026 AND match_id=%s AND minute>=121""", (mid,))
+            expected = {k: v[1] for k, v in self.shots(mid).items()}
+            self.assertEqual(list(expected.values()).count("penalties"), sum(score))
+            for order in (file[::-1], file[::2] + file[1::2]):
+                with self.subTest(case=case, first=order[0][1]):
+                    self.sync(shots=order)
+                    self.assertEqual({k: v[1] for k, v in self.shots(mid).items()}, expected)

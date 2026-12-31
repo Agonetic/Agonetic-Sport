@@ -5630,8 +5630,13 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
     reclaim_dups = claim_unique_targets(rec_scored)
     by_reclaim = len(reclaim_dups)
 
+    from .player_history import reconcile_dated_history
+
     for dp, cp in _find_player_appearance_conflicts(conn, set(merge_map.items())):
         del merge_map[dp]
+    for dp, cp in reconcile_dated_history(conn, merge_map.items()):
+        del merge_map[dp]
+        unhijack_map.pop(dp, None)
     not_found: list[list[int]] = []
     if only is not None:
         # A record that holds two persons is no plain pair: it is reported as not found, never joined here.
@@ -6145,6 +6150,8 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
 
                     current, _ = find_player_doubles(conn)
                     live_pairs = [(dp, cp) for dp, cp in live_pairs if current.get(dp) == cp]
+                disputed = reconcile_dated_history(cur, live_pairs, apply=True)
+                live_pairs = [pair for pair in live_pairs if pair not in disputed]
                 if only is not None:
                     lost = set(pairs) - set(live_pairs)
                     summary["not_found"].extend([dp, cp] for dp, cp in sorted(lost))

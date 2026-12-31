@@ -38,6 +38,7 @@ from .catalog import (
 from .halves import KeptHalves, Row, order_halves, seat_events
 from .identity_guard import guarded_repair, identity_approval
 from .own_goals import other_side
+from .player_history import reconcile_dated_history
 from .reconcile import (
     _can_delete_agg,
     _is_abbreviated_player_name,
@@ -1890,8 +1891,16 @@ def _collect_player_sid_mids(cur, pid: int) -> dict[int, list[int]]:
     return _group_by_season([(int(s), int(m)) for s, m in rows])
 
 
-def _defer_contract_conflict(cur, dup_pid: int, canon_pid: int, *, dry_run: bool = False) -> bool:
-    """Check colliding spells before moving player keys or facts. Keep both identities available for review."""
+def _defer_history_conflict(cur, dup_pid: int, canon_pid: int, *, dry_run: bool = False) -> bool:
+    """Check colliding observations before moving player keys or facts."""
+    for table in reconcile_dated_history(cur, [(dup_pid, canon_pid)], lock=not dry_run).values():
+        if not dry_run:
+            record_review(
+                cur, "player", "opta", f"history_conflict:{table}:{canon_pid}:{dup_pid}",
+                f"player:{canon_pid}", [canon_pid, dup_pid], "CONFLICTING_HISTORY_VALUE",
+                context=f"table=core.{table}",
+            )
+        return True
     # A missing expiry can be filled from the same source. A season and a date
     # are mutually exclusive, even if the date falls within the named season.
     collisions = cur.execute(
@@ -1944,6 +1953,9 @@ def _merge_player_full(
     if pitch_side is None and prefer_dup_pitch:
         pitch_side = "dup"
     cur.execute("SET LOCAL vega.allow_history_delete = 'on'")
+
+    if reconcile_dated_history(cur, [(dup_pid, canon_pid)], apply=True):
+        raise _AbortPass1Pair("Conflicting dated observations after the identity check")
 
     # 0. Record demonstrably issued native p_v* markers BEFORE rebinding provider_ids!
     _record_native_aliases_before_merge(cur, dup_pid, canon_pid)
@@ -2417,6 +2429,8 @@ def _cleanup_wrong_homonym_tm_history_tx(
     # Authorize Transfermarkt history deletion under keep_transfermarkt_history trigger (139_transfermarkt_history.sql).
     cur.execute("SET LOCAL vega.allow_history_delete = 'on'")
     can_move = bool(move_to_target and to_pid is not None and to_pid != from_pid)
+    if can_move and reconcile_dated_history(cur, [(from_pid, to_pid)], apply=True):
+        raise _AbortPass1Pair("Conflicting dated observations on the adopted identity")
     # 1. core.player_fact_observations (PK (source, source_player_id), UNIQUE (source, player_id))
     #    Require BOTH transfermarkt source AND exact wrong-homonym source_player_id (never touch other sources or valid TM IDs!).
     tm_list = [str(k) for k in (tm_keys or ()) if k]
@@ -2450,9 +2464,11 @@ def _cleanup_wrong_homonym_tm_history_tx(
                 (from_pid, tm_list),
             )
 
-    # 2. All 6 Transfermarkt-sourced core history tables
+    # Matching prices and dated episodes have already been reconciled.
     keyed_tm_tables = (
-        ("player_market_values", ("valued_at", "source")),
+        ("player_market_values", ()),
+        ("player_injuries", ()),
+        ("player_suspensions", ()),
         ("player_contracts", ("team_id", "start_date")),
         ("player_national_caps", ("team_id", "as_of")),
         ("player_career_seasons", ("season_label", "team_id", "competition_name")),
@@ -2462,20 +2478,21 @@ def _cleanup_wrong_homonym_tm_history_tx(
             continue
         t_id = sql.Identifier(tbl)
         if can_move:
-            eq_cond = sql.SQL(" AND ").join(
-                sql.SQL("t.{c} IS NOT DISTINCT FROM f.{c}").format(c=sql.Identifier(c)) for c in extra_pk
-            )
-            cur.execute(
-                sql.SQL(
-                    """DELETE FROM core.{t} f
-                       WHERE f.player_id = %s AND f.source = 'transfermarkt'
-                         AND EXISTS (
-                           SELECT 1 FROM core.{t} t
-                           WHERE t.player_id = %s AND {eq}
-                         )"""
-                ).format(t=t_id, eq=eq_cond),
-                (from_pid, to_pid),
-            )
+            if extra_pk:
+                eq_cond = sql.SQL(" AND ").join(
+                    sql.SQL("t.{c} IS NOT DISTINCT FROM f.{c}").format(c=sql.Identifier(c)) for c in extra_pk
+                )
+                cur.execute(
+                    sql.SQL(
+                        """DELETE FROM core.{t} f
+                           WHERE f.player_id = %s AND f.source = 'transfermarkt'
+                             AND EXISTS (
+                               SELECT 1 FROM core.{t} t
+                               WHERE t.player_id = %s AND {eq}
+                             )"""
+                    ).format(t=t_id, eq=eq_cond),
+                    (from_pid, to_pid),
+                )
             cur.execute(
                 sql.SQL("UPDATE core.{t} SET player_id = %s, updated_at = now() WHERE player_id = %s AND source = 'transfermarkt'").format(t=t_id),
                 (to_pid, from_pid),
@@ -2571,83 +2588,6 @@ def _cleanup_wrong_homonym_tm_history_tx(
         else:
             cur.execute(
                 "DELETE FROM core.player_transfers WHERE player_id = %s AND source = 'transfermarkt'",
-                (from_pid,),
-            )
-
-    if cur.execute("SELECT to_regclass('core.player_injuries') IS NOT NULL").fetchone()[0]:
-        if can_move:
-            cur.execute(
-                """DELETE FROM core.player_injuries f
-                   WHERE f.player_id = %s AND f.source = 'transfermarkt'
-                     AND EXISTS (
-                       SELECT 1 FROM core.player_injuries t
-                       WHERE t.player_id = %s AND t.source = 'transfermarkt'
-                         AND t.start_date IS NOT DISTINCT FROM f.start_date
-                         AND t.end_date IS NOT DISTINCT FROM f.end_date
-                         AND t.label IS NOT DISTINCT FROM f.label
-                     )""",
-                (from_pid, to_pid),
-            )
-            cur.execute(
-                "UPDATE core.player_injuries SET player_id = %s, updated_at = now() WHERE player_id = %s AND source = 'transfermarkt'",
-                (to_pid, from_pid),
-            )
-        else:
-            cur.execute(
-                "DELETE FROM core.player_injuries WHERE player_id = %s AND source = 'transfermarkt'",
-                (from_pid,),
-            )
-
-    # R2-P0-4 + R3-P0-3 + R4-P1-1: Move/delete Transfermarkt core.player_suspensions (matching on
-    # (start_date, competition_code, label) and coalescing end_date/days/matches_missed/matches_possible/
-    # competition_id/season_year/as_of/absent_since under deterministic id lock before deduplication)!
-    if cur.execute("SELECT to_regclass('core.player_suspensions') IS NOT NULL").fetchone()[0]:
-        if can_move:
-            cur.execute(
-                "SELECT id FROM core.player_suspensions WHERE player_id = ANY(%s) AND source = 'transfermarkt' ORDER BY id FOR UPDATE",
-                (sorted([from_pid, to_pid]),),
-            )
-            cur.execute(
-                """UPDATE core.player_suspensions t
-                   SET end_date = coalesce(t.end_date, f.end_date),
-                       days = coalesce(t.days, f.days),
-                       matches_missed = coalesce(t.matches_missed, f.matches_missed),
-                       matches_possible = coalesce(t.matches_possible, f.matches_possible),
-                       competition_id = coalesce(t.competition_id, f.competition_id),
-                       season_year = coalesce(t.season_year, f.season_year),
-                       as_of = greatest(t.as_of, f.as_of),
-                       absent_since = CASE
-                         WHEN t.absent_since IS NULL OR f.absent_since IS NULL THEN NULL
-                         ELSE least(t.absent_since, f.absent_since)
-                       END,
-                       updated_at = now()
-                   FROM core.player_suspensions f
-                   WHERE t.player_id = %s AND t.source = 'transfermarkt'
-                     AND f.player_id = %s AND f.source = 'transfermarkt'
-                     AND t.start_date IS NOT DISTINCT FROM f.start_date
-                     AND t.competition_code IS NOT DISTINCT FROM f.competition_code
-                     AND t.label IS NOT DISTINCT FROM f.label""",
-                (to_pid, from_pid),
-            )
-            cur.execute(
-                """DELETE FROM core.player_suspensions f
-                   WHERE f.player_id = %s AND f.source = 'transfermarkt'
-                     AND EXISTS (
-                       SELECT 1 FROM core.player_suspensions t
-                       WHERE t.player_id = %s AND t.source = 'transfermarkt'
-                         AND t.start_date IS NOT DISTINCT FROM f.start_date
-                         AND t.competition_code IS NOT DISTINCT FROM f.competition_code
-                         AND t.label IS NOT DISTINCT FROM f.label
-                     )""",
-                (from_pid, to_pid),
-            )
-            cur.execute(
-                "UPDATE core.player_suspensions SET player_id = %s, updated_at = now() WHERE player_id = %s AND source = 'transfermarkt'",
-                (to_pid, from_pid),
-            )
-        else:
-            cur.execute(
-                "DELETE FROM core.player_suspensions WHERE player_id = %s AND source = 'transfermarkt'",
                 (from_pid,),
             )
 
@@ -6429,7 +6369,7 @@ def _repair_player_ownership_impl(
                                 # conflicting published first_z grades; survivor c_pid's first_z wins in Pass 6!
                                 # (Pass 1 migrated_pm cross-identity splits c_pid -> h_pid strictly retain protection.)
 
-                                if outcome is None and not plan["is_po_vs_po"] and _defer_contract_conflict(cur, d_pid, c_pid):
+                                if outcome is None and not plan["is_po_vs_po"] and _defer_history_conflict(cur, d_pid, c_pid):
                                     outcome = "skip"
                                 if outcome is None:
                                     # 1. Re-verify locked adoption target (merged_into, no current opta key, AND live name/DOB/TM/PitchAPI or Reep anchors!)
@@ -6570,7 +6510,7 @@ def _repair_player_ownership_impl(
                                                 if set_cur_tm:
                                                     h_has_tm = True
                                             # PN-74 / P1-10: Move (when tm_matches_h) or delete wrong-homonym TM observations
-                                            # and all 6 TM history tables off c_pid BEFORE _merge_player_full(d_pid -> c_pid)!
+                                            # and TM histories off c_pid BEFORE _merge_player_full(d_pid -> c_pid)!
                                             _cleanup_wrong_homonym_tm_history_tx(
                                                 cur, c_pid, h_pid_tx, tm_keys_detach, move_to_target=bool(tm_matches_h),
                                             )
@@ -8023,7 +7963,7 @@ def _repair_player_ownership_impl(
                                             live_stale_pa = []
                                         # PN-69: Confirmed same-player Pass 3 merge no longer defers on conflicting
                                         # first_z grades; survivor s_pid's published first_z wins in Pass 6!
-                                        if still_valid and not _defer_contract_conflict(cur, l_pid, s_pid):
+                                        if still_valid and not _defer_history_conflict(cur, l_pid, s_pid):
                                             if live_stale_pa:
                                                 # P1-3: Delete the single stale PitchAPI alias (e.g. 'Mariano Moreno') BEFORE merge
                                                 # so _merge_player_full does not publish it onto the survivor!
@@ -8299,7 +8239,7 @@ def _repair_player_ownership_impl(
                                             still_valid4 = _pass4_pair_eligible(l_ro, l_rpo, *scores, False)
                                         # PN-69: Confirmed same-player Pass 4 merge no longer defers on conflicting
                                         # first_z grades; survivor po_pid's published first_z wins in Pass 6!
-                                        if still_valid4 and not _defer_contract_conflict(cur, o_pid, po_pid):
+                                        if still_valid4 and not _defer_history_conflict(cur, o_pid, po_pid):
                                             if keep_key == ko:
                                                 cur.execute(
                                                     "UPDATE core.provider_ids SET is_current = false, updated_at = now() WHERE entity_type='player' AND provider='opta' AND entity_id=%s AND is_current",
@@ -10587,7 +10527,7 @@ def merge_reep_zero_fact_stubs(
     pending_assets: list[str] = []
     for o_pid, stub_pid, okey, tm_key in unique_pairs:
         ok_pre, _, _ = _stub_pair_passes_gates(conn, o_pid, stub_pid, okey, tm_key)
-        if not ok_pre or (dry_run and _defer_contract_conflict(conn, o_pid, stub_pid, dry_run=True)):
+        if not ok_pre or (dry_run and _defer_history_conflict(conn, o_pid, stub_pid, dry_run=True)):
             summary["skipped"] += 1
             continue
         if dry_run:
@@ -10617,7 +10557,7 @@ def merge_reep_zero_fact_stubs(
                             need_m_relock = True
                         else:
                             ok_live, fill_dob, live_rid = _stub_pair_passes_gates(cur, o_pid, stub_pid, okey, tm_key)
-                            if not ok_live or not live_rid or _defer_contract_conflict(cur, o_pid, stub_pid):
+                            if not ok_live or not live_rid or _defer_history_conflict(cur, o_pid, stub_pid):
                                 tx_skipped_st = True
                             else:
                                 dup_by_s = _merge_player_full(
@@ -13052,7 +12992,7 @@ def repair_pitchapi_lineup_duplicates(
                 canon_pid, dup_pid = p1, p2
             else:
                 canon_pid, dup_pid = p2, p1
-            if dry_run and _defer_contract_conflict(conn, dup_pid, canon_pid, dry_run=True):
+            if dry_run and _defer_history_conflict(conn, dup_pid, canon_pid, dry_run=True):
                 summary["pairs_skipped_guard"] += 1
                 continue
             approved.append((dup_pid, canon_pid, same_sh, p1, p2))
@@ -13191,7 +13131,7 @@ def repair_pitchapi_lineup_duplicates(
                                             AND t.team_id=a.team_id AND t.is_starter) > 11""",
                                 (orig_p1, orig_p2, lock_mids),
                             ).fetchone()[0]
-                            if supporting < same_sh or _defer_contract_conflict(cur, dup_pid, canon_pid):
+                            if supporting < same_sh or _defer_history_conflict(cur, dup_pid, canon_pid):
                                 break
                             pref_dup_opta = ("opta" in live_keys_by_p[dup_pid] and "opta" not in live_keys_by_p[canon_pid])
                             by_s = _merge_player_full(

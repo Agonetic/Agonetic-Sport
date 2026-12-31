@@ -438,6 +438,86 @@ class Undo(Base):
         self.assertEqual(self.one("SELECT player_id FROM core.opta_lineup_details"), dated)
 
 
+class DatedHistory(Base):
+    def _history(self):
+        self.key("player", "transfermarkt", self.stays, "20719")
+        old, new = self.stays, self.gone
+        self.x("""INSERT INTO core.player_market_values(player_id,source,valued_at,value_eur,as_of,absent_since) VALUES
+                  (%s,'transfermarkt','2026-03-01',1000000,'2026-05-01',NULL),
+                  (%s,'transfermarkt','2026-03-01',2000000,'2026-05-03',NULL),
+                  (%s,'transfermarkt','2026-03-02',3000000,'2026-05-03',NULL),
+                  (%s,'transfermarkt','2026-03-02',3000000,'2026-04-20','2026-05-01'),
+                  (%s,'transfermarkt','2026-03-03',4000000,'2026-05-01',NULL),
+                  (%s,'transfermarkt','2026-03-03',4000000,'2026-04-20','2026-05-02'),
+                  (%s,'transfermarkt','2026-03-04',5000000,'2026-05-02',NULL)""",
+               old, new, old, new, old, new, new)
+        self.x("""INSERT INTO core.player_injuries(player_id,source,start_date,label,as_of,absent_since,days,matches_missed) VALUES
+                  (%s,'transfermarkt','2026-03-02','Knee','2026-04-20','2026-05-01',NULL,NULL),
+                  (%s,'transfermarkt','2026-03-02','Knee','2026-05-03',NULL,14,4),
+                  (%s,'transfermarkt','2026-03-02','Ankle','2026-05-03',NULL,11,2),
+                  (%s,'transfermarkt','2026-03-02','Foot','2026-05-03',NULL,7,1),
+                  (%s,'transfermarkt','2026-03-02','Foot','2026-05-03',NULL,7,1)""",
+               old, new, new, old, new)
+        self.x("""INSERT INTO core.player_suspensions(player_id,source,start_date,label,competition_code,as_of,absent_since) VALUES
+                  (%s,'transfermarkt','2026-03-03','Red card','FR1','2026-04-25',NULL),
+                  (%s,'transfermarkt','2026-03-03','Red card','FR1','2026-04-15','2026-05-01'),
+                  (%s,'transfermarkt','2026-03-03','Red card','CL','2026-04-15',NULL),
+                  (%s,'transfermarkt','2026-03-03','Yellow cards','CL','2026-04-15',NULL),
+                  (%s,'transfermarkt','2026-03-03','Yellow cards','CL','2026-04-15',NULL)""",
+               old, new, new, old, new)
+
+    def _check_history(self):
+        with self.subTest(table="values"):
+            self.assertEqual(self.x("""SELECT value_eur,as_of::text,absent_since::text FROM core.player_market_values
+                                    WHERE player_id=%s ORDER BY valued_at""", self.stays).fetchall(), [
+                (2000000, "2026-05-03", None), (3000000, "2026-05-03", None),
+                (4000000, "2026-05-01", "2026-05-02"), (5000000, "2026-05-02", None)])
+        with self.subTest(table="injuries"):
+            self.assertEqual(self.x("""SELECT label,days,matches_missed,absent_since::text FROM core.player_injuries
+                                    WHERE player_id=%s ORDER BY label""", self.stays).fetchall(), [
+                ("Ankle", 11, 2, None), ("Foot", 7, 1, None), ("Knee", 14, 4, None)])
+        with self.subTest(table="suspensions"):
+            self.assertEqual(self.x("""SELECT label,competition_code,absent_since::text FROM core.player_suspensions
+                                    WHERE player_id=%s ORDER BY label,competition_code""", self.stays).fetchall(), [
+                ("Red card", "CL", None), ("Red card", "FR1", "2026-05-01"), ("Yellow cards", "CL", None)])
+
+    def test_namesake_correction_keeps_corrected_prices_and_latest_episode_status_on_retry(self):
+        from vega.panna.ownership import _cleanup_wrong_homonym_tm_history_tx
+
+        self._history()
+        with self.roles():
+            for _ in range(2):
+                with self.db.transaction():
+                    _cleanup_wrong_homonym_tm_history_tx(self.db, self.gone, self.stays, ["20719"], move_to_target=True)
+                self._check_history()
+
+    def test_ownership_merge_keeps_distinct_episodes_and_relistings(self):
+        from vega.panna.ownership import _merge_player_full
+
+        self._history()
+        tables = ("player_market_values", "player_injuries", "player_suspensions")
+        with self.roles(), self.db.transaction():
+            _merge_player_full(self.db, self.gone, self.stays, [("core", table, "player_id") for table in tables])
+        self._check_history()
+
+    def test_nightly_join_keeps_distinct_episodes_and_relistings(self):
+        self._history()
+        self.assertEqual(self.settle()["joined"], 1)
+        self.assertEqual(self.settle()["joined"], 0)
+        self._check_history()
+
+    def test_two_disagreeing_prices_for_one_read_day_defer_the_join(self):
+        self.x("""INSERT INTO core.player_market_values(player_id,source,valued_at,value_eur,as_of) VALUES
+                  (%s,'transfermarkt','2026-03-01',1000000,'2026-05-01'),
+                  (%s,'transfermarkt','2026-03-01',2000000,'2026-05-01')""", self.gone, self.stays)
+        for dry in (True, False):
+            result = self.settle(dry_run=dry)
+            self.assertEqual((result["joined"], result["held"]), (0, [[self.gone, self.stays]]))
+        self.assertEqual(self.merged(), {})
+        self.assertEqual(self.x("SELECT value_eur FROM core.player_market_values ORDER BY value_eur").fetchall(),
+                         [(1000000,), (2000000,)])
+
+
 class Observation(Base):
     def test_stranded_observation_requires_the_survivors_transfermarkt_identity(self):
         from vega.panna.ownership import repair_stranded_merged_pfo

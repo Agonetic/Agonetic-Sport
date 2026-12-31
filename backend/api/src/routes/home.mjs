@@ -1354,8 +1354,14 @@ followed_players AS MATERIALIZED (
  CASE WHEN w.team_id=f.home_internal_id THEN f.away_name ELSE f.home_name END opponent,
  CASE WHEN w.team_id=f.home_internal_id THEN f.score_home ELSE f.score_away END gf,
  CASE WHEN w.team_id=f.home_internal_id THEN f.score_away ELSE f.score_home END ga
- FROM your_apps w JOIN api.fixtures f ON f.season_id=w.season_id AND f.match_id=w.match_id
- WHERE ${seasonPin("f")} AND f.match_id=ANY(ARRAY(SELECT DISTINCT y.match_id FROM your_apps y))
+ -- An archive and its public calendar share a single match key. Probe each
+ -- week's key directly, without scanning the season on either calendar.
+ FROM your_apps w CROSS JOIN LATERAL (
+  SELECT f.id,f.home_internal_id,f.home_team_id,f.away_team_id,f.home_name,f.away_name,f.score_home,f.score_away
+  FROM api.fixtures f
+  WHERE ${seasonPin("f")} AND f.season_id=w.season_id AND f.match_id=w.match_id
+  LIMIT 1
+ ) f
 ), your_clubs AS MATERIALIZED (
  SELECT c.player_key,c.player_id,pi.name player_name,pi.image_url,c.team_id,c.team
  FROM (

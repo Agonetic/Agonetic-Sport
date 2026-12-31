@@ -88,14 +88,14 @@ class LeagueSheets(unittest.TestCase):
         return [self.x(f"SELECT xmin::text,* FROM {t} ORDER BY 1,2").fetchall() for t in
                 ("core.matches", "core.provider_ids", "core.match_coverage", "ops.resource_versions", "ops.dirty_scopes")]
 
-    def command(self, *args, status="ok", published=False):
+    def command(self, *args, status="ok", published=False, mode="repair-league-results"):
         path = "vega/sources/data/historical_league_results.json"
         (self.base / path).write_text((ROOT / path).read_text() if published else json.dumps([self.review]))
         env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
                    PYTHONPATH=os.pathsep.join((str(self.base), str(ROOT))))
         if "--dry-run" in args:
             env["PGOPTIONS"] = "-c default_transaction_read_only=on"
-        result = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-league-results", *args],
+        result = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", mode, *args],
                                 cwd=self.base, env=env, capture_output=True, text=True, timeout=30)
         self.assertNotIn(DSN, result.stdout + result.stderr)
         self.assertEqual(result.returncode, 0 if status == "ok" else 1,
@@ -157,6 +157,49 @@ class LeagueSheets(unittest.TestCase):
                     if old is not None:
                         self.assertEqual(mid, old)
                 self.assertFalse(expected)
+                if s["league"] == "l_1TTHxD":
+                    self.check_historical_scorers(cid, ed, year)
+
+    def check_historical_scorers(self, cid, ed, year):
+        self.x("INSERT INTO core.countries(code) VALUES ('ISL') ON CONFLICT DO NOTHING")
+        self.x("UPDATE core.competitions SET name='Besta deild',country_code='ISL' WHERE id=%s", (cid,))
+        self.link("competition", "Icelandic_Premier", cid)
+
+        def goals(*args, status="ok"):
+            return self.command("--season", str(year), *args, status=status, published=True,
+                                mode="restore-league-goals")
+
+        m, = self.x("""SELECT id FROM core.matches WHERE season_id=%s AND competition_season_id=%s
+                       AND source='vega' AND status='finished'""", (year, ed)).fetchone()
+        before = self.state()
+        plan = goals("--dry-run")
+        self.assertEqual((plan["matches"], plan["goals"]), (1, 4))
+        self.assertEqual(before, self.state())
+        apply = ("--at-most", "1", "--plan-sha256", plan["plan_sha256"])
+        # A change elsewhere in the sealed calendar blocks even a matching sheet.
+        other, = self.x("""SELECT id FROM core.matches WHERE season_id=%s AND competition_season_id=%s
+                           AND source='pitchapi' AND home_score IS NOT NULL ORDER BY id LIMIT 1""",
+                        (year, ed)).fetchone()
+        self.x("UPDATE core.matches SET home_score=home_score+1 WHERE id=%s", (other,))
+        goals(*apply, status="conflict")
+        self.x("UPDATE core.matches SET home_score=home_score-1 WHERE id=%s", (other,))
+        self.x("UPDATE core.matches SET home_score_ht=0 WHERE id=%s", (m,))
+        goals("--dry-run", status="conflict")
+        self.x("UPDATE core.matches SET home_score_ht=1 WHERE id=%s", (m,))
+        self.assertEqual(goals(*apply)["updated"], 1)
+        events = self.x("""SELECT minute,player_name,is_own_goal,is_penalty,score_home,score_away
+                           FROM core.match_events WHERE match_id=%s AND season_id=%s ORDER BY seq""",
+                        (m, year)).fetchall()
+        self.assertEqual(events, [
+            (1, "Asgeir Sigurgeirsson", False, False, 0, 1),
+            (44, "Kari Gautason", True, False, 1, 1),
+            (67, "Hallgrimur Mar Steingrimsson", False, True, 1, 2),
+            (78, "Vidar Orn Kjartansson", False, False, 1, 3),
+        ])
+        done = self.state()
+        self.assertEqual(goals("--dry-run")["matches"], 0)
+        self.assertEqual(goals(*apply)["updated"], 0)
+        self.assertEqual(done, self.state())
 
     def test_complete_calendar_read_only_bound_apply_and_replay(self):
         before = self.state()

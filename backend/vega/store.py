@@ -53,6 +53,7 @@ COMPETITION_COUNTRIES = {"l_1BFfna": "TUR"}
 # The cells of core.matches each score phase of core.match_score_selections governs (186; backend/panna/FAILURE_MODES.md
 # section 8): a selected pair is written by its arbitration only, whatever this writer's row holds.
 GOVERNED_CELLS = {"half_time": ("home_score_ht", "away_score_ht")}
+SCORE_PHASES = ("score", "score_ht", "score_90", "score_et", "penalty_score")
 # Cells of core.matches governed by Opta once Opta owns a match's summary (GH278 native, PN-06):
 # PitchAPI never overwrites Opta's non-NULL values (nor resets source) and may only fill NULL cells,
 # EXCEPT for validated forward fixture lifecycle transitions, unplayed reschedules, and post-ET
@@ -804,7 +805,7 @@ class Store:
         ).fetchone():
             return False
         # Do not let half of a score pair combine with an earlier observation.
-        for phase in ("score", "score_ht", "score_90", "score_et", "penalty_score"):
+        for phase in SCORE_PHASES:
             left, right = f"home_{phase}", f"away_{phase}"
             h, a = row.get(left), row.get(right)
             if (h is None) != (a is None):
@@ -1795,6 +1796,17 @@ class Store:
                         )
                     }
                 )
+                # Never join a new score to its opponent from an older report.
+                # A missing optional phase does not invalidate a complete final.
+                if row.get("status") in ("finished", "awarded") and (
+                    (row.get("home_score") is None) != (row.get("away_score") is None)
+                ):
+                    continue
+                for phase in SCORE_PHASES:
+                    home, away = f"home_{phase}", f"away_{phase}"
+                    if (home in row) != (away in row) or (row.get(home) is None) != (row.get(away) is None):
+                        row.pop(home, None)
+                        row.pop(away, None)
                 if "round_name" in source:
                     name = source["round_name"]
                     name = name.strip() if isinstance(name, str) else ""

@@ -551,17 +551,28 @@ function normalizeEventClock(e) {
   return { minute: m, added: a, ...rest };
 }
 
-// The score at 90 includes stoppage goals. Match the remaining ones to their
-// credited side after own-goal correction, leaving explicit periods untouched.
-function placeAddedTime(events, raw, home, away, extra) {
+// Reserve the goals known to belong to regulation, including 90+N. Then use
+// the remaining score of each credited side (after own-goal correction) to
+// split unmarked goals in event order. The clock can restart at 90.
+function placeLateEvents(events, raw, home, away, extra) {
   const left = { home, away };
-  for (const e of events) if (e.kind === "goal" && e.minute <= 90) left[e.side]--;
+  const ambiguous = (e, i) => raw[i].period == null && (e.minute > 90 || (e.minute === 90 && !e.added));
   for (const [i, e] of events.entries()) {
-    if (raw[i].period != null || e.minute <= 90) continue;
-    if (e.kind === "goal" ? left[e.side]-- > 0 : !extra) {
-      e.added += e.minute - 90;
-      e.minute = 90;
+    if (e.kind === "goal" && e.minute <= 90 && !ambiguous(e, i)) left[e.side]--;
+  }
+  for (const [i, e] of events.entries()) {
+    if (!ambiguous(e, i)) continue;
+    if (e.kind === "goal") {
+      if (left[e.side] <= 0) {
+        if (extra && e.minute === 90) e.minute = 91;
+        continue;
+      }
+      left[e.side]--;
+    } else if (extra) {
+      continue;
     }
+    e.added += e.minute - 90;
+    e.minute = 90;
   }
 }
 
@@ -630,13 +641,14 @@ async function liveProbability(read, id, s) {
   if (finished && offScore()) return null;
   const seen = Math.max(s.clock_minute ?? 0, ...events.map((e) => regulationMinute(e.minute, e.added)), 0);
   // Only legacy sheets missing the regulation pair need a bare clock as a fallback.
-  const regular = s.home_score_90 != null && s.away_score_90 != null;
+  const regular = s.home_score_90 != null && s.away_score_90 != null
+    && s.home_score_90 <= s.home_score && s.away_score_90 <= s.away_score;
   const extra = finished && (
     (s.home_score_et != null && s.away_score_et != null) || s.went_on === true
     || (regular && (s.home_score > s.home_score_90 || s.away_score > s.away_score_90))
     || rawEvents.some((e) => e.period === "extra_time" || (!regular && e.period == null && e.minute > 90))
   );
-  if (finished && regular) placeAddedTime(events, rawEvents, s.home_score_90, s.away_score_90, extra);
+  if (finished && regular) placeLateEvents(events, rawEvents, s.home_score_90, s.away_score_90, extra);
   const last = extra ? 120 : finished ? 90 : s.status === "not_started" ? 0 : Math.floor(seen);
   const { rates: [rateHome, rateAway], rho } = publishedStart(s, forecast, lineups);
   const inplay = { profile: [model.q1, model.q2, model.q3, model.q4, model.q5, model.q6, model.after_90], down: model.down, up: model.up, ahead: model.ahead ?? 1, behind: model.behind ?? 1 };

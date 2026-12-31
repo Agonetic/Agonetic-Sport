@@ -64,7 +64,9 @@ test("L1: the address is read by who holds the pass key and for its own account 
   // Another account's row, another key, a changed character: nothing, never an error.
   assert.equal(seal.open("acc-2", sealed), null);
   assert.equal(createAddressSeal(ring("p1", { p1: key(8) })).open("acc-1", sealed), null);
-  assert.equal(seal.open("acc-1", `${sealed.slice(0, -2)}AA`), null);
+  const changed = sealed.slice(0, -2) + (sealed.at(-2) === "A" ? "B" : "A") + sealed.at(-1);
+  assert.notEqual(changed, sealed);
+  assert.equal(seal.open("acc-1", changed), null);
   for (const bad of ["", "p1", "p2.a.b.c", null]) assert.equal(seal.open("acc-1", bad), null);
   // The key of the pass changed: the former one still opens while it is listed.
   assert.equal(createAddressSeal(ring("p2", { p1: key(9), p2: key(7) })).open("acc-1", sealed), "person@example.com");

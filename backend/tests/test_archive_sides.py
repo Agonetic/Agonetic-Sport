@@ -1,8 +1,10 @@
 """Replay old return legs through the real CLI and read their published scorers."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 
 from template_base import fresh, is_disposable_local_dsn
@@ -160,6 +162,24 @@ class ArchiveSides(unittest.TestCase):
         self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (19858,'summary','opta')")
         self.x("UPDATE core.teams SET name='Unrelated homonym' WHERE id=4770")
         self.assertEqual(self.cli("--dry-run")["matches"], 0)
+
+    def test_external_owner_arriving_while_the_plan_locks_its_club_cancels_the_batch(self):
+        plan = self.cli("--dry-run")
+        before = self.state()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with self.db.transaction():
+                self.x("SELECT 1 FROM core.provider_ids WHERE entity_type='team' AND entity_id=5115 FOR UPDATE")
+                waiting = pool.submit(self.cli, "--at-most", "1", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and not waiting.done():
+                    if self.x("""SELECT 1 FROM pg_locks WHERE NOT granted
+                                 AND pg_backend_pid()=ANY(pg_blocking_pids(pid))""").fetchone():
+                        break
+                else:
+                    self.fail("the CLI never locked the reviewed owner")
+                self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (19858,'summary','opta')")
+            waiting.result()
+        self.assertEqual(self.state(), before)
 
     def replay(self, case, *, reviewed=False):
         _, sid, key, _, home, away, _, goals = case

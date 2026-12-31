@@ -1177,9 +1177,10 @@ def _validate_parquet_schema(pf: pq.ParquetFile, fname: str) -> None:
 
 
 def _col_index_by_name(pf: pq.ParquetFile, name: str) -> int | None:
-    schema = pf.schema_arrow
-    idx = schema.get_field_index(name)
-    return idx if idx >= 0 else None
+    # Footer statistics and byte sizes use physical leaves. A nested
+    # extension can occupy several leaves before the requested field.
+    schema = pf.schema
+    return next((i for i in range(len(schema)) if schema.column(i).path == name), None)
 
 
 def _decode_stat(val) -> str | None:
@@ -1372,7 +1373,9 @@ def _load_and_validate_redirects(
             cur = raw_map[cur]
             hops += 1
         if not ok or cur in seen or cur in invalid_sources:
-            invalid_sources.update(seen)
+            # A hop limit rejects this starting point. Short suffixes
+            # can still resolve, regardless of the ordering in the file.
+            invalid_sources.add(src)
             cycle_cnt += 1
         else:
             chain.append(cur)

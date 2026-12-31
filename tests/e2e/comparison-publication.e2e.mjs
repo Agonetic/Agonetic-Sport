@@ -1,0 +1,140 @@
+// Run on a seeded comparison link with compact reads and a fixed publication.
+// ENGINE=webkit PLAYWRIGHT_CORE=... node tests/e2e/comparison-publication.e2e.mjs URL
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { after, test } from "node:test";
+
+const url = new URL(process.argv[2]);
+const ids = url.searchParams.get("duel").split(",");
+assert.ok([2, 3, 4].includes(ids.length));
+const { chromium, webkit } = createRequire(import.meta.url)(
+  process.env.PLAYWRIGHT_CORE || "playwright-core",
+);
+const browser = await (
+  process.env.ENGINE === "webkit" ? webkit : chromium
+).launch();
+after(() => browser.close());
+
+function profile(request) {
+  const { pathname, searchParams } = new URL(request.url());
+  return (
+    pathname === "/api/read/players" && searchParams.get("detail") === "profile"
+  );
+}
+
+for (const loading of [true, false]) {
+  const stage = loading ? "during loading" : "after first paint";
+  test(`the same publication keeps ${ids.length} players ${stage}`, async (t) => {
+    const page = await browser.newPage({
+      locale: "fr",
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    t.after(() => page.close());
+    await page.route("**/*", (route) =>
+      new URL(route.request().url()).hostname === url.hostname
+        ? route.continue()
+        : route.abort(),
+    );
+    const errors = [],
+      starts = [],
+      finishes = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("request", (req) => {
+      if (profile(req) && !req.redirectedFrom()) starts.push(req.url());
+    });
+    page.on("response", (response) => {
+      if (profile(response.request()) && response.ok()) finishes.push(response);
+    });
+    // The cached HTML is over four minutes old. Deliver the catalogue
+    // while the groups are still loading, or after a visitor picked an axis.
+    await page.addInitScript(() => {
+      const now = Date.now;
+      Date.now = () => now() + 241000;
+      localStorage.setItem(
+        "vega.consent.v1",
+        JSON.stringify({ measurement: false, at: new Date().toISOString() }),
+      );
+    });
+    const catalogue = Promise.withResolvers();
+    const groups = Promise.withResolvers();
+    await page.route(
+      "**/api/dashboard/manifest",
+      async (route) => {
+        await catalogue.promise;
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    if (loading) {
+      await page.route("**/api/read/players?**", async (route) => {
+        if (profile(route.request())) await groups.promise;
+        await route.continue();
+      });
+    }
+    const selector =
+      ids.length === 2 ? "[data-comparison-rank]" : "[data-radar-axis]";
+    const axis = page.locator(selector).first();
+    const started = page.waitForRequest(profile);
+    await page.goto(url.href, { waitUntil: "domcontentloaded" });
+    await started;
+    let mounted;
+    if (!loading) {
+      await axis.waitFor();
+      if (ids.length > 2) {
+        await page.evaluate(() => document.fonts.ready);
+        // WebKit can report an SVG label's untransformed position to Playwright.
+        const [x, y] = await axis
+          .locator("text")
+          .first()
+          .evaluate((label) => {
+            label.scrollIntoView({ block: "center", behavior: "instant" });
+            const box = label.getBoundingClientRect();
+            return [box.x + box.width / 2, box.y + box.height / 2];
+          });
+        await page.touchscreen.tap(x, y);
+        await page
+          .locator("[data-radar-axis][aria-pressed=true]")
+          .waitFor({ timeout: 4000 });
+      }
+      mounted = await axis.elementHandle();
+    }
+    const loaded = page.waitForResponse(
+      (response) =>
+        response.status() !== 307 &&
+        new URL(response.url()).pathname === "/api/dashboard/manifest",
+    );
+    catalogue.resolve();
+    const response = await loaded;
+    assert.ok(response.ok(), "manifest status " + response.status());
+    assert.equal(await response.finished(), null);
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => done())),
+        ),
+    );
+    groups.resolve();
+    await axis.waitFor();
+    await page.waitForLoadState("networkidle");
+    assert.deepEqual(errors, []);
+    assert.equal(
+      await page.locator("[data-comparison-player]").count(),
+      ids.length,
+    );
+    assert.ok(starts.length > 0);
+    assert.equal(
+      starts.length,
+      new Set(starts).size,
+      "the catalogue restarted a group read",
+    );
+    assert.equal(finishes.length, starts.length);
+    for (const result of finishes) assert.equal(await result.finished(), null);
+    if (mounted) {
+      assert.ok(await mounted.evaluate((node) => node.isConnected));
+      if (ids.length > 2)
+        assert.equal(await axis.getAttribute("aria-pressed"), "true");
+    }
+  });
+}

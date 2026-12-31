@@ -139,10 +139,15 @@ export function playerReadParams(
   // holds it (this browser, the distribution) keeps it until that changes. Named by the
   // publication, it was read again every five minutes: 5 MB that had not changed.
   const generation = compactGeneration(f.manifest);
-  const profiles = cohort && f.manifest?.capabilities?.playerProfiles === true;
+  // The profile-only endpoint cannot take a publication. A shared link
+  // needs the same generation for the players and their comparison group.
+  const pinned =
+    f.manifest?.explicitPublication ?? isExplicitPublication(generation);
+  const profiles =
+    cohort && !pinned && f.manifest?.capabilities?.playerProfiles === true;
   const versionedDirectory =
     !cohort &&
-    !isExplicitPublication(generation) &&
+    !pinned &&
     f.manifest?.capabilities?.versionedReads?.players === true;
   const supportsCohortFilters =
     f.manifest?.capabilities?.playerCohortFilters === true;
@@ -166,6 +171,7 @@ export function playerReadParams(
       directoryScopeIds(f.manifest, f.season, f.focus, filters),
     ),
     generation: profiles || versionedDirectory ? undefined : generation,
+    ...(pinned ? { versioned: 0 } : {}),
     depth: f.manifest?.depth,
     ...(profiles ? { detail: "profile" } : {}),
     q: cohort ? "" : filters.query,
@@ -241,7 +247,7 @@ export async function readCompact(
       !params.generation ||
       params.versioned ||
       params.v ||
-      // A link's actor read (versioned: 0) stays pinned after leaving the link.
+      // A link's read (versioned: 0) stays pinned after leaving the link.
       params.versioned === 0 ||
       isExplicitPublication(params.generation) ||
       signal?.aborted

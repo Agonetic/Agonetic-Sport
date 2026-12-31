@@ -23,7 +23,8 @@ export default function useCompactRead(
     parallelPages = false,
   } = {},
 ) {
-  const pinned = isExplicitPublication(params.generation);
+  const pinned =
+    params.versioned === 0 || isExplicitPublication(params.generation);
   const query = compactQuery(params),
     scope = `${kind}:${allPages}:${compactQuery({ ...params, generation: undefined, depth: undefined })}`,
     // The same list whatever its page: a page refused for its publication even after

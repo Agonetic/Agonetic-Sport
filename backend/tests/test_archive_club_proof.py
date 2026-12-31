@@ -111,6 +111,9 @@ class ArchiveClubProof(unittest.TestCase):
     def link(self, tid, provider, key, current=True):
         self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
                   VALUES ('team',%s,%s,%s,%s)""", (provider, key, tid, current))
+        if provider == "transfermarkt":
+            self.x("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule)
+                      VALUES ('team',%s,%s,%s,'reviewed')""", (provider, key, tid))
         origin = {"archive:europe:istanbul basaksehir": 4361, "archive:turquie:istanbul basaksehir": 3965}.get(key, tid)
         self.x("""INSERT INTO ops.identity_baseline_keys VALUES ('team',%s,%s,%s,%s,false,false)""",
                (provider, key, origin, current or origin != tid))
@@ -212,6 +215,31 @@ class ArchiveClubProof(unittest.TestCase):
         self.assertEqual(self.repair(at_most=5, plan_sha256=token)["status"], "plan_changed")
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.repair(dry_run=True)["matches"], 4)
+
+    def test_a_secondary_owner_in_dispute_or_a_lost_link_blocks_its_club(self):
+        self.link(5258, "wikidata", "Q459622")
+        self.x("""INSERT INTO ops.provider_link_conflicts(entity_type,provider,provider_key,entity_id,reason)
+                  VALUES('team','wikidata','Q459622',999,'other_owner')""")
+        self.x("DELETE FROM ops.provider_links WHERE entity_type='team' AND provider='transfermarkt' AND entity_id=13946")
+        self.x("UPDATE core.team_side_corrections SET to_key='other_key' WHERE match_id=725354")
+        preview = self.repair(dry_run=True)
+        self.assertEqual((preview["matches"], preview["held"]), (2, {"identity": 3}), preview)
+
+    def test_a_new_claim_on_the_official_ethnikos_key_needs_another_review(self):
+        self.link(999, "uefa", "3306")
+        preview = self.repair(dry_run=True)
+        self.assertEqual((preview["matches"], preview["held"]), (4, {"identity": 1}), preview)
+
+    def test_isolated_modern_facts_and_match_keys_prevent_any_reseating(self):
+        self.x("""INSERT INTO core.team_match_advanced(season_id,match_id,team_id)
+                  VALUES(2019,17074,3878)""")
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  VALUES('match','openfootball','other',19869),('match','uefa','84852',617023)""")
+        self.x("INSERT INTO core.match_coverage(season_id,match_id) VALUES(2006,617026)")
+        self.x("INSERT INTO core.pass_network_teams(season_id,match_id,team_id) VALUES(2020,724352,12619)")
+        before = self.snapshot()
+        self.assertEqual(self.repair(dry_run=True)["matches"], 0)
+        self.assertEqual(self.snapshot(), before)
 
 
 if __name__ == "__main__":

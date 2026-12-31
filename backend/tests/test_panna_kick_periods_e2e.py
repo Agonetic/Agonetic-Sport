@@ -114,3 +114,15 @@ class KickPeriods(OptaFilesCase):
                          home_score_90=0, away_score_90=0, home_penalty_score=4, away_penalty_score=1)
         self.sync(shots=[("cup", 70, 118, 22, A, "a3", MISS, "Penalty"), *series("cup", 120)])
         self.assertEqual(self.phases(mid), {70: "extra_time", **dict.fromkeys(range(101, 108), "penalties")})
+
+    def test_an_equaliser_can_precede_a_save_by_the_same_taker_at_an_earlier_clock(self):
+        mid = self.match("cup", score=(1, 1), home_penalty_score=4, away_penalty_score=1)
+        attempts = [("cup", 1, 68, 0, H, "h4", GOAL),
+                    ("cup", 2, 93, 17, A, "a2", GOAL), *series("cup")]
+        self.sync(events=[("cup", "goal", 68, 0, H, "h4", None), ("cup", "goal", 93, 17, A, "a2", None)],
+                  shots=attempts, raw=[("cup", 99, CARD, 2, 82, 0, H, "h1")])
+        self.db.execute("""UPDATE core.shots SET period='second_half'
+            WHERE season_id=2026 AND match_id=%s AND provider_shot_key='104'""", (mid,))
+        self.sync(shots=attempts)
+        self.assertEqual(self.phases(mid), {1: "second_half", 2: "second_half",
+                                            **dict.fromkeys(range(101, 108), "penalties")})

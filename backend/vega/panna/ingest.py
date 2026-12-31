@@ -1063,7 +1063,8 @@ _CROWDED_LINEUPS = """
 WITH RECURSIVE sheet AS NOT MATERIALIZED (
   SELECT lp.season_id, lp.match_id, lp.team_id, lp.player_id, lp.is_starter,
          d.player_id IS NOT NULL AS has_detail, d.formation_place,
-         (d.formation_place IS NOT NULL AND d.formation_place BETWEEN 1 AND 11
+         (lp.is_starter IS TRUE AND d.team_id IS NOT DISTINCT FROM lp.team_id
+          AND d.formation_place IS NOT NULL AND d.formation_place BETWEEN 1 AND 11
           AND lower(coalesce(d.position, '')) <> 'substitute'
           AND (d.sub_on_minute IS NULL OR d.sub_on_minute <= 0)) AS placed
   FROM unnest(%s::smallint[], %s::integer[], %s::integer[]) AS u(sid, mid, tid)
@@ -1081,6 +1082,71 @@ WITH RECURSIVE sheet AS NOT MATERIALIZED (
      AND count(DISTINCT formation_place) FILTER (WHERE placed) = 11
 )
 """
+
+
+# PN-87. A positive arrival time can contradict an explicit start. Require
+# the team's entire set of eleven starts to agree across the two Opta files.
+_DISPUTED_STARTERS = """
+WITH disputed AS (
+    SELECT d.match_id, d.team_id, d.player_id
+    FROM unnest(%(mids)s::integer[]) u(mid)
+    JOIN (SELECT match_id, provider AS source FROM ops.family_provenance WHERE family='lineups') f
+      ON f.match_id = u.mid AND f.source = 'opta'
+    CROSS JOIN LATERAL (
+        SELECT match_id, team_id, player_id FROM core.opta_lineup_details
+        WHERE season_id = %(sid)s::smallint AND match_id = f.match_id AND disputed_starter
+        OFFSET 0
+    ) d
+), confirmed AS MATERIALIZED (
+    SELECT a.match_id, a.team_id
+    FROM (SELECT DISTINCT match_id, team_id FROM disputed) a
+    JOIN (SELECT match_id, provider AS source FROM ops.family_provenance WHERE family='player_stats') f
+      ON f.match_id = a.match_id AND f.source = 'opta'
+    JOIN core.matches m ON m.id=a.match_id AND m.season_id=%(sid)s::smallint
+                       AND a.team_id IN (m.home_team_id, m.away_team_id)
+    JOIN core.lineup_players lp ON lp.season_id=%(sid)s::smallint AND lp.match_id=a.match_id AND lp.team_id=a.team_id
+    LEFT JOIN core.opta_lineup_details d
+      ON d.season_id=lp.season_id AND d.match_id=lp.match_id AND d.team_id=lp.team_id AND d.player_id=lp.player_id
+    LEFT JOIN core.opta_player_match_extra x
+      ON x.season_id=lp.season_id AND x.match_id=lp.match_id AND x.team_id=lp.team_id AND x.player_id=lp.player_id
+    LEFT JOIN core.provider_ids p ON p.entity_type='player' AND p.provider='opta' AND p.is_current
+                                 AND p.entity_id=lp.player_id AND p.provider_key=d.opta_player_key
+    WHERE (lp.is_starter OR d.disputed_starter)
+      AND NOT EXISTS (SELECT 1 FROM core.provider_ids t
+                      WHERE t.entity_type='team' AND t.provider='opta' AND t.entity_id=a.team_id
+                        AND t.provider_key=ANY(%(held_teams)s::text[]))
+    GROUP BY a.match_id, a.team_id
+    HAVING count(*)=11 AND count(DISTINCT d.formation_place) FILTER (
+        WHERE d.formation_place BETWEEN 1 AND 11 AND lower(btrim(d.position)) NOT IN ('', 'substitute')
+          AND p.entity_id IS NOT NULL AND p.provider_key <> ALL(%(held_players)s::text[]) AND x.game_started=1
+    )=11
+    AND (SELECT count(*) FROM core.opta_player_match_extra other
+         WHERE other.season_id=%(sid)s::smallint AND other.match_id=a.match_id
+           AND other.team_id=a.team_id AND other.game_started=1)=11
+)
+UPDATE core.lineup_players lp SET is_starter=(c.team_id IS NOT NULL), updated_at=now()
+FROM disputed r LEFT JOIN confirmed c USING (match_id, team_id)
+WHERE lp.season_id=%(sid)s::smallint AND lp.match_id=r.match_id AND lp.team_id=r.team_id
+  AND lp.player_id=r.player_id AND lp.is_starter IS DISTINCT FROM (c.team_id IS NOT NULL)
+RETURNING lp.season_id, lp.match_id, lp.player_id
+"""
+
+
+def _settle_disputed_starters(conn, pairs):
+    """Both loaders hold the match lock until the corrected sheet is published."""
+    from .reep import load_quarantined_reep_keys
+
+    if not pairs:
+        return
+    held_players = sorted(load_quarantined_reep_keys(conn, "player", "opta"))
+    held_teams = sorted(load_quarantined_reep_keys(conn, "team", "opta"))
+    by_sid = defaultdict(list)
+    for sid, mid in pairs:
+        by_sid[sid].append(mid)
+    for sid, mids in by_sid.items():
+        yield from conn.execute(_DISPUTED_STARTERS, {
+            "sid": sid, "mids": mids, "held_players": held_players, "held_teams": held_teams,
+        })
 
 
 def load_lineups(
@@ -1120,15 +1186,10 @@ def load_lineups(
     incomplete = {mid for mid, keys in protected.items() if any(key not in pmap for key in keys)}
     if incomplete:
         match_map = {key: pair for key, pair in match_map.items() if pair[0] not in incomplete}
-    # Zero-downtime deploy guard (Fable P2 #7): only write opta_player_key if Migration 197 has been applied!
-    has_opta_player_key = bool(
-        conn.execute(
-            """SELECT EXISTS (
-                 SELECT 1 FROM information_schema.columns
-                 WHERE table_schema = 'core' AND table_name = 'opta_lineup_details' AND column_name = 'opta_player_key'
-               )"""
-        ).fetchone()[0]
-    )
+    # During a rolling deploy the database may still predate migrations 197 or 330.
+    detail_columns = _table_columns(conn, "core", "opta_lineup_details")
+    has_opta_player_key = "opta_player_key" in detail_columns
+    tracks_disputes = "disputed_starter" in detail_columns
 
     total_rows = 0
     written = 0
@@ -1152,8 +1213,11 @@ def load_lineups(
             pos_val = safe_str(cols["position"][i]) if "position" in cols else None
             sub_on_val = safe_smallint(cols["sub_on_minute"][i]) if "sub_on_minute" in cols else None
             raw_starter = bool(cols["is_starter"][i]) if cols["is_starter"][i] is not None else False
-            # PN-76 / Residual #4: Never stamp a substitute or sub_on_minute>0 player as is_starter=True!
-            norm_starter = raw_starter and ((pos_val or "").strip().lower() != "substitute") and (sub_on_val is None or sub_on_val <= 0)
+            declared = raw_starter and (pos_val or "").strip().lower() != "substitute"
+            # NULL preserves a prior decision on replay via COALESCE. Resolve
+            # any new dispute to true or false under the same match lock.
+            disputed = tracks_disputes and declared and (sub_on_val or 0) > 0
+            norm_starter = None if disputed else declared and (sub_on_val or 0) <= 0
             obs.append({
                 "omid": omid,
                 "vega_match_id": vega_mid,
@@ -1233,7 +1297,11 @@ def load_lineups(
                     r["position"], r["position_side"], r["sub_position"], r["formation_place"],
                     r["minutes_played"], r["sub_on_minute"], r["sub_off_minute"], r["team_average_age"],
                 )
-                det_rows.append((*base_det, r["player_id"]) if has_opta_player_key else base_det)
+                if has_opta_player_key:
+                    base_det += (r["player_id"],)
+                if tracks_disputes:
+                    base_det += (True if r["is_starter"] is None else None,)
+                det_rows.append(base_det)
             if not lp_rows:
                 return 0, attempt_coaches
             stat_observations.record_opta(conn, "lineups", ((r[1], r) for r in (*lineups_rows.values(), *lp_rows)))
@@ -1265,6 +1333,8 @@ def load_lineups(
             ]
             if has_opta_player_key:
                 det_cols.append("opta_player_key")
+            if tracks_disputes:
+                det_cols.append("disputed_starter")
             _copy_upsert(
                 conn, "opta_lineup_details",
                 det_cols,
@@ -1369,6 +1439,12 @@ def load_lineups(
                    RETURNING lp.season_id, lp.match_id""",
                 tk_params,
             ).fetchall())
+            if tracks_disputes:
+                # Even a repeated dispute can have new evidence about a player's identity.
+                disputed_pairs = {row[:2] for row in lp_rows if row[4] is None}
+                settled = set(_settle_disputed_starters(conn, changed | disputed_pairs))
+                written_players.update(settled)
+                changed.update(row[:2] for row in settled)
             _publish_matches_tx(conn, changed)
             return len(written_players), attempt_coaches
 
@@ -2837,6 +2913,7 @@ def load_player_stats(
         if sn in extra_db_cols and sn not in seen_sn:
             extra_pairs.append((sc, sn))
             seen_sn.add(sn)
+    tracks_disputes = "game_started" in seen_sn and "disputed_starter" in _table_columns(conn, "core", "opta_lineup_details")
 
     pms_target_cols = [
         "season_id", "match_id", "team_id", "player_id", "position_id",
@@ -3195,6 +3272,8 @@ def load_player_stats(
             # Astra P2: Bump the versions of the changed matches, their players and home inside write tx so conditional
             # scouting GETs never serve stale 304 ETags after real daily stats ingest!
             changed.update(row[:2] for row in written_players)
+            if tracks_disputes:
+                written_players.update(_settle_disputed_starters(conn, changed))
             _publish_matches_tx(conn, changed)
             return len(written_players), batch_team_agg, batch_team_agg_omids, batch_team_formations
 

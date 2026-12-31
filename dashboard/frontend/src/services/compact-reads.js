@@ -139,12 +139,10 @@ export function playerReadParams(
   // holds it (this browser, the distribution) keeps it until that changes. Named by the
   // publication, it was read again every five minutes: 5 MB that had not changed.
   const generation = compactGeneration(f.manifest);
-  // The profile-only endpoint cannot take a publication. A shared link
-  // needs the same generation for the players and their comparison group.
+  // A shared link checks the profiles against its own publication on receipt.
   const pinned =
     f.manifest?.explicitPublication ?? isExplicitPublication(generation);
-  const profiles =
-    cohort && !pinned && f.manifest?.capabilities?.playerProfiles === true;
+  const profiles = cohort && f.manifest?.capabilities?.playerProfiles === true;
   const versionedDirectory =
     !cohort &&
     !pinned &&
@@ -170,7 +168,8 @@ export function playerReadParams(
     leagues: compactScope(
       directoryScopeIds(f.manifest, f.season, f.focus, filters),
     ),
-    generation: profiles || versionedDirectory ? undefined : generation,
+    generation:
+      (profiles && !pinned) || versionedDirectory ? undefined : generation,
     ...(pinned ? { versioned: 0 } : {}),
     depth: f.manifest?.depth,
     ...(profiles ? { detail: "profile" } : {}),
@@ -263,6 +262,10 @@ export async function readCompact(
   }
 }
 
+const pinnedProfiles = (kind, params) =>
+  kind === "players" && params.versioned === 0 && params.detail === "profile";
+class StaleProfiles extends Error {}
+
 /** The address of a compact read. */
 export function compactReadPath(kind, params) {
   // `versioned`: the API validates this read by its own version. Its address names no
@@ -272,7 +275,10 @@ export function compactReadPath(kind, params) {
   const { versioned, ...named } = params;
   const query = compactQuery({
     ...named,
-    ...(versioned ? { generation: undefined } : {}),
+    // Profile queries only accept their selection version, never a generation.
+    ...(versioned || pinnedProfiles(kind, params)
+      ? { generation: undefined }
+      : {}),
   });
   return `/api/read/${kind}?${query}`;
 }
@@ -316,6 +322,13 @@ async function readCompactOnce(kind, params, { signal, fetcher }) {
     body.meta.generation = params.generation;
     if (body.pagination) body.pagination.generation = params.generation;
   }
+  if (
+    pinnedProfiles(kind, params) &&
+    params.generation &&
+    (body.meta?.generation !== params.generation ||
+      body.pagination?.generation !== params.generation)
+  )
+    throw new StaleProfiles(PUBLICATION_UNAVAILABLE);
   const generation = body.pagination?.generation || body.meta?.generation;
   if (
     !body.data ||
@@ -383,7 +396,12 @@ export async function readCompactPages(
       throw new Error("La pagination des données est invalide.");
     // An answer that names its own version fences its next pages with it (`v`); any
     // other, with the publication it was read in.
-    if ((params.versioned || !params.generation) && result.meta?.version) {
+    if (
+      (params.versioned ||
+        !params.generation ||
+        pinnedProfiles(kind, params)) &&
+      result.meta?.version
+    ) {
       version ||= result.meta.version;
       if (result.meta.version !== version)
         throw new Error(
@@ -461,6 +479,19 @@ export async function readCompactPages(
   try {
     return await readAll();
   } catch (error) {
+    // A cached group can predate the link or be newer. Discard all its pages.
+    // The ordinary list can ask for this publication and refuses any other.
+    if (error instanceof StaleProfiles && !signal?.aborted)
+      return readCompactPages(
+        kind,
+        { ...params, detail: undefined },
+        {
+          signal,
+          fetcher,
+          onPage,
+          parallelPages,
+        },
+      );
     // The selection's version, or the publication its pages are fenced by, changed
     // between two of its pages (or the site holds a publication no longer served): it is
     // read again from the first one, once, without the stale fence. Its pages are then

@@ -556,3 +556,9 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - Five questions ready to pick in Claude, « Prépare-moi le match de ce soir » first, and the site's chart shown inside Claude and ChatGPT. Their rules allow it. The chart travels beside the figures, so the model reads no more than before.
 - The private beta stands behind Vercel's sign-in, which no application passes: there the server is reached at its function's own address, and the Deploy now accepts it.
 - To put online: a Deploy (one empty table, everything still off for the public), then the beta's site, then Neon's OAuth server, which touches the live sign-in: hugo's agreement first.
+
+# Prices in roubles for visitors in Russia (31 December 2026, `claude/offre-russie`)
+
+- hugo: « les prix doivent être en rouble », then « met en rouble, on va trouver une solution ». Plus 599 ₽ a month, 5 990 ₽ a year; Pro 1 790 ₽ and 17 900 ₽: the euro's prices at the Bank of Russia's rate of the day (88.50), rounded. They live in `src/services/visitor-offer.js`, shown and never charged: nothing changed in Stripe.
+- Nothing is sold there: Stripe says a card issued in Russia will not pass and does not take Mir, and the Union forbids its companies to connect to Mir or SBP since 25 January 2026 (Regulation 833/2014, article 5ac). The buttons say « Pas encore en vente », the trial and the terms of a sale leave; a free account and an own subscription stay.
+- The pages are one file for every country: the proxy sends Russia to a page of its own for `/offres`, and a session cookie (`vega.country`) tells the browser for the price on a lock. The terms of sale keep their euros as long as nothing is sold in roubles.

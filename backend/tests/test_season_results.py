@@ -133,6 +133,8 @@ class SeasonResults(unittest.TestCase):
             (data / "season_results.json").read_text()
         )}
         packs = json.loads((data / "league_goals.json").read_text())
+        # Individual historical sheets have their own calendar replay in test_historical_league_results.
+        packs = [v for v in packs if "historical_league" not in v]
         # Include the case where a whole Icelandic season disappears.
         self.assertCountEqual(
             [v["year"] for v in packs if v["competition"] == "Icelandic_Premier"],

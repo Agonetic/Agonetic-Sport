@@ -3,7 +3,7 @@
 // the one action this visitor has: sign in, pay, manage, or nothing when the plan is already theirs.
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { PRICES, LEVELS, TRIAL_DAYS } from "../../../shared/plan-access.js";
+import { LEVELS, PRICES, TRIAL_DAYS } from "../../../shared/plan-access.js";
 import { saleTermsPath, saleTermsRegion } from "../content/legal-regions.js";
 import { useLevel } from "../hooks/useAccess.js";
 import { useAccount } from "../hooks/useAccount.js";
@@ -20,6 +20,7 @@ import {
 } from "../services/account-state.js";
 import { lockedPage, PLANS_PATH } from "../services/plan-access.js";
 import { fetchVisitorCountry } from "../services/visitor-country.js";
+import { offerOf, priceText } from "../services/visitor-offer.js";
 import s from "../views/PlansPage.module.css";
 
 const INTERVALS = ["month", "year"];
@@ -27,11 +28,12 @@ const INTERVALS = ["month", "year"];
 const fill = (text, values) =>
   text.replace(/\{(\w+)\}/g, (_, key) => values[key]).replace("г..", "г.");
 /** What a year costs less than twelve months, in whole percent, the smaller of the two plans. */
-const SAVED = Math.min(
-  ...Object.values(PRICES).map(({ month, year }) =>
-    Math.floor(100 * (1 - year / (12 * month))),
-  ),
-);
+const savedBy = (prices) =>
+  Math.min(
+    ...Object.values(prices).map(({ month, year }) =>
+      Math.floor(100 * (1 - year / (12 * month))),
+    ),
+  );
 
 const PAID = `${PLANS_PATH}?paiement=ok`;
 /** The address says the plan and the period: a reload, a link followed or a sign-in comes back to them. */
@@ -42,8 +44,13 @@ function remember(plan, interval) {
   window.history.replaceState(null, "", url.pathname + url.search);
 }
 
-/** `title` and `drawings` ({ plan: svg }) are drawn by the server: they cost the browser no code. */
-export default function PlanChoice({ copy, title, drawings }) {
+/**
+ * `title` and `drawings` ({ plan: svg }) are drawn by the server: they cost the browser no code. `country`: set on the
+ * page of a country with an offer of its own (services/visitor-offer.js). Where nothing can be paid, nothing is sold:
+ * no button, no trial, no terms of a sale.
+ */
+export default function PlanChoice({ copy, title, drawings, country }) {
+  const offer = offerOf(country);
   const { t, lang, locale } = useI18n();
   const level = useLevel();
   const { status, purchase, user } = useAccount();
@@ -93,12 +100,7 @@ export default function PlanChoice({ copy, title, drawings }) {
       isHere = false;
     };
   }, [isSignedIn, level, user?.id]);
-  const euros = (cents) =>
-    new Intl.NumberFormat(locale, {
-      style: "currency",
-      currency: "EUR",
-      minimumFractionDigits: cents % 100 ? 2 : 0,
-    }).format(cents / 100);
+  const euros = (cents) => priceText(offer, cents, locale);
   const name = (plan) => t(`account.plan.${plan}`);
 
   const isPaid = Number.isInteger(level) && level > LEVELS.free;
@@ -113,10 +115,14 @@ export default function PlanChoice({ copy, title, drawings }) {
   const interval = chosen ?? held ?? "month";
   // Their own plan, by the other period; a change already planned is seen where it was asked for.
   const isOtherPeriod =
-    Boolean(held) && held !== interval && !billing.subscription.next;
+    offer.isSold &&
+    Boolean(held) &&
+    held !== interval &&
+    !billing.subscription.next;
   /** Stripe defers a shorter billing interval on the same plan. An upgrade takes effect on confirmation. */
   const changeNote = (plan) => {
     if (
+      !offer.isSold ||
       !isPaid ||
       !(LEVELS[plan] > level || (LEVELS[plan] === level && isOtherPeriod))
     )
@@ -161,6 +167,8 @@ export default function PlanChoice({ copy, title, drawings }) {
     // The accounts did not answer: said once, above.
     if (level === "error") return null;
     if (level === null || isOpening) return <span className={s.waiting} />;
+    if (level < own && plan !== "free" && !offer.isSold)
+      return <span className={s.own}>{copy.notYet}</span>;
     if (level === 0) {
       if (plan === "free")
         return (
@@ -236,7 +244,7 @@ export default function PlanChoice({ copy, title, drawings }) {
               }}
             >
               {copy[key]}
-              {key === "year" && <small>−{SAVED} %</small>}
+              {key === "year" && <small>−{savedBy(offer.prices)} %</small>}
             </button>
           ))}
         </div>
@@ -318,8 +326,8 @@ export default function PlanChoice({ copy, title, drawings }) {
           {drawings[plan]}
           <h2 id={`plan-${plan}`}>{name(plan)}</h2>
           <p className={s.price}>
-            <b>{euros(PRICES[plan]?.[interval] ?? 0)}</b>
-            {PRICES[plan] && (
+            <b>{euros(offer.prices[plan]?.[interval] ?? 0)}</b>
+            {offer.prices[plan] && (
               <span>{interval === "year" ? copy.perYear : copy.perMonth}</span>
             )}
           </p>
@@ -333,6 +341,7 @@ export default function PlanChoice({ copy, title, drawings }) {
             ) : (
               plan === "plus" &&
               TRIAL_DAYS > 0 &&
+              offer.isSold &&
               !isTrialUsed &&
               !isOpening &&
               // Once ever: whoever had a subscription, even ended, pays from the first day.
@@ -347,10 +356,16 @@ export default function PlanChoice({ copy, title, drawings }) {
         </section>
       ))}
       <p className={s.terms}>
-        {copy.terms}{" "}
-        <Link prefetch={false} href={terms}>
-          {copy.termsLink}
-        </Link>
+        {offer.isSold ? (
+          <>
+            {copy.terms}{" "}
+            <Link prefetch={false} href={terms}>
+              {copy.termsLink}
+            </Link>
+          </>
+        ) : (
+          copy.unsold
+        )}
       </p>
       {ordering && (
         <PlanOrder

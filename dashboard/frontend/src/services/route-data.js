@@ -26,6 +26,8 @@ export function publicPathname(pathname) {
     if (listingMatch) return listingMatch[1];
     // A season of a player's matches (services/player-matches-page.js).
     if (/^\/joueurs\/matchs\/e\/[^/]+$/.test(clean)) return "/joueurs/matchs";
+    // The plans of a country with an offer of its own (services/visitor-offer.js).
+    if (/^\/offres\/[a-z]{2}$/.test(clean)) return "/offres";
   }
   return clean;
 }

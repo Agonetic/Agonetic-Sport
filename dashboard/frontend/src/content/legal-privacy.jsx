@@ -590,6 +590,12 @@ export const privacy = {
                 "5 minutes au plus",
               ],
               [
+                <code>vega.country</code>,
+                "Cookie",
+                "Votre pays, là où nos prix ou nos services sont différents",
+                "Jusqu'à la fermeture du navigateur",
+              ],
+              [
                 <code>statarena.language</code>,
                 "Stockage local",
                 "Langue choisie",

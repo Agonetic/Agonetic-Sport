@@ -109,6 +109,65 @@ test("only the selected player needs a breakdown, reused across detail tabs", as
   assert.deepEqual(details, [7, 8]);
 });
 
+test("switching details leaves the chart and the season alone until their inputs change", async (t) => {
+  const players = Array.from({ length: 60 }, (_, i) => player(i, "D"));
+  const profile = players[7];
+  let dates = 0;
+  profile.rows = ["a", "b", "c"].map((matchId, i) => ({
+    matchId,
+    get date() {
+      dates++;
+      return i ? "2026-02-02" : "2026-01-01";
+    },
+  }));
+  const cohorts = buildCohorts(players);
+  const props = { profile, cohorts, ready: true };
+  const tab = await openPage(t).mount(Overview, props);
+  const selected = () => tab.find(({ props }) => props.onActual)?.props.chosen;
+  const wheel = () => tab.find(({ props }) => props.size === 440)?.props;
+  const initial = wheel();
+  assert.equal(selected(), "b");
+  assert.equal(initial.cohort, 60);
+  const lookups = t.mock.method(cohorts.groups, "get");
+  dates = 0;
+  for (const view of ["role", "info", "performance"]) {
+    await tab.fire(subtab, "onChange", view);
+    assert.equal(selected(), "b");
+    assert.deepEqual(wheel().items, initial.items);
+  }
+  lookups.mock.restore();
+  assert.deepEqual({ dates, groups: lookups.mock.callCount() }, { dates: 0, groups: 0 });
+
+  await tab.render({ ...props, chosen: "a" });
+  assert.equal(selected(), "a");
+  const smaller = buildCohorts(players.slice(0, 40));
+  await tab.render({ ...props, cohorts: smaller, chosen: "missing" });
+  assert.equal(selected(), "b");
+  assert.equal(wheel().cohort, 40);
+  assert.notDeepEqual(wheel().items, initial.items);
+  await tab.render({ ...props, profile: players[1] });
+  assert.equal(selected(), undefined);
+  assert.notDeepEqual(wheel().items, initial.items);
+  const first = { peers: 32, ranks: [{ key: "tackles", value: 4, percentile: 57 }] };
+  await tab.render({ ...props, first, ready: false });
+  assert.equal(wheel().cohort, 32);
+  assert.equal(wheel().items[0].percentile, 57);
+  await tab.render({ ...props, first });
+  assert.deepEqual(wheel().items, initial.items);
+  await tab.render({ ...props, cohorts: buildCohorts(players, 451) });
+  assert.equal(wheel(), undefined);
+});
+
+test("ranking families only reads percentiles for the other players", async (t) => {
+  const players = Array.from({ length: 60 }, (_, i) => player(i, "D"));
+  const cohorts = buildCohorts(players);
+  const summaries = t.mock.method(stubs["../services/scouting.js"], "rankMetric");
+  const tab = await openPage(t).mount(Overview, { profile: players[0], cohorts, ready: true });
+  await tab.fire(subtab, "onChange", "role");
+  assert.ok(bars(tab)[1].some((item) => item.of === players.length));
+  assert.equal(summaries.mock.calls.filter(({ arguments: [p] }) => p !== players[0]).length, 0);
+});
+
 test("every role and family keeps its score, order, ties and eligible total", async (t) => {
   const page = openPage(t);
   for (const group of ["G", "D", "M", "O", "F"]) {

@@ -51,7 +51,7 @@ export const classement_agonetic = {
       return clean({
         classement: "Power Ranking des clubs",
         saison: label,
-        lignes: body.rows.slice(first, first + limite).map((r) => clean({ rang: r.rank, id: r.teamId, nom: r.name, pays: r.country, score: r.score, elo: r.elo, evolution_elo: r.eloChange, page: pages.club(r.teamId, saison && label) })),
+        lignes: body.rows.slice(first, first + limite).map((r) => clean({ rang: r.rank, id: r.teamId, nom: r.name, pays: r.country, score: r.score, elo: r.elo, variation_elo_depuis_le_debut_de_saison: r.eloChange, page: pages.club(r.teamId, saison && label) })),
         remarque: first >= CLUBS_MAX ? `La liste s'arrête aux ${CLUBS_MAX} premiers clubs.` : null,
       });
     }
@@ -61,7 +61,7 @@ export const classement_agonetic = {
       classement: "Classement mondial des sélections",
       saison: label,
       selections_classees: ranked.length,
-      lignes: ranked.slice(first, first + limite).map((n) => clean({ rang: n.ranking.rank, id: n.id, nom: nationalTeamLabel(n.name), elo: round(n.ranking.elo, 0), evolution_elo: round(n.ranking.eloChange, 1), page: pages.nation(n.id, saison && label) })),
+      lignes: ranked.slice(first, first + limite).map((n) => clean({ rang: n.ranking.rank, id: n.id, nom: nationalTeamLabel(n.name), elo: round(n.ranking.elo, 0), variation_elo_depuis_le_debut_de_saison: round(n.ranking.eloChange, 1), page: pages.nation(n.id, saison && label) })),
     });
   },
 };

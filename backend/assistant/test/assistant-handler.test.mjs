@@ -119,6 +119,7 @@ test("the log says what it cost and how it ended, never a word, an account or a 
   const [line] = s.logs;
   assert.deepEqual([line.route, line.status, line.stop, line.turns, line.tools, line.level], [PATH, 200, "end", 2, ["rechercher"], 2]);
   assert.deepEqual(line.tokens, { input: 80, written: 600, cached: 6000, output: 240 });
+  assert.ok(line.first >= 0 && line.first <= line.ms, "how long the reader waited for the first word or chart");
   assert.doesNotMatch(JSON.stringify(s.logs), /secret|Durand|acc-1|person@|eyJ|sk-ant/);
 });
 

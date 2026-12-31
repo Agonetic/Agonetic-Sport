@@ -1,3 +1,11 @@
+# Fewer turns before an answer, and what 62 questions to the real model showed (31 December 2026, `claude/assistant-outils`)
+
+- Question (owner): are the assistant's figures right, with charts too, and can it answer sooner? The pages are on `claude/agent-ia-et-mcp` (PR 654); a Deploy runs from main alone.
+- Asked to the real model, before and after, as a free account: every answer read again against its own reads, no wrong score, date, total, player or club. 15 answers had a clumsy sentence or an invented link.
+- Sooner: the tools take « PSG », « Kylian Mbappé » or « España » themselves, where the model first had to look each name up. 2.0 turns with the model instead of 2.5, 11% cheaper.
+- Corrected: a list of matches or a ranking gives its competition's page; a change of Elo says since when; a ranking that falls back to last season says so; a player's club tells namesakes apart; « Manchester City » no longer gives the women's team; what the tools cannot read is no longer said to be missing from the site.
+- To put online: a whole Deploy. Seen on the private beta alone; the public site shows neither the assistant nor the MCP server.
+
 # The beta follows a push, not the clock (31 December 2026, `claude/beta-suit-main`)
 
 - Seen: `beta.yml` was to run every hour at :17. GitHub started none of its first four hours (14:17 to 17:17 UTC); only the runs asked by hand worked. GitHub's documentation says that a schedule can be late or dropped, and the other scheduled workflow of this repository, set at 08:00 UTC on 26 December, ran at 14:38.

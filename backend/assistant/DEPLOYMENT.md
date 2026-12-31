@@ -42,6 +42,8 @@ put() { aws ssm put-parameter --profile agonetic --region us-east-2 --overwrite 
 
 **1. The Anthropic key** (owner; Claude Console). Create a workspace for this use alone, give it a monthly spend limit,
 then create the key in it. The limit is what really stops the spending: nothing in AWS does.
+Before opening to more than the beta, read the key's rate too (Console, Limits): a new organization takes few requests a minute, a
+question makes two or three, and past the rate readers wait without a word, then get `ASSISTANT_BUSY`.
 
 **2. The key in SSM**, through a file, never on a command line:
 
@@ -177,7 +179,7 @@ Three limits, from the reader to the invoice:
 
 Two more alarms tell of five failures in 15 minutes (`…-assistant-errors`, `…-mcp-errors`). The MCP server calls no model.
 Each answer's log line gives its tokens, its model and its cost in millionths of a dollar (`src/agent/cost.mjs`); the Console's invoice
-has the last word.
+has the last word. It also gives the wait in milliseconds, `first` to the first word or chart and `ms` to the end.
 
 ## 5. To change something
 

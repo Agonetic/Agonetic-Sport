@@ -67,14 +67,27 @@ or two names, a bet. Any `X-Vega-Session` is one account of `LOCAL_LEVEL` (2). W
 
 ## Choosing the model
 
-`eval/run.mjs` puts fifty questions, eleven of them traps, to the latest Opus, Sonnet and Haiku: what passes, the cost, the wait. It
-says its price first and asks for `--yes`. The facts are read from Agonetic at that moment, by the same tools.
+`eval/run.mjs` puts sixty-two questions, traps and charts among them, to the latest Opus, Sonnet and Haiku: what passes, the cost, the
+wait. It says its price first and asks for `--yes`. The facts are read from Agonetic at that moment, by the same tools.
 
 The pass rate covers judged answers. A missing reference contributes to the separate unjudged count.
 Player totals must agree with the named player's statistic. Result lists require each team's score.
 These checks are conservative about unusual phrasing and tables, so read the saved answers as well.
 
-The figures below are historical. The evaluation on 25 December 2026 included a human review, used effort
+**31 December 2026**, Sonnet 5.6 alone, before and after the tools took names, as a free account (what a plan opens is not judged), three
+questions at once on each side. Each of the 62 answers after was read against its own reads: no wrong figure, player or club.
+
+| | Before | After |
+|---|---:|---:|
+| Passed | 51 of 58 | 53 of 58 |
+| 1,000 questions | $9.44 | $8.36 |
+| Turns with the model, mean | 2.5 | 2.0 |
+| Whole answer, median | 20.4 s | 18.6 s |
+
+The waits of that table are not a reader's. On the beta the same day, a question with one read took 3 to 5 s whole, a comparison 15 to
+19 s (five answers). `--at-once 1` measures one reader alone, and the report counts the requests refused for the key's rate.
+
+The figures below are older. The evaluation on 25 December 2026 included a human review, used effort
 `low` and ran three questions at once. The previous automated grader credited some missing references and
 unrelated numbers. These answers have not been rescored with the current checks.
 

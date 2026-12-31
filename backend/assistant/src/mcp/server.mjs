@@ -26,7 +26,7 @@ const METHODS = new Set(["initialize", "notifications/initialized", "notificatio
 
 const INSTRUCTIONS = [
   "Données de football d'Agonetic Sport : joueurs, clubs, sélections, matchs, classements et prévisions statistiques.",
-  "Les fiches demandent un identifiant : appeler d'abord rechercher, ou calendrier pour un match.",
+  "Un joueur ou un club se donne par son nom complet ; un match, par son identifiant ou par ses clubs. rechercher sert quand un nom est ambigu.",
   "Chaque résultat donne l'adresse de sa page sur Agonetic Sport (page), qui est sa source.",
   "Les prévisions sont des estimations d'un modèle. Ne jamais en tirer un conseil de pari.",
   "Quand un outil ne trouve pas une donnée, le dire au lieu de la compléter de mémoire.",

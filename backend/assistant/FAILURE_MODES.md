@@ -23,6 +23,12 @@ Each line names a way to fail, what happens then, and the test that holds it (`t
 | A12 | « The next match » is the 15:00 one when another starts at 12:30: the read puts a day's matches by identifier. | The tool reads the day whole, sorts by kick-off, then keeps what was asked. |
 | A13 | A free account's figure is given as the whole when its plan holds a part back, or the answer hides that there is more. | The public half alone is asked for, and the result carries one line that says what is left out. |
 | A14 | A tool decides by itself what a plan may read. | A reserved statistic is asked in full and the gate alone answers: the plans' split lives in one place (`plan-access.js`). |
+| A15 | A tool is asked « Vitinha », a name two players carry, or « Paul Martin » when the base only has « P. Martin ». | Nobody is guessed: the tool gives who they are, with their clubs, and the model asks again, with the club when the question says it, or asks the reader. A name that is one player's alone is read at once, and the others who carry it are named beside the answer. A club is the strongest the name means, the next ones named too. |
+| A16 | « Manchester City » is the women's team: they have a Power Ranking of their own, where they are second. | The men's club comes first, unless the question says women, in any of the site's languages. |
+| A17 | A match is asked by its clubs, and the tool answers another. | The last one played, or the next for a forecast, unless a day, an opponent or `quand` says which; none, it says so and names the calendar. The answer always carries both clubs and the date. |
+| A18 | Every five minutes a reader waits for the catalogue of seasons to be read again. | It is read again beside the question, which has the one held, an hour old at most. |
+| A19 | The model writes a link to a competition's page that no tool gave: it is cut, and the reader has none. | A ranking and a list of matches give the page of the one competition they are of. |
+| A20 | A figure is repeated without what it measures (« +25 »), or a ranking asked from a round still to come is last season's without a word. | The field's name says it (`variation_elo_depuis_le_debut_de_saison`), and `remarque` says which season was read. |
 
 The tools stop after twenty API pages, or earlier on an incomplete or changing publication.
 They refuse the request instead of assigning totals to a partial season. The player and club calendar tests

@@ -385,6 +385,14 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
                                 FROM core.matches WHERE archive_key=%s""", (key,)).fetchone()
                 self.assertIsNotNone(row)
                 self.assertEqual(row[1:], (*expected, 2, 3))
+                if equaliser == "90+4":
+                    with self.subTest("later reimport"), self.db.transaction(force_rollback=True):
+                        changed = sheet("94")
+                        saved = self.state(), self.events()
+                        plan = archives.plan(self.db, changed, {"2024/2025"})
+                        archives.apply(self.db, changed, plan, {"2024/2025"})
+                        self.assertEqual(self.entries(plan, "2024/2025")[key]["class"], "held")
+                        self.assertEqual((self.state(), self.events()), saved)
                 self.x("UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL WHERE id=%s", (row[0],))
                 report = self.regulation_command("--dry-run")
                 self.assertEqual(report["matches"], int(equaliser == "90+4"))

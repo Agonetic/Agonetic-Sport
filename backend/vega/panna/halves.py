@@ -242,9 +242,10 @@ def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None 
     # Keep a disputed full publication intact. A partial player correction
     # instead carries its own per-attempt guard, including the empty map
     # when all its actors have just acquired verified local links.
-    if (phases is None and guarded is None and raw and facts.shoot_out and len(raw.kick_keys) >= 6
-            and raw.unlinked_kicks):
-        return previous
+    if phases is None and guarded is None and raw and facts.shoot_out and len(raw.kick_keys) >= 6:
+        counts = Counter(keys or ())
+        if raw.unlinked_kicks or any(counts[key] != 1 for key in raw.kick_keys):
+            return previous
     # A partial player correction cannot decide an unresolved kick from
     # the number of unlinked players or the minute after the clock reset.
     # Keep only an identical prior attempt until the whole decision agrees.

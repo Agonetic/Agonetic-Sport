@@ -8,6 +8,8 @@ Le [compte rendu de validation](VERIFICATION.md) contient les preuves : tests, p
 
 | Dossier | Contenu |
 |---|---|
+| [`exports/`](exports/README.md) | Inventaire des modèles et rejeu isolé des prévisions horodatées |
+| [`releases/`](releases/README.md) | Essais privés en parallèle, approbation et retour à la référence |
 | `sql/` | migrations numérotées, appliquées fichier par fichier et suivies dans `ops.schema_migrations` ; `009`, `012` et `015` ont été générées depuis le code Python et ne changent plus |
 | `vega/` | adaptateur PitchAPI (`pitchapi`, `normalize`, `store`, `profiles`), règles de saison (`seasons`), file (`jobs`), planificateur (`planner`), worker (`worker`), calculateur des saisons et classements (`calculator`), modèles (`models`), catalogue des métriques (`metric_catalog`), copies d'images (`media`), autres sources (`sources/`), migrations (`migrate`) |
 | `api/` | API de lecture Node : les routes que lit le site, lues dans les vues `api` (`src/`), tests de contrat (`test/`) |

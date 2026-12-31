@@ -403,9 +403,6 @@ def _hold(before, values, stored_goals, goals, events, goals_changed):
                    "home_team_id", "away_team_id")
         if any(before[c] is not None and before[c] != _pg_text(values[c]) for c in anchors):
             return "fixture_change"
-        if (goals_changed and values["archive_key"] in archive_regulation.reviewed()
-                and values["home_score_90"] is None):
-            return "phase_change"
     if len(goals) < len(stored_goals):
         return "goals_lost"
     for column in ("home_team_id", "away_team_id"):
@@ -792,6 +789,10 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         goals_changed = known is None or goals_stored.get(known[0], []) != goals_text
         if known is not None:
             problem = _hold(before["row"], values, goals_stored.get(known[0], []), goals_text, before["events"], goals_changed)
+            # Use the incoming evidence, not the value carried over above.
+            if (not problem and goals_changed and row["home_score_90"] is None
+                    and before["row"]["home_score_90"] is not None and key in archive_regulation.reviewed()):
+                problem = "phase_change"
             if problem and (problem != "score_change" or not reviewed_score):
                 out["matches"].append({"key": key, "class": "held", "held": problem, "id": known[0], "revision": known[2], "before": before,
                                        "after": {"row": {c: _pg_text(values[c]) for c in columns}, "goals": [list(g) for g in goals_text]}})

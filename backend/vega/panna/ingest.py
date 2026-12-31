@@ -1626,7 +1626,7 @@ def _norm_shot_event_id(raw) -> str | None:
     return s
 
 
-def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200) -> int:
+def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, prefix: str = "") -> int:
     """Drain pending `_shots_agg_pending` entries by purging ONLY stale `agg.shot_xg` in PK-ordered chunks (PN-80 / OP-03 / P1-4).
 
     Before deleting a match's `agg.shot_xg`, compares stored rows against the latest `agg.xg_models` scoring
@@ -1638,8 +1638,9 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200) -> 
     from .ownership import _can_delete_agg, _chunked, _delete_agg_pk_ordered, _load_agg_table_pks, _run_agg_tx_with_retry
 
     rows = conn.execute(
-        "SELECT asset_name, checkpoint FROM ops.panna_sync_state WHERE release_tag = %s AND status = 'pending'",
-        (_SHOTS_AGG_PENDING_TAG,),
+        """SELECT asset_name, checkpoint FROM ops.panna_sync_state
+           WHERE release_tag = %s AND status = 'pending' AND starts_with(asset_name, %s)""",
+        (_SHOTS_AGG_PENDING_TAG, prefix),
     ).fetchall()
     if not rows:
         return 0
@@ -1845,6 +1846,19 @@ def _publish_matches_tx(conn, changed: set[tuple[int, int]], *, event_players: s
             {"sid": sid, "mids": mids}).fetchall())
     mids = {mid for _sid, mid in changed}
     _bump_matches_tx(conn, mids, calculate=mids, players=players, events=event_players is not None)
+
+
+def _publish_shot_changes_tx(conn, pairs, changed, labels_only, *, asset_prefix, marked=(), players=None):
+    """The new shots can prove a score or change the side credited for an own goal."""
+    facts = changed.union(marked)
+    settle_extra_time(conn, pairs, changed_out=facts)
+    credited = credit_own_goals(conn, pairs)
+    facts.update((sid, mid) for sid, mid in pairs if mid in credited)
+    _publish_matches_tx(conn, facts, event_players=players)
+    if labels_only - facts:
+        _bump_matches_tx(conn, {mid for _, mid in labels_only - facts}, calculate=set())
+    if changed:
+        _journal_shots_agg_tx(conn, sorted(changed), asset_prefix=asset_prefix)
 
 
 def _map_body_part(raw: str | None) -> str | None:
@@ -2069,18 +2083,8 @@ def load_shot_events(
                 rows, rejects_joined_shot=kept.rejects_joined_shot,
                 labels_only=labels_only, preserve_missing_names="player_name" not in pf.schema_arrow.names,
             )
-            # The events were written first: the shots now name their own goals (PN-144), before and after the 90th minute.
-            scored: set[tuple[int, int]] = set()
-            settle_extra_time(conn, {(sid_t, mid_t) for mid_t, sid_t in touched}, changed_out=scored)
-            credited = credit_own_goals(conn, {(sid_t, mid_t) for mid_t, sid_t in touched})
-            # PN-80 / OP-03: Bump core.matches.revision, queue ops.dirty_scopes, and journal agg.shot_xg purge, of the
-            # matches whose shots, score or own goals moved: the file rewrites its last 60 days every day.
-            facts = changed | marked | scored | {(sid_t, mid_t) for mid_t, sid_t in touched if mid_t in credited}
-            _publish_matches_tx(conn, facts)
-            if labels_only - facts:
-                _bump_matches_tx(conn, {mid for _, mid in labels_only - facts}, calculate=set())
-            if changed:
-                _journal_shots_agg_tx(conn, sorted(changed), asset_prefix="load_shots")
+            _publish_shot_changes_tx(conn, {(sid, mid) for mid, sid in touched}, changed, labels_only,
+                                     marked=marked, asset_prefix="load_shots")
             return cnt
 
         written += _run_tx_with_retry(conn, _write_shots_chunk, label=f"load_shot_events:{chunk_start}")

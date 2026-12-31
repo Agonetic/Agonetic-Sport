@@ -1994,6 +1994,31 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                              WHERE match_id=%s AND player_id=%s""", (mid, ids[-1])).fetchone(), (15,))
             self.assertEqual(self._grades(mid), [(ids[-1], 1.25, 1.25)])
 
+    def test_idle_lineup_repair_completes_an_interrupted_shot_replay(self):
+        from vega import xg
+        from vega.panna.ingest import _journal_shots_agg_tx, _SHOTS_AGG_PENDING_TAG
+
+        _, team, mid, ids, files, _ = self._over11(slots=True)
+        self.assertEqual(self._repair_lineup(files)["rows_flipped"], 1)
+        self.db.execute("""INSERT INTO core.shots(season_id,match_id,shot_no,team_id,player_id,x,y,outcome)
+                           VALUES (2025,%s,1,%s,%s,90,50,'goal')""", (mid, team, ids[0]))
+        x = self.calc_db.execute
+        model = x("""INSERT INTO agg.xg_models(version,shots,goals,penalty,intercept,angle,distance,distance_sq,angle_distance,
+                         header,other_body,from_corner,set_piece,fast_break,free_kick,throw_in,individual_play,header_distance)
+                     VALUES (%s,100,10,0.75,0,0,0,0,0,0,0,0,0,0,0,0,0,0) RETURNING id""", (xg.MODEL_VERSION,)).fetchone()[0]
+        x("INSERT INTO agg.shot_xg(season_id,match_id,shot_no,xg,model_id) VALUES (2025,%s,1,0.25,%s)", (mid, model))
+        for prefix in ("replay_shots", "load_shots"):
+            _journal_shots_agg_tx(self.db, [(2025, mid)], asset_prefix=prefix)
+        pending = """SELECT split_part(asset_name, ':', 1) FROM ops.panna_sync_state
+                     WHERE release_tag=%s AND status='pending' ORDER BY asset_name"""
+        self.assertEqual(self._repair_lineup(files, dry_run=True)["status"], "ok")
+        self.assertEqual(self.db.execute(pending, (_SHOTS_AGG_PENDING_TAG,)).fetchall(), [("load_shots",), ("replay_shots",)])
+        with self.subTest("no calculator access"):
+            self.assertEqual(self._repair_lineup({**files, "calc_conn": None})["status"], "incomplete")
+        self.assertEqual(self._repair_lineup(files)["status"], "ok")
+        self.assertEqual(self.db.execute(pending, (_SHOTS_AGG_PENDING_TAG,)).fetchall(), [("load_shots",)])
+        self.assertFalse(x("SELECT 1 FROM agg.shot_xg WHERE season_id=2025 AND match_id=%s", (mid,)).fetchone())
+
     def test_lineup_retry_finishes_grade_cleanup_without_an_overfull_team(self):
         from vega.panna import ownership, reconcile
 

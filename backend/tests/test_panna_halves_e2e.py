@@ -546,6 +546,28 @@ class OptaHalvesTest(OptaFilesCase):
                 self.assertEqual(replay(34, 94.2), "first_half")
                 self.assertIsNone(replay(sec, x))
 
+    def test_replay_of_a_new_shot_checks_stored_nonshot_actions_with_its_key(self):
+        import pyarrow.parquet as pq
+        from vega.panna.ownership import _replay_opta_match_facts_from_parquets
+
+        key, event = "4cw5oqbgauof9nl4rw7t50v10", 2318549551
+        mid = self.match(key, match_date=date(2021, 8, 14), score=(1, 3))
+        from vega.panna.ingest import load_match_actions
+        raw = raw_file(self.dir / "events_Ligue_1.parquet", [(key, event, 1, 1, 46, 34, H, "h1")])
+        self.assertEqual(load_match_actions(self.db, raw), (1, 1))
+        path = self.dir / "opta_shot_events.parquet"
+        shots_file(path, [(key, event, 46, 34, H, "h1", SAVED)])
+        data = pq.read_table(path)
+        for name, value in (("x", 94.2), ("y", 29.6)):
+            data = data.set_column(data.schema.get_field_index(name), name, pa.array([value]))
+        pq.write_table(data, path)
+        for _ in range(2):
+            done = _replay_opta_match_facts_from_parquets(
+                self.db, [(2026, mid, key)], replay_actions=False, replay_shots=True,
+                opta_shot_events_path=path, allow_remote=False)
+            self.assertEqual(done["replayed_shots_mids"], {mid})
+            self.assertEqual(self.shots(mid), {event: (1, None)})
+
     def test_a_reviewed_shot_must_still_match_when_the_game_has_other_actions(self):
         from vega.panna.ingest import load_match_actions, load_shot_events
         import pyarrow.parquet as pq

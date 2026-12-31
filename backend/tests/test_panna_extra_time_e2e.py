@@ -236,6 +236,20 @@ class ExtraTimeTest(CupFilesCase):
     # The scorers' figures, in rows the import leaves out of the statistics: they prove that no goal is an own goal.
     FIGURES = [("om", H, "h1", 1.0, None, False), ("om", H, "h2", 1.0, None, False), ("om", A, "a1", 1.0, None, False)]
 
+    def test_event_replay_publishes_the_proven_extra_time_winner(self):
+        from test_panna_halves_e2e import events_file
+        from vega.panna.ownership import _replay_opta_match_facts_from_parquets
+
+        mid = self.match("om", score=(1, 1))
+        self.sync(fixtures=[self.file_row("om", (1, 1))], events=self.EVENTS[:2], figures=self.FIGURES)
+        path = events_file(self.dir / "run1/opta_events.parquet", self.EVENTS)
+        for _ in range(2):
+            done = _replay_opta_match_facts_from_parquets(
+                self.db, [(2026, mid, "om")], replay_actions=False, replay_events=True,
+                opta_events_path=path, allow_remote=False)
+            self.assertEqual(done["replayed_events_mids"], {mid})
+            self.assertEqual(self.scores(mid), self.WON)
+
     def test_one_shot_cannot_confirm_two_extra_time_goals(self):
         from vega.panna.extra_time import ShootOut, after_extra_time
         from vega.panna.halves import Facts, Row

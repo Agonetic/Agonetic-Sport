@@ -103,9 +103,40 @@ function segundaRound(round, clubs) {
   return !/^(?:1\s*\/\s*\d+|(?:semi[ -]?)?final|play[ -]?off)/i.test(label);
 }
 
+// A computed table can predate an award. An adjustment is safe only when
+// the stored aggregate agrees in every field with exactly the played games.
+// Keep the original metadata and never remove sanctions or guess a score.
+function decidedTable(league, table, games, meetings) {
+  const { rows } = table;
+  const clubs = clubsOf(games);
+  const fields = [...playedFields, "goalsFor", "goalsAgainst", "points", "difference"];
+  const fits = (matches) => same(rows, ranked(matches, clubs), fields);
+  if (games.some(m => m.playoff) || !roundRobin(games, meetings, rows.length) ||
+      games.length !== meetings * rows.length * (rows.length-1) / 2) return null;
+  if (games.every(settled) && games.some(m => m.status === "awarded") &&
+      fits(games.filter(m => m.status === "finished"))) {
+    const stored = new Map(rows.map(r => [r.id, r]));
+    return { ...table, rows: ranked(games, clubs).map(r => ({ ...r, uefaId: stored.get(r.id).uefaId })) };
+  }
+  // In Slovenia the club which withdrew between the two halves kept its
+  // played results. Require every remaining leg of just that club to be
+  // cancelled and every other result to agree, including the awards.
+  if (league !== "l_v0000324" || games.some(m => m.status !== "canceled" && !settled(m))) return null;
+  const voids = games.filter(m => m.status === "canceled");
+  if (voids.length !== meetings * (rows.length-1) / 2 || !fits(games)) return null;
+  const withdrawn = rows.filter(r => voids.every(g => g.home.id === r.id || g.away.id === r.id));
+  if (withdrawn.length !== 1) return null;
+  const id = withdrawn[0].id;
+  const later = Math.min(...voids.map(g => Date.parse(g.day)));
+  if (!Number.isFinite(later) || games.some(m => settled(m) && (m.home.id === id || m.away.id === id) &&
+      Date.parse(m.day) >= later)) return null;
+  if (new Set(voids.map(g => g.home.id + "|" + g.away.id)).size !== voids.length) return null;
+  return { ...table, rows: positions(rows.filter(r => r.id !== id)) };
+}
+
 /** Keep the original data and signal an incomplete edition when an exact regular
  * calendar cannot be reconciled, even if every team happens to have the same count. */
-export async function historicalTable(league, season, table, fixtures, archiveTeams = null) {
+export async function historicalTable(league, season, table, fixtures, archiveTeams = null, unknownCurrent = false) {
   const { rows } = table;
   const year = Number(String(season).slice(0, 4));
   // FFA art. 12.01 changed from four meetings to three in 2024/25.
@@ -119,9 +150,22 @@ export async function historicalTable(league, season, table, fixtures, archiveTe
     if (!phase || phase.length !== games.length) return incomplete;
     return { ...table, rows: ranked(phase, clubsOf(phase), 1, undefined, byMeetings) };
   }
-  if (!rows.length || !rows[0].played || rows.some((r) => r.played !== rows[0].played)) return incomplete;
+  if (!rows.length || !rows[0].played) return incomplete;
+  if (rows.some(r => r.played !== rows[0].played) || (meetings && rows[0].played !== meetings * (rows.length - 1))) {
+    if (!meetings || league === ARMENIA || league === SEGUNDA || league === FIRST_LEAGUE) return incomplete;
+    const matches = await fixtures();
+    // Some Opta leagues leave the current-season marker unset. Do not
+    // require a finished round-robin before the next scheduled game.
+    const today = new Date().toISOString().slice(0, 10);
+    if (unknownCurrent && matches.length === meetings * rows.length * (rows.length-1) / 2 &&
+        matches.some(m => m.status === "not_started") &&
+        matches.every(m => !m.playoff && Number(m.day.slice(0, 4)) <= year+1 &&
+          (settled(m) || (m.status === "not_started" && m.day >= today))) &&
+        roundRobin(matches, meetings, rows.length) &&
+        same(rows, ranked(matches, clubsOf(matches)), [...playedFields, "goalsFor", "goalsAgainst", "points"])) return table;
+    return decidedTable(league, table, matches, meetings) ?? incomplete;
+  }
   if (league === MLS) return { ...table, rows: positions([...rows].sort((a, b) => b.points - a.points || byWins(a, b))) };
-  if (meetings && rows[0].played !== meetings * (rows.length - 1)) return incomplete;
   const strict = league === ARMENIA || league === SEGUNDA;
   const calendar = (await fixtures()).filter((m) => !m.playoff && (league !== SEGUNDA || segundaRound(m.round, rows.length)));
   if (strict && calendar.some((m) => m.status !== "canceled" && !settled(m))) return incomplete;

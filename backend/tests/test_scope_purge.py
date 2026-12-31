@@ -137,12 +137,23 @@ class PurgeUnderRolesTest(unittest.TestCase):
                        PYTHONPATH=os.pathsep.join(sys.path))
             if args[0] == "--country-plan":
                 env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+            else:
+                env["PGOPTIONS"] = "-c lock_timeout=1500 -c idle_in_transaction_session_timeout=5000"
             r = subprocess.run([sys.executable, "-m", "vega.worker", *args], env=env, text=True,
                                capture_output=True, timeout=40)
             self.assertNotIn(DSN, r.stdout + r.stderr)
             self.assertEqual(r.returncode, expected, (r.stderr + r.stdout)[-240:])
             return json.loads(r.stdout.splitlines()[-1])
 
+        # A calculated zero queues a dated-player refresh on deletion.
+        # Its foreign key checks the very fixture the collector has pinned.
+        flags = [k for k, in self.x("""SELECT attname FROM pg_attribute
+                 WHERE attrelid='agg.match_zeros'::regclass AND attnum>0 AND NOT attisdropped
+                   AND atttypid='boolean'::regtype ORDER BY attnum""")]
+        self.assertIn("goals", flags)
+        self.x(f"""INSERT INTO agg.match_zeros(season_id, match_id, competition_season_id, {','.join(flags)})
+                  SELECT season_id,id,competition_season_id,{','.join('false' for _ in flags)}
+                  FROM core.matches WHERE competition_season_id IN (%s,%s)""", (old[1], kept[1]))
         preview = run("--country-plan")
         self.assertEqual(preview["targets"], [{"id": old[0], "name": "l_report", "country": "SWE",
                                                "matches": 2, "editions": 1}])
@@ -153,6 +164,9 @@ class PurgeUnderRolesTest(unittest.TestCase):
         token = run("--country-plan")["sha256"]
         self.assertEqual(run("--country-withdraw", token)["removed"], dict(matches=2, editions=1, competitions=1))
         self.assertEqual(run("--country-plan")["targets"], [])
+        self.assertEqual(self.x("SELECT DISTINCT competition_season_id FROM agg.match_zeros").fetchall(), [(kept[1],)])
+        self.assertEqual(self.x("SELECT count(*) FROM ops.dated_player_pending WHERE season_id=%s",
+                                (old[2],)).fetchone()[0], 0)
         self.assertEqual(self.held_state(*kept)[:4], (1, 1, 2, 2))
 
     def test_archived_country_is_checked_before_either_role_deletes(self):

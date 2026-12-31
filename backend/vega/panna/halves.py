@@ -344,6 +344,16 @@ class RawHalves:
                 return next(iter(codes)) if len(codes) == 1 else None
         return None
 
+    def unlinked_clock(self, key, row):
+        if key in self.unlinked_clocks:
+            return self.unlinked_clocks[key]
+        # A later hold may affect only the shot file. The stored action still
+        # knows the side and player, but has no external keys to look up.
+        if row.team is None and (action := self.shots.get(key)):
+            if action[4] in (1, 2, 3, 4) and action[0] and action[1]:
+                return clocks.Clock(*action, None, None)
+        return None
+
     def shot(self, key, row: Row) -> str | None:
         action = self.shots.get(key)
         if action is None:
@@ -462,7 +472,7 @@ class KeptHalves:
     Read it before the delete. A match without raw actions keeps nothing: its stored halves are deduced again.
     """
 
-    def __init__(self, conn, pairs, table: str, *, incoming_shots=None, incoming_goals=None):
+    def __init__(self, conn, pairs, table: str, *, incoming_shots=None, incoming_goals=None, incoming_sources=None):
         bare = _without_raw(conn, pairs)
         self.known: dict[tuple, list] = defaultdict(list)
         self.raw_shots: dict[int, RawHalves] = {}
@@ -504,8 +514,15 @@ class KeptHalves:
                     keys.update(key for mid, key in self.known if mid in wanted)
                     for (_, mid), raw in _stored_actions(conn, sid, missing, keys).items():
                         self.raw_shots[mid] = raw
-                self.clock_links.update(clocks.bindings(conn, (c for m in missing if m in self.raw_shots
-                                                                for c in self.raw_shots[m].unlinked_clocks.values())))
+                held_clubs = set()
+                if incoming_sources and incoming_shots:
+                    for m in missing:
+                        sources = incoming_sources.get(m)
+                        if sources and m in self.raw_shots:
+                            held_clubs.update(sources[k][0] for k, row in incoming_shots.get(m, ())
+                                              if row.team is None and k in sources and sources[k][0])
+                unresolved = (c for m in missing if m in self.raw_shots for c in self.raw_shots[m].unlinked_clocks.values())
+                self.clock_links.update(clocks.bindings(conn, unresolved, clubs=held_clubs))
                 independent = conversion_owners(conn, {m for m in missing if m in self.raw_shots
                                                       and self.raw_shots[m].kick_keys and self.facts[m].shoot_out})
                 for mid, kind, minute, player, period, team, own in conn.execute(
@@ -611,10 +628,10 @@ class KeptHalves:
             if phase:
                 return phase
         if raw is not None and key in raw.shots:
-            if key in raw.unlinked_clocks and mid in self.facts:
+            if mid in self.facts and (clock := raw.unlinked_clock(key, row)):
                 facts = self.facts[mid]
                 club, actor = source or (None, None)
-                return clocks.clock_period(raw.unlinked_clocks[key], row, self.clock_links, (facts.home, facts.away),
+                return clocks.clock_period(clock, row, self.clock_links, (facts.home, facts.away),
                                            club=club, actor=actor, previous=self._stored_shot(mid, key, row))
             return raw.shot(key, row)
         if mid in self.reviewed and has_review(self.reviewed[mid][0], key):
@@ -967,8 +984,8 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
             if key is not None and keys[key] == 1:
                 if key in raw.shots:
                     period = raw.shot(key, shot)
-                    if key in raw.unlinked_clocks:
-                        period = clocks.clock_period(raw.unlinked_clocks[key], shot, clock_links,
+                    if clock := raw.unlinked_clock(key, shot):
+                        period = clocks.clock_period(clock, shot, clock_links,
                                                      (facts[mid].home, facts[mid].away), actor=label, previous=old)
                 elif old in ("first_half", "second_half") and minute is not None and 45 <= minute <= 57:
                     # The order of the shots can establish the half even if the raw file only adds a card.

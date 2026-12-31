@@ -2123,7 +2123,8 @@ def load_shot_events(
                 for (_, m, o), shots in chunk_ if (o, m) in live_cur_pairs
             }
             kept = KeptHalves(conn, [(s, m) for (s, m, o), _sh in chunk_ if (o, m) in live_cur_pairs], "shots",
-                              incoming_shots=incoming)
+                              incoming_shots=incoming,
+                              incoming_sources={m: clock_sources.get((m, o)) for (_, m, o), _ in chunk_ if (o, m) in live_cur_pairs})
             book = reviewed_results.reports()
             kept.fixed_duration = reviewed_results.applied(conn, [m for o, m in live_cur_pairs if o in book])
             for (sid, vmid, omid), shots in chunk_:

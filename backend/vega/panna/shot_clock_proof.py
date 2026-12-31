@@ -19,9 +19,9 @@ class Clock(NamedTuple):
     actor: str | None
 
 
-def bindings(conn, clocks, *, lock=False):
+def bindings(conn, clocks, *, clubs=(), lock=False):
     """Equality checks for an existing credit only. Never assign a player or club from this map."""
-    keys = {"team": set(), "player": set()}
+    keys = {"team": set(clubs), "player": set()}
     for c in clocks:
         if c.club:
             keys["team"].add(c.club)

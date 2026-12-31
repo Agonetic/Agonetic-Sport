@@ -4493,7 +4493,8 @@ def _apply_joint_opta_parquet_tx(
             incoming = [(r[2], Row("shot", r[5], r[1], opta_teams.get(r[3]), _resolve_pid(r[6]),
                                    penalty=r[15] == "penalty", goal=r[14] == "goal", own=r[18],
                                    outcome=r[14], x=r[7], y=r[8])) for r in jp["pq_sh"]]
-            kept_sh = KeptHalves(cur, [(j_sid, j_mid)], "shots", incoming_shots={j_mid: incoming})
+            kept_sh = KeptHalves(cur, [(j_sid, j_mid)], "shots", incoming_shots={j_mid: incoming},
+                                 incoming_sources={j_mid: {r[2]: (r[3], r[6]) for r in jp["pq_sh"]}})
             # A correction of two players must not move their kicks behind everyone else's.
             prior_numbers = {key: number for key, number in cur.execute(
                 """SELECT provider_shot_key, shot_no FROM core.shots
@@ -11406,8 +11407,9 @@ def _replay_opta_match_facts_from_parquets(
                                     attempts = [
                                         (sr[4], Row("shot", sr[6], sr[5], sr[2], sr[7], None, sr[16] == "penalty", sr[15] == "goal",
                                                     own=sr[19], outcome=sr[15], x=sr[8], y=sr[9])) for sr in ins_sh]
-                                    kept_sh = KeptHalves(cur, [(sid_i, mid_i)], "shots", incoming_shots={mid_i: attempts})
                                     clocks = {r[2]: (r[3], r[6]) for r in raw_sh}
+                                    kept_sh = KeptHalves(cur, [(sid_i, mid_i)], "shots", incoming_shots={mid_i: attempts},
+                                                         incoming_sources={mid_i: clocks})
                                     halves_sh = kept_sh.shots(mid_i, attempts, sources=clocks,
                                                               takers={k: p for k, (_, p) in clocks.items() if p})
                                     if by_order and mid_i not in kept_sh.attested:

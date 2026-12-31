@@ -98,7 +98,8 @@ export function createAlertRun({ store, origin, keyring, seal, mailer, site, now
       }
     }
 
-    const { mails, held: waiting } = await store.call("owedAlerts", { headersOnly: true });
+    const { mails, held: waiting, unconfirmed } = await store.call("owedAlerts", { headersOnly: true });
+    if (unconfirmed) log(JSON.stringify({ alerts: "broken", reason: "DeliveryUnconfirmed", count: unconfirmed }));
     told.held = waiting;
     for (const [i, owed] of mails.entries()) {
       const { accountId, sealed, lang } = owed;

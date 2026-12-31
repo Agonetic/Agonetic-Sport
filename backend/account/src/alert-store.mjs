@@ -71,12 +71,30 @@ const INSERT_FINDS = `INSERT INTO account.alert_finds (account_id, alert_id, mar
   SELECT a.account_id, a.alert_id, f.mark, f.detail, $4 FROM account.alerts a, jsonb_to_recordset($3::jsonb) AS f(mark text, detail jsonb)
   WHERE a.account_id = $1 AND a.alert_id = $2 ON CONFLICT DO NOTHING`;
 
-/** One day of receipts, including any e-mail in flight. A retry already has a place in both allowances. */
+/** The sender remembers a key for 24 hours. Retire a delivery still in doubt without inventing a mailing date.
+ * The last attempt may have succeeded right up to the end of its one-minute lease. Keep that place for a day. */
+async function expireDeliveries(client) {
+  const { rows: [result] } = await client.query(
+    `WITH expired AS (
+       UPDATE account.alert_deliveries SET mailed_at = retry_at, retry_at = NULL
+       WHERE retry_at <= now() AND mailed_at <= now() - interval '24 hours' RETURNING delivery_id
+     ), unresolved AS (
+       UPDATE account.alert_finds f SET delivery_unconfirmed = true, delivery_id = NULL FROM expired
+       WHERE f.delivery_id = expired.delivery_id RETURNING expired.delivery_id
+     ) SELECT count(DISTINCT delivery_id)::int AS unconfirmed FROM unresolved`,
+  );
+  await client.query("DELETE FROM account.alert_deliveries WHERE retry_at IS NULL AND mailed_at <= now() - interval '24 hours'");
+  return result.unconfirmed;
+}
+
+/** One day of receipts, including any e-mail in flight. A retry already has a place in both allowances.
+ * Leave a full invocation before the key expires. */
 async function allowance(client) {
   const { rows } = await client.query(
-    `SELECT account_id, delivery_id, mailed_at > now() - interval '1 hour' AS recent, retry_at > now() AS sending,
+    `SELECT account_id, delivery_id, greatest(mailed_at, retry_at) > now() - interval '1 hour' AS recent,
+       retry_at IS NOT NULL AND (retry_at > now() OR mailed_at <= now() - interval '23 hours 59 minutes') AS sending,
        retry_at <= now() AND EXISTS (SELECT 1 FROM account.alert_finds f WHERE f.delivery_id = d.delivery_id) AS retry
-     FROM account.alert_deliveries d WHERE mailed_at > now() - interval '24 hours'`,
+     FROM account.alert_deliveries d WHERE retry_at IS NOT NULL OR mailed_at > now() - interval '24 hours'`,
   );
   const byAccount = Map.groupBy(rows, (row) => row.account_id);
   let room = MAILS_A_DAY_IN_ALL - rows.length;
@@ -95,7 +113,8 @@ async function batchOf(client, id, deliveryId) {
   const { rows } = await client.query(
     `SELECT f.alert_id AS "alertId", a.title, a.rule->>'kind' AS kind, a.rule->>'stat' AS stat, f.mark, f.detail
      FROM account.alert_finds f JOIN account.alerts a USING (account_id, alert_id)
-     WHERE f.account_id = $1 AND f.mailed_at IS NULL AND NOT f.is_known AND f.delivery_id IS NOT DISTINCT FROM $2::uuid
+     WHERE f.account_id = $1 AND f.mailed_at IS NULL AND NOT f.is_known AND NOT f.delivery_unconfirmed
+       AND f.delivery_id IS NOT DISTINCT FROM $2::uuid
      ORDER BY f.found_at, a.created_at, f.alert_id, f.mark LIMIT $3`, [id, deliveryId, MAIL_MAX],
   );
   return rows.map(({ stat, ...row }) => stat ? { ...row, stat } : row);
@@ -151,11 +170,11 @@ export function alertCommands({ transaction, withRetry, Refusal }) {
     /** Oldest find first. The hourly run asks only for headers, so 30 large messages never cross in one invocation. */
     owedAlerts: (_, { headersOnly }) =>
       withRetry(async (client) => {
-        await client.query("DELETE FROM account.alert_deliveries WHERE mailed_at <= now() - interval '24 hours'");
+        const unconfirmed = await expireDeliveries(client);
         const { rows } = await client.query(
           `WITH ${AWAKE} SELECT w.account_id, w.sealed, w.lang
            FROM account.alert_finds f JOIN awake w USING (account_id)
-           WHERE f.mailed_at IS NULL AND NOT f.is_known AND w.level >= $1
+           WHERE f.mailed_at IS NULL AND NOT f.is_known AND NOT f.delivery_unconfirmed AND w.level >= $1
            GROUP BY w.account_id, w.sealed, w.lang ORDER BY min(f.found_at), w.account_id`, [ALERT_LEVEL],
         );
         const placeFor = await allowance(client), mails = [];
@@ -164,7 +183,7 @@ export function alertCommands({ transaction, withRetry, Refusal }) {
           if (!place) continue;
           mails.push({ accountId, sealed, lang, ...(!headersOnly && { finds: await batchOf(client, accountId, place.deliveryId) }) });
         }
-        return { ok: true, value: { mails, held: rows.length - mails.length } };
+        return { ok: true, value: { mails, held: rows.length - mails.length, ...(unconfirmed && { unconfirmed }) } };
       }),
     /** Lock only while reserving the sender's allowance. Never hold a transaction over the network call. */
     reserveAlertMail: (id, { sealed, lang }) =>
@@ -229,7 +248,8 @@ export function alertCommands({ transaction, withRetry, Refusal }) {
         // The previous front may still be running during the rollout.
         const { rowCount } = await client.query(
           `UPDATE account.alert_finds f SET mailed_at = now() FROM jsonb_to_recordset($2::jsonb) AS s("alertId" uuid, mark text)
-           WHERE f.account_id = $1 AND f.alert_id = s."alertId" AND f.mark = s.mark AND f.mailed_at IS NULL AND NOT f.is_known AND f.delivery_id IS NULL`,
+           WHERE f.account_id = $1 AND f.alert_id = s."alertId" AND f.mark = s.mark AND f.mailed_at IS NULL
+             AND NOT f.is_known AND NOT f.delivery_unconfirmed AND f.delivery_id IS NULL`,
           [id, JSON.stringify(finds)],
         );
         if (rowCount) await client.query("INSERT INTO account.alert_deliveries (account_id) VALUES ($1)", [id]);
@@ -242,7 +262,7 @@ export function alertCommands({ transaction, withRetry, Refusal }) {
 export async function alertsExportOf(client, id) {
   const target = (await client.query("SELECT sealed, lang FROM account.alert_targets WHERE account_id = $1", [id])).rows[0];
   const alerts = (await client.query("SELECT alert_id, title, rule, created_at, checked_at FROM account.alerts WHERE account_id = $1 ORDER BY created_at, alert_id", [id])).rows;
-  const finds = Map.groupBy((await client.query("SELECT alert_id, mark, detail, is_known, found_at, mailed_at FROM account.alert_finds WHERE account_id = $1 ORDER BY found_at, mark", [id])).rows, (row) => row.alert_id);
+  const finds = Map.groupBy((await client.query("SELECT alert_id, mark, detail, is_known, found_at, mailed_at, delivery_unconfirmed FROM account.alert_finds WHERE account_id = $1 ORDER BY found_at, mark", [id])).rows, (row) => row.alert_id);
   const iso = (value) => value?.toISOString() ?? null;
   return {
     ...(target && { sealed: target.sealed, language: target.lang }),
@@ -251,7 +271,10 @@ export async function alertsExportOf(client, id) {
       watches: a.rule,
       createdAt: iso(a.created_at),
       checkedAt: iso(a.checked_at),
-      finds: (finds.get(a.alert_id) ?? []).map((f) => ({ mark: f.mark, ...f.detail, foundAt: iso(f.found_at), ...(f.is_known ? { wasAlreadyTrue: true } : { mailedAt: iso(f.mailed_at) }) })),
+      finds: (finds.get(a.alert_id) ?? []).map((f) => ({
+        mark: f.mark, ...f.detail, foundAt: iso(f.found_at), ...(f.is_known ? { wasAlreadyTrue: true } : { mailedAt: iso(f.mailed_at) }),
+        ...(f.delivery_unconfirmed && { deliveryUnconfirmed: true }),
+      })),
     })),
   };
 }

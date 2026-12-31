@@ -597,3 +597,88 @@ test("L5: a late success counts toward the next rolling day", { skip }, async ()
   assert.equal((await at.run()).mailed, 1);
   assert.equal(at.mails.at(-1).subject, "Alerte Agon : Joueur 4");
 });
+
+test("L13: an expired unknown delivery is reported once, never resent with newer finds", { skip }, async () => {
+  await forget();
+  const id = await person("unresolved"), first = await startAlert(id);
+  const { alert: second } = await make(id, { rule: { ...RISE, ageMax: 20 }, sealed: SEAL.seal(id, "unresolved@example.com") });
+  await store.call("recordFinds", { accountId: id, alertId: first, finds: [find(1)] });
+  await store.call("recordFinds", { accountId: id, alertId: second.id, finds: [find(2), find(3)] });
+  const at = outside();
+  at.answer = { ok: false, status: 0 };
+  assert.equal((await at.run()).unsent, 1);
+  await store.call("deleteAlert", { accountId: id, alertId: first });
+  await store.call("recordFinds", { accountId: id, alertId: second.id, finds: [find(4)] });
+  await db.query("DELETE FROM account.grants WHERE account_id = $1", [id]);
+  await later(24.1);
+  at.answer = { ok: true, status: 200 };
+  await at.run();
+  await person(id);
+  assert.equal((await at.run()).mailed, 1);
+  assert.equal(at.mails[1].subject, "Alerte Agon : Joueur 4");
+  assert.deepEqual(at.logs.map(JSON.parse).filter(({ reason }) => reason === "DeliveryUnconfirmed"),
+    [{ alerts: "broken", reason: "DeliveryUnconfirmed", count: 1 }]);
+  const { alerts } = await store.call("export", { accountId: id });
+  assert.deepEqual(alerts.list[0].finds.map((f) => [f.name, f.mailedAt === null, f.deliveryUnconfirmed]),
+    [["Joueur 2", true, true], ["Joueur 3", true, true], ["Joueur 4", false, undefined]]);
+  assert.deepEqual(await store.call("markMailed", { accountId: id, finds: [{ alertId: second.id, mark: find(2).mark }] }), { marked: 0 });
+  await later(25);
+  assert.equal((await at.run()).mailed, 0);
+  assert.equal((await rowsOf(db, id)).alert_deliveries, 0);
+});
+
+test("L5: a late unknown retry still uses an hour and a place in the rolling allowance", { skip }, async () => {
+  await forget();
+  const id = await person("still-unknown");
+  await startAlert(id);
+  const at = outside({ up: [riser(1)] });
+  at.answer = { ok: false, status: 0 };
+  assert.equal((await at.run()).unsent, 1);
+  await later(23.9);
+  at.answer = { ok: false, status: 503 };
+  assert.equal((await at.run()).unsent, 1);
+  at.up.push(riser(2));
+  await later(0.2);
+  at.answer = { ok: true, status: 200 };
+  const { mailed, held } = await at.run();
+  assert.deepEqual([mailed, held, at.mails.length], [0, 1, 2]);
+  for (const n of [2, 3, 4]) {
+    await later(1.1);
+    at.up = [riser(n)];
+    assert.equal((await at.run()).mailed, n === 4 ? 0 : 1);
+  }
+  assert.equal(at.mails[2].subject, "Alerte Agon : Joueur 2");
+  await later(21);
+  assert.equal((await at.run()).mailed, 1);
+  assert.equal(at.mails.at(-1).subject, "Alerte Agon : Joueur 4");
+});
+
+test("L13: a retry cannot begin if the sender may forget the key in this invocation", { skip }, async () => {
+  await forget();
+  await startAlert(await person("too-close"));
+  const at = outside({ up: [riser(1)] });
+  at.answer = { ok: false, status: 0 };
+  assert.equal((await at.run()).unsent, 1);
+  await later(24 - 0.5 / 60);
+  at.answer = { ok: true, status: 200 };
+  assert.equal((await at.run()).mailed, 0);
+  assert.equal(at.mails.length, 1);
+  await later(0.1);
+  at.up.push(riser(2));
+  assert.equal((await at.run()).mailed, 1);
+  assert.equal(at.mails[1].subject, "Alerte Agon : Joueur 2");
+});
+
+test("L14: a definite first refusal is still owed even after a day", { skip }, async () => {
+  await forget();
+  await startAlert(await person("definite-refusal"));
+  const at = outside({ up: [riser(1)] });
+  at.answer = { ok: false, status: 422 };
+  assert.equal((await at.run()).unsent, 1);
+  await later(25);
+  at.up.push(riser(2));
+  at.answer = { ok: true, status: 200 };
+  assert.equal((await at.run()).mailed, 1);
+  assert.equal(at.mails[1].subject, "Alerte Agon : Joueur 1, Joueur 2");
+  assert.doesNotMatch(at.logs.join(" "), /DeliveryUnconfirmed/);
+});

@@ -11,7 +11,10 @@ CREATE TABLE account.alert_deliveries (
 GRANT SELECT, INSERT, UPDATE, DELETE ON account.alert_deliveries TO vega_account;
 
 -- A pending e-mail has a fixed set of finds, even if the acknowledgement is lost and new finds arrive.
-ALTER TABLE account.alert_finds ADD COLUMN delivery_id uuid REFERENCES account.alert_deliveries ON DELETE SET NULL;
+-- After the sender forgets the key, an unknown result cannot safely be retried or called a success.
+ALTER TABLE account.alert_finds
+  ADD COLUMN delivery_id uuid REFERENCES account.alert_deliveries ON DELETE SET NULL,
+  ADD COLUMN delivery_unconfirmed boolean NOT NULL DEFAULT false;
 CREATE INDEX alert_delivery_finds ON account.alert_finds (delivery_id) WHERE delivery_id IS NOT NULL;
 
 -- Keep the remaining allowance on upgrade. All the finds in one e-mail were stamped in one transaction.

@@ -83,7 +83,7 @@ for (const [name, options, slowdown] of [
     assert.deepEqual(errors, []);
   });
 
-test("a phone starts without measuring the page it has just written", async (t) => {
+test("a phone never forces repeated layouts within one startup task", async (t) => {
   const context = await browser.newContext({
     viewport: { width: 412, height: 823 },
     isMobile: true,
@@ -116,30 +116,26 @@ test("a phone starts without measuring the page it has just written", async (t) 
   await devtools.send("Tracing.end");
   await complete;
 
-  // React takes the page over in its longest task: a size read there lays out the whole page once more.
+  // The fixture strip can need a new position at takeover (the phone may have
+  // rotated). A second layout in the same task means a read followed a write.
   const tasks = events.filter((e) => e.name === "RunTask" && e.dur);
-  const within = (task, e) =>
-    e.pid === task.pid &&
-    e.tid === task.tid &&
-    e.ts >= task.ts &&
-    e.ts <= task.ts + task.dur;
-  const scripts = events.filter(
-    (e) => e.name === "FunctionCall" && e.args.data?.url?.includes("/_next/"),
-  );
-  const start = tasks
-    .filter((task) => scripts.some((e) => within(task, e)))
-    .sort((a, b) => b.dur - a.dur)[0];
-  assert.ok(start, "the start of the page is in the trace");
   const forced = events.filter(
-    (e) =>
-      e.name === "Layout" &&
-      e.args.beginData?.stackTrace?.length &&
-      within(start, e),
+    (e) => e.name === "Layout" && e.args.beginData?.stackTrace?.length,
   );
-  assert.deepEqual(
-    forced.map((e) => e.args.beginData.stackTrace[0].url.split("/").pop()),
-    [],
-  );
+  assert.ok(tasks.length && events.some((e) => e.name === "Layout"));
+  for (const task of tasks) {
+    const reads = forced.filter(
+      (e) =>
+        e.pid === task.pid &&
+        e.tid === task.tid &&
+        e.ts >= task.ts &&
+        e.ts < task.ts + task.dur,
+    );
+    assert.ok(
+      reads.length <= 1,
+      JSON.stringify(reads.map((e) => e.args.beginData.stackTrace[0])),
+    );
+  }
 
   // The lens is on the current tab all the same.
   const [glass, tab] = await Promise.all([

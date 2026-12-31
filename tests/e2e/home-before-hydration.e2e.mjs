@@ -1,0 +1,105 @@
+// On a kept home, the match can start and the screen can rotate before the application loads.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import test, { after } from "node:test";
+
+const { chromium } = createRequire(import.meta.url)(
+  process.env.PLAYWRIGHT_CORE || "playwright-core",
+);
+const home = process.argv[2] || "http://localhost:3000/";
+const browser = await chromium.launch({
+  executablePath: process.env.CHROME_PATH,
+});
+after(() => browser.close());
+
+test("a narrower screen still shows the upcoming fixture when the page takes over", async (t) => {
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 900 },
+  });
+  let release;
+  const scripts = new Promise((ok) => {
+    release = ok;
+  });
+  t.after(() => {
+    release();
+    return page.close();
+  });
+  await page.route("**/*.js*", async (route) => {
+    await scripts;
+    return route.continue();
+  });
+  const loaded = page.goto(home);
+  await page.waitForFunction(() =>
+    Number.isFinite(document.querySelector(".home-ticker")?.__vegaTickerLeft),
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  release();
+  await loaded;
+  await page.locator(".home-ticker[data-watch]").waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  const position = await page.evaluate(() => {
+    const strip = document
+      .querySelector(".home-ticker")
+      .getBoundingClientRect();
+    const card = document
+      .querySelector("[data-ticker-anchor]")
+      .getBoundingClientRect();
+    return { start: card.left - strip.left, end: strip.right - card.right };
+  });
+  assert.ok(
+    position.start >= -1 && position.end >= -1,
+    JSON.stringify(position),
+  );
+});
+
+for (const status of ["in_play", "finished"]) {
+  test(`spoken and visible fixture labels agree before hydration (${status})`, async (t) => {
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+    });
+    t.after(() => page.close());
+    const html = await (await page.request.get(home)).text();
+    const kickoff = Number(html.match(/\[(\d{13})(?:,\d{13})*\],null,/)?.[1]);
+    const id = html.match(
+      /data-ticker-anchor=""[\s\S]*?data-live-first="([^"]+)"/,
+    )?.[1];
+    assert.ok(kickoff && id, "the week needs one upcoming fixture");
+    const now = new Date(kickoff + 90_000);
+    await page.clock.setFixedTime(now);
+    await page.route("**/*.js*", (route) => route.abort());
+    await page.route("**/live/config", (r) =>
+      r.fulfill({ json: { enabled: true } }),
+    );
+    await page.route("**/live/scores", (r) =>
+      r.fulfill({
+        json: {
+          matches: {
+            [id]: {
+              status,
+              kickoffAt: new Date(kickoff).toISOString(),
+              freshAt: now.toISOString(),
+              score: { home: 1, away: 0 },
+            },
+          },
+        },
+      }),
+    );
+    await page.goto(home);
+    const link = page.locator("[data-ticker-anchor] .home-tick-top");
+    const current = link.locator("[data-live-first]:not([hidden])");
+    await current.waitFor({ timeout: 5000 });
+    const text = await current.evaluate((label) => {
+      const shown = label.cloneNode(true);
+      for (const extra of shown.querySelectorAll(".sr-only")) extra.remove();
+      return shown.textContent.trim();
+    });
+    assert.ok(text);
+    assert.equal(await link.locator(".home-tick-draw:visible").count(), 0);
+    const accessible = (await link.ariaSnapshot()).split("\n")[0];
+    assert.ok(
+      accessible.toLowerCase().includes(text.toLowerCase()),
+      accessible,
+    );
+    assert.ok(!accessible.includes("%"), accessible);
+  });
+}

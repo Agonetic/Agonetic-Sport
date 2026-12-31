@@ -318,6 +318,36 @@ async function look(width, theme) {
   }
   await page.evaluate(() => scrollTo(0, 0));
   await page.screenshot({ path: path.join(out, `${label}.png`) });
+  // A highlighted team must not make its neighbours' links or games in hand unreadable.
+  const team = page.locator(".home-race-row").first();
+  if (await team.count()) {
+    const checkRace = async () => {
+      const reading = await page.evaluate(readContrast);
+      for (const line of reading.problems) {
+        if (!contrast.problems.includes(line) && !problems.includes(line)) problems.push(line);
+      }
+    };
+    await team.focus();
+    await page.locator(".home-race .is-dim").first().waitFor({ state: "attached" });
+    await checkRace();
+    await team.evaluate((link) => link.blur());
+    if (!phone) {
+      await team.hover();
+      await checkRace();
+      const chart = page.locator(".home-race-chart");
+      for (const league of await page.locator(".home-race .home-tabs-scroll button").all()) {
+        await league.click();
+        await chart.scrollIntoViewIfNeeded();
+        const box = await chart.boundingBox();
+        await chart.hover({ position: { x: box.width - 4, y: box.height / 2 } });
+        if (await page.locator(".home-race .is-pending small").count()) {
+          await checkRace();
+          break;
+        }
+      }
+      await page.mouse.move(0, 0);
+    }
+  }
   problems.push(...(await otherCompetitions(page)));
   await page.locator(".home-ticker").screenshot({ path: path.join(out, `${label}-other.png`) }).catch(() => {});
   evidence.push({ label, cards: strip.cards, texts: contrast.judged, redraws, images: images.size, form: before, problems });

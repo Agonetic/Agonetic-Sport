@@ -51,13 +51,14 @@ const publish = (season) =>
 const timedOut = () => Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" });
 
 /** A handler with the status page's key, its statements and log lines kept. `fails`: the live read runs into its limit. */
-function counted({ now = () => context.now, fails = () => false } = {}) {
+function counted({ now = () => context.now, fails = () => false, beforeRead } = {}) {
   const statements = [],
     lines = [];
   const handle = createHandler({
     read: async (sql, ...rest) => {
       statements.push(sql);
       if (sql.includes(LIVE) && fails()) throw timedOut();
+      if (beforeRead) await beforeRead(sql);
       return context.reader.read(sql, ...rest);
     },
     clock: now, opsKey: KEY, mediaBase: "https://media.test/", log: (line) => lines.push(JSON.parse(line)),
@@ -493,6 +494,14 @@ test("ES-C3 a parseable summary still needs the requested season, matching publi
     { season: "2000/2001" }, { generation: String(Number(meta.generation) + 1) },
     { clubs: null }, { women: {} }, { levels: [] }, { uefa: null }, { leagues: false },
     { clubs: [{ ...data.clubs[0], european: {} }] },
+    { leagues: [null] }, { leagues: [] }, { uefa: [null] }, { women: [null] },
+    { clubs: [{ ...data.clubs[0], id: null }] },
+    { clubs: [{ ...data.clubs[0], leagueId: "unknown" }] },
+    { clubs: [{ ...data.clubs[0], domestic: { played: -1 } }] },
+    ...[{ matchIds: [] }, { ...data.clubs[0].european, played: -1 },
+      { ...data.clubs[0].european, played: 1, matchIds: [] },
+      { ...data.clubs[0].european, values: null }, { ...data.clubs[0].european, coverage: [] }]
+      .map((european) => ({ clubs: [{ ...data.clubs[0], european }] })),
   ]) {
     await clear();
     keep({ ...answer, body: JSON.stringify({ meta, data: { ...data, ...broken } }) });
@@ -501,6 +510,66 @@ test("ES-C3 a parseable summary still needs the requested season, matching publi
     assert.equal(summary.text, live.text);
   }
 });
+
+test("ES-C5 changing a competition's public key inside the same pool invalidates its saved summary", { skip }, async () => {
+  await clear();
+  const ask = counted(), { path, rank } = await summaryNow();
+  const old = await ask(path), { data } = JSON.parse(old.text);
+  const former = data.clubs[0].leagueId, other = data.leagues.find((l) => l.id !== former).id;
+  assert.deepEqual(keep(await ops(ask, rank)), [true]);
+  await asOwner(async (db) => {
+    const change = (a, b) => db.query("UPDATE core.provider_ids SET provider_key=$2 WHERE entity_type='competition' AND provider='pitchapi' AND provider_key=$1", [a, b]);
+    assert.equal((await change(former, other)).rowCount, 1);
+    try {
+      const current = await ask(path, { "if-none-match": old.etag });
+      assert.equal(current.status, 200);
+      assert.ok(JSON.parse(current.text).data.clubs.some((club) => club.leagueId === other));
+      assert.notEqual(current.etag, old.etag);
+    } finally {
+      await change(other, former);
+      await clear();
+    }
+  });
+});
+
+for (const mode of ["pinned", "live", "worker"]) {
+  test(`ES-C5 the ${mode} summary takes its version from the same statement as a changed club name`, { skip }, async () => {
+    await clear();
+    const ask = counted(), { path, rank } = await summaryNow();
+    const old = await ask(path), { meta, data } = JSON.parse(old.text);
+    await asOwner(async (db) => {
+      const { rows: [club] } = await db.query("SELECT team_id,name FROM api.team_keys WHERE public_id=$1", [data.clubs[0].id]);
+      let changed = false;
+      const crossed = counted({ beforeRead: async (sql) => {
+        if (!sql.includes(") records")) return;
+        await db.query("UPDATE core.teams SET name=$1 WHERE id=$2", [club.name + " II", club.team_id]);
+        changed = true;
+      } });
+      try {
+        const answer = mode === "worker" ? await ops(crossed, rank)
+          : await crossed(mode === "pinned" ? path + "&v=" + meta.version : path);
+        assert.ok(changed);
+        const fresh = await ask(path);
+        assert.notEqual(fresh.etag, old.etag);
+        assert.ok(JSON.parse(fresh.text).data.clubs.some((c) => c.name === club.name + " II"));
+        if (mode === "pinned") assert.equal(answer.status, 409);
+        if (mode === "live") {
+          assert.equal(answer.etag, fresh.etag);
+          assert.equal(answer.text, fresh.text);
+          assert.equal(answer.statements.length, 2);
+        }
+        if (mode === "worker") {
+          assert.equal(answer.version, JSON.parse(fresh.text).meta.version);
+          assert.deepEqual(keep(answer), [true]);
+          assert.equal((await ask(path)).source, "kept");
+        }
+      } finally {
+        await db.query("UPDATE core.teams SET name=$1 WHERE id=$2", [club.name, club.team_id]);
+        await clear();
+      }
+    });
+  });
+}
 
 test("ES-C4 a summary past the largest row is refused, not kept, and served live as before", { skip }, async () => {
   await clear();

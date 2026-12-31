@@ -24,7 +24,7 @@ after(async () => {
   await db?.end();
 });
 
-async function watch(rule, answer, known = [], { birth = () => Response.json({ data: { birth_date: "2008-05-01" } }), times } = {}) {
+async function watch(rule, answer, known = [], { birth = () => Response.json({ data: { birth_date: "2008-05-01" } }), times, beforeMail } = {}) {
   const accountId = "watch";
   await db.query("DELETE FROM account.accounts");
   await store.call("session", { accountId });
@@ -32,12 +32,16 @@ async function watch(rule, answer, known = [], { birth = () => Response.json({ d
   await store.call("createAlert", { accountId, title: "Ligue 2", rule, known, sealed: seal.seal(accountId, "me@example.com"), lang: "fr" });
   const mails = [];
   const run = createAlertRun({
-    store, times, origin: "https://read.example.com", keyring, seal, site: SITE, now: () => Date.parse("2028-03-05T12:15:00Z"),
+    store: { call(command, fields) {
+      if (command === "owedAlerts") beforeMail?.();
+      return store.call(command, fields);
+    } },
+    times, origin: "https://read.example.com", keyring, seal, site: SITE, now: () => Date.parse("2028-03-05T12:15:00Z"),
     draw: async () => new Response(null, { status: 404 }),
     fetch: async ({ pathname, searchParams }, { signal }) => {
       if (pathname === "/api/dashboard/manifest") return Response.json({ defaultSeason: season, seasons: [{ id: season, chunks: [] }], competitions: [] });
       if (pathname === "/api/read/player") return new Response("{}", { status: 404 });
-      if (pathname.startsWith("/api/players/")) return birth(signal);
+      if (pathname.startsWith("/api/players/")) return birth(signal, pathname);
       return Response.json(answer(pathname, searchParams));
     },
     mailer: { contact: "hello@example.com", deliver: async (_, mail) => (mails.push(mail), { ok: true }) },
@@ -87,12 +91,43 @@ test("L15: a changed or incomplete second page leaves even the first page unanno
 });
 
 test("L15: a ranking of 99 without an age condition never depends on 99 profile reads", { skip }, async () => {
-  let profiles = 0;
+  let profiles = 0, checked;
   const { run, mails } = await watch(stat, () => ({ data: { players: Array.from({ length: 99 }, (_, i) => player(i)) } }), [], {
+    beforeMail: () => { checked = profiles; },
     birth: () => { profiles++; return new Response("{}", { status: 503 }); },
   });
   const { found, failed } = await run();
-  assert.deepEqual([profiles, found, failed, mails.length], [0, 99, 0, 1]);
+  assert.deepEqual([checked, found, failed, mails.length], [0, 99, 0, 1]);
+  assert.ok(profiles <= 32); // At most the 16 named players, and the API's one extra attempt on a 503.
+});
+
+test("L19: the displayed scorers keep their age when available, without reading the whole ranking", { skip }, async () => {
+  const reads = new Set();
+  const players = Array.from({ length: 99 }, (_, i) => ({ ...player(i), team: "Club" }));
+  const { run, mails } = await watch(stat, () => ({ data: { players } }), [], {
+    birth: (_, path) => {
+      reads.add(path);
+      return Response.json({ data: { birth_date: "2008-02-01" } });
+    },
+  });
+  assert.equal((await run()).mailed, 1);
+  assert.ok(mails[0].html.includes("20 ans · Club"));
+  assert.equal(mails[0].text.match(/20 ans · Club/g)?.length, 16);
+  assert.ok(mails[0].text.includes("\n\n+83\n\n"));
+  assert.deepEqual(reads, new Set(players.slice(0, 16).map(({ id }) => "/api/players/" + id)));
+});
+
+test("L19: a missing optional age cannot hold the e-mail or leave a pending request", { skip }, async () => {
+  let interrupted = false;
+  const { run, mails } = await watch(stat, () => ({ data: { players: [{ ...player(1), team: "Club" }] } }), [], {
+    birth: (signal) => new Promise((resolve) => {
+      const late = setTimeout(() => resolve(Response.json({ data: { birth_date: "2008-02-01" } })), 500);
+      signal.addEventListener("abort", () => { interrupted = true; clearTimeout(late); resolve(new Response("{}", { status: 404 })); }, { once: true });
+    }),
+  });
+  assert.equal((await run()).mailed, 1);
+  assert.equal(interrupted, true);
+  assert.ok(mails[0].text.includes("Club") && !mails[0].text.includes("20 ans"));
 });
 
 test("L15: a slow age check is cancelled inside the rule and mail already owed can still leave", { skip }, async () => {

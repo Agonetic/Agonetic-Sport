@@ -61,6 +61,15 @@ export function createBirths({ most = 20_000 } = {}) {
   };
 }
 
+/** Optional ages on the e-mail only. Use the same small groups and cache as the rules, stopping at dispatch. */
+export async function addAges(shown, { read, today, birthOf, signal }) {
+  await each(shown, async ({ kind, detail }) => {
+    if (signal.aborted || kind === "player" || Number.isFinite(detail.age)) return;
+    const birth = await birthOf(read, detail.id).catch(() => null);
+    if (!signal.aborted && birth) detail.age = ageOn(birth, today);
+  });
+}
+
 /** The people of `rows` the rule asks for: { finds, undated }. Somebody of unknown age is never taken for a youngster: they are named apart. */
 async function chosen(rows, rule, { read, today, birthOf, checking }) {
   const asksAge = rule.ageMin !== undefined || rule.ageMax !== undefined;

@@ -7,10 +7,10 @@
 import { createApi } from "../../assistant/src/tools/api.mjs";
 import { createCatalogue } from "../../assistant/src/tools/scope.mjs";
 import { posterPath } from "../../../dashboard/shared/alert-poster.js";
-import { writeAlertMail } from "./alert-mails.mjs";
+import { shownInMail, writeAlertMail } from "./alert-mails.mjs";
 import { leadOf, storyOf } from "./alert-story.mjs";
 import { FINDS_MAX } from "./alert-store.mjs";
-import { createBirths, findsOf } from "./alert-watch.mjs";
+import { addAges, createBirths, findsOf } from "./alert-watch.mjs";
 import { ALREADY_LEFT } from "./mails.mjs";
 import { StoreRefusal, StoreUnavailable } from "./store-client.mjs";
 
@@ -120,9 +120,18 @@ export function createAlertRun({ store, origin, keyring, seal, mailer, site, now
       const { deliveryId, finds } = batch;
       // An interrupted send uses the same key, even if new finds arrived between attempts.
       const key = `vega-alert-${deliveryId}`;
-      // What it reads is open to everybody: no plan is asked for.
-      const story = await storyInTime(leadOf(finds), shared(api.reader({ accountId, level: 1 }), held, 1));
-      if (!(await write("checkAlertMail", { accountId, sealed, lang, deliveryId, size: finds.length }))) {
+      // Only public reads. Ages that were not required by the rule have the time of the poster and no more.
+      const lead = leadOf(finds), ages = new AbortController();
+      const read = shared(api.reader({ accountId, level: 1, signal: ages.signal }), held, 1);
+      void addAges(shownInMail(finds, lead), { read, today, birthOf, signal: ages.signal });
+      let story, ready;
+      try {
+        story = await storyInTime(lead, shared(api.reader({ accountId, level: 1 }), held, 1));
+        ready = await write("checkAlertMail", { accountId, sealed, lang, deliveryId, size: finds.length });
+      } finally {
+        ages.abort();
+      }
+      if (!ready) {
         // A retry might already have left. Only a new, unsent reservation can be returned here.
         if (!batch.retry) await write("releaseAlertMail", { accountId, deliveryId });
         told.held += 1;

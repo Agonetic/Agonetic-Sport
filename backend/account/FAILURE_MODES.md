@@ -559,7 +559,7 @@ The rules it can hold are `src/alert-rules.mjs`; the numbers that say « explose
 | L6 | The plan ends, and the e-mails go on; it comes back, and the alerts are gone. | They sleep, listed and erasable, and wake with the plan. |
 | L7 | They stay after the account, or are missing from its export. | They go with it; the export holds them, and the address they write to. |
 | L8 | A player back from an injury, or good for years, « explodes ». | High enough now, and higher by enough than before, on real minutes. |
-| L9 | A player of unknown age passes for a youngster. | Never. The person is told how many could not be judged. |
+| L9 | A player of unknown age passes for a youngster. | Never. The person is told how many could not be judged. Without an age condition the check reads no profiles. The e-mail uses ages available for the named players while it prepares the picture and checks the address. |
 | L10 | A league that follows the calendar year is read in the wrong season. | Each is read in the season it is in. |
 | L11 | An e-mail about a match whose figures are not there, or of a month ago. | Finished, its figures arrived, ten days old at most. |
 | L12 | A language lacks a line, or calls a statistic otherwise than the site. | A test compares the eight languages with the site's own words. |

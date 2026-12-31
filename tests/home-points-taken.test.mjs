@@ -96,7 +96,7 @@ const TABLES = {
 };
 /** The home as the server prepares it. `standings(league)` answers, throws or hangs; `kept`: the last answer kept, by
  * league; `cards`: how long the cards' own read takes; `timeoutMs`: the page's time. */
-async function home(standings, { kept = {}, cards = 0, timeoutMs } = {}) {
+async function home(standings, { kept = {}, cards = 0, timeoutMs, featured } = {}) {
   const asked = [];
   const read = async (path) => {
     const url = new URL(path, "https://api.test");
@@ -104,7 +104,7 @@ async function home(standings, { kept = {}, cards = 0, timeoutMs } = {}) {
       return { storage: "aws-relational", publicationVersion: "42", defaultSeason: SEASON, capabilities: { compactReads: { home: true } }, competitions: LEAGUES.map((id) => ({ id, name: id, country: "FRA" })), seasons: [{ id: SEASON, chunks: [] }] };
     if (url.pathname !== "/api/standings") {
       if (cards) await new Promise((resolve) => setTimeout(resolve, cards));
-      return { data: { tables: LEAGUES.map((leagueId) => ({ leagueId, rows: ROWS })) }, meta: { generation: "42" } };
+      return { data: { featured, tables: LEAGUES.map((leagueId) => ({ leagueId, rows: ROWS })) }, meta: { generation: "42" } };
     }
     asked.push([url.searchParams.get("competition"), url.searchParams.get("season")]);
     return standings(url.searchParams.get("competition"));
@@ -176,4 +176,41 @@ test("HP-8: a block tells a table that has not answered from a league that took 
   assert.deepEqual(told(LEAGUE, {}), {});
   // No league, or a cup: nothing to wait for.
   assert.deepEqual(told(null), {});
+});
+
+// A production week cannot expose a missing, stale, or split official table on
+// demand. Drive the entire server-side preparation with those API responses.
+// A late answer must remain available for deductions without seeding old ranks.
+// An unrelated season, one missing team, playoff group or partial table must
+// never displace the official regular-season positions or suppress a retry.
+test("the featured clubs' official positions share the points read and respect its freshness", async () => {
+  const featured = { leagueId: LEAGUE, season: SEASON, home: FIRST, away: DOCKED };
+  const path = "/api/standings?" + new URLSearchParams({ competition: LEAGUE, season: SEASON });
+  const key = "home-competition-table:" + path;
+  const rows = TABLES[LEAGUE].tables[0].rows.map((entry, i) => ({ ...entry, position: i + 1 }));
+  const partial = { incomplete: true, rows: [rows[1], rows[0]] };
+  const table = { source: "SportScore", season: SEASON, tables: [{ stage: "regular", rows }] };
+  const serve = (body, match = featured, kept = {}) =>
+    home(async (id) => id === LEAGUE ? body : null, { featured: match, kept });
+  const { bootstrap, asked } = await serve(table);
+  assert.equal(asked.filter(([id]) => id === LEAGUE).length, 1);
+  assert.deepEqual(bootstrap.pointsTaken[SEASON][LEAGUE], { [DOCKED.id]: 1 });
+  assert.deepEqual(bootstrap.resources[key]?.tables, [
+    { stage: "regular", rows: rows.map(({ id, position }) => ({ id, position })) },
+  ]);
+  assert.ok(bootstrap.resourceUntil[key] <= bootstrap.createdAt + 60_000);
+  const split = await serve({ ...table, tables: [partial, ...table.tables] });
+  assert.deepEqual(split.bootstrap.resources[key], bootstrap.resources[key]);
+  for (const bad of [
+    { ...table, source: "Vega" },
+    { ...table, tables: [partial] },
+    { ...table, season: "other" },
+    { ...table, tables: [{ rows: rows.slice(1) }] },
+    { ...table, tables: [{ rows: [{ id: FIRST.id, position: null }, rows[1]] }] },
+    null,
+  ]) assert.equal((await serve(bad)).bootstrap.resources[key], undefined);
+  const old = await serve(null, featured, { [LEAGUE]: table });
+  assert.equal(old.bootstrap.resources[key], undefined);
+  const unrelated = await serve(table, { ...featured, season: "other" });
+  assert.ok(!Object.keys(unrelated.bootstrap.resources).some((k) => k.startsWith("home-competition-table:")));
 });

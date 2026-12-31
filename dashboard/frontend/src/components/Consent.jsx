@@ -138,12 +138,13 @@ export default function Consent() {
       );
     };
     root.dataset.consent = "open";
-    measure();
     window.addEventListener("scroll", measure, { passive: true });
     window.addEventListener("resize", measure);
     const observer =
       typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
-    observer?.observe(card.current);
+    // The first observation runs after layout, before the banner is painted.
+    if (observer) observer.observe(card.current);
+    else measure();
     // The page may still be filling: the footer moves without a scroll.
     observer?.observe(document.body);
     return () => {

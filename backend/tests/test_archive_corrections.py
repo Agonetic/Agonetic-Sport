@@ -323,6 +323,28 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
                 self.fresh(source, (season,))
                 self.assertEqual((self.state(), self.events(), self.published()), snapshot)
 
+    def test_a_reviewed_goal_sequence_must_still_match_in_file_and_in_storage(self):
+        key = "g:dfb-pokal:2024-08-16:74"
+        def sheet(last_equaliser):
+            rows = [("2024-2025", "2024-08-10", f"A{i} vs. B{i} 1:0", f"Scorer {i}", f"A{i}", "50", "1", "0")
+                    for i in range(74)]
+            for minute, home, away, team in (("11", 1, 0, "Hallescher FC"), ("48", 1, 1, "FC St. Pauli"),
+                                             ("62", 2, 1, "Hallescher FC"), (last_equaliser, 2, 2, "FC St. Pauli"),
+                                             ("110", 2, 3, "FC St. Pauli")):
+                rows.append(("2024-2025", "2024-08-16", "Hallescher FC vs. FC St. Pauli 2:3 n.V.",
+                             "Player", team, minute, str(home), str(away)))
+            return self.sources({"dfb-pokal": rows})
+        for equaliser, expected in (("94", (None, None)), ("90+4", (2, 2))):
+            with self.subTest(equaliser=equaliser):
+                self.fresh(sheet(equaliser), ("2024/2025",))
+                row = self.x("""SELECT id,home_score_90,away_score_90,home_score_et,away_score_et
+                                FROM core.matches WHERE archive_key=%s""", (key,)).fetchone()
+                self.assertIsNotNone(row)
+                self.assertEqual(row[1:], (*expected, 2, 3))
+                self.x("UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL WHERE id=%s", (row[0],))
+                self.assertEqual(self.regulation_command("--dry-run")["matches"], int(equaliser == "90+4"))
+            self.x("TRUNCATE core.matches, core.rounds, core.competition_seasons, core.source_revisions RESTART IDENTITY CASCADE")
+
     def regulation_command(self, *args, status="ok"):
         options = "-c%20role%3Dvega_collect"
         if "--dry-run" in args:

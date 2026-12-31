@@ -15,7 +15,7 @@ from . import archive_club_proof as clubs
 from . import archive_sides as sides
 
 BOOK = sides.BOOK.with_name("reviewed_archive_cup_ties.json")
-_PROOF = "39db701aaf18c94f8f4c277d10af9a2df63da4a2968d2366c284f81caca24357"
+_PROOF = "f585241e10b285a4bebf7200bb3ebed7b938ef1241a317439b861897d558fdc4"
 _TOWN, _UNITED = 8371, 5980
 _LABEL = "fa-cup-hereford-united"
 
@@ -189,10 +189,12 @@ def _plan(conn, lock):
             FROM core.team_side_corrections WHERE match_id=ANY(%s::int[]) ORDER BY match_id,side""", (mids,)):
         corrections[row[0]].append(row[1:])
     targets = [r for r in rows if r[4] in sheets]
-    events, blocked, versions = _facts(conn, targets, lock)
+    events, blocked, versions = _facts(conn, rows, lock)
     complete = (_group(conn, rows, lock)
-                and all(not corrections.get(v[0]) and v[0] in context and not context[v[0]][-1]
-                        for v in book["witnesses"].values()))
+                and all(v[0] not in blocked and not corrections.get(v[0])
+                        and v[0] in context and not context[v[0]][-1]
+                        and context[v[0]][:2] == ("Angleterre", book["witness_rounds"][key])
+                        for key, v in book["witnesses"].items()))
     pending, known, held = [], set(), Counter()
     for row in targets:
         mid, key = row[0], row[4]

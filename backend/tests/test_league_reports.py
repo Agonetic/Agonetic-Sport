@@ -218,5 +218,5 @@ class MissingRounds(unittest.TestCase):
         self.rejected()
         self.review["reports"].append("2")
         self.assertEqual(self.command("--dry-run")["matches"],2)
-        self.x("UPDATE ops.provider_games SET match_id=(SELECT min(id) FROM core.matches) WHERE game_key='2'")
+        self.x("UPDATE ops.provider_games SET match_id=(SELECT min(id) FROM core.matches WHERE status='not_started') WHERE game_key='2'")
         self.rejected()

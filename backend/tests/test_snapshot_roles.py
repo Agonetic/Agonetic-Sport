@@ -258,6 +258,31 @@ class CupPeriodsTest(RolesBase):
         self.assertEqual(self.columns("England", "Switzerland"), stored[0])
         self.assertEqual(self.public(before["etag"])[0]["conditional"], 304)
 
+    def test_a_later_extra_time_result_keeps_an_earlier_explicit_full_time(self):
+        body = copy.deepcopy(EDITIONS["euro:2024"])
+        match = self.match(body, "England", "Switzerland")
+        match["score"] = {"ht": [0, 0], "ft": [1, 1]}
+        self.assertEqual(self.euro(body, 0), "ok")
+        match["score"] = {"ht": [0, 0], "et": [2, 2], "p": [5, 3]}
+        self.assertEqual(self.euro(body, 2), "ok")
+        self.assertEqual(self.public()[1]["England", "Switzerland"],
+                         {"ht": [0, 0], "ft": [1, 1], "et": [2, 2], "p": [5, 3]})
+
+    def test_a_complete_but_contradictory_new_period_is_refused(self):
+        body = copy.deepcopy(EDITIONS["euro:2024"])
+        self.assertEqual(self.euro(body, 0), "ok")
+        before, scores = self.public()
+        for day, other in enumerate([
+            dict(ft=[2, 2], et=[1, 1]), dict(ht=[1, 0], ft=[0, 0], et=[2, 2]),
+            dict(ft=[1, 1], et=[2, 1]), dict(p=[3, 3]),
+        ], 1):
+            with self.subTest(other=other):
+                edition = copy.deepcopy(body)
+                self.match(edition, "England", "Switzerland")["score"].update(other)
+                self.assertEqual(self.euro(edition, day * 2), "PERIODS_CONFLICT")
+                self.assertEqual(self.public()[1], scores)
+                self.assertEqual(self.public(before["etag"])[0]["conditional"], 304)
+
     def test_a_replay_with_extra_time_only_keeps_the_known_ninety_minutes(self):
         body = copy.deepcopy(EDITIONS["euro:2024"])
         self.assertEqual(self.euro(body, 0), "ok")

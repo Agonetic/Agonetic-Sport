@@ -285,6 +285,21 @@ class StoreTest(unittest.TestCase):
             self.assertFalse(x("SELECT 1 FROM core.provider_ids WHERE provider_key='m_001039'").fetchone())
             self.assertEqual(x("SELECT id,home_penalty_score,away_penalty_score FROM core.matches").fetchall(), [(mid, 4, 3)])
 
+    def test_a_one_sided_optional_period_is_not_a_license_to_advance_an_earlier_total(self):
+        fixture = self._opta_calendar()
+        x = self.db.execute
+        mid = fixture("2026-03-19", (1, 1), key="m_001039")
+        for incomplete in ("home_score_90", "away_score_90", "home_score_et", "away_score_et"):
+            with self.subTest(incomplete=incomplete), self.db.transaction(force_rollback=True):
+                request = dict(self._away_first("m_001039", "2026-03-19", (2, 2), score_penalty_home=4, score_penalty_away=3),
+                               home_team=self.a, away_team=self.b)
+                batch = self.normalize("summary", request)
+                batch.rows["core.matches"][0][incomplete] = 0
+                self.store.save_matches(batch, self.edition)
+                self.assertEqual(x("""SELECT home_score,away_score,home_score_90,away_score_90,home_penalty_score,away_penalty_score
+                                     FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
+                                 (1, 1, None, None, None, None))
+
     def test_new_reversed_calendar_key_cannot_take_the_first_leg_or_create_a_duplicate(self):
         fixture = self._opta_calendar()
         fixture("2026-01-03", (1, 2), reverse=True)

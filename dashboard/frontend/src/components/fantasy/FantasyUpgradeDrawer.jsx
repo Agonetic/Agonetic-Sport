@@ -7,8 +7,9 @@
  */
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowLeftRight, ArrowUpRight, Loader2, X } from "lucide-react";
+import { ArrowLeftRight, ArrowUpRight, X } from "lucide-react";
 import { number } from "../../services/format.js";
+import DotLoader from "../DotLoader.jsx";
 import { Grade, Media } from "../UI.jsx";
 
 function fmtVal(value, ruleset) {
@@ -113,12 +114,7 @@ export default function FantasyUpgradeDrawer({
           <div className="fc-drawer__body">
             {loading ? (
               <p className="fantasy-standings-loading">
-                <Loader2
-                  size={14}
-                  className="account-spin"
-                  aria-hidden="true"
-                />
-                <span>{t("fantasyClub.upgrade.loading")}</span>
+                <DotLoader>{t("fantasyClub.upgrade.loading")}</DotLoader>
               </p>
             ) : sorted.length === 0 ? (
               <p className="fc-muted">{t("fantasyClub.upgrade.empty")}</p>

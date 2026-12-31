@@ -910,7 +910,6 @@ export default {
   "report.winProbCaption": "Probabilidades",
   "report.minuteCol": "Minuto",
   "legal.toc": "Sumário",
-  "notFound.sparkLogoAria": "Fazer o logotipo da Agonetic brilhar",
   "notFound.title": "Disputa de pênaltis",
   "notFound.lead":
     "Esta página está impedida. Você tem {shots} cobranças para vencer o goleiro.",

@@ -14,6 +14,15 @@
 - Migration `010_assistant_cost.sql`: one column with a default, on a table that only the beta fills.
 - To put online: a whole Deploy. Until the beta's page follows, it shows no count.
 
+# The waiting signs come from Dot Matrix (31 December 2026, `claude/loaders-dotmatrix`)
+
+- Question (owner): for the assistant and any other loader of the site, those of https://dotmatrix.zzzzshawn.cloud only.
+- Done: one component, `DotLoader.jsx`. Their « Twin Orbit » for a page that opens (it replaces the logo that breathed, and its game of the mouse); their « Core Spiral » in the buttons that turned (fantasy, account) and before the blocks that only said « Chargement… ». The assistant's own is on `claude/loaders-assistant`.
+- Brought in as plain CSS, 25 dots that change opacity alone: their React version draws again at each step, and the JavaScript budget has some 300 bytes left. Same timings, same order of the dots. Still without motion under `prefers-reduced-motion`.
+- Their licence is their own: a product may use them, nobody may offer them again as components. The notice stays in `DotLoader.module.css`.
+- Not touched: the grey shapes of the pages (skeletons), which Dot Matrix does not have, and the dots of a live match, which are no wait.
+- Fixed on the way: under the mouse, « Actualiser » of the fantasy page was dark on dark.
+
 # The assistant's server, switched off (31 December 2026, `claude/assistant-serveur`)
 
 - Choice (owner, 31 Dec, on a card): the assistant goes on the private beta first, on the same AWS, invisible on the public site. A Deploy runs from main alone, so its server half comes to main without the pages; these, the plugins and their notes stay on `claude/agent-ia-et-mcp` (PR 654).
@@ -271,7 +280,6 @@ Recheck `/api/rankings/leagues` after the worker's next daily pass (NB I 12 club
 - Known limits, not fixed: one address serves the 8 languages, so Google indexes the English rendering only (hreflang needs a URL per language: the user's decision); 6 competitions where the standings wording and the page's data-driven table disagree; teams of the past keep their English name in 6 languages; a server-side guard so a page without its own details pack never uses another's (main has no such page today).
 - Next action: the user's go to push to `main`, and their review of the keyboard-focus contact sheets.
 
-
 # Hyphenated seasons refused by the Read API (15 December 2026, `claude/season-dash-20261215`)
 
 - Goal (user, 15 Dec): after a survey of what to improve (« Qu'est ce qu'on peut améliorer sur Vega ? »), « Oui, corrige » on the season format the API refuses.
@@ -283,7 +291,6 @@ Recheck `/api/rankings/leagues` after the worker's next daily pass (NB I 12 club
 - Linear: not consulted (the user's rule for this folder).
 - Shipping: pull request VegaInteligence/Vega-Sport#518, opened on the user's go (« Oui, pousse »); its CI was green on `93c2632b13` and it carried no Codex review. To be merged on the user's second go (« Oui, fusionne ») once the run of this line's own commit is green.
 - Next action: after the merge, the same three leagues' pages rechecked in production (reported in the session).
-
 
 # Match page layout shift (15 December 2026, `claude/match-cls-20261215`)
 
@@ -307,7 +314,6 @@ Recheck `/api/rankings/leagues` after the worker's next daily pass (NB I 12 club
 - Shipping the correction: on the user's go (« Oui, envoie »), pushed and opened as a pull request to main, to be merged once its CI is green and any Codex review is handled.
 - Next action: after the deploy, the six pages in production with the 5 s delay (reported in the session).
 
-
 # Played matches without their win-probability curve (16 December 2026, `claude/live-curve-20261216`)
 
 - Goal (user, 15 Dec): « Le but c'est de bosser un max sur le modèle de prédiction »; of the two first jobs proposed, « Courbes manquantes » (16 Dec).
@@ -323,7 +329,6 @@ Recheck `/api/rankings/leagues` after the worker's next daily pass (NB I 12 club
 - Linear: not consulted (the user's rule for this folder).
 - Shipping: on the user's go (« Oui, pousse », 16 Dec), pushed and opened as pull request #528 to main. Not merged: the merge waits for a green CI, any Codex review handled, and the user's go.
 - Next action: read #528's CI and any Codex review; after the merge and the read API's deploy, read the 98 matches again in production.
-
 
 # Past odds: a free collection and a private trial (24 December 2026, `claude/past-odds-trial`)
 

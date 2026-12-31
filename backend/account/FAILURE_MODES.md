@@ -542,7 +542,7 @@ request). It is the one thing of this schema that anyone may read: it belongs to
 | D6 | A link that never was. | `DOSSIER_GONE`, the same for every one. |
 | D7 | The base grows without end. | Each new one costs its reader's week of AI (about 15 KB kept for 2 cents spent): the quota bounds it. |
 
-## 22. The alerts a person asks Agon for (`src/alert-*.mjs`, `sql/014_alerts.sql`, `test/alerts.test.mjs`, `test/alert-watch.test.mjs`)
+## 22. The alerts a person asks Agon for (`src/alert-*.mjs`, `sql/014_alerts.sql`, `test/alerts.test.mjs`, `test/alert-watch.test.mjs`, `test/alert-story.test.mjs`, `tests/alert-poster.test.mjs`)
 
 Written on 31 December 2026: « préviens-moi quand un jeune explose en Ligue 2 » (the owner's request). Agon makes the alert in
 the conversation; every hour the account API reads the public data with a pass at the account's own level, and writes to the
@@ -569,7 +569,14 @@ The rules it can hold are `src/alert-rules.mjs`; the numbers that say « explose
 | L16 | Anybody starts the check from the web, or one schedule starts the work of the other. | Only the event of its own AWS rule starts it. |
 | L17 | The check breaks for days in silence. | It says so in one line that the « left undone » alarm counts. The line holds counts, never an address, an account or a title. |
 | L18 | Agon is closed where the reader is (Russia), or their plan ended, and the e-mails cannot be stopped. | The alerts are listed and deleted in « Mon compte », Assistants IA, where the e-mails lead, whatever the country and the plan. |
+| L19 | The e-mail says little of the player: a name and two figures (the owner's word for it, « trop basique »). | It opens on whoever of the first alert gained the most: his face in dots behind his ten last matches, his club's colour on those that count, his two halves, what changed the most in his play. The others come under him. |
+| L20 | The site cannot draw the picture, is slow, or a read fails. | The e-mail leaves without it and says nothing of columns that are not there. Reads and picture have 8 s together. The hour's line counts those (`plain`). |
+| L21 | An e-mail left, the base did not hear it, and its picture changed since: Resend refuses the second text under the same key. | That refusal means that the first one left: it counts as sent, and is not asked again. |
+| L22 | Somebody writes an address of the picture of their own, to have us say something of a player or to make the site work. | The address holds file names and ten numbers: no name, no text. One spelling a picture, any other refused before anything is read, so the CDN keeps one copy. |
+| L23 | A dark-skinned player turned white or could not be read, in one ink or on a night background; a yellow club's figure cannot be read on the paper. | Each dot keeps the photo's own colour, on paper, in dark mode too. The club's colour has a contrast of 3 at least; a yellow gives way to the crest's next colour, or to the ink. |
+| L24 | A title or a name with a tag in it, a very long name, a player without a photo. | Text, always. A long name is drawn smaller. Without a photo, the columns alone; without ten matches, the photo alone; without both, no picture. |
 
 **What it does not do.** It knows no transfer, injury, club or coming match. A condition is looked at every hour, so a
 player who meets it and loses it within the hour is not seen. The link « Gérer mes alertes » (`ALERTS_PAGE`,
 `src/alert-mails.mjs`) opens the private beta until Agon is public (`backend/assistant/DEPLOYMENT.md`).
+The picture is read from the public site (`/api/alert-image`), never from the beta, which asks an e-mail program to sign in.

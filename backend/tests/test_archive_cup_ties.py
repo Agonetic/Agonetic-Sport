@@ -53,7 +53,29 @@ class ArchiveCupTies(unittest.TestCase):
                 label = {978: "Oxford United FC", 5195: "Swansea City AFC", 8530: "Dagenham & Redbridge FC"}.get(tid, name)
                 self.x("INSERT INTO core.teams(id,name) VALUES (%s,%s)", (tid, label))
                 self.alias(tid, archives.normalize(name))
-            self.alias(5195, "swansea city afc", active=False)
+            # The inactive Oxford Utd key is not selected by the normal archive
+            # loader. This correction still needs it on its reviewed owner.
+            for tid, provider, key, current in (
+                (978, "pitchapi", "t_2Z7uep", True),
+                (978, "openfootball", "name:Oxford United", True),
+                (978, "open_matchday", "name:Oxford United", True),
+                (978, "open_matchday", "name:Oxford Utd", False),
+                (978, "vega", "archive:angleterre:oxford united fc", False),
+                (978, "transfermarkt", "988", True),
+                (978, "opta", "ahm0t06rup1bkd9z0mxl2lmph", True),
+                (978, "fbref", "604617a2", True),
+                (5195, "pitchapi", "t_2SNuEh", True),
+                (5195, "openfootball", "name:Swansea City", True),
+                (5195, "open_matchday", "name:Swansea City", True),
+                (5195, "vega", "archive:angleterre:swansea city afc", False),
+                (5195, "vega", "archive:europe:swansea city", False),
+                (5195, "transfermarkt", "2288", True),
+                (5195, "opta", "410jti6axb01yhvbc0axsp8li", True),
+                (5195, "fbref", "fb10988f", True),
+                (8530, "opta", "ce3g99hhljq78zcbpb0vatiyk", True),
+                (8530, "fbref", "4db00b00", True),
+            ):
+                self.link(tid, provider, key, current)
             for mid, (sid, eid, index, day, h, a, fh, fa, round_name) in SHEETS.items():
                 rid = self.x("""INSERT INTO core.rounds(competition_season_id,name) VALUES (%s,%s)
                               ON CONFLICT (competition_season_id,name) DO UPDATE SET name=EXCLUDED.name RETURNING id""",
@@ -72,11 +94,16 @@ class ArchiveCupTies(unittest.TestCase):
                            (sid, mid, seq, tid, who, minute, str(minute), x, y))
 
     def alias(self, tid, label, active=True):
-        key = "archive:angleterre:" + label
+        self.link(tid, "vega", "archive:angleterre:" + label, active)
+
+    def link(self, tid, provider, key, active):
         self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
-                  VALUES('team','vega',%s,%s,%s)""", (key, tid, active))
-        self.x("""INSERT INTO ops.identity_baseline_keys VALUES('team','vega',%s,%s,%s,false,false)""",
-               (key, tid, active))
+                  VALUES('team',%s,%s,%s,%s)""", (provider, key, tid, active))
+        self.x("""INSERT INTO ops.identity_baseline_keys VALUES('team',%s,%s,%s,%s,false,false)""",
+               (provider, key, tid, active))
+        if provider == "transfermarkt":
+            self.x("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule)
+                      VALUES ('team',%s,%s,%s,'reviewed')""", (provider, key, tid))
 
     def command(self, *args, status="ok"):
         options = "-c%20role%3Dvega_collect"
@@ -285,3 +312,35 @@ class ArchiveCupTies(unittest.TestCase):
         self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason)
                   VALUES ('team','vega','archive:angleterre:oxford united','Oxford United',ARRAY[978],'pending')""")
         self.assertEqual(self.command("--dry-run")["matches"],0)
+
+    def test_inactive_external_alias_and_secondary_provenance_must_still_agree(self):
+        token = self.command("--dry-run")["plan_sha256"]
+        self.x("""UPDATE core.provider_ids SET entity_id=5939 WHERE entity_type='team'
+                  AND provider='open_matchday' AND provider_key='name:Oxford Utd' AND NOT is_current""")
+        before = self.snapshot()
+        self._apply(token, status="plan_changed")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+
+    def test_absence_of_a_secondary_verified_owner_does_not_count_as_agreement(self):
+        self.x("DELETE FROM ops.provider_links WHERE provider='transfermarkt' AND entity_id=5195")
+        self.assertEqual(self.command("--dry-run")["matches"], 4)
+
+    def test_witness_changed_late_rolls_back_even_an_otherwise_complete_postimage(self):
+        token = self.command("--dry-run")["plan_sha256"]
+        before = self.snapshot()
+        self.x("""CREATE FUNCTION pg_temp.drift_witness() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                  UPDATE core.matches SET away_score=1 WHERE id=519355;
+                  RETURN NEW;
+                END $$""")
+        self.x("""CREATE TRIGGER drift_witness AFTER UPDATE ON core.matches FOR EACH ROW
+                  WHEN (NEW.id=631601) EXECUTE FUNCTION pg_temp.drift_witness()""")
+        self._apply(token, status="plan_changed")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_duplicate_oxford_fixture_held_in_either_orientation(self):
+        self.x("""INSERT INTO core.matches(id,season_id,competition_season_id,match_date,home_team_id,away_team_id,
+                  home_score,away_score,status,source,archive_key)
+                  VALUES(672970,1992,2877,'1993-01-12',5195,978,2,2,'finished','engsoccerdata','another')""")
+        self.assertEqual(self.command("--dry-run")["matches"], 4)

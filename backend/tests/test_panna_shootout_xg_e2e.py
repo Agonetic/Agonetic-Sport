@@ -112,6 +112,21 @@ class RestoreScores(OptaFilesCase):
                 finally:
                     self.db.execute(f"GRANT {grant} TO vega_calc")
 
+    def test_a_reused_key_or_a_changed_kick_invalidates_an_equally_sized_preview(self):
+        fixtures, _ = self.seed()
+        mid = fixtures[0]
+        x = self.db.execute
+        for key in ("1","101"):
+            with self.subTest(key=key):
+                preview = self.command("--dry-run")
+                self.assertEqual(preview["shots"], 2)
+                self.assertEqual(x("""UPDATE core.shots SET provider_shot_key=provider_shot_key||'99'
+                                      WHERE season_id=2026 AND match_id=%s AND provider_shot_key=%s""",
+                                   (mid,key)).rowcount,1)
+                before = self.data()
+                self.command("--at-most","2","--plan-sha256", preview["plan"], status="changed")
+                self.assertEqual(self.data(),before)
+
     def test_candidate_probe_stays_on_requested_keys_without_spill(self):
         fixtures, _ = self.seed()
         from vega.panna import shootout_xg

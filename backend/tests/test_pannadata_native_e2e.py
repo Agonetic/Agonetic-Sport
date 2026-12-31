@@ -1689,7 +1689,13 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                     self.assertEqual(real_rep["merged"], 2, real_rep)
                     self.assertEqual(real_rep["phantom_pms_deleted"], 1)
                     self.assertGreaterEqual(real_rep["agg_rows_deleted"], 1)
-                    # Stale agg grade & arrival watermark cleaned
+                    # The redirect keeps the published first grade and invalidates the arrival watermark.
+                    self.assertEqual(
+                        calc_db.execute(
+                            "SELECT first_z FROM agg.player_match_grades WHERE season_id=2025 AND match_id=%s AND player_id=%s",
+                            (m_lg1, p_vit),
+                        ).fetchone(), (3.56,),
+                    )
                     self.assertIsNone(
                         calc_db.execute(
                             "SELECT 1 FROM agg.player_match_grades WHERE season_id=2025 AND match_id=%s AND player_id=%s",

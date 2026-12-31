@@ -166,7 +166,9 @@ class Players(clubs.Base):
             self.x("""INSERT INTO core.player_honour_titles(player_id,seq,category,name,team,seasons)
                       VALUES (%s,0,'team',%s,'North',ARRAY['2024'])""", player, title)
         self.assertEqual(self.repair(only={gone: stays})["merged"], 0)
-        self.assertEqual(self.x("SELECT player_id,revision,honours->0->>'name' FROM api.player_honours ORDER BY revision").fetchall(),
+        self.assertEqual(self.x("""SELECT t.player_id,p.honours_revision,t.name FROM core.players p
+                                   JOIN core.player_honour_titles t ON t.player_id=p.id
+                                   ORDER BY p.honours_revision""").fetchall(),
                          [(gone, 33, "Cup"), (stays, 44, "League")])
 
     def test_late_provider_key_and_actions_survive_a_refused_bulk_merge(self):

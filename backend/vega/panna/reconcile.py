@@ -6745,11 +6745,12 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                 | {(int(s), int(m)) for s, m in stale_arrival_mids}
             )
             if recent_mids:
-                agg_target.execute(
+                arrivals = agg_target.execute(
                     """DELETE FROM agg.match_grade_arrivals
                        WHERE (season_id, match_id) IN (SELECT * FROM unnest(%s::smallint[], %s::integer[]))""",
                     ([x[0] for x in recent_mids], [x[1] for x in recent_mids]),
                 )
+                deleted += arrivals.rowcount
             return deleted
 
         # Only the collector can lock core identities. Keep the redirects

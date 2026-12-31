@@ -291,6 +291,20 @@ test("HR-C6 the kept home unreadable: the live one, and never an error of its ow
   assert.deepEqual(said, ["kept home unreadable SyntaxError"]);
 });
 
+test("HR-C6 a parseable but incomplete home cannot displace the live one", { skip }, async () => {
+  await clear();
+  const ask = counted(), [filters] = await scopesNow();
+  const path = pathOf(filters), live = await ask(path), answer = await ops(ask, 0);
+  const { meta, data } = JSON.parse(answer.body);
+  for (const body of [{}, { meta, data: {} }, { meta: {}, data }, { meta, data: { ...data, results: null } }]) {
+    await clear();
+    keep({ ...answer, body: JSON.stringify(body) });
+    const [home] = await muted(() => ask(path));
+    assert.deepEqual([home.status, home.live, home.source], [200, true, null]);
+    assert.equal(home.text, live.text);
+  }
+});
+
 test("HR-C7 the owner's setting: an older home within the grace, under its own version; none by default", { skip }, async () => {
   await clear();
   let now = context.now;
@@ -468,6 +482,24 @@ test("ES-C3 the summary kept unreadable, or replaced between the two statements:
   });
   const crossed = await handle(new Request("https://api.test" + path));
   assert.deepEqual([crossed.headers.get("x-vega-home"), crossed.headers.get("etag"), await crossed.text()], [null, live.etag, live.text]);
+});
+
+test("ES-C3 a parseable summary still needs the requested season, matching publication and complete collections", { skip }, async () => {
+  await clear();
+  const ask = counted(), { path, rank } = await summaryNow();
+  const live = await ask(path), answer = await ops(ask, rank);
+  const { meta, data } = JSON.parse(answer.body);
+  for (const broken of [
+    { season: "2000/2001" }, { generation: String(Number(meta.generation) + 1) },
+    { clubs: null }, { women: {} }, { levels: [] }, { uefa: null }, { leagues: false },
+    { clubs: [{ ...data.clubs[0], european: {} }] },
+  ]) {
+    await clear();
+    keep({ ...answer, body: JSON.stringify({ meta, data: { ...data, ...broken } }) });
+    const [summary] = await muted(() => ask(path));
+    assert.deepEqual([summary.status, composed(summary), summary.source], [200, true, null]);
+    assert.equal(summary.text, live.text);
+  }
 });
 
 test("ES-C4 a summary past the largest row is refused, not kept, and served live as before", { skip }, async () => {

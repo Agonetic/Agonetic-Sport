@@ -3363,6 +3363,24 @@ class PannaDataNativeE2ETest(unittest.TestCase):
         pairs = [[p_sou_p, p_sou_po], [p_gud_p, p_gud_po], [p_lam_c, p_lam_d]]
         return pairs, t_jab, p_players, p_lineups, p_nat, m_ret
 
+    def test_a_vetoed_player_repair_reports_how_to_approve_the_key(self):
+        from vega.panna.identity_guard import baseline_report
+        from vega.panna.ownership import repair_player_ownership
+
+        with tempfile.TemporaryDirectory() as td:
+            pairs, _, players, lineups, _, _ = self._seed_dual_pitch_players(td)
+            self.assertTrue(baseline_report(self.db, create=True)["ok"])
+            calc = psycopg.connect(DSN, autocommit=True)
+            self.addCleanup(calc.close)
+            calc.execute("SET ROLE vega_calc")
+            self.db.execute("SET ROLE vega_collect")
+            self.addCleanup(self.db.execute, "RESET ROLE")
+            result = repair_player_ownership(self.db, opta_players_path=players, opta_lineups_path=lineups, calc_conn=calc)
+            self.assertEqual(result["status"], "identity_approval_required")
+            self.assertIn("supported identity command", result["action"])
+            self.assertEqual(self.db.execute("""SELECT entity_id FROM core.provider_ids WHERE entity_type='player'
+                                               AND provider='opta' AND provider_key='op_52_jvictor'""").fetchone(), (pairs[2][1],))
+
     def test_player_split_requires_consistent_minutes_and_team(self):
         cases = ("single split", "joint split", "away", "zero first", "positive first", "played", "unused")
         for case in cases:

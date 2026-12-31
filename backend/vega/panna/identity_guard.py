@@ -5,6 +5,12 @@ from uuid import uuid4
 import psycopg
 
 
+def identity_approval(exc):
+    if isinstance(exc, psycopg.errors.CheckViolation) and exc.diag.constraint_name == "legacy_identity_preservation":
+        return {"status": "identity_approval_required", "action": "Review the key with a supported identity command."}
+    return None
+
+
 def guarded_repair(repair):
     """Check touched keys at each commit, including in split-role repairs.
     Do not give a bulk correction the authority of an operator decision.
@@ -26,9 +32,10 @@ def guarded_repair(repair):
         try:
             return repair(conn, *args, **kwargs)
         except psycopg.errors.CheckViolation as exc:
-            if exc.diag.constraint_name != "legacy_identity_preservation":
+            approval = identity_approval(exc)
+            if approval is None:
                 raise
-            return {"status": "identity_approval_required", "action": "Review the key with a supported identity command."}
+            return approval
         finally:
             if not conn.closed:
                 conn.execute("SELECT set_config('vega.guard_legacy_repairs',%s,false)", (previous or "",))

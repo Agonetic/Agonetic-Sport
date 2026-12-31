@@ -241,7 +241,8 @@ export async function readCompact(
       !params.generation ||
       params.versioned ||
       params.v ||
-      // A publication asked for by the link (?v=) is shown or refused, never another.
+      // A link's actor read (versioned: 0) stays pinned after leaving the link.
+      params.versioned === 0 ||
       isExplicitPublication(params.generation) ||
       signal?.aborted
     )
@@ -448,7 +449,9 @@ export async function readCompactPages(
   const held = params.versioned ? undefined : params.generation,
     // A publication asked for by the link (?v=): its pages are read again only when the
     // selection's own version changed, and still at that publication.
-    explicit = !params.versioned && isExplicitPublication(params.generation);
+    explicit =
+      params.versioned === 0 ||
+      (!params.versioned && isExplicitPublication(params.generation));
   try {
     return await readAll();
   } catch (error) {

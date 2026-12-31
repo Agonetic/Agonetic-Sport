@@ -423,3 +423,86 @@ test("F11 a read pinned to the publication a ?v= link asked for is never read ag
   assert.deepEqual(calls, ["41", null]);
   assert.equal(body.meta.servedGeneration, "42");
 });
+
+test("a link to a club or player never takes a newer answer from the versioned actor endpoint", async (t) => {
+  const { actorReadParams } = await import("../dashboard/frontend/src/services/actor-reads.js");
+  const season = "2028/2029";
+  const manifest = {
+    publicationVersion: "41",
+    capabilities: { versionedReads: { club: true, player: true } },
+  };
+  t.after(holdExplicitPublication("41"));
+  for (const [kind, id] of [["club", "t_aaaaaa"], ["player", "p_bbbbbb"]]) {
+    const calls = [];
+    const read = actorReadParams(manifest, kind, { season, id });
+    const answer = readCompactPages(kind, read, {
+      fetcher: async (url) => {
+        calls.push(params(url).get("generation"));
+        if (calls.at(-1) === "41") return changed();
+        return Response.json({
+          data: { matches: [{ id: "new" }] },
+          meta: { generation: "42", version: "abc123abc123abcd" },
+          pagination: { page: 1, pages: 1, total: 1, limit: 100, generation: "42" },
+        });
+      },
+    });
+    await assert.rejects(answer, { status: 409 });
+    assert.deepEqual(calls, ["41"]);
+  }
+});
+
+test("even without versioned reads an actor recovered at a newer publication cannot seed a pin", async (t) => {
+  const { actorReadParams, actorReadKey } = await import("../dashboard/frontend/src/services/actor-reads.js");
+  const input = { id: "p_aaaaaa", season: "2027/2028" };
+  const manifest = { publicationVersion: "41" };
+  const key = () => actorReadKey("player", actorReadParams(manifest, "player", input));
+  const ordinary = key();
+  t.after(holdExplicitPublication("41"));
+  assert.notEqual(key(), ordinary);
+});
+
+for (const [label, read, delay] of [
+  ["a direct read refused after leaving", readCompact, false],
+  ["a paged read refused after leaving", readCompactPages, false],
+  ["a dependent read started after leaving", readCompactPages, true],
+]) {
+  test("reopening a pin after " + label + " never finds a newer actor in the cache", async (t) => {
+    const { actorReadParams, actorReadKey } = await import("../dashboard/frontend/src/services/actor-reads.js");
+    const { createResourceCache } = await import("../dashboard/frontend/src/services/resource-cache.js");
+    const cache = createResourceCache();
+    const release = holdExplicitPublication("41");
+    t.after(release);
+    const input = actorReadParams({ publicationVersion: "41" }, "club", {
+      id: "t_aaaaaa", season: "2027/2028",
+    });
+    const key = actorReadKey("club", input);
+    const started = Promise.withResolvers(), answer = Promise.withResolvers();
+    const calls = [];
+    const load = () => cache.load(key, () => read("club", input, {
+      fetcher: async (url) => {
+        const query = params(url);
+        calls.push(query.get("generation"));
+        assert.ok(!query.has("versioned"));
+        started.resolve();
+        if (query.get("generation") === "41") {
+          await answer.promise;
+          return changed();
+        }
+        return Response.json({
+          data: { matches: [{ id: "new" }] },
+          meta: { generation: "42" },
+          pagination: { page: 1, pages: 1, total: 1, limit: 100, generation: "42" },
+        });
+      },
+    }));
+    const pending = load();
+    if (!delay) await started.promise;
+    release();
+    answer.resolve();
+    await assert.rejects(pending, { status: 409 });
+    t.after(holdExplicitPublication("41"));
+    await assert.rejects(load(), { status: 409 });
+    assert.deepEqual(calls, ["41", "41"]);
+    assert.equal(cache.peek(key).value, undefined);
+  });
+}

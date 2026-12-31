@@ -88,6 +88,40 @@ class Proof(Base):
         self.plays(self.told, self.player("Ibrahim Daf", "pitchapi"), 7)
         self.assertLeft(unsure=1)
 
+    def test_pd2_the_abbreviation_can_be_on_either_record(self):
+        self.x("UPDATE core.players SET name = CASE WHEN id = %s THEN 'Ilan Daf' ELSE 'I. Daf' END WHERE id IN (%s, %s)",
+               self.gone, self.gone, self.stays)
+        self.plays(self.told, self.player("Ibrahim Daf", "pitchapi"), 7)
+        self.assertLeft(unsure=1)
+
+    def test_pd1_lost_shirt_proof_between_selection_and_repair(self):
+        from vega.panna.reconcile import repair_duplicate_players
+
+        def changed(conn, **options):
+            self.x("UPDATE core.lineup_players SET shirt_number = 7 WHERE player_id = %s", self.gone)
+            return repair_duplicate_players(conn, **options)
+
+        with patch("vega.panna.player_doubles.repair_duplicate_players", side_effect=changed):
+            done = self.settle()
+        self.assertEqual((done["found"], done["joined"], done["held"], self.merged()), (1, 0, [[self.gone, self.stays]], {}))
+
+    def test_pd4_minutes_from_opta_alone_are_evidence(self):
+        self.x("DELETE FROM core.player_match_stats WHERE player_id = %s", self.gone)
+        self.x("""INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, minutes_played)
+                  VALUES (2026, %s, %s, %s, 90)""", self.tie, self.home, self.gone)
+        other = self.match(self.league_, self.away, self.home, TODAY - timedelta(days=5), (0, 0), "pitchapi")
+        self.plays(other, self.stays, 20)
+        self.assertLeft(unsure=1)
+
+    def test_pd5_same_number_on_opposing_sides(self):
+        self.plays(self.tie, self.stays, 20, club=self.away)
+        self.assertLeft(unsure=1)
+
+    def test_pd5_opponents_even_if_only_stats_remain(self):
+        self.x("""INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played)
+                  VALUES (2026, %s, %s, %s, 90)""", self.tie, self.away, self.stays)
+        self.assertLeft(unsure=1)
+
     def test_pd3_two_birth_dates(self):
         self.x("UPDATE core.players SET birth_date = CASE id WHEN %s THEN date '1999-05-01' ELSE date '2004-05-01' END WHERE id IN (%s, %s)", self.gone, self.gone, self.stays)
         self.assertLeft()

@@ -622,7 +622,7 @@ def queue_played_editions(conn, season):
     ).rowcount
 
 
-def _refresh_competition_season_locked(conn, cs, sid, *, players=None, teams=None, defer_rollups=False):
+def _refresh_competition_season_locked(conn, cs, sid, *, players, teams, table_teams, defer_rollups):
     # Guard against runaway full-table regressions saturating RDS I/O for 10+ minutes.
     if getattr(getattr(conn, "info", None), "transaction_status", None) == pq.TransactionStatus.INTRANS:
         conn.execute("SET LOCAL statement_timeout = '120s'")
@@ -675,9 +675,10 @@ def _refresh_competition_season_locked(conn, cs, sid, *, players=None, teams=Non
         conn.execute(TEAM_STALE_SQL, team_args)
     if full:
         make_table(conn, cs)
-    elif teams:
-        # A final whistle queues its two clubs, not its edition (store.save_matches): the table follows here.
-        table_args = team_args | {"playoffs": playoffs_in(conn, cs)}
+    elif table_teams:
+        # Store queues both clubs at the final whistle. A player correction
+        # alone can affect club statistics without changing a result.
+        table_args = {"cs": cs, "teams": sorted(table_teams), "playoffs": playoffs_in(conn, cs)}
         behind, unexplained = conn.execute(TABLE_BEHIND_SQL, table_args).fetchone()
         if behind:
             conn.execute(STANDINGS_SQL, table_args)
@@ -692,17 +693,18 @@ def _refresh_competition_season_locked(conn, cs, sid, *, players=None, teams=Non
         conn.execute("SELECT agg.refresh_player_list(%s)", (cs,))
 
 
-def refresh_competition_season(conn, cs, *, players=None, teams=None, _locked=False, defer_rollups=False):
+def refresh_competition_season(conn, cs, *, players=None, teams=None, table_teams=None, _locked=False, defer_rollups=False):
     """Recompute one competition-season; players/teams None means every one of them."""
     sid = conn.execute(
         "SELECT season_id FROM core.competition_seasons WHERE id=%s", (cs,)
     ).fetchone()[0]
-    if _locked:
-        _refresh_competition_season_locked(conn, cs, sid, players=players, teams=teams, defer_rollups=defer_rollups)
-        return
-    with conn.transaction():
-        conn.execute("SELECT pg_advisory_xact_lock(92002, %s)", (cs,))
-        _refresh_competition_season_locked(conn, cs, sid, players=players, teams=teams, defer_rollups=defer_rollups)
+    with contextlib.nullcontext() if _locked else conn.transaction():
+        if not _locked:
+            conn.execute("SELECT pg_advisory_xact_lock(92002, %s)", (cs,))
+        _refresh_competition_season_locked(
+            conn, cs, sid, players=players, teams=teams,
+            table_teams=teams if table_teams is None else table_teams, defer_rollups=defer_rollups,
+        )
 
 
 @contextlib.contextmanager
@@ -835,6 +837,7 @@ def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
                     cs,
                     players=work["players"],
                     teams=work["teams"] | {t for _, t in work["players"]},
+                    table_teams=work["teams"],
                     _locked=True,
                     defer_rollups=defer,
                 )

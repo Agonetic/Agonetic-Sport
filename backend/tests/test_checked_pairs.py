@@ -113,6 +113,41 @@ class Players(clubs.Base):
         self.assertEqual(self.sums(kept), {(edition, 90) for edition in (*self.leagues.values(), *self.cups.values())})
         self.assertEqual(self.one("SELECT played FROM agg.standings WHERE team_id = %s", gone), 9)
 
+    def test_player_repairs_keep_partial_tables_even_after_a_recent_finish(self):
+        for edition in self.cups.values():
+            self.dirty(edition)
+        self.calculate()
+        one, kept = self.left["I. Daf"], self.kept["Ilan Daf"]
+        unseen = self.club("Unreported club")
+        self.x("UPDATE core.matches SET first_finished_at=now() WHERE competition_season_id=%s", self.cups[2021])
+        for edition in self.cups.values():
+            self.x("""INSERT INTO agg.standings(competition_season_id,team_id,position,played,won,drawn,lost,goals_for,goals_against,points)
+                      VALUES (%s,%s,3,7,2,1,4,4,8,7)""", edition, unseen)
+        before = self.x("SELECT xmin::text,* FROM agg.standings ORDER BY id").fetchall()
+        self.assertEqual(self.repair(only={one: kept})["merged"], 1)
+        self.calculate()
+        self.calculate()  # A club pass used to request the whole edition on the next pass.
+        self.assertEqual(self.sums(one), set())
+        self.assertEqual(self.sums(kept), {(edition, 90) for edition in self.cups.values()})
+        self.assertEqual(self.x("SELECT xmin::text,* FROM agg.standings ORDER BY id").fetchall(), before)
+        self.assertTrue(self.one("""SELECT version FROM ops.resource_versions WHERE resource_kind='competition_season'
+                                    AND resource_id=%s""", self.cups[2025]))
+
+    def test_player_and_club_requests_together_still_update_the_table(self):
+        from vega import calculator
+
+        edition = self.cups[2025]
+        self.dirty(edition)
+        self.calculate()
+        self.x("""UPDATE core.matches SET first_finished_at=now(),home_score=0,away_score=1
+                  WHERE competition_season_id=%s""", edition)
+        self.x("""INSERT INTO ops.dirty_scopes(scope_kind, competition_season_id, player_id, team_id)
+                  VALUES ('player_season',%s,%s,%s), ('team_season',%s,NULL,%s), ('team_season',%s,NULL,%s)""",
+               edition, self.left["I. Daf"], self.home, edition, self.home, edition, self.away)
+        with self.roles() as calc:
+            self.assertEqual(calculator.process_dirty(calc), 3)
+        self.assertEqual(self.table(edition), {self.home: (1, 0), self.away: (1, 3)})
+
     def test_twice_writes_nothing_more(self):
         pair = {self.left["I. Daf"]: self.kept["Ilan Daf"]}
         self.repair(only=pair)

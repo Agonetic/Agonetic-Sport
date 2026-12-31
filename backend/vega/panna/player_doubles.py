@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 import json
 
 from . import fixture_doubles
-from .reconcile import _find_opta_colisted_pairs, _find_shirt_conflict_pairs, _player_names_compatible, pending_player_cleanup, repair_duplicate_players
+from .reconcile import _find_player_appearance_conflicts, _find_opta_colisted_pairs, _find_shirt_conflict_pairs, _player_names_compatible, pending_player_cleanup, repair_duplicate_players
 
 PLAYED = 60  # days: a season with a match since then is read (PD-9)
 AT_MOST = 120  # players joined in one run (PD-8): 51 new ones in December 2026
@@ -30,16 +30,6 @@ def _agree(one, other):
     """PD-1, PD-3: the names agree, and the birth dates do not say otherwise."""
     (name, born), (known, day) = one, other
     return _player_names_compatible(name or "", known or "", same_shirt=True, allow_skeleton=True) and not (born and day and abs((born - day).days) > 1)
-
-
-def _apart(conn, pairs):
-    """PD-4: the pairs whose two records played two matches on one day."""
-    played = defaultdict(lambda: defaultdict(set))
-    for player, day, match in conn.execute(
-            """SELECT s.player_id, m.match_date, m.id FROM core.player_match_stats s JOIN core.matches m ON m.id = s.match_id AND m.season_id = s.season_id
-               WHERE s.player_id = ANY(%s) AND s.minutes_played > 0 AND m.match_date IS NOT NULL""", (sorted({p for pair in pairs for p in pair}),)).fetchall():
-        played[player][day].add(match)
-    return {(a, b) for a, b in pairs if any(played[a][day] != played[b][day] for day in played[a].keys() & played[b].keys())}
 
 
 def find_player_doubles(conn):
@@ -65,8 +55,8 @@ def find_player_doubles(conn):
     pairs = set(where)
     # PD-2: a second player of the club could be the one. PD-5: Opta names both in one match, or one match gives them two numbers.
     doubt = {(gone, stays) for gone, stays in pairs for place in where[gone, stays] for other, known in squads[place].items()
-             if other not in (gone, stays) and _agree(people[gone], known)}
-    doubt |= _find_opta_colisted_pairs(conn, pairs) | _find_shirt_conflict_pairs(conn, pairs) | _apart(conn, pairs)
+             if other not in (gone, stays) and (_agree(people[gone], known) or _agree(people[stays], known))}
+    doubt |= _find_opta_colisted_pairs(conn, pairs) | _find_shirt_conflict_pairs(conn, pairs) | _find_player_appearance_conflicts(conn, pairs)
     times = Counter(player for pair in pairs for player in pair)
     doubt |= {pair for pair in pairs if any(times[player] > 1 for player in pair)}
     return dict(sorted(pairs - doubt)), sorted(doubt)
@@ -84,7 +74,7 @@ def settle_player_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None):
     pending = pending_player_cleanup(conn)
     if not pairs and not pending:
         return {"status": "ok", **said}
-    done = repair_duplicate_players(conn, calc_conn=calc_conn, dry_run=dry_run, only={**pending, **pairs})
+    done = repair_duplicate_players(conn, calc_conn=calc_conn, dry_run=dry_run, only={**pending, **pairs}, nightly=True)
     if pending and not dry_run and pending_player_cleanup(conn):
         raise RuntimeError("unfinished player statistics cleanup")
     return {**said, "status": done.get("status", "ok"), "joined": done.get("merged", 0),

@@ -84,7 +84,7 @@ async function formOf(rule, { read, catalogue, today, ...context }) {
   const lists = await each(rule.leagues, async ({ id }) => {
     const season = seasonOfLeague(all, id, today);
     const { data } = await read("/api/player-form", { season, leagues: id, limit: FORM_ROWS, list: isRise ? "grades" : "minutes" });
-    const line = (row, before, last) => ({ mark: markOf(row.id, season), id: row.id, name: row.name, team: row.team?.name, position: row.position, before, last });
+    const line = (row, before, last) => ({ mark: markOf(row.id, season), id: row.id, name: row.name, team: row.team?.name, position: row.position, before, last, photo: row.image_url, club: row.team?.id, league: id, lastTen: isRise ? row.grades : row.minutes });
     return isRise
       ? // Back from an injury, he finds his level again: no surprise.
         (data.up ?? []).filter((row) => row.grade_last >= RISE.last && row.delta >= RISE.gain && !row.injury_return).map((row) => line(row, row.grade_before, row.grade_last))
@@ -131,6 +131,7 @@ async function matchesOf({ player, on }, { read, catalogue, today }) {
   const since = new Date(Date.parse(today) - NEWS_DAYS * DAY_MS).toISOString().slice(0, 10);
   const finds = reads.flatMap((data) => {
     const matches = new Map((data?.matches ?? []).map((match) => [match.id, match]));
+    const graded = (data?.appearances ?? []).filter((row) => Number.isFinite(row.grade)).sort((a, b) => (a.date < b.date ? -1 : 1));
     return (data?.appearances ?? []).flatMap((row) => {
       const match = matches.get(row.matchId);
       if (match?.status !== "finished" || !(row.minutes > 0) || !(row.date >= since)) return [];
@@ -140,7 +141,9 @@ async function matchesOf({ player, on }, { read, catalogue, today }) {
       if (on === "match" && row.minutes >= 20 && !Number.isFinite(row.grade) && row.date >= today) return [];
       return [{
         mark: markOf(player.id, row.matchId),
-        detail: known({ id: player.id, name: player.name, match: row.matchId, date: row.date, score: `${match.home.name} ${match.home.score}-${match.away.score} ${match.away.name}`, minutes: row.minutes, goals: row.goals, assists: row.assists, grade: Number.isFinite(row.grade) ? tenth(row.grade) : null }),
+        detail: known({ id: player.id, name: player.name, match: row.matchId, date: row.date, score: `${match.home.name} ${match.home.score}-${match.away.score} ${match.away.name}`, minutes: row.minutes, goals: row.goals, assists: row.assists, grade: Number.isFinite(row.grade) ? tenth(row.grade) : null,
+          // For the e-mail (alert-story.mjs): the ten grades up to this match's.
+          photo: row.imageUrl, crest: [match.home, match.away].find(({ id }) => id === row.teamId)?.imageUrl, lastTen: graded.includes(row) ? graded.slice(0, graded.indexOf(row) + 1).slice(-10).map((one) => tenth(one.grade)) : null }),
       }];
     });
   });

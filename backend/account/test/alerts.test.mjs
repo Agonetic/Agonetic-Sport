@@ -189,7 +189,7 @@ test("L7: exported with the account and erased with it; a command with a wrong v
 const KEYRING = createKeyring({ current: "p1", keys: { p1: Buffer.alloc(32, 9) } });
 const SEAL = createAddressSeal(KEYRING);
 function outside({ up = [], isDown = false } = {}) {
-  const at = { up, isDown, reads: [], mails: [], refuses: false, logs: [], ms: Date.parse("2026-12-31T12:00:00Z") };
+  const at = { up, isDown, reads: [], mails: [], refuses: false, logs: [], drawn: [], draw: async () => new Response("png", { headers: { "content-type": "image/png", "x-club-colour": "#093877" } }), ms: Date.parse("2026-12-31T12:00:00Z") };
   const answers = (path) => {
     if (path === "/api/dashboard/manifest") return { defaultSeason: "2026/2027", seasons: [{ id: "2026/2027", chunks: [{ leagueId: "l_0275VP", meta: { startDate: "2026-08-08" } }] }], competitions: [] };
     if (path === "/api/player-form") return { data: { up: at.up } };
@@ -201,7 +201,9 @@ function outside({ up = [], isDown = false } = {}) {
       at.reads.push(url.pathname);
       return at.isDown ? new Response("{}", { status: 503 }) : Response.json(answers(url.pathname));
     },
-    mailer: { contact: "hello@agonetic.com", deliver: async (to, mail, key) => (at.mails.push({ to, subject: mail.subject, key }), { ok: !at.refuses }) },
+    draw: async (url, options) => (at.drawn.push(url), at.draw(url, options)),
+    times: { check: 30_000, mail: 36_000, story: 200 },
+    mailer: { contact: "hello@agonetic.com", deliver: async (to, mail, key) => (at.mails.push({ to, subject: mail.subject, html: mail.html, key }), { ok: !at.refuses, ...(at.refuses && { status: 409, name: at.refuses }) }) },
   });
   return at;
 }
@@ -215,11 +217,11 @@ test("L13: an hour finds, writes once and sends once; one e-mail holds all of an
   await make(one, { sealed: sealed(one), title: "Autre", rule: { ...RISE, ageMax: 21 }, known: [find(1)] });
   await make(two, { sealed: sealed(two), known: [find(1)] });
   const at = outside({ up: [riser(1)] });
-  assert.deepEqual(await at.run(), { due: 3, checked: 3, failed: 0, found: 0, mailed: 0, unsent: 0, unreadable: 0, held: 0 });
+  assert.deepEqual(await at.run(), { due: 3, checked: 3, failed: 0, found: 0, mailed: 0, plain: 0, unsent: 0, unreadable: 0, held: 0 });
   // Everybody's alerts on a competition cost one read of it.
   assert.equal(at.reads.filter((path) => path === "/api/player-form").length, 1);
   at.up = [riser(1), riser(2)];
-  assert.deepEqual(await at.run(), { due: 3, checked: 3, failed: 0, found: 3, mailed: 2, unsent: 0, unreadable: 0, held: 0 });
+  assert.deepEqual(await at.run(), { due: 3, checked: 3, failed: 0, found: 3, mailed: 2, plain: 2, unsent: 0, unreadable: 0, held: 0 });
   assert.deepEqual(at.mails.map(({ to, subject }) => [to, subject]).sort(), [["r1@example.com", "Alerte Agon : Joueur 2"], ["r2@example.com", "Alerte Agon : Joueur 2"]]);
   assert.equal((await at.run()).mailed, 0);
   assert.equal(at.mails.length, 2);
@@ -240,12 +242,45 @@ test("L14: the sender refuses: owed still, and the same e-mail an hour later; an
   assert.equal(at.mails[0].key, at.mails[1].key);
 });
 
+test("L20: the picture is asked before the e-mail leaves; not drawn, late or not a picture, the e-mail leaves without", { skip }, async () => {
+  const photo = `${"a".repeat(64)}.webp`, shown = { ...riser(1), image_url: `https://cdn.example/${photo}` };
+  const answers = {
+    "drawn": [undefined, 0],
+    "refused": [async () => new Response(null, { status: 502 }), 1],
+    "another page": [async () => new Response("<html>", { headers: { "content-type": "text/html" } }), 1],
+    "no answer": [async () => Promise.reject(new TypeError("fetch failed")), 1],
+    "late": [() => new Promise((resolve) => setTimeout(resolve, 600, new Response("png"))), 1],
+  };
+  for (const [i, [name, [draw, plain]]] of Object.entries(answers).entries()) {
+    await forget();
+    const id = await person(`q${i}`);
+    await make(id, { sealed: SEAL.seal(id, `${id}@example.com`) });
+    const at = outside({ up: [shown] });
+    if (draw) at.draw = draw;
+    const told = await at.run();
+    assert.deepEqual([told.mailed, told.plain], [1, plain], name);
+    assert.deepEqual(at.drawn, [`https://app.agonetic.com/api/alert-image?photo=${photo}`], name);
+    assert.equal(at.mails[0].html.includes("/api/alert-image"), !plain, name);
+  }
+});
+
+test("L21: it left, the base did not hear, and the picture changed: Resend refuses the second text, and it counts as sent", { skip }, async () => {
+  await forget();
+  const id = await person("q9");
+  await make(id, { sealed: SEAL.seal(id, "q9@example.com") });
+  const at = outside({ up: [riser(1)] });
+  at.refuses = "invalid_idempotent_request";
+  assert.equal((await at.run()).mailed, 1);
+  assert.equal((await at.run()).mailed, 0);
+  assert.equal(at.mails.length, 1);
+});
+
 test("L15: the read API is down: nothing found, nothing sent, nothing lost, and the queue still turns", { skip }, async () => {
   await forget();
   const id = await person("r5");
   await make(id, { sealed: SEAL.seal(id, "r5@example.com") });
   const at = outside({ up: [riser(1)], isDown: true });
-  assert.deepEqual(await at.run(), { due: 1, checked: 0, failed: 1, found: 0, mailed: 0, unsent: 0, unreadable: 0, held: 0 });
+  assert.deepEqual(await at.run(), { due: 1, checked: 0, failed: 1, found: 0, mailed: 0, plain: 0, unsent: 0, unreadable: 0, held: 0 });
   at.isDown = false;
   assert.equal((await at.run()).mailed, 1);
 });

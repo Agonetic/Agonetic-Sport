@@ -221,7 +221,7 @@ def _owners(conn, candidates, lock):
     return verified
 
 
-def _reason(row, sheet):
+def _reason(row, sheet, *, owners=None):
     mid, season, key, revision, _, _, home_id, away_id, home, away, h, a, source, edition, country, day, protected = row
     if sheet is None or mid != sheet.mid or season != sheet.season:
         return "fixture"
@@ -229,7 +229,8 @@ def _reason(row, sheet):
             or (edition, country, day) != (sheet.edition, _country(key), key.split(":")[2])
             or (h, a) != (sheet.beneficiaries.count("h"), sheet.beneficiaries.count("a"))):
         return "fixture"
-    owners = [_book()["clubs"][k].owner for k in _keys(key, sheet)]
+    if owners is None:
+        owners = [_book()["clubs"][k].owner for k in _keys(key, sheet)]
     if [home_id, away_id] == owners and (home, away) == (sheet.home, sheet.away):
         return "known"
     if protected:
@@ -328,11 +329,16 @@ def _apply(conn, changes):
 
 
 def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
+    return _repair(conn, _plan, 1000, dry_run=dry_run, at_most=at_most, plan_sha256=plan_sha256)
+
+
+def _repair(conn, plan, limit, *, dry_run, at_most, plan_sha256):
+    """One bounded writer for reviewed side and beneficiary changes."""
     import psycopg
     from .missing_shot_periods import _LOCK
 
     if (dry_run and (at_most is not None or plan_sha256 is not None)) or (not dry_run and (
-            type(at_most) is not int or not 1 <= at_most <= 1000 or not re.fullmatch("[0-9a-f]{64}", plan_sha256 or ""))):
+            type(at_most) is not int or not 1 <= at_most <= limit or not re.fullmatch("[0-9a-f]{64}", plan_sha256 or ""))):
         return {"status": "invalid_scope"}
     try:
         with conn.transaction():
@@ -342,7 +348,7 @@ def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
             elif not conn.execute(f"""SELECT pg_try_advisory_xact_lock({_LOCK})
                                     AND pg_try_advisory_xact_lock(hashtext('vega.archives.apply'))""").fetchone()[0]:
                 return {"status": "locked"}
-            report, changes = _plan(conn, lock=not dry_run)
+            report, changes = plan(conn, lock=not dry_run)
             report.update(dry_run=dry_run, updated=0)
             if dry_run:
                 return report
@@ -352,7 +358,7 @@ def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
                 # The SELECTs above can wait for a later lock. Claims without
                 # a foreign key to the fixture may arrive during that wait.
                 # Read them again with a fresh snapshot after *all* row locks.
-                checked, _ = _plan(conn, lock=False)
+                checked, _ = plan(conn, lock=False)
                 if checked["plan_sha256"] != plan_sha256:
                     return checked | {"status": "plan_changed", "dry_run": False, "updated": 0}
                 _apply(conn, changes)

@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 from . import reviewed_own_goals, reviewed_results
 from .catalog import safe_str
+from ..league_meetings import published_goal_keys
 
 
 class Sheet(NamedTuple):
@@ -31,18 +32,14 @@ class Replays:
         signed = {m for m in picked if own_reviews.get(m)}
         # A newly attached Opta key cannot reproduce the printed name, added time
         # or running score of a league report. Apply this to regular and repair reads.
-        reports = {m for m, in conn.execute(
-            """SELECT m.id FROM core.matches m WHERE m.id=ANY(%s) AND (
-                 m.archive_key IS NOT NULL OR (m.source='vega' AND EXISTS (
-                    SELECT 1 FROM core.provider_ids p WHERE p.entity_type='match' AND p.entity_id=m.id
-                      AND p.provider='vega' AND p.is_current AND p.provider_key LIKE 'league-sheet:%%'
-                 ) AND EXISTS (
-                    SELECT 1 FROM ops.family_provenance f WHERE f.match_id=m.id
-                      AND f.family='events' AND f.provider<>'opta'
-                 )))""", (sorted(picked),))}
-        mids = sorted(applied | signed | reports)
+        sources = conn.execute(
+            """SELECT id,archive_key IS NOT NULL,source='vega' FROM core.matches
+               WHERE id=ANY(%s) AND (archive_key IS NOT NULL OR source='vega')""", (sorted(picked),)).fetchall()
+        archives = {mid for mid, archive, _ in sources if archive}
+        reports = published_goal_keys(conn, [mid for mid, _, own in sources if own])
+        mids = sorted(applied | signed | archives)
         if not mids:
-            return {}
+            return dict.fromkeys(reports)
         actors = {mid: self.actors.get(picked[mid][1], ()) for mid in mids}
         names = {("player", key) for items in actors.values() for key, _ in items}
         owners = reviewed_own_goals.confirmed_owners(conn, names)
@@ -65,16 +62,16 @@ class Replays:
                           coalesce(is_own_goal,false),coalesce(is_penalty,false)
                    FROM core.match_events WHERE season_id=%s AND match_id=ANY(%s)
                    ORDER BY match_id,seq""" + (" FOR NO KEY UPDATE" if lock else ""), (sid, ids)):
-                if enriched and mid in reports:
+                if enriched and mid in archives:
                     # The consolidated Opta file cannot reproduce the original
                     # minute or running score. Keep the complete archive list.
                     sheets[mid] = None
                 elif sheets[mid] is not None and (mid not in signed or event[1] != "goal"):
                     sheets[mid].events[tuple(event)] += 1
-        for mid in reports - applied - signed:
+        for mid in archives - applied - signed:
             if sheets[mid] is not None:
                 del sheets[mid]
-        return sheets
+        return sheets | dict.fromkeys(reports)
 
 
 def within_scores(goals, facts):

@@ -256,6 +256,40 @@ class OverlapSafety(Rovers):
         self.assertEqual((done["joined"], done["matches"], done["status"]), (0, 0, "incomplete"))
         self.assertEqual(self.settle()["joined"], 1)
 
+    def test_undated_rematches_hold_the_pair_in_both_modes(self):
+        self.games(3)
+        for club, by in ((self.gone, "pitchapi"), (self.stays, "opta")):
+            match = self.match(self.cup, club, self.others[0], DAY, (0, 0), by)
+            self.alter_status(match, "postponed")
+            self.x("UPDATE core.matches SET match_date=NULL WHERE id=%s", match)
+        for mode in (True, False):
+            with self.subTest(dry_run=mode):
+                result = self.settle(dry_run=mode)
+                self.assertEqual((result["joined"], len(result["held"])), (0, 1))
+        self.assertIsNone(self.one("SELECT merged_into FROM core.teams WHERE id=%s", self.gone))
+
+    def test_an_overlapping_rotation_resumes_the_recorded_match_reviews(self):
+        from vega.panna import club_doubles, identity_cli
+        from vega.panna.reconcile import record_review
+
+        games = self.games(3)
+        for ours, theirs in games:
+            record_review(self.db, "match", "opta", str(theirs), "Rovers", [ours, theirs], "CROSS_PROVIDER_DUPLICATE_MATCH")
+
+        def overlap(conn, **options):
+            with psycopg.connect(DSN, autocommit=True) as collector:
+                collector.execute("SET ROLE vega_collect")
+                first = identity_cli.rotate_team_key(collector, **options)
+                self.assertEqual(first["overlapping_fixtures_merged"], 3)
+            return identity_cli.rotate_team_key(conn, **options)
+
+        with patch.object(club_doubles, "rotate_team_key", overlap):
+            done = self.settle()
+        self.assertEqual((done["status"], done["joined"]), ("ok", 0))
+        self.assertEqual(self.one("SELECT count(*) FROM ops.club_merge_cleanup"), 0)
+        self.assertCountEqual(self.x("SELECT resolved_entity_id FROM ops.identity_review WHERE entity_type='match'").fetchall(),
+                              [(ours,) for ours, _ in games])
+
     def test_cleanup_retries_after_commit_without_remerging(self):
         from vega.panna import identity_cli
         self.games(4)
@@ -270,6 +304,76 @@ class OverlapSafety(Rovers):
             retry.assert_called_once()
             self.assertNothing()
             retry.assert_called_once()
+
+
+class RotatedAggregates(Rovers):
+    def rotate(self):
+        from vega.panna.identity_cli import rotate_team_key
+        with self.roles() as calc:
+            return rotate_team_key(self.db, canon_id=self.stays, dup_id=self.gone, promote_dup_key=False, calc_conn=calc)
+
+    def test_partial_player_lists_follow_the_retained_matches(self):
+        player = self.one("INSERT INTO core.players(name) VALUES ('Nolan') RETURNING id")
+        match = self.match(self.cup, self.gone, self.others[0], DAY, (1, 0), "pitchapi")
+        self.x("""INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played)
+                  VALUES (2025, %s, %s, %s, 90)""", match, self.gone, player)
+        self.x("SELECT agg.refresh_player_list(%s)", self.cup)
+        profile = "SELECT identity_team_id,latest_team_id FROM agg.player_list_editions WHERE player_id=%s"
+        self.assertEqual(self.x(profile, player).fetchall(), [(self.gone, self.gone)])
+        self.assertEqual(self.rotate()["status"], "ok")
+        self.assertEqual(self.x(profile, player).fetchall(), [(self.stays, self.stays)])
+        self.assertEqual(self.x("SELECT team_id,first_order FROM agg.player_list_teams WHERE player_id=%s", player).fetchall(),
+                         [(self.stays, 1)])
+
+    def test_the_first_appearance_survives_two_club_filter_rows(self):
+        player = self.one("INSERT INTO core.players(name) VALUES ('Nolan') RETURNING id")
+        self.x("""INSERT INTO agg.player_list_teams(competition_season_id,player_id,team_id,season_id,first_order)
+                  VALUES (%s,%s,%s,2025,2),(%s,%s,%s,2025,5)""",
+               self.cup, player, self.gone, self.cup, player, self.stays)
+        self.assertEqual(self.rotate()["status"], "ok")
+        self.assertEqual(self.x("SELECT team_id,first_order FROM agg.player_list_teams").fetchall(), [(self.stays, 2)])
+
+    def test_signing_arrivals_and_club_snapshots_follow_a_rotation(self):
+        one, two = self.others[:2]
+        model = self.one("""INSERT INTO agg.signing_models(version,as_of,arrivals,priced,payload)
+                            VALUES ('test', %s, 2, 0, '{}') RETURNING id""", DAY)
+        self.x("""INSERT INTO agg.signing_arrivals(model_id,player_id,from_team_id,team_id,opened_on,line,
+                                                  logit,before_share,age,gap,fee,loan,share)
+                  VALUES (%s,45,%s,%s,%s,'A',1,0.2,22,10,NULL,false,0.4), (%s,46,%s,%s,%s,'D',2,0.3,25,11,NULL,true,0.6)""",
+               model, one, self.gone, DAY, model, self.gone, two, DAY)
+        self.x("""INSERT INTO agg.signing_clubs(team_id, data) VALUES (%s,'{"elo":1550}')""", self.gone)
+        self.x("""INSERT INTO agg.signing_players(player_id, data) VALUES (45,jsonb_build_object('club',%s::int,'elo',1550))""", self.gone)
+        for _ in range(2):
+            result = self.rotate()
+            self.assertEqual(result["status"], "ok", result.get("residual_agg_tables"))
+            self.assertEqual(self.x("SELECT from_team_id,team_id,logit FROM agg.signing_arrivals ORDER BY player_id").fetchall(),
+                             [(one, self.stays, 1), (self.stays, two, 2)])
+            self.assertEqual(self.x("SELECT team_id,data FROM agg.signing_clubs").fetchall(), [(self.stays, {"elo": 1550})])
+            self.assertEqual(self.one("SELECT data FROM agg.signing_players"), {"club": self.stays, "elo": 1550})
+
+    def test_a_rotation_preserves_the_existing_signing_destination_and_discards_a_self_transfer(self):
+        model = self.one("""INSERT INTO agg.signing_models(version,as_of,arrivals,priced,payload)
+                            VALUES ('test', %s, 3, 0, '{}') RETURNING id""", DAY)
+        for player, origin, destination, logit in ((41, self.others[0], self.stays, 1),
+                                                    (41, self.others[0], self.gone, 2),
+                                                    (42, self.gone, self.stays, 3)):
+            self.x("""INSERT INTO agg.signing_arrivals(model_id,player_id,from_team_id,team_id,opened_on,line,
+                                                      logit,before_share,age,gap,fee,loan,share)
+                      VALUES (%s,%s,%s,%s,%s,'A',%s,0.2,22,10,NULL,false,0.4)""", model, player, origin, destination, DAY, logit)
+        self.x("""INSERT INTO agg.signing_clubs(team_id, data) VALUES (%s,'{"elo":1550}'), (%s,'{"elo":1530}')""",
+               self.stays, self.gone)
+        self.assertEqual(self.rotate()["status"], "ok")
+        self.assertEqual(self.x("SELECT team_id,data FROM agg.signing_clubs").fetchall(), [(self.stays, {"elo": 1550})])
+        self.assertEqual(self.x("SELECT player_id,team_id,logit FROM agg.signing_arrivals").fetchall(), [(41, self.stays, 1)])
+
+    def test_a_partial_season_rekey_counts_only_on_the_first_run(self):
+        ed = self.league("Old League", 2021)
+        self.x("""INSERT INTO agg.team_season_stats(competition_season_id,season_id,team_id,matches,
+                  won,drawn,lost,goals_for,goals_against,points,clean_sheets) VALUES (%s,2021,%s,7,5,0,2,6,2,15,2)""",
+               ed, self.gone)
+        result = self.rotate()
+        self.assertEqual(self.x("SELECT team_id,matches,points FROM agg.team_season_stats").fetchall(), [(self.stays, 7, 15)])
+        self.assertEqual((result["agg_rows_rekeyed"], self.rotate()["agg_rows_rekeyed"]), (1, 0))
 
 
 class TwoKeys(Rovers):
@@ -1058,6 +1162,13 @@ class Nightly(Rovers):
         self.assertEqual(self.one("SELECT count(*) FROM core.teams"), clubs)
         self.assertEqual(self.one("SELECT m.home_team_id FROM core.matches m JOIN core.provider_ids p ON p.entity_id = m.id AND p.entity_type = 'match' WHERE p.provider_key = 'm_next01'"), self.stays)
         self.assertEqual(self.one("SELECT is_current FROM core.provider_ids WHERE entity_type = 'team' AND provider_key = 't_4YIcUe'"), True)
+
+    def test_a_database_failure_before_the_club_commit_counts_as_an_error(self):
+        before = self.state()
+        with patch("vega.panna.club_doubles.rotate_team_key", side_effect=psycopg.errors.LockNotAvailable):
+            code, out, result = self.run_cli("--mode", "sync")
+        self.assertEqual((code, result["errors"], result["status"], self.state()), (1, 1, "partial", before), out)
+        self.assertEqual((result["club_doubles"]["joined"], result["club_doubles"]["held"]), (0, 1))
 
     def test_cd10_the_switch_the_access_and_an_error(self):
         before = self.state()

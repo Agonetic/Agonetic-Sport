@@ -75,6 +75,8 @@ def settle_player_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None):
     if not pairs and not pending:
         return {"status": "ok", **said}
     done = repair_duplicate_players(conn, calc_conn=calc_conn, dry_run=dry_run, only={**pending, **pairs}, nightly=True)
+    if "action" in done:
+        return {**said, "status": done["status"], "action": done["action"]}
     if pending and not dry_run and pending_player_cleanup(conn):
         raise RuntimeError("unfinished player statistics cleanup")
     return {**said, "status": done.get("status", "ok"), "joined": done.get("merged", 0),
@@ -95,6 +97,8 @@ def after_import(conn, calc_conn, result):
         done = settle_player_doubles(conn, calc_conn)
         print(json.dumps({"event": "player_doubles", **done}, default=str), flush=True)
         result["player_doubles"] = {k: done[k] for k in ("status", "found", "joined")} | {k: len(done[k]) for k in ("held", "unsure")}
+        if "action" in done:
+            result["player_doubles"]["action"] = done["action"]
         if done["status"] != "ok":
             result["errors"], result["status"] = result.get("errors", 0) + 1, "partial"
     except Exception as error:

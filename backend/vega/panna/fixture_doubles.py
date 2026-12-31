@@ -320,7 +320,13 @@ def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None)
                 left, pending = _merge(conn, calc, pairs)
                 incomplete |= pending
             except psycopg.Error as error:
-                left, why = {gone.id for _, gone, _ in pairs}, type(error).__name__
+                # Cleanup can fail after the core transaction committed.
+                incomplete, why = True, type(error).__name__
+                redirects = dict(conn.execute(
+                    "SELECT old_match_id, match_id FROM core.match_redirects WHERE old_match_id = ANY(%s)",
+                    ([gone.id for _, gone, _ in pairs],),
+                ).fetchall())
+                left = {gone.id for _, gone, stays in pairs if redirects.get(gone.id) != stays.id}
             held += [_said(names, pair) | {"why": why or _why(conn, pair[1].id, pair[2].id)} for pair in pairs if pair[1].id in left]
         return {
             "status": "too_many" if too_many else "incomplete" if incomplete else "ok", "dry_run": dry_run, "found": len(plan), "merged": 0 if dry_run or too_many else len(plan) - len(held), "held": held,

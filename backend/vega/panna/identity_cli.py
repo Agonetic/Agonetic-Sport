@@ -125,6 +125,12 @@ def _resolve_active_root(
     raise ValueError(f"Unsupported entity_type: {entity_type!r}")
 
 
+def _name_key(entity_type: str, name: str) -> str:
+    if entity_type == "team":
+        return team_name_key(name) if any(c.isalnum() for c in name) else ""
+    return normalize(name)
+
+
 def _check_entity_name_conflict(
     conn,
     entity_type: str,
@@ -138,7 +144,7 @@ def _check_entity_name_conflict(
     clean = (name or "").strip()
     if not clean:
         raise ValueError("Entity name must be non-empty")
-    norm = normalize(clean)
+    norm = _name_key(entity_type, clean)
     if not norm or norm != norm.lower():
         raise ValueError(f"Entity name {name!r} has empty normalized form")
     if kind not in _VALID_NAME_KINDS:
@@ -174,7 +180,7 @@ def _upsert_entity_name(
     clean, eff_kind, eff_vf, eff_vt = _check_entity_name_conflict(
         conn, entity_type, entity_id, name, kind, valid_from, valid_to
     )
-    norm = normalize(clean)
+    norm = _name_key(entity_type, clean)
     rc = conn.execute(
         """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, valid_from, valid_to, source)
            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
@@ -187,11 +193,16 @@ def _upsert_entity_name(
                valid_from = coalesce(EXCLUDED.valid_from, core.entity_names.valid_from),
                valid_to = coalesce(EXCLUDED.valid_to, core.entity_names.valid_to),
                source = CASE
-                 WHEN core.entity_names.kind = 'source_spelling' THEN EXCLUDED.source
+                 WHEN core.entity_names.kind = 'source_spelling'
+                   OR (core.entity_names.entity_type = 'player' AND core.entity_names.kind = 'alias'
+                       AND core.entity_names.source = 'vega' AND EXCLUDED.source = 'other')
+                   THEN EXCLUDED.source
                  ELSE core.entity_names.source
                END,
                updated_at = now()
            WHERE core.entity_names.name IS DISTINCT FROM EXCLUDED.name
+              OR (core.entity_names.entity_type = 'player' AND core.entity_names.kind = 'alias'
+                  AND core.entity_names.source = 'vega' AND EXCLUDED.source = 'other')
               OR core.entity_names.kind IS DISTINCT FROM (
                    CASE
                      WHEN core.entity_names.kind = 'source_spelling' OR EXCLUDED.kind = 'historical' THEN EXCLUDED.kind
@@ -463,13 +474,10 @@ def list_identity_reviews(
             params.append(r_clean)
 
     where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    total_matching = int(
-        conn.execute(f"SELECT count(*) FROM ops.identity_review {where_sql}", params).fetchone()[0] or 0
-    )
     rows = conn.execute(
         f"""SELECT id, entity_type::text, provider::text, provider_key, provider_name,
                    candidate_entity_ids, reason, context, status, resolved_entity_id,
-                   resolved_by, resolved_at, created_at
+                   resolved_by, resolved_at, created_at, count(*) OVER ()
             FROM ops.identity_review
             {where_sql}
             ORDER BY id
@@ -551,7 +559,7 @@ def list_identity_reviews(
 
     items = []
     for r in rows:
-        rid, et, prov, pkey, pname, cands, rsn, ctx, st, res_id, res_by, res_at, created_at = r
+        rid, et, prov, pkey, pname, cands, rsn, ctx, st, res_id, res_by, res_at, created_at, _ = r
         c_list = list(cands or ())
         if et == "team":
             c_details = [team_details[cid] for cid in c_list if cid in team_details]
@@ -585,7 +593,7 @@ def list_identity_reviews(
             "status": status,
             "limit": limit,
         },
-        "total_matching": total_matching,
+        "total_matching": rows[0][-1] if rows else 0,
         "returned": len(items),
         "reviews": items,
     }
@@ -921,7 +929,7 @@ def manage_entity_alias(
 
     raw_add_names = [n.strip() for n in (add_names or ()) if n is not None]
     for nm in raw_add_names:
-        if not nm or not normalize(nm):
+        if not _name_key(entity_type, nm):
             raise ValueError(f"Invalid --add-name value: {nm!r}")
 
     # Pair --add-name and repeatable --name-kind cleanly (R2-P1-1)
@@ -950,7 +958,7 @@ def manage_entity_alias(
 
     seen_norm_kinds: dict[str, str] = {}
     for nm, k in add_name_pairs:
-        nn = normalize(nm)
+        nn = _name_key(entity_type, nm)
         if nn in seen_norm_kinds and seen_norm_kinds[nn] != k:
             raise ValueError(f"Conflicting --name-kind values ({seen_norm_kinds[nn]!r} vs {k!r}) for normalized name {nn!r}")
         seen_norm_kinds[nn] = k
@@ -1023,8 +1031,8 @@ def manage_entity_alias(
             clean_rename
             and clean_rename != cur_name
             and cur_name
-            and normalize(cur_name)
-            and normalize(cur_name) != normalize(clean_rename)
+            and _name_key(entity_type, cur_name)
+            and _name_key(entity_type, cur_name) != _name_key(entity_type, clean_rename)
         )
         planned_prev_name = None
         if should_archive_prev:
@@ -1350,10 +1358,10 @@ def _unhijack_locked(conn, canon_id, dup_id, canon_name, detached_name, calc_con
         raise ValueError("--canon-id and --dup-id must be distinct team IDs")
 
     clean_canon_name = canon_name.strip() if canon_name is not None else None
-    if canon_name is not None and (not clean_canon_name or not normalize(clean_canon_name)):
+    if canon_name is not None and (not clean_canon_name or not _name_key("team", clean_canon_name)):
         raise ValueError("--canon-name must be a valid non-empty name")
     clean_detached_name = detached_name.strip() if detached_name is not None else None
-    if detached_name is not None and (not clean_detached_name or not normalize(clean_detached_name)):
+    if detached_name is not None and (not clean_detached_name or not _name_key("team", clean_detached_name)):
         raise ValueError("--detached-name must be a valid non-empty name")
 
     def _run_beat1() -> tuple[dict, list[tuple[int, int]], set[int]]:
@@ -2135,7 +2143,7 @@ def _preflight_match_merge_pairs(
                     for stg, rname in r_info
                 ):
                     same_day_blocked = "CONFLICTING_SAME_DAY_KNOCKOUT_ROUND"
-            elif d_mid in same_day_facts and c_mid in same_day_facts:
+            if not same_day_blocked and d_mid in same_day_facts and c_mid in same_day_facts:
                 # Note: during pre-repoint team rotation, normalize dup/canon sides via caller's team IDs
                 s_d = set(
                     conn.execute(
@@ -2374,8 +2382,7 @@ def _rekey_and_purge_rotated_team_agg(conn, agg_target, d_id: int, c_id: int) ->
     1. Runs `purge_merged_team_agg` on `d_id`.
     2. Rekeys retained surviving-match/player `agg.*` rows (`d_id -> c_id`, preserving `first_z` grades & awards).
     3. Purges rebuildable team-keyed `agg.*` rows for `d_id` in PK order.
-    4. Audits EVERY `agg.*` base table with a team reference column (`team_id`, `latest_team_id`, `similar_team_id`)
-       so `agg_status="ok"` is returned ONLY when ZERO residual `d_id` references remain.
+    4. Audits the team references of every aggregate table, so `agg_status="ok"` is returned ONLY when ZERO residual `d_id` references remain.
     """
     from .ownership import (
         _delete_agg_pk_ordered,
@@ -2392,6 +2399,7 @@ def _rekey_and_purge_rotated_team_agg(conn, agg_target, d_id: int, c_id: int) ->
         conn, agg_target, team_ids=[d_id], dry_run=False, rebuild_historical=False,
     )
     rows_deleted += int(t_agg_rep.get("rows_deleted", 0))
+    rows_rekeyed += int(t_agg_rep.get("rows_rekeyed", 0))
     if t_agg_rep.get("status") != "ok":
         agg_ok = False
 
@@ -2406,6 +2414,58 @@ def _rekey_and_purge_rotated_team_agg(conn, agg_target, d_id: int, c_id: int) ->
     ).fetchall():
         existing_cols.setdefault(str(tname), set()).add(str(cname))
 
+    # Partial editions may never be recounted. A player's identity match and
+    # latest appearance can refer to the same club or to different ones.
+    if "player_list_editions" in existing_cols:
+        def rekey_profiles():
+            return agg_target.execute(
+                """UPDATE agg.player_list_editions
+                   SET identity_team_id = CASE WHEN identity_team_id = %s THEN %s ELSE identity_team_id END,
+                       latest_team_id = CASE WHEN latest_team_id = %s THEN %s ELSE latest_team_id END
+                   WHERE identity_team_id = %s OR latest_team_id = %s""",
+                (d_id, c_id, d_id, c_id, d_id, d_id),
+            ).rowcount
+
+        ok, count = _run_agg_tx_with_retry(agg_target, rekey_profiles, label="rotate_team_key_rekey:player_list_editions")
+        rows_rekeyed += count or 0
+        agg_ok &= ok
+
+    if "signing_arrivals" in existing_cols:
+        def rekey_signings():
+            # Keep the existing destination on a collision. A move between
+            # two keys of the same club is no longer an arrival.
+            removed = agg_target.execute(
+                """DELETE FROM agg.signing_arrivals d
+                   WHERE (d.from_team_id,d.team_id) IN ((%s,%s),(%s,%s))
+                      OR (d.team_id = %s AND EXISTS (
+                          SELECT 1 FROM agg.signing_arrivals c WHERE c.team_id = %s
+                            AND (c.model_id,c.player_id,c.opened_on) = (d.model_id,d.player_id,d.opened_on)))""",
+                (d_id, c_id, c_id, d_id, d_id, c_id),
+            ).rowcount
+            moved = agg_target.execute(
+                """UPDATE agg.signing_arrivals
+                   SET from_team_id = CASE WHEN from_team_id = %s THEN %s ELSE from_team_id END,
+                       team_id = CASE WHEN team_id = %s THEN %s ELSE team_id END
+                   WHERE from_team_id = %s OR team_id = %s""",
+                (d_id, c_id, d_id, c_id, d_id, d_id),
+            ).rowcount
+            moved += agg_target.execute(
+                """UPDATE agg.signing_players SET data = jsonb_set(data, '{club}', to_jsonb(%s::integer))
+                   WHERE data->>'club' = %s""", (c_id, str(d_id)),
+            ).rowcount
+            removed += agg_target.execute(
+                """DELETE FROM agg.signing_clubs WHERE team_id = %s
+                   AND EXISTS (SELECT 1 FROM agg.signing_clubs WHERE team_id = %s)""", (d_id, c_id),
+            ).rowcount
+            moved += agg_target.execute("UPDATE agg.signing_clubs SET team_id = %s WHERE team_id = %s", (c_id, d_id)).rowcount
+            return removed, moved
+
+        ok, result = _run_agg_tx_with_retry(agg_target, rekey_signings, label="rotate_team_key_rekey:signings")
+        agg_ok &= ok
+        if result:
+            rows_deleted += result[0]
+            rows_rekeyed += result[1]
+
     # Retained surviving-match / player tables: rekey team reference from d_id -> c_id (conflict-safe if col in PK).
     rekey_specs = (
         ("player_match_grades", "team_id"),
@@ -2413,7 +2473,7 @@ def _rekey_and_purge_rotated_team_agg(conn, agg_target, d_id: int, c_id: int) ->
         ("round_season_race", "team_id"),
         ("player_power_matches", "team_id"),
         ("player_power", "team_id"),
-        ("player_list_editions", "latest_team_id"),
+        ("player_list_teams", "team_id"),
         ("player_season_stats", "team_id"),
         ("player_award", "team_id"),
         ("player_award_honours", "team_id"),
@@ -2433,6 +2493,14 @@ def _rekey_and_purge_rotated_team_agg(conn, agg_target, d_id: int, c_id: int) ->
             def _do_rekey_pk(t_name=tbl, c_name=col, opk=other_pk):
                 with agg_target.transaction():
                     del_cnt = 0
+                    if t_name == "player_list_teams":
+                        agg_target.execute(
+                            """UPDATE agg.player_list_teams c SET first_order = d.first_order
+                               FROM agg.player_list_teams d
+                               WHERE d.team_id = %s AND c.team_id = %s AND d.first_order < c.first_order
+                                 AND (c.competition_season_id,c.player_id) = (d.competition_season_id,d.player_id)""",
+                            (d_id, c_id),
+                        )
                     if opk:
                         cond = sql.SQL(" AND ").join(
                             sql.SQL("c.{k} = d.{k}").format(k=sql.Identifier(k)) for k in opk
@@ -2486,7 +2554,6 @@ def _rekey_and_purge_rotated_team_agg(conn, agg_target, d_id: int, c_id: int) ->
         "cup_stage_odds",
         "club_season_directory",
         "edition_table_form",
-        "player_list_teams",
         "match_probable_lineups",
         "match_probable_lineup_players",
         "match_action_sums",
@@ -2520,7 +2587,7 @@ def _rekey_and_purge_rotated_team_agg(conn, agg_target, d_id: int, c_id: int) ->
             # 249 invalidates the complete match on each roster/stat change.
             # Only the dated calculator can republish it with its readiness stamp.
             continue
-        for col in ("team_id", "latest_team_id", "similar_team_id"):
+        for col in ("team_id", "latest_team_id", "identity_team_id", "similar_team_id", "from_team_id"):
             if col not in cols:
                 continue
             has_res = bool(
@@ -2877,7 +2944,7 @@ def rotate_team_key(
     if prov not in valid_provs:
         raise ValueError(f"Unknown core.provider: {prov!r}")
     clean_canon_name = canon_name.strip() if canon_name is not None else None
-    if canon_name is not None and (not clean_canon_name or not normalize(clean_canon_name)):
+    if canon_name is not None and (not clean_canon_name or not _name_key("team", clean_canon_name)):
         raise ValueError("--canon-name must be a valid non-empty name")
 
     got_lock = False
@@ -3057,7 +3124,10 @@ def rotate_team_key(
             elif r[5] == d_id and r[4] is not None:
                 d_slots[(int(ed_id), "A", opp_root.get(int(r[4]), int(r[4])), *on(r))].append(r)
 
-        shared_slots = sorted(set(c_slots) & set(d_slots))
+        shared = c_slots.keys() & d_slots.keys()
+        if two_sources and any(slot[-1] is None for slot in shared):
+            raise ValueError("AMBIGUOUS_OVERLAPPING_FIXTURES: missing match date")
+        shared_slots = sorted(shared)
         probe_sid_mids: list[tuple[int, int]] = []
         for slot in shared_slots:
             if len(c_slots[slot]) != 1 or len(d_slots[slot]) != 1:
@@ -3285,7 +3355,7 @@ def rotate_team_key(
                         """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
                            VALUES ('team', %s, %s, %s, 'alias', %s)
                            ON CONFLICT DO NOTHING""",
-                        (c_id, dup_name.strip(), normalize(dup_name.strip()) or dup_name.strip().lower(), _OPERATOR_NAME_SOURCE),
+                        (c_id, dup_name.strip(), team_name_key(dup_name), _OPERATOR_NAME_SOURCE),
                     )
                 # Move non-colliding entity_names rows intact (preserving valid_from, valid_to, kind, source!)
                 conn.execute(

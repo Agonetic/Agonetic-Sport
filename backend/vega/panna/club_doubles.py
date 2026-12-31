@@ -150,20 +150,21 @@ def settle_club_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None):
     status = "too_many" if too_many else "ok"
     projected = {}
     pending = [] if dry_run or too_many else conn.execute(
-        "SELECT retired, survivor, fixtures FROM ops.club_merge_cleanup ORDER BY retired"
+        "SELECT retired, survivor FROM ops.club_merge_cleanup ORDER BY retired"
     ).fetchall()
-    retries = [{"gone": retired, "stays": survivor, "fixtures": fixtures} for retired, survivor, fixtures in pending]
-    work = deque([pair] for pair in retries)
+    work = deque(([{"gone": retired, "stays": survivor}], True) for retired, survivor in pending)
     if not too_many:
-        work.extend(_club_groups(found, said))
+        work.extend((group, False) for group in _club_groups(found, said))
     while work:
-        group = work.popleft()
+        group, resume = work.popleft()
         if len(group) > 1:
             try:
                 outcome, plans = rotate_dependent_clubs(
                     conn, calc, [(p["gone"], p["stays"]) for p in group], dry_run=dry_run,
                 )
             except (ValueError, RuntimeError, psycopg.Error) as error:
+                if isinstance(error, psycopg.Error):
+                    status = "incomplete"
                 held.extend(p | {"why": f"{type(error).__name__}: {error}"[:300]} for p in group)
                 continue
             if outcome != "ok":
@@ -177,10 +178,9 @@ def settle_club_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None):
             if not dry_run:
                 joined.extend(group)
                 # Resume each committed receipt through the ordinary retry path.
-                work.extendleft([p | {"fixtures": fixtures}] for p, fixtures in zip(reversed(group), reversed(plans), strict=True))
+                work.extendleft(([p], True) for p in reversed(group))
             continue
         pair, = group
-        resume = "fixtures" in pair
         try:
             done = rotate_team_key(conn, canon_id=pair["stays"], dup_id=pair["gone"], promote_dup_key=False, two_sources=True,
                                    allow_loser_forecasts=True, calc_conn=calc_conn, dry_run=dry_run, projected_teams=projected)
@@ -205,19 +205,23 @@ def settle_club_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None):
                 if not resume and "merged_pairs" not in done:
                     break
                 continue
-            fixtures = pair["fixtures"] if resume else done.get("merged_pairs", ())
-            for gone, stays, season in fixtures:
-                fixture_doubles.leave_unnamed_players(conn, calc, gone, stays, season)
-            conn.execute("DELETE FROM ops.club_merge_cleanup WHERE retired=%s AND survivor=%s", (pair["gone"], pair["stays"]))
+            # A concurrent rotation may have committed after the initial scan.
+            # Consume its actual fixtures atomically with the match reviews.
+            with conn.transaction():
+                receipt = conn.execute("DELETE FROM ops.club_merge_cleanup WHERE retired=%s AND survivor=%s RETURNING fixtures",
+                                       (pair["gone"], pair["stays"])).fetchone()
+                if receipt:
+                    for gone, stays, season in receipt[0]:
+                        fixture_doubles.leave_unnamed_players(conn, calc, gone, stays, season)
         except (ValueError, RuntimeError, psycopg.Error) as error:
             # An exception after commit must still report the joined club.
             committed = conn.execute("SELECT fixtures FROM ops.club_merge_cleanup WHERE retired=%s AND survivor=%s",
                                      (pair["gone"], pair["stays"])).fetchone()
-            if committed:
+            if committed or isinstance(error, psycopg.Error):
                 status = "incomplete"
-                if not resume and pair not in joined:
-                    joined.append(pair)
-                    matches += len(committed[0])
+            if committed and not resume and pair not in joined:
+                joined.append(pair)
+                matches += len(committed[0])
             held.append(pair | {"why": f"{type(error).__name__}: {error}"[:300]})
     tables = [] if too_many or status == "locked" else tables_late(calc)
     if not dry_run:

@@ -1417,6 +1417,48 @@ class TwoSources(Base):
                 self.assertEqual(self.one("""SELECT curve_label FROM api.match_shots WHERE season_id=%s AND
                                   match_id=api.internal_id('match',%s) AND shot_no=1""", SEASON, f"m_v{theirs:07d}"), "straight")
 
+    def test_different_regular_rounds_still_require_the_same_starters(self):
+        from vega.panna.identity_cli import rotate_team_key
+
+        other = self.teams[2]
+        for home, label in ((self.home, "1"), (other, "2")):
+            match = self.match(self.edition, home, self.away, date(2026, 12, 3), round=label)
+            for club in (home, self.away):
+                self.x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter)
+                          VALUES (%s, %s, %s, %s, true)""", SEASON, match, club, self.players(label + str(club))[0])
+        plan = rotate_team_key(self.db, canon_id=self.home, dup_id=other, dry_run=True)
+        self.assertEqual(plan["first_blocking_reason"], "CONFLICTING_SAME_DAY_STARTERS")
+
+    def test_an_interrupted_half_time_read_does_not_duplicate_a_forecast(self):
+        ours, theirs = self.final()
+        self.forecast(theirs)
+        execute = type(self.db).execute
+
+        def interrupt(conn, query, params=None, **kw):
+            if conn is self.db and "FROM core.match_score_selections WHERE score_phase = 'half_time'" in str(query):
+                raise psycopg.errors.LockNotAvailable()
+            return execute(conn, query, params, **kw)
+
+        with patch.object(type(self.db), "execute", interrupt):
+            held = self.settle()["held"]
+        self.assertEqual([pair["gone"] for pair in held], [theirs])
+        self.assertEqual(self.x("SELECT match_id FROM agg.match_forecast_log").fetchall(), [(theirs,)])
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertEqual(self.x("SELECT match_id FROM agg.match_forecast_log").fetchall(), [(ours,)])
+
+    def test_a_postponement_cannot_keep_the_forecast_of_a_refused_result(self):
+        ours = self.match(self.edition, self.home, self.away, date(2026, 12, 3), round="3")
+        theirs = self.match(self.edition, self.home, self.away, date(2026, 12, 2), by="opta")
+        late = self.match(self.edition, self.home, self.away, date(2026, 12, 10), status="postponed", round="3")
+        self.forecast(theirs)
+        self.x("""INSERT INTO core.team_side_corrections(match_id,season_id,side,from_team,to_team,from_key,to_key,
+                  correction,proof_sha256) VALUES (%s,%s,'home',%s,%s,'old','new','reviewed',repeat('0',64))""",
+               theirs, SEASON, self.teams[2], self.home)
+        done = self.settle()
+        self.assertEqual((done["found"], done["merged"]), (2, 1))
+        self.assertGone(late, ours)
+        self.assertEqual(self.x("SELECT match_id FROM agg.match_forecast_log").fetchall(), [(theirs,)])
+
     def test_conflicting_published_forecasts_are_not_discarded(self):
         ours, theirs = self.final()
         self.forecast(ours)
@@ -2381,6 +2423,23 @@ class Nightly(Base):
             self.assertEqual(self.state(), before)
             # The owner has read the list and says how many.
             self.assertEqual(self.run_cli("--mode", "repair-fixture-doubles", "--at-most", "1")[0], 0)
+        self.assertGone(self.theirs, self.ours)
+
+    def test_a_database_failure_counts_once_and_reports_only_committed_redirects(self):
+        from vega.panna import fixture_doubles
+
+        merge = fixture_doubles._merge
+        for committed in (False, True):
+            def interrupt(*args):
+                if committed:
+                    merge(*args)
+                raise psycopg.errors.LockNotAvailable()
+
+            with self.subTest(committed=committed), patch.object(fixture_doubles, "_merge", interrupt):
+                code, out, result = self.run_cli("--mode", "sync")
+                self.assertEqual((code, result["status"], result["errors"]), (1, "partial", 1), out)
+                report = result["fixture_doubles"]
+                self.assertEqual((report["merged"], report["held"]), (int(committed), int(not committed)))
         self.assertGone(self.theirs, self.ours)
 
     def test_ld15_an_error_is_counted_and_the_import_stands(self):

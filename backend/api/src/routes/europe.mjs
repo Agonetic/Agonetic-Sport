@@ -323,7 +323,7 @@ function validSummary(label, data, meta) {
     scope(data.leagues, POOL_LEAGUES) && scope(data.uefa, POOL_CUPS) && object(data.levels) &&
     Array.isArray(data.women) && data.women.every(id) &&
     Array.isArray(data.clubs) && data.clubs.every((club) => {
-      if (!id(club?.id) || !LEAGUE_IDS.includes(club.leagueId)) return false;
+      if (!id(club?.id) || !id(club.name) || !LEAGUE_IDS.includes(club.leagueId)) return false;
       const { domestic, european } = club;
       return count(domestic?.played) && count(european?.played) && domestic.played <= european.played &&
         Array.isArray(european.matchIds) && european.matchIds.length === european.played && european.matchIds.every(id) &&

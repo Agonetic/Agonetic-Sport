@@ -71,7 +71,7 @@ def previous_hold(conn, asset):
     return (row[0] or "").lower().removeprefix("sha256:") if row else None
 
 
-def _complete_ids(pf, candidates):
+def _complete_ids(pf, candidates, counts):
     """Only matching event identifiers can disprove a suspected missing tail.
 
     Older numbering can start at one or have gaps. Do not weaken the hold
@@ -79,15 +79,27 @@ def _complete_ids(pf, candidates):
     """
     if not candidates or "event_id" not in pf.schema_arrow.names:
         return set()
+    # Different actions can reuse one event number. For a growing stream
+    # compare the action as well, so a replayed block cannot pass as growth.
+    growing = {key for key, ids in candidates.items() if counts[key] > len(ids)}
+    columns = ["match_id", "event_id"]
+    if growing:
+        columns.extend(name for name in _COLUMNS[2:8] if name in pf.schema_arrow.names)
     seen = defaultdict(set)
+    actions = defaultdict(set)
     ambiguous = set()
-    for batch in pf.iter_batches(batch_size=50000, columns=["match_id", "event_id"]):
+    for batch in pf.iter_batches(batch_size=50000, columns=columns):
         batch = _only_matches(batch, candidates.__contains__)
-        for raw, event in zip(batch.column("match_id").to_pylist(), batch.column("event_id").to_pylist()):
-            key = safe_str(raw)
-            eid = safe_bigint(event, strict_exact=True)
-            if eid is None or eid in seen[key]:
+        for row in zip(*(col.to_pylist() for col in batch.columns)):
+            key = safe_str(row[0])
+            eid = safe_bigint(row[1], strict_exact=True)
+            if eid is None:
                 ambiguous.add(key)
+            if key in growing:
+                action = (eid, *row[2:])
+                if action in actions[key]:
+                    ambiguous.add(key)
+                actions[key].add(action)
             seen[key].add(eid)
     return {key for key, ids in candidates.items() if key not in ambiguous and ids <= seen[key]}
 
@@ -221,7 +233,7 @@ def inspect(conn, path, asset, *, recent_days, started, held_only=False):
                 actual_counts[mid] = len(ids)
                 if ids and len(ids) <= counts[key] and None not in ids and len(set(ids)) == len(ids):
                     candidates[key] = set(ids)
-    complete = _complete_ids(pf, candidates)
+    complete = _complete_ids(pf, candidates, counts)
     from .ingest import _settled_historical_matches
 
     settled = _settled_historical_matches(conn, recent_days, sync_started_at=started)

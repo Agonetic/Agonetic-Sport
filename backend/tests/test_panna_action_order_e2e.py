@@ -144,3 +144,15 @@ class ActionOrder(unittest.TestCase):
         self.sync(bad)
         self.assertTrue(self.held())
         self.assertEqual(before, self.actions())
+
+    def test_a_new_action_can_reuse_a_number_at_another_time_in_a_sparse_file(self):
+        self.sparse(0, 18)
+        before = self.actions()
+        more = {k: v + [v[self.event]] for k, v in self.rows.items()}
+        self.sync(self.write(more))
+        self.assertTrue(self.held())
+        self.assertEqual(self.actions(), before)
+        more["minute"][-1] += 1
+        self.sync(self.write(more))
+        self.assertFalse(self.held())
+        self.assertEqual([r[0] for r in self.actions()], [more["event_id"][i] for i in (self.event, -2, -1)])

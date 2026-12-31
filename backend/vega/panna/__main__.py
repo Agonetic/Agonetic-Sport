@@ -278,6 +278,7 @@ def main(argv=None) -> int:
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
             "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-kick-periods",
             "repair-league-results", "link-league-archives", "recover-league-reports", "align-league-fixtures", "repair-shot-names",
+            "repair-reviewed-results",
             "settle-match-reports", "settle-namesakes", "repair-archive-regulation",
             "repair-phase3-cleanup",
             "merge-reep-zero-fact-stubs", "purge-phantom-pms", "repair-stranded-pfo",
@@ -303,7 +304,7 @@ def main(argv=None) -> int:
     parser.add_argument("--opta-players", default=None, help="Optional path to opta_players.parquet for unmerge-false-positives / repair-incompatible-merges / phase3")
     parser.add_argument("--opta-lineups", default=None, help="Optional path to opta_lineups.parquet for --mode purge-phantom-pms / repair-over11-starters / repair-phase3-cleanup")
     parser.add_argument("--opta-shot-events", default=None, help="Optional path to opta_shot_events.parquet for --mode repair-shot-coords / repair-shot-situations / repair-shot-names / repair-kick-periods")
-    parser.add_argument("--plan-sha256", help="Digest from --dry-run for repair-shot-names (1..10000), repair-kick-periods (1..1000) or repair-archive-regulation (1..2000), with --at-most")
+    parser.add_argument("--plan-sha256", help="Digest from --dry-run for repair-shot-names (1..10000), repair-kick-periods (1..1000), repair-archive-regulation or repair-reviewed-results (1..2000), with --at-most")
     parser.add_argument("--opta-events", default=None, help="Optional path to opta_events.parquet for --mode repair-opta-events / repair-opta-halves")
     parser.add_argument("--opta-actions", action="append", default=None, help="Local events_<competition>.parquet for --mode repair-opta-halves, in place of the release's files (repeatable)")
     parser.add_argument("--opta-player-stats", default=None, help="Optional path to opta_player_stats.parquet for --mode purge-phantom-pms / repair-over11-starters / repair-phase3-cleanup / load-opta-goal-figures")
@@ -383,6 +384,18 @@ def main(argv=None) -> int:
             with _LazyCalcConn(calc_url) if calc_url else nullcontext() as calc_conn:
                 summary = repair(conn, calc_conn=calc_conn, path=args.opta_shot_events, dry_run=args.dry_run,
                                  at_most=args.at_most, plan_sha256=args.plan_sha256)
+        print(json.dumps(summary))
+        return 0 if summary["status"] == "ok" else 1
+    if args.mode == "repair-reviewed-results":
+        from .reviewed_results import repair
+        allowed = {"--mode", "--database-url", "--provider-key", "--dry-run", "--at-most", "--plan-sha256"}
+        options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
+        if not set(options) <= allowed or len(set(options)) != len(options):
+            print(json.dumps({"status": "invalid_scope"}))
+            return 1
+        with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
+            summary = repair(conn, key=args.provider_key, dry_run=args.dry_run,
+                             at_most=args.at_most, plan_sha256=args.plan_sha256)
         print(json.dumps(summary))
         return 0 if summary["status"] == "ok" else 1
     if args.mode == "repair-shot-names":

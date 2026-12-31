@@ -150,6 +150,7 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
     `changed_out` receives the (season, match) changed, for a caller with more to publish in its transaction: published
     here, their versions would be held while it queues the others, and the calculator does the reverse (deadlock)."""
     from .ingest import _bump_matches_tx
+    from .reviewed_results import protected
 
     found: Counter = Counter(matches=0, goals=0, goalless=0, shoot_outs=0, unproven=0)
     moved: set[tuple[int, int]] = set()
@@ -195,9 +196,15 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
             found["unproven"] += score is None and sum(row.kind == "goal" and row.period != "penalties" for row in rows) > sum(regular)
             if new != before:
                 changed[mid] = new
-                found["goals"] += sum(score) - sum(regular) if score else 0
-                found["goalless"] += score == regular and before[2] != regular
-                found["shoot_outs"] += new[3] not in (none, before[3])
+        # A partial replay cannot supplant a reviewed result. Only look up the
+        # clubs, date and competition for scores this import would change.
+        for mid in protected(conn, {mid: stored[mid] for mid in changed}):
+            del changed[mid]
+        for mid, new in changed.items():
+            score, regular = new[2], new[1]
+            found["goals"] += sum(score) - sum(regular) if score != none else 0
+            found["goalless"] += score != none and score == regular and stored[mid][2] != regular
+            found["shoot_outs"] += new[3] not in (none, stored[mid][3])
         found["matches"] += len(changed)
         if not changed or dry_run:
             continue

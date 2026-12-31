@@ -306,11 +306,11 @@ class UnchangedFilesTest(OptaFilesCase):
             with self.subTest(file):
                 published, calls = self.published(), []
 
-                def publish(conn, matches):
+                def publish(conn, matches, **options):
                     calls.append(set(matches))
                     if len(calls) > stop:
                         raise KeyboardInterrupt  # the task is stopped: nothing after this runs
-                    return whole(conn, matches)
+                    return whole(conn, matches, **options)
 
                 with mock.patch.object(ingest, "BATCH_SIZE", 4), mock.patch.object(ingest, "_publish_matches_tx", publish):
                     path = (self.dir / f"{file}.parquet")
@@ -341,9 +341,9 @@ class UnchangedFilesTest(OptaFilesCase):
                 self.db.execute("DELETE FROM ops.resource_versions")
                 calls = []
 
-                def publish(conn, matches):
+                def publish(conn, matches, **options):
                     calls.append(1)
-                    whole(conn, matches)
+                    whole(conn, matches, **options)
                     if len(calls) == fail:
                         raise psycopg.errors.DeadlockDetected("deadlock detected")
 
@@ -367,8 +367,8 @@ class UnchangedFilesTest(OptaFilesCase):
                 self.db.execute(f"DELETE FROM core.{table} WHERE match_id = %s", (self.m1,))
                 calls = []
 
-                def publish(conn, matches):
-                    whole(conn, matches)
+                def publish(conn, matches, **options):
+                    whole(conn, matches, **options)
                     calls.append(matches)
                     if len(calls) == 1:
                         raise psycopg.errors.DeadlockDetected("deadlock detected")

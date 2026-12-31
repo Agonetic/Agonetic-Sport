@@ -397,6 +397,7 @@ class KeptHalves:
         self.known: dict[tuple, list] = defaultdict(list)
         self.raw_shots: dict[int, RawHalves] = {}
         self.reviewed = {}
+        self.fixed_duration = set()
         self.goals: dict[int, dict] = defaultdict(dict)
         self.last: dict[int, int] = {}
         self.extra: dict[int, list[tuple]] = defaultdict(list)
@@ -456,6 +457,8 @@ class KeptHalves:
         return periods.pop() if len(periods) == 1 else None
 
     def _extra(self, mid, rows) -> bool | None:
+        if mid in self.fixed_duration:
+            return self.facts[mid].extra
         periods = [row.period for row in rows]
         return True if "extra_time" in periods else went_to_extra_time(
             [self.last.get(mid), *(row.minute for row in rows if row.period != "penalties")], self.facts.get(mid, Facts()))
@@ -546,9 +549,10 @@ class KeptHalves:
         """The halves of all the shots of a match rewritten whole: `rows` of (event id, Row)."""
         keys = Counter(key for key, _ in rows)
         raw = self.raw_shots.get(mid)
+        extra = self.facts[mid].extra if mid in self.fixed_duration else (True if raw and raw.extra else None)
         return settle_shots([row._replace(period=self._shot_period(mid, key, row) if keys[key] == 1 else None)
                              for key, row in rows], self.facts.get(mid, Facts()),
-                            self.goals.get(mid, {}), extra=True if raw and raw.extra else None, last=self.last.get(mid),
+                            self.goals.get(mid, {}), extra=extra, last=self.last.get(mid),
                             keys=[key for key, _ in rows], raw=raw)
 
 
@@ -607,6 +611,16 @@ def _seat(events: list[Event], settled: Settled, codes=None, appended: bool = Tr
     return out
 
 
+def _reviewed_seats(stored, settled, extra, *, codes=None, appended=True):
+    """Keep an ambiguous period when still compatible with the reviewed duration."""
+    # Restore a compatible known half before sorting so added time stays ahead
+    # of extra time. An absent period is no evidence against a known half.
+    for i, event in enumerate(stored):
+        if settled.halves[i] is None and (event.period != "extra_time" or extra):
+            settled.halves[i] = event.period
+    return _seat(stored, settled, codes, appended=appended)
+
+
 def _write_events(conn, sid, matches: dict[int, list[tuple[Event, Event]]]) -> None:
     # A seat is free only once its row has left it: the moving rows step aside below zero first.
     writes = [(mid, old, new) for mid, changes in matches.items() for old, new in changes]
@@ -630,13 +644,16 @@ def _write_events(conn, sid, matches: dict[int, list[tuple[Event, Event]]]) -> N
 
 
 def seat_events(conn, sid: int, mids, *, facts=None, appended: bool = True, only_own_goals: bool = False,
-                dry_run: bool = False) -> dict[int, Match]:
+                dry_run: bool = False, reviewed_phases: bool = False) -> dict[int, Match]:
     """Put the events of Opta-owned matches in the order of play and credit their own goals, after a repair added some at
     the end (PN-137) or, without `appended`, once their shots or figures may name own goals (PN-144, PN-147).
 
     Without raw actions the half of a goal was deduced, perhaps from the wrong sides, and that of a late event perhaps
     before extra time was known: they are deduced again (PN-145, PN-155)."""
+    from . import reviewed_results
+
     events = _events(conn, sid, mids)
+    confirmed = set(events) if reviewed_phases else reviewed_results.applied(conn, events)
     facts, evidence = facts or facts_of(conn, events), _own_goal_evidence(conn, sid, events)
     bare, last = _without_raw(conn, [(sid, mid) for mid in events]), _last_shots(conn, sid, events)
     reports = match_reports.load(conn, sid, events)
@@ -650,14 +667,23 @@ def seat_events(conn, sid: int, mids, *, facts=None, appended: bool = True, only
         rows = _with_report(rows, reports.get(mid), facts[mid], over=lambda row, bare=mid in bare: bare and row.period != "penalties")
         extra = any(row.period == "extra_time" for row in rows) or went_to_extra_time(
             [last.get(mid), *(row.minute for row in rows if row.period != "penalties")], facts[mid])
+        if mid in confirmed:
+            # A documented direct shoot-out or interruption outranks the clock.
+            extra = facts[mid].extra
         settled = _seat_goals(reviews, mid, rows, facts[mid], evidence[mid], extra)
         if settled is None:
             out[mid] = Match([], "unproven")
             continue
-        changes = _seat(stored, settled, appended=appended)
+        if mid in confirmed:
+            changes = _reviewed_seats(stored, settled, extra, appended=appended)
+        else:
+            changes = _seat(stored, settled, appended=appended)
         if only_own_goals and not any((old.team, old.own) != (new.team, new.own) for old, new in changes):
             changes = []
         out[mid] = Match(changes, settled.proof)
+    reviewed = {mid: out[mid] for mid in confirmed if mid in out}
+    for mid in reviewed_results.disputed_credits(conn, sid, reviewed):
+        out[mid] = Match([], "unproven")
     if not dry_run:
         _write_events(conn, sid, {mid: match.changes for mid, match in out.items()})
     return out
@@ -805,6 +831,8 @@ _OTHER_ACTIONS = """SELECT match_id, event_id FROM core.match_actions
 
 def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, reviewed_only=False) -> tuple[set[int], set[int], set[int], set[int]]:
     """Settle the stored events and shots of a chunk: (changed matches, to calculate again, with changed kicks, players)."""
+    from . import reviewed_results
+
     events, shots, evidence = _events(conn, sid, mids), defaultdict(list), _own_goal_evidence(conn, sid, mids)
     for mid, *row in conn.execute(
         """SELECT s.match_id, s.shot_no, s.provider_shot_key, s.player_id, s.minute, s.period::text, s.situation::text, s.outcome::text,
@@ -821,6 +849,7 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
             halves[sid, mid].shots[str(key)] = None
     reports = match_reports.load(conn, sid, mids)
     own_reviews = reviewed_own_goals.load(conn, events, facts)
+    confirmed = reviewed_results.applied(conn, mids)
     review_keys = reviewed_goal_keys()
     reviewed = reviewed_fixtures(conn, [m for m, attempts in shots.items() if any(s[1] in review_keys for s in attempts)], None)
     event_writes, shot_writes, calculate, kicks, players = {}, [], set(), set(), set()
@@ -851,13 +880,23 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
         if extra is None:
             late = _kicks(taken)
             extra = went_to_extra_time([*(r.minute for r in rows), *(r.minute for i, r in enumerate(taken) if i not in late)], facts[mid])
+        if mid in confirmed:
+            extra = facts[mid].extra
         match = _seat_goals(own_reviews, mid, rows, facts[mid], evidence[mid], extra)
+        changes = []
+        if match and not reviewed_only:
+            if mid in confirmed:
+                changes = _reviewed_seats(stored, match, extra, codes=codes)
+                if reviewed_results.disputed_credits(conn, sid, {mid: Match(changes, match.proof)}):
+                    match, changes = None, []
+            else:
+                changes = _seat(stored, match, codes)
         # A disputed goal cannot supply a period to a shot. The shot's own
         # raw action is independent and can still supply its period below.
         settled = match.halves if match else []
         found["official_goals"] += sum(
             r.kind == "goal" and r.period is None and half is not None and clock_half(r, extra) is None for r, half in zip(rows, settled))
-        for old, new in (() if reviewed_only or not match else _seat(stored, match, codes)):
+        for old, new in changes:
             if new.period != old.period:
                 found["events"] += 1
                 found["unknown_events"] += new.period is None

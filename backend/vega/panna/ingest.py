@@ -39,7 +39,7 @@ from .catalog import (
     safe_smallint,
     safe_str,
 )
-from . import reviewed_own_goals
+from . import reviewed_own_goals, reviewed_replays, reviewed_results
 from .extra_time import settle_extra_time
 from .halves import ACTIONS, KeptHalves, Row, credit_own_goals, facts_of, order_halves
 from .shot_evidence import goal_action, prior_credits, same_credit, shot_outcome as _map_shot_outcome, taker_label
@@ -230,7 +230,8 @@ def _replace_shot_labels(conn, sid, mids, names):
 
 
 def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple], *,
-                     rejects_joined_shot=None, labels_only=None, preserve_missing_names=False) -> tuple[int, set[tuple[int, int]]]:
+                     rejects_joined_shot=None, labels_only=None, preserve_missing_names=False,
+                     event_players: set[int] | None = None) -> tuple[int, set[tuple[int, int]]]:
     """Give each (season, match) of `rows` exactly these rows, and leave alone a match that has them already.
 
     `cols` begins with season_id, match_id and the number of the row in the match. Returns the rows written and the
@@ -276,10 +277,26 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
             written += count
             mids = [mid for mid in mids if mid not in labels]
         if mids:
-            _bulk_delete_by_season_match(conn, target_table, [(sid, mid) for mid in mids])
-            written += conn.execute(sql.SQL(
+            # A scorer or substitute can be absent from both lineups and
+            # player stats. Publish the names leaving as well as arriving,
+            # and only for matches whose event rows actually changed.
+            returning = sql.SQL("")
+            if event_players is not None:
+                assert target_table == "match_events"
+                returning = sql.SQL(" RETURNING player_id, related_player_id")
+                removed = conn.execute(
+                    sql.SQL("DELETE FROM core.match_events WHERE season_id=%s AND match_id=ANY(%s)") + returning,
+                    (sid, mids),
+                )
+                event_players.update(pid for pair in removed for pid in pair if pid is not None)
+            else:
+                _bulk_delete_by_season_match(conn, target_table, [(sid, mid) for mid in mids])
+            inserted = conn.execute(sql.SQL(
                 "INSERT INTO {t} ({cols}) SELECT {cols} FROM {s} WHERE season_id = %s AND match_id = ANY(%s) ORDER BY match_id, {no}"
-            ).format(**names), (sid, mids)).rowcount
+            ).format(**names) + returning, (sid, mids))
+            written += inserted.rowcount
+            if event_players is not None:
+                event_players.update(pid for pair in inserted for pid in pair if pid is not None)
             changed.update((sid, mid) for mid in mids)
     return written, changed
 
@@ -1493,6 +1510,7 @@ def load_events(
     total_rows = 0
     by_match: dict[tuple[int, int, str], list[tuple]] = defaultdict(list)
     observed_goals = defaultdict(list)
+    replays = reviewed_replays.Replays()
 
     for batch in pf.iter_batches(batch_size=BATCH_SIZE):
         total_rows += batch.num_rows
@@ -1506,6 +1524,7 @@ def load_events(
             if event is not None:
                 if event[3] == "goal":
                     reviewed_own_goals.observe(observed_goals, omid, cols, i)
+                    replays.goal(omid, cols, i, event[6])
                 by_match[(sid, vmid, omid)].append(event)
 
     selected_entries = list(by_match.items())
@@ -1521,11 +1540,14 @@ def load_events(
             )
             kept = KeptHalves(conn, [(s, m) for (s, m, o), _evs in chunk if (o, m) in live_cur_pairs],
                               "match_events", incoming_goals=observed_goals)
+            sheets = replays.sheets(conn, ((s, m, o) for (s, m, o), _ in chunk if (o, m) in live_cur_pairs),
+                                    kept.own_reviews, lock=True)
+            kept.fixed_duration = {m for m, sheet in sheets.items() if sheet and sheet.result}
             for (sid, vmid, omid), evs in chunk:
                 if (omid, vmid) not in live_cur_pairs:
                     continue
                 evs = _with_kept_halves(evs, kept, vmid)
-                if evs is None:
+                if evs is None or not reviewed_replays.permits(sheets, vmid, evs, kept.facts.get(vmid)):
                     continue
                 touched.add((vmid, sid))
                 for seq, (_, _, vtid, ev_type, minute, period, pid, rel, is_og, is_pen, _ev_id) in enumerate(evs, start=1):
@@ -1536,11 +1558,12 @@ def load_events(
             if rows:
                 stat_observations.record_opta(conn, "events", ((r[1], r) for r in rows))
                 marked = _mark_family_opta(conn, touched, ("events",))
+                event_players: set[int] = set()
                 count, changed = _replace_matches(
                     conn, "match_events",
                     ["season_id", "match_id", "seq", "team_id", "event_type", "minute", "period",
                      "player_id", "related_player_id", "is_own_goal", "is_penalty"],
-                    rows,
+                    rows, event_players=event_players,
                 )
                 written += count
                 changed |= marked
@@ -1639,7 +1662,7 @@ def load_events(
                         ([m for m, _s in touched_ev_m], [s for _m, s in touched_ev_m]),
                     ).rowcount:
                         changed |= crowded
-                _publish_matches_tx(conn, changed)
+                _publish_matches_tx(conn, changed, event_players=event_players)
     return total_rows, written
 
 
@@ -1846,12 +1869,14 @@ def _journal_shots_agg_tx(conn, sid_mids: list[tuple[int, int]], *, asset_prefix
         _record_shots_agg_pending_tx(cur, f"{asset_prefix}:{min(m for _s, m in sid_mids)}:{uuid.uuid4().hex[:8]}", sid_mids)
 
 
-def _bump_matches_tx(conn, changed: set[int], *, calculate: set[int], players: set[int] = frozenset()) -> None:
+def _bump_matches_tx(conn, changed: set[int], *, calculate: set[int], players: set[int] = frozenset(),
+                     events: bool = False) -> None:
     """Bump the `changed` matches with their editions and `players`; queue the teams of `calculate` before the versions."""
     mids = sorted(changed)
     conn.execute("UPDATE core.matches SET revision = revision + 1, updated_at = now() WHERE id = ANY(%s)", (mids,))
     m_meta = conn.execute(
-        """SELECT competition_season_id, home_team_id, away_team_id, id
+        """SELECT competition_season_id, home_team_id, away_team_id, id,
+                  CASE WHEN archive_key IS NOT NULL THEN season_id END
            FROM core.matches
            WHERE id = ANY(%s) AND competition_season_id IS NOT NULL""",
         (mids,),
@@ -1859,7 +1884,7 @@ def _bump_matches_tx(conn, changed: set[int], *, calculate: set[int], players: s
     eds = sorted({int(r[0]) for r in m_meta})
     team_ed_pairs = sorted({
         (int(ed), int(tid))
-        for ed, htid, atid, mid in m_meta
+        for ed, htid, atid, mid, _ in m_meta
         for tid in (htid, atid)
         if tid is not None and mid in calculate
     })
@@ -1873,7 +1898,8 @@ def _bump_matches_tx(conn, changed: set[int], *, calculate: set[int], players: s
                SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
             ([ed for ed, _ in team_ed_pairs], [tid for _, tid in team_ed_pairs]),
         )
-    ver_pairs = sorted({("home", 1)} | {("match", m) for m in mids} | {("competition_season", e) for e in eds}
+    archives = {("archive_season", r[4]) for r in m_meta if r[4] is not None} if events else set()
+    ver_pairs = sorted(archives | {("home", 1)} | {("match", m) for m in mids} | {("competition_season", e) for e in eds}
                        | {("player", int(p)) for p in players})
     conn.execute(
         """INSERT INTO ops.resource_versions(resource_kind, resource_id)
@@ -1884,12 +1910,12 @@ def _bump_matches_tx(conn, changed: set[int], *, calculate: set[int], players: s
     )
 
 
-def _publish_matches_tx(conn, changed: set[tuple[int, int]]) -> None:
+def _publish_matches_tx(conn, changed: set[tuple[int, int]], *, event_players: set[int] | None = None) -> None:
     """What a loader has really changed in the (season, match) of `changed`: the matches, their editions, their teams to
     calculate again, and all their players. A file that rewrites its last 60 days every night publishes only what moved."""
     if not changed:
         return
-    players: set[int] = set()
+    players = set(event_players or ())
     by_sid: dict[int, list[int]] = defaultdict(list)
     for sid, mid in sorted(changed):
         by_sid[sid].append(mid)
@@ -1899,7 +1925,7 @@ def _publish_matches_tx(conn, changed: set[tuple[int, int]]) -> None:
                UNION SELECT player_id FROM core.lineup_players WHERE season_id = %(sid)s AND match_id = ANY(%(mids)s)""",
             {"sid": sid, "mids": mids}).fetchall())
     mids = {mid for _sid, mid in changed}
-    _bump_matches_tx(conn, mids, calculate=mids, players=players)
+    _bump_matches_tx(conn, mids, calculate=mids, players=players, events=event_players is not None)
 
 
 def _map_body_part(raw: str | None) -> str | None:
@@ -2083,6 +2109,8 @@ def load_shot_events(
             }
             kept = KeptHalves(conn, [(s, m) for (s, m, o), _sh in chunk_ if (o, m) in live_cur_pairs], "shots",
                               incoming_shots=incoming)
+            book = reviewed_results.reports()
+            kept.fixed_duration = reviewed_results.applied(conn, [m for o, m in live_cur_pairs if o in book])
             for (sid, vmid, omid), shots in chunk_:
                 if (omid, vmid) not in live_cur_pairs:
                     continue
@@ -2105,6 +2133,7 @@ def load_shot_events(
                                  s[19][1] if s[19] else None))
             if "player_name" not in pf.schema_arrow.names:
                 rows = _complete_partial_shots(conn, rows, touched)
+            rows = reviewed_replays.preserve_shots(conn, kept.fixed_duration, rows, touched, kept.facts)
             rows = joined_details.preserve_played_lists(conn, "shots", rows, touched)
             if not rows:
                 return 0
@@ -5577,6 +5606,7 @@ def repair_opta_events(
 
             by_match: dict[tuple[int, int, str, int | None], list[tuple]] = defaultdict(list)
             observed_goals = defaultdict(list)
+            replays = reviewed_replays.Replays()
             for batch in pf.iter_batches(batch_size=BATCH_SIZE, columns=want_cols):
                 cols = batch.to_pydict()
                 n = batch.num_rows
@@ -5589,6 +5619,7 @@ def repair_opta_events(
                     if event is not None:
                         if event[3] == "goal":
                             reviewed_own_goals.observe(observed_goals, omid, cols, i)
+                            replays.goal(omid, cols, i, event[6])
                         by_match[(sid, vmid, omid, ed_id)].append(event)
 
             wave_keys = sorted(by_match.keys(), key=lambda k: (k[0], k[1], k[2]))
@@ -5612,12 +5643,14 @@ def repair_opta_events(
                     )
 
                 kept = KeptHalves(conn, [(k[0], k[1]) for k in chunk_keys], "match_events", incoming_goals=observed_goals)
+                sheets = replays.sheets(conn, chunk_keys, kept.own_reviews, lock=False)
+                kept.fixed_duration = {m for m, sheet in sheets.items() if sheet and sheet.result}
                 diff_entries: list[tuple[int, int, str, int | None, list[tuple], set[int]]] = []
                 for key in chunk_keys:
                     sid, vmid, omid, ed_id = key
                     raw_evs = by_match.pop(key)
                     evs_sorted = _with_kept_halves(raw_evs, kept, vmid)
-                    if evs_sorted is None:
+                    if evs_sorted is None or not reviewed_replays.permits(sheets, vmid, evs_sorted, kept.facts.get(vmid)):
                         continue
                     evs_sorted = evs_sorted[:32767]
                     want_sig = [
@@ -5644,7 +5677,7 @@ def repair_opta_events(
                     lock_mids = sorted({m for _s, m, _o, _ed, _evs, _op in _diff})
                     rows_to_ins = []
                     repaired_sm: list[tuple[int, int]] = []
-                    ver_pairs: set[tuple[str, int]] = set()
+                    event_players: set[int] = set()
                     current = facts_of(conn, lock_mids, lock=True)
                     if any(current.get(mid) != kept.facts.get(mid) for mid in lock_mids):
                         raise ValueError("Match facts changed during event repair. Recompute the repair from current scores.")
@@ -5652,6 +5685,7 @@ def repair_opta_events(
                     # new dispute cannot authorise the planned event replacement.
                     reviewed = kept.own_reviews.keys() & set(lock_mids)
                     confirmed = reviewed_own_goals.load(conn, reviewed, current, incoming=observed_goals)
+                    locked_sheets = replays.sheets(conn, _diff, kept.own_reviews, lock=True)
                     live_ok = {
                         (str(r[0]), int(r[1]))
                         for r in conn.execute(
@@ -5685,25 +5719,20 @@ def repair_opta_events(
                             (lock_mids,),
                         ).fetchall()
                     }
-                    repaired_mids: list[int] = []
                     skipped_live = 0
-                    for sid, vmid, omid, ed_id, evs_sorted, old_pids in _diff:
+                    for sid, vmid, omid, _, evs_sorted, old_pids in _diff:
                         if ((omid, vmid) not in live_ok
+                                or locked_sheets.get(vmid, ()) != sheets.get(vmid, ())
                                 or vmid in reviewed and confirmed.get(vmid) != kept.own_reviews[vmid]):
                             skipped_live += 1
                             continue
                         repaired_sm.append((sid, vmid))
-                        repaired_mids.append(vmid)
-                        ver_pairs.add(("match", vmid))
-                        if ed_id is not None:
-                            ver_pairs.add(("competition_season", ed_id))
-                        for opid in old_pids:
-                            ver_pairs.add(("player", opid))
+                        event_players.update(old_pids)
                         for seq, (_, _, vtid, ev_type, minute, period, pid, rel, is_og, is_pen, _eid) in enumerate(evs_sorted, start=1):
                             if pid is not None:
-                                ver_pairs.add(("player", int(pid)))
+                                event_players.add(int(pid))
                             if rel is not None:
-                                ver_pairs.add(("player", int(rel)))
+                                event_players.add(int(rel))
                             rows_to_ins.append((sid, vmid, vtid, seq, ev_type, minute, period, pid, rel, is_og, is_pen))
                     if repaired_sm:
                         _mark_family_opta(conn, {(vmid, sid) for sid, vmid in repaired_sm}, ("events",))
@@ -5716,19 +5745,7 @@ def repair_opta_events(
                             ["season_id", "match_id", "seq"],
                             return_rowcount=True,
                         )
-                        conn.execute(
-                            "UPDATE core.matches SET revision = revision + 1, updated_at = now() WHERE id = ANY(%s)",
-                            (sorted(repaired_mids),),
-                        )
-                        if ver_pairs:
-                            vp_sorted = sorted(ver_pairs | {("home", 1)})
-                            conn.execute(
-                                """INSERT INTO ops.resource_versions(resource_kind, resource_id)
-                                   SELECT k::ops.resource_kind, i FROM unnest(%s::text[], %s::integer[]) AS t(k, i)
-                                   ON CONFLICT (resource_kind, resource_id) DO UPDATE
-                                   SET version = ops.resource_versions.version + 1, updated_at = now()""",
-                                ([k for k, _ in vp_sorted], [i for _, i in vp_sorted]),
-                            )
+                        _publish_matches_tx(conn, set(repaired_sm), event_players=event_players)
                         return len(repaired_sm), w_cnt, skipped_live
                     return 0, 0, skipped_live
 

@@ -462,6 +462,30 @@ class StoreTest(unittest.TestCase):
                 self.assertEqual(self.db.execute("""SELECT status::text,home_score,away_score FROM core.matches
                                                     WHERE id=%s""", (mid,)).fetchone(), ("finished", 2, 1))
 
+    def test_an_award_from_the_pitch_owner_replaces_the_played_result_only_when_complete(self):
+        self._opta_calendar()
+        x = self.db.execute
+        body = self._away_first("m_007061", "2026-02-12", (2, 2))
+        played = self.normalize("summary", dict(body, score_penalty_home=4, score_penalty_away=3))
+        played.rows["core.matches"][0].update(home_score_ht=1, away_score_ht=0, home_score_90=1, away_score_90=1,
+                                              home_score_et=2, away_score_et=2)
+        mid, = self.store.save_matches(played, self.edition)
+        def result():
+            return x("""SELECT status::text,home_score,away_score,home_score_ht,away_score_ht,home_score_90,away_score_90,
+                               home_score_et,away_score_et,home_penalty_score,away_penalty_score,computed_shootout,
+                               decided_on_penalties FROM core.matches WHERE id=%s""", (mid,)).fetchone()
+        x("UPDATE core.matches SET decided_on_penalties=true,computed_shootout=ARRAY[4,3]::smallint[] WHERE id=%s", (mid,))
+        before = result()
+        award = dict(body, status="awarded", score_home=3, score_away=0)
+        for goals in ((None, None), (3, None)):
+            self.store.save_matches(self.normalize("summary", dict(award, score_home=goals[0], score_away=goals[1])), self.edition)
+            self.assertEqual(result(), before)
+        for packet in (award, award, body, dict(award, status="finished", score_penalty_home=4, score_penalty_away=3)):
+            with self.db.transaction():
+                x("SET LOCAL ROLE vega_collect")
+                self.store.save_matches(self.normalize("summary", packet), self.edition)
+            self.assertEqual(result(), ("awarded", 3, 0, *(None,) * 10))
+
     def test_a_reversed_pitch_sheet_cannot_award_the_old_shootout_to_the_loser(self):
         self._opta_calendar()
         x = self.db.execute

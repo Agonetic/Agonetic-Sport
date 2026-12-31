@@ -109,9 +109,10 @@ function* queryParameters(source) {
       yield { key: prop[1], index: spec.index + prop.indices[1][0] };
     }
   }
-  for (const allowed of source.matchAll(/\bvalidateParams\([^,\n]+,\s*\[[^\]]*\]/g)) {
-    for (const name of allowed[0].matchAll(/["']([^"']+)["']/g)) {
-      yield { key: name[1], index: allowed.index + name.index };
+  // A single call can select among several lists or spread one into another.
+  for (const call of source.matchAll(/\bvalidateParams\(\s*[\w.]+\s*,([^;]*)\)/dg)) {
+    for (const name of call[1].matchAll(/[\[,]\s*["']([^"']+)["'](?=\s*[,\]])/dg)) {
+      yield { key: name[1], index: call.indices[1][0] + name.indices[1][0] };
     }
   }
 }
@@ -126,6 +127,23 @@ test("MC-05: query checks cover getters and validation keys, excluding validatio
   `;
   const keys = [...queryParameters(stripComments(source))].map(({ key }) => key);
   assert.deepEqual(keys, ["optaId", "year", "opta", "opta-team", "club", "optaName", "optaClub", "optaLeague", "season"]);
+});
+
+test("MC-05: conditional validation checks every list, including nested spreads, but skips the condition", () => {
+  const source = `
+    validateParams(params, matches ? ["season", "optaMatch"] : summary ? ["optaSummary"] : ["optaClub"]);
+    validateParams(params, suffix === "/opta" ? ["frame"] : suffix === "/preview" ? ["optaDepth"] : []);
+    validateParams(params, ["league", ...(personal ? ["teams", "optaPlayers"] : ["optaVersion"])]);
+    validateParams(
+      params,
+      kind === "opta" ? ["page"] : [actorKey, "optaLimit"],
+    );
+  `;
+  const hits = [...queryParameters(source)].filter(({ key }) => PROVIDER_RE.test(key));
+  assert.deepEqual(hits.map(({ key, index }) => [key, lineOf(source, index)]), [
+    ["optaMatch", 2], ["optaSummary", 2], ["optaClub", 2], ["optaDepth", 3],
+    ["optaPlayers", 4], ["optaVersion", 4], ["optaLimit", 7],
+  ]);
 });
 
 test("MC-05b: public Read API and Live API query parameter keys never contain upstream provider names", () => {

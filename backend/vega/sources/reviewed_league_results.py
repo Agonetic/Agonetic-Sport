@@ -35,7 +35,7 @@ def _supports(row, counted, gf, ga):
     return all(row[field] == value + delta for field, value, delta in zip(RESULTS, counted, extra))
 
 
-def _meeting(conn, edition, home, away, day, provider, match):
+def _meeting(conn, edition, home, away, day, provider, match, *, lock=True):
     """Refuse a second copy even if the date or team order differs slightly."""
     return conn.execute("""
         SELECT m.id, m.match_date, m.home_team_id, m.away_team_id, m.status::text,
@@ -48,7 +48,7 @@ def _meeting(conn, edition, home, away, day, provider, match):
           AND ((m.home_team_id=ANY(%s) AND m.away_team_id=ANY(%s)
                 AND (m.match_date IS NULL OR m.match_date BETWEEN %s AND %s))
             OR (m.match_date=%s AND (m.home_team_id=ANY(%s) OR m.away_team_id=ANY(%s))))
-        ORDER BY m.id FOR UPDATE OF m""",
+        ORDER BY m.id""" + (" FOR UPDATE OF m" if lock else ""),
         (provider, match, edition, [home, away], [home, away], day - timedelta(days=45), day + timedelta(days=45),
          day, [home, away], [home, away])).fetchall()
 

@@ -425,6 +425,18 @@ class StoreTest(unittest.TestCase):
         self.store.save_matches(batch, self.edition)
         self.assertEqual(x("SELECT home_score_ht,away_score_ht FROM core.matches WHERE id=%s", (mid,)).fetchone(), (None, None))
 
+    def test_a_report_without_status_and_one_missing_total_cannot_add_a_shootout(self):
+        fixture = self._opta_calendar()
+        mid = fixture("2026-03-19", (1, 1), key="m_001039")
+        for field in ("score_home", "score_away"):
+            with self.subTest(field=field), self.db.transaction(force_rollback=True):
+                request = dict(self._away_first("m_001039", "2026-03-19", (1, 1), score_penalty_home=4, score_penalty_away=3),
+                               home_team=self.a, away_team=self.b)
+                del request["status"], request[field]
+                self.store.save_matches(self.normalize("summary", request), self.edition)
+                self.assertEqual(self.db.execute("SELECT home_penalty_score,away_penalty_score FROM core.matches WHERE id=%s",
+                                                 (mid,)).fetchone(), (None, None))
+
     def test_a_partial_pitch_result_cannot_create_a_new_winner_or_shoot_out(self):
         self._opta_calendar()
         row = self._away_first("m_001010", "2026-01-10", (1, 1),

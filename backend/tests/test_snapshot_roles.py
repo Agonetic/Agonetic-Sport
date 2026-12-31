@@ -293,6 +293,17 @@ class CupPeriodsTest(RolesBase):
         self.assertEqual(self.public()[1]["England", "Switzerland"],
                          {"ht": [1, 0], "ft": [1, 1], "et": [2, 2], "p": [4, 3]})
 
+    def test_an_unknown_regulation_score_cannot_transfer_kicks_to_a_different_final(self):
+        body = copy.deepcopy(EDITIONS["euro:2024"])
+        match = self.match(body, "England", "Switzerland")
+        match["score"] = {"et": [2, 2], "p": [4, 3]}
+        self.assertEqual(self.euro(body, 0), "ok")
+        before, scores = self.public()
+        match["score"] = {"et": [2, 1]}
+        self.assertEqual(self.euro(body, 2), "PERIODS_CONFLICT")
+        self.assertEqual(self.public()[1], scores)
+        self.assertEqual(self.public(before["etag"])[0]["conditional"], 304)
+
     def test_a_replay_with_extra_time_only_keeps_the_known_ninety_minutes(self):
         body = copy.deepcopy(EDITIONS["euro:2024"])
         self.assertEqual(self.euro(body, 0), "ok")

@@ -1233,5 +1233,158 @@
         "evidence": "https://www.kawarji.com/actu-74835-ligue-1-eshs-ess-et-barrage-esz-esm-live-score.html"
       }
     ]
+  },
+  {
+    "league": "l_v0000310",
+    "opta": "Maltese_Premier",
+    "season": "2025/2026",
+    "reference": "https://www.rsssf.org/tablesm/malt2026.html",
+    "sheets": [
+      {
+        "decision": "finish",
+        "match": "eyytsm4zsucdknkwtvlsleuc4",
+        "previous": ["2026-04-24", "not_started", null, null],
+        "home": "4a542bmlacp4513ji3xvibtay",
+        "away": "53y6fz220x4anrn8v9txzng9n",
+        "kickoff": "2026-04-24T18:30:00Z",
+        "score": [2, 0],
+        "halftime": [1, 0],
+        "evidence": "https://matchcentre.mfa.com.mt/match/52581621",
+        "report": "https://www.soccerassociation.com/40/2526/A20260424.htm"
+      },
+      {
+        "decision": "finish",
+        "match": "ezhqr1b8deh6hmwjdo5p3n9ck",
+        "previous": ["2026-04-24", "not_started", null, null],
+        "home": "d0qpnvgq1d7gyf8uib0hjmwlk",
+        "away": "bdd46gvlzs61006ojuan7sd5g",
+        "kickoff": "2026-04-24T16:00:00Z",
+        "score": [0, 0],
+        "halftime": [0, 0],
+        "evidence": "https://dbscore.com/fixture/20052449/tarxien-rainbows-birkirkara",
+        "report": "https://www.soccerassociation.com/40/2526/A20260424.htm"
+      },
+      {
+        "decision": "finish",
+        "match": "4qy1nq837knh13giki5r4savo",
+        "previous": ["2026-04-25", "not_started", null, null],
+        "home": "d3jgrr02bhmrht5ifgdgz08ah",
+        "away": "acdg6tq939mzvm80c0z90uxbi",
+        "kickoff": "2026-04-25T14:00:00Z",
+        "score": [1, 4],
+        "halftime": [1, 1],
+        "evidence": "https://matchcentre.mfa.com.mt/match/52561614",
+        "report": "https://www.soccerassociation.com/40/2526/A20260424.htm"
+      },
+      {
+        "decision": "finish",
+        "match": "4qe8h8h879hqgntyunacsmm8k",
+        "previous": ["2026-04-26", "not_started", null, null],
+        "home": "ekns2ebi23uvfv11fk9v0e157",
+        "away": "ezqccgrfulve94tbtvs4cw4ku",
+        "kickoff": "2026-04-26T15:30:00Z",
+        "score": [0, 0],
+        "halftime": [0, 0],
+        "evidence": "https://gziraunitedclub.wixsite.com/gzira-united-fc/gzirasetforhighstakes",
+        "report": "https://www.soccerassociation.com/40/2526/A20260424.htm"
+      },
+      {
+        "decision": "finish",
+        "match": "4qo5e0vzgcgiv8s2didbvz02c",
+        "previous": ["2026-04-26", "not_started", null, null],
+        "home": "3vhm73i3q75b60tu6kle2e7ue",
+        "away": "cvdi6jj9pdy3uee5218wd21zf",
+        "kickoff": "2026-04-26T14:00:00Z",
+        "score": [1, 0],
+        "halftime": [1, 0],
+        "evidence": "https://matchcentre.mfa.com.mt/match/52561624",
+        "report": "https://www.soccerassociation.com/40/2526/A20260424.htm"
+      },
+      {
+        "decision": "finish",
+        "match": "ez85rw9e4b87cz41px6s9rgno",
+        "previous": ["2026-04-26", "not_started", null, null],
+        "home": "arwk1v84zq6t2swdjr3iv2dvz",
+        "away": "5bz1ztljswyldczi7yeo5638",
+        "kickoff": "2026-04-26T13:00:00Z",
+        "score": [1, 1],
+        "halftime": [1, 1],
+        "evidence": "https://matchcentre.mfa.com.mt/match/52581631",
+        "report": "https://www.soccerassociation.com/40/2526/A20260424.htm"
+      },
+      {
+        "decision": "finish",
+        "match": "4rs0hai69anp8n90nceudn6l0",
+        "previous": ["2026-05-02", "not_started", null, null],
+        "home": "cvdi6jj9pdy3uee5218wd21zf",
+        "away": "acdg6tq939mzvm80c0z90uxbi",
+        "kickoff": "2026-05-02T14:00:00Z",
+        "score": [2, 1],
+        "halftime": [0, 0],
+        "evidence": "https://matchcentre.mfa.com.mt/match/52561665",
+        "report": "https://www.soccerassociation.com/40/2526/A20260430.htm"
+      },
+      {
+        "decision": "finish",
+        "match": "4ri345epu9yaclr9xbwspr76c",
+        "previous": ["2026-05-02", "not_started", null, null],
+        "home": "3vhm73i3q75b60tu6kle2e7ue",
+        "away": "ezqccgrfulve94tbtvs4cw4ku",
+        "kickoff": "2026-05-02T14:00:00Z",
+        "score": [3, 2],
+        "halftime": [2, 1],
+        "evidence": "https://dbscore.com/fixture/20052460/marsaxlokk-naxxar-lions",
+        "report": "https://www.soccerassociation.com/40/2526/A20260430.htm"
+      },
+      {
+        "decision": "finish",
+        "match": "4r8329wt5lba3ov9s01spbb4k",
+        "previous": ["2026-05-02", "not_started", null, null],
+        "home": "ekns2ebi23uvfv11fk9v0e157",
+        "away": "d3jgrr02bhmrht5ifgdgz08ah",
+        "kickoff": "2026-04-30T19:00:00Z",
+        "score": [0, 1],
+        "halftime": [0, 1],
+        "evidence": "https://matchcentre.mfa.com.mt/match/52561645",
+        "report": "https://www.soccerassociation.com/40/2526/A20260430.htm"
+      },
+      {
+        "decision": "finish",
+        "match": "f09shiwc1kaq1nzlxo6ydu49g",
+        "previous": ["2026-05-03", "not_started", null, null],
+        "home": "bdd46gvlzs61006ojuan7sd5g",
+        "away": "53y6fz220x4anrn8v9txzng9n",
+        "kickoff": "2026-04-30T16:30:00Z",
+        "score": [1, 1],
+        "halftime": [1, 0],
+        "evidence": "https://matchcentre.mfa.com.mt/match/52581669",
+        "report": "https://www.soccerassociation.com/40/2526/A20260430.htm"
+      },
+      {
+        "decision": "finish",
+        "match": "f00exthzjimyopahz3iru115g",
+        "previous": ["2026-05-03", "not_started", null, null],
+        "home": "d0qpnvgq1d7gyf8uib0hjmwlk",
+        "away": "5bz1ztljswyldczi7yeo5638",
+        "kickoff": "2026-04-30T16:30:00Z",
+        "score": [2, 1],
+        "halftime": [1, 1],
+        "evidence": "https://matchcentre.mfa.com.mt/match/52581659",
+        "report": "https://www.soccerassociation.com/40/2526/A20260430.htm"
+      },
+      {
+        "decision": "finish",
+        "match": "ezr4dk9vkz6c4mrchrs8lfdas",
+        "previous": ["2026-05-03", "not_started", null, null],
+        "home": "arwk1v84zq6t2swdjr3iv2dvz",
+        "away": "4a542bmlacp4513ji3xvibtay",
+        "kickoff": "2026-04-30T16:30:00Z",
+        "score": [3, 0],
+        "halftime": [2, 0],
+        "evidence": "https://matchcentre.mfa.com.mt/match/52581649",
+        "report": "https://www.soccerassociation.com/40/2526/A20260430.htm"
+      }
+    ],
+    "calendar": "49b658b5e979f0d7803e93cc4ed9b7d37c6555389647c139729084fc72fd29ad"
   }
 ]

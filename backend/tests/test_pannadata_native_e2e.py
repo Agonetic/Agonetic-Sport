@@ -1689,7 +1689,13 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                     self.assertEqual(real_rep["merged"], 2, real_rep)
                     self.assertEqual(real_rep["phantom_pms_deleted"], 1)
                     self.assertGreaterEqual(real_rep["agg_rows_deleted"], 1)
-                    # Stale agg grade & arrival watermark cleaned
+                    # The redirect keeps the published first grade and invalidates the arrival watermark.
+                    self.assertEqual(
+                        calc_db.execute(
+                            "SELECT first_z FROM agg.player_match_grades WHERE season_id=2025 AND match_id=%s AND player_id=%s",
+                            (m_lg1, p_vit),
+                        ).fetchone(), (3.56,),
+                    )
                     self.assertIsNone(
                         calc_db.execute(
                             "SELECT 1 FROM agg.player_match_grades WHERE season_id=2025 AND match_id=%s AND player_id=%s",
@@ -3378,7 +3384,7 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                            ON p.entity_type='match' AND p.entity_id=m.id
                            WHERE p.provider='opta' AND p.provider_key='om_52_sh0'""").fetchone()
 
-    def _repair_joint_fixture(self, players, lineups, **files):
+    def _repair_joint_fixture(self, players, lineups, *, opta_key="op_52_jvictor", **files):
         from vega.panna.ownership import repair_player_ownership
 
         with psycopg.connect(DSN, autocommit=True) as calc:
@@ -3391,7 +3397,7 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                 self.db.execute("RESET ROLE")
         self.assertEqual(result["pairs_skipped_on_error"], 0, result)
         return self.db.execute("""SELECT entity_id FROM core.provider_ids WHERE provider='opta'
-                                AND entity_type='player' AND provider_key='op_52_jvictor' AND is_current""").fetchone()[0]
+                                AND entity_type='player' AND provider_key=%s AND is_current""", (opta_key,)).fetchone()[0]
 
     def test_two_repairs_of_the_same_substitution_keep_one_pair_of_actors(self):
         with tempfile.TemporaryDirectory() as td:
@@ -3441,6 +3447,94 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                 self.assertEqual(x("""SELECT player_id,related_player_id,event_type,minute FROM core.match_events
                                      WHERE season_id=2025 AND match_id=%s""", (mid,)).fetchall(),
                                  [(out, incoming, "substitution", 60)])
+
+    def test_completed_transfer_survives_a_namesake_correction_in_both_orders(self):
+        from vega.panna.ownership import _cleanup_wrong_homonym_tm_history_tx
+
+        self._reset_data()
+        x = self.db.execute
+        source, target = [pid for pid, in x("INSERT INTO core.players(name) VALUES ('Source'), ('Target') RETURNING id")]
+        x("SET ROLE vega_collect")
+        try:
+            expected = []
+            for key, pending in (("91", False), ("92", True)):
+                for player, announced in ((source, pending), (target, not pending)):
+                    day = date(2026, 6, 1) if announced else date(2026, 7, 5)
+                    transfer = x("""INSERT INTO core.player_transfers(player_id, source, source_key, transfer_date,
+                                    as_of, kind, fee_eur, pending)
+                                    VALUES (%s, 'transfermarkt', %s, %s, %s, 'transfer', %s, %s) RETURNING id""",
+                                 (player, key, day, day, 9_000_000 if announced else 8_000_000, announced)).fetchone()[0]
+                    if player == source:
+                        x("""INSERT INTO core.player_transfer_absences(transfer_id, source_key, absent_since, seen_again_on)
+                             VALUES (%s,%s,'2026-07-08','2026-07-09')""", (transfer, key))
+                expected.append((key, False, 8_000_000, date(2026, 7, 5), date(2026, 7, 5), date(2026, 7, 8)))
+            for _ in range(2):
+                with self.db.transaction():
+                    _cleanup_wrong_homonym_tm_history_tx(self.db, source, target, ["27105"], move_to_target=True)
+                self.assertEqual(x("""SELECT t.source_key,t.pending,t.fee_eur,t.transfer_date,t.as_of,a.absent_since
+                                      FROM core.player_transfers t LEFT JOIN core.player_transfer_absences a ON a.transfer_id=t.id
+                                      WHERE t.player_id=%s ORDER BY t.source_key""", (target,)).fetchall(), expected)
+        finally:
+            x("RESET ROLE")
+
+    def test_undated_reep_adoption_checks_the_displaced_key_owner_at_selection_and_under_lock(self):
+        from unittest.mock import patch
+        from test_reep_audit_lot3_e2e import _write_reep_snapshot
+        from vega.panna import ownership, reep
+
+        key, tm_key = "optap9900000000000000001", "27105"
+        name = "João Victor Cunha Borges"
+        for review in ("none", "pending", "after selection"):
+            with self.subTest(review=review), tempfile.TemporaryDirectory() as td:
+                pairs, home, players, lineups, _, _ = self._seed_dual_pitch_players(td)
+                x = self.db.execute
+                donor = pairs[2][1]
+                mid, _ = self._joint_fixture()
+                x("""UPDATE core.provider_ids SET provider_key=%s
+                     WHERE entity_type='player' AND provider='opta' AND provider_key='op_52_jvictor'""", (key,))
+                for path in (players, lineups):
+                    data = pq.read_table(path).to_pydict()
+                    for i, old in enumerate(data["player_id"]):
+                        if old == "op_52_jvictor":
+                            data["player_id"][i] = key
+                            if path == players:
+                                data["dob"][i] = None
+                    _write_parquet(path.parent, path.name, data)
+                index = reep.build_reep_index(_write_reep_snapshot(
+                    Path(td) / "bridge",
+                    entities=[{"reep_id": "victor", "entity_type": "player", "display_name": name, "gender": "men"}],
+                    bridges=[{"reep_id": "victor", "entity_type": "player", "provider": provider, "external_id": value}
+                             for provider, value in (("opta", key), ("transfermarkt", tm_key))],
+                ))
+                candidate = x("INSERT INTO core.players(name,country_code) VALUES (%s,'BRA') RETURNING id", (name,)).fetchone()[0]
+                x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+                     ('player','pitchapi','p_namesake',%s), ('player','transfermarkt',%s,%s)""", (candidate, tm_key, candidate))
+                x("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,touches)
+                     VALUES (2025,%s,%s,%s,55)""", (mid, home, donor))
+
+                def flag():
+                    x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason)
+                         VALUES ('player','opta','unrelated','Pending',%s,'CONFLICT')""", ([donor],))
+
+                find = ownership._find_hijacker_adoption_candidate
+                proposals = []
+
+                def choose(*args, **kwargs):
+                    found = find(*args, **kwargs)
+                    proposals.append(found)
+                    if review == "after selection" and found == candidate:
+                        flag()
+                    return found
+
+                if review == "pending":
+                    flag()
+                with patch.object(ownership, "_find_hijacker_adoption_candidate", side_effect=choose):
+                    owner = self._repair_joint_fixture(players, lineups, opta_key=key, reep_index=index)
+                self.assertEqual(candidate in proposals, review != "pending")
+                self.assertEqual(owner == candidate, review == "none")
+                self.assertNotEqual(owner, donor)
+                self.assertEqual(x("""SELECT player_id,touches FROM core.player_match_stats
+                                     WHERE season_id=2025 AND match_id=%s""", (mid,)).fetchall(), [(owner, 55)])
 
     def test_dated_namesake_cannot_absorb_opponent_performance(self):
         for scenario in ("opponent lineup", "opponent stats", "same team"):

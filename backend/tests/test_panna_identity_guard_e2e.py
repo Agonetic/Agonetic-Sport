@@ -148,6 +148,18 @@ class Preservation(unittest.TestCase):
         self.assertEqual(self.x("SELECT count(*) FROM ops.identity_corrections").fetchone(), (0,))
         self.assertEqual(require_preserved(self.db)["opta_keys_lost"], 0)
 
+    def test_undo_cannot_break_an_original_key_that_follows_a_player_redirect(self):
+        from vega.panna.reconcile import unmerge_incompatible_merges
+
+        self._legacy_players(simple=True)
+        rc, result, _ = self._legacy()
+        self.assertEqual((rc, result["merged"]), (0, 1))
+        self.x("UPDATE core.players SET name='Different Person' WHERE id=72002")
+        answer = unmerge_incompatible_merges(self.db, since="2020-01-01")
+        self.assertEqual(self.x("SELECT merged_into FROM core.players WHERE id=72002").fetchone(), (72001,))
+        self.assertEqual(answer["status"], "identity_approval_required")
+        self.assertEqual(require_preserved(self.db)["opta_keys_lost"], 0)
+
     def test_require_snapshot_before_write_and_check_the_original_on_every_run(self):
         self.assertFalse(baseline_report(self.db, create=False)["ok"])
         with self.assertRaises(RuntimeError):

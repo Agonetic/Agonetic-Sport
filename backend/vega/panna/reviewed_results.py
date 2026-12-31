@@ -226,7 +226,7 @@ def _shared_fixtures(conn, rows, book, lock):
                        ("team", pitch["clubs"][0]): home, ("team", pitch["clubs"][1]): away}
         seasons[sid].append(mid)
     if not claims:
-        return set()
+        return {}
     keys = {k for links in claims.values() for k in links}
     if lock:
         conn.execute("""SELECT p.entity_id FROM unnest(%s::core.entity_type[], %s::text[]) k(entity_type,provider_key)
@@ -245,18 +245,31 @@ def _shared_fixtures(conn, rows, book, lock):
             """SELECT DISTINCT match_id,period_code FROM core.match_actions
                WHERE season_id=%s::smallint AND match_id=ANY(%s) AND period_code BETWEEN 1 AND 5""", (sid, mids)):
             periods[mid].add(period)
+    retired = defaultdict(list)
+    for mid, old, result in conn.execute(
+        """SELECT match_id,old_match_id,retired_result FROM core.match_redirects
+           WHERE match_id=ANY(%s) ORDER BY match_id,old_match_id""" + (" FOR SHARE" if lock else ""),
+        (sorted(claims),)):
+        retired[mid].append((old, result))
     owners = confirmed_owners(conn, keys, provider="pitchapi")
-    valid = set()
-    for key, mid, *_ in rows:
+    valid = {}
+    for row in rows:
+        key, mid, sid = row[:3]
         if mid not in claims:
             continue
-        _, _, extra, penalties = book[key]["result"]
+        final, regular, extra, penalties = book[key]["result"]
+        # A redirect alone cannot identify the leg or the score of the retired copy.
+        # Its ordered record is captured by _execute_match_merges when both copies were played.
+        anchor = [row[11], sid, book[key]["date"], row[12], row[13], "finished"]
+        if any(not isinstance(result, list) or len(result) != 11 or result[:6] != anchor
+               or tuple(result[6:8]) not in (regular, final) for old, result in retired[mid]):
+            continue
         expected = {1, 2} if extra == _NONE else {1, 2, 3, 4}
         if penalties != _NONE:
             expected.add(5)
         if (all(owners.get(k) == entity for k, entity in claims[mid].items())
                 and families[mid] == {"summary", "events", "shots"} and periods[mid] == expected):
-            valid.add(mid)
+            valid[mid] = retired[mid]
     return valid
 
 
@@ -313,7 +326,9 @@ def _plan(conn, book, lock):
         elif scores != r["result"] or computed is not None or not r.get("archive"):
             # A later file can replace only the list of goals. Recheck that list even if
             # the result is still right, without publishing an unchanged match.
-            changes.append(Change(key, mid, sid, ed, h, a, rev, computed, (ht, at), decider, scores, r))
+            # Bind the receipt to the exact prior sheets without changing the report catalogue.
+            sheet = r | {"retired": linked[mid]} if linked.get(mid) else r
+            changes.append(Change(key, mid, sid, ed, h, a, rev, computed, (ht, at), decider, scores, sheet))
     return sorted(changes), held, len(book) - len(counts)
 
 

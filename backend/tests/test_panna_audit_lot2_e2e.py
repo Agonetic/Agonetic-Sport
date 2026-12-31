@@ -525,6 +525,82 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                 self.assertEqual((outcome["matches_updated"], outcome["rows_flipped"], outcome["skipped_unattested"]),
                                  (1, 2, 0) if reason == "unchanged" else (0, 0, 2))
 
+    def test_reassigning_only_one_actor_invalidates_the_match_and_its_shots(self):
+        from vega.panna.ownership import _apply_joint_unused_sub_tx
+
+        self._reset()
+        _, _, home, _, mid = self._seed_comp_teams_match()
+        src, dst = self._mk_player("First Player"), self._mk_player("Other Player")
+        self.db.execute("SET ROLE vega_collect")
+        for table, actor in (("shots", "player_id"), ("shots", "keeper_id"),
+                             ("match_events", "player_id"), ("match_events", "related_player_id")):
+            with self.subTest(table=table, actor=actor), self.db.transaction(force_rollback=True), self.db.cursor() as cur:
+                shot = table == "shots"
+                number = "shot_no, provider_shot_key" if shot else "seq"
+                value = "1, '12'" if shot else "1"
+                cur.execute(f"""INSERT INTO core.{table}(season_id,match_id,team_id,{actor},{number})
+                                VALUES (2025,%s,%s,%s,{value})""", (mid, home, src))
+                plan = dict(mode="unused_sub_side", unused_side="kv", needs_ma=False, needs_ev=not shot, needs_sh=shot)
+                revision = cur.execute("SELECT revision FROM core.matches WHERE id=%s", (mid,)).fetchone()[0]
+                for retry in (False, True):
+                    changed = set()
+                    _apply_joint_unused_sub_tx(cur, [(2025, mid, plan)], src, dst, shots_touched_out=changed)
+                    self.assertEqual(cur.execute(f"SELECT {actor} FROM core.{table} WHERE season_id=2025 AND match_id=%s",
+                                                 (mid,)).fetchall(), [(dst,)])
+                    self.assertEqual(cur.execute("SELECT revision FROM core.matches WHERE id=%s", (mid,)).fetchone(),
+                                     (revision + 1,))
+                    self.assertEqual(changed, {(2025, mid)} if shot and not retry else set())
+
+    def test_sweeping_merged_siblings_preserves_complementary_stats_by_half(self):
+        from vega.panna import ownership
+
+        self._reset()
+        _, _, team, _, mid = self._seed_comp_teams_match()
+        a, b, survivor = [self._mk_player(name) for name in ("Sibling A", "Sibling B", "Survivor")]
+        x = self.db.execute
+        x("SET ROLE vega_collect")
+        x("UPDATE core.players SET merged_into=%s WHERE id=ANY(%s)", (survivor, [a, b]))
+        for first, other in ((a, b), (b, a), (survivor, a)):
+            with self.subTest(first=first, other=other), self.db.transaction(force_rollback=True):
+                x("""INSERT INTO core.player_match_advanced(season_id,match_id,team_id,player_id,minutes_played,actions,assists)
+                     VALUES (2025,%s,%s,%s,90,56,NULL),(2025,%s,%s,%s,90,NULL,1)""", (mid, team, first, mid, team, other))
+                x("""INSERT INTO core.player_physical_match(season_id,match_id,team_id,player_id,distance_m,top_speed_kmh,source,as_of)
+                     VALUES (2025,%s,%s,%s,9000,NULL,'pitchapi',current_date),
+                            (2025,%s,%s,%s,NULL,32,'pitchapi',current_date)""", (mid, team, first, mid, team, other))
+                x("""INSERT INTO core.player_match_half_stats(season_id,match_id,team_id,player_id,period,goals,assists)
+                     VALUES (2025,%s,%s,%s,'first_half',0,NULL), (2025,%s,%s,%s,'first_half',NULL,1),
+                            (2025,%s,%s,%s,'second_half',2,0)""", (mid, team, first, mid, team, other, mid, team, first))
+                result = ownership._sweep_residual_unindexed_refs(self.db, [])
+                self.assertEqual((result["errors"], result["mids"]), (0, {mid}))
+                self.assertEqual(x("""SELECT player_id,actions,assists FROM core.player_match_advanced
+                                     WHERE season_id=2025 AND match_id=%s""", (mid,)).fetchall(), [(survivor, 56, 1)])
+                self.assertEqual(x("""SELECT player_id,distance_m,top_speed_kmh FROM core.player_physical_match
+                                     WHERE season_id=2025 AND match_id=%s""", (mid,)).fetchall(), [(survivor, 9000, 32)])
+                self.assertEqual(x("""SELECT player_id,period,goals,assists FROM core.player_match_half_stats
+                                     WHERE season_id=2025 AND match_id=%s ORDER BY period""", (mid,)).fetchall(),
+                                 [(survivor, "first_half", 0, 1), (survivor, "second_half", 2, 0)])
+                self.assertEqual(ownership._sweep_residual_unindexed_refs(self.db, [])["mids"], set())
+
+    def test_delete_only_sweep_records_the_change_once(self):
+        from vega.panna import ownership
+
+        self._reset()
+        _, _, team, _, mid = self._seed_comp_teams_match()
+        src, dst = self._mk_player("Old"), self._mk_player("Current")
+        x = self.db.execute
+        x("SET ROLE vega_collect")
+        x("UPDATE core.players SET merged_into=%s WHERE id=%s", (dst, src))
+        x("""INSERT INTO core.player_match_advanced(season_id,match_id,team_id,player_id,minutes_played,actions)
+             VALUES (2025,%s,%s,%s,90,56),(2025,%s,%s,%s,90,56)""", (mid, team, src, mid, team, dst))
+        before = x("""SELECT xmin::text FROM core.player_match_advanced
+                      WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, dst)).fetchone()
+        self.assertEqual(ownership._sweep_residual_unindexed_refs(self.db, [])["mids"], {mid})
+        self.assertEqual(ownership._sweep_residual_unindexed_refs(self.db, [])["mids"], set())
+        self.assertEqual(x("""SELECT player_id,xmin::text FROM core.player_match_advanced
+                             WHERE season_id=2025 AND match_id=%s""", (mid,)).fetchall(), [(dst, *before)])
+        self.assertEqual(x("""SELECT count(*) FROM ops.panna_sync_state
+                             WHERE release_tag=%s AND asset_name LIKE 'sweep:%%'""", (ownership._AGG_PENDING_TAG,)).fetchone(), (1,))
+
     def _stub_repair(self, *, deferred=False):
         from vega.panna import ownership
 
@@ -1030,7 +1106,8 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
     def test_phantom_minutes_require_the_current_player_and_action(self):
         from vega.panna import ownership
 
-        for case in ("played", "new stamp", "lost raw alias", "lost action alias", "unverified card", "unverified deletion", "card"):
+        for case in ("played", "new stamp", "lost raw alias", "lost action alias",
+                     "unverified card", "unverified deletion", "card", "unknown action", "known action"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as td:
                 self._reset()
                 x = self.db.execute
@@ -1047,8 +1124,8 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                      VALUES (2025,%s,%s,%s,75)""", (mid, home, pid))
                 raw_played = case in ("played", "new stamp", "lost raw alias")
                 if not raw_played:
-                    code = 1 if case == "lost action alias" else 43 if case == "unverified deletion" else 17
-                    key = "old" if code == 1 else "p" if case == "card" else None
+                    code, key = {"lost action alias": (1, "old"), "unverified deletion": (43, None), "card": (17, "p"),
+                                 "unknown action": (None, "p"), "known action": (1, "p"), "unverified card": (17, None)}[case]
                     x("""INSERT INTO core.match_actions(season_id,match_id,team_id,ordinal,player_id,type_code,source_player_key)
                          VALUES (2025,%s,%s,1,%s,%s,%s)""", (mid, home, pid, code, key))
                 base = dict(match_id=["om_ev1"]*2, team_id=["ot_h"]*2, player_id=["p","w"])
@@ -1075,7 +1152,7 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                 self.assertEqual(result["status"], "ok", result)
                 self.assertEqual(x("""SELECT minutes_played FROM core.opta_lineup_details
                            WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, pid)).fetchone(),
-                           (65 if case == "played" else 0,))
+                           ({"played": 65, "known action": 75}.get(case, 0),))
                 self.assertEqual(x("""SELECT minutes_played FROM core.player_match_stats
                            WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, pid)).fetchone(),
                            None if case == "card" else (75,))

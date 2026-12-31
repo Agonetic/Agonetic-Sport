@@ -4167,39 +4167,26 @@ def _apply_joint_unused_sub_tx(
             continue
         mutated = False
         if jp.get("unused_side") == "kv":
-            if jp["needs_ma"]:
-                r_ma = cur.execute(
-                    "UPDATE core.match_actions SET player_id = %s WHERE season_id = %s AND match_id = %s AND player_id = %s",
-                    (h_pid, j_sid, j_mid, c_pid),
-                )
-                mutated = mutated or ((r_ma.rowcount or 0) > 0)
-            if jp["needs_ev"]:
-                r_e1 = cur.execute(
-                    "UPDATE core.match_events SET player_id = %s WHERE season_id = %s AND match_id = %s AND player_id = %s",
-                    (h_pid, j_sid, j_mid, c_pid),
-                )
-                r_e2 = cur.execute(
-                    "UPDATE core.match_events SET related_player_id = %s WHERE season_id = %s AND match_id = %s AND related_player_id = %s",
-                    (h_pid, j_sid, j_mid, c_pid),
-                )
-                mutated = mutated or ((r_e1.rowcount or 0) > 0) or ((r_e2.rowcount or 0) > 0)
-            if jp["needs_sh"]:
-                r_s1 = cur.execute(
-                    """UPDATE core.shots SET player_id = %s
-                       WHERE season_id = %s AND match_id = %s AND player_id = %s
-                         AND provider_shot_key ~ '^[0-9]+$'""",
-                    (h_pid, j_sid, j_mid, c_pid),
-                )
-                r_s2 = cur.execute(
-                    """UPDATE core.shots SET keeper_id = %s
-                       WHERE season_id = %s AND match_id = %s AND keeper_id = %s
-                         AND provider_shot_key ~ '^[0-9]+$'""",
-                    (h_pid, j_sid, j_mid, c_pid),
-                )
-                if (r_s1.rowcount or 0) > 0 or (r_s2.rowcount or 0) > 0:
-                    mutated = True
-                    if shots_touched_out is not None:
-                        shots_touched_out.add((j_sid, j_mid))
+            for needed, table, actors in (
+                (jp["needs_ma"], "match_actions", ("player_id",)),
+                (jp["needs_ev"], "match_events", ("player_id", "related_player_id")),
+                (jp["needs_sh"], "shots", ("player_id", "keeper_id")),
+            ):
+                if not needed:
+                    continue
+                opta_only = sql.SQL(" AND provider_shot_key ~ '^[0-9]+$'") if table == "shots" else sql.SQL("")
+                for actor in actors:
+                    cur.execute(
+                        sql.SQL("""UPDATE core.{table} SET {actor} = %s
+                                   WHERE season_id = %s AND match_id = %s AND {actor} = %s{source}""").format(
+                            table=sql.Identifier(table), actor=sql.Identifier(actor), source=opta_only,
+                        ),
+                        (h_pid, j_sid, j_mid, c_pid),
+                    )
+                    if cur.rowcount > 0:
+                        mutated = True
+                        if table == "shots" and shots_touched_out is not None:
+                            shots_touched_out.add((j_sid, j_mid))
         if mutated:
             cur.execute("UPDATE core.matches SET revision = revision + 1, updated_at = now() WHERE id = %s", (j_mid,))
         touched.append((j_sid, j_mid))
@@ -4968,44 +4955,11 @@ def _sweep_residual_unindexed_refs(
                             for ext_tbl in ("fbref_player_match_stats", "understat_player_match_stats"):
                                 if _merge_match_fact_table_preserving_conflicts(cur, ext_tbl, d_pid, canon_pid, d_by_s) > 0:
                                     moved_any = True
-                            # Internal match-scoped tables: sequential sibling dedup -> update (zero 23505!)
-                            for int_tbl in ("player_match_advanced", "player_physical_match", "pass_network_nodes", "opta_shot_aggregates"):
-                                for sid, mids in d_by_s.items():
-                                    r_d = cur.execute(
-                                        sql.SQL(
-                                            """DELETE FROM core.{t} d
-                                               WHERE d.season_id = %s AND d.match_id = ANY(%s) AND d.player_id = %s
-                                                 AND EXISTS (
-                                                   SELECT 1 FROM core.{t} c
-                                                   WHERE c.season_id = d.season_id AND c.match_id = d.match_id AND c.player_id = %s
-                                                 )"""
-                                        ).format(t=sql.Identifier(int_tbl)),
-                                        (sid, mids, d_pid, canon_pid),
-                                    )
-                                    r_u = cur.execute(
-                                        sql.SQL("UPDATE core.{t} SET player_id = %s WHERE season_id = %s AND match_id = ANY(%s) AND player_id = %s").format(
-                                            t=sql.Identifier(int_tbl)
-                                        ),
-                                        (canon_pid, sid, mids, d_pid),
-                                    )
-                                    if (r_d.rowcount or 0) + (r_u.rowcount or 0) > 0:
-                                        moved_any = True
-                            for sid, mids in d_by_s.items():
-                                r_hd = cur.execute(
-                                    """DELETE FROM core.player_match_half_stats d
-                                       WHERE d.season_id = %s AND d.match_id = ANY(%s) AND d.player_id = %s
-                                         AND EXISTS (
-                                           SELECT 1 FROM core.player_match_half_stats c
-                                           WHERE c.season_id = d.season_id AND c.match_id = d.match_id
-                                             AND c.period = d.period AND c.player_id = %s
-                                         )""",
-                                    (sid, mids, d_pid, canon_pid),
-                                )
-                                r_hu = cur.execute(
-                                    "UPDATE core.player_match_half_stats SET player_id = %s WHERE season_id = %s AND match_id = ANY(%s) AND player_id = %s",
-                                    (canon_pid, sid, mids, d_pid),
-                                )
-                                if (r_hd.rowcount or 0) + (r_hu.rowcount or 0) > 0:
+                            # Use the same column-level merge as the initial repair, including deletion-only changes.
+                            for table in ("player_match_advanced", "player_physical_match", "pass_network_nodes",
+                                          "opta_shot_aggregates", "player_match_half_stats"):
+                                extra_pk = ("period",) if table == "player_match_half_stats" else ()
+                                if _move_table_slices(cur, table, d_pid, canon_pid, d_by_s, extra_pk=extra_pk):
                                     moved_any = True
                             if _move_pass_edges_slices(cur, d_pid, canon_pid, d_by_s):
                                 moved_any = True
@@ -5859,7 +5813,7 @@ def _repair_player_ownership_impl(
                             parquet_cand_items.append((plan, victim_okeys, j_sid, j_mid, pre, watch_okeys))
 
                 remote_opta_cache: dict = {}
-                scanned_ev_okeys_by_omid: dict[str, set[str]] = defaultdict(set)
+                scanned_ev_omids: set[str] = set()
                 if needed_unused_sub_omids:
                     # PN-88 Upgrade A: Verify candidate unused-sub joint matches via opta_lineups + opta_player_stats
                     # + opta_events (bench-card guard) BEFORE requesting heavy competition actions parquets!
@@ -5900,13 +5854,18 @@ def _repair_player_ownership_impl(
                         alt_dir=(Path(opta_actions_dir) if opta_actions_dir is not None else None),
                     )
 
+                    # A substitution can touch two different player pairs. Read both actors in
+                    # the early scan so the later pass cannot add a second copy of the same row.
+                    for _, _, _, _, pre, watch_okeys in parquet_cand_items:
+                        if pre["needs_ev"] and pre["omid"] in needed_unused_sub_omids:
+                            needed_unused_sub_omids[pre["omid"]].update(watch_okeys)
+
                     def _do_ev_u(p: Path, _u_map=needed_unused_sub_omids):
                         pres, rmap = _scan_opta_events_for_omids(p, _u_map)
                         joint_pq_data["ev_present"].update(pres)
                         for k_u, v_u in rmap.items():
                             joint_pq_data["ev_rows"][k_u].extend(v_u)
-                        for k_u, ok_u in _u_map.items():
-                            scanned_ev_okeys_by_omid[k_u].update(ok_u)
+                        scanned_ev_omids.update(_u_map)
 
                     _resolve_and_scan_opta_parquet(
                         "opta_events.parquet",
@@ -5933,9 +5892,8 @@ def _repair_player_ownership_impl(
                             if re_u["mode"] == "unused_sub_side":
                                 continue
                     omid = pre["omid"]
-                    missing_ev_ok = watch_okeys - scanned_ev_okeys_by_omid.get(omid, set())
-                    if pre["needs_ev"] and missing_ev_ok:
-                        needed_ev_omids[omid].update(missing_ev_ok)
+                    if pre["needs_ev"] and omid not in scanned_ev_omids:
+                        needed_ev_omids[omid].update(watch_okeys)
                     if pre["needs_sh"]:
                         needed_sh_omids[omid].update(watch_okeys)
                     if pre["needs_ma"]:
@@ -7399,68 +7357,28 @@ def _repair_player_ownership_impl(
                                         if (res_e.rowcount or 0) > 0:
                                             mutated_tx = True
 
-                                # 3. NEVER DELETE match_events / shots / match_actions — REPOINT Opta-owned actors to witness wpid (partition-pruned per season)!
-                                ev_tuples = _p2_fam("events")
-                                if ev_tuples:
-                                    by_ev_s: dict[int, list[tuple[int, int]]] = defaultdict(list)
-                                    for s, m, w in ev_tuples:
-                                        by_ev_s[s].append((m, w))
-                                    for s, mw in sorted(by_ev_s.items()):
-                                        r1_ev = cur.execute(
-                                            """UPDATE core.match_events e
-                                               SET player_id = u.wpid
-                                               FROM unnest(%s::integer[], %s::integer[]) AS u(mid, wpid)
-                                               WHERE e.season_id = %s AND e.match_id = u.mid AND e.player_id = %s""",
-                                            ([x[0] for x in mw], [x[1] for x in mw], s, cpid),
-                                        )
-                                        r2_ev = cur.execute(
-                                            """UPDATE core.match_events e
-                                               SET related_player_id = u.wpid
-                                               FROM unnest(%s::integer[], %s::integer[]) AS u(mid, wpid)
-                                               WHERE e.season_id = %s AND e.match_id = u.mid AND e.related_player_id = %s""",
-                                            ([x[0] for x in mw], [x[1] for x in mw], s, cpid),
-                                        )
-                                        if (r1_ev.rowcount or 0) + (r2_ev.rowcount or 0) > 0:
-                                            mutated_tx = True
-
-                                sh_tuples = _p2_fam("shots")
-                                if sh_tuples:
-                                    by_sh_s: dict[int, list[tuple[int, int]]] = defaultdict(list)
-                                    for s, m, w in sh_tuples:
-                                        by_sh_s[s].append((m, w))
-                                    for s, mw in sorted(by_sh_s.items()):
-                                        r1_sh = cur.execute(
-                                            """UPDATE core.shots sh
-                                               SET player_id = u.wpid
-                                               FROM unnest(%s::integer[], %s::integer[]) AS u(mid, wpid)
-                                               WHERE sh.season_id = %s AND sh.match_id = u.mid AND sh.player_id = %s""",
-                                            ([x[0] for x in mw], [x[1] for x in mw], s, cpid),
-                                        )
-                                        r2_sh = cur.execute(
-                                            """UPDATE core.shots sh
-                                               SET keeper_id = u.wpid
-                                               FROM unnest(%s::integer[], %s::integer[]) AS u(mid, wpid)
-                                               WHERE sh.season_id = %s AND sh.match_id = u.mid AND sh.keeper_id = %s""",
-                                            ([x[0] for x in mw], [x[1] for x in mw], s, cpid),
-                                        )
-                                        if (r1_sh.rowcount or 0) + (r2_sh.rowcount or 0) > 0:
-                                            mutated_tx = True
-
-                                act_tuples = [(s, m, w) for s, m, w, _wk in active_entries]
-                                if act_tuples:
-                                    by_act_s: dict[int, list[tuple[int, int]]] = defaultdict(list)
-                                    for s, m, w in act_tuples:
-                                        by_act_s[s].append((m, w))
-                                    for s, mw in sorted(by_act_s.items()):
-                                        r_act = cur.execute(
-                                            """UPDATE core.match_actions a
-                                               SET player_id = u.wpid
-                                               FROM unnest(%s::integer[], %s::integer[]) AS u(mid, wpid)
-                                               WHERE a.season_id = %s AND a.match_id = u.mid AND a.player_id = %s""",
-                                            ([x[0] for x in mw], [x[1] for x in mw], s, cpid),
-                                        )
-                                        if (r_act.rowcount or 0) > 0:
-                                            mutated_tx = True
+                                # Repoint Opta-owned actors without deleting events, shots or actions.
+                                for table, actors, entries_to_move in (
+                                    ("match_events", ("player_id", "related_player_id"), _p2_fam("events")),
+                                    ("shots", ("player_id", "keeper_id"), _p2_fam("shots")),
+                                    ("match_actions", ("player_id",), [(s, m, w) for s, m, w, _ in active_entries]),
+                                ):
+                                    by_season: dict[int, list[tuple[int, int]]] = defaultdict(list)
+                                    for s, m, w in entries_to_move:
+                                        by_season[s].append((m, w))
+                                    for s, actors_by_match in sorted(by_season.items()):
+                                        params = ([m for m, _ in actors_by_match], [w for _, w in actors_by_match], s, cpid)
+                                        for actor in actors:
+                                            cur.execute(
+                                                sql.SQL("""UPDATE core.{table} a SET {actor} = u.wpid
+                                                           FROM unnest(%s::integer[], %s::integer[]) AS u(mid, wpid)
+                                                           WHERE a.season_id = %s AND a.match_id = u.mid AND a.{actor} = %s""").format(
+                                                    table=sql.Identifier(table), actor=sql.Identifier(actor),
+                                                ),
+                                                params,
+                                            )
+                                            if cur.rowcount > 0:
+                                                mutated_tx = True
 
                                 if mutated_tx:
                                     # Keep the stamp in the same transaction as the verified lineup and purge.
@@ -11655,16 +11573,13 @@ def _classify_pms_player_activity(
             ).fetchone()[0]
         )
 
-    if unres_on_pitch:
+    if unres_on_pitch or any(spk not in p_keys for _, spk in ma_rows):
         return "unverified_or_conflict"
 
-    on_pitch_rows = [(tc, spk) for tc, spk in ma_rows if tc is None or int(tc) not in _NON_PLAYING_OPTA_ACTION_CODES]
-    # Even cards and deleted events cannot authorize a purge if replay left the actor unverified.
-    if any(spk not in p_keys for _tc, spk in ma_rows):
-        return "unverified_or_conflict"
-
-    if on_pitch_rows:
+    if any(tc is not None and int(tc) not in _NON_PLAYING_OPTA_ACTION_CODES for tc, _ in ma_rows):
         return "verified_on_pitch"
+    if any(tc is None for tc, _ in ma_rows):
+        return "unverified_or_conflict"
 
     # P0-6: NEVER heal an unused bench sub from un-replayed shots or non-card events without verified on-pitch actions!
     if has_shots or has_non_card_ev:

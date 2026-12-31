@@ -736,6 +736,13 @@ a.home-tick-team:hover span:not(.crest),
   margin: 0;
   color: var(--ink-strong);
 }
+/* The match already linked in the document keeps its crest before hydration.
+   On a phone the row shares one visibility observer, even for later matches. */
+@media (max-width: 480px) and (scripting: enabled) {
+  .home-potw-form:not([data-nearby]) .home-potw-bar time img {
+    display: none;
+  }
+}
 .home-potw-form ol {
   display: flex;
   align-items: flex-end;

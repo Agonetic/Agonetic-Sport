@@ -4,6 +4,7 @@ import React from "react";
 import Icon from "./Icon.jsx";
 import { Media } from "./UI.jsx";
 import { FollowPlayer } from "./HomeFollowing.jsx";
+import useImageIntent from "../hooks/useImageIntent.js";
 import { useHoverBubble } from "./HoverCard.jsx";
 import { json, useResource } from "../services/resources.js";
 import tip from "./MatchTabs.module.css";
@@ -128,9 +129,14 @@ function RecentForm({ performance: p, recent, matchIndex, match }) {
     month: "short",
     timeZone: "UTC",
   });
+  const [formRef, nearby] = useImageIntent(true, true, "400px 480px");
   if (form.length < 2) return null;
   return (
-    <div className="home-potw-form">
+    <div
+      ref={formRef}
+      className="home-potw-form"
+      data-nearby={nearby || undefined}
+    >
       <div className="home-plot-head">
         <b>{t("home.recentForm")}</b>
         <span>{t("home.formGrades", { count: form.length })}</span>
@@ -161,7 +167,7 @@ function RecentForm({ performance: p, recent, matchIndex, match }) {
                     size={16}
                     name={opponent.name}
                     url={opponent.imageUrl}
-                    defer
+                    afterCode="phone"
                   />
                 )}
                 {day ? formDate.format(new Date(day + "T12:00:00Z")) : "—"}

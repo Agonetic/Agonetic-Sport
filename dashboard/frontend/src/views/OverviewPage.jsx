@@ -322,9 +322,13 @@ export default function OverviewPage() {
     [entries.map((entry) => entry.kind + entry.id).join()],
   );
   // « Course au titre » can open on a followed club's country, which the page's first manifest may leave out.
-  const lacksCountry = slimManifestLacks(f.manifest, {
-    clubs: followed.order.clubs,
-  });
+  const lacksCountry =
+    Boolean(summary.value?.data) &&
+    !summary.loading &&
+    !summary.error &&
+    slimManifestLacks(f.manifest, {
+      clubs: followed.order.clubs,
+    });
   useEffect(() => {
     if (!lacksCountry) return undefined;
     const read = () => void refreshManifest().catch(() => {});

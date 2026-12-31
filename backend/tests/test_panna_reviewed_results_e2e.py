@@ -132,6 +132,237 @@ class ReviewedResults(unittest.TestCase):
             self.x("SET LOCAL ROLE vega_collect")
             Store(self.db).save_matches(NormalizedFamily(rows={"core.matches": [row]}), edition)
 
+    # These are the independent archive and provider keys. None of the local
+    # row ids, team ids or competition ids comes from the source database.
+    cups = {
+        "qrm": ("93qkw79mcnxzmujg75iivekgk", "8ng94h4147jxd5oxgoaa95yl4", "75gwk94q9jkoh78jk8nlay4xj",
+                2021, "2021-12-18", "g:fra-coupe-de-france:2021-12-18:2260", (0, 1),
+                ((1, 1, 16, "first_half"), (5, 0, 72, "second_half"))),
+        "calahorra": ("b0auy6v0o5ipy9ufjrnq1d2c4", "cnr1yhb4ea4kj2343cq36itye", "3p658ija2vbb3r1w1wc2400uo",
+                      2021, "2021-12-01", "g:esp-copa-del-rey:2021-12-01:1450", (1, 0),
+                      ((2, 0, 24, "first_half"), (17, 1, 94, "second_half"))),
+        "nalon": ("8vcxz79gwl91e6dadgxjevxn8", "32yv79qs2mjsbrgt9jspr1iyi", "1ppbr8eba28l0gxuhzeuk7fgr",
+                  2021, "2021-11-17", "g:esp-copa-del-rey:2021-11-17:1427", (None, None),
+                  ((0, 1, 19, None), (1, 0, 88, None))),
+        "revel": ("apjvrjm6uvovrut190yi56zh0", "4u4b0h621y1dy10clq00jymww", "b8fdshu4fziaey0gf1j5sumjz",
+                  2023, "2023-12-09", "g:fra-coupe-de-france:2023-12-09:2271", (1, 1),
+                  ((2, 0, 13, "first_half"), (4, 1, 28, "first_half"))),
+        "appeal": ("axmz2qfohjr6dcmsd1q2y3504", "2ps1js56rtk58v5ffapkwxnb2", "15ip1h6m0b4e8xfi597y5uo5u",
+                   2023, "2023-12-09", "g:fra-coupe-de-france:2023-12-09:2263", (1, 1),
+                   ((1, 1, 27, "first_half"), (2, 0, 38, "first_half"))),
+    }
+
+    def cup_overlap(self, name):
+        key, h, a, season, day, fixture, half, goals = self.cups[name]
+        mid, ed, home, away = self.game((key, h, a, season, day, (1, 1) + (None,) * 6))
+        self.x("UPDATE core.competition_seasons SET archive_key=%s WHERE id=%s", (fixture.rsplit(":", 2)[0], ed))
+        self.x("""UPDATE core.matches SET archive_key=%s,home_score_ht=%s,away_score_ht=%s,
+                  decided_on_penalties=true WHERE id=%s""", (fixture, *half, mid))
+        if name in ("qrm", "revel"):
+            self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                      SELECT 'competition','opta','Coupe_de_France',competition_id
+                      FROM core.competition_seasons WHERE id=%s""", (ed,))
+        if name == "nalon":
+            self.x("DELETE FROM ops.family_provenance WHERE family='events' AND match_id=%s", (mid,))
+        for seq, side, minute, period in goals:
+            self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period,
+                      is_own_goal,is_penalty) VALUES(%s,%s,%s,%s,'goal',%s,%s,%s,%s)""",
+                   (season, mid, seq, (home, away)[side], minute, period, False if period else None, False if period else None))
+        return mid, ed, home, away
+
+    def test_overlap_only_adds_documented_phases_and_preserves_a_disqualification(self):
+        mode = "repair-cup-overlap"
+        french = self.cup_overlap("qrm")[0]
+        spanish = self.cup_overlap("calahorra")[0]
+        appeal = self.cup_overlap("appeal")[0]
+        legacy = self.game(BRAVO)[0]
+        standalone = self.command("--dry-run")
+        self.assertEqual((standalone["matches"], standalone["phases"]["penalties"]), (1, 1))
+        self.assertEqual(self.command("--dry-run", "--provider-key", BRAVO[0])["matches"], 1)
+        self.assertEqual(self.read(french), (1, 1) + (None,) * 6)
+        self.x("""CREATE FUNCTION core.keep_cup_results() RETURNS trigger LANGUAGE plpgsql
+                  AS $$ BEGIN RAISE EXCEPTION 'A clock is not a new final result'; END $$""")
+        self.x("""CREATE TRIGGER keep_cup_results BEFORE UPDATE OF home_score,away_score,source,
+                  status,decided_on_penalties,computed_shootout,computed_extra_time,home_score_ht,away_score_ht
+                  ON core.matches FOR EACH ROW EXECUTE FUNCTION core.keep_cup_results()""")
+        before = self.snapshot()
+        plan = self.command("--dry-run", mode=mode)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual((plan["matches"], plan["events"], plan["held"]), (2, 0, {}))
+        self.assertEqual(plan["phases"], dict(final=0, regular=2, extra=1, penalties=2))
+        self.assertEqual(self.command("--dry-run")["matches"], 1)
+        self.command("--provider-key", self.cups["appeal"][0], "--dry-run", mode=mode, status="not_found")
+        self.command("--plan-sha256", plan["plan"], "--at-most", "1", status="over_limit", mode=mode)
+        self.command("--plan-sha256", "0" * 64, "--at-most", "2", status="changed", mode=mode)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.apply(plan, mode=mode)["updated"], 2)
+        self.assertEqual(self.snapshot()[1:4], before[1:4])
+        self.assertEqual(self.read(legacy), BRAVO[-1])
+        self.assertEqual(self.read(appeal), (1, 1) + (None,) * 6)
+        with self.db.transaction():
+            self.x("SET LOCAL ROLE vega_read")
+            for mid, pair in [(spanish, (1, 1, 4, 5)), (french, (None, None, 4, 2))]:
+                self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90,
+                    home_score_et,away_score_et,home_penalty_score,away_penalty_score,decided_on_penalties
+                    FROM api.archive_matches WHERE match_id=%s""", (mid,)).fetchone(), (1, 1, 1, 1, *pair, True))
+        self.assertEqual(self.x("""SELECT resource_id FROM ops.resource_versions
+                                   WHERE resource_kind='archive_season'""").fetchall(), [(2021,)])
+        after = self.snapshot()
+        self.assertEqual(self.command("--dry-run", mode=mode)["matches"], 0)
+        self.apply(plan, mode=mode, status="changed")
+        self.assertEqual(self.snapshot(), after)
+
+    def test_overlap_summary_without_events_and_public_final_not_intermediate_kicks(self):
+        mode = "repair-cup-overlap"
+        nalon = self.cup_overlap("nalon")[0]
+        revel = self.cup_overlap("revel")[0]
+        plan = self.command("--dry-run", mode=mode)
+        self.assertEqual(plan["matches"], 2)
+        self.assertEqual(self.apply(plan, mode=mode)["updated"], 2)
+        self.assertEqual(self.read(nalon), (1, 1, 1, 1, 1, 1, 3, 4))
+        self.assertEqual(self.read(revel), (1, 1, 1, 1, None, None, 4, 2))
+        self.assertEqual(self.command(mode="repair-opta-extra-time")["matches"], 0)
+        self.assertEqual(self.read(nalon), (1, 1, 1, 1, 1, 1, 3, 4))
+        self.assertEqual(self.read(revel), (1, 1, 1, 1, None, None, 4, 2))
+
+    def test_overlap_rejects_stale_clubs_sheets_goals_attempts_and_computed_results(self):
+        mode = "repair-cup-overlap"
+        mid, _ed, home, away = self.cup_overlap("qrm")
+        sample = self.command("--dry-run", mode=mode)
+        self.assertEqual(sample["matches"], 1)
+        for query, params in [
+            ("UPDATE core.matches SET archive_key='g:fra-coupe-de-france:2021-12-18:2261'", ()),
+            ("UPDATE core.matches SET decided_on_penalties=NULL", ()),
+            ("UPDATE core.matches SET computed_extra_time=ARRAY[1,1]::smallint[]", ()),
+            ("UPDATE core.matches SET home_penalty_score=4,away_penalty_score=3", ()),
+            ("UPDATE core.matches SET status='awarded'", ()),
+            ("UPDATE core.matches SET date_unverified=true", ()),
+            ("UPDATE core.matches SET home_team_id=%s,away_team_id=%s", (away,home)),
+            ("UPDATE core.matches SET home_score=2", ()),
+            ("UPDATE core.match_events SET minute=minute+1 WHERE seq=5", ()),
+            ("UPDATE core.match_events SET period='extra_time' WHERE seq=5", ()),
+            ("DELETE FROM ops.family_provenance WHERE family='events'", ()),
+            ("UPDATE ops.family_provenance SET provider='pitchapi' WHERE family='summary'", ()),
+            ("DELETE FROM core.provider_ids WHERE entity_type='competition'", ()),
+            ("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                VALUES ('match','pitchapi','m_former',%s,false)""", (mid,)),
+            ("""INSERT INTO ops.identity_baseline_keys
+                (entity_type,provider,provider_key,entity_id,is_current,withheld,redirected)
+                VALUES ('team','opta',%s,%s,true,false,false)""", (self.cups["qrm"][1], away)),
+            ("""INSERT INTO core.shots(season_id,match_id,team_id,shot_no,minute,period,outcome)
+                VALUES(2021,%s,%s,1,125,'penalties','goal')""", (mid, home)),
+        ]:
+            with self.subTest(query=query), self.db.transaction(force_rollback=True):
+                from vega.panna.cup_overlap import repair
+
+                self.x(query, params)
+                self.x("SET LOCAL ROLE vega_collect")
+                before = self.snapshot()
+                held = repair(self.db, dry_run=False, at_most=1, plan_sha256=sample["plan"], key=None)
+                self.assertEqual((held["status"], held["matches"]), ("changed", 0))
+                self.assertEqual(self.snapshot(), before)
+        self.x("UPDATE core.matches SET revision=revision+1")
+        self.apply(sample, mode=mode, status="changed")
+        self.assertEqual(self.read(mid), (1, 1) + (None,) * 6)
+
+    def test_overlap_plan_stays_within_the_edition_and_replays_the_same_fixture(self):
+        from datetime import date
+        from vega.panna.reconcile import reconcile_matches
+
+        mode = "repair-cup-overlap"
+        mid, ed, home, away = self.cup_overlap("qrm")
+        self.x("""INSERT INTO core.matches(competition_season_id,season_id,status,source,match_date,
+                home_team_id,away_team_id,home_score,away_score)
+                SELECT %s,2021,'finished','opta',date '2021-12-20',%s,%s,0,0 FROM generate_series(1,14000)""",
+               (ed, home, away))
+        self.x("""INSERT INTO core.match_events(season_id,match_id,team_id,seq,minute,event_type)
+                  SELECT 2021,id,home_team_id,0,11,'yellow_card' FROM core.matches WHERE id<>%s""", (mid,))
+        self.x("""INSERT INTO ops.archive_removals(kind,id,season_id,archive_key)
+                  SELECT 'match',900000+i,1998,'old:'||i FROM generate_series(1,14000) i""")
+        self.x("ANALYZE ops.archive_removals")
+        self.x("ANALYZE core.matches")
+        self.x("ANALYZE core.match_events")
+        self.x("CREATE TEMP TABLE others AS SELECT xmin::text AS original,* FROM core.matches WHERE id<>%s", (mid,))
+        self.x("CREATE TEMP TABLE events AS SELECT xmin::text AS original,* FROM core.match_events WHERE season_id=2021")
+        plan = self.command("--dry-run", mode=mode)
+        self.assertEqual(plan["matches"], 1)
+        from vega.panna import cup_overlap
+        for query, args in ((cup_overlap._GOALS, (2021, [mid])), (cup_overlap._CHECKS, (2021, [mid]))):
+            root = self.x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, args).fetchone()[0][0]["Plan"]
+            self.assertEqual(root["Temp Written Blocks"], 0)
+            nodes = [root]
+            for node in nodes:
+                nodes.extend(node.get("Plans", []))
+                relation = node.get("Relation Name", "")
+                if relation.startswith(("match_events", "shots", "match_actions")):
+                    self.assertIn("2021", relation)
+                if relation:
+                    self.assertLess(node["Actual Rows"] + node.get("Rows Removed by Filter", 0), 1000, relation)
+        self.assertEqual(self.apply(plan, mode=mode)["updated"], 1)
+        for table, query in [("others", "SELECT xmin::text,* FROM core.matches WHERE id<>%s" % mid),
+                             ("events", "SELECT xmin::text,* FROM core.match_events WHERE season_id=2021")]:
+            self.assertEqual(self.x(f"""(TABLE {table} EXCEPT ALL {query}) UNION ALL
+                                      ({query} EXCEPT ALL TABLE {table})""").fetchall(), [])
+        comp, = self.x("SELECT competition_id FROM core.competition_seasons WHERE id=%s", (ed,)).fetchone()
+        key, h, a, season, day = self.cups["qrm"][:5]
+        for score in [(1, 1), (2, 1)]:
+            with self.subTest(score=score), self.db.transaction(force_rollback=True):
+                self.x("SET LOCAL ROLE vega_collect")
+                fx = dict(match_id=key, competition="Coupe_de_France", season_id=season, season_raw="2021/2022",
+                          match_date=date.fromisoformat(day), match_status="Played", home_team_id=h, away_team_id=a,
+                          home_team=h, away_team=a, home_score=score[0], away_score=score[1],
+                          home_score_ht=0, away_score_ht=1, attendance=None)
+                reconcile_matches(self.db, [fx], {"Coupe_de_France": comp}, {h: home, a: away}, {season})
+                expected = (*score, 1, 1, None, None, 4, 2) if score == (1, 1) else (*score,) + (None,) * 6
+                self.assertEqual(self.read(mid), expected)
+
+    def test_overlap_a_later_attempt_cannot_be_destroyed_by_a_partial_file(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import MISS, shots_file
+        from vega.panna import ingest
+
+        mode = "repair-cup-overlap"
+        mid, _ed, home, _away = self.cup_overlap("qrm")
+        key, _, visiting = self.cups["qrm"][:3]
+        self.assertEqual(self.apply(self.command("--dry-run", mode=mode), mode=mode)["updated"], 1)
+        # A later provider file can add an attempt. A partial replacement
+        # must not remove it or cause the match to fall out of replay protection.
+        self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES(%s,'shots','opta')", (mid,))
+        self.x("""INSERT INTO core.shots(season_id,match_id,team_id,shot_no,provider_shot_key,minute,
+                  period,outcome,situation) VALUES(2021,%s,%s,1,'92',126,'penalties','goal','penalty')""", (mid, home))
+        with TemporaryDirectory() as work, self.db.transaction():
+            path = shots_file(Path(work) / "opta_shot_events.parquet",
+                              [(key, 91, 125, 0, visiting, None, MISS, "Penalty")])
+            self.x("SET LOCAL ROLE vega_collect")
+            before = self.snapshot()
+            ingest.load_shot_events(self.db, path)
+            self.assertEqual(self.snapshot(), before)
+            self.assertEqual(self.read(mid), (1, 1, 1, 1, None, None, 4, 2))
+
+    def test_overlap_the_collector_fails_closed_on_a_changed_report_or_wrong_scope(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        self.cup_overlap("qrm")
+        before = self.snapshot()
+        self.command("--dry-run", "--season", "2021", mode="repair-cup-overlap", status="invalid_scope")
+        script = """from vega.panna import cup_overlap, __main__
+import sys, pathlib
+cup_overlap.BOOK = pathlib.Path(sys.argv[1])
+raise SystemExit(__main__.main(["--mode", "repair-cup-overlap", "--dry-run"]))
+"""
+        with TemporaryDirectory() as work:
+            path = Path(work) / "claims.json"
+            path.write_text('{"complete":false}')
+            proc = subprocess.run([sys.executable, "-c", script, str(path)], capture_output=True,
+                                  env=dict(os.environ, V2_DATABASE_URL=DSN+"?options=-c%20role%3Dvega_collect",
+                                           PGOPTIONS="-c default_transaction_read_only=on"),
+                                  text=True, timeout=30)
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(json.loads(proc.stdout)["status"], "invalid_evidence")
+        self.assertEqual(self.snapshot(), before)
+
     def test_dual_evidence_changes_only_the_duration_and_not_the_source_or_shoot_out(self):
         games = {case: self.dual(case) for case in DUAL}
         # A write to an unchanged column can still fire an UPDATE OF trigger.

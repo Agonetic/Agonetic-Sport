@@ -302,7 +302,9 @@ def known_phases(before, rows):
         first_regulation = (_full_time(old) == (None, None) and None not in _full_time(m)
                             and m["home_score_et"] is not None
                             and all(old[c] == m[c] for c in ("home_score_et", "away_score_et")))
-        if _full_time(m) != _full_time(old) and not first_regulation:
+        changed_unknown = (_full_time(old) == (None, None)
+                           and any(old[c] != m[c] for c in ("home_score_et", "away_score_et")))
+        if changed_unknown or (_full_time(m) != _full_time(old) and not first_regulation):
             raise SourceError("PERIODS_CONFLICT", f"{key}: the full time changes while the known "
                                                   f"{', '.join(pair[0][5:] for pair in omitted)} is omitted")
         kept = dict(m)

@@ -2977,7 +2977,10 @@ def reconcile_matches(
                     or cur_hpen is not None or cur_apen is not None
                 ):
                     preserve_aet_score = True
-                else:
+                elif cur[9] == "pitchapi":
+                    # A second provider may have supplied only a blank calendar.
+                    # A later correction to Opta's own total is not an earlier
+                    # phase just because both providers now have a match key.
                     rm_r = aet_replay_round_meta.get(cur_rid, (None, None)) if cur_rid is not None else (None, None)
                     cm_r = aet_replay_comp_meta.get(cur[10], (None, None))
                     if _is_aet_knockout_eligible(rm_r[0], rm_r[1], cm_r[0], cm_r[1]):
@@ -3001,6 +3004,13 @@ def reconcile_matches(
             final_as = cur[3] if preserve_aet_score else (eff_as if eff_as is not None else cur[3])
             final_h90 = (cur[15] if cur[15] is not None else eff_hs) if preserve_aet_score else cur[15]
             final_a90 = (cur[16] if cur[16] is not None else eff_as) if preserve_aet_score else cur[16]
+            if vega_mid not in governed_ht_mids and eff_status == "finished":
+                limits = (final_h90 if final_h90 is not None else final_hs,
+                          final_a90 if final_a90 is not None else final_as)
+                if ((eff_hs_ht is None) != (eff_as_ht is None)
+                        or any(half is not None and total is not None and half > total
+                               for half, total in zip((eff_hs_ht, eff_as_ht), limits))):
+                    eff_hs_ht, eff_as_ht = cur[4:6]
             final_round_id = (
                 _qualifying_round_id(cur[10])
                 if (cur[14] is None and vega_mid not in pitch_mids and _is_uefa_summer_qualifying(cur[10], cur[11], new_day))

@@ -1827,7 +1827,7 @@ class Store:
                 )
                 # Never join a new score to its opponent from an older report.
                 # A missing optional phase does not invalidate a complete final.
-                if row.get("status") in ("finished", "awarded") and (
+                if row.get("status") in (None, "finished", "awarded") and (
                     (row.get("home_score") is None) != (row.get("away_score") is None)
                 ):
                     continue

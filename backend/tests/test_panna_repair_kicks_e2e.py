@@ -524,6 +524,83 @@ class RepairKicks(OptaFilesCase):
         self.assertEqual(json.loads(apply.stdout)["status"], "calculation_access_required")
         self.assertEqual(self.state(), before)
 
+    def crossed_clocks(self, second):
+        mid = self.held_actions(104)
+        # Two complete feeds time the visitor's first kick just before
+        # the home team's, or at the very same second. Keep both clocks.
+        self.file[3] = (*self.file[3][:2], 90, second, *self.file[3][4:])
+        self.file[2], self.file[3] = self.file[3], self.file[2]
+        self.replace(self.file)
+        self.db.execute("""UPDATE core.match_actions SET minute=90,second=%s
+            WHERE season_id=2026 AND match_id=%s AND event_id=102""", (second, mid))
+        self.db.execute("""UPDATE core.shots SET minute=90,second=NULL
+            WHERE season_id=2026 AND match_id=%s AND provider_shot_key='102'""", (mid,))
+        self.db.execute("""UPDATE core.shots SET period=CASE WHEN provider_shot_key='107'
+            THEN 'penalties'::core.period ELSE 'second_half' END
+            WHERE season_id=2026 AND match_id=%s AND provider_shot_key IN ('5','107')""", (mid,))
+        return mid
+
+    def test_tied_clocks_need_the_complete_keyed_decision_and_leave_every_tick_unchanged(self):
+        mid = self.crossed_clocks(40)
+        before = self.state()
+        fields = self.unchanged_fields(mid)
+        preview = self.command("--dry-run")
+        self.assertEqual(preview["moves"], [["104", "second_half", "penalties"]])
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.apply(preview, limit=1)["updated"], 1)
+        self.assertEqual(self.unchanged_fields(mid), fields)
+        self.assertEqual(self.shots(mid)[5][1], "second_half")
+        self.assertEqual(self.shots(mid)[104][1], "penalties")
+        final = self.state()
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.assertEqual(self.rebuild()["shots"], 0)
+        self.assertEqual(self.state(), final)
+
+    def test_reversed_ticks_cannot_invent_a_missing_action_or_override_a_disagreement(self):
+        mid = self.crossed_clocks(17)
+        plan = self.command("--dry-run")
+        self.assertEqual(plan["moves"], [["104", "second_half", "penalties"]])
+        for change in ("period_code=2", "second=second+1", "source_player_key='a2'", "x=x-10",
+                       "source_team_key='other'", "type_code=1", "event_id=999"):
+            with self.subTest(change=change), self.db.transaction(force_rollback=True):
+                from vega.panna.kick_periods import repair
+                self.db.execute("UPDATE core.match_actions SET " + change +
+                                " WHERE season_id=2026 AND event_id=101")
+                result = repair(self.db, path=self.dir / "opta_shot_events.parquet", dry_run=True)
+                self.assertEqual((result["status"], result["shots"]), ("ok", 0))
+        self.db.execute("UPDATE core.matches SET away_penalty_score=2 WHERE id=%s", (mid,))
+        self.apply(plan, limit=1, status="changed")
+        self.assertEqual(self.shots(mid)[104][1], "second_half")
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+
+    def test_a_crossed_clock_needs_a_legal_decision_after_the_end_of_play(self):
+        mid = self.crossed_clocks(17)
+        self.assertEqual(self.command("--dry-run")["shots"], 1)
+        x = self.db.execute
+        x("UPDATE core.matches SET home_score_et=1,away_score_et=1 WHERE id=%s", (mid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        x("UPDATE core.matches SET home_score_et=NULL,away_score_et=NULL WHERE id=%s", (mid,))
+        # All three sources still agree on the same seven attempts and score.
+        # Moving the second key last would give the hosts two kicks in a row.
+        self.replace([(match, 108 if key == 102 else key, *rest) for match, key, *rest in self.file])
+        x("""UPDATE core.shots SET provider_shot_key='108'
+             WHERE season_id=2026 AND match_id=%s AND provider_shot_key='102'""", (mid,))
+        x("""UPDATE core.match_actions SET event_id=108
+             WHERE season_id=2026 AND match_id=%s AND event_id=102""", (mid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+
+    def test_shot_refresh_keeps_the_entire_confirmed_session_when_ticks_are_reversed(self):
+        mid = self.crossed_clocks(17)
+        self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.publish_scores()
+        for entries in (self.file, self.file[::-1]):
+            self.sync(shots=entries)
+            self.assertEqual({key: attempt[1] for key, attempt in self.shots(mid).items()},
+                             {4: "second_half", 5: "second_half", **dict.fromkeys(range(101,108), "penalties")})
+            self.assertEqual(self.db.execute("""SELECT id FROM api.match_shot_rows
+                WHERE season_id=2026 AND match_id=%s AND vega_xg IS NOT NULL ORDER BY id""", (mid,)).fetchall(),
+                [("4",), ("5",)])
+
     def test_a_raw_kick_without_a_unique_identifier_can_hide_an_omitted_miss(self):
         mid = self.seed()
         for keys in [(None,), (800, 800), (104, 104)]:

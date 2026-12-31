@@ -1713,7 +1713,7 @@ export async function fetchFantasyLiveGameweek(
   let captainPoints = 0;
   let anyLive = false;
 
-  const activeChip = picksData.active_chip || "";
+  const benchBoost = picksData.active_chip === "bboost";
   const players = picksData.picks
     .map((pick) => {
       const el = boot.elements.get(pick.element);
@@ -1731,7 +1731,7 @@ export async function fetchFantasyLiveGameweek(
       const isBench = Number(pick.position) > 11;
       const multiplier = Number.isFinite(Number(pick.multiplier))
         ? Number(pick.multiplier)
-        : isBench && activeChip !== "bboost"
+        : isBench && !benchBoost
           ? 0
           : pick.is_captain
             ? 2
@@ -1739,7 +1739,7 @@ export async function fetchFantasyLiveGameweek(
       const rawPoints = Number(st.total_points) || 0;
       const effectivePoints = rawPoints * multiplier;
 
-      if (!isBench || activeChip === "bboost") {
+      if (!isBench || benchBoost) {
         liveTotal += effectivePoints;
         if (state === "live") playingCount += 1;
         else if (state === "finished") finishedCount += 1;
@@ -1787,6 +1787,7 @@ export async function fetchFantasyLiveGameweek(
     teamId: cleanId,
     gameweek: gw,
     isLive: anyLive,
+    benchBoost,
     liveTotal,
     benchTotal,
     playingCount,

@@ -7,7 +7,11 @@
  */
 import { SITE_URL } from "../brand-config.js";
 import { FANTASY_BY_ID } from "./fantasy-leagues.js";
-import { cleanEntry, cleanResearch } from "./research-storage.js";
+import {
+  cleanEntry,
+  cleanResearch,
+  FAVORITE_LIMITS,
+} from "./research-storage.js";
 
 export const FANTASY_SQUADS_KEY = "vega.fantasy.squads.v1";
 export const FANTASY_SQUADS_EVENT = "vega:fantasy-squads";
@@ -234,6 +238,28 @@ export function syncSquadToResearchLists(
   if (!provider) return base;
   const listId = fantasyListId(providerId);
   const entries = squad ? buildWatchlistEntries(squad, season) : [];
+
+  // A fantasy list can be active when a club or match is bookmarked.
+  // Move those saves to the ordinary list shown on the clubs and matches pages.
+  const manual = base.lists
+    .find((l) => l.id === listId)
+    ?.entries.filter((e) => e.kind !== "players");
+  if (manual?.length) {
+    const ordinary = base.lists.find((l) => !fantasyProviderFromListId(l.id));
+    if (!ordinary)
+      base.lists.unshift({ id: "main", name: "Ma sélection", entries: manual });
+    else {
+      const additions = manual.filter(
+        (item) =>
+          !ordinary.entries.some(
+            (e) => e.id === item.id && e.kind === item.kind,
+          ),
+      );
+      if (ordinary.entries.length + additions.length > FAVORITE_LIMITS.entries)
+        return base;
+      ordinary.entries.push(...additions);
+    }
+  }
 
   let nextLists;
   if (!squad || entries.length === 0) {

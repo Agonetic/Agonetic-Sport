@@ -414,3 +414,17 @@ test("a confirmed new season or unmatched squad updates the saved fantasy list; 
   assert.equal(fantasyWatchlistChanged(research, "fpl", unmatched), false);
   assert.equal(buildFantasyIndex({ fpl: unmatched }, research.lists).playerIds.has("p_1"), false);
 });
+
+test("moving manual bookmarks on unlink handles an absent or duplicate destination without losing entries", () => {
+  const match = { kind: "matches", id: "m_1", name: "Match" };
+  const club = { kind: "clubs", id: "t_1", name: "Club" };
+  const fantasy = { id: "fantasy-fpl", name: "Fantasy", entries: [match, club] };
+  for (const lists of [[fantasy], [{ id: "saved", name: "Custom", entries: [match] }, fantasy]]) {
+    const data = { ...EMPTY_RESEARCH, activeList: fantasy.id, lists };
+    const before = structuredClone(data);
+    const next = syncSquadToResearchLists(data, "fpl", null);
+    assert.deepEqual(next.lists.map((l) => l.id), [lists.length === 1 ? "main" : "saved"]);
+    assert.deepEqual(next.lists[0].entries.map((e) => e.id), ["m_1", "t_1"]);
+    assert.deepEqual(data, before);
+  }
+});

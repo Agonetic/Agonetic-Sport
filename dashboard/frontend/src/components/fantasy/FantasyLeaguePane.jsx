@@ -24,6 +24,14 @@ import { compareRivalSquads } from "../../services/fantasy-analytics.js";
 import { number } from "../../services/format.js";
 import { Media } from "../UI.jsx";
 
+const CLOSED_RIVAL = Object.freeze({
+  teamId: "",
+  row: null,
+  loading: false,
+  error: false,
+  data: null,
+});
+
 function RankMovement({ rank, lastRank }) {
   if (!rank || !lastRank || rank === lastRank) return null;
   const up = rank < lastRank;
@@ -65,15 +73,9 @@ export default function FantasyLeaguePane({
     rows: [],
     leagueName: "",
   });
-  const [rivalState, setRivalState] = useState({
-    teamId: "",
-    row: null,
-    loading: false,
-    error: false,
-    data: null,
-  });
+  const [rivalState, setRivalState] = useState(CLOSED_RIVAL);
+  const LeagueCard = isPulselive ? "button" : "div";
 
-  // Auto-open the first private mini-league (or first league) on desktop so standings aren't empty.
   useEffect(() => {
     if (
       isPulselive &&
@@ -89,14 +91,7 @@ export default function FantasyLeaguePane({
   useEffect(() => {
     if (!rivalState.teamId) return undefined;
     const onKey = (e) => {
-      if (e.key === "Escape")
-        setRivalState({
-          teamId: "",
-          row: null,
-          loading: false,
-          error: false,
-          data: null,
-        });
+      if (e.key === "Escape") setRivalState(CLOSED_RIVAL);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -105,20 +100,15 @@ export default function FantasyLeaguePane({
   async function openLeague(league) {
     if (!isPulselive || !league?.id) return;
     setSelectedLeague(league);
-    setRivalState({
-      teamId: "",
-      row: null,
-      loading: false,
-      error: false,
-      data: null,
-    });
-    setTableState({
+    setRivalState(CLOSED_RIVAL);
+    const pending = {
       leagueId: league.id,
       loading: true,
       error: false,
       rows: [],
       leagueName: league.name,
-    });
+    };
+    setTableState(pending);
     const res = await fetchFantasyStandings({
       providerId: provider.id,
       leagueId: league.id,
@@ -126,7 +116,7 @@ export default function FantasyLeaguePane({
     });
     // An answer that comes after another league was opened is dropped.
     setTableState((shown) =>
-      shown.leagueId === league.id
+      shown === pending
         ? {
             leagueId: league.id,
             loading: false,
@@ -141,22 +131,17 @@ export default function FantasyLeaguePane({
   async function openRival(row) {
     if (!isPulselive || !row?.teamId) return;
     if (rivalState.teamId === row.teamId) {
-      setRivalState({
-        teamId: "",
-        row: null,
-        loading: false,
-        error: false,
-        data: null,
-      });
+      setRivalState(CLOSED_RIVAL);
       return;
     }
-    setRivalState({
+    const pending = {
       teamId: row.teamId,
       row,
       loading: true,
       error: false,
       data: null,
-    });
+    };
+    setRivalState(pending);
     const res = await fetchFantasyRival({
       providerId: provider.id,
       rivalId: row.teamId,
@@ -165,7 +150,7 @@ export default function FantasyLeaguePane({
     });
     // The same once this rival's drawer is closed, or shows another one.
     setRivalState((shown) =>
-      shown.teamId === row.teamId
+      shown === pending
         ? {
             teamId: row.teamId,
             row,
@@ -322,12 +307,14 @@ export default function FantasyLeaguePane({
         {leagues.length > 0 && (
           <div className="fantasy-leagues-grid">
             {leagues.map((lg) => (
-              <button
+              <LeagueCard
                 key={`${lg.kind}-${lg.id}`}
-                type="button"
+                type={isPulselive ? "button" : undefined}
                 className="fantasy-mini-league"
-                aria-pressed={selectedLeague?.id === lg.id}
-                onClick={() => openLeague(lg)}
+                aria-pressed={
+                  isPulselive ? selectedLeague?.id === lg.id : undefined
+                }
+                onClick={isPulselive ? () => openLeague(lg) : undefined}
               >
                 <span className="fantasy-mini-league-top">
                   <strong>{lg.name}</strong>
@@ -350,7 +337,7 @@ export default function FantasyLeaguePane({
                   </span>
                   <RankMovement rank={lg.rank} lastRank={lg.lastRank} />
                 </span>
-              </button>
+              </LeagueCard>
             ))}
           </div>
         )}
@@ -516,15 +503,7 @@ export default function FantasyLeaguePane({
             <>
               <div
                 className="fc-scrim"
-                onClick={() =>
-                  setRivalState({
-                    teamId: "",
-                    row: null,
-                    loading: false,
-                    error: false,
-                    data: null,
-                  })
-                }
+                onClick={() => setRivalState(CLOSED_RIVAL)}
                 aria-hidden="true"
               />
               <aside
@@ -575,15 +554,7 @@ export default function FantasyLeaguePane({
                     type="button"
                     className="fc-btn fc-btn--icon"
                     aria-label={t("ui.close")}
-                    onClick={() =>
-                      setRivalState({
-                        teamId: "",
-                        row: null,
-                        loading: false,
-                        error: false,
-                        data: null,
-                      })
-                    }
+                    onClick={() => setRivalState(CLOSED_RIVAL)}
                   >
                     <X size={14} aria-hidden="true" />
                   </button>

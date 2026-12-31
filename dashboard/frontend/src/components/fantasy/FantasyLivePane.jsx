@@ -213,7 +213,10 @@ export default function FantasyLivePane({
                 className="fc-muted"
                 style={{ fontSize: "var(--text-sm)", fontWeight: 500 }}
               >
-                / {starters.length}
+                /{" "}
+                {liveData.benchBoost
+                  ? liveData.players.length
+                  : starters.length}
               </span>
             </b>
             <small>
@@ -223,7 +226,13 @@ export default function FantasyLivePane({
           <div className="fc-stat">
             <span className="fc-label">{t("fantasyClub.live.kpiLeft")}</span>
             <b>{liveData.yetToPlayCount}</b>
-            <small>{t("fantasyClub.filterStarters")}</small>
+            <small>
+              {t(
+                liveData.benchBoost
+                  ? "fantasyClub.filterAll"
+                  : "fantasyClub.filterStarters",
+              )}
+            </small>
           </div>
           <div className="fc-stat">
             <span className="fc-label">{t("fantasyClub.live.kpiBench")}</span>

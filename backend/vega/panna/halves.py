@@ -211,7 +211,7 @@ def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None 
     """The periods of all the shots of a match. `goals`: {(player, minute): half} of its goal events; `last`: their last minute."""
     phases = confirmed_periods(rows, facts, goals, keys, raw, previous=previous)
     if phases is None and game_goals:
-        phases = confirmed_conversions(rows, facts, game_goals, keys, raw)
+        phases = confirmed_conversions(rows, facts, game_goals, keys, raw, by_clock=previous is not None)
     if phases is None:
         phases = dict.fromkeys(_kicks(rows), "penalties")
         if phases:

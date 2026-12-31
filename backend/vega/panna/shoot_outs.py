@@ -219,7 +219,7 @@ def conversion_owners(conn, mids, *, lock=False):
         (sorted(mids),))}
 
 
-def confirmed_conversions(rows, facts, events, keys, raw):
+def confirmed_conversions(rows, facts, events, keys, raw, *, by_clock=False):
     """Some Opta files contain only successful kicks, even labelled OpenPlay.
 
     Never infer a decision from that list. Require a reported score, a period-five
@@ -232,19 +232,30 @@ def confirmed_conversions(rows, facts, events, keys, raw):
             or len(keys) != len(rows) or len(set(keys)) != len(rows) or not all(keys)):
         return None
     n = len(raw.kick_keys)
-    if n != sum(facts.penalties) or n > len(rows) or set(raw.kick_keys) != set(keys[-n:]):
+    identities = set(raw.kick_keys)
+    if n != sum(facts.penalties) or n != len(identities) or not identities.issubset(keys):
+        return None
+    # Only the original file has the two clocks in separate blocks. A sorted
+    # replay can interleave stoppage time and the first few conversions.
+    if not by_clock and identities != set(keys[-n:]):
         return None
     teams = facts.home, facts.away
     scored, played, attempts = Counter(), Counter(), Counter()
+    phases = {}
+    minute_only = True
     last = None
     for i, row in enumerate(rows):
         if row.team not in teams or row.own:
             return None
-        if i < len(rows) - n:
+        if keys[i] not in identities:
             # A late miss could be an unmarked part of the decision.
             if row.period == "penalties" or not row.goal and (row.minute is None or row.minute >= 90):
                 return None
             if row.goal:
+                # This goal can have the same club and clock as an actual kick.
+                if last is not None and raw.shot(keys[i], row) not in ("second_half", "extra_time"):
+                    return None
+                minute_only &= row.second in (None, 0)
                 played[row.team] += 1
                 attempts[row.team, row.player, row.minute] += 1
             continue
@@ -258,13 +269,18 @@ def confirmed_conversions(rows, facts, events, keys, raw):
             return None
         last = minute, second
         scored[team] += 1
+        phases[i] = "penalties"
     if tuple(scored[t] for t in teams) != facts.penalties or tuple(played[t] for t in teams) != facts.final:
         return None
     if any(own or club not in teams or minute is None for player, minute, phase, club, own in events):
         return None
     if attempts != Counter((club, player, minute) for player, minute, phase, club, own in events):
-        return None
-    return dict.fromkeys(range(len(rows) - n, len(rows)), "penalties")
+        # A minute-only sheet can report the minute being played. The same
+        # offset must explain every named scorer on both teams, without gaps.
+        if (not minute_only or len(played) != 2 or any(p is None for p, *_ in events)
+                or attempts != Counter((t, p, m + 1) for p, m, _, t, _ in events)):
+            return None
+    return phases
 
 
 def played_extra_time(first_kick: int | None) -> bool | None:

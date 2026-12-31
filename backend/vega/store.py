@@ -145,6 +145,12 @@ def _keep_pitch_periods(row, existing):
             row.pop(field, None)
 
 
+def obsolete_cancellation(status, day, stored_status, stored_day):
+    """Cancel the old date without withdrawing the result of a later replay."""
+    return (status == "canceled" and stored_status in COUNTED_STATUSES
+            and day is not None and stored_day is not None and day < stored_day)
+
+
 def _pitch_restart(row, current, day):
     """Pitch can withdraw its own early whistle, never a decided tie or an award."""
     if current[6] != "finished" or day is None or current[5] is None or any(v is not None for v in current[12:]):
@@ -2198,6 +2204,9 @@ class Store:
                         except ValueError:
                             incoming_day = None
                     incoming_status = row.get("status")
+                    if obsolete_cancellation(incoming_status, incoming_day, live_status, live_date):
+                        ids_out[orig_idx] = mid
+                        continue
                     if (incoming_status == "finished" and live_status not in COUNTED_STATUSES
                             and row.get("home_score") is None):
                         # Do not freeze a provisional total as the final result.

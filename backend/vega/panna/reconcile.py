@@ -22,7 +22,7 @@ from ..seasons import SPRINTS
 from ..sources import alias_seed, normalize, team_name_key
 from ..sources.curated import CLUB_ALIASES
 from ..sources.identity import NATION_SPELLINGS, club_parts
-from ..store import FAMILY_TABLES, dirty_scope_order
+from ..store import FAMILY_TABLES, dirty_scope_order, obsolete_cancellation
 from .catalog import COMPETITIONS, competition_meta, parse_date, resolve_season_id, safe_smallint, safe_str
 from .halves import seat_events, uncredit_own_goals
 from .identity_guard import guarded_repair
@@ -3001,6 +3001,8 @@ def reconcile_matches(
             # Keep the link for detail imports, but a preliminary report has no authority
             # over the actual venue, attendance, referee or final result.
             if cur[0] in ("finished", "awarded") and status in ("not_started", "postponed", "suspended", "in_play"):
+                continue
+            if obsolete_cancellation(status, mday, cur[0], cur[1]):
                 continue
             is_lifecycle_rewind = cur[0] == "in_play" and status in ("not_started", "postponed", "suspended")
             eff_status = cur[0] if is_lifecycle_rewind else status

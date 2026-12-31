@@ -39,6 +39,10 @@ export const ALERT_COMMANDS = {
   moveAlerts: { required: ["sealed"], optional: [], isValid: (c) => isSealed(c.sealed) },
   recordFinds: { required: ["alertId", "finds"], optional: [], isValid: (c) => isAlertId(c.alertId) && isFinds(c.finds) },
   reserveAlertMail: { required: ["sealed", "lang"], optional: [], isValid: (c) => isSealed(c.sealed) && isLang(c.lang) },
+  checkAlertMail: {
+    required: ["sealed", "lang", "deliveryId", "size"], optional: [],
+    isValid: (c) => isSealed(c.sealed) && isLang(c.lang) && isAlertId(c.deliveryId) && Number.isInteger(c.size) && c.size > 0 && c.size <= MAIL_MAX,
+  },
   releaseAlertMail: { required: ["deliveryId"], optional: [], isValid: (c) => isAlertId(c.deliveryId) },
   markMailed: {
     required: [], optional: ["deliveryId", "finds"],
@@ -178,7 +182,7 @@ export function alertCommands({ transaction, withRetry, Refusal }) {
         // A front invocation lives for 60 s at most. A later one retries the exact same batch if no answer came.
         if (place.deliveryId) {
           await client.query("UPDATE account.alert_deliveries SET retry_at = now() + interval '1 minute' WHERE account_id = $1 AND delivery_id = $2", [id, place.deliveryId]);
-          return { ...place, finds };
+          return { ...place, finds, retry: true };
         }
         // The same finds get the same key even after a definite refusal released the slot. Keep it through a
         // partial deletion too, without retaining any address, name, or copy of the deleted alert.
@@ -194,6 +198,17 @@ export function alertCommands({ transaction, withRetry, Refusal }) {
         );
         return { deliveryId: receipt.delivery_id, finds };
       }, { write: true }),
+    /** Drawing the poster can take seconds. The account, recipient, plan and every alert must still be there. */
+    checkAlertMail: (id, { sealed, lang, deliveryId, size }) =>
+      transaction(id, async (client) => {
+        const { rowCount } = await client.query(
+          `SELECT 1 FROM account.alert_targets WHERE account_id = $1 AND sealed = $2 AND lang = $3
+           AND account.level_of(account_id) >= $4
+           AND (SELECT count(*) FROM account.alert_finds WHERE account_id = $1 AND delivery_id = $5) = $6`,
+          [id, sealed, lang, ALERT_LEVEL, deliveryId, size],
+        );
+        return rowCount === 1;
+      }, { write: false }),
     /** A definite refusal gives back the place and detaches the finds. */
     releaseAlertMail: (id, { deliveryId }) =>
       transaction(id, async (client) => {

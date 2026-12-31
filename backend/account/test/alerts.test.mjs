@@ -505,3 +505,28 @@ test("L13: a concurrent request or sender timeout stays unacknowledged, with the
     assert.equal(at.mails[2].subject, "Alerte Agon : Joueur 2");
   }
 });
+
+test("L3, L6: a deletion, new address or ended plan during picture preparation stops the old e-mail", { skip }, async () => {
+  const cases = {
+    deleted: (accountId, alertId) => store.call("deleteAlert", { accountId, alertId }),
+    moved: (accountId) => store.call("moveAlerts", { accountId, sealed: SEAL.seal(accountId, "moved@example.com") }),
+    expired: (accountId) => db.query("DELETE FROM account.grants WHERE account_id = $1", [accountId]),
+  };
+  for (const [name, change] of Object.entries(cases)) {
+    await forget();
+    const id = await person("during-picture"), alertId = await startAlert(id);
+    const at = outside({ up: [{ ...riser(1), image_url: `https://cdn.example/${"a".repeat(64)}.webp` }] });
+    at.draw = async () => {
+      await change(id, alertId);
+      return new Response("png", { headers: { "content-type": "image/png" } });
+    };
+    const { mailed } = await at.run();
+    assert.deepEqual([at.drawn.length, mailed, at.mails.length], [1, 0, 0], name);
+    assert.equal((await rowsOf(db, id)).alert_deliveries, 0);
+    if (name === "moved") {
+      at.draw = async () => new Response(null, { status: 404 });
+      assert.equal((await at.run()).mailed, 1);
+      assert.equal(at.mails[0].to, "moved@example.com");
+    }
+  }
+});

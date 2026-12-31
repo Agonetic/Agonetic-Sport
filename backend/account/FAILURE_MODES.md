@@ -542,7 +542,7 @@ request). It is the one thing of this schema that anyone may read: it belongs to
 | D6 | A link that never was. | `DOSSIER_GONE`, the same for every one. |
 | D7 | The base grows without end. | Each new one costs its reader's week of AI (about 15 KB kept for 2 cents spent): the quota bounds it. |
 
-## 22. The alerts a person asks Agon for (`src/alert-*.mjs`, `sql/014_alerts.sql`, `test/alerts.test.mjs`, `test/alert-watch.test.mjs`, `test/alert-story.test.mjs`, `tests/alert-poster.test.mjs`)
+## 22. The alerts a person asks Agon for (`src/alert-*.mjs`, `sql/014_alerts.sql`, `sql/015_alert_deliveries.sql`, `test/alerts.test.mjs`, `test/alert-growth.test.mjs`, `test/alert-watch.test.mjs`, `test/alert-story.test.mjs`, `tests/alert-poster.test.mjs`)
 
 Written on 31 December 2026: « préviens-moi quand un jeune explose en Ligue 2 » (the owner's request). Agon makes the alert in
 the conversation; every hour the account API reads the public data with a pass at the account's own level, and writes to the
@@ -555,7 +555,7 @@ The rules it can hold are `src/alert-rules.mjs`; the numbers that say « explose
 | L2 | A free account, or one with too many, makes one more. | Refused with the plan that opens it, or with the most it may hold (5, 20, 50). The same alert asked twice is there once. |
 | L3 | Somebody reads or stops another account's alert. | The account is the session's, and every statement carries it: the same answer as for one that never was. |
 | L4 | The same news twice, or everybody who was there already on the first day. | A find is written once a player and season, or once a match. Those true when the alert is made are kept as known and never sent. |
-| L5 | A busy evening spends the hundred e-mails a day that the sign-in codes share. | One e-mail an account an hour, three a day, thirty for all. The rest waits for the next day; none is lost. |
+| L5 | A busy evening spends the hundred e-mails a day that the sign-in codes share. | One e-mail per account per hour, three per rolling day, thirty for all. Deleting an alert keeps its count. Account erasure removes the account link. The hourly run clears counts after 24 hours. |
 | L6 | The plan ends, and the e-mails go on; it comes back, and the alerts are gone. | They sleep, listed and erasable, and wake with the plan. |
 | L7 | They stay after the account, or are missing from its export. | They go with it; the export holds them, and the address they write to. |
 | L8 | A player back from an injury, or good for years, « explodes ». | High enough now, and higher by enough than before, on real minutes. |
@@ -563,9 +563,9 @@ The rules it can hold are `src/alert-rules.mjs`; the numbers that say « explose
 | L10 | A league that follows the calendar year is read in the wrong season. | Each is read in the season it is in. |
 | L11 | An e-mail about a match whose figures are not there, or of a month ago. | Finished, its figures arrived, ten days old at most. |
 | L12 | A language lacks a line, or calls a statistic otherwise than the site. | A test compares the eight languages with the site's own words. |
-| L13 | An account with five alerts gets five e-mails; a check cut in the middle sends twice. | One e-mail holds all that is owed. It is marked once the sender took it, and its key is its content: sent again, the sender drops it. |
+| L13 | An account with five alerts gets five e-mails; a check cut in the middle sends twice. | The oldest 1,000 finds at most share a reserved delivery. A retry uses its saved key and surviving finds. New arrivals wait for another e-mail. |
 | L14 | The sender is down or refuses. | Still owed, the same e-mail an hour later. An address no key opens any more is counted, left, and written again at the person's next visit. |
-| L15 | The read API is down, slow, or half answers. | An alert half read finds nothing and keeps its turn: nobody is said found or gone on a failure. The check stops by itself before its function does. |
+| L15 | The read API is down, slow, or half answers. | A growing rule follows qualifying players across pages of the same publication. A partial read records nothing and the queue advances. Slow reads stop before the mail phase. |
 | L16 | Anybody starts the check from the web, or one schedule starts the work of the other. | Only the event of its own AWS rule starts it. |
 | L17 | The check breaks for days in silence. | It says so in one line that the « left undone » alarm counts. The line holds counts, never an address, an account or a title. |
 | L18 | Agon is closed where the reader is (Russia), or their plan ended, and the e-mails cannot be stopped. | The alerts are listed and deleted in « Mon compte », Assistants IA, where the e-mails lead, whatever the country and the plan. |
@@ -575,6 +575,7 @@ The rules it can hold are `src/alert-rules.mjs`; the numbers that say « explose
 | L22 | Somebody writes an address of the picture of their own, to have us say something of a player or to make the site work. | The address holds file names and ten numbers: no name, no text. One spelling a picture, any other refused before anything is read, so the CDN keeps one copy. |
 | L23 | A dark-skinned player turned white or could not be read, in one ink or on a night background; a yellow club's figure cannot be read on the paper. | Each dot keeps the photo's own colour, on paper, in dark mode too. The club's colour has a contrast of 3 at least; a yellow gives way to the crest's next colour, or to the ink. |
 | L24 | A title or a name with a tag in it, a very long name, a player without a photo. | Text, always. A long name is drawn smaller. Without a photo, the columns alone; without ten matches, the photo alone; without both, no picture. |
+| L25 | A person deletes an alert, changes address or loses their plan as the poster is drawn. | Check the recipient, plan and batch again just before dispatch. |
 
 **What it does not do.** It knows no transfer, injury, club or coming match. A condition is looked at every hour, so a
 player who meets it and loses it within the hour is not seen. The link « Gérer mes alertes » (`ALERTS_PAGE`,

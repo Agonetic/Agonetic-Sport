@@ -121,6 +121,12 @@ export function createAlertRun({ store, origin, keyring, seal, mailer, site, now
       const key = `vega-alert-${deliveryId}`;
       // What it reads is open to everybody: no plan is asked for.
       const story = await storyInTime(leadOf(finds), shared(api.reader({ accountId, level: 1 }), held, 1));
+      if (!(await write("checkAlertMail", { accountId, sealed, lang, deliveryId, size: finds.length }))) {
+        // A retry might already have left. Only a new, unsent reservation can be returned here.
+        if (!batch.retry) await write("releaseAlertMail", { accountId, deliveryId });
+        told.held += 1;
+        continue;
+      }
       const answer = await mailer.deliver(to, writeAlertMail({ lang, finds, story }, { site, contact: mailer.contact }), key);
       // Resend distinguishes a key already used with another body (e.g. a deleted alert) from a request still in flight.
       const alreadySent = answer.status === 409 && answer.name === ALREADY_LEFT;

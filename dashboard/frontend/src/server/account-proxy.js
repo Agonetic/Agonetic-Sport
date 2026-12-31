@@ -1,7 +1,7 @@
 /**
  * The site's same-origin relay of the account API (VI-38): app/api/account/[[...path]]/route.js. The browser calls
  * /api/account/*; this reads the Neon session server-side, gets its JWT and forwards to ACCOUNT_API_ORIGIN with
- * X-Vega-Session. The JWT never reaches the browser. Doc: docs/COMPTES_SITE.md, section 2 (P1 to P10);
+ * X-Vega-Session. The JWT never reaches the browser. Doc: docs/COMPTES_SITE.md, section 2 (P1 to P11);
  * tests: tests/account-proxy.test.mjs. The error envelope is the account API's: { ok: false, error: { code,
  * message, retry } }.
  */
@@ -27,6 +27,13 @@ const isSlow = ({ method, path }) =>
   method === "DELETE" ||
   /\/(checkout|portal)$/.test(path) ||
   (method === "POST" && path === "/account/billing");
+/**
+ * A preview, beta.agonetic.com included, shares the real accounts and the real Stripe: what would charge a card, change a
+ * plan or stop one never leaves it. Read at each call, so that no caller can forget it (P11).
+ */
+const isPaymentRefused = (path, env = process.env) =>
+  env.VERCEL_ENV === "preview" &&
+  /^\/account\/(checkout|portal|withdrawal)$/.test(path);
 /** The account API's own bound on a body. */
 export const MAX_BODY = 4 * 1024 * 1024;
 const READ_ONLY_METHODS = new Set(["GET", "HEAD"]);
@@ -53,6 +60,7 @@ const CODES = {
     false,
     "La synchronisation n'est pas encore disponible.",
   ],
+  PAYMENTS_UNAVAILABLE: [503, false, "Pas de paiement sur la version bêta."],
   ACCOUNT_UNREACHABLE: [502, true, "Le serveur des comptes ne répond pas."],
 };
 const BASE_HEADERS = {
@@ -292,6 +300,7 @@ export async function handleAccountRequest(
   if (!features?.auth) return failure("NOT_FOUND");
   const decision = decideAccountRequest(request);
   if (decision.refuse) return decision.refuse;
+  if (isPaymentRefused(decision.path)) return failure("PAYMENTS_UNAVAILABLE");
   if (!features.sync || !upstream) return failure("SYNC_UNAVAILABLE");
   let body;
   if (decision.withBody) {

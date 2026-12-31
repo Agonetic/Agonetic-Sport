@@ -1,0 +1,45 @@
+name: Beta follows main
+# beta.agonetic.com is the branch `beta`: main, plus what is not public yet (AGENTS.md, « The beta »). Each hour, what reached
+# main is merged into it, never the other way round. Hourly and not at each push: Vercel bills every build.
+# A conflict stops nothing on main: one issue says it, and closes by itself once `beta` follows again.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  issues: write
+concurrency:
+  group: beta-follows-main
+  cancel-in-progress: false
+jobs:
+  merge:
+    name: Merge main into beta
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: "La bêta ne suit plus le site public : main et beta se contredisent"
+    steps:
+      - name: Merge
+        id: merge
+        run: |
+          # 201 merged, 204 nothing new, 409 conflict; anything else is a failure of this job.
+          if gh api "repos/$GH_REPO/merges" -f base=beta -f head=main -f commit_message="Merge main into beta" --jq .sha 2> error.txt; then
+            echo "conflict=" >> "$GITHUB_OUTPUT"
+          elif grep -q 'HTTP 409' error.txt; then
+            echo "conflict=1" >> "$GITHUB_OUTPUT"
+          else
+            cat error.txt; exit 1
+          fi
+      - name: Say a conflict once, and its end
+        env:
+          CONFLICT: ${{ steps.merge.outputs.conflict }}
+        run: |
+          issue=$(gh issue list --state open --limit 100 --json number,title --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')
+          if [ -n "$CONFLICT" ] && [ -z "$issue" ]; then
+            gh issue create --title "$TITLE" --body "beta.agonetic.com garde sa version d'avant. À faire : fusionner \`main\` dans \`beta\` à la main, garder les deux changements, pousser \`beta\`. Ce ticket se ferme tout seul ensuite."
+          elif [ -z "$CONFLICT" ] && [ -n "$issue" ]; then
+            gh issue close "$issue" --comment "La bêta suit de nouveau le site public."
+          fi

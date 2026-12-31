@@ -473,10 +473,10 @@ export default function SiteHeader({ path, href }) {
           <Link
             prefetch={false}
             className="topbar-ask"
-            href={href("/assistant")}
+            href={href("/agon")}
             aria-label={t("nav.assistant")}
             title={t("nav.assistant")}
-            aria-current={path === "/assistant" ? "page" : undefined}
+            aria-current={path === "/agon" ? "page" : undefined}
           >
             <Icon name="ask" />
           </Link>

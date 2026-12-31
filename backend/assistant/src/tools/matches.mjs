@@ -226,6 +226,7 @@ export const calendrier = {
       matchs: rows.map(fixtureOf),
       remarque: rows.length ? null : "Aucun match pour ces critères.",
       suite: more ? "D'autres matchs correspondent : resserrer la période pour les voir." : null,
+      page: chosen && pages.competition(chosen.id, saison || label !== known.defaultSeason ? label : null),
     });
   },
 };

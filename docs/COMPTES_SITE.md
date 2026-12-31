@@ -462,9 +462,10 @@ server refuses them.
 
 Both live in `backend/assistant` (its README holds the contract). The site adds nothing to them but the session and the words:
 
-- `ASSISTANT_API_ORIGIN`: `/assistant` (`src/views/AssistantPage.jsx`, `src/components/AssistantChat.jsx`), its entry in the
+- `ASSISTANT_API_ORIGIN`: Agon, the assistant, at `/agon` (`src/views/AssistantPage.jsx`, `src/components/AssistantChat.jsx`), its entry in the
   header, its row on `/offres`, and `POST /api/assistant` (`src/server/assistant-proxy.js`), which adds the Neon JWT and lets
-  the answer's events through as they come.
+  the answer's events through as they come. `/agon` is a new conversation, `/agon/<its name>` one that the account keeps
+  (`src/services/assistant-path.js`, `proxy.js`); `/assistant`, the first address, leads to `/agon`.
 - `VEGA_MCP_ORIGIN`: `/mcp` and `/.well-known/oauth-protected-resource` (`/mcp`), relayed to that origin by
   `src/server/mcp-proxy.js`, « Assistants IA » in the settings (`src/components/account/AccountKeys.jsx`) and its row on `/offres`.
 
@@ -496,6 +497,11 @@ amount of money: the site shows its share used, and on `/offres` how many times 
 | C8 | A conversation is deleted by mistake, or shows after its deletion. | Asked twice, in its own line. Refused by the server, it comes back with a message; deleted in another window, it leaves the list when opened. |
 | C9 | The list cannot be read. | The page answers as before, without it. |
 | C10 | A person without a paid plan any more loses what they asked. | They still read and delete it; only asking takes a plan. |
+| C11 | The address says one conversation and the page shows another: after a link, the browser's back button, an answer that comes late. | The address decides. It takes the conversation's name once the account keeps it; what comes for a conversation left since is dropped. |
+| C12 | Somebody opens the address of another person's conversation, or of a deleted one. | « Cette conversation n'existe plus. », on a new one: the account answers the same to both. Signed out, it is opened after signing in. |
+| C13 | The page of a past conversation shows the examples of a new one before it comes. | Its own page from the server, which waits; what this tab holds is shown at once. A failure is said, with « Réessayer ». |
+| S1 | The person waits without knowing what is done, or what an answer comes from. | Each read as it is done, with what it found and its pages; one line once the answer is there, opened by a click (`src/services/assistant-steps.js`). |
+| S2 | A read that failed looks like the others. | « Sans résultat ». A turn kept before the reads said what they found shows them alone. |
 | M1 | `/mcp` is taken for a page, and redirected to a language. | Passed on untouched while it is on; 404 while it is off. |
 | M2 | The site's cookies leave for the MCP server with a client's request. | Only the bearer, the origin and the protocol's headers go up. |
 | M3 | A Function URL renames `WWW-Authenticate`: an OAuth client no longer finds where to sign in. | The answer leaves the site with its own name. |

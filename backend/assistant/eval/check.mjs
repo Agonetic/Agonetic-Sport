@@ -37,6 +37,16 @@ const patterns = {
   note_agonetic: "note(?: agonetic)?|grade|rating",
 };
 
+/** A table's cells as the sentences they stand for, « Kane buts : 8 », whichever of the line and the column names the player. */
+function cellsOf(text) {
+  const bare = (cell) => cell.replace(/\([^)]*\)/g, "").trim();
+  return (text.match(/(?:^[ \t]*\|.*\n?)+/gm) ?? []).flatMap((block) => {
+    const rows = block.trim().split("\n").map((line) => line.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim()));
+    const [heads, ...lines] = rows.filter((cells) => !cells.every((cell) => /^:?-+:?$/.test(cell)));
+    return lines.flatMap(([name, ...cells]) => cells.flatMap((cell, i) => [`${bare(heads[i + 1] ?? "")} ${bare(name)} : ${cell}`, `${bare(name)} ${bare(heads[i + 1] ?? "")} : ${cell}`]));
+  });
+}
+
 function hasStatistic(text, { player, metric, value }) {
   const values = [value, Math.round(value * 10) / 10].map((n) => String(n).replace(".", "[.,]"));
   if (Number.isInteger(value) && value >= 1000)
@@ -48,7 +58,7 @@ function hasStatistic(text, { player, metric, value }) {
   const name = new RegExp("(?<![\\p{L}\\p{N}])" + escaped(player) + "(?![\\p{L}\\p{N}])", "u");
   // Check the first occurrence of this statistic after the name. A later scorer's goals in the same
   // sentence cannot rescue an earlier wrong number, and an assist cannot stand in for a goal.
-  return text.split(/(?:[.!?;](?!\d)|\n)/).some((line) => {
+  return [...text.split(/(?:[.!?;](?!\d)|\n)/), ...cellsOf(text)].some((line) => {
     const subject = name.exec(line);
     if (!subject) return false;
     const claim = line.slice(subject.index + subject[0].length);
@@ -58,13 +68,20 @@ function hasStatistic(text, { player, metric, value }) {
   });
 }
 
-function hasResult(text, { home, away, score }) {
+/** `rival`: in an answer about one club, the other one, whose line needs no more than its name and the score from either side. */
+function hasResult(text, { home, away, score, rival = null }) {
   const side = (names) => "(?<![\\p{L}\\p{N}])(?:" + names.map(escaped).join("|") + ")(?![\\p{L}\\p{N}])";
   const separator = "[\\s|:–—-]*";
   const [a, b] = score.split(" ")[0].split("-");
+  if (rival) {
+    const either = new RegExp(`(?<!\\d)(?:${a}\\s*[-:–—]\\s*${b}|${b}\\s*[-:–—]\\s*${a})(?!\\d)`);
+    return text.split(/\n|;/).some((line) => new RegExp(side(rival), "u").test(line) && either.test(line));
+  }
+  // « AS Monaco », « Rennais FC »: the short words around a name the base writes without them.
+  const word = "[\\p{L}\\d.]{1,3}";
   const result = (first, second, x, y) => {
     const goals = "(?<!\\d)" + x + "\\s*(?:[-:–—]|a)\\s*" + y + "(?!\\d)";
-    const left = side(first), right = side(second);
+    const left = `${side(first)}(?:\\s+${word}){0,2}`, right = `(?:${word}\\s+){0,2}${side(second)}`;
     // Either team-score-team, or team-team followed by their score on that row.
     return new RegExp(left + separator + "(?:" + goals + separator + right + "|" + right + separator + goals + ")", "u").test(text);
   };

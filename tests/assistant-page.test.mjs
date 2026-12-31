@@ -1,4 +1,4 @@
-// The assistant's page (/assistant) and the MCP server's keys, browser side: src/services/assistant-text.js,
+// The assistant's page (/agon) and the MCP server's keys, browser side: src/services/assistant-text.js,
 // assistant-client.js, src/i18n/assistant-server.js. The answer is a model's text, so it is held as a stranger's:
 //  T1 a link leads to a page of the site only: another site, another scheme, « // » or « /\ » stay words. No HTML.
 //  T2 paragraphs, titles, lists and tables are read; a row short of a cell keeps its columns; figures are marked.
@@ -7,7 +7,9 @@
 //  C2 a refusal is thrown with its details; an answer cut before its end is an error that may be tried again.
 //  C3 what is told again: answered turns only, six, bounded, never half of a character.
 //  M1 the MCP server's addresses reach their rewrite (next.config.mjs) when it is on, whatever the language; off, they
-//     are pages that do not exist. /assistant is a public page of the visitor's language.
+//     are pages that do not exist. /agon is a public page of the visitor's language.
+//  A1 /agon/<a conversation's name> has the page that waits for it; another word after /agon is a page that does not exist.
+//     The site's own path to it is never an address.
 //  Q1 the question a player's or a match's page opens the assistant with: read from an address, so bounded, and null
 //     when the address asks nothing. Once asked it leaves the address, where the site's season stays.
 //  L1 every language has every text, with the same holes; the tools named are the assistant's own.
@@ -17,6 +19,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { blocksOf, inline } from "../dashboard/frontend/src/services/assistant-text.js";
 import { TURNS_TOLD, askAssistant, eventsOf, historyOf } from "../dashboard/frontend/src/services/assistant-client.js";
+import * as assistantPath from "../dashboard/frontend/src/services/assistant-path.js";
 import { questionAbout, withoutQuestion } from "../dashboard/frontend/src/services/assistant-about.js";
 import { assistantCopy, assistantPlansCopy } from "../dashboard/frontend/src/i18n/assistant-server.js";
 import * as i18nConfig from "../dashboard/frontend/src/i18n/config.js";
@@ -26,6 +29,7 @@ import * as viewPages from "../dashboard/frontend/src/services/view-pages.js";
 import { compile } from "./support/render-component.mjs";
 
 const { SUPPORTED_LANGUAGES } = i18nConfig;
+const { conversationAt, conversationPath } = assistantPath;
 const FRONTEND = new URL("../dashboard/frontend/", import.meta.url);
 const read = (path) => fs.readFileSync(new URL(path, FRONTEND), "utf8");
 const holes = (text) => (text.match(/\{\w+\}/g) || []).sort().join();
@@ -125,6 +129,7 @@ test("M1 the proxy leaves the MCP server's addresses alone, and only while it is
     "./src/i18n/config.js": i18nConfig,
     "./src/services/home-bootstrap-preferences.js": homePrefs,
     "./src/services/account-switch.js": accountSwitch,
+    "./src/services/assistant-path.js": assistantPath,
     "./src/services/player-matches-page.js": await import("../dashboard/frontend/src/services/player-matches-page.js"),
     "./src/services/view-pages.js": viewPages,
   });
@@ -142,7 +147,13 @@ test("M1 the proxy leaves the MCP server's addresses alone, and only while it is
   process.env.NEXT_PUBLIC_VEGA_MCP = "1";
   for (const path of accountSwitch.MCP_PATHS) assert.equal(ask(path), "next", path);
   assert.notEqual(ask("/mcp/autre"), "next");
-  assert.equal(ask("/assistant").to, "/loc/de/assistant");
+  assert.equal(ask("/agon").to, "/loc/de/agon");
+  const id = "0b9f3c1e-5a77-4d1c-9f39-2a1f0c6f1e55";
+  for (const at of [`/agon/${id}`, `/agon/${id}/`]) assert.equal(ask(at).to, "/loc/de/agon/e", at);
+  assert.equal(conversationAt(conversationPath(id)), id);
+  for (const at of ["/agon/e", "/agon/x", `/agon/${id}/x`, `/agon/${id.toUpperCase()}`, "/assistant"]) assert.equal(ask(at).to, "/loc/de/not-found-page", at);
+  assert.equal(ask("/loc/fr/agon/e").redirect, "https://app.agonetic.com/agon");
+  for (const at of ["/", "/agon", `/clubs/${id}`, undefined, null]) assert.equal(conversationAt(at), null);
   assert.equal(ask("/joueurs/matchs?id=p_ABC123&season=2034%2F2035").to, "/loc/de/joueurs/matchs/e/p_ABC123~2034-2035");
 });
 
@@ -195,6 +206,6 @@ test("Q1 the question a player's or a match's page writes, in every language", (
     assert.match(ask({ player: "Jean Durand", season: "2026/2027" }, lang, lang), /2026\/2027.*Jean Durand|Jean Durand.*2026\/2027/);
     assert.match(ask(match, lang, lang), /FC Test – AS Essai.*2027/);
   }
-  assert.equal(withoutQuestion(`?${new URLSearchParams({ ...match, q: "x", next: 1, season: "2026/2027" })}`), "?season=2026%2F2027");
+  assert.equal(withoutQuestion(`?${new URLSearchParams({ ...match, q: "x", new: "", next: 1, season: "2026/2027" })}`), "?season=2026%2F2027");
   assert.equal(withoutQuestion("?player=a&club=b"), "");
 });

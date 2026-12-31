@@ -241,6 +241,67 @@ console.log(JSON.stringify({status:res.status, etag:res.headers.get('etag'), bod
         seen = self.x("SELECT status, count(*) FROM ops.dfb_period_observations GROUP BY status ORDER BY status").fetchall()
         self.assertEqual(seen, [("accepted", 2), ("refused", 4)])
 
+    def test_a_later_dfb_report_fills_only_regulation_on_an_already_finished_match(self):
+        rows = deepcopy(RAW[2026])
+        self.assertEqual(self.refresh(2026, rows), "ok")
+        scheduled = self.state(2026)
+        game = row_for(rows, 88751)
+        extra = dict(period(2, (4, 5)), resultTypeID=4, resultTypeKind="AfterExtraTime",
+                     resultName="Verlängerung", resultOrderID=3)
+        game.update(matchIsFinished=True, matchResults=[period(1, (1, 2)), period(2, (3, 3)), extra])
+        self.assertEqual(self.refresh(2026, rows, 1), "ok")
+        # The old reader saved the half-time and the final but omitted the draw at 90.
+        self.x("""UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL
+                  WHERE id=%s""", (scheduled["88751"][0],))
+        self.x("UPDATE core.competition_seasons SET cup_digest=%s WHERE cup_key=%s",
+               ("previous-accepted-final", "openligadb:germany-cup:2026/2027"))
+        prior, old_page = self.state(2026), self.api(2026)
+        self.assertEqual(prior["88751"][2:13], ("finished", 4, 5, None, None, 1, 2, 4, 5, None, None))
+        self.assertEqual(self.refresh(2026, rows, 2), "ok")
+        now, page = self.state(2026), self.api(2026)
+        self.assertEqual(now["88751"][2:13], ("finished", 4, 5, 3, 3, 1, 2, 4, 5, None, None))
+        self.assertEqual(now["88751"][:2], scheduled["88751"][:2])
+        self.assertEqual(now["88751"][13], prior["88751"][13] + 1)
+        self.assertEqual([k for k in prior if prior[k]!=now[k]], ["88751"])
+        self.assertNotEqual(page["etag"], old_page["etag"])
+        public = next(r for r in page["body"]["matches"] if r["key"] == "openliga:88751")
+        self.assertEqual(public["periods"], {"ht": [1, 2], "ft": [3, 3], "et": [4, 5]})
+        game["matchResults"].reverse()
+        self.assertEqual(self.refresh(2026, rows, 3), "ok")
+        self.assertEqual(self.state(2026), now)
+        # Refuse a third regulation score, a different pairing and a stale scheduled replay.
+        game["matchResults"][1].update(pointsTeam1=4, pointsTeam2=4)
+        self.assertEqual(self.refresh(2026, rows, 4), "PERIODS_CONFLICT")
+        game["matchResults"][1].update(pointsTeam1=3, pointsTeam2=3)
+        game["team1"], game["team2"] = game["team2"], game["team1"]
+        self.assertEqual(self.refresh(2026, rows, 5), "PERIODS_CONFLICT")
+        self.assertEqual(self.refresh(2026, RAW[2026], 6), "RESULT_DOWNGRADED")
+        self.assertEqual(self.state(2026), now)
+        self.assertEqual(self.api(2026), page)
+
+    def test_reversed_labels_cannot_reassign_a_score_while_both_team_ids_stay_put(self):
+        rows = deepcopy(RAW[2026])
+        self.assertEqual(self.refresh(2026, rows), "ok")
+        game = row_for(rows, 88751)
+        extra = dict(period(2, (4, 5)), resultTypeID=4, resultTypeKind="AfterExtraTime",
+                     resultName="Verlängerung", resultOrderID=3)
+        game.update(matchIsFinished=True, matchResults=[period(1, (1, 2)), period(2, (3, 3)), extra])
+        for day in (1, 3):
+            with self.subTest(previous="scheduled" if day == 1 else "finished"):
+                page, stamps = self.api(2026), self.stamps(2026)
+                swapped = deepcopy(rows)
+                entry = row_for(swapped, 88751)
+                left, right = entry["team1"], entry["team2"]
+                left["teamName"], right["teamName"] = right["teamName"], left["teamName"]
+                self.assertEqual(self.refresh(2026, swapped, day), "PERIODS_CONFLICT")
+                self.assertEqual(self.api(2026), page)
+                self.assertEqual(self.stamps(2026), stamps)
+            self.assertEqual(self.refresh(2026, rows, day + 1), "ok")
+        game["team1"]["teamName"] += " 04"
+        self.assertEqual(self.refresh(2026, rows, 5), "ok")
+        result = next(r for r in self.api(2026)["body"]["matches"] if r["key"] == "openliga:88751")
+        self.assertEqual((result["home"], result["score"]), (game["team1"]["teamName"], [4, 5]))
+
     def test_unattested_extra_time_and_incomplete_updates(self):
         played = {**deepcopy(RAW[2025][0]), "matchID": 999999,
                   "matchResults": [period(1, (0, 0)), period(2, (0, 0)), period(3, (1, 1)), period(5, (5, 6))]}

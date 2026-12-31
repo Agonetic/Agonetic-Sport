@@ -65,6 +65,8 @@ test("B1 shouldShowOnboarding opens only for signed-in non-onboarded accounts wi
   }
   assert.ok(ONBOARDING_EXCLUDED_PATHS.has("/connexion"));
   assert.ok(ONBOARDING_EXCLUDED_PATHS.has("/compte"));
+  const signedIn = { status: "signed-in", isOnboarded: false, syncOn: true };
+  for (const pathname of ["/agon", "/agon/", "/agon/0b9f3c1e-5a77-4d1c-9f39-2a1f0c6f1e55"]) assert.equal(shouldShowOnboarding({ ...signedIn, pathname }), false, pathname);
 });
 
 test("B4 mergeOnboardingEntries appends valid selections without dropping or duplicating pre-existing favourites", () => {

@@ -14,7 +14,7 @@ export const KEPT_MS = 10_000;
 export const NEVER = "dialog,.research-bookmark,[data-no-early-tap]";
 /* Pages where one pays, signs in or out, lets an application in, or sends a statement: there a button that shows no state may do just that. */
 export const CLOSED =
-  "/(offres|compte|connexion|retractation|rapport|assistant|autoriser)(/|$)";
+  "/(offres|compte|connexion|retractation|rapport|agon|autoriser)(/|$)";
 export const FIELDS = ["text", "search", "email"]
   .map((type) => `input[type=${type}]`)
   .join();

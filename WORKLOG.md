@@ -1,3 +1,14 @@
+# Agon: its name, its address, its reasoning shown, and what comes next (31 December 2026, `claude/agent-ia-et-mcp`)
+
+- Question (owner): the assistant takes a name, « Agon »; it knows the favourite clubs and players; two or three questions to go on with; the names it writes open their pages; its reasoning shown as at Claude or ChatGPT, tools included; the address follows the name.
+- `/agon` is a new conversation, `/agon/<name>` a past one, for its account alone. `/assistant` leads there. The tab no longer reopens the last conversation by itself: its address does, and the list.
+- While it works: each read as it is done, with the names it found. Once the answer is there, one line (« Calendrier · Pronostic du match · 4 s »), opened by a click. What it reads, not its thoughts: the model does not give them.
+- Names: linked by the server from what the tools gave, the first time each is written; nothing when a name means two pages. The model's own links stay.
+- Favourites: the account hands over five clubs, three national teams and ten players at most with the question. The privacy page says that their names go to Anthropic.
+- The 62 questions asked again one at a time: one false (a list cut among equals), four awkward, corrected in the tools and the rules. One reader waits 3.8 s (median).
+- Not seen yet: the real model with the favourites, the questions to go on with and the new rules.
+- To put online: a whole Deploy, then the page on the beta. The page works before it, without the steps' names nor the questions.
+
 # Ask the assistant from a match or a player, share a chart, and fewer turns before an answer (31 December 2026, `claude/agent-ia-et-mcp`)
 
 - Question (owner): of five ideas for the assistant, the third, fourth and fifth: are its figures right with charts too, can it answer sooner, and can it be asked from a match or a player, with a chart shared as an image.
@@ -5,7 +16,8 @@
 - A chart's image shows what is on the screen, and names its measure, its minutes and Agonetic: the phone's share sheet, a file on a computer. Drawn in the browser, nothing is sent.
 - Sooner: the tools take « PSG » or « Kylian Mbappé » themselves, where the model first had to look each name up, one more turn every time.
 - Fixed on the way: a club's name could give its women's team (« Manchester City »), whose power rank is counted apart.
-- 62 questions now, charts included, and `--against` to have another copy of the code answer them at the same moment. Not run with the real model yet.
+- 62 questions now, charts included, and `--against` to have another copy of the code answer them at the same moment. Asked to the real model on 31 December, before and after, as a free account: every answer read again against its own reads, no wrong score, date, total, player or club. 15 answers had a clumsy sentence or an invented link.
+- Corrected from that reading: a list of matches or a ranking gives its competition's page; a change of Elo says since when; a ranking that falls back to last season says so; a player's club tells namesakes apart; what the tools cannot read is no longer said to be missing from the site.
 - To put online: the page alone for the buttons and the image; a whole Deploy for the tools.
 
 # Charts in the assistant's answers, and the conversations it keeps (31 December 2026, `claude/agent-ia-et-mcp`)
@@ -16,6 +28,12 @@
 - Whoever leaves a paid plan still reads and deletes theirs.
 - To put online: a whole Deploy, then the page. The other way round, the assistant refuses every question (`backend/assistant/DEPLOYMENT.md`, section 5).
 - Not seen yet: the real model with charts.
+
+# The beta follows a push, not the clock (31 December 2026, `claude/beta-suit-main`)
+
+- Seen: `beta.yml` was to run every hour at :17. GitHub started none of its first four hours (14:17 to 17:17 UTC); only the runs asked by hand worked. GitHub's documentation says that a schedule can be late or dropped, and the other scheduled workflow of this repository, set at 08:00 UTC on 26 December, ran at 14:38.
+- Done: a push that changes the site on `main` starts the merge. It waits until an hour after `beta` last moved, so that Vercel bills one build an hour at most, and takes everything that came meanwhile. The schedule stays as a net.
+- To verify: the first run that a push starts.
 
 # Charts in the assistant's answers, and the conversations it keeps: the server half (31 December 2026, `claude/assistant-semaine`)
 

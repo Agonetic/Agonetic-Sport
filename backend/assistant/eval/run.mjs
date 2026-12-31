@@ -7,11 +7,13 @@
  * --against folder: another copy of backend/assistant (a worktree of main) answers the same questions at the same moment,
  * so a change is judged before and after on one table. The questions, the facts and the checks stay these ones.
  * --most 2.5: no question is asked once the answers have cost that many dollars, those under way aside.
+ * --at-once 1: one reader alone, whose wait is the assistant's; several can wait for the key's own rate, counted apart.
  * --models a,b   --effort low  --only category-or-id,…   --out folder (the table, and every answer to read)
  *
  * VEGA_READ_ORIGIN: the read API with the real season (CloudFront, or a replay). While its paywall is on, VEGA_PASS_KEYS
  * and VEGA_PASS_KEY_CURRENT too, or VEGA_EVAL_FREE=1: every question a free account's, what a plan opens not judged. No quota is counted: this never goes through the account store.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -19,6 +21,7 @@ import { costOf, PRICES } from "../src/agent/cost.mjs";
 import { answerQuestion } from "../src/agent/loop.mjs";
 import { createLocalApi } from "../src/agent/local-api.mjs";
 import { clientOf, DEFAULT_EFFORT, messagesOf } from "../src/agent/handler.mjs";
+import { createNames } from "../src/agent/names.mjs";
 import { systemOf } from "../src/agent/prompt.mjs";
 import { runTool } from "../src/tools/index.mjs";
 import { createCatalogue } from "../src/tools/scope.mjs";
@@ -48,25 +51,46 @@ export const estimateOf = (models, count) => models.map((model) => ({ model, dol
 const middle = (values, share = 0.5) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * share))] ?? 0;
 const seconds = (ms) => (ms / 1000).toFixed(1);
 
+/** The requests to the API of the question under way: the SDK sends a refused one again without a word. */
+const underWay = new AsyncLocalStorage();
+const LIMITS = { requests: "requests", "input-tokens": "input tokens", "output-tokens": "output tokens" };
+/** `fetch` for the client: notes each request where its question is, and in `limits` what the key takes a minute. */
+function watched(send, limits) {
+  return async (...args) => {
+    const sent = Date.now();
+    const response = await send(...args);
+    for (const kind of Object.keys(LIMITS)) limits[kind] = response.headers.get(`anthropic-ratelimit-${kind}-limit`) ?? limits[kind];
+    const question = underWay.getStore();
+    question?.sent.push({ at: sent - question.started, status: response.status, ms: Date.now() - sent });
+    return response;
+  };
+}
+const refusedOf = (answers) => answers.flatMap((a) => a.sent ?? []).filter((one) => one.status === 429).length;
+
 /** One question to one model: its answer, its faults, its cost and its times. */
 export async function ask(question, { client, model, effort, api, catalogue, today, code = HERE, held = catalogue, isFree = false }) {
   const level = isFree ? 1 : (question.level ?? 2);
-  const read = api.reader({ accountId: "eval", level });
+  const names = createNames();
+  const read = api.reader({ accountId: "eval", level, onBody: names.hear });
   const season = (await held(read)).defaultSeason;
   let answer = "",
     first = null,
-    drawnAt = null;
+    drawnAt = null,
+    next = [];
   const reads = [], charts = [];
   // The part of the wait spent in our own reads, those made together counted once.
   let reading = 0,
     open = 0,
-    since = 0;
+    since = 0,
+    pieces = 0;
   const started = Date.now();
-  const outcome = await code.answerQuestion({
+  const sent = [];
+  const outcome = await underWay.run({ started, sent }, () => code.answerQuestion({
     client,
     model,
     effort,
-    system: code.systemOf({ today, season, lang: question.lang, level }),
+    system: code.systemOf({ today, season, lang: question.lang, level, favorites: question.favorites }),
+    names,
     messages: messagesOf({ question: question.question, history: question.history ?? [] }),
     run: async (name, input, options) => {
       if (!open++) since = Date.now();
@@ -83,11 +107,13 @@ export async function ask(question, { client, model, effort, api, catalogue, tod
         drawnAt ??= Date.now() - started;
         charts.push(data);
       }
+      if (event === "next") next = data.questions;
       if (event !== "text") return;
       first ??= Date.now() - started;
+      pieces += 1;
       answer += data.text;
     },
-  });
+  }));
   const ended = Date.now();
   // The facts after the answer, with the widest pass there is: a match may end in between, so a miss is worth a look.
   const whole = api.reader({ accountId: "eval", level: isFree ? 1 : 4 });
@@ -114,16 +140,19 @@ export async function ask(question, { client, model, effort, api, catalogue, tod
     first: Math.min(first ?? Infinity, drawnAt ?? Infinity, ended - started),
     total: ended - started,
     reading,
+    pieces,
+    sent,
     charts,
+    next,
     reads,
   };
 }
 
 /**
- * Every question to one model, a few at once, the first alone so the others find the prompt already kept. `purse`:
+ * Every question to one model, `atOnce` at a time, the first alone so the others find the prompt already kept. `purse`:
  * { spent, most } in dollars, shared by every series of a run; once it is spent the questions left are not asked.
  */
-export async function series(questions, { purse = { spent: 0, most: Infinity }, ...setting }) {
+export async function series(questions, { purse = { spent: 0, most: Infinity }, atOnce = AT_ONCE, ...setting }) {
   const answers = [];
   const left = [...questions];
   const one = async () => {
@@ -135,7 +164,7 @@ export async function series(questions, { purse = { spent: 0, most: Infinity }, 
     while (left.length && purse.spent < purse.most) await one();
   };
   if (left.length && purse.spent < purse.most) await one();
-  await Promise.all(Array.from({ length: AT_ONCE }, next));
+  await Promise.all(Array.from({ length: atOnce }, next));
   return answers.sort((a, b) => questions.findIndex((q) => q.id === a.id) - questions.findIndex((q) => q.id === b.id));
 }
 
@@ -146,9 +175,10 @@ function passed(answers) {
 const unjudgedCount = (answers) => answers.filter((a) => !a.isJudged).length;
 const row = (cells) => `| ${cells.join(" | ")} |`;
 /** The comparison as a Markdown page: `runs` is { model: answers }. */
-export function report(runs, { effort, today }) {
+export function report(runs, { effort, today, atOnce = AT_ONCE, limits = {} }) {
   const models = Object.keys(runs);
   const categories = [...new Set(Object.values(runs).flat().map((a) => a.category))];
+  const taken = Object.entries(LIMITS).filter(([kind]) => limits[kind]).map(([kind, words]) => `${limits[kind]} ${words}`);
   const lines = [
     `# The assistant's models, ${today}, effort ${effort}`,
     "",
@@ -164,7 +194,10 @@ export function report(runs, { effort, today }) {
     row(["Whole answer, median", ...models.map((m) => `${seconds(middle(runs[m].map((a) => a.total)))} s`)]),
     row(["Whole answer, slowest tenth", ...models.map((m) => `${seconds(middle(runs[m].map((a) => a.total), 0.9))} s`)]),
     row(["Of which our reads, median", ...models.map((m) => `${seconds(middle(runs[m].map((a) => a.reading)))} s`)]),
+    row(["Asked at once", ...models.map(() => atOnce)]),
+    row(["Requests refused for the key's rate", ...models.map((m) => refusedOf(runs[m]))]),
     "",
+    ...(taken.length ? [`The key takes ${taken.join(", ").replace(/, (?=[^,]*$)/, " and ")} a minute.`, ""] : []),
     "## What did not pass",
     "",
   ];
@@ -196,9 +229,12 @@ export async function main(argv, { env = process.env, print = console.log, anthr
   const most = Number(option("--most") ?? Infinity);
   if (!(most > 0)) return print("--most takes dollars. Nothing was asked."), 1;
   const purse = { spent: 0, most };
+  const atOnce = Number(option("--at-once") ?? AT_ONCE);
+  if (!Number.isInteger(atOnce) || atOnce < 1) return print("--at-once takes a number of questions. Nothing was asked."), 1;
   const effort = option("--effort") ?? DEFAULT_EFFORT;
   const today = new Date().toISOString().slice(0, 10);
-  const client = clientOf(env.VEGA_ANTHROPIC_API_KEY, anthropic);
+  const limits = {};
+  const client = clientOf(env.VEGA_ANTHROPIC_API_KEY, { ...anthropic, fetch: watched(anthropic.fetch ?? fetch, limits) });
   const served = [];
   for await (const one of client.models.list()) served.push(one);
   const newer = newerThan(models, served);
@@ -206,13 +242,13 @@ export async function main(argv, { env = process.env, print = console.log, anthr
   const api = createLocalApi(env.VEGA_READ_ORIGIN, { env, ...(ask_ && { fetch: ask_ }) });
   const runs = {};
   for (const model of models) {
-    const setting = { client, model, effort, api, catalogue: createCatalogue(), today, purse, isFree: Boolean(env.VEGA_EVAL_FREE) };
+    const setting = { client, model, effort, api, catalogue: createCatalogue(), today, purse, atOnce, isFree: Boolean(env.VEGA_EVAL_FREE) };
     const arms = [...(before ? [[`${model}, before`, { ...setting, code: before, held: before.createCatalogue() }]] : []), [model, setting]];
     await Promise.all(arms.map(async ([name, one]) => (runs[name] = await series(questions, one))));
     for (const [name] of arms) print(`${name}: ${passed(runs[name])}, ${unjudgedCount(runs[name])} unjudged, $${runs[name].reduce((sum, a) => sum + a.dollars, 0).toFixed(2)}`);
   }
   if (purse.spent >= most) print(`Stopped at $${purse.spent.toFixed(2)}, for --most ${most}: the questions left were not asked.`);
-  const page = report(runs, { effort, today });
+  const page = report(runs, { effort, today, atOnce, limits });
   print(`\n${page}`);
   const out = option("--out");
   if (out) {

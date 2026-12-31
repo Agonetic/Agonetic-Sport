@@ -43,7 +43,16 @@ export function questionAbout(search, texts, { lang, locale }) {
 /** The address once its question is asked: the season the visitor browses stays, as on every page. */
 export function withoutQuestion(search) {
   const params = new URLSearchParams(search);
-  for (const key of ["q", "player", "club", "home", "away", "date", "next"])
+  for (const key of [
+    "q",
+    "new",
+    "player",
+    "club",
+    "home",
+    "away",
+    "date",
+    "next",
+  ])
     params.delete(key);
   return params.size ? `?${params}` : "";
 }

@@ -23,10 +23,14 @@ Each line names a way to fail, what happens then, and the test that holds it (`t
 | A12 | « The next match » is the 15:00 one when another starts at 12:30: the read puts a day's matches by identifier. | The tool reads the day whole, sorts by kick-off, then keeps what was asked. |
 | A13 | A free account's figure is given as the whole when its plan holds a part back, or the answer hides that there is more. | The public half alone is asked for, and the result carries one line that says what is left out. |
 | A14 | A tool decides by itself what a plan may read. | A reserved statistic is asked in full and the gate alone answers: the plans' split lives in one place (`plan-access.js`). |
-| A15 | A tool is asked « Vitinha », a name two players carry, or « Paul Martin » when the base only has « P. Martin ». | Nobody is guessed: the tool gives who they are, with their clubs, and the model asks again or asks the reader. A name that is one player's alone is read at once, and the others who carry it are named beside the answer. A club is the strongest the name means, the next ones named too. |
+| A15 | A tool is asked « Vitinha », a name two players carry, or « Paul Martin » when the base only has « P. Martin ». | Nobody is guessed: the tool gives who they are, with their clubs, and the model asks again, with the club when the question says it, or asks the reader. A name that is one player's alone is read at once, and the others who carry it are named beside the answer. A club is the strongest the name means, the next ones named too. |
 | A16 | « Manchester City » is the women's team: they have a Power Ranking of their own, where they are second. | The men's club comes first, unless the question says women, in any of the site's languages. |
 | A17 | A match is asked by its clubs, and the tool answers another. | The last one played, or the next for a forecast, unless a day, an opponent or `quand` says which; none, it says so and names the calendar. The answer always carries both clubs and the date. |
 | A18 | Every five minutes a reader waits for the catalogue of seasons to be read again. | It is read again beside the question, which has the one held, an hour old at most. |
+| A19 | The model writes a link to a competition's page that no tool gave: it is cut, and the reader has none. | A ranking and a list of matches give the page of the one competition they are of. |
+| A20 | A figure is repeated without what it measures (« +25 »), or a ranking asked from a round still to come is last season's without a word. | The field's name says it (`variation_elo_depuis_le_debut_de_saison`), and `remarque` says which season was read. |
+| A21 | A list cut among equals: « quatre joueurs à 6 buts » when they are six (the series of 31 December). | Equals share their place, and the result names those left out with the last line's figure. |
+| A22 | A projection has two places for a club, by its points and by where it ends most often, and the model mixes them. | `rang` is the site's order; the other is named for what it is (`place_la_plus_frequente`). |
 
 The tools stop after twenty API pages, or earlier on an incomplete or changing publication.
 They refuse the request instead of assigning totals to a partial season. The player and club calendar tests
@@ -78,6 +82,11 @@ does. What the model says, no test holds: `eval/` measures it.
 | L15 | An answer that never ends. | 90 seconds for the whole question: what is shown stays (`length`), nothing shown is `ASSISTANT_TIMEOUT`. |
 | L16 | The reader leaves. | The turn and the reads stop, nothing more is asked. |
 | L17 | The model makes up a page's address. | `src/agent/links.mjs`: a link leads to a page a tool gave, or whose identifier it gave. Any other keeps its words alone, and the log counts it (`cutLinks`). |
+| L18 | A player, a club or a match is named without its link: the model forgot it, or its tool gave the club's name alone. | `src/agent/names.mjs`: each name the tools gave opens its page, the first time it is written and in every line of a table; the club of a row has the page its read gave. The same links however the text is cut. |
+| L19 | A link on the wrong person: « Mbappé » in « Ethan Mbappé », « Paris » in « Paris FC », « Como » which is also a word, « en France », two players named Suárez. | Whole names alone, not beside another word with a capital; never a country; nothing for a name that means two pages. |
+| L20 | The reader waits before a list of tools and does not see what they gave. | `read` ends each step, with the first names it found and their pages; kept with the turn. |
+| L21 | The follow-up questions show in the answer, half written, or after an answer cut short. | `src/agent/next.mjs` takes their block out of the stream, whatever the pieces: three at most, 120 characters each. Sent at the end of a whole answer alone. The block alone is no answer. |
+| L22 | A favourite's name, which the reader's own browser wrote, passes for an instruction, or reaches a log. | Letters, figures and a few signs alone, after the kept rules, said to be data. The log holds none. |
 
 The earlier turns are the browser's word. A person can write a false answer into them: they mislead themselves alone,
 since no tool writes, and each read is still judged by the gate.

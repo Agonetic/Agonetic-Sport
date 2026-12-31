@@ -32,9 +32,9 @@ const holdsAll = (name, text) => heldBy(name, wordsOf(text)) === wordsOf(text).l
 /**
  * The player a tool was asked about by name: { id, others }, `others` being those the name could also mean. It costs one
  * search here instead of a call the model would write, wait for and read. Nobody is guessed: a name several players
- * share is refused with who they are, and so is one that only a team or an initial answers.
+ * share is refused with who they are, unless `club` tells them apart, and so is one that only a team or an initial answers.
  */
-export async function playerOf(text, saison, { read, catalogue }) {
+export async function playerOf(text, saison, { read, catalogue }, club = null) {
   if (PLAYER_ID.test(text)) return { id: text, others: [] };
   const { label } = seasonOf(await catalogue(read), saison);
   const search = (q) => read("/api/search", { q, season: label, team: "club" });
@@ -43,6 +43,13 @@ export async function playerOf(text, saison, { read, catalogue }) {
   const spelled = fold(text).split(" ").map((word) => NICKNAMES.get(word) ?? word).join(" ");
   if (!found.players.length && spelled !== fold(text)) found = await search(spelled);
   const { players, playersHasMore } = found;
+  if (club && players.length) {
+    const spelledClub = NICKNAMES.get(fold(club)) ?? club;
+    const his = (list) => list.filter((p) => p.rank < 2 && p.meta && (holdsAll(p.meta, club) || holdsAll(club, p.meta)));
+    let [one, another] = his(players);
+    if (!one && playersHasMore) [one, another] = his((await search(`${text} ${spelledClub}`)).players);
+    if (one && !another) return { id: one.id, others: [] };
+  }
   if (!players.length) throw new ToolRefusal(`Aucun joueur de ce nom en ${label} chez Agonetic : essayer une autre orthographe, ou la saison où il jouait.`);
   const [first, ...rest] = players;
   const isAlone = !rest.some((p) => p.rank === first.rank) && !(playersHasMore && first.rank === 2);

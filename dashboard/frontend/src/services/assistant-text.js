@@ -4,6 +4,8 @@
  * with a single slash. Everything else stays the words it was. Tests: tests/assistant-page.test.mjs.
  */
 const PAGE = /^\/(?![/\\])[^\s\\]*$/;
+/** Whether an address the assistant gave is a page of the site. */
+export const isPage = (address) => PAGE.test(address);
 const INLINE = /\*\*(.+?)\*\*|!?\[([^\]]*)\]\(([^()\s]*)\)|`([^`]+)`/g;
 
 /** A line's pieces: a string, { strong: pieces } or { href, text }. */
@@ -14,7 +16,7 @@ export function inline(text) {
     if (m.index > at) out.push(text.slice(at, m.index));
     if (m[1] !== undefined) out.push({ strong: inline(m[1]) });
     else if (m[4] !== undefined) out.push(m[4]);
-    else if (m[0][0] !== "!" && PAGE.test(m[3]))
+    else if (m[0][0] !== "!" && isPage(m[3]))
       out.push({ href: m[3], text: m[2].replaceAll("**", "") });
     else out.push(m[2]);
     at = m.index + m[0].length;

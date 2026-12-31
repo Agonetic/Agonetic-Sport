@@ -86,7 +86,7 @@ export const ACCOUNT_ROUTES = new Set(["/connexion", "/compte"]);
  * waits for the API or the account switch.
  */
 export const STATIC_PAGES = new Set([
-  "/assistant",
+  "/agon",
   "/autoriser",
   "/autoriser/connexion",
   "/confidentialite",

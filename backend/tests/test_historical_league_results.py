@@ -138,6 +138,38 @@ class LeagueSheets(unittest.TestCase):
         self.command("--at-most", "5", status="conflict")
         self.assertEqual(self.state(), before)
 
+    def test_calendar_only_league_requires_both_its_own_public_id_and_source(self):
+        # A league without a standings subscription can have reviewed sheets.
+        # The local public id must belong to this exact Opta competition.
+        self.review.update(league=f"l_v{self.cid + 1:07d}", opta="Maltese_Premier")
+        self.x("UPDATE core.provider_ids SET provider_key='Maltese_Premier' WHERE entity_type='competition' AND entity_id=%s", (self.cid,))
+        self.refused()
+        self.review["league"] = f"l_v{self.cid:07d}"
+        self.assertEqual(self.command("--dry-run")["matches"], 5)
+        self.review["opta"] = "Other"
+        self.refused()
+
+    def test_an_earlier_kickoff_needs_two_independent_records_and_an_empty_time(self):
+        # The same scheduled game was brought forward. A single match sheet,
+        # a copied link or an already recorded kickoff must still stop the batch.
+        sheet = self.review["sheets"][2]
+        self.x("UPDATE core.matches SET match_date=match_date+2 WHERE id=%s", (self.regular,))
+        sheet["previous"][0] = f"{self.year}-09-03"
+        self.refused()
+        sheet["report"] = sheet["evidence"] + "#copy"
+        self.refused()
+        sheet["report"] = "https://other.example.net/results/round"
+        self.x("UPDATE core.matches SET kickoff_at=match_date + interval '13 hours' WHERE id=%s", (self.regular,))
+        self.refused()
+        self.x("UPDATE core.matches SET kickoff_at=NULL WHERE id=%s", (self.regular,))
+        self.assertEqual(self.command("--dry-run")["matches"], 5)
+        self.assertEqual(self.command("--at-most", "5")["updated"], 5)
+        self.assertEqual(self.x("SELECT match_date,home_score,away_score FROM core.matches WHERE id=%s",
+                                (self.regular,)).fetchone(), (date(self.year, 9, 1), 0, 1))
+        before = self.state()
+        self.assertEqual(self.command("--at-most", "5")["updated"], 0)
+        self.assertEqual(self.state(), before)
+
     def test_unrelated_result_drift(self):
         self.x("UPDATE core.matches SET away_score=2 WHERE id=%s", (self.older,))
         self.refused()

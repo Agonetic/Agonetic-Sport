@@ -326,6 +326,20 @@ class ReviewedLeagueResults(unittest.TestCase):
             replay(goals)
         self.assertEqual(timeline(), listed)
 
+    def test_a_secondary_spelling_cannot_replace_a_printed_goal_with_a_blank_name(self):
+        mid, replay, timeline, goals, card, listed, _ = self.pitch_events()
+        pid = self.x("INSERT INTO core.players(name) VALUES (NULL) RETURNING id").fetchone()[0]
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+                  ('player','pitchapi','p_123453',%s),('player','opta','unknown-scorer',%s)""", (pid, pid))
+        with self.assertRaisesRegex(StoreError, "PARTIAL_AFTER_REVIEW"):
+            replay(goals+[card])
+        self.assertEqual(timeline(), listed)
+        self.assertIsNone(self.x("""SELECT 1 FROM ops.match_observations
+                                    WHERE match_id=%s AND provider='vega' AND family='events'""", (mid,)).fetchone())
+        self.x("UPDATE core.players SET name=%s WHERE id=%s", (listed[-1][1], pid))
+        self.assertTrue(replay(goals+[card]))
+        self.assertEqual(timeline()[3], (88, listed[-1][1], "p_123453"))
+
     def test_a_replay_with_only_a_changed_name_must_not_rename_the_scorer(self):
         _, replay, timeline, goals, card, _, _ = self.pitch_events()
         self.assertTrue(replay(goals+[card]))

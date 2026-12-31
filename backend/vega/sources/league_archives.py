@@ -155,7 +155,9 @@ def repair(conn, *, dry_run, at_most):
                 lock_scope(conn, "sportscore", "standings:" + league)
             pairs = {}
             for r in reviews:
-                edition = _edition(conn, r, not dry_run)
+                # In archive reviews "opta" pins match ownership, not a calendar
+                # identifier. Verify that digest separately in _plan.
+                edition = _edition(conn, {"league": r["league"], "season": r["season"]}, not dry_run)
                 names = [name for name, league in PITCHAPI_COMPETITIONS.items() if league == r["league"]]
                 history = conn.execute("""
                     SELECT id FROM core.competition_seasons WHERE archive_key=ANY(%s) AND season_id=%s AND cup_key IS NULL"""

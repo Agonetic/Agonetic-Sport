@@ -60,7 +60,12 @@ def _owners(conn, candidates, lock):
     parents = {origin for _, _, keys in clubs.values() for _, _, _, origin, *_ in keys}
     ids = sorted(set(clubs) | parents)
     keys = {(p, k) for _, _, items in clubs.values() for p, k, *_ in items}
-    missing = {("vega", k) for row, r in candidates for k in sides._keys(row[2], r["sheet"])} - keys
+    claims = {row[0]: {("vega", k) for k in sides._keys(row[2], r["sheet"])} for row, r in candidates}
+    if 617026 in claims:
+        # UEFA identifies Ethnikos by 3306. The reviewed registry had no
+        # such link, so any later claim must be checked independently.
+        claims[617026].add(("uefa", "3306"))
+    missing = set().union(*claims.values()) - keys
     keys = sorted(keys | missing)
     suffix = " FOR SHARE" if lock else ""
     teams = {r[0]: r[1:] for r in conn.execute("""
@@ -68,12 +73,15 @@ def _owners(conn, candidates, lock):
         FROM core.teams WHERE id=ANY(%s::int[]) ORDER BY id""" + suffix, (ids,))}
     links = {r[:2]: r[2:] for r in conn.execute("""
         SELECT provider::text,provider_key,entity_id,is_current,xmin::text FROM core.provider_ids
-        WHERE entity_type='team' AND (entity_id=ANY(%s::int[]) OR (provider='vega' AND provider_key=ANY(%s::text[])))
-        ORDER BY provider,provider_key""" + suffix, (ids, sorted(k for _, k in missing)))}
+        WHERE entity_type='team' AND (entity_id=ANY(%s::int[])
+          OR (provider='vega' AND provider_key=ANY(%s::text[]))
+          OR (provider='uefa' AND provider_key=ANY(%s::text[])))
+        ORDER BY provider,provider_key""" + suffix,
+        (ids, sorted(k for p, k in missing if p == "vega"), sorted(k for p, k in missing if p == "uefa")))}
     sealed = {r[:2]: r[2:] for r in conn.execute(_REGISTRY, tuple(map(list, zip(*keys))))}
     blocks = conn.execute("""SELECT provider::text,provider_key,entity_id FROM ops.identity_guard_blocks
         WHERE entity_type='team' AND (entity_id=ANY(%s::int[]) OR provider_key=ANY(%s::text[]))
-        ORDER BY 1,2,3""", (ids, [k for _, k in keys])).fetchall()
+        ORDER BY 1,2,3""", (ids, sorted({k for _, k in keys} | {k for _, k in links}))).fetchall()
     blocked = {r[2] for r in blocks} | {links[r[:2]][0] for r in blocks if r[:2] in links}
     blocked_keys = {r[:2] for r in blocks}
 
@@ -88,8 +96,8 @@ def _owners(conn, candidates, lock):
         if original != tid and (original not in teams or teams[original][3] != tid or original in blocked):
             return False
         correction = (tid, active) if corrected else (None, None)
-        return (sealed[pair][:6] == (original, original_active, corrected, *correction, False)
-                and sealed[pair][6] in (None, tid))
+        linked = tid if provider == "transfermarkt" else None
+        return sealed[pair] == (original, original_active, corrected, *correction, False, linked)
 
     counts = Counter(v[0] for v in links.values())
     valid = {tid for tid, (name, country, items) in clubs.items()
@@ -105,8 +113,7 @@ def _owners(conn, candidates, lock):
             # Both bad aliases must still be exactly the reviewed collision.
             # They are not used to select the destination.
             expected.add(707)
-        aliases = {("vega", k) for k in sides._keys(row[2], record["sheet"])}
-        if expected <= valid and aliases & missing <= unclaimed:
+        if expected <= valid and claims[row[0]] & missing <= unclaimed:
             eligible.add(row[0])
     return eligible, [sorted(teams.items()), sorted(links.items()), sorted(sealed.items()), blocks]
 
@@ -114,7 +121,7 @@ def _owners(conn, candidates, lock):
 _WITNESSES = """
 SELECT m.id,m.season_id,m.competition_season_id,m.match_date::text,m.home_team_id,m.away_team_id,
        m.home_team_name,m.away_team_name,m.home_score,m.away_score,m.archive_key,p.provider_key,
-       m.source::text,c.side,c.from_team,c.to_team,c.correction,c.proof_sha256,m.xmin::text
+       m.source::text,c.side,c.from_team,c.to_team,c.from_key,c.to_key,c.correction,c.proof_sha256,m.xmin::text
 FROM core.matches m
 LEFT JOIN core.provider_ids p ON p.entity_type='match' AND p.provider='opta' AND p.entity_id=m.id AND p.is_current
 LEFT JOIN core.team_side_corrections c ON c.match_id=m.id AND c.season_id=m.season_id
@@ -134,18 +141,26 @@ def _witnesses(conn, lock):
         expected = book[str(mid)]
         if counts[mid] != 1 or list(row[1:12]) != expected or row[12] != ("opta" if expected[-1] else "worldclub"):
             continue
-        correction = ("home", 707, 740, "barcelona-740", "9bcd100b0653f8f5aa4e1d67e92198a94fb8f717c908ffb6d17be76a1c7d830d")
-        if row[13:18] == (correction if mid == 725354 else (None,) * 5):
+        correction = ("home", 707, 740, "t_2fucJi", "t_32jSEF", "barcelona-740",
+                      "9bcd100b0653f8f5aa4e1d67e92198a94fb8f717c908ffb6d17be76a1c7d830d")
+        if row[13:-1] == (correction if mid == 725354 else (None,) * len(correction)):
             verified.add(mid)
     return verified, rows
 
 
 # These five sheets are only goal lists. Reject modern facts, including
 # non-FK team facts, before a club can change underneath them.
-_TABLES = ("shots", "lineups", "lineup_players", "team_heatmaps", "player_match_stats", "team_match_stats",
+_TABLES = ("match_coverage", "shots", "lineups", "lineup_players", "team_heatmaps", "player_heatmaps",
+           "player_match_stats", "team_match_stats", "player_match_half_stats", "match_momentum", "match_h2h",
+           "team_match_advanced", "player_match_advanced", "pass_network_teams", "pass_network_edges",
+           "pass_network_nodes", "player_physical_match",
            *(t for t in UNINDEXED_MIG188_TEAM_TABLES if t != "opta_lineup_details"))
-_OTHER = " UNION ALL ".join(
-    f"SELECT match_id FROM core.{name} WHERE season_id=%(sid)s::smallint AND match_id=ANY(%(mids)s::int[])"
+# One indexed probe per fixture, stopping at the first positive fact.
+_OTHER = """
+SELECT m.mid FROM unnest(%(mids)s::int[]) m(mid)
+WHERE (SELECT true FROM core.provider_ids WHERE entity_type='match' AND entity_id=m.mid LIMIT 1)
+   OR """ + " OR ".join(
+    f"(SELECT true FROM core.{name} WHERE season_id=%(sid)s::smallint AND match_id=m.mid LIMIT 1)"
     for name in _TABLES)
 
 

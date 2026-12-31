@@ -2334,9 +2334,11 @@ def reconcile_matches(
             stats["skipped_quarantined_team"] += 1
             continue
         if htid == atid:
+            # There is no candidate match here. A club id in that list
+            # would quarantine an unrelated fixture with the same number.
             record_review(
                 conn, "match", "opta", opta_mid, f"{fx['home_team']} vs {fx['away_team']}",
-                [htid], "SELF_MATCH", context=f"date={fx['match_date']} comp={fx['competition']}"
+                [], "SELF_MATCH", context=f"date={fx['match_date']} comp={fx['competition']} club={htid}"
             )
             stats["quarantined_match"] += 1
             continue

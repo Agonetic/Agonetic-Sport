@@ -561,6 +561,11 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
         play(clausura, datetime(2026, 11, 20, 20, tzinfo=timezone.utc), "regular", "2")
         self.assertEqual(observe([regular, total, rows(clausura)], NOW + timedelta(hours=9)), "ok")
         self.assertEqual([(stage, played) for stage, _, _, _, played, _ in stored()], [("apertura", 3)] * 4 + [("clausura", 3)] * 4)
+        both = stored()
+        with self.assertRaises(SourceError) as refused:
+            self._observe([regular], NOW + timedelta(hours=12), key)
+        self.assertEqual(refused.exception.code, "INCOMPLETE_TABLE")
+        self.assertEqual(stored(), both)
 
     def test_fm_ph_9_argentina_repeated_groups_need_independent_results(self):
         from vega.store import connect_local

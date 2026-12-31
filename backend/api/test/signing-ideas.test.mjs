@@ -129,11 +129,14 @@ test("the public example ranks the full market without sorting every player's pr
         const delta = await x(`SELECT * FROM api.signing_price_candidates EXCEPT ALL
           SELECT player_key,team_key,market_value_eur,data->>'elo' FROM api.signing_players`);
         assert.equal(delta.rowCount, 0);
-        const access = await x(`SELECT has_table_privilege('api.signing_price_candidates','UPDATE') OR
-          has_table_privilege('core.player_market_values','SELECT') OR has_table_privilege('core.provider_ids','SELECT') OR
-          has_table_privilege('ops.provider_links','SELECT') AS leaked`);
-        assert.equal(access.rows[0].leaked, false);
       } finally { await x("ROLLBACK"); }
+      // The reader cannot even resolve names in private schemas. Inspect
+      // the grants from the fixture owner without granting any new rights.
+      const access = await x(`SELECT has_table_privilege('vega_read','api.signing_price_candidates','UPDATE, INSERT, DELETE') OR
+        has_table_privilege('vega_read','core.player_market_values','SELECT') OR
+        has_table_privilege('vega_read','core.provider_ids','SELECT') OR
+        has_table_privilege('vega_read','ops.provider_links','SELECT') AS leaked`);
+      assert.equal(access.rows[0].leaked, false);
     });
     await x("UPDATE core.player_market_values SET value_eur=0 WHERE player_id=41051 AND valued_at='2025-09-07'");
     const refreshed = await ask(path, { "if-none-match": first.current.etag });

@@ -143,6 +143,9 @@ try {
   const privacyMissing = privacyWanted.filter((p) => !privacy.includes(p));
   check("R7 privacy", `names ${privacyWanted.join(", ")}`, privacyMissing.length ? { privacyMissing } : "all present", privacyMissing.length === 0);
   await fr.goto(base + "/conditions-utilisation", { waitUntil: "networkidle", timeout: 120000 });
+  const credit = fr.getByText("Buteurs du championnat d’Islande — Denis Polsinelli et RSSSF", { exact: true });
+  const credited = await credit.isVisible();
+  check("R7 credits", "the archive and author are credited for the goal lists", credited, credited);
   const terms = await fr.evaluate(() => {
     const box = document.getElementById("offres")?.closest("section");
     const law = document.getElementById("droit")?.closest("section")?.innerText || "";

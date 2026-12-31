@@ -531,8 +531,10 @@ class Loader:
         holds these matches or their goals (FAILURE_MODES.md §23)."""
         competitions, matches = data["competitions"], data["matches"]
         # The archives of the leagues the user removed (scope.py) are not loaded.
-        competitions = [c for c in competitions if family(c["id"]) not in scope.REMOVED_ARCHIVES]
-        matches = [m for m in matches if family(m["competitionId"]) not in scope.REMOVED_ARCHIVES]
+        competitions = [c for c in competitions if family(c["id"]) not in scope.REMOVED_ARCHIVES
+                        and not scope.excluded(c.get("country_code") or c.get("country"))]
+        permitted = {c["id"] for c in competitions}
+        matches = [m for m in matches if m["competitionId"] in permitted]
         if int(label[:4]) <= LAST_ARCHIVE_SEASON:
             return competitions, matches, set()
         ours = self.uncovered(label, competitions)

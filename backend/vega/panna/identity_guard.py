@@ -135,7 +135,16 @@ SELECT n, n - (
   JOIN LATERAL (
     SELECT decision FROM ops.identity_baseline_decisions b WHERE b.family=d.family AND b.k=d.k LIMIT 1
   ) original ON original.decision=d.decision
-) FROM (SELECT count(*) n FROM ops.identity_baseline_decisions) snapshot
+) FROM (
+  SELECT count(*) n FROM ops.identity_baseline_decisions b
+  WHERE NOT (b.family='match_redirect' AND EXISTS (
+    SELECT 1 FROM ops.archive_removals r
+    WHERE r.kind='match' AND r.archive_key='country-scope' AND r.plan_sha256 IS NOT NULL
+      AND r.id=CASE WHEN b.family='match_redirect' THEN (b.decision->>'match_id')::integer END
+      AND NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.id=r.id)
+      AND NOT EXISTS (SELECT 1 FROM core.match_redirects m WHERE m.old_match_id=CASE WHEN b.family='match_redirect' THEN (b.k[1])::integer END)
+  ))
+) snapshot
 """
 _NAMES = """
 SELECT count(*),count(*) FILTER(WHERE n.entity_id IS NULL)

@@ -1580,7 +1580,6 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
     "backend/vega/panna/reep.py": {
         "W3": (
             "ad25a90b61e2179d",  # load_unverified_reep_opta_players
-            "6424c0403f59be1c",  # _player_gender_signal_from_db
         ),
         "W5": ("ad25a90b61e2179d",),  # load_unverified_reep_opta_players
     },

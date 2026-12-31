@@ -731,6 +731,86 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
         self.assertEqual(actor(), [(target, None)])
         self.assertEqual(repair()["merged"], 0)
 
+    def test_conflicting_opta_birth_dates_do_not_admit_a_stub_in_either_file_order(self):
+        for years in ((1988, 1998), (1998, 1988), (1998, 1998)):
+            with self.subTest(years=years), tempfile.TemporaryDirectory() as td:
+                repair, source, target, _, _ = self._stub_repair()
+                path = _write_parquet(Path(td) / "opta_players.parquet", {
+                    "player_id": ["op_stub_race"] * 2, "player_name": ["Kylian Stub"] * 2,
+                    "dob": [f"{year}-05-10" for year in years],
+                })
+                for dry in (True, False):
+                    result = repair(opta_players_path=path, dry_run=dry)
+                    self.assertEqual(result["merged"], int(years[0] == years[1]))
+                self.assertEqual(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (source,)).fetchone(),
+                                 (target if years[0] == years[1] else None,))
+
+    def test_a_changed_birth_date_drops_the_old_source_but_unchanged_dates_keep_theirs(self):
+        from vega.panna.ownership import repair_player_ownership
+
+        self._reset()
+        x = self.db.execute
+        changed = self._mk_player("Alex Green", okey="p_a", tm_key="101", dob=date(1987, 2, 3))
+        same = self._mk_player("Other Name", okey="p_b", tm_key="102", dob=date(1999, 2, 3))
+        x("""INSERT INTO core.provider_players(provider,provider_key,name,birth_date,read_on) VALUES
+                 ('transfermarkt','101','Alex Green','1999-02-03','2026-07-07'),
+                 ('transfermarkt','102','Other Name','1999-02-03','2026-07-07')""")
+        x("UPDATE core.players SET birth_date_source_url='https://club.example' WHERE id=ANY(%s)", ([changed, same],))
+        with tempfile.TemporaryDirectory() as td:
+            bios = _write_parquet(Path(td) / "opta_players.parquet", {
+                "player_id": ["p_a", "p_b"], "player_name": ["Alex Green", "Other Name"], "dob": ["1999-02-03"] * 2})
+            lineups = _write_parquet(Path(td) / "opta_lineups.parquet", {
+                k: [] for k in ("match_id", "player_id", "team_id", "is_starter", "shirt_number")})
+            repair_player_ownership(self.db, calc_conn=self.calc_db, opta_players_path=bios, opta_lineups_path=lineups)
+        self.assertEqual(x("SELECT birth_date,birth_date_source_url FROM core.players WHERE id=ANY(%s) ORDER BY id",
+                           ([changed, same],)).fetchall(),
+                         [(date(1999, 2, 3), None), (date(1999, 2, 3), "https://club.example")])
+
+    def test_a_late_womens_match_still_vetoes_a_mens_appearance(self):
+        from vega.panna.reep import _match_ids_gender_signal_from_db, _player_gender_signal_from_db
+
+        self._reset()
+        x = self.db.execute
+        _, ed, home, away, mid = self._seed_comp_teams_match()
+        women = x("INSERT INTO core.teams(name,country_code) VALUES ('Red Women','FRA') RETURNING id").fetchone()[0]
+        more = [m for m, in x("""INSERT INTO core.matches(competition_season_id,season_id,home_team_id,away_team_id,
+                  match_date,status,source,home_score,away_score)
+                  SELECT %s,2025,CASE WHEN n=500 THEN %s ELSE %s END,%s,'2025-01-01'::date+n,'finished','opta',0,0
+                  FROM generate_series(1,500) n RETURNING id""", (ed, women, home, away))]
+        ids = [mid, *more]
+        self.assertEqual(_match_ids_gender_signal_from_db(self.db, ids[:-1]), "men")
+        for order in (ids, ids[::-1]):
+            self.assertEqual(_match_ids_gender_signal_from_db(self.db, order), "women")
+        pid = self._mk_player("Alex Green")
+        self.assertIsNone(_player_gender_signal_from_db(self.db, pid))
+        x("""INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter,shirt_number)
+             SELECT season_id,id,home_team_id,%s,true,14 FROM core.matches WHERE id=ANY(%s)""", (pid, ids))
+        self.assertEqual(_player_gender_signal_from_db(self.db, pid), "women")
+
+    def test_restored_display_name_needs_corroboration_before_length(self):
+        from vega.panna.ownership import _best_canonical_name
+
+        names = ["Alex Green", "Christopher Oldalias"]
+        for aliases in (names, names[::-1]):
+            self.assertEqual(_best_canonical_name({"pa_names": aliases}, {"full_name": "Alex Green"}), "Alex Green")
+
+    def test_a_published_list_cannot_absorb_titles_from_another_revision(self):
+        from vega.panna.ownership import repair_pitchapi_lineup_duplicates
+
+        mid, ids = self._overfull_side(duplicates=True)
+        for player, revision, years in ((ids[0], 102, ["2024", "2025"]), (ids[11], 101, ["2024"]), (ids[12], 103, ["2023"])):
+            self.db.execute("""UPDATE core.players SET honours_revision=%s, honours_fetched_at=now(),
+                               honours_source_url='https://en.wikipedia.org/wiki/Club' WHERE id=%s""", (revision, player))
+            self.db.execute("""INSERT INTO core.player_honour_titles(player_id,seq,category,name,team,seasons)
+                               VALUES (%s,0,'team','Cup','Club',%s)""", (player, years))
+        for dry in (True, False):
+            result = repair_pitchapi_lineup_duplicates(self.db, calc_conn=self.calc_db, dry_run=dry)
+            self.assertEqual(result["pairs_merged"], 1)
+        self.assertEqual(self.db.execute("""SELECT p.id,p.honours_revision,t.seasons FROM core.players p
+                                           JOIN core.player_honour_titles t ON t.player_id=p.id
+                                           ORDER BY p.honours_revision""").fetchall(),
+                         [(ids[11], 101, ["2024"]), (ids[0], 102, ["2024", "2025"]), (ids[1], 103, ["2023"])])
+
     def test_stub_losing_its_only_current_pitchapi_key_stays_independent(self):
         from vega.panna import ownership
 

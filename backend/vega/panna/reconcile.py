@@ -4970,6 +4970,26 @@ def _find_shirt_conflict_pairs(conn, cand_pairs: set[tuple[int, int]]) -> set[tu
     return conflicts
 
 
+_PLAYER_CLEANUP = "_player_agg_pending"
+
+
+def pending_player_cleanup(conn):
+    """Only the committed redirects whose statistics have not been retired yet."""
+    pending = {}
+    for key, keeper, current in conn.execute(
+        """SELECT s.asset_name, p.merged_into, survivor.id
+           FROM ops.panna_sync_state s
+           LEFT JOIN core.players p ON p.id=split_part(s.asset_name, ':', 1)::int
+           LEFT JOIN core.players survivor ON survivor.id=p.merged_into AND survivor.merged_into IS NULL
+           WHERE s.release_tag=%s AND s.status='pending' ORDER BY s.asset_name""", (_PLAYER_CLEANUP,)
+    ):
+        player, expected = map(int, key.split(":"))
+        if current != expected or keeper != expected:
+            raise ValueError("the owner of a pending player cleanup has changed")
+        pending[player] = expected
+    return pending
+
+
 @guarded_repair
 def repair_duplicate_players(conn, *, calc_conn=None, dry_run: bool = False, only: dict[int, int] | None = None) -> dict:
     """Detect and repair hijacked (Step 2.4) and duplicate Opta-only core.players rows into canonical PitchAPI players (PN-37/PN-40/PN-47).
@@ -5609,8 +5629,17 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
             if len(stuck_opta_players) >= 30:
                 break
 
+    # The collector and calculator commit separately. The redirect, not the
+    # last search, determines whether a targeted recovery is still safe.
+    prior = dict(conn.execute(
+        """SELECT p.id,p.merged_into FROM core.players p JOIN core.players k ON k.id=p.merged_into
+           WHERE p.id=ANY(%s) AND k.merged_into IS NULL ORDER BY p.id""", (sorted(only),)
+    ).fetchall()) if only else {}
+    confirmed = {p: keeper for p, keeper in prior.items() if only[p] == keeper}
+    not_found = [pair for pair in not_found if pair[0] not in confirmed]
     summary = {
         "pairs_found": len(merge_map),
+        "already_merged": [[p, keeper] for p, keeper in confirmed.items()],
         "by_lineup": by_lineup,
         "by_dob": by_dob,
         "by_team_season": by_team_season,
@@ -5647,11 +5676,7 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
     if only is not None:
         # A retry may finish a previous commit, but only where the stored
         # redirect still points to the exact survivor the operator chose.
-        prior = dict(conn.execute(
-            "SELECT id, merged_into FROM core.players WHERE id = ANY(%s) AND merged_into IS NOT NULL",
-            (sorted(only),),
-        ).fetchall()) if only else {}
-        merged_existing_ids = [p for p, survivor in prior.items() if only[p] == survivor]
+        merged_existing_ids = sorted(confirmed)
         recently_touched_players = sorted({only[p] for p in merged_existing_ids} | set(merge_map.values()))
     else:
         merged_existing_ids = [
@@ -6041,7 +6066,7 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
 
     # Step 3: Single-pass per season partition on core.match_actions (119M rows) using partial index (player_id IS NOT NULL)
     seasons_2021 = [r[0] for r in conn.execute("SELECT id FROM core.seasons WHERE id >= 2021 ORDER BY id").fetchall()]
-    if pairs:
+    def repoint_actions(proved):
         for sid in seasons_2021:
             t_s = time.monotonic()
             with conn.transaction():
@@ -6049,7 +6074,7 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                     cur.execute("DROP TABLE IF EXISTS pg_temp._panna_ma_map")
                     cur.execute("CREATE TEMP TABLE _panna_ma_map (dup_pid integer PRIMARY KEY, canon_pid integer NOT NULL) ON COMMIT DROP")
                     with cur.copy("COPY pg_temp._panna_ma_map (dup_pid, canon_pid) FROM STDIN") as copy:
-                        for dp, cp in pairs:
+                        for dp, cp in proved:
                             copy.write_row((dp, cp))
                     cur.execute("ANALYZE pg_temp._panna_ma_map")
                     cur.execute(
@@ -6063,6 +6088,11 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                     summary["match_actions_repointed"] += n_upd
             _rlog("step4_match_actions_season", season_id=sid, repointed=n_upd, seconds=round(time.monotonic() - t_s, 1))
 
+    # The bulk repair is partitioned. For a selected merge, keep the action
+    # updates inside the same transaction as the final check of both records.
+    if pairs and only is None:
+        repoint_actions(pairs)
+    live_pairs = []
     # Step 4: Repoint all remaining core.* tables, provider_ids, entity_names, mark duplicate core.players merged_into,
     # AND bump ops.resource_versions + ops.dirty_scopes IN THIS SAME COMMIT (Astra P1 #7)!
     if pairs:
@@ -6080,6 +6110,11 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                     ).fetchall()
                 }
                 live_pairs = [(dp, cp) for dp, cp in pairs if dp in active_pids and cp in active_pids]
+                if only is not None:
+                    lost = set(pairs) - set(live_pairs)
+                    summary["not_found"].extend([dp, cp] for dp, cp in sorted(lost))
+                    if live_pairs:
+                        repoint_actions(live_pairs)
                 if not live_pairs:
                     summary["merged"] = 0
                 else:
@@ -6493,6 +6528,16 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                         cur, dirty_editions, dirty_mids, set(canon_ids_all) | set(isolated_hijacker_ids),
                         {(joined[dp], team, ed) for dp, team, ed in spells_left if dp in joined},
                     )
+                    if only is not None:
+                        # Commit the cleanup request with the redirect. A dead worker
+                        # cannot leave the next night with no candidate to finish.
+                        cur.execute(
+                            """INSERT INTO ops.panna_sync_state(release_tag, asset_name, status, updated_at)
+                               SELECT %s, dup_pid || ':' || canon_pid, 'pending', now()
+                               FROM pg_temp._panna_merge_map
+                               ON CONFLICT (release_tag,asset_name) DO NOTHING""", (_PLAYER_CLEANUP,)
+                        )
+                        confirmed.update(joined)
         _rlog("step5_core_done", merged=summary["merged"], seconds=round(time.monotonic() - t_s, 1))
 
     # Step 5: Delete phantom bench rows in core.player_match_stats (PN-39) per season partition
@@ -6513,8 +6558,12 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
     # Step 6: Self-healing agg.* cleanup AFTER core.* commits (runs for newly merged, un-hijacked victims/hijackers,
     # prior merged_into rows, AND orphan grades on recently touched players if a previous run crashed between core & calc!)
     unhijacked_canon_ids = [cp for cp, _st in unhijack_map.values()]
-    agg_cleanup_ids = sorted(set(dup_ids_all) | set(merged_existing_ids) | set(unhijacked_canon_ids) | set(isolated_hijacker_ids))
+    removed = {dp for dp, cp in live_pairs} | set(merged_existing_ids)
+    agg_cleanup_ids = sorted(removed | set(unhijacked_canon_ids) | set(isolated_hijacker_ids))
     orphan_check_ids = sorted(set(recently_touched_players) | set(canon_ids_all) | set(unhijacked_canon_ids))
+    if only is not None:
+        agg_cleanup_ids = sorted(confirmed)
+        orphan_check_ids = sorted(set(confirmed.values()))
     can_del_agg = False
     agg_target = calc_conn or conn
     if agg_cleanup_ids or orphan_check_ids:
@@ -6526,7 +6575,21 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
         ).fetchone()[0]
     if (agg_cleanup_ids or orphan_check_ids) and can_del_agg:
         t_s = time.monotonic()
-        with agg_target.transaction():
+        from .ownership import _run_agg_tx_with_retry
+
+        def clean_statistics():
+            # Match the calculator's order. Take the edition locks *before*
+            # deleting any list or season row, even on a cleanup-only replay.
+            deleted = 0
+            editions = {ed for _, _, ed in touched_matches if ed}
+            if agg_cleanup_ids:
+                editions.update(ed for ed, in agg_target.execute(
+                    """SELECT competition_season_id FROM agg.player_season_stats WHERE player_id=ANY(%s)
+                       UNION SELECT competition_season_id FROM agg.player_list_editions WHERE player_id=ANY(%s)""",
+                    (agg_cleanup_ids, agg_cleanup_ids),
+                ))
+            for ed in sorted(editions):
+                agg_target.execute("SELECT pg_advisory_xact_lock(92002, %s)", (ed,))
             stale_arrival_mids: list[tuple[int, int]] = []
             if agg_cleanup_ids:
                 stale_arrival_mids.extend(
@@ -6544,7 +6607,7 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                         ),
                         (agg_cleanup_ids,),
                     )
-                    summary["agg_rows_deleted"] += res.rowcount or 0
+                    deleted += res.rowcount or 0
             # Retry-safe self-healing (Astra P1 #7): purge any stale match grade OR edition grade on a recently touched
             # canonical player after an interruption between core commit and calc cleanup!
             if orphan_check_ids:
@@ -6563,7 +6626,7 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                        RETURNING pmg.season_id, pmg.match_id""",
                     (orphan_check_ids,),
                 ).fetchall()
-                summary["agg_rows_deleted"] += len(orphan_rows)
+                deleted += len(orphan_rows)
                 stale_arrival_mids.extend((s, m) for s, m in orphan_rows if s >= 2025)
 
                 # Also purge stale agg.player_grade_editions for recently touched players on queued dirty editions!
@@ -6579,7 +6642,7 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                            WHERE player_id = ANY(%s) AND competition_season_id = ANY(%s)""",
                         (orphan_check_ids, dirty_cs_ids),
                     )
-                    summary["agg_rows_deleted"] += res_ed.rowcount or 0
+                    deleted += res_ed.rowcount or 0
 
             recent_mids = sorted(
                 {(s, m) for s, m, _ in touched_matches if s >= 2025}
@@ -6591,6 +6654,17 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                        WHERE (season_id, match_id) IN (SELECT * FROM unnest(%s::smallint[], %s::integer[]))""",
                     ([x[0] for x in recent_mids], [x[1] for x in recent_mids]),
                 )
+            return deleted
+
+        ok, deleted = _run_agg_tx_with_retry(agg_target, clean_statistics, label="player_merge_statistics")
+        if not ok:
+            raise RuntimeError("player statistics cleanup could not commit after retries")
+        summary["agg_rows_deleted"] += deleted
+        if confirmed:
+            conn.execute(
+                """DELETE FROM ops.panna_sync_state WHERE release_tag=%s AND asset_name=ANY(%s) AND status='pending'""",
+                (_PLAYER_CLEANUP, [f"{p}:{keeper}" for p, keeper in confirmed.items()]),
+            )
         _rlog("step7_agg_done", deleted=summary["agg_rows_deleted"], seconds=round(time.monotonic() - t_s, 1))
 
     return summary

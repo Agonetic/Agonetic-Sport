@@ -746,11 +746,15 @@ def main(argv=None) -> int:
             return _report_repair(summary)
 
         if args.mode == "repair-duplicate-players":
+            if not args.dry_run and not (_check_calc_privilege_ephemeral(calc_url) if calc_url else _has_agg_delete_privilege(conn)):
+                return _fail_missing_agg_privilege(args.mode, is_calc_conn=bool(calc_url))
             if calc_url:
                 with _LazyCalcConn(calc_url) as calc_conn:
                     summary = repair_duplicate_players(conn, calc_conn=calc_conn, dry_run=args.dry_run, only=checked_pairs)
             else:
                 summary = repair_duplicate_players(conn, dry_run=args.dry_run, only=checked_pairs)
+            if checked_pairs and summary.get("not_found") and summary.get("status", "ok") == "ok":
+                summary["status"] = "unconfirmed"
             return _report_repair(summary)
 
         def _load_optional_reep(conn_r, *, required: bool = False):

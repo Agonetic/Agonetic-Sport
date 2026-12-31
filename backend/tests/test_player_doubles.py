@@ -144,6 +144,145 @@ class Nightly(Base):
         code, out = self.run_cli("--mode", "sync")
         return code, json.loads([line for line in out.splitlines() if line.startswith("{")][-1])
 
+    def _computed(self):
+        from vega import calculator
+        self.x("UPDATE core.matches SET first_finished_at=match_date")
+        self.dirty(self.cup)
+        with self.roles() as calc:
+            calculator.process_dirty(calc)
+        self.assertEqual(self.one("SELECT minutes FROM agg.player_season_stats WHERE player_id=%s", self.gone), 90)
+
+    def _interrupt_cleanup(self, code, failures):
+        # A non-transactional sequence counts attempts, even if PostgreSQL rolls back the transaction.
+        self._computed()
+        self.x("CREATE SEQUENCE ops.player_cleanup_attempts")
+        self.x("GRANT USAGE ON SEQUENCE ops.player_cleanup_attempts TO vega_calc")
+        self.x(f"""CREATE FUNCTION ops.interrupt_player_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$
+                   BEGIN
+                     IF nextval('ops.player_cleanup_attempts') <= {failures} THEN
+                       RAISE EXCEPTION 'concurrent calculation' USING ERRCODE='{code}';
+                     END IF;
+                     IF NOT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid=92002
+                                    AND objid=OLD.competition_season_id AND pid=pg_backend_pid() AND granted) THEN
+                       RAISE EXCEPTION 'season not locked';
+                     END IF;
+                     RETURN OLD;
+                   END $$""")
+        self.x("""CREATE TRIGGER interrupt_cleanup BEFORE DELETE ON agg.player_season_stats
+                  FOR EACH ROW EXECUTE FUNCTION ops.interrupt_player_cleanup()""")
+
+    def _cleared(self, attempts):
+        self.assertEqual(self.one("SELECT last_value FROM ops.player_cleanup_attempts"), attempts)
+        self.assertEqual(self.merged(), {self.gone: self.stays})
+        self.assertEqual(self.one("SELECT count(*) FROM agg.player_season_stats WHERE player_id=%s", self.gone), 0)
+        self.assertEqual(self.one("SELECT count(*) FROM ops.panna_sync_state WHERE release_tag='_player_agg_pending'"), 0)
+        self.assertEqual(self.one("SELECT player_id FROM core.player_match_stats WHERE match_id=%s", self.tie), self.stays)
+
+    def test_collection_retries_only_the_calculation_after_a_deadlock(self):
+        self._interrupt_cleanup("40P01", 1)
+        code, result = self.night()
+        self.assertEqual((code, result["status"], result["errors"]), (0, "ok", 0), result)
+        self.assertEqual(result["player_doubles"]["joined"], 1)
+        self._cleared(2)
+        self.assertEqual(self.night()[1]["player_doubles"]["found"], 0)
+        self._cleared(2)
+
+    def test_resume_after_repeated_conflicts_even_without_new_pairs(self):
+        self._interrupt_cleanup("40001", 2)
+        with patch("vega.panna.ownership._PASS6_MAX_RETRIES", 2):
+            code, result = self.night()
+        self.assertEqual((code, result["status"], result["errors"]), (1, "partial", 1), result)
+        self.assertEqual(self.merged(), {self.gone: self.stays})
+        self.assertEqual(self.one("SELECT last_value FROM ops.player_cleanup_attempts"), 2)
+        self.assertEqual(self.one("SELECT minutes FROM agg.player_season_stats WHERE player_id=%s", self.gone), 90)
+        trial, out = self.run_cli("--mode", "repair-player-doubles", "--dry-run")
+        self.assertEqual((trial, json.loads(out)["found"]), (0, 0), out)
+        self.assertEqual(self.one("SELECT last_value FROM ops.player_cleanup_attempts"), 2)
+        code, result = self.night()
+        self.assertEqual((code, result["errors"], result["player_doubles"]["joined"]), (0, 0, 0), result)
+        self._cleared(3)
+
+    def test_no_retry_of_an_unrelated_error_or_cleanup_of_a_changed_owner(self):
+        self._interrupt_cleanup("23514", 1)
+        code, result = self.night()
+        self.assertEqual((code, result["errors"]), (1, 1))
+        self.assertEqual(self.one("SELECT last_value FROM ops.player_cleanup_attempts"), 1)
+        self.assertEqual(self.merged(), {self.gone: self.stays})
+        another = self.player("Another", "pitchapi")
+        self.x("UPDATE core.players SET merged_into=%s WHERE id=%s", another, self.gone)
+        code, result = self.night()
+        self.assertEqual((code, result["errors"]), (1, 1))
+        self.assertEqual(self.one("SELECT last_value FROM ops.player_cleanup_attempts"), 1)
+        self.assertEqual(self.one("SELECT minutes FROM agg.player_season_stats WHERE player_id=%s", self.gone), 90)
+        self.x("UPDATE core.players SET merged_into=%s WHERE id=%s", self.stays, self.gone)
+        self.assertEqual(self.night()[0], 0)
+        self._cleared(2)
+
+    def test_explicit_cleanup_requires_calculator_access_before_merging(self):
+        args = ("--mode", "repair-duplicate-players", "--pair", f"{self.gone}:{self.stays}")
+        with patch("vega.panna.__main__._check_calc_privilege_ephemeral", return_value=False):
+            self.assertEqual(self.run_cli(*args, "--dry-run")[0], 0)
+            code, out = self.run_cli(*args)
+        self.assertEqual((code, json.loads(out).get("status"), self.merged()), (1, "error", {}))
+
+    def test_wrong_owner_is_not_a_successful_recovery(self):
+        other = self.player("Another", "pitchapi")
+        self.assertEqual(self.night()[0], 0)
+        code, out = self.run_cli("--mode", "repair-duplicate-players", "--pair", f"{self.gone}:{other}")
+        self.assertEqual((code, json.loads(out)["not_found"]), (1, [[self.gone, other]]))
+        self.assertEqual(self.merged(), {self.gone: self.stays})
+
+    def test_the_night_reports_an_unavailable_merge_lock(self):
+        with patch("vega.panna.player_doubles.repair_duplicate_players", return_value={"status": "locked"}):
+            code, result = self.night()
+        self.assertEqual((code, result["status"], result["errors"], self.merged()), (1, "partial", 1, {}))
+
+    def test_pending_cleanup_cannot_succeed_without_a_calculator(self):
+        self._interrupt_cleanup("23514", 1)
+        self.assertEqual(self.night()[0], 1)
+        with patch("vega.panna.fixture_doubles._can_delete_agg", return_value=False):
+            code, result = self.night()
+        self.assertEqual((code, result["status"], result["errors"]), (1, "partial", 1))
+        self.assertEqual(result["player_doubles"]["status"], "no_calculator_access")
+        self.assertEqual(self.one("SELECT last_value FROM ops.player_cleanup_attempts"), 1)
+        self.assertEqual(self.night()[0], 0)
+        self._cleared(2)
+
+    def test_owner_changed_after_search_keeps_the_active_player_and_all_his_statistics(self):
+        from vega.panna import reconcile
+        self._computed()
+        self.x("""INSERT INTO core.match_actions(season_id, match_id, player_id, ordinal)
+                  VALUES (2026, %s, %s, 0)""", self.tie, self.gone)
+        other = self.player("Another", "pitchapi")
+        discover = reconcile._load_player_fks
+
+        def concurrent_change(conn):
+            self.x("UPDATE core.players SET merged_into=%s WHERE id=%s", other, self.stays)
+            return discover(conn)
+
+        with patch.object(reconcile, "_load_player_fks", side_effect=concurrent_change):
+            code, out = self.run_cli("--mode", "repair-duplicate-players", "--pair", f"{self.gone}:{self.stays}")
+        self.assertEqual(self.merged(), {self.stays: other})
+        self.assertEqual(self.one("SELECT minutes FROM agg.player_season_stats WHERE player_id=%s", self.gone), 90)
+        self.assertEqual(self.one("SELECT player_id FROM core.match_actions WHERE match_id=%s", self.tie), self.gone)
+        self.assertEqual((code, json.loads(out)["not_found"]), (1, [[self.gone, self.stays]]))
+        self.assertEqual(self.one("SELECT count(*) FROM ops.panna_sync_state WHERE release_tag='_player_agg_pending'"), 0)
+
+    def test_targeted_retry_cleans_the_previous_redirect_without_a_second_merge(self):
+        self._interrupt_cleanup("23514", 1)
+        self.assertEqual(self.night()[0], 1)
+        # A merge made by a version which had no pending checkpoint yet.
+        self.x("DELETE FROM ops.panna_sync_state WHERE release_tag='_player_agg_pending'")
+        args = ("--mode", "repair-duplicate-players", "--pair", f"{self.gone}:{self.stays}")
+        code, out = self.run_cli(*args, "--dry-run")
+        self.assertEqual((code, json.loads(out)["already_merged"]), (0, [[self.gone, self.stays]]))
+        self.assertEqual(json.loads(out)["not_found"], [])
+        self.assertEqual(self.one("SELECT last_value FROM ops.player_cleanup_attempts"), 1)
+        for _ in range(2):
+            code, out = self.run_cli(*args)
+            self.assertEqual((code, json.loads(out)["merged"]), (0, 0), out)
+            self._cleared(2)
+
     def test_pd10_after_the_import(self):
         with patch("vega.panna.player_doubles.AT_MOST", 0):
             code, result = self.night()

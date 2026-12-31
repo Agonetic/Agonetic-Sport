@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 import json
 
 from . import fixture_doubles
-from .reconcile import _find_opta_colisted_pairs, _find_shirt_conflict_pairs, _player_names_compatible, repair_duplicate_players
+from .reconcile import _find_opta_colisted_pairs, _find_shirt_conflict_pairs, _player_names_compatible, pending_player_cleanup, repair_duplicate_players
 
 PLAYED = 60  # days: a season with a match since then is read (PD-9)
 AT_MOST = 120  # players joined in one run (PD-8): 51 new ones in December 2026
@@ -81,10 +81,14 @@ def settle_player_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None):
             "pairs": [{"gone": gone, "stays": stays, "was": names[gone], "is": names[stays]} for gone, stays in pairs.items()]}
     if len(pairs) > (AT_MOST if at_most is None else at_most):
         return {"status": "too_many", **said}
-    if not pairs:
+    pending = pending_player_cleanup(conn)
+    if not pairs and not pending:
         return {"status": "ok", **said}
-    done = repair_duplicate_players(conn, calc_conn=calc_conn, dry_run=dry_run, only=pairs)
-    return {**said, "status": done.get("status", "ok"), "joined": done.get("merged", 0), "held": done.get("not_found", [])}
+    done = repair_duplicate_players(conn, calc_conn=calc_conn, dry_run=dry_run, only={**pending, **pairs})
+    if pending and not dry_run and pending_player_cleanup(conn):
+        raise RuntimeError("unfinished player statistics cleanup")
+    return {**said, "status": done.get("status", "ok"), "joined": done.get("merged", 0),
+            "held": [pair for pair in done.get("not_found", []) if pair[0] not in pending]}
 
 
 def after_import(conn, calc_conn, result):
@@ -95,11 +99,13 @@ def after_import(conn, calc_conn, result):
     try:
         if not fixture_doubles._can_delete_agg(calc_conn or conn, require_grade_write=True):
             result["player_doubles"] = {"status": "no_calculator_access"}
+            if pending_player_cleanup(conn):
+                result["errors"], result["status"] = result.get("errors", 0) + 1, "partial"
             return
         done = settle_player_doubles(conn, calc_conn)
         print(json.dumps({"event": "player_doubles", **done}, default=str), flush=True)
         result["player_doubles"] = {k: done[k] for k in ("status", "found", "joined")} | {k: len(done[k]) for k in ("held", "unsure")}
-        if done["status"] == "too_many":
+        if done["status"] != "ok":
             result["errors"], result["status"] = result.get("errors", 0) + 1, "partial"
     except Exception as error:
         print(json.dumps({"event": "player_doubles_error", "error_code": type(error).__name__.upper()[:60], "detail": str(error)[:300]}), flush=True)

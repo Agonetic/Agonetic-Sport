@@ -495,6 +495,24 @@ class StoreTest(unittest.TestCase):
                 self.assertEqual(self.db.execute("""SELECT status::text,home_score,away_score FROM core.matches
                                                     WHERE id=%s""", (mid,)).fetchone(), ("finished", 2, 1))
 
+    def test_a_withdrawn_whistle_can_resume_before_a_decider_but_not_erase_one(self):
+        self._opta_calendar()
+        body = self._away_first("m_007068", "2026-05-04", (1, 1))
+        mid, = self.store.save_matches(self.normalize("summary", body), self.edition)
+        def result():
+            return self.db.execute("""SELECT status::text,home_score,away_score,home_penalty_score,away_penalty_score
+                                      FROM core.matches WHERE id=%s""", (mid,)).fetchone()
+        for goals, status in (((1, 1), "in_play"), ((2, 1), "in_play"), ((0, 1), "finished")):
+            with self.subTest(goals=goals), self.db.transaction(force_rollback=True):
+                resumed = dict(body, status="in_play", score_home=goals[0], score_away=goals[1])
+                self.store.save_matches(self.normalize("summary", resumed), self.edition)
+                self.assertEqual(result(), (status, *(goals if status == "in_play" else (1, 1)), None, None))
+        self.store.save_matches(self.normalize("summary", dict(body, score_penalty_home=4, score_penalty_away=3)), self.edition)
+        for change in (dict(status="in_play"), dict(status="not_started", date="2026-05-08")):
+            with self.subTest(change=change):
+                self.store.save_matches(self.normalize("summary", dict(body, **change)), self.edition)
+                self.assertEqual(result(), ("finished", 1, 1, 4, 3))
+
     def test_an_award_from_the_pitch_owner_replaces_the_played_result_only_when_complete(self):
         self._opta_calendar()
         x = self.db.execute

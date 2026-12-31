@@ -115,6 +115,16 @@ class MissingRounds(unittest.TestCase):
         self.x("UPDATE ops.provider_games SET match_id=NULL,away_score=1 WHERE game_key='2'")
         self.rejected()
 
+    def test_domestic_league_without_a_kind_still_excludes_cups_and_unknown_countries(self):
+        self.x("INSERT INTO core.countries(code) VALUES ('SRB') ON CONFLICT DO NOTHING")
+        cid = self.x("SELECT competition_id FROM core.competition_seasons WHERE id=%s", (self.ed,)).fetchone()[0]
+        self.x("UPDATE core.competitions SET name='Super Liga',kind=NULL,country_code='SRB' WHERE id=%s", (cid,))
+        self.assertEqual(self.command("--dry-run")["matches"], 2)
+        self.x("UPDATE core.competitions SET name='National Cup' WHERE id=%s", (cid,))
+        self.rejected()
+        self.x("UPDATE core.competitions SET name='Super Liga',country_code=NULL WHERE id=%s", (cid,))
+        self.rejected()
+
     def test_names_and_a_single_anchor_cannot_decide_the_club(self):
         self.x("DELETE FROM ops.provider_games WHERE game_key IN ('5','7')")
         self.rejected()

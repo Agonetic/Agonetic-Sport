@@ -10,7 +10,7 @@ from . import archive_beneficiaries, archive_knockouts, archive_stage_proof
 
 
 BOOK = Path(__file__).resolve().parents[1] / "sources/data/reviewed_archive_stages.json"
-_PROOF = "b706549f0db2931c2a6759b59a27e7155d963ddf734b49c391d4e4b1d53a51c1"
+_PROOF = "3ec923239d01584215a797886e67f12ee1b543c19908f431df21ebe6c29b294f"
 
 
 class Periods(NamedTuple):

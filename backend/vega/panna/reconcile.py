@@ -16,6 +16,7 @@ from psycopg import sql
 
 from .. import match_reports
 from ..league_meetings import ReviewedMeetings
+from ..period_scores import combine
 from ..seasons import SPRINTS
 from ..sources import alias_seed, normalize, team_name_key
 from ..sources.curated import CLUB_ALIASES
@@ -1883,6 +1884,20 @@ def _aet_scores_compatible(
     """True when PitchAPI (120-min post-ET) and Opta (90-min regular-time) scores satisfy strict AET monotonicity (PN-67)."""
     if pa_hs is None or pa_as is None or opta_hs is None or opta_as is None:
         return False
+    # A score that has already gone to extra time or penalties is not evidence
+    # of the earlier result, even if the two lineups and the half time agree.
+    if any(v is not None for v in (opta_het, opta_aet, opta_hpen, opta_apen)):
+        return False
+    if any((a is None) != (b is None) for a, b in (
+        (opta_h90, opta_a90), (pa_h90, pa_a90), (opta_hht, opta_aht), (pa_hht, pa_aht)
+    )):
+        return False
+    if (pa_het is not None or pa_aet is not None) and (pa_het, pa_aet) != (pa_hs, pa_as):
+        return False
+    if (pa_hpen is not None or pa_apen is not None) and (pa_hpen is None or pa_apen is None or pa_hpen == pa_apen):
+        return False
+    if pa_hpen is not None and pa_hs - pa_as != opta_hs - opta_as:
+        return False
     if pa_hs < opta_hs or pa_as < opta_as or (pa_hs + pa_as) <= (opta_hs + opta_as):
         return False
     if (pa_hht is not None and opta_hht is not None and pa_hht != opta_hht) or (
@@ -1896,14 +1911,6 @@ def _aet_scores_compatible(
     if (pa_h90 is not None and pa_h90 != opta_hs) or (pa_a90 is not None and pa_a90 != opta_as):
         return False
     if (opta_h90 is not None and opta_h90 != opta_hs) or (opta_a90 is not None and opta_a90 != opta_as):
-        return False
-    if (pa_het is not None and opta_het is not None and pa_het != opta_het) or (
-        pa_aet is not None and opta_aet is not None and pa_aet != opta_aet
-    ):
-        return False
-    if (pa_hpen is not None and opta_hpen is not None and pa_hpen != opta_hpen) or (
-        pa_apen is not None and opta_apen is not None and pa_apen != opta_apen
-    ):
         return False
     return True
 
@@ -2970,7 +2977,10 @@ def reconcile_matches(
                     or cur_hpen is not None or cur_apen is not None
                 ):
                     preserve_aet_score = True
-                else:
+                elif cur[9] == "pitchapi":
+                    # A second provider may have supplied only a blank calendar.
+                    # A later correction to Opta's own total is not an earlier
+                    # phase just because both providers now have a match key.
                     rm_r = aet_replay_round_meta.get(cur_rid, (None, None)) if cur_rid is not None else (None, None)
                     cm_r = aet_replay_comp_meta.get(cur[10], (None, None))
                     if _is_aet_knockout_eligible(rm_r[0], rm_r[1], cm_r[0], cm_r[1]):
@@ -2987,13 +2997,35 @@ def reconcile_matches(
                         preserve_aet_score = (cur_h90, cur_a90) == (eff_hs, eff_as)
                         corrected = not preserve_aet_score
                     elif not preserve_aet_score and (eff_hs, eff_as) != cur[2:4]:
-                        corrected = True
+                        # The strict test for joining two independent records
+                        # can fail on a partial half or penalty tally. That is
+                        # not a new regulation score on an already linked match.
+                        known = (cur_h90, cur_a90)
+                        if (vega_mid in pitch_mids and any(v is not None for v in cur[17:21])
+                                and None not in cur[2:4] and eff_hs <= cur[2] and eff_as <= cur[3]
+                                and all(v is None or v == given for v, given in zip(known, (eff_hs, eff_as)))):
+                            eff_hs, eff_as = cur[2:4]
+                        else:
+                            corrected = True
             if corrected:
                 cur = (*cur[:15], None, None, None, None, None, None)
             final_hs = cur[2] if preserve_aet_score else (eff_hs if eff_hs is not None else cur[2])
             final_as = cur[3] if preserve_aet_score else (eff_as if eff_as is not None else cur[3])
             final_h90 = (cur[15] if cur[15] is not None else eff_hs) if preserve_aet_score else cur[15]
             final_a90 = (cur[16] if cur[16] is not None else eff_as) if preserve_aet_score else cur[16]
+            final_half = (eff_hs_ht if eff_hs_ht is not None else cur[4],
+                          eff_as_ht if eff_as_ht is not None else cur[5])
+            if vega_mid not in governed_ht_mids and eff_status == "finished":
+                limits = (final_h90 if final_h90 is not None else final_hs,
+                          final_a90 if final_a90 is not None else final_as)
+                if None in (eff_hs_ht, eff_as_ht) or any(
+                        limit is not None and half > limit for half, limit in zip(final_half, limits)):
+                    # The prior half can survive an omission, but not a corrected
+                    # regulation score now below it. Never mix the two reports.
+                    final_half = cur[4:6]
+                    if any(half is not None and limit is not None and half > limit
+                           for half, limit in zip(final_half, limits)):
+                        final_half = (None, None)
             final_round_id = (
                 _qualifying_round_id(cur[10])
                 if (cur[14] is None and vega_mid not in pitch_mids and _is_uefa_summer_qualifying(cur[10], cur[11], new_day))
@@ -3004,8 +3036,7 @@ def reconcile_matches(
                 new_day,
                 final_hs,
                 final_as,
-                eff_hs_ht if eff_hs_ht is not None else cur[4],
-                eff_as_ht if eff_as_ht is not None else cur[5],
+                *final_half,
                 vid if vid is not None else cur[6],
                 rid if rid is not None else cur[7],
                 att if att is not None else cur[8],
@@ -8447,6 +8478,13 @@ def _execute_match_merges(
                 ]
                 if rule != "knockout_aet_same_day":
                     score_leg_pairs.extend([(d_hs, c_hs), (d_as, c_as)])
+                    if not combine(
+                        (d_hs, d_as, d_hht, d_aht, d_h90, d_a90, d_het, d_aet, d_hpen, d_apen),
+                        (c_hs, c_as, c_hht, c_aht, c_h90, c_a90, c_het, c_aet, c_hpen, c_apen),
+                    ):
+                        if rule == "pitch_rescheduled_ghost" and c_ed is not None:
+                            aborted_2a_editions.add(c_ed)
+                        continue
                 if rule not in _PREPARED_GHOST_RULES | {"pitch_rescheduled_ghost", "pitch_same_day_result", "opta_vs_opta_superseded_ghost", "knockout_aet_same_day"}:
                     score_leg_pairs.append((d_rid, c_rid))
                 if any(a is not None and b is not None and a != b for a, b in score_leg_pairs):
@@ -11885,13 +11923,7 @@ def _repair_duplicate_entities_impl(
         )
 
     def _all_score_phases_ok(r1, r2) -> bool:
-        return (
-            _match_scores_ok(r1[6], r1[7], r2[6], r2[7])
-            and _match_scores_ok(r1[11], r1[12], r2[11], r2[12])
-            and _match_scores_ok(r1[14], r1[15], r2[14], r2[15])
-            and _match_scores_ok(r1[16], r1[17], r2[16], r2[17])
-            and _match_scores_ok(r1[18], r1[19], r2[18], r2[19])
-        )
+        return combine((*r1[6:8], *r1[11:13], *r1[14:20]), (*r2[6:8], *r2[11:13], *r2[14:20]))
 
     def _load_match_snapshot():
         p_mids = {

@@ -15,6 +15,7 @@ from psycopg import sql
 from . import joined_details, ml_observations
 from .league_meetings import ReviewedMeetings
 from .normalize import NormalizedFamily, number
+from .period_scores import SCORE_FIELDS, SCORE_PHASES, consistent
 from .seasons import LAST_ARCHIVE_SEASON, season_id, sporting_season
 
 FAMILY_TABLES = {
@@ -53,7 +54,6 @@ COMPETITION_COUNTRIES = {"l_1BFfna": "TUR"}
 # The cells of core.matches each score phase of core.match_score_selections governs (186; backend/panna/FAILURE_MODES.md
 # section 8): a selected pair is written by its arbitration only, whatever this writer's row holds.
 GOVERNED_CELLS = {"half_time": ("home_score_ht", "away_score_ht")}
-SCORE_PHASES = ("score", "score_ht", "score_90", "score_et", "penalty_score")
 # Cells of core.matches governed by Opta once Opta owns a match's summary (GH278 native, PN-06):
 # PitchAPI never overwrites Opta's non-NULL values (nor resets source) and may only fill NULL cells,
 # EXCEPT for validated forward fixture lifecycle transitions, unplayed reschedules, and post-ET
@@ -118,6 +118,70 @@ FOREIGN_KIND = {
     "referee_id": "referee",
     "venue_id": "venue",
 }
+
+
+def _periods_conflict(row, existing):
+    """Compare complete reports before filling any gaps in an owned result."""
+    proposed = []
+    for field, prior in zip(SCORE_FIELDS, existing, strict=True):
+        reported = row.get(field)
+        if reported is not None and prior is not None and reported != prior:
+            return True
+        proposed.append(prior if reported is None else reported)
+    return not consistent(proposed)
+
+
+def _keep_pitch_periods(row, existing):
+    """Pitch can correct a stated pair. A partial feed cannot withdraw other phases."""
+    for field, old in zip(SCORE_FIELDS, existing, strict=True):
+        if old is not None and row.get(field) is None:
+            row.pop(field, None)
+    new = tuple(row.get(field, prior) for field, prior in zip(SCORE_FIELDS, existing, strict=True))
+    changed = new[:2] != existing[:2]
+    lost_decider = changed and any(old is not None and field not in row
+                                    for field, old in zip(SCORE_FIELDS[4:], existing[4:], strict=True))
+    if lost_decider or not consistent(new):
+        for field in SCORE_FIELDS:
+            row.pop(field, None)
+
+
+def _pitch_restart(row, current, day):
+    """Pitch can withdraw its own early whistle, never a decided tie or an award."""
+    if current[6] != "finished" or day is None or current[5] is None or any(v is not None for v in current[12:]):
+        return False
+    if row.get("status") == "not_started":
+        return day > current[5] and all(row.get(field) is None for field in SCORE_FIELDS)
+    if row.get("status") != "in_play" or day != current[5]:
+        return False
+    return all(row.get(field) is not None and (value is None or row[field] >= value)
+               for field, value in zip(SCORE_FIELDS[:2], current[8:10], strict=True))
+
+
+def _terminal_periods(row, previous=()):
+    """Keep the first final result independent of a running shoot-out or an impossible split."""
+    awarded = row.get("status") == "awarded"
+    total = row.get("home_score"), row.get("away_score")
+    if awarded or None in total:
+        for field in SCORE_FIELDS[2:]:
+            row.pop(field, None)
+    else:
+        # A bad half or a tied running tally cannot discredit the other periods.
+        if row.get("home_penalty_score") == row.get("away_penalty_score"):
+            for field in SCORE_FIELDS[8:]:
+                row.pop(field, None)
+        without_half = tuple(row.get(k) if k not in SCORE_FIELDS[2:4] else None for k in SCORE_FIELDS)
+        if not consistent(without_half):
+            for field in SCORE_FIELDS[4:]:
+                row.pop(field, None)
+        if not consistent(tuple(row.get(k) for k in SCORE_FIELDS)):
+            for field in SCORE_FIELDS[2:4]:
+                row.pop(field, None)
+    if previous:
+        for field, value in zip(SCORE_FIELDS, previous, strict=True):
+            if value is not None and (field in SCORE_FIELDS[4:] or (awarded and field in SCORE_FIELDS[2:4])):
+                row.setdefault(field, None)
+        if awarded:
+            row.update(computed_shootout=None, decided_on_penalties=None)
 
 
 def dirty_scope_order(kind, player, team):
@@ -1802,7 +1866,9 @@ class Store:
                 )
                 # Never join a new score to its opponent from an older report.
                 # A missing optional phase does not invalidate a complete final.
-                if row.get("status") in ("finished", "awarded") and (
+                if row.get("status") == "awarded" and row.get("home_score") is None:
+                    continue
+                if row.get("status") in (None, "finished", "awarded") and (
                     (row.get("home_score") is None) != (row.get("away_score") is None)
                 ):
                     continue
@@ -1940,10 +2006,17 @@ class Store:
                             raise _RelockMatches(locked_mids | {matched_mid})
                         # Lock the candidate Opta match and atomically claim its PitchAPI slot so concurrent keys cannot collide.
                         locked = self.conn.execute(
-                            "SELECT id FROM core.matches WHERE id=%s FOR UPDATE",
+                            """SELECT status::text, home_score, away_score, home_score_ht, away_score_ht,
+                                      home_score_90, away_score_90, home_score_et, away_score_et,
+                                      home_penalty_score, away_penalty_score FROM core.matches WHERE id=%s FOR UPDATE""",
                             (matched_mid,),
                         ).fetchone()
                         locked_mids.add(matched_mid)
+                        if (not sheet and locked and locked[0] in ("finished", "awarded")
+                                and any(row.get(c) is not None for c in SCORE_FIELDS[4:])
+                                and (row.get("status") != "finished" or _periods_conflict(row, locked[1:]))):
+                            self._hold_fixture_sides(key, row, [matched_mid])
+                            continue
                         active = self.conn.execute(
                             """SELECT bool_or(is_current) FROM core.provider_ids
                                WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s""",
@@ -2039,7 +2112,10 @@ class Store:
                 current = None
                 if mid:
                     current = self.conn.execute(
-                        "SELECT competition_season_id,season_id,home_team_id,away_team_id,source::text,match_date,status::text,first_finished_at FROM core.matches WHERE id=%s FOR UPDATE",
+                        """SELECT competition_season_id,season_id,home_team_id,away_team_id,source::text,match_date,status::text,first_finished_at,
+                                  home_score,away_score,home_score_ht,away_score_ht,home_score_90,away_score_90,
+                                  home_score_et,away_score_et,home_penalty_score,away_penalty_score
+                           FROM core.matches WHERE id=%s FOR UPDATE""",
                         (mid,),
                     ).fetchone()
                     live_date, live_status = current[5], current[6]
@@ -2052,6 +2128,11 @@ class Store:
                         except ValueError:
                             incoming_day = None
                     incoming_status = row.get("status")
+                    if (incoming_status == "finished" and live_status not in COUNTED_STATUSES
+                            and row.get("home_score") is None):
+                        # Do not freeze a provisional total as the final result.
+                        ids_out[orig_idx] = mid
+                        continue
                     # The reviewed sheet owns the fixture and its scores until that decision is retired.
                     # A later calendar may supply other details, but a completed stale result is still stale.
                     if current[4] == "vega" and live_status in ("finished", "awarded") and (decided := self.conn.execute(
@@ -2094,10 +2175,12 @@ class Store:
                     # A phase whose pair another source's observation governs (core.match_score_selections, 186;
                     # backend/panna/FAILURE_MODES.md section 8): its two cells are not this writer's to write, nor to
                     # compare. Read under the match's lock, which the publication takes too.
+                    governed = set()
                     for (phase,) in self.conn.execute(
                         "SELECT score_phase FROM core.match_score_selections WHERE match_id=%s", (mid,)
                     ).fetchall():
                         for column in GOVERNED_CELLS.get(phase, ()):
+                            governed.add(column)
                             row.pop(column, None)
                     # The provider sends no shoot-out score: its blank erases none (backend/vega/panna/FAILURE_MODES.md, PN-192).
                     for column in ("home_penalty_score", "away_penalty_score"):
@@ -2112,6 +2195,40 @@ class Store:
                         if not owned or not self._align_opta_sides(mid, current, row, source, incoming_day):
                             self._hold_fixture_sides(key, row, [mid])
                             continue
+                    elif (live_status in COUNTED_STATUSES
+                          and (owned or governed or live_status == "awarded" or incoming_status != "finished"
+                               or row.get("home_score") is None or any(value is not None for value in current[10:]))
+                          and any(
+                            old is not None and row.get(field, old) != old
+                            for old, field in zip(current[2:4], ("home_team_id", "away_team_id")))):
+                        self._hold_fixture_sides(key, row, [mid])
+                        continue
+                    first_final = incoming_status in COUNTED_STATUSES and live_status not in COUNTED_STATUSES
+                    if first_final:
+                        _terminal_periods(row, current[8:])
+                    if live_status in ("finished", "awarded"):
+                        if owned and (live_status == "awarded" or incoming_status not in (None, "finished")):
+                            for field in SCORE_FIELDS:
+                                row.pop(field, None)
+                        elif not owned and current[4] == "pitchapi":
+                            if incoming_status == "awarded" and row.get("home_score") is not None:
+                                _terminal_periods(row, current[8:])
+                            elif (live_status == "awarded" or incoming_status in (
+                                    "in_play", "not_started", "postponed", "suspended", "awarded")):
+                                if governed or not _pitch_restart(row, current, incoming_day):
+                                    ids_out[orig_idx] = mid
+                                    continue
+                                if incoming_status == "not_started":
+                                    # A later kickoff withdraws the whole played result,
+                                    # even when the new schedule omits its score fields.
+                                    row.update(dict.fromkeys(SCORE_FIELDS[:4]))
+                            elif incoming_status in (None, "finished"):
+                                _keep_pitch_periods(row, current[8:])
+                            elif any(value is not None for value in current[12:]):
+                                ids_out[orig_idx] = mid
+                                continue
+                    for field in governed:
+                        row.pop(field, None)
                     if owned:
                         row.pop("source", None)
                         allow_lifecycle_forward = (live_status, incoming_status) in _LIFECYCLE_FORWARD
@@ -2125,23 +2242,20 @@ class Store:
                         if (
                             live_status == "finished"
                             and incoming_status in (None, "finished")
-                            and any(
-                                row.get(k) is not None
-                                for k in ("home_score_et", "away_score_et", "home_penalty_score", "away_penalty_score")
-                            )
+                            and any(row.get(k) is not None for k in SCORE_FIELDS[2:])
                         ):
-                            ex_scores = self.conn.execute(
-                                """SELECT home_score, away_score, home_score_ht, away_score_ht,
-                                          home_score_90, away_score_90, home_score_et, away_score_et,
-                                          home_penalty_score, away_penalty_score
-                                   FROM core.matches WHERE id=%s""",
-                                (mid,),
-                            ).fetchone()
-                            if ex_scores is not None:
+                            ex_scores = current[8:]
+                            partial = any((source.get(f"home_{p}") is None) != (source.get(f"away_{p}") is None)
+                                          for p in ("score_90", "score_et"))
+                            if partial:
+                                for field in SCORE_FIELDS:
+                                    row.pop(field, None)
+                            else:
                                 ex_hs, ex_as, ex_hht, ex_aht, ex_h90, ex_a90, ex_het, ex_aet, ex_hpen, ex_apen = ex_scores
                                 from .panna.reconcile import _aet_scores_compatible
 
-                                if _aet_scores_compatible(
+                                decider = row.get("home_score_et") is not None or row.get("home_penalty_score") is not None
+                                allow_aet_advance = decider and _aet_scores_compatible(
                                     row.get("home_score"), row.get("away_score"),
                                     ex_hs, ex_as,
                                     pa_hht=row.get("home_score_ht"), pa_aht=row.get("away_score_ht"),
@@ -2152,23 +2266,27 @@ class Store:
                                     opta_het=ex_het, opta_aet=ex_aet,
                                     pa_hpen=row.get("home_penalty_score"), pa_apen=row.get("away_penalty_score"),
                                     opta_hpen=ex_hpen, opta_apen=ex_apen,
-                                ):
-                                    allow_aet_advance = True
-                                    # P1-6: Handle explicit None in row["home_score_90"] / row["away_score_90"]!
-                                    if ex_h90 is None and ex_hs is not None and row.get("home_score_90") is None:
-                                        row["home_score_90"] = ex_hs
-                                    if ex_a90 is None and ex_as is not None and row.get("away_score_90") is None:
-                                        row["away_score_90"] = ex_as
-                                elif (
-                                    ex_hs is not None and ex_as is not None
-                                    and row.get("home_score") == ex_hs and row.get("away_score") == ex_as
-                                    and row.get("home_penalty_score") is not None and row.get("away_penalty_score") is not None
-                                ):
-                                    # P1-6: Equal AET score (e.g. 1-1 AET + 4-3 pens) still records 90-min Opta baseline!
-                                    if ex_h90 is None and row.get("home_score_90") is None:
-                                        row["home_score_90"] = ex_hs
-                                    if ex_a90 is None and row.get("away_score_90") is None:
-                                        row["away_score_90"] = ex_as
+                                )
+                                if not allow_aet_advance and _periods_conflict(row, ex_scores):
+                                    if crossed:
+                                        self._hold_fixture_sides(key, row, [mid])
+                                        continue
+                                    for phase in SCORE_PHASES:
+                                        row.pop(f"home_{phase}", None)
+                                        row.pop(f"away_{phase}", None)
+                                else:
+                                    # Only a plain Opta result observed before the first
+                                    # decider can be the baseline. Never splice two feeds.
+                                    first_kicks = (
+                                        None not in (ex_hs, ex_as)
+                                        and (row.get("home_score"), row.get("away_score")) == (ex_hs, ex_as)
+                                        and all(v is None for v in (ex_het, ex_aet, ex_hpen, ex_apen,
+                                                                     row.get("home_score_et"), row.get("away_score_et")))
+                                        and row.get("home_penalty_score") is not None and row.get("away_penalty_score") is not None
+                                    )
+                                    if ((allow_aet_advance or first_kicks) and ex_h90 is None and ex_a90 is None
+                                            and row.get("home_score_90") is None and row.get("away_score_90") is None):
+                                        row["home_score_90"], row["away_score_90"] = ex_hs, ex_as
                         opta_cols = [c for c in OPTA_MATCH_CELLS if c != "source" and c in row]
                         if opta_cols:
                             existing = self.conn.execute(
@@ -2190,6 +2308,12 @@ class Store:
                                     if c == "status" and allow_lifecycle_forward:
                                         continue
                                     if c in ("match_date", "kickoff_at") and allow_schedule_update:
+                                        continue
+                                    if c in SCORE_FIELDS[4:] and allow_live_scores:
+                                        # These cells were provisional until the first final report.
+                                        if first_final or row[c] is not None:
+                                            continue
+                                    if c in SCORE_FIELDS[2:4] and first_final and incoming_status == "awarded":
                                         continue
                                     if c in ("home_score", "away_score", "home_score_ht", "away_score_ht") and allow_live_scores and row.get(c) is not None:
                                         continue
@@ -2245,6 +2369,8 @@ class Store:
                             if tid:
                                 split_check_teams.add(int(tid))
                 else:
+                    if row.get("status") in COUNTED_STATUSES:
+                        _terminal_periods(row)
                     cols = list(row)
                     mid = self.conn.execute(
                         sql.SQL(

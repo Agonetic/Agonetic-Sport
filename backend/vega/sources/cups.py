@@ -15,6 +15,7 @@ import re
 from urllib.parse import urlencode
 
 from . import SourceError, cup_periods, international_goals, snapshot
+from ..period_scores import SCORE_FIELDS, consistent
 from ..seasons import sporting_season
 from ..store import Store
 
@@ -277,12 +278,33 @@ def known_phases(before, rows):
     out = []
     for key, m in rows:
         old = before.get(key)
-        omitted = [pair for pair in PHASE_PAIRS if old is not None and old["status"] == "finished" and m["status"] == "finished"
-                   and all(m[c] is None for c in pair) and any(old[c] is not None for c in pair)]
+        if m["status"] != "finished":
+            out.append((key, m))
+            continue
+        if not consistent(tuple(m.get(field) for field in SCORE_FIELDS)):
+            raise SourceError("PERIODS_CONFLICT", f"{key}: the stated periods disagree")
+        if old is None or old["status"] != "finished":
+            out.append((key, m))
+            continue
+        # With an extra-time total, ft is a separate, optional score. An omitted ft
+        # cannot wipe the published pair or be reconstructed from the later total.
+        if m["home_score_et"] is not None and _full_time(m) == (None, None) and None not in _full_time(old):
+            if old["home_score_et"] is not None and any(m[c] != old[c] for c in ("home_score_et", "away_score_et")):
+                raise SourceError("PERIODS_CONFLICT", f"{key}: the omitted full time has a different result")
+            home, away = _full_time(old)
+            m = dict(m, home_score_90=home, away_score_90=away)
+            if not consistent(tuple(m.get(field) for field in SCORE_FIELDS)):
+                raise SourceError("PERIODS_CONFLICT", f"{key}: the omitted full time conflicts with a stated period")
+        omitted = [pair for pair in PHASE_PAIRS if all(m[c] is None for c in pair) and any(old[c] is not None for c in pair)]
         if not omitted:
             out.append((key, m))
             continue
-        if _full_time(m) != _full_time(old):
+        first_regulation = (_full_time(old) == (None, None) and None not in _full_time(m)
+                            and m["home_score_et"] is not None
+                            and all(old[c] == m[c] for c in ("home_score_et", "away_score_et")))
+        changed_unknown = (_full_time(old) == (None, None)
+                           and any(old[c] != m[c] for c in ("home_score_et", "away_score_et")))
+        if changed_unknown or (_full_time(m) != _full_time(old) and not first_regulation):
             raise SourceError("PERIODS_CONFLICT", f"{key}: the full time changes while the known "
                                                   f"{', '.join(pair[0][5:] for pair in omitted)} is omitted")
         kept = dict(m)
@@ -291,6 +313,8 @@ def known_phases(before, rows):
         if ("home_score_et", "away_score_et") in omitted:
             # The match's score is then the one after extra time, and its 90 minutes the full time.
             kept.update({c: old[c] for c in ("home_score", "away_score", "home_score_90", "away_score_90")})
+        if not consistent(tuple(kept.get(field) for field in SCORE_FIELDS)):
+            raise SourceError("PERIODS_CONFLICT", f"{key}: the omitted periods conflict with the new result")
         out.append((key, kept))
     return out
 

@@ -117,6 +117,143 @@ class Base(unittest.TestCase):
         return done
 
 
+class KnockoutTimes(Base):
+    def test_incomplete_replays_cannot_cancel_a_known_decider(self):
+        from vega.panna.reconcile import reconcile_matches
+
+        ed, (home, away) = self.league("Returns Cup", 2, kind="cup")
+        comp = self.one("SELECT competition_id FROM core.competition_seasons WHERE id=%s", ed)
+        key = self.key("competition", "opta", comp)
+        h, a = self.key("team", "opta", home), self.key("team", "opta", away)
+        for i, (prior, received, missing, score) in enumerate([
+            ((0, 0), (0, None), None, (1, 1)),
+            ((0, 0), (None, 0), None, (1, 1)),
+            ((0, None), (0, 0), None, (1, 1)),
+            ((1, 0), (0, 0), None, (1, 1)),
+            ((0, 0), (2, 0), None, (1, 1)),
+            ((0, 0), (0, 0), "away_score_90", (1, 1)),
+            ((0, 0), (0, 0), "home_score_et", (1, 1)),
+            ((0, 0), (0, 0), "away_penalty_score", (1, 1)),
+            ((0, 0), (None, 0), None, (0, 0)),  # a genuine change to the known regulation result
+            ((1, 1), (None, 0), None, (0, 0)),
+            ((1, 1), (None, None), None, (0, 0)),
+        ]):
+            with self.subTest(prior=prior, received=received, missing=missing, score=score):
+                day = date(SEASON, 1, 10) + timedelta(days=31 * i)
+                mid = self.match(ed, home, away, day, score=(2, 2), ht=prior)
+                match = self.key("match", "opta", mid)
+                self.x("""UPDATE core.matches SET source='opta', home_score_90=1,away_score_90=1,
+                          home_score_et=2,away_score_et=2,home_penalty_score=4,away_penalty_score=3 WHERE id=%s""", mid)
+                if missing:
+                    self.x(f"UPDATE core.matches SET {missing}=NULL WHERE id=%s", mid)
+                query = """SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,away_score_et,
+                                  home_penalty_score,away_penalty_score FROM core.matches WHERE id=%s"""
+                expected = self.x(query, mid).fetchone() if score == (1, 1) else (*score, *(None,) * 6)
+                fx = dict(match_id=match, competition=key, season_id=SEASON, season_raw=f"{SEASON}/{SEASON+1}",
+                          match_date=day, match_status="Played", home_team_id=h, away_team_id=a,
+                          home_team="A", away_team="B", attendance=None, home_score=score[0], away_score=score[1],
+                          home_score_ht=received[0], away_score_ht=received[1])
+                for _ in range(2):
+                    with self.db.transaction():
+                        reconcile_matches(self.db, [fx], {key: comp}, {h: home, a: away}, {SEASON})
+                    self.assertEqual(self.x(query, mid).fetchone(), expected)
+                    if score == (0, 0) and prior == (1, 1):
+                        self.assertEqual(self.x("SELECT home_score_ht,away_score_ht FROM core.matches WHERE id=%s",
+                                                mid).fetchone(), (None, None))
+
+    def test_a_pitch_calendar_key_alone_is_not_an_independent_extra_time_result(self):
+        from vega.panna.reconcile import reconcile_matches
+
+        ed, (home, away) = self.league("Playoff Cup", 2, kind="cup")
+        competition = self.one("SELECT competition_id FROM core.competition_seasons WHERE id=%s", ed)
+        key = self.key("competition", "opta", competition)
+        h, a = self.key("team", "opta", home), self.key("team", "opta", away)
+        for n, (initial, correction, half, expected) in enumerate([
+            (None, (1, 1), (0, 0), (1, 1, None, None, None, None, 0, 0)),
+            ((2, 1), (1, 1), (0, 0), (2, 1, 1, 1, None, None, 0, 0)),
+            ((2, 2), (2, 2), (2, 0), (2, 2, 1, 1, 2, 2, None, None)),
+        ]):
+            day = date(SEASON, 3, 1) + timedelta(days=30 * n)
+            mid = self.match(ed, home, away, day, status="finished" if initial else "not_started", score=initial)
+            match = self.key("match", "opta", mid)
+            if initial == (2, 2):
+                self.x("UPDATE core.matches SET home_score_90=1,away_score_90=1,home_score_et=2,away_score_et=2 WHERE id=%s", mid)
+            fx = dict(match_id=match, competition=key, season_id=SEASON, season_raw=f"{SEASON}/{SEASON+1}",
+                      match_date=day, match_status="Played", home_team_id=h, away_team_id=a,
+                      home_team="A", away_team="B", attendance=None)
+            with self.subTest(initial=initial):
+                for score in ([(2, 1)] if initial is None else []) + [correction, correction]:
+                    body = dict(fx, home_score=score[0], away_score=score[1], home_score_ht=half[0], away_score_ht=half[1])
+                    with self.db.transaction():
+                        reconcile_matches(self.db, [body], {key: competition}, {h: home, a: away}, {SEASON})
+                    if score == correction:
+                        self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,
+                                                          away_score_et,home_score_ht,away_score_ht FROM core.matches WHERE id=%s""",
+                                                mid).fetchone(), expected)
+
+    def test_equal_finals_do_not_justify_mixing_halves_of_different_scores(self):
+        from vega.panna.reconcile import repair_duplicate_entities
+
+        ed, teams = self.league("Cup", 2, kind="cup")
+        for i, (left, right) in enumerate([
+            (dict(home_score_90=1), dict(away_score_90=0)),
+            (dict(home_penalty_score=4), dict(away_penalty_score=4)),
+            (dict(home_score_ht=2, away_score_ht=0),
+             dict(home_score_90=1, away_score_90=1, home_score_et=2, away_score_et=2)),
+            (dict(home_penalty_score=4, away_penalty_score=3),
+             dict(home_score_et=2, away_score_et=2, home_score_90=1, away_score_90=0)),
+            ({}, dict(home_score_90=1, away_score_90=1, home_score_et=2, away_score_et=2)),
+        ]):
+            day = date(SEASON, 3, 1) + timedelta(days=30 * i)
+            a = self.match(ed, *teams, day, score=(2, 2), by="opta")
+            b = self.match(ed, *teams, day, score=(2, 2))
+            for mid, fields in ((a, left), (b, right)):
+                for column, value in fields.items():
+                    self.x(f"UPDATE core.matches SET {column}=%s WHERE id=%s", value, mid)
+        expected = [(a, b)]
+        for dry in (True, False):
+            with psycopg.connect(DSN, autocommit=True) as calc:
+                report = repair_duplicate_entities(self.db, dry_run=dry, calc_conn=calc)
+            with self.subTest(dry=dry):
+                self.assertEqual([(p["dup_mid"], p["canon_mid"]) for p in report["sample_matches"]], expected)
+        self.assertEqual(self.x("SELECT old_match_id,match_id FROM core.match_redirects ORDER BY 1").fetchall(), expected)
+        self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,away_score_et
+                                  FROM core.matches WHERE id=%s""", b).fetchone(), (2, 2, 1, 1, 2, 2))
+
+    def test_only_a_regulation_result_can_be_the_baseline_for_another_feeds_extra_time(self):
+        from vega.panna.reconcile import repair_duplicate_entities
+
+        ed, teams = self.league("Final Cup", 2, kind="cup")
+        squads = [(team, self.one("INSERT INTO core.players(name) VALUES (%s) RETURNING id", f"Player {team} {num}"))
+                  for team in teams for num in range(6)]
+        good = []
+        for day, (old_extra, new_extra) in enumerate([
+            (None, (2, 2)), ((1, 1), None), ((1, None), None), (None, (3, 3)), (None, None),
+            (None, (3, 2)), (None, (4, 4)),
+        ], 1):
+            date_played = date(SEASON, 3, day)
+            a = self.match(ed, *teams, date_played, score=(1, 1), by="opta", ht=(0, 0))
+            b = self.match(ed, *teams, date_played, score=new_extra if day >= 6 else (2, 2), ht=(0, 0))
+            if old_extra is None and new_extra == (2, 2):
+                good.append((a, b))
+            if old_extra is None and new_extra is None:
+                self.x("UPDATE core.matches SET home_penalty_score=4,away_penalty_score=3 WHERE id=%s", a)
+            if new_extra == (3, 2):
+                self.x("UPDATE core.matches SET home_penalty_score=4,away_penalty_score=3 WHERE id=%s", b)
+            if new_extra == (4, 4):
+                self.x("UPDATE core.matches SET home_score_90=1 WHERE id=%s", a)
+            for mid, pair in [(a, old_extra), (b, new_extra)]:
+                if pair:
+                    self.x("UPDATE core.matches SET home_score_et=%s, away_score_et=%s WHERE id=%s", *pair, mid)
+                for team, player in squads:
+                    self.x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter)
+                              VALUES (%s, %s, %s, %s, true)""", SEASON, mid, team, player)
+        before = self.state()
+        proposed = repair_duplicate_entities(self.db, dry_run=True)
+        self.assertEqual(self.state(), before)
+        self.assertEqual([(p["dup_mid"], p["canon_mid"]) for p in proposed["sample_matches"]], good)
+
+
 class ReplacedTies(Base):
     """The correction to a domestic cup draw must never withdraw a recorded result."""
 

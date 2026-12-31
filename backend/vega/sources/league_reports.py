@@ -21,6 +21,11 @@ from ..store import Store
 def _edition(conn, review, lock):
     competition = review["competition"]
     require(review["code"] in CODES.get(competition, ()), "competition code")
+    return _calendar_edition(conn, review, lock)
+
+
+def _calendar_edition(conn, review, lock):
+    competition = review["competition"]
     matches = conn.execute("""
         SELECT s.id, s.season_id, coalesce(q.provider_key, 'l_v' || lpad(c.id::text,7,'0')),
                c.kind::text,c.name,c.country_code

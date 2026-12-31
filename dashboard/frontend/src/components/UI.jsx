@@ -179,7 +179,9 @@ function MediaSource({
       {src ? (
         <MediaImage
           direct={src === direct}
-          crossOrigin={sampleColours && src === direct ? "anonymous" : undefined}
+          crossOrigin={
+            sampleColours && src === direct ? "anonymous" : undefined
+          }
           priority={priority}
           dimension={
             size ||

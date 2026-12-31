@@ -173,11 +173,15 @@ const config = {
   experimental: {
     staleTimes: { dynamic: 240 },
     // Keep small entries from paying for the styles of the match and scouting panels.
-    cssChunking: { type: "graph", requestCost: 8000, weightDistribution: 1 },
-    // Limit copies of shared modules across lazy views. With the default merge cap, the match
-    // and scouting pages push the site past the JS budget. This cap saves 18 KB compressed
-    // for two extra files on matches. Lowering the minimum alone costs four extra files there.
-    turbopackChunking: { minChunkSize: 7_000, maxMergeChunkSize: 6_100 },
+    cssChunking: { type: "graph", requestCost: 24_000, weightDistribution: 1 },
+    // Balance entry requests and shared chunks against the site-wide gzip
+    // budget. Check both the home page and lazy match and scouting panels.
+    turbopackChunking: {
+      firstPageLoadPriority: 0.1,
+      requestCost: 12_000,
+      minChunkSize: 7_000,
+      maxMergeChunkSize: 5_500,
+    },
   },
   devIndicators: false,
   outputFileTracingRoot: path.resolve(directory, "../.."),

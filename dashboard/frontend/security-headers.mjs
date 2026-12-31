@@ -170,5 +170,9 @@ export function securityHeaders(env = process.env) {
           },
         ]),
     { key: "Reporting-Endpoints", value: `csp="${CSP_REPORT_PATH}"` },
+    // Vercel says it for a preview's own address, not on a domain of ours (beta.agonetic.com).
+    ...(env?.VERCEL_ENV === "preview"
+      ? [{ key: "X-Robots-Tag", value: "noindex" }]
+      : []),
   ];
 }

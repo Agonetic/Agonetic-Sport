@@ -54,6 +54,7 @@ Forwarding: `POST /api/account/session`, `POST /api/account/onboarding`, `POST /
 | P8 | The account API is down, slow or answers something else than JSON. | `502 ACCOUNT_UNREACHABLE` (`retry: true`) after 8 s at most (25 s for what asks Stripe, P8b), or on a non-JSON answer; no upstream text is shown. |
 | P9 | The status or body of the API is altered (a 409's `revision`, a 503's code). | Status and JSON body passed through as they are, `If-Match` forwarded when it is a revision or `If-None-Match` when it is `*`, `Content-Disposition` kept for the export. |
 | P10 | A huge body. | Over 4 MiB: `413 BODY_TOO_LARGE`, nothing forwarded (the API's own bound). |
+| P11 | A preview, or beta.agonetic.com, opens a real payment page, changes a plan or stops a subscription: it shares the real accounts and the real Stripe. | `checkout`, `portal` and `withdrawal` answer `503 PAYMENTS_UNAVAILABLE` on every preview, before the session is read; the other routes work. |
 
 ## 3. First sign-in merge (`tests/account-merge.test.mjs`)
 

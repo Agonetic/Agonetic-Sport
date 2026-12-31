@@ -1,8 +1,7 @@
 """Our probable eleven of each club before the provider's line-ups (« Composition probable »).
 
-Display only (FAILURE_MODES.md §61; hugo, 25 Nov 2026): the forecast, the line-up model (lineup.py), the rankings and
-core.lineups neither read nor receive anything of it. The match page shows it for a side the provider has sent no
-line-up for yet.
+The match page displays probable line-ups until a confirmed sheet arrives. Forecasts can use a
+complete probable eleven for the pre-kickoff adjustment. These predictions never populate core.lineups.
 
 The method, probable-v3 (§61.4), is the study v5.1's V51 (blesses-suspendus/onze-probable/v51/etude_onze_postes_v51.py:
 `predict_all`, its L75), judged there on its validation in the clubs of the five leagues (1 253 team-matches since 1 Aug
@@ -489,12 +488,14 @@ def _fitted(window, wts, main_role, removed, score, history, shares):
     if template is None:
         return None
     of = labels(template.formation, template.spots)
-    lab = [of.get(p) for _, p in slots]
+    # An unlabelled slot would admit any player, including a forward in goal.
+    # Let v2 place the selected eleven when we cannot enforce every line.
+    if any(p not in of for _, p in slots):
+        return None
+    lab = [of[p] for _, p in slots]
     line, counts, ok = _lines(apps, lines_of, main_role), fit_counts(window, wts), permitted(history, main_role, shares)
 
     def worth(p, lb, lam, prefer=None, k=None):
-        if lb is None:
-            return 0.0
         if (line.get(p, LINE.get(main_role(p), "?")) == "G") != (lb[0] == "G") or lb[0] not in ok(p):
             return OUT
         s = score.get(p, 0.0)
@@ -532,31 +533,30 @@ def predict(window, target, main_role, absent, gone, method=METHOD, history=None
     is named by whoever takes his slot; v2 elsewhere and wherever `_fitted` gives none."""
     wts = window_weights(method, window, target)
     removed = frozenset(absent) | frozenset(gone)
+    listed = sorted(((p, e) for p, e in absent.items() if p not in gone), key=lambda pe: _absent_order(*pe))
+    share = None if method == "probable-v1" else scores(window, wts)
     if method == "probable-v3" and target.five:
-        history, score = history or window, scores(window, wts)
-        got = _fitted(window, wts, main_role, removed, score, history, shares or role_shares(history, main_role))
+        history = history or window
+        got = _fitted(window, wts, main_role, removed, share, history, shares or role_shares(history, main_role))
         if got is not None:
             formation, slots, slot_of = got
             owner = [p for _, p in slots]
             placed = sorted((k, p) for p, k in slot_of.items())
-            starters = [(p, *slots[k][0], score[p], owner[k] if owner[k] in absent and owner[k] not in gone else None)
+            starters = [(p, *slots[k][0], share[p], owner[k] if owner[k] in absent and owner[k] not in gone else None)
                         for k, p in placed]
-            listed = [(p, e) for p, e in absent.items() if p not in gone]
-            return {"formation": formation, "starters": starters, "absent": sorted(listed, key=lambda pe: _absent_order(*pe))}
+            return {"formation": formation, "starters": starters, "absent": listed}
     if method == "probable-v1":
         xi, rep = guess(window, wts, main_role, removed)
         formation, spots = place(xi, rep, window, wts, main_role)
         count = Counter(p for e in window for p in e.starters)
         share = {p: count[p] / len(window) for p, _ in xi}
     else:
-        share = scores(window, wts)
         base = None if target.five else latest_eleven(window, main_role)
         xi, rep = guess(window, wts, main_role, removed, share, base)
         formation, spots = place(xi, rep, window, wts, main_role, latest=base is not None)
     named = {pick: r for r, _, pick in rep if pick is not None and r in absent and r not in gone}
     starters = [(p, pos, x, y, share[p], named.get(p)) for p, pos, x, y in spots]
-    listed = [(p, e) for p, e in absent.items() if p not in gone]
-    return {"formation": formation, "starters": starters, "absent": sorted(listed, key=lambda pe: _absent_order(*pe))}
+    return {"formation": formation, "starters": starters, "absent": listed}
 
 
 def _absent_order(player, e):
@@ -593,41 +593,59 @@ _LATEST_ELO = """(SELECT x.elo_after FROM agg.team_elo x WHERE x.team_id = {team
 TARGETS = f"""
 SELECT m.id, m.season_id, {_DAY}, m.home_team_id, m.away_team_id, cs.competition_id, {_KIND.format(cs="cs", c="c")},
   coalesce(eh.elo_before, {_LATEST_ELO.format(team="m.home_team_id", at="m.kickoff_at")}),
-  coalesce(ea.elo_before, {_LATEST_ELO.format(team="m.away_team_id", at="m.kickoff_at")})
+  coalesce(ea.elo_before, {_LATEST_ELO.format(team="m.away_team_id", at="m.kickoff_at")}), h.id, a.id
 FROM core.matches m
 JOIN core.teams th ON th.id = m.home_team_id AND th.is_national IS NOT TRUE
 JOIN core.teams ta ON ta.id = m.away_team_id AND ta.is_national IS NOT TRUE
+JOIN core.teams h ON h.id = coalesce(th.merged_into, th.id) AND h.is_national IS NOT TRUE
+JOIN core.teams a ON a.id = coalesce(ta.merged_into, ta.id) AND a.is_national IS NOT TRUE
 LEFT JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
 LEFT JOIN core.competitions c ON c.id = cs.competition_id
 LEFT JOIN agg.team_elo eh ON eh.match_id = m.id AND eh.team_id = m.home_team_id
 LEFT JOIN agg.team_elo ea ON ea.match_id = m.id AND ea.team_id = m.away_team_id
-WHERE m.status = 'not_started' AND m.kickoff_at > %(now)s AND m.kickoff_at <= %(until)s AND m.home_team_id <> m.away_team_id
+WHERE m.status = 'not_started' AND m.kickoff_at > %(now)s AND m.kickoff_at <= %(until)s AND h.id <> a.id
 ORDER BY m.kickoff_at, m.id"""
+
+# A merge may have moved either the fixture or its sheet first. One indexed lookup per retained club,
+# keeping the match's and sheet's original keys available for their respective indexes.
+_CLUB_KEYS = """CROSS JOIN LATERAL (
+  SELECT ARRAY(SELECT t.team_id UNION ALL
+               SELECT id FROM core.teams WHERE merged_into = t.team_id AND is_national IS NOT TRUE) AS ids
+  OFFSET 0) club"""
+
 # Each team's last WINDOW complete confirmed elevens, most recent first. Per team, its finished matches of the lookback
 # newest first (OFFSET 0 keeps the order and the count below it), the starters counted only until WINDOW are found; then,
 # for those elevens only, the competition and its type, and the opponent's Elo (his elo_before in it, else his latest).
+# Count each match once. Among complete sheets prefer the fixture's own key, else require a unique match.
 WINDOWS = f"""
 SELECT t.team_id, w.season_id, w.match_id, w.day, w.formation, cs.competition_id, w.opponent_id, {_KIND.format(cs="cs", c="c")},
-  coalesce(e.elo_before, {_LATEST_ELO.format(team="w.opponent_id", at="w.at")})
+  coalesce(e.elo_before, {_LATEST_ELO.format(team="w.opponent_id", at="w.at")}), w.source, w.sheet_team
 FROM unnest(%(teams)s::integer[]) AS t(team_id)
+{_CLUB_KEYS}
 CROSS JOIN LATERAL (
-  SELECT c.* FROM (
-    SELECT l.season_id, l.match_id, {_DAY} AS day, l.formation, m.competition_season_id AS edition,
-      m.away_team_id AS opponent_id, {_AT} AS at
+  SELECT c.*, xi.sheet_team, xi.formation FROM (
+    SELECT m.season_id, m.id AS match_id, {_DAY} AS day, m.home_team_id AS fixture_team, m.competition_season_id AS edition,
+      m.away_team_id AS opponent_id, {_AT} AS at, m.source
     FROM core.matches m
-    JOIN core.lineups l ON l.season_id = m.season_id AND l.match_id = m.id AND l.team_id = t.team_id AND l.confirmed IS TRUE
-    WHERE m.home_team_id = t.team_id AND m.season_id >= %(first)s AND m.status = 'finished'
+    WHERE m.home_team_id = ANY(club.ids) AND (m.away_team_id = ANY(club.ids)) IS NOT TRUE
+      AND m.season_id >= %(first)s AND m.status = 'finished'
       AND {_AT} < %(now)s AND {_AT} >= %(since)s
     UNION ALL
-    SELECT l.season_id, l.match_id, {_DAY} AS day, l.formation, m.competition_season_id AS edition,
-      m.home_team_id AS opponent_id, {_AT} AS at
+    SELECT m.season_id, m.id AS match_id, {_DAY} AS day, m.away_team_id AS fixture_team, m.competition_season_id AS edition,
+      m.home_team_id AS opponent_id, {_AT} AS at, m.source
     FROM core.matches m
-    JOIN core.lineups l ON l.season_id = m.season_id AND l.match_id = m.id AND l.team_id = t.team_id AND l.confirmed IS TRUE
-    WHERE m.away_team_id = t.team_id AND m.home_team_id IS DISTINCT FROM t.team_id AND m.season_id >= %(first)s AND m.status = 'finished'
+    WHERE m.away_team_id = ANY(club.ids) AND (m.home_team_id = ANY(club.ids)) IS NOT TRUE
+      AND m.season_id >= %(first)s AND m.status = 'finished'
       AND {_AT} < %(now)s AND {_AT} >= %(since)s
     ORDER BY at DESC, match_id DESC OFFSET 0) c
-  WHERE (SELECT count(*) FROM core.lineup_players p WHERE p.season_id = c.season_id AND p.match_id = c.match_id
-         AND p.team_id = t.team_id AND p.is_starter) = {STARTERS}
+  CROSS JOIN LATERAL (
+    SELECT l.team_id AS sheet_team, l.formation, count(*) OVER () AS choices
+    FROM core.lineups l
+    WHERE l.season_id = c.season_id AND l.match_id = c.match_id AND l.team_id = ANY(club.ids) AND l.confirmed IS TRUE
+      AND (SELECT count(*) FROM core.lineup_players p WHERE p.season_id = l.season_id AND p.match_id = l.match_id
+           AND p.team_id = l.team_id AND p.is_starter) = {STARTERS}) xi
+  WHERE xi.sheet_team = c.fixture_team OR xi.choices = 1
+  ORDER BY c.at DESC, c.match_id DESC
   LIMIT %(window)s) w
 LEFT JOIN core.competition_seasons cs ON cs.id = w.edition
 LEFT JOIN core.competitions c ON c.id = cs.competition_id
@@ -638,12 +656,13 @@ ORDER BY t.team_id, w.at DESC, w.match_id DESC"""
 # PitchAPI key is one of tm_history.LEAGUES, its day in [start, end). Each match's two teams are joined to the teams
 # asked by equality (an OR of the two would compare every match with every team).
 FIVE = f"""
-SELECT DISTINCT s.team_id,
+SELECT DISTINCT t.team_id,
   extract(year FROM {_DAY})::integer - CASE WHEN extract(month FROM {_DAY}) >= 8 THEN 0 ELSE 1 END
 FROM core.competition_seasons cs
 JOIN core.matches m ON m.competition_season_id = cs.id AND m.season_id = cs.season_id
 CROSS JOIN LATERAL (VALUES (m.home_team_id), (m.away_team_id)) AS s(team_id)
-JOIN unnest(%(teams)s::integer[]) AS t(team_id) ON t.team_id = s.team_id
+JOIN core.teams club ON club.id = s.team_id AND club.is_national IS NOT TRUE
+JOIN unnest(%(teams)s::integer[]) AS t(team_id) ON t.team_id = coalesce(club.merged_into, club.id)
 WHERE cs.archive_key IS NULL AND cs.cup_key IS NULL AND {_DAY} >= %(start)s AND {_DAY} < %(end)s
   AND EXISTS (SELECT 1 FROM core.provider_ids k WHERE k.entity_type = 'competition' AND k.provider = 'pitchapi'
               AND k.entity_id = cs.competition_id AND k.provider_key = ANY(%(leagues)s))"""
@@ -716,10 +735,12 @@ WHERE player_id = ANY(%s) ORDER BY player_id, season_id DESC"""
 LAST_APPEARANCES = f"""
 SELECT t.team_id, lp.player_id, max({_DAY})
 FROM unnest(%(teams)s::integer[], %(team_since)s::date[]) AS t(team_id, since)
-JOIN core.matches m ON (m.home_team_id = t.team_id OR m.away_team_id = t.team_id) AND m.season_id >= %(first)s
-JOIN core.lineup_players lp ON lp.season_id = m.season_id AND lp.match_id = m.id AND lp.team_id = t.team_id
+{_CLUB_KEYS}
+JOIN core.matches m ON (m.home_team_id = ANY(club.ids) OR m.away_team_id = ANY(club.ids)) AND m.season_id >= %(first)s
+JOIN core.lineup_players lp ON lp.season_id = m.season_id AND lp.match_id = m.id AND lp.team_id = ANY(club.ids)
 LEFT JOIN core.player_match_stats s ON s.season_id = lp.season_id AND s.match_id = lp.match_id AND s.player_id = lp.player_id
 WHERE m.status = 'finished' AND {_AT} < %(now)s AND {_DAY} >= t.since AND (lp.is_starter OR s.minutes_played > 0)
+  AND (m.home_team_id = ANY(club.ids) AND m.away_team_id = ANY(club.ids)) IS NOT TRUE
 GROUP BY 1, 2"""
 INJURIES = f"""
 SELECT i.player_id, i.kind::text, i.label, i.start_date, i.end_date FROM core.player_injuries i
@@ -742,11 +763,13 @@ LATEST_CLUBS = f"""
 WITH recent AS MATERIALIZED (
   SELECT m.id, m.season_id, {_AT} AS at, {_DAY} AS day FROM core.matches m
   WHERE m.season_id >= %(first)s AND {_DAY} >= %(oldest)s AND {_AT} < %(now)s)
-SELECT DISTINCT ON (lp.player_id) lp.player_id, lp.team_id
+SELECT DISTINCT ON (lp.player_id) lp.player_id, coalesce(t.merged_into, t.id) AS team_id
 FROM recent r
 JOIN core.lineup_players lp ON lp.season_id = r.season_id AND lp.match_id = r.id
 JOIN unnest(%(players)s::integer[], %(player_since)s::date[]) AS w(player_id, since) ON w.player_id = lp.player_id AND r.day >= w.since
 JOIN core.teams t ON t.id = lp.team_id AND t.is_national IS NOT TRUE
+LEFT JOIN core.teams kept ON kept.id = t.merged_into
+WHERE kept.is_national IS NOT TRUE
 ORDER BY lp.player_id, r.at DESC, r.id DESC"""
 # A club's current Transfermarkt squad, as api.team_absence_players reads it: the latest season held, its members not
 # marked absent, the club's link current and not in quarantine; with the day it was read.
@@ -767,31 +790,38 @@ WHERE i.entity_type = 'player' AND i.provider = 'transfermarkt' AND i.is_current
                   AND k.provider_key = i.provider_key AND k.quarantined_at IS NOT NULL)"""
 
 
-def _opta_fallback_spot(pos, x, y, opta_pos, opta_side, opta_sub, formation=None):
-    """Synthesize (position_id, pitch_x, pitch_y) for Opta-only starters whose PitchAPI coordinates are NULL.
-    Canonical position IDs align with panna/catalog.py (32=LB, 35=CB, 38=RB, 51=LWB, 59=RWB).
-    Explicit `opta_side` always takes precedence over coarse Opta position_id defaults."""
+def _opta_fallback_spot(pos, x, y, opta_pos, opta_side, opta_sub, formation=None, *, source=None):
+    """Fill missing axes. PitchAPI and Opta number defenders from opposite touchlines.
+    A player's explicit Opta details take precedence on mixed sheets."""
+    if x == 0 and y == 0:
+        x = y = None
     s_low = (opta_side or "").strip().lower()
     if pos is None:
         pos = opta_position_id(opta_pos, opta_side, opta_sub, formation)
     if (x is None or y is None) and pos is not None:
-        if pos == 11:
+        if pos in (0, 11):
             sx, sy = 0.10, 0.50
-        elif pos in (51, 59) or 30 <= pos <= 39:
+        elif pos in (1, 51, 59) or 30 <= pos <= 39:
             sx = 0.30
-            if "right" in s_low:
+            if s_low in ("left/centre", "centre/left"):
+                sy = 0.38
+            elif s_low in ("right/centre", "centre/right"):
+                sy = 0.63
+            elif "right" in s_low:
                 sy = 0.88
             elif "left" in s_low:
                 sy = 0.12
             elif "centre" in s_low or "center" in s_low:
                 sy = 0.50
+            elif source == "pitchapi" and not (opta_pos or opta_sub) and pos in (32, 34, 36, 38):
+                sy = {32: 0.88, 34: 0.63, 36: 0.38, 38: 0.13}[pos]
             elif pos in (38, 59):
                 sy = 0.88
             elif pos in (32, 51):
                 sy = 0.12
             else:
                 sy = 0.50
-        elif 60 <= pos <= 79:
+        elif pos == 2 or 60 <= pos <= 79:
             sx = 0.55
             sy = 0.80 if "right" in s_low else 0.20 if "left" in s_low else 0.50
         elif 80 <= pos <= 99:
@@ -814,8 +844,8 @@ def _window_rows(conn, teams, now, n=WINDOW):
 
 def _keys_by_season(rows):
     keys = defaultdict(set)
-    for team, season, match, *_ in rows:
-        keys[season].add((match, team))
+    for _team, season, match, *_, sheet_team in rows:
+        keys[season].add((match, sheet_team))
     return keys
 
 
@@ -833,17 +863,17 @@ def _windows(conn, teams, now, n=WINDOW, *, rows=None):
         for row in conn.execute(SHEETS_BY_SEASON, (match_ids, team_ids, season, season)).fetchall():
             sheets[(row[0], row[1])].append(row[2:])
     found = defaultdict(list)
-    for team, season, match, day, formation, competition, opponent, ctype, opp_elo in rows:
-        sheet = sheets[(match, team)]
+    for team, season, match, day, formation, competition, opponent, ctype, opp_elo, source, sheet_team in rows:
+        sheet = sheets[(match, sheet_team)]
         starters = tuple(p for p, starter, *_ in sheet if starter)
         resolved = {}
         for p, starter, pos, x, y, shirt, played, opta_pos, opta_side, opta_sub in sheet:
             if starter:
-                resolved[p] = _opta_fallback_spot(pos, x, y, opta_pos, opta_side, opta_sub, formation)
+                resolved[p] = _opta_fallback_spot(pos, x, y, opta_pos, opta_side, opta_sub, formation, source=source)
         top = max((sp[0] or 0 for sp in resolved.values()), default=0)
-        roles = {p: role_of(formation, sp[0], top) for p, sp in resolved.items()}
+        roles = {p: "goalkeeper" if sp[0] == 0 else role_of(formation, sp[0], top) for p, sp in resolved.items()}
         for p, starter, pos, x, y, shirt, played, opta_pos, opta_side, opta_sub in sheet:
-            if not starter and (opta_pos or "").strip().lower() == "goalkeeper":
+            if not starter and (pos in (0, 11) or (opta_pos or "").strip().lower() == "goalkeeper"):
                 roles.setdefault(p, "goalkeeper")
         came = frozenset(p for p, starter, _pos, _x, _y, _shirt, played, *_ in sheet if starter or played)
         roles.update({p: None for p in came if p not in roles})
@@ -873,11 +903,12 @@ Facts = namedtuple("Facts", "five roles last_app injuries suspensions latest_clu
 
 
 def _targets(conn, now):
-    targets = []
-    for match, season, day, home, away, competition, ctype, home_elo, away_elo in conn.execute(
+    """Map each prediction for a retained club to the team key still on the fixture."""
+    targets = {}
+    for match, season, day, home, away, competition, ctype, home_elo, away_elo, home_club, away_club in conn.execute(
             TARGETS, {"now": now, "until": now + HORIZON, "cups": list(LEAGUE_PHASE_CUPS)}).fetchall():
-        targets.append(Target(match, season, day, home, away, "home", competition, ctype, away_elo))
-        targets.append(Target(match, season, day, away, home, "away", competition, ctype, home_elo))
+        targets[Target(match, season, day, home_club, away, "home", competition, ctype, away_elo)] = home
+        targets[Target(match, season, day, away_club, home, "away", competition, ctype, home_elo)] = away
     return targets
 
 
@@ -947,7 +978,7 @@ def _sides(targets, histories, facts, today, method):
     main_role = facts.roles.get
     shares = role_shares([e for h in histories.values() for e in h], main_role) if method == "probable-v3" else None
     out = []
-    for t in targets:
+    for t, fixture_team in targets.items():
         t = t._replace(five=(t.team_id, year_of(t.day)) in facts.five)
         window = windows[t.team_id]
         came = {p for e in window for p in e.came}
@@ -972,7 +1003,8 @@ def _sides(targets, histories, facts, today, method):
                 episode = bench_absence(facts.injuries.get(p, ()), max(e.day for e in window if p in e.sheet), t.day)
             if episode is not None:
                 absent[p] = episode
-        out.append((t, window, predict(window, t, main_role, absent, gone, method, histories[t.team_id], shares)))
+        result = predict(window, t, main_role, absent, gone, method, histories[t.team_id], shares)
+        out.append((t._replace(team_id=fixture_team), window, result))
     return out
 
 
@@ -982,7 +1014,7 @@ def compute(conn, now, method=METHOD):
     if not targets:
         return []
     histories = _windows(conn, {t.team_id for t in targets}, now, LONG if method == "probable-v3" else WINDOW)
-    targets = [t for t in targets if t.team_id in histories]
+    targets = {t: team for t, team in targets.items() if t.team_id in histories}
     if not targets:
         return []
     return _sides(targets, histories, _facts(conn, now, targets, _scope(histories)), now.date(), method)
@@ -1021,18 +1053,18 @@ def refresh(conn, now, method=METHOD):
         histories = _windows(conn, teams, now, rows=rows)
         scope = _scope(histories)
     held_teams = set(scope.teams)
-    targets = [t for t in targets if t.team_id in held_teams]
+    targets = {t: team for t, team in targets.items() if t.team_id in held_teams}
     facts = _facts(conn, now, targets, scope) if targets else None
-    fingerprint = _digest(sheets, now.date(), [tuple(t) for t in targets], facts and _facts_digest(facts, scope, now.date()))
+    fingerprint = _digest(sheets, now.date(), targets, facts and _facts_digest(facts, scope, now.date()))
     if cached is not None and cached["fingerprint"] == fingerprint:
         held_sides, held_players = _output_integrity(conn)
         if held_sides == cached["written_with_method"] and held_players == cached["player_sig"]:
             if held_sides:
-                conn.execute("UPDATE agg.match_probable_lineups SET computed_at = %s", (now,))
+                conn.execute("UPDATE agg.match_probable_lineups SET computed_at = %s WHERE computed_at IS DISTINCT FROM %s", (now, now))
             return {"matches": cached["matches"], "sides": cached["sides"], "deleted": 0, "skipped": True}
     if targets and histories is None:
         histories = _windows(conn, teams, now, rows=rows)
-        targets = [t for t in targets if t.team_id in histories]
+        targets = {t: team for t, team in targets.items() if t.team_id in histories}
     sides = _sides(targets, histories, facts, now.date(), method) if targets else []
     side_rows, player_rows = [], []
     for t, window, result in sides:

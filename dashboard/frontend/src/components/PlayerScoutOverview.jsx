@@ -11,7 +11,9 @@ import {
   advancedMetric,
   median,
   cohortTraits,
-  rankMetric,
+  displayMetricPercentile,
+  metricPercentile,
+  peerRoleScore,
   roleAssessments,
   SCOUT_METRICS,
   comparablePlayers,
@@ -131,12 +133,9 @@ export function scoutFamilies(group) {
 
 const SHORT = {
   xg: "xG",
-  shotsOnTarget: "Tirs cadrés",
-  touchesBox: "Ballons dans la surface",
   bigChancesCreated: "Grosses occasions",
   passesFinalThird: "Passes dernier tiers",
   duelRate: "Duels gagnés %",
-  goalsPrevented: "Buts évités",
 };
 const label = (key) => SHORT[key] || SCOUT_METRICS[key]?.label || key;
 const localizedLabel = (key, t, td) =>
@@ -213,7 +212,7 @@ function Pending({ ready, children }) {
 }
 
 /** The season's six figures, for every competition or the one picked in the bar. */
-function SeasonKpis({ subject, season, mode }) {
+const SeasonKpis = React.memo(function SeasonKpis({ subject, season, mode }) {
   const { t, td, locale } = useI18n();
   const everyFigure = useAccess("playerStats") === "open";
   const rate = contributionRate(subject);
@@ -317,46 +316,50 @@ function SeasonKpis({ subject, season, mode }) {
       </div>
     </section>
   );
-}
+});
+
+// A radar or an average needs the direction of the rank, not a full
+// distribution summary for each player on each axis.
+const percentileOf = (player, key, cohorts, values) =>
+  displayMetricPercentile(key, metricPercentile(player, key, cohorts, values));
+
+const averageScore = (values) =>
+  values.length
+    ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length)
+    : null;
 
 /** A family's score out of 100: the mean centile of its ranked indicators. */
-function familyScores(target, cohorts, group) {
-  return scoutFamilies(group).map((section) => {
-    const centiles = section.keys
-      .map((key) => {
-        const definition = SCOUT_METRICS[key];
-        if (!definition?.rankable) return null;
-        const ranked = rankMetric(target, key, cohorts);
-        if (ranked.percentile == null) return null;
-        return definition.lowerIsBetter
-          ? 100 - ranked.percentile
-          : ranked.percentile;
-      })
-      .filter((value) => value != null);
-    return {
-      ...section,
-      label: section.title,
-      value: centiles.length
-        ? Math.round(
-            centiles.reduce((sum, value) => sum + value, 0) / centiles.length,
-          )
-        : null,
-    };
-  });
+function familyScore(target, cohorts, section) {
+  const distributions = cohorts.groups.get(target.role?.group)?.distributions;
+  let sum = 0,
+    count = 0;
+  for (const key of section.keys) {
+    if (!distributions?.[key]) continue;
+    const value = percentileOf(target, key, cohorts, distributions[key]);
+    if (value != null) {
+      sum += value;
+      count++;
+    }
+  }
+  return count ? Math.round(sum / count) : null;
 }
 
-/** `own`'s items with their rank among the same items of `others` (higher is better). */
-function withRanks(own, others) {
+/** Count eligible peers and strictly higher scores only for ranked items.
+ * The selected player counts once, even when absent from the sample. */
+function withRanks(own, profile, cohorts, score) {
+  const peers = cohorts.groups.get(profile.role?.group)?.profiles || [];
   return own.map((item) => {
     if (item.value == null) return item;
-    const values = others
-      .map((list) => list.find((other) => other.id === item.id)?.value)
-      .filter((value) => value != null);
-    return {
-      ...item,
-      rank: 1 + values.filter((value) => value > item.value).length,
-      of: values.length + 1,
-    };
+    let rank = 1,
+      of = 1;
+    for (const peer of peers) {
+      if (peer.id === profile.id) continue;
+      const value = score(peer, cohorts, item);
+      if (value == null) continue;
+      of++;
+      if (value > item.value) rank++;
+    }
+    return { ...item, rank, of };
   });
 }
 
@@ -624,7 +627,7 @@ function RecentForm({ profile, matches, onTab }) {
 }
 
 // The same selected appearance is highlighted in both the timeline and the log.
-function ProductionTimeline({
+const ProductionTimeline = React.memo(function ProductionTimeline({
   subject,
   matches,
   mode,
@@ -853,7 +856,7 @@ function ProductionTimeline({
       )}
     </section>
   );
-}
+});
 function gameHref(f, row) {
   const upcoming = !row.matchId;
   return f.href("/matchs/", {
@@ -1046,33 +1049,39 @@ export default function PlayerScoutOverview({
   }, [profile, cohorts, group]);
   // Until the peers are read, what the page brought of them (server/player-first.js).
   const shown = ready ? null : first;
-  const peers = shown?.peers ?? cohorts.groups.get(group)?.profiles.length ?? 0;
-  const pizza = (shown?.ranks || percentileRanks(profile, cohorts)).map(
-    (rank) => ({
-      ...rank,
-      label: localizedLabel(rank.key, t, td),
-      decimals: SCOUT_METRICS[rank.key].unit ? 1 : 2,
-      unit: SCOUT_METRICS[rank.key].unit || "",
-    }),
-  );
+  // The tabs below the charts change independently of the player's sample.
+  const { peers, pizza } = useMemo(() => {
+    const peers =
+      shown?.peers ?? cohorts.groups.get(group)?.profiles.length ?? 0;
+    const items = (shown?.ranks || percentileRanks(profile, cohorts)).map(
+      (rank) => ({
+        ...rank,
+        label: localizedLabel(rank.key, t, td),
+        decimals: SCOUT_METRICS[rank.key].unit ? 1 : 2,
+        unit: SCOUT_METRICS[rank.key].unit || "",
+      }),
+    );
+    return {
+      peers,
+      pizza: (
+        <PercentilePizza items={items} cohort={peers} size={440} grow={1} />
+      ),
+    };
+  }, [shown, cohorts, group, profile, t, td]);
   // Each role index with the player's rank among the peers of his position.
   const roles = useMemo(() => {
     const own = roleAssessments(profile, cohorts);
-    const others = (cohorts.groups.get(group)?.profiles || [])
-      .filter((peer) => peer.id !== profile.id)
-      .map((peer) => roleAssessments(peer, cohorts));
-    return withRanks(own, others).sort(
-      (a, b) => (b.value ?? -1) - (a.value ?? -1),
-    );
+    return withRanks(own, profile, cohorts, peerRoleScore);
   }, [profile, cohorts, group]);
   const best = roles.find((role) => role.value != null);
   // Each skill score with the player's rank among the peers of his position.
   const families = useMemo(() => {
-    const own = familyScores(profile, cohorts, group);
-    const others = (cohorts.groups.get(group)?.profiles || [])
-      .filter((peer) => peer.id !== profile.id)
-      .map((peer) => familyScores(peer, cohorts, group));
-    return withRanks(own, others);
+    const own = scoutFamilies(group).map((section) => ({
+      ...section,
+      label: section.title,
+      value: familyScore(profile, cohorts, section),
+    }));
+    return withRanks(own, profile, cohorts, familyScore);
   }, [profile, cohorts, group]);
   const localizedRoles = roles.map((item) => ({
     ...item,
@@ -1084,7 +1093,10 @@ export default function PlayerScoutOverview({
     termLabel: item.label,
     displayLabel: localizePlayerFamily(item.id, td, item.label),
   }));
-  const traits = cohortTraits(profile, cohorts);
+  const traits = useMemo(
+    () => cohortTraits(profile, cohorts),
+    [profile, cohorts],
+  );
   const tags = playerStyleTags(metrics, 6, td);
   const enoughMinutes = profile.minutes >= cohorts.minMinutes;
   const [detail, setDetail] = useState("performance");
@@ -1101,11 +1113,15 @@ export default function PlayerScoutOverview({
           ),
     [profile, competition],
   );
-  const active = subject.rows.some((r) => r.matchId === chosen)
-    ? chosen
-    : [...subject.rows].sort((a, b) =>
-        String(b.date).localeCompare(String(a.date)),
-      )[0]?.matchId;
+  const active = useMemo(
+    () =>
+      subject.rows.some((r) => r.matchId === chosen)
+        ? chosen
+        : [...subject.rows].sort((a, b) =>
+            String(b.date).localeCompare(String(a.date)),
+          )[0]?.matchId,
+    [subject, chosen],
+  );
   return (
     <div className={s.overview + " ps-overview"}>
       <SeasonKpis subject={subject} season={season} mode={mode} />
@@ -1151,12 +1167,7 @@ export default function PlayerScoutOverview({
           <Pending ready={ready || shown || !enoughMinutes}>
             {enoughMinutes ? (
               <>
-                <PercentilePizza
-                  items={pizza}
-                  cohort={peers}
-                  size={440}
-                  grow={1}
-                />
+                {pizza}
                 <ToneLegend />
                 <div className="ps-cohort">
                   {td("player.overview.statProfileSub", {
@@ -1739,15 +1750,12 @@ export function PlayerScoutStats({ profile, cohorts, mode, ready }) {
         const all = section.keys.filter((key) => SCOUT_METRICS[key]),
           rows = openKeys(all, everyFigure),
           kept = all.filter((key) => !rows.includes(key));
-        const ranked = rows
-          .map((key) => advancedMetric(profile, key, cohorts))
-          .filter(Boolean);
-        const average = ranked.length
-          ? Math.round(
-              ranked.reduce((sum, item) => sum + item.percentile, 0) /
-                ranked.length,
-            )
-          : null;
+        const metrics = rows.map((key) =>
+          advancedMetric(profile, key, cohorts),
+        );
+        const average = averageScore(
+          metrics.filter(Boolean).map((metric) => metric.percentile),
+        );
         return (
           <section className={s.block} key={section.id}>
             <div className={s.sectionHead}>
@@ -1811,9 +1819,9 @@ export function PlayerScoutStats({ profile, cohorts, mode, ready }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.map((key) => {
+                    {rows.map((key, index) => {
                       const definition = SCOUT_METRICS[key];
-                      const metric = advancedMetric(profile, key, cohorts);
+                      const metric = metrics[index];
                       const baseline = metric ? sameUnit(key, metric) : null;
                       const value = seasonMetric(profile, key, mode).value;
                       const displayLabel = localizedLabel(key, t, td);
@@ -1951,17 +1959,12 @@ export function PlayerScoutCompare({ profile, cohorts, ready, sample }) {
     view === "radar"
       ? PIZZA_KEYS[group] || PIZZA_KEYS.O
       : scoutFamilies(group).flatMap((family) => family.keys);
-  const keys = axes.filter(
-    (key) => advancedMetric(profile, key, cohorts) != null,
-  );
-  const percentiles = (player) =>
-    Object.fromEntries(
-      keys.map((key) => [
-        key,
-        advancedMetric(player, key, cohorts)?.percentile ?? null,
-      ]),
-    );
-  const base = percentiles(profile);
+  const base = {};
+  for (const key of axes) {
+    const value = percentileOf(profile, key, cohorts);
+    if (value != null) base[key] = value;
+  }
+  const keys = Object.keys(base);
   // His previous season, read once asked for: same group, competitions and minutes floor.
   const previous = usePreviousSeason({
     profile,
@@ -1969,8 +1972,7 @@ export function PlayerScoutCompare({ profile, cohorts, ready, sample }) {
     keys,
     minMinutes: cohorts.minMinutes,
     enabled: autoId === "previous",
-    percentileOf: (player, key, pool) =>
-      advancedMetric(player, key, pool)?.percentile ?? null,
+    percentileOf,
   });
   const before = previous.result;
   const peersLabel = localizePeerGroup(profile.role, td);
@@ -2062,7 +2064,9 @@ export function PlayerScoutCompare({ profile, cohorts, ready, sample }) {
         teams: player.teams.join(" · "),
         minutes: formatLocalizedNumber(player.minutes, 0, locale),
       }),
-      values: percentiles(player),
+      values: Object.fromEntries(
+        keys.map((key) => [key, percentileOf(player, key, cohorts)]),
+      ),
       source: player,
       onRemove: () => setChosen(ids.filter((value) => value !== player.id)),
     })),
@@ -2310,12 +2314,9 @@ function SideBySide({ profile, cohorts, columns }) {
   const shared = families
     .flatMap((f) => f.keys)
     .filter((key) => columns.every((c) => c.values[key] != null));
-  const averages = columns.map((column) => {
-    const known = shared.map((k) => column.values[k]);
-    return known.length
-      ? Math.round(known.reduce((sum, v) => sum + v, 0) / known.length)
-      : null;
-  });
+  const averages = columns.map((column) =>
+    averageScore(shared.map((key) => column.values[key])),
+  );
   const best = bestOf(averages);
   return (
     <section className={`${s.block} ${s.tableCard}`}>

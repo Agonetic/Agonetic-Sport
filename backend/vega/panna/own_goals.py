@@ -18,6 +18,26 @@ class Evidence(NamedTuple):
     goal_shots: tuple | list = ()
     scored: dict = {}
     totals: dict = {}
+    goal_counts: dict = {}
+    shot_sides: dict = {}
+
+    def shots_agree(self, home, away, score) -> bool:
+        """Check the non-kick goals on a report that also supplies a shoot-out.
+
+        A kicks-only report supplies no ordinary score. An incomplete list of
+        goals, or one from an earlier result, must not establish a new shoot-out.
+        """
+        if not self.shot_sides:
+            return True
+        left, right = score
+        for (team, own), count in self.shot_sides.items():
+            if team not in (home, away):
+                return False
+            if (team == home) != own:
+                left -= count
+            else:
+                right -= count
+        return left == right == 0
 
     def side_total(self, team, opponent) -> int:
         """The goals of a side by the players' figures."""
@@ -29,10 +49,19 @@ def other_side(team, facts):
     return facts.away if team == facts.home else facts.home if team == facts.away else team
 
 
-def _named(rows, goals, shots) -> set[int]:
+def _named(rows, goals, evidence) -> set[int]:
     """The goals that the own-goal shots name: same team, player and minute, or one minute away when it leaves one goal."""
     named: set[int] = set()
-    for team, player, minute in sorted(shots, key=lambda s: s[2] or 0):
+    for team, player, minute in sorted(evidence.shots, key=lambda s: s[2] or 0):
+        if team is None or minute is None:
+            continue
+        if player is None:
+            # A thin sheet can omit the actor. Require one goal on each sheet for this exact
+            # team and minute. Never use a nearby event, or remove a competing goal first.
+            exact = [i for i in goals if rows[i].team == team and rows[i].minute == minute]
+            if len(exact) == 1 and evidence.goal_counts.get((team, minute)) == 1:
+                named.add(exact[0])
+            continue
         near = [i for i in goals if i not in named and (rows[i].team, rows[i].player) == (team, player)
                 and None not in (minute, rows[i].minute) and abs(rows[i].minute - minute) <= 1]
         near = [i for i in near if rows[i].minute == minute] or near
@@ -69,7 +98,7 @@ def own_goals(rows, facts, evidence: Evidence) -> tuple[set[int], str | None]:
         return sum((rows[i].team == facts.home) != (i in own) for i in goals) == facts.final[0]
 
     as_filed = None if gives_the_score() else "unproven"
-    for proof, own in (("shots", _named(rows, goals, evidence.shots)), ("known", {i for i in goals if rows[i].own}),
+    for proof, own in (("shots", _named(rows, goals, evidence)), ("known", {i for i in goals if rows[i].own}),
                        ("figures", _by_figures(rows, goals, evidence.figures))):
         if own and gives_the_score(own):
             return own, proof
@@ -134,10 +163,10 @@ def repair_opta_own_goals(conn, *, dry_run: bool = False, chunk_size: int = 500)
                     changed = {mid: match for mid, match in seated.items() if match.changes}
                     for proof in ("unproven", "miscounted"):
                         found[proof] = sum(match.proof == proof for match in seated.values())
-                    for proof in ("shots", "figures", "score"):
+                    for proof in ("shots", "figures", "score", "reviewed_own_goal"):
                         found[f"by_{proof}"] = sum(match.proof == proof for match in changed.values())
                     found.update(matches=len(changed), own_goals=sum(
-                        new.own and not old.own for match in changed.values() for old, new in match.changes if new.kind == "goal"))
+                        1 for match in changed.values() for old, new in match.changes if new.kind == "goal" and new.own and not old.own))
                     if changed and not dry_run:
                         _bump_matches_tx(conn, set(changed), calculate=set(changed), players={
                             p for match in changed.values() for old, _new in match.changes for p in (old.player, old.related) if p is not None})

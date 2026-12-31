@@ -74,3 +74,20 @@ test("Reversed lanes have opposite offsets and stop outside the discs, including
   assert.equal(arrowFor(a, a, false, 1), null);
   assert.equal(arrowFor(a, { x: 21, y: 11, r: 14 }, true, 1), null);
 });
+
+test("substitutes, namesakes, failed passes and periods use the identities and positions of actions only", async () => {
+  const {passAnalysis}=await import("../dashboard/frontend/src/services/match-lens.js");
+  const match={home:{id:"h"},away:{id:"a"}};
+  const source={kind:"pass",player:"p_a",name:"Lee",at:42,x:22,y:30,ex:47,ey:50,period:1,complete:true,side:"home",chain:3,seq:0};
+  const next={...source,player:"p_b",at:48,x:47,y:50,complete:false,seq:1};
+  const read=(b={},a={})=>passAnalysis({actions:[{...source,...a},{...next,...b}],markers:[]},match);
+  const study=read();
+  assert.equal(study.traces.length,2);
+  assert.deepEqual(study.networks.map(n=>n.edges.map(e=>[e.from.id,e.to.id])),[[["p_a","p_b"]]]);
+  for(const b of [{player:"p_a",name:"L."},{player:null},{period:2},{period:5},{chain:4},{at:49},{at:40},{x:57},{side:"away"},{restart:true}])
+    assert.equal(read(b).networks.length,0,JSON.stringify(b));
+  for(const a of [{complete:false},{complete:null},{x:-1},{ey:101},{at:null},{player:null},{period:5}])
+    assert.equal(read({},a).networks.length,0,JSON.stringify(a));
+  assert.equal(read({period:4},{period:4}).networks.length,1);
+  assert.deepEqual(passAnalysis(null,match),{networks:[],traces:[]});
+});

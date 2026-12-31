@@ -57,7 +57,8 @@ export const DEFAULT_SAMPLE = {
   from: "",
   to: "",
 };
-export function cleanSample(value = {}) {
+export function cleanSample(value) {
+  value ??= {};
   const leagues = playerLeagueIds(
     Array.isArray(value.leagues) ? value.leagues.join(",") : value.leagues,
   ).sort();
@@ -158,7 +159,8 @@ export function cleanEntry(value) {
       : {}),
   };
 }
-export function cleanSettings(value = {}) {
+export function cleanSettings(value) {
+  value ??= {};
   const keys = (items, fallback, meta = false) => {
     const valid = [...new Set(Array.isArray(items) ? items : fallback)].filter(
       (key) =>

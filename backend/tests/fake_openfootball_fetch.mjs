@@ -8,6 +8,8 @@ const { editions } = JSON.parse(readFileSync(process.env.VEGA_TEST_OPENFOOTBALL,
 const FILE = /^https:\/\/raw\.githubusercontent\.com\/openfootball\/(worldcup|euro)\.json\/master\/(\d{4})\/(?:worldcup|euro)\.json$/;
 
 globalThis.fetch = async (url) => {
+  const euro = /^https:\/\/raw\.githubusercontent\.com\/openfootball\/euro\/88d150a6c8db43925ea327b87e990f653c999b11\/(\d{4})--[a-z-]+\/euro\.txt$/.exec(String(url));
+  if (euro && typeof editions["euro:" + euro[1]] === "string") return new Response(editions["euro:" + euro[1]]);
   const text = {
     "https://raw.githubusercontent.com/openfootball/europe/master/france/2024-25_frcup.txt": "france-cup:2024/2025",
     ...Object.fromEntries([2021, 2022, 2023].map(y => [`https://raw.githubusercontent.com/openfootball/club-worldcup/master/${y}/clubworldcup.txt`, `club-world-cup:${y}`])),

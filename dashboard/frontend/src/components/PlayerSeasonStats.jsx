@@ -13,6 +13,7 @@ import {
   playerHistorySeasons,
   playerRoutes,
 } from "../services/scouting-history.js";
+import usePlayerSheets from "../hooks/usePlayerSheets.js";
 import { loadDisciplineByMatch } from "../services/player-discipline.js";
 import {
   playerHistoryInPeriod,
@@ -29,7 +30,6 @@ import {
   supportsCompactRead,
 } from "../services/compact-reads.js";
 import { UEFA_NATIONS_ID } from "../services/uefa-nations-snapshot.js";
-import { number } from "../services/format.js";
 import { nationalTeamName } from "../services/national-flags.js";
 import { isNationalTeamCompetition } from "../services/player-team-seasons.js";
 import { AsyncState, Media, Skeleton } from "./UI.jsx";
@@ -400,14 +400,7 @@ export default function PlayerSeasonStats({ id, season }) {
 
 const NO_DISCIPLINE = new Map();
 
-function PerformanceRows({
-  id,
-  history,
-  season,
-  competition,
-  hasSeasons,
-  children,
-}) {
+function PerformanceRows({ id, history, season, competition, hasSeasons }) {
   const f = useFootball();
   const { t, td } = useI18n();
   const entries = history.value;
@@ -430,26 +423,25 @@ function PerformanceRows({
     /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(competition) &&
     supportsCompactRead(f.manifest, "club"),
   );
-  const fixtures = useResource(
+  // Shown rows can still belong to the previous publication. Wait for the
+  // new roster before choosing its teams, and for those teams before cards.
+  const waitingForHistory = history.refreshing || history.refreshError;
+  const fixtures = usePlayerSheets(
+    // A tab change can replace the client. A publication still owns its
+    // valid sheets and any Retry-After on the ones it could not get.
     playerHistoryKey(f.manifest, id, season, competition) +
-      ":team-fixtures:" +
-      f.client?.id,
+      ":team-fixtures" +
+      (compactGeneration(f.manifest) ? "" : ":" + f.client?.id),
     ({ signal }) =>
       loadPlayerCompetitionFixtures(f.manifest, entries, id, competition, {
         client: f.client,
         signal,
       }),
-    fixtureEnabled,
+    fixtureEnabled && !waitingForHistory,
     {
       publication: compactGeneration(f.manifest),
-      subject: [
-        "player-history",
-        id,
-        season,
-        competition,
-        "team-fixtures",
-        f.client?.id,
-      ],
+      subject: ["player-history", id, season, competition, "team-fixtures"],
+      whileOff: fixtureEnabled,
     },
   );
   const detail = useMemo(
@@ -470,7 +462,7 @@ function PerformanceRows({
     () => [
       ...new Map(
         [
-          visibleEntries.flatMap(({ data }) => data?.matches || []),
+          ...visibleEntries.flatMap(({ data }) => data?.matches || []),
           ...(fixtures.value || []).map(({ match }) => match),
         ].map((match) => [match.id, match]),
       ).values(),
@@ -495,14 +487,14 @@ function PerformanceRows({
         ids.has(match.id) && /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(match.id),
     );
   }, [matches, cardMatchIds]);
-  const disciplineEnabled = Boolean(
-    f.client &&
-    f.statusKnown &&
-    nativeMatches.length &&
-    (!fixtureEnabled || !fixtures.loading),
-  );
+  const needsCards = Boolean(f.client && f.statusKnown && nativeMatches.length);
+  const disciplineEnabled =
+    needsCards &&
+    !waitingForHistory &&
+    (!fixtureEnabled ||
+      !(fixtures.loading || fixtures.refreshing || fixtures.refreshError));
   const fixtureIds = nativeMatches.map(({ id }) => id).sort();
-  const discipline = useResource(
+  const discipline = usePlayerSheets(
     playerHistoryKey(f.manifest, id, season, competition) +
       ":cards:" +
       fixtureIds.join(","),
@@ -512,6 +504,7 @@ function PerformanceRows({
     {
       publication: compactGeneration(f.manifest),
       subject: ["player-history", id, season, competition, "cards", fixtureIds],
+      whileOff: needsCards,
     },
   );
   return (
@@ -585,14 +578,13 @@ function PerformanceRows({
               {td("player.seasonStats.presenceNote")}
             </p>
           )}
-          {children}
         </>
       )}
     </>
   );
 }
 
-export function PlayerPerformanceStats({ id, children }) {
+export function PlayerPerformanceStats({ id }) {
   const f = useFootball();
   const { t, td, locale } = useI18n();
   const params = useSearchParams();
@@ -602,7 +594,7 @@ export function PlayerPerformanceStats({ id, children }) {
       const index = await playerRoutes(f.manifest, { players: [id] }, fetch, {
         signal,
       });
-      return { index, seasons: playerHistorySeasons(index, id) };
+      return { index };
     },
     Boolean(f.manifest && id),
     {
@@ -635,14 +627,16 @@ export function PlayerPerformanceStats({ id, children }) {
       }))
       .sort((a, b) => a.name.localeCompare(b.name, locale));
   }, [f.manifest, routing.value, id, nationsLeagueLabel, td, locale]);
+  const knownCompetition = competitionOptions.some(
+    ({ id }) => id === competition,
+  );
   const validCompetition =
     competition === "all" ||
-    competitionOptions.some(({ id }) => id === competition) ||
+    knownCompetition ||
     (!routing.value &&
       (competition === UEFA_NATIONS_ID ||
         f.manifest?.competitions?.some(({ id }) => id === competition)));
   const selectedCompetitionName =
-    competitionOptions.find(({ id }) => id === competition)?.name ||
     f.manifest?.competitions?.find(({ id }) => id === competition)?.name ||
     (competition === UEFA_NATIONS_ID
       ? nationsLeagueLabel
@@ -707,8 +701,7 @@ export function PlayerPerformanceStats({ id, children }) {
           <CompetitionPicker
             value={competition}
             competitions={
-              competition !== "all" &&
-              !competitionOptions.some(({ id }) => id === competition)
+              competition !== "all" && !knownCompetition
                 ? [
                     {
                       id: competition,
@@ -763,9 +756,7 @@ export function PlayerPerformanceStats({ id, children }) {
           season={season}
           competition={competition}
           hasSeasons={seasons.length > 0}
-        >
-          {competition === "all" && season === f.season && children}
-        </PerformanceRows>
+        />
       )}
     </section>
   );

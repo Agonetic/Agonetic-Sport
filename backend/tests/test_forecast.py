@@ -248,6 +248,87 @@ class ForecastTest(unittest.TestCase):
                  "Quarter-finals": "qf", "1/2": "sf", "Semi-finals": "sf", "final": "final", "Final": "final", "Qualifying round 3": None}
         self.assertEqual({name: forecast.knockout_stage(name) for name in names}, names)
 
+    def test_only_the_final_closes_a_cup(self):
+        for name, stage in (("1/16 finale", "playoff"), ("1/8 finale", "r16"), ("1/4 finale", "qf"),
+                            ("1/2 finale", "sf"), ("1/8", "r16"), ("Finale", "final"),
+                            ("Qualifying 1/2 finale", None), ("1/24", None), ("11/8", None)):
+            with self.subTest(name=name):
+                knockout = forecast.knockout_state([(1, name, 12, 13, True, 2, 0, None, None)]).get(1, {})
+                self.assertEqual(forecast.cup_over(knockout), stage == "final")
+                self.assertEqual(list(knockout), [stage] if stage else [])
+
+    @staticmethod
+    def played_draw():
+        # The first side wins both legs. The next round follows the seeded bracket.
+        pairs = {
+            "playoff": [(i, 33 - i) for i in range(9, 17)],
+            "r16": [(1, 15), (2, 16), (3, 13), (4, 14), (5, 11), (6, 12), (7, 9), (8, 10)],
+            "qf": [(1, 8), (4, 5), (2, 7), (3, 6)],
+            "sf": [(1, 4), (2, 3)],
+        }
+        return {stage: [{"teams": (a, b), "legs": [(b, a, 0, 1, None, None), (a, b, 2, 0, None, None)]}
+                        for a, b in ties] for stage, ties in pairs.items()}
+
+    def test_drawn_playoff_clubs_stay_in_the_field_when_league_ranks_tie(self):
+        table, strengths = self.league_phase()
+        table[8], table[25] = table[9], table[24]
+        playoff = self.played_draw()["playoff"]
+        for known in range(1, len(playoff) + 1):
+            with self.subTest(known=known):
+                cup = forecast.simulate_cup(table, [], MODEL, strengths, {"playoff": playoff[:known]}, simulations=80, seed=7)
+                odds = {t: p["stages"] for t, p in cup.items()}
+                self.assertEqual((odds[8]["top8"], odds[9]["playoff"], odds[24]["playoff"], odds[25]["out"]), (1, 1, 1, 1))
+                self.assertEqual((odds[9]["r16"], odds[24]["r16"]), (1, 0))
+                for stage, count in (("r16", 16), ("qf", 8), ("sf", 4), ("final", 2), ("win", 1)):
+                    self.assertAlmostEqual(sum(o[stage] for o in odds.values()), count, msg=stage)
+
+    def test_draw_breaks_ties_across_playoff_seeding_bands(self):
+        playoff = self.played_draw()["playoff"]
+        for border, known in ((10, 2), (12, 4), (14, 6), (18, 6), (20, 4), (22, 2)):
+            with self.subTest(border=border):
+                table, strengths = self.league_phase()
+                table[border] = table[border + 1]
+                cup = forecast.simulate_cup(table, [], MODEL, strengths, {"playoff": playoff[:known]}, simulations=40, seed=3)
+                self.assertAlmostEqual(sum(p["stages"]["win"] for p in cup.values()), 1)
+                self.assertEqual(cup[border]["positions"][border - 1], 1)
+        # 16th and 17th are level and in different ties. The draw requires one seeded club per tie.
+        table, strengths = self.league_phase()
+        table[16] = table[17]
+        playoff[-2:] = [{"teams": pair, "legs": []} for pair in ((15, 17), (16, 18))]
+        cup = forecast.simulate_cup(table, [], MODEL, strengths, {"playoff": playoff}, simulations=40, seed=3)
+        self.assertAlmostEqual(sum(p["stages"]["win"] for p in cup.values()), 1)
+        self.assertEqual(cup[16]["positions"][15], 1)
+
+    def test_partial_knockout_draws_wait_for_the_whole_round(self):
+        table, strengths = self.league_phase()
+        draw = self.played_draw()
+        known = {"playoff": draw["playoff"]}
+        for stage in ("r16", "qf", "sf"):
+            ties = draw[stage]
+            for size in range(1, len(ties)):
+                with self.subTest(stage=stage, known=size):
+                    cup = forecast.simulate_cup(table, [], MODEL, strengths, {**known, stage: ties[:size]}, simulations=10)
+                    self.assertEqual(len(cup), 0, "incomplete draws must not publish zero winner odds")
+            known[stage] = ties
+            cup = forecast.simulate_cup(table, [], MODEL, strengths, known, simulations=20)
+            self.assertAlmostEqual(sum(p["stages"]["win"] for p in cup.values()), 1)
+        self.assertEqual({t for t, p in cup.items() if p["stages"]["final"]}, {1, 2})
+
+    def test_incomplete_cup_inputs_do_not_publish_a_short_bracket(self):
+        table, strengths = self.league_phase()
+        draw = self.played_draw()
+        for case, (size, stage, ties) in {
+            "no prior round": (36, "r16", draw["r16"][:1]),
+            "duplicate clubs": (36, "r16", draw["r16"][:7] + draw["r16"][:1]),
+            "short phase": (23, "playoff", draw["playoff"][1:2]),
+            "missing club": (23, "playoff", draw["playoff"]),
+            "contradicts league results": (36, "playoff", [{"teams": (8, 24), "legs": []}]),
+            "unbalanced pairs": (36, "playoff", [{"teams": (9, 21), "legs": []}]),
+        }.items():
+            with self.subTest(case=case):
+                phase = {t: row for t, row in table.items() if t <= size}
+                self.assertEqual(len(forecast.simulate_cup(phase, [], MODEL, strengths, {stage: ties}, simulations=10)), 0)
+
     def league_phase(self, played=8):
         """36 clubs after their league phase (or before its last rounds): Elo 1900 for the first down to 1550."""
         table = {t: (3 * (36 - t), 40 - t, 10 + t, played) for t in range(1, 37)}
@@ -455,6 +536,27 @@ class ForecastTest(unittest.TestCase):
                     hs, as_ = (margin, 0) if i == best else (0, margin)
                     rows.append(u(group, h, a, hs, as_, key=key, edition=edition))
         return rows, teams
+
+    def test_missing_nations_groups_keep_group_odds_without_unpaired_playoffs(self):
+        from datetime import date
+
+        rows, teams = self.season()
+        strengths = dict.fromkeys((t for members in teams.values() for t in members), 1500)
+        subsets = {
+            "only the second edition": [r for r in rows if r[0] == 9],
+            "missing A group": [r for r in rows if r[2] != "4"],
+            "missing B group": [r for r in rows if r[2] != "B3"],
+            "missing C opponent": [r for r in rows if teams["C2"][3] not in r[3:5]],
+        }
+        for case, subset in subsets.items():
+            with self.subTest(case=case):
+                out = forecast.nations_projections(subset, MODEL, strengths, date(2026, 11, 17), simulations=12)
+                self.assertEqual(set(out), {r[0] for r in subset})
+                runner = out[9][1][teams["B1"][1]]["stages"]
+                self.assertEqual(runner["second"], 1)
+                self.assertTrue({"barrage", "next_a", "next_b", "next_c"}.isdisjoint(runner))
+                self.assertFalse(forecast.simulate_nations_season(forecast.nations_leagues(subset), MODEL, strengths, simulations=12))
+        self.assertNotIn("A", forecast.nations_leagues([r for r in rows if r[0] == 9]))
 
     def test_the_transitional_season_s_promotion_and_relegation(self):
         rows, teams = self.season()
@@ -938,7 +1040,7 @@ class DeductionRefreshTest(unittest.TestCase):
         season_rows = [(1, 100, 1, 2, False, "finished", 2, 0, True, True, now - timedelta(days=9), False, 10, False)]
         season_rows += [(2 + k, 100, h, h + 1, False, "not_started", None, None, True, True, now + timedelta(days=30), False, 10, False)
                         for k, h in enumerate((1, 3, 5, 7))]
-        asked, written = [], {}
+        asked, streams = [], []
 
         class Conn:
             @contextmanager
@@ -946,7 +1048,13 @@ class DeductionRefreshTest(unittest.TestCase):
                 yield
 
             def cursor(self):
-                return SimpleNamespace(copy=lambda sql: nullcontext(SimpleNamespace(write_row=lambda row: None)))
+                return self
+
+            def copy(self, sql):
+                rows = []
+                if sql.startswith("COPY agg."):
+                    streams.append((sql.split("(")[0], rows))
+                return nullcontext(SimpleNamespace(write_row=rows.append))
 
             def execute(self, sql, params=None):
                 s, rows = " ".join(sql.split()), []
@@ -963,22 +1071,41 @@ class DeductionRefreshTest(unittest.TestCase):
                     rows = [(now,)]
                 elif "INSERT INTO agg.forecast_models" in s:
                     rows = [(77,)]
-                elif "INSERT INTO agg.season_projections" in s:
-                    edition, team, _, played, points, projected, _ = params
-                    written[(edition, team)] = (played, points, projected)
                 return SimpleNamespace(fetchall=lambda: list(rows), fetchone=lambda: rows[0] if rows else None)
 
         with patch.object(forecast, "MIN_FIT", 20), \
              patch("vega.sources.identity.pairs", return_value=([],)), \
              patch("vega.rounds.open_league_matches", return_value=frozenset()):
             forecast.refresh(Conn(), 2026)
-        return asked, written
+        written = {(edition, team): (played, points, projected) for sql, rows in streams if sql == "COPY agg.season_projections"
+                   for edition, team, _, played, points, projected, _ in rows}
+        return asked, written, streams
+
+    def test_one_projection_stream_per_table_across_leagues_and_cups(self):
+        from unittest.mock import patch
+
+        cups = {201: {1: {"win": 0.25, "final": 1.0000001}, 2: {"win": 0, "final": -0.01}},
+                202: {1: {"win": 0.75}}}
+        with patch.object(forecast, "knockout_projections", return_value=cups):
+            _, _, streams = self.projected([])
+        self.assertEqual([sql for sql, _ in streams], ["COPY agg.season_projections", "COPY agg.season_projection_places", "COPY agg.cup_stage_odds"])
+        teams, places, stages = [rows for _, rows in streams]
+        self.assertEqual(len(teams), 11)
+        self.assertEqual(teams[-3:], [(201, 1, 2026, 0, 0, 0.0, 77), (201, 2, 2026, 0, 0, 0.0, 77), (202, 1, 2026, 0, 0, 0.0, 77)])
+        self.assertEqual({(edition, team) for edition, team, *_ in places}, {(100, t) for t in range(1, 9)})
+        self.assertEqual(stages, [(201, 1, "win", 0.25), (201, 1, "final", 1.0), (202, 1, "win", 0.75)])
+        with patch.object(forecast, "league_state", return_value={}):
+            self.assertEqual(self.projected([])[2], [])
+            with patch.object(forecast, "knockout_projections", return_value=cups):
+                _, _, streams = self.projected([])
+            self.assertEqual([sql for sql, _ in streams], ["COPY agg.season_projections", "COPY agg.cup_stage_odds"])
 
     def test_a_projection_starts_from_the_official_points(self):
-        asked, counted = self.projected([])
+        asked, counted, streams = self.projected([])
+        self.assertEqual([sql for sql, _ in streams], ["COPY agg.season_projections", "COPY agg.season_projection_places"])
         self.assertEqual(asked, [([100],)])
         self.assertEqual(counted[(100, 1)][:2], (1, 3))
-        _, official = self.projected([(100, 1, 4)])
+        _, official, _ = self.projected([(100, 1, 4)])
         self.assertEqual(official[(100, 1)][:2], (1, -1))  # a total can be below zero
         self.assertAlmostEqual(official[(100, 1)][2], counted[(100, 1)][2] - 4, places=9)  # the same replays, four points less
         for team in range(2, 9):

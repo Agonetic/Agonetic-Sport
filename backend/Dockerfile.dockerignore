@@ -27,6 +27,8 @@
 !dashboard/frontend/src/services/competition-selector.js
 !dashboard/frontend/src/services/nations-results.js
 !dashboard/shared/competition-scope.js
+!dashboard/frontend/src/i18n/region-names.js
+!dashboard/frontend/src/i18n/config.js
 !dashboard/frontend/src/services/wikidata-club.js
 !dashboard/frontend/src/services/wikidata-club-identity.js
 !dashboard/frontend/src/services/wikidata-stadium.js

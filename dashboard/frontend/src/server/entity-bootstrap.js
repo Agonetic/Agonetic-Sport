@@ -17,6 +17,7 @@ import {
   clubFirstKey,
   clubPowerKey,
 } from "../services/club-resources.js";
+import { clubLeagues, leagueMatches } from "../services/club-league.js";
 import {
   clubSeason,
   mayPlayAhead,
@@ -27,6 +28,10 @@ import {
   matchPageResources,
 } from "../services/match-page-reads.js";
 import { matchResourceKey } from "../services/match-resources.js";
+import {
+  playerPageParts,
+  playerPagePath,
+} from "../services/player-page-reads.js";
 import { finishedAppearances } from "../services/season-player.js";
 import { isNationalTeamCompetition } from "../services/player-team-seasons.js";
 import { API_ORIGIN } from "../api-origin.js";
@@ -43,6 +48,7 @@ import {
 } from "./page-read.js";
 import { currentSeason, gradeOf } from "./report-data.js";
 import { liveMatchResources } from "./live-match.js";
+import { officialTable, pointsTaken } from "./points-taken.js";
 import { shownUntil } from "./shown-until.js";
 
 const origin = process.env.NEXT_PUBLIC_API_ORIGIN || API_ORIGIN;
@@ -98,6 +104,10 @@ const MATCH_PAGE_READ = Object.freeze({
   keptS: 3600,
   revalidate: 60,
 });
+/** A player's: one light read, or his page makes its own reads after it. */
+const PLAYER_PAGE_WAIT_MS = 300;
+/** How long a club's text waits for the points its league took, when none are kept. */
+const TAKEN_WAIT_MS = 1000;
 
 function httpActorQuery(actorParams) {
   const { versioned, ...rest } = actorParams;
@@ -178,10 +188,13 @@ function normalizeClubGame(record) {
   return {
     id: record.id,
     status: typeof record.status === "string" ? record.status : null,
+    leagueId: record.leagueId ?? record.league?.id ?? null,
     league:
       typeof record.league === "string"
         ? record.league
         : record.league?.name || record.league_name || null,
+    roundName: record.roundName ?? record.round_name ?? null,
+    hasPlayoff: record.hasPlayoff ?? record.has_playoff ?? null,
     home: {
       id: home.id ?? null,
       name: home.name ?? null,
@@ -199,7 +212,15 @@ function normalizeClubGame(record) {
   };
 }
 
-function summarizeClub(id, season, data, powerList, { partial = false } = {}) {
+/** The club in `league`, that of its page (clubLeagues): the points of the cups are nobody's, and their matches would be
+ * read under the league's name. Its points are those won, before any the league took. */
+function summarizeClub(
+  id,
+  season,
+  data,
+  powerList,
+  { partial = false, league = null } = {},
+) {
   const payload = data || {};
   const team = (payload.teams || []).find((t) => t.id === id) || null;
   // Merge finished fixtures (including those without detail_collected) and detailed matches by id.
@@ -218,7 +239,10 @@ function summarizeClub(id, season, data, powerList, { partial = false } = {}) {
         ? {
             id: g.id,
             status: g.status || prev.status,
+            leagueId: g.leagueId ?? prev.leagueId,
             league: g.league || prev.league,
+            roundName: g.roundName ?? prev.roundName,
+            hasPlayoff: g.hasPlayoff ?? prev.hasPlayoff,
             home: {
               id: g.home.id ?? prev.home.id,
               name: g.home.name ?? prev.home.name,
@@ -240,7 +264,10 @@ function summarizeClub(id, season, data, powerList, { partial = false } = {}) {
   const allClubGames = [...gamesById.values()].filter(
     (m) => m.home.id === id || m.away.id === id,
   );
-  const finishedGames = allClubGames.filter((m) => m.status === "finished");
+  // As its league's table: played to their end, or decided by a ruling.
+  const finishedGames = (
+    league ? leagueMatches(allClubGames, league.id) : allClubGames
+  ).filter((m) => m.status === "finished" || m.status === "awarded");
   let wins = 0,
     draws = 0,
     losses = 0,
@@ -250,8 +277,7 @@ function summarizeClub(id, season, data, powerList, { partial = false } = {}) {
     xgAgainst = 0,
     xgMatches = 0;
   let fallbackName = null,
-    fallbackImage = null,
-    league = null;
+    fallbackImage = null;
   for (const m of allClubGames) {
     const own = m.home.id === id ? m.home : m.away;
     if (!fallbackName && own.name) fallbackName = own.name;
@@ -276,11 +302,6 @@ function summarizeClub(id, season, data, powerList, { partial = false } = {}) {
       xgMatches += 1;
     }
   }
-  const comps = payload.competitions || [];
-  const domestic = comps.find(
-    (c) => !["INT", "INT-2", "UEFA", "FIFA", "WORLD"].includes(c.country),
-  );
-  league = domestic?.name || comps[0]?.name || allClubGames[0]?.league || null;
   const name = team?.name || fallbackName;
   if (!name) return null;
   const rankRows =
@@ -288,8 +309,12 @@ function summarizeClub(id, season, data, powerList, { partial = false } = {}) {
   const powerRow = rankRows.find((r) => r.id === id || r.teamId === id) || null;
   return {
     name,
-    league,
-    country: team?.country || domestic?.country || null,
+    league:
+      league?.name ||
+      payload.competitions?.[0]?.name ||
+      allClubGames[0]?.league ||
+      null,
+    country: team?.country || league?.country || null,
     imageUrl: team?.imageUrl || fallbackImage || null,
     season,
     played: partial ? null : wins + draws + losses,
@@ -490,26 +515,56 @@ export async function prepareEntityBootstrap(
               actorTimes.set(key, Math.min(actorTimes.get(key) ?? now, at));
             },
           });
-        const optimisticReadPromise = quiet(readActor(optimisticQuery));
+        // What a player's page reads first, in one answer kept ready for the season in progress. A read it has no part for
+        // is made at its own address, after it.
+        let wholeAt = now;
+        const whole =
+          kind === "player" &&
+          optimisticSeason >= currentSeason(new Date(now)) &&
+          within(
+            readJson(`${playerPagePath(id, optimisticSeason)}&first=1`, {
+              revalidate: 60,
+              signal: budget,
+              onReadAt: (at) => (wholeAt = Math.min(wholeAt, at)),
+            }),
+            PLAYER_PAGE_WAIT_MS,
+          );
+        // `read` when the answer has no part for `path`; null for a part that is a 404.
+        const partOr = async (path, read, onPart) => {
+          const part = whole && (await whole)?.data?.parts?.[path];
+          if (!part) return quiet(read());
+          if (part.status !== 200) return null;
+          onPart?.();
+          return part.body;
+        };
+        const optimisticReadPromise = partOr(
+          playerPageParts(id, optimisticSeason)[0],
+          () => readActor(optimisticQuery),
+          () => actorTimes.set(optimisticQuery, wholeAt),
+        );
         // A cached HTTP response can predate the static page that uses it.
         const resourceTimes = {};
         const readPlayer = (key, path) =>
-          quiet(
-            readJson(path, {
-              revalidate: 300,
-              signal: budget,
-              onHeaders(headers) {
-                const date = Date.parse(headers.get("date"));
-                const age = Number(headers.get("age") || 0);
-                if (Number.isFinite(date) && Number.isFinite(age) && age >= 0)
-                  resourceTimes[key] = Math.min(date, now - age * 1000);
-              },
-            }),
+          partOr(
+            path,
+            () =>
+              readJson(path, {
+                revalidate: 300,
+                signal: budget,
+                onHeaders(headers) {
+                  const date = Date.parse(headers.get("date"));
+                  const age = Number(headers.get("age") || 0);
+                  if (Number.isFinite(date) && Number.isFinite(age) && age >= 0)
+                    resourceTimes[key] = Math.min(date, now - age * 1000);
+                },
+              }),
+            () => (resourceTimes[key] = wholeAt),
           );
         const readLevel = (season) =>
           readPlayer(
             playerLevelKey(season, id),
-            `/api/rankings/level/player?${compactQuery({ season, player: id })}`,
+            // Written as the browser does: the kept answer's part goes by its address.
+            `/api/rankings/level/player?${new URLSearchParams({ season, player: id })}`,
           );
         const extraPromises =
           kind === "player"
@@ -520,11 +575,13 @@ export async function prepareEntityBootstrap(
                 ),
                 readLevel(optimisticSeason),
                 // His seasons and their competitions: whether his nation's pill is to come (PlayerScoutRail).
-                quiet(
-                  readJson(
-                    `/api/scouting/routes?${compactQuery({ player: id })}`,
-                    { revalidate: 300, signal: budget },
-                  ),
+                partOr(
+                  `/api/scouting/routes?${compactQuery({ player: id })}`,
+                  () =>
+                    readJson(
+                      `/api/scouting/routes?${compactQuery({ player: id })}`,
+                      { revalidate: 300, signal: budget },
+                    ),
                 ),
               ]
             : [
@@ -726,22 +783,35 @@ export async function prepareEntityBootstrap(
               }
             : null;
         }
+        const { league } = clubLeagues(summarySource, id);
         const seo = summarizeClub(id, season, summarySource, powerList, {
           partial: !complete,
+          league,
         });
         if (!seo) return null;
-        const first =
-          complete && readFirst
-            ? await readFirst({
+        const table =
+          complete &&
+          officialTable(fetchJson, league?.id, season, {
+            current: season === manifest.defaultSeason,
+          });
+        const [first, taken] = complete
+          ? await Promise.all([
+              readFirst?.({
                 id,
                 season,
                 manifest,
                 data: summarySource,
+                table,
                 now,
                 again: await again,
                 leftMs: leftMs(),
-              })
-            : null;
+              }),
+              pointsTaken(table, Math.min(TAKEN_WAIT_MS, leftMs())),
+            ])
+          : [];
+        // Without the table's answer, no points rather than points it may not have.
+        if (seo.points != null)
+          seo.points = taken ? seo.points - (taken.get(id) ?? 0) : null;
         const firstKey = clubFirstKey(season, id);
         if (first) resources[firstKey] = first.value;
         return {

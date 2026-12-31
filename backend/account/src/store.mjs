@@ -49,7 +49,7 @@ const COMMANDS = {
   openMatch: { required: ["match"], optional: [] },
   getBilling: { required: [], optional: [] },
   getPreferences: { required: [], optional: [] },
-  putPreferences: { required: ["preferences"], optional: ["ifMatch"] },
+  putPreferences: { required: ["preferences"], optional: ["ifMatch", "createOnly"] },
   export: { required: [], optional: [] },
   erase: { required: [], optional: [] },
   beginWithdrawal: { required: ["customerId", "ids", "at"], optional: [] },
@@ -94,6 +94,7 @@ function checked(command) {
       || !Number.isSafeInteger(paid) || !Number.isSafeInteger(due) || due < 0 || due > paid) return null;
   }
   if (command.command === "openMatch" && !(typeof command.match === "string" && MATCH_ID.test(command.match))) return null;
+  if (Object.hasOwn(command, "createOnly") && (command.createOnly !== true || Object.hasOwn(command, "ifMatch"))) return null;
   if (Object.hasOwn(command, "ifMatch") && !(Number.isSafeInteger(command.ifMatch) && command.ifMatch >= 1)) return null;
   if (isValid && !isValid(command)) return null;
   return command;
@@ -390,19 +391,20 @@ export function createStore({ pool, hooks = {} }) {
           value: row?.revision != null ? { contract: row.document, revision: Number(row.revision) } : { contract: null, revision: null },
         };
       }),
-    putPreferences: (id, { preferences, ifMatch }) => {
+    putPreferences: (id, { preferences, ifMatch, createOnly = false }) => {
       const text = checkContract(preferences);
       return transaction(id, async (client) => {
         await client.query("INSERT INTO account.accounts (account_id) VALUES ($1) ON CONFLICT DO NOTHING", [id]);
         hooks.beforeDocument?.();
-        // One statement each way: with If-Match, written only over the revision named (D14).
+        // Both first saves and edits check their precondition in the write itself (D14).
         const written =
           ifMatch === undefined
             ? await client.query(
                 `INSERT INTO account.preferences AS p (account_id, document) VALUES ($1, $2::jsonb)
                  ON CONFLICT (account_id) DO UPDATE SET document = EXCLUDED.document, revision = p.revision + 1, updated_at = now()
+                 WHERE NOT $3::boolean
                  RETURNING revision`,
-                [id, text],
+                [id, text, createOnly],
               )
             : await client.query("UPDATE account.preferences SET document = $2::jsonb, revision = revision + 1, updated_at = now() WHERE account_id = $1 AND revision = $3 RETURNING revision", [id, text, ifMatch]);
         if (!written.rowCount) {

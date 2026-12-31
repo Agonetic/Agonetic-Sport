@@ -76,14 +76,17 @@ export function playerCohort(f, filters, { id, subject, overview, hints }) {
 }
 
 /** Himself and the players of the clubs of his club's level (`peers`: levelPeerClubs), or all. */
-export const profilesOfLevel = (profiles, peers, id) =>
-  peers
-    ? profiles.filter(
-        (peer) =>
-          peer.id === id ||
-          (peer.teamIds || []).some((teamId) => peers.ids.has(teamId)),
-      )
-    : profiles;
+export function profilesOfLevel(profiles, peers, id) {
+  if (!peers) return profiles;
+  const kept = profiles.filter(
+    (peer) =>
+      peer.id === id ||
+      (peer.teamIds || []).some((teamId) => peers.ids.has(teamId)),
+  );
+  // When the server already filtered the list, keep its identity. Expanding
+  // the scope can then reuse its ranks until the larger group arrives.
+  return kept.length === profiles.length ? profiles : kept;
+}
 
 /** Pizza axes per position line, ordered by phase of play. */
 export const PIZZA_KEYS = {

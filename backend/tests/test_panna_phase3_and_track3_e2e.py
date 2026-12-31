@@ -576,8 +576,16 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
             "INSERT INTO core.shots(season_id,match_id,team_id,shot_no,minute,player_id,xg,xgot,outcome) VALUES (2025,%s,%s,1,22,%s,0.65,1.15,'goal')",
             (m_opta, t_h, p_h),
         )
-        rep = reconcile.repair_zeroed_team_xmetrics(self.db)
-        self.assertEqual(rep["rows_repaired"], 1)
+        # A PitchAPI zero is owned too, even when there are positive shots and Opta player metrics.
+        self.db.execute("""UPDATE core.team_match_stats SET xg=0, xgot=0
+                           WHERE season_id=2025 AND match_id=%s AND team_id=%s AND period='all'""", (m_dual, t_h))
+        self.db.execute("""INSERT INTO core.shots(season_id, match_id, team_id, shot_no, minute, player_id, xg, xgot, outcome)
+                           VALUES (2025,%s,%s,1,22,%s,0.65,0.65,'goal')""", (m_dual, t_h, p_h))
+        for dry in (True, False):
+            rep = reconcile.repair_zeroed_team_xmetrics(self.db, dry_run=dry)
+            self.assertEqual(rep["rows_repaired"], 1)
+            self.assertEqual(self.db.execute("""SELECT xg,xgot FROM core.team_match_stats
+                  WHERE season_id=2025 AND match_id=%s AND team_id=%s AND period='all'""", (m_dual, t_h)).fetchone(), (0, 0))
         fixed_xgot = self.db.execute("SELECT xgot FROM core.team_match_stats WHERE season_id=2025 AND match_id=%s AND team_id=%s AND period='all'", (m_opta, t_h)).fetchone()[0]
         self.assertAlmostEqual(fixed_xgot, 1.15, places=2)
 

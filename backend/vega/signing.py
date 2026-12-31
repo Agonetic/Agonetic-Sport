@@ -10,17 +10,16 @@ Everything is domestic league football. A window opens on 1 January or 1 July; w
 months before, in two halves. For a player of today the window opens today. The arrival itself is seen in the line-ups:
 a player listed by a club that had not listed him for three years, after another club.
 
-The served figures are judged forward: each window from the third is forecast by a model fitted on the windows before it
-(`judge`), and a model that does no better than the average chance is not published. The nearest past transfers, the
-bars « announced, then happened » and the past windows' largest transfers all come from those forecasts, never from a
-model that had seen the answer.
+From the third window, judge forecasts each arrival using earlier windows. A model that fails to beat the average
+chance on those forecasts stays unpublished. The bars and largest transfers show forward forecasts. Neighbours are
+selected by the full fitted model, including arrivals without a forward forecast.
 
 The API works a pair (player, club) out from the pieces written here (backend/api/src/signing.mjs, the same formulas:
 `vector`, `translate`, held equal by a test). Measures: docs/calculs/05-joueurs/15-s-il-signe-la.md; failure modes:
 docs/FAILURE_MODES_SIGNING.md.
 """
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, timedelta
 from math import exp, isfinite, log, log1p, sqrt
 from warnings import catch_warnings, simplefilter
@@ -29,9 +28,10 @@ import numpy as np
 from psycopg.types.json import Jsonb
 
 from .lineup import year_of
+from .power import role_of
 from .sources.tm_history import LEAGUES
 
-MODEL_VERSION = "signing-v2"
+MODEL_VERSION = "signing-v3"
 FIVE = tuple(sorted(LEAGUES.values()))  # the destinations served: the five big leagues' PitchAPI keys
 REFIT_AFTER = timedelta(days=30)
 FIRST_WINDOW = date(2022, 7, 1)  # the first with twelve months of players before it: the base starts in July 2021
@@ -257,12 +257,14 @@ def dots(logits, shares):
 class Half:
     """The league football of a span of days: a row per player, club and league."""
 
-    def __init__(self, keys, sums, minutes, squads, starts, first, last, games):
+    def __init__(self, keys, sums, minutes, squads, starts, first, last, games, latest_league, role_minutes):
         self.player, self.team, self.league = (np.asarray(k, np.int64) for k in keys)
         self.sums, self.minutes = np.asarray(sums, float), np.asarray(minutes, float)
         self.squads, self.starts = np.asarray(squads, float), np.asarray(starts, float)
         self.first, self.last = first, last  # days, as ordinals
         self.games = games  # {(club, league): its matches}
+        self.latest_league = latest_league
+        self.role_minutes = role_minutes
 
     def __len__(self):
         return len(self.player)
@@ -460,9 +462,24 @@ JOIN agg.league_levels l ON l.competition_id = cs.competition_id AND l.universe 
 _SPAN = "m.season_id = ANY(%(seasons)s) AND m.status = 'finished' AND m.match_date >= %(start)s AND m.match_date < %(end)s"
 SEASONS = "SELECT DISTINCT season_id FROM core.matches WHERE status = 'finished' AND match_date >= %(start)s AND match_date < %(end)s"
 GAMES = f"""
-SELECT t.team_id, cs.competition_id, count(*)::int {_MATCHES}
+SELECT t.team_id, cs.competition_id, count(*)::int, max(m.match_date) {_MATCHES}
 CROSS JOIN LATERAL (VALUES (m.home_team_id), (m.away_team_id)) t(team_id)
 WHERE {_SPAN} AND t.team_id IS NOT NULL GROUP BY 1, 2"""
+# Use only the slots observed in this half. Published player-match roles can impute a
+# missing slot from the full award year, including games after a January transfer.
+SLOTS = f"""
+SELECT player_id, formation, pos, top_slot, sum(minutes_played)::int
+FROM (
+  SELECT s.player_id, lineup.formation, s.minutes_played, coalesce(p.position_id, s.position_id) AS pos,
+         max(coalesce(p.position_id, s.position_id)) OVER (PARTITION BY s.season_id, s.match_id, s.team_id) AS top_slot
+  {_MATCHES}
+  JOIN core.player_match_stats s ON s.match_id=m.id AND s.season_id=m.season_id AND s.team_id IN (m.home_team_id, m.away_team_id)
+  LEFT JOIN core.lineup_players p ON (p.season_id,p.match_id,p.team_id,p.player_id) = (s.season_id,s.match_id,s.team_id,s.player_id)
+    AND p.season_id = ANY(%(seasons)s)
+  LEFT JOIN core.lineups lineup ON (lineup.season_id,lineup.match_id,lineup.team_id) = (s.season_id,s.match_id,s.team_id)
+    AND lineup.season_id = ANY(%(seasons)s)
+  WHERE {_SPAN} AND s.season_id = ANY(%(seasons)s) AND s.minutes_played > 0
+) positions WHERE pos > 3 GROUP BY 1, 2, 3, 4"""
 FIGURES = f"""
 SELECT s.player_id, s.team_id, cs.competition_id, min(m.match_date), max(m.match_date), sum(s.minutes_played)::int,
   coalesce(sum(s.minutes_played) FILTER (WHERE s.touches IS NOT NULL), 0)::int,
@@ -480,15 +497,13 @@ SELECT e.player_id, e.team_id, cs.competition_id, count(*)::int
 {_MATCHES}
 JOIN core.match_events e ON e.season_id = m.season_id AND e.match_id = m.id AND e.event_type = 'goal' AND e.is_penalty
   AND e.is_own_goal IS NOT TRUE AND e.period IS DISTINCT FROM 'penalties'
+JOIN core.player_match_stats s ON (s.season_id,s.match_id,s.player_id,s.team_id) = (e.season_id,e.match_id,e.player_id,e.team_id)
+  AND s.team_id IN (m.home_team_id, m.away_team_id) AND s.minutes_played > 0 AND s.touches IS NOT NULL
+  AND s.season_id = ANY(%(seasons)s)
 WHERE {_SPAN} AND e.season_id = ANY(%(seasons)s) AND e.player_id IS NOT NULL GROUP BY 1, 2, 3"""
 ELO = """
 SELECT DISTINCT ON (e.team_id) e.team_id, e.elo_after::float8 FROM agg.team_elo e
 WHERE e.kickoff_at < %(day)s AND e.kickoff_at >= %(day)s - interval '400 days' ORDER BY e.team_id, e.kickoff_at DESC, e.match_id DESC"""
-LEVELS = """
-SELECT l.competition_id, coalesce(s.level, l.level)::float8 FROM agg.league_levels l
-LEFT JOIN LATERAL (SELECT x.level FROM agg.league_level_seasons x WHERE x.competition_id = l.competition_id AND x.season_id <= %(year)s
-                   ORDER BY x.season_id DESC LIMIT 1) s ON true
-WHERE l.universe = 'men'"""
 ROLES = """
 SELECT DISTINCT ON (player_id) player_id, role FROM agg.player_power
 WHERE season_id IN (%(year)s, %(year)s - 1) AND universe = 'men' ORDER BY player_id, minutes DESC, season_id DESC"""
@@ -503,7 +518,15 @@ ORDER BY x.transfer_date, x.id"""
 def read_half(conn, start, end):
     """The league football of [start, end)."""
     args = {"start": start, "end": end, "seasons": [s for (s,) in conn.execute(SEASONS, {"start": start, "end": end}).fetchall()]}
-    games = {(club, league): n for club, league, n in conn.execute(GAMES, args).fetchall()}
+    games, latest = {}, {}
+    for club, league, n, last in conn.execute(GAMES, args):
+        games[club, league] = n
+        latest[club] = max(latest.get(club, (date.min, 0)), (last, league))
+    role_minutes = Counter()
+    for player, formation, pos, top, minutes in conn.execute(SLOTS, args):
+        role = role_of(formation, pos, top)
+        if role:
+            role_minutes[player, role] += minutes
     rows, width = {}, len(COLUMNS)
     for p, c, league, first, last, minutes, *sums in conn.execute(FIGURES, args).fetchall():
         rows[(p, c, league)] = [first.toordinal(), last.toordinal(), minutes, 0, 0, sums]
@@ -518,13 +541,27 @@ def read_half(conn, start, end):
     keys = list(rows)
     values = [rows[k] for k in keys]
     return Half([[k[i] for k in keys] for i in range(3)], np.array([v[5] for v in values], float).reshape(len(values), width),
-                [v[2] for v in values], [v[3] for v in values], [v[4] for v in values], [v[0] for v in values], [v[1] for v in values], games)
+                [v[2] for v in values], [v[3] for v in values], [v[4] for v in values], [v[0] for v in values], [v[1] for v in values], games,
+                {club: league for club, (_, league) in latest.items()}, role_minutes)
 
 
 def read_before(conn, day, older, newer, births, five):
-    year = year_of(day - timedelta(days=1))
-    return Before(day, older, newer, dict(conn.execute(ELO, {"day": day}).fetchall()), dict(conn.execute(LEVELS, {"year": year}).fetchall()),
-                  dict(conn.execute(ROLES, {"year": year}).fetchall()), births, five)
+    elo = dict(conn.execute(ELO, {"day": day}).fetchall())
+    # A season total can include matches played after the transfer. Reconstruct each league
+    # from clubs already seen in the window, using each club's last known rating once.
+    members = defaultdict(list)
+    for club, league in sorted((older.latest_league | newer.latest_league).items()):
+        if club in elo:
+            members[league].append(elo[club])
+    levels = {league: sum(ratings) / len(ratings) for league, ratings in members.items()}
+    # A consolidated role covers the whole award year, which closes on 31 July.
+    roles = dict(conn.execute(ROLES, {"year": year_of(day) - 1}).fetchall())
+    observed = defaultdict(dict)
+    for (player, role), minutes in (older.role_minutes + newer.role_minutes).items():
+        observed[player][role] = minutes
+    for player, minutes in observed.items():
+        roles[player] = max(sorted(minutes), key=minutes.get)
+    return Before(day, older, newer, elo, levels, roles, births, five)
 
 
 def five_leagues(conn):
@@ -543,10 +580,7 @@ def read_arrivals(conn, today):
     for p, club, when, kind, fee in conn.execute(FEES, {"first": FIRST_WINDOW}).fetchall():
         # The window it belongs to: May to October opens in July, the rest in January.
         day = date(when.year, 7, 1) if 5 <= when.month <= 10 else date(when.year + (when.month > 10), 1, 1)
-        if kind != "transfer":
-            fees[(p, club, day)] = (0.0, kind == "loan")
-        elif fee is not None:
-            fees[(p, club, day)] = (fee, False)
+        fees[(p, club, day)] = (fee if kind == "transfer" else 0.0, kind == "loan")
     out = []
     for day in opened:
         before = read_before(conn, day, halves[shift(day, -2)], halves[shift(day, -1)], births, five)

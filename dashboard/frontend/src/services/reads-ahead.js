@@ -29,7 +29,6 @@ async function waited(read, signal) {
   });
   const answer = await Promise.race([read, left]);
   signal?.removeEventListener("abort", leave);
-  signal?.throwIfAborted();
   return answer;
 }
 
@@ -39,6 +38,7 @@ async function answerAhead(input, { method = "GET", signal } = {}) {
   const read = ahead?.reads?.[input];
   if (!read || method !== "GET" || Date.now() - ahead.at > KEEP_MS) return null;
   const response = await waited(read, signal);
+  signal?.throwIfAborted();
   // A body is read once.
   if (ahead.reads[input] !== read) return null;
   delete ahead.reads[input];
@@ -57,22 +57,43 @@ async function answerAhead(input, { method = "GET", signal } = {}) {
   return response;
 }
 
-/** The answer to `input` in the one answer of the match's page (match-page-reads.js), once, or null. */
-async function partOfPage(input, { method = "GET", signal } = {}) {
+/** The answer to `input` in the one answer of the page (match-page-reads.js, player-page-reads.js), once, or null. */
+async function partOfPage(
+  input,
+  { method = "GET", signal, pageGeneration } = {},
+) {
   const page = globalThis.window?.__vegaMatchPage;
-  const part = method === "GET" && page?.left?.get(input);
+  // A new season read can start before the player's blocks render again.
+  if (pageGeneration && page?.generation && pageGeneration !== page.generation)
+    return null;
+  // An address made from an earlier part has a part when its turn comes to be known.
+  const more = method === "GET" && page?.more?.exec(input)?.[0];
+  const part = more || (method === "GET" && page?.left?.get(input));
   if (!part) return null;
+  signal?.throwIfAborted();
+  // Readers already waiting share even an answer with max-age=0.
+  const started = Date.now();
+  if (
+    page.received &&
+    (started < page.received.at || started >= page.received.until)
+  )
+    return null;
   page.answer ||= askMatchPage(page.url, PAGE_TIMEOUT_MS);
   const answer = await waited(page.answer, signal);
-  const held = page.left.delete(input) && answer?.parts?.[part];
-  if (!held || Date.now() > answer.until) return null;
+  signal?.throwIfAborted();
+  if (page !== globalThis.window?.__vegaMatchPage) return null;
+  page.received = answer;
+  const held = (page.left.delete(input) || more) && answer?.parts?.[part];
+  if (!held || started > answer.until) return null;
+  // Once: whoever asks again wants the answer of now.
+  delete answer.parts[part];
   return Response.json(held.body, { status: held.status });
 }
 
 export async function fetchAhead(input, options) {
-  return (
-    (await answerAhead(input, options)) ||
-    (await partOfPage(input, options)) ||
-    fetch(input, options)
-  );
+  const answer =
+    (await answerAhead(input, options)) || (await partOfPage(input, options));
+  if (answer) return answer;
+  options?.signal?.throwIfAborted();
+  return fetch(input, options);
 }

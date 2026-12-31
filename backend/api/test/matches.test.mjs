@@ -164,6 +164,7 @@ test("match summary of a collected match", { skip }, async () => {
     ["s1", "t_aaaaa1", "p_aaaab1", 11, true], ["s2", "t_aaaaa2", "p_aaaab4", 30, false], ["s3", "t_aaaaa1", "p_aaaab1", 21, true],
   ]);
   assert.deepEqual(m.coverage, {
+    notice: "partial", // The fixture supplies team totals only, neither half.
     players: true, playerStats: true, grades: true, xg: true, xa: false, shots: true, teamStatsReliable: true,
     listedPlayers: 3, playedPlayers: 3, gradedPlayers: 3, xgPlayers: 3, xaPlayers: 0,
   });

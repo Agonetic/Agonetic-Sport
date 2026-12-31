@@ -54,6 +54,7 @@ import { replayShots } from "../services/match-summary.js";
 import { matchTurns } from "../services/match-turns.js";
 import { useResource } from "../services/resources.js";
 import { studioStyles } from "./match-studio-styles.js";
+
 import Networks from "./MatchPassNetwork.jsx";
 import MatchInterpretation from "./MatchInterpretation.jsx";
 import { number } from "../services/format.js";
@@ -556,6 +557,7 @@ export default function MatchAnalyses({
     groups,
     top,
     networks,
+    measured,
     heat,
     replay,
     available,
@@ -689,6 +691,12 @@ export default function MatchAnalyses({
             mode === "custom" ? `${lo}′–${hi}′` : periodLabel(td, match, mode),
         }))
       : networks;
+  const sequences = scoped ? new Set(view.actions.map((a) => a.seq)) : null;
+  const attempts = scoped
+    ? (measured?.traces ?? []).filter(
+        (e) => sequences.has(e.seq) && (layer !== "progress" || e.progress),
+      )
+    : measured?.traces;
   const subset = view ? { ...review, rows: view.rows } : review;
   const corrected = layer === "possessions";
   const grid =
@@ -753,7 +761,7 @@ export default function MatchAnalyses({
       ))}
     </div>
   );
-  const absent = review && lacking && (
+  const absent = review && lacking && !match.coverage?.notice && (
     <p className={s.absent}>
       <Info size={18} strokeWidth={2.2} aria-hidden="true" />
       {td("match.figuresAbsent")}
@@ -909,7 +917,7 @@ export default function MatchAnalyses({
           danger={layer === "danger"}
         />
       )}
-      {current === "passes" && scoped && !nets?.length && (
+      {current === "passes" && scoped && !nets?.length && !attempts?.length && (
         <Empty>{td("match.vx.none")}</Empty>
       )}
       {(!review || current === "passes") && (
@@ -918,11 +926,12 @@ export default function MatchAnalyses({
           passView={passView}
           match={match}
           networks={nets}
+          measured={scoped ? { networks: links, traces: attempts } : measured}
           images={images}
           onPlayer={openPlayer}
         />
       )}
-      {current === "passes" && lens && !!nets?.length && (
+      {current === "passes" && lens?.surface && !!links?.length && (
         <NetworkValue nets={links} match={match} />
       )}
       {(!review ||
@@ -966,7 +975,7 @@ export default function MatchAnalyses({
         </Views>
       )}
       {current === "sequences" && layer === "noShot" && (
-        <NoShot {...{ view, match }} />
+        <NoShot key={scopeKey} {...{ view, match }} />
       )}
       {review &&
         (current === "pressing" ||

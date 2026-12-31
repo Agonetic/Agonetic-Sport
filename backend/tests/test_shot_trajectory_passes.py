@@ -101,6 +101,77 @@ class ShotTrajectoryPasses(unittest.TestCase):
         self.assertEqual(self.refresh(), (1, 0))
         self.assertGreater(self.whole_at()[0][1], before)
 
+    def test_another_shot_at_the_same_number_cannot_keep_a_goals_trajectory(self):
+        self.db.execute("UPDATE core.shots SET outcome='goal' WHERE season_id=2025 AND shot_no=1")
+        self.refresh()
+        old = self.db.execute("""SELECT match_id, curve_label, agonetic_xgot FROM api.match_shots
+                                 WHERE season_id=2025 AND shot_no=1 AND match_id IN (1,2)""").fetchall()
+        self.assertEqual(len(old), 2)
+        self.assertTrue(all(label == "swerve_left" and probability > 0 for _, label, probability in old))
+
+        self.db.execute("""UPDATE core.shots SET provider_shot_key=(8100+match_id)::text, outcome='miss'
+                           WHERE season_id=2025 AND match_id IN (1,2) AND shot_no=1""")
+        self.db.execute("UPDATE core.matches SET updated_at=now() WHERE id=1")
+        for mid in (1, 2):
+            with self.subTest(match=mid):
+                if mid == 2:
+                    self.whole_at("15 days")
+                counts = self.refresh()
+                for view in ("match_shots", "match_shot_rows"):
+                    row = self.db.execute(f"""SELECT id, curve_label, agonetic_xgot FROM api.{view}
+                                              WHERE season_id=2025 AND match_id=%s AND shot_no=1""", (mid,)).fetchone()
+                    self.assertEqual(row, (str(8100 + mid), None, None))
+                self.assertEqual(counts, (0, 1))
+                self.assertEqual(self.refresh(), (0, 0))
+
+        # A later action for the new key supports a trajectory, but a
+        # missed attempt still has no post-shot scoring probability.
+        self.db.execute("""UPDATE core.match_actions SET event_id=8101, type_code=13, qualifiers='{"121": null}'
+                           WHERE season_id=2025 AND match_id=1 AND ordinal=0""")
+        self.assertEqual(self.refresh(), (1, 0))
+        self.assertEqual(self.db.execute("""SELECT curve_label, agonetic_xgot FROM api.match_shots
+                                            WHERE season_id=2025 AND match_id=1 AND shot_no=1""").fetchone(),
+                         ("swerve_right", None))
+
+    def test_measurements_survive_withdrawn_qualifiers(self):
+        self.refresh()
+        self.db.execute("""UPDATE agg.shot_trajectories SET swerve_signed_m=1.5, source=CASE shot_no
+                               WHEN 1 THEN 'video_tracking' WHEN 2 THEN 'vlm_hybrid' ELSE source END
+                           WHERE season_id=2025 AND match_id=1 AND shot_no<=3""")
+        self.db.execute("""UPDATE core.match_actions SET qualifiers=NULL
+                           WHERE season_id=2025 AND match_id=1 AND ordinal IN (0,2,4)""")
+        self.db.execute("UPDATE core.matches SET updated_at=now() WHERE id=1")
+        stamps = "SELECT shot_no, xmin::text, updated_at FROM agg.shot_trajectories WHERE season_id=2025 AND match_id=1 ORDER BY 1"
+        self.assertEqual(self.refresh(), (1, 0))
+        before = self.db.execute(stamps).fetchall()
+        self.assertEqual(self.refresh(), (0, 0))
+        self.assertEqual(self.db.execute(stamps).fetchall(), before)
+        self.assertEqual(self.db.execute("""SELECT source, swerve_signed_m, curve_label, agonetic_xgot IS NULL
+                                            FROM agg.shot_trajectories WHERE season_id=2025 AND match_id=1 AND shot_no<=3
+                                            ORDER BY shot_no""").fetchall(),
+                         [("video_tracking", 1.5, "swerve_left", False), ("vlm_hybrid", 1.5, "swerve_left", False),
+                          ("opta_qualifiers", 1.5, None, True)])
+
+    def test_both_refresh_plans_read_only_the_requested_season(self):
+        from vega import postshot_xgot as model
+
+        for query, options in ((model.REFRESH_SEASON_TRAJECTORIES_SQL, {}),
+                               (model.REFRESH_MATCHES_TRAJECTORIES_SQL, {"matches": [1]})):
+            with self.subTest(options=options):
+                plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query,
+                                       {**model.sql_params_for_season(2025), **options}).fetchone()[0][0]["Plan"]
+                stack, scanned = [plan], set()
+                while stack:
+                    node = stack.pop()
+                    self.assertEqual(node["Temp Written Blocks"], 0)
+                    relation = node.get("Relation Name", "")
+                    if relation.startswith(("match_actions_", "shots_")):
+                        self.assertTrue(relation.endswith("2025"), relation)
+                        scanned.add(relation.split("_")[0])
+                        self.assertLessEqual(node["Actual Rows"], 10 * (1 if options else len(MATCHES)))
+                    stack.extend(node.get("Plans", []))
+                self.assertEqual(scanned, {"match", "shots"})
+
     def test_ST5_a_shot_that_is_gone_goes_at_the_next_pass(self):
         self.refresh()
         self.db.execute("DELETE FROM core.shots WHERE match_id = 6 AND shot_no = 5")

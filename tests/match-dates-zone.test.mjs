@@ -10,7 +10,7 @@ mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-15T12:00:00Z") });
 const e = React.createElement;
 const [formatters, details, engine] = await Promise.all(["formatters", "details-client", "engine"].map((file) => src(`i18n/${file}.js`)));
 const services = async (...files) => Object.fromEntries(await Promise.all(files.map(async (file) => [`../services/${file}.js`, await src(`services/${file}.js`)])));
-const shared = await services("fixtures", "format", "national-flags", "match-gaps", "match-nav", "live-client", "match-live", "cup-matches", "forecasts", "publication-change", "competition-matches", "competition-matchdays", "match-summary", "match-clock", "match-shots", "match-grades", "match-tabs");
+const shared = await services("club-names", "fixtures", "format", "national-flags", "match-gaps", "match-nav", "live-client", "match-live", "cup-matches", "forecasts", "publication-change", "competition-matches", "competition-matchdays", "match-summary", "match-clock", "match-shots", "match-grades", "match-tabs");
 const { normalizedRemote } = (await src("services/football-client.js")).FootballDataClient.prototype;
 const text = (html) => html.replace(/<style.*?<\/style>/gs, "").replace(/<[^>]*>/g, "|").replace(/\|+/g, "|");
 /** `zone`: the visitor's, or null for what the server draws, before the browser gives its own. */
@@ -123,4 +123,19 @@ test("the round picker links past matches without results to results, and future
   });
   renderToStaticMarkup(e(MatchHead, { match: { ...matches[0], leagueId: "l_1", season: "2026/2027" } }));
   assert.equal(asked.get("2"), "results");
+});
+
+test("the approved score notice is unique, beneath the teams and vanishes on completion", async () => {
+  const quiet = () => null;
+  const { SummaryBanner } = await compile("components/MatchSummary.jsx", {
+    ...stubs(null), "./MatchSections.jsx": {}, "./MatchShotMap.jsx": quiet, "./MatchSummaryShots.jsx": {}, "./MatchSummaryBoard.jsx": {}, "./MatchSummaryTimeline.jsx": quiet, "./MatchSummaryTrends.jsx": {}, "./match-summary-styles.js": { summaryStyles: "" },
+    "../i18n/I18nProvider.jsx": {useI18n:()=>({td:k=>k,t:k=>k,locale:"fr"})},
+  });
+  const render = (notice) => renderToStaticMarkup(e(SummaryBanner,{review:{match:{home:{name:"Bahia",id:"h",score:3},away:{name:"Santos",id:"a",score:0},status:"finished",coverage:{notice}},goals:[]},href:()=>"/"}));
+  for (const notice of ["partial","result","updating"]) {
+    const html = render(notice);
+    assert.equal(html.split("match.coverage." + notice).length,2);
+    assert.ok(html.indexOf("match.coverage.")>html.indexOf("ms-score"));
+  }
+  assert.doesNotMatch(render(undefined),/match.coverage\./);
 });

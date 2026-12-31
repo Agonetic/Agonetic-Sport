@@ -32,6 +32,25 @@ def _write_parquet(directory: Path, name: str, data: dict) -> Path:
 class TestOutfieldGkAndUefaQualifyingPure(unittest.TestCase):
     """Pure unit/contract checks for FM-1D and FM-2B."""
 
+    def test_only_the_last_active_row_supplies_coverage(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_parquet(Path(tmp), "stats.parquet", {
+                "match_id": ["unknown", "a", "b", "a", "a"], "team_id": ["team"] * 5,
+                "player_id": ["first", "first", "first", "alias", "first"],
+                "minsPlayed": [10, 10, 30, 20, 0], "touches": [1, 1, 3, 2, None],
+                "successfulFinalThirdEntries": [1, 1, 3, None, None],
+                "progressiveCarries": [1, 1, 3, None, None],
+            })
+            for size in (1, 3, 5):
+                with self.subTest(batch_size=size), patch.object(ingest, "BATCH_SIZE", size):
+                    old, carries, entries = ingest._player_stat_plan(
+                        pq.ParquetFile(path), {"a": (1, 2026), "b": (2, 2026)}, {"team": 3}, {"first": 5, "alias": 5},
+                    )
+                    self.assertEqual([i for i, stale in enumerate(old) if stale], [0])
+                    self.assertEqual((carries, entries), ({2}, {2}))
+
     def test_fm1d_level_and_power_ignore_zero_goals_prevented_sentinel(self):
         # An outfield player mis-filed at pos=0 with polluted goals_prevented=0.0 must NOT be dropped as GK.
         rows = [
@@ -193,6 +212,156 @@ class TestOutfieldGkAndUefaQualifyingE2E(unittest.TestCase):
             )
         return m_pitch, t_home, (p_pedri, p_ferran, p_gk, p_subgk, p_emerg)
 
+    def _partial_table(self):
+        match, team, (player, *_) = self._seed_match_and_players()
+        with self.conn.transaction():
+            edition = self.conn.execute("SELECT competition_season_id FROM core.matches WHERE id=%s", (match,)).fetchone()[0]
+            other = self.conn.execute("INSERT INTO core.teams(name) VALUES ('Earlier club') RETURNING id").fetchone()[0]
+            self.conn.execute("""INSERT INTO agg.standings(competition_season_id,team_id,position,played,won,drawn,lost,goals_for,goals_against,points)
+                                 VALUES (%s,%s,1,7,5,1,1,15,4,16)""", (edition, other))
+        return match, team, player, edition, other
+
+    def _check_outfield_correction(self, immediate):
+        from vega.panna.repair_outfield_and_uefa import repair_outfield_keeper_pollution
+
+        match, team, player, edition, other = self._partial_table()
+        with self.conn.transaction():
+            self.conn.execute("""UPDATE core.player_match_stats SET goals_conceded=1, xgot_faced=0, goals_prevented=0
+                                 WHERE season_id=2026 AND match_id=%s AND player_id=%s""", (match, player))
+        with psycopg.connect(TEST_DSN, autocommit=True) as collect, psycopg.connect(TEST_DSN, autocommit=True) as calc:
+            collect.execute("SET ROLE vega_collect")
+            calc.execute("SET ROLE vega_calc")
+            changes = repair_outfield_keeper_pollution(collect, calc_conn=calc, apply=True, refresh_agg=immediate)
+            self.assertEqual(changes["updated_rows"], 1)
+            if not immediate:
+                calculator.process_dirty(calc)
+            self.assertEqual(calc.execute("SELECT played,points FROM agg.standings WHERE team_id=%s", (other,)).fetchone(), (7, 16))
+            self.assertEqual(calc.execute("""SELECT goals_conceded_sum FROM agg.player_season_stats
+                                             WHERE competition_season_id=%s AND team_id=%s AND player_id=%s""",
+                                          (edition, team, player)).fetchone(), (None,))
+            self.assertFalse(calc.execute("""SELECT 1 FROM ops.dirty_scopes WHERE scope_kind IN ('competition_season','player_season')
+                                             AND competition_season_id=%s""", (edition,)).fetchone())
+
+    def test_outfield_correction_preserves_the_partial_table_after_an_immediate_refresh(self):
+        self._check_outfield_correction(True)
+
+    def test_outfield_correction_preserves_the_partial_table_after_a_queued_refresh(self):
+        self._check_outfield_correction(False)
+
+    def _qualifying_candidates(self):
+        match, team, player, edition, other = self._partial_table()
+        with self.conn.transaction():
+            self.conn.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                                 SELECT 'competition','pitchapi','l_0bfbkO',competition_id
+                                 FROM core.competition_seasons WHERE id=%s""", (edition,))
+            self.conn.execute("UPDATE core.matches SET match_date='2026-08-13' WHERE id=%s", (match,))
+            for i, provider in enumerate(("opta", None, "pitchapi")):
+                mid = self.conn.execute("""INSERT INTO core.matches(competition_season_id,season_id,match_date,status,home_team_id,
+                                                    away_team_id,home_score,away_score,source)
+                                           VALUES (%s,2026,%s,'finished',%s,%s,1,0,'opta') RETURNING id""",
+                                        (edition, date(2026, 8, 15 + i), team, other)).fetchone()[0]
+                if provider:
+                    self.conn.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                                         VALUES ('match',%s,%s,%s,%s)""", (provider, f"summer{i}", mid, provider == "opta"))
+                if provider == "opta":
+                    target = mid
+        return target, other
+
+    def test_summer_calendar_needs_a_current_opta_match_key_in_preview_and_on_write(self):
+        from vega.panna.repair_outfield_and_uefa import repair_uefa_qualifying_rounds
+
+        target, _ = self._qualifying_candidates()
+        preview = repair_uefa_qualifying_rounds(self.conn, apply=False)
+        changed = repair_uefa_qualifying_rounds(self.conn, apply=True)
+        self.assertEqual((preview["candidate_matches"], changed["updated_matches"]), (1, 1))
+        self.assertEqual(self.conn.execute("SELECT id FROM core.matches WHERE round_id IS NOT NULL").fetchall(), [(target,)])
+        self.assertEqual(repair_uefa_qualifying_rounds(self.conn, apply=True)["updated_matches"], 0)
+
+    def test_summer_calendar_keeps_an_incomplete_standing_through_the_worker_retry(self):
+        from vega.panna.repair_outfield_and_uefa import repair_uefa_qualifying_rounds
+
+        target, other = self._qualifying_candidates()
+        with psycopg.connect(TEST_DSN, autocommit=True) as collect, psycopg.connect(TEST_DSN, autocommit=True) as calc:
+            collect.execute("SET ROLE vega_collect")
+            calc.execute("SET ROLE vega_calc")
+            repair_uefa_qualifying_rounds(collect, calc_conn=calc, apply=True)
+            self.assertIsNotNone(collect.execute("SELECT round_id FROM core.matches WHERE id=%s", (target,)).fetchone()[0])
+            for _ in range(2):
+                self.assertEqual(calc.execute("SELECT played,points FROM agg.standings WHERE team_id=%s", (other,)).fetchone(), (7, 16))
+                calculator.process_dirty(calc)
+
+    def test_repeated_player_has_one_contribution_to_the_team(self):
+        from unittest.mock import patch
+
+        mid, team, (_, ferran, *_) = self._seed_match_and_players()
+        self.conn.execute("DELETE FROM core.provider_ids WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s", (mid,))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_parquet(Path(tmp), "opta_player_stats.parquet", {
+                "match_id": ["om_barca_atleti"] * 2, "team_id": ["ot_barca"] * 2,
+                "player_id": ["op_ferran"] * 2, "player_name": ["Ferran Torres"] * 2,
+                "minsPlayed": [20, 20], "touches": [18, 30], "totalPass": [10, 20],
+                "successfulFinalThirdEntries": [1, 2],
+            })
+            for size in (2, 1):
+                with self.subTest(batch_size=size), self.conn.transaction(force_rollback=True), patch.object(ingest, "BATCH_SIZE", size):
+                    ingest.load_player_stats(self.conn, path, {}, {"ESP"})
+                    self.assertEqual(self.conn.execute(
+                        """SELECT t.passes, a.passes, s.passes_into_final_third
+                           FROM core.player_match_stats s JOIN core.player_match_advanced a
+                           USING (season_id, match_id, team_id, player_id)
+                           JOIN core.team_match_stats t USING (season_id, match_id, team_id)
+                           WHERE s.season_id=2026 AND s.match_id=%s AND s.team_id=%s AND s.player_id=%s""",
+                        (mid, team, ferran)
+                    ).fetchall(), [(20, 20, 2)])
+
+    def test_match_coverage_survives_parquet_batch_boundaries(self):
+        from unittest.mock import patch
+
+        mid, _team, (_, ferran, keeper, *_) = self._seed_match_and_players()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_parquet(Path(tmp), "opta_player_stats.parquet", {
+                "match_id": ["om_barca_atleti"] * 2,
+                "team_id": ["ot_barca"] * 2,
+                "player_id": ["op_ferran", "op_gk"],
+                "player_name": ["Ferran Torres", "Joan Garcia"],
+                "minsPlayed": [20, 75], "touches": [18, 35], "totalPass": [12, 25],
+                "successfulFinalThirdEntries": [None, 2], "progressiveCarries": [None, 3],
+            })
+            for size in (1, 2):
+                with self.subTest(batch_size=size), self.conn.transaction(force_rollback=True), patch.object(ingest, "BATCH_SIZE", size):
+                    ingest.load_player_stats(self.conn, path, {}, {"ESP"})
+                    self.assertEqual(self.conn.execute(
+                        """SELECT s.player_id, s.passes_into_final_third, a.progressive_carries
+                           FROM core.player_match_stats s JOIN core.player_match_advanced a
+                           USING (season_id, match_id, team_id, player_id)
+                           WHERE s.season_id=2026 AND s.match_id=%s ORDER BY s.player_id""", (mid,)
+                    ).fetchall(), [(ferran, 0, 0), (keeper, 2, 3)])
+
+    def test_concession_of_a_substitute_keeper_without_touches_survives_repair(self):
+        from vega.panna.repair_outfield_and_uefa import repair_outfield_keeper_pollution
+
+        mid, _team, (*_, keeper) = self._seed_match_and_players()
+        self.conn.execute("DELETE FROM core.lineup_players WHERE season_id=2026 AND match_id=%s AND player_id=%s",
+                          (mid, keeper))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_parquet(Path(tmp), "opta_player_stats.parquet", {
+                "match_id": ["om_barca_atleti"], "team_id": ["ot_barca"],
+                "player_id": ["op_emerg"], "player_name": ["Olivier Giroud"],
+                "position": ["Substitute"], "sub_position": ["Goalkeeper"],
+                "minsPlayed": [15], "touches": [None], "goalsConceded": [1],
+            })
+            ingest.load_player_stats(self.conn, path, {}, {"ESP"})
+
+        def stats():
+            return self.conn.execute(
+                """SELECT position_id, minutes_played, goals_conceded FROM core.player_match_stats
+                   WHERE season_id=2026 AND match_id=%s AND player_id=%s""", (mid, keeper)
+            ).fetchone()
+
+        self.assertEqual(stats(), (0, 15, 1))
+        repair_outfield_keeper_pollution(self.conn, apply=True, chunk_matches=2)
+        self.assertEqual(stats(), (0, 15, 1))
+
     def test_fm1b_1c_load_player_stats_and_xmetrics_never_pollute_outfielders(self):
         m_pitch, _t_home, (p_pedri, p_ferran, p_gk, p_subgk, p_emerg) = self._seed_match_and_players()
         with tempfile.TemporaryDirectory() as tmp:
@@ -270,6 +439,35 @@ class TestOutfieldGkAndUefaQualifyingE2E(unittest.TestCase):
         self.assertAlmostEqual(rows[p_emerg][3], 0.32, places=3)
         self.assertAlmostEqual(rows[p_emerg][4], 0.32, places=3)
 
+    def test_outfield_candidates_are_bounded_to_the_requested_season(self):
+        from vega.panna.repair_outfield_and_uefa import _OUTFIELD_POLLUTED_PREDICATE, _OUTFIELD_ROWS
+
+        mid, _, (player, *_) = self._seed_match_and_players()
+        query = f"SELECT s.match_id, s.player_id {_OUTFIELD_ROWS} AND {_OUTFIELD_POLLUTED_PREDICATE}"
+        with self.conn.transaction():
+            run = self.conn.execute
+            run("INSERT INTO core.seasons(id, label) VALUES (2025, '2025/2026')")
+            run("SELECT core.ensure_season_partitions(2025)")
+            run("UPDATE core.player_match_stats SET goals_conceded=1 WHERE season_id=2026 AND match_id=%s", (mid,))
+            self.assertEqual(run(f"""WITH found AS ({query}), expected AS (VALUES (%s::int, %s::int))
+                                  (TABLE found EXCEPT ALL TABLE expected)
+                                  UNION ALL (TABLE expected EXCEPT ALL TABLE found)""", (2026, mid, player)).fetchall(), [])
+            root = run("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, (2026,)).fetchone()[0][0]["Plan"]
+            self.assertEqual(root["Temp Written Blocks"], 0)
+            pending = [root]
+            seen = set()
+            while pending:
+                node = pending.pop()
+                pending.extend(node.get("Plans", []))
+                relation = node.get("Relation Name", "")
+                if not node["Actual Loops"] or not relation.startswith(
+                        ("player_match_stats_", "lineup_players_", "opta_lineup_details_", "shots_")):
+                    continue
+                seen.add(relation)
+                self.assertTrue(relation.endswith("_s2026"), relation)
+                self.assertLessEqual(node["Actual Loops"] * (node["Actual Rows"] + node.get("Rows Removed by Filter", 0)), 6)
+            self.assertIn("player_match_stats_s2026", seen)
+
     def test_fm1e_repair_outfield_keeper_pollution_dry_run_apply_idempotent(self):
         from vega.panna.repair_outfield_and_uefa import repair_outfield_keeper_pollution
 
@@ -306,8 +504,15 @@ class TestOutfieldGkAndUefaQualifyingE2E(unittest.TestCase):
         applied = repair_outfield_keeper_pollution(self.conn, apply=True, chunk_matches=2)
         self.assertEqual(applied["updated_rows"], 2)
 
+        def stamps():
+            with self.conn.transaction():
+                return self.conn.execute("""SELECT player_id, xmin::text, updated_at FROM core.player_match_stats
+                                            WHERE season_id=2026 AND match_id=%s ORDER BY player_id""", (m_pitch,)).fetchall()
+
+        first = stamps()
         again = repair_outfield_keeper_pollution(self.conn, apply=True, chunk_matches=2)
         self.assertEqual(again["updated_rows"], 0, "repair must be strictly idempotent")
+        self.assertEqual(stamps(), first)
 
         rows = {
             r[0]: r[1:]

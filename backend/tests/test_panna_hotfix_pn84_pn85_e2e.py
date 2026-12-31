@@ -17,13 +17,15 @@ Run against a disposable local PostgreSQL 18.3 DB (`vega_v2_hf_*`, dropped clean
     PYTHONPATH=backend:backend/tests python3 -m unittest -v test_panna_hotfix_pn84_pn85_e2e
 """
 
-from datetime import datetime, timezone
+from contextlib import nullcontext
+from datetime import date, datetime, timezone
 import os
 from pathlib import Path
 import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -245,6 +247,95 @@ class PannaHotfixPN84PN85E2ETest(unittest.TestCase):
             )
             self.assertLess(xg_by_key["2492350709"], 0.15)
             self.assertAlmostEqual(xg_by_key["2492350710"], 0.7788, places=4)
+
+    def test_biographies_require_a_unique_owner_in_both_directions(self):
+        from vega.panna import ingest
+
+        self._reset_data()
+        sql = self.db.execute
+        sql("INSERT INTO core.players(name,birth_date) VALUES ('A. Adams','1999-02-01')")
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td)/"bios.parquet"
+            for keys in (["first","second"], ["same","same"]):
+                for names in (["Alex Adams","Albert Adams"], ["Albert Adams","Alex Adams"]):
+                    with self.subTest(keys=keys,names=names), self.db.transaction(force_rollback=True):
+                        _write_parquet(path, {"player_id":keys, "player_name":names, "dob":["1999-02-01"]*2})
+                        processed, written, bios = ingest.load_players_bio(self.db, path, set())
+                        self.assertEqual((processed, written), (2, 0))
+                        self.assertIsNone(sql("SELECT 1 FROM core.provider_ids WHERE provider='opta'").fetchone())
+                        if keys[0] == keys[1]:
+                            self.assertEqual(bios, {})
+                            self.assertEqual(ingest.read_players_bio_map(path, native_identity=True)[2], {})
+                        else:
+                            self.assertEqual(sql("""SELECT provider_key FROM ops.identity_review
+                                WHERE reason='AMBIGUOUS_PLAYER_DOB' ORDER BY 1""").fetchall(), [("first",), ("second",)])
+
+    def test_late_bio_corrections_and_holds_block_claims_and_profile_changes(self):
+        from vega.panna import reconcile
+
+        self._reset_data()
+        sql = self.db.execute
+        plan = reconcile._plan_bio_reconciliation
+        with psycopg.connect(DSN, autocommit=True) as other:
+            other.execute("SET lock_timeout='2s'")
+            for outer in (False, True):
+                for i, change in enumerate(("name", "birthday", "merge", "hold", "linked_hold", "linked_merge", "winner", "chain"), 1):
+                    with self.subTest(outer=outer, change=change):
+                        key = f"bio_{outer}_{change}"
+                        birthday = date(1998+int(outer), 3, i)
+                        owner, alternate, extra = [r[0] for r in sql("""INSERT INTO core.players(name,birth_date)
+                            VALUES ('Alex Adams',%s), ('Alex Adams',NULL), ('Other Person',NULL) RETURNING id""", (birthday,))]
+                        bind = """INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                                  VALUES ('player','opta',%s,%s)"""
+                        if change.startswith("linked_"):
+                            sql(bind, (key,owner))
+
+                        def after_plan(*args, **kwargs):
+                            result = plan(*args, **kwargs)
+                            if change == "name":
+                                other.execute("UPDATE core.players SET name='John Smith' WHERE id=%s", (owner,))
+                            elif change == "birthday":
+                                other.execute("UPDATE core.players SET birth_date='1979-02-01' WHERE id=%s", (owner,))
+                            elif change in ("merge", "linked_merge"):
+                                other.execute("UPDATE core.players SET merged_into=%s WHERE id=%s", (alternate,owner))
+                            elif change in ("hold", "linked_hold"):
+                                reconcile.record_review(other, "player","opta",key,"Alex Adams",[owner],"REEP_ANCHOR_DISAGREEMENT")
+                            else:
+                                if change == "chain":
+                                    other.execute("UPDATE core.players SET merged_into=%s WHERE id=%s", (owner,extra))
+                                    other.execute("UPDATE core.players SET merged_into=%s WHERE id=%s", (extra,alternate))
+                                other.execute(bind, (key,alternate))
+                            return result
+
+                        bio = dict(player_id=key, player_name="Alex Adams", dob=birthday, height_cm=180)
+                        with self.db.transaction() if outer else nullcontext(), \
+                                patch.object(reconcile, "_plan_bio_reconciliation", after_plan):
+                            linked, stats = reconcile.reconcile_players_from_bios_chunked(self.db, [bio, bio], set())
+                        self.assertEqual(stats["linked_by_dob"], 0)
+                        if change == "chain":
+                            self.assertEqual(linked.get(key), owner)
+                            self.assertIsNone(sql("SELECT 1 FROM ops.identity_review WHERE provider_key=%s", (key,)).fetchone())
+                        else:
+                            self.assertIsNone(sql("SELECT height_cm FROM core.players WHERE id=%s", (owner,)).fetchone()[0])
+                            if change == "winner":
+                                self.assertEqual(linked.get(key), alternate)
+                            elif not change.startswith("linked_"):
+                                self.assertIsNone(sql("SELECT 1 FROM core.provider_ids WHERE provider_key=%s", (key,)).fetchone())
+
+    def test_unchanged_biography_does_not_count_as_written(self):
+        from vega.panna import ingest
+
+        self._reset_data()
+        sql = self.db.execute
+        pid = sql("INSERT INTO core.players(name) VALUES ('Alex Adams') RETURNING id").fetchone()[0]
+        sql("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('player','opta','profile',%s)", (pid,))
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td)/"profile.parquet"
+            _write_parquet(path, {"player_id":["profile"], "player_name":["Alex Adams"], "height_cm":[180]})
+            self.assertEqual(ingest.load_players_bio(self.db,path,set())[:2], (1,1))
+            self.assertEqual(ingest.load_players_bio(self.db,path,set())[:2], (1,0))
+            with self.db.transaction():
+                self.assertEqual(ingest.load_players_bio(self.db,path,set())[:2], (1,0))
 
     # ------------------------------------------------------------------
     # PN-85a: Live PG 18.3 repro of core.players DeadlockDetected vs Transfermarkt FK locks

@@ -14,7 +14,8 @@ import psycopg
 from .identity_cli import _MATCH_REC_SELECT, _close_identity_reviews, _copy_loser_forecasts_prelock, _rollback_unmerged_copied_forecasts
 from .reconcile import (
     _SAME_DAY_KNOCKOUT_ROUND_RE, _can_delete_agg, _different_forecasts, _drain_fixture_agg_pending,
-    _execute_match_merges, _find_fk_table_conflict, _league_coverage_conflict, _league_shot_annotations, _load_core_match_table_cols,
+    _execute_match_merges, _find_fk_table_conflict, _find_played_fact_mids, _league_coverage_conflict, _league_shot_annotations,
+    _load_core_match_table_cols,
 )
 
 NEAR = 2  # days between the two sources' dates of one match
@@ -40,7 +41,7 @@ class _Row:
         self.unplayed = self.status in UNPLAYED and rec[10] is None and all(rec[i] is None for pair in _SCORES for i in pair)
         self.empty = self.ours and not self.opta and self.unplayed
 
-    def valid_result(self, other=None):
+    def valid_result(self, other=None, *, allow_missing_leg=False):
         """Check the row alone for a moved date, or both feeds' combined result."""
         if other is None:
             other = self
@@ -54,7 +55,7 @@ class _Row:
         # unplayed with evidence of play cannot safely supply a score phase.
         if any(row.status in UNPLAYED and not row.unplayed for row in (self, other)):
             return False
-        if self.rec[13] != other.rec[13]:
+        if self.rec[13] != other.rec[13] and not (allow_missing_leg and None in (self.rec[13], other.rec[13])):
             return False
         if self.round is not None and other.round is not None and self.round != other.round:
             return False
@@ -170,6 +171,11 @@ def _known_once(conn, meetings):
             yield gone, stays, "OPTA_MAY_NOT_HAVE_FOLLOWED"
         else:
             moving[gone.id] = (gone, stays)
+    # A postponement with a recorded event stays on the calendar. It can still
+    # be reported as held, but it cannot excuse another gap in Opta's coverage.
+    played = _find_played_fact_mids(
+        conn, [(gone.rec[1], gone.id) for gone, _ in moving.values()], ignore_pre_match=True,
+    ) if len(moving) > 1 else set()
     while moving:
         before = len(moving)
         for gone, stays in list(moving.values()):
@@ -180,7 +186,7 @@ def _known_once(conn, meetings):
             calendars = [calendar[stays.edition, club] for club in stays.rec[4:6]]
             if (not all(any(has and mid != stays.id and first <= day <= last + timedelta(days=AROUND)
                             for day, mid, has in games) for games in calendars)
-                    or any(not has and mid not in moving for games in calendars
+                    or any(not has and mid != gone.id and (mid not in moving or mid in played) for games in calendars
                            for day, mid, has in games if first <= day <= last)):
                 del moving[gone.id]
                 yield gone, stays, "OPTA_HAS_NOT_THEIR_OTHER_MATCHES"
@@ -251,7 +257,6 @@ def _merge(conn, calc, pairs):
     planned = [(gone.id, stays.id, gone.rec[1], rule, gone.rec, stays.rec) for rule, gone, stays in pairs]
     played = [p for p in planned if p[3] == TWO_SOURCES]
     # The forecast published before a match that was played goes with it. One made for a date that never came does not.
-    _, logs, elevens = _copy_loser_forecasts_prelock(calc, [p[:3] for p in played], core_conn=conn)
     halves = {i for (i,) in conn.execute("SELECT match_id FROM core.match_score_selections WHERE score_phase = 'half_time' AND match_id = ANY(%s)",
                                          ([i for p in planned for i in p[:2]],)).fetchall()}
     original = {gone.id: getattr(gone, "details", None) for _, gone, _ in pairs}
@@ -261,11 +266,12 @@ def _merge(conn, calc, pairs):
                 for (rule, gone, stays), doubt in _candidates(conn, pairs[0][1].edition) if not doubt}
 
     touched, summary = set(), {"agg_rows_deleted": 0}
+    _, logs, elevens = _copy_loser_forecasts_prelock(calc, [p[:3] for p in played], core_conn=conn)
     try:
         _execute_match_merges(conn, calc, planned, halves, touched, set(), set(), summary,
                               allow_loser_forecasts=True, recheck_league=recheck)
     finally:
-        _rollback_unmerged_copied_forecasts(calc, logs, elevens, touched, core_conn=conn)
+        _rollback_unmerged_copied_forecasts(calc, logs, elevens, core_conn=conn)
     left = {i for (i,) in conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s)", ([p[0] for p in planned],)).fetchall()}
     for gone, stays, season, *_ in played:
         if gone in left:
@@ -314,7 +320,13 @@ def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None)
                 left, pending = _merge(conn, calc, pairs)
                 incomplete |= pending
             except psycopg.Error as error:
-                left, why = {gone.id for _, gone, _ in pairs}, type(error).__name__
+                # Cleanup can fail after the core transaction committed.
+                incomplete, why = True, type(error).__name__
+                redirects = dict(conn.execute(
+                    "SELECT old_match_id, match_id FROM core.match_redirects WHERE old_match_id = ANY(%s)",
+                    ([gone.id for _, gone, _ in pairs],),
+                ).fetchall())
+                left = {gone.id for _, gone, stays in pairs if redirects.get(gone.id) != stays.id}
             held += [_said(names, pair) | {"why": why or _why(conn, pair[1].id, pair[2].id)} for pair in pairs if pair[1].id in left]
         return {
             "status": "too_many" if too_many else "incomplete" if incomplete else "ok", "dry_run": dry_run, "found": len(plan), "merged": 0 if dry_run or too_many else len(plan) - len(held), "held": held,

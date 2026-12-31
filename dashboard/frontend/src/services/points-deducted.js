@@ -14,3 +14,23 @@ export function pointsDeducted(rows = []) {
   }
   return 2 * taken.size < rows.length ? taken : new Map();
 }
+
+/** The points taken from each club, by the answer of the league's official table (null: none known). */
+export function deductionsOf(body) {
+  const { source, tables } = body || {};
+  if (tables?.length !== 1 || tables[0].incomplete) return new Map();
+  const rows = tables[0].rows || [];
+  if (source !== "Vega") return pointsDeducted(rows);
+  // Only sanctions the API explicitly confirmed against a published table.
+  return new Map(
+    rows
+      .filter(
+        (r) =>
+          Number.isInteger(r.deducted) &&
+          r.deducted > 0 &&
+          r.wins + r.draws + r.losses === r.played &&
+          3 * r.wins + r.draws - r.points === r.deducted,
+      )
+      .map((r) => [r.id, r.deducted]),
+  );
+}

@@ -86,6 +86,28 @@ def undisputed_keys(conn, kind):
                   WHERE entity_type=%(kind)s AND reason='contradictory_lineup'""", {"kind": kind})}
 
 
+def sealed_candidate_clubs(conn):
+    """A different, unresolved claim can name the club as a candidate (PN-201).
+
+    Only the same Opta key and owner as the sealed registry can still supply results.
+    A club that owns any disputed key, including a retired alias, stays out.
+    """
+    confirmed = undisputed_keys(conn, "team")
+    return {(key, tid) for key, tid in conn.execute("""
+        SELECT b.provider_key,b.entity_id FROM ops.identity_baseline_keys b
+        JOIN core.provider_ids p USING(entity_type,provider,provider_key,entity_id)
+        WHERE b.entity_type='team' AND b.provider='opta' AND b.is_current AND p.is_current
+          AND b.withheld AND NOT b.redirected
+          AND EXISTS (SELECT 1 FROM ops.identity_review r WHERE r.entity_type='team'
+                      AND r.status='pending' AND b.entity_id=ANY(r.candidate_entity_ids))
+          AND NOT EXISTS (SELECT 1 FROM ops.identity_review r WHERE r.entity_type='team'
+                          AND r.status='pending' AND r.resolved_entity_id=b.entity_id)
+          AND NOT EXISTS (SELECT 1 FROM core.provider_ids a
+                          JOIN ops.identity_guard_blocks g USING(entity_type,provider,provider_key)
+                          WHERE a.entity_type='team' AND a.entity_id=b.entity_id)
+        """) if key in confirmed}
+
+
 def pitch_team_spellings(conn, ids):
     """PitchAPI-only candidate pool, including owners without an Opta key."""
     holds = _identity_holds(conn, "team")
@@ -255,9 +277,20 @@ def persist_squads(conn, path, asset, members):
     return len(members)
 
 
+# A retired match key can still have Opta details. Those shirts remain
+# ineligible for independent corroboration after the key is withdrawn.
+NO_OPTA_DETAIL = """
+NOT EXISTS (
+    SELECT 1 FROM core.opta_lineup_details d
+    WHERE (m.source='opta' OR EXISTS (
+              SELECT 1 FROM core.provider_ids provider WHERE provider.entity_type='match'
+                AND provider.entity_id=m.id AND provider.provider='opta'))
+      AND d.season_id=lp.season_id AND d.match_id=lp.match_id AND d.player_id=lp.player_id)
+"""
+
 # Restrict every partitioned read to already selected matches in one season.
 # A second provider key alone does not establish independent lineup evidence.
-LINEUP_SQL = """
+LINEUP_SQL = f"""
 SELECT lp.match_id, lp.team_id, lp.player_id, lp.shirt_number
 FROM core.lineup_players lp
 JOIN core.matches m ON m.id=lp.match_id AND m.season_id=lp.season_id
@@ -265,12 +298,7 @@ JOIN ops.family_state f ON f.match_id=lp.match_id AND f.family='lineups' AND f.s
 LEFT JOIN ops.family_provenance fp ON fp.match_id=lp.match_id AND fp.family='lineups'
 WHERE lp.season_id=%s::smallint AND lp.match_id=ANY(%s::int[])
   AND lp.team_id IN (m.home_team_id, m.away_team_id)
-  AND NOT EXISTS (
-      SELECT 1 FROM core.opta_lineup_details d
-      WHERE (m.source='opta' OR EXISTS (
-                SELECT 1 FROM core.provider_ids provider WHERE provider.entity_type='match'
-                  AND provider.entity_id=m.id AND provider.provider='opta' AND provider.is_current))
-        AND d.season_id=lp.season_id AND d.match_id=lp.match_id AND d.player_id=lp.player_id)
+  AND {NO_OPTA_DETAIL}
   AND (fp.provider='pitchapi' OR (fp.provider IS NULL AND m.source='pitchapi'))
   AND EXISTS (SELECT 1 FROM core.provider_ids p WHERE p.entity_type='player'
               AND p.entity_id=lp.player_id AND p.provider='pitchapi' AND p.is_current)
@@ -467,11 +495,17 @@ def _tm_rosters(conn, stamp, scopes, *, holds=None):
         blocked = blocked or owner in holds.blocked_entities
         if not blocked and ("transfermarkt", key) in holds.provider_keys:
             continue
-        by_name[club, year, normalize(name)].append((key, shirt, owner, blocked))
+        if folded := normalize(name):
+            by_name[club, year, folded].append((key, shirt, owner, blocked))
     return by_name
 
 
-def roster_vetoes(conn, claims):
+def _roster_matches(rosters, club, year, name):
+    folded = normalize(name)
+    return rosters.get((club, year, folded), ()) if folded else ()
+
+
+def roster_vetoes(conn, claims, *, bio_map=None):
     """A positive lineup must not override a competing current TM roster owner.
 
     Re-read the current observation, including snapshots awaiting evaluation.
@@ -511,7 +545,10 @@ def roster_vetoes(conn, claims):
     matches = defaultdict(set)
     for key,club,year,name in rows:
         team = clubs.get(club, _Binding())
-        targets = tm.get((team.tm, year, normalize(name or "")), [])
+        # A verified biography can change while the dated squad stays identical.
+        bio = (bio_map or {}).get(key) or {}
+        current_name = bio.get("full_name") or bio.get("player_name") or name
+        targets = _roster_matches(tm, team.tm, year, current_name)
         arrival = arrivals.get(proposed[key])
         if team.blocked or len(targets) > 1 or (arrival and arrival[0] != team.entity):
             contested.add(key)
@@ -582,7 +619,7 @@ def _decisions(conn, stamp, rows):
         target = None
         lineup_ok = bool(shirts) and not (player.legacy or team.legacy)
         tm_ok = False
-        matches = tm.get((team.tm, year, normalize(name or player.name or "")), []) if kind == "club" else []
+        matches = _roster_matches(tm, team.tm, year, name or player.name) if kind == "club" else ()
         issue = None
         if multiplicity[key, kind] != 1:
             issue = "multiple_memberships"

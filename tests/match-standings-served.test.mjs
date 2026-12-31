@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { defaultI18nStub, resolveI18nStub } from "./support/render-component.mjs";
 import * as i18nEngine from "../dashboard/frontend/src/i18n/engine.js";
 import { compileSource } from "./support/compile.mjs";
+import { clubLabel } from "../dashboard/frontend/src/services/club-names.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(path.join(root, "dashboard/package.json"));
@@ -47,6 +48,7 @@ const football = () => ({
 /** CompetitionStandings with its real services; reads are recorded, never sent. */
 async function standings(table, reads, source = "SportScore", season, more) {
   const stubs = {
+    "../services/club-names.js": { clubLabel },
     // The « i » beside a value (Hint.jsx) renders its name alone here.
     "./Hint.jsx": { Hint: () => null, Term: ({ children }) => children },
     "../components/Hint.jsx": { Hint: () => null, Term: ({ children }) => children },
@@ -72,7 +74,7 @@ async function standings(table, reads, source = "SportScore", season, more) {
       },
       json: (url) => reads.push({ url }),
     },
-    "../services/served-tables.js": await import("../dashboard/frontend/src/services/served-tables.js"),
+    "../services/official-leagues.js": await import("../dashboard/frontend/src/services/official-leagues.js"),
     "../services/uefa-standings.js": await import("../dashboard/frontend/src/services/uefa-standings.js"),
     "../services/standings-clubs.js": await import("../dashboard/frontend/src/services/standings-clubs.js"),
     "../services/league-fates.js": { useLeagueFates: () => ({ value: null }) },
@@ -103,7 +105,7 @@ test("a past season's table is read from the API, and its rows link to their clu
   );
   assert.deepEqual(reads.filter((r) => r.url).map((r) => r.url), ["/api/standings?competition=l_1Isor4&season=2025%2F2026"]);
   assert.equal(reads.find((r) => r.key).enabled, true);
-  assert.match(html, /<a[^>]*id=t_aaaaaa[^>]*>[^<]*<span>Alpha<\/span><\/a>/);
+  assert.match(html, /<a[^>]*id=t_aaaaaa[^>]*>[^<]*<span[^>]*>Alpha<\/span><\/a>/);
   assert.match(html, /<tr[^>]*data-match-team="true"[^>]*>(?:(?!<\/tr>).)*Bravo/s);
   assert.doesNotMatch(html, /<tr[^>]*data-match-team="true"[^>]*>(?:(?!<\/tr>).)*Alpha/s);
   assert.match(html, />89</);
@@ -216,7 +218,7 @@ test("a match page asks for the served table and does not load the season's fixt
       },
       "../services/season-snapshot-fixtures.js": { seasonSnapshotFixtures: async () => undefined },
       "../services/format.js": { seasonLabel: String },
-      "../services/competition-selector.js": { competitionLabel: (c) => c.name },
+      "../i18n/countries.js": { competitionLabel: (c) => c.name },
       "./CompetitionStandings.jsx": {
         __esModule: true,
         default: (received) => {
@@ -317,6 +319,22 @@ const phased = async (competition, season, tables) => {
   const Standings = await standings(tables, [], "Vega", undefined, { format: "split" });
   return renderToStaticMarkup(e(Standings, { competition, season, matches: [], served: true }));
 };
+
+test("a named replacement stage stays visible on its own above both versions of the table", async () => {
+  const league = { id: "l_split1", name: "National League", seasons: ["2031", "2030"] };
+  for (const [name, title] of [["South Central Series", ["South Central Series"]], [league.name, []], ["", []]]) {
+    const Standings = await standings([{ name, rows: SHIELD }], [], "Vega", "2030", { format: "split" });
+    for (const detailed of [false, true]) {
+      const html = renderToStaticMarkup(e(Standings, {
+        competition: league, season: "2030", matches: [], served: true, compact: !detailed,
+        renderLeague: detailed ? rows => e("table", { "data-rows": rows.length }) : undefined,
+      }));
+      assert.match(html, detailed ? /data-rows="3"/ : /standings-table/);
+      assert.deepEqual([...html.matchAll(/<h3>([^<]*)<\/h3>/g)].map(m => m[1]), title);
+      if (title.length) assert.ok(html.indexOf("<h3>") < html.indexOf("<table"));
+    }
+  }
+});
 
 test("GT-2 a group whose points were halved says so, the others do not", async () => {
   const greece = { id: "l_3xwVF2", name: "Super League 1", seasons: ["2026/2027", "2024/2025"] };

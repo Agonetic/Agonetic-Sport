@@ -4,20 +4,20 @@
  */
 import { useMemo } from "react";
 import { useReservedAnalysis } from "./reserved-analysis.js";
-import { ROLE_PROFILES, STYLE_KEYS, rankMetric } from "./scouting.js";
+import { ROLE_PROFILES, STYLE_KEYS, metricPercentile } from "./scouting.js";
 
+const PLAYER = /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/;
 const KEYS = [
   ...new Set([...STYLE_KEYS, ...ROLE_PROFILES.flatMap((role) => role.keys)]),
 ];
 
 export function similarQuestion(profile, cohorts) {
-  const peers = cohorts.groups.get(profile.role?.group)?.profiles || [];
+  const group = cohorts.groups.get(profile.role?.group);
+  const peers = group?.profiles || [];
+  const columns = KEYS.map((key) => group?.distributions[key] || []);
   const row = (player) => [
     player.id,
-    ...KEYS.map((key) => {
-      const { percentile } = rankMetric(player, key, cohorts);
-      return percentile == null ? null : Math.round(percentile * 100) / 100;
-    }),
+    ...KEYS.map((key, i) => metricPercentile(player, key, cohorts, columns[i])),
   ];
   return {
     keys: KEYS,
@@ -60,9 +60,17 @@ export function similarShown(
 }
 
 export function useSimilarProfiles(profile, cohorts) {
-  const question = useMemo(
-    () => similarQuestion(profile, cohorts),
-    [profile, cohorts],
-  );
-  return useReservedAnalysis("similar-profiles", question);
+  const request = useMemo(() => {
+    const question = similarQuestion(profile, cohorts);
+    const group = profile.role?.group;
+    // The page can only pick roles of this position. With site IDs even
+    // 15,000 rows leave room for the hint under the 2 MiB question limit.
+    if (
+      ROLE_PROFILES.some((role) => role.groups.includes(group)) &&
+      question.rows.every(([id]) => PLAYER.test(id))
+    )
+      question.rolesFor = group;
+    return question;
+  }, [profile, cohorts]);
+  return useReservedAnalysis("similar-profiles", request);
 }

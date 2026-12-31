@@ -389,6 +389,15 @@ class PureTest(unittest.TestCase):
         self.assertIn("wd:Q483020", player_facts.query("Q483020"))
         self.assertRaises(ValueError, player_facts.query, "Q1 } DROP")
 
+    def test_uefa_pages_must_identify_distinct_members_of_one_snapshot(self):
+        first = club(1, "A", "FRA", 1, 10)
+        second = club(2, "B", "ESP", 1, 10)
+        for part in (uefa_page([second], 1), uefa_page([second], 2, "2026-11-07T22:00:00Z"),
+                     uefa_page([club(None, "B", "ESP", 1, 10)], 2)):
+            with self.subTest(page=part), self.assertRaises(SourceError):
+                uefa.fetch(FakeSource({("MEN_CLUB", 2027, 1): uefa_page([first], 2), ("MEN_CLUB", 2027, 2): part}),
+                           "uefa_clubs", 2027)
+
     def test_pagination_must_be_complete(self):
         get = FakeSource({("MEN_CLUB", 2027, 1): uefa_page([club(1, "A", "FRA", 1, 10)], 3)})
         with self.assertRaises(SourceError):
@@ -444,6 +453,58 @@ class UefaTest(unittest.TestCase):
         cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
         cls.db.close()
 
+    def test_replay_rejects_overlaps_and_unusable_associations_before_replacing_the_edition(self):
+        lyon = club(10, "Lyon", "FRA", 1, 80)
+        madrid = club(11, "Atletico de Madrid", "ESP", 1, 80)
+        france = club(1, "France", "FRA", 1, 60)
+        spain = club(2, "Spain", "ESP", 2, 55)
+        pages = {
+            ("MEN_CLUB", 2027, 1): uefa_page([lyon], 2),
+            ("MEN_CLUB", 2027, 2): uefa_page([madrid], 2),
+            ("MEN_ASSOCIATION", 2027, 1): uefa_page([france, spain], 2),
+        }
+
+        def published():
+            return self.db.execute(
+                """SELECT e.kind, e.source_updated_at, v.version, r.provider_key, r.country_code, r.team_id, s.points
+                   FROM core.ranking_editions e
+                   JOIN ops.resource_versions v ON v.resource_kind='ranking' AND v.resource_id=e.id
+                   JOIN core.ranking_rows r ON r.edition_id=e.id
+                   JOIN core.ranking_season_points s ON s.edition_id=e.id AND s.row_no=r.row_no
+                   WHERE e.is_current ORDER BY e.kind, r.row_no"""
+            ).fetchall()
+
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("DELETE FROM ops.source_runs WHERE source='uefa'")
+            sources.run_due(self.db, FakeSource(pages), NOW, names={"uefa"})
+            before = published()
+            self.assertEqual(len(before), 4, "two different clubs tied for first are valid")
+            pages["MEN_CLUB", 2027, 2] = uefa_page([lyon], 2)
+            for day, entries in enumerate(([club(3, "Unknown", None, 1, 75)], [france, club(3, "France", "FRA", 2, 55)]), 1):
+                pages["MEN_ASSOCIATION", 2027, 1] = uefa_page(entries, len(entries))
+                results = sources.run_due(self.db, FakeSource(pages), NOW + timedelta(days=day * 2), names={"uefa"})
+                for kind in ("clubs", "associations"):
+                    with self.subTest(kind=kind, day=day):
+                        self.assertNotEqual(results["uefa", f"uefa_{kind}:2027"], "ok")
+                self.assertEqual(published(), before)
+            pages["MEN_ASSOCIATION", 2027, 1] = uefa_page([france], 1)
+            results = sources.run_due(self.db, FakeSource(pages), NOW + timedelta(days=6), names={"uefa"})
+            self.assertEqual(results["uefa", "uefa_associations:2027"], "ok")
+            self.assertEqual(len(published()), 3, "a genuinely shorter edition is valid")
+
+    def test_malformed_club_rows_do_not_stop_the_association_import(self):
+        row = club(10, "Lyon", "FRA", 1, 80)
+        for malformed in (dict(row, overallRanking=None), dict(row, seasonRankings=[None])):
+            with self.subTest(row=malformed), self.db.transaction(force_rollback=True):
+                self.db.execute("DELETE FROM ops.source_runs WHERE source='uefa'")
+                pages = {
+                    ("MEN_CLUB", 2027, 1): uefa_page([malformed], 1),
+                    ("MEN_ASSOCIATION", 2027, 1): uefa_page([club(1, "France", "FRA", 1, 60)], 1),
+                }
+                results = sources.run_due(self.db, FakeSource(pages), NOW, names={"uefa"})
+                self.assertEqual(results["uefa", "uefa_clubs:2027"], "INVALID_SOURCE_RESPONSE")
+                self.assertEqual(results["uefa", "uefa_associations:2027"], "ok")
+
     def test_coefficients_linking_and_reconciliation(self):
         pages = {
             ("MEN_CLUB", 2027, 1): uefa_page([club(10, "Lyon", "FRA", 9, 80.5), club(11, "Atletico de Madrid", "ESP", 5, 95.0)], 5),
@@ -486,9 +547,18 @@ class UefaTest(unittest.TestCase):
         # PitchAPI now observes Celta: the UEFA-only club merges into it, rows follow.
         self.db.execute("INSERT INTO core.teams(id, name, country_code) VALUES (6, 'Celta Vigo', 'ESP')")
         self.db.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team','pitchapi','t_celta1',6)")
+
+        def club_version():
+            return self.db.execute(
+                """SELECT v.version FROM ops.resource_versions v JOIN core.ranking_editions e
+                   ON v.resource_kind='ranking' AND v.resource_id=e.id WHERE e.kind='uefa_clubs' AND e.is_current"""
+            ).fetchone()[0]
+
+        before = club_version()
         celta_uefa_only = links["13"]
         with self.db.transaction():
             self.assertEqual(uefa.reconcile_teams(self.db), 1)
+        self.assertEqual(club_version(), before + 1, "cached Europe coefficients must follow a newly linked club")
         self.assertEqual(self.db.execute("SELECT entity_id FROM core.provider_ids WHERE provider='uefa' AND provider_key='13'").fetchone()[0], 6)
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.ranking_rows WHERE team_id=6").fetchone()[0], 1)
         self.assertEqual(self.db.execute("SELECT merged_into FROM core.teams WHERE id=%s", (celta_uefa_only,)).fetchone(), (6,))  # a pointer
@@ -498,16 +568,17 @@ class UefaTest(unittest.TestCase):
 
         x = self.db.execute
         x("INSERT INTO core.countries(code) VALUES ('UEFA') ON CONFLICT DO NOTHING")
-        x("INSERT INTO core.competitions(id, name, country_code, kind) VALUES (1950, 'Ligue 1 (test)', 'FRA', 'league'), (1951, 'Champions League (test)', 'UEFA', NULL)")
+        x("INSERT INTO core.competitions(id, name, country_code, kind) VALUES (1950, 'Ligue 1 (test)', 'FRA', 'league'), (1951, 'Champions League (test)', 'UEFA', NULL), (1952, 'Liga (test)', 'ESP', 'league')")
         with self.db.transaction():
             season = Store(self.db).season("2025/2026")
-        x("INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label) VALUES (1950, 1950, %s, '2025/2026'), (1951, 1951, %s, '2025/2026')", (season, season))
-        # PitchAPI gives Brest no country; its last match is in Europe, the one before in Ligue 1.
+        x("INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label) VALUES (1950, 1950, %s, '2025/2026'), (1951, 1951, %s, '2025/2026'), (1952, 1952, %s, '2025/2026')", (season, season, season))
+        # Brest last played in Europe, with Ligue 1 before that and a later canceled Spanish fixture.
         x("INSERT INTO core.teams(id, name) VALUES (60, 'Stade Brestois'), (61, 'Opponent')")
         x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team','pitchapi','t_brest1',60), ('team','pitchapi','t_oppon1',61)")
         x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, match_date, kickoff_at) VALUES
              (1950, 1950, %(s)s, 'pitchapi', 'finished', 60, 61, '2025-09-01', '2025-09-01T19:00:00Z'),
-             (1951, 1951, %(s)s, 'pitchapi', 'finished', 61, 60, '2025-09-20', '2025-09-20T19:00:00Z')""", {"s": season})
+             (1951, 1951, %(s)s, 'pitchapi', 'finished', 61, 60, '2025-09-20', '2025-09-20T19:00:00Z'),
+             (1952, 1952, %(s)s, 'pitchapi', 'canceled', 60, 61, '2025-11-20', '2025-11-20T19:00:00Z')""", {"s": season})
         # A UEFA-only Brest (the coefficient arrived first).
         x("INSERT INTO core.teams(id, name, country_code) VALUES (62, 'Stade Brestois', 'FRA')")
         x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team','uefa','uefa-brest',62)")
@@ -774,6 +845,31 @@ class UefaTest(unittest.TestCase):
                 self.assertEqual(wikidata.run(self.db, None, "stadiums", NOW), (0, 1))
             self.assertEqual(x("""SELECT id FROM core.venues WHERE id BETWEEN 6101 AND 6103
                                   AND wikidata_fetched_at IS NOT NULL ORDER BY id""").fetchall(), [(6102,)])
+
+    def test_wikidata_rechecks_corrections_before_restoring_a_name_match_or_postponing_a_club(self):
+        from vega.panna.identity_cli import manage_entity_alias
+
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("SET LOCAL ROLE vega_collect")
+            x("INSERT INTO core.teams(id, name, country_code) VALUES (5605,'North','FRA'), (5606,'South','FRA')")
+            x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                 VALUES ('team','wikidata','Q5605',5605)""")
+            manage_entity_alias(self.db, entity_type="team", target_id=5605,
+                                replace_wrong_keys=["wikidata:Q5605"], quarantine_links=["wikidata:Q5605"],
+                                quarantine_reason="wrong_club", reset_wikidata=True)
+            reply = {"sourceUrl":"https://www.wikidata.org/entity/Q5605", "founded":"1900"}
+            with self.subTest("name cannot restore an explicitly removed identity"):
+                self.assertFalse(wikidata.save_club(self.db, 5605, reply, NOW, expected=(None,None)))
+                self.assertIsNone(x("SELECT 1 FROM core.provider_ids WHERE provider_key='Q5605'").fetchone())
+                self.assertEqual(x("SELECT founded_year FROM core.teams WHERE id=5605").fetchone(), (None,))
+            manage_entity_alias(self.db, entity_type="team", target_id=5606,
+                                set_provider_ids=["wikidata:Q5606"], reset_wikidata=True)
+            with self.subTest("an old miss cannot delay the corrected club"):
+                wikidata.save_club(self.db, 5606, None, NOW, expected=(None,None))
+                self.assertEqual(x("SELECT wikidata_fetched_at FROM core.teams WHERE id=5606").fetchone(), (None,))
+            wikidata.save_club(self.db, 5606, None, NOW, expected=(None,"Q5606"))
+            self.assertEqual(x("SELECT wikidata_fetched_at FROM core.teams WHERE id=5606").fetchone(), (NOW,))
 
     def test_wikidata_restores_only_verified_club_associations_and_retains_history(self):
         from vega.store import Store

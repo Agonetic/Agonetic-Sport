@@ -439,3 +439,73 @@ test("a live client's payload map cannot bypass the shared response lifetime", a
   assert.equal(reads, 2);
   assert.deepEqual(client.payloads.get(familyKey("events")).data.events, [2]);
 });
+
+const actions = "advanced/actions";
+const game = (n) => ({ id: `m_${String(n).padStart(6, "0")}` });
+const actionKey = (n) => `${game(n).id}:${actions}`;
+
+test("old action sheets leave the client's maps without changing which reads are warm", async () => {
+  const client = clientForDetails();
+  const reads = [];
+  client.request = async (path) => {
+    reads.push(path);
+    return { data: { actions: [path] } };
+  };
+  const first = await client.ensureEndpoint(game(0), actions);
+  const second = await client.ensureEndpoint(game(1), actions);
+  for (let n = 2; n < 96; n++) await client.ensureEndpoint(game(n), actions);
+  assert.equal(client.payloads.size, 96);
+  assert.equal(client.payloadKeys.size, 96);
+  assert.equal(await client.ensureEndpoint(game(0), actions), first);
+  await client.ensureEndpoint(game(96), actions);
+  // A repeat refreshes the client's read order. The shared cache still
+  // holds game 1 and has dropped game 0, even with its local entry present.
+  assert.equal(client.payloads.get(actionKey(0)), first);
+  assert.equal(client.payloads.has(actionKey(1)), false);
+  assert.equal(client.payloadKeys.has(actionKey(1)), false);
+  assert.equal(await client.ensureEndpoint(game(1), actions), second);
+  assert.equal(client.payloads.get(actionKey(1)), second);
+  assert.equal(reads.length, 97);
+  assert.notEqual(await client.ensureEndpoint(game(0), actions), first);
+  assert.equal(reads.length, 98);
+});
+
+test("other match sections displace old action data but keep absences, errors and active reads", async () => {
+  const client = clientForDetails();
+  const held = Promise.withResolvers();
+  let requests = 0;
+  const answer = async (path) => {
+    requests++;
+    return { data: { path } };
+  };
+  client.request = answer;
+  for (let n = 0; n < 4; n++) await client.ensureEndpoint(game(n), actions);
+  client.request = async (path) => {
+    requests++;
+    if (path.includes(game(3).id)) return held.promise;
+    const status = path.includes(game(1).id) ? 404 : 503;
+    throw Object.assign(new Error("Missing"), { status });
+  };
+  const absent = await client.ensureEndpoint(game(1), actions, true);
+  const failed = await client.ensureEndpoint(game(2), actions, true);
+  const pending = client.ensureEndpoint(game(3), actions, true);
+  await nextTurn();
+  client.request = answer;
+  for (let n = 0; n < 100; n++) await client.ensureEndpoint(game(n), "events");
+  assert.equal(client.payloads.has(actionKey(0)), false);
+  assert.equal(client.payloadKeys.has(actionKey(0)), false);
+  assert.equal(absent.code, "NOT_COLLECTED");
+  assert.equal(failed.error, "Missing");
+  assert.equal(await client.ensureEndpoint(game(1), actions), absent);
+  assert.equal(await client.ensureEndpoint(game(2), actions), failed);
+  assert.equal(client.payloads.get(actionKey(3)).loading, true);
+  const joined = client.ensureEndpoint(game(3), actions);
+  held.resolve({ data: { actions: [1, 2] } });
+  assert.equal(await joined, await pending);
+  assert.equal(client.payloads.get(actionKey(3)), await pending);
+  assert.equal(requests, 107);
+  client.forgetAbsent(game(1).id);
+  assert.ok((await client.ensureEndpoint(game(1), actions)).data);
+  assert.ok((await client.ensureEndpoint(game(2), actions, true)).data);
+  assert.equal(requests, 109);
+});

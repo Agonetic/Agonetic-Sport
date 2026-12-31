@@ -23,7 +23,7 @@ import { editionArtworkFields } from "../edition-artwork.mjs";
 import { createHash } from "node:crypto";
 import { calendarDay, matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { outcomeColumn } from "../match-record.mjs";
-import { currentGeneration, foldSql, generationParam, likeText, versionGate, versionParam } from "../publication.mjs";
+import { currentGeneration, foldSql, generationParam, KEPT_PLAN, likeText, versionGate, versionParam } from "../publication.mjs";
 
 const MATCH = /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/,
   LEAGUE = /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/,
@@ -288,6 +288,7 @@ export async function fixturePage(req, p, read) {
   // match compared. The cursor's public id is a join there, made after the names: a lookup in the WHERE is priced for every
   // match of the season, and next to that price the planner no longer tells a join by key from one that reads every club.
   // Two clubs meet a few times: they keep the direct read.
+  let page = "";
   if (!teams.length) {
     const lean = [];
     if (leagues.length) lean.push(`d.competition_season_id=ANY(ARRAY(SELECT e.competition_season_id FROM api.edition_keys e WHERE e.league_id=ANY(${leagueBind}::text[])))`);
@@ -302,16 +303,19 @@ export async function fixturePage(req, p, read) {
     if (q) lean.push(`${foldSql("d.names")} LIKE ${textBind}`);
     if (cursor) lean.push(keyset("d", ...cursor));
     const matches = q
-      ? `SELECT x.*,e.season,e.native_label,concat_ws(' ',h.name,a.name,e.league) AS names${cursor ? ",k.public_id AS id" : ""} FROM api.home_match_dates x
-        JOIN api.edition_keys e ON e.competition_season_id=x.competition_season_id
+      ? `SELECT x.*,concat_ws(' ',h.name,a.name,x.league) AS names${cursor ? ",k.public_id AS id" : ""} FROM api.home_match_dates x
         LEFT JOIN api.home_team_names h ON h.team_internal_id=x.home_internal_id
         LEFT JOIN api.home_team_names a ON a.team_internal_id=x.away_internal_id${cursor ? " JOIN api.match_keys k ON k.match_id=x.match_id" : ""}`
       : "SELECT x.*,(SELECT k.public_id FROM api.match_keys k WHERE k.match_id=x.match_id) AS id FROM api.home_match_dates x";
-    terms.push(`f.match_id=ANY(ARRAY(SELECT d.match_id FROM (
+    // Bound the page once before expanding both calendar sources. Both
+    // have the same immutable match key, and all filters apply above.
+    page = `WITH picked AS MATERIALIZED (SELECT d.match_id FROM (
       ${matches}) d
-      ${lean.length ? "WHERE " + lean.join(" AND ") : ""} ORDER BY d.day ${direction} NULLS LAST FETCH FIRST (${bind(args.limit + 1)}::bigint) ROWS WITH TIES))`);
+      ${lean.length ? "WHERE " + lean.join(" AND ") : ""} ORDER BY d.day ${direction} NULLS LAST FETCH FIRST (${bind(args.limit + 1)}::bigint) ROWS WITH TIES)`;
+    terms.length = 0;
+    terms.push("f.match_id=ANY(ARRAY(SELECT match_id FROM picked))");
   }
-  const rows = `SELECT ${FIXTURE_COLUMNS},${FORECAST_COLUMN} FROM api.fixtures f ${terms.length ? "WHERE " + terms.join(" AND ") : ""}
+  const rows = `${page} SELECT ${FIXTURE_COLUMNS},${FORECAST_COLUMN} FROM api.fixtures f ${terms.length ? "WHERE " + terms.join(" AND ") : ""}
  ORDER BY f.day ${direction} NULLS LAST,f.id ${direction} LIMIT ${bind(args.limit + 1)}`;
   // Planner settings (db.mjs, PLANNER_SETTINGS): the joins are made as written. A search by text, which compares the names of
   // a whole season, is given 3 s, not the reader's 8.
@@ -485,14 +489,23 @@ const SUMMARY_STATS = [
   ["corners", "corners", null, "integer"],
 ];
 
+// Only bare, reviewed results can gain a notice while their statistics are
+// pending. Use the same evidence for the body, HEAD and conditional reads.
+const scoreSheet = `(SELECT true FROM api.league_score_sheets s
+  WHERE s.season_id=f.season_id AND s.match_id=f.match_id LIMIT 1)`;
+
 const summarySql = `WITH f AS MATERIALIZED (SELECT * FROM api.match_detail_fixtures WHERE match_id=api.internal_id('match',$1))
-SELECT g.version||':'||f.revision AS version,row_to_json(f) AS fixture,
+SELECT g.version||':'||f.revision AS version,row_to_json(f) AS fixture, ${scoreSheet} AS sheet_only,
  (SELECT json_agg(s ORDER BY s.side DESC) FROM api.match_sides s WHERE s.season_id=f.season_id AND s.match_id=f.match_id) sides,
  (SELECT coalesce(json_agg(json_build_object('id',x.id,
    'team_id',CASE WHEN x.team_id=f.home_internal_id THEN f.home_team_id WHEN x.team_id=f.away_internal_id THEN f.away_team_id ELSE x.team_public_id END,
    'player_id',x.player_public_id,
    'player_name',x.player_name,'minute',x.minute,'minute_added',x.minute_added,'period',x.period,'xg',x.xg,'is_goal',x.is_goal,'is_own_goal',x.is_own_goal)
    ORDER BY x.shot_no),'[]'::json) FROM api.match_shots x WHERE x.season_id=f.season_id AND x.match_id=f.match_id) shots,
+ (SELECT true FROM api.match_lineup_player_rows p WHERE p.season_id=f.season_id AND p.match_id=f.match_id LIMIT 1) has_lineup,
+ (SELECT row_to_json(g) FROM api.match_publication_gaps g WHERE g.season_id=f.season_id AND g.match_id=f.match_id LIMIT 1) gaps,
+ (SELECT row_to_json(c) FROM api.match_family_coverage c WHERE c.season_id=f.season_id AND c.match_id=f.match_id) families,
+ (SELECT true FROM api.player_passes a WHERE a.season_id=f.season_id AND a.match_key=f.match_id LIMIT 1) has_passes,
  (SELECT row_to_json(d) FROM api.match_detail_state d WHERE d.season_id=f.season_id AND d.match_id=f.match_id) state,
  (SELECT json_build_object('listed',count(*),'played',count(*) FILTER(WHERE a.minutes>0),
    'graded',count(*) FILTER(WHERE a.minutes>0 AND a.grade IS NOT NULL),'xg',count(*) FILTER(WHERE a.minutes>0 AND a.xg IS NOT NULL),
@@ -586,6 +599,7 @@ export function summaryMatch(r) {
       shots: (r.shots || []).map(camelRow),
       stats,
       coverage: {
+        ...(r.families?.events === "ok" && r.state.events_ok === false ? { events: false } : {}),
         players: Boolean(r.state.player_stats_ok) && n.listed > 0,
         playerStats: n.played > 0,
         grades: n.graded > 0,
@@ -605,12 +619,37 @@ export function summaryMatch(r) {
 }
 
 // Representation suffix for summary ETag invalidation across schema/label fixes (GH #417 Astra #9).
-const SUMMARY_TAG_VER = "s2";
+const SUMMARY_TAG_VER = "s5";
+// Coverage is evaluated before the visitor's plan is applied. Missing history
+// between two clubs is normal. A failed read is never evidence of absence.
+const statistics = ["lineups","team_stats","player_stats","events","shots","player_halves","advanced","advanced_players","network","heatmaps","momentum"];
+function notice(r, now) {
+  const f = r.fixture, c = r.families;
+  if (f.status !== "finished" || f.score_home == null || f.score_away == null) return;
+  const age = now - Date.parse(f.kickoff_at ?? f.day);
+  if (r.sheet_only && age >= 16 * 3600e3 && !r.has_passes && !r.state?.detail_collected) return "result";
+  if (!c) return;
+  const states = statistics.map(k => c[k] === "ok" && r.gaps?.empty_families.includes(k) ? "unavailable" : c[k]);
+  const recent = age >= 0 && age < 16 * 3600e3;
+  if (recent && (r.gaps?.partial || states.some(s => s !== "ok"))) return "updating";
+  if (states.includes("error")) return;
+  const main = states.slice(0, 5);
+  if (main[0]==="pending" && r.has_lineup) main[0]="ok";
+  const known = states.includes("ok") || r.has_passes;
+  if (!known) return main.every(s=>s==="unavailable") ? "result" : undefined;
+  if (r.gaps?.partial || states.includes("unavailable") || main.some(s=>s!=="ok") ||
+      (c.player_stats==="ok" && !r.players?.listed) || (c.shots==="ok" && !r.shots?.length && r.sides?.some(s=>s.shots>0)))
+    return "partial";
+}
+const summaryTag = (row, now) => row.version + ":" + SUMMARY_TAG_VER + ":" +
+  Number(!!row.sheet_only) + ":" + Number(!!row.detail_collected) + ":" + Number(!!row.events_ok) + ":" +
+  Number(row.status === "finished" && now - Date.parse(row.kickoff_at ?? row.day) < 16 * 3600e3);
 
 export async function summary(req, mid, read, clock = Date.now) {
   if (req.method === "HEAD" || req.headers.has("if-none-match")) {
     const [m] = await read(
-      `SELECT g.version||':'||f.revision AS version,d.detail_collected,d.events_ok,d.team_stats_ok,f.status,f.kickoff_at,f.day
+      `SELECT g.version||':'||f.revision AS version,
+        ${scoreSheet} AS sheet_only,d.detail_collected,d.events_ok,d.team_stats_ok,f.status,f.kickoff_at,f.day
        FROM (${publication}) g,api.match_detail_fixtures f
        LEFT JOIN api.match_detail_state d ON d.season_id=f.season_id AND d.match_id=f.match_id
        WHERE f.match_id=api.internal_id('match',$1)`,
@@ -618,18 +657,22 @@ export async function summary(req, mid, read, clock = Date.now) {
     );
     if (!m) reject(404, "Match introuvable.");
     const ttl = summaryTtl(m, m, clock());
-    const etag = tag(req, `${m.version}:${SUMMARY_TAG_VER}`);
+    const etag = tag(req, summaryTag(m, clock()));
     if (req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag))
       return send(req, null, 200, { etag, ttl });
   }
-  const [r] = await read(summarySql, [mid]);
+  const [r] = await read(summarySql, [mid], KEPT_PLAN);
   if (!r) reject(404, "Match introuvable.");
   const { state, match } = summaryMatch(r);
+  const message = notice(r, clock());
+  if (message) match.coverage.notice = message;
+  if (r.fixture.status === "finished" && (r.has_passes || r.gaps?.has_network))
+    match.coverage.passes = true;
   match.summaryVersion = 1;
   match.leadingPlayers = (r.leaders || []).map(camelRow);
   const ttl = summaryTtl(r.fixture, r.state, clock());
   return send(req, { data: { version: 1, state, match } }, 200, {
-    etag: tag(req, `${r.version}:${SUMMARY_TAG_VER}`),
+    etag: tag(req, summaryTag({ ...r.fixture, ...r.state, sheet_only: r.sheet_only, version: r.version }, clock())),
     maxBytes: 256 * 1024,
     ttl,
   });

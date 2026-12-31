@@ -70,13 +70,15 @@ const ID = { m: "m_2FVfvL", p: "p_4NUmpH", t: "t_1LpqZD", l: "l_3FJFUl" };
 const PATTERNS = [
   ...["", "/page", "/summary", "/absences", "/preview", "/highlights", "/lineups/probable", "/lineups", "/events", "/shots", "/stats", "/players", "/players/halves", "/players/display",
     "/momentum", "/territory", "/advanced", "/advanced/players", "/advanced/network", "/advanced/actions", "/heatmaps", "/h2h"].map((s) => `/api/matches/${ID.m}${s}`),
-  ...["", "/actions", "/faced", "/halves", "/injuries", "/partners", "/passes", "/physical", "/return", "/similar", "/style", "/transfers"].map((s) => `/api/players/${ID.p}${s}`),
+  ...["", "/actions", "/faced", "/halves", "/injuries", "/page", "/partners", "/passes", "/physical", "/return", "/similar", "/style", "/transfers"].map((s) => `/api/players/${ID.p}${s}`),
   ...["", "/absences", "/age-profile", "/depth", "/passing", "/similar", "/squad", "/substitutions"].map((s) => `/api/teams/${ID.t}${s}`),
   `/api/nations/${ID.t}`, "/api/worldcup/matches/wc-2022-final",
   // The homes the worker keeps ready, by their rank, then the big clubs' summary (home-snapshots.mjs).
   ...[0, 1, 2, 3, 4].map((n) => `/api/ops/home-snapshots/${n}`),
   // The finished match it is about to keep (match-page.mjs).
   `/api/ops/match-pages/${ID.m}`,
+  // The player whose page it is about to keep (player-page.mjs).
+  `/api/ops/player-pages/${ID.p}`,
 ];
 const LIVE = ["/live/config", "/live/scores", `/live/matches/${ID.m}`];
 

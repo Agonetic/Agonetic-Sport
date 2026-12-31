@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -106,6 +107,18 @@ class GH418ContractUnitTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             choose_rotation_overlap_keeper(c_ht_only, d_fin, played_fact_mids={200}, promote_dup_key=True)
 
+    def test_two_sources_cannot_share_even_one_provider(self):
+        from vega.panna.identity_cli import choose_two_sources_keeper
+
+        first = (1,) + (None,) * 19
+        second = (2,) + (None,) * 19
+        both = {1: {"pitchapi", "opta"}, 2: {"opta"}}
+        for a, b in ((first, second), (second, first)):
+            with self.assertRaisesRegex(ValueError, "ONE_SOURCE_GAVE_BOTH_ROWS"):
+                choose_two_sources_keeper(a, b, both)
+        for sources in ({1: {"pitchapi"}, 2: {"opta"}}, {1: {"opta"}}):
+            self.assertEqual(choose_two_sources_keeper(first, second, sources)[:2], (second, first))
+
     def test_an_empty_pair_list_touches_no_base(self):
         from vega.panna.identity_cli import _preflight_match_merge_pairs
 
@@ -151,6 +164,167 @@ class GH418PostgresE2ETest(unittest.TestCase):
             (cid, season_id, str(season_id)),
         ).fetchone()[0]
         return cid, ed_id
+
+    def _merged_clubs(self):
+        clubs = [self.db.execute("INSERT INTO core.teams(name) VALUES (%s) RETURNING id", (name,)).fetchone()[0]
+                 for name in ("Vic City", "Visitors", "Vic", "Another")]
+        self.db.execute("UPDATE core.teams SET merged_into=%s WHERE id=%s", (clubs[0], clubs[2]))
+        return clubs
+
+    def test_merged_club_rebuild_requires_coverage_for_standings_and_season_totals(self):
+        from vega.panna.reconcile import filter_safe_rebuild_editions, purge_merged_team_agg
+
+        home, away, retired, other = self._merged_clubs()
+        editions = {}
+        for case in ("retired_award", "active_award", "missing_stats", "partial_stats"):
+            _, ed = self._seed_edition(case, "ITA")
+            editions[case] = ed
+            for status, team in (("finished", home), ("awarded", retired if case == "retired_award" else home)):
+                self.db.execute(
+                    """INSERT INTO core.matches(competition_season_id, season_id, match_date, home_team_id,
+                              away_team_id, status, source, home_score, away_score)
+                       VALUES (%s, 2026, '2026-09-11', %s, %s, %s, 'pitchapi', 2, 1)""",
+                    (ed, team, away, status),
+                )
+            if case != "missing_stats":
+                self.db.execute(
+                    "INSERT INTO agg.standings(competition_season_id,team_id,position,played,points) VALUES (%s,%s,1,%s,3)",
+                    (ed, retired, 2 if case == "active_award" else 1),
+                )
+            if case.endswith("_stats"):
+                self.db.execute(
+                    """INSERT INTO agg.team_season_stats(competition_season_id,season_id,team_id,matches,
+                                 won,drawn,lost,goals_for,goals_against,points,clean_sheets)
+                       VALUES (%s,2026,%s,7,5,0,2,6,2,15,2), (%s,2026,%s,1,1,0,0,2,1,3,0)""", (ed, other, ed, retired),
+                )
+
+        self.db.execute("SET ROLE vega_collect")
+        with psycopg.connect(DSN, autocommit=True) as calc:
+            calc.execute("SET ROLE vega_calc")
+            untouched = """SELECT competition_season_id, xmin::text, matches, points FROM agg.team_season_stats
+                           WHERE team_id=%s ORDER BY competition_season_id"""
+            original = calc.execute(untouched, (other,)).fetchall()
+            safe = filter_safe_rebuild_editions(self.db, editions.values(), agg_conn=calc)
+            for case, ed in editions.items():
+                with self.subTest(case=case):
+                    self.assertEqual(ed in safe, case == "active_award")
+            result = purge_merged_team_agg(self.db, calc)
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual(self.db.execute(
+                "SELECT competition_season_id FROM ops.dirty_scopes WHERE scope_kind='competition_season'"
+            ).fetchall(), [(editions["active_award"],)])
+            self.assertEqual(calc.execute(untouched, (other,)).fetchall(), original)
+            self.assertEqual(calc.execute(
+                "SELECT played,points FROM agg.standings WHERE team_id=%s", (retired,)
+            ).fetchall(), [])
+            self.assertEqual(calc.execute(
+                "SELECT played,points FROM agg.standings WHERE competition_season_id=%s AND team_id=%s",
+                (editions["active_award"], home),
+            ).fetchone(), (2, 6))
+            self.assertEqual(purge_merged_team_agg(self.db, calc)["rows_rekeyed"], 0)
+            self.assertEqual(calc.execute(untouched, (other,)).fetchall(), original)
+
+    def test_merged_club_rechecks_match_actions_when_a_correction_changes_the_side(self):
+        from vega.panna.reconcile import _sweep_merged_team_mig188_refs
+
+        _, ed = self._seed_edition("Liga", "ITA")
+        home, away, retired, _ = self._merged_clubs()
+        mid = self.db.execute(
+            """INSERT INTO core.matches(competition_season_id, season_id, match_date, home_team_id,
+                     away_team_id, status, source, home_score, away_score)
+               VALUES (%s, 2026, '2026-09-11', %s, %s, 'finished', 'pitchapi', 2, 1) RETURNING id""",
+            (ed, home, away),
+        ).fetchone()[0]
+        player = self.db.execute("INSERT INTO core.players(name) VALUES ('Player') RETURNING id").fetchone()[0]
+        self.db.execute(
+            """INSERT INTO core.match_actions(season_id,match_id,ordinal,team_id,player_id)
+               SELECT 2026,%s,n,%s,%s FROM generate_series(1,3) n""", (mid, retired, player),
+        )
+        self.db.execute(
+            """INSERT INTO core.opta_player_xmetrics(season_id,match_id,team_id,player_id,xg)
+               VALUES (2026,%s,%s,%s,0.12)""", (mid, retired, player),
+        )
+        db = self.db
+        db.execute("SET ROLE vega_collect")
+        with psycopg.connect(DSN, autocommit=True) as concurrent:
+            concurrent.execute("SET ROLE vega_collect")
+            concurrent.execute("SET lock_timeout='2s'")
+
+            class CorrectBeforeLock:
+                execute = db.execute
+
+                def transaction(self):
+                    concurrent.execute("UPDATE core.teams SET merged_into=%s WHERE id=%s", (away, retired))
+                    return db.transaction()
+
+            preview = _sweep_merged_team_mig188_refs(db, dry_run=True)
+            self.assertEqual(preview["by_table"], {"match_actions": 3, "opta_player_xmetrics": 1})
+            _sweep_merged_team_mig188_refs(CorrectBeforeLock())
+            self.assertEqual(_sweep_merged_team_mig188_refs(db)["rows_repointed"], 0)
+            self.assertEqual(db.execute(
+                "SELECT team_id FROM core.match_actions WHERE season_id=2026 AND match_id=%s", (mid,)
+            ).fetchall(), [(away,)] * 3)
+            self.assertEqual(db.execute(
+                "SELECT team_id FROM core.opta_player_xmetrics WHERE season_id=2026 AND match_id=%s", (mid,)
+            ).fetchone(), (away,))
+
+    def test_merged_club_recovery_with_only_the_calculator_role(self):
+        from vega.panna import reconcile
+
+        _, ed = self._seed_edition("Liga", "ITA")
+        _, _, retired, corrected = self._merged_clubs()
+        self.db.execute(
+            "INSERT INTO agg.standings(competition_season_id,team_id,position,played,points) VALUES (%s,%s,1,7,15)",
+            (ed, retired),
+        )
+        self.db.execute("SET ROLE vega_calc")
+        original = reconcile._club_roots
+        with psycopg.connect(DSN, autocommit=True) as concurrent:
+            concurrent.execute("SET ROLE vega_collect")
+            concurrent.execute("SET lock_timeout='2s'")
+
+            def correct_after_read(db, ids=None, **options):
+                roots = original(db, ids, **options)
+                if ids and roots.get(retired) != corrected:
+                    concurrent.execute("UPDATE core.teams SET merged_into=%s WHERE id=%s", (corrected, retired))
+                return roots
+
+            with patch.object(reconcile, "_club_roots", correct_after_read):
+                report = reconcile.purge_merged_team_agg(self.db, self.db)
+            self.assertEqual(report["status"], "incomplete")
+            self.assertEqual(self.db.execute("SELECT team_id,points FROM agg.standings").fetchall(), [(retired, 15)])
+        self.assertEqual(reconcile.purge_merged_team_agg(self.db, self.db)["status"], "ok")
+        self.assertEqual(self.db.execute("SELECT team_id,points FROM agg.standings").fetchall(), [(corrected, 15)])
+
+    def test_merged_club_rechecks_the_chain_before_rekeying_partial_totals(self):
+        from vega.panna import ownership, reconcile
+
+        _, ed = self._seed_edition("Liga", "ITA")
+        old, middle, retired, corrected = self._merged_clubs()
+        self.db.execute("UPDATE core.teams SET merged_into=%s WHERE id=%s", (middle, retired))
+        self.db.execute("UPDATE core.teams SET merged_into=%s WHERE id=%s", (old, middle))
+        self.db.execute(
+            "INSERT INTO agg.standings(competition_season_id,team_id,position,played,points) VALUES (%s,%s,1,7,15)",
+            (ed, retired),
+        )
+        self.db.execute("SET ROLE vega_collect")
+        with psycopg.connect(DSN, autocommit=True) as calc, psycopg.connect(DSN, autocommit=True) as concurrent:
+            calc.execute("SET ROLE vega_calc")
+            concurrent.execute("SET ROLE vega_collect")
+            concurrent.execute("SET lock_timeout='2s'")
+            original = ownership._load_agg_table_pks
+
+            def change_survivor(db):
+                concurrent.execute("UPDATE core.teams SET merged_into=%s WHERE id=%s", (corrected, middle))
+                return original(db)
+
+            table = "SELECT team_id, played, points FROM agg.standings"
+            with patch.object(ownership, "_load_agg_table_pks", change_survivor):
+                first = reconcile.purge_merged_team_agg(self.db, calc, team_ids=[retired])
+            if first["status"] == "incomplete":
+                self.assertEqual(calc.execute(table).fetchall(), [(retired, 7, 15)])
+            self.assertEqual(reconcile.purge_merged_team_agg(self.db, calc, team_ids=[retired])["status"], "ok")
+            self.assertEqual(calc.execute(table).fetchall(), [(corrected, 7, 15)])
 
     def test_pn109_repair_match_pairs_e2e_preserves_ht_aliases_redirects_and_forecasts(self):
         from vega.panna.identity_cli import repair_match_pairs
@@ -344,6 +518,36 @@ class GH418PostgresE2ETest(unittest.TestCase):
         self.assertEqual(x("""SELECT o.match_id, o.home FROM core.market_odds o JOIN core.matches m ON m.id = o.match_id
                               ORDER BY o.match_id""").fetchall(), [(canon, 2.5), (canon_2, 1.5)])
 
+    def test_rotation_rechecks_team_identity_after_concurrent_update(self):
+        from vega.panna import reconcile
+        from vega.panna.identity_cli import rotate_team_key
+
+        self.db.execute("INSERT INTO core.countries(code) VALUES ('ITA'), ('TUR') ON CONFLICT DO NOTHING")
+        canon, dup = [r[0] for r in self.db.execute(
+            "INSERT INTO core.teams(name, country_code) VALUES ('First', NULL), ('Second', 'ITA') RETURNING id"
+        )]
+        self.db.execute(
+            """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+               VALUES ('team', 'pitchapi', 'first', %s, true), ('team', 'pitchapi', 'second', %s, true)""",
+            (canon, dup),
+        )
+        drain = reconcile._drain_fixture_agg_pending
+
+        def fill_country(*args):
+            with psycopg.connect(DSN) as collector:
+                collector.execute("UPDATE core.teams SET country_code = 'TUR' WHERE id = %s", (canon,))
+            return drain(*args)
+
+        with patch.object(reconcile, "_drain_fixture_agg_pending", side_effect=fill_country):
+            with self.assertRaisesRegex(ValueError, "Concurrent team"):
+                rotate_team_key(self.db, canon_id=canon, dup_id=dup)
+        self.assertEqual(self.db.execute(
+            "SELECT country_code, merged_into FROM core.teams WHERE id = ANY(%s) ORDER BY id", ([canon, dup],)
+        ).fetchall(), [("TUR", None), ("ITA", None)])
+        self.assertEqual(self.db.execute(
+            "SELECT entity_id FROM core.provider_ids WHERE provider_key = 'second' AND is_current"
+        ).fetchone(), (dup,))
+
     def test_pn110_rotate_team_key_e2e_vicenza_pattern_and_role_separation(self):
         from vega.panna.identity_cli import rotate_team_key
 
@@ -377,8 +581,9 @@ class GH418PostgresE2ETest(unittest.TestCase):
         self.db.execute(
             """INSERT INTO ops.identity_review(
                  entity_type, provider, provider_key, provider_name, candidate_entity_ids, reason, status
-               ) VALUES ('team', 'pitchapi', 't_0oRsTk', 'Vicenza', %s, 'SAME_PROVIDER_TEAM_SPLIT', 'pending')""",
-            (sorted([t_canon, t_dup]),),
+               ) VALUES ('team', 'pitchapi', 't_0oRsTk', 'Vicenza', %s, 'SAME_PROVIDER_TEAM_SPLIT', 'pending'),
+                        ('team', 'pitchapi', 't_3ve04n', 'LR Vicenza', %s, 'SAME_PROVIDER_TEAM_SPLIT', 'pending')""",
+            ([t_dup, t_canon], [t_canon, t_opp1]),
         )
 
         # Round 1 (played ONLY on canon)
@@ -553,6 +758,9 @@ class GH418PostgresE2ETest(unittest.TestCase):
             ).fetchone(),
             ("linked", t_canon),
         )
+        self.assertEqual(self.db.execute(
+            "SELECT status::text, resolved_entity_id FROM ops.identity_review WHERE provider_key='t_3ve04n'"
+        ).fetchone(), ("pending", None))
         # Redirects created for both retired ghost matches!
         self.assertEqual(
             self.db.execute("SELECT match_id FROM core.match_redirects WHERE old_match_id=%s", (m_r12_ghost,)).fetchone()[0],

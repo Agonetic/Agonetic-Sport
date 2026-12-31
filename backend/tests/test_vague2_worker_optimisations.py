@@ -20,7 +20,6 @@ from unittest import mock
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = ROOT.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
@@ -168,9 +167,6 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
         class Spy:
             def __getattr__(self, name):
                 return getattr(real, name)
-
-            def transaction(self):
-                return real.transaction()
 
             def execute(self, query, params=None, **kwargs):
                 sqls.append(str(query))
@@ -364,7 +360,6 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
             store.entity("team", "t_a2", {"name": "Club B", "country_code": "FRA"})
             for i in range(15):
                 store.entity("player", f"p_b{i:04d}", {"name": f"Player {i}", "country_code": "FRA", "image_url": url})
-        # Check n_tup_upd on core.assets after repeating same image_url 20 times
         self.x("SELECT pg_stat_clear_snapshot()")
         before_upd = self.x("SELECT n_tup_upd FROM pg_stat_user_tables WHERE schemaname='core' AND relname='assets'").fetchone()[0]
         for _ in range(10):
@@ -442,9 +437,6 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
         class CountingConn:
             def __getattr__(self, name):
                 return getattr(real, name)
-
-            def transaction(self):
-                return real.transaction()
 
             def cursor(self, *a, **kw):
                 return CountingCur(real.cursor(*a, **kw))
@@ -578,21 +570,26 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
         self._fresh_db()
         inplay_calls, returns_calls = [], []
         seen_flags = []
+        before_elo = self.db.execute("SELECT clock_timestamp()").fetchone()[0]
+        elo_reads = []
 
-        def spy_daily(conn, season, *, elo=True, global_models=True):
-            seen_flags.append((season, elo, global_models))
+        def spy_daily(conn, season, *, elo=True, global_models=True, started_at=None):
+            seen_flags.append((season, elo, global_models, started_at))
 
         with mock.patch.object(inplay, "refresh", lambda conn: inplay_calls.append(1)), \
                 mock.patch.object(returns, "refresh", lambda conn, d: returns_calls.append(d)), \
                 mock.patch.object(worker, "due_seasons", lambda conn, now: [2025, 2026]), \
-                mock.patch.multiple(power, refresh_elo=lambda conn: None, stale_rankings=lambda conn: []), \
+                mock.patch.multiple(power, refresh_elo=lambda conn: elo_reads.append(conn.execute("SELECT clock_timestamp()").fetchone()[0]), stale_rankings=lambda conn: []), \
                 mock.patch.object(models, "refresh_daily", spy_daily):
             now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
             w = worker.Worker(Store(self.db), types.SimpleNamespace(), clock=lambda: now, cohort_delay=0)
             with contextlib.redirect_stdout(io.StringIO()):
                 w.daily()
 
-        self.assertEqual(seen_flags, [(2026, False, False), (2025, False, False)])
+        cutoff = seen_flags[0][-1]
+        self.assertLessEqual(before_elo, cutoff)
+        self.assertLessEqual(cutoff, elo_reads[0])
+        self.assertEqual(seen_flags, [(2026, False, False, cutoff), (2025, False, False, cutoff)])
         self.assertEqual(len(inplay_calls), 1, f"inplay.refresh must run once per pass, got {len(inplay_calls)}")
         self.assertEqual(len(returns_calls), 1, f"returns.refresh must run once per pass, got {len(returns_calls)}")
 
@@ -698,9 +695,6 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
         class WriteSpy:
             def __getattr__(self, name):
                 return getattr(real, name)
-
-            def transaction(self):
-                return real.transaction()
 
             def execute(self, q, *a, **kw):
                 s = str(q).strip().upper()
@@ -976,7 +970,6 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
         self.assertEqual(watch_state, "waiting_final", "STOPPED cancellation must not stop the match watch")
 
     def test_VAGUE2_14_concurrent_asset_insert_retries_lookup(self):
-        import threading
         from vega.store import Store
 
         self._fresh_db()
@@ -1187,7 +1180,6 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
         self._fresh_db()
         now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
         store = Store(self.db)
-        team_ids = []
         with self.db.transaction():
             comp = store.entity("competition", "l_wc1", {"name": "Chunk League"})
             cs, _ = store.edition(comp, "2026/2027")
@@ -1195,7 +1187,6 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
             for i in range(7):
                 tid = store.entity("team", f"t_wc{i:03d}", {"name": f"Chunk FC {i}", "country_code": "FRA"})
                 self.x("INSERT INTO core.team_seasons(team_id, competition_season_id) VALUES(%s, %s)", (tid, cs))
-                team_ids.append(tid)
 
         chunk_sizes = []
         orig_run = wikidata.subprocess.run
@@ -1222,7 +1213,6 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
 
     def test_VAGUE2_18_keepalive_pool_closes_unread_redirect_and_error_bodies(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        import threading
         from urllib.parse import urlparse as real_urlparse, urlsplit as real_urlsplit
         from vega import media
         from vega.pitchapi import PitchClient

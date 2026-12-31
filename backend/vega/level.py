@@ -924,8 +924,10 @@ def levels(now, before, refs, people, *, now_components=None, before_components=
             # A position no reference player holds: its players are centred among all.
             wide_mean, wide_start_z = centres(members)
             mean, start_z = {**wide_mean, **mean}, {**wide_start_z, **start_z}
-        # Fallback if ALL keepers in universe are unmeasured: center GK at 0.0.
-        mean.setdefault(GOALKEEPER, 0.0)
+        # A position held only last season has zero current share. Like unmeasured
+        # keepers, it has no peer centre unless the reference season supplies one.
+        for r in (*OUTFIELD, GOALKEEPER):
+            mean.setdefault(r, 0.0)
         frozen = (refs.get("centres") or {}).get(universe) if isinstance(refs, dict) else None
         if frozen:
             mean = {**mean, **{r: float(v) for r, v in frozen.items()}}
@@ -1759,24 +1761,20 @@ def season_players(matches, *, linked, top, women, clubs, eligibility=power.ELIG
         if contribution is None:
             continue
         if player not in players:
-            players[player] = {"minutes": 0, "amounts": [], "teams": defaultdict(int), "roles": {}}
+            players[player] = {"minutes": 0, "amounts": [], "teams": defaultdict(int), "roles": defaultdict(int)}
         row = players[player]
-        amount = contribution * stakes
         row["minutes"] += minutes
-        row["amounts"].append(amount)
+        row["amounts"].append(contribution * stakes)
         row["teams"][team] += minutes
-        role_row = row["roles"].setdefault(role, [0, 0, 0.])
-        role_row[0] += 1
-        role_row[1] += minutes
-        role_row[2] += amount
+        row["roles"][role] += minutes
     threshold = power.eligibility_minutes((r["minutes"] for r in players.values()), eligibility=eligibility)
     for row in players.values():
-        teams = row.pop("teams")
+        teams, roles = row.pop("teams"), row.pop("roles")
         amounts = row.pop("amounts")
         team = max(sorted(teams, key=str), key=teams.get)
         men = team not in women
         row.update(team=team, own=sum(amounts), matches=len(amounts),
-                   role=max(sorted(row["roles"]), key=lambda role: row["roles"][role][1]),
+                   role=max(sorted(roles), key=roles.get),
                    universe="men" if men else "women", eligible=row["minutes"] >= threshold and row["minutes"] > 0,
                    linked=men and team in linked, top_division=men and team in top, club=team in clubs)
     return players, threshold

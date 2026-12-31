@@ -397,6 +397,54 @@ class TestME7DatabaseAndViewsE2E(unittest.TestCase):
             x("UPDATE core.competition_seasons SET native_label = '2026' WHERE id = 271")
             self.assertEqual((squad(2024, 11)[0], squad(2024, 13)), ("now", None))
 
+    def test_inplay_dismissals_pair_only_companion_cards(self):
+        cases = [
+            ([("second_yellow", 102), ("red_card", None)], 1),
+            ([("second_yellow", None), ("red_card", 102)], 1),
+            ([("red_card", 102), ("second_yellow", None)], 1),
+            ([("red_card", None), ("second_yellow", 102)], 1),
+            ([("red_card", None), ("second_yellow", None)], 1),
+            ([("red_card", None), ("red_card", None)], 2),
+            ([("red_card", 102), ("second_yellow", 103)], 2),
+            ([("red_card", None), ("second_yellow", 102), ("red_card", 102)], 2),
+            ([("red_card", 102), ("red_card", 103), ("second_yellow", None)], 2),
+            ([("red_card", 102), ("second_yellow", 103), ("red_card", None), ("second_yellow", None)], 2),
+        ]
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            for i, (cards, expected) in enumerate(cases, 710):
+                x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, match_date)
+                     VALUES (%s, 11, 2025, 'pitchapi', 'finished', 1, 2, '2025-11-05')""", (i,))
+                for seq, (kind, player) in enumerate(cards, 1):
+                    x("""INSERT INTO core.match_events(season_id, match_id, seq, event_type, period, minute, team_id, player_id)
+                         VALUES (2025, %s, %s, %s, 'second_half', 80, 2, %s)""", (i, seq, kind, player))
+                with self.subTest(cards=cards, source="read"):
+                    published = x("""SELECT side FROM api.match_inplay_events
+                                     WHERE season_id=2025 AND match_key=%s AND kind='red'""", (i,)).fetchall()
+                    self.assertEqual(published, [("away",)] * expected)
+                with self.subTest(cards=cards, source="fit"):
+                    rows = [(80, 0, kind, 2, player, "second_half") for kind, player in cards]
+                    self.assertEqual(inplay.match_events(rows, 1, 0, 0), [(80, 0, "red", "away")] * expected)
+
+            # Regulation and the first minute of extra time have different clocks.
+            x("UPDATE core.match_events SET minute=90 WHERE season_id=2025 AND match_id=710")
+            x("UPDATE core.match_events SET period='extra_time' WHERE season_id=2025 AND match_id=710 AND seq=2")
+            query = "SELECT seq FROM api.match_inplay_events WHERE season_id=2025 AND match_key=710 AND kind='red' ORDER BY seq"
+            self.assertEqual(x(query).fetchall(), [(1,), (2,)])
+            rows = [(90, 0, "second_yellow", 2, 102, "second_half"), (90, 0, "red_card", 2, None, "extra_time")]
+            self.assertEqual(inplay.match_events(rows, 1, 0, 0), [(90, 0, "red", "away"), (91, 0, "red", "away")])
+
+            plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query).fetchone()[0][0]["Plan"]
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            scans, nodes = set(), [plan]
+            while nodes:
+                node = nodes.pop()
+                nodes.extend(node.get("Plans", []))
+                if "Relation Name" in node:
+                    scans.add(node["Relation Name"])
+                    self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 2)
+            self.assertEqual(scans, {"match_events_s2025", "matches"})
+
     def test_me2a_me7d_inplay_events_and_finished_guards_in_sql(self):
         x = self.db.execute
         x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, home_score, away_score, match_date)

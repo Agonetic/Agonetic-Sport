@@ -1,5 +1,6 @@
 """The goals and own goals of the Opta statistics file (FAILURE_MODES.md, PN-158), kept in ops.opta_goal_figures."""
 
+from collections import defaultdict
 from pathlib import Path
 
 from .catalog import safe_smallint, safe_str
@@ -13,6 +14,46 @@ _CHANGED = f"""FROM {_NEW} n LEFT JOIN ops.opta_goal_figures f USING (season_id,
 # In the matches the file still has: those it no longer has say nothing.
 _GONE = """FROM ops.opta_goal_figures f JOIN _file_matches m USING (season_id, match_id)
    WHERE NOT EXISTS (SELECT 1 FROM _figures n WHERE (n.season_id, n.match_id, n.player_id) = (f.season_id, f.match_id, f.player_id))"""
+
+
+_PLAYER_FIGURES = """SELECT season_id, match_id, player_id, team_id, goals, own_goals
+                     FROM ops.opta_goal_figures WHERE player_id=ANY(%s)
+                     ORDER BY player_id, season_id, match_id"""
+
+
+def figure_conflicts(cur, pairs, *, lock=False):
+    """Two cards for the same scorer in a game must agree before the players can be joined."""
+    pairs = list(pairs)
+    if not pairs:
+        return set()
+    rows = defaultdict(dict)
+    players = sorted({pid for pair in pairs for pid in pair})
+    for sid, mid, pid, team, goals, own in cur.execute(
+        _PLAYER_FIGURES + (" FOR UPDATE" if lock else ""), (players,),
+    ).fetchall():
+        rows[pid][sid, mid] = (team, goals, own)
+    return {(d, c) for d, c in pairs if any(
+        rows[d][key] != rows[c][key] for key in rows[d].keys() & rows[c].keys()
+    )}
+
+
+def move_player_figures(cur, pairs):
+    """Keep one copy of each proven figure. A conflicting late insert must still abort the redirect."""
+    sources, targets = zip(*pairs)
+    ids = list(sources), list(targets)
+    cur.execute(
+        """DELETE FROM ops.opta_goal_figures d
+           USING unnest(%s::integer[],%s::integer[]) m(previous,keeper), ops.opta_goal_figures c
+           WHERE d.player_id=m.previous AND c.player_id=m.keeper
+             AND (d.season_id,d.match_id)=(c.season_id,c.match_id)
+             AND (d.team_id,d.goals,d.own_goals) IS NOT DISTINCT FROM (c.team_id,c.goals,c.own_goals)""",
+        ids,
+    )
+    cur.execute(
+        """UPDATE ops.opta_goal_figures f SET player_id=m.keeper
+           FROM unnest(%s::integer[],%s::integer[]) m(previous,keeper)
+           WHERE f.player_id=m.previous""", ids,
+    )
 
 
 def _read(path: Path, match_map: dict, teams: dict, players: dict) -> tuple[list[tuple], set[tuple[int, int]]]:

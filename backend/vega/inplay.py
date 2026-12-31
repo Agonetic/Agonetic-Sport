@@ -69,6 +69,8 @@ def normalize_clock(minute, added=0, period=None):
         return 90, a + (m - 90)
     if period == "second_half" and m == 45:
         return 46, a  # 45:20 of the second half is its first minute, not the first half's last
+    if period == "extra_time" and m == 90:
+        return 91, a
     return m, a
 
 
@@ -440,10 +442,10 @@ def match_events(rows, home, home_score, away_score):
     """A match's goals and reds as `timeline` reads them, or None when the goal events do
     not give its score. `rows`: [(minute, added, type, team)] or [(minute, added, type, team, player_id, period)];
     a goal counts for the team its event is credited to; companion second_yellow + red_card dismissals for
-    the same player (or same team+clock when player is NULL) are deduplicated to one dismissal."""
+    the same player count once. Unnamed cards can pair only with the opposite type at the same clock."""
     out = []
-    dismissed_players = set()
-    dismissed_slots = set()
+    named = {}
+    unnamed = defaultdict(list)
     for row in rows:
         if len(row) >= 6:
             minute, added, kind, team, player_id, period = row[:6]
@@ -455,17 +457,30 @@ def match_events(rows, home, home_score, away_score):
         if kind == "goal":
             out.append((m, a, "goal", side))
         elif kind in ("red_card", "second_yellow", "red"):
-            if player_id is not None:
-                key = (team, player_id)
-                if key in dismissed_players:
-                    continue
-                dismissed_players.add(key)
+            slot = (team, m, a)
+            red = kind != "second_yellow"
+            if player_id is None:
+                unnamed[slot].append((len(out), red))
             else:
-                slot = (team, m, a)
-                if slot in dismissed_slots:
+                key = (team, player_id)
+                if key in named:
+                    if named[key] is not None and named[key][1] != red:
+                        named[key] = None  # Already paired. Cannot absorb an anonymous card.
                     continue
-                dismissed_slots.add(slot)
+                named[key] = (slot, red)
             out.append((m, a, "red", side))
+    if unnamed:
+        singles = defaultdict(int)
+        for card in named.values():
+            if card is not None:
+                singles[card] += 1
+        skip = set()
+        for slot, cards in unnamed.items():
+            reds = sum(red for _, red in cards)
+            # After matching named singles, each remaining red can pair with one second yellow.
+            keep = max(reds - singles[slot, False], len(cards) - reds - singles[slot, True], 0)
+            skip.update(i for i, _ in cards[keep:])
+        out = [event for i, event in enumerate(out) if i not in skip]
     scored = sum(1 for _, _, kind, side in out if kind == "goal" and side == "home")
     conceded = sum(1 for _, _, kind, side in out if kind == "goal" and side == "away")
     return out if (scored, conceded) == (home_score, away_score) else None

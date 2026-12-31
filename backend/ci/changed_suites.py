@@ -76,11 +76,12 @@ ZONES = {
     "panna": (
         r"backend/panna/",
         r"backend/vega/panna/",
+        r"backend/vega/archive_regulation\.py$",
         r"backend/vega/ml_(?:observations|registry|runtime)\.py$",
         r"backend/sql/",
         r"backend/requirements\.txt$",
         r"backend/vega/__init__\.py$",
-        r"backend/vega/(?:calculator|dated_players|fixture_results|forecast|jobs|joined_details|level|match_reports|migrate|models|normalize|opta_pass_links|power|rounds|scope|seasons|store|transfermarkt|worker|xg)\.py$",
+        r"backend/vega/(?:calculator|dated_players|fixture_results|forecast|jobs|joined_details|league_meetings|level|match_reports|migrate|models|normalize|opta_pass_links|period_scores|power|rounds|scope|seasons|shot_labels|stat_observations|store|transfermarkt|worker|xg)\.py$",
         r"backend/vega/sources/",
         r"backend/tests/(?:test_panna(?!_deploy\.py$|_infra\.py$|_fargate_infra\.py$)|test_reep)",
         r"backend/tests/(?:template_base|test_deploy_migrations|prerequisites)\.py$",

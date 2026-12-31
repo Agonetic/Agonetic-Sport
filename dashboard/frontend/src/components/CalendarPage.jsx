@@ -29,7 +29,8 @@ import useLiveScores from "../hooks/useLiveScores.js";
 import { LiveFirstPlace, LiveFirstScript } from "./LiveFirst.jsx";
 import { FINAL_SPAN_MS } from "../services/live-first.js";
 import { recordPreselectionChange } from "../hooks/usePreselect.js";
-import { liveTickState } from "../services/match-live.js";
+import { isFeedStale, liveTickState } from "../services/match-live.js";
+import { ctmcReader } from "../../../shared/inplay.js";
 import { liveForecast, shareTriplet } from "../services/forecasts.js";
 import { useResource } from "../services/resources.js";
 import {
@@ -97,35 +98,129 @@ function nextParisMidnightMs(now) {
   }
   return hi + 1000;
 }
-function useClock(active = true, wakeAt = null) {
+// Keep the day and the matches to follow current even while hidden. Otherwise
+// the live feed starts again with the old subscriptions when the tab returns.
+function clockBoundary(entries, now, next) {
+  if (next < now || parisDay(now) !== parisDay(next)) return true;
+  return entries.some(({ fixture, kickoff }) => {
+    const state = fixtureState(fixture, kickoff, now);
+    if (state !== fixtureState(fixture, kickoff, next)) return true;
+    return (
+      state === "stale" &&
+      now - kickoff <= PROVISIONAL_SPAN_MS &&
+      next - kickoff > PROVISIONAL_SPAN_MS
+    );
+  });
+}
+
+function useClock(active, wakeAt, entries) {
   // A static page's HTML shows the days and the matches' states at the time it was made: hydrate with that
   // time, then take the real one at once (GH #439).
   const staticRender = useStaticRender();
   const serverTime = useStaticHydration() ? staticRender.renderedAt : null;
-  const [now, setNow] = useState(() => serverTime ?? Date.now());
+  const [{ now }, setTime] = useState(() => ({
+    now: serverTime ?? Date.now(),
+  }));
   const fromServer = useRef(serverTime != null);
+  const lastTick = useRef(now);
+  // A single timer per calendar. Minute readers can catch up without rerunning
+  // the week, its subscriptions, club links, or the badges on every row.
+  const [clock] = useState(() => {
+    const listeners = new Set();
+    return {
+      sample: null,
+      boundary: null,
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      tick() {
+        listeners.forEach((listener) => listener());
+      },
+    };
+  });
   useEffect(() => {
     if (!fromServer.current) return;
     fromServer.current = false;
-    setNow(Date.now());
+    lastTick.current = Date.now();
+    setTime({ now: lastTick.current });
   }, []);
-  useEffect(() => {
-    const update = () => setNow(Date.now());
-    const timer = active ? window.setInterval(update, 30_000) : null;
-    const delay =
-      !active && wakeAt != null ? Math.max(0, wakeAt - Date.now()) : null;
-    const wakeTimer =
-      delay != null && delay <= MAX_TIMEOUT_MS
-        ? window.setTimeout(update, delay)
-        : null;
-    document.addEventListener("visibilitychange", update);
-    return () => {
-      if (timer != null) window.clearInterval(timer);
-      if (wakeTimer != null) window.clearTimeout(wakeTimer);
-      document.removeEventListener("visibilitychange", update);
-    };
-  }, [active, wakeAt]);
-  return now;
+  // A new week can finish loading in the background. Give that render the
+  // latest sample without making every hidden tick draw the calendar.
+  const subscribe = useCallback(
+    (notify) => {
+      const update = () => {
+        const previous = lastTick.current;
+        const next = Date.now();
+        lastTick.current = next;
+        const hidden = document.visibilityState === "hidden";
+        if (active) {
+          clock.sample = next;
+          // A kick-off or change of date also affects the list while hidden.
+          if (clockBoundary(entries.current, previous, next)) {
+            clock.boundary = { now: next };
+            notify();
+          }
+          // A clock correction can return to the exact timestamp a memoized
+          // row already has, while its minute has moved on in the meantime.
+          if (!hidden) clock.tick();
+          return;
+        }
+        clock.boundary = clock.sample = null;
+        setTime({ now: next });
+      };
+      const timer = active ? window.setInterval(update, 30_000) : null;
+      const delay =
+        !active && wakeAt != null ? Math.max(0, wakeAt - Date.now()) : null;
+      const wakeTimer =
+        delay != null && delay <= MAX_TIMEOUT_MS
+          ? window.setTimeout(update, delay)
+          : null;
+      document.addEventListener("visibilitychange", update);
+      return () => {
+        if (timer != null) window.clearInterval(timer);
+        if (wakeTimer != null) window.clearTimeout(wakeTimer);
+        document.removeEventListener("visibilitychange", update);
+      };
+    },
+    [active, wakeAt, entries, clock],
+  );
+  const boundary = useSyncExternalStore(
+    subscribe,
+    () => clock.boundary,
+    () => null,
+  );
+  return [boundary?.now ?? now, clock];
+}
+
+// The whole row depends on the score's tone and whether its time link
+// describes a forecast. Only the changing contents need intermediate ticks.
+const idle = () => () => {};
+function useMatchTime(clock, now, running, live, prediction) {
+  const read = () => clock.sample ?? now;
+  useSyncExternalStore(
+    now != null && (running || live) ? clock.subscribe : idle,
+    running
+      ? read
+      : () => {
+          const time = read();
+          const stale = isFeedStale(live, time);
+          return prediction?.(time) ? (stale ? "stale" : "live") : stale;
+        },
+    () => null,
+  );
+  return read();
+}
+
+function LiveMinute({ clock, now, live }) {
+  const { t } = useI18n();
+  const time = useMatchTime(clock, now, true);
+  return (
+    <span className="calendar-live-clock">
+      {liveTickState(live, { isLive: true, t, now: time }).clock ||
+        t("common.live")}
+    </span>
+  );
 }
 
 function CalendarBar() {
@@ -196,7 +291,41 @@ const OFF_KEYS = {
   abandoned: "calendar.abandoned",
   suspended: "calendar.suspended",
 };
-function fixtureView(entry, now, liveData, f, t, locale, timeZone) {
+
+// The row and its probability bar share one calculation per clock sample.
+// Keep the snapshot stable while React checks the same time more than once.
+function livePrediction(fixture, live, model) {
+  if (!fixture.forecast || !live) return null;
+  // Only a mounted row retains its table, and only for this fixture,
+  // observation and model. A different score or dismissal starts afresh.
+  const read = ctmcReader(fixture.rates?.home, fixture.rates?.away, model, {
+    singleScore: true,
+  });
+  let sample, result;
+  return (now) => {
+    if (now !== sample) {
+      const value = liveForecast(fixture.forecast, fixture.rates, live, model, {
+        now,
+        read,
+      });
+      // Never show static pre-match probabilities alongside a live score.
+      result = value?.isLive ? matchForecast(value) : null;
+      sample = now;
+    }
+    return result;
+  };
+}
+
+function fixtureView(
+  entry,
+  now,
+  liveData,
+  f,
+  t,
+  locale,
+  timeZone,
+  prediction = livePrediction(entry.fixture, liveData, f.manifest?.inplayModel),
+) {
   const { fixture, kickoff, day } = entry;
   const state = fixtureState(fixture, kickoff, now);
   const home = fixture.home_team || {},
@@ -260,33 +389,19 @@ function fixtureView(entry, now, liveData, f, t, locale, timeZone) {
         : liveScheduled
           ? "upcoming"
           : state;
-  const computedLiveForecast =
+  const forecast =
     rowState === "live"
-      ? liveForecast(
-          fixture.forecast,
-          fixture.rates,
-          liveData,
-          f.manifest?.inplayModel,
-          { now },
-        )
-      : null;
-  // Never show static pre-match probabilities alongside a live score.
-  const rowForecast =
-    rowState === "live"
-      ? computedLiveForecast?.isLive
-        ? computedLiveForecast
-        : null
+      ? (prediction?.(now) ?? null)
       : rowState === "upcoming"
-        ? fixture.forecast
+        ? matchForecast(fixture.forecast)
         : null;
-  const forecast = matchForecast(rowForecast);
   const shares =
     forecast &&
     shareTriplet(
       forecast.home,
       forecast.draw,
       forecast.away,
-      rowForecast.isLive,
+      rowState === "live" || fixture.forecast?.isLive,
     );
   const scores = scored
     ? [sh, sa]
@@ -328,9 +443,19 @@ function fixtureView(entry, now, liveData, f, t, locale, timeZone) {
   };
 }
 
-function ProbabilityBar({ view, id }) {
+function ProbabilityBar({ view, id, clock, now, prediction }) {
   const { t } = useI18n();
-  const { home, away, forecast, shares } = view;
+  const { home, away } = view;
+  const forecast = useSyncExternalStore(
+    prediction ? clock.subscribe : idle,
+    () => (prediction ? prediction(clock.sample ?? now) : view.forecast),
+    () => view.forecast,
+  );
+  if (!forecast) return null;
+  const shares =
+    forecast === view.forecast
+      ? view.shares
+      : shareTriplet(forecast.home, forecast.draw, forecast.away, true);
   const labels = [
     home.name || t("filters.venue.home"),
     t("filters.result.draw"),
@@ -402,10 +527,11 @@ function EarlyScore({ id, mayStart }) {
 }
 
 /** Its props are all that a row reads from the list: a live message changes `live` for one match, and only that row is
- * drawn again. `now` turns every 30 s. */
+ * drawn again. A routine clock tick updates the time and probabilities separately. */
 const Row = memo(function Row({
   entry,
   now,
+  clock,
   timeZone,
   live,
   selected,
@@ -417,7 +543,22 @@ const Row = memo(function Row({
 }) {
   const f = useFootball();
   const { locale, t } = useI18n();
-  const view = fixtureView(entry, now, live, f, t, locale, timeZone);
+  const model = f.manifest?.inplayModel;
+  const prediction = useMemo(
+    () => livePrediction(entry.fixture, live, model),
+    [entry.fixture, live, model],
+  );
+  const time = useMatchTime(clock, now, false, live, prediction);
+  const view = fixtureView(
+    entry,
+    time,
+    live,
+    f,
+    t,
+    locale,
+    timeZone,
+    prediction,
+  );
   const {
     fixture,
     home,
@@ -515,7 +656,7 @@ const Row = memo(function Row({
                   side="both"
                 />
               )}
-              <span className="calendar-live-clock">{status}</span>
+              <LiveMinute clock={clock} now={now} live={live} />
             </strong>
           ) : scores ? (
             <span
@@ -536,7 +677,15 @@ const Row = memo(function Row({
           {penText && <small>{penText}</small>}
         </span>
         {team(away, "away")}
-        {shares && <ProbabilityBar id={`${id}-forecast`} view={view} />}
+        {shares && (
+          <ProbabilityBar
+            id={`${id}-forecast`}
+            view={view}
+            now={now}
+            clock={clock}
+            prediction={rowState === "live" ? prediction : null}
+          />
+        )}
       </span>
       <Icon className="calendar-open" name={selected ? "close" : "right"} />
       <FixtureFantasyBadges
@@ -585,6 +734,7 @@ function toggleFolded(id) {
 
 function DayCard({
   entries,
+  clock,
   now,
   day,
   fantasy,
@@ -656,9 +806,10 @@ function DayCard({
     .formatToParts(new Date(day + "T12:00:00Z"))
     .find((part) => part.type === "timeZoneName")?.value;
   const open = entries.find(({ fixture }) => fixture.id === picked);
+  const time = useMatchTime(clock, now, open);
   const selected =
     open &&
-    fixtureView(open, now, liveScores?.[picked], f, t, locale, timeZone);
+    fixtureView(open, time, liveScores?.[picked], f, t, locale, timeZone);
   let firstRow = 0;
   return (
     <>
@@ -747,7 +898,8 @@ function DayCard({
                   <Row
                     key={entry.fixture.id}
                     entry={entry}
-                    now={now}
+                    clock={clock}
+                    now={entry.fixture.status === "finished" ? null : now}
                     timeZone={timeZone}
                     live={liveScores?.[entry.fixture.id]}
                     selected={entry === open}
@@ -792,7 +944,11 @@ export default function CalendarPage({ saved = false, record = false }) {
     search = useStaticQuery(useSearchParams());
   const [clockActive, setClockActive] = useState(false);
   const [clockWakeAt, setClockWakeAt] = useState(null);
-  const now = useClock(clockActive, clockWakeAt),
+  const clockEntries = useRef([]);
+  // Newly arrived fixtures need the latest sample. The rows already here
+  // keep their time prop until a schedule change, even on a score refresh.
+  const [rowTime, clock] = useClock(clockActive, clockWakeAt, clockEntries),
+    now = clock.sample ?? rowTime,
     today = parisDay(now);
   const todayLabel = t("common.today");
   const matchCount = (n) => t(pluralKey("common.match", n), { count: n });
@@ -907,11 +1063,11 @@ export default function CalendarPage({ saved = false, record = false }) {
   const entries = useMemo(() => {
     if (read && day && coveredDay(day, read) && days)
       return days.get(day) || [];
-    if (dayFilters && dayRead && !dayRead.publicationUnsettled && day) {
+    if (dayRead && !dayRead.publicationUnsettled && day) {
       return byDay(dayRead.matches, { start: day, end: day }).get(day) || [];
     }
     return null;
-  }, [read, day, days, dayFilters, dayRead]);
+  }, [read, day, days, dayRead]);
   // Cover the whole visible week so unselected day live dots receive both clock ticks and live-score status updates (e.g. finished).
   const weekEntries = useMemo(() => {
     if (!days) return entries || [];
@@ -926,6 +1082,9 @@ export default function CalendarPage({ saved = false, record = false }) {
     }
     return list;
   }, [days, weekDays, read, day, entries]);
+  useEffect(() => {
+    clockEntries.current = weekEntries;
+  }, [weekEntries]);
   const liveCandidateIds = useMemo(
     () =>
       weekEntries
@@ -1186,7 +1345,8 @@ export default function CalendarPage({ saved = false, record = false }) {
           <DayCard
             key={day}
             entries={displayedEntries}
-            now={now}
+            clock={clock}
+            now={rowTime}
             day={day}
             fantasy={fantasy}
             liveScores={liveScores}

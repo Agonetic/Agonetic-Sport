@@ -28,17 +28,22 @@ import {
   supportsCompactRead,
 } from "./compact-reads.js";
 import { apiUrl } from "../data-url.js";
-import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
 import { buildEuropePoolFromSummary } from "../../../shared/europe-pool.js";
 import {
   PUBLICATION_UNAVAILABLE,
   isExplicitPublication,
 } from "./publication-change.js";
 import { publicApiFetch } from "./public-api-fetch.js";
-import { pointsDeducted } from "./points-deducted.js";
-import { hasServedTable } from "./served-tables.js";
 import {
-  clubCompetitions,
+  INTERNATIONAL,
+  UEFA_LEAGUE_PHASE_IDS,
+  clubLeagues,
+  isUefaLeaguePhaseMatch,
+  shouldFilterUefaLeaguePhase,
+} from "./club-league.js";
+import { deductionsOf } from "./points-deducted.js";
+import { OFFICIAL_LEAGUES } from "./official-leagues.js";
+import {
   clubMatchIndex,
   clubSquad,
   clubSummary,
@@ -47,39 +52,7 @@ import {
   upcomingClubMatches,
 } from "./club-analysis.js";
 
-const INTERNATIONAL = new Set(["INT", "INT-2", "UEFA", "FIFA", "EUR", "WORLD"]);
-const UEFA_LEAGUE_PHASE_IDS = new Set(
-  EUROPE_FOCUS.filter((c) => c.country === "UEFA").map((c) => c.id),
-);
-const LEAGUE_PHASE_ROUND = /^(?:league stage - round )?[0-9]+$/i;
-const hasRoundMeta = (match) =>
-  match?.roundName != null || match?.hasPlayoff != null;
-
-/**
- * Whether a match belongs to the league/group phase of a UEFA club competition
- * (Champions League, Europa League, Conference League). Mirrors the backend
- * standings predicate (`NOT has_playoff AND round_name ~* '^(league stage - round )?[0-9]+$'`)
- * so summer qualifying rounds and knock-out ties are excluded from single-competition
- * UEFA cohorts and expected standings tables. Non-UEFA competitions pass through.
- */
-export function isUefaLeaguePhaseMatch(match) {
-  if (!match || !UEFA_LEAGUE_PHASE_IDS.has(match.leagueId)) return true;
-  if (match.hasPlayoff === true) return false;
-  return LEAGUE_PHASE_ROUND.test(String(match.roundName ?? "").trim());
-}
-
-/**
- * Apply the UEFA league-phase filter only when the match set carries round
- * metadata (`roundName` / `hasPlayoff`), matching published API payloads while
- * preserving minimal synthetic fixtures that omit round fields.
- */
-function shouldFilterUefaLeaguePhase(leagueId, matches) {
-  if (!leagueId || !UEFA_LEAGUE_PHASE_IDS.has(leagueId)) return false;
-  for (const match of matches) {
-    if (match?.leagueId === leagueId && hasRoundMeta(match)) return true;
-  }
-  return false;
-}
+export { clubLeagues, deductionsOf, isUefaLeaguePhaseMatch };
 
 function competitionRows(allRows, leagueId) {
   const rows = (allRows || []).filter(
@@ -142,7 +115,13 @@ async function pool(items, size, task) {
   return out;
 }
 
-// Every key starts with its publication; what follows names the same read under any other.
+// Include the pin in the cache key when the read starts. A link can be gone by
+// the time it answers, and an ordinary read may have recovered at a newer publication.
+function clubKey({ generation, season, pinned }, subject) {
+  return generation && season && subject
+    ? `${generation}|${pinned ? "pinned|" : ""}${season}|${subject}`
+    : null;
+}
 const publicationOfKey = (key) => key.slice(0, key.indexOf("|"));
 const subjectOfKey = (key) => key.slice(key.indexOf("|") + 1);
 /**
@@ -183,11 +162,11 @@ function fromAnswers(key, versions, make) {
 /** The latest read of `key`'s subject that has ended, whatever its publication, but for one a link asked for (?v=). */
 function lastRead(key, accepts = () => true) {
   const subject = subjectOfKey(key);
+  if (subject.startsWith("pinned|")) return;
   return [...cache].reverse().find(([other, entry]) => {
     const its = subjectOfKey(other);
     return (
       entry.value &&
-      !entry.pinned &&
       // A club's dossier with its detail stands for the one without, never the other way.
       (its === subject || `${its}:summary` === subject) &&
       accepts(entry)
@@ -206,7 +185,6 @@ function cachedLoad(key, loader) {
     }).then(
       (value) => {
         entry.value = value;
-        entry.pinned = isExplicitPublication(publicationOfKey(key));
         return value;
       },
       (error) => {
@@ -229,13 +207,11 @@ function cachedLoad(key, loader) {
  * reads of the same matches, each match twice.
  */
 export function leagueCohort(league, publication) {
-  const { generation, season } = publication;
-  const key = `${generation}|${season}|league:${league.id}`;
+  const { season } = publication;
+  const key = clubKey(publication, `league:${league.id}`);
   return cachedLoad(key, async (progress) => {
-    const sanctioned = isExplicitPublication(generation)
-      ? []
-      : (lastRead(key)?.value.clubs.filter((club) => club.record.deducted) ??
-        []);
+    const sanctioned =
+      lastRead(key)?.value.clubs.filter((club) => club.record.deducted) ?? [];
     const [read, deductions] = await Promise.all([
       readLeague(league, publication, progress),
       readDeductions(league.id, season, sanctioned),
@@ -255,7 +231,7 @@ export function leagueCohort(league, publication) {
 
 /** A missing or unverified answer is distinct from a confirmed absence of sanctions. */
 async function readDeductions(league, season, sanctioned) {
-  if (!hasServedTable(league)) return new Map();
+  if (!OFFICIAL_LEAGUES.has(league)) return new Map();
   try {
     const response = await publicApiFetch(
       apiUrl(
@@ -293,26 +269,6 @@ async function readDeductions(league, season, sanctioned) {
   }
 }
 
-/** The points taken from each club, by the answer of the league's official table (null: none known). */
-export function deductionsOf(body) {
-  const { source, tables } = body || {};
-  if (tables?.length !== 1 || tables[0].incomplete) return new Map();
-  const rows = tables[0].rows || [];
-  if (source !== "Vega") return pointsDeducted(rows);
-  // Only sanctions the API explicitly confirmed against a published table.
-  return new Map(
-    rows
-      .filter(
-        (r) =>
-          Number.isInteger(r.deducted) &&
-          r.deducted > 0 &&
-          r.wins + r.draws + r.losses === r.played &&
-          3 * r.wins + r.draws - r.points === r.deducted,
-      )
-      .map((r) => [r.id, r.deducted]),
-  );
-}
-
 /** A league's cohort at its official points: the totals and the places, not what each match gave. */
 export function officialCohort(cohort, taken) {
   const short = cohort.clubs.filter((club) => taken.has(club.id));
@@ -335,10 +291,11 @@ export const readLeagueCohort = async (...asked) =>
 /** What a league's cohort is built from, and the versions of its answers. */
 async function readLeague(
   league,
-  { season, generation, whole = false, played = false, versioned = {} },
+  { season, generation, pinned, whole = false, played = false, versioned = {} },
   progress,
   options = {},
 ) {
+  const named = pinned ? { generation, versioned: 0 } : { generation };
   const [cohort, read] = await Promise.all([
     // The league's clubs by name and crest: their analysis is not read here (the
     // cohort is built from the matches), and it was the slowest read of the page.
@@ -347,7 +304,7 @@ async function readLeague(
       {
         season,
         leagues: compactScope([league.id]),
-        ...(versioned?.clubs ? {} : { generation }),
+        ...(versioned?.clubs ? {} : named),
         limit: 100,
       },
       options,
@@ -365,7 +322,7 @@ async function readLeague(
             // Named by the publication, the league's matches were read again every
             // five minutes. Where the API validates them by their own version, the
             // request names none: whoever holds them is told they are unchanged.
-            ...(versioned.league ? {} : { generation }),
+            ...(versioned.league ? {} : named),
             limit: 100,
           },
           { ...options, parallelPages: true },
@@ -400,7 +357,7 @@ async function readLeague(
       leagues: "all",
       detail: "summary",
       limit: 100,
-      generation,
+      ...named,
     });
     summaries.set(club.id, read);
     progress({
@@ -413,28 +370,6 @@ async function readLeague(
   return { league, cohortClubs, summaries, versions };
 }
 
-/**
- * A club's competitions of the season, and the league it is ranked in: its first
- * domestic competition (the one with most matches played), else its first competition.
- * `data` holds the club's matches and their competitions.
- */
-export function clubLeagues(data, id) {
-  const competitionById = new Map(
-    (data.competitions || []).map((c) => [c.id, c]),
-  );
-  const competitions = clubCompetitions(data, id).map((c) => ({
-    ...c,
-    country: competitionById.get(c.id)?.country,
-    imageUrl: competitionById.get(c.id)?.imageUrl,
-  }));
-  return {
-    competitions,
-    league:
-      competitions.find((c) => c.country && !INTERNATIONAL.has(c.country)) ||
-      competitions[0],
-  };
-}
-
 const isClubSummaryFor = (data, clubId, season) =>
   Boolean(
     clubId &&
@@ -445,21 +380,11 @@ const isClubSummaryFor = (data, clubId, season) =>
     data.meta.complete === true,
   );
 
-async function loadClubLeagueCohort(
-  data,
-  { id, season, generation, whole, played, versioned },
-  onProgress,
-) {
-  const { competitions, league } = clubLeagues(data, id);
+async function loadClubLeagueCohort(data, publication, onProgress) {
+  const { competitions, league } = clubLeagues(data, publication.id);
   let cohort = null;
   if (league) {
-    const entry = leagueCohort(league, {
-      season,
-      generation,
-      whole,
-      played,
-      versioned,
-    });
+    const entry = leagueCohort(league, publication);
     const relay = (progress) => onProgress(progress);
     entry.listeners.add(relay);
     if (entry.progress) onProgress(entry.progress);
@@ -472,10 +397,13 @@ async function loadClubLeagueCohort(
   return { competitions, league, cohort };
 }
 
-async function loadBaseDossier(
-  { id, season, generation, whole, played, versioned, summaryData },
-  onProgress,
-) {
+function clubVersion({ generation, pinned, versioned }) {
+  if (pinned) return { generation, versioned: 0 };
+  return versioned?.club ? { generation, versioned: 1 } : { generation };
+}
+
+async function loadBaseDossier(publication, onProgress) {
+  const { id, season, summaryData } = publication;
   let data = isClubSummaryFor(summaryData, id, season) ? summaryData : null;
   if (!data) {
     const base = {
@@ -484,15 +412,14 @@ async function loadBaseDossier(
       leagues: "all",
       detail: "summary",
       limit: 100,
-      generation,
-      ...(versioned?.club ? { versioned: 1 } : {}),
+      ...clubVersion(publication),
     };
     onProgress({ step: "club", done: 0, total: 1 });
     data = await readActor(base);
   }
   const { competitions, league, cohort } = await loadClubLeagueCohort(
     data,
-    { id, season, generation, whole, played, versioned },
+    publication,
     onProgress,
   );
   return buildDossier({
@@ -506,17 +433,13 @@ async function loadBaseDossier(
   });
 }
 
-async function loadDossier(
-  { id, season, generation, whole, played, versioned },
-  onProgress,
-) {
+async function loadDossier(publication, onProgress) {
+  const { id, season } = publication;
   const base = {
     season,
     team: id,
     leagues: "all",
-    generation,
-    // Validated by the club's own editions where the API does (readCompact).
-    ...(versioned?.club ? { versioned: 1 } : {}),
+    ...clubVersion(publication),
   };
   onProgress({ step: "club", done: 0, total: 1 });
   // Each page keeps the 25-match detail budget. A combined page can exceed 2 MiB.
@@ -541,7 +464,7 @@ async function loadDossier(
   }
   const { competitions, league, cohort } = await loadClubLeagueCohort(
     data,
-    { id, season, generation, whole, played, versioned },
+    publication,
     onProgress,
   );
   return buildDossier({
@@ -611,12 +534,7 @@ function useCachedState(key, start, autoRetry = true) {
   const { key: _stateKey, ...current } =
     state.key === key ? state : cachedSnapshot(key);
   // A new publication is read behind what is on screen, which stays: grey for a second or more, it came back the same.
-  const last =
-    key &&
-    current.status !== "ready" &&
-    !isExplicitPublication(publicationOfKey(key))
-      ? lastRead(key)
-      : null;
+  const last = key && current.status !== "ready" ? lastRead(key) : null;
   const failed = Boolean(last) && current.status === "error";
   React.useEffect(() => {
     if (!failed) return undefined;
@@ -633,16 +551,22 @@ function useCachedState(key, start, autoRetry = true) {
 }
 
 /** The publication a context names (its manifest and season): what reads are keyed by. */
-export const publicationOf = (f) => ({
-  generation: compactGeneration(f?.manifest),
-  season: f?.season || f?.manifest?.defaultSeason,
-  manifest: f?.manifest,
-  // A league's matches in one read, when the API serves it (leagueCohort).
-  whole: supportsCompactRead(f?.manifest, "league"),
-  played: f?.manifest?.capabilities?.playedLeague === true,
-  // The reads the API validates by their own version (no publication in their address).
-  versioned: f?.manifest?.capabilities?.versionedReads || {},
-});
+export function publicationOf(f) {
+  const generation = compactGeneration(f?.manifest);
+  const pinned =
+    f?.manifest?.explicitPublication ?? isExplicitPublication(generation);
+  return {
+    generation,
+    pinned,
+    season: f?.season || f?.manifest?.defaultSeason,
+    manifest: f?.manifest,
+    // A league's matches in one read, when the API serves it (leagueCohort).
+    whole: supportsCompactRead(f?.manifest, "league"),
+    played: f?.manifest?.capabilities?.playedLeague === true,
+    // The reads the API validates by their own version (no publication in their address).
+    versioned: pinned ? {} : f?.manifest?.capabilities?.versionedReads || {},
+  };
+}
 const usePublication = () => publicationOf(useFootball());
 
 /**
@@ -660,12 +584,9 @@ export function isClubRead(data, clubId) {
   );
 }
 
-const dossierKey = (clubId, { generation, season }) =>
-  clubId && generation && season ? `${generation}|${season}|${clubId}` : null;
-const baseDossierKey = (clubId, { generation, season }) =>
-  clubId && generation && season
-    ? `${generation}|${season}|${clubId}:summary`
-    : null;
+const dossierKey = (clubId, publication) => clubKey(publication, clubId);
+const baseDossierKey = (clubId, publication) =>
+  clubKey(publication, clubId && `${clubId}:summary`);
 const dossierLoad = (clubId, key, publication) =>
   cachedLoad(key, (progress) =>
     loadDossier({ ...publication, id: clubId }, progress),
@@ -959,14 +880,15 @@ export function previousSeason(season) {
  * undefined while it is read. One summary read, cached per publication, season and club.
  */
 export function usePreviousSeasonRows(clubId, season) {
-  const { generation, manifest, versioned } = usePublication();
+  const publication = usePublication();
+  const { generation, manifest } = publication;
   const prev = previousSeason(season);
   const key =
     clubId &&
     generation &&
     prev &&
     manifest?.seasons?.some((s) => s.id === prev)
-      ? `${generation}|${prev}|previous:${clubId}`
+      ? clubKey({ ...publication, season: prev }, `previous:${clubId}`)
       : null;
   const [state, setState] = React.useState({ key: null, rows: undefined });
   React.useEffect(() => {
@@ -979,8 +901,7 @@ export function usePreviousSeasonRows(clubId, season) {
         leagues: "all",
         detail: "summary",
         limit: 100,
-        generation,
-        ...(versioned?.club ? { versioned: 1 } : {}),
+        ...clubVersion(publication),
       }).then((data) => teamRows(data.matches, clubId)),
     ).promise.then(
       (rows) => live && setState({ key, rows }),
@@ -999,18 +920,18 @@ export function usePreviousSeasonRows(clubId, season) {
 /** Any league's cohort, for similar clubs searched in another competition. */
 export function useLeagueCohort(league) {
   const publication = usePublication();
-  const { generation, season } = publication;
-  const key =
-    league?.id && generation && season
-      ? `${generation}|${season}|league:${league.id}`
-      : null;
+  const key = league?.id ? clubKey(publication, `league:${league.id}`) : null;
   return useCachedState(key, () => leagueCohort(league, publication));
+}
+
+function referentialKey(leagues, publication) {
+  const ids = leagues.map((league) => league.id).sort();
+  return clubKey(publication, `ref:${ids.join(",")}`);
 }
 
 /** Several leagues read together, their progress told one after the other (SP-5). */
 export function referentialLoad(leagues, publication) {
-  const ids = leagues.map((league) => league.id).sort();
-  const key = `${publication.generation}|${publication.season}|ref:${ids.join(",")}`;
+  const key = referentialKey(leagues, publication);
   return cachedLoad(key, async (progress) => {
     const done = [],
       entries = leagues.map((league) => leagueCohort(league, publication));
@@ -1041,14 +962,7 @@ export function referentialLoad(leagues, publication) {
 /** Cohorts of a user-chosen referential (null: the club's own league). */
 export function useReferential(leagues) {
   const publication = usePublication();
-  const { generation, season } = publication;
-  const key =
-    leagues?.length && generation && season
-      ? `${generation}|${season}|ref:${leagues
-          .map((league) => league.id)
-          .sort()
-          .join(",")}`
-      : null;
+  const key = leagues?.length ? referentialKey(leagues, publication) : null;
   return useCachedState(key, () => referentialLoad(leagues, publication));
 }
 
@@ -1083,18 +997,12 @@ async function readEurope(path, params) {
   return body;
 }
 
-function europeKey({ season, generation }) {
-  // An explicit link must never reuse an implicit pool or levels read that
-  // recovered at a newer publication, including one still in flight.
-  return season && generation
-    ? `${generation}|${season}|europe${isExplicitPublication(generation) ? ":pinned" : ""}`
-    : null;
-}
+const europeKey = (publication) => clubKey(publication, "europe");
 
 function europeLoad(publication) {
   const key = europeKey(publication);
   return cachedLoad(key, async () => {
-    const explicit = isExplicitPublication(publication.generation);
+    const explicit = publication.pinned;
     const { data, meta } = await readEurope("/api/clubs/europe/summary", {
       season: publication.season,
       ...(explicit ? { generation: publication.generation } : {}),
@@ -1144,7 +1052,7 @@ function levelsLoad(publication) {
   const poolEntry = pool ? cache.get(pool) : null;
   if (poolEntry?.value) return poolEntry;
   const { season, generation } = publication;
-  const explicit = isExplicitPublication(generation);
+  const explicit = publication.pinned;
   return cachedLoad(key, async () => {
     if (poolEntry) {
       try {

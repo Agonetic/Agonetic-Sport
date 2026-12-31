@@ -83,18 +83,25 @@ def _coach(conn, name, photo):
     return coach
 
 
-def _claim_verified_id(conn, kind, ident, qid, *, expected=None):
-    """A unique external identity can return to this owner. Never take another owner's key."""
+def _locked_references(conn, kind, ident, expected):
     table = {"team": "core.teams", "player": "core.players"}[kind]
     if not conn.execute(f"SELECT id FROM {table} WHERE id=%s FOR UPDATE", (ident,)).fetchone():
-        return False
+        return None
     current = dict(conn.execute(
         """SELECT provider::text, provider_key FROM core.provider_ids
            WHERE entity_type=%s AND entity_id=%s AND provider IN ('wikidata','uefa') AND is_current FOR UPDATE""",
         (kind, ident),
     ).fetchall())
     if expected is not None and (current.get("uefa"), current.get("wikidata")) != expected:
-        return False  # the response predates a correction
+        return None
+    return current
+
+
+def _claim_verified_id(conn, kind, ident, qid, *, expected=None):
+    """A unique external identity can return to this owner. Never take another owner's key."""
+    current = _locked_references(conn, kind, ident, expected)
+    if current is None:
+        return False
     if current.get("wikidata") == qid:
         return True
     owner = conn.execute(
@@ -106,6 +113,17 @@ def _claim_verified_id(conn, kind, ident, qid, *, expected=None):
     # A name alone cannot reverse a correction. For a club the independent
     # evidence is the unique Wikidata answer to its current UEFA key.
     if kind == "team" and (owner or current.get("wikidata")) and not (expected and expected[0]):
+        return False
+    # Removing a wrong key leaves no owner to detect above. Only an operator can reinstate it.
+    if kind == "team" and conn.execute(
+        """SELECT 1 FROM ops.identity_corrected_keys
+           WHERE entity_type='team' AND provider='wikidata' AND provider_key=%(qid)s AND entity_id IS NULL
+           UNION ALL SELECT 1 FROM ops.provider_links
+           WHERE entity_type='team' AND provider='wikidata' AND provider_key=%(qid)s AND quarantined_at IS NOT NULL
+           UNION ALL SELECT 1 FROM ops.reep_links
+           WHERE entity_type='team' AND target_provider='wikidata' AND target_key=%(qid)s AND status='quarantined'""",
+        {"qid": qid},
+    ).fetchone():
         return False
     conn.execute(
         """UPDATE core.provider_ids SET is_current=false, updated_at=now() WHERE entity_type=%s
@@ -129,7 +147,8 @@ def save_club(conn, team, club, now, *, expected=None):
     """Write one club's facts; returns True when the club is linked to Wikidata."""
     qid = QID.match(str((club or {}).get("sourceUrl") or ""))
     if not qid:
-        conn.execute("UPDATE core.teams SET wikidata_fetched_at=%s WHERE id=%s", (now, team))
+        if _locked_references(conn, "team", team, expected) is not None:
+            conn.execute("UPDATE core.teams SET wikidata_fetched_at=%s WHERE id=%s", (now, team))
         return False
     qid = qid.group(1)
     if not _claim_verified_id(conn, "team", team, qid, expected=expected):

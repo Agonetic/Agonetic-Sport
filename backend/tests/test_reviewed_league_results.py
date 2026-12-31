@@ -152,6 +152,103 @@ class ReviewedLeagueResults(unittest.TestCase):
         self.assertEqual(len(self.schedule()), 3)
         self.assertEqual(self.x("SELECT id FROM api.fixtures WHERE match_id=%s", (mid,)).fetchone(), ("m_0pqafD",))
 
+    def test_a_completed_calendar_cannot_replace_the_decided_score_or_date(self):
+        self.league(ESP)
+        mid = self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", "m_0pqafD")
+        rows = self.widget((0, 1, 2, 2))
+        self.read(rows)
+        before = self.snapshot()
+        home, away = (dict(id=key, name=name) for name, key in self.teams[:2])
+        summary = dict(id="m_0pqafD", home_team=home, away_team=away, date="2026-11-02",
+                       status="finished", score_home=2, score_away=2)
+        for update in (dict(score_away=0), dict(date="2026-11-03"), dict(time_utc="2026-11-02T18:00:00Z"),
+                       dict(score_penalty_home=4, score_penalty_away=3), dict(home_team=away, away_team=home)):
+            with self.subTest(fields=list(update)):
+                batch = normalize_family("summary", summary | update, match_id=summary["id"])
+                self.assertEqual(self.store.save_matches(batch, self.ed), [mid])
+                self.read(rows)
+                self.assertEqual(self.schedule()[-1][3:6], ("finished", 2, 2))
+                self.assertEqual(self.snapshot(), before)
+        # A compatible calendar can still add its own round to the same public fixture.
+        batch = normalize_family("summary", summary | {"round_name": "12"}, match_id=summary["id"])
+        self.assertEqual(self.store.save_matches(batch, self.ed), [mid])
+        self.assertIsNotNone(self.x("SELECT round_id FROM core.matches WHERE id=%s", (mid,)).fetchone()[0])
+
+    def test_domestic_league_without_a_kind_still_needs_the_exact_reviewed_fixture(self):
+        self.league(ESP)
+        self.x("INSERT INTO core.countries(code) VALUES ('ESP'), ('INT') ON CONFLICT DO NOTHING")
+        self.read(self.widget())  # an edition with an established table, before the match
+        mid = self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", "m_0pqafD")
+        rows = self.widget((0, 1, 2, 2))
+        before = self.snapshot()
+        # A PitchAPI competition may have no kind. A conflicting kind, a cup name
+        # or an international competition must not inherit the league decision.
+        for kind, name, country in [("cup", "LaLiga2", "ESP"), (None, "Copa del Rey", "ESP"),
+                                    (None, "LaLiga2", "INT"), (None, "LaLiga2", None)]:
+            self.x("""UPDATE core.competitions SET kind=%s,name=%s,country_code=%s
+                      WHERE id=(SELECT competition_id FROM core.competition_seasons WHERE id=%s)""",
+                   (kind, name, country, self.ed))
+            self.read(rows)
+            self.assertEqual(self.snapshot(), before)
+        self.x("""UPDATE core.competitions SET country_code='ESP'
+                  WHERE id=(SELECT competition_id FROM core.competition_seasons WHERE id=%s)""", (self.ed,))
+        self.read(rows)
+        self.assertEqual(self.schedule()[-1][3:6], ("finished", 2, 2))
+        self.assertEqual(self.x("SELECT id FROM api.fixtures WHERE match_id=%s", (mid,)).fetchone(), ("m_0pqafD",))
+        once = self.snapshot()
+        self.read(rows)
+        self.assertEqual(self.snapshot(), once)
+
+    def test_another_provider_disputes_one_of_the_participants_or_the_fixture(self):
+        self.league(ESP)
+        mid = self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", "m_0pqafD")
+        rows = self.widget((0, 1, 2, 2))
+        before = self.snapshot()
+        for kind, candidate in (("team", self.ids[0]), ("match", mid)):
+            with self.subTest(kind=kind):
+                self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,
+                                                         candidate_entity_ids,reason)
+                          VALUES (%s,'opta','other','disputed',%s,'duplicate')""", (kind, [candidate]))
+                self.read(rows)
+                self.assertEqual(self.snapshot(), before)
+            self.x("DELETE FROM ops.identity_review WHERE provider_key='other'")
+        self.read(rows)
+        self.assertEqual(self.schedule()[-1][3:6], ("finished", 2, 2))
+
+    def test_another_providers_disputed_key_blocks_its_owner_even_without_candidates(self):
+        self.league(ESP)
+        mid = self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", "m_0pqafD")
+        rows = self.widget((0, 1, 2, 2))
+        before = self.snapshot()
+        for kind, owner in (("team", self.ids[0]), ("match", mid)):
+            self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                      VALUES (%s,'opta','disputed',%s)""", (kind, owner))
+            self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,
+                                                     candidate_entity_ids,reason)
+                      VALUES (%s,'opta','disputed','alias','{}','duplicate')""", (kind,))
+            for current in (True, False):
+                with self.subTest(kind=kind, current=current):
+                    self.x("UPDATE core.provider_ids SET is_current=%s WHERE provider_key='disputed'", (current,))
+                    self.read(rows)
+                    self.assertEqual(self.snapshot(), before)
+            self.x("DELETE FROM ops.identity_review WHERE provider_key='disputed'")
+        self.read(rows)
+        self.assertEqual(self.schedule()[-1][3:6], ("finished", 2, 2))
+
+    def test_an_unrelated_tie_cannot_restore_an_annulled_win(self):
+        self.league(TUN)
+        self.game(0, 1, date(2026, 9, 12), (None, None), "postponed", "6jl3vbkgefh5pqjgz1cu7cutw")
+        rows = self.widget((0, 1, 1, 0))
+        for row in rows:
+            if row["team"] in ("Northport", "Southport"):
+                row["pos"] = 3
+        self.read(rows)
+        table = self.table()
+        self.assertEqual(table["AS Marsa"][:2], (1, 1))
+        self.assertEqual(table["Etoile Sahel"][:2], (1, 1))
+        self.assertEqual(table["Northport"][2], table["Southport"][2])
+        self.assertEqual(self.read(rows), (0, 0))
+
     def test_tunisia_replay_is_pending_and_later_a_final(self):
         self.league(TUN)
         mid = self.game(0, 1, date(2026, 9, 12), (None, None), "postponed", "6jl3vbkgefh5pqjgz1cu7cutw")

@@ -135,7 +135,7 @@ export function writeMail(kind, sub, { site, contact, terms = [], next = null, l
   const pays = isEnding(sub) ? [] : [sub.status === "trialing" ? copy.trial : copy.paid];
   const [subject, first] = copy[kind].map(fill);
   const more = {
-    confirm: [...pays, ...(pays.length ? [copy.renews] : []), copy.withdrawal],
+    confirm: [...pays, pays.length ? copy.renews : copy.cancelled[1], copy.withdrawal],
     ending: [copy.stop],
     renewal: [copy.stop],
     cancelled: [copy.back],

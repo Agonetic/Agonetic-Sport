@@ -3,19 +3,48 @@
  * (docs/audits/2026-12-28/FAILURE_MODES_GROUP_TABLES.md). A season whose calendar misses one match of a phase gives nothing.
  */
 import { byMeetings, clubsOf, ranked, roundRobin, settled } from "./split-tables.mjs";
+import { tunisianFormat, tunisianTables } from "./tunisian-tables.mjs";
 
 const TITLE = "Championship Round", EUROPE = "Europe Play-offs", DOWN = "Relegation Round";
 const half = { up: (n) => Math.ceil(n / 2), down: (n) => Math.floor(n / 2) };
 
 // Between clubs level on points: more wins, or the matches between them. The goal difference comes after, and is the rule without either.
 const byWins = (a, b) => b.wins - a.wins;
-function austrianTie(a, b, rows, matches) {
+function byMeetingsThenAwayGoals(a, b, rows, matches) {
   const awayGoals = (club) => matches.reduce((goals, m) =>
     goals + (m.away.id === club.id && rows.get(m.home.id)?.points === club.points ? m.away.score : 0), 0);
   return byMeetings(a, b, rows, matches) || awayGoals(b) - awayGoals(a);
 }
+// Bosnia uses overall difference for ordinary league places. The head-to-head
+// table decides a title, European qualification or survival, not a mid-table tie.
+function bosnianTie(a, b, rows, matches) {
+  const above = [...rows.values()].filter(r => r.points > a.points).length;
+  const through = rows.size - [...rows.values()].filter(r => r.points < a.points).length;
+  return above >= 4 && through <= rows.size - 2 ? 0 : byMeetings(a, b, rows, matches);
+}
 const byPlace = "place"; // in a group: the place after the first phase
 
+// BFU art. 4. Away goals separate a pair, not a mini-league of three or more.
+// In a single-leg group the head-to-head comparison stops at the regular
+// season, even though all results contribute to the final points.
+// https://bfunion.bg/uploads/2022-09-01/Naredba_Parvenstva_Turniri-2022.pdf#page=12
+// https://bfunion.bg/uploads/2024-08-15/final-naredba-15082024.pdf#page=13
+function byDirectGamesAndPairAwayGoals(a, b, rows, matches) {
+  const pair = [...rows.values()].filter((r) => r.points === a.points).length === 2;
+  return (pair ? byMeetingsThenAwayGoals : byMeetings)(a, b, rows, matches);
+}
+const bulgarianGroup = (name, size) => ({ name, size, legs: size === 4 ? 2 : 1, regularTie: size !== 4 });
+const bulgarian = (title, down) => ({
+  meetings: 2, tie: byDirectGamesAndPairAwayGoals,
+  groups: [bulgarianGroup(TITLE, title), bulgarianGroup(EUROPE, 4), bulgarianGroup(DOWN, down)],
+});
+
+// A single stage can still have three or four meetings per pair. Require
+// the whole format for the size of the field, never an arbitrary prefix.
+const single = (legs, tie) => [{ legs, tie }];
+// PFL art. 8.2, from 2024/25. Earlier editions ranked the direct games first.
+const azeriWins = (a, b, rows, matches) =>
+  byWins(a, b) || b.difference - a.difference || b.goalsFor - a.goalsFor || byMeetings(a, b, rows, matches);
 const two = (meetings, first, second, legs, rules, group) => [{ meetings, ...rules, groups: [
   { size: first, name: TITLE, legs: legs[0], ...group },
   { size: second, name: DOWN, legs: legs[1], ...group },
@@ -27,22 +56,41 @@ const two = (meetings, first, second, legs, rules, group) => [{ meetings, ...rul
  * top of those points; a group without a name plays ties and has no table. `tie`, `groupTie`: between clubs level on points.
  */
 export const GROUP_LEAGUES = Object.freeze({
+  l_v0000345: single(() => 2), // Women's Super League
+  l_v0000294: [ // Gibraltar: from 2023/24 only the top six play on.
+    { since: 2023, exact: true, meetings: 2, tie: byMeetings, groups: [{ size: 6, name: TITLE, legs: 1 }] },
+    ...two(1, 6, 5, [2, 2], { until: 2022, exact: true, tie: byMeetings }),
+  ],
+  l_1TTHxD: [ // Iceland added championship and relegation groups in 2022.
+    { until: 2021, legs: () => 2 },
+    ...two(2, 6, 6, [1, 1], { since: 2022, exact: true }),
+  ],
+  l_v0000259: single(() => 2), // Sweden
+  l_v0000303: single(() => 2), // Kazakhstan
+  l_v0000312: single(() => 3, byWins), // Hungary
+  l_v0000304: single(() => 4, byMeetings), // Kosovo
+  l_v0000265: single(n => n === 12 ? 3 : 4, azeriWins), // Azerbaijan
+  l_v0000267: single(n => n === 10 ? 4 : 3, bosnianTie), // Bosnia and Herzegovina
+  l_v0000308: single(n => n === 10 ? 4 : 3, byMeetings), // North Macedonia
   l_1LMdEO: two(3, 6, 6, [1, 1]), // Scotland
   l_49Zmno: two(2, 6, 6, [2, 2]), // Denmark
-  l_3zsMpo: two(2, 6, 6, [2, 2], { tie: austrianTie }, { half: "down" }), // Austria
+  l_3zsMpo: two(2, 6, 6, [2, 2], { tie: byMeetingsThenAwayGoals }, { half: "down" }), // Austria
   l_4d6Bwl: [...two(3, 6, 6, [1, 1]), { meetings: 4, groups: [] }], // Switzerland, ten clubs and no group before 2023/24
   l_16Sq13: two(2, 6, 8, [2, 1]), // Israel
   l_2xBPKk: two(2, 8, 8, [1, 1], { tie: byMeetings, groupTie: byPlace }), // Serbia
   l_4MU9Yh: two(2, 6, 6, [2, 2], { tie: byMeetings }), // Slovakia
   l_3Ci5Cg: two(2, 6, 6, [(year) => year >= 2025 ? 2 : 1, 1]), // Finland expanded its title group in 2025
   l_0kSJLz: two(2, 6, 10, [2, 1], { tie: byMeetings, groupTie: byPlace }, { half: "up", own: true }), // Romania
-  l_0F4I4F: [{ meetings: 2, tie: byMeetings, groups: [{ size: 6, name: TITLE, legs: 1 }, { size: 4 }, { size: 6, name: DOWN, legs: 1 }] }], // Czechia
+  l_0F4I4F: [{ meetings: 2, tie: byMeetings, groupTie: byPlace, groups: [{ size: 6, name: TITLE, legs: 1 }, { size: 4 }, { size: 6, name: DOWN, legs: 1 }] }], // Czechia
   l_2L6d1F: [ // Belgium
     { meetings: 2, tie: byWins, groupTie: byPlace, groups: [{ size: 6, name: TITLE, half: "up", own: true }, { size: 6, name: EUROPE, half: "up", own: true }, { size: 4, name: DOWN }] },
     { meetings: 2, tie: byWins, groupTie: byPlace, groups: [{ size: 4, name: TITLE, half: "up", own: true }, { size: 4, name: EUROPE, half: "up", own: true }] },
   ],
-  l_3xwVF2: [{ meetings: 2, tie: byMeetings, groups: [{ size: 4, name: TITLE }, { size: 4, name: EUROPE, half: "up" }, { size: 6, name: DOWN }] }], // Greece
-  l_v0000270: [{ meetings: 2, tie: byMeetings, groups: [{ size: 4, name: TITLE }, { size: 4, name: EUROPE }, { size: 8, name: DOWN, legs: 1 }] }], // Bulgaria
+  l_3xwVF2: [ // Greece: the older split has six playing for the title and eight avoiding relegation.
+    { meetings: 2, tie: byMeetings, groups: [{ size: 4, name: TITLE }, { size: 4, name: EUROPE, half: "up" }, { size: 6, name: DOWN }] },
+    ...two(2, 6, 8, [2, 1], { tie: byMeetings }),
+  ],
+  l_v0000270: [bulgarian(4, 8), bulgarian(6, 6), bulgarian(6, 4)], // Bulgaria
   l_1dmt9H: [{ meetings: 2, groups: [{ size: 6, name: TITLE }, { size: 6, name: "Group 2" }, { size: 4, name: DOWN }] }], // Ecuador
   l_1xXulJ: [{ tournaments: ["apertura", "clausura"] }], // Colombia
 });
@@ -70,7 +118,7 @@ function championship({ meetings, groups, tie, groupTie = tie }, matches, taken,
   const at = new Map(whole.map((row) => [row.id, row])), alone = new Map(ranked(first, clubs).map((row) => [row.id, row.points]));
   const tables = [], free = new Set(at.keys());
   let from = 0;
-  for (const [n, { size, name, half: rounded, own, legs = 2 }] of groups.entries()) {
+  for (const [n, { size, name, half: rounded, own, legs = 2, regularTie }] of groups.entries()) {
     if (name) {
       // The best club still free leads this group, and the last club of all is in the last one. Between level clubs, the calendar says.
       const last = n > 0 && from + size === whole.length;
@@ -95,7 +143,7 @@ function championship({ meetings, groups, tie, groupTie = tie }, matches, taken,
         if (groupTie === byPlace) return at.get(a.id).position - at.get(b.id).position;
         // A club already separated by half a point is outside the direct comparison.
         const peers = rounded ? new Map([...rows].filter(([, row]) => lost(row) === lost(a))) : rows;
-        return groupTie?.(a, b, peers, of) ?? 0;
+        return groupTie?.(a, b, peers, regularTie ? first : of) ?? 0;
       };
       const more = (row) => kept(row.id) - (own ? 0 : alone.get(row.id)) - (taken[row.id]?.[1] ?? 0);
       const among = new Map([...ids].map((id) => [id, clubs.get(id)]));
@@ -105,6 +153,27 @@ function championship({ meetings, groups, tie, groupTie = tie }, matches, taken,
   }
   return [...tables.map((table) => ({ ...table, matchesCounted: counted })),
     { name: "", rows: whole, stage: "regular", matchesCounted: first.length }];
+}
+
+// Bulgaria has had two different splits with sixteen clubs. Prove that the
+// groups partition exactly the corresponding places in the regular table.
+// The only allowed unlabelled extra is a later European qualification match.
+function completeBulgarian(tables, matches, ids) {
+  const [title, europe, down, regular] = tables;
+  const clubs = regular.rows.map((r) => r.id);
+  if (ids && (ids.size !== clubs.length || clubs.some((id) => !ids.has(id)))) return false;
+  const groups = [title, europe, down];
+  if (groups.flatMap((g) => g.rows).length !== clubs.length) return false;
+  for (const group of groups) {
+    const members = new Set(group.rows.map((r) => r.id));
+    if (group.rows.some((r) => !members.has(clubs[r.position - 1]))) return false;
+  }
+  const n = title.matchesCounted;
+  if (matches.length === n) return true;
+  const final = matches[n], winner = europe.rows[0].id;
+  return matches.length === n + 1 && final.day > matches[n - 1].day &&
+    title.rows.some((r) => (r.id === final.home.id && winner === final.away.id) ||
+      (r.id === final.away.id && winner === final.home.id));
 }
 
 /** Two championships a year: every club plays as many matches, then two groups of four from zero, then a final in two legs. */
@@ -150,6 +219,17 @@ const LETTERS = {
 };
 // Points taken from a club, during the first phase and after it: the published tables say so, no match does.
 const TAKEN = {
+  // The bulletins distinguish regular-season sanctions from those after the split.
+  "l_v0000267|2021": { t_v0000324: [3,0] }, // Velež, https://www.rsssf.org/tablesb/bih2022.html
+  "l_v0000303|2021": { t_v0003810: [3,0] }, // Jetisu, https://www.rsssf.org/tablesk/kaz2021.html
+  "l_0kSJLz|2021": { t_v0015236: [22,42], t_v0018716: [0,26] }, // Gaz Metan, Academica, https://www.rsssf.org/tablesr/roem2022.html
+  "l_0kSJLz|2022": { t_365rsF: [9,0] }, // Hermannstadt, https://www.rsssf.org/tablesr/roem2023.html
+  "l_2xBPKk|2022": { t_v0018762: [0,9] }, // Kolubara, https://www.rsssf.org/tabless/serv2023.html
+  // Published decisions. The matches (including awarded results) still count.
+  // https://www.gibraltarfa.com/news/manchester-62-fc-deducted-a-further-6-points-by-club-licensing-units-fib-830
+  "l_v0000294|2025": { t_v0015306: [12,0] }, // Manchester 62 FC
+  "l_v0000267|2023": { t_v0000291: [3,0] }, // FK Sarajevo
+  "l_v0000267|2024": { t_v0018196: [3,0] }, // Sloboda Tuzla
   "l_16Sq13|2022": { t_3EwBw0: [0,3], t_3A3W9Z: [0,3], t_2W4Cwa: [0,3], t_2YA08x: [0,1] }, // Maccabi Haifa FC, Hapoel Be'er Sheva FC, Beitar Jerusalem FC, Hapoel Tel Aviv FC
   "l_16Sq13|2023": { t_3EwBw0: [2,0], t_1IswJk: [1,0], t_2W4Cwa: [5,0], t_2YA08x: [1,0] }, // Maccabi Haifa FC, Ihoud Bnei Sakhnin FC, Beitar Jerusalem FC, Hapoel Tel Aviv FC
   "l_16Sq13|2024": { t_3A3W9Z: [2,0], t_3EwBw0: [1,0], t_1IswJk: [1,0], t_2W4Cwa: [0,1] }, // Hapoel Be'er Sheva FC, Maccabi Haifa FC, Ihoud Bnei Sakhnin FC, Beitar Jerusalem FC
@@ -159,8 +239,48 @@ const TAKEN = {
   "l_3zsMpo|2022": { t_1AVPg7: [3,0] }, // FK Austria Wien
 };
 
+function formatsFor(league, year) {
+  return (GROUP_LEAGUES[league] ?? []).filter(f => year >= (f.since ?? 0) && year <= (f.until ?? Infinity));
+}
+
+// Only these domestic formats require the entire registered field in the table.
+export const checksRoster = league => GROUP_LEAGUES[league]?.some(f => f.legs || f.exact);
+
+// Some calendars never mark a season as current. Keep the existing standings
+// only if the scheduled legs are all present and every result agrees with them.
+// A postponed game alone cannot keep a closed season open.
+export function ongoingCalendar(league, season, matches, rows) {
+  const year = Number(String(season).slice(0, 4)), today = new Date().toISOString().slice(0,10);
+  const [format] = formatsFor(league, year);
+  if (!format?.legs && !format?.exact) return false;
+  const clubs = clubsOf(matches), legs = format.legs?.(clubs.size) ?? format.meetings;
+  // A four-leg league can publish its second home-and-away cycle only after
+  // the winter break. Keep the table provisional until the season expires.
+  const winter = legs === 4 && today < (year+1)+"-07-01" &&
+    matches.every(m => settled(m) && m.day >= year+"-07-01" && m.day <= today);
+  if (clubs.size !== rows.length || (!winter && !matches.some(m => m.status === "not_started")) ||
+      matches.some(m => m.playoff || Number(m.day.slice(0,4)) > year+1 ||
+        !(settled(m) || m.status === "postponed" || (m.status === "not_started" && m.day >= today))) ||
+      roundRobin(matches, winter ? 2 : legs, clubs.size)?.length !== matches.length) return false;
+  const byId = new Map(rows.map(r => [r.id, r]));
+  return ranked(matches, clubs).every(r => ["played","wins","draws","losses","goalsFor","goalsAgainst","points"]
+    .every(field => r[field] === byId.get(r.id)?.[field]));
+}
+
+// There are no additional play-offs outside these groups. Every team must
+// have reached the right group, and no score may go unused.
+function exactGroups(tables, played, ids, format) {
+  const regular = tables.at(-1).rows, groups = tables.slice(0,-1);
+  if (ids?.size !== regular.length || regular.some(r => !ids.has(r.id)) ||
+      (format.groups.length > 1 && groups.flatMap(t => t.rows).length !== regular.length)) return false;
+  return groups.every(t => {
+    const members = new Set(t.rows.map(r => r.id));
+    return t.matchesCounted === played.length && t.rows.every(r => members.has(regular[r.position-1]?.id));
+  });
+}
+
 /** Whether the seasons of `league` are played in groups, the season of label `season` for a European cup. */
-export const playedInGroups = (league, season) => league in GROUP_LEAGUES || `${league}|${String(season).slice(0, 4)}` in LETTERS;
+export const playedInGroups = (league, season) => league in GROUP_LEAGUES || !!tunisianFormat(league, season) || `${league}|${String(season).slice(0, 4)}` in LETTERS;
 
 /**
  * The tables of a finished season of `league`, the groups first; null when its matches do not follow a format it had. `season`: its
@@ -169,6 +289,8 @@ export const playedInGroups = (league, season) => league in GROUP_LEAGUES || `${
 export function groupTables(league, season, matches, ids) {
   const played = matches.filter(settled).sort((a, b) => a.day.localeCompare(b.day) || String(a.id).localeCompare(String(b.id))), edition = `${league}|${String(season).slice(0, 4)}`;
   if (!played.length || matches.some((m) => m.status !== "canceled" && !settled(m))) return null;
+  const tunisia = tunisianFormat(league, season);
+  if (tunisia) return tunisianTables(tunisia, played, ids);
   if (LETTERS[edition]) {
     // All eight groups are played together, six rounds of sixteen games. The
     // knockout rounds that follow may contain exactly the same home/away pairing.
@@ -180,11 +302,28 @@ export function groupTables(league, season, matches, ids) {
     if (phases.some((phase) => phase?.length !== 12) || new Set(groups.flatMap((group) => [...group])).size !== 32) return null;
     return groups.map((group, n) => ({ name: `Group ${"ABCDEFGH"[n]}`, rows: ranked(phases[n], new Map([...group].map((id) => [id, clubs.get(id)])), 1, undefined, byMeetings) }));
   }
-  for (const format of GROUP_LEAGUES[league] ?? []) {
+  const year = Number(String(season).slice(0, 4));
+  for (const format of formatsFor(league, year)) {
     const leagueGames = played.filter((m) => !m.playoff && (!m.round || /^\d+$/.test(m.round)));
+    if (format.legs) {
+      const clubs = clubsOf(leagueGames);
+      if (clubs.size !== ids?.size || [...clubs.keys()].some(id => !ids.has(id))) return null;
+      const phase = roundRobin(leagueGames, format.legs(clubs.size), clubs.size);
+      if (!phase || phase.length !== played.length) return null;
+      const taken = TAKEN[edition];
+      const tie = league === "l_v0000265" && Number(String(season).slice(0,4)) < 2024 ? byDirectGamesAndPairAwayGoals : format.tie;
+      const rows = ranked(phase, clubs, 1, r => -(taken?.[r.id]?.[0] ?? 0), tie);
+      // Both withdrawals retained their results but had no final place.
+      // https://www.rsssf.org/tablesn/nmkd2025.html
+      const placed = edition === "l_v0000308|2024"
+        ? rows.filter(r => r.id !== "t_v0017446" && r.id !== "t_v0017479") : rows;
+      return [{ name: "", rows: placed.map((r,i) => ({...r, position:i+1})) }];
+    }
+    const rules = league === "l_v0000294" && year >= 2025 ? { ...format, groupTie: byPlace } : format;
     const tables = format.tournaments ? tournaments(format.tournaments, played)
-      : championship(format, leagueGames, TAKEN[edition] ?? {}, Number(String(season).slice(0, 4)));
-    if (tables) return tables;
+      : championship(rules, leagueGames, TAKEN[edition] ?? {}, year);
+    if (tables && format.exact && !exactGroups(tables, played, ids, format)) continue;
+    if (tables && (league !== "l_v0000270" || completeBulgarian(tables, leagueGames, ids))) return tables;
   }
   return null;
 }

@@ -38,6 +38,22 @@ class TransportTest(unittest.TestCase):
         with self.assertRaises(PitchError):
             c.fetch("/matches/m_123456/heatmaps", {"frame": "home_ltr"})
 
+    def test_oversized_body_is_one_counted_and_logged_attempt(self):
+        from unittest.mock import Mock
+
+        events = []
+        client = PitchClient("pk_test_secret", interval=0, max_response_bytes=5, on_attempt=events.append)
+        response = Mock(status=200, headers={"X-Request-ID": "pk_test_secret"})
+        response.read.return_value = b"secret"
+        client._pool.request = Mock(return_value=response)
+        with self.assertRaisesRegex(PitchError, "RESPONSE_TOO_LARGE"):
+            client.fetch("/leagues")
+        response.close.assert_called_once()
+        response.release_conn.assert_called_once()
+        self.assertEqual((client.requests, len(events)), (1, 1))
+        self.assertEqual(events[0]["error_code"], "RESPONSE_TOO_LARGE")
+        self.assertNotIn("secret", str(events))
+
     def test_retry_429_and_secret_absent_error(self):
         delays = []
         records = iter(

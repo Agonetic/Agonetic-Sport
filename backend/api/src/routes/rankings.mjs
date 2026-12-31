@@ -74,6 +74,7 @@
  */
 import { reject, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
+import { KEPT_PLAN } from "../publication.mjs";
 import { SETTLING_TTL } from "./matches.mjs";
 import { rates as inplayRates, regulationMinute, scoreGrid, timeline as inplayTimeline } from "../../../../dashboard/shared/inplay.js";
 import { ownRate, replace as replacePlayer } from "../lineup.mjs";
@@ -224,10 +225,14 @@ async function associations(read, params) {
   };
 }
 
-export const ROLE_LABEL = {
-  centre_forward: "Avant-centre", winger: "Ailier / milieu offensif", central_midfielder: "Milieu central",
-  defensive_midfielder: "Milieu défensif", full_back: "Latéral / piston", centre_back: "Défenseur central", goalkeeper: "Gardien",
+// The level's nine positions (vega/level.py), in French.
+export const POSITION_LABEL = {
+  centre_forward: "Avant-centre", attacking_midfielder: "Milieu offensif", winger: "Ailier", wide_midfielder: "Milieu excentré",
+  central_midfielder: "Milieu central", defensive_midfielder: "Milieu défensif", full_back: "Latéral / piston", centre_back: "Défenseur central",
+  goalkeeper: "Gardien",
 };
+// Historical ratings group wingers and attacking midfielders in a single role.
+export const ROLE_LABEL = { ...POSITION_LABEL, winger: "Ailier / milieu offensif" };
 const round = (v, d) => (v === null || v === undefined ? null : Math.round(v * 10 ** d) / 10 ** d);
 const put = (o, k, v) => (v === null || v === undefined ? o : ((o[k] = v), o));
 /** A club's season in Elo terms (§ 3). */
@@ -485,9 +490,19 @@ const liveSql = (group) => `SELECT ${group ? "r.id AS requested, " : ""}s.*, f.*
     (SELECT c.minute FROM api.match_clocks c WHERE c.season_id=s.season_id AND c.match_key=s.match_key LIMIT 1) AS clock_minute,
     (SELECT coalesce(json_agg(json_build_object('seq',e.seq,'kind',e.kind,'minute',e.minute,'added',e.minute_added,'side',e.side,'period',e.period) ORDER BY e.seq),'[]'::json)
        FROM api.match_inplay_events e WHERE e.season_id=s.season_id AND e.match_key=s.match_key AND e.side IS NOT NULL) AS events,
-    CASE WHEN s.home_penalty_score IS NOT NULL AND s.home_score_et IS NULL THEN
-      (SELECT bool_or(x.period IS NOT DISTINCT FROM 'extra_time' OR x.minute>=106) FROM api.match_event_rows x WHERE x.season_id=s.season_id AND x.match_id=s.match_key) END AS went_on
+    (ev.extra_event OR sh.extra_shot) AS went_on
   FROM api.match_strengths s${group ? " JOIN requested r ON r.match_key=s.match_key" : ""}
+  LEFT JOIN LATERAL (SELECT true AS extra_event FROM api.match_event_rows x
+    WHERE x.season_id=s.season_id AND x.match_id=s.match_key AND s.status='finished'
+      AND (s.home_score_et IS NULL OR s.away_score_et IS NULL)
+      AND (x.period='extra_time' OR (x.period IS NULL AND x.minute>=106
+        AND s.home_penalty_score IS NOT NULL AND s.away_penalty_score IS NOT NULL
+        AND (s.home_score_90 IS NULL OR s.away_score_90 IS NULL)))
+    LIMIT 1) ev ON true
+  LEFT JOIN LATERAL (SELECT true AS extra_shot FROM api.match_shots x
+    WHERE x.season_id=s.season_id AND x.match_id=s.match_key AND s.status='finished'
+      AND (s.home_score_et IS NULL OR s.away_score_et IS NULL) AND ev.extra_event IS NULL
+      AND x.period='extra_time' LIMIT 1) sh ON true
   LEFT JOIN LATERAL (SELECT true AS has_forecast, x.home_base, x.home_slope, x.away_base, x.away_slope, x.rho
     FROM api.forecast_models x ORDER BY x.fitted_at DESC, x.id DESC LIMIT 1) f ON true
   LEFT JOIN LATERAL (SELECT true AS has_model, x.version, x.fitted_at, x.matches, x.q1, x.q2, x.q3, x.q4, x.q5, x.q6, x.after_90,
@@ -535,7 +550,34 @@ function normalizeEventClock(e) {
   const m = e.minute, a = e.added || 0, p = e.period ?? null, rest = { seq: e.seq, kind: e.kind, side: e.side };
   if (p === "first_half" && m > 45) return { minute: 45, added: a + (m - 45), ...rest };
   if (p === "second_half" && m > 90) return { minute: 90, added: a + (m - 90), ...rest };
+  // The first seconds of extra time may still be stamped 90 (England–Slovakia).
+  if (p === "extra_time" && m === 90) return { minute: 91, added: a, ...rest };
   return { minute: m, added: a, ...rest };
+}
+
+// Reserve the goals known to belong to regulation, including 90+N. Then use
+// the remaining score of each credited side (after own-goal correction) to
+// split unmarked goals in event order. The clock can restart at 90.
+function placeLateEvents(events, raw, home, away, extra) {
+  const left = { home, away };
+  const ambiguous = (e, i) => raw[i].period == null && (e.minute > 90 || (e.minute === 90 && !e.added));
+  for (const [i, e] of events.entries()) {
+    if (e.kind === "goal" && e.minute <= 90 && !ambiguous(e, i)) left[e.side]--;
+  }
+  for (const [i, e] of events.entries()) {
+    if (!ambiguous(e, i)) continue;
+    if (e.kind === "goal") {
+      if (left[e.side] <= 0) {
+        if (extra && e.minute === 90) e.minute = 91;
+        continue;
+      }
+      left[e.side]--;
+    } else if (extra) {
+      continue;
+    }
+    e.added += e.minute - 90;
+    e.minute = 90;
+  }
 }
 
 /**
@@ -574,10 +616,9 @@ export function creditOwnGoals(events, seqs, homeScore, awayScore) {
  * A match minute by minute: win, draw and loss from the forecast's expected goals, the
  * score, the clock and the dismissals (dashboard/shared/inplay.js). A finished match runs to the 90th
  * minute, where its last point is its result; a match in play stops at its clock. A finished
- * match with an extra-time score, a shoot-out that no event shows to have come at once, or a goal or a red card after the 90th
- * minute (the source gives no extra-time score, and added time is the 90th plus `added`), runs
- * to the 120th (`extraTime`), its last point the result, level when a shoot-out decided it
- * (`penalties`: the shoot-out's score, outside the model, null when the base has none). The base does not say a match in play is in extra time (no period, a clock past the
+ * match runs to the 120th (`extraTime`) when its scores or a period of play show extra time.
+ * A shoot-out can follow either duration, even after an uneven return leg. Its score
+ * (`penalties`) stays outside the model. The base does not say a match in play is in extra time (no period, a clock past the
  * 90th being added time as well): the live feed identifies extra time. A match
  * the base has not read yet (still "not_started" there, though it may be under way) gets
  * its kick-off point only; `inplay` and `rho` are the model the points were drawn with,
@@ -603,14 +644,15 @@ async function liveProbability(read, id, s) {
   // A finished match whose goal events do not give its score has no timeline to show.
   if (finished && offScore()) return null;
   const seen = Math.max(s.clock_minute ?? 0, ...events.map((e) => regulationMinute(e.minute, e.added)), 0);
-  // Opta encodes 2H stoppage time as period='second_half', minute=94: only treat minute > 90 as extra time
-  // when period === 'extra_time' or period is unknown (legacy PitchAPI rows without extra-time scores).
+  // Only legacy sheets missing the regulation pair need a bare clock as a fallback.
+  const regular = s.home_score_90 != null && s.away_score_90 != null
+    && s.home_score_90 <= s.home_score && s.away_score_90 <= s.away_score;
   const extra = finished && (
-    (s.home_score_et ?? null) !== null
-    // Six shoot-outs in ten follow the 90th minute at once: one says extra time only without an event to tell otherwise.
-    || ((s.home_penalty_score ?? null) !== null && (s.went_on ?? true))
-    || rawEvents.some((e) => e.period === "extra_time" || (e.period == null && e.minute > 90))
+    (s.home_score_et != null && s.away_score_et != null) || s.went_on === true
+    || (regular && (s.home_score > s.home_score_90 || s.away_score > s.away_score_90))
+    || rawEvents.some((e) => e.period === "extra_time" || (!regular && e.period == null && e.minute > 90))
   );
+  if (finished && regular) placeLateEvents(events, rawEvents, s.home_score_90, s.away_score_90, extra);
   const last = extra ? 120 : finished ? 90 : s.status === "not_started" ? 0 : Math.floor(seen);
   const { rates: [rateHome, rateAway], rho } = publishedStart(s, forecast, lineups);
   const inplay = { profile: [model.q1, model.q2, model.q3, model.q4, model.q5, model.q6, model.after_90], down: model.down, up: model.up, ahead: model.ahead ?? 1, behind: model.behind ?? 1 };
@@ -643,7 +685,7 @@ async function liveForecasts(read, params) {
     validateParams(params, ["match"]);
     const id = params.get("match");
     if (!MATCH.test(id || "")) reject(400, "Paramètre invalide.");
-    const [row] = await read(LIVE_SQL, [id]);
+    const [row] = await read(LIVE_SQL, [id], KEPT_PLAN);
     const value = await liveProbability(read, id, row);
     if (!value) reject(404, "Donnée indisponible.");
     return { value, ttl: value.status === "finished" ? 60 : SETTLING_TTL };
@@ -1116,12 +1158,6 @@ export function powerRow(kind, r, reference) {
   };
 }
 
-// The level's nine positions (vega/level.py), in French.
-export const POSITION_LABEL = {
-  centre_forward: "Avant-centre", attacking_midfielder: "Milieu offensif", winger: "Ailier", wide_midfielder: "Milieu excentré",
-  central_midfielder: "Milieu central", defensive_midfielder: "Milieu défensif", full_back: "Latéral / piston", centre_back: "Défenseur central",
-  goalkeeper: "Gardien",
-};
 const LEVEL_BLOCKS = ["finishing", "creation", "progression", "defence", "retention"];
 /** Why a level's rank is provisional, the first that holds: « minutes » (under the season's bar), « league » (men, a
  * league whose level is not measured), « keeper_data » (a keeper without goals prevented on half his minutes in goal:
@@ -1533,7 +1569,8 @@ export function roundRace(rows, mode) {
  * One closed round of a league (the latest by default): its Team of the Round, the best
  * eleven by Agonetic's match grades in the formation that fits them best, and the league's
  * Player of the Season race after it (the shrunk mean grade of the season), both frozen at
- * the round's closure. The race is its first ten unless race=all; raceTotal counts all of it.
+ * the round's closure, but for a team made on matches without data: it is taken away (FAILURE_MODES.md §100).
+ * The race is its first ten unless race=all; raceTotal counts all of it.
  */
 async function leagueRound(read, params) {
   validateParams(params, ["competition", "season", "round", "race"]);

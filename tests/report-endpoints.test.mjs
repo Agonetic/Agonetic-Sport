@@ -42,7 +42,7 @@ const PAST = SEASONS.find((s) => s !== CURRENT);
 // The API's answers, as production gives them: an invented id's entity read is 404, its season reads 200 and empty.
 const PLAYER_READ = {
   data: {
-    matches: [{ id: "m_aaaaa1", date: "2026-11-07", home: { id: REAL.club, name: "Real Club", score: 2 }, away: { id: "t_other1", name: "Other", score: 1 } }],
+    matches: [{ id: "m_aaaaa1", status: "finished", date: "2026-11-07", home: { id: REAL.club, name: "Real Club", score: 2 }, away: { id: "t_other1", name: "Other", score: 1 } }],
     appearances: [{ playerId: REAL.player, matchId: "m_aaaaa1", teamId: REAL.club, team: "Real Club", league: "Liga", minutes: 90, grade: 71, gradeZ: 1.1, goals: 1 }],
   },
 };
@@ -52,7 +52,7 @@ const CLUB_READ = {
     matches: [{ id: "m_aaaaa1", status: "finished", date: "2026-11-07", home: { id: REAL.club, name: "Real Club", score: 2 }, away: { id: "t_other1", name: "Other", score: 1 } }],
     fixtures: [],
     competitions: [],
-    appearances: [{ playerId: REAL.player, teamId: REAL.club, name: "Real Player", minutes: 90, gradeZ: 1.1, goals: 1 }],
+    appearances: [{ playerId: REAL.player, matchId: "m_aaaaa1", teamId: REAL.club, name: "Real Player", minutes: 90, gradeZ: 1.1, goals: 1 }],
   },
 };
 const ENTITY = {

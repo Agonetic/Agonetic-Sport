@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 import gc
 import hashlib
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ import re
 import resource
 import shutil
 import sys
+import tempfile
 import threading
 import time
 from urllib.parse import urljoin, urlparse
@@ -36,6 +38,7 @@ import pyarrow.parquet as pq
 from ..sources.open_matchday_history import WITHDRAWN_IDS as _OMD_PROTECTED_IDS
 from ..sources import normalize
 from .catalog import is_transient_download_error, normalize_country_code
+from .native_identity import NO_OPTA_DETAIL
 
 # ---------------------------------------------------------------------------
 # Pinned Supply Chain & Attribution Constants (PN-60, PN-62, F16, F18)
@@ -352,6 +355,7 @@ class ReepPlayerProposal:
     vega_names: list[str]
     reep_gender: str | None
     vega_gender: str | None = None
+    market_profile: tuple[str, str | None, date | None] | None = None
 
 
 @dataclass
@@ -599,13 +603,10 @@ def extract_team_age_band(name: str | None) -> str:
     return "senior"
 
 
-def team_age_band_from_names(names) -> str:
-    """Return non-senior band if ANY name of the team marks youth/reserve, else 'senior'."""
-    bands = [extract_team_age_band(n) for n in names if n]
-    non_senior = [b for b in bands if b != "senior"]
-    if not non_senior:
-        return "senior"
-    return Counter(non_senior).most_common(1)[0][0]
+def team_age_band_from_names(names) -> str | None:
+    """Unmarked aliases are neutral. Conflicting explicit bands cannot establish parity."""
+    bands = {extract_team_age_band(n) for n in names if n} - {"senior"}
+    return next(iter(bands), "senior") if len(bands) <= 1 else None
 
 
 def is_womens_text(text: str | None) -> bool:
@@ -783,6 +784,14 @@ def _default_fetcher(url: str, timeout: float):
     return opener.open(req, timeout=max(1.0, float(timeout)))
 
 
+def _response_chunk(resp) -> bytes:
+    chunk = resp.read(DOWNLOAD_CHUNK_BYTES)
+    # HTTPResponse.read(n) can reach EOF with bytes outstanding in Content-Length.
+    if not chunk and (remaining := getattr(resp, "length", None)):
+        raise IncompleteRead(b"", remaining)
+    return chunk
+
+
 def _read_bounded_bytes(url: str, *, max_bytes: int, deadline: float, fetcher, max_retries: int = 3) -> bytes:
     last_exc: Exception | None = None
     for attempt in range(max(1, max_retries)):
@@ -795,7 +804,7 @@ def _read_bounded_bytes(url: str, *, max_bytes: int, deadline: float, fetcher, m
                 while True:
                     if time.monotonic() > deadline:
                         raise ReepTimeoutError(f"Reep download deadline exceeded while reading {url}")
-                    chunk = resp.read(DOWNLOAD_CHUNK_BYTES)
+                    chunk = _response_chunk(resp)
                     if not chunk:
                         break
                     buf.extend(chunk)
@@ -839,7 +848,7 @@ def _download_verified_file(
                 while True:
                     if time.monotonic() > deadline:
                         raise ReepTimeoutError(f"Reep download deadline exceeded while streaming {dest.name}")
-                    chunk = resp.read(DOWNLOAD_CHUNK_BYTES)
+                    chunk = _response_chunk(resp)
                     if not chunk:
                         break
                     written += len(chunk)
@@ -1011,10 +1020,10 @@ def _verify_and_prepare_reep_dir_impl(
             files=resolved,
         )
 
-    # Remote download path into ephemeral scratch_dir/reep (always cleaned on partial/error!)
+    # Preparation precedes the writer lock. Each caller must own its entire cleanup tree.
     base_scratch = Path(scratch_dir) if scratch_dir else Path("/tmp/panna-scratch")
-    target_dir = base_scratch / "reep"
-    target_dir.mkdir(parents=True, exist_ok=True)
+    base_scratch.mkdir(parents=True, exist_ok=True)
+    target_dir = Path(tempfile.mkdtemp(prefix="reep-", dir=base_scratch))
     try:
         free_bytes = shutil.disk_usage(target_dir).free
         if free_bytes < min_free_bytes:
@@ -1119,12 +1128,18 @@ def _verify_and_prepare_reep_dir_impl(
         resolved = {}
         for fname, safe_key, exp_sha, exp_bytes in validated_entries:
             dest = target_dir / fname
-            # Reuse already-verified file in scratch if present
-            if dest.is_file():
-                cur_sha, cur_len = _sha256_file(dest)
-                if cur_len == exp_bytes and cur_sha == exp_sha:
-                    resolved[fname] = dest
-                    continue
+            # A pre-populated scratch cache is read-only. Verify our copy, since the
+            # original can disappear or be replaced while another worker is active.
+            cached = base_scratch / "reep" / fname
+            try:
+                if cached.is_file() and cached.stat().st_size == exp_bytes:
+                    shutil.copyfile(cached, dest)
+                    if _sha256_file(dest) == (exp_sha, exp_bytes):
+                        resolved[fname] = dest
+                        continue
+                    dest.unlink()
+            except FileNotFoundError:
+                pass
             file_url = f"{base}/{safe_key}"
             _download_verified_file(
                 file_url,
@@ -1146,7 +1161,7 @@ def _verify_and_prepare_reep_dir_impl(
             latest_mode=latest,
             files=resolved,
         )
-    except Exception:
+    except BaseException:
         shutil.rmtree(target_dir, ignore_errors=True)
         raise
 
@@ -1163,9 +1178,10 @@ def _validate_parquet_schema(pf: pq.ParquetFile, fname: str) -> None:
 
 
 def _col_index_by_name(pf: pq.ParquetFile, name: str) -> int | None:
-    schema = pf.schema_arrow
-    idx = schema.get_field_index(name)
-    return idx if idx >= 0 else None
+    # Footer statistics and byte sizes use physical leaves. A nested
+    # extension can occupy several leaves before the requested field.
+    schema = pf.schema
+    return next((i for i in range(len(schema)) if schema.column(i).path == name), None)
 
 
 def _decode_stat(val) -> str | None:
@@ -1358,7 +1374,9 @@ def _load_and_validate_redirects(
             cur = raw_map[cur]
             hops += 1
         if not ok or cur in seen or cur in invalid_sources:
-            invalid_sources.update(seen)
+            # A hop limit rejects this starting point. Short suffixes
+            # can still resolve, regardless of the ordering in the file.
+            invalid_sources.add(src)
             cycle_cnt += 1
         else:
             chain.append(cur)
@@ -2182,6 +2200,36 @@ def record_reep_attribution(conn, release_files: ReepReleaseFiles) -> None:
         raise
 
 
+def external_fixture_evidence(conn, match_ids: list[int] | None = None) -> dict[int, tuple]:
+    """Read the same fixture evidence during discovery and under the claim locks."""
+    scope = sql.SQL("AND m.id = ANY(%s)") if match_ids is not None else sql.SQL("")
+    query = sql.SQL(
+        """SELECT m.id, m.season_id, m.competition_season_id, m.match_date,
+                  coalesce(th.merged_into, m.home_team_id),
+                  coalesce(ta.merged_into, m.away_team_id),
+                  m.home_score, m.away_score, m.status::text,
+                  c.name, c.country_code, c.kind::text, c.tier
+           FROM core.matches m
+           JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
+           JOIN core.competitions c ON c.id = cs.competition_id
+           LEFT JOIN core.teams th ON th.id = m.home_team_id
+           LEFT JOIN core.teams ta ON ta.id = m.away_team_id
+           WHERE m.season_id >= 2021
+             AND m.match_date IS NOT NULL
+             AND m.archive_key IS NULL
+             AND cs.archive_key IS NULL
+             AND cs.cup_key IS NULL
+             AND m.source <> 'open_matchday'::core.provider
+             {scope}"""
+    ).format(scope=scope)
+    rows = conn.execute(query, (match_ids,) if match_ids is not None else None)
+    return {
+        mid: (sid, ed, day, home, away, hs, aws, status, (name, country, kind, tier))
+        for mid, sid, ed, day, home, away, hs, aws, status, name, country, kind, tier in rows
+        if home and away
+    }
+
+
 def load_pn55_protected_matches_and_teams(conn) -> tuple[set[int], set[int]]:
     """Return (protected_match_ids, protected_team_ids) enforcing the exact PN-55 archive/cup/OMD boundary (incl. mixed-use teams)."""
     omd_ids = list(_OMD_PROTECTED_IDS)
@@ -2279,10 +2327,12 @@ def load_reep_created_keys(conn, entity_type: str) -> set[tuple[str, str]]:
 
 
 def load_retired_native_keys(conn, entity_type: str) -> set[tuple[str, str]]:
-    """Only explicit batch rollbacks are unusable. Historical aliases remain valid."""
+    """Block administrative removals and batch rollbacks. Historical aliases remain valid."""
     return set(conn.execute(
         """SELECT provider::text, provider_key FROM ops.native_identity_additions
-           WHERE entity_type=%s AND retired_at IS NOT NULL""", (entity_type,)
+           WHERE entity_type=%s AND retired_at IS NOT NULL
+           UNION ALL SELECT provider::text, provider_key FROM ops.identity_corrected_keys
+           WHERE entity_type=%s AND entity_id IS NULL""", (entity_type, entity_type)
     ))
 
 
@@ -2395,6 +2445,11 @@ class _EntityGuardState:
     ignored_review_keys: set[tuple[str, str]]
     reep_created_keys: set[tuple[str, str]]
 
+    def blocks_target(self, provider: str, key: str) -> bool:
+        return any((provider, key) in held for held in (
+            self.quarantined_keys, self.conflicted_keys, self.pending_review_keys, self.ignored_review_keys,
+        ))
+
 
 def _load_entity_guard_state(conn, entity_type: str) -> _EntityGuardState:
     """Load complete key-OR-entity quarantine, conflict, and pending/ignored review sets (PN-58)."""
@@ -2475,6 +2530,12 @@ def _entity_has_live_block(conn, entity_type: str, entity_id: int, target_provid
     has_block = bool(
         conn.execute(
             """SELECT EXISTS (
+                 SELECT 1 FROM ops.identity_corrected_keys
+                 WHERE entity_type=%s AND provider=%s AND provider_key=%s AND entity_id IS NULL
+               ) OR EXISTS (
+                 SELECT 1 FROM ops.native_identity_additions
+                 WHERE entity_type=%s AND provider=%s AND provider_key=%s AND retired_at IS NOT NULL
+               ) OR EXISTS (
                  SELECT 1 FROM ops.provider_links l
                  WHERE l.entity_type = %s AND l.quarantined_at IS NOT NULL
                    AND (
@@ -2516,6 +2577,7 @@ def _entity_has_live_block(conn, entity_type: str, entity_id: int, target_provid
                    )
                )""",
             (
+                entity_type, target_provider, target_key, entity_type, target_provider, target_key,
                 entity_type, entity_id, target_provider, target_key, entity_type, entity_id,
                 entity_type, entity_id, target_provider, target_key, entity_type, entity_id,
                 entity_type, entity_id, entity_id, target_provider, target_key, entity_type, entity_id,
@@ -2557,6 +2619,128 @@ class _AbortClaim(Exception):
         self.reason = reason
 
 
+_FORWARD_LINEUPS_SQL = f"""
+SELECT lp.match_id, lp.player_id, lp.team_id, lp.shirt_number
+FROM core.lineup_players lp
+JOIN core.players p ON p.id=lp.player_id AND p.merged_into IS NULL
+JOIN core.matches m ON m.id=lp.match_id AND m.season_id=lp.season_id
+WHERE lp.season_id=%s::smallint AND lp.match_id=ANY(%s::int[])
+  AND lp.team_id IS NOT NULL AND p.name <> ''
+  AND {NO_OPTA_DETAIL}
+  AND (EXISTS (SELECT 1 FROM ops.family_provenance fp
+               WHERE fp.match_id=lp.match_id AND fp.family='lineups' AND fp.provider <> 'opta')
+    OR EXISTS (SELECT 1 FROM ops.family_state fs
+               WHERE fs.match_id=lp.match_id AND fs.family='lineups' AND fs.status='ok'))
+"""
+
+
+def forward_lineups(conn, match_ids, *, lock=False):
+    """Keep both teams, including matches where no independent lineup was available."""
+    by_season = defaultdict(list)
+    games = {}
+    if not match_ids:
+        return games
+    # Store locks the fixture before replacing its lineup. Take those locks
+    # first, then read the current shirts in a fresh statement.
+    for mid, sid in conn.execute(
+        "SELECT id,season_id FROM core.matches WHERE id=ANY(%s::int[]) ORDER BY id"
+        + (" FOR SHARE" if lock else ""), (sorted(match_ids),)
+    ):
+        by_season[sid].append(mid)
+        games[mid] = {}
+    query = _FORWARD_LINEUPS_SQL + (" ORDER BY lp.match_id, lp.player_id FOR SHARE OF lp" if lock else "")
+    for sid, ids in by_season.items():
+        for start in range(0, len(ids), 5000):
+            for mid, pid, tid, shirt in conn.execute(query, (sid, ids[start:start+5000])):
+                games[mid][pid] = (tid, shirt)
+    return games
+
+
+@dataclass(frozen=True)
+class ForwardPlayerEvidence:
+    profile: tuple[str | None, date | None]
+    games: dict[int, dict[int, tuple[int, int | None]]]
+    market_profile: tuple[str, str | None, date | None] | None
+
+    def still_matches(self, conn, pid, profile, provider, key):
+        if self.profile != profile:
+            return False
+        if not conn.execute(
+            """SELECT 1 FROM core.provider_ids WHERE entity_type='player' AND provider=%s
+               AND provider_key=%s AND entity_id=%s AND is_current FOR SHARE""",
+            (provider, key, pid),
+        ).fetchone():
+            return False
+        market = conn.execute(
+            """SELECT provider_key FROM core.provider_ids WHERE entity_type='player' AND provider='transfermarkt'
+               AND entity_id=%s AND is_current FOR SHARE""", (pid,),
+        ).fetchone()
+        live_profile = None
+        if market:
+            bio = conn.execute(
+                """SELECT name,birth_date FROM core.provider_players
+                   WHERE provider='transfermarkt' AND provider_key=%s FOR SHARE""", market,
+            ).fetchone()
+            live_profile = (market[0], *(bio or (None, None)))
+        return self.market_profile == live_profile and self.games == forward_lineups(conn, self.games, lock=True)
+
+
+@dataclass(frozen=True)
+class _ReverseEvidence:
+    recipient: tuple
+    fetched: tuple
+    names: frozenset[str]
+    anchors: frozenset[tuple[str, str]]
+
+    def still_matches(self, conn, kind, eid, profile, opta_key, market_key):
+        if profile != self.recipient:
+            return False
+        current = conn.execute(
+            """SELECT provider::text, provider_key FROM core.provider_ids
+               WHERE entity_type=%s AND entity_id=%s AND is_current AND provider=ANY(%s::core.provider[])
+               ORDER BY provider,provider_key FOR SHARE""",
+            (kind, eid, list(_CANON_PROVIDERS_BY_ENTITY[kind])),
+        )
+        if set(current) != self.anchors | {("opta", opta_key)}:
+            return False
+        # A concurrent bridge must not turn its own output into independent evidence.
+        if conn.execute(
+            """SELECT 1 FROM ops.provider_links WHERE entity_type=%s AND provider='opta'
+               AND provider_key=%s AND rule=%s
+               UNION ALL SELECT 1 FROM ops.reep_links WHERE entity_type=%s
+               AND target_provider='opta' AND target_key=%s""",
+            (kind, opta_key, RULE_REEP_BRIDGE, kind, opta_key),
+        ).fetchone():
+            return False
+        aliases = conn.execute(
+            "SELECT name FROM core.entity_names WHERE entity_type=%s AND entity_id=%s FOR SHARE", (kind, eid),
+        )
+        if {name for name, in aliases if name} != self.names:
+            return False
+        sql = ("""SELECT name,country_key,is_national FROM core.provider_clubs
+                  WHERE provider='transfermarkt' AND provider_key=%s FOR SHARE""" if kind == "team" else
+               """SELECT name,birth_date FROM core.provider_players
+                  WHERE provider='transfermarkt' AND provider_key=%s FOR SHARE""")
+        return conn.execute(sql, (market_key,)).fetchone() == self.fetched
+
+
+def _write_provider_link(conn, entity_type, target_provider, target_key, entity_id, evidence):
+    """Replace the previous owner's evidence only on a confirmed claim, preserving quarantines."""
+    return conn.execute(
+        """INSERT INTO ops.provider_links
+             (entity_type, provider, provider_key, entity_id, rule, evidence, linked_at)
+           VALUES (%s, %s, %s, %s, %s, %s, now())
+           ON CONFLICT (entity_type, provider, provider_key) DO UPDATE
+           SET entity_id = EXCLUDED.entity_id,
+               rule = EXCLUDED.rule,
+               evidence = EXCLUDED.evidence,
+               linked_at = now()
+           WHERE ops.provider_links.quarantined_at IS NULL
+           RETURNING entity_id""",
+        (entity_type, target_provider, target_key, entity_id, RULE_REEP_BRIDGE, max(0, int(evidence))),
+    ).fetchone()
+
+
 def claim_reep_link(
     conn,
     *,
@@ -2575,6 +2759,10 @@ def claim_reep_link(
     entity_name: str | None = None,
     check_pn55_match: bool = False,
     check_pn55_team: bool = False,
+    expected_team: tuple[str, str | None, bool] | None = None,
+    expected_match: tuple | None = None,
+    expected_reverse: _ReverseEvidence | None = None,
+    expected_forward: ForwardPlayerEvidence | None = None,
     record_discrepancy_review: bool = True,
     lineup_verified: bool = False,
 ) -> ClaimResult:
@@ -2594,18 +2782,33 @@ def claim_reep_link(
             # 1. Lock target entity in Phase 2 lock order & re-verify active + PN-55 boundary
             if entity_type == "player":
                 row = conn.execute(
-                    "SELECT merged_into FROM core.players WHERE id = %s FOR NO KEY UPDATE",
+                    "SELECT merged_into, name, birth_date FROM core.players WHERE id = %s FOR NO KEY UPDATE",
                     (entity_id,),
                 ).fetchone()
                 if not row or row[0] is not None:
                     return ClaimResult(claimed=False, reason="merged_or_missing")
+                if expected_forward is not None and not expected_forward.still_matches(
+                    conn, entity_id, row[1:], anchor_provider, anchor_key,
+                ):
+                    return ClaimResult(claimed=False, reason="forward_evidence_changed")
             elif entity_type == "team":
                 row = conn.execute(
-                    "SELECT merged_into FROM core.teams WHERE id = %s FOR NO KEY UPDATE",
+                    """SELECT merged_into, name, country_code, coalesce(is_national, false)
+                       FROM core.teams WHERE id = %s FOR NO KEY UPDATE""",
                     (entity_id,),
                 ).fetchone()
                 if not row or row[0] is not None:
                     return ClaimResult(claimed=False, reason="merged_or_missing")
+                if expected_team is not None:
+                    if row[1:] != expected_team:
+                        return ClaimResult(claimed=False, reason="team_profile_changed")
+                    anchor = conn.execute(
+                        """SELECT 1 FROM core.provider_ids WHERE entity_type='team' AND provider=%s
+                           AND provider_key=%s AND entity_id=%s AND is_current FOR SHARE""",
+                        (anchor_provider, anchor_key, entity_id),
+                    ).fetchone()
+                    if not anchor:
+                        return ClaimResult(claimed=False, reason="team_anchor_changed")
                 if check_pn55_team and is_team_pn55_protected_live(conn, entity_id):
                     return ClaimResult(claimed=False, reason="archive_boundary_skip")
             elif entity_type == "match":
@@ -2633,9 +2836,11 @@ def claim_reep_link(
                     return ClaimResult(claimed=False, reason="merged_or_missing")
                 # R2-P2-1: If match moved editions concurrently before FOR UPDATE, NEVER acquire a second
                 # edition advisory lock / competition_seasons FOR SHARE while holding core.matches FOR UPDATE!
-                # Return cleanly so the savepoint releases core.matches FOR UPDATE without lock-order inversion.
+                # A normal savepoint release would retain the row lock in an outer transaction.
                 if m_row[2] != ed_id:
-                    return ClaimResult(claimed=False, reason="edition_moved_retry")
+                    raise _AbortClaim("edition_moved_retry")
+                if expected_match is not None and external_fixture_evidence(conn, [entity_id]).get(entity_id) != expected_match:
+                    return ClaimResult(claimed=False, reason="match_evidence_changed")
                 if check_pn55_match:
                     if (
                         m_row[0] is not None
@@ -2645,6 +2850,11 @@ def claim_reep_link(
                         or bool(conn.execute("SELECT 1 FROM core.team_side_corrections WHERE match_id = %s LIMIT 1", (entity_id,)).fetchone())
                     ):
                         return ClaimResult(claimed=False, reason="archive_boundary_skip")
+
+            if expected_reverse is not None and not expected_reverse.still_matches(
+                conn, entity_type, entity_id, row[1:], anchor_key, target_key,
+            ):
+                return ClaimResult(claimed=False, reason="reverse_evidence_changed")
 
             # 2. Re-verify zero live quarantine/conflict/pending-review rows under lock
             if _entity_has_live_block(conn, entity_type, entity_id, target_provider, target_key):
@@ -2681,13 +2891,8 @@ def claim_reep_link(
 
             if claimed_row is not None:
                 claimed_eid = int(claimed_row[0])
-                conn.execute(
-                    """INSERT INTO ops.provider_links
-                         (entity_type, provider, provider_key, entity_id, rule, evidence)
-                       VALUES (%s, %s, %s, %s, %s, %s)
-                       ON CONFLICT (entity_type, provider, provider_key) DO NOTHING""",
-                    (entity_type, target_provider, target_key, claimed_eid, RULE_REEP_BRIDGE, max(0, int(evidence))),
-                )
+                if _write_provider_link(conn, entity_type, target_provider, target_key, claimed_eid, evidence) is None:
+                    raise _AbortClaim("quarantined_or_conflicted_entity")
                 ledger_row = conn.execute(
                     """INSERT INTO ops.reep_links
                          (entity_type, target_provider, target_key, entity_id, reep_id,
@@ -2720,7 +2925,8 @@ def claim_reep_link(
                         anchor_provider, anchor_key, bool(lineup_verified),
                     ),
                 ).fetchone()
-                if ledger_row is None:
+                # A review may have committed between preflight and acquiring the key.
+                if ledger_row is None or _entity_has_live_block(conn, entity_type, claimed_eid, target_provider, target_key):
                     raise _AbortClaim("quarantined_or_conflicted_entity")
                 return ClaimResult(claimed=True, entity_id=claimed_eid, reason="claimed")
 
@@ -2759,6 +2965,9 @@ def claim_reep_link(
             return ClaimResult(claimed=False, entity_id=entity_id, reason="entity_already_has_provider")
     except _AbortClaim as abort:
         return ClaimResult(claimed=False, reason=abort.reason)
+    except (psycopg.errors.LockNotAvailable, psycopg.errors.QueryCanceled, psycopg.errors.SerializationFailure, psycopg.errors.DeadlockDetected):
+        # The scheduler must retry the transaction, not report a successful pass.
+        raise
     except psycopg.Error as exc:
         # R2-P2-3: Never swallow a dead/broken DB connection as db_error!
         if getattr(conn, "closed", False) or getattr(conn, "broken", False):
@@ -3112,19 +3321,7 @@ def record_reep_derived_link(
     try:
         with tx_owner.transaction():
             # 1. Universal lock order: upsert ops.provider_links FIRST (abort savepoint if quarantined!)
-            pl_row = conn.execute(
-                """INSERT INTO ops.provider_links
-                     (entity_type, provider, provider_key, entity_id, rule, evidence, linked_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, now())
-                   ON CONFLICT (entity_type, provider, provider_key) DO UPDATE
-                   SET entity_id = EXCLUDED.entity_id,
-                       rule = EXCLUDED.rule,
-                       evidence = EXCLUDED.evidence,
-                       linked_at = now()
-                   WHERE ops.provider_links.quarantined_at IS NULL
-                   RETURNING entity_id""",
-                (entity_type, target_provider, target_key, entity_id, RULE_REEP_BRIDGE, max(0, int(evidence))),
-            ).fetchone()
+            pl_row = _write_provider_link(conn, entity_type, target_provider, target_key, entity_id, evidence)
             if pl_row is None:
                 raise _AbortDerivedLink()
 
@@ -3218,46 +3415,45 @@ def record_reep_derived_link(
 def _player_gender_signal_from_db(conn, player_id: int) -> str | None:
     """Infer tri-state player gender ('men' | 'women' | None) from competitions & teams played in DB."""
     rows = conn.execute(
-        """SELECT DISTINCT c.name, t.name
+        """WITH seasons AS (SELECT DISTINCT season_id FROM core.competition_seasons)
+           SELECT DISTINCT c.name, t.name
            FROM (
-             SELECT season_id, match_id, team_id FROM core.lineup_players WHERE player_id = %s
-             UNION
-             SELECT season_id, match_id, team_id FROM core.player_match_stats WHERE player_id = %s
+             SELECT season_id, match_id, team_id FROM core.lineup_players
+             WHERE player_id = %s AND season_id = ANY(ARRAY(SELECT season_id FROM seasons))
+             UNION ALL
+             SELECT season_id, match_id, team_id FROM core.player_match_stats
+             WHERE player_id = %s AND season_id = ANY(ARRAY(SELECT season_id FROM seasons))
            ) u
            JOIN core.matches m ON m.id = u.match_id AND m.season_id = u.season_id
            JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
            JOIN core.competitions c ON c.id = cs.competition_id
-           LEFT JOIN core.teams t ON t.id = u.team_id
-           LIMIT 50""",
+           LEFT JOIN core.teams t ON t.id = u.team_id""",
         (player_id, player_id),
     ).fetchall()
-    if not rows:
-        return None
-    comps = {str(r[0]) for r in rows if r[0]}
-    tnames = [str(r[1]) for r in rows if r[1]]
-    return infer_gender_signal(tnames, comps)
+    return infer_gender_signal([team for _, team in rows if team], {comp for comp, _ in rows if comp})
 
 
 def _match_ids_gender_signal_from_db(conn, match_ids) -> str | None:
     """Infer tri-state gender ('men' | 'women' | None) from competitions & teams of attested match IDs."""
-    mids = [int(m) for m in (match_ids or ()) if m is not None][:50]
-    if not mids:
-        return None
-    rows = conn.execute(
-        """SELECT DISTINCT c.name, th.name, ta.name
-           FROM core.matches m
-           JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-           JOIN core.competitions c ON c.id = cs.competition_id
-           LEFT JOIN core.teams th ON th.id = m.home_team_id
-           LEFT JOIN core.teams ta ON ta.id = m.away_team_id
-           WHERE m.id = ANY(%s)""",
-        (mids,),
-    ).fetchall()
-    if not rows:
-        return None
-    comps = {str(r[0]) for r in rows if r[0]}
-    tnames = [str(n) for r in rows for n in (r[1], r[2]) if n]
-    return infer_gender_signal(tnames, comps)
+    from itertools import batched
+
+    signal = None
+    for mids in batched((int(m) for m in (match_ids or ()) if m is not None), 500):
+        rows = conn.execute(
+            """SELECT DISTINCT c.name, th.name, ta.name
+               FROM core.matches m
+               JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
+               JOIN core.competitions c ON c.id = cs.competition_id
+               LEFT JOIN core.teams th ON th.id = m.home_team_id
+               LEFT JOIN core.teams ta ON ta.id = m.away_team_id
+               WHERE m.id = ANY(%s)""",
+            (list(mids),),
+        ).fetchall()
+        found = infer_gender_signal([n for _, h, a in rows for n in (h, a) if n], {r[0] for r in rows if r[0]})
+        if found == "women":
+            return found
+        signal = found or signal
+    return signal
 
 
 def verify_reep_player_pair_guards(
@@ -3439,8 +3635,9 @@ def _evaluate_entity_anchors(
         # Count EVERY non-Reep anchor (including quarantined anchors!) toward canonical reep_id consensus!
         if not is_reep_derived:
             all_rids.add(rid)
-            _r, tkey, terr = reep_index.resolve_1to1_detailed(entity_type, prov, key, target_provider)
-            if terr is None and tkey is not None:
+            # A disputed target still needs a veto even when its reverse lookup has multiple owners.
+            tkey = sl.rid_to_ext.get(target_provider, {}).get(rid) if sl is not None else None
+            if isinstance(tkey, str):
                 dissent_target_keys.add(tkey)
             if not is_quarantined and not entity_blocked:
                 tier = "tier0a" if prov in tier0a_providers else "tier0b"
@@ -3611,7 +3808,7 @@ def propose_forward_teams(
         rid, opta_tid, tier, aprob, akey = winner
         if only_batch_keys and opta_tid not in unlinked_set:
             continue
-        if ("opta", opta_tid) in guard.ignored_review_keys or ("opta", opta_tid) in guard.pending_review_keys:
+        if guard.blocks_target("opta", opta_tid):
             out.veto_counts["quarantined_or_conflicted_entity"] += 1
             continue
         if opta_tid in existing_opta_keys:
@@ -3624,6 +3821,8 @@ def propose_forward_teams(
 
     # Apply schedule-first, stub-protection, and tri-state trait vetoes on unique opta_tid proposals
     for opta_tid, cand_list in sorted(raw_by_opta.items()):
+        if opta_tid in out.vetoed_opta_tids:
+            continue
         if len(cand_list) != 1:
             out.veto_counts["cardinality_skip"] += len(cand_list)
             continue
@@ -3635,6 +3834,9 @@ def propose_forward_teams(
         meta = reep_index.entity_meta(rid)
         v_names = info.get("all_names") or {info.get("name")}
         v_band = team_age_band_from_names(v_names)
+        if v_band is None:
+            out.veto_counts["gender_or_age_band_veto"] += 1
+            continue
         v_gender = infer_gender_signal(v_names, vega_team_comps.get(vtid, set()))
 
         if tr is not None:
@@ -3795,9 +3997,28 @@ def propose_forward_teams(
     return out
 
 
-def _load_player_competitions(conn, player_ids: list[int], *, chunk_size: int = 500) -> dict[int, set[str]]:
-    """Load distinct competition names per player with partition pruning on core.lineup_players(season_id) (F16)."""
-    out: dict[int, set[str]] = defaultdict(set)
+_PLAYER_GENDER_SQL = """
+    SELECT DISTINCT a.player_id, c.name, t.name,
+           c.is_women OR c.gender = 'women' OR t.is_women OR t.gender = 'women'
+    FROM (
+        SELECT player_id, season_id, match_id, team_id
+        FROM core.lineup_players
+        WHERE season_id = ANY(%(seasons)s::smallint[]) AND player_id = ANY(%(players)s::int[])
+        UNION ALL
+        SELECT player_id, season_id, match_id, team_id
+        FROM core.player_match_stats
+        WHERE season_id = ANY(%(seasons)s::smallint[]) AND player_id = ANY(%(players)s::int[])
+    ) a
+    JOIN core.matches m ON m.id = a.match_id AND m.season_id = a.season_id
+    JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
+    JOIN core.competitions c ON c.id = cs.competition_id
+    LEFT JOIN core.teams t ON t.id = a.team_id
+"""
+
+
+def _load_player_genders(conn, player_ids: list[int], *, chunk_size: int = 500) -> dict[int, str]:
+    """A player's own team and stats-only appearances count even in an unmarked league."""
+    out: dict[int, str] = {}
     if not player_ids:
         return out
     active_seasons = sorted({
@@ -3813,6 +4034,9 @@ def _load_player_competitions(conn, player_ids: list[int], *, chunk_size: int = 
                WHERE EXISTS (
                  SELECT 1 FROM core.lineup_players lp
                  WHERE lp.season_id = ds.season_id
+               ) OR EXISTS (
+                 SELECT 1 FROM core.player_match_stats ps
+                 WHERE ps.season_id = ds.season_id
                )"""
         )
         if r[0] is not None
@@ -3821,19 +4045,12 @@ def _load_player_competitions(conn, player_ids: list[int], *, chunk_size: int = 
         return out
     unique_pids = sorted(set(player_ids))
     for start in range(0, len(unique_pids), chunk_size):
-        batch = unique_pids[start:start + chunk_size]
-        for pid, cname in conn.execute(
-            """SELECT DISTINCT lp.player_id, c.name
-               FROM core.lineup_players lp
-               JOIN core.matches m ON m.id = lp.match_id AND m.season_id = lp.season_id
-               JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-               JOIN core.competitions c ON c.id = cs.competition_id
-               WHERE lp.season_id = ANY(%s)
-                 AND lp.player_id = ANY(%s)""",
-            (active_seasons, batch),
-        ):
-            if cname:
-                out[pid].add(cname)
+        params = dict(seasons=active_seasons, players=unique_pids[start:start + chunk_size])
+        for pid, comp, team, women in conn.execute(_PLAYER_GENDER_SQL, params):
+            if women or is_womens_text(team) or is_womens_text(comp):
+                out[pid] = "women"
+            elif comp:
+                out.setdefault(pid, "men")
     return out
 
 
@@ -3889,7 +4106,7 @@ def propose_forward_players(
     bijection_ok_cnt = 0
     vetoes_ok_cnt = 0
 
-    raw_by_opta: dict[str, list[tuple[int, str, str, str, str, date | None, date | None, list[str]]]] = defaultdict(list)
+    raw_by_opta: dict[str, list[tuple[int, str, str, str, str]]] = defaultdict(list)
 
     for vpid in cand_pids:
         if vpid in used_vega_ids:
@@ -3925,7 +4142,7 @@ def propose_forward_players(
         rid, opta_pid, tier, aprob, akey = winner
         if only_batch_keys and opta_pid not in batch_set:
             continue
-        if ("opta", opta_pid) in guard.ignored_review_keys or ("opta", opta_pid) in guard.pending_review_keys:
+        if guard.blocks_target("opta", opta_pid):
             out.veto_counts["quarantined_or_conflicted_entity"] += 1
             continue
         if opta_pid in existing_opta_keys:
@@ -3946,18 +4163,17 @@ def propose_forward_players(
 
         target_unclaimed_cnt += 1
 
-        vp_name, core_dob, _cc, _h = vega_players[vpid]
-        tm_name, tm_dob = tm_bio.get(akey, (None, None)) if aprob == "transfermarkt" else (None, None)
-        v_names = [n for n in (vp_name, tm_name, *extra_names.get(vpid, ())) if n]
-        raw_by_opta[opta_pid].append((vpid, rid, tier, aprob, akey, core_dob, tm_dob, v_names))
+        raw_by_opta[opta_pid].append((vpid, rid, tier, aprob, akey))
 
     # Defer pruned core.lineup_players scan strictly to surviving unique candidates (F16)
     surviving_pids = sorted({
         cand_list[0][0] for cand_list in raw_by_opta.values() if len(cand_list) == 1
     })
-    vega_player_comps = _load_player_competitions(conn, surviving_pids) if surviving_pids else {}
+    player_genders = _load_player_genders(conn, surviving_pids)
 
     for opta_pid, cand_list in sorted(raw_by_opta.items()):
+        if opta_pid in out.vetoed_opta_pids:
+            continue
         if len(cand_list) != 1:
             out.veto_counts["cardinality_skip"] += len(cand_list)
             out.vetoed_opta_pids[opta_pid] = (
@@ -3969,29 +4185,32 @@ def propose_forward_players(
 
         # Competing local players are unclaimed proposals, not a bijection.
         bijection_ok_cnt += 1
-        vpid, rid, tier, aprob, akey, core_dob, tm_dob, v_names = cand_list[0]
+        vpid, rid, tier, aprob, akey = cand_list[0]
+        vp_name, core_dob, _cc, _h = vega_players[vpid]
+        market_key = next((key for prov, key in anchors_by_pid[vpid] if prov == "transfermarkt"), None)
+        tm_name, tm_dob = tm_bio.get(market_key, (None, None))
+        # A current profile can contradict an independent bridge. Only the winning anchor supplies support.
+        support_name = tm_name if aprob == "transfermarkt" else None
+        v_names = [n for n in (vp_name, support_name, *extra_names.get(vpid, ())) if n]
         bio = bio_map.get(opta_pid) or {}
         opta_dob: date | None = bio.get("dob")
         opta_full = bio.get("full_name") or bio.get("player_name")
         opta_disp = bio.get("player_name")
         meta = reep_index.entity_meta(rid)
 
-        # 1. DOB veto (TM requires exact 0d diff; Wikidata-only requires <= 1d diff; NEVER trust opta nationality/height!)
-        if aprob == "transfermarkt":
-            if core_dob is not None and tm_dob is not None and core_dob != tm_dob:
-                out.veto_counts["dob_conflict"] += 1
-                continue
-            if opta_dob is not None:
-                if (core_dob is not None and opta_dob != core_dob) or (tm_dob is not None and opta_dob != tm_dob):
-                    out.veto_counts["dob_conflict"] += 1
-                    continue
-        else:
-            if opta_dob is not None and core_dob is not None and abs((opta_dob - core_dob).days) > 1:
-                out.veto_counts["dob_conflict"] += 1
-                continue
+        if tm_dob is not None and any(d is not None and d != tm_dob for d in (core_dob, opta_dob)):
+            out.veto_counts["dob_conflict"] += 1
+            continue
+        tolerance = 0 if aprob == "transfermarkt" else 1
+        if opta_dob is not None and core_dob is not None and abs((opta_dob - core_dob).days) > tolerance:
+            out.veto_counts["dob_conflict"] += 1
+            continue
 
         # 2. Name veto: require _names_match_strict AND explicitly veto contradictory unabbreviated multi-token full names!
         opta_names = [n for n in (opta_full, opta_disp) if n]
+        if aprob != "transfermarkt" and any(_player_full_names_contradict(n, tm_name) for n in (vp_name, *opta_names)):
+            out.veto_counts["name_conflict"] += 1
+            continue
         if opta_names and v_names:
             if any(_player_full_names_contradict(on, vn) for on in opta_names for vn in v_names):
                 out.veto_counts["name_conflict"] += 1
@@ -4001,7 +4220,7 @@ def propose_forward_players(
                 continue
 
         # 3. Gender veto (tri-state against Agonetic player competitions)
-        v_gender = infer_gender_signal(v_names, vega_player_comps.get(vpid, set()))
+        v_gender = infer_gender_signal(v_names, ()) or player_genders.get(vpid)
         reep_g = meta.gender if meta else None
         if reep_g == "women" and v_gender == "men":
             out.veto_counts["gender_or_age_band_veto"] += 1
@@ -4021,6 +4240,7 @@ def propose_forward_players(
             core_dob=core_dob,
             tm_dob=tm_dob,
             vega_names=v_names,
+            market_profile=(market_key, tm_name, tm_dob) if market_key is not None else None,
             reep_gender=reep_g,
             vega_gender=v_gender,
         )
@@ -4085,11 +4305,6 @@ def _new_precision_bucket() -> dict:
         "independent_cohort_total": 0,
         "excluded_reep_created_count": 0,
         "excluded_quarantined_count": 0,
-        "precision_pct": None,
-        "coverage_pct": None,
-        "ambiguity_rate_pct": None,
-        "missing_rate_pct": None,
-        "precision_gate_passed": False,
     }
 
 
@@ -4358,6 +4573,43 @@ def run_reep_audit(
 # Phase 2 Staged Reverse Transfermarkt & UEFA/FIFA Stub Merge Reviews (PN-61)
 # ---------------------------------------------------------------------------
 
+def _reverse_market_keys(conn, entity_type: str):
+    """Reserve even retired market keys, but compare only current independent identifiers."""
+    targets = set()
+    anchors = defaultdict(list)
+    providers = [p for p in _CANON_PROVIDERS_BY_ENTITY[entity_type] if p not in ("opta", "transfermarkt")]
+    for eid, provider, key in conn.execute(
+        """SELECT entity_id, provider::text, provider_key
+           FROM core.provider_ids
+           WHERE entity_type = %s
+             AND (provider = 'transfermarkt' OR (is_current AND provider = ANY(%s::core.provider[])))""",
+        (entity_type, providers),
+    ):
+        if provider == "transfermarkt":
+            targets.add(key)
+        else:
+            anchors[eid].append((provider, key))
+    return targets, anchors
+
+
+def _reverse_market_target(reep_index, entity_type, opta_key, other_anchors, guard):
+    """Additional keys can veto a reverse link, never replace its Opta anchor."""
+    if not other_anchors and ("opta", opta_key) not in guard.quarantined_keys:
+        return reep_index.resolve_1to1_detailed(entity_type, "opta", opta_key, "transfermarkt")
+    winner, reason, _ = _evaluate_entity_anchors(
+        reep_index, entity_type, [("opta", opta_key), *other_anchors],
+        entity_blocked=False,
+        quarantined_keys=guard.quarantined_keys,
+        reep_created_keys=guard.reep_created_keys,
+        tier0a_providers=("opta",),
+        tier0b_providers=tuple(provider for provider, _ in other_anchors),
+        target_provider="transfermarkt",
+    )
+    if winner is None or winner[3] != "opta":
+        return None, None, reason or "no_anchor"
+    return winner[0], winner[1], None
+
+
 def _preview_reverse_transfermarkt(conn, reep_index: ReepIndex) -> dict:
     """Pure read-only planner for Phase 2 staged reverse TM queueing & post-fetch promotion (PN-61).
 
@@ -4373,18 +4625,8 @@ def _preview_reverse_transfermarkt(conn, reep_index: ReepIndex) -> dict:
     team_guard = _load_entity_guard_state(conn, "team")
     player_guard = _load_entity_guard_state(conn, "player")
 
-    existing_tm_team_keys = {
-        r[0]: (r[1], bool(r[2]))
-        for r in conn.execute(
-            "SELECT provider_key, entity_id, is_current FROM core.provider_ids WHERE entity_type='team' AND provider='transfermarkt'"
-        )
-    }
-    existing_tm_player_keys = {
-        r[0]: (r[1], bool(r[2]))
-        for r in conn.execute(
-            "SELECT provider_key, entity_id, is_current FROM core.provider_ids WHERE entity_type='player' AND provider='transfermarkt'"
-        )
-    }
+    existing_tm_team_keys, team_anchors = _reverse_market_keys(conn, "team")
+    existing_tm_player_keys, player_anchors = _reverse_market_keys(conn, "player")
     fetched_clubs = {
         r[0]: (r[1], r[2], r[3])
         for r in conn.execute(
@@ -4435,16 +4677,20 @@ def _preview_reverse_transfermarkt(conn, reep_index: ReepIndex) -> dict:
             team_comps[tid_c].add(cname)
 
     tm_country_to_iso: dict[str, set[str]] = defaultdict(set)
-    for ckey, iso3 in conn.execute(
-        """SELECT pc.country_key, t.country_code
+    for ckey, iso3, tid, market_key in conn.execute(
+        """SELECT pc.country_key, t.country_code, t.id, pi.provider_key
            FROM core.provider_clubs pc
            JOIN core.provider_ids pi
              ON pi.entity_type = 'team' AND pi.provider = 'transfermarkt' AND pi.provider_key = pc.provider_key AND pi.is_current
            JOIN core.teams t ON t.id = pi.entity_id AND t.merged_into IS NULL AND coalesce(t.is_national, false) = false
            WHERE pc.provider = 'transfermarkt' AND pc.country_key IS NOT NULL AND t.country_code IS NOT NULL"""
     ):
-        if ckey and iso3:
-            tm_country_to_iso[ckey].add(iso3)
+        key = ("transfermarkt", market_key)
+        if (tid in team_guard.blocked_entity_ids or key in team_guard.quarantined_keys
+                or key in team_guard.reep_created_keys):
+            continue
+        if canonical := _canonical_country_code(iso3):
+            tm_country_to_iso[ckey].add(canonical)
 
     # --- Clubs (non-national, non-archive, Opta-native) ---
     club_rows = conn.execute(
@@ -4461,7 +4707,7 @@ def _preview_reverse_transfermarkt(conn, reep_index: ReepIndex) -> dict:
     ).fetchall()
 
     clubs_to_queue: list[tuple[str, int, str, str]] = []     # (tm_key, tid, opta_key, reep_id)
-    clubs_to_promote: list[tuple[str, int, str, str, str]] = []  # (tm_key, tid, opta_key, reep_id, name)
+    clubs_to_promote: list[tuple[str, int, str, str, str, _ReverseEvidence]] = []
     club_eligible = 0
     club_bijection = 0
     seen_tm_clubs: set[str] = set()
@@ -4480,19 +4726,28 @@ def _preview_reverse_transfermarkt(conn, reep_index: ReepIndex) -> dict:
             vetoes["quarantined_or_conflicted_entity"] += 1
             continue
         club_eligible += 1
-        rid, tm_key, err = reep_index.resolve_1to1_detailed("team", "opta", opta_key, "transfermarkt")
+        rid, tm_key, err = _reverse_market_target(
+            reep_index, "team", opta_key, team_anchors.get(tid, ()), team_guard,
+        )
         if err is not None or rid is None or tm_key is None:
-            if err == "cardinality_skip":
-                vetoes["cardinality_skip"] += 1
+            if err in ("cardinality_skip", "anchor_disagreement"):
+                vetoes[err] += 1
             continue
         if tm_key in existing_tm_team_keys or tm_key in seen_tm_clubs:
             vetoes["ownership_discrepancy"] += 1
             continue
-        if ("transfermarkt", tm_key) in team_guard.conflicted_keys or ("transfermarkt", tm_key) in team_guard.quarantined_keys:
+        if team_guard.blocks_target("transfermarkt", tm_key):
             vetoes["quarantined_or_conflicted_entity"] += 1
             continue
         meta = reep_index.entity_meta(rid)
         v_all = team_names.get(tid, set()) | ({tname} if tname else set())
+        if not any(name.strip() for name in v_all):
+            vetoes["name_conflict"] += 1
+            continue
+        v_band = team_age_band_from_names(v_all)
+        if v_band is None or (meta and meta.canonical_name and extract_team_age_band(meta.canonical_name) != v_band):
+            vetoes["gender_or_age_band_veto"] += 1
+            continue
         v_gender = infer_gender_signal(v_all, team_comps.get(tid, set()))
         if meta is not None:
             if not countries_compatible(meta.country, tcountry):
@@ -4521,17 +4776,15 @@ def _preview_reverse_transfermarkt(conn, reep_index: ReepIndex) -> dict:
                 if mapped_isos and len(mapped_isos) == 1 and not any(countries_compatible(m_cc, tcountry) for m_cc in mapped_isos):
                     vetoes["gender_or_age_band_veto"] += 1
                     continue
-            if pc_name and v_all:
-                if extract_team_age_band(pc_name) != team_age_band_from_names(v_all):
-                    vetoes["gender_or_age_band_veto"] += 1
-                    continue
-                if not any(_names_compatible(pc_name, vn) for vn in v_all):
-                    vetoes["name_conflict"] += 1
-                    continue
-            elif not pc_name:
+            if pc_name and extract_team_age_band(pc_name) != v_band:
+                vetoes["gender_or_age_band_veto"] += 1
+                continue
+            if not pc_name or not any(_names_compatible(pc_name, vn) for vn in v_all):
                 vetoes["name_conflict"] += 1
                 continue
-            clubs_to_promote.append((tm_key, tid, opta_key, rid, tname or pc_name or tm_key))
+            evidence = _ReverseEvidence((tname, tcountry, is_nat), fetched_clubs[tm_key],
+                                        frozenset(team_names.get(tid, ())), frozenset(team_anchors.get(tid, ())))
+            clubs_to_promote.append((tm_key, tid, opta_key, rid, tname or pc_name or tm_key, evidence))
         elif tm_key not in queued_clubs:
             clubs_to_queue.append((tm_key, tid, opta_key, rid))
 
@@ -4550,7 +4803,7 @@ def _preview_reverse_transfermarkt(conn, reep_index: ReepIndex) -> dict:
     ).fetchall()
 
     players_to_queue: list[tuple[str, int, str, str]] = []
-    players_to_promote: list[tuple[str, int, str, str, str]] = []
+    players_to_promote: list[tuple[str, int, str, str, str, _ReverseEvidence]] = []
     player_eligible = 0
     player_bijection = 0
     seen_tm_players: set[str] = set()
@@ -4565,22 +4818,24 @@ def _preview_reverse_transfermarkt(conn, reep_index: ReepIndex) -> dict:
             vetoes["quarantined_or_conflicted_entity"] += 1
             continue
         player_eligible += 1
-        rid, tm_key, err = reep_index.resolve_1to1_detailed("player", "opta", opta_key, "transfermarkt")
+        rid, tm_key, err = _reverse_market_target(
+            reep_index, "player", opta_key, player_anchors.get(pid, ()), player_guard,
+        )
         if err is not None or rid is None or tm_key is None:
-            if err == "cardinality_skip":
-                vetoes["cardinality_skip"] += 1
+            if err in ("cardinality_skip", "anchor_disagreement"):
+                vetoes[err] += 1
             continue
         if tm_key in existing_tm_player_keys or tm_key in seen_tm_players:
             vetoes["ownership_discrepancy"] += 1
             continue
-        if ("transfermarkt", tm_key) in player_guard.conflicted_keys or ("transfermarkt", tm_key) in player_guard.quarantined_keys:
+        if player_guard.blocks_target("transfermarkt", tm_key):
             vetoes["quarantined_or_conflicted_entity"] += 1
             continue
         meta_p = reep_index.entity_meta(rid)
         rev_player_cands.append((pid, pname, pdob, opta_key, rid, tm_key, meta_p))
 
     player_extra_names: dict[int, list[str]] = defaultdict(list)
-    player_comps: dict[int, set[str]] = {}
+    player_genders: dict[int, str] = {}
     if rev_player_cands:
         cand_rev_pids = sorted({c[0] for c in rev_player_cands})
         for eid, nm in conn.execute(
@@ -4593,14 +4848,14 @@ def _preview_reverse_transfermarkt(conn, reep_index: ReepIndex) -> dict:
             c[0] for c in rev_player_cands if c[6] is not None and c[6].gender in ("men", "women")
         })
         if gender_check_pids:
-            player_comps = _load_player_competitions(conn, gender_check_pids)
+            player_genders = _load_player_genders(conn, gender_check_pids)
 
     for pid, pname, pdob, opta_key, rid, tm_key, meta_p in rev_player_cands:
         if tm_key in seen_tm_players:
             vetoes["ownership_discrepancy"] += 1
             continue
         p_all_names = [n for n in (pname, *player_extra_names.get(pid, ())) if n]
-        p_gender = infer_gender_signal(p_all_names, player_comps.get(pid, set()))
+        p_gender = infer_gender_signal(p_all_names, ()) or player_genders.get(pid)
         if meta_p is not None:
             if meta_p.gender == "women" and p_gender == "men":
                 vetoes["gender_or_age_band_veto"] += 1
@@ -4626,7 +4881,9 @@ def _preview_reverse_transfermarkt(conn, reep_index: ReepIndex) -> dict:
             if is_placeholder_dob(pdob) and not any(_is_strong_full_player_name_pair(pp_name, vn) for vn in p_all_names):
                 vetoes["dob_conflict"] += 1
                 continue
-            players_to_promote.append((tm_key, pid, opta_key, rid, pname or pp_name))
+            evidence = _ReverseEvidence((pname, pdob), fetched_players[tm_key],
+                                        frozenset(player_extra_names.get(pid, ())), frozenset(player_anchors.get(pid, ())))
+            players_to_promote.append((tm_key, pid, opta_key, rid, pname or pp_name, evidence))
         elif tm_key not in queued_profiles:
             players_to_queue.append((tm_key, pid, opta_key, rid))
 
@@ -4680,59 +4937,43 @@ def _stage_reverse_transfermarkt_reads_impl(
     ts = now or datetime.now(timezone.utc)
     plan = _preview_reverse_transfermarkt(conn, reep_index)
 
-    # Enforce true per-day cap across repeated same-day invocations INCLUDING reads completed today (P1-5)
-    already_clubs = int(
-        conn.execute(
-            """SELECT count(*) FROM ops.transfermarkt_reads
-               WHERE kind = 'club' AND priority = 9
-                 AND (
-                   (read_at IS NULL AND next_due_at >= date_trunc('day', %s::timestamptz))
-                   OR read_at >= date_trunc('day', %s::timestamptz)
-                 )""",
-            (ts, ts),
-        ).fetchone()[0]
-    )
-    already_players = int(
-        conn.execute(
-            """SELECT count(*) FROM ops.transfermarkt_reads
-               WHERE kind = 'profile' AND priority = 9
-                 AND (
-                   (read_at IS NULL AND next_due_at >= date_trunc('day', %s::timestamptz))
-                   OR read_at >= date_trunc('day', %s::timestamptz)
-                 )""",
-            (ts, ts),
-        ).fetchone()[0]
-    )
-    rem_clubs = max(0, int(max_clubs) - already_clubs)
-    rem_players = max(0, int(max_players) - already_players)
-    clubs_slice = plan["clubs_to_queue"][:rem_clubs]
-    players_slice = plan["players_to_queue"][:rem_players]
-
-    clubs_queued = 0
-    players_queued = 0
+    # Reserve actual admissions, not mutable queue priorities. A row lock serializes
+    # callers of the same kind while the admission and its counter commit together.
+    day = ts.astimezone(timezone.utc).date() if ts.tzinfo else ts.date()
+    tag = f"_reep_reverse_reads:{day}"
+    queued = {"club": 0, "profile": 0}
     with conn.transaction():
-        if clubs_slice:
-            res = conn.execute(
-                """INSERT INTO ops.transfermarkt_reads(kind, provider_key, priority, next_due_at)
-                   SELECT 'club', k, 9::smallint, %s::timestamptz
-                   FROM unnest(%s::text[]) AS k
-                   ON CONFLICT (kind, provider_key) DO NOTHING""",
-                (ts, [c[0] for c in clubs_slice]),
+        for kind, candidates, cap in (
+            ("club", plan["clubs_to_queue"], max_clubs),
+            ("profile", plan["players_to_queue"], max_players),
+        ):
+            if not candidates or int(cap) <= 0:
+                continue
+            conn.execute(
+                """INSERT INTO ops.panna_sync_state(release_tag, asset_name, status)
+                   VALUES (%s,%s,'ok') ON CONFLICT DO NOTHING""", (tag, kind),
             )
-            clubs_queued = int(res.rowcount or 0)
-        if players_slice:
-            res = conn.execute(
+            used = conn.execute(
+                """SELECT rows_written FROM ops.panna_sync_state
+                   WHERE release_tag=%s AND asset_name=%s FOR UPDATE""", (tag, kind),
+            ).fetchone()[0]
+            keys = [row[0] for row in candidates[:max(0, int(cap) - used)]]
+            if not keys:
+                continue
+            queued[kind] = conn.execute(
                 """INSERT INTO ops.transfermarkt_reads(kind, provider_key, priority, next_due_at)
-                   SELECT 'profile', k, 9::smallint, %s::timestamptz
-                   FROM unnest(%s::text[]) AS k
-                   ON CONFLICT (kind, provider_key) DO NOTHING""",
-                (ts, [p[0] for p in players_slice]),
-            )
-            players_queued = int(res.rowcount or 0)
+                   SELECT %s, k, 9::smallint, %s::timestamptz FROM unnest(%s::text[]) AS k
+                   ON CONFLICT (kind, provider_key) DO NOTHING""", (kind, ts, keys),
+            ).rowcount
+            if queued[kind]:
+                conn.execute(
+                    """UPDATE ops.panna_sync_state SET rows_written=rows_written+%s, updated_at=now()
+                       WHERE release_tag=%s AND asset_name=%s""", (queued[kind], tag, kind),
+                )
 
     return {
-        "clubs_queued": clubs_queued,
-        "players_queued": players_queued,
+        "clubs_queued": queued["club"],
+        "players_queued": queued["profile"],
         "clubs_eligible": len(plan["clubs_to_queue"]),
         "players_eligible": len(plan["players_to_queue"]),
         "vetoes": dict(plan["vetoes"]),
@@ -4773,7 +5014,7 @@ def _promote_staged_reverse_transfermarkt_impl(
     clubs_promoted = 0
     players_promoted = 0
     skipped = 0
-    for tm_key, tid, opta_key, rid, tname in plan["clubs_to_promote"]:
+    for tm_key, tid, opta_key, rid, tname, evidence in plan["clubs_to_promote"]:
         res = claim_reep_link(
             conn,
             entity_type="team",
@@ -4789,13 +5030,14 @@ def _promote_staged_reverse_transfermarkt_impl(
             anchor_key=opta_key,
             entity_name=tname,
             check_pn55_team=True,
+            expected_reverse=evidence,
         )
         if res.claimed:
             clubs_promoted += 1
         else:
             skipped += 1
 
-    for tm_key, pid, opta_key, rid, pname in plan["players_to_promote"]:
+    for tm_key, pid, opta_key, rid, pname, evidence in plan["players_to_promote"]:
         res = claim_reep_link(
             conn,
             entity_type="player",
@@ -4810,6 +5052,7 @@ def _promote_staged_reverse_transfermarkt_impl(
             anchor_provider="opta",
             anchor_key=opta_key,
             entity_name=pname,
+            expected_reverse=evidence,
         )
         if res.claimed:
             players_promoted += 1
@@ -4851,7 +5094,7 @@ def _find_stub_merge_candidates(conn, reep_index: ReepIndex) -> list[tuple[str, 
     ):
         opta_teams[pk] = (tid, bool(is_nat), tname or "")
 
-    # UEFA/FIFA-only stubs (no pitchapi, no opta)
+    # Restrict reviews to genuinely empty, single-provider records without a prior decision.
     stub_rows = conn.execute(
         """SELECT pi.provider::text, pi.provider_key, t.id, t.name, coalesce(t.is_national, false)
            FROM core.provider_ids pi
@@ -4860,7 +5103,13 @@ def _find_stub_merge_candidates(conn, reep_index: ReepIndex) -> list[tuple[str, 
              AND NOT EXISTS (
                SELECT 1 FROM core.provider_ids o
                WHERE o.entity_type = 'team' AND o.entity_id = t.id
-                 AND o.provider IN ('pitchapi', 'opta') AND o.is_current
+                 AND o.provider <> pi.provider AND o.is_current
+             )
+             AND NOT EXISTS (SELECT 1 FROM core.team_seasons ts WHERE ts.team_id=t.id)
+             AND NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.home_team_id=t.id OR m.away_team_id=t.id)
+             AND NOT EXISTS (
+               SELECT 1 FROM ops.identity_review r WHERE r.entity_type='team'
+                 AND r.provider=pi.provider AND r.provider_key=pi.provider_key
              )
            ORDER BY t.id"""
     ).fetchall()
@@ -4868,6 +5117,8 @@ def _find_stub_merge_candidates(conn, reep_index: ReepIndex) -> list[tuple[str, 
     out: list[tuple[str, str, str, int, int, str]] = []
     for prov, pkey, stub_tid, stub_name, stub_nat in stub_rows:
         if stub_tid in pn55_teams or stub_tid in team_guard.blocked_entity_ids:
+            continue
+        if (prov, pkey) in team_guard.reep_created_keys or team_guard.blocks_target(prov, pkey):
             continue
         if prov == "uefa" and stub_nat:
             continue
@@ -4881,6 +5132,8 @@ def _find_stub_merge_candidates(conn, reep_index: ReepIndex) -> list[tuple[str, 
             continue
         rid, opta_key, err = reep_index.resolve_1to1_detailed("team", prov, pkey, "opta")
         if err is not None or rid is None or opta_key is None:
+            continue
+        if ("opta", opta_key) in team_guard.reep_created_keys or team_guard.blocks_target("opta", opta_key):
             continue
         target = opta_teams.get(opta_key)
         if not target:
@@ -4921,17 +5174,11 @@ def _generate_stub_merge_reviews_impl(conn, reep_index: ReepIndex, *, dry_run: b
     recorded = 0
     with conn.transaction():
         for prov, pkey, stub_name, stub_tid, target_tid, rid in cands:
-            record_review(
-                conn,
-                "team",
-                prov,
-                pkey,
-                stub_name,
-                sorted([stub_tid, target_tid]),
-                "REEP_STUB_MERGE_CANDIDATE",
+            if record_review(
+                conn, "team", prov, pkey, stub_name, [stub_tid, target_tid], "REEP_STUB_MERGE_CANDIDATE",
                 context=f"reep_id={rid};stub_team_id={stub_tid};target_team_id={target_tid}",
-            )
-            recorded += 1
+            ):
+                recorded += 1
     return {"dry_run": False, "candidates_found": len(cands), "reviews_recorded": recorded}
 
 

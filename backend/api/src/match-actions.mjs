@@ -23,6 +23,7 @@ function timeline(rows, f, people) {
   const actions = [], markers = [];
   let previous, period, last, owner, chain = 0, active = false;
   const ids = new Set();
+  let incompleteShots = false, located = false;
   for (const r of rows) {
     const { type_code: code, period_code: half, minute, second, x, y, end_x: ex, end_y: ey } = r;
     if (!(half >= 1 && half <= 4)) continue;
@@ -35,7 +36,7 @@ function timeline(rows, f, people) {
       r.team_id === f.home_internal_id ? "home" : r.team_id === f.away_internal_id ? "away" : null;
     const at = minute * 60 + second;
     const name = r.player_name;
-    const timed = side && Number.isInteger(minute) && minute >= 0 && Number.isInteger(second) && second >= 0;
+    const timed = side && Number.isInteger(minute) && minute >= 0 && Number.isInteger(second) && second >= 0 && second < 60;
     const q = flags(r.flags);
     if ((code === 17 || code === 19) && timed) {
       const kind = code === 19 ? "sub" : Object.hasOwn(q, "33") || Object.hasOwn(q, "32") ? "red" : "yellow";
@@ -44,7 +45,7 @@ function timeline(rows, f, people) {
     let kind = kinds.get(code);
     if (!kind) continue;
     if (!timed || !coordinate(x) || !coordinate(y)) {
-      if (kind === "shot") return null;
+      if (kind === "shot") incompleteShots = true;
       active = false;
       previous = null;
       continue;
@@ -64,11 +65,19 @@ function timeline(rows, f, people) {
     const player = people.get(r.player_key);
     if (player) step.player = player;
     if (code === 1 || code === 2) {
-      step.complete = ok;
-      if (coordinate(ex) && coordinate(ey)) Object.assign(step, { ex, ey });
+      step.complete = [0, 1].includes(r.outcome_code) ? ok : null;
+      if (coordinate(ex) && coordinate(ey)) {
+        Object.assign(step, { ex, ey });
+        if (code === 1 && player && step.complete != null) located = true;
+      }
     }
     if (kind === "shot") {
-      if (!r.shot_id || ids.has(r.shot_id)) return null;
+      if (!r.shot_id || ids.has(r.shot_id)) {
+        incompleteShots = true;
+        active = false;
+        previous = null;
+        continue;
+      }
       ids.add(r.shot_id);
       Object.assign(step, { id: r.shot_id, goal: code === 16, onTarget: onTarget(r) });
     }
@@ -82,7 +91,8 @@ function timeline(rows, f, people) {
     actions.push(step);
     active = owner != null && code !== 2 && code !== 16 && code !== 50;
   }
-  return ids.size ? { actions, markers, surface: ref?.surface ?? null } : null;
+  if (!located && (!ids.size || incompleteShots)) return null;
+  return { actions, markers, surface: ref?.surface ?? null, ...(incompleteShots && { incompleteShots }) };
 }
 
 // Use the same coordinates and shot outcomes as the selected match. Only prior
@@ -133,7 +143,7 @@ export async function serveMatchActions(read, req, id) {
       const people = await read("SELECT k AS key, api.public_id('player', k) AS id FROM unnest($1::integer[]) k",
         [[...new Set(rows.map((r) => r.player_key).filter((k) => k != null))]]);
       data = timeline(rows, f, new Map(people.map((p) => [p.key, p.id])));
-      if (data) data.prior = await shotHistory(read, f);
+      if (data && !data.incompleteShots && data.actions.some(a => a.kind === "shot")) data.prior = await shotHistory(read, f);
     }
   }
   // Action ingestion can finish after the fixture's own revision has settled.

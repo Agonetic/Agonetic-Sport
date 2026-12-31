@@ -185,7 +185,8 @@ export const metricValue = (row, key) => {
   return isNumber(row[key]) ? row[key] : null;
 };
 
-const bound = (sorted, value, strict) => {
+/** First index at or above the value, or strictly above when strict is false. */
+export const bound = (sorted, value, strict) => {
   let lo = 0,
     hi = sorted.length;
   while (lo < hi) {

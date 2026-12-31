@@ -66,6 +66,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 
 
 from .power import ELO_HOME, cup_competitions, fit_poisson
@@ -957,12 +958,13 @@ def simulate(
 
 # A UEFA cup's knockout rounds, by the names the sources give them (the qualifying rounds
 # before the league phase are none of them).
-KNOCKOUT_STAGES = ("playoff", "r16", "qf", "sf", "final")
+KNOCKOUT_STAGES = {"playoff": 8, "r16": 8, "qf": 4, "sf": 2, "final": 1}
+_KNOCKOUT_FRACTIONS = {"1/16": "playoff", "1/8": "r16", "1/4": "qf", "1/2": "sf"}
 _KNOCKOUT_NAMES = (
-    ("playoff", ("1/16", "play-off", "playoff", "knockout round")),
-    ("r16", ("1/8", "round of 16", "eighth")),
-    ("qf", ("1/4", "quarter")),
-    ("sf", ("1/2", "semi")),
+    ("playoff", ("play-off", "playoff", "knockout round")),
+    ("r16", ("round of 16", "eighth")),
+    ("qf", ("quarter",)),
+    ("sf", ("semi",)),
     ("final", ("final",)),
 )
 # Extra time is a third of a match (the user's choice, 16 November 2026); a shoot-out is
@@ -971,6 +973,8 @@ EXTRA_TIME = 1 / 3
 # The play-off pairs of the league phase (positions, 0-based): 9/10 v 23/24, 11/12 v
 # 21/22, 13/14 v 19/20, 15/16 v 17/18; the seeded pair plays its second leg at home.
 PLAYOFF_PAIRS = (((8, 9), (22, 23)), ((10, 11), (20, 21)), ((12, 13), (18, 19)), ((14, 15), (16, 17)))
+_PLAYOFF_SLOTS = {pair: k for k, (top, bottom) in enumerate(PLAYOFF_PAIRS)
+                  for i in top for j in bottom for pair in ((i, j), (j, i))}
 # The round of 16: 1/2 meet the winners of the 15/16 v 17/18 pairs, 3/4 those of 13/14 v
 # 19/20, 5/6 those of 11/12 v 21/22, 7/8 those of 9/10 v 23/24 (the pair's index above).
 R16_SEEDS = (((0, 1), 3), ((2, 3), 2), ((4, 5), 1), ((6, 7), 0))
@@ -984,10 +988,11 @@ def knockout_stage(name):
     low = str(name or "").strip().lower()
     if not low or "qualif" in low:
         return None
+    fraction = re.search(r"\b1/\d+\b", low)
+    if fraction:
+        return _KNOCKOUT_FRACTIONS.get(fraction[0])
     for stage, words in _KNOCKOUT_NAMES:
-        if any(low == w or (len(w) >= 4 and w in low) for w in words):
-            if stage == "final" and ("semi" in low or "quarter" in low):
-                continue
+        if any(w in low for w in words):
             return stage
     return None
 
@@ -1050,6 +1055,39 @@ def _knockout_play(rng, model):
     return match, tie, final
 
 
+def _order_for_draw(order, place, base, pairs, held):
+    """Fit known pairs into the playoff slots, moving only clubs tied on all three league criteria."""
+    # The draw can settle several ties at once. A choice for one pair must leave slots for the others.
+    choices = []
+    for a, b in pairs:
+        slots = [(i, j) for i, j in _PLAYOFF_SLOTS
+                 if base[order[i]][:3] == base[a][:3] and base[order[j]][:3] == base[b][:3]]
+        if not slots:
+            return None
+        slots.sort(key=lambda slot: abs(place[a] - slot[0]) + abs(place[b] - slot[1]))
+        choices.append((a, b, slots))
+    choices.sort(key=lambda row: len(row[2]))
+
+    @cache
+    def assign(k, used):
+        if k == len(choices):
+            return ()
+        a, b, slots = choices[k]
+        for i, j in slots:
+            if i not in used and j not in used:
+                rest = assign(k + 1, used.union((i, j)))
+                if rest is not None:
+                    return ((i, a), (j, b), *rest)
+        return None
+
+    assigned = assign(0, frozenset())
+    if assigned is None:
+        return None
+    fixed = dict(assigned)
+    rest = iter(t for t in order if t not in held)
+    return [fixed[i] if i in fixed else next(rest) for i in range(len(order))]
+
+
 def simulate_cup(
     table,
     fixtures,
@@ -1071,7 +1109,9 @@ def simulate_cup(
     then its bracket. `knockout`: {stage: [{"teams": (a, b), "legs": [(home, away, home
     goals, away goals, home penalties, away penalties)]}]} of the ties drawn or played; a
     leg without a score is still to play; a stage not given is drawn in each replay by the
-    competition's rules. A tie already decided stays as it is. Returns {team: {"positions",
+    competition's rules. A tie already decided stays as it is. A partial playoff can be
+    completed from the league positions. Return {} for an incomplete later draw or a field
+    that cannot produce a full bracket. Otherwise returns {team: {"positions",
     "points", "stages": {top8, playoff, out, r16, qf, sf, final, win}}}. The league phase draws
     as a league does (each club and fixture its own generator, `lean` added to each strength), its fixtures at
     their cup_weight with `own`; the bracket's draws come from one generator. ValueError when a club of a fixture
@@ -1083,17 +1123,32 @@ def simulate_cup(
     counts = [[0] * n for _ in range(n)]
     points_sum = [0.0] * n
     reached = {key: [0] * n for key in ("top8", "playoff", "out", "r16", "qf", "sf", "final", "win")}
-    drawn = {stage: [(tuple(index[t] for t in tie["teams"]), [(index[l[0]], index[l[1]], *l[2:]) for l in tie["legs"]])
-                     for tie in knockout.get(stage, ()) if all(t in index for t in tie["teams"])]
-             for stage in KNOCKOUT_STAGES}
+    drawn = {}
+    for stage, size in KNOCKOUT_STAGES.items():
+        ties = knockout.get(stage, ())
+        if ties and (n < 24 or len(ties) > size or (stage != "playoff" and len(ties) != size)):
+            return {}
+        clubs = {team for tie in ties for team in tie["teams"]}
+        if len(clubs) != 2 * len(ties) or not clubs <= index.keys():
+            return {}
+        drawn[stage] = [(tuple(index[t] for t in tie["teams"]), [(index[l[0]], index[l[1]], *l[2:]) for l in tie["legs"]])
+                        for tie in ties]
 
-    match, tie, final = _knockout_play(rng, model)
+    pairs = [pair for pair, _ in drawn["playoff"]]
+    held = {t for pair in pairs for t in pair}
+    _, tie, final = _knockout_play(rng, model)
 
     for now, order, points in _replays(
         teams, games, base, reach, elo, model, simulations, seed, lean=lean,
         ad_model=ad_model, comp_id=comp_id, ad_counts=ad_counts, ad_weight=ad_weight, own=own,
     ):
         place = {team: k for k, team in enumerate(order)}
+        if pairs and any((place[a], place[b]) not in _PLAYOFF_SLOTS for a, b in pairs):
+            # Only a settled league phase can resolve a tie with its subsequent draw.
+            order = _order_for_draw(order, place, base, pairs, held) if not games else None
+            if order is None:
+                return {}
+            place = {team: k for k, team in enumerate(order)}
         for position, i in enumerate(order):
             counts[i][position] += 1
             points_sum[i] += points[i]
@@ -1102,48 +1157,39 @@ def simulate_cup(
             continue
         # Play-offs: the ties drawn as they are; within each pair of the rules, the clubs no
         # drawn tie holds are drawn against each other, the seeded one at home second.
-        winners, held = {}, set()
+        winners = [[] for _ in PLAYOFF_PAIRS]
         for (a, b), legs in drawn["playoff"]:
             seeded = min((a, b), key=place.get)
-            k = next((k for k, (top, _) in enumerate(PLAYOFF_PAIRS) if place[seeded] in top), None)
-            winners.setdefault(k, []).append(tie(a, b, legs, now, seeded=seeded))
-            held.update((a, b))
+            k = _PLAYOFF_SLOTS[place[a], place[b]]
+            winners[k].append(tie(a, b, legs, now, seeded=seeded))
         for k, (top, bottom) in enumerate(PLAYOFF_PAIRS):
             seeds = [order[p] for p in top if order[p] not in held]
             others = [order[p] for p in bottom if order[p] not in held]
             rng.shuffle(others)
-            winners.setdefault(k, []).extend(tie(o, t, [], now, seeded=t) for t, o in zip(seeds, others))
+            winners[k].extend(tie(o, t, [], now, seeded=t) for t, o in zip(seeds, others, strict=True))
         # Round of 16: the ties drawn, else the seeds of the rules against the play-off winners.
-        if drawn["r16"]:
-            r16 = [((a, b), legs) for (a, b), legs in drawn["r16"]]
-        else:
-            r16 = []
+        current = drawn["r16"]
+        if not current:
+            current = []
             for top, k in R16_SEEDS:
-                opponents = list(winners.get(k, []))
+                opponents = winners[k]
                 rng.shuffle(opponents)
-                for m, seed_place in enumerate(top):
-                    if m < len(opponents):
-                        r16.append(((opponents[m], order[seed_place]), []))
-        for (a, b), _ in r16:
+                current.extend(((opponent, order[pos]), []) for opponent, pos in zip(opponents, top, strict=True))
+        for (a, b), _ in current:
             reached["r16"][a] += 1
             reached["r16"][b] += 1
         # Each round: its ties drawn, else the bracket by the league place of each tie's seeded club.
-        current = [(pair, legs) for pair, legs in r16]
-        for stage, key in (("qf", "qf"), ("sf", "sf"), ("final", "final")):
+        for stage in ("qf", "sf", "final"):
             if stage == "qf" and not drawn["qf"]:
                 ranked = sorted(current, key=lambda t: min(place[t[0][0]], place[t[0][1]]))
-                current = [ranked[i] for i in sorted(range(len(ranked)), key=lambda i: BRACKET.index(i) if i < len(BRACKET) else i)]
+                current = [ranked[i] for i in BRACKET]
             survivors = [tie(a, b, legs, now, seeded=min((a, b), key=place.get)) for (a, b), legs in current]
-            if drawn[stage]:
-                current = [((a, b), legs) for (a, b), legs in drawn[stage]]
-            else:
-                current = [((survivors[i], survivors[i + 1]), []) for i in range(0, len(survivors) - 1, 2)]
+            current = drawn[stage] or [((survivors[i], survivors[i + 1]), []) for i in range(0, len(survivors), 2)]
             for (a, b), _ in current:
-                reached[key][a] += 1
-                reached[key][b] += 1
-        if len(current) == 1:
-            (a, b), legs = current[0]
-            reached["win"][final(a, b, legs, now)] += 1
+                reached[stage][a] += 1
+                reached[stage][b] += 1
+        (a, b), legs = current[0]
+        reached["win"][final(a, b, legs, now)] += 1
     return {
         team: {
             "positions": [c / simulations for c in counts[i]],
@@ -1527,8 +1573,13 @@ def nations_leagues(rows):
         played = status == "finished" and hs is not None and as_ is not None
         if played or status == "not_started":
             draws[frozenset((home, away))].append((home, away, hs, as_, r[11], r[12]) if played else (home, away, None, None, None, None))
-    out["A"]["draws"] = dict(draws)
+    if "A" in out:
+        out["A"]["draws"] = dict(draws)
     return dict(out)
+
+
+def _complete_nations_groups(groups):
+    return len(groups) == 4 and all(len(g["members"]) == 4 for g in groups.values())
 
 
 def simulate_nations_season(leagues, model, strengths, *, rank=None, simulations=SIMULATIONS, reach=0.0, seed=0):
@@ -1545,13 +1596,19 @@ def simulate_nations_season(leagues, model, strengths, *, rank=None, simulations
     - League D: all go up.
     Play-offs drawn at random (UEFA names no seeding) unless already drawn (leagues["A"]["draws"]), two legs, the higher
     league's side at home second. Returns {team: {stage: share}}: first to fourth; qf, sf, final, win (League A);
-    stay, barrage, relegated, promoted; next_a, next_b, next_c, the league it plays in 2028–29."""
+    stay, barrage, relegated, promoted; next_a, next_b, next_c, the league it plays in 2028–29.
+    Return {} if the linked leagues cannot supply complete, distinct playoff fields."""
+    if not all(_complete_nations_groups(leagues.get(lg, {}).get("groups", {})) for lg in "ABC"):
+        return {}
+    members = [t for league in leagues.values() for g in league["groups"].values() for t in g["members"]]
+    if len(set(members)) != len(members):
+        return {}
     rng = random.Random(seed)
     match, tie, final = _knockout_play(rng, model)
     rank = rank or {}
     legs_of, pair, last_eight = _nations_ties(leagues.get("A", {}).get("draws", {}), rng, tie, final)
     standings = {lg: _nations_standings(data["groups"], match, rng, rank) for lg, data in leagues.items()}
-    teams = sorted({t for lg in leagues.values() for g in lg["groups"].values() for t in g["members"]})
+    teams = sorted(members)
     keys = ["first", "second", "third", "fourth", "stay", "barrage", "relegated", "promoted", "next_a", "next_b", "next_c"]
     reached = {t: dict.fromkeys(keys + (["qf", "sf", "final", "win"] if any(t in g["members"] for g in leagues["A"]["groups"].values()) else []), 0)
                for t in teams}
@@ -1627,7 +1684,7 @@ def nations_projections(rows, model, strengths, today, *, simulations=SIMULATION
     # The transitional season (2026–27) once Leagues A, B and C are all in the base and rated: the play-offs link them.
     leagues = nations_leagues([r for r in rows if r[0] in rated])
     season = (simulate_nations_season(leagues, model, strengths, rank=rank, simulations=simulations, reach=reach, seed=min(rated))
-              if rated == set(editions) and {"A", "B", "C"} <= set(leagues) else None)
+              if rated == set(editions) and rated else None)
     out = {}
     for edition, groups in editions.items():
         teams = {t for g in groups.values() for t in g["members"]}
@@ -1641,8 +1698,9 @@ def nations_projections(rows, model, strengths, today, *, simulations=SIMULATION
                     table[team][1] += gf
                     table[team][2] += ga
                     table[team][3] += 1
-        odds = season or simulate_nations(groups, model, strengths, knockout=str(keys[edition]).startswith(NATIONS_LEAGUE_A),
-                                          draws=leagues["A"]["draws"], simulations=simulations, reach=reach, seed=edition)
+        knockout = str(keys[edition]).startswith(NATIONS_LEAGUE_A) and _complete_nations_groups(groups)
+        odds = season or simulate_nations(groups, model, strengths, knockout=knockout,
+                                          draws=leagues.get("A", {}).get("draws"), simulations=simulations, reach=reach, seed=edition)
         out[edition] = ({t: tuple(v) for t, v in table.items()},
                         {t: {"positions": [], "points": float(table[t][0]), "stages": odds[t]} for t in teams})
     return out
@@ -1906,6 +1964,36 @@ def fit_dependents_again(conn, model):
     return True
 
 
+def _publish_projections(conn, season, run, leagues):
+    """Stream each table once in the publication transaction. Both kinds of odds reference the teams."""
+    if not any(projection for _, projection in leagues.values()):
+        return
+    has_places = has_stages = False
+    with conn.cursor().copy(
+        "COPY agg.season_projections(competition_season_id, team_id, season_id, played, points, projected_points, model_id) FROM STDIN"
+    ) as copy:
+        for edition, (table, projection) in leagues.items():
+            for team, p in projection.items():
+                points, _, _, played = table.get(team, (0, 0, 0, 0))
+                copy.write_row((edition, team, season, played, points, p["points"], run))
+                has_places = has_places or bool(p["positions"])
+                has_stages = has_stages or bool(p.get("stages"))
+    if has_places:
+        with conn.cursor().copy("COPY agg.season_projection_places(competition_season_id, team_id, place, probability) FROM STDIN") as copy:
+            for edition, (_, projection) in leagues.items():
+                for team, p in projection.items():
+                    for place, share in enumerate(p["positions"], 1):
+                        if share > 0:
+                            copy.write_row((edition, team, place, share))
+    if has_stages:
+        with conn.cursor().copy("COPY agg.cup_stage_odds(competition_season_id, team_id, stage, probability) FROM STDIN") as copy:
+            for edition, (_, projection) in leagues.items():
+                for team, p in projection.items():
+                    for stage, share in (p.get("stages") or {}).items():
+                        if share > 0:
+                            copy.write_row((edition, team, stage, min(1.0, share)))
+
+
 def refresh(conn, season, *, editions=None):
     """The forecasts and projections of a season in progress (after power.refresh_elo);
     returns (matches forecast, leagues projected). A season with nothing left to play
@@ -2069,13 +2157,12 @@ def refresh(conn, season, *, editions=None):
             # strength of 0), has no projection.
             if cup_over(brackets.get(edition, {})) or any(team not in strengths for team in table):
                 continue
-            leagues[edition] = (
-                table,
-                simulate_cup(
-                    table, games, model, strengths, brackets.get(edition, {}), seed=edition, lean=lean,
-                    ad_model=ratings(False), comp_id=ed_comp, ad_counts=ad_club_counts, own=own,
-                ),
+            projection = simulate_cup(
+                table, games, model, strengths, brackets.get(edition, {}), seed=edition, lean=lean,
+                ad_model=ratings(False), comp_id=ed_comp, ad_counts=ad_club_counts, own=own,
             )
+            if projection:
+                leagues[edition] = (table, projection)
         elif all(home in strengths and away in strengths for home, away, *_ in games):
             # A league one of whose clubs still to play has no strength has no projection either: its
             # matches cannot be replayed, and a season short of them is no projection.
@@ -2200,24 +2287,7 @@ def refresh(conn, season, *, editions=None):
             conn.execute(LOG, (season, now + FORM_HORIZON))
         else:
             conn.execute(LOG_EDITIONS, (season, edition_list, now + FORM_HORIZON))
-        for edition, (table, projection) in leagues.items():
-            for team, p in projection.items():
-                points, _, _, played = table.get(team, (0, 0, 0, 0))
-                conn.execute(
-                    """INSERT INTO agg.season_projections(competition_season_id, team_id, season_id, played, points, projected_points, model_id)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-                    (edition, team, season, played, points, p["points"], run),
-                )
-                with conn.cursor().copy("COPY agg.season_projection_places(competition_season_id, team_id, place, probability) FROM STDIN") as copy:
-                    for place, share in enumerate(p["positions"], 1):
-                        if share > 0:
-                            copy.write_row((edition, team, place, share))
-                # A cup of the league-phase format: each stage's share too.
-                if p.get("stages"):
-                    with conn.cursor().copy("COPY agg.cup_stage_odds(competition_season_id, team_id, stage, probability) FROM STDIN") as copy:
-                        for stage, share in p["stages"].items():
-                            if share > 0:
-                                copy.write_row((edition, team, stage, min(1.0, share)))
+        _publish_projections(conn, season, run, leagues)
         # The models no forecast names any more go with what they forecast.
         conn.execute(
             """DELETE FROM agg.forecast_models f WHERE NOT EXISTS (SELECT 1 FROM agg.match_forecasts m WHERE m.model_id = f.id)

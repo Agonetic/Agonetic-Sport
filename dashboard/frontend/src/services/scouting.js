@@ -1,6 +1,6 @@
 import { isCoreStat } from "../../../shared/core-stats.js";
 import { isNumber } from "./format.js";
-import { percentile } from "./player-profile.js";
+import { bound, percentile } from "../../../shared/player-profile.js";
 import {
   MIN_SEASON_MINUTES,
   MIN_SEASON_PEERS,
@@ -118,26 +118,27 @@ export const ROLE_PROFILES = [
     keys: ["saves", "goalsPrevented"],
   },
 ];
+const equalWeights = (keys) =>
+  keys.map((key) => ({ key, weight: 1, direction: "max" }));
+
 export const DEFAULT_INDEX = {
   name: "Mon indice",
   minMinutes: MIN_SEASON_MINUTES,
-  weights: [
-    { key: "passesAccurate", weight: 1, direction: "max" },
-    { key: "chancesCreated", weight: 1, direction: "max" },
-    { key: "recoveries", weight: 1, direction: "max" },
-  ],
+  weights: equalWeights(["passesAccurate", "chancesCreated", "recoveries"]),
 };
 
 export function profileValue(profile, key, basis = "per90") {
   if (!profile) return null;
-  if (key === "minutes") return profile.minutes;
-  if (key === "matches") return profile.matches;
-  if (key === "grade") return profile.grade;
+  if (key === "minutes" || key === "matches" || key === "grade")
+    return profile[key];
   return seasonMetric(profile, key, basis).value;
 }
 
 export function median(values) {
-  const ordered = values.filter(isNumber).sort((a, b) => a - b);
+  return sortedMedian(values.filter(isNumber).sort((a, b) => a - b));
+}
+
+function sortedMedian(ordered) {
   const i = Math.floor(ordered.length / 2);
   return ordered.length
     ? ordered.length % 2
@@ -146,9 +147,16 @@ export function median(values) {
     : null;
 }
 
+// A zero measured in every match is a value. A partial measure is not.
+export const completeMetric = (profile, metric) =>
+  isNumber(metric.value) &&
+  metric.count === profile.matches &&
+  metric.minutes === profile.minutes;
+
 /** One shared, unfiltered-by-statistical-threshold cohort for all research views. */
 export function buildCohorts(profiles, minMinutes = MIN_SEASON_MINUTES) {
   const groups = new Map();
+  const metrics = Object.entries(SCOUT_METRICS);
   for (const profile of profiles) {
     const group = profile.role?.group;
     if (!group || !profile.matches || profile.minutes < minMinutes) continue;
@@ -156,20 +164,28 @@ export function buildCohorts(profiles, minMinutes = MIN_SEASON_MINUTES) {
       groups.set(group, { profiles: [], distributions: {} });
     const cohort = groups.get(group);
     cohort.profiles.push(profile);
-    for (const [key, definition] of Object.entries(SCOUT_METRICS)) {
+    for (const [key, definition] of metrics) {
       const metric = seasonMetric(profile, key, "per90");
-      if (
-        definition.rankable &&
-        isNumber(metric.value) &&
-        metric.count === profile.matches &&
-        metric.minutes === profile.minutes
-      )
+      if (definition.rankable && completeMetric(profile, metric))
         (cohort.distributions[key] ||= []).push(metric.value);
     }
   }
-  for (const cohort of groups.values())
-    for (const values of Object.values(cohort.distributions))
-      values.sort((a, b) => a - b);
+  for (const cohort of groups.values()) {
+    // Reuse a numeric sort buffer across metrics, keeping the public arrays.
+    // The stable comparator also preserves the input order of -0 and +0.
+    let buffer;
+    for (const values of Object.values(cohort.distributions)) {
+      if (values.length < 128 || values.some((v) => Object.is(v, -0))) {
+        values.sort((a, b) => a - b);
+        continue;
+      }
+      buffer ??= new Float64Array(cohort.profiles.length);
+      const sorted = buffer.subarray(0, values.length);
+      sorted.set(values);
+      sorted.sort();
+      for (let i = 0; i < values.length; i++) values[i] = sorted[i];
+    }
+  }
   return {
     groups,
     minMinutes,
@@ -178,27 +194,38 @@ export function buildCohorts(profiles, minMinutes = MIN_SEASON_MINUTES) {
   };
 }
 
-export function rankMetric(profile, key, cohorts) {
-  const value = seasonMetric(profile, key, "per90");
-  const cohort = cohorts.groups.get(profile.role?.group);
-  const values = cohort?.distributions[key] || [];
-  const available =
-    SCOUT_METRICS[key]?.rankable &&
+const distribution = (profile, key, cohorts) =>
+  cohorts.groups.get(profile.role?.group)?.distributions[key] || [];
+
+// A comparison of a whole position only needs the percentile. Keep the
+// eligibility rule shared with the detailed figures for a selected player.
+export function metricPercentile(
+  profile,
+  key,
+  cohorts,
+  values = distribution(profile, key, cohorts),
+  value = seasonMetric(profile, key, "per90"),
+) {
+  return SCOUT_METRICS[key]?.rankable &&
     profile.minutes >= cohorts.minMinutes &&
-    value.count === profile.matches &&
-    value.minutes === profile.minutes &&
-    values.length >= cohorts.minPeers;
-  const middle = Math.floor(values.length / 2);
-  const midpoint = values.length
-    ? values.length % 2
-      ? values[middle]
-      : (values[middle - 1] + values[middle]) / 2
+    completeMetric(profile, value) &&
+    values.length >= cohorts.minPeers
+    ? percentile(values, value.value)
     : null;
+}
+
+export function rankMetric(
+  profile,
+  key,
+  cohorts,
+  values = distribution(profile, key, cohorts),
+) {
+  const value = seasonMetric(profile, key, "per90");
   return {
     ...value,
     peers: values.length,
-    percentile: available ? percentile(values, value.value) : null,
-    median: midpoint,
+    percentile: metricPercentile(profile, key, cohorts, values, value),
+    median: sortedMedian(values),
   };
 }
 
@@ -211,27 +238,22 @@ function quantile(sorted, p) {
   return sorted[low] + (sorted[high] - sorted[low]) * (index - low);
 }
 
-const metricLabel = (key) => {
-  const definition = SCOUT_METRICS[key];
-  return definition.ratio ? `${definition.label} (%)` : definition.label;
-};
-
 /** One ranked metric against the player's position cohort, or null when the
  *  coverage or the cohort size does not allow a reliable rank. */
 export function advancedMetric(profile, key, cohorts) {
   const definition = SCOUT_METRICS[key];
   const values = cohorts.groups.get(profile.role?.group)?.distributions[key];
   if (!definition?.rankable || !values?.length) return null;
-  const ranked = rankMetric(profile, key, cohorts);
+  const ranked = rankMetric(profile, key, cohorts, values);
   if (ranked.percentile == null) return null;
   const inverted = Boolean(definition.lowerIsBetter);
-  const better = values.filter((value) =>
-    inverted ? value < ranked.value : value > ranked.value,
-  ).length;
+  // The same sorted bounds as the percentile, excluding all ties.
+  const boundary = bound(values, ranked.value, inverted);
+  const better = inverted ? boundary : values.length - boundary;
   const unit = definition.unit || "";
   return {
     key,
-    label: metricLabel(key),
+    label: definition.ratio ? `${definition.label} (%)` : definition.label,
     value: ranked.value,
     total: seasonMetric(profile, key, "total").value,
     percentile: inverted ? 100 - ranked.percentile : ranked.percentile,
@@ -252,6 +274,13 @@ export function displayMetricPercentile(key, rawPercentile) {
     : rawPercentile;
 }
 
+const totalWeight = (weights) =>
+  weights.reduce((sum, item) => sum + item.weight, 0);
+const indexScore = (item, centile) =>
+  centile == null ? null : item.direction === "min" ? 100 - centile : centile;
+const indexContribution = (item, score, total) =>
+  score == null ? null : (score * item.weight) / total;
+
 export function customIndex(profile, cohorts, config = DEFAULT_INDEX) {
   if (
     config.weights.some((w) => w.weight > 0 && !SCOUT_METRICS[w.key]?.rankable)
@@ -270,21 +299,16 @@ export function customIndex(profile, cohorts, config = DEFAULT_INDEX) {
       parts: [],
       reason: "Choisir au moins un indicateur pondéré.",
     };
-  const total = weights.reduce((sum, item) => sum + item.weight, 0);
+  const total = totalWeight(weights);
   const parts = weights.map((item) => {
     const ranked = rankMetric(profile, item.key, cohorts);
-    const score =
-      ranked.percentile == null
-        ? null
-        : item.direction === "min"
-          ? 100 - ranked.percentile
-          : ranked.percentile;
+    const score = indexScore(item, ranked.percentile);
     return {
       ...item,
       ...ranked,
       score,
       share: item.weight / total,
-      contribution: score == null ? null : (score * item.weight) / total,
+      contribution: indexContribution(item, score, total),
     };
   });
   return {
@@ -298,6 +322,23 @@ export function customIndex(profile, cohorts, config = DEFAULT_INDEX) {
   };
 }
 
+/** Reuse the selected role's validated weights without making a breakdown
+ * for every peer. Add contributions in the same order to preserve exact ties. */
+export function peerRoleScore(profile, cohorts, role) {
+  const total = totalWeight(role.parts);
+  let value = 0;
+  for (const item of role.parts) {
+    const score = indexScore(
+      item,
+      metricPercentile(profile, item.key, cohorts),
+    );
+    const contribution = indexContribution(item, score, total);
+    if (!isNumber(contribution)) return null;
+    value += contribution;
+  }
+  return value;
+}
+
 export function roleAssessments(profile, cohorts) {
   return ROLE_PROFILES.filter((role) =>
     role.groups.includes(profile.role?.group),
@@ -305,7 +346,7 @@ export function roleAssessments(profile, cohorts) {
     .map((role) => ({
       ...role,
       ...customIndex(profile, cohorts, {
-        weights: role.keys.map((key) => ({ key, weight: 1, direction: "max" })),
+        weights: equalWeights(role.keys),
       }),
     }))
     .sort((a, b) => (b.value ?? -1) - (a.value ?? -1));
@@ -335,9 +376,7 @@ export function comparablePlayers(profile, cohorts, limit = 6) {
   return (cohorts.groups.get(profile.role?.group)?.profiles || [])
     .flatMap((peer) => {
       if (peer.id === profile.id) return [];
-      const { value } = customIndex(peer, cohorts, {
-        weights: best.keys.map((key) => ({ key, weight: 1, direction: "max" })),
-      });
+      const value = peerRoleScore(peer, cohorts, best);
       return value == null ? [] : [[Math.abs(value - best.value), peer]];
     })
     .sort((a, b) => a[0] - b[0] || b[1].minutes - a[1].minutes)

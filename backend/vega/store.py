@@ -13,7 +13,9 @@ import psycopg
 from psycopg import sql
 
 from . import joined_details, ml_observations
+from .league_meetings import ReviewedMeetings
 from .normalize import NormalizedFamily, number
+from .period_scores import SCORE_FIELDS, SCORE_PHASES, consistent
 from .seasons import LAST_ARCHIVE_SEASON, season_id, sporting_season
 
 FAMILY_TABLES = {
@@ -116,6 +118,88 @@ FOREIGN_KIND = {
     "referee_id": "referee",
     "venue_id": "venue",
 }
+
+
+def _periods_conflict(row, existing):
+    """Compare complete reports before filling any gaps in an owned result."""
+    proposed = []
+    for field, prior in zip(SCORE_FIELDS, existing, strict=True):
+        reported = row.get(field)
+        if reported is not None and prior is not None and reported != prior:
+            return True
+        proposed.append(prior if reported is None else reported)
+    return not consistent(proposed)
+
+
+def _keep_pitch_periods(row, existing):
+    """Pitch can correct a stated pair. A partial feed cannot withdraw other phases."""
+    for field, old in zip(SCORE_FIELDS, existing, strict=True):
+        if old is not None and row.get(field) is None:
+            row.pop(field, None)
+    new = tuple(row.get(field, prior) for field, prior in zip(SCORE_FIELDS, existing, strict=True))
+    changed = new[:2] != existing[:2]
+    lost_decider = changed and any(old is not None and field not in row
+                                    for field, old in zip(SCORE_FIELDS[4:], existing[4:], strict=True))
+    if lost_decider or not consistent(new):
+        for field in SCORE_FIELDS:
+            row.pop(field, None)
+
+
+def _pitch_restart(row, current, day):
+    """Pitch can withdraw its own early whistle, never a decided tie or an award."""
+    if current[6] != "finished" or day is None or current[5] is None or any(v is not None for v in current[12:]):
+        return False
+    if row.get("status") == "not_started":
+        return day > current[5] and all(row.get(field) is None for field in SCORE_FIELDS)
+    if row.get("status") != "in_play" or day != current[5]:
+        return False
+    return all(row.get(field) is not None and (value is None or row[field] >= value)
+               for field, value in zip(SCORE_FIELDS[:2], current[8:10], strict=True))
+
+
+def _terminal_periods(row, previous=()):
+    """Keep the first final result independent of a running shoot-out or an impossible split."""
+    awarded = row.get("status") == "awarded"
+    total = row.get("home_score"), row.get("away_score")
+    if awarded or None in total:
+        for field in SCORE_FIELDS[2:]:
+            row.pop(field, None)
+    else:
+        # A bad half or a tied running tally cannot discredit the other periods.
+        if row.get("home_penalty_score") == row.get("away_penalty_score"):
+            for field in SCORE_FIELDS[8:]:
+                row.pop(field, None)
+        without_half = tuple(row.get(k) if k not in SCORE_FIELDS[2:4] else None for k in SCORE_FIELDS)
+        if not consistent(without_half):
+            for field in SCORE_FIELDS[4:]:
+                row.pop(field, None)
+        if not consistent(tuple(row.get(k) for k in SCORE_FIELDS)):
+            for field in SCORE_FIELDS[2:4]:
+                row.pop(field, None)
+    if previous:
+        for field, value in zip(SCORE_FIELDS, previous, strict=True):
+            if value is not None and (field in SCORE_FIELDS[4:] or (awarded and field in SCORE_FIELDS[2:4])):
+                row.setdefault(field, None)
+        if awarded:
+            row.update(computed_shootout=None, decided_on_penalties=None)
+
+
+def _confirmed_extra_time(row, scores):
+    """A first link needs an explicit bridge from the stored result to the final."""
+    from .panna.reconcile import _aet_scores_compatible
+
+    final = row.get("home_score"), row.get("away_score")
+    regulation = row.get("home_score_90"), row.get("away_score_90")
+    extra = row.get("home_score_et"), row.get("away_score_et")
+    return regulation == scores[:2] and extra == final and _aet_scores_compatible(
+        *final, *scores[:2],
+        pa_hht=row.get("home_score_ht"), pa_aht=row.get("away_score_ht"),
+        opta_hht=scores[2], opta_aht=scores[3],
+        pa_h90=regulation[0], pa_a90=regulation[1], opta_h90=scores[4], opta_a90=scores[5],
+        pa_het=extra[0], pa_aet=extra[1], opta_het=scores[6], opta_aet=scores[7],
+        pa_hpen=row.get("home_penalty_score"), pa_apen=row.get("away_penalty_score"),
+        opta_hpen=scores[8], opta_apen=scores[9],
+    )
 
 
 def dirty_scope_order(kind, player, team):
@@ -469,7 +553,11 @@ class Store:
         ).fetchall()
         hits = []
         for cid, cname, ccountry, ckind in candidates:
-            if normalize(cname) != norm:
+            # Two unrelated names can both lose every letter during transliteration.
+            if norm:
+                if normalize(cname) != norm:
+                    continue
+            elif cname != name or not any(ch.isalnum() for ch in name):
                 continue
             if kind and ckind and kind != ckind:
                 continue
@@ -724,6 +812,116 @@ class Store:
             flagged += 1
         return flagged
 
+    def _calendar_fixtures(self, edition, sid, prepared):
+        """Find exact dates before score matching and keep reversed fixtures out of other legs.
+
+        Check the whole page once under the edition lock. A score filter would miss extra
+        time, and an Opta key can already have a different PitchAPI key on its fixture.
+        """
+        fresh = {i: (key, r) for i, key, r, _, bound in prepared if not bound}
+        if not fresh or not self._has_provenance:
+            return {}, {}, set()
+        probes = [(i, r.get("match_date"), r.get("home_team_id"), r.get("away_team_id"))
+                  for i, (_, r) in fresh.items()]
+        home, away = "m.home_team_id", "m.away_team_id"
+        if "merged_into" in self.columns.get("teams", ()):
+            home, away = "coalesce(h.merged_into,m.home_team_id)", "coalesce(a.merged_into,m.away_team_id)"
+        direct, opposite, reserved = {}, {}, set()
+        for index, mid, ordered, same_day in self.conn.execute(
+            f"""SELECT p.idx,m.id,{home}=p.home,m.match_date=p.day
+                FROM unnest(%s::integer[],%s::date[],%s::integer[],%s::integer[]) AS p(idx,day,home,away)
+                JOIN core.matches m ON m.competition_season_id=%s AND m.season_id=%s
+                                   AND m.match_date BETWEEN p.day-2 AND p.day+2
+                JOIN core.teams h ON h.id=m.home_team_id
+                JOIN core.teams a ON a.id=m.away_team_id
+                JOIN core.provider_ids op ON op.entity_type='match' AND op.entity_id=m.id
+                                         AND op.provider IN ('opta','pitchapi') AND op.is_current
+                WHERE p.home<>p.away AND (
+                    (op.provider='opta' AND {home}=p.away AND {away}=p.home)
+                    OR (m.match_date=p.day AND m.status IN ('finished','awarded')
+                        AND {home}=p.home AND {away}=p.away))""",
+            (*map(list, zip(*probes)), edition, sid),
+        ):
+            if same_day and fresh[index][1].get("status") == "finished":
+                reserved.add(mid)
+                if ordered:
+                    direct.setdefault(index, set()).add(mid)
+            if not ordered:
+                opposite.setdefault(index, []).append((mid, same_day))
+        conflicts, exact = {}, {}
+        for index, (key, row) in fresh.items():
+            candidates = direct.get(index, set())
+            inverted = [m for m, same_day in opposite.get(index, ()) if same_day or not candidates]
+            # A second mention on this page can name the earlier leg. Hold the entire key.
+            if inverted or len(candidates) > 1:
+                conflicts.setdefault(key, (row, []))[1].extend([*inverted, *candidates])
+            elif candidates:
+                exact[index] = next(iter(candidates))
+        if self._has_identity_review:
+            # Nor can a later page containing only the older leg resolve an open conflict.
+            for (key,) in self.conn.execute(
+                """SELECT provider_key FROM ops.identity_review
+                   WHERE entity_type='match' AND provider='pitchapi' AND provider_key=ANY(%s)
+                     AND reason='MATCH_LINK_CONFLICT' AND status IN ('pending','ignored')""",
+                ([key for key, _ in fresh.values()],),
+            ):
+                conflicts[key] = None
+        return conflicts, exact, reserved
+
+    def _hold_fixture_sides(self, key, row, candidates):
+        """Hold this row only. Leave existing review decisions and unrelated pending cases alone."""
+        if self._has_identity_review:
+            self.conn.execute(
+                """INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,
+                                                   candidate_entity_ids,reason,context)
+                   VALUES ('match','pitchapi',%s,%s,%s,'MATCH_LINK_CONFLICT',%s)
+                   ON CONFLICT (entity_type,provider,provider_key) DO NOTHING""",
+                (key, f"{row.get('home_team_id')} vs {row.get('away_team_id')}", sorted(set(candidates)),
+                 f"fixture sides, edition={row['competition_season_id']}, date={row.get('match_date')}"),
+            )
+
+    def _align_opta_sides(self, mid, current, row, source, incoming_day):
+        """Only an already bound match with two current, exact club keys may report in reverse."""
+        _, sid, home, away, _, day = current[:6]
+        if (current[:2] != (row["competition_season_id"], row["season_id"])
+                or (day is not None and incoming_day is not None and day != incoming_day)
+                or (row.get("status") == "finished" and (day is None or incoming_day is None))
+                or (row.get("home_team_id"), row.get("away_team_id")) != (away, home)):
+            return False
+        for club, expected in (("home_team_id", away), ("away_team_id", home)):
+            linked, _, active = self._resolve_entry_with_current("team", source.get(club))
+            if not active or linked != expected:
+                return False
+        if self.conn.execute(
+            """SELECT 1 FROM core.archive_match_attestations WHERE match_id=%s AND season_id=%s
+               UNION ALL SELECT 1 FROM core.team_side_corrections WHERE match_id=%s
+               UNION ALL SELECT 1 FROM (
+                   SELECT entity_type,provider_key FROM ops.identity_guard_blocks WHERE provider='pitchapi'
+                   UNION ALL SELECT entity_type,provider_key FROM ops.identity_review
+                             WHERE provider='pitchapi' AND status='ignored'
+               ) blocked WHERE (entity_type='match' AND provider_key=%s)
+                            OR (entity_type='team' AND provider_key IN (%s,%s))
+               LIMIT 1""",
+            (mid, sid, mid, source["id"], source["home_team_id"], source["away_team_id"]),
+        ).fetchone():
+            return False
+        # Do not let half of a score pair combine with an earlier observation.
+        for phase in SCORE_PHASES:
+            left, right = f"home_{phase}", f"away_{phase}"
+            h, a = row.get(left), row.get(right)
+            if (h is None) != (a is None):
+                return False
+            if phase == "penalty_score" and h is not None and h == a and row.get("status") == "finished":
+                return False
+            if h is not None:
+                row[left], row[right] = a, h
+        # Extra time is cumulative, so its score and the final must name the same result.
+        if (row.get("home_score_et") is not None and row.get("home_score") is not None
+                and (row["home_score_et"], row["away_score_et"]) != (row["home_score"], row["away_score"])):
+            return False
+        row["home_team_id"], row["away_team_id"] = home, away
+        return True
+
     def _match_opta_only_match(self, competition_season_id, sid, row):
         """Attach PitchAPI to an unambiguous Opta-only match in the same edition instead of duplicating (PN-44)."""
         if not self._has_provenance:
@@ -777,6 +975,13 @@ class Store:
             ).fetchall()
         if not candidates:
             return None
+
+        # Also resolve the exact row during the pre-lock pass. The score is
+        # checked against all periods under lock before the key can be claimed.
+        if status == "finished":
+            exact = [mid for mid, day, _, _, state in candidates if day == mday and state in COUNTED_STATUSES]
+            if exact:
+                return exact[0] if len(exact) == 1 else None
 
         def _scores_compatible(em_hs, em_as):
             return (
@@ -1401,8 +1606,7 @@ class Store:
         self.conn.execute("SELECT core.ensure_season_partitions(%s)", (sid,))
         return sid
 
-    def edition(self, competition_id, native_label):
-        """A provider edition becomes a competition-season of its Agonetic sporting season."""
+    def _edition_label(self, competition_id, native_label):
         found = self.conn.execute(
             "SELECT c.name,p.provider_key FROM core.competitions c LEFT JOIN core.provider_ids p ON p.entity_type='competition' AND p.provider='pitchapi' AND p.entity_id=c.id AND p.is_current WHERE c.id=%s",
             (competition_id,),
@@ -1411,12 +1615,30 @@ class Store:
         label = sporting_season(native_label, key, name)
         if label is None:
             raise StoreError("INVALID_SEASON")
-        sid = self.season(label)
-        eid = self.conn.execute(
-            "INSERT INTO core.competition_seasons(competition_id,season_id,native_label) VALUES(%s,%s,%s) ON CONFLICT(competition_id,season_id) DO UPDATE SET native_label=EXCLUDED.native_label RETURNING id",
+        return label
+
+    def known_edition(self, competition_id, native_label):
+        sid = season_id(self._edition_label(competition_id, native_label))
+        return self._edition_id(competition_id, sid)
+
+    def _edition_id(self, competition_id, sid):
+        row = self.conn.execute(
+            "SELECT id FROM core.competition_seasons WHERE competition_id=%s AND season_id=%s",
+            (competition_id, sid),
+        ).fetchone()
+        return row[0] if row else None
+
+    def edition(self, competition_id, native_label):
+        """A provider edition becomes a competition-season of its Agonetic sporting season."""
+        sid = self.season(self._edition_label(competition_id, native_label))
+        row = self.conn.execute(
+            """INSERT INTO core.competition_seasons AS existing(competition_id,season_id,native_label)
+               VALUES(%s,%s,%s)
+               ON CONFLICT(competition_id,season_id) DO UPDATE SET native_label=EXCLUDED.native_label
+               WHERE existing.native_label IS DISTINCT FROM EXCLUDED.native_label RETURNING id""",
             (competition_id, sid, native_label),
-        ).fetchone()[0]
-        return eid, sid
+        ).fetchone()
+        return (row[0] if row else self._edition_id(competition_id, sid)), sid
 
     def round(self, competition_season_id, name):
         """A matchday, cup round or group stage, keyed by its name within the edition."""
@@ -1608,6 +1830,7 @@ class Store:
                 (competition_season_id,),
             ).fetchone()
             locked_mids = set()
+            reviewed = None
             if match_keys:
                 # Astra R4 P1-2 + R5 P1-1: Resolve BOTH existing provider-key bindings AND natural-match
                 # candidates (Opta-only & existing PitchAPI duplicates) BEFORE acquiring ANY core.matches row lock,
@@ -1624,6 +1847,11 @@ class Store:
                 ).fetchall():
                     resolved_mids.add(mid_b)
                     bound_keys.add(pkey)
+                if self._has_provenance and len(bound_keys) < len(match_keys):
+                    # The edition lock covers new keys. Include its reviewed meetings
+                    # even when the provider has yet to supply its first team references.
+                    reviewed = ReviewedMeetings(self.conn, competition_season_id)
+                    resolved_mids.update(reviewed.ids)
                 ref_teams = {}
                 for ref in batch.references:
                     if ref.entity_type == "team":
@@ -1693,6 +1921,19 @@ class Store:
                         )
                     }
                 )
+                # Never join a new score to its opponent from an older report.
+                # A missing optional phase does not invalidate a complete final.
+                if row.get("status") == "awarded" and row.get("home_score") is None:
+                    continue
+                if row.get("status") in (None, "finished", "awarded") and (
+                    (row.get("home_score") is None) != (row.get("away_score") is None)
+                ):
+                    continue
+                for phase in SCORE_PHASES:
+                    home, away = f"home_{phase}", f"away_{phase}"
+                    if (home in row) != (away in row) or (row.get(home) is None) != (row.get(away) is None):
+                        row.pop(home, None)
+                        row.pop(away, None)
                 if "round_name" in source:
                     name = source["round_name"]
                     name = name.strip() if isinstance(name, str) else ""
@@ -1738,6 +1979,7 @@ class Store:
             ids_out = [None] * len(raw_sources)
             split_check_teams = set()
             collision_checks = []
+            conflicts_by_key, exact, reserved = self._calendar_fixtures(competition_season_id, sid, prepared)
             for orig_idx, key, row, source, _pre_existing in prepared:
                 key_row = self.conn.execute(
                     "SELECT entity_id, is_current FROM core.provider_ids WHERE entity_type='match' AND provider='pitchapi' AND provider_key=%s",
@@ -1757,9 +1999,15 @@ class Store:
                         promoted_alias = False
                         if incoming_status in ("not_started", "in_play", "finished"):
                             locked = self.conn.execute(
-                                "SELECT id, status::text, match_date FROM core.matches WHERE id=%s FOR UPDATE",
+                                "SELECT id, status::text, match_date, home_team_id, away_team_id FROM core.matches WHERE id=%s FOR UPDATE",
                                 (mid,),
                             ).fetchone()
+                            if locked and None not in locked[3:] and (
+                                    row.get("home_team_id") == locked[4] or row.get("away_team_id") == locked[3]):
+                                # An obsolete alias does not prove a change of sides or a new current key.
+                                self._hold_fixture_sides(key, row, [mid])
+                                ids_out[orig_idx] = mid
+                                continue
                             row_day = row.get("match_date")
                             if isinstance(row_day, datetime):
                                 row_day = row_day.date()
@@ -1796,20 +2044,68 @@ class Store:
                     mid = None
                 linked_opta_match = False
                 if mid is None:
-                    matched_mid = self._match_opta_only_match(competition_season_id, sid, row)
+                    sheet = None
+                    if reviewed:
+                        sheet, conflicts = reviewed.find(
+                            competition_season_id, row.get("match_date"), row.get("home_team_id"),
+                            row.get("away_team_id"), row.get("status"), row.get("home_score"), row.get("away_score"))
+                        if conflicts or (sheet and not reviewed.permits(self.conn, "pitchapi", key, sheet)):
+                            raise StoreError("MATCH_KEY_CONFLICT")
+                    if not sheet and key in conflicts_by_key:
+                        if conflicts_by_key[key]:
+                            self._hold_fixture_sides(key, *conflicts_by_key[key])
+                        continue
+                    matched_mid = sheet or exact.get(orig_idx)
+                    if matched_mid is None:
+                        matched_mid = self._match_opta_only_match(competition_season_id, sid, row)
+                        if matched_mid in reserved:
+                            matched_mid = None
                     if matched_mid is not None:
+                        if reviewed and matched_mid in reviewed.ids and sheet is None:
+                            raise StoreError("MATCH_KEY_CONFLICT")
                         if can_relock and matched_mid not in locked_mids:
                             raise _RelockMatches(locked_mids | {matched_mid})
                         # Lock the candidate Opta match and atomically claim its PitchAPI slot so concurrent keys cannot collide.
                         locked = self.conn.execute(
-                            "SELECT id FROM core.matches WHERE id=%s FOR UPDATE",
+                            """SELECT status::text, home_score, away_score, home_score_ht, away_score_ht,
+                                      home_score_90, away_score_90, home_score_et, away_score_et,
+                                      home_penalty_score, away_penalty_score FROM core.matches WHERE id=%s FOR UPDATE""",
                             (matched_mid,),
                         ).fetchone()
                         locked_mids.add(matched_mid)
-                        if locked and not self.conn.execute(
-                            "SELECT 1 FROM core.provider_ids WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s",
+                        active = self.conn.execute(
+                            """SELECT bool_or(is_current) FROM core.provider_ids
+                               WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s""",
                             (matched_mid,),
-                        ).fetchone():
+                        ).fetchone()[0]
+                        confirmed = (not sheet and locked and orig_idx in exact and active is None
+                                     and locked[0] == row.get("status") == "finished"
+                                     and _confirmed_extra_time(row, locked[1:]))
+                        if (not sheet and locked and locked[0] in ("finished", "awarded") and not confirmed
+                                and any(row.get(c) is not None for c in SCORE_FIELDS[4:])
+                                and (row.get("status") != "finished" or _periods_conflict(row, locked[1:]))):
+                            self._hold_fixture_sides(key, row, [matched_mid])
+                            continue
+                        if not sheet and locked and orig_idx in exact:
+                            final = row.get("home_score"), row.get("away_score")
+                            different = None not in (*final, *locked[1:3]) and final != locked[1:3]
+                            if locked[0] != "finished" or active is False or (different and not confirmed):
+                                self._hold_fixture_sides(key, row, [matched_mid])
+                                continue
+                        if sheet and active:
+                            # A new key for the exact result only adds an alias. Keep the
+                            # first active link, including the public URL of a corrected fixture.
+                            if not self.conn.execute(
+                                """INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                                   VALUES('match','pitchapi',%s,%s,false) ON CONFLICT DO NOTHING RETURNING entity_id""",
+                                (key, sheet),
+                            ).fetchone():
+                                raise StoreError("MATCH_KEY_CONFLICT")
+                            self._cache_set("resolve", ("match", key), sheet)
+                            self._cache_set("key_current", ("match", key), False)
+                            ids_out[orig_idx] = sheet
+                            continue
+                        if locked and active is None:
                             claimed = self.conn.execute(
                                 "INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('match','pitchapi',%s,%s) ON CONFLICT DO NOTHING RETURNING entity_id",
                                 (key, matched_mid),
@@ -1819,11 +2115,16 @@ class Store:
                                 linked_opta_match = True
                                 self._cache_set("resolve", ("match", key), mid)
                                 self._cache_set("key_current", ("match", key), True)
-                                self._cache_set("opta", ("match", mid), True)
+                                if not sheet:
+                                    self._cache_set("opta", ("match", mid), True)
+                        if sheet and mid is None:
+                            raise StoreError("MATCH_KEY_CONFLICT")
                 if mid is None:
                     pa_match = self._match_existing_pitchapi_match(competition_season_id, sid, row)
                     if pa_match is not None:
                         matched_mid, existing_status = pa_match
+                        if reviewed and matched_mid in reviewed.ids:
+                            raise StoreError("MATCH_KEY_CONFLICT")
                         if can_relock and matched_mid not in locked_mids:
                             raise _RelockMatches(locked_mids | {matched_mid})
                         # Lock parent match row first (honoring 151_snapshot_match_ownership.sql).
@@ -1881,7 +2182,10 @@ class Store:
                 current = None
                 if mid:
                     current = self.conn.execute(
-                        "SELECT competition_season_id,season_id,home_team_id,away_team_id,source::text,match_date,status::text,first_finished_at FROM core.matches WHERE id=%s FOR UPDATE",
+                        """SELECT competition_season_id,season_id,home_team_id,away_team_id,source::text,match_date,status::text,first_finished_at,
+                                  home_score,away_score,home_score_ht,away_score_ht,home_score_90,away_score_90,
+                                  home_score_et,away_score_et,home_penalty_score,away_penalty_score
+                           FROM core.matches WHERE id=%s FOR UPDATE""",
                         (mid,),
                     ).fetchone()
                     live_date, live_status = current[5], current[6]
@@ -1894,17 +2198,36 @@ class Store:
                         except ValueError:
                             incoming_day = None
                     incoming_status = row.get("status")
-                    # A league decision can close an abandoned fixture while the primary
-                    # calendar still lists it as upcoming. Keep its original public key.
-                    if (current[4] == "vega" and live_status == "finished"
-                            and self.conn.execute(
-                                """SELECT 1 FROM core.provider_ids WHERE entity_type='match' AND provider='vega'
-                                   AND entity_id=%s AND is_current AND provider_key LIKE 'league-sheet:%%'""", (mid,)
-                            ).fetchone()):
-                        if incoming_status not in ("finished", "awarded") or None in (row.get("home_score"), row.get("away_score")):
+                    if (incoming_status == "finished" and live_status not in COUNTED_STATUSES
+                            and row.get("home_score") is None):
+                        # Do not freeze a provisional total as the final result.
+                        ids_out[orig_idx] = mid
+                        continue
+                    # The reviewed sheet owns the fixture and its scores until that decision is retired.
+                    # A later calendar may supply other details, but a completed stale result is still stale.
+                    if current[4] == "vega" and live_status in ("finished", "awarded") and (decided := self.conn.execute(
+                        """SELECT m.home_score,m.away_score,m.has_playoff FROM core.provider_ids p JOIN core.matches m ON m.id=p.entity_id
+                           WHERE p.entity_type='match' AND p.provider='vega' AND p.entity_id=%s
+                             AND p.is_current AND p.provider_key LIKE 'league-sheet:%%'""", (mid,)
+                    ).fetchone()):
+                        if (incoming_status != live_status or (row.get("home_score"), row.get("away_score")) != decided[:2]
+                                or current[:4] != (competition_season_id, sid, row.get("home_team_id"), row.get("away_team_id"))
+                                or incoming_day is not None and incoming_day != live_date):
                             ids_out[orig_idx] = mid
                             continue
-                        row.pop("source", None)
+                        for column in ("source", "status", "kickoff_at", "match_date", "home_score", "away_score",
+                                       "home_score_ht", "away_score_ht", "home_score_90", "away_score_90",
+                                       "home_score_et", "away_score_et", "home_penalty_score", "away_penalty_score"):
+                            row.pop(column, None)
+                        # A missing regular matchday can be supplied later, but a
+                        # provider's "Final" must never take a league win out of the table.
+                        playoff = row.pop("has_playoff", None)
+                        row.pop("leg", None)
+                        if (decided[2] or playoff or not row.get("round_id") or not self.conn.execute(
+                                """SELECT 1 FROM core.rounds WHERE id=%s AND competition_season_id=%s
+                                     AND stage='regular' AND name ~ '^[0-9]+$'""",
+                                (row["round_id"], competition_season_id)).fetchone()):
+                            row.pop("round_id", None)
                     # PN-56j / PN-56p: Reject stale earlier-dated or undated in_play/finished rewind over a dated
                     # postponed match, while permitting an explicit earlier-dated not_started reschedule (Fable R3 P2).
                     if (
@@ -1922,10 +2245,12 @@ class Store:
                     # A phase whose pair another source's observation governs (core.match_score_selections, 186;
                     # backend/panna/FAILURE_MODES.md section 8): its two cells are not this writer's to write, nor to
                     # compare. Read under the match's lock, which the publication takes too.
+                    governed = set()
                     for (phase,) in self.conn.execute(
                         "SELECT score_phase FROM core.match_score_selections WHERE match_id=%s", (mid,)
                     ).fetchall():
                         for column in GOVERNED_CELLS.get(phase, ()):
+                            governed.add(column)
                             row.pop(column, None)
                     # The provider sends no shoot-out score: its blank erases none (backend/vega/panna/FAILURE_MODES.md, PN-192).
                     for column in ("home_penalty_score", "away_penalty_score"):
@@ -1933,8 +2258,59 @@ class Store:
                             del row[column]
                     # PN-06 + PN-81 (OP-04): Separate fixture lifecycle transitions & post-ET phases from
                     # final historical authority so Opta ownership NEVER freezes unplayed fixtures!
-                    if current[4] == "opta" or self._family_owned_by_opta(mid, "summary"):
+                    owned = current[4] == "opta" or self._family_owned_by_opta(mid, "summary")
+                    crossed = None not in current[2:4] and (
+                        row.get("home_team_id") == current[3] or row.get("away_team_id") == current[2])
+                    if crossed and (owned or self._is_opta_entity("match", mid)):
+                        if not owned or not self._align_opta_sides(mid, current, row, source, incoming_day):
+                            self._hold_fixture_sides(key, row, [mid])
+                            continue
+                    elif (live_status in COUNTED_STATUSES
+                          and (owned or governed or live_status == "awarded" or incoming_status != "finished"
+                               or row.get("home_score") is None or any(value is not None for value in current[10:]))
+                          and any(
+                            old is not None and row.get(field, old) != old
+                            for old, field in zip(current[2:4], ("home_team_id", "away_team_id")))):
+                        self._hold_fixture_sides(key, row, [mid])
+                        continue
+                    first_final = incoming_status in COUNTED_STATUSES and live_status not in COUNTED_STATUSES
+                    if first_final:
+                        _terminal_periods(row, current[8:])
+                    if live_status in ("finished", "awarded"):
+                        if owned and (live_status == "awarded" or incoming_status not in (None, "finished")):
+                            for field in SCORE_FIELDS:
+                                row.pop(field, None)
+                        elif not owned and current[4] == "pitchapi":
+                            if incoming_status == "awarded" and row.get("home_score") is not None:
+                                _terminal_periods(row, current[8:])
+                            elif (live_status == "awarded" or incoming_status in (
+                                    "in_play", "not_started", "postponed", "suspended", "awarded")):
+                                if governed or not _pitch_restart(row, current, incoming_day):
+                                    ids_out[orig_idx] = mid
+                                    continue
+                                if incoming_status == "not_started":
+                                    # A later kickoff withdraws the whole played result,
+                                    # even when the new schedule omits its score fields.
+                                    row.update(dict.fromkeys(SCORE_FIELDS[:4]))
+                            elif incoming_status in (None, "finished"):
+                                _keep_pitch_periods(row, current[8:])
+                            elif any(value is not None for value in current[12:]):
+                                ids_out[orig_idx] = mid
+                                continue
+                    for field in governed:
+                        row.pop(field, None)
+                    if owned:
                         row.pop("source", None)
+                        # The verified absence of a decider is not a blank for a stale report to fill.
+                        # Keep the normal provider rules for metadata and for every other match.
+                        if (live_status == "finished" and incoming_status in (None, "finished")
+                                and all(v is None for v in current[14:18])
+                                and any(row.get(k) is not None for k in SCORE_FIELDS[6:])):
+                            from .panna.reviewed_results import confirmed_interruption
+
+                            if confirmed_interruption(self.conn, key, mid):
+                                for field in SCORE_FIELDS[6:]:
+                                    row.pop(field, None)
                         allow_lifecycle_forward = (live_status, incoming_status) in _LIFECYCLE_FORWARD
                         allow_schedule_update = (live_status in ("not_started", "postponed", "suspended")) and not linked_opta_match
                         # R2-P1-1 + R4-P1-3: Never enable live score writes on postponement/suspension (NULL scores!)
@@ -1946,23 +2322,20 @@ class Store:
                         if (
                             live_status == "finished"
                             and incoming_status in (None, "finished")
-                            and any(
-                                row.get(k) is not None
-                                for k in ("home_score_et", "away_score_et", "home_penalty_score", "away_penalty_score")
-                            )
+                            and any(row.get(k) is not None for k in SCORE_FIELDS[2:])
                         ):
-                            ex_scores = self.conn.execute(
-                                """SELECT home_score, away_score, home_score_ht, away_score_ht,
-                                          home_score_90, away_score_90, home_score_et, away_score_et,
-                                          home_penalty_score, away_penalty_score
-                                   FROM core.matches WHERE id=%s""",
-                                (mid,),
-                            ).fetchone()
-                            if ex_scores is not None:
+                            ex_scores = current[8:]
+                            partial = any((source.get(f"home_{p}") is None) != (source.get(f"away_{p}") is None)
+                                          for p in ("score_90", "score_et"))
+                            if partial:
+                                for field in SCORE_FIELDS:
+                                    row.pop(field, None)
+                            else:
                                 ex_hs, ex_as, ex_hht, ex_aht, ex_h90, ex_a90, ex_het, ex_aet, ex_hpen, ex_apen = ex_scores
                                 from .panna.reconcile import _aet_scores_compatible
 
-                                if _aet_scores_compatible(
+                                decider = row.get("home_score_et") is not None or row.get("home_penalty_score") is not None
+                                allow_aet_advance = decider and _aet_scores_compatible(
                                     row.get("home_score"), row.get("away_score"),
                                     ex_hs, ex_as,
                                     pa_hht=row.get("home_score_ht"), pa_aht=row.get("away_score_ht"),
@@ -1973,23 +2346,33 @@ class Store:
                                     opta_het=ex_het, opta_aet=ex_aet,
                                     pa_hpen=row.get("home_penalty_score"), pa_apen=row.get("away_penalty_score"),
                                     opta_hpen=ex_hpen, opta_apen=ex_apen,
-                                ):
-                                    allow_aet_advance = True
-                                    # P1-6: Handle explicit None in row["home_score_90"] / row["away_score_90"]!
-                                    if ex_h90 is None and ex_hs is not None and row.get("home_score_90") is None:
-                                        row["home_score_90"] = ex_hs
-                                    if ex_a90 is None and ex_as is not None and row.get("away_score_90") is None:
-                                        row["away_score_90"] = ex_as
-                                elif (
-                                    ex_hs is not None and ex_as is not None
-                                    and row.get("home_score") == ex_hs and row.get("away_score") == ex_as
-                                    and row.get("home_penalty_score") is not None and row.get("away_penalty_score") is not None
-                                ):
-                                    # P1-6: Equal AET score (e.g. 1-1 AET + 4-3 pens) still records 90-min Opta baseline!
-                                    if ex_h90 is None and row.get("home_score_90") is None:
-                                        row["home_score_90"] = ex_hs
-                                    if ex_a90 is None and row.get("away_score_90") is None:
-                                        row["away_score_90"] = ex_as
+                                )
+                                if not allow_aet_advance and _periods_conflict(row, ex_scores):
+                                    if crossed:
+                                        self._hold_fixture_sides(key, row, [mid])
+                                        continue
+                                    for phase in SCORE_PHASES:
+                                        row.pop(f"home_{phase}", None)
+                                        row.pop(f"away_{phase}", None)
+                                else:
+                                    # Only a plain Opta result observed before the first
+                                    # decider can be the baseline. Never splice two feeds.
+                                    # When the second feed reports the same complete score,
+                                    # a later partial event import cannot withdraw that result.
+                                    reported = tuple(row.get(k) for k in SCORE_FIELDS[:2] + SCORE_FIELDS[4:8])
+                                    if (incoming_status == "finished" and None not in reported
+                                            and reported == ex_scores[:2] + ex_scores[4:8]):
+                                        row["computed_extra_time"] = None
+                                    first_kicks = (
+                                        None not in (ex_hs, ex_as)
+                                        and (row.get("home_score"), row.get("away_score")) == (ex_hs, ex_as)
+                                        and all(v is None for v in (ex_het, ex_aet, ex_hpen, ex_apen,
+                                                                     row.get("home_score_et"), row.get("away_score_et")))
+                                        and row.get("home_penalty_score") is not None and row.get("away_penalty_score") is not None
+                                    )
+                                    if ((allow_aet_advance or first_kicks) and ex_h90 is None and ex_a90 is None
+                                            and row.get("home_score_90") is None and row.get("away_score_90") is None):
+                                        row["home_score_90"], row["away_score_90"] = ex_hs, ex_as
                         opta_cols = [c for c in OPTA_MATCH_CELLS if c != "source" and c in row]
                         if opta_cols:
                             existing = self.conn.execute(
@@ -1998,11 +2381,25 @@ class Store:
                                 ),
                                 (mid,),
                             ).fetchone()
+                            if crossed and not allow_live_scores and any(
+                                c.endswith(("score", "score_ht", "score_90", "score_et"))
+                                and val is not None and row[c] is not None and row[c] != val
+                                and not (allow_aet_advance and c in ("home_score", "away_score"))
+                                for c, val in zip(opta_cols, existing)
+                            ):
+                                self._hold_fixture_sides(key, row, [mid])
+                                continue
                             for c, val in zip(opta_cols, existing):
                                 if val is not None:
                                     if c == "status" and allow_lifecycle_forward:
                                         continue
                                     if c in ("match_date", "kickoff_at") and allow_schedule_update:
+                                        continue
+                                    if c in SCORE_FIELDS[4:] and allow_live_scores:
+                                        # These cells were provisional until the first final report.
+                                        if first_final or row[c] is not None:
+                                            continue
+                                    if c in SCORE_FIELDS[2:4] and first_final and incoming_status == "awarded":
                                         continue
                                     if c in ("home_score", "away_score", "home_score_ht", "away_score_ht") and allow_live_scores and row.get(c) is not None:
                                         continue
@@ -2058,6 +2455,8 @@ class Store:
                             if tid:
                                 split_check_teams.add(int(tid))
                 else:
+                    if row.get("status") in COUNTED_STATUSES:
+                        _terminal_periods(row)
                     cols = list(row)
                     mid = self.conn.execute(
                         sql.SQL(
@@ -2169,7 +2568,9 @@ class Store:
     def _move(self, mid, old_edition, old_season, edition, season):
         """Move a match to another edition; its detail rows live in the season's partition."""
         if self.conn.execute(
-            "SELECT 1 FROM ops.family_state WHERE match_id=%s AND family <> 'summary' AND NOT (family = ANY(%s)) AND status IN ('ok','unavailable')",
+            """SELECT 1 FROM ops.family_state WHERE match_id=%s AND family <> 'summary'
+               AND NOT (family = ANY(%s))
+               AND (status IN ('ok','unavailable') OR last_success_at IS NOT NULL)""",
             (mid, list(self.PRE_MATCH_FAMILIES)),
         ).fetchone():
             raise StoreError("MATCH_SEASON_CHANGED")
@@ -2198,6 +2599,77 @@ class Store:
             "INSERT INTO core.match_coverage(season_id,match_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",
             (season, mid),
         )
+
+    def _only_shot_names(self, sid, mid, batch, prior):
+        """Under the match lock, prove the previous receipt differs only in its unlinked names."""
+        rows = batch.rows.get("core.shots")
+        if not rows or not any(r.get("player_id") is None for r in rows):
+            return False
+        stored = {no: (key, name, pid) for no, key, name, pid in self.conn.execute(
+            """SELECT shot_no,provider_shot_key,reported_player_name,player_id FROM core.shots
+               WHERE season_id=%s AND match_id=%s AND reviewed_scorer IS NULL""", (sid, mid))}
+        if len(stored) != len(rows):
+            return False
+        previous, renamed = [], []
+        for r in rows:
+            no = r["shot_no"]
+            if no not in stored or stored[no][0] != r.get("provider_shot_key"):
+                return False
+            _, old, player = stored.pop(no)
+            row = dict(r)
+            name = row.pop("reported_player_name", None)
+            if name != old:
+                if player is not None or r.get("player_id") is not None:
+                    return False
+                renamed.append((no, name))
+            if old:
+                row["reported_player_name"] = old
+            previous.append(row)
+        if not renamed or digest(NormalizedFamily(rows={"core.shots": previous})) != prior:
+            return False
+        self.conn.execute(
+            """UPDATE core.shots s SET reported_player_name=n.name, updated_at=now()
+               FROM unnest(%s::smallint[],%s::text[]) n(no,name)
+               WHERE s.season_id=%s AND s.match_id=%s AND s.shot_no=n.no AND s.player_id IS NULL""",
+            (*map(list, zip(*renamed)), sid, mid))
+        return True
+
+    def _partial_after_merge(self, sid, mid, family, batch, last_success):
+        """A current key alone cannot withdraw the other feed's observations."""
+        if family not in ("lineups", "player_stats", "events", "shots") or "match_redirects" not in self.columns:
+            return False
+        score = self.conn.execute(
+            """SELECT m.home_score + m.away_score, max(r.merged_at)
+               FROM core.matches m
+               JOIN core.provider_ids p ON p.entity_type='match' AND p.provider='opta'
+                    AND p.entity_id=m.id AND p.is_current
+               JOIN core.match_redirects r ON r.match_id=m.id
+               WHERE m.id=%s GROUP BY m.id""",
+            (mid,),
+        ).fetchone()
+        if not score:
+            return False
+        # A complete response after the latest merge restores the provider's
+        # ability to withdraw entries. The published score still governs goals.
+        verified = last_success is not None and last_success > score[1]
+        for table in FAMILY_TABLES[family]:
+            incoming = batch.rows.get("core." + table, ())
+            kind = {"match_events": "event_type", "shots": "outcome"}.get(table)
+            goals = sql.SQL("count(*) FILTER (WHERE {}='goal' AND period IS DISTINCT FROM 'penalties')").format(
+                sql.Identifier(kind)
+            ) if kind else sql.SQL("0")
+            count, scored = self.conn.execute(
+                sql.SQL("SELECT count(*), {} FROM core.{} WHERE season_id=%s AND match_id=%s").format(
+                    goals, sql.Identifier(table)),
+                (sid, mid),
+            ).fetchone()
+            if len(incoming) < count and not verified:
+                return True
+            if kind and scored:
+                supplied = sum(r.get(kind) == "goal" and r.get("period") != "penalties" for r in incoming)
+                if supplied < scored and supplied != score[0]:
+                    return True
+        return False
 
     def save_family(self, mid, family, batch, *, lease=None, provider_key=None):
         if family not in FAMILY_TABLES or batch.coverage not in ("ok", "unavailable"):
@@ -2288,7 +2760,7 @@ class Store:
             self._unknown(family, batch)
             fingerprint = digest(batch)
             prior = self.conn.execute(
-                "SELECT fingerprint,status FROM ops.family_state WHERE match_id=%s AND family=%s",
+                "SELECT fingerprint,status,last_success_at FROM ops.family_state WHERE match_id=%s AND family=%s",
                 (mid, family),
             ).fetchone()
             prior_prov = None
@@ -2298,6 +2770,10 @@ class Store:
                     (mid, family),
                 ).fetchone()
                 prior_prov = prov_row[0] if prov_row else None
+            if status in ("finished", "awarded"):
+                success = prior[2] if prior_prov == "pitchapi" and prior and prior[0] is not None else None
+                if self._partial_after_merge(sid, mid, family, batch, success):
+                    raise StoreError("PARTIAL_AFTER_MERGE")
             # PN-83 / P1-11 + P0-9: Force rewrite on PitchAPI rollback after an Opta takeover (`prior_prov == 'opta'`
             # or NULL fingerprint cleared by `_mark_family_opta`), while keeping unchanged pre-Panna NULL-provenance
             # replays non-destructive (`changed = False`, protecting `protect_attested_archive_goals`!).
@@ -2307,7 +2783,12 @@ class Store:
                 or bytes(prior[0]) != fingerprint
                 or (self._has_provenance and batch.coverage == "ok" and prior_prov == "opta")
             )
-            if changed:
+            if (changed and family == "shots" and prior_prov == "pitchapi" and batch.coverage == "ok"
+                    and prior and prior[0] is not None and prior[1] == "ok"
+                    and self._only_shot_names(sid, mid, batch, bytes(prior[0]))):
+                self.conn.execute("UPDATE core.matches SET revision=revision+1,updated_at=now() WHERE id=%s", (mid,))
+                self._bump("match", mid)
+            elif changed:
                 scopes = self._scopes(mid, tables, season_id=sid) | {(None, home), (None, away)}
                 details = joined_details.previous(self.conn, tables[0], [(sid, mid)]) if len(tables) == 1 else {}
                 for table in reversed(tables):
@@ -2327,7 +2808,7 @@ class Store:
                             raise StoreError("UNKNOWN_COLUMN")
                         prepared.append(row)
                     if details:
-                        joined_details.enrich(table, details, prepared)
+                        joined_details.enrich(self.conn, table, details, prepared)
                     for row in prepared:
                         grouped.setdefault(tuple(row), []).append(list(row.values()))
                     if grouped:

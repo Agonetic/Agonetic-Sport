@@ -121,6 +121,50 @@ console.log(JSON.stringify({status:res.status, etag:res.headers.get('etag'), bod
         self.x("UPDATE core.competition_seasons SET cup_digest=%s WHERE cup_key=%s",
                ("staged-rds-preimage", f"openligadb:germany-cup:{edition(year)}"))
 
+    def test_next_round_keeps_a_shared_finished_match_and_refuses_a_real_change(self):
+        rows = deepcopy(RAW[2026])
+        self.assertEqual(self.refresh(2026, rows), "ok")
+        # A second feed has taken over the first-round match, with its own
+        # key and detail. The DFB archive keeps its original key and result.
+        shared = self.state(2026)["81847"][0]
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  VALUES ('match','opta','dfb-shared',%s)""", (shared,))
+        self.x("UPDATE core.matches SET source='opta', revision=revision+1 WHERE id=%s", (shared,))
+        before = self.state(2026)
+        old_api = self.api(2026)
+        # One unshared game ends and a later tie is scheduled.
+        row_for(rows, 88750).update(matchIsFinished=True, matchResults=[period(1, (1, 0)), period(2, (2, 1))])
+        tie = deepcopy(row_for(rows, 88750))
+        tie.update(matchID=99000, matchDateTime="2027-02-02T18:00:00", matchDateTimeUTC="2027-02-02T17:00:00Z",
+                   group={"groupName": "Viertelfinale", "groupOrderID": 4}, matchIsFinished=False, matchResults=[],
+                   team2=deepcopy(row_for(rows, 88752)["team1"]))
+        rows.append(tie)
+        # A retired binding cannot vouch for the current owner's result.
+        self.x("UPDATE core.provider_ids SET is_current=false WHERE entity_type='match' AND provider='opta' AND entity_id=%s", (shared,))
+        self.assertEqual(self.refresh(2026, rows, 1), "SHARED_MATCH")
+        self.assertEqual(self.state(2026), before)
+        self.x("UPDATE core.provider_ids SET is_current=true WHERE entity_type='match' AND provider='opta' AND entity_id=%s", (shared,))
+        self.assertEqual(self.refresh(2026, rows, 2), "ok")
+        after = self.state(2026)
+        self.assertEqual(after["81847"], before["81847"])
+        self.assertEqual([k for k in before if before[k] != after[k]], ["88750"])
+        self.assertEqual(set(after) - set(before), {"99000"})
+        self.assertEqual(self.x("SELECT source::text FROM core.matches WHERE id=%s", (shared,)).fetchone(), ("opta",))
+        self.assertEqual(self.x("""SELECT count(*) FROM core.provider_ids WHERE entity_type='match' AND entity_id=%s
+                               AND is_current""", (shared,)).fetchone(), (2,))
+        public = self.api(2026)
+        self.assertNotEqual(public["etag"], old_api["etag"])
+        actual = {m["key"]: m for m in public["body"]["matches"]}
+        self.assertEqual(actual["openliga:88750"]["score"], [2, 1])
+        self.assertEqual(actual["openliga:99000"]["status"], "scheduled")
+        self.assertEqual(self.refresh(2026, rows, 3), "ok")
+        self.assertEqual(self.state(2026), after)
+        # A change in the round is substantive, even with an identical score.
+        row_for(rows, 81847)["group"] = deepcopy(row_for(rows, 88750)["group"])
+        self.assertEqual(self.refresh(2026, rows, 4), "SHARED_MATCH")
+        self.assertEqual(self.state(2026), after)
+        self.assertEqual(self.api(2026), public)
+
     def test_every_key_from_clean_and_rds_preimage_through_repeat_and_read_api(self):
         evidence = {}
         for year, finished in ((2025, 63), (2026, 48)):

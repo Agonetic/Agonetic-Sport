@@ -34,6 +34,13 @@ class SnapshotMatchingTest(unittest.TestCase):
         self.assertEqual(pair(source, players, {4: {A, B}}, {}), {'1': 4})
         self.assertEqual(pair(source + [row('2', ['alicesmith'], D, [A, B])], players, {4: {A, B}}, {}), {})
 
+    def test_missing_club_names_cannot_corroborate_a_name(self):
+        players = [(4, 'Alice Smith', None, None)]
+        for evidence in ([('', A[1]), ('', B[1])], [A, ('', B[1])], [A, ('clubtwo', A[1])]):
+            with self.subTest(evidence=evidence):
+                source = [row('1', ['alicesmith'], D, evidence)]
+                self.assertEqual(pair(source, players, {4: set(evidence)}, {}), {})
+
     def test_existing_associations_and_competing_claims(self):
         players = [(4, 'Alice Smith', None, D), (5, 'Another Name', None, D)]
         source = [row('1', ['alicesmith'], D), row('2', ['alicesmith'], D)]

@@ -1,0 +1,184 @@
+{
+  "clubs": {
+    "archive:allemagne:1 fc koln": [
+      545,
+      true,
+      "1. FC Köln"
+    ],
+    "archive:allemagne:fc schalke 04": [
+      735,
+      true,
+      "FC Schalke 04"
+    ],
+    "archive:espagne:marbella fc": [
+      4468,
+      true,
+      "Marbella FC"
+    ],
+    "archive:espagne:real valladolid": [
+      461,
+      true,
+      "Real Valladolid CF"
+    ]
+  },
+  "files": {
+    "dfb-pokal.csv.gz": {
+      "sha256": "c66b83901da71756595925c45eaea5564af16d989d0d5ab3161ae84228c3d322",
+      "url": "https://raw.githubusercontent.com/schochastics/football-data/6ba5e7e8f8657b6ccdeb0e89778765423f8d5aaf/data/goals_time/dfb-pokal.csv"
+    },
+    "esp-copa-del-rey.csv.gz": {
+      "sha256": "ec538f8cbcdee8e5743b4ce46b936fee57838616828764b1894fe8db07dcec6d",
+      "url": "https://raw.githubusercontent.com/schochastics/football-data/6ba5e7e8f8657b6ccdeb0e89778765423f8d5aaf/data/goals_time/esp-copa-del-rey.csv"
+    }
+  },
+  "sheets": {
+    "g:dfb-pokal:1972-05-30:344": {
+      "country": "Allemagne",
+      "date": "1972-05-30",
+      "edition": 2536,
+      "events": "13e0221388a565bb149492a87b8dfc6f7f5d0bd0b177d77048021a228f6ba347",
+      "extra": null,
+      "file": "dfb-pokal.csv.gz",
+      "first": null,
+      "header": "5e5932f879820508b42a430630431928d1cf0a0e158078c73dc495a5fad78b63",
+      "kicks": null,
+      "label_sha256": "72557057c862a0ab11fc5b5ff609404b730adec337e7998f7bb1fb904e0cbb33",
+      "lines": [
+        1392,
+        1393,
+        1394,
+        1395,
+        1396
+      ],
+      "mid": 422234,
+      "note": "First leg only. No change to this score or its participants.",
+      "owners": [
+        545,
+        735
+      ],
+      "printed": null,
+      "regulation": null,
+      "revision": 1,
+      "score": [
+        4,
+        1
+      ],
+      "season": 1971,
+      "teams": [
+        "1. FC Köln",
+        "FC Schalke 04"
+      ],
+      "urls": [
+        "https://datencenter.dfb.de/datencenter/dfb-pokal/1971-1972/halbfinale/1-fc-koeln-fc-schalke-04-562482"
+      ]
+    },
+    "g:dfb-pokal:1972-06-10:345": {
+      "country": "Allemagne",
+      "date": "1972-06-10",
+      "edition": 2536,
+      "events": "33c152966cb6d9679f09b40e8d47655a8b35d30b4e980fd351e92258b3853625",
+      "extra": [
+        5,
+        2
+      ],
+      "file": "dfb-pokal.csv.gz",
+      "first": "g:dfb-pokal:1972-05-30:344",
+      "header": "9e50c2e1634444531af6583255e50bcba290f492d8b7ec01bc2e58fbc66b4217",
+      "kicks": [
+        6,
+        5
+      ],
+      "label_sha256": "2711914fce509fd771eeb5a950c303c48d85f67b181aba3584a66897b376479e",
+      "lines": [
+        1400,
+        1401,
+        1402,
+        1403,
+        1404,
+        1405,
+        1406
+      ],
+      "mid": 422221,
+      "note": "DFB reports 5–2 before and after extra time. The 95th minute is stoppage time. Preserve the archive clock of 90. Aggregate 6–6, Schalke won 6–5 on kicks.",
+      "owners": [
+        735,
+        545
+      ],
+      "printed": [
+        6,
+        5
+      ],
+      "regulation": [
+        5,
+        2
+      ],
+      "revision": 1,
+      "score": [
+        5,
+        2
+      ],
+      "season": 1971,
+      "teams": [
+        "FC Schalke 04",
+        "1. FC Köln"
+      ],
+      "urls": [
+        "https://datencenter.dfb.de/datencenter/dfb-pokal/1971-1972/halbfinale/1-fc-koeln-fc-schalke-04-562482",
+        "https://datencenter.dfb.de/datencenter/dfb-pokal/1971-1972/halbfinale/fc-schalke-04-1-fc-koeln-562483",
+        "https://www.rund-um-schalke.de/Halbfinale-K.oe.ln.htm"
+      ]
+    },
+    "g:esp-copa-del-rey:2020-01-11:1420": {
+      "country": "Espagne",
+      "date": "2020-01-11",
+      "edition": 412,
+      "events": "0e8cc1ec4c060516ff124215122ad9346bd004b9d73ff93c0aa876cdc85f218b",
+      "extra": [
+        1,
+        1
+      ],
+      "file": "esp-copa-del-rey.csv.gz",
+      "first": null,
+      "header": "5fb52eefe1385f491c2b2976b18736cbea9a01834d8c2a85d1296664229cfa67",
+      "kicks": [
+        1,
+        4
+      ],
+      "label_sha256": "0dac0aa59c4042269d2d5cad7467d9f16d4ba1faede05f07bfe6c2eaad69e157",
+      "lines": [
+        7081,
+        7082
+      ],
+      "mid": 21433,
+      "note": "The title's 0–0 cannot decide a shootout. RFEF, LaLiga and the AS live sequence agree on 1–1 after both periods and a 1–4 shootout. The AS recap printed 1–5.",
+      "owners": [
+        4468,
+        461
+      ],
+      "printed": [
+        0,
+        0
+      ],
+      "regulation": [
+        1,
+        1
+      ],
+      "revision": 1,
+      "score": [
+        1,
+        1
+      ],
+      "season": 2019,
+      "teams": [
+        "Marbella FC",
+        "Real Valladolid"
+      ],
+      "urls": [
+        "https://www.youtube.com/watch?v=jtzhj4tgFRQ",
+        "https://www.laliga.com/partido/temporada-2019-2020-copa-del-rey-marbella-fc-real-valladolid-cf-2",
+        "https://as.com/resultados/futbol/copa_del_rey/2019_2020/directo/segunda_eliminatoria_a_1_311790/",
+        "https://as.com/futbol/2020/01/11/copa_del_rey/1578770185_053253.html"
+      ]
+    }
+  }
+}

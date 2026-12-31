@@ -334,8 +334,9 @@ in us-east-2. Keep the three secrets on the server. Never include any of them in
 
 - `/vega/v2/stripe-secret-key` (SecureString) holds the site's [restricted key](https://docs.stripe.com/keys-best-practices)
   for the correct mode. The service creates and updates customers, Checkout sessions, billing portal sessions,
-  subscriptions and refunds. It can release a subscription schedule. A withdrawal after a change of plan can
-  read and offset customer invoice credit through `/v1/customers/{id}/balance_transactions`. This is a customer
+  subscriptions and refunds. It can release a subscription schedule. A withdrawal after a change of plan, or from a
+  subscription that an older credit paid in part, reads and adjusts customer invoice credit through
+  `/v1/customers/{id}/balance_transactions`. This is a customer
   adjustment and needs no access to bank transfers or payouts. It reads prices, portal configurations,
   invoices with their payments, and refunds. Include any dependencies Stripe requires. It never needs to edit
   products, prices, tax settings or webhook destinations. Check purchases, changes and withdrawals in the sandbox
@@ -372,8 +373,27 @@ A partial refund or a warning alone does not remove access. Check the latest sub
 On a `withdrawal_credit` alert, compare the subscription's negative change invoice, the customer's invoice balance
 transactions and the original card refund in Stripe. The customer may have been refunded already. Check whether
 the refund succeeded and how much of that specific credit is still available before reconciling it. Preserve
-unrelated credits. For a `withdrawal_refund` alert, check the refund status and any action Stripe requests before
-answering the customer. A reply to a withdrawal receipt goes to the same support address as the terms of sale.
+unrelated credits.
+
+The same alert also covers an older credit that paid part of the subscription, and that did not go back to the
+customer's balance in full. In this order:
+
+- An invoice still open, or uncollectible, took some of it: void it in Stripe, then look at the balance. Stripe gives
+  that credit back by itself for an invoice it finds eligible (billing/customer/balance); otherwise, add it by hand.
+- An adjustment names the subscription (`vega_restored`): the credit went back. If the subscription was billed again
+  after it, give back what was taken since.
+- No such adjustment, and none made by hand since: add the unused days that the card did not pay to the balance. What
+  a discount or a credit note took off was never paid, and is not owed.
+
+For a `withdrawal_refund` alert, check the refund status and any action Stripe requests before answering the customer.
+What the bank has sent back is owed by another means, and so is the rest of `vega_due`, the whole sum that the
+withdrawal owes, written on each of its refunds: nothing more goes out by itself. It may hold the credit of a change of
+plan: an adjustment that names the subscription (`vega_withdrawal`) says that this credit is off the balance; without
+one it is still there, and is not owed twice. When the alert names a subscription instead of a refund (`sub_…`), Stripe
+billed it again after the statement, before it could be stopped: give back what was taken since.
+
+If the subscription still runs, stop it in Stripe: the service tries again only when the statement is sent again. A
+reply to a withdrawal receipt goes to the same support address as the terms of sale.
 
 **5. The test.** `/offres` exists only while `VEGA_PAYWALL=on` (section 6): turn it on for the time of the test. With an
 account that is not a founder's, buy Plus with the card `4242 4242 4242 4242`, any date to come, any code. Then: the page says

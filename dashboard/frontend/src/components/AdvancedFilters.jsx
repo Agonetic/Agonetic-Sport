@@ -242,11 +242,15 @@ export function AdvancedPanel({ id, children }) {
           </div>
         </div>
         <div className="advanced-field advanced-conditions">
-          <span className="advanced-label">
-            {f.filters.basis === "per90"
-              ? t("filters.avgPer90")
-              : t("filters.avgPerMatch")}
-          </span>
+          {!(used.size === 1 && used.has("passAccuracy")) && (
+            <span className="advanced-label">
+              {f.filters.basis === "total"
+                ? t("players.basisTotal")
+                : f.filters.basis === "per90"
+                  ? t("filters.avgPer90")
+                  : t("filters.avgPerMatch")}
+            </span>
+          )}
           {advanced.conditions.map((condition, index) => (
             <div className="advanced-condition" key={index}>
               <SelectPill

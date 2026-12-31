@@ -42,6 +42,7 @@ export const CAPABILITIES = {
   boundedSearch: true, // /api/search
   fixturePaginationOrder: true, // /api/fixtures: order, cursor
   seasonFixtures: true, // /api/fixtures/season: a competition's season in one read (GH129)
+  matchSheets: 20, // maximum ids in /api/matches/lineups and /api/matches/events
   matchFamilyRoutes: true, // every match family has its route, a 404 is the family's absence; no /api/archive/matches (GH129-g)
   versionedPartitions: true, // /api/seasons/partition: v
   playerGradeRanking: true, // /api/read/players: ranking=grade
@@ -59,6 +60,7 @@ export const CAPABILITIES = {
   clubPreview: true, // /api/read/club: detail=preview (GH #394)
   navSeasonFixtures: true, // /api/fixtures/season: detail=nav (GH #394)
   matchPage: true, // /api/matches/{id}/page: what the page of a finished match reads, in one answer
+  playerPage: true, // /api/players/{id}/page: what a player's page reads, in one answer when it is kept ready
   europePoolSummary: true, // /api/clubs/europe/summary (GH #394)
   playerCohortFilters: true, // /api/read/players: minTotalMinutes, teams (GH #394)
   playerScoreMin: true, // /api/read/players: smin (GH #441)
@@ -76,8 +78,8 @@ const SCHEMA_VERSION = 5;
  * (five minutes without the new reads on 11 November 2026).
  */
 export const manifestShape = (schemaVersion, capabilities) => digest(JSON.stringify([schemaVersion, capabilities])).slice(0, 12);
-const manifestTag = (req, version, modelVer = "") =>
-  tag(req, `manifest|${manifestShape(SCHEMA_VERSION, CAPABILITIES)}|${version}|${modelVer}`);
+const manifestTag = (req, today, { version, model_ver = "" }) =>
+  tag(req, `manifest|${manifestShape(SCHEMA_VERSION, CAPABILITIES)}|${version}|${model_ver}|${today}`);
 
 const MODEL_VER_SQL = `coalesce((SELECT max(m.id)::text FROM api.inplay_models m), '') || ':' || coalesce((SELECT max(f.id)::text FROM api.forecast_models f), '') AS model_ver`;
 const PUBLICATION_SQL = `SELECT generation::text AS version, published_at, ${MODEL_VER_SQL} FROM api.publication`;
@@ -145,22 +147,23 @@ export function createSystemRoute(read, clock = Date.now) {
     }
     if (path !== "/api/dashboard/manifest") return null;
     validateParams(params, ["v"]);
+    // A season can open at midnight UTC without a new publication.
+    const today = new Date(clock()).toISOString().slice(0, 10);
     // A HEAD, or a request holding a tag, asks the publication alone first: unchanged, that
     // one statement answers it (preserving PR #344 ttl: 60).
     if (req.method === "HEAD" || req.headers.get("if-none-match")) {
       const [state] = await read(PUBLICATION_SQL);
       if (!state) reject(503, "Publication indisponible.");
-      const etag = manifestTag(req, state.version, state.model_ver);
+      const etag = manifestTag(req, today, state);
       if (req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag))
         return send(req, null, 200, { etag, ttl: 60 });
     }
-    const today = new Date(clock()).toISOString().slice(0, 10),
-      year = Number(today.slice(0, 4));
+    const year = Number(today.slice(0, 4));
     const [state] = today < `${year}-08-01` ? await read(MANIFEST_AHEAD_SQL, [year]) : await read(MANIFEST_SQL);
     if (!state) reject(503, "Publication indisponible.");
     // The tag of the publication the lists were read with, which may be newer than the
     // one checked above.
-    const etag = manifestTag(req, state.version, state.model_ver);
+    const etag = manifestTag(req, today, state);
     const editions = state.editions.map((p) => ({ ...p, retrieved_at: timestamp(p.retrieved_at) }));
     const catalog = state.competitions.map((c) => ({
       id: c.id,

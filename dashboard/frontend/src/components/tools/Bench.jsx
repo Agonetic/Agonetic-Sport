@@ -180,8 +180,16 @@ function BenchTool({ match, live }) {
     ),
     real = steps ? held(steps.findLast((s) => s.from <= minute)?.gap ?? 0) : 0,
     gap = state.ecart ?? real;
+  // A deferred closure can keep the previous render's model alive, and all
+  // the ones before it. Defer the inputs and build the lookup afterwards.
+  const inputs = useMemo(
+    () => ({ live, played, side, away, sent, worth, more, risk }),
+    [live, played, side, away, sent, worth, more, risk],
+  );
+  const deferred = useDeferredValue(inputs);
   /** The model with so many men sent off; on a played match those off the pitch at that minute (PL-9). */
-  const at = useMemo(() => {
+  const model = useMemo(() => {
+    const { live, played, side, away, sent, worth, more, risk } = deferred;
     const known = new Map(),
       { home, away: visit } = live.rates;
     return (m) => {
@@ -204,9 +212,8 @@ function BenchTool({ match, live }) {
         );
       return known.get(key);
     };
-  }, [live, played, side, away, sent, worth, more, risk]);
-  const model = useDeferredValue(at),
-    shown = model(minute),
+  }, [deferred]);
+  const shown = model(minute),
     plan = useMemo(() => (m, d) => model(m).plan(m, d), [model]);
   const best = shown.best(minute, gap),
     usual = shown.kept("usual", minute, gap),

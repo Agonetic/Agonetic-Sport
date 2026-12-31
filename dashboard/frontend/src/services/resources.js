@@ -15,6 +15,7 @@ import {
   resolveBootstrapResource,
 } from "./bootstrap-manifest.js";
 const cache = createResourceCache();
+export const { observers, recent } = cache;
 const unavailable = Object.freeze({ loading: true });
 const COMPACT_COHORT_LIMIT = 4;
 /**
@@ -62,7 +63,13 @@ export function cachedResource(key) {
 }
 /** Replaces a cached resource entry in-place and notifies mounted subscribers (e.g. live -> core handoff). */
 export function updateResource(key, value) {
-  cache.seed(key, value, { updatedAt: Date.now(), force: true });
+  cache.seed(key, value, {
+    updatedAt: Date.now(),
+    force: true,
+    // A match handoff replaces the pending summary. Other readers still
+    // share the in-flight answer after a manual update (followed players).
+    supersede: key.startsWith("match:summary:"),
+  });
 }
 /** Starts (or reuses) a resource outside a component, e.g. a background load. `keepError` (ms): its failure stands
  *  for the components that ask within that time (resource-cache.js). */
@@ -79,10 +86,9 @@ export function primeHeldResource(key, loader, { signal, keepError = 0 } = {}) {
   if (!signal) return primeResource(key, loader, { keepError });
   if (signal.aborted) return Promise.resolve();
   const release = cache.subscribe(key, () => {});
-  const onAbort = () => release();
-  signal.addEventListener("abort", onAbort, { once: true });
+  signal.addEventListener("abort", release, { once: true });
   return cache.load(key, loader, { retain: false, keepError }).finally(() => {
-    signal.removeEventListener("abort", onAbort);
+    signal.removeEventListener("abort", release);
     release();
   });
 }
@@ -99,8 +105,19 @@ const onScreen = new Set();
  * meanwhile, the others are forgotten.
  */
 export function rereadResources(test) {
+  // An evicted body can still have a timestamp in a mounted row.
+  for (const key of observers.keys())
+    if (!cache.peek(key) && test(key)) cache.forget(key);
   for (const key of [...cache.keys()]) if (test(key)) cache.forget(key);
-  for (const reread of [...onScreen]) reread(test);
+  // An answer already on its way may still describe the live match. All
+  // subscribers join one fresh read after it settles, if still on screen.
+  for (const read of onScreen) {
+    if (!test(read.key)) continue;
+    const refresh = () => {
+      if (onScreen.has(read)) void read.retry();
+    };
+    Promise.resolve(cache.pending(read.key)).then(refresh, refresh);
+  }
 }
 const answered = Object.freeze({ loading: false });
 /**
@@ -155,7 +172,7 @@ class ResourceRead {
     return this.revalidate().catch(() => {});
   }
 }
-function useRead(key, loader, enabled) {
+export function useRead(key, loader, enabled, stamp) {
   const bootstrap = useResourceBootstrap();
   const read = useMemo(
     () => new ResourceRead(key, loader, enabled),
@@ -230,25 +247,23 @@ function useRead(key, loader, enabled) {
         reconnect = state?.error ? state : undefined;
       }
       if (document.visibilityState === "hidden") return;
+      if (stamp?.fresh()) return;
       read.load(reconnect && { reconnect }).catch(() => {});
       reconnect = undefined;
     };
-    const reread = (test) => {
-      if (test(key)) void retry();
-    };
     refreshIfStale();
-    onScreen.add(reread);
+    onScreen.add(read);
     window.addEventListener("focus", refreshIfStale);
     // What failed while the browser was offline comes back with the connection, without a tap.
     window.addEventListener("online", refreshIfStale);
     document.addEventListener("visibilitychange", refreshIfStale);
     return () => {
-      onScreen.delete(reread);
+      onScreen.delete(read);
       window.removeEventListener("focus", refreshIfStale);
       window.removeEventListener("online", refreshIfStale);
       document.removeEventListener("visibilitychange", refreshIfStale);
     };
-  }, [key, enabled, retry]);
+  }, [key, enabled, read, stamp]);
   return {
     ...result,
     retry,

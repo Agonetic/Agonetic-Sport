@@ -42,7 +42,7 @@ export const matchPageUrl = (manifest, match) => {
 };
 
 /**
- * Its parts and until when they may be used (as long as the browser would keep them), or null. Self-contained: its source
+ * Its parts and until when they may be used, or null. Self-contained: its source
  * is also in the page's HTML. On « back » the browser would answer with its copy, however old: it is asked whether that is
  * still the current one.
  */
@@ -59,14 +59,22 @@ export function askMatchPage(url, timeout) {
   })
     .then(function (response) {
       if (!response.ok) return null;
-      var kept = /max-age=(\d+)/.exec(
-        response.headers.get("cache-control") || "",
-      );
+      var control = response.headers.get("cache-control") || "",
+        kept = /(?:^|,)\s*max-age\s*=\s*"?(\d+)/i.exec(control),
+        age = Math.max(0, +response.headers.get("age") || 0),
+        lifetime = Math.max(0, (kept ? +kept[1] : 30) - age);
+      if (/\bno-(?:store|cache)\b/i.test(control)) lifetime = 0;
+      // Only a public player page with max-age=0 shares its parts for the same slow opening.
+      else if (
+        kept &&
+        +kept[1] === 0 &&
+        /(?:^|,)\s*public\s*(?:,|$)/i.test(control) &&
+        /\/api\/players\/[^/?]+\/page\?/.test(url)
+      )
+        lifetime = 30;
       return response.json().then(function (body) {
-        return {
-          parts: body.data.parts,
-          until: Date.now() + Math.max(kept ? +kept[1] : 0, 30) * 1000,
-        };
+        var at = Date.now();
+        return { parts: body.data.parts, at, until: at + lifetime * 1000 };
       });
     })
     .catch(function () {
@@ -77,16 +85,29 @@ export function askMatchPage(url, timeout) {
     });
 }
 
-/** Says that the page of this match opens: its reads take their parts. Asks nothing by itself. */
-export function expectMatchPage(manifest, match) {
-  const url = globalThis.window && matchPageUrl(manifest, match);
+/** Says that the page of this answer opens: its reads, `paths` and those that `more` tells, take their parts. Asks nothing
+ * by itself. */
+export function expectPage(url, paths, more, generation) {
   const held = globalThis.window?.__vegaMatchPage;
-  if (!url || (held?.url === url && held.left)) return;
+  if (!globalThis.window) return;
+  if (held?.url === url && held.left) {
+    // A refresh of this opening goes to the individual addresses, even for
+    // parts the first render already had from the HTML. Retire pending reads too.
+    if (held.generation !== generation)
+      window.__vegaMatchPage = { url, generation, left: new Map() };
+    return;
+  }
   window.__vegaMatchPage = {
     url,
+    generation,
     answer: held?.url === url ? held.answer : null,
-    left: new Map(matchPageParts(match.id).map((part) => [apiUrl(part), part])),
+    left: new Map(paths.map((part) => [apiUrl(part), part])),
+    more,
   };
+}
+export function expectMatchPage(manifest, match) {
+  const url = matchPageUrl(manifest, match);
+  if (url) expectPage(url, matchPageParts(match.id));
 }
 
 /** What « Résumé » draws, 16 KB compressed. Each player's figures, 135 KB, are left to the page's one answer. */

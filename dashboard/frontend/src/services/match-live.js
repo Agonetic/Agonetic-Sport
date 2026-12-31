@@ -164,35 +164,28 @@ export function livePerformance(row, match, live) {
   };
 }
 
-function abandonedStatusInfo(reason) {
-  if (reason === "postponed")
-    return {
-      label: "Reporté",
-      clock: "Reporté",
-      tone: "over",
-      statusReason: "postponed",
-    };
-  if (reason === "canceled")
-    return {
-      label: "Annulé",
-      clock: "Annulé",
-      tone: "over",
-      statusReason: "canceled",
-    };
-  if (reason === "awarded")
-    return {
-      label: "Forfait",
-      clock: "Forfait",
-      tone: "over",
-      statusReason: "awarded",
-    };
-  return {
-    label: "Match arrêté",
-    clock: "Arrêté",
-    tone: "over",
-    statusReason: "abandoned",
-  };
+function abandonedStatusInfo(statusReason) {
+  const clock =
+    statusReason === "postponed"
+      ? "Reporté"
+      : statusReason === "canceled"
+        ? "Annulé"
+        : statusReason === "awarded"
+          ? "Forfait"
+          : null;
+  return clock
+    ? { label: clock, clock, tone: "over", statusReason }
+    : {
+        label: "Match arrêté",
+        clock: "Arrêté",
+        tone: "over",
+        statusReason: "abandoned",
+      };
 }
+
+const count = (n) => Number.isInteger(n) && n >= 0;
+const scorePair = (pair) =>
+  count(pair?.home) && count(pair?.away) ? [pair.home, pair.away] : null;
 
 /** The words of the state: { label, clock, tone } with tone "live" (in play), "pause", "stale" or "over". */
 export function liveStatus(live, nowMs, { minMinute = null } = {}) {
@@ -216,41 +209,21 @@ export function liveStatus(live, nowMs, { minMinute = null } = {}) {
   }
   if (live.status === "half_time")
     return { label: "Mi-temps", clock: "Mi-temps", tone: "pause" };
-  if (live.period === "penalties") {
-    if (Number.isFinite(nowMs) && isFeedStale(live, nowMs)) {
-      return {
-        label: "Fil en pause · Tirs au but",
-        clock: "Tirs au but",
-        tone: "stale",
-        period: LIVE_PERIODS.penalties,
-      };
-    }
-    return {
-      label: "En direct · Tirs au but",
-      clock: "Tirs au but",
-      tone: "live",
-      period: LIVE_PERIODS.penalties,
-    };
-  }
+  const kicks = live.period === "penalties";
   const eff = Number.isFinite(nowMs)
     ? effectiveLiveMinute(live, nowMs, { minMinute })
-    : { minute: live.minute, minuteAdded: live.minuteAdded, stale: false };
-  const hasMin = Number.isInteger(eff.minute) && eff.minute >= 0;
-  const clock = hasMin
-    ? liveMinute(eff.minute, eff.minuteAdded, live.period)
-    : "En direct";
-  if (eff.stale) {
-    return {
-      label: hasMin ? `Fil en pause · ${clock}` : "Fil en pause",
-      clock,
-      tone: "stale",
-      period: LIVE_PERIODS[live.period] || null,
-    };
-  }
+    : live;
+  const stale = Number.isFinite(nowMs) && eff.stale;
+  const clock = kicks
+    ? LIVE_PERIODS.penalties
+    : count(eff.minute)
+      ? liveMinute(eff.minute, eff.minuteAdded, live.period)
+      : null;
+  const text = stale ? "Fil en pause" : "En direct";
   return {
-    label: hasMin ? `En direct · ${clock}` : "En direct",
-    clock,
-    tone: "live",
+    label: clock ? text + " · " + clock : text,
+    clock: clock || "En direct",
+    tone: stale ? "stale" : "live",
     period: LIVE_PERIODS[live.period] || null,
   };
 }
@@ -278,29 +251,15 @@ export function liveTickState(
       isOver: false,
     };
   }
-  const validScore = (v) => Number.isInteger(v) && v >= 0;
-  const hasScores =
-    validScore(live?.score?.home) && validScore(live?.score?.away);
-  const scores = hasScores ? [live.score.home, live.score.away] : null;
-  const hasPens =
-    validScore(live?.penalties?.home) && validScore(live?.penalties?.away);
-  const penField = hasPens
-    ? { penalties: [live.penalties.home, live.penalties.away] }
-    : {};
-  if (live?.status === "finished") {
-    return {
-      tone: "over",
-      showDot: false,
-      clock: t("common.finished"),
-      scores,
-      ...penField,
-      isOver: true,
-    };
-  }
-  if (live?.status === "abandoned") {
-    const reason = live.statusReason;
-    const clock =
-      reason === "postponed"
+  const scores = scorePair(live?.score);
+  const penalties = scorePair(live?.penalties);
+  const result = { scores, ...(penalties && { penalties }) };
+  if (live?.status === "finished" || live?.status === "abandoned") {
+    const finished = live.status === "finished",
+      reason = live.statusReason;
+    const clock = finished
+      ? t("common.finished")
+      : reason === "postponed"
         ? t("calendar.postponed")
         : reason === "canceled"
           ? t("calendar.canceled")
@@ -311,12 +270,12 @@ export function liveTickState(
       tone: "over",
       showDot: false,
       clock,
-      scores,
-      ...penField,
-      isOver: reason === "awarded" && Boolean(scores),
+      ...result,
+      isOver: finished || (reason === "awarded" && Boolean(scores)),
     };
   }
-  if (!liveRunning(live)) {
+  const state = liveStatus(live, now, { minMinute });
+  if (!state)
     return {
       tone: "live",
       showDot: true,
@@ -324,54 +283,22 @@ export function liveTickState(
       scores: null,
       isOver: false,
     };
-  }
-  if (live.suspended === true || live.status === "suspended") {
-    const hasMin = Number.isInteger(live.minute) && live.minute >= 0;
-    return {
-      tone: "pause",
-      showDot: true,
-      clock: hasMin
-        ? liveMinute(live.minute, live.minuteAdded, live.period)
-        : t("calendar.suspended"),
-      scores,
-      ...penField,
-      isOver: false,
-    };
-  }
-  if (live.status === "half_time") {
-    return {
-      tone: "pause",
-      showDot: true,
-      clock: t("common.halfTime"),
-      scores,
-      ...penField,
-      isOver: false,
-    };
-  }
-  if (live.period === "penalties") {
-    const stale = Number.isFinite(now) && isFeedStale(live, now);
-    return {
-      tone: stale ? "stale" : "live",
-      showDot: true,
-      clock: t("common.penaltiesShort"),
-      scores,
-      ...penField,
-      isOver: false,
-    };
-  }
-  const eff = Number.isFinite(now)
-    ? effectiveLiveMinute(live, now, { minMinute })
-    : { minute: live.minute, minuteAdded: live.minuteAdded, stale: false };
-  const hasMinute = Number.isInteger(eff.minute) && eff.minute >= 0;
-  const clock = hasMinute
-    ? liveMinute(eff.minute, eff.minuteAdded, live.period)
-    : t("common.live");
+  const clock = state.suspended
+    ? count(live.minute)
+      ? state.clock
+      : t("calendar.suspended")
+    : live.status === "half_time"
+      ? t("common.halfTime")
+      : live.period === "penalties"
+        ? t("common.penaltiesShort")
+        : count(live.minute)
+          ? state.clock
+          : t("common.live");
   return {
-    tone: eff.stale ? "stale" : "live",
+    tone: state.tone,
     showDot: true,
     clock,
-    scores,
-    ...penField,
+    ...result,
     isOver: false,
   };
 }
@@ -395,12 +322,20 @@ const inFirstHalf = (e, live) =>
 // What proves the break: a later period, or a minute that the first half does not reach.
 const isPastBreak = (e) =>
   e.period ? e.period !== "first_half" : e.minute > 60;
-const hasExtraContext = (live, list) =>
-  ["extra_time", "penalties"].includes(live?.period) ||
-  list.some(
+// The shoot-out alone never establishes duration. A feed with no earlier
+// periods may still give a 120-minute clock at the start of the kicks.
+export const inExtraTime = (live) =>
+  live?.period === "extra_time" ||
+  (live?.period === "penalties" && live.minute === 120) ||
+  live?.events?.some(
     (e) =>
-      e.period === "extra_time" || (e.period == null && (e.minute ?? 0) > 105),
-  );
+      !e.cancelled &&
+      (e.period === "extra_time" ||
+        (live.minute >= 120 &&
+          live.status === "finished" &&
+          e.period == null &&
+          e.minute > 105)),
+  ) === true;
 const isExtraEvent = (e, inExtra) =>
   e.period === "extra_time" ||
   (inExtra && e.period == null && (e.minute ?? 0) > 90);
@@ -410,7 +345,7 @@ function rawFeedEvents(live) {
   const list = (live?.events || []).filter(
     (e) => EVENT_LABELS[e.type] && e.period !== "penalties",
   );
-  const inExtra = hasExtraContext(live, list);
+  const inExtra = inExtraTime(live);
   list.sort(
     (a, b) =>
       phaseOf(a, inExtra, live) - phaseOf(b, inExtra, live) ||
@@ -498,10 +433,11 @@ export function liveFeed(live, match, names) {
     return [{ marker: "abandoned", label: abandonedLabel }];
   }
   const rows = [{ marker: "kickoff", label: "Coup d’envoi" }];
+  const divider = (marker, label, score) =>
+    rows.push({ marker, label, ...(score && { score }) });
+  const score = hasFullScore ? `${live.score.home}–${live.score.away}` : null;
   const finalEvScore = events.filter((e) => e.score).at(-1)?.score || "0–0";
-  const eventsMatchScore = !hasFullScore
-    ? false
-    : finalEvScore === `${live.score.home}–${live.score.away}`;
+  const eventsMatchScore = finalEvScore === score;
   const tally = (list) => {
     if (!eventsMatchScore) return null;
     const last = list.filter((e) => e.score).at(-1);
@@ -535,90 +471,64 @@ export function liveFeed(live, match, names) {
         !halfOf(e) &&
         !isPastBreak(e),
     );
-    const htScore =
-      isRegHalfTime && hasFullScore
-        ? `${live.score.home}–${live.score.away}`
-        : doubtful
-          ? null
-          : tally(first);
-    rows.push(
-      htScore
-        ? { marker: "half_time", label: "Mi-temps", score: htScore }
-        : { marker: "half_time", label: "Mi-temps" },
+    divider(
+      "half_time",
+      "Mi-temps",
+      isRegHalfTime && score ? score : doubtful ? null : tally(first),
     );
   }
   rows.push(...regular);
-  if (inExtra) {
-    const etScore = tally([...first, ...regular]);
-    rows.push(
-      etScore
-        ? { marker: "extra_time", label: "Prolongation", score: etScore }
-        : { marker: "extra_time", label: "Prolongation" },
+  if (inExtra)
+    divider(
+      "extra_time",
+      LIVE_PERIODS.extra_time,
+      tally([...first, ...regular]),
     );
-  }
   rows.push(...extra);
   if (
     live.period === "penalties" ||
     live.penalties ||
-    (live.events || []).some((e) => e.period === "penalties")
-  ) {
-    const penRegScore = hasFullScore
-      ? `${live.score.home}–${live.score.away}`
-      : tally(events);
-    rows.push(
-      penRegScore
-        ? { marker: "penalties", label: "Tirs au but", score: penRegScore }
-        : { marker: "penalties", label: "Tirs au but" },
-    );
-  }
-  if (live.status === "finished") {
-    // TL-1: omit final score when unavailable rather than fabricating 0–0.
-    rows.push(
-      hasFullScore
-        ? {
-            marker: "full_time",
-            label: "Fin du match",
-            score: `${live.score.home}–${live.score.away}`,
-          }
-        : { marker: "full_time", label: "Fin du match" },
-    );
-  }
+    (live.events || []).some((e) => !e.cancelled && e.period === "penalties")
+  )
+    divider("penalties", LIVE_PERIODS.penalties, score || tally(events));
+  if (live.status === "finished") divider("full_time", "Fin du match", score);
   if (live.status === "abandoned")
     rows.push({ marker: "abandoned", label: abandonedLabel });
   return rows.reverse();
 }
 
-/** The shoot-out, kick by kick: { home: [{seq, name, scored}], away: [...], score: "4–3" }, or null without one. */
+/** A shoot-out can be in progress even when its total is not known. */
 export function liveShootout(live, match, names = new Map()) {
-  const validScore = (v) => Number.isInteger(v) && v >= 0;
-  const hasStatePens =
-    validScore(live?.penalties?.home) && validScore(live?.penalties?.away);
-  const kicks = (live?.events || [])
-    .filter(
-      (e) =>
-        e.period === "penalties" &&
-        ["penalty_goal", "missed_penalty"].includes(e.type) &&
-        !e.cancelled,
-    )
-    .sort((a, b) => a.seq - b.seq);
-  if (!kicks.length && !hasStatePens) return null;
+  const reported = scorePair(live?.penalties);
+  const events = (live?.events || []).filter(
+    (e) => e.period === "penalties" && !e.cancelled,
+  );
+  if (live?.period !== "penalties" && !events.length && !reported) return null;
   const out = { home: [], away: [] };
-  for (const e of kicks) {
-    const side = sideOf(e.teamId, match);
-    if (side)
-      out[side].push({
-        seq: e.seq,
-        name:
-          cleanLivePlayerName(e.playerName) ||
-          (e.player ? cleanLivePlayerName(names.get(e.player)) : null),
-        scored: e.type === "penalty_goal",
-      });
+  let seen = false;
+  let attributable = Boolean(match?.home?.id || match?.away?.id);
+  for (const e of events.sort((a, b) => a.seq - b.seq)) {
+    if (e.type !== "penalty_goal" && e.type !== "missed_penalty") continue;
+    seen = true;
+    const scored = e.type === "penalty_goal";
+    const side = e.teamId && sideOf(e.teamId, match);
+    if (!side) {
+      if (scored) attributable = false;
+      continue;
+    }
+    out[side].push({
+      seq: e.seq,
+      name:
+        cleanLivePlayerName(e.playerName) ||
+        (e.player ? cleanLivePlayerName(names.get(e.player)) : null),
+      scored,
+    });
   }
   const made = (list) => list.filter((k) => k.scored).length;
-  const score = hasStatePens
-    ? `${live.penalties.home}–${live.penalties.away}`
-    : `${made(out.home)}–${made(out.away)}`;
-  return { ...out, score };
+  const totals =
+    reported ??
+    (seen && attributable ? [made(out.home), made(out.away)] : null);
+  return { ...out, totals, score: totals?.join("–") ?? "—" };
 }
 
 const STATS = [
@@ -639,11 +549,14 @@ const STATS = [
   ["yellow_cards", "yellowCards", "Cartons jaunes", true],
   ["red_cards", "redCards", "Cartons rouges", true],
 ];
+const teamStats = (live, team) =>
+  live.stats?.find((row) => row.teamId === team?.id);
+
 /** The feed's team statistics as comparison rows (components/StatRows.jsx), or null until both sides have some. */
 export function liveStatRows(live, match) {
   if (!live || live.families?.stats === "core") return null;
-  const home = (live.stats || []).find((s) => s.teamId === match?.home?.id);
-  const away = (live.stats || []).find((s) => s.teamId === match?.away?.id);
+  const home = teamStats(live, match?.home);
+  const away = teamStats(live, match?.away);
   if (!home || !away) return null;
   const rows = STATS.filter(
     ([, key]) => home[key] != null && away[key] != null,
@@ -711,9 +624,6 @@ export function liveInsights(
   { chart = null, lineups = null } = {},
 ) {
   if (!live) return null;
-  const homeId = match?.home?.id;
-  const awayId = match?.away?.id;
-
   // 1. Probability dynamics (directly complements the 3/4 Win Probability chart beside it).
   let probShift = null;
   let turningPoint = null;
@@ -749,31 +659,37 @@ export function liveInsights(
   }
 
   // 2. Derived efficiency metrics from live team stats (distinct from raw counts in StatRows).
-  const homeStats = (live.stats || []).find((s) => s.teamId === homeId) || null;
-  const awayStats = (live.stats || []).find((s) => s.teamId === awayId) || null;
+  const homeStats = teamStats(live, match?.home);
+  const awayStats = teamStats(live, match?.away);
   const efficiency = [];
   if (homeStats && awayStats) {
-    const fin = (v) => typeof v === "number" && Number.isFinite(v);
-    if (
-      fin(homeStats.xg) &&
-      fin(awayStats.xg) &&
-      fin(homeStats.totalShots) &&
-      fin(awayStats.totalShots) &&
-      (homeStats.totalShots > 0 || awayStats.totalShots > 0)
-    ) {
+    const both = (key) =>
+      Number.isFinite(homeStats[key]) && Number.isFinite(awayStats[key]);
+    function ratio(key, numerator, denominator, kind = "percent") {
+      if (
+        !both(numerator) ||
+        !both(denominator) ||
+        !(homeStats[denominator] > 0 || awayStats[denominator] > 0)
+      )
+        return;
+      const value = (stats) => {
+        if (stats[denominator] <= 0) return null;
+        const part = stats[numerator] / stats[denominator];
+        return kind === "percent"
+          ? Math.min(100, Math.round(part * 100))
+          : part;
+      };
       efficiency.push({
-        key: "xgPerShot",
-        labelKey: "match.live.xgPerShot",
-        kind: "decimal",
-        home:
-          homeStats.totalShots > 0 ? homeStats.xg / homeStats.totalShots : null,
-        away:
-          awayStats.totalShots > 0 ? awayStats.xg / awayStats.totalShots : null,
+        key,
+        labelKey: "match.live." + key,
+        kind,
+        home: value(homeStats),
+        away: value(awayStats),
       });
     }
+    ratio("xgPerShot", "xg", "totalShots", "decimal");
     if (
-      fin(homeStats.xg) &&
-      fin(awayStats.xg) &&
+      both("xg") &&
       Number.isInteger(live.score?.home) &&
       Number.isInteger(live.score?.away)
     ) {
@@ -785,96 +701,10 @@ export function liveInsights(
         away: live.score.away - awayStats.xg,
       });
     }
-    if (
-      fin(homeStats.shotsOnTarget) &&
-      fin(awayStats.shotsOnTarget) &&
-      fin(homeStats.totalShots) &&
-      fin(awayStats.totalShots) &&
-      (homeStats.totalShots > 0 || awayStats.totalShots > 0)
-    ) {
-      efficiency.push({
-        key: "shotAccuracy",
-        labelKey: "match.live.shotAccuracy",
-        kind: "percent",
-        home:
-          homeStats.totalShots > 0
-            ? Math.min(
-                100,
-                Math.round(
-                  (homeStats.shotsOnTarget / homeStats.totalShots) * 100,
-                ),
-              )
-            : null,
-        away:
-          awayStats.totalShots > 0
-            ? Math.min(
-                100,
-                Math.round(
-                  (awayStats.shotsOnTarget / awayStats.totalShots) * 100,
-                ),
-              )
-            : null,
-      });
-    }
-    if (
-      fin(homeStats.accuratePasses) &&
-      fin(awayStats.accuratePasses) &&
-      fin(homeStats.passes) &&
-      fin(awayStats.passes) &&
-      (homeStats.passes > 0 || awayStats.passes > 0)
-    ) {
-      efficiency.push({
-        key: "passAccuracy",
-        labelKey: "match.live.passAccuracy",
-        kind: "percent",
-        home:
-          homeStats.passes > 0
-            ? Math.min(
-                100,
-                Math.round((homeStats.accuratePasses / homeStats.passes) * 100),
-              )
-            : null,
-        away:
-          awayStats.passes > 0
-            ? Math.min(
-                100,
-                Math.round((awayStats.accuratePasses / awayStats.passes) * 100),
-              )
-            : null,
-      });
-    }
-    if (
-      efficiency.length < 4 &&
-      fin(homeStats.shotsInsideBox) &&
-      fin(awayStats.shotsInsideBox) &&
-      fin(homeStats.totalShots) &&
-      fin(awayStats.totalShots) &&
-      (homeStats.totalShots > 0 || awayStats.totalShots > 0)
-    ) {
-      efficiency.push({
-        key: "boxShotShare",
-        labelKey: "match.live.boxShotShare",
-        kind: "percent",
-        home:
-          homeStats.totalShots > 0
-            ? Math.min(
-                100,
-                Math.round(
-                  (homeStats.shotsInsideBox / homeStats.totalShots) * 100,
-                ),
-              )
-            : null,
-        away:
-          awayStats.totalShots > 0
-            ? Math.min(
-                100,
-                Math.round(
-                  (awayStats.shotsInsideBox / awayStats.totalShots) * 100,
-                ),
-              )
-            : null,
-      });
-    }
+    ratio("shotAccuracy", "shotsOnTarget", "totalShots");
+    ratio("passAccuracy", "accuratePasses", "passes");
+    if (efficiency.length < 4)
+      ratio("boxShotShare", "shotsInsideBox", "totalShots");
   }
 
   // 3. Match management: substitutions, cards, tactical formations.
@@ -889,24 +719,18 @@ export function liveInsights(
     else if (e.type === "yellow_card") eventYellows[side] += 1;
     else if (e.type === "red_card") eventReds[side] += 1;
   }
-  const intOr = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+  const intOr = (v) => (count(v) ? v : 0);
+  const discipline = (side, stats) => ({
+    yellow: Math.max(intOr(stats?.yellowCards), eventYellows[side]),
+    red: Math.max(
+      intOr(stats?.redCards),
+      intOr(live.reds?.[side]),
+      eventReds[side],
+    ),
+  });
   const cards = {
-    home: {
-      yellow: Math.max(intOr(homeStats?.yellowCards), eventYellows.home),
-      red: Math.max(
-        intOr(homeStats?.redCards),
-        intOr(live.reds?.home),
-        eventReds.home,
-      ),
-    },
-    away: {
-      yellow: Math.max(intOr(awayStats?.yellowCards), eventYellows.away),
-      red: Math.max(
-        intOr(awayStats?.redCards),
-        intOr(live.reds?.away),
-        eventReds.away,
-      ),
-    },
+    home: discipline("home", homeStats),
+    away: discipline("away", awayStats),
   };
   const homeFormation =
     lineups?.home?.formation || match?.home?.formation || null;
@@ -920,7 +744,7 @@ export function liveInsights(
   return {
     probShift,
     turningPoint,
-    efficiency: efficiency.slice(0, 4),
+    efficiency,
     subs,
     cards,
     formations,
@@ -963,24 +787,16 @@ export function liveEventsToLineupEvents(live) {
   const out = [];
   for (const e of live?.events || []) {
     if (!e || e.cancelled || e.period === "penalties") continue;
-    if (
-      e.type === "goal" ||
-      e.type === "own_goal" ||
-      e.type === "penalty_goal"
-    ) {
+    const goal = GOALS.has(e.type);
+    if (goal || e.type === "yellow_card" || e.type === "red_card") {
       if (!e.player) continue;
       out.push({
-        event_type: "goal",
-        is_own_goal: e.type === "own_goal",
-        minute: e.minute,
-        minuteAdded: e.minuteAdded,
-        period: e.period,
-        player: { id: e.player, name: cleanLivePlayerName(e.playerName) },
-      });
-    } else if (e.type === "yellow_card" || e.type === "red_card") {
-      if (!e.player) continue;
-      out.push({
-        event_type: e.type === "yellow_card" ? "yellowcard" : "redcard",
+        event_type: goal
+          ? "goal"
+          : e.type === "yellow_card"
+            ? "yellowcard"
+            : "redcard",
+        ...(goal && { is_own_goal: e.type === "own_goal" }),
         minute: e.minute,
         minuteAdded: e.minuteAdded,
         period: e.period,
@@ -1023,17 +839,16 @@ function compareLiveDocOrder(prev, next) {
  * - Strictly newer non-terminal documents (e.g. play resumed via ingestor `clear_provisional`)
  *   clear the withdrawn provisional finish so the page stops showing a stale final score.
  */
-export function resolveProvisionalFallbackDoc(retained, incoming) {
-  if (!incoming) return { data: retained ?? null, cleared: false };
-  const isTerminal =
-    incoming.status === "finished" || incoming.status === "abandoned";
-  if (!retained) return { data: isTerminal ? incoming : null, cleared: false };
-  const order = compareLiveDocOrder(retained, incoming);
-  if (isTerminal) {
-    return { data: order >= 0 ? incoming : retained, cleared: false };
+export function resolveProvisionalFallbackDoc(retained, ...updates) {
+  const terminal = (doc) =>
+    doc?.status === "finished" || doc?.status === "abandoned";
+  let latest = retained;
+  // A withdrawal in the cache still outranks an older finish in the follow-up read.
+  for (const doc of updates) {
+    if (!doc) continue;
+    const order = latest ? compareLiveDocOrder(latest, doc) : 1;
+    if (order > 0 || (order === 0 && terminal(doc))) latest = doc;
   }
-  if (order > 0) {
-    return { data: null, cleared: true };
-  }
-  return { data: retained, cleared: false };
+  const data = terminal(latest) ? latest : null;
+  return { data, cleared: Boolean(retained && !data) };
 }

@@ -6,98 +6,10 @@ import { DEFAULT_LANGUAGE, normalizeLanguage } from "./config.js";
 import { formatRegionName } from "./engine.js";
 import { regionCodes, regionName } from "./region-names.js";
 import {
+  CODE_TO_ISO2,
   competitionCountry,
   competitionCountryLabel,
 } from "../services/competition-selector.js";
-
-/** FIFA / UEFA / competition-selector 3-letter codes -> ISO-3166-1 alpha-2. */
-const CODE_TO_ISO2 = Object.freeze({
-  ARG: "AR",
-  AUS: "AU",
-  AUT: "AT",
-  BEL: "BE",
-  BOL: "BO",
-  BRA: "BR",
-  CAN: "CA",
-  CHI: "CL",
-  CHN: "CN",
-  COL: "CO",
-  CRO: "HR",
-  CYP: "CY",
-  CZE: "CZ",
-  DEN: "DK",
-  DEU: "DE",
-  ECU: "EC",
-  EGY: "EG",
-  ESP: "ES",
-  FIN: "FI",
-  FRA: "FR",
-  GBR: "GB",
-  GER: "DE",
-  GRE: "GR",
-  IND: "IN",
-  IRE: "IE",
-  IRL: "IE",
-  ISL: "IS",
-  ISR: "IL",
-  ITA: "IT",
-  JPN: "JP",
-  KAZ: "KZ",
-  KOR: "KR",
-  KSA: "SA",
-  LVA: "LV",
-  MAR: "MA",
-  MEX: "MX",
-  NED: "NL",
-  NLD: "NL",
-  NOR: "NO",
-  NZL: "NZ",
-  PAR: "PY",
-  PER: "PE",
-  POL: "PL",
-  POR: "PT",
-  QAT: "QA",
-  ROU: "RO",
-  RSA: "ZA",
-  RUS: "RU",
-  SEN: "SN",
-  SRB: "RS",
-  SUI: "CH",
-  SVK: "SK",
-  SVN: "SI",
-  SWE: "SE",
-  THA: "TH",
-  TUN: "TN",
-  TUR: "TR",
-  UAE: "AE",
-  UKR: "UA",
-  URU: "UY",
-  USA: "US",
-  VEN: "VE",
-  ALG: "DZ",
-  CIV: "CI",
-  NGA: "NG",
-  BUL: "BG",
-  HUN: "HU",
-  BIH: "BA",
-  MKD: "MK",
-  ALB: "AL",
-  MNE: "ME",
-  GEO: "GE",
-  ARM: "AM",
-  AZE: "AZ",
-  BLR: "BY",
-  EST: "EE",
-  LTU: "LT",
-  LUX: "LU",
-  MLT: "MT",
-  MDA: "MD",
-  KOS: "XK",
-  CRC: "CR",
-  HON: "HN",
-  PAN: "PA",
-  JAM: "JM",
-});
 
 /** What football names otherwise than the region table (the home nations, the Congos, the teams of the past…) and the
  *  confederations, in all 8 languages. */
@@ -414,15 +326,8 @@ export function localizeCountry(value, lang = DEFAULT_LANGUAGE) {
     return SPECIAL_REGIONS[specialKey][code] || SPECIAL_REGIONS[specialKey].fr;
   }
 
-  if (upper in CODE_TO_ISO2) {
-    const iso2 = CODE_TO_ISO2[upper];
-    if (code === "fr") {
-      // Preserve competition-selector's familiar French names when possible.
-      const formatted = formatRegionName(iso2, "fr");
-      return formatted || raw;
-    }
-    return formatRegionName(iso2, code) || raw;
-  }
+  if (upper in CODE_TO_ISO2)
+    return formatRegionName(CODE_TO_ISO2[upper], code) || raw;
 
   const mapped = frenchKey(foldFrench(raw));
   if (mapped) {
@@ -440,19 +345,16 @@ export function localizeCountry(value, lang = DEFAULT_LANGUAGE) {
   return raw;
 }
 
-/** Localizes a competition's country/confederation label without touching backend-shared competition-selector.js. */
-export function localizeCompetitionCountry(
-  competition,
-  lang = DEFAULT_LANGUAGE,
-) {
-  if (!competition) return "";
-  const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
-  const rawLabel = competitionCountryLabel(competition);
-  if (code === "fr") return rawLabel;
-  const rawCode = competitionCountry(competition);
-  if (rawCode) {
-    const localized = localizeCountry(rawCode, code);
-    if (localized && localized !== rawCode) return localized;
-  }
-  return localizeCountry(rawLabel, code);
+// Prefer the provider code. Archives with no code have a French label
+// that localizeCountry resolves through the same region table.
+export function localizeCompetitionCountry(competition, lang) {
+  return competition
+    ? localizeCountry(
+        competitionCountry(competition) || competitionCountryLabel(competition),
+        lang,
+      )
+    : "";
 }
+
+export const competitionLabel = (competition, lang) =>
+  `${competition.name} · ${localizeCompetitionCountry(competition, lang)}`;

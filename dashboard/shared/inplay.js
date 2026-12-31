@@ -146,6 +146,11 @@ export function outcome(
       else if (final === 0) draw += weight;
       else loss += weight;
     }
+  return chances(loss, draw, win);
+}
+
+// Convert the chain's loss/draw/win order to the displayed win/draw/loss.
+function chances(loss, draw, win) {
   const total = win + draw + loss;
   return total > 0
     ? [win / total, draw / total, loss / total]
@@ -191,7 +196,7 @@ const standing = (i) => 1 + Math.sign(i - CTMC_MAX_DIFF);
  * chances [loss, draw, win] of every goal difference. One pass answers every minute and every score; carried forwards,
  * each of them walked to the end again, once per length of stoppage time.
  */
-function ctmcTable(rateHome, rateAway, homeReds, awayReds, model) {
+function ctmcTable(rateHome, rateAway, homeReds, awayReds, model, singleScore) {
   const goalsHome = rateHome * (model.down ** homeReds * model.up ** awayReds);
   const goalsAway = rateAway * (model.down ** awayReds * model.up ** homeReds);
   const ahead = Number(model.ahead ?? 1);
@@ -199,7 +204,7 @@ function ctmcTable(rateHome, rateAway, homeReds, awayReds, model) {
   const rows = [];
   const row = [0, 1, 2].map(() => new Array(CTMC_SIZE).fill(0));
   let minute = CTMC_END;
-  return (from) => {
+  return (from, cell) => {
     while (minute > from) {
       // The share of matches whose stoppage time ends here stop on the score as it stands.
       const whistle = STOPPAGE_MIX.find(([stop]) => 90 + stop === minute);
@@ -227,9 +232,19 @@ function ctmcTable(rateHome, rateAway, homeReds, awayReds, model) {
             below = now;
           }
         }
-      rows[minute] = row.map((cells) => cells.slice());
+      // Store consecutive loss, draw and win weights, starting from the
+      // last minute. A live table is keyed by the observed score as well
+      // as the dismissals, so each weight is a number, not a vector.
+      for (const cells of row)
+        rows.push(singleScore ? cells[cell] : cells.slice());
     }
-    return rows[from];
+    const start = 3 * (CTMC_END - 1 - from);
+    const loss = rows[start],
+      draw = rows[start + 1],
+      win = rows[start + 2];
+    return singleScore
+      ? chances(loss, draw, win)
+      : chances(loss[cell], draw[cell], win[cell]);
   };
 }
 
@@ -237,7 +252,12 @@ function ctmcTable(rateHome, rateAway, homeReds, awayReds, model) {
  * One match's chances at any minute and state, with what it has worked out kept for the next question: ask it for a
  * curve or a set of scenarios, and `ctmcOutcome` for a single moment. Nothing outlives the reader.
  */
-export function ctmcReader(rateHome, rateAway, model) {
+export function ctmcReader(
+  rateHome,
+  rateAway,
+  model,
+  { singleScore = false } = {},
+) {
   const tables = new Map();
   return (minute, scoreHome, scoreAway, redsHome, redsAway, added = 0) => {
     const diff = Math.trunc(scoreHome) - Math.trunc(scoreAway);
@@ -247,20 +267,23 @@ export function ctmcReader(rateHome, rateAway, model) {
       return diff > 0 ? [1, 0, 0] : diff === 0 ? [0, 1, 0] : [0, 0, 1];
     const homeReds = Math.min(redsHome || 0, MAX_RED);
     const awayReds = Math.min(redsAway || 0, MAX_RED);
-    const key = `${homeReds}|${awayReds}`;
-    let table = tables.get(key);
-    if (!table) {
-      table = ctmcTable(rateHome, rateAway, homeReds, awayReds, model);
-      tables.set(key, table);
-    }
     const cell =
       Math.max(-CTMC_MAX_DIFF, Math.min(CTMC_MAX_DIFF, diff)) + CTMC_MAX_DIFF;
-    const [loss, draw, win] = table(from).map((cells) => cells[cell]);
-    // Under 1 once part of the possible whistles are past.
-    const total = win + draw + loss;
-    return total > 0
-      ? [win / total, draw / total, loss / total]
-      : [1 / 3, 1 / 3, 1 / 3];
+    const cards = `${homeReds}|${awayReds}`;
+    const key = singleScore ? `${cards}|${cell}` : cards;
+    let table = tables.get(key);
+    if (!table) {
+      table = ctmcTable(
+        rateHome,
+        rateAway,
+        homeReds,
+        awayReds,
+        model,
+        singleScore,
+      );
+      tables.set(key, table);
+    }
+    return table(from, cell);
   };
 }
 
@@ -276,7 +299,7 @@ export function ctmcOutcome(
   model,
   added = 0,
 ) {
-  const read = ctmcReader(rateHome, rateAway, model);
+  const read = ctmcReader(rateHome, rateAway, model, { singleScore: true });
   return read(minute, scoreHome, scoreAway, redsHome, redsAway, added);
 }
 
@@ -296,7 +319,7 @@ export function minuteOutcome(
   rho,
   extra,
   live,
-  read = ctmcReader(rateHome, rateAway, model),
+  read = ctmcReader(rateHome, rateAway, model, { singleScore: true }),
 ) {
   if (extra && (minute > 90 || (live && minute === 90))) {
     const share = extraRemaining(minute);

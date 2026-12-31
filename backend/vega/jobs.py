@@ -157,14 +157,17 @@ def claim(conn, lane, *, now=None, lease_seconds=120, family=None):
     token = uuid.uuid4()
     cur = conn.execute(
         """WITH candidate AS (
-      SELECT id FROM ops.fetch_jobs WHERE lane=%s AND (%s::text IS NULL OR family::text=%s) AND ((state='pending' AND run_after<=%s) OR (state='leased' AND lease_until<=%s))
+      SELECT id FROM ops.fetch_jobs WHERE lane=%s AND (%s::text IS NULL OR family::text=%s)
+        AND ((state='pending' AND run_after<=%s) OR (state='leased' AND lease_until<=%s))
+        AND (provider_retry_at IS NULL OR provider_retry_at<=%s)
       ORDER BY priority DESC,run_after,id FOR UPDATE SKIP LOCKED LIMIT 1)
       UPDATE ops.fetch_jobs j SET state='leased',lease_token=%s,lease_until=%s,attempts=j.attempts+1,updated_at=%s
-      FROM candidate c WHERE j.id=c.id RETURNING j.id,j.lane,j.family,j.entity_type,j.entity_id,j.target_date,j.competition_season_id,j.global_key,j.attempts,j.lease_until,j.lease_token,j.run_after""",
+      FROM candidate c WHERE j.id=c.id RETURNING j.id,j.lane,j.family,j.entity_type,j.entity_id,j.target_date,j.competition_season_id,j.global_key,j.attempts,j.lease_until,j.lease_token,j.run_after,j.provider_retry_at""",
         (
             lane,
             family,
             family,
+            instant,
             instant,
             instant,
             token,
@@ -196,7 +199,7 @@ def ack(conn, job_id, token, *, now=None):
         raise LeaseLost("lease lost")
 
 
-def release(conn, job_id, token, *, now=None, run_after=None, code=None):
+def release(conn, job_id, token, *, now=None, run_after=None, code=None, provider_retry_at=None):
     """Return a leased job to pending without recording a failure (clean shutdown or quota/billing deferral).
 
     Returns True iff the leased row matching (job_id, token) was updated.
@@ -204,24 +207,15 @@ def release(conn, job_id, token, *, now=None, run_after=None, code=None):
     if code is not None and (not isinstance(code, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", code)):
         raise ValueError("invalid error code")
     instant = _aware(now) if now is not None else datetime.now(timezone.utc)
-    if run_after is not None:
-        row = conn.execute(
-            """UPDATE ops.fetch_jobs
-               SET state='pending', lease_token=NULL, lease_until=NULL,
-                   attempts=GREATEST(attempts-1,0), run_after=%s,
-                   last_error_code=COALESCE(%s, last_error_code), updated_at=%s
-               WHERE id=%s AND state='leased' AND lease_token=%s
-               RETURNING id""",
-            (_aware(run_after), code, instant, job_id, token),
-        ).fetchone()
-        return row is not None
     row = conn.execute(
         """UPDATE ops.fetch_jobs
-           SET state='pending', lease_token=NULL, lease_until=NULL,
-               attempts=GREATEST(attempts-1,0), updated_at=%s
+           SET state='pending', lease_token=NULL, lease_until=NULL, attempts=GREATEST(attempts-1,0),
+               run_after=COALESCE(%s, run_after), provider_retry_at=COALESCE(%s, provider_retry_at),
+               last_error_code=COALESCE(%s, last_error_code), updated_at=%s
            WHERE id=%s AND state='leased' AND lease_token=%s
            RETURNING id""",
-        (instant, job_id, token),
+        (_aware(run_after) if run_after is not None else None,
+         _aware(provider_retry_at) if provider_retry_at is not None else None, code, instant, job_id, token),
     ).fetchone()
     return row is not None
 
@@ -235,7 +229,8 @@ def fail(
     now=None,
     retry=True,
     base_seconds=30,
-    max_seconds=3600
+    max_seconds=3600,
+    provider_retry_at=None,
 ):
     if not isinstance(code, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", code):
         raise ValueError("invalid error code")
@@ -246,13 +241,18 @@ def fail(
     ):
         raise ValueError("invalid retry")
     instant = _aware(now) if now is not None else datetime.now(timezone.utc)
+    deadline = _aware(provider_retry_at) if provider_retry_at is not None else None
     row = conn.execute(
         """UPDATE ops.fetch_jobs SET state=CASE WHEN %s THEN 'pending'::ops.job_state ELSE 'failed'::ops.job_state END,
-      run_after=CASE WHEN %s THEN %s+make_interval(secs=>LEAST(%s::double precision,%s::double precision * power(2,LEAST(GREATEST(attempts-1,0),20)))) ELSE run_after END,
+      provider_retry_at=%s,
+      run_after=CASE WHEN %s THEN GREATEST(%s, %s+make_interval(secs=>LEAST(%s::double precision,
+                     %s::double precision * power(2,LEAST(GREATEST(attempts-1,0),20))))) ELSE run_after END,
       last_error_code=%s,lease_until=NULL,lease_token=NULL,updated_at=%s WHERE id=%s AND state='leased' AND lease_token=%s AND lease_until>%s RETURNING id""",
         (
             retry,
+            deadline,
             retry,
+            deadline,
             instant,
             max_seconds,
             base_seconds,
@@ -293,11 +293,12 @@ def next_score_check(kickoff, now):
     return None
 
 
-def enqueue_or_revive(conn, lane, family, **target):
+def enqueue_or_revive(conn, lane, family, *, reset_priority=False, **target):
     """enqueue(), except that a failed job on the same target is given a new try.
 
     A failed row still holds the active-target slot: without this, a lineups forecast
     that failed before kickoff would block the lineups fetched after the final whistle.
+    A budgeted catch-up job must reset the priority inherited from a previous live attempt.
     """
     job = enqueue(conn, lane, family, **target)
     if job is not None:
@@ -308,11 +309,13 @@ def enqueue_or_revive(conn, lane, family, **target):
         else datetime.now(timezone.utc)
     )
     clause, values = target_clause(target)
+    priority = target.get("priority", 0)
     row = conn.execute(
-        f"""UPDATE ops.fetch_jobs SET state='pending', lane=%s, attempts=0, run_after=%s,
-              priority=GREATEST(priority, %s), last_error_code=NULL, updated_at=%s
+        f"""UPDATE ops.fetch_jobs SET state='pending', lane=%s, attempts=0, run_after=GREATEST(%s, provider_retry_at),
+              priority=CASE WHEN %s THEN %s ELSE GREATEST(priority, %s) END,
+              last_error_code=NULL, updated_at=%s
             WHERE family=%s AND {clause} AND state='failed' RETURNING id""",
-        (lane, instant, target.get("priority", 0), instant, family, *values),
+        (lane, instant, reset_priority, priority, priority, instant, family, *values),
     ).fetchone()
     return row[0] if row else None
 
@@ -332,7 +335,8 @@ def enqueue_or_accelerate(conn, lane, family, **target):
     row = conn.execute(
         f"""UPDATE ops.fetch_jobs
             SET lane=%s,
-                run_after=LEAST(run_after, %s),
+                run_after=GREATEST(LEAST(run_after, %s), COALESCE(provider_retry_at,
+                    CASE WHEN last_error_code IN ('DAILY_QUOTA_EXCEEDED', 'SUBSCRIPTION_SUSPENDED') THEN run_after END)),
                 priority=GREATEST(priority, %s),
                 updated_at=%s
             WHERE family=%s AND {clause} AND state='pending'

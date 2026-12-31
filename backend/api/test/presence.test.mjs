@@ -44,3 +44,17 @@ test("presence errors and the manifest capability", { skip }, async () => {
   assert.equal((await get(base + "&matches=m_aaaaa1&media=1")).response.status, 400);
   assert.equal((await get("/api/dashboard/manifest")).body.capabilities.compactReads.presence, true);
 });
+
+test("two identifiers for one match count once and distinct missing requests survive", { skip }, async () => {
+  const aliases = ["m_aaaaa1", "m_v0000001"];
+  const one = (await get(base + "&matches=" + aliases[0])).body.data;
+  assert.deepEqual((await get(base + "&matches=" + aliases[1])).body.data, one);
+  assert.deepEqual((await get(base + "&matches=" + aliases.join())).body.data, one);
+  const ids = [...aliases, "m_aaaaa3", "m_zzzzzz", "m_yyyyyy"];
+  const { body, response } = await get(base + "&matches=" + ids.join());
+  assert.deepEqual(body.data, {
+    requested: 4, covered: 2, actions: 10, length: 16, width: 12, cells: [[0, 0, 3], [2, 3, 6], [15, 11, 1]],
+  });
+  const again = await get(base + "&matches=" + ids.reverse().join(), { "if-none-match": response.headers.get("etag") });
+  assert.equal(again.response.status, 304);
+});

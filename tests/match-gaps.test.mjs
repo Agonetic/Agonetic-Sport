@@ -11,7 +11,7 @@
 //  X2 xG at 0–0 with shots, or 0.00 on one side only          → a measure: kept.
 //  G1 a goal event of a player whose figures say « own goal » → counts for the other side.
 //  G2 a goal event of a player without a goal                 → what the final score settles, alone.
-//  G3 the goals go past the score after the 90th minute       → extra time, never a contradiction.
+//  G3 documented extra-time goals with either score           → show all goals in their period.
 //  G4 the goals contradict the score                          → no running score is given.
 //  G5 no event, no player figures, an unknown team            → an empty list, never an exception.
 import test from "node:test";
@@ -277,27 +277,30 @@ test("G2 the final score settles a goal event without a scorer, when it can", ()
   assert.equal(told(shamrock).at(-1)[3], "3–1");
 });
 
-test("G3 goals after the 90th minute are extra time's", () => {
-  const { rows, extraTime } = matchTimeline(
-    [
-      goal("H", "Guga", 40),
-      goal("H", "Goldar", 91),
-      goal("H", "Biel", 93),
-      goal("H", "Correia", 117),
-    ],
-    match(2, 0),
-    figures({ Guga: [1], Goldar: [1], Biel: [1], Correia: [1] }),
-  );
-  assert.equal(extraTime, true);
-  assert.deepEqual(
-    rows.map((r) => [r.score, r.extra]),
-    [
-      ["1–0", false],
-      ["2–0", false],
-      ["3–0", true],
-      ["4–0", true],
-    ],
-  );
+test("G3 the 91st is stoppage time and the next two goals belong to extra time", () => {
+  // Pafos–Hajduk. The older calendar gave 2–0, the current result includes extra time.
+  for (const score of [2, 4]) {
+    const { rows, extraTime } = matchTimeline(
+      [
+        goal("H", "Guga", 40),
+        goal("H", "Goldar", 91),
+        goal("H", "Biel", 93, { period: "ExtraTime" }),
+        goal("H", "Correia", 117, { period: "ExtraTime" }),
+      ],
+      match(score, 0),
+      figures({ Guga: [1], Goldar: [1], Biel: [1], Correia: [1] }),
+    );
+    assert.equal(extraTime, true);
+    assert.deepEqual(
+      rows.map((r) => [r.score, r.extra]),
+      [
+        ["1–0", false],
+        ["2–0", false],
+        ["3–0", true],
+        ["4–0", true],
+      ],
+    );
+  }
 });
 
 test("G4 goals that contradict the score give no running score", () => {

@@ -220,10 +220,15 @@ test("a player's passes of a season, by match, in order", { skip }, async () => 
       row(k.played, 6, k.player, 3, [70, 70, 71, 71], 1, "{}"),
       row(k.played, 7, k.other, 1, [30, 30, 40, 40], 1, "{}"),
       row(k.next, 8, k.player, 1, [30, 30, 40, 40], 1, "{}"),
+      // Missing club, invalid time and unknown outcome cannot become pass traces.
+      row(k.played, 10, k.player, 1, [20, 20, 30, 30], 1, "{}"),
+      row(k.played, 11, k.player, 1, [20, 20, 30, 30], 1, "{}"),
+      row(k.played, 12, k.player, 1, [20, 20, 30, 30], null, "{}"),
     ];
     for (const values of written)
-      await admin.query(`INSERT INTO core.match_actions(season_id,match_id,ordinal,player_id,type_code,x,y,end_x,end_y,outcome_code,qualifiers,minute,period_code)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1)`, values);
+      await admin.query(`INSERT INTO core.match_actions(season_id,match_id,ordinal,player_id,type_code,x,y,end_x,end_y,outcome_code,qualifiers,minute,period_code,second,team_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1,CASE WHEN $3=9011 THEN NULL ELSE 5 END,
+          CASE WHEN $3=9010 THEN NULL ELSE (SELECT home_team_id FROM core.matches WHERE id=$2) END)`, values);
     const answer = await get(path);
     assert.equal(answer.response.status, 200);
     const { id: match } = (await admin.query("SELECT api.public_id('match',$1) AS id", [k.played])).rows[0];
@@ -237,7 +242,7 @@ test("a player's passes of a season, by match, in order", { skip }, async () => 
     assert.equal((await get("/api/players/p_aaaab1/passes")).response.status, 400);
     assert.equal((await get("/api/players/p_aaaab1/passes?season=2025/2026&x=1")).response.status, 400);
   } finally {
-    await admin.query("DELETE FROM core.match_actions WHERE season_id=2025 AND ordinal BETWEEN 9001 AND 9009");
+    await admin.query("DELETE FROM core.match_actions WHERE season_id=2025 AND ordinal BETWEEN 9001 AND 9012");
     await admin.end();
   }
 });

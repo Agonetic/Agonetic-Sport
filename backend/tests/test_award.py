@@ -207,7 +207,6 @@ class FairPlayTest(unittest.TestCase):
 
     def test_60j_the_rate_is_pulled_to_the_position_s_mean(self):
         a = award()
-        self.assertAlmostEqual(a.pulled_rate(3, 900, 0.2), 90 * (3 + 0.2 * 900 / 90) / 1800)
         self.assertAlmostEqual(a.pulled_rate(3, 900, 0.2), 0.25)
         self.assertAlmostEqual(a.pulled_rate(0, 0, 0.2), 0.2)  # no covered minute: the mean
         self.assertAlmostEqual(a.pulled_rate(0, 9000, 0.2), 90 * 2 / 9900)
@@ -553,7 +552,6 @@ class ListedShootoutTest(unittest.TestCase):
         for key, e in a.REVIEWED_SHOOTOUTS.items():
             competition, day, team1, team2, kicks, path = expected[key]
             self.assertEqual((e["competition"], e["date"], e["team1"], e["team2"], e["score"], e["kicks"]), (competition, day, team1, team2, [1, 1], kicks))
-            self.assertNotEqual(e["kicks"][0], e["kicks"][1])
             self.assertFalse(a.same_team(e["team1"], e["team2"]))
             self.assertTrue(e["source"].startswith("https://raw.githubusercontent.com/openfootball/champions-league/") and e["source"].endswith(path))
             self.assertIn(f"{e['kicks'][0]}-{e['kicks'][1]} pen. 1-1 a.e.t.", e["line"])
@@ -720,6 +718,13 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(a.SETTINGS["level_version"], level.LEVEL_VERSION)
         self.assertEqual(json.loads(json.dumps(a.SETTINGS)), a.SETTINGS)  # as agg.award_runs.settings keeps it
         self.assertEqual(a.settings()["league_ranks"], {"1": 1.0, "2": 0.4, "3": 0.2, "4": 0.1})  # read from the tables each time
+
+    def test_the_site_can_still_compare_its_saved_race_with_this_version(self):
+        """The players' ranking offers « 14 Dec / today » only while the race saved in the site and the published one carry the
+        same version: v3.1 took that choice away without an error (30 December 2026). A new version either leaves the saved
+        rows true, and the file takes its number, or needs another saved race."""
+        saved = json.loads((ROOT.parent / "dashboard/frontend/src/services/award-2026-12-14.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["method"]["version"], award().AWARD_VERSION)
 
 
 if __name__ == "__main__":

@@ -37,6 +37,7 @@ function site(first) {
       ...first,
     },
     asked = [],
+    queries = [],
     context = { season: SEASON, manifest: null, data: null };
   const club = () => ({
     matches: now.matches.filter((m) => [m.home.id, m.away.id].includes(A)),
@@ -84,6 +85,7 @@ function site(first) {
       supportsCompactRead: () => true,
       readCompactPages: async (kind, params) => {
         const { matches, version, fails, wait } = now;
+        queries.push({ kind, ...params });
         asked.push(params.include ? `${kind}+${params.include}` : kind);
         await (wait || setImmediate());
         if (fails) throw new Error("no line");
@@ -100,7 +102,7 @@ function site(first) {
       },
     },
   })("services/club-scout.js");
-  return { now, asked, context, publish, scout };
+  return { now, asked, queries, context, publish, scout };
 }
 
 /** The club's profile as its hook gives it: every state it was drawn with. */
@@ -285,4 +287,53 @@ test("the published sanction carried by a computed table survives an unrelated o
   publish("4");
   await draw();
   assert.equal(seen.at(-1), 3);
+});
+
+test("K8: a late answer from a link cannot become the next publication's previous score", async (t) => {
+  const { now, seen, draw, publish, scout, context, act } = await open(t);
+  const old = Promise.withResolvers(), current = Promise.withResolvers();
+  const release = publicationChange.holdExplicitPublication("41");
+  t.after(release);
+  Object.assign(now, { matches: AFTER, version: "v41", wait: old.promise });
+  publish("41");
+  await draw();
+  const pending = scout.leagueCohort(LEAGUE, scout.publicationOf(context)).promise;
+  release();
+  seen.length = 0;
+  Object.assign(now, { matches: BEFORE, version: "v42", wait: current.promise });
+  publish("42");
+  await draw();
+  await act(async () => { old.resolve(); await pending; });
+  await draw();
+  await act(() => current.resolve());
+  await draw();
+  assert.ok(!seen.includes(6), String(seen));
+  assert.equal(seen.at(-1), 3);
+});
+
+test("K8: a pinned club does not reuse an ordinary dossier or omit its generation on dependent reads", async (t) => {
+  const { now, seen, queries, draw, publish } = await open(t, {}, { detail: true });
+  assert.equal(seen.at(-1), 3);
+  queries.length = 0;
+  t.after(publicationChange.holdExplicitPublication("1"));
+  Object.assign(now, { matches: AFTER, version: "v1-pinned" });
+  publish("1");
+  await draw();
+  assert.equal(seen.at(-1), 6);
+  assert.deepEqual(queries.map(q => q.kind).sort(), ["club", "clubs", "league"]);
+  for (const q of queries) {
+    assert.equal(q.generation, "1");
+    assert.equal(q.versioned, 0, "queued reads keep the pin even after leaving the link");
+  }
+});
+
+test("K8: first render of a pinned club before its provider effect never borrows points", async (t) => {
+  const { now, seen, draw, publish, context } = await open(t);
+  assert.equal(seen.at(-1), 3);
+  seen.length = 0;
+  Object.assign(now, { matches: AFTER, version: "v41" });
+  publish("41");
+  context.manifest.explicitPublication = true;
+  await draw();
+  assert.deepEqual([...new Set(seen)], ["loading", 6]);
 });

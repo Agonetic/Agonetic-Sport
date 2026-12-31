@@ -7,7 +7,11 @@
  */
 import { SITE_URL } from "../brand-config.js";
 import { FANTASY_BY_ID } from "./fantasy-leagues.js";
-import { cleanEntry, cleanResearch } from "./research-storage.js";
+import {
+  cleanEntry,
+  cleanResearch,
+  FAVORITE_LIMITS,
+} from "./research-storage.js";
 
 export const FANTASY_SQUADS_KEY = "vega.fantasy.squads.v1";
 export const FANTASY_SQUADS_EVENT = "vega:fantasy-squads";
@@ -21,7 +25,12 @@ const POSITIONS = new Set(["G", "D", "M", "F"]);
 const MAX_SQUAD_PLAYERS = 30;
 
 const shortText = (value, max = 80) =>
-  typeof value === "string" ? value.trim().slice(0, max) : "";
+  typeof value === "string"
+    ? value
+        .trim()
+        .slice(0, max)
+        .replace(/[\uD800-\uDBFF]$/, "")
+    : "";
 
 export const fantasyListId = (providerId) => `fantasy-${providerId}`;
 
@@ -35,7 +44,7 @@ export function fantasyListName(provider, squad) {
   const short = provider?.shortName || "Fantasy";
   const team = shortText(squad?.teamName, 40);
   const full = team ? `${short} · ${team}` : short;
-  return full.slice(0, 60);
+  return shortText(full, 60);
 }
 
 /** Normalises one player row inside a synced/imported fantasy squad. */
@@ -160,7 +169,7 @@ export function cleanFantasySquad(providerId, raw) {
     teamName: shortText(raw.teamName, 80) || teamId,
     managerName: shortText(raw.managerName, 80),
     gameweek: intOrNull(raw.gameweek),
-    totalPoints: intOrNull(raw.totalPoints),
+    totalPoints: numOrNull(raw.totalPoints),
     overallRank: intOrNull(raw.overallRank),
     previousRank: intOrNull(raw.previousRank),
     totalManagers: intOrNull(raw.totalManagers),
@@ -230,6 +239,28 @@ export function syncSquadToResearchLists(
   const listId = fantasyListId(providerId);
   const entries = squad ? buildWatchlistEntries(squad, season) : [];
 
+  // A fantasy list can be active when a club or match is bookmarked.
+  // Move those saves to the ordinary list shown on the clubs and matches pages.
+  const manual = base.lists
+    .find((l) => l.id === listId)
+    ?.entries.filter((e) => e.kind !== "players");
+  if (manual?.length) {
+    const ordinary = base.lists.find((l) => !fantasyProviderFromListId(l.id));
+    if (!ordinary)
+      base.lists.unshift({ id: "main", name: "Ma sélection", entries: manual });
+    else {
+      const additions = manual.filter(
+        (item) =>
+          !ordinary.entries.some(
+            (e) => e.id === item.id && e.kind === item.kind,
+          ),
+      );
+      if (ordinary.entries.length + additions.length > FAVORITE_LIMITS.entries)
+        return base;
+      ordinary.entries.push(...additions);
+    }
+  }
+
   let nextLists;
   if (!squad || entries.length === 0) {
     nextLists = base.lists.filter((list) => list.id !== listId);
@@ -254,7 +285,7 @@ export function syncSquadToResearchLists(
 
 /**
  * Returns true if upserting `squad` would change the existing `fantasy-<providerId>`
- * watchlist's name or matched player IDs (avoids redundant AWS Account API writes when
+ * watchlist's name, players or season (avoids redundant AWS Account API writes when
  * an auto-refresh only updates points/ranks with an unchanged roster).
  */
 export function fantasyWatchlistChanged(
@@ -266,11 +297,11 @@ export function fantasyWatchlistChanged(
   const provider = FANTASY_BY_ID[providerId];
   if (!provider || !squad) return false;
   const entries = buildWatchlistEntries(squad, season);
-  if (!entries.length) return false;
   const listId = fantasyListId(providerId);
   const existing = (
     Array.isArray(researchData?.lists) ? researchData.lists : []
   ).find((list) => list?.id === listId);
+  if (!entries.length) return Boolean(existing);
   if (!existing) return true;
   if (existing.name !== fantasyListName(provider, squad)) return true;
   const prevEntries = (
@@ -280,7 +311,8 @@ export function fantasyWatchlistChanged(
   for (let i = 0; i < entries.length; i += 1) {
     if (
       prevEntries[i].id !== entries[i].id ||
-      prevEntries[i].name !== entries[i].name
+      prevEntries[i].name !== entries[i].name ||
+      prevEntries[i].season !== entries[i].season
     ) {
       return true;
     }
@@ -347,30 +379,28 @@ export function buildFantasyIndex(squads = {}, researchLists = []) {
   const playerBadges = new Map();
   const teamBadges = new Map();
   const playerIds = new Set();
-  const leagueIdsSet = new Set();
+  const providers = new Set();
   const seenProviderPlayer = new Set();
-  let allSingleLeagueLive = true;
+  let allTeamsKnown = true;
 
   const pushPlayerBadge = (playerId, badge) => {
     const key = `${badge.providerId}:${playerId}`;
     if (seenProviderPlayer.has(key)) return;
     seenProviderPlayer.add(key);
+    providers.add(FANTASY_BY_ID[badge.providerId]);
     playerIds.add(playerId);
     const list = playerBadges.get(playerId) || [];
     list.push(badge);
     playerBadges.set(playerId, list);
+    return true;
   };
-
-  let activeSquadCount = 0;
 
   for (const [providerId, squad] of Object.entries(squads || {})) {
     const provider = FANTASY_BY_ID[providerId];
     if (!provider || !squad?.players?.length) continue;
-    let matchedInSquad = 0;
     const perTeam = new Map();
     for (const p of squad.players) {
       if (!p.vegaPlayerId) continue;
-      matchedInSquad += 1;
       pushPlayerBadge(p.vegaPlayerId, {
         providerId,
         shortName: provider.shortName,
@@ -380,18 +410,12 @@ export function buildFantasyIndex(squads = {}, researchLists = []) {
         isViceCaptain: Boolean(p.isViceCaptain),
         isBench: Boolean(p.isBench),
       });
-      if (p.vegaTeamId) {
+      if (!p.vegaTeamId) allTeamsKnown = false;
+      else {
         const names = perTeam.get(p.vegaTeamId) || [];
         names.push(p.webName || p.vegaPlayerName || p.name);
         perTeam.set(p.vegaTeamId, names);
       }
-    }
-    if (matchedInSquad > 0) {
-      activeSquadCount += 1;
-      if (provider.leagueId && provider.id !== "fantrax")
-        leagueIdsSet.add(provider.leagueId);
-      if (provider.syncMode !== "live_api" || provider.id === "fantrax")
-        allSingleLeagueLive = false;
     }
     for (const [teamId, names] of perTeam.entries()) {
       const list = teamBadges.get(teamId) || [];
@@ -411,12 +435,10 @@ export function buildFantasyIndex(squads = {}, researchLists = []) {
     const providerId = fantasyProviderFromListId(list?.id);
     if (!providerId) continue;
     const provider = FANTASY_BY_ID[providerId];
-    let addedFromList = false;
     for (const entry of Array.isArray(list.entries) ? list.entries : []) {
       if (entry?.kind !== "players" || !PLAYER_ID_RE.test(entry.id || ""))
         continue;
-      const before = seenProviderPlayer.size;
-      pushPlayerBadge(entry.id, {
+      const added = pushPlayerBadge(entry.id, {
         providerId,
         shortName: provider.shortName,
         badgeLabel: provider.badgeLabel,
@@ -425,18 +447,16 @@ export function buildFantasyIndex(squads = {}, researchLists = []) {
         isViceCaptain: false,
         isBench: false,
       });
-      if (seenProviderPlayer.size > before) addedFromList = true;
-    }
-    if (addedFromList && !squads?.[providerId]?.players?.length) {
-      activeSquadCount += 1;
-      if (provider.leagueId && provider.id !== "fantrax")
-        leagueIdsSet.add(provider.leagueId);
-      allSingleLeagueLive = false;
+      if (added) allTeamsKnown = false;
     }
   }
 
-  const teamIds = [...teamBadges.keys()].sort();
-  const leagueIds = [...leagueIdsSet].sort();
+  // Partial filters hide the rest of the squad. Lists have no teams and Fantrax spans leagues.
+  const teamIds = allTeamsKnown ? [...teamBadges.keys()].sort() : [];
+  const active = [...providers];
+  const leagueIds = active.every((p) => p.leagueId && p.id !== "fantrax")
+    ? [...new Set(active.map((p) => p.leagueId))].sort()
+    : [];
   return {
     playerBadges,
     teamBadges,
@@ -444,11 +464,10 @@ export function buildFantasyIndex(squads = {}, researchLists = []) {
     teamIds,
     leagueIds,
     hasSingleLeagueLive:
-      activeSquadCount > 0 &&
-      allSingleLeagueLive &&
       teamIds.length > 0 &&
-      leagueIds.length > 0,
-    activeSquadCount,
+      leagueIds.length > 0 &&
+      active.every((p) => p.syncMode === "live_api"),
+    activeSquadCount: providers.size,
   };
 }
 

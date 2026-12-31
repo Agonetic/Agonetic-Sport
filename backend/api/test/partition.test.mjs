@@ -46,7 +46,7 @@ test("versions, validation and unknown partitions", { skip }, async () => {
   assert.equal(manifest.storage, "aws-relational");
   assert.deepEqual(
     Object.fromEntries(Object.entries(manifest.capabilities).filter(([, value]) => typeof value === "boolean")),
-    { boundedSearch: true, fixturePaginationOrder: true, seasonFixtures: true, matchFamilyRoutes: true, versionedPartitions: true, playerGradeRanking: true, actorSummary: true, wholeSelection: true, roleGroups: true, playerProfiles: true, marketValues: true, playedLeague: true, playedClub: true, clubPreview: true, navSeasonFixtures: true, matchPage: true, europePoolSummary: true, playerCohortFilters: true, playerScoreMin: true, liveForecastRates: true, depth: true, boundedArchive: true },
+    { boundedSearch: true, fixturePaginationOrder: true, seasonFixtures: true, matchFamilyRoutes: true, versionedPartitions: true, playerGradeRanking: true, actorSummary: true, wholeSelection: true, roleGroups: true, playerProfiles: true, marketValues: true, playedLeague: true, playedClub: true, clubPreview: true, navSeasonFixtures: true, matchPage: true, playerPage: true, europePoolSummary: true, playerCohortFilters: true, playerScoreMin: true, liveForecastRates: true, depth: true, boundedArchive: true },
   );
   const chunk = manifest.seasons.find((s) => s.id === "2025/2026").chunks.find((c) => c.leagueId === "l_3FJFUl");
   assert.match(chunk.sourceDigest, /^[a-f0-9]{16}$/);
@@ -57,6 +57,54 @@ test("versions, validation and unknown partitions", { skip }, async () => {
   assert.equal((await get("/api/seasons/partition?season=2025%2F2026&league=l_zzzzzz")).response.status, 404);
   const first = await get(BASE);
   assert.equal((await get(BASE, { "if-none-match": first.response.headers.get("etag") })).response.status, 304);
+});
+
+test("the fixture page, metadata and cursor share a snapshot when publication changes after the lookup", { skip }, async () => {
+  const first = await get(BASE + "&limit=5");
+  const { nextCursor, generation } = first.body.pagination;
+  const old = (await get("/api/dashboard/manifest")).body.seasons.find((s) => s.id === "2025/2026")
+    .chunks.find((c) => c.leagueId === "l_3FJFUl").sourceDigest;
+  const owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await owner.connect();
+  const publish = (finish) => owner.query(`
+    UPDATE core.matches SET ${finish ? "status='finished',home_score=1,away_score=0" : "status='not_started',home_score=NULL,away_score=NULL"}
+      WHERE season_id=2025 AND id=6;
+    SELECT ops.refresh_editions();
+    UPDATE ops.publication SET generation=generation${finish ? "+1" : "-1"};
+  `);
+  const race = async (path) => {
+    let queries = 0, published = false;
+    const handle = createHandler({
+      read: async (...args) => {
+        const rows = await context.reader.read(...args);
+        if (++queries === 1) {
+          await publish(true);
+          published = true;
+        }
+        return rows;
+      },
+      clock: () => context.now, versions: { strict: true },
+    });
+    try {
+      const response = await handle(new Request("https://api.test" + path));
+      assert.equal(queries, 2);
+      if (path === BASE) assert.equal(response.headers.get("etag"), (await get(BASE)).response.headers.get("etag"));
+      return { status: response.status, ...await response.json() };
+    } finally {
+      if (published) await publish(false);
+    }
+  };
+  try {
+    const pinned = await race(BASE + "&v=" + old);
+    const page = await race(BASE + "&limit=5&cursor=" + nextCursor);
+    const fresh = await race(BASE);
+    assert.deepEqual([pinned.status, page.status, fresh.status], [409, 409, 200]);
+    assert.equal(fresh.data.fixtures.at(-1).status, "finished");
+    assert.equal(fresh.data.meta.expectedFinishedMatches, 6);
+    assert.equal(fresh.pagination.generation, String(BigInt(generation) + 1n));
+  } finally {
+    await owner.end();
+  }
 });
 
 test("the seasons and leagues of players and clubs", { skip }, async () => {

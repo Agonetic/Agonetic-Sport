@@ -36,13 +36,13 @@ const profileOf = (p, group = p.group) => ({
 });
 
 /** The public API on `people`; `roles`: the role it gives some, whatever their own matches say. */
-function api({ roles = {}, switchPeer = false } = {}) {
+function api({ roles = {}, switchPeer = false, routed } = {}) {
   const asked = [];
   globalThis.fetch = async (url) => {
     const { pathname, searchParams: q } = new URL(String(url), "http://site.test");
     const answer = (body) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
     if (pathname === "/api/scouting/routes")
-      return answer({ routes: Object.fromEntries(q.get("player").split(",").map((p) => [p, { [SEASON]: people.find((x) => x.id === p).leagues }])) });
+      return answer({ routes: Object.fromEntries(q.get("player").split(",").map((p) => [p, { [SEASON]: routed || people.find((x) => x.id === p).leagues }])) });
     if (pathname === "/api/read/player") {
       const p = people.find((x) => x.id === q.get("player")), matchId = "m_000001";
       return answer({
@@ -137,4 +137,15 @@ test("even with the same scope and role, a changed population cannot supply comm
   assert.notDeepEqual(counted[0], counted[1]);
   const {peers} = impactPeers(samples.map((s) => s.profile), samples.map((s) => buildCohorts(s.profiles, 270)), "threat", true);
   assert.deepEqual(peers, []);
+});
+
+test("a European comparison counts each player's domestic cups unless their scope excludes them", async () => {
+  const cup = { id: "l_Testcp", name: "Coupe de France", country: "FRA" };
+  const manifest = { ...manifestWith(), competitions: [cup] };
+  const players = people.slice(0, 2).map((player, index) => ({
+    id: player.id, season: SEASON, scope: { ...scope, focus: "europe", ...(index ? { league: L1 } : {}) },
+  }));
+  const asked = api({ routed: [L1, cup.id] });
+  await comparisonSamples({ manifest, season: SEASON, compactMode: true }, players, { signal: new AbortController().signal });
+  assert.deepEqual(asked.map(q => q.leagues).sort(), [L1, [L1, cup.id].sort().join(",")]);
 });

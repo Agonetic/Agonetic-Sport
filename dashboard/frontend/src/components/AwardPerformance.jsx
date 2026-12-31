@@ -19,9 +19,10 @@ import { Panel, fmt } from "./RatingBoard.jsx";
 
 function useSeason(f, player, before) {
   const season = f.season,
-    generation = compactGeneration(f.manifest);
+    generation = compactGeneration(f.manifest),
+    pin = f.manifest?.explicitPublication ? generation : "";
   const read = useResource(
-    `award-stats:${season}:${player}:${generation}:${before || ""}`,
+    `award-stats:${season}:${player}:${generation}:${before || ""}${pin ? ":pinned" : ""}`,
     async ({ signal }) => {
       const { pages } = await readCompactPages(
         "player",
@@ -55,7 +56,7 @@ function useSeason(f, player, before) {
     Boolean(player && season),
   );
   // A new publication asks for the same figures again: the last ones stay on screen until its answer.
-  const shown = [season, player, before].join(),
+  const shown = [season, player, before, pin].join(),
     last = useRef(null);
   useEffect(() => {
     if (read.value) last.current = { shown, value: read.value };

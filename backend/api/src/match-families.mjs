@@ -329,7 +329,18 @@ export function matchBody(f) {
 
 export function lineupsBody(f, teams, players) {
   const body = { match_id: f.id, home_team: team(f.home_team_id, f.home_name, f.home_image_url), away_team: team(f.away_team_id, f.away_name, f.away_image_url) };
-  for (const l of teams) {
+  // Two reports can list the same clubs in opposite orders. A club merge can also reach
+  // the roster and the match on different days. Never infer a club from the order alone.
+  if (f.home_team_id === f.away_team_id) return body;
+  for (const home of [true, false]) {
+    const internal = home ? f.home_internal_id : f.away_internal_id;
+    const retained = home ? f.home_team_id : f.away_team_id;
+    const candidates = teams.filter((l) => l.internal_team_id != null && l.retained_team_id === retained && retained != null);
+    const populated = candidates.filter((r) => players.some((p) => p.internal_team_id === r.internal_team_id));
+    const starters = populated.filter((r) => players.some((p) => p.internal_team_id === r.internal_team_id && p.is_starter));
+    const eligible = starters.length ? starters : populated.length ? populated : candidates;
+    const l = eligible.find((r) => r.internal_team_id === internal) ?? (eligible.length === 1 ? eligible[0] : null);
+    if (!l) continue;
     const mine = players.filter((p) => p.internal_team_id === l.internal_team_id).sort((a, b) => (a.lineup_order ?? 1e4) - (b.lineup_order ?? 1e4) || ascii(a.name, b.name));
     const entry = (p) => ({
       name: p.name, pitch_x: p.pitch_x ?? 0, pitch_y: p.pitch_y ?? 0, player_id: p.player_id, is_captain: p.is_captain ?? false,
@@ -341,7 +352,7 @@ export function lineupsBody(f, teams, players) {
     put(side, "formation", l.formation);
     put(side, "lineup_type", l.lineup_type);
     if (l.coach) side.coach = { name: l.coach };
-    body[l.side] = side;
+    body[home ? "home" : "away"] = side;
   }
   return body;
 }
@@ -386,6 +397,7 @@ export function eventsBody(f, rows) {
     events: rows.map((e) => {
       const out = { minute: e.minute, period: PERIOD[e.period] ?? null, team_id: scorerTeam(e), event_type: EVENT_TYPE[e.event_type] ?? null };
       if (e.player_id) out.player = person(e.player_id, e.player_name, e.player_image_url);
+      else if (e.player_name) out.player = { name: e.player_name };
       if (e.related_id) out.sub_in_player = person(e.related_id, e.related_name, e.related_image_url);
       for (const k of ["is_penalty", "is_own_goal", "minute_added", "score_home", "score_away"]) put(out, k, e[k]);
       return out;
@@ -402,6 +414,7 @@ export function shotsBody(mid, rows) {
     const shot = { team_id: s.team_id };
     put(shot, "id", s.id);
     if (s.player_id) shot.player = person(s.player_id, s.player_name, s.player_image_url);
+    else if (s.player_name) shot.player = { name: s.player_name };
     if (s.keeper_id) shot.keeper = person(s.keeper_id, s.keeper_name, s.keeper_image_url);
     for (const [k, c] of [["x", "x"], ["y", "y"], ["minute", "minute"], ["minute_added", "minute_added"], ["expected_goals", "xg"],
       ["expected_goals_on_target", "xgot"], ["expected_goals_vega", "vega_xg"], ["goal_crossed_y", "goal_crossed_y"], ["goal_crossed_z", "goal_crossed_z"], ["blocked_x", "blocked_x"],
@@ -497,7 +510,7 @@ export function territoryBody(f, rows, hasActions) {
   return {
     match_id,
     topics: {
-      passes: f.network === "ok",
+      passes: Boolean(rows[0]?.has_network || rows[0]?.has_passes),
       threat: hasActions,
       impact: teams.length > 1 || f.advanced_players === "ok",
       pressing: hasActions || has(TOPIC_FIGURES.pressing),

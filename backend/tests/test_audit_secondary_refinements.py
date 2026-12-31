@@ -112,17 +112,6 @@ class RoundsRefinementsTest(unittest.TestCase):
 
     def test_ref5_double_gameweek_requires_single_match_minutes_gate(self):
         # Two 30-min sub cameos (sum = 60, max_single = 30) MUST NOT pass TEAM_MINUTES=60!
-        base = [
-            (1, "goalkeeper", 90, 1.0),
-            (2, "centre_back", 90, 1.0), (3, "centre_back", 90, 1.0),
-            (4, "full_back", 90, 1.0), (5, "full_back", 90, 1.0),
-            (6, "defensive_midfielder", 90, 1.0),
-            (7, "central_midfielder", 90, 1.0), (8, "central_midfielder", 90, 1.0),
-            (9, "winger", 90, 1.0), (10, "winger", 90, 1.0),
-            (11, "centre_forward", 90, 0.5),
-        ]
-        # Candidate 99 has total=60 across two 30-min appearances, z=3.5 -> max_minutes=30!
-        # Candidate format supports optional max_minutes (or publish filters before calling team_of_round).
         grades_rows = [
             (101, 1, 10, "goalkeeper", 90, 1.0),
             (101, 2, 10, "centre_back", 90, 1.0), (101, 3, 10, "centre_back", 90, 1.0),
@@ -244,12 +233,13 @@ class SecondaryRefinementsDbTest(unittest.TestCase):
         partners = self.db.execute(
             "SELECT partner_key, given, received, matches FROM api.player_pass_partners WHERE season_id=2025 AND player_key=101"
         ).fetchall()
-        self.assertEqual(partners, [(102, 2, 1, 1)])
+        # The next touch after 5:03 occurs at 20:00. It is not a return pass.
+        self.assertEqual(partners, [(102, 2, 0, 1)])
 
         edges = self.db.execute(
             "SELECT from_player_id, to_player_id, passes FROM api.team_pass_edges WHERE season_id=2025 AND team_key=10 ORDER BY from_player_id, to_player_id"
         ).fetchall()
-        self.assertEqual(edges, [(101, 102, 2), (102, 101, 1)])
+        self.assertEqual(edges, [(101, 102, 2)])
 
         halves = self.db.execute(
             "SELECT period, matches, passes_sum, touches_sum FROM api.player_half_coverage WHERE season_id=2025 AND player_key=101 ORDER BY period"

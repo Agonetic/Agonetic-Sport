@@ -15,8 +15,7 @@ import {
   withWeeklyMatchdays,
 } from "./competition-matchdays.js";
 
-const finiteXg = (value) =>
-  typeof value === "number" && Number.isFinite(value) ? value : null;
+const finiteXg = (value) => (Number.isFinite(value) ? value : null);
 
 const side = (team, score, xg) => ({
   id: team?.id,
@@ -25,6 +24,22 @@ const side = (team, score, xg) => ({
   score: score ?? team?.score ?? null,
   xg,
 });
+
+// An absent field leaves a cached result alone. An explicit, incomplete pair withdraws it.
+export function navPenalties(row) {
+  const hasRaw =
+    Object.hasOwn(row, "score_penalty_home") ||
+    Object.hasOwn(row, "score_penalty_away");
+  if (!hasRaw && row.penalties === undefined) return undefined;
+  const pair = hasRaw
+    ? [row.score_penalty_home, row.score_penalty_away]
+    : row.penalties;
+  return Array.isArray(pair) &&
+    pair.length === 2 &&
+    pair.every((n) => Number.isInteger(n) && n >= 0)
+    ? pair
+    : null;
+}
 
 /** A fixture row of the API (or an already normalised match) in one shape. */
 export function navMatch(row) {
@@ -40,6 +55,7 @@ export function navMatch(row) {
     date: row.date,
     timeUtc: row.time_utc || row.timeUtc || null,
     status: row.status || (row.finished === false ? "not_started" : "finished"),
+    penalties: navPenalties(row),
     round:
       row.round_name != null && String(row.round_name).trim()
         ? {
@@ -84,9 +100,13 @@ export async function loadMatchNav(
           { signal, manifest: f.manifest, nav: true },
         )
   ).filter((row) => row?.id);
+  return withRounds(rows, league, season, signal, cached?.rounds);
+}
+
+async function withRounds(rows, league, season, signal, cached) {
   const matches = rows.map(navMatch);
   const rounds = {
-    ...(cached?.rounds || {}),
+    ...cached,
     ...Object.fromEntries(
       matches.filter((m) => m.round).map((m) => [m.id, m.round]),
     ),
@@ -133,25 +153,7 @@ export async function recoverMatchNavUnpinned(
       }
     }
   }
-  const rows = [...byId.values()];
-  const matches = rows.map(navMatch);
-  const rounds = Object.fromEntries(
-    matches.filter((m) => m.round).map((m) => [m.id, m.round]),
-  );
-  if (
-    rows.some((row) => !rounds[row.id] && !Object.hasOwn(row, "round_name"))
-  ) {
-    const published = await json(
-      `/api/matchdays?competition=${encodeURIComponent(league)}&season=${encodeURIComponent(season)}`,
-      { signal },
-    ).catch((error) => {
-      if (error.name === "AbortError") throw error;
-      return { matches: {} };
-    });
-    for (const [id, round] of Object.entries(published.matches || {}))
-      rounds[id] ||= round;
-  }
-  return { matches, rounds };
+  return withRounds([...byId.values()], league, season, signal);
 }
 
 const sideKey = (side) => side?.id || side?.name || null;

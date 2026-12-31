@@ -23,6 +23,7 @@ from contextlib import redirect_stdout, redirect_stderr
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import tempfile
 import unittest
@@ -54,16 +55,88 @@ class NativeLineupRecovery(unittest.TestCase):
             (self.year,self.mid,team,self.player))
         sql("SET vega.native_identity_batch='27897dd9-bfcd-4fe9-9aa4-a956e19041c8'")
 
-    def load(self, shirts):
+    def lineups(self, rows, bios=None):
         from vega.panna import ingest
-        n = len(shirts) + 1
+        games, teams, players, shirts = zip(*rows)
         path = _write_parquet(self.root, "lineups.parquet", {
-            "match_id": ["game"]*n, "team_id": ["north"]*n, "team_position": ["home"]*n,
-            "player_id": ["first"]+["new"]*len(shirts), "player_name": ["Alex First"]+["Alice New"]*len(shirts),
-            "shirt_number": [7]+shirts, "is_starter": [True]*n,
+            "match_id": games, "team_id": teams, "team_position": ["home" if team == "north" else "away" for team in teams],
+            "player_id": players, "player_name": ["Alex First" if key == "first" else "Alice New" for key in players],
+            "shirt_number": shirts, "is_starter": [True]*len(rows),
         })
         with patch.object(ingest, "BATCH_SIZE", 1):
-            return ingest.load_lineups(self.db, path, {}, set())
+            return ingest.load_lineups(self.db, path, bios or {}, set())
+
+    def load(self, shirts):
+        return self.lineups([("game","north","first",7)] + [("game","north","new",shirt) for shirt in shirts])
+
+    def test_prelinked_player_disputes_keep_the_independent_lineup(self):
+        sql = self.db.execute
+        sql("RESET vega.native_identity_batch")
+        first = sql("SELECT entity_id FROM core.provider_ids WHERE provider_key='first'").fetchone()[0]
+        sql("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('player','opta','new',%s)",
+            (self.player,))
+        lineup = "SELECT xmin::text,* FROM core.lineup_players ORDER BY player_id"
+        original = sql(lineup).fetchall()
+        for bridge in (False, True):
+            with self.subTest(bridge=bridge), self.db.transaction(force_rollback=True):
+                if bridge:
+                    sql("""INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+                                release_sha256,direction,anchor_tier,anchor_provider,anchor_key,status)
+                           VALUES ('player','opta','first',%s,'R_FIRST','2026-11-23.1',%s,'forward','tier0a',
+                                   'transfermarkt','222','active')""", (first, "0"*64))
+                sql("SET LOCAL vega.native_identity_batch='27897dd9-bfcd-4fe9-9aa4-a956e19041c8'")
+                self.assertEqual(self.lineups([("game","north","new",8), ("game","north","first",99)]), (2,0))
+                self.assertEqual(sql(lineup).fetchall(), original)
+                self.assertEqual(sql("SELECT provider_key,reason FROM ops.native_identity_candidates").fetchall(),
+                                 [("first","contradictory_lineup")])
+                self.assertEqual(sql("SELECT entity_id FROM core.provider_ids WHERE provider_key='first'").fetchone(), (first,))
+                self.assertIsNone(sql("SELECT 1 FROM ops.family_provenance WHERE family='lineups' AND provider='opta'").fetchone())
+
+    def test_first_appearance_cannot_override_a_bio_link_or_an_opposing_pitch_player(self):
+        from datetime import date
+        from vega.panna.reconcile import reconcile_players_from_bios_chunked
+
+        sql = self.db.execute
+        sql("RESET vega.native_identity_batch")
+        sql("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) SELECT 'team','opta','south',away_team_id FROM core.matches")
+        sql("UPDATE core.players SET birth_date='1999-02-01' WHERE id=%s", (self.player,))
+        bio = dict(player_id="new", player_name="Alice New", full_name="Alice New", dob=date(1999,2,1))
+        for prelinked, team, shirt in ((True, "north", 99), (True, "south", 8), (False, "south", 8)):
+            with self.subTest(prelinked=prelinked, team=team), self.db.transaction(force_rollback=True):
+                if prelinked:
+                    reconcile_players_from_bios_chunked(self.db, [bio], set())
+                    self.assertEqual(sql("SELECT entity_id FROM core.provider_ids WHERE provider_key='new'").fetchone(), (self.player,))
+                self.lineups([("game",team,"new",shirt)], {"new":bio})
+                self.assertIsNone(sql("SELECT 1 FROM core.provider_ids WHERE provider_key='new' AND entity_id=%s",
+                                      (self.player,)).fetchone())
+                self.assertIsNone(sql("SELECT 1 FROM core.opta_lineup_details WHERE player_id=%s", (self.player,)).fetchone())
+
+    def test_a_late_shirt_or_opposing_side_disputes_the_whole_claim(self):
+        sql = self.db.execute
+        sql("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+               SELECT 'team',src::core.provider,k,away_team_id FROM core.matches
+               CROSS JOIN (VALUES ('opta','south'),('pitchapi','t_BBBBBB')) t(src,k)""")
+        games = ["game"]
+        for i in range(1,26):
+            mid = sql("""INSERT INTO core.matches(competition_season_id,season_id,match_date,home_team_id,away_team_id,
+                             status,source,home_score,away_score)
+                         SELECT competition_season_id,season_id,match_date-%s,home_team_id,away_team_id,status,source,2,1
+                         FROM core.matches WHERE id=%s RETURNING id""", (3*i,self.mid)).fetchone()[0]
+            games.append(f"game{i}")
+            sql("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                   VALUES ('match','opta',%s,%s), ('match','pitchapi',%s,%s)""", (games[-1],mid,f"m_TTTT{i:02}",mid))
+            sql("INSERT INTO ops.family_state(match_id,family,status) VALUES (%s,'lineups','ok')", (mid,))
+            sql("""INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,shirt_number)
+                   SELECT season_id,%s,team_id,player_id,shirt_number FROM core.lineup_players WHERE match_id=%s AND player_id=%s""",
+                (mid,self.mid,self.player))
+        for n, team, shirt in ((26,"north",9), (6,"south",8)):
+            with self.subTest(n=n), self.db.transaction(force_rollback=True):
+                rows = [(game,"north","new",8) for game in games[:n-1]]
+                self.lineups(rows + [(games[n-1],team,"new",shirt)])
+                self.assertIsNone(sql("SELECT 1 FROM core.provider_ids WHERE provider_key='new'").fetchone())
+                self.assertIsNone(sql("SELECT 1 FROM ops.native_identity_evidence").fetchone())
+        self.assertEqual(self.lineups([(game,"north","new",8) for game in games]), (26,26))
+        self.assertEqual(sql("SELECT observations FROM ops.native_identity_evidence").fetchall(), [(26,)])
 
     def test_conflicting_duplicates_abstain_in_both_orders(self):
         for shirts in ([8,9], [9,8], [8]*25+[9]):
@@ -71,6 +144,11 @@ class NativeLineupRecovery(unittest.TestCase):
                 self.load(shirts)
                 self.assertIsNone(self.db.execute("SELECT entity_id FROM core.provider_ids WHERE provider_key='new'").fetchone())
                 self.assertEqual(self.db.execute("SELECT count(*) FROM ops.native_identity_additions").fetchone()[0],0)
+        self.db.execute("RESET vega.native_identity_batch")
+        for shirts in ([8,9], [9,8]):
+            with self.subTest(legacy=shirts), self.db.transaction(force_rollback=True):
+                self.load(shirts)
+                self.assertIsNone(self.db.execute("SELECT entity_id FROM core.provider_ids WHERE provider_key='new'").fetchone())
 
     def test_partial_file_preserves_independent_lineup_for_late_claim(self):
         sql = self.db.execute
@@ -100,10 +178,10 @@ class NativeLineupRecovery(unittest.TestCase):
             observed.append(self.db.info.transaction_status)
             return compare(*args)
 
-        def checking(conn, claims):
+        def checking(conn, claims, *, bio_map):
             vetoes.append(conn.info.transaction_status)
             self.assertEqual(sql("SELECT count(*) FROM ops.native_identity_evidence").fetchone()[0], 0)
-            return veto(conn, claims)
+            return veto(conn, claims, bio_map=bio_map)
 
         def writing(conn, kind, candidates):
             writes.append(conn.info.transaction_status)
@@ -145,37 +223,281 @@ class NativeLineupRecovery(unittest.TestCase):
 
 
 class ReepDownloadRecovery(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.source, self.digest = _build_reep_release_dir(
+            self.root / "source", entities=[("T", "team", "Test", None, None)],
+            bridges=[("T", "opta", "team", "opta11111111111111111111", "team")],
+        )
+        self.requests = []
+
+    def fetch(self, url, timeout):
+        name = url.rsplit("/", 1)[-1]
+        self.requests.append(name)
+        return io.BytesIO((self.source / name).read_bytes())
+
+    def prepare(self, scratch, *, fetch=None, min_free=1):
+        return reep.verify_and_prepare_reep_dir(
+            scratch_dir=scratch, expected_release_sha256=self.digest,
+            fetcher=fetch or self.fetch, min_free_bytes=min_free,
+        )
+
     def test_archived_reep_manifest_or_file_stops_immediately(self):
         from urllib.error import HTTPError
 
-        with tempfile.TemporaryDirectory() as td, patch("time.sleep"):
-            root = Path(td)
-            release, digest = _build_reep_release_dir(
-                root / "release", entities=[("T", "team", "Test", None, None)],
-                bridges=[("T", "opta", "team", "opta11111111111111111111", "team")],
-            )
+        with patch("time.sleep"):
             for missing, expected in (("release.json", 1), ("redirects.parquet", 2), (None, 6)):
-                requests = []
+                self.requests.clear()
 
                 def fetch(url, timeout):
-                    name = url.rsplit("/", 1)[-1]
-                    requests.append(name)
-                    if name == missing:
+                    data = self.fetch(url, timeout)
+                    if self.requests[-1] == missing:
                         raise HTTPError(url, 404, "archived", {}, None)
-                    if missing is None and len(requests) == 1:
+                    if missing is None and len(self.requests) == 1:
                         raise HTTPError(url, 504, "timeout", {}, None)
-                    return io.BytesIO((release / name).read_bytes())
+                    return data
 
                 with self.subTest(missing=missing):
-                    scratch = root / str(expected)
-                    options = dict(scratch_dir=scratch, expected_release_sha256=digest, fetcher=fetch, min_free_bytes=1)
+                    scratch = self.root / str(expected)
                     if missing:
                         with self.assertRaisesRegex(reep.ReepError, "404"):
-                            reep.verify_and_prepare_reep_dir(**options)
+                            self.prepare(scratch, fetch=fetch)
                     else:
-                        self.assertTrue(reep.verify_and_prepare_reep_dir(**options).verified_pin)
-                    self.assertEqual(len(requests), expected)
+                        self.assertTrue(self.prepare(scratch, fetch=fetch).verified_pin)
+                    self.assertEqual(len(self.requests), expected)
                     self.assertEqual(list(scratch.rglob("*.part")), [])
+
+    def test_optional_cli_index_failure_cleans_only_downloaded_files(self):
+        for local in (True, False):
+            with self.subTest(local=local):
+                release = (reep.verify_and_prepare_reep_dir(reep_dir=self.source, expected_release_sha256=self.digest)
+                           if local else self.prepare(self.root / "scratch"))
+                with patch.object(cli.psycopg, "connect"), \
+                     patch.object(cli, "verify_and_prepare_reep_dir", return_value=release), \
+                     patch.object(cli, "build_reep_index", side_effect=ValueError("invalid index")), \
+                     patch.object(cli, "repair_player_ownership", return_value={"status": "ok"}) as repair:
+                    code = cli.main(["--mode", "repair-player-ownership", "--dry-run", "--with-reep",
+                                     "--database-url", "postgresql://unused.invalid/test"])
+                self.assertEqual(code, 0)
+                self.assertIsNone(repair.call_args.kwargs["reep_index"])
+                self.assertEqual(release.directory.exists(), local)
+
+    def test_a_second_preparation_cannot_remove_a_pending_release(self):
+        for use_default in (False, True):
+            root = self.root / ("default" if use_default else "explicit")
+            scratch = None if use_default else root
+
+            def path(value):
+                return root if value == "/tmp/panna-scratch" else Path(value)
+
+            with self.subTest(default=use_default), patch.object(reep, "Path", side_effect=path):
+                first = self.prepare(scratch)
+                self.assertEqual(first.directory.parent, root)
+                self.assertTrue(first.is_ephemeral)
+                with self.assertRaises(reep.ReepDiskSpaceError):
+                    self.prepare(scratch, min_free=10**30)
+                self.assertEqual(list(root.iterdir()), [first.directory])
+                second = self.prepare(scratch)
+                self.assertNotEqual(first.directory, second.directory)
+                shutil.rmtree(second.directory)
+                self.assertEqual(first.files["bridges.parquet"].read_bytes(),
+                                 (self.source / "bridges.parquet").read_bytes())
+
+    def test_verified_scratch_files_are_reusable_but_not_ours_to_remove_or_replace(self):
+        shared = self.root / "reep"
+        shutil.copytree(self.source, shared)
+        local = reep.verify_and_prepare_reep_dir(reep_dir=shared, expected_release_sha256=self.digest, fetcher=self.fetch)
+        self.assertFalse(local.is_ephemeral)
+        self.assertEqual(self.requests, [])
+        stale = shared / "entities.parquet"
+        stale.write_bytes(b"x" * stale.stat().st_size)
+        remote = self.prepare(self.root)
+        self.assertEqual(self.requests, ["release.json", stale.name])
+        self.assertNotEqual(remote.directory, shared)
+        self.assertNotEqual(stale.read_bytes(), remote.files[stale.name].read_bytes())
+        (shared / "bridges.parquet").write_bytes(b"replaced")
+        self.assertEqual(remote.files["bridges.parquet"].read_bytes(),
+                         (self.source / "bridges.parquet").read_bytes())
+        shutil.rmtree(remote.directory)
+        self.assertTrue(stale.is_file())
+
+    def test_premature_http_eof_retries_only_the_incomplete_response(self):
+        from http.client import HTTPResponse
+
+        for target in ("release.json", "bridges.parquet"):
+            with self.subTest(target=target), patch("time.sleep"):
+                self.requests.clear()
+
+                def fetch(url, timeout):
+                    body = self.fetch(url, timeout).read()
+                    first = url.endswith(target) and self.requests.count(target) == 1
+
+                    class Socket:
+                        def makefile(self, mode):
+                            header = f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+                            return io.BytesIO(header + (body[:-1] if first else body))
+
+                    response = HTTPResponse(Socket())
+                    response.begin()
+                    return response
+
+                result = self.prepare(self.root / target, fetch=fetch)
+                self.assertTrue(result.verified_pin)
+                self.assertEqual(self.requests.count(target), 2)
+                self.assertEqual(len(self.requests), 2 + len(reep.REEP_REQUIRED_FILES))
+                self.assertEqual(list(result.directory.glob("*.part")), [])
+
+    def test_cancelled_download_leaves_no_partial_files(self):
+        def cancel(url, timeout):
+            if url.endswith("bridges.parquet"):
+                raise KeyboardInterrupt
+            return self.fetch(url, timeout)
+
+        scratch = self.root / "scratch"
+        with self.assertRaises(KeyboardInterrupt):
+            self.prepare(scratch, fetch=cancel)
+        self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_complete_but_wrong_content_stays_terminal(self):
+        def fetch(url, timeout):
+            result = self.fetch(url, timeout)
+            if url.endswith("bridges.parquet"):
+                result.write(b"BAD")
+                result.seek(0)
+            return result
+        scratch = self.root / "scratch"
+        with self.assertRaisesRegex(reep.ReepIntegrityError, "SHA-256 mismatch"):
+            self.prepare(scratch, fetch=fetch)
+        self.assertEqual(self.requests.count("bridges.parquet"), 1)
+        self.assertEqual(list(scratch.iterdir()), [])
+
+
+@unittest.skipUnless(DSN, "needs a disposable local PostgreSQL 18 database")
+class CompetitionRecovery(unittest.TestCase):
+    def setUp(self):
+        if not is_disposable_local_dsn(DSN):
+            raise RuntimeError("local disposable database required")
+        self.db = fresh(DSN)
+        self.addCleanup(self.db.close)
+        self.db.execute("SET ROLE vega_collect")
+        self.db.execute("INSERT INTO core.countries(code) VALUES ('ENG'),('JPN') ON CONFLICT DO NOTHING")
+
+    def test_native_fixtures_respect_key_and_candidate_holds_without_hiding_uncontested_keys(self):
+        from datetime import date
+        from vega.panna import ingest
+        from vega.panna.identity_guard import baseline_report, require_preserved
+
+        x = self.db.execute
+        x("""INSERT INTO core.competitions(id, name, country_code, kind) VALUES
+             (91,'Premier League','ENG','league'),(92,'Unrelated','ENG','league'),
+             (93,'Pending','ENG','league'),(94,'Ignored','ENG','league'),(95,'Free','ENG','league')""")
+        x("INSERT INTO core.teams(id, name) VALUES (51,'North'),(52,'West')")
+        x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES
+             ('competition','pitchapi','l_AAAAAA',91),('competition','opta','Unrelated',92),
+             ('competition','opta','Pending',93),('competition','opta','Ignored',94),
+             ('team','opta','north',51),('team','opta','west',52)""")
+        x("""INSERT INTO ops.identity_review(entity_type, provider, provider_key, provider_name,
+                                              candidate_entity_ids, reason, status) VALUES
+             ('competition','opta','other','Other',ARRAY[91,92],'COMPETITION_ALIAS','pending'),
+             ('competition','opta','Pending','Pending',ARRAY[93],'COMPETITION_ALIAS','pending'),
+             ('competition','opta','Ignored','Ignored',ARRAY[94,95],'COMPETITION_ALIAS','ignored')""")
+        self.assertTrue(baseline_report(self.db, create=True)["ok"])
+        require_preserved(self.db)
+        codes = ["EPL", "Pending", "Ignored", "Unrelated", "Free"]
+        n = len(codes)
+        with tempfile.TemporaryDirectory() as root:
+            path = _write_parquet(Path(root), "fixtures.parquet", {
+                "match_id": [f"match_{code}" for code in codes], "competition": codes,
+                "season": ["2025/2026"]*n, "match_status": ["Played"]*n,
+                "match_date": [date(2025,9,i+1) for i in range(n)],
+                "home_team_id": ["north"]*n, "away_team_id": ["west"]*n,
+                "home_team": ["North"]*n, "away_team": ["West"]*n,
+                "home_score": [2]*n, "away_score": [1]*n,
+            })
+            for attempt in range(2):
+                ingest.load_fixtures(self.db, path, set(), set())
+                with self.subTest(attempt=attempt):
+                    self.assertEqual(x("""SELECT cs.competition_id FROM core.matches m JOIN core.competition_seasons cs
+                                         ON cs.id=m.competition_season_id ORDER BY 1""").fetchall(), [(92,), (95,)])
+                    self.assertEqual(x("SELECT count(*) FROM core.competitions").fetchone()[0], 5)
+                    self.assertIsNone(x("SELECT 1 FROM core.provider_ids WHERE provider_key='EPL'").fetchone())
+                    self.assertTrue(require_preserved(self.db)["ok"])
+
+    def test_competition_import_keeps_exact_non_latin_evidence_and_respects_women_metadata(self):
+        from vega.panna.reconcile import reconcile_competitions
+
+        x = self.db.execute
+        x("""INSERT INTO core.competitions(id, name, country_code, kind, is_women) VALUES
+             (91,'東京大学','JPN','league',false),(92,'大阪工業','JPN','league',false),
+             (93,'Premier League','ENG','league',true),(94,'Premier League','ENG','league',false)""")
+        codes = {"大阪工業", "京都大学", "EPL"}
+        linked = reconcile_competitions(self.db, codes, set())
+        with self.subTest("exact spelling"):
+            self.assertEqual(linked["大阪工業"], 92)
+        with self.subTest("distinct name"):
+            self.assertEqual(x("SELECT name FROM core.competitions WHERE id=%s", (linked["京都大学"],)).fetchone(),
+                             ("京都大学",))
+        with self.subTest("women flag"):
+            self.assertEqual(linked["EPL"], 94)
+        self.assertEqual(reconcile_competitions(self.db, codes, set()), linked)
+
+    def test_new_competitions_keep_international_and_women_flags_on_retry(self):
+        from vega.panna.reconcile import reconcile_competitions
+
+        flags = {"EPL": (False, False, "men"), "WSL": (False, True, "women"),
+                 "FA_Cup": (False, False, "men"), "UCL": (True, False, "men"),
+                 "World_Cup": (True, False, "men")}
+        for attempt in range(2):
+            reconcile_competitions(self.db, set(flags), set())
+            actual = {key: (international, women, gender) for key, international, women, gender in self.db.execute(
+                """SELECT p.provider_key, c.is_international, c.is_women, c.gender
+                   FROM core.provider_ids p JOIN core.competitions c ON c.id=p.entity_id
+                   WHERE p.entity_type='competition' AND p.provider='opta'"""
+            )}
+            with self.subTest(attempt=attempt):
+                self.assertEqual(actual, flags)
+
+    def test_competition_losing_a_key_cannot_supply_fixtures_or_leave_an_orphan(self):
+        import psycopg
+        from vega.panna.reconcile import reconcile_competitions
+
+        x = self.db.execute
+        x("INSERT INTO core.competitions(id, name) VALUES (91,'Premier League'), (92,'Owner'), (93,'Other owner')")
+        execute = type(self.db).execute
+        owners = {"EPL": 92, "UCL": 93}
+        with psycopg.connect(DSN, autocommit=True) as operator:
+            operator.execute("SET ROLE vega_collect")
+            operator.execute("SET statement_timeout = '2s'")
+
+            def interleave(conn, query, params=None, **kw):
+                if conn is self.db and "INSERT INTO core.provider_ids" in str(query):
+                    key = next(k for k in owners if k in params)
+                    operator.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                                        VALUES ('competition','opta',%s,%s)""", (key, owners[key]))
+                return execute(conn, query, params, **kw)
+
+            with patch.object(type(self.db), "execute", interleave):
+                linked = reconcile_competitions(self.db, set(owners), set())
+        self.assertEqual(linked, {})
+        self.assertEqual(x("SELECT count(*) FROM core.competitions").fetchone()[0], 3)
+        self.assertEqual(reconcile_competitions(self.db, set(owners), set()), owners)
+
+    def test_competition_repair_rejects_empty_name_matches_and_cross_gender_merges(self):
+        from vega.panna.reconcile import repair_duplicate_entities
+
+        x = self.db.execute
+        x("""INSERT INTO core.competitions(id, name, country_code, kind, gender) VALUES
+             (91,'東京大学','JPN','league','men'),(92,'大阪工業','JPN','league','men'),
+             (93,'Super League','ENG','league','women'),(94,'Super League','ENG','league','men'),
+             (95,'Open League','ENG','league','men'),(96,'Open League','ENG','league','men'),
+             (97,'Top Division','ENG','league','women'),(98,'Top Division','ENG','league','men')""")
+        x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+             ('competition','opta','東京大学',91),('competition','pitchapi','l_AAAAAA',92),
+             ('competition','opta','Super_League',93),('competition','pitchapi','l_BBBBBB',94),
+             ('competition','opta','Open_League',95),('competition','pitchapi','l_CCCCCC',96),
+             ('competition','pitchapi','l_DDDDDD',97),('competition','opta','Top_Division',98)""")
+        report = repair_duplicate_entities(self.db, dry_run=True)
+        self.assertEqual([(r["dup_cid"], r["canon_cid"]) for r in report["sample_competitions"]], [(95,96)])
 
 
 @unittest.skipUnless(DSN, "needs a disposable local PostgreSQL 18 database")

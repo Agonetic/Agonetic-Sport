@@ -15,6 +15,7 @@ import {
   displayMetricPercentile,
   median,
   METRIC_PRESETS,
+  metricPercentile,
   profileValue,
   rankMetric,
   SCOUT_METRICS,
@@ -42,7 +43,7 @@ import { isNumber } from "../services/format.js";
 import { usePlayerPower } from "../services/ballon-dor.js";
 import {
   EUROPE_FOCUS,
-  EUROPE_FOCUS_IDS,
+  europeFocusIds,
 } from "../../../shared/competition-scope.js";
 import { AsyncState, Empty, Media, Modal } from "./UI.jsx";
 import { MetricInfo, MetricPicker } from "./ResearchUI.jsx";
@@ -87,6 +88,9 @@ export async function comparisonSamples(
       fetch,
       { signal },
     ),
+    europe = entries.some((entry) => entry.scope.focus === "europe")
+      ? europeFocusIds(f.manifest)
+      : null,
     cohorts = new Map(),
     needs = own
       ? peerNeeds(
@@ -107,7 +111,7 @@ export async function comparisonSamples(
             (entry.scope.league === "all" || entry.scope.league === id) &&
             (!entry.scope.leagues?.length ||
               entry.scope.leagues.includes(id)) &&
-            (entry.scope.focus !== "europe" || EUROPE_FOCUS_IDS.has(id)),
+            (entry.scope.focus !== "europe" || europe.has(id)),
         ),
         context = {
           ...EMPTY_ADVANCED,
@@ -267,6 +271,7 @@ const BASE_KEYS = [
 /** A player's card: who, which season and competitions, his matches, minutes and note. */
 function PlayerCard({
   entry,
+  replaces,
   index,
   sample,
   seasons,
@@ -297,7 +302,7 @@ function PlayerCard({
         <span>
           <strong>
             {entry.name}
-            {entry.replaces && (
+            {replaces && (
               <span className={c.tag}>{td("player.cmp.toReplace")}</span>
             )}
           </strong>
@@ -512,6 +517,7 @@ export function ComparisonRadar({
 
 function ComparisonContent({
   samples,
+  reference,
   basis,
   keys,
   withMedian,
@@ -543,8 +549,11 @@ function ComparisonContent({
         const group = cohorts[i].groups.get(profile.role?.group);
         if (!group) return null;
         if (!byGroup.has(group)) {
+          const distribution = group.distributions[key] || [];
           const values = group.profiles
-            .filter((p) => rankMetric(p, key, cohorts[i]).percentile != null)
+            .filter(
+              (p) => metricPercentile(p, key, cohorts[i], distribution) != null,
+            )
             .map((p) => profileValue(p, key, basis));
           byGroup.set(group, median(values));
         }
@@ -552,11 +561,15 @@ function ComparisonContent({
       });
     });
   }, [paired, keys, samples, cohorts, basis]);
+  // The duel also displays ranks outside the totals. Reuse each requested
+  // metric until the players or the minimum playing time change.
+  const metric = useMemo(() => {
+    const ranks = samples.map(() => Object.create(null));
+    return (i, key) =>
+      (ranks[i][key] ??= rankMetric(samples[i].profile, key, cohorts[i]));
+  }, [samples, cohorts]);
   const rank = (i, key) =>
-    displayMetricPercentile(
-      key,
-      rankMetric(samples[i].profile, key, cohorts[i]).percentile,
-    );
+    displayMetricPercentile(key, metric(i, key).percentile);
   const value = (item, i, key) =>
     basis === "centiles"
       ? rank(i, key)
@@ -574,13 +587,10 @@ function ComparisonContent({
     samples.map((_, i) =>
       Object.fromEntries(keys.map((key) => [key, rank(i, key)])),
     );
-  const reference = samples.findIndex((sample) => sample.replaces);
   const rows = keys.map((key, index) => {
     const values = samples.map((item, i) => value(item, i, key));
     const medians = tableMedians[index] || [];
-    const counts = samples.map(
-      (item, i) => rankMetric(item.profile, key, cohorts[i]).count,
-    );
+    const counts = samples.map((_, i) => metric(i, key).count);
     const inverse = basis !== "centiles" && SCOUT_METRICS[key].lowerIsBetter;
     const ordered = values
       .map((v, i) => ({ v, i }))
@@ -627,7 +637,7 @@ function ComparisonContent({
                 <MetricInfo metric={key} />
               </th>
               {samples.map((item, i) => {
-                const result = rankMetric(item.profile, key, cohorts[i]);
+                const result = metric(i, key);
                 const v = values[i];
                 const delta =
                   reference >= 0 &&
@@ -812,26 +822,38 @@ export default function PlayerComparison({ onClose, ids }) {
     [openedAt] = useState(minMinutes),
     [settings, setSettings] = useState(false),
     [active, setActive] = useState(null);
-  const chosen = ids ? previewKeys : r.data.settings.comparisonMetrics,
-    open = openKeys(chosen, everyFigure),
-    keys = open.length ? open : openKeys(OVERVIEW_STATS, everyFigure);
+  const chosen = ids ? previewKeys : r.data.settings.comparisonMetrics;
+  // A highlight leaves the axes unchanged. Keep their list so the table
+  // doesn't scan every peer again for the same medians.
+  const keys = useMemo(() => {
+    const open = openKeys(chosen, everyFigure);
+    return open.length ? open : openKeys(OVERVIEW_STATS, everyFigure);
+  }, [chosen, everyFigure]);
   const setKeys = (comparisonMetrics) => {
     setActive(null);
     if (ids) setPreviewKeys(comparisonMetrics);
     else r.setSettings({ comparisonMetrics });
   };
-  // Expanding the slim catalogue replaces FootballDataClient without
-  // changing either compact read. Keep both mounted for that publication.
-  // Local and unversioned reads still depend on the actual client instance.
-  const compactReads =
-    supportsCompactRead(f.manifest, "players") &&
-    supportsCompactRead(f.manifest, "player");
+  // Expanding the catalogue replaces the client mid-read. The same
+  // published groups and match logs still belong to this selection, even
+  // for three or four players. Local data can come from the client itself.
+  const groups = supportsCompactRead(f.manifest, "players");
+  const compactReads = groups && supportsCompactRead(f.manifest, "player");
   const compactPair = paired && compactReads;
-  const generation = compactPair && compactGeneration(f.manifest);
+  const generation = f.compactMode && groups && compactGeneration(f.manifest);
   const source = generation
-    ? "publication:" + generation
+    ? JSON.stringify([
+        generation,
+        f.manifest.depth,
+        f.manifest.explicitPublication,
+        compactReads,
+      ])
     : "client:" + f.client.id;
-  const selection = source + ":" + entries.map(comparisonKey).join("|");
+  const selection = [
+    source,
+    f.manifest?.depth,
+    ...entries.map(comparisonKey),
+  ].join("|");
   // Their own matches: the role and minutes that narrow what is read of the others, then the duel's match by match.
   const ownKey = `duel-games:${selection}`;
   const readOwn = ({ signal }) =>
@@ -881,13 +903,15 @@ export default function PlayerComparison({ onClose, ids }) {
             : entry,
         ),
       );
-    else
+    else {
+      const key = comparisonKey(kept[index]);
       r.update((previous) => ({
         ...previous,
-        comparison: previous.comparison.map((item, i) =>
-          i === index ? { ...item, ...patch } : item,
+        comparison: previous.comparison.map((item) =>
+          comparisonKey(item) === key ? { ...item, ...patch } : item,
         ),
       }));
+    }
   };
   const preset = Object.entries(METRIC_PRESETS).find(
     ([, item]) =>
@@ -952,8 +976,9 @@ export default function PlayerComparison({ onClose, ids }) {
       <div className={c.cards}>
         {entries.map((entry, i) => (
           <PlayerCard
-            key={comparisonKey(entry)}
+            key={comparisonKey(kept[i])}
             entry={resource.value?.[i] || entry}
+            replaces={entry.replaces}
             index={i}
             settingsOnly={paired}
             sample={resource.value?.[i]}
@@ -966,7 +991,7 @@ export default function PlayerComparison({ onClose, ids }) {
                   ? null
                   : () => setPreview(entries.filter((_, idx) => i !== idx))
                 : () => {
-                    r.toggleComparison(entry);
+                    r.toggleComparison(kept[i]);
                     if (paired) onClose();
                   }
             }
@@ -1075,6 +1100,7 @@ export default function PlayerComparison({ onClose, ids }) {
           {(samples) => (
             <ComparisonContent
               samples={samples}
+              reference={kept.findIndex((entry) => entry.replaces)}
               basis={basis}
               duel={
                 paired

@@ -142,8 +142,10 @@ export function parsePlayerRead(params) {
     page.limit = WHOLE_PAGE;
     page.offset = (page.page - 1) * WHOLE_PAGE;
   }
-  const q = (params.get("q") || "").trim();
-  if (q.length > 100 || /[\u0000-\u001f\u007f]/.test(q)) reject(400, "Recherche invalide.");
+  const rawQuery = (params.get("q") || "").trim();
+  if (rawQuery.length > 100 || /[\u0000-\u001f\u007f]/.test(rawQuery)) reject(400, "Recherche invalide.");
+  // The full-name lookup and the single-word query must agree on word boundaries.
+  const q = rawQuery.replace(/\s/g, " ");
   const positions = params.get("pos") ? [...new Set(params.get("pos").split(","))] : [];
   if (positions.some((value) => !["G", "D", "M", "A"].includes(value))) reject(400, "Poste invalide.");
   const groups = params.get("group") ? [...new Set(params.get("group").split(","))] : [];
@@ -1066,6 +1068,12 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
   // page once per semi-join instead of scanning an array for each fact row.
   // Keep the index-friendly array probes on rollups and ordinary pages.
   const hashPage = fromAppearances && broadPeriod(filters);
+  // For one league between dates, keep the index probes by match. With a position or a group and the score order,
+  // the planner can expect one candidate, recompute every role for each player (360 passes) and sum the page
+  // for each row. Materialize these two small results. Club and combined role filters already avoid most of that work.
+  const oneRoleFilter = Boolean(filters.positions.length) !== Boolean(filters.groups.length);
+  const keepForPosition = fromAppearances && !hashPage && filters.scope.leagueIds?.length === 1 && oneRoleFilter
+    && !filters.teamIds.length && (filters.ranking || filters.sort) === "score" ? "MATERIALIZED " : "";
   const onPage = (alias) => hashPage && filters.whole
     ? `${alias}.player_id IN (SELECT internal_id FROM page)`
     : `${alias}.player_id=ANY(ARRAY(SELECT internal_id FROM page))`;
@@ -1119,7 +1127,7 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
 )`;
   const roles = (early) =>
     fromAppearances
-      ? `main_role AS (
+      ? `main_role AS ${keepForPosition}(
  SELECT DISTINCT ON(player_id) player_id,role_code FROM (
    SELECT player_id,role_code,minutes,first_league,first_ord,
      sum(minutes) OVER g group_minutes,
@@ -1348,7 +1356,7 @@ team_ids AS (
 ), league_ids AS (
  SELECT r.player_id,array_agg(DISTINCT r.league_id) ids FROM page_editions r
  WHERE r.matches>0 GROUP BY r.player_id
-), page_metrics AS (
+), page_metrics AS ${keepForPosition}(
  ${worked.totals}
 ), ${pageMatchKeys}page_records AS (
  SELECT p.result_order,${recordSql(`json_build_object('image_url',p.image_url,'teams',${needsText ? "p.teams" : teamsSql},'leagues',${needsText ? "p.leagues" : leaguesSql},'role_code',${needsRole ? "p.role_code" : roleSql},

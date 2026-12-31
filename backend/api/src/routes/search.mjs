@@ -1,6 +1,6 @@
 /**
- * GET /api/search — players and clubs of a season by name, same parameters and same
- * response as relational-discovery.js on main.
+ * GET /api/search — players and clubs of a season by name. With only=clubs the
+ * same club results are returned without looking up players.
  *
  * A player is found by a name containing every term (the terms may also match his
  * team or league in the season), or by a curated alias equal to a term; a club by
@@ -30,6 +30,7 @@ import { matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { foldSql, foldText } from "../publication.mjs";
 
 const LIMITS = { players: 6, clubs: 4 };
+const SEARCH_CACHE = { ttl: 240, maxBytes: 32 * 1024, headers: { "X-Vega-Search-Only": "clubs" } };
 // What separates two words of a query (JavaScript's white space, the hyphen, both
 // apostrophes and the dot); then the same characters one by one, which the SQL turns
 // into spaces to cut a name into the same words as the terms.
@@ -37,8 +38,8 @@ export const WORD_SPLIT = /[\s\-'’.]+/;
 export const WORD_SEPARATORS =
   "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff-'’.";
 // v2: players ranked by relevance (an answer kept under v1 had the prefix order). v3: those stored as "J. Last" answer their full name. v4: « bodo » finds Bodø.
-const searchTag = (version, season, needle) =>
-  `W/"search-v5-${createHash("sha256").update(JSON.stringify([version, season, needle])).digest("hex")}"`;
+const searchTag = (version, season, needle, clubsOnly) =>
+  `W/"search${clubsOnly ? "-clubs" : ""}-v5-${createHash("sha256").update(JSON.stringify([version, season, needle])).digest("hex")}"`;
 
 // $1 needle, $2 season, $3 %needle%, $4 needle%, $5 %term% patterns, $6 terms, $7 the
 // season's id (bound, so only that season's partitions are planned and read), $8 the
@@ -90,15 +91,14 @@ const SEPARATOR = `[${WORD_SEPARATORS.replace("-", "")}-]`, LETTER = SEPARATOR.r
 const inWord = (term) => term.replace(/[\\^$*+?()[\]{}|]/g, "\\$&"), word = (forms) => `(^|${SEPARATOR})(${forms})($|${SEPARATOR})`;
 export const FEW_MATCHES = 400;
 const MAX_TERMS = 8, BITS = Array.from({ length: MAX_TERMS }, (_, i) => i);
-const searchSql = (full) => {
+const playerCtes = (full) => {
   const judged = full ? "coalesce(f.name,k.search_key)" : "k.search_key";
   const guess = "f.player_id IS NOT NULL AND f.name IS NULL";
   const judgement = full
     ? `CASE WHEN p.guess THEN 4 ELSE r.tier END AS tier,bit_count(p.missing::bit(${MAX_TERMS})) AS missed,
     r.coverage-p.fuller::int*1e-6 AS coverage,r.prefixes,p.player_id,p.name AS label,p.missing`
     : `r.tier,bit_count(p.missing::bit(${MAX_TERMS})) AS missed,r.coverage,r.prefixes,p.player_id,p.name AS label,p.missing`;
-  return `/*vega:v2:search*/
-WITH alias_hits AS MATERIALIZED (
+  return `alias_hits AS MATERIALIZED (
  SELECT DISTINCT a.player_id,x.pattern FROM api.player_search_aliases a
  CROSS JOIN LATERAL unnest($6::text[],$5::text[]) AS x(term,pattern)
  WHERE x.term=ANY(string_to_array(a.search_aliases,' '))
@@ -188,7 +188,11 @@ WITH alias_hits AS MATERIALIZED (
  LEFT JOIN LATERAL (SELECT a.team,a.league_id,a.league,a.country FROM api.player_appearances a
    WHERE a.player_id=c.player_id AND a.season_id=$7::smallint AND a.team_is_national IS NOT TRUE
    ORDER BY (a.minutes>0) DESC NULLS LAST,a.date DESC NULLS LAST,a.kickoff_at DESC NULLS LAST,a.match_id DESC LIMIT 1) a ON true
-), club_names AS MATERIALIZED (
+)`;
+};
+// Both searches rank and limit the same clubs. Only the player CTEs use parameters beyond $4.
+const searchSql = (players = "") => `/*vega:v2:search*/
+WITH ${players ? players + ", " : ""}club_names AS MATERIALIZED (
  SELECT t.team_id,t.public_id AS id,t.name,t.image_url,t.country,
  CASE WHEN t.search_key=$1 OR t.initials_key=$1 THEN 0 WHEN t.search_key LIKE $4 THEN 1 ELSE 2 END AS rank
  FROM api.team_keys t
@@ -206,11 +210,10 @@ WITH alias_hits AS MATERIALIZED (
    WHERE e.team_id=c.team_id AND e.season=$2 ORDER BY e.matches DESC,e.league_id LIMIT 1) e
 )
 SELECT g.generation::text AS version,
- coalesce((SELECT json_agg(p ORDER BY p.tier,p.missed,p.coverage DESC,p.prefixes DESC,p.name,p.id) FROM players p),'[]'::json) AS players,
+ ${players ? "coalesce((SELECT json_agg(p ORDER BY p.tier,p.missed,p.coverage DESC,p.prefixes DESC,p.name,p.id) FROM players p),'[]'::json)" : "'[]'::json"} AS players,
  coalesce((SELECT json_agg(t ORDER BY t.rank,t.name,t.id) FROM clubs t),'[]'::json) AS clubs
 FROM api.publication g`;
-};
-const SEARCH = searchSql(false), SEARCH_FULL_NAMES = searchSql(true);
+const SEARCH = searchSql(playerCtes(false)), SEARCH_FULL_NAMES = searchSql(playerCtes(true)), SEARCH_CLUBS = searchSql();
 
 function result(rows, kind) {
   return rows.slice(0, LIMITS[kind]).map((row) => ({
@@ -228,7 +231,9 @@ export function createSearchRoute(read) {
   return async (req, path, params) => {
     if (path !== "/api/search") return null;
     if (!["GET", "HEAD"].includes(req.method)) reject(405, "Méthode non autorisée.");
-    validateParams(params, ["q", "season"]);
+    validateParams(params, ["q", "season", "only"]);
+    const clubsOnly = params.get("only") === "clubs";
+    if (params.has("only") && !clubsOnly) reject(400, "Recherche invalide.");
     const raw = params.get("q") || "",
       season = params.get("season");
     if (raw.length > 100 || /[\u0000-\u001f\u007f]/.test(raw) || !/^\d{4}(?:\/\d{4})?$/.test(season || "")) reject(400, "Recherche invalide.");
@@ -237,28 +242,30 @@ export function createSearchRoute(read) {
     const words = needle.split(WORD_SPLIT).filter(Boolean);
     const terms = [...new Set(words)];
     if (terms.length > MAX_TERMS) reject(400, "La recherche accepte huit termes au maximum.");
-    // The season's id is resolved before the search and bound: a season the database does
-    // not know has no player (null matches no partition).
-    const [state] = await read(
-      "SELECT (SELECT generation::text FROM api.publication) AS version,(SELECT k.season_id FROM api.season_keys k WHERE k.season=$1) AS season_id",
-      [season],
-    );
-    if (state?.version == null) reject(503, "Catalogue indisponible.");
+    // Players need a bound season id (null matches no partition). Clubs read
+    // the season label and the publication directly in their one statement.
     const conditional = req.headers.get("if-none-match");
-    if (req.method === "HEAD" || conditional) {
-      const etag = searchTag(state.version, season, needle);
-      if (req.method === "HEAD" || matchesEtag(conditional, etag)) return send(req, null, 200, { etag, ttl: 240, maxBytes: 32 * 1024 });
+    let seasonId;
+    if (!clubsOnly || req.method === "HEAD" || conditional) {
+      const [state] = await read(
+        "SELECT (SELECT generation::text FROM api.publication) AS version,(SELECT k.season_id FROM api.season_keys k WHERE k.season=$1) AS season_id",
+        [season],
+      );
+      if (state?.version == null) reject(503, "Catalogue indisponible.");
+      seasonId = state.season_id;
+      if (req.method === "HEAD" || conditional) {
+        const etag = searchTag(state.version, season, needle, clubsOnly);
+        if (req.method === "HEAD" || matchesEtag(conditional, etag)) return send(req, null, 200, { ...SEARCH_CACHE, etag });
+      }
     }
     const escape = (value) => value.replace(/[\\%_]/g, "\\$&"), only = inWord(terms[0] ?? "");
-    const full = await namedPlayers(read, needle, state.season_id);
-    const [row] = await read(full.length ? SEARCH_FULL_NAMES : SEARCH, [
-      needle,
-      season,
-      `%${escape(needle)}%`,
-      `${escape(needle)}%`,
+    const base = [needle, season, `%${escape(needle)}%`, `${escape(needle)}%`];
+    const full = clubsOnly ? [] : await namedPlayers(read, needle, seasonId);
+    const [row] = clubsOnly ? await read(SEARCH_CLUBS, base) : await read(full.length ? SEARCH_FULL_NAMES : SEARCH, [
+      ...base,
       terms.map((t) => `%${escape(t)}%`),
       terms,
-      state.season_id,
+      seasonId,
       words,
       WORD_SEPARATORS,
       " ".repeat(WORD_SEPARATORS.length),
@@ -279,6 +286,6 @@ export function createSearchRoute(read) {
       generation: row.version,
       season,
     };
-    return send(req, body, 200, { etag: searchTag(row.version, season, needle), ttl: 240, maxBytes: 32 * 1024 });
+    return send(req, body, 200, { ...SEARCH_CACHE, etag: searchTag(row.version, season, needle, clubsOnly) });
   };
 }

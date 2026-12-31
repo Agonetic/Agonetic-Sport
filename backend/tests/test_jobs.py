@@ -7,6 +7,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from vega.jobs import (
     enqueue,
+    enqueue_or_accelerate,
+    release,
     claim,
     ack,
     fail,
@@ -65,7 +67,7 @@ class QueueTests(unittest.TestCase):
             "SELECT to_regnamespace('core') IS NULL AND to_regnamespace('agg') IS NULL AND to_regnamespace('ops') IS NULL"
         ).fetchone()[0]:
             raise RuntimeError("test DB must be empty")
-        for name in ("001_core.sql", "002_aggregates.sql", "003_ops.sql"):
+        for name in ("001_core.sql", "002_aggregates.sql", "003_ops.sql", "332_fetch_provider_retry.sql"):
             cls.db.execute((ROOT / "sql" / name).read_text(encoding="utf-8"))
         cls.db.execute(
             "INSERT INTO core.seasons(id,label) VALUES(2025,'2025/2026')"
@@ -125,6 +127,20 @@ class QueueTests(unittest.TestCase):
                 run_after=NOW,
             )
         )
+
+    def test_webhook_acceleration_retains_existing_quota_and_billing_holds(self):
+        for reason in ("DAILY_QUOTA_EXCEEDED", "SUBSCRIPTION_SUSPENDED"):
+            with self.subTest(reason=reason):
+                target = dict(entity_type="match", entity_id=1)
+                job = enqueue(self.db, "score", "summary", run_after=NOW, **target)
+                token = claim(self.db, "score", now=NOW)["lease_token"]
+                deadline = NOW + timedelta(minutes=15)
+                self.assertTrue(release(self.db, job, token, now=NOW, run_after=deadline, code=reason))
+                enqueue_or_accelerate(self.db, "score", "summary", run_after=NOW, priority=25, **target)
+                self.assertIsNone(claim(self.db, "score", now=NOW))
+                held = claim(self.db, "score", now=deadline)
+                self.assertEqual((held["id"], held["attempts"]), (job, 1))
+                ack(self.db, job, held["lease_token"], now=deadline)
 
     def test_retry_and_finished_hooks(self):
         job = enqueue(

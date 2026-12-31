@@ -14,7 +14,8 @@ import json
 import re
 from urllib.parse import urlencode
 
-from . import SourceError, cup_periods, international_goals, snapshot
+from . import SourceError, cup_periods, euro_regulation, international_goals, snapshot
+from ..period_scores import SCORE_FIELDS, consistent
 from ..seasons import sporting_season
 from ..store import Store
 
@@ -277,12 +278,33 @@ def known_phases(before, rows):
     out = []
     for key, m in rows:
         old = before.get(key)
-        omitted = [pair for pair in PHASE_PAIRS if old is not None and old["status"] == "finished" and m["status"] == "finished"
-                   and all(m[c] is None for c in pair) and any(old[c] is not None for c in pair)]
+        if m["status"] != "finished":
+            out.append((key, m))
+            continue
+        if not consistent(tuple(m.get(field) for field in SCORE_FIELDS)):
+            raise SourceError("PERIODS_CONFLICT", f"{key}: the stated periods disagree")
+        if old is None or old["status"] != "finished":
+            out.append((key, m))
+            continue
+        # With an extra-time total, ft is a separate, optional score. An omitted ft
+        # cannot wipe the published pair or be reconstructed from the later total.
+        if m["home_score_et"] is not None and _full_time(m) == (None, None) and None not in _full_time(old):
+            if old["home_score_et"] is not None and any(m[c] != old[c] for c in ("home_score_et", "away_score_et")):
+                raise SourceError("PERIODS_CONFLICT", f"{key}: the omitted full time has a different result")
+            home, away = _full_time(old)
+            m = dict(m, home_score_90=home, away_score_90=away)
+            if not consistent(tuple(m.get(field) for field in SCORE_FIELDS)):
+                raise SourceError("PERIODS_CONFLICT", f"{key}: the omitted full time conflicts with a stated period")
+        omitted = [pair for pair in PHASE_PAIRS if all(m[c] is None for c in pair) and any(old[c] is not None for c in pair)]
         if not omitted:
             out.append((key, m))
             continue
-        if _full_time(m) != _full_time(old):
+        first_regulation = (_full_time(old) == (None, None) and None not in _full_time(m)
+                            and m["home_score_et"] is not None
+                            and all(old[c] == m[c] for c in ("home_score_et", "away_score_et")))
+        changed_unknown = (_full_time(old) == (None, None)
+                           and any(old[c] != m[c] for c in ("home_score_et", "away_score_et")))
+        if changed_unknown or (_full_time(m) != _full_time(old) and not first_regulation):
             raise SourceError("PERIODS_CONFLICT", f"{key}: the full time changes while the known "
                                                   f"{', '.join(pair[0][5:] for pair in omitted)} is omitted")
         kept = dict(m)
@@ -291,6 +313,8 @@ def known_phases(before, rows):
         if ("home_score_et", "away_score_et") in omitted:
             # The match's score is then the one after extra time, and its 90 minutes the full time.
             kept.update({c: old[c] for c in ("home_score", "away_score", "home_score_90", "away_score_90")})
+        if not consistent(tuple(kept.get(field) for field in SCORE_FIELDS)):
+            raise SourceError("PERIODS_CONFLICT", f"{key}: the omitted periods conflict with the new result")
         out.append((key, kept))
     return out
 
@@ -343,6 +367,31 @@ def _numbered(conn, provider, before, rows):
     return out
 
 
+def _reviewed_sides(conn, before, rows, edition):
+    """Keep the corrected club on its exact cup fixture, never on a global spelling."""
+    decisions = {(mid, side): target for mid, side, target in conn.execute(
+        "SELECT match_id,side,to_team FROM core.team_side_corrections WHERE match_id=ANY(%s::int[])",
+        (sorted(m["id"] for m in before.values()),))}
+    for key, new in rows:
+        old = before.get(key)
+        if not old:
+            continue
+        for side in ("home", "away"):
+            target = decisions.get((old["id"], side))
+            if target is None:
+                continue
+            other = "away" if side == "home" else "home"
+            opponent = conn.execute("""SELECT entity_id FROM core.provider_ids
+                WHERE entity_type='team' AND provider='openfootball' AND provider_key=%s FOR SHARE""",
+                (new[other + "_key"],)).fetchone()
+            if (old["competition_season_id"] != edition or old[side + "_team_id"] != target
+                    or old[other + "_team_id"] == target or opponent != (old[other + "_team_id"],)
+                    or (old["home_team_name"], old["away_team_name"], old["match_date"]) != (new["home"], new["away"], new["date"])
+                    or any(old[k] != new[k] for k in ("status", "home_score", "away_score"))):
+                raise SourceError("SHARED_MATCH", f"{key}: reviewed club or fixture changed")
+            new[side + "_existing_id"] = target
+
+
 def save(conn, kind, competition, season, body, now):
     """Write one edition from its source body; returns the matches added, changed or removed.
 
@@ -372,6 +421,24 @@ def save(conn, kind, competition, season, body, now):
                                                     f"{', '.join(numbers)}" + (f" (and {len(twice) - 1} more)" if len(twice) > 1 else ""))
     digest = rows_digest(body.get("name"), rows)
     stored = conn.execute("SELECT id, cup_digest, cup_name FROM core.competition_seasons WHERE cup_key=%s", (cup_key,)).fetchone()
+    # Only the historical OpenFootball projection can supply the native edition behind this review.
+    review = (euro_regulation.reviews().get(season) if kind == "open-cups" and competition == "euro"
+              and season in EURO_HISTORY_YEARS and (stored or "source" in body) else None)
+    if review:
+        rows = euro_regulation.supplement(season, body, rows, digest, review)
+        digest = rows_digest(body["name"], rows)
+        if stored:
+            changes = euro_regulation.replay(conn, season, rows, stored, digest, review)
+            updated = conn.execute(
+                """UPDATE core.competition_seasons SET cup_checked_at=%s,
+                       cup_updated_at=CASE WHEN %s THEN %s ELSE cup_updated_at END, cup_digest=%s, updated_at=now()
+                   WHERE id=%s AND cup_key=%s AND season_id=%s AND native_label=%s AND cup_digest=%s AND cup_name=%s""",
+                (now, bool(changes), now, digest, stored[0], cup_key, int(season) - 1, season, stored[1], stored[2]),
+            )
+            euro_regulation.require(updated.rowcount == 1, cup_key)
+            if changes:
+                _notify_edition(conn, stored[0])
+            return changes
     before, renumbered = {}, {}
     if stored is None or stored[1] != digest:
         before = snapshot.stored(conn, provider, stored and stored[0])
@@ -411,12 +478,14 @@ def save(conn, kind, competition, season, body, now):
     if stored is not None and stored[1] == digest:
         return 0  # the same rows: nothing written again
     elsewhere = snapshot.elsewhere(conn, provider, edition, [key for key, _ in rows if key not in before])
-    if typed_dfb and elsewhere:
+    if (typed_dfb or review) and elsewhere:
         raise SourceError("PERIODS_CONFLICT", f"match keys already bound to another edition: {', '.join(sorted(elsewhere))}")
     snapshot.guard(provider, elsewhere, {key: m["status"] for key, m in rows}, cup_key)
     before.update(elsewhere)
     for former, key in renumbered.items():
         before[key] = snapshot.rekey(conn, provider, before[key], former, key)
+    if kind == "open-cups" and before:
+        _reviewed_sides(conn, before, rows, edition)
     changes, keep = 0, set()
     # The internationals rename no side (§50): the Nations League edition names the same keys in French.
     rename = (kind, competition) != ("nations-results", "internationals")
@@ -429,7 +498,14 @@ def save(conn, kind, competition, season, body, now):
                       home_team_name=m["home"] or None, away_team_name=m["away"] or None,
                       round_id=_round(conn, edition, m["round"]) if m["round"] else None, group_name=m["group"],
                       match_number=m["number"], archive_position=m["position"], source=provider)
-        _, outcome = snapshot.write(conn, provider, key, values, before.get(key))
+        previous = before.get(key)
+        # Another feed can own a finished cup result while the cup keeps its
+        # active key. Reading that same result must not transfer ownership.
+        # Any actual change (even position alone) still goes through _claim.
+        if (previous and previous["status"] == "finished" and previous["source"] != provider
+                and any(owner == previous["source"] and active for owner, _, active in previous["keys"])):
+            values["source"] = previous["source"]
+        _, outcome = snapshot.write(conn, provider, key, values, previous)
         changes += outcome in ("inserted", "updated")
         keep.add(key)
     changes += snapshot.remove(conn, provider, before, keep)
@@ -438,13 +514,17 @@ def save(conn, kind, competition, season, body, now):
         "UPDATE core.competition_seasons SET cup_digest=%s, cup_updated_at=CASE WHEN %s THEN %s ELSE cup_updated_at END WHERE id=%s",
         (digest, bool(changes) or renamed, now, edition),
     )
-    if (changes or renamed) and (typed_dfb or kind == "open-cups" and competition in CUP_PUBLICATION):
-        conn.execute(
-            """INSERT INTO ops.resource_versions(resource_kind,resource_id) VALUES ('competition_season',%s)
-               ON CONFLICT (resource_kind,resource_id) DO UPDATE
-                 SET version=ops.resource_versions.version+1, updated_at=now()""", (edition,),
-        )
+    if (changes or renamed) and (typed_dfb or review or kind == "open-cups" and competition in CUP_PUBLICATION):
+        _notify_edition(conn, edition)
     return changes
+
+
+def _notify_edition(conn, edition):
+    conn.execute(
+        """INSERT INTO ops.resource_versions(resource_kind,resource_id) VALUES ('competition_season',%s)
+           ON CONFLICT (resource_kind,resource_id) DO UPDATE
+             SET version=ops.resource_versions.version+1, updated_at=now()""", (edition,),
+    )
 
 
 def _query(scope):

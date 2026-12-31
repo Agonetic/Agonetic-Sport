@@ -349,14 +349,16 @@ run_task() {
   echo "$task"
 }
 ssm_value() { aws ssm get-parameter --name "$1" ${2:+--with-decryption} --query Parameter.Value --output text 2>/dev/null || true; }
-# The same for a switch that opens something while it is absent: only a parameter that does not exist reads as absent.
-# Any other error (a refused right, a throttled call, no answer) is printed and returned.
-ssm_switch() {
-  local error
-  { error=$(aws ssm get-parameter --name "$1" --query Parameter.Value --output text 2>&1 >&3); } 3>&1 && return 0
-  case "$error" in *ParameterNotFound*) return 0 ;; esac
-  echo "$1 cannot be read: $error" >&2
-  return 1
+# Only an absent parameter may disable a feature. Never print the response body for a failed secret lookup.
+ssm_optional() {
+  local decrypt=
+  [ "${2:-}" = SecureString ] && decrypt=--with-decryption
+  if call ssm get-parameter --name "$1" $decrypt --query Parameter.Value --output text; then
+    printf '%s' "$AWS_OUT"
+  elif [ "$AWS_CODE" != ParameterNotFound ]; then
+    echo "$1 cannot be read ($AWS_CODE)" >&2
+    return 1
+  fi
 }
 # GH203 (D10): verify and return a prebuilt CI Lambda package for $TAG when PREBUILT_PACKAGES_DIR is set.
 prebuilt_package() {
@@ -380,7 +382,7 @@ ACCOUNT=off
 account_on=()
 account_preflight() {
   local LC_ALL=C switch status value problems=() p name pattern need secure bytes payments
-  switch=$(ssm_value /vega/v2/account-deploy)
+  switch=$(ssm_optional /vega/v2/account-deploy) || return 1
   case "$switch" in
     "") echo "account: off (no SSM parameter /vega/v2/account-deploy): the account API is not deployed (backend/account/DEPLOYMENT.md, section 3)"; return 0 ;;
     off) echo "account: off (/vega/v2/account-deploy is off): the account API is not deployed (backend/account/DEPLOYMENT.md, section 3)"; return 0 ;;
@@ -394,12 +396,23 @@ account_preflight() {
     # SecureString, and a length in bytes (min-max) where a pattern would repeat more than 255 times, which macOS's bash
     # 3.2 cannot compile (review of 07 h 09): the Neon key's 16 to 512 printable ASCII bytes but the space, under LC_ALL=C.
     while read -r name pattern need secure bytes; do
-      value=$(ssm_value "$name" "$([ "$secure" = SecureString ] && echo decrypt)")
+      value=$(ssm_optional "$name" "$secure") || return 1
       if [ -z "$value" ]; then
         [ "$need" = optional ] || problems+=("$name: missing (SSM $secure; backend/account/DEPLOYMENT.md, section 3)")
       elif ! [[ $value =~ ^($pattern)$ ]] || { [ -n "$bytes" ] && { [ "${#value}" -lt "${bytes%-*}" ] || [ "${#value}" -gt "${bytes#*-}" ]; }; }; then
         problems+=("$name: malformed (SSM $secure, not of the form infra/aws/account.yaml accepts)")
       fi
+      # Step 11 must use the same settings we checked. Only the DB URL and pass key can be generated later.
+      case "${name##*/}" in
+        neon-auth-url) neon_auth_url=$value ;;
+        neon-project-id) neon_project_id=$value ;;
+        neon-branch-id) neon_branch_id=$value ;;
+        site-origins) site_origins=$value ;;
+        neon-api-key) neon_key=$value ;;
+        stripe-secret-key) stripe_key=$value ;;
+        stripe-webhook-secret) stripe_hook=$value ;;
+        resend-api-key) resend_key=$value ;;
+      esac
     done <<'PREREQUISITES'
 /vega/v2/neon-auth-url https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~-]+)*/? required String
 /vega/v2/neon-project-id [A-Za-z0-9_-]{1,64} required String
@@ -414,16 +427,18 @@ account_preflight() {
 PREREQUISITES
     # Payments: all four or none. Half of them would take a payment and never open the plan, or never send its e-mails.
     # Resend's two may stand alone: they send the sign-in e-mails (backend/account/FAILURE_MODES.md, S14).
+    mail_from=$(ssm_optional /vega/v2/mail-from) || return 1
     payments=()
-    for name in stripe-secret-key stripe-webhook-secret resend-api-key mail-from; do
-      [ -n "$(ssm_value "/vega/v2/$name" "$([ "$name" = mail-from ] || echo decrypt)")" ] && payments+=("$name")
-    done
+    [ -n "$stripe_key" ] && payments+=(stripe-secret-key)
+    [ -n "$stripe_hook" ] && payments+=(stripe-webhook-secret)
+    [ -n "$resend_key" ] && payments+=(resend-api-key)
+    [ -n "$mail_from" ] && payments+=(mail-from)
     case "${payments[*]-}" in
       ""|"resend-api-key mail-from"|"stripe-secret-key stripe-webhook-secret resend-api-key mail-from") ;;
       *) problems+=("payments: only ${payments[*]} of stripe-secret-key, stripe-webhook-secret, resend-api-key and mail-from exist under /vega/v2/: all four or none, or the last two alone (backend/account/DEPLOYMENT.md, section 7)") ;;
     esac
-    value=$(ssm_value /vega/v2/mail-from); pattern='^[^<>@]+ <[^<>@ ]+@[a-z0-9.-]+>$'
-    [ -z "$value" ] || [[ $value =~ $pattern ]] || problems+=("/vega/v2/mail-from: malformed (SSM String, a name and an address: Agonetic Sport <hello@agonetic.com>)")
+    pattern='^[^<>@]+ <[^<>@ ]+@[a-z0-9.-]+>$'
+    [ -z "$mail_from" ] || [[ $mail_from =~ $pattern ]] || problems+=("/vega/v2/mail-from: malformed (SSM String, a name and an address: Agonetic Sport <hello@agonetic.com>)")
     # Absent, the stack is created at step 11; present, CloudFormation must be able to update it.
     status=$(aws cloudformation describe-stacks --stack-name vega-v2-account --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)
     case "$status" in
@@ -536,7 +551,7 @@ if [ "$COMPONENTS" = all ]; then ai_preflight; fi
 PAYWALL_KEYS=
 paywall_preflight() {
   local LC_ALL=C switch key
-  if ! switch=$(ssm_switch /vega/v2/paywall); then
+  if ! switch=$(ssm_optional /vega/v2/paywall); then
     echo "paywall: its switch cannot be read, and taken as off it would open the reserved reads to everyone. The Deploy stops before changing anything." >&2
     return 1
   fi
@@ -2587,15 +2602,11 @@ if [ "$COMPONENTS" = all ] && [ "$ACCOUNT" = on ]; then
   [ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$account_url"
   pass_key=$(aws ssm get-parameter --name /vega/v2/pass-key/k1 --with-decryption --query Parameter.Value --output text)
   [ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$pass_key"
-  neon_key=$(ssm_value /vega/v2/neon-api-key decrypt)
   if [ -n "$neon_key" ]; then
     [ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$neon_key"
   else
     echo "account: no SSM parameter /vega/v2/neon-api-key: DELETE /account answers 503 DELETION_UNAVAILABLE and erases nothing"
   fi
-  stripe_key=$(ssm_value /vega/v2/stripe-secret-key decrypt)
-  stripe_hook=$(ssm_value /vega/v2/stripe-webhook-secret decrypt)
-  resend_key=$(ssm_value /vega/v2/resend-api-key decrypt)
   if [ -n "$resend_key" ]; then
     [ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$resend_key"
     echo "account: sign-in e-mails ready (POST /account/auth-mail)"
@@ -2610,10 +2621,10 @@ if [ "$COMPONENTS" = all ] && [ "$ACCOUNT" = on ]; then
   fi
   # One pass key today (k1); a rotation adds k2 to PassKeys and later moves PassKeyCurrent.
   stack vega-v2-account account.yaml --capabilities CAPABILITY_IAM --parameter-overrides FrontReleaseKey="$front_key" StoreReleaseKey="$store_key" \
-    AccountDatabaseUrl="$account_url" NeonAuthUrl="$(ssm_value /vega/v2/neon-auth-url)" SiteOrigins="$(ssm_value /vega/v2/site-origins)" \
-    PassKeys="k1:$pass_key" PassKeyCurrent=k1 NeonApiKey="$neon_key" NeonProjectId="$(ssm_value /vega/v2/neon-project-id)" \
-    NeonBranchId="$(ssm_value /vega/v2/neon-branch-id)" StripeSecretKey="$stripe_key" StripeWebhookSecret="$stripe_hook" \
-    ResendApiKey="$resend_key" MailFrom="$(ssm_value /vega/v2/mail-from)"
+    AccountDatabaseUrl="$account_url" NeonAuthUrl="$neon_auth_url" SiteOrigins="$site_origins" \
+    PassKeys="k1:$pass_key" PassKeyCurrent=k1 NeonApiKey="$neon_key" NeonProjectId="$neon_project_id" \
+    NeonBranchId="$neon_branch_id" StripeSecretKey="$stripe_key" StripeWebhookSecret="$stripe_hook" \
+    ResendApiKey="$resend_key" MailFrom="$mail_from"
   # Read by the owner for Vercel (ACCOUNT_API_ORIGIN), from a terminal or the stack's outputs; masked in the workflow's log.
   front_url=$(output vega-v2-account FrontUrl)
   [ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$front_url"

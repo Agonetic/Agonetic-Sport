@@ -178,9 +178,11 @@ test("P6 the JWT goes upstream in X-Vega-Session only; the browser's cookies and
   assert.equal((await call("GET", "/api/account/export")).calls[0].url, `${UPSTREAM}/account/export`);
   assert.equal((await call("DELETE", "/api/account", { headers: sameOrigin })).calls[0].url, `${UPSTREAM}/account`);
   // An If-Match that is not a revision is not forwarded.
-  const odd = await call("PUT", "/api/account/preferences", { headers: { ...sameOrigin, "if-match": "*" }, body: "{}" });
-  assert.equal(odd.status, 400);
-  assert.equal(odd.calls.length, 0);
+  for (const invalid of ["*", '"3', '3"']) {
+    const odd = await call("PUT", "/api/account/preferences", { headers: { ...sameOrigin, "if-match": invalid }, body: "{}" });
+    assert.equal(odd.status, 400, invalid);
+    assert.equal(odd.calls.length, 0);
+  }
 });
 
 test("P7 every answer says no-store", async () => {
@@ -260,4 +262,19 @@ test("W1 W2 the switch: off → 404, sync off → 503 SYNC_UNAVAILABLE, nothing 
   assert.equal(noSync.body.error.code, "SYNC_UNAVAILABLE");
   assert.equal(noSync.tokens.length, 0);
   assert.equal(noSync.calls.length, 0);
+});
+
+test("a first preference write forwards only the conditional create header", async () => {
+  const put = (headers) => call("PUT", "/api/account/preferences", {
+    headers: { ...sameOrigin, ...headers }, body: JSON.stringify({ v: 1 }),
+  });
+  const result = await put({ "if-none-match": "*" });
+  assert.equal(result.status, 200);
+  assert.equal(result.calls[0].headers["if-none-match"], "*");
+  assert.equal(result.calls[0].headers["if-match"], undefined);
+  for (const headers of [{ "if-none-match": "3" }, { "if-none-match": "*", "if-match": "1" }]) {
+    const invalid = await put(headers);
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.calls.length, 0);
+  }
 });

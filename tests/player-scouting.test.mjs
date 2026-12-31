@@ -62,3 +62,18 @@ test("his team's shooters, the most xG first, penalties left out", () => {
   assert.deepEqual(rows.map((r) => [r.id, r.shots, r.mine]), [["q", 1, false], ["p", 1, true]]);
   assert.deepEqual(totalsOf([]), { shots: 0, goals: 0, xg: 0, each: null, framed: 0 });
 });
+
+test("unlinked names count for the team without awarding one profile everybody's chances", () => {
+  const games = scoutingGames([
+    match("m1", "2026-09-01", [
+      shot("1", { playerId: null, playerName: "J. A", xg: 0.1 }),
+      shot("2", { playerId: null, playerName: "K. B", xg: 0.3, isGoal: true }),
+      shot("3", { playerId: "", playerName: "P", xg: 0.1 }),
+      shot("4", { playerId: undefined, playerName: "P", xg: 0.1 }),
+      shot("5", { playerId: "p", playerName: "P", xg: 0.4 }),
+    ], [1, 0]),
+  ], [row("m1")], "p");
+  const team = totalsOf(games.flatMap((game) => game.shots.filter((s) => s.team && passes("all")(s))));
+  assert.deepEqual([team.shots, team.goals, team.xg], [5, 1, 1]);
+  assert.deepEqual(teamShooters(games).map((p) => [p.id, p.name, p.shots, p.goals, p.xg]), [["p", "P", 1, 0, 0.4]]);
+});

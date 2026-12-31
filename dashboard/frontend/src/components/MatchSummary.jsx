@@ -193,6 +193,11 @@ export function SummaryBanner({ review, afterNote, phoneTitle, href, picker }) {
           .filter(Boolean)
           .join(" · ")}
       </div>
+      {match.status === "finished" && match.coverage?.notice && (
+        <p className="ms-coverage" role="status">
+          {td(`match.coverage.${match.coverage.notice}`)}
+        </p>
+      )}
     </section>
   );
 }

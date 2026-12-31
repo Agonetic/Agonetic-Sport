@@ -23,7 +23,7 @@ from .catalog import parse_date, safe_smallint, safe_str
 from .native_identity import (
     INDEPENDENT_MINUTES_SQL, LINEUP_SQL, _identity_holds, _latest, pitch_player_spellings, pitch_team_spellings,
 )
-from .native_schedule import CALENDAR_LIMIT, HISTORY_DAYS, PARENTS_PER_SEASON, historical_schedule
+from .native_schedule import CALENDAR_LIMIT, HISTORY_DAYS, PARENTS_PER_SEASON, add_result, confirmed_schedule, meeting_key
 from .ownership import _names_match_strict
 from .reconcile import (
     _is_abbreviated_player_name,
@@ -116,11 +116,8 @@ def _games(conn, start, end, seasons, evidence):
     holds = _identity_holds(conn, "match")
     schedule = defaultdict(set)
     by_key, clubs = {}, set()
-    # Do not let a conflicting direct observation and H2H meeting both vote.
-    results = defaultdict(set)
+    direct = []
     calendar_names = {}
-    for day, home, away, hs, vs in historical_schedule(conn, end, metrics=evidence, spellings=calendar_names):
-        results[day, min(home,away), max(home,away)].add((home,away,hs,vs))
     for season in sorted(seasons):
         for mid, day, home, away, hs, vs, independent, pitch, key in conn.execute(
             _GAMES, (season, start, end, _MAX_GAMES)
@@ -128,19 +125,13 @@ def _games(conn, start, end, seasons, evidence):
             if holds.blocked(key, mid) or ("pitchapi", pitch) in holds.provider_keys:
                 continue
             if independent and home and away and home != away:
-                results[day, min(home,away), max(home,away)].add((home,away,hs,vs))
+                direct.append((day, home, away, hs, vs))
             if key:
                 by_key[key] = (season, mid, day, home, away, hs, vs)
-    conflicts = 0
-    for (day, _, _), pairs in results.items():
-        if len(pairs) != 1:
-            conflicts += 1
-            continue
-        home, away, hs, vs = next(iter(pairs))
+    for day, home, away, hs, vs in confirmed_schedule(conn, end, direct=direct, metrics=evidence, spellings=calendar_names):
         schedule[day, hs, vs, 0, away].add(home)
         schedule[day, hs, vs, 1, home].add(away)
         clubs.update((home, away))
-    evidence.update(schedule_conflicts=conflicts, independent_results=len(results)-conflicts)
     names = pitch_team_spellings(conn, clubs)
     for team in clubs.intersection(calendar_names):
         names[team].update(calendar_names[team])
@@ -182,6 +173,8 @@ def _fixtures(path, start, end, clubs, references, schedule, games, names, evide
         "home_score",
         "away_score",
     )
+    reported = {}
+    observations = set()
     for cols in _records(path, required):
         for i, raw_day in enumerate(cols["match_date"]):
             day = parse_date(raw_day)
@@ -191,24 +184,32 @@ def _fixtures(path, start, end, clubs, references, schedule, games, names, evide
             home, away = (safe_str(cols[k][i]) for k in ("home_team_id", "away_team_id"))
             if not home or not away or home == away or hs is None or vs is None:
                 continue
-            for side, key, opp, column in ((0, home, away, "home_team"), (1, away, home, "away_team")):
-                if key not in clubs:
-                    continue
-                seen.add(key)
-                name = safe_str(cols[column][i])
-                if name:
-                    raw_names[key][name] += 1
-                rival = references.get(opp)
-                if rival is not None:
-                    for target in schedule.get((day, hs, vs, side, rival), ()):
-                        votes[key].add(target)
-                        opponents[key, target].add(rival)
+            source = safe_str(cols["match_id"][i])
+            if home in clubs or away in clubs or source in games:
+                row = day, home, away, hs, vs
+                add_result(reported, row)
+                observations.add((row, safe_str(cols["home_team"][i]), safe_str(cols["away_team"][i])))
             # This separate lookup is ONLY for the player holdout. Here the
             # two teams and the match are independent, known anchors.
-            source = safe_str(cols["match_id"][i])
             game = games.get(source)
             if game and game[2:] == (day, references.get(home), references.get(away), hs, vs):
-                matched[source] = (game[0], game[1], {home: game[3], away: game[4]})
+                matched[source] = (meeting_key(day, home, away), (game[0], game[1], {home: game[3], away: game[4]}))
+    matched = {source: game for source, (key, game) in matched.items() if reported[key] is not None}
+    for row, hname, aname in observations:
+        day, home, away, hs, vs = row
+        for side, key, opp, name in ((0, home, away, hname), (1, away, home, aname)):
+            if key not in clubs:
+                continue
+            seen.add(key)
+            if reported[meeting_key(day, home, away)] is None:
+                continue
+            if name:
+                raw_names[key][name] += 1
+            rival = references.get(opp)
+            if rival is not None:
+                for target in schedule.get((day, hs, vs, side, rival), ()):
+                    votes[key].add(target)
+                    opponents[key, target].add(rival)
     proposals, ambiguous, contenders = {}, set(), Counter()
     compatible_names = 0
     for key in seen:
@@ -216,7 +217,7 @@ def _fixtures(path, start, end, clubs, references, schedule, games, names, evide
         if not raw_names[key]:
             contenders.update(candidates)
             continue
-        spelling = raw_names[key].most_common(1)[0][0]
+        spelling = min(raw_names[key], key=lambda name: (-raw_names[key][name], name))
         tokens, core, forms = _name_keys(spelling)
         compatible = {target for name in tokens for target in aliases.get(name, ())}
         compatible.update(

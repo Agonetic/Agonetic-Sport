@@ -3145,5 +3145,12 @@
   "report.thread.likeliestPlace": "Posizione più probabile: {place}.",
   "player.cmp.everyFigure": "Confronto su tutte le statistiche",
   "club.stats.main": "Cifre principali",
-  "club.stats.every": "Tutte le statistiche"
+  "club.stats.every": "Tutte le statistiche",
+  "match.coverage.partial": "Alcune statistiche non sono disponibili per questa partita.",
+  "match.coverage.result": "Per questa partita è disponibile solo il risultato.",
+  "match.coverage.updating": "Aggiornamento delle statistiche in corso.",
+  "match.network.estimated": "Destinatari stimati dalle azioni della partita.",
+  "match.network.traces": "Mappa dei passaggi",
+  "match.network.passer": "Tutti i passatori",
+  "match.network.success": "{successful} riusciti su {total} · I punti indicano i passaggi sbagliati"
 }

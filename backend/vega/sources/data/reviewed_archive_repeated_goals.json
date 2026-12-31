@@ -1,0 +1,593 @@
+{
+  "files": {
+    "dfb-pokal.csv.gz": "c66b83901da71756595925c45eaea5564af16d989d0d5ab3161ae84228c3d322",
+    "eng-premier-league.csv.gz": "8b2655aa1597277f68814745ddd7f807d213dbce1e2be0da6afce499084c97e1",
+    "fra-coupe-de-france.csv.gz": "44e2814f18574bce41b16df937cc236b5383ebdb81e3010a6ba10d95dfc38ce6",
+    "nor-eliteserien.csv.gz": "179e21d31d64c967d4d096bf7d1a101fca82e2b3a02860cfafd205fccf1b9159",
+    "tur-sueperlig.csv.gz": "f9c81382844e8324946469c1991d0cbd11265080d7614a4436c1f10508cb9d5b"
+  },
+  "sheets": {
+    "g:dfb-pokal:1976-08-08:340": {
+      "clubs": [
+        [
+          7589,
+          "TV Unterboihingen",
+          "TV Unterboihingen",
+          null
+        ],
+        [
+          7625,
+          "SG Dielheim",
+          "SG Dielheim",
+          null
+        ]
+      ],
+      "country": "Allemagne",
+      "date": "1976-08-08",
+      "disagreement": true,
+      "edition": "g:dfb-pokal",
+      "edition_id": 2618,
+      "file": "dfb-pokal.csv.gz",
+      "final": [
+        8,
+        2
+      ],
+      "goals": [
+        [
+          3374,
+          "3",
+          "c8e20679062fd73ca4d20c7be41511cd699ca4354937292ae985bd77fd0f7e74",
+          "h",
+          1,
+          0
+        ],
+        [
+          3375,
+          "10",
+          "1bd08acb380d1556c249729173383083f931d02f0a2bf9c235d5dd1fcdde06e5",
+          "h",
+          2,
+          0
+        ],
+        [
+          3376,
+          "22",
+          "1bd08acb380d1556c249729173383083f931d02f0a2bf9c235d5dd1fcdde06e5",
+          "h",
+          3,
+          0
+        ],
+        [
+          3377,
+          "36",
+          "27cd2063188e4450726c3cd7fbb66f5366d08d29cd63be853bf4023b9d345aaf",
+          "h",
+          4,
+          0
+        ],
+        [
+          3378,
+          "50",
+          "27cd2063188e4450726c3cd7fbb66f5366d08d29cd63be853bf4023b9d345aaf",
+          "h",
+          5,
+          0
+        ],
+        [
+          3379,
+          "52",
+          "423af1e08c33502b248f73c3e84bb7c05ed1cd890b6ec8d6fe7e76d17ed30657",
+          "a",
+          5,
+          1
+        ],
+        [
+          3380,
+          "66",
+          "f5669c49bc696455701f528fb71a22be2a95992d6ebd3eeeb118fb39522e9efb",
+          "h",
+          6,
+          1
+        ],
+        [
+          3381,
+          "68",
+          "0d2cfc5a03caa49e1a592ba98fa6c196831daecce7424b00058170a39c089930",
+          "h",
+          7,
+          1
+        ],
+        [
+          3382,
+          "80",
+          "27cd2063188e4450726c3cd7fbb66f5366d08d29cd63be853bf4023b9d345aaf",
+          "h",
+          8,
+          1
+        ],
+        [
+          3383,
+          "88",
+          "f509e32698169e3e3e17dfbb9d6698cc2b707771e4c592d2251b5d9c5a3112b6",
+          "a",
+          8,
+          2
+        ]
+      ],
+      "keep": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "mid": 450086,
+      "position": 4959,
+      "revision": 1,
+      "round": null,
+      "score": [
+        8,
+        0
+      ],
+      "season": 1976,
+      "shootout": null,
+      "source": "worldclub",
+      "urls": [
+        "https://datencenter.dfb.de/datencenter/dfb-pokal/1976-1977/1-runde/tv-unterboihingen-sg-dielheim-561995"
+      ]
+    },
+    "g:dfb-pokal:1977-08-10:355": {
+      "clubs": [
+        [
+          7678,
+          "Alemannia Plaidt",
+          "Alemannia Plaidt",
+          null
+        ],
+        [
+          7686,
+          "Lichterfelder SU",
+          "Lichterfelder SU",
+          null
+        ]
+      ],
+      "country": "Allemagne",
+      "date": "1977-08-10",
+      "disagreement": true,
+      "edition": "g:dfb-pokal",
+      "edition_id": 2636,
+      "file": "dfb-pokal.csv.gz",
+      "final": [
+        3,
+        1
+      ],
+      "goals": [
+        [
+          3980,
+          "25",
+          "acd8cd5f105b1c1dce129a1bc68ee0ded20d607d8892204888ef669287a4a6cc",
+          "a",
+          0,
+          1
+        ],
+        [
+          3981,
+          "43",
+          "83d20d0bfb46b773081fd5fd74824ad7861bf2c1715aca70e4d141a794042ad7",
+          "h",
+          1,
+          1
+        ],
+        [
+          3982,
+          "55",
+          "377c3fd1e9c7ac0d81c140fbd4d0e9c3a811b60c3b5e8d075034a0bb80d490ac",
+          "h",
+          2,
+          1
+        ],
+        [
+          3983,
+          "77",
+          "b271b5269c8b59cf7395b63f04f6a7fd7aaeb4457982e75d638e4fe961406018",
+          "h",
+          3,
+          1
+        ]
+      ],
+      "keep": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "mid": 455038,
+      "position": 4892,
+      "revision": 1,
+      "round": null,
+      "score": [
+        2,
+        1
+      ],
+      "season": 1977,
+      "shootout": null,
+      "source": "worldclub",
+      "urls": [
+        "https://datencenter.dfb.de/competitions/dfb-pokal/seasons/1977-1978/teams/alemannia-plaidt?datacenter_name=datencenter%3Fhistorize_title%3DBonner+SC%2C+DFB-Pokal+1977%2F78&historize_url=",
+        "https://www.weltfussball.de/spielbericht/co33/dfb-pokal/ma561859/alemannia-plaidt_lfc-berlin/"
+      ]
+    },
+    "g:fra-coupe-de-france:2021-11-27:2233": {
+      "clubs": [
+        [
+          12654,
+          "Vénissieux FC",
+          "Vénissieux FC",
+          null
+        ],
+        [
+          12761,
+          "Moulins Yzeure Foot",
+          "Moulins Yzeure Foot",
+          null
+        ]
+      ],
+      "country": "France",
+      "date": "2021-11-27",
+      "disagreement": null,
+      "edition": "g:fra-coupe-de-france",
+      "edition_id": 6597,
+      "file": "fra-coupe-de-france.csv.gz",
+      "final": [
+        1,
+        1
+      ],
+      "goals": [
+        [
+          5049,
+          "3",
+          "5dcf4d28aaf3a57d7edac12a36406193d9c9398da3c13380abc3e72f675ad63a",
+          "a",
+          0,
+          1
+        ],
+        [
+          5050,
+          "3",
+          "5dcf4d28aaf3a57d7edac12a36406193d9c9398da3c13380abc3e72f675ad63a",
+          "a",
+          0,
+          2
+        ],
+        [
+          5051,
+          "75",
+          "be108b11b8d323c9d8ce1dd87d792f14bd7f201b6a0182cfa9a64924b415b02e",
+          "h",
+          1,
+          2
+        ],
+        [
+          5052,
+          "75",
+          "be108b11b8d323c9d8ce1dd87d792f14bd7f201b6a0182cfa9a64924b415b02e",
+          "h",
+          2,
+          2
+        ]
+      ],
+      "keep": [
+        0,
+        2
+      ],
+      "mid": 732869,
+      "position": 992,
+      "revision": 1,
+      "round": null,
+      "score": [
+        2,
+        2
+      ],
+      "season": 2021,
+      "shootout": [
+        4,
+        3
+      ],
+      "source": "worldclub",
+      "urls": [
+        "https://laurafoot.fff.fr/simple/retour-sur-le-8e-tour/",
+        "https://www.sofascore.com/football/match/venissieux-fc-yzeure/bJsgAp",
+        "https://www.unfp.org/2020/06/cdf-la-prolongation-supprimee-sauf-en-finale/",
+        "https://fr.wikipedia.org/wiki/Coupe_de_France_de_football_2021-2022"
+      ]
+    },
+    "g:nor-eliteserien:2012-10-07:3187": {
+      "clubs": [
+        [
+          553,
+          "Molde FK",
+          "Molde FK",
+          null
+        ],
+        [
+          11813,
+          "Sandnes Ulf",
+          "Sandnes Ulf",
+          null
+        ]
+      ],
+      "country": "Norvège",
+      "date": "2012-10-07",
+      "disagreement": true,
+      "edition": "g:nor-eliteserien",
+      "edition_id": 4917,
+      "file": "nor-eliteserien.csv.gz",
+      "final": [
+        3,
+        2
+      ],
+      "goals": [
+        [
+          7749,
+          "3",
+          "994ba3bb0b10e9e223213c98aa8f984a896b0356ee1cb9f63aeb99e60d1d3b87",
+          "h",
+          1,
+          0
+        ],
+        [
+          7750,
+          "23",
+          "ffe110a34ffac5cfc543bca4a403ed78a9991dbdd92732441611354412ae5090",
+          "h",
+          2,
+          0
+        ],
+        [
+          7751,
+          "23",
+          "ffe110a34ffac5cfc543bca4a403ed78a9991dbdd92732441611354412ae5090",
+          "h",
+          3,
+          0
+        ],
+        [
+          7752,
+          "84",
+          "8964b7756379556fdc667f617a8aef557928a6fa55f14563607deccdf2a57a9b",
+          "a",
+          3,
+          1
+        ],
+        [
+          7753,
+          "85",
+          "a7b6d8f51209cb985b0b9a74eab4458723fa2c7ddf80e13e878b30f2438a3bb6",
+          "a",
+          3,
+          2
+        ],
+        [
+          7754,
+          "86",
+          "842df8d7efb00a62842cc001aebc29b03f2fdde6d378a08438690c6b92e42e70",
+          "h",
+          4,
+          2
+        ]
+      ],
+      "keep": [
+        0,
+        1,
+        3,
+        4,
+        5
+      ],
+      "mid": 664244,
+      "position": 6378,
+      "revision": 1,
+      "round": null,
+      "score": [
+        3,
+        2
+      ],
+      "season": 2012,
+      "shootout": null,
+      "source": "worldclub",
+      "urls": [
+        "https://www.digisport.ro/fotbal/europa-league/victorie-pentru-molde-adversara-stelei-de-pe-25-octombrie-a-invins-cu-3-2-in-meciul-cu-sandnes-ulf-17076",
+        "https://www.aftenbladet.no/sport/i/jP8lmn/molde-vant-laquovannkrigenraquo",
+        "https://www.wildstat.com/p/8801/ch/NOR_1_2012/stg/all/tour/all/club1/NOR_Molde_FK/stat/won"
+      ]
+    },
+    "r:engsoccerdata/turkey/all/1997:301": {
+      "clubs": [
+        [
+          4794,
+          "Bursaspor",
+          "Bursaspor",
+          null
+        ],
+        [
+          757,
+          "Trabzonspor",
+          "Trabzonspor Kulübü",
+          null
+        ]
+      ],
+      "country": "Turquie",
+      "date": "1998-05-10",
+      "disagreement": true,
+      "edition": "engsoccerdata/turkey/all/1997",
+      "edition_id": 2984,
+      "file": "tur-sueperlig.csv.gz",
+      "final": [
+        1,
+        2
+      ],
+      "goals": [
+        [
+          3487,
+          "11",
+          "25243b74c0ce272c2965228fbd135a1d0d92a96e46f0d1172dc294ac66409c20",
+          "a",
+          0,
+          1
+        ],
+        [
+          3488,
+          "11",
+          "25243b74c0ce272c2965228fbd135a1d0d92a96e46f0d1172dc294ac66409c20",
+          "a",
+          0,
+          2
+        ],
+        [
+          3489,
+          "39",
+          "8924be6e463fe35c9e2ff8f0e6e884f8b0f85217b5529b1348f11e7a4a082aaf",
+          "h",
+          1,
+          2
+        ],
+        [
+          3490,
+          "39",
+          "8924be6e463fe35c9e2ff8f0e6e884f8b0f85217b5529b1348f11e7a4a082aaf",
+          "h",
+          2,
+          2
+        ],
+        [
+          3491,
+          "63",
+          "b8a0ede2af90002f9112c1f1fac01b68eeb71d575d9b5fc0b3e354f86a108d85",
+          "a",
+          2,
+          3
+        ],
+        [
+          3492,
+          "63",
+          "b8a0ede2af90002f9112c1f1fac01b68eeb71d575d9b5fc0b3e354f86a108d85",
+          "a",
+          2,
+          4
+        ]
+      ],
+      "keep": [
+        0,
+        2,
+        4
+      ],
+      "mid": 545741,
+      "position": 215,
+      "revision": 1,
+      "round": null,
+      "score": [
+        1,
+        2
+      ],
+      "season": 1997,
+      "shootout": null,
+      "source": "engsoccerdata",
+      "urls": [
+        "https://www.tff.org/Default.aspx?macId=40261&pageID=29"
+      ]
+    },
+    "r:soccerdata/1991-92/eng.1:40": {
+      "clubs": [
+        [
+          5203,
+          "West Ham United",
+          "West Ham United FC",
+          null
+        ],
+        [
+          863,
+          "Aston Villa",
+          "Aston Villa FC",
+          null
+        ]
+      ],
+      "country": "Angleterre",
+      "date": "1991-08-28",
+      "disagreement": true,
+      "edition": "soccerdata/1991-92/eng.1",
+      "edition_id": 2857,
+      "file": "eng-premier-league.csv.gz",
+      "final": [
+        3,
+        1
+      ],
+      "goals": [
+        [
+          1142,
+          "50",
+          "4545df89ddef87bafb7a55d5db0cf22fb6446c469832bad4254510a203695353",
+          "a",
+          0,
+          1
+        ],
+        [
+          1143,
+          "66",
+          "cbc8248bf841682c2504479b3819b53a77d867cb6c3fd9a9d47a7c2541a69854",
+          "h",
+          1,
+          1
+        ],
+        [
+          1144,
+          "68",
+          "3ff8039df637378744bd4c78ad6c4ce38a2cea6a9fddf383351decfbc7c9b165",
+          "h",
+          2,
+          1
+        ],
+        [
+          1145,
+          "87",
+          "d87af71732fb25aeeb9b9cf91a744d267008ad34cdab31d22df4a8cdc161723f",
+          "h",
+          3,
+          1
+        ],
+        [
+          1146,
+          "90",
+          "4545df89ddef87bafb7a55d5db0cf22fb6446c469832bad4254510a203695353",
+          "a",
+          3,
+          2
+        ]
+      ],
+      "keep": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "mid": 522224,
+      "position": 4861,
+      "revision": 1,
+      "round": null,
+      "score": [
+        3,
+        1
+      ],
+      "season": 1991,
+      "shootout": null,
+      "source": "footballcsv",
+      "urls": [
+        "https://bounder.friardale.co.uk/Table%20And%20Scores/1991/19910828.htm",
+        "https://www.bdfutbol.com/p/p.php?id=570037"
+      ]
+    }
+  }
+}

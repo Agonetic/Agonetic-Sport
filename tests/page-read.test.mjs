@@ -496,6 +496,53 @@ test("KP-14: an answer a page can take before its renewal is written once, and n
   assert.deepEqual([next.store.size, next.written.length], [1, 3]);
 });
 
+test("KP-15: an answer that does not say what the page asks of it leaves the last one that does in its place", async (t) => {
+  const says = (body) => body.taken !== undefined;
+  const READ = { waitMs: 60, budgetMs: 500, keptS: 3600, revalidate: 300, says };
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-29T12:00Z") });
+  const next = site();
+  const asked = [];
+  const make = (body, options) =>
+    withApi(
+      () => (asked.push(body), Response.json(body)),
+      () =>
+        next.make(() =>
+          readBeside(reader({ store: next.host }), "/api/x", READ)(options),
+        ),
+    );
+  const later = (ms) => {
+    next.later(ms);
+    t.mock.timers.tick(ms);
+  };
+  const sure = { sure: true };
+  const SAID = { n: 1, taken: 4 }, MUTE = { n: 2 };
+  assert.deepEqual(await make(SAID, sure), SAID);
+  later(400_000);
+  assert.deepEqual(await make(MUTE, sure), SAID);
+  // Whoever does not need it said has the new answer, and does not put it in the other's place.
+  assert.deepEqual(await make(MUTE), MUTE);
+  assert.deepEqual(await make(MUTE, { now: true, ...sure }), SAID);
+  assert.equal(next.written.length, 1);
+  // Too old for the page: it goes without, and has the first answer that says it.
+  later(2 * 3600_000);
+  assert.equal(await make(MUTE, sure), undefined);
+  assert.deepEqual(await make({ n: 3, taken: 0 }, sure), { n: 3, taken: 0 });
+  assert.equal(next.written.length, 2);
+
+  // None ever said it: the last one is kept, and the API asked again for one that does.
+  const bare = site();
+  const first = (body, options) =>
+    withApi(
+      () => (asked.push(body), Response.json(body)),
+      () => bare.make(() => readBeside(reader({ store: bare.host }), "/api/x", READ)(options)),
+    );
+  assert.equal(await first(MUTE, sure), undefined);
+  assert.deepEqual(await first(MUTE, { now: true }), MUTE);
+  asked.length = 0;
+  assert.deepEqual(await first(SAID, { now: true, ...sure }), SAID);
+  assert.deepEqual(asked, [SAID]);
+});
+
 test("KP-14: a store that fails or says nothing leaves the page its own read", async () => {
   const broken = {
     get: () => Promise.reject(new Error("store")),

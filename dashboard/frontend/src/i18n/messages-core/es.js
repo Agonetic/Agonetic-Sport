@@ -892,7 +892,7 @@ export default {
   "report.outsideTop200": "Fuera del top 200",
   "report.recordCol": "Balance",
   "report.clubRecordLine":
-    "{matches} partidos · {wins} G, {draws} E, {losses} P · {points} pts",
+    "{matches} partidos · {wins} G, {draws} E, {losses} P",
   "report.clubGoalsLine": "{forGoals} a favor, {againstGoals} en contra",
   "report.clubXgLine": "{xgFor} a favor, {xgAgainst} en contra",
   "report.resultCol": "Resultado",

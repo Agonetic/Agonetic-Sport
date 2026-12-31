@@ -200,7 +200,8 @@ export function teamShooters(games) {
   const by = new Map();
   for (const game of games)
     for (const shot of game.shots) {
-      if (!shot.team || shot.situation === "penalty") continue;
+      if (!shot.team || !shot.playerId || shot.situation === "penalty")
+        continue;
       const row = by.get(shot.playerId) || {
         id: shot.playerId,
         name: shot.playerName,

@@ -5,7 +5,6 @@ import BackLink from "./BackLink.jsx";
 import { ANY_SCORE, LiveFirstPlace, LiveFirstScript } from "./LiveFirst.jsx";
 import { FINAL_SPAN_MS } from "../services/live-first.js";
 import MatchNav from "./MatchNav.jsx";
-import MatchPaths from "./MatchPaths.jsx";
 import { sectionStyles } from "./match-section-styles.js";
 import MatchSummary, {
   SummaryBanner,
@@ -106,6 +105,7 @@ import {
 const MatchRewind = lazy(() =>
   import("./MatchAnalyses.jsx").then((m) => ({ default: m.MatchRewind })),
 );
+const MatchPaths = lazy(() => import("./MatchPaths.jsx"));
 const loadAnalyses = codeOf(() => import("./MatchAnalyses.jsx"));
 const MatchAnalyses = part(loadAnalyses);
 const loadBoard = codeOf(() => import("./MatchBoard.jsx"));
@@ -261,12 +261,12 @@ function MatchStatistics({ match, review }) {
         match,
         matchReadSource(f.manifest, f.configured),
       ),
-      async ({ signal }) => {
+      async ({ signal, force }) => {
         const entry =
           (await f.client.ensureEndpoint(
             match,
             "stats",
-            Boolean(f.client.payloads.get(`${match.id}:stats`)?.error),
+            force || Boolean(f.client.payloads.get(`${match.id}:stats`)?.error),
             { signal },
           )) || f.client.payloads.get(`${match.id}:stats`);
         // Figures the match does not have are no failure: nothing to retry.
@@ -507,12 +507,12 @@ function SummaryShots({ match }) {
       match,
       matchReadSource(f.manifest, f.configured),
     ),
-    async ({ signal }) => {
+    async ({ signal, force }) => {
       const value =
         (await f.client.ensureEndpoint(
           match,
           "shots",
-          Boolean(f.client.payloads.get(`${match.id}:shots`)?.error),
+          force || Boolean(f.client.payloads.get(`${match.id}:shots`)?.error),
           { signal },
         )) || f.client.payloads.get(`${match.id}:shots`);
       if (value?.error) throw new Error(value.error);
@@ -706,62 +706,43 @@ export default function MatchDetail({ match: initialMatch }) {
     const matchId = core.id;
     const cfg = peekLiveConfig();
     const warm = cfg ? peekLiveMatch(matchId, { origin: cfg.origin }) : null;
-    const warmDoc =
-      warm &&
-      !warm._scoreOnlySeed &&
-      (warm.status === "finished" || warm.status === "abandoned")
-        ? warm
-        : null;
-    // Seed immediately from warm cache (zero flicker on navigation/4.5 h crossing), but still revalidate
-    // once when score family is still "live" so corrections/handoffs are never suppressed (Astra P2 #8).
-    if (warmDoc) {
-      setFallbackState({ id: matchId, data: warmDoc, done: true });
-      if (
-        warmDoc.families?.score === "core" &&
-        warmDoc.families?.events !== "live" &&
-        warmDoc.families?.stats !== "live"
-      ) {
-        return undefined;
-      }
-    }
+    // The last score seen here outlives the short cache. Revalidate it even when the cache expired.
+    const retained = lastTerminalLiveRef.current;
+    const resolve = (doc) =>
+      resolveProvisionalFallbackDoc(
+        retained.id === matchId ? retained.data : null,
+        warm?._scoreOnlySeed ? null : warm,
+        doc,
+      );
+    const seed = resolve();
+    const settle = (data = seed.data) => {
+      lastTerminalLiveRef.current = data
+        ? { id: matchId, data }
+        : { id: "", data: null };
+      setFallbackState({ id: matchId, data, done: true });
+    };
+    if (seed.data || seed.cleared) settle();
+    if (
+      seed.data === warm &&
+      warm?.families?.score === "core" &&
+      warm.families?.events !== "live" &&
+      warm.families?.stats !== "live"
+    )
+      return undefined;
     const ac = new AbortController();
     let active = true;
     let retryTimer = null;
     const capTimer = setTimeout(() => {
-      if (active) {
-        setFallbackState((prev) =>
-          prev.id === matchId && prev.done
-            ? prev
-            : { id: matchId, data: warmDoc, done: true },
-        );
-      }
+      if (active && !seed.data) settle();
     }, 1_800);
     const runRead = async (retriesLeft) => {
       try {
         const config = await loadLiveConfig();
-        if (!active || ac.signal.aborted || !liveConfigured(config)) {
-          if (active)
-            setFallbackState((prev) => ({
-              id: matchId,
-              data: prev.id === matchId ? prev.data : warmDoc,
-              done: true,
-            }));
-          return;
-        }
-        const doc = await readLive(matchId, { config, signal: ac.signal });
         if (!active || ac.signal.aborted) return;
-        const retainedRef =
-          lastTerminalLiveRef.current.id === matchId
-            ? lastTerminalLiveRef.current.data
-            : warmDoc;
-        if (resolveProvisionalFallbackDoc(retainedRef, doc).cleared) {
-          lastTerminalLiveRef.current = { id: "", data: null };
-        }
-        setFallbackState((prev) => {
-          const retained = prev.id === matchId ? prev.data : warmDoc;
-          const { data } = resolveProvisionalFallbackDoc(retained, doc);
-          return { id: matchId, data, done: true };
-        });
+        const doc = liveConfigured(config)
+          ? await readLive(matchId, { config, signal: ac.signal })
+          : null;
+        if (active && !ac.signal.aborted) settle(resolve(doc).data);
       } catch (err) {
         if (!active || ac.signal.aborted) return;
         if (err?.retryable && retriesLeft > 0) {
@@ -772,14 +753,9 @@ export default function MatchDetail({ match: initialMatch }) {
           retryTimer = window.setTimeout(() => runRead(retriesLeft - 1), wait);
           return;
         }
-        setFallbackState((prev) => ({
-          id: matchId,
-          data: prev.id === matchId ? prev.data : warmDoc,
-          done: true,
-        }));
-      } finally {
-        clearTimeout(capTimer);
+        settle();
       }
+      clearTimeout(capTimer);
     };
     runRead(1);
     return () => {
@@ -1025,8 +1001,8 @@ export default function MatchDetail({ match: initialMatch }) {
       live.penalties)
       ? liveShootout(live, match)
       : null;
-  // How a finished match went past the 90th, from the read the chart shares (/api/forecasts/live):
-  // the summary does not say it.
+  // The timeline knows about extra time and penalties. Without goal minutes
+  // there may be no timeline, but the calendar can still report a shoot-out.
   const past = useMatchWinProbability(
     match.id,
     match.status === "finished" && !running,
@@ -1257,12 +1233,16 @@ export default function MatchDetail({ match: initialMatch }) {
       <MatchNav
         renderBanner={
           review
-            ? (picker) => (
+            ? (picker, penalties) => (
                 <SummaryBanner
                   review={review}
                   picker={picker}
                   phoneTitle={phoneTitle}
-                  afterNote={afterNote}
+                  afterNote={
+                    !past && !shootout && !running && penalties
+                      ? `${td("match.shootoutTitle")} ${penalties[0]}–${penalties[1]}`
+                      : afterNote
+                  }
                   href={(team) => teamHref(f, match, team)}
                 />
               )
@@ -1645,11 +1625,13 @@ export default function MatchDetail({ match: initialMatch }) {
               />
               <MatchHighlights match={match}>
                 {tabs.some(([key]) => key === "analyses") && (
-                  <MatchPaths
-                    match={match}
-                    review={review}
-                    search={search.toString()}
-                  />
+                  <Suspense fallback={<Skeleton />}>
+                    <MatchPaths
+                      match={match}
+                      review={review}
+                      search={search.toString()}
+                    />
+                  </Suspense>
                 )}
               </MatchHighlights>
             </>

@@ -61,6 +61,34 @@ test("the line-ups, each player with his photo", { skip }, async () => {
   assert.deepEqual(Object.keys(lineups.home.starters[0]).at(-1), "image_url");
 });
 
+test("the sheet, the player's batched history and the match page follow team ids after a venue switch", { skip }, async () => {
+  const { default: pg } = await import("pg");
+  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await db.connect();
+  try {
+    const expected = await read("/lineups");
+    const { rows: [f] } = await db.query("SELECT * FROM api.match_detail_fixtures WHERE id='m_08LEIz'");
+    const key = [f.season_id, f.match_id];
+    const side = (order) => db.query(`UPDATE core.lineups SET side=CASE WHEN team_id=$3 THEN 'home'::core.side
+      ELSE 'away'::core.side END WHERE season_id=$1 AND match_id=$2`, [...key, order]);
+    try {
+      assert.equal((await side(f.away_internal_id)).rowCount, 2);
+      const sheets = await get("/api/matches/lineups?ids=m_08LEIz,m_zzzzzz");
+      const page = await read("/page");
+      for (const result of [await read("/lineups"), sheets.body.data.m_08LEIz.data, page.parts[BASE + "/lineups"].body.data]) {
+        assert.deepEqual(result.home.starters.map((r) => r.player_id), expected.home.starters.map((r) => r.player_id));
+        assert.deepEqual(result, expected);
+      }
+      await db.query("UPDATE core.lineups SET side='home' WHERE season_id=$1 AND match_id=$2", key);
+      assert.deepEqual(await read("/lineups"), expected);
+    } finally {
+      await side(f.home_internal_id);
+    }
+  } finally {
+    await db.end();
+  }
+});
+
 test("team statistics: groups, labels and display strings of every period", { skip }, async () => {
   assert.deepEqual(await read("/stats"), fixture("stats"));
 });
@@ -335,4 +363,145 @@ test("finished match actions, ordering, coverage, prior shots and partition boun
   } finally {
     await admin.end();
   }
+});
+
+test("the shot list, summary and full page show a reported taker without linking a profile", { skip }, async () => {
+  const { default: pg } = await import("pg");
+  const owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await owner.connect();
+  try {
+    const { rows: [match] } = await owner.query("SELECT season_id,match_id FROM api.match_detail_fixtures WHERE id='m_08LEIz'");
+    await owner.query(`CREATE TEMP TABLE saved_takers AS SELECT season_id, match_id, shot_no, player_id, reported_player_name
+       FROM core.shots WHERE season_id=$1 AND match_id=$2 AND shot_no IN (1,2,3)`, [match.season_id, match.match_id]);
+    const { rows } = await owner.query(`UPDATE core.shots
+       SET player_id=CASE WHEN shot_no=3 THEN player_id END,
+           reported_player_name=CASE shot_no WHEN 1 THEN 'A. McEneff' WHEN 3 THEN 'Not the linked player' END
+       WHERE season_id=$1 AND match_id=$2 AND shot_no IN (1,2,3) RETURNING provider_shot_key AS id,shot_no`,
+      [match.season_id, match.match_id]);
+    assert.equal(rows.length, 3);
+    const find = (shots, n) => shots.find((s) => s.id === rows.find((r) => r.shot_no === n).id);
+    const detail = await read("/shots");
+    const shots = detail.periods.flatMap((p) => p.shots);
+    assert.deepEqual(find(shots, 1).player, { name: "A. McEneff" });
+    assert.ok(!find(shots, 2).player);
+    assert.ok(find(shots, 3).player.id);
+    assert.notEqual(find(shots, 3).player.name, "Not the linked player");
+    const summary = await read("/summary");
+    const first = find(summary.match.shots, 1);
+    assert.equal(first.playerId, null);
+    assert.equal(first.playerName, "A. McEneff");
+    const page = await read("/page");
+    assert.deepEqual(page.parts[BASE + "/shots"].body.data, detail);
+    assert.deepEqual(page.parts[BASE + "/summary"].body.data.match.shots, summary.match.shots);
+  } finally {
+    try {
+      await owner.query(`UPDATE core.shots s SET player_id = t.player_id, reported_player_name = t.reported_player_name
+        FROM saved_takers t WHERE s.season_id = t.season_id AND s.match_id = t.match_id AND s.shot_no = t.shot_no`);
+    } finally { await owner.end(); }
+  }
+});
+
+test("the published timeline keeps measured passes on their own, without a shot or a usable network", { skip }, async () => {
+  const { default: pg } = await import("pg");
+  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await db.connect();
+  try {
+    const { rows: [f] } = await db.query("SELECT * FROM api.match_detail_fixtures WHERE id='m_08LEIz'");
+    const key = [f.season_id, f.match_id];
+    await db.query("DELETE FROM core.match_actions WHERE season_id=$1 AND match_id=$2", key);
+    const {rows: [players]} = await db.query("SELECT min(player_id) AS a,max(player_id) AS b FROM core.lineup_players WHERE season_id=$1 AND match_id=$2 AND team_id=$3", [...key, f.home_internal_id]);
+    await db.query(`INSERT INTO core.match_actions
+      (season_id,match_id,ordinal,team_id,player_id,event_id,period_code,minute,second,x,y,end_x,end_y,type_code,outcome_code)
+      VALUES ($1,$2,0,$3,$4,20,1,1,0,10,20,40,50,1,1),
+             ($1,$2,1,$3,$5,21,1,1,6,40,51,60,62,1,0),
+             ($1,$2,2,$3,$4,22,3,102,7,30,30,40,40,1,1),
+             ($1,$2,3,$3,$5,23,5,121,7,30,30,40,40,1,1),
+             ($1,$2,4,$3,$5,24,3,103,7,30,30,40,40,1,NULL),
+             ($1,$2,5,$3,$5,25,3,103,65,30,30,40,40,1,1),
+             ($1,$2,6,$3,$5,26,3,104,7,30,30,140,40,1,1),
+             ($1,$2,7,$3,NULL,27,3,105,7,30,30,40,40,1,1)`, [...key, f.home_internal_id, players.a, players.b]);
+    const timeline = await read("/advanced/actions");
+    assert.ok(timeline, "passes must survive without any shot");
+    const { passAnalysis } = await import("../../../dashboard/frontend/src/services/match-lens.js");
+    const game = {home:{id:"h"},away:{id:"a"}};
+    const analysis = passAnalysis(timeline, game);
+    assert.deepEqual(analysis.traces.map(a=>[a.period,a.complete,a.ex]), [[1,true,40],[1,false,60],[3,true,40]]);
+    assert.equal(analysis.networks.length, 1);
+    assert.equal(analysis.networks[0].edges[0].passes, 1);
+    assert.equal(analysis.networks[0].estimated, true);
+    await db.query("UPDATE core.match_actions SET type_code=13,x=NULL WHERE season_id=$1 AND match_id=$2 AND ordinal=7", key);
+    const withMissingShot = await read("/advanced/actions");
+    assert.equal(passAnalysis(withMissingShot,game).traces.length, 3);
+    assert.equal(withMissingShot.incompleteShots, true);
+    try {
+      await db.query("UPDATE core.match_coverage SET network='unavailable' WHERE season_id=$1 AND match_id=$2",key);
+      assert.equal((await read("/territory")).topics.passes,true,"known passes without a network");
+      await db.query("UPDATE core.match_coverage SET advanced='unavailable' WHERE season_id=$1 AND match_id=$2",key);
+      const gate = (await read("/summary")).match.coverage;
+      assert.equal(gate.passes,true,"expose just presence even without advanced team data");
+      assert.doesNotMatch(JSON.stringify(gate),/player_key|ordinal|coordinates|traces/);
+    } finally {
+      await db.query("UPDATE core.match_coverage SET advanced='ok',network='ok' WHERE season_id=$1 AND match_id=$2",key);
+    }
+  } finally { await db.end(); }
+});
+
+test("a finished match declares missing statistics independently of access, then drops the notice", { skip }, async () => {
+  const { default: pg } = await import("pg");
+  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await db.connect();
+  try {
+    const { rows: [f] } = await db.query("SELECT * FROM api.match_detail_fixtures WHERE id='m_08LEIz'");
+    const key = [f.season_id, f.match_id];
+    const change = (columns) => db.query("UPDATE core.match_coverage SET "+columns+" WHERE season_id=$1 AND match_id=$2",key);
+    const status = async () => (await read("/summary")).match.coverage.notice;
+    await db.query("UPDATE core.matches SET kickoff_at=$3::timestamptz-interval '10 days' WHERE season_id=$1 AND id=$2",[...key,new Date(context.now)]);
+    await change("h2h='unavailable'");
+    assert.equal(await status(), undefined);
+    // A successful HTTP answer can contain nothing. Conversely, a later
+    // empty answer must not hide a chart still supplied by the other feed.
+    await db.query("INSERT INTO ops.missing_match_data(match_id,family,reason,requests) VALUES ($1,'momentum','empty',2)",[f.match_id]);
+    await db.query("CREATE TEMP TABLE saved_momentum AS SELECT * FROM core.match_momentum WHERE season_id=$1 AND match_id=$2",key);
+    await db.query("DELETE FROM core.match_momentum WHERE season_id=$1 AND match_id=$2",key);
+    assert.equal(await status(), "partial", "known empty dynamic");
+    await db.query("INSERT INTO core.match_momentum SELECT * FROM saved_momentum");
+    assert.equal(await status(), undefined, "a chart is available");
+    await db.query("DELETE FROM ops.missing_match_data WHERE match_id=$1",[f.match_id]);
+    await db.query("CREATE TEMP TABLE saved_halves AS SELECT * FROM core.team_match_stats WHERE season_id=$1 AND match_id=$2 AND period IN ('first_half','second_half')",key);
+    await db.query("DELETE FROM core.team_match_stats WHERE season_id=$1 AND match_id=$2 AND period IN ('first_half','second_half')",key);
+    assert.equal(await status(), "partial", "totals do not supply the two halves");
+    await db.query("INSERT INTO core.team_match_stats SELECT * FROM saved_halves");
+    assert.equal(await status(), undefined);
+    await db.query("CREATE TEMP TABLE saved_network AS SELECT * FROM core.pass_network_edges WHERE season_id=$1 AND match_id=$2 AND team_id=$3",[...key,f.away_internal_id]);
+    await db.query("DELETE FROM core.pass_network_edges WHERE season_id=$1 AND match_id=$2 AND team_id=$3",[...key,f.away_internal_id]);
+    assert.equal(await status(), "partial", "one starters network missing");
+    await db.query("INSERT INTO core.pass_network_edges SELECT * FROM saved_network");
+    assert.equal(await status(), undefined);
+    await change("shots='error'");
+    assert.equal(await status(), undefined);
+    await change("shots='unavailable'");
+    assert.equal(await status(), "partial");
+    await db.query("UPDATE core.matches SET kickoff_at=$3::timestamptz-interval '3 hours' WHERE season_id=$1 AND id=$2",[...key,new Date(context.now)]);
+    assert.equal(await status(), "updating");
+    await db.query("UPDATE core.matches SET kickoff_at=$3::timestamptz-interval '10 days' WHERE season_id=$1 AND id=$2",[...key,new Date(context.now)]);
+    await change("shots='ok'");
+    assert.equal(await status(), undefined);
+    await db.query("DELETE FROM core.match_actions WHERE season_id=$1 AND match_id=$2",key);
+    await db.query("DELETE FROM core.pass_network_edges WHERE season_id=$1 AND match_id=$2",key);
+    assert.equal((await read("/territory")).topics.passes, false, "an empty network is not an analysis");
+    assert.equal((await read("/summary")).match.coverage.passes, undefined);
+    await change(["lineups","team_stats","player_stats","shots","events","advanced","advanced_players","player_halves","heatmaps","momentum","network"].map(k=>k+"='unavailable'").join(","));
+    assert.equal(await status(), "result");
+    await change("network='ok'");
+    await db.query("INSERT INTO ops.missing_match_data(match_id,family,reason,requests) VALUES ($1,'network','empty',2)",[f.match_id]);
+    const coverage = (await read("/summary")).match.coverage;
+    assert.equal(coverage.notice, "result");
+    assert.equal(coverage.passes, undefined, "a locked offer must have an analysis behind it");
+    await change("events='pending'");
+    assert.equal(await status(), undefined, "a pending check cannot mean result only");
+    await db.query("DELETE FROM core.match_events WHERE season_id=$1 AND match_id=$2",key);
+    await change("events='ok'");
+    await db.query("INSERT INTO ops.missing_match_data(match_id,family,reason,requests) VALUES ($1,'events','empty',2)",[f.match_id]);
+    assert.equal(await status(), "result", "a checked empty list carries no statistics");
+  } finally { await db.end(); }
 });

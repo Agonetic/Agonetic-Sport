@@ -87,14 +87,15 @@ after(async () => {
 });
 
 /** One request through the front, recorded with its expectation; tokens are not written out. */
-async function step(name, expected, method, route, { body, origin = SITE, sub = ACCOUNT, handler = front, ifMatch } = {}) {
+async function step(name, expected, method, route, { body, origin = SITE, sub = ACCOUNT, handler = front, ifMatch, createOnly } = {}) {
   const headers = { Origin: origin, "X-Vega-Session": token(key, { sub }), ...(ifMatch !== undefined && { "If-Match": ifMatch }) };
+  if (createOnly) headers["If-None-Match"] = "*";
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const out = await handler(event(method, route, { headers, body: body === undefined ? undefined : JSON.stringify(body) }));
   const parsed = out.body ? JSON.parse(out.body) : null;
   // A pass is written out as its claims only (signed with the test's key, but a pass all the same).
   const answer = parsed?.pass ? { ...parsed, pass: `<pass: ${JSON.stringify(verifyPass(parsed.pass, keyring, NOW))}>` } : parsed;
-  const record = { name, request: { method, route, origin, ...(ifMatch !== undefined && { ifMatch }), body: body ?? null, session: `<EdDSA token, sub ${sub}>` }, expected, status: out.statusCode, headers: out.headers, answer, rows: await rowsOf(db, sub) };
+  const record = { name, request: { method, route, origin, ...(ifMatch !== undefined && { ifMatch }), ...(createOnly && { createOnly }), body: body ?? null, session: `<EdDSA token, sub ${sub}>` }, expected, status: out.statusCode, headers: out.headers, answer, rows: await rowsOf(db, sub) };
   steps.push(record);
   record.ok = out.statusCode === expected.status;
   assert.equal(out.statusCode, expected.status, `${name}: ${out.body}`);
@@ -128,8 +129,11 @@ test("X10: the whole path, from the first sign-in to nothing left", { skip }, as
     assert.deepEqual(empty.body, { contract: null, revision: null });
 
     // 3. Device A writes the site's complete contract.
-    const written = await step("device A writes the complete contract", { status: 200, answer: { revision: 1 } }, "PUT", "/account/preferences", { body: contract() });
+    const written = await step("device A writes the complete contract", { status: 200, answer: { revision: 1 } }, "PUT", "/account/preferences", { body: contract(), createOnly: true });
     assert.deepEqual(written.body, { revision: 1 });
+    const raced = await step("device B also saw an empty account", { status: 409, code: "STALE", revision: 1 }, "PUT", "/account/preferences", { body: DEVICE_B, createOnly: true });
+    assert.equal(raced.body.error.code, "STALE");
+    assert.equal(raced.body.revision, 1);
 
     // 4. Read back: deep-equal (C6); the keys come back in jsonb's order, which does not matter.
     const back = await step("read back", { status: 200, answer: "deep-equal to what was written, revision 1" }, "GET", "/account/preferences");

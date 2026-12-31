@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useReducer } from "react";
+import { passAnalysis } from "../services/match-lens.js";
 import { useAccess } from "./useAccess.js";
 import useMatchSection from "./useMatchSection.js";
 import useMatchTeams from "./useMatchTeams.js";
@@ -110,7 +111,17 @@ export default function useMatchAnalysis(match, review) {
     [values.data],
   );
   const activity = useMemo(() => sharedActivity(heat.data), [heat.data]);
-  const networks = network.data?.networks;
+  const wantPasses = open && match?.status === "finished";
+  const actions = useMatchSection(match, "advanced/actions", wantPasses);
+  const measured = useMemo(
+    () => passAnalysis(wantPasses ? actions.data : null, match),
+    [wantPasses, actions.data, match],
+  );
+  const starters = network.data?.networks ?? [];
+  // The players at the first substitution and those over the whole match
+  // have different time windows. Never compare the two as opposing teams.
+  const networks = starters.length ? starters : measured.networks;
+  const anyPass = !!(networks.length || measured.traces.length);
   const hasMetric = (group, keys) =>
     ["home", "away"].some((side) => {
       const metrics = teams?.find((team) => team.team?.id === match[side].id)?.[
@@ -120,7 +131,7 @@ export default function useMatchAnalysis(match, review) {
     });
   const available = {
     chances: !!replay,
-    passes: !!networks?.length,
+    passes: anyPass,
     impact: !!groups?.length || !!top.length,
     zones: !!heat.data?.teams?.length,
     pressing:
@@ -143,7 +154,10 @@ export default function useMatchAnalysis(match, review) {
   const pending = {
     chances:
       !!review?.loadingShots || (Boolean(review?.xgModel) && stats.loading),
-    passes: access === "pending" || (open && network.loading),
+    passes:
+      access === "pending" ||
+      (!anyPass &&
+        ((open && network.loading) || (wantPasses && actions.loading))),
     impact:
       access === "pending" || advanced.loading || (open && values.loading),
     zones: heat.loading,
@@ -158,6 +172,7 @@ export default function useMatchAnalysis(match, review) {
     for (const key of Object.keys(RESERVED)) {
       available[key] =
         paywallMode() === "preview" ||
+        (key === "passes" && match?.coverage?.passes === true) ||
         (!!teams?.length && advanced.data.topics?.[key] !== false);
       pending[key] = advanced.loading;
     }
@@ -187,7 +202,7 @@ export default function useMatchAnalysis(match, review) {
     // A plan that opens them keeps the topics its lock announced: one without figures says so, or that its read failed.
     sold: selling && (awaited || !!(teams?.length || advanced.read.error)),
     reads: {
-      passes: [network.read],
+      passes: anyPass ? [] : [network.read, actions.read],
       impact: [advanced.read, values.read],
       pressing: [advanced.read],
       sequences: [advanced.read],
@@ -198,6 +213,7 @@ export default function useMatchAnalysis(match, review) {
     contributors: values.data?.players,
     groups,
     networks,
+    measured,
     heat: heat.data,
     activity,
     available,

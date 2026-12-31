@@ -43,7 +43,7 @@ export const MAX_BODY = 4 * 1024 * 1024;
 const READ_ONLY_METHODS = new Set(["GET", "HEAD"]);
 const WRITES = new Set(["POST", "PUT", "DELETE", "PATCH"]);
 const JSON_TYPE = /^application\/json\s*(;.*)?$/i;
-const REVISION = /^"?[1-9][0-9]{0,15}"?$/;
+const REVISION = /^("?)[1-9][0-9]{0,15}\1$/;
 const PREFIX = "/api/account";
 const PASSED_HEADERS = ["content-type", "content-disposition", "retry-after"];
 
@@ -167,6 +167,12 @@ export function decideAccountRequest(request) {
         ),
       };
   }
+  const createOnly = request.method === "PUT" && headers.has("if-none-match");
+  if (
+    createOnly &&
+    (headers.get("if-none-match") !== "*" || ifMatch !== undefined)
+  )
+    return { refuse: failure("INVALID_REQUEST") };
   if (changes && ifMatch === undefined)
     return { refuse: failure("CHANGES_REFUSED") };
   return {
@@ -176,6 +182,7 @@ export function decideAccountRequest(request) {
       request.method === "PUT" ||
       (request.method === "POST" && WITH_BODY.has(path)),
     ifMatch,
+    createOnly,
     changes,
   };
 }
@@ -204,6 +211,7 @@ async function forwardUpstream({
   const headers = { accept: "application/json", "x-vega-session": token };
   if (body) headers["content-type"] = "application/json";
   if (decision.ifMatch !== undefined) headers["if-match"] = decision.ifMatch;
+  if (decision.createOnly) headers["if-none-match"] = "*";
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(new Error("timeout")),

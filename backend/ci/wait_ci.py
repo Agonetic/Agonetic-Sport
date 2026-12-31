@@ -127,10 +127,19 @@ def read(args):
     elif args.rest:
         return rest(args.pull_request, args)
     else:
-        out, err = gh("pr", "checks", args.pull_request, "--json", "name,bucket,link")
-    if not args.run and re.search(r"HTTP 403.*GraphQL", err):   # a cloud session: only REST is open there (W10)
-        args.rest = True
-        return rest(args.pull_request, args)
+        try:
+            args.head = _head(args.pull_request)
+            out, err = gh("pr", "checks", args.pull_request, "--json", "name,bucket,link")
+            if re.search(r"HTTP 403.*GraphQL|unknown flag: --json", err):
+                args.rest = True
+                return rest(args.pull_request, args)
+            if not out:
+                return None, err.strip()
+            if _head(args.pull_request) != args.head:
+                args.head = None
+                return None, "head changed during read"
+        except ValueError as error:
+            return None, str(error)
     try:
         answer = json.loads(out)
     except ValueError:

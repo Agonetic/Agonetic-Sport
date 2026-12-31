@@ -3145,5 +3145,12 @@
   "report.thread.likeliestPlace": "Waarschijnlijkste plaats: {place}.",
   "player.cmp.everyFigure": "Vergelijking op alle statistieken",
   "club.stats.main": "Belangrijkste cijfers",
-  "club.stats.every": "Alle statistieken"
+  "club.stats.every": "Alle statistieken",
+  "match.coverage.partial": "Sommige statistieken zijn niet beschikbaar voor deze wedstrijd.",
+  "match.coverage.result": "Alleen de uitslag van deze wedstrijd is beschikbaar.",
+  "match.coverage.updating": "Statistieken worden bijgewerkt.",
+  "match.network.estimated": "Ontvangers geschat op basis van wedstrijdacties.",
+  "match.network.traces": "Passkaart",
+  "match.network.passer": "Alle passers",
+  "match.network.success": "{successful} van {total} geslaagd · Stippen markeren mislukte passes"
 }

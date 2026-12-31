@@ -318,6 +318,74 @@ class NativeSync(unittest.TestCase):
             self.assertTrue(self.summary["calendar_ready"], self.summary)
             cleanup.assert_called_once()
 
+    def test_native_team_refresh_keeps_the_calendar_for_player_cleanup(self):
+        self.load_facts()
+        self.db.execute("""UPDATE ops.panna_sync_state SET checkpoint='complete:identity_pending'
+                           WHERE asset_name='opta_fixtures.parquet'""")
+        self.enterContext(patch.object(sync, "_native_evidence", return_value=HEALTHY))
+        cleanup = self.enterContext(patch.object(cli.player_doubles, "after_import", wraps=cli.player_doubles.after_import))
+        for first in (True, False):
+            with self.subTest(first=first):
+                self.assertEqual(self.invoke(collect=True), 0, self.summary)
+                self.assertEqual("opta_fixtures.parquet" in self.loaded, first)
+                self.assertTrue(self.summary["calendar_ready"])
+                self.assertEqual(cleanup.call_count, 1 if first else 2)
+
+    def test_recover_an_old_team_only_receipt_even_if_the_fixtures_are_unchanged(self):
+        self.load_facts()
+        self.db.execute("""UPDATE ops.panna_sync_state SET rows_written=0,checkpoint='complete:native_identity=v1'
+                           WHERE asset_name='opta_fixtures.parquet'""")
+        self.enterContext(patch.object(sync, "_native_evidence", return_value=HEALTHY))
+        cleanup = self.enterContext(patch.object(cli.player_doubles, "after_import", wraps=cli.player_doubles.after_import))
+        self.assertEqual(self.invoke(collect=True), 0, self.summary)
+        self.assertIn("opta_fixtures.parquet", self.loaded)
+        self.assertTrue(self.summary["calendar_ready"])
+        self.assertEqual(self.invoke(collect=True), 0)
+        self.assertNotIn("opta_fixtures.parquet", self.loaded)
+        self.assertTrue(self.summary["calendar_ready"])
+        self.assertEqual(cleanup.call_count, 2)
+
+    def test_full_replay_counts_existing_matches_and_does_not_carry_proof_to_an_empty_file(self):
+        import pyarrow.parquet as pq
+
+        self.load_facts()
+        self.enterContext(patch.object(sync, "_native_evidence", return_value=HEALTHY))
+        name = "opta_fixtures.parquet"
+        sql = self.db.execute
+        sql("UPDATE ops.panna_sync_state SET status='error' WHERE asset_name=%s", (name,))
+        self.assertEqual(self.invoke(collect=True), 0, self.summary)
+        self.assertIn(name, self.loaded)
+        self.assertTrue(self.summary["calendar_ready"])
+        path = self.root / name
+        pq.write_table(pq.read_table(self.assets[name]["path"]).slice(0, 0), path)
+        self.assets[name] = _asset_entry("opta-latest", path, "2025-11-29T00:00:00Z")
+        with patch.object(cli.player_doubles, "after_import") as cleanup:
+            for first in (True, False):
+                self.assertEqual(self.invoke(collect=True), 0, self.summary)
+                self.assertEqual(name in self.loaded, first)
+                self.assertFalse(self.summary["calendar_ready"])
+                cleanup.assert_not_called()
+
+    def test_one_match_or_its_copies_cannot_stand_in_for_the_loaded_calendar(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        self.load_facts()
+        self.enterContext(patch.object(sync, "_native_evidence", return_value=HEALTHY))
+        name = "opta_fixtures.parquet"
+        original = pq.read_table(self.assets[name]["path"])
+        first = original.slice(0, 1)
+        path = self.root / name
+        with patch.object(cli.player_doubles, "after_import") as cleanup:
+            for index, content in enumerate((first, pa.concat_tables([first] * len(original)), original)):
+                pq.write_table(content, path)
+                self.assets[name] = _asset_entry("opta-latest", path, f"2025-12-0{index+1}T00:00:00Z")
+                for replay in (False, True):
+                    with self.subTest(index=index, replay=replay):
+                        self.assertEqual(self.invoke(collect=True), 0, self.summary)
+                        self.assertEqual(self.summary["calendar_ready"], index == 2)
+                        self.assertEqual(cleanup.call_count, int(index == 2) * (1 + replay))
+
     def test_squad_only_replay_leaves_unsettled_shootout_and_unapplied_report_for_sync(self):
         self.load_facts()
         x = self.db.execute
@@ -860,6 +928,7 @@ class NativeSync(unittest.TestCase):
         self.assertTrue(self.summary.get("calendar_ready") and cli._can_settle_fixtures(self.summary, native=True, reep=False), self.summary)
         self.assertEqual({key for key in kept if self._match(key)}, kept - {"drawn", "cancelled"}, [r for r in self.records if "replaced" in r.get("event", "")])
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches WHERE id=ANY(%s)", (gone,)).fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM ops.match_observations WHERE match_id=ANY(%s)", (gone,)).fetchone()[0], 0)
         self.assertEqual([self._match(key)[1:] for key in ("sava", "rence")], [("finished", 9, 1), ("finished", 0, 2)])
         said = next(r for r in self.records if r.get("event") == "replaced_ties")
         self.assertEqual((said["status"], said["found"], said["removed"], [h["match"] for h in said["held"]]), ("ok", 3, 2, [self._match("both")[0]]))
@@ -881,9 +950,15 @@ class NativeSync(unittest.TestCase):
             self.assertEqual(self.db.execute(recorded).fetchall(), [("cancelled", None, None), ("drawn", None, None)])
         self.assertEqual(self._import_again(name), (0, 0))
         # Given another day by the source, a tie removed does not come back, and does not stop the import either.
-        publish([*first, fixture("drawn", "Zarica", "Trzic", on=day + timedelta(days=9)), *drawn[1:], *played, fixture("new", "Izola", "Trzic", "Played", ("2", "0"), on=day + timedelta(days=9))])
+        publish([*first, fixture("drawn", "Zarica", "Trzic", on=day + timedelta(days=12)), *drawn[1:], *played, fixture("new", "Izola", "Trzic", "Played", ("2", "0"), on=day + timedelta(days=9))])
         self.assertEqual(self._import_again(name), (0, 0))
         self.assertEqual((self._match("drawn"), self._match("new")[1:]), (None, ("finished", 2, 0)))
+        # A forced backfill uses the legacy fixture path. It must respect the same withdrawal.
+        self.assertEqual(self.invoke(["--mode", "backfill", "--only", "opta_fixtures"], collect=True), 0, self.summary)
+        self.assertIn(name, self.loaded)
+        self.assertIsNone(self._match("drawn"))
+        for _ in range(2):
+            self.assertEqual(self._import_again(name), (0, 0))
         # A key that goes with no command still stops it.
         self.db.execute("DELETE FROM core.provider_ids WHERE entity_type='match' AND provider='opta' AND provider_key='alone'")
         self.assertEqual(self._import_again(name), (1, 1))
@@ -910,6 +985,7 @@ class NativeSync(unittest.TestCase):
         from vega.store import Store
 
         Store(self.db).season("2025/2026")
+        self.enterContext(patch.object(sync, "_native_evidence", return_value=HEALTHY))
         sql = self.db.execute
         home, west, away = [row[0] for row in sql("""INSERT INTO core.teams(name)
             VALUES ('Paris Saint-Germain'),('West Town'),('Olympique Lyonnais') RETURNING id""")]
@@ -963,6 +1039,7 @@ class NativeSync(unittest.TestCase):
         self.assertEqual(self.invoke(collect=True), 0, self.summary)
         self.assertEqual(self.loaded, [name])
         self.assertEqual(sql(link).fetchall(), [(away,)])
+        self.assertFalse(self.summary["calendar_ready"], "A new club link is not a match receipt")
         self.assertEqual(self.invoke(collect=True), 0)
         self.assertEqual(self.loaded, [])
         self.assertEqual(sql(versions).fetchall(), before)

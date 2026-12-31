@@ -154,6 +154,7 @@ class ReadAheadTest(unittest.TestCase):
         from vega.worker import Worker
 
         self.client._transport = transport
+        self.client._provider_paused_until = None  # Each test scenario has an independent provider clock.
         self.client._pacer.acquire = lambda interval: 0
         self.client._jitter = lambda base: 0
         self.seconds = 0
@@ -231,6 +232,136 @@ class ReadAheadTest(unittest.TestCase):
         self.assertEqual(len(self.worker._held), 1)
         self.drain()
         self.assertEqual(self.worker._step, 1)
+
+    def test_long_read_ahead_deferral_still_charges_the_serial_retry(self):
+        self.queue("summary", keys=self.keys[:1], lane="score")
+        sent = []
+
+        def refused(req, timeout):
+            sent.append(self.seconds)
+            return 503, {"Retry-After": "120"}, b'{"error":{"code":"INTERNAL_SERVER_ERROR"}}'
+
+        now = self._controlled_worker(refused)
+        self.client.retries = 0
+        check = "SELECT attempts, run_after FROM ops.fetch_jobs WHERE family='summary'"
+        for index in range(3):
+            self.seconds = index * 120
+            self.assertTrue(self.quiet(self.worker.step))
+            self.assertEqual(self.db.execute(check).fetchone(), (index, now + timedelta(seconds=self.seconds + 120)))
+        self.assertEqual(sent, [0, 120, 240])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM ops.fetch_log WHERE family='summary'").fetchone()[0], 3)
+
+    def test_a_late_job_waits_for_the_later_of_the_outage_and_server_deadlines(self):
+        for delay, expected in ((120, 600), (3600, 3600)):
+            with self.subTest(delay=delay), self.db.transaction(force_rollback=True):
+                self.queue("summary", keys=self.keys[:1], lane="score")
+                self.db.execute("UPDATE ops.fetch_jobs SET attempts=5,last_error_code='HTTP_SERVER_ERROR'")
+                sent = []
+
+                def unavailable(req, timeout):
+                    sent.append((self.seconds, timeout))
+                    return 503, {"Retry-After": str(delay)}, b'{"error":{"code":"INTERNAL_SERVER_ERROR"}}'
+
+                self._controlled_worker(unavailable)
+                self.assertTrue(self.quiet(self.worker.step))
+                self.seconds = expected - 1
+                self.assertFalse(self.quiet(self.worker.step))
+                self.seconds = expected
+                self.assertTrue(self.quiet(self.worker.step))
+                self.assertEqual(sent, [(0, 10), (expected, 10)])
+
+    def test_an_earlier_kickoff_and_webhook_cannot_shorten_a_provider_hold(self):
+        from vega import planner, webhooks
+
+        key = self.keys[0]
+        self.queue("summary", keys=[key], lane="score")
+        sent = []
+
+        def transport(req, timeout):
+            sent.append(self.seconds)
+            if len(sent) == 1:
+                return 503, {"Retry-After": "120"}, b'{"error":{"code":"INTERNAL_SERVER_ERROR"}}'
+            return 200, {}, json.dumps({"data": self.matches[key]}).encode()
+
+        start = self._controlled_worker(transport)
+        self.assertTrue(self.quiet(self.worker.step))
+        self.seconds = 5
+        now = self.worker.clock()
+        planner.observe(self.db, self.mid(key), kickoff_at=self.kickoff, status="finished", now=now)
+        event = {"event_type": "match.finished", "match_key": key}
+        self.assertEqual(webhooks.process_event(self.db, event, now=now), "woke_summary")
+        self.assertEqual(self.db.execute("SELECT priority, run_after FROM ops.fetch_jobs WHERE family='summary'").fetchone(),
+                         (webhooks.WEBHOOK_PRIORITY, start + timedelta(seconds=120)))
+        self.assertFalse(self.quiet(self.worker.step))
+        self.seconds = 120
+        self.assertTrue(self.quiet(self.worker.step))
+        self.assertEqual(sent, [0, 120])
+
+    def test_a_reconnected_worker_keeps_the_pause_on_its_live_client(self):
+        from vega.worker import Worker
+
+        self.queue("summary", keys=self.keys[:1], lane="score")
+        sent = []
+
+        def refused(req, timeout):
+            sent.append(self.seconds)
+            return 429, {"Retry-After": "3600"}, b'{"error":{"code":"RATE_LIMIT_EXCEEDED"}}'
+
+        self._controlled_worker(refused)
+        self.client.retries = 0
+        self.assertTrue(self.quiet(self.worker.step))
+        self.queue("summary", keys=self.keys[1:2], lane="score")
+        other = Worker(self.worker.store, self.client, lanes=("score",), clock=self.worker.clock, ahead_interval=0.05)
+        self.seconds = 5
+        self.assertFalse(self.quiet(other.step))
+        self.seconds = 3600
+        self.assertTrue(self.quiet(other.step))
+        self.assertEqual(sent, [0, 3600])
+
+    def test_a_held_response_cannot_start_a_team_lookup_during_a_pause(self):
+        self.queue("summary", keys=self.keys[:2], lane="score")
+        sent = []
+        both = threading.Barrier(2, timeout=5)
+
+        def transport(req, timeout):
+            path = urlparse(req.full_url).path.removeprefix("/v1")
+            sent.append(path)
+            if path.startswith("/teams/"):
+                return 200, {}, b'{"data":{"id":"t_zzzzzz","name":"Other"}}'
+            both.wait()
+            if path.endswith(self.keys[0]):
+                return 429, {"Retry-After": "3600"}, b'{"error":{"code":"RATE_LIMIT_EXCEEDED"}}'
+            match = dict(self.matches[self.keys[1]], home_team={"id": "t_zzzzzz"})
+            return 200, {}, json.dumps({"data": match}).encode()
+
+        start = self._controlled_worker(transport)
+        self.assertTrue(self.quiet(self.worker.step))
+        self.seconds = 2
+        self.assertTrue(self.quiet(self.worker.step))
+        self.assertCountEqual(sent, [f"/matches/{key}" for key in self.keys[:2]])
+        self.assertEqual(self.db.execute("""SELECT state, attempts, run_after FROM ops.fetch_jobs
+                                            WHERE entity_id=%s AND family='summary'""", (self.mid(self.keys[1]),)).fetchone(),
+                         ("pending", 0, start + timedelta(seconds=3600)))
+
+    def test_a_serial_limit_longer_than_the_client_sleep_returns_to_the_queue(self):
+        self.queue("summary", keys=self.keys[:2], lane="score")
+        sent = []
+
+        def transport(req, timeout):
+            sent.append(self.seconds)
+            if len(sent) == 1:
+                return 429, {"Retry-After": "3600"}, b'{"error":{"code":"RATE_LIMIT_EXCEEDED"}}'
+            key = req.full_url.rsplit("/", 1)[1]
+            return 200, {}, json.dumps({"data": self.matches[key]}).encode()
+
+        self._controlled_worker(transport, ahead=False)
+        self.assertTrue(self.quiet(self.worker.step))
+        self.assertEqual(sent, [0])
+        self.seconds = 3599
+        self.assertFalse(self.quiet(self.worker.step))
+        self.seconds = 3600
+        self.assertTrue(self.quiet(self.worker.step))
+        self.assertEqual(sent, [0, 3600])
 
     def test_a_serial_refusal_preserves_the_provider_deadline_for_other_queued_matches(self):
         self.queue("summary", keys=self.keys[:2], lane="score")
@@ -607,6 +738,16 @@ class ReadAheadTest(unittest.TestCase):
         self.assertEqual(set(held), {0})
         self.assertEqual(self.worker.done, 12)
 
+    def test_take_only_shared_slots_inside_the_read_ahead_window(self):
+        for slots, sent in (([1.2], []), ([0.8, 1.3], [0.8])):
+            with self.subTest(slots=slots), self.db.transaction(force_rollback=True):
+                self.queue("summary", keys=self.keys[:2], lane="score")
+                with unittest.mock.patch.object(self.client._pacer, "acquire", side_effect=slots), \
+                        unittest.mock.patch.object(self.client, "ahead") as request:
+                    self.assertTrue(self.quiet(self.worker._read_ahead))
+                    self.worker.release_held()
+                    self.assertEqual([call.kwargs["wait"] for call in request.call_args_list], sent)
+
     def test_a_result_is_read_ahead_and_a_calendar_runs_alone(self):
         from vega.jobs import enqueue
 
@@ -620,6 +761,38 @@ class ReadAheadTest(unittest.TestCase):
         # The three results gave their matches' details, all read.
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches WHERE status = 'finished'").fetchone()[0], 3)
         self.assertEqual((len(self.asked()), self.states()), (4 + 3 * 12, {"done": 4 + 3 * 12}))
+
+    def test_a_refused_answer_survives_a_key_change_lost_lease_and_shutdown(self):
+        for reason in ("changed_key", "lost_lease", "released"):
+            with self.subTest(reason=reason), self.db.transaction(force_rollback=True):
+                key = self.keys[0]
+                self.queue("summary", keys=[key], lane="score")
+                sent = []
+
+                def refuse(req, timeout):
+                    sent.append((self.seconds, req.full_url.split("/")[-1]))
+                    if len(sent) == 1:
+                        return 429, {"Retry-After": "3600"}, b'{"error":{"code":"RATE_LIMIT_EXCEEDED"}}'
+                    return 404, {}, b'{"error":{"code":"RESOURCE_NOT_FOUND"}}'
+
+                start = self._controlled_worker(refuse)
+                self.client.retries = 0
+                self.assertTrue(self.quiet(self.worker._read_ahead))
+                self.assertTrue(self.worker._held[0][1].sent())
+                if reason == "changed_key":
+                    self.db.execute("UPDATE core.provider_ids SET provider_key='m_zzzzzz' WHERE provider_key=%s", (key,))
+                    self.quiet(self.worker.step)
+                elif reason == "lost_lease":
+                    self.db.execute("UPDATE ops.fetch_jobs SET lease_token=gen_random_uuid() WHERE family='summary'")
+                    self.quiet(self.worker.step)
+                else:
+                    self.quiet(self.worker.release_held)
+                self.assertEqual(sent, [(0, key)])
+                self.assertEqual(self.worker._provider_paused_until, start + timedelta(hours=1))
+                self.assertTrue(self.db.execute("""SELECT slowed_until > now() + interval '5 hours'
+                                                FROM ops.rate_bucket WHERE bucket='pitchapi-ahead'""").fetchone()[0])
+                self.assertEqual(self.db.execute("SELECT count(*) FROM ops.fetch_log WHERE family='summary'").fetchone()[0], 1)
+                self.assertFalse(self.quiet(self.worker.step))
 
     def test_a_match_whose_key_changed_meanwhile_is_asked_for_again(self):
         self.queue("events", "momentum", keys=self.keys[:1])

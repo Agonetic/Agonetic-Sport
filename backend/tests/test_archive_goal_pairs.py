@@ -1,0 +1,206 @@
+"""The Düsseldorf goals must leave the other Köln fixture together and only once."""
+
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+from template_base import fresh, is_disposable_local_dsn
+from vega import archives
+from vega.store import Store
+
+DSN = os.getenv("VEGA_V2_ARCHIVE_CORRECTIONS_TEST_DSN")
+SOURCE = "r:engsoccerdata/germany2/2North/1978:68"
+TARGET = "r:deutschland/1978-79/de.1:38"
+CLUBS = {5062: "Fortuna Köln", 7418: "SC Viktoria 04 Köln", 5058: "Düsseldorfer TuS Fortuna 1895", 545: "1. FC Köln"}
+
+
+@unittest.skipUnless(DSN, "dedicated disposable archive database required")
+class ArchiveGoalPairs(unittest.TestCase):
+    def setUp(self):
+        if not is_disposable_local_dsn(DSN, exact=("vega_v2_archive_corrections_test",)):
+            raise RuntimeError("local archive test database required")
+        self.db = fresh(DSN)
+        self.addCleanup(self.db.close)
+        self.x = self.db.execute
+        self.comps = []
+        self.games = []
+        with self.db.transaction():
+            Store(self.db).season("1978/1979")
+            for tid, name in CLUBS.items():
+                self.x("INSERT INTO core.teams(id,name) VALUES (%s,%s)", (tid, name))
+            for mid, key, eid, day, ht, at, hn, an, hg, ag, rnd, pos in (
+                (459404, SOURCE, 2639, "1978-09-10", 5062, 7418, "Fortuna Koln", "SC Viktoria 04 Koln", 2, 1, None, 4252),
+                (459428, TARGET, 2641, "1978-09-09", 5058, 545, "Fortuna Düsseldorf", "1. FC Köln", 1, 1, "5", 4276),
+            ):
+                edition = key.split(":")[1]
+                self.comps.append(dict(id=edition, name="League", country="Allemagne"))
+                match = dict(key=key, competitionId=edition, competition="League", country="Allemagne", date=day,
+                             team1=hn, team2=an, score=[hg, ag], notes=[], goals=[], source=None, round=rnd)
+                self.games.append(match)
+                self.x("INSERT INTO core.competitions(id,name) VALUES (%s,'League')", (eid,))
+                self.x("""INSERT INTO core.competition_seasons
+                             (id,competition_id,season_id,native_label,archive_key,archive_country,archive_name,archive_position)
+                          VALUES (%s,%s,1978,'1978/1979',%s,'Allemagne','League',%s)""", (eid, eid, edition, len(self.comps)-1))
+                if rnd:
+                    self.x("INSERT INTO core.rounds(id,competition_season_id,name) VALUES (%s,%s,%s)", (eid, eid, rnd))
+                for tid, label in ((ht, hn), (at, an)):
+                    self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                              VALUES('team','vega',%s,%s)""", ("archive:allemagne:" + archives.normalize(label), tid))
+                self.x("""INSERT INTO core.matches(id,season_id,competition_season_id,archive_key,match_date,
+                                home_team_id,away_team_id,home_team_name,away_team_name,home_score,away_score,
+                                round_id,archive_position,status,source,revision)
+                          VALUES(%s,1978,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'finished',%s,1)""",
+                       (mid, eid, key, day, ht, at, hn, an, hg, ag, eid if rnd else None, pos, archives.provider_of(match)))
+            for seq, minute, name, tid in ((0, 62, "Pierre Littbarski", None), (1, 66, "Klaus Allofs", 5062)):
+                self.games[0]["goals"].append(dict(side="home" if tid else None, minute=str(minute), score=[seq, 1], player=name))
+                self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,player_name,
+                                 minute,source_minute,score_home,score_away) VALUES(1978,459404,%s,%s,'goal',%s,%s,%s,%s,1)""",
+                       (seq, tid, name, minute, str(minute), seq))
+
+    def snapshot(self):
+        return [self.x(f"SELECT xmin::text,to_jsonb(r) FROM {table} r ORDER BY 2").fetchall()
+                for table in ("core.matches", "core.match_events", "core.teams", "core.provider_ids",
+                              "core.competition_seasons", "core.rounds", "ops.resource_versions")]
+
+    def repair(self, **args):
+        from vega.panna.archive_goal_pairs import repair
+        self.x("SET ROLE vega_collect")
+        try:
+            return repair(self.db, **args)
+        finally:
+            self.x("RESET ROLE")
+
+    def test_operator_bounds_both_matches_and_moves_the_original_rows_only_once(self):
+        def run(*args, expected="ok"):
+            options = "-c%20role%3Dvega_collect"
+            if "--dry-run" in args:
+                options += "%20-c%20default_transaction_read_only%3Don"
+            proc = subprocess.run(
+                [sys.executable, "-m", "vega.panna", "--mode", "repair-archive-goal-pairs", *args],
+                env=dict(os.environ, V2_DATABASE_URL=DSN + "?options=" + options),
+                capture_output=True, timeout=30, text=True,
+            )
+            self.assertNotIn(DSN, proc.stdout + proc.stderr)
+            self.assertEqual(proc.returncode, int(expected != "ok"), proc.stderr[:150])
+            report = json.loads(proc.stdout)
+            self.assertEqual(report["status"], expected)
+            return report
+
+        before = self.snapshot()
+        preview = run("--dry-run")
+        self.assertEqual((preview["pairs"], preview["matches"], preview["goals"], preview["updated"]), (1, 2, 2, 0))
+        token = preview["plan_sha256"]
+        self.assertRegex(preview["targets_sha256"], "^[a-f0-9]{64}$")
+        run(expected="invalid_scope")
+        run("--dry-run", "--season", "1978", expected="invalid_scope")
+        run("--dry-run", "--dry-run", expected="invalid_scope")
+        run("--at-most", "23", "--plan-sha256", token, expected="invalid_scope")
+        run("--at-most", "1", "--plan-sha256", token, expected="plan_changed")
+        run("--at-most", "2", "--plan-sha256", "0"*64, expected="plan_changed")
+        self.assertEqual(self.snapshot(), before)
+        self.x("""CREATE TEMP VIEW rest AS
+               SELECT 'm'::text kind,to_jsonb(m) - ARRAY['revision','updated_at'] payload FROM core.matches m
+               UNION ALL SELECT 'g',to_jsonb(e)-ARRAY['match_id','team_id'] FROM core.match_events e""")
+        self.x("CREATE TEMP TABLE saved AS TABLE rest")
+        done = run("--at-most", "2", "--plan-sha256", token)
+        self.assertEqual((done["updated"], done["targets_sha256"]), (2, preview["targets_sha256"]))
+        self.assertEqual(self.x("(TABLE saved EXCEPT ALL TABLE rest) UNION ALL (TABLE rest EXCEPT ALL TABLE saved)").fetchall(), [])
+        self.assertEqual(self.x("SELECT match_id,seq,team_id FROM core.match_events ORDER BY seq").fetchall(),
+                         [(459428, 0, 545), (459428, 1, 5058)])
+        self.assertEqual(self.x("SELECT revision FROM core.matches").fetchall(), [(2,), (2,)])
+        self.assertEqual(self.x("SELECT resource_kind,resource_id FROM ops.resource_versions").fetchall(), [("archive_season", 1978)])
+        self.x("SET ROLE vega_read")
+        self.assertEqual(self.x("SELECT match_id,team,minute FROM api.archive_goals ORDER BY seq").fetchall(),
+                         [(459428, "1. FC Köln", "62"), (459428, "Fortuna Düsseldorf", "66")])
+        self.x("RESET ROLE")
+        after = self.snapshot()
+        self.assertEqual(after[2:-1], before[2:-1])
+        run("--at-most", "2", "--plan-sha256", token, expected="plan_changed")
+        known = run("--dry-run")
+        self.assertEqual((known["matches"], known["known"]), (0, 1))
+        self.assertEqual(run("--at-most", "2", "--plan-sha256", known["plan_sha256"])["updated"], 0)
+        self.assertEqual(self.snapshot(), after)
+
+    def test_replaying_all_or_either_sheet_cannot_recreate_goals_or_a_club(self):
+        self.x("UPDATE core.match_events SET match_id=459428,team_id=CASE seq WHEN 0 THEN 545 ELSE 5058 END")
+        self.x("UPDATE core.matches SET revision=2")
+        before = self.snapshot()
+        for matches in (self.games, self.games[:1], self.games[1:], [dict(self.games[1], team1="Other club")]):
+            with self.subTest(matches=[m["key"] for m in matches]), self.db.transaction():
+                self.x("SET LOCAL ROLE vega_collect")
+                data = dict(matches=matches, competitions=self.comps)
+                result = archives._season(self.db, "1978/1979", data, archives.provider_of, {}, {}, write=True)
+                self.assertFalse(result["refused"])
+                self.assertEqual(self.x("SELECT DISTINCT match_id FROM core.match_events").fetchall(), [(459428,)])
+                self.assertEqual(result["counts"]["held"], len(matches))
+                self.assertEqual(self.snapshot(), before)
+        self.assertTrue({SOURCE, TARGET}.issubset(archives.twin_keep()))
+
+    def test_any_unreviewed_goal_or_change_on_either_match_blocks_the_whole_pair(self):
+        token = self.repair(dry_run=True)["plan_sha256"]
+        for statement in (
+            "UPDATE core.matches SET home_score=1 WHERE id=459404",
+            "UPDATE core.matches SET match_date='1978-09-10' WHERE id=459428",
+            "UPDATE core.matches SET home_score_90=1,away_score_90=1 WHERE id=459428",
+            "UPDATE core.matches SET home_team_id=5062 WHERE id=459428",
+            "UPDATE core.rounds SET name='4'",
+            "UPDATE core.teams SET merged_into=545 WHERE id=7418",
+            "UPDATE core.provider_ids SET is_current=false WHERE entity_id=545",
+            "DELETE FROM core.matches WHERE id=459428",
+            "UPDATE core.match_events SET team_id=7418 WHERE seq=0",
+            "UPDATE core.match_events SET minute=65 WHERE seq=1",
+            "UPDATE core.match_events SET player_name='Changed' WHERE seq=1",
+            "UPDATE core.match_events SET period='second_half'",
+            "DELETE FROM core.match_events WHERE seq=1",
+            "UPDATE core.match_events SET match_id=459428,team_id=545 WHERE seq=0",
+            "INSERT INTO core.match_events(season_id,match_id,seq,event_type) VALUES (1978,459428,0,'goal')",
+            "INSERT INTO core.shots(season_id,match_id,shot_no,team_id) VALUES(1978,459404,1,5062)",
+            "INSERT INTO core.match_h2h_meetings(season_id,match_id,seq) VALUES (1978,459428,0)",
+            "INSERT INTO core.understat_match_stats(season_id,match_id,understat_match_key) VALUES (1978,459404,'foreign')",
+            """INSERT INTO core.international_goals(match_id,position,side,own_goal,penalty)
+                   VALUES (459428,1,'away',false,false)""",
+            "INSERT INTO core.match_ties(match_id,tie_format,tie_key) VALUES (459404,'two_leg','other')",
+            "INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (459428,'summary','opta')",
+            "INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('match','uefa','aa',459428)",
+            """INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason)
+                   VALUES('team','vega','archive:allemagne:fortuna koln','Fortuna Köln',ARRAY[5062],'pending')""",
+        ):
+            with self.subTest(statement=statement), self.db.transaction(force_rollback=True):
+                self.x(statement)
+                before = self.snapshot()
+                held = self.repair(at_most=2, plan_sha256=token)
+                self.assertEqual((held["matches"], sum(held["held"].values())), (0, 1), held)
+                self.assertEqual(held["status"], "plan_changed")
+                self.assertEqual(self.snapshot(), before)
+
+    def test_isolated_new_keys_cannot_create_an_unreviewed_sheet(self):
+        self.x("DELETE FROM core.match_events")
+        self.x("DELETE FROM core.matches")
+        before = self.snapshot()
+        for game in self.games:
+            with self.subTest(key=game["key"]), self.db.transaction():
+                self.x("SET LOCAL ROLE vega_collect")
+                data = dict(matches=[dict(game, team2="Different team")], competitions=self.comps)
+                out = archives._season(self.db, "1978/1979", data, archives.provider_of, {}, {}, write=True)
+                self.assertEqual(out["counts"]["held"], 1)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_stale_preview_and_partial_write_are_rejected(self):
+        token = self.repair(dry_run=True)["plan_sha256"]
+        self.x("UPDATE core.matches SET revision=revision+1 WHERE id=459404")
+        before = self.snapshot()
+        self.assertEqual(self.repair(at_most=2, plan_sha256=token)["status"], "plan_changed")
+        token = self.repair(dry_run=True)["plan_sha256"]
+        self.x("""CREATE FUNCTION pg_temp.skip_one() RETURNS trigger LANGUAGE plpgsql AS $$
+                  BEGIN IF OLD.seq=1 THEN RETURN NULL; END IF; RETURN NEW; END $$""")
+        self.x("""CREATE TRIGGER skip_one BEFORE UPDATE ON core.match_events
+                  FOR EACH ROW EXECUTE FUNCTION pg_temp.skip_one()""")
+        with self.assertRaises(RuntimeError):
+            self.repair(at_most=2, plan_sha256=token)
+        self.assertEqual(self.snapshot(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

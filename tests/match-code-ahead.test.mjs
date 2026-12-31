@@ -5,6 +5,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import v8 from "node:v8";
+import vm from "node:vm";
 import { compile, root, src } from "./support/render-component.mjs";
 
 const HOME = "https://vega.example/";
@@ -30,7 +32,7 @@ const link = (href, attributes = {}) => {
 };
 
 /** The component on a page, with its events, timers and what it asked for. */
-async function mount(t, { address = HOME, connection, idle = true, readyState = "complete", links = [] } = {}) {
+async function mount(t, { address = HOME, connection, idle = true, readyState = "complete", links = [], read } = {}) {
   const listeners = {};
   const on = (type, run) => (listeners[type] ??= new Set()).add(run);
   const off = (type, run) => listeners[type]?.delete(run);
@@ -74,7 +76,7 @@ async function mount(t, { address = HOME, connection, idle = true, readyState = 
     },
     "../services/navigation-prefetch.js": {
       ...navigation,
-      prefetchNavigationIntent: async (intent) => asked.data.push(intent.id),
+      prefetchNavigationIntent: read ?? (async (intent) => asked.data.push(intent.id)),
     },
     "../services/route-data.js": routes,
     "../services/page-code.js": {
@@ -104,6 +106,103 @@ async function mount(t, { address = HOME, connection, idle = true, readyState = 
   };
   return { asked, ahead, fire, page, listeners, undo, wait: (ms) => t.mock.timers.tick(ms) };
 }
+
+test("replacing a hovered list or search panel without a leave event releases its links", async (t) => {
+  v8.setFlagsFromString("--expose-gc");
+  const collect = vm.runInNewContext("gc");
+  const { fire, wait, asked } = await mount(t);
+  const removed = [];
+  function replace(type) {
+    const target = link("/joueurs?id=p_Ab12Cd");
+    fire(type, target, { pointerType: type === "pointerdown" ? "touch" : "mouse" });
+    removed.push(new WeakRef(target));
+  }
+  // The keyboard changes tabs while the mouse is still over the list. The header stays mounted.
+  for (let i = 0; i < 20; i++) {
+    replace("pointerover");
+    wait(100);
+    replace("focusin");
+  }
+  replace("pointerdown");
+  assert.deepEqual(asked.routes, ["/joueurs?id=p_Ab12Cd"]);
+  for (let i = 0; i < 3; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+    collect();
+  }
+  assert.equal(removed.filter((ref) => ref.deref()).length, 0);
+});
+
+test("focus replaces the hover delay, and leaving cancels a read unless the link was pressed", async (t) => {
+  const reads = [];
+  const { fire, wait, asked, undo } = await mount(t, {
+    read: (intent, { signal }) => new Promise((resolve) => {
+      reads.push(signal);
+      signal.addEventListener("abort", resolve, { once: true });
+    }),
+  });
+  const target = link(MATCH);
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  fire("pointerover", target);
+  wait(99);
+  assert.deepEqual(asked.routes, []);
+  fire("focusin", target);
+  await turn();
+  assert.deepEqual(asked.routes, [MATCH]);
+  fire("focusout", target);
+  assert.equal(reads[0].aborted, true);
+  await turn();
+  wait(100);
+  await turn();
+  assert.equal(reads.length, 1);
+  fire("pointerover", target);
+  wait(100);
+  await turn();
+  fire("pointerout", target);
+  assert.equal(reads[1].aborted, true);
+  await turn();
+  fire("pointerover", target);
+  fire("pointerdown", target, { pointerType: "mouse" });
+  fire("pointerout", target);
+  await turn();
+  assert.equal(reads[2].aborted, false, "the pressed link still needs its read");
+  fire("pointerover", link("/matchs?id=m_Ef34Gh"));
+  for (const stop of undo.splice(0)) stop?.();
+  assert.equal(reads[2].aborted, true);
+  wait(500);
+  await turn();
+  assert.deepEqual(asked.routes, [MATCH], "no late hover after leaving the page");
+  assert.equal(reads.length, 3);
+});
+
+test("a cancelled touch scroll keeps the press policy and the next link can take focus", async (t) => {
+  const { fire, wait, asked } = await mount(t);
+  const target = link(MATCH);
+  for (const type of ["pointerover", "pointerdown", "pointercancel", "pointerout"])
+    fire(type, target, { pointerType: "touch" });
+  fire("focusin", target);
+  wait(500);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(asked.routes, []);
+  assert.deepEqual(asked.data, ["m_Ab12Cd"]);
+  const other = link("/matchs?id=m_Ef34Gh");
+  fire("focusin", other);
+  assert.deepEqual(asked.routes, ["/matchs?id=m_Ef34Gh"]);
+  fire("pointerdown", other, { pointerType: "touch" });
+  fire("focusin", target);
+  assert.deepEqual(asked.routes, ["/matchs?id=m_Ef34Gh", MATCH], "only the latest press suppresses focus");
+});
+
+test("data saving and slow connections suppress hover, press and focus prefetching", async (t) => {
+  for (const connection of [{ saveData: true }, { effectiveType: "2g" }, { effectiveType: "slow-2g" }])
+    await t.test(JSON.stringify(connection), async (t) => {
+      const { fire, wait, asked } = await mount(t, { connection });
+      for (const type of ["pointerover", "pointerdown", "focusin"]) fire(type, link(MATCH));
+      wait(500);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(asked.routes, []);
+      assert.deepEqual(asked.data, []);
+    });
+});
 
 test("a finger that lands on a link reads its data, not its page; a mouse still reads both", async (t) => {
   const { asked, fire, wait } = await mount(t);

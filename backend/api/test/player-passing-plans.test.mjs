@@ -31,8 +31,12 @@ before(async () => {
     SELECT season_id,match_id,team_id,player_id,61,true FROM core.player_match_stats
     WHERE season_id=2025 AND match_id BETWEEN 50000 AND 50999;
     SELECT agg.refresh_player_list(1);
-    INSERT INTO core.match_actions(season_id,match_id,ordinal,player_id,team_id,period_code,type_code,outcome_code)
-    SELECT 2025,mid,i,101+(i%2),1,1,1,1 FROM (VALUES (1),(3)) m(mid), generate_series(1,600) i;
+    -- Each of the 599 links needs the next touch at the endpoint in the same period.
+    -- Keep the unrelated 20,000 actions below to catch any unbounded read.
+    INSERT INTO core.match_actions(season_id,match_id,ordinal,player_id,team_id,period_code,type_code,outcome_code,
+                                   minute,second,x,y,end_x,end_y)
+    SELECT 2025,mid,i,101+(i%2),1,1,1,1,i/60,i%60,40+10*(i%2),50,50-10*(i%2),50
+    FROM (VALUES (1),(3)) m(mid), generate_series(1,600) i;
     INSERT INTO core.pass_network_edges(season_id, match_id, team_id, from_player_id, to_player_id, passes)
     SELECT 2025,1,2,50000+i,50001+i,1 FROM generate_series(0,149) i;
     INSERT INTO core.pass_network_edges(season_id, match_id, team_id, from_player_id, to_player_id, passes)

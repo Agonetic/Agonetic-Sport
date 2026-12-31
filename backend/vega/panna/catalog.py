@@ -1,6 +1,7 @@
 """PannaData GitHub Releases catalog, season windowing (2021/22+), and column contracts."""
 
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from http.client import IncompleteRead
 import json
 import math
@@ -513,13 +514,16 @@ def safe_int(val, *, lo: int | None = None, hi: int | None = None, strict_exact:
             return None
         try:
             f = float(s)
-        except ValueError:
+            if not math.isfinite(f):
+                return None
+            # Keep the accepted numeric syntax, but never round a textual ID through binary64.
+            if strict_exact:
+                f = Decimal(s)
+        except (ValueError, InvalidOperation):
             return None
-        if not math.isfinite(f):
-            return None
-        if strict_exact and not f.is_integer():
+        if strict_exact and f != f.to_integral_value():
             raise ValueError(f"LOSSY_INT_CONVERSION: {s}")
-        out = int(round(f))
+        out = round(f)
     if lo is not None and out < lo:
         return None
     if hi is not None and out > hi:

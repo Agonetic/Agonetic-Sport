@@ -679,7 +679,7 @@ function playerCard(r, n, images, lang = "fr") {
                     color: gradeColor(a.grade),
                   }}
                 >
-                  {grade10(a.grade, lang)}
+                  {grade10(matchGradeForDisplay(a), lang)}
                 </div>
               </div>
             ))}
@@ -921,7 +921,7 @@ function playerCard(r, n, images, lang = "fr") {
                 {`${cardFormat(copy.goalsShort, { count: a.goals })} · ${cardFormat(copy.assistsShort, { count: a.assists })} · ${num(a.xg, 2)} xG · ${cardFormat(copy.shotsShort, { count: a.shots })} · ${a.minutes} ${copy.minUnit}`}
               </div>
             </div>
-            <Pill value={a.grade} size={44} lang={lang} />
+            <Pill value={matchGradeForDisplay(a)} size={44} lang={lang} />
           </div>
         ))
       ) : (
@@ -1028,11 +1028,22 @@ function clubCard(r, n, images, lang = "fr") {
               : copy.clubOutsideTop200}
           </div>
         </div>
+        {/* The league's own figures are the place and the points above. */}
+        <div
+          style={{
+            display: "flex",
+            fontSize: 28,
+            color: MUTED,
+            marginTop: 36,
+          }}
+        >
+          {copy.allComps}
+        </div>
         <div
           style={{
             display: "flex",
             justifyContent: "space-between",
-            marginTop: 36,
+            marginTop: 22,
           }}
         >
           {[

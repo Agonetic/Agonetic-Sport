@@ -14,6 +14,7 @@ import time
 import urllib.request
 import uuid
 
+from . import action_publications
 from .catalog import (
     FBREF_ASSETS, OPTA_CORE_ASSETS, UNDERSTAT_ASSETS, asset_sort_key, classify_asset,
     discover_github_assets, retry_download,
@@ -63,6 +64,7 @@ _IDENTITY_PENDING = "complete:identity_pending"
 _NATIVE_SQUADS = "complete:native_squads=v1"
 _NATIVE_IDENTITY = "complete:native_identity=v1"
 _NATIVE_EVIDENCE = "complete:native_identity=v2:"
+_CALENDAR = ":calendar="
 _NATIVE_DEFERRED = {"opta_fixtures", "opta_lineups"}
 _NATIVE_PREREQUISITES = _IDENTITY_HANDLERS | {"opta_players", "squads"}
 _REQUIRED_ASSETS = {
@@ -156,8 +158,10 @@ def _native_evidence_checkpoint(conn, handler, asset):
         from .native_schedule import historical_schedule
 
         spellings = {}
-        results = historical_schedule(conn, datetime.now(timezone.utc).date(), spellings=spellings)
+        conflicts = {}
+        results = historical_schedule(conn, datetime.now(timezone.utc).date(), spellings=spellings, disputes=conflicts)
         sides = {side for row in rows for side in row[2:4]}
+        rows.extend(("disputed", *key) for key in sorted(conflicts))
         sides.update(side for row in results for side in row[1:3])
         for team, names in pitch_team_spellings(conn, sides).items():
             spellings.setdefault(team, set()).update(names)
@@ -453,6 +457,20 @@ def _asset_is_current(
     return False
 
 
+def _calendar_proven(checkpoint, processed, written):
+    """A team-only pass never establishes or erases a full calendar receipt."""
+    if not processed:
+        return False
+    stamp, separator, proof = (checkpoint or "").partition(_CALENDAR)
+    if separator:
+        return proof == "1"
+    # Before separate receipts, native rechecks counted linked teams in the
+    # same column as matches. Never trust that ambiguous value for cleanup.
+    if stamp == _NATIVE_IDENTITY or stamp.startswith(_NATIVE_EVIDENCE):
+        return False
+    return written > 0
+
+
 def _set_state(conn, asset: dict, status: str, *, rows_processed: int = 0, rows_written: int = 0, checkpoint: str | None = None, error_code: str | None = None, error_detail: str | None = None):
     with conn.transaction():
         conn.execute(
@@ -681,14 +699,27 @@ def run_sync(
                 scheduled=scheduled,
                 native_squads=native_squads,
             )
+            recheck = None
+            if current and handler == "opta_match_actions":
+                if action_publications.relinked(conn, name):
+                    current = False
+                else:
+                    total_written += action_publications.resolve_players(conn, name)
+                    recheck = action_publications.previous_hold(conn, name)
+                    if recheck:
+                        current = False
             if native_reconcile and not dry_run:
                 prior = conn.execute(
-                    """SELECT checkpoint, asset_sha256 FROM ops.panna_sync_state
+                    """SELECT checkpoint, asset_sha256, rows_processed, rows_written FROM ops.panna_sync_state
                        WHERE release_tag=%s AND asset_name=%s AND status='ok'""", (tag, name)
                 ).fetchone()
-                old = (prior[0] or "") if prior else ""
+                old, marker, _ = ((prior[0] or "") if prior else "").partition(_CALENDAR)
                 deferred = old in (_IDENTITY_PENDING, "complete")
                 native_done = old == _NATIVE_IDENTITY or old.startswith(_NATIVE_EVIDENCE)
+                if current and handler == "opta_fixtures" and native_done and not marker:
+                    # Re-read the verified fixture file once to repair ambiguous
+                    # pre-upgrade receipts. The ordinary match guards still apply.
+                    current = False
                 waiting = native_done and _native_unbound(conn, handler)
                 if not current or deferred or waiting:
                     # Capture before reading the asset so evidence arriving
@@ -842,10 +873,15 @@ def run_sync(
                 elif handler == "opta_match_actions":
                     # The only file with a period: it settles the halves of its matches' events and shots (PN-124).
                     halves = defaultdict(RawHalves)
+                    selected, observations = action_publications.inspect(
+                        conn, local_path, name, recent_days=eff_recent_days, started=asset_cutoff,
+                        held_only=bool(recheck and len(mat) >= 4 and recheck == mat[2]))
                     r_proc, r_writ = load_match_actions(
-                        conn, local_path, recent_days=asset_recent_days, sync_started_at=asset_cutoff, halves=halves,
+                        conn, local_path, selected=selected, halves=halves,
                     )
                     details[name] = settle_opta_halves(conn, halves, calc_conn=calc_conn)
+                    action_publications.remember(conn, name, observations)
+                    details[name]["partial_actions_held"] = sum(row[-1] for row in observations)
                     _log("halves_settled", asset=name, **details[name])
                 elif tag == "fbref-latest":
                     r_proc, r_writ = load_fbref_asset(conn, name, local_path, reep_index=reep_index)
@@ -862,6 +898,13 @@ def run_sync(
                         ckpt = _NATIVE_SQUADS
                     elif native_reconcile:
                         ckpt = evidence_checkpoint
+                        if handler == "opta_fixtures":
+                            # identity_only here has already verified the exact prior digest.
+                            covered = (_calendar_proven(prior[0], prior[2], prior[3]) if identity_only
+                                       else info["calendar_covered"])
+                            ckpt += _CALENDAR + str(int(covered))
+                    if handler == "opta_match_actions" and details[name]["partial_actions_held"]:
+                        ckpt += action_publications.COUNT_CHECK
                     _set_state(conn, verified_asset, "ok", rows_processed=r_proc, rows_written=r_writ, checkpoint=ckpt)
                 processed += 1
                 total_written += r_writ
@@ -949,11 +992,11 @@ def run_sync(
         calendar_ready = False
         if (sync_status == "ok" and not (only or dry_run or replay_squads)
                 and all((tag, name) in present for tag, names in _REQUIRED_ASSETS.items() for name in names)):
-            calendar_ready = conn.execute("""
-                SELECT EXISTS (SELECT 1 FROM ops.panna_sync_state
-                               WHERE release_tag='opta-latest' AND asset_name='opta_fixtures.parquet'
-                                 AND status='ok' AND rows_processed > 0 AND rows_written > 0)
-            """).fetchone()[0]
+            receipt = conn.execute("""
+                SELECT checkpoint, rows_processed, rows_written FROM ops.panna_sync_state
+                WHERE release_tag='opta-latest' AND asset_name='opta_fixtures.parquet' AND status='ok'
+            """).fetchone()
+            calendar_ready = bool(receipt and _calendar_proven(*receipt))
         summary = {
             "status": sync_status,
             "identity_source": identity_source,

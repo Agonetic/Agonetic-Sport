@@ -1228,6 +1228,8 @@ function Breakouts({ entries }) {
 // This published top 30 was retained with the gallery on 14 Dec 2026.
 // /api/rankings/award?season=2026%2F2027&limit=30 has no historical query.
 // Compare by stable IDs only, within the same season and model version.
+// v3 made it. v3.1 only leaves the friendlies out and none of these thirty had
+// played one: the rows are the same, so the file carries v3.1.
 export default function PlayerRankingPage({ archive }) {
   const reference = React.useMemo(
     () => new Map(archive.rows.map((row) => [row.playerId, row])),

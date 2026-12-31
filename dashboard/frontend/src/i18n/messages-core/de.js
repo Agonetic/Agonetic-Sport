@@ -888,8 +888,7 @@ export default {
     "{score} / 100 · {rank} von {of} · Elo {elo} ({change})",
   "report.outsideTop200": "Außerhalb der Top 200",
   "report.recordCol": "Bilanz",
-  "report.clubRecordLine":
-    "{matches} Spiele · {wins} S, {draws} U, {losses} N · {points} Pkt.",
+  "report.clubRecordLine": "{matches} Spiele · {wins} S, {draws} U, {losses} N",
   "report.clubGoalsLine": "{forGoals} erzielt, {againstGoals} kassiert",
   "report.clubXgLine": "{xgFor} für, {xgAgainst} gegen",
   "report.resultCol": "Ergebnis",

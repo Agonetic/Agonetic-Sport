@@ -1,0 +1,321 @@
+[
+  {
+    "match": "15d8i7d7xxjm32p8ibkv5gj6c",
+    "competition": "Schweizer_Pokal",
+    "season": "2026-2027",
+    "date": "2026-08-16",
+    "clubs": ["9t0gmxf466acjzm3djzigokrp","1fq3zowe5x1ush6qocmapudhr"],
+    "half": [0,0],
+    "regular": [2,2],
+    "final": [3,3],
+    "penalties": [1,4],
+    "own": ["away","4otfebxex2uel1pysahbrv5sk",90,0],
+    "goals": [
+      ["away","1dq1m46sv0szkxk74g10xf9wp",62,0,"second_half"],
+      ["away","asg0277qek5q1z0m43bs8y415",81,0,"second_half"],
+      ["away","4otfebxex2uel1pysahbrv5sk",90,0,"second_half"],
+      ["home","3dmrn9lfw3d3b1b29n7ugvbx0",95,0,"second_half"],
+      ["away","ce5i8rfbgchs9kxd48b3g2u3t",102,0,"extra_time"],
+      ["home","18u03v8u81si522e5iroxn47o",121,0,"extra_time"]
+    ],
+    "sources": ["https://fcaarau.ch/news/auf-umwegen-in-die-zweite-runde/"]
+  },
+  {
+    "match": "1io5jw78bc8hbnahip86ip34k",
+    "competition": "DBU_Pokalen",
+    "season": "2023-2024",
+    "date": "2023-09-12",
+    "clubs": ["6odwv9ffp94zx7x1803rtpct0","bqkda4u37q7uh2yomc1a6aol1"],
+    "half": [1,1],
+    "regular": [1,1],
+    "final": [3,2],
+    "penalties": null,
+    "own": ["home","98lfxs0sxag9er0c3bxve0f10",5,0],
+    "goals": [
+      ["home","98lfxs0sxag9er0c3bxve0f10",5,0,"first_half"],
+      ["home","3ngkstiwcvdcucomjacae38yc",22,0,"first_half"],
+      ["away","4he2yzhdsmjt6b2oca19yf97u",112,0,"extra_time"],
+      ["home","eb5y0dkz4ux13ied5hgwu07x0",116,0,"extra_time"],
+      ["home","eb5y0dkz4ux13ied5hgwu07x0",121,0,"extra_time"]
+    ],
+    "sources": ["https://dbu.dk/resultater/kamp/658640_415426/kampinfo","https://vejle-boldklub.dk/pokalchance-tirsdag-tst-er-hygge-sammenhold-og-to-ugentlige-traeninger/"],
+    "indexed_only": ["Vejle Boldklub"]
+  },
+  {
+    "match": "2zmiqwihip6m7t6tuftzxqql0",
+    "competition": "OFC_Champions_League",
+    "season": "2024",
+    "date": "2024-05-23",
+    "clubs": ["ba1y9aalqfnmuu54qz2fmse2e","5a10raxkrk3czaio0ntt6thxv"],
+    "half": [0,1],
+    "regular": [2,2],
+    "final": [4,2],
+    "penalties": null,
+    "own": ["away","90w5y3rd3d28v55ejwbwgkkid",111,0],
+    "goals": [
+      ["away","1hl8uzf3ghjlzvstzigjjpdrd",35,0,"first_half"],
+      ["home","a2k88vz6cwyqcrmesq8jdtt9m",90,0,"second_half"],
+      ["home","a2k88vz6cwyqcrmesq8jdtt9m",96,0,"second_half"],
+      ["home","3kbzrob8nh4dbejhujpspp68l",98,0,"extra_time"],
+      ["away","mgt45gll8hqfzzyq3edv211x",99,0,"second_half"],
+      ["away","90w5y3rd3d28v55ejwbwgkkid",111,0,"extra_time"]
+    ],
+    "sources": ["https://www.oceaniafootball.com/as-pirae-edge-out-rewa-fc-in-epic-ofc-mens-champions-league-semi-final/"]
+  },
+  {
+    "match": "3sby85r617mqqhepeu7i1otuc",
+    "competition": "Magyar_Kupa",
+    "season": "2022-2023",
+    "date": "2023-02-08",
+    "clubs": ["cwrbejtw543riskmyc1ly1xo9","8raew9whdfuuvsedk0pyiwc5d"],
+    "half": [0,0],
+    "regular": [0,0],
+    "final": [0,1],
+    "penalties": null,
+    "own": ["home","7eikvdjqe4h37fo66nyww4ljo",123,0],
+    "goals": [
+      ["home","7eikvdjqe4h37fo66nyww4ljo",123,0,"extra_time"]
+    ],
+    "sources": ["https://www.nemzetisport.hu/labdarugo-nb-i/2023/02/mk-esmtk-kisvarda"],
+    "indexed_only": ["Nemzeti Sport"]
+  },
+  {
+    "match": "50j6pvv9tvcikhs5ut1rti5n8",
+    "competition": "Czech_Cup",
+    "season": "2026-2027",
+    "date": "2026-09-09",
+    "clubs": ["1zodtzlfp3b8nfqh1jkbcwnmh","dchxm00ei80l8ljbcfpdill8k"],
+    "half": [1,1],
+    "regular": [1,1],
+    "final": [2,2],
+    "penalties": [4,3],
+    "own": ["home","2hcsampzijlbkgi16etmq9us4",42,0],
+    "goals": [
+      ["home","cus5c286jpit596ebioe104q1",21,0,"first_half"],
+      ["home","2hcsampzijlbkgi16etmq9us4",42,0,"first_half"],
+      ["home","89sgck6spgfgv6j7ggy7nrdyi",91,0,"extra_time"],
+      ["away","9crejshgq0jh7vswaloijhmac",121,0,"extra_time"]
+    ],
+    "sources": ["https://www.molcup.cz/clanek/738-prostejov-vyradil-sigmu-olomouc-sparte-vystrelil-postup-hattrickem-vojta","https://isport.blesk.cz/fotbal/mol-cup-2026-2027/prostejov-olomouc/online-prenos?match=387377","https://www.hmmsport.cz/m/prostejov-sigma-olomouc-statistiky-zapasu/"],
+    "indexed_only": ["HMMSport"]
+  },
+  {
+    "match": "5xv5cudtxodpz1bk5rnsjnggk",
+    "competition": "Turkish_Cup",
+    "season": "2023-2024",
+    "date": "2023-10-31",
+    "clubs": ["embqktr41hfzczc8uav1scmcn","d4tdid9s77y1aafg1pabsibfu"],
+    "half": [2,0],
+    "regular": [3,3],
+    "final": [4,3],
+    "penalties": null,
+    "own": ["home","7mi6zfed4beiiv27x2gvimluc",89,0],
+    "goals": [
+      ["home","3jwq3hl4lg7lr3wt2nxafbeok",3,0,"first_half"],
+      ["home","pyy4gazpnjlw60j5xrofxx3p",24,38,"first_half"],
+      ["away","dbbf8on6lapvh7w08tdi9q0ic",48,41,"second_half"],
+      ["away","3sfv6yxs2ulbk195pvvx4vob9",74,11,"second_half"],
+      ["home","7mi6zfed4beiiv27x2gvimluc",89,0,"second_half"],
+      ["home","pyy4gazpnjlw60j5xrofxx3p",93,43,"second_half"],
+      ["home","pyy4gazpnjlw60j5xrofxx3p",107,11,"extra_time"]
+    ],
+    "sources": ["https://ajansspor.com/haber/futbol-ziraat-turkiye-kupasi-647606"]
+  },
+  {
+    "match": "66j8bzel0xfg072c3t9pluj9w",
+    "competition": "Magyar_Kupa",
+    "season": "2022-2023",
+    "date": "2023-04-04",
+    "clubs": ["d8l653wnkhfqhpwsw3ia7mybn","7gmb3yf0l30i996xp4cqt5u9p"],
+    "half": [0,0],
+    "regular": [0,0],
+    "final": [1,0],
+    "penalties": null,
+    "own": ["away","6p339338dvqgivchtrmzas6ad",119,0],
+    "goals": [
+      ["away","6p339338dvqgivchtrmzas6ad",119,0,"extra_time"]
+    ],
+    "sources": ["https://www.nemzetisport.hu/labdarugo-nb-i/2023/04/mk-zalaegerszeg-puskas-akademia"]
+  },
+  {
+    "match": "7a7t56syb6ilgwmyzuhva1hqs",
+    "competition": "Ukrainian_Cup",
+    "season": "2021-2022",
+    "date": "2021-08-04",
+    "clubs": ["f26po6jmo5p0q8wv7ixx1spp0","b13rjk6sx40rwh0utc34zz4t0"],
+    "half": [0,0],
+    "regular": [0,0],
+    "final": [1,0],
+    "penalties": null,
+    "own": ["away","1f7quxqx66zfqrh95qx64c5ey",102,0],
+    "goals": [
+      ["away","1f7quxqx66zfqrh95qx64c5ey",102,0,"extra_time"]
+    ],
+    "sources": ["https://uaf.ua/article/42889"]
+  },
+  {
+    "match": "95ex2fzbuffkj14dssff51iqc",
+    "competition": "Taca_de_Portugal",
+    "season": "2021-2022",
+    "date": "2021-10-17",
+    "clubs": ["2f2jgmx67g80rseiraqud9krw","co1i764h6b02husae71w6scs8"],
+    "half": [1,1],
+    "regular": [2,2],
+    "final": [3,3],
+    "penalties": [4,5],
+    "own": ["home","1v2hbzmnruzh94zzw7jnm742y",113,0],
+    "goals": [
+      ["away","akxcr1xe62dyl5jmh3ataq13o",19,0,"first_half"],
+      ["home","aas2lfgrruupkjkmilkwdak15",35,0,"first_half"],
+      ["away","akxcr1xe62dyl5jmh3ataq13o",55,0,"second_half"],
+      ["home","bqzgawf5fy0oq24t1unp0vxt5",86,0,"second_half"],
+      ["home","1v2hbzmnruzh94zzw7jnm742y",113,0,"extra_time"],
+      ["home","bq6jaf1887m2ddhvd4em1iod1",118,0,"extra_time"]
+    ],
+    "sources": ["https://www.portimonensesad.portimonense.pt/oliveirense-3-portimonense-3-7-8-gp-taca-de-portugal_16167","https://www.noticiasaominuto.com/desporto/1853662/portimonense-socorre-se-dos-penaltis-para-seguir-em-frente-da-taca"]
+  },
+  {
+    "match": "9wdwm6ivgtfytepjvxp19vtw4",
+    "competition": "KNVB_Beker",
+    "season": "2024-2025",
+    "date": "2024-09-04",
+    "clubs": ["c9zjmq67yksgmkknoxh1jh8xp","61sh9yzmiyg2weginuom86teg"],
+    "half": [2,0],
+    "regular": [2,2],
+    "final": [4,2],
+    "penalties": null,
+    "own": ["away","7uc5k0gd0165dwedudp7k42l0",28,0],
+    "goals": [
+      ["home","4ppfaovaj6btw5o6e7uhr74oa",26,0,"first_half"],
+      ["away","7uc5k0gd0165dwedudp7k42l0",28,0,"first_half"],
+      ["away","csetbeviteddr9hnc62dnk5xw",89,0,"second_half"],
+      ["away","8m7vq0i4pd9hgujg9wpexu6ms",94,0,"second_half"],
+      ["home","eekuqmt17s7brh2wglit3ut5g",94,0,"extra_time"],
+      ["home","7934lulertk7cnkdwvcx5s8ut",116,0,"extra_time"]
+    ],
+    "sources": ["https://tribuna.com/en/match/geldrop-vs-juliana-31/","https://amateurvoetbaleindhoven.nl/programma-1e-kwalificatieronde-knvb-beker-una-naar-quick-geldrop-naar-juliana31","https://voetbaluitslagen.be/wedstrijd/knvb-beker/2024/708903/"],
+    "indexed_only": ["Tribuna","Amateurvoetbal Eindhoven"]
+  },
+  {
+    "match": "and8bunoy7fxas9s2l58h0jys",
+    "competition": "Turkish_Cup",
+    "season": "2021-2022",
+    "date": "2021-10-27",
+    "clubs": ["c8ns6z3u8kxldv1zh1evu10rv","daref2ockp2sdrteafaxwm6pf"],
+    "half": [0,0],
+    "regular": [0,0],
+    "final": [3,0],
+    "penalties": null,
+    "own": ["away","4psye23xvc6ov0cz7046mqmz9",105,17],
+    "goals": [
+      ["away","4psye23xvc6ov0cz7046mqmz9",105,17,"extra_time"],
+      ["home","a2en61rsgtvj6n60rp9durxlh",107,34,"extra_time"],
+      ["home","zdedeirpzkb3ae6vc0vuzcnp",115,32,"extra_time"]
+    ],
+    "sources": ["https://www.kayseriolay.com/ziraat-turkiye-kupasi-kayserispor-3-artvin-hopaspor-0/80158"]
+  },
+  {
+    "match": "b15r676i3x4tapm9j444j5mvo",
+    "competition": "Scottish_Cup",
+    "season": "2025-2026",
+    "date": "2025-11-29",
+    "clubs": ["921y13v1bnwzy0zn92cy5imze","8mc2ojioj3wzjpudic9rz3yll"],
+    "half": [1,0],
+    "regular": [1,1],
+    "final": [2,1],
+    "penalties": null,
+    "own": ["away","6gqqxy9mzlegf4d5gv39vng7p",31,2],
+    "goals": [
+      ["away","6gqqxy9mzlegf4d5gv39vng7p",31,2,"first_half"],
+      ["away","808bhzaufikzg4ecdr554i904",47,35,"second_half"],
+      ["home","2pbk51a3bc6xtqemcb0q7clck",90,42,"extra_time"]
+    ],
+    "sources": ["https://www.clydebankfc.co.uk/matchdetails.php?id=5034","https://stranraerfc.org/stranraer-v-clydebank/"],
+    "indexed_only": ["Stranraer FC"]
+  },
+  {
+    "match": "baf0ainwubsrc6j30rs0al1qs",
+    "competition": "Austrian_Cup",
+    "season": "2021-2022",
+    "date": "2021-10-26",
+    "clubs": ["cxurxrgv6ybpkp39a53e692kb","9pn4d8sj6pmqidrhhlvev437k"],
+    "half": [2,2],
+    "regular": [3,3],
+    "final": [3,5],
+    "penalties": null,
+    "own": ["away","8uwb90ngooahfijdm2z17pihh",26,0],
+    "goals": [
+      ["away","7rgiof7kwad5a352noxg1oxk9",19,0,"first_half"],
+      ["home","48c277d0fmlp792utcnryt6mt",23,0,"first_half"],
+      ["away","8uwb90ngooahfijdm2z17pihh",26,0,"first_half"],
+      ["away","3us8ugbu5lghtmzisqsj22tpl",38,0,"first_half"],
+      ["home","c4ct8flk0qhd01li4j1uvbasq",68,0,"second_half"],
+      ["away","a1jdt8fcu1ypc2glmz1lorfth",78,0,"second_half"],
+      ["away","8uwb90ngooahfijdm2z17pihh",112,0,"extra_time"],
+      ["away","a1jdt8fcu1ypc2glmz1lorfth",123,0,"extra_time"]
+    ],
+    "sources": ["https://sport.orf.at/stories/3086021/"]
+  },
+  {
+    "match": "bl056g52eez7wkba7ixruny1g",
+    "competition": "Magyar_Kupa",
+    "season": "2024-2025",
+    "date": "2024-09-14",
+    "clubs": ["bnz3qn4y3fd4kprc1jp6bpkz6","6h7an4fbqk4y97gh58oqjnrdq"],
+    "half": [0,0],
+    "regular": [0,0],
+    "final": [0,2],
+    "penalties": null,
+    "own": ["home","91yiq9bkehufqoa0v1vv2sr2s",115,0],
+    "goals": [
+      ["away","dmh0davh2mnb7pvc9df76d3pw",95,0,"extra_time"],
+      ["home","91yiq9bkehufqoa0v1vv2sr2s",115,0,"extra_time"]
+    ],
+    "sources": ["https://deac.hu/labdarugas/a-bvsc-jutott-a-kovetkezo-korbe/","https://dehir.hu/sport/labdarugo-magyar-kupa-nagyot-kuzdott-de-kiesett-a-deac/2024/09/14/"],
+    "indexed_only": ["Debreceni Egyetemi AC","Dehir"]
+  },
+  {
+    "match": "c81lpouknoms8eph8wrh8795g",
+    "competition": "Czech_Cup",
+    "season": "2022-2023",
+    "date": "2022-09-13",
+    "clubs": ["4o4g9mz7uvwfka9r9zhsjjub4","dchxm00ei80l8ljbcfpdill8k"],
+    "half": [1,0],
+    "regular": [2,2],
+    "final": [2,4],
+    "penalties": null,
+    "own": ["home","7kxk3qe8n93s8so10yxokhdxx",80,0],
+    "goals": [
+      ["home","6xmvupzpi2hgtnqhhzjpptsyd",30,0,"first_half"],
+      ["away","cxnlzyy9fxaca1u53y4soqk89",50,0,"second_half"],
+      ["home","7cv256lh2drfe4qavrfrev1sl",62,0,"second_half"],
+      ["home","7kxk3qe8n93s8so10yxokhdxx",80,0,"second_half"],
+      ["away","cxnlzyy9fxaca1u53y4soqk89",95,0,"extra_time"],
+      ["away","cxnlzyy9fxaca1u53y4soqk89",116,0,"extra_time"]
+    ],
+    "sources": ["https://www.fotbal.cz/souteze/mol-cup-olomouc-vyhrala-v-unicove-4-2-po-prodlouzeni/a16951","https://sport.ceskatelevize.cz/clanek/fotbal/cesky-pohar/unicov-v-poharu-trapil-favorita-ale-chytil-v-prodlouzeni-vystrelil-olomouci-postup-25052"],
+    "indexed_only": ["Fédération tchèque de football","ČT Sport"]
+  },
+  {
+    "match": "pp92cpsz2mq7487qyg63del0",
+    "competition": "Svenska_Cupen",
+    "season": "2021-2022",
+    "date": "2021-06-30",
+    "clubs": ["b0lgbm8lvo34rtmzew50inyll","bzr0l852mgatvtht5oe7gamap"],
+    "half": [1,0],
+    "regular": [1,1],
+    "final": [4,2],
+    "penalties": null,
+    "own": ["away","ag1po53cfnv3autlvnsdgi3h0",100,0],
+    "goals": [
+      ["home","5mcyu3uxjy5q3s1gq8gpoaxn9",24,0,"first_half"],
+      ["away","46k0vf6vml8ah8t5illmm8tn8",82,0,"second_half"],
+      ["away","ag1po53cfnv3autlvnsdgi3h0",100,0,"extra_time"],
+      ["home","5mcyu3uxjy5q3s1gq8gpoaxn9",104,0,"extra_time"],
+      ["away","cu9utc42drlu1h9jal62zm9sk",115,0,"extra_time"],
+      ["home","5mcyu3uxjy5q3s1gq8gpoaxn9",122,0,"extra_time"]
+    ],
+    "sources": ["https://www.svenskfotboll.se/492ba4/globalassets/distrikt/blekinge/dokument/om-oss/arsberattelse/bff---arsberattelse-2021.pdf#page=11","https://www.sahadan.com/mac/rappe-goif-vs-solvesborgs-goif/pp92cpsz2mq7487qyg63del0","https://www.soccerpunter.com/live-odds/18125770/Raeppe-vs-Solvesborg","https://www.live-result.com/football/matches/match1095389_Raeppe_GOIF-Soelvesborgs_GOIF-online","https://en.wikipedia.org/wiki/2021%E2%80%9322_Svenska_Cupen","https://tribuna.com/fr/match/102126378/"],
+    "indexed_only": ["Blekinge Fotbollförbund","Sahadan","SoccerPunter","Live-Result","Tribuna"]
+  }
+]

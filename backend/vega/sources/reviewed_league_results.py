@@ -23,8 +23,8 @@ def _owners(conn, edition, review):
         SELECT p.provider_key,p.entity_id FROM core.provider_ids p
         JOIN core.team_seasons ts ON ts.team_id=p.entity_id AND ts.competition_season_id=%s
         WHERE p.entity_type='team' AND p.provider=%s AND p.provider_key=ANY(%s) AND p.is_current
-          AND NOT EXISTS (SELECT 1 FROM ops.identity_guard_blocks b WHERE b.entity_type=p.entity_type
-                          AND b.provider=p.provider AND b.provider_key=p.provider_key)
+          AND NOT EXISTS (SELECT 1 FROM ops.identity_blocked_entities b
+                          WHERE b.entity_type='team' AND b.entity_id=p.entity_id)
         ORDER BY p.entity_id FOR SHARE OF p,ts""", (edition, review["provider"], sorted(keys))).fetchall())
 
 
@@ -42,8 +42,8 @@ def _meeting(conn, edition, home, away, day, provider, match):
                m.home_score, m.away_score, m.home_score_ht, m.away_score_ht,
                EXISTS (SELECT 1 FROM core.provider_ids p
                        WHERE p.entity_type='match' AND p.provider=%s AND p.provider_key=%s AND p.is_current AND p.entity_id=m.id
-                         AND NOT EXISTS (SELECT 1 FROM ops.identity_guard_blocks b WHERE b.entity_type=p.entity_type
-                                         AND b.provider=p.provider AND b.provider_key=p.provider_key)) AS identified
+                         AND NOT EXISTS (SELECT 1 FROM ops.identity_blocked_entities b
+                                         WHERE b.entity_type='match' AND b.entity_id=m.id)) AS identified
         FROM core.matches m WHERE m.competition_season_id=%s
           AND ((m.home_team_id=ANY(%s) AND m.away_team_id=ANY(%s)
                 AND (m.match_date IS NULL OR m.match_date BETWEEN %s AND %s))
@@ -105,8 +105,7 @@ def reconcile(conn, edition, year, review, fresh, counted, now):
     if any(slot is not None for slot, team in fresh):
         return
     rows = {team: row for (_, team), row in fresh.items()}
-    if {r["position"] for r in rows.values()} != set(range(1, len(rows) + 1)):
-        return
+    complete_order = {r["position"] for r in rows.values()} == set(range(1, len(rows) + 1))
     owners = _owners(conn, edition, review)
     changed, reorder = [], False
     for sheet in review["sheets"]:
@@ -143,6 +142,10 @@ def reconcile(conn, edition, year, review, fresh, counted, now):
                     rows[team]["points"] -= 3 * int(goals > against) + int(goals == against)
                 reorder = True
                 continue
+        # Reviewed withdrawals can be applied without ranking unrelated tied clubs.
+        # Keep the stronger proof for recording a new result.
+        if not complete_order:
+            continue
         mid = _record(conn, edition, year, h, a, sheet, now, mid)
         if mid is not None:
             changed.append((mid, h, a))
@@ -155,6 +158,8 @@ def reconcile(conn, edition, year, review, fresh, counted, now):
         counted.update({team: tuple(results) for team, results in conn.execute(
             "SELECT team_id, results FROM core.table_results(%s)", (edition,))})
     if reorder:
+        ranks = {}
         for i, row in enumerate(sorted(rows.values(), key=lambda r: (-r["points"], r["position"])), 1):
-            row["position"] = i
-    _restore_order(rows, review.get("order"), owners)
+            row["position"] = ranks.setdefault((row["points"], row["position"]), i)
+    if complete_order:
+        _restore_order(rows, review.get("order"), owners)

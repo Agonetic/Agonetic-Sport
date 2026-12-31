@@ -1,4 +1,5 @@
 import { compactGeneration, compactQuery } from "./compact-reads.js";
+import { isExplicitPublication } from "./publication-change.js";
 import { aggregateSeason, finishedAppearances } from "./season-player.js";
 
 export function actorReadParams(
@@ -6,6 +7,9 @@ export function actorReadParams(
   kind,
   { id, season, leagues = "all", include = "", preview = false },
 ) {
+  const generation = compactGeneration(manifest);
+  const pinned =
+    manifest?.explicitPublication ?? isExplicitPublication(generation);
   const summary = manifest?.capabilities?.actorSummary === true && !include;
   const clubPreview =
     kind === "club" && preview && manifest?.capabilities?.clubPreview === true;
@@ -24,14 +28,15 @@ export function actorReadParams(
           ? { limit: 100 }
           : {}),
     ...(playedClub ? { played: 1 } : {}),
-    generation: compactGeneration(manifest),
+    generation,
     ...(manifest?.depth && { depth: manifest.depth }),
-    // The API validates this read by the version of the actor's own editions: its
-    // request then names no publication (readCompact), and whoever holds the answer is
-    // told it is unchanged. The site keeps the publication it was read under.
-    ...(manifest?.capabilities?.versionedReads?.[kind] === true
-      ? { versioned: 1 }
-      : {}),
+    // versioned is local to the cache key. A link names its publication in
+    // the request and never shares an ordinary read that could have recovered.
+    ...(pinned
+      ? { versioned: 0 }
+      : manifest?.capabilities?.versionedReads?.[kind] === true
+        ? { versioned: 1 }
+        : {}),
   };
 }
 

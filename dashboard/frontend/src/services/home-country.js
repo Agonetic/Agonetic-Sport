@@ -6,69 +6,25 @@
  * (FRA, ENG, GER…), never ISO-2: the table below maps one to the other for the countries of the manifest, and for a
  * flag. Pseudo codes (INT, INT-2, UEFA, the confederations) are no country and stay out.
  */
-import { countryLabel } from "./competition-selector.js";
+import {
+  CODE_TO_ISO2,
+  COUNTRY_NAMES,
+  countryLabel,
+} from "./competition-selector.js";
 
 export const HOME_COUNTRY_NONE = "none";
 
 // Base code → the hosting's ISO-2 code (none: no hosting code names it) and the flag (flag-icons).
 const COUNTRIES = {
-  ARG: ["AR", "ar"],
-  AUS: ["AU", "au"],
-  AUT: ["AT", "at"],
-  BEL: ["BE", "be"],
-  BOL: ["BO", "bo"],
-  BRA: ["BR", "br"],
-  CAN: ["CA", "ca"],
-  CHI: ["CL", "cl"],
-  CHN: ["CN", "cn"],
-  COL: ["CO", "co"],
-  CRO: ["HR", "hr"],
-  CYP: ["CY", "cy"],
-  CZE: ["CZ", "cz"],
-  DEN: ["DK", "dk"],
-  ECU: ["EC", "ec"],
-  EGY: ["EG", "eg"],
   ENG: ["GB", "gb-eng"],
-  ESP: ["ES", "es"],
-  FIN: ["FI", "fi"],
-  FRA: ["FR", "fr"],
-  GER: ["DE", "de"],
-  GRE: ["GR", "gr"],
-  IND: ["IN", "in"],
-  IRL: ["IE", "ie"],
-  ISL: ["IS", "is"],
-  ISR: ["IL", "il"],
-  ITA: ["IT", "it"],
-  JPN: ["JP", "jp"],
-  KAZ: ["KZ", "kz"],
-  KOR: ["KR", "kr"],
-  KSA: ["SA", "sa"],
-  LVA: ["LV", "lv"],
-  MEX: ["MX", "mx"],
-  NED: ["NL", "nl"],
-  NOR: ["NO", "no"],
-  PAR: ["PY", "py"],
-  PER: ["PE", "pe"],
-  POL: ["PL", "pl"],
-  POR: ["PT", "pt"],
-  QAT: ["QA", "qa"],
-  ROU: ["RO", "ro"],
-  RSA: ["ZA", "za"],
-  RUS: ["RU", "ru"],
   SCO: [null, "gb-sct"],
-  SRB: ["RS", "rs"],
-  SUI: ["CH", "ch"],
-  SVK: ["SK", "sk"],
-  SVN: ["SI", "si"],
-  SWE: ["SE", "se"],
-  THA: ["TH", "th"],
-  TUR: ["TR", "tr"],
-  UAE: ["AE", "ae"],
-  UKR: ["UA", "ua"],
-  USA: ["US", "us"],
-  VEN: ["VE", "ve"],
   WAL: [null, "gb-wls"],
 };
+// Only offer the catalogue codes. Ireland's canonical choice is IRL.
+for (const code of Object.keys(COUNTRY_NAMES)) {
+  const iso = CODE_TO_ISO2[code];
+  if (iso && code !== "IRE") COUNTRIES[code] = [iso, iso.toLowerCase()];
+}
 const FROM_ISO = Object.fromEntries(
   Object.entries(COUNTRIES)
     .filter(([, [iso]]) => iso)

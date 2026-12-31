@@ -458,22 +458,14 @@ def resolve_horizon_lineups(
     if not require_published_at:
         raise LedgerValidationError("A confirmed T60 XI requires provider publication evidence")
 
-    home_obs = ml_observations.get_admissible_lineup_as_of(
-        conn,
-        season_id=season_id,
-        match_id=match_id,
-        team_id=home_team_id,
-        deadline_at=deadline_at,
-        require_published_at=require_published_at,
-    )
-    away_obs = ml_observations.get_admissible_lineup_as_of(
-        conn,
-        season_id=season_id,
-        match_id=match_id,
-        team_id=away_team_id,
-        deadline_at=deadline_at,
-        require_published_at=require_published_at,
-    )
+    def observed_lineup(team_id):
+        return ml_observations.get_admissible_lineup_as_of(
+            conn, season_id=season_id, match_id=match_id, team_id=team_id,
+            deadline_at=deadline_at, require_published_at=require_published_at,
+        )
+
+    home_obs = observed_lineup(home_team_id)
+    away_obs = observed_lineup(away_team_id)
     both_ok = bool(home_obs["admissible"] and away_obs["admissible"])
     missing: list[str] = []
     if not home_obs["admissible"]:
@@ -1113,10 +1105,8 @@ def issue_frozen_incumbent(
         input_manifest=inputs,
         input_manifest_sha256=_canonical_sha256(inputs),
         lineup_info=lineup_info,
-        fallback_code=lineup_info["fallback_code"],
         fallback_model_id=("forecast-v4-no-xi" if lineup_info["fallback_code"] else None),
         coverage_flags=(0 if use_xi or horizon == "J2" else 1),
-        missing_sources=lineup_info["missing_sources"],
         worker_id=worker_id,
         attempt_no=attempt_no,
     )
@@ -1209,17 +1199,19 @@ def record_match_outcome(
         "away_goals_90": away_goals_90,
         "regulation_complete": bool(regulation_complete),
     })
-    latest = conn.execute(
+    # Prefer the exact historical observation on retry. Otherwise compare with
+    # the latest result so a new observation can legitimately restore an earlier score.
+    existing = conn.execute(
         """SELECT outcome_id, outcome_revision, source_hash
            FROM ml_shadow.match_outcomes
            WHERE season_id = %s AND match_id = %s
-           ORDER BY outcome_revision DESC
+           ORDER BY (observed_at = %s AND source_hash = %s) DESC, outcome_revision DESC
            LIMIT 1""",
-        (int(season_id), int(match_id)),
+        (int(season_id), int(match_id), obs, src_hash),
     ).fetchone()
-    if latest is not None and bytes(latest[2]) == src_hash:
-        return {"inserted": False, "outcome_id": int(latest[0]), "outcome_revision": int(latest[1])}
-    next_rev = 1 if latest is None else int(latest[1]) + 1
+    if existing is not None and bytes(existing[2]) == src_hash:
+        return {"inserted": False, "outcome_id": int(existing[0]), "outcome_revision": int(existing[1])}
+    next_rev = 1 if existing is None else int(existing[1]) + 1
     row = conn.execute(
         """INSERT INTO ml_shadow.match_outcomes (
              season_id, match_id, outcome_revision, source, status,

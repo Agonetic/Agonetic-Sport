@@ -1,0 +1,312 @@
+"""A reviewed, closed season through the real Panna command and collector role."""
+
+from datetime import date
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from urllib.parse import urlparse
+
+from template_base import fresh
+from vega.store import Store
+
+DSN = os.getenv("VEGA_V2_SOURCES_TEST_DSN")
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@unittest.skipUnless(DSN, "local sources database required")
+class SeasonResults(unittest.TestCase):
+    def setUp(self):
+        target = urlparse(DSN)
+        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
+            raise RuntimeError("only a disposable local sources database")
+        self.db = fresh(DSN)
+        self.addCleanup(self.db.close)
+        self.x = self.db.execute
+        sandbox = tempfile.TemporaryDirectory()
+        self.addCleanup(sandbox.cleanup)
+        self.base = Path(sandbox.name)
+        shutil.copytree(ROOT / "vega", self.base / "vega", ignore=shutil.ignore_patterns("__pycache__"))
+        y = self.year = date.today().year - 3
+        Store(self.db).season(f"{y}/{y + 1}")
+        self.cid = self.x(
+            "INSERT INTO core.competitions(name,kind) VALUES ('PrvaLiga','league') RETURNING id"
+        ).fetchone()[0]
+        self.link("competition", "Slovenian_Liga", self.cid)
+        self.ed = self.edition(y)
+        self.clubs = []
+        for club in "ABCDE":
+            uid = self.x("INSERT INTO core.teams(name) VALUES(%s) RETURNING id", (club,)).fetchone()[0]
+            self.link("team", club, uid)
+            self.clubs.append(uid)
+            if club != "E":
+                self.register(uid, self.ed)
+        a, b, c, d, _ = self.clubs
+        self.original = []
+        for n, (h, t) in enumerate(((a, b), (c, d), (a, c), (b, d), (a, d), (b, c), (b, a)), 1):
+            status, hs, gs = ("finished", 1, 0) if n < 7 else ("not_started", None, None)
+            day = date(y, 3, n)
+            mid = self.x(
+                """INSERT INTO core.matches(competition_season_id,season_id,source,status,match_date,
+                home_team_id,away_team_id,home_score,away_score)
+                VALUES(%s,%s,'opta',%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (self.ed, y, status, day, h, t, hs, gs),
+            ).fetchone()[0]
+            self.link("match", "m" + str(n), mid)
+            self.original.append([mid, str(day), status, h, t, hs, gs, None, None])
+        self.review = dict(
+            competition="Slovenian_Liga",
+            year=y,
+            league=f"l_v{self.cid:07d}",
+            reference="https://example.org/standings",
+            native=sha256(json.dumps(self.original, separators=(",", ":")).encode()).hexdigest(),
+            results=[
+                [f"{y}-03-07", b, a, 2, 2, "https://example.org/7", {"match": "m7"}],
+                [f"{y}-03-08", d, c, 0, 3, "https://example.org/8", {"award": True}],
+                [f"{y}-03-09", d, b, 1, 1, "https://example.org/9", {"regular": [0, 0], "pens": [4, 3]}],
+            ],
+        )
+
+    def edition(self, year):
+        return self.x(
+            """INSERT INTO core.competition_seasons(competition_id,season_id,is_current)
+                       VALUES(%s,%s,false) RETURNING id""",
+            (self.cid, year),
+        ).fetchone()[0]
+
+    def register(self, club, ed):
+        self.x("INSERT INTO core.team_seasons(team_id,competition_season_id) VALUES (%s,%s)", (club, ed))
+
+    def link(self, kind, key, uid):
+        self.x(
+            "INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES (%s,'opta',%s,%s)",
+            (kind, key, uid),
+        )
+
+    def state(self):
+        return [
+            self.x(f"SELECT xmin::text,* FROM {t} ORDER BY 2,3").fetchall()
+            for t in (
+                "core.matches",
+                "core.provider_ids",
+                "core.match_coverage",
+                "core.team_seasons",
+                "ops.resource_versions",
+                "ops.dirty_scopes",
+            )
+        ]
+
+    def command(self, *args, status="ok"):
+        (self.base / "vega/sources/data/season_results.json").write_text(json.dumps([self.review]))
+        env = dict(
+            os.environ,
+            V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
+            PYTHONPATH=os.pathsep.join((str(self.base), str(ROOT))),
+        )
+        if "--dry-run" in args:
+            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        res = subprocess.run(
+            [sys.executable, "-m", "vega.panna", "--mode", "restore-season-results", "--season", str(self.year), *args],
+            env=env,
+            cwd=self.base,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertNotIn(DSN, res.stdout + res.stderr)
+        self.assertEqual(res.returncode, 0 if status == "ok" else 1, res.stderr[-510:] or res.stdout[-240:])
+        result = json.loads(res.stdout)
+        self.assertEqual(result["status"], status, result)
+        return result
+
+    def test_limit_snapshot_preserved_booking_award_shootout_and_no_op(self):
+        before = self.state()
+        proof = self.command("--dry-run")
+        self.assertEqual((proof["matches"], proof["updated"]), (3, 0))
+        token = proof["plan_sha256"]
+        self.command("--at-most", "2", "--plan-sha256", token, status="over_limit")
+        self.command("--at-most", "3", "--plan-sha256", "f" * 64, status="changed_plan")
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.command("--at-most", "3", "--plan-sha256", token)["updated"], 3)
+        rows = self.x("""SELECT status, home_score,away_score,home_score_90,away_score_90,home_score_et,away_score_et,
+                    home_penalty_score,away_penalty_score,kickoff_at,home_score_ht FROM core.matches
+                    WHERE source='vega' ORDER BY match_date""").fetchall()
+        self.assertEqual(
+            rows,
+            [
+                ("finished", 2, 2, *([None] * 8)),
+                ("awarded", 0, 3, *([None] * 8)),
+                ("finished", 1, 1, 0, 0, 1, 1, 4, 3, None, None),
+            ],
+        )
+        self.assertEqual(
+            self.x("SELECT home_score FROM core.matches WHERE id=%s", (self.original[-1][0],)).fetchone(), (2,)
+        )
+        self.assertEqual(self.x("SELECT count(*) FROM core.match_coverage").fetchone(), (2,))
+        after = self.state()
+        self.assertNotEqual(before[-1], after[-1])
+        self.assertNotEqual(before[-2], after[-2])
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+        self.assertEqual(self.command("--at-most", "3", "--plan-sha256", token)["updated"], 0)
+        self.assertEqual(self.state(), after)
+        self.x("UPDATE core.matches SET away_penalty_score=2 WHERE away_penalty_score=3")
+        self.command("--dry-run", status="conflict")
+
+    def test_unrelated_change_open_edition_or_owner_conflict_aborts(self):
+        self.x("UPDATE core.competition_seasons SET is_current=true WHERE id=%s", (self.ed,))
+        self.command("--dry-run", status="conflict")
+        self.x("UPDATE core.competition_seasons SET is_current=false WHERE id=%s", (self.ed,))
+        self.x("UPDATE core.matches SET home_score=3 WHERE id=%s", (self.original[0][0],))
+        self.command("--dry-run", status="conflict")
+        self.x("UPDATE core.matches SET home_score=1 WHERE id=%s", (self.original[0][0],))
+        self.x(
+            """INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason,status)
+                VALUES ('team','opta','C','same',%s,'duplicate','pending')""",
+            ([self.clubs[2]],),
+        )
+        self.command("--dry-run", status="conflict")
+
+    def test_future_or_double_booking_unsafe_scores_and_protected_match(self):
+        row = self.review["results"][-1]
+        for field, value in (
+            (0, "2999-01-01"),
+            (0, self.review["results"][1][0]),
+            (3, -1),
+            (5, "http://example.org/9"),
+            (6, {"regular": [1, 1], "pens": [4, 4]}),
+            (6, {"regular": [1, 0]}),
+        ):
+            old = row[field]
+            row[field] = value
+            self.command("--dry-run", status="conflict")
+            row[field] = old
+        self.x("UPDATE core.matches SET home_score_ht=0 WHERE id=%s", (self.original[-1][0],))
+        self.command("--dry-run", status="conflict")
+
+    def test_guest_requires_two_subsequent_rosters_and_stable_native_ownership(self):
+        guest = self.clubs[-1]
+        self.review["guest"] = [guest, "E"]
+        self.review["results"][-1][1] = guest
+        for year in (self.year + 1, self.year + 2):
+            self.command("--dry-run", status="conflict")
+            Store(self.db).season(f"{year}/{year + 1}")
+            self.register(guest, self.edition(year))
+        proof = self.command("--dry-run")
+        self.command("--at-most", "3", "--plan-sha256", proof["plan_sha256"])
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+        self.assertEqual(self.x("SELECT count(*) FROM core.team_seasons WHERE team_id=%s", (guest,)).fetchone(), (3,))
+
+    def test_only_a_pinned_unrelated_provider_warning_on_an_established_participant(self):
+        a, b = self.clubs[:2]
+        self.review["external"] = {str(a): ["A", "transfermarkt", "1234"]}
+        self.x(
+            """INSERT INTO ops.provider_link_conflicts(entity_type,provider,provider_key,entity_id,reason)
+                   VALUES ('team','transfermarkt','1234',%s,'other_provider')""",
+            (a,),
+        )
+        self.x("""INSERT INTO ops.identity_baseline_keys VALUES ('team','opta','A',%s,true,true,false)""", (a,))
+        self.command("--dry-run", status="conflict")
+        for day in range(10, 18):
+            when = date(self.year, 3, day)
+            mid = self.x(
+                """INSERT INTO core.matches(competition_season_id,season_id,source,status,match_date,
+                        home_team_id,away_team_id,home_score,away_score)
+                        VALUES(%s,%s,'opta','finished',%s,%s,%s,2,1) RETURNING id""",
+                (self.ed, self.year, when, a, b),
+            ).fetchone()[0]
+            self.link("match", f"m{day}", mid)
+            self.original.append([mid, str(when), "finished", a, b, 2, 1, None, None])
+        self.review["native"] = sha256(json.dumps(self.original, separators=(",", ":")).encode()).hexdigest()
+        self.assertEqual(self.command("--dry-run")["matches"], 3)
+        self.x(
+            """INSERT INTO ops.provider_link_conflicts(entity_type,provider,provider_key,entity_id,reason)
+                   VALUES ('team','opta','A',%s,'other_owner')""",
+            (a,),
+        )
+        self.command("--dry-run", status="conflict")
+
+    def test_changed_evidence_does_not_use_an_old_plan_or_claim_someone_elses_sheet(self):
+        proof = self.command("--dry-run")
+        row = self.review["results"][0]
+        row[5] = "https://example.org/correction"
+        self.command("--at-most", "3", "--plan-sha256", proof["plan_sha256"], status="changed_plan")
+        self.x(
+            """INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  VALUES('match','vega',%s,%s)""",
+            ("league-sheet:" + row[5], self.original[1][0]),
+        )
+        self.command("--dry-run", status="conflict")
+
+    def test_returning_provider_can_confirm_an_added_result_without_changing_the_review(self):
+        from vega.panna.reconcile import reconcile_matches
+
+        proof = self.command("--dry-run")
+        self.command("--at-most", "3", "--plan-sha256", proof["plan_sha256"])
+        fixture = dict(
+            match_id="confirmed",
+            competition="Slovenian_Liga",
+            season_id=self.year,
+            season_raw=f"{self.year}/{self.year + 1}",
+            match_date=date(self.year, 3, 9),
+            match_status="Played",
+            home_team_id="D",
+            away_team_id="B",
+            home_team="D",
+            away_team="B",
+            home_score=1,
+            away_score=1,
+            home_score_ht=None,
+            away_score_ht=None,
+            attendance=None,
+        )
+        with self.db.transaction():
+            self.x("SET LOCAL ROLE vega_collect")
+            reconcile_matches(
+                self.db, [fixture], {"Slovenian_Liga": self.cid}, dict(zip("ABCDE", self.clubs)), {self.year}
+            )
+        self.assertEqual(
+            self.x("""SELECT status,source FROM core.matches m JOIN core.provider_ids p
+                         ON p.entity_type='match' AND p.entity_id=m.id AND p.provider='opta'
+                         AND p.provider_key='confirmed' AND p.is_current""").fetchall(),
+            [("finished", "vega")],
+        )
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+        self.x("UPDATE core.matches SET source='opta' WHERE home_penalty_score=4")
+        self.command("--dry-run", status="conflict")
+
+    def test_decider_stays_out_of_the_round_robin(self):
+        self.review["results"][-1][-1]["playoff"] = True
+        proof = self.command("--dry-run")
+        self.command("--at-most", "3", "--plan-sha256", proof["plan_sha256"])
+        self.assertEqual(self.x("SELECT has_playoff FROM core.matches WHERE home_penalty_score=4").fetchone(), (True,))
+        self.x("UPDATE core.matches SET has_playoff=false WHERE home_penalty_score=4")
+        self.command("--dry-run", status="conflict")
+
+    def test_an_archive_link_appeared_after_the_dry_run(self):
+        proof = self.command("--dry-run")
+        h, a = self.clubs[3], self.clubs[2]
+        day = date(self.year, 3, 8)
+        cid = self.x("INSERT INTO core.competitions(name,kind) VALUES ('History','league') RETURNING id").fetchone()[0]
+        other = self.x(
+            """INSERT INTO core.competition_seasons(competition_id,season_id,is_current,archive_key)
+                      VALUES(%s,%s,false,'old') RETURNING id""",
+            (cid, self.year),
+        ).fetchone()[0]
+        mid = self.x(
+            """INSERT INTO core.matches(competition_season_id,season_id,source,status,match_date,
+                    home_team_id,away_team_id,home_score,away_score,archive_key)
+                    VALUES(%s,%s,'vega','finished',%s,%s,%s,0,3,'old-game') RETURNING id""",
+            (other, self.year, day, h, a),
+        ).fetchone()[0]
+        self.x(
+            """INSERT INTO core.league_match_links VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,0,3,'finished')""",
+            (mid, self.year, self.ed, other, h, a, h, a, day),
+        )
+        before = self.state()
+        self.command("--at-most", "3", "--plan-sha256", proof["plan_sha256"], status="conflict")
+        self.assertEqual(self.state(), before)

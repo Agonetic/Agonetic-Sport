@@ -127,15 +127,40 @@ export function splitTables(league, matches, today, season) {
     // The last matches of the season that make a whole round-robin, with or without its final.
     for (const day of new Set(played.map((m) => m.day))) {
       const late = played.filter((m) => m.day >= day);
-      for (const phase of [late, late.slice(0, -1)]) {
+      // Never use a marked final to replace the meeting of the same two
+      // teams in the league. Older feeds have no marker on the decider.
+      const phases = late.at(-1)?.playoff ? [late.slice(0, -1)] : [late, late.slice(0, -1)];
+      for (const phase of phases) {
         const clubs = clubsOf(phase);
-        if (clubs.size > 5 && phase.length === (clubs.size * (clubs.size - 1)) / 2 && new Set(phase.map(pairOf)).size === phase.length)
-          return phase.some(settled) ? [{ name: "", rows: ranked(phase, clubs) }] : null;
+        if (clubs.size > 5 && phase.length === (clubs.size * (clubs.size - 1)) / 2 && new Set(phase.map(pairOf)).size === phase.length) {
+          // The 2021 championship was cancelled. Only the South Central Series
+          // was played, with its own final. https://www.nzfootball.co.nz/newsarticle/110526
+          const year = Number(String(season || day).slice(0, 4));
+          const name = year === 2021 ? "South Central Series" : "";
+          const tie = year <= 2022 ? byMeetings : byDifference;
+          return phase.some(settled) ? [{ name, rows: ranked(phase, clubs, 1, undefined, tie) }] : null;
+        }
       }
     }
     return null;
   }
   if (!format.halves) {
+    // A void match can fill a scheduled slot without earning any points.
+    // Test the whole schedule first, before a later game between the same
+    // clubs can move from a group to the league. Require both groups in full.
+    if (matches.length === played.length + 1 && played.every(settled)) {
+      const fixture = matches.find(m => m.status === "canceled");
+      const scheduled = [...matches].sort((a, b) => a.day.localeCompare(b.day) || String(a.id).localeCompare(String(b.id)));
+      const all = championship(scheduled, format.meetings);
+      if (all && all.first.includes(fixture)) {
+        if (all.rest.length || all.groups.length !== 2) return null;
+        const complete = all.groups.every(ids => {
+          const group = all.second.filter(m => ids.includes(m.home.id));
+          return group.length === ids.length * (ids.length - 1) && roundRobin(group, 2, ids.length);
+        });
+        return complete ? tablesOf(all, format.groups, format.stages[1], format.stages[0]) : null;
+      }
+    }
     const found = championship(played, format.meetings);
     return found && tablesOf(found, format.groups, format.stages[1], format.stages[0]);
   }
@@ -158,9 +183,41 @@ export function splitTables(league, matches, today, season) {
     }
     return tablesOf(league, format.groups, "playoffs", "regular", byMeetings);
   }
-  const opening = championship(played, format.meetings, true);
+  const decision = DECIDERS[league + "|" + year];
+  const rounds = decision ? played.filter(m => m.day < decision.day) : played;
+  const opening = championship(rounds, format.meetings, true);
   if (!opening) return null;
   const closing = opening.groups.length && opening.rest.some(settled) ? championship(opening.rest, format.meetings, true) : null;
   if (opening.rest.some(settled) && opening.groups.length && !closing) return null;
-  return [...(closing ? tablesOf(closing, format.groups, format.halves[1]) : []), ...tablesOf(opening, format.groups, format.halves[0])];
+  // An archive can hold the intact opening round alone. Once games from
+  // the groups are present, complete each group of the finished season.
+  if (rounds.length > opening.first.length && today >= (year + 1) + "-07-01") {
+    const complete = half => half && half.groups.length === 2 && half.first.every(settled) &&
+      half.groups.every(ids => {
+        const games = half.second.filter(m => ids.includes(m.home.id));
+        return ids.length === 6 && games.length === 15 && games.every(settled) && roundRobin(games, 1, ids.length);
+      });
+    if (!complete(opening) || !complete(closing)) return null;
+  }
+  const last = closing ? tablesOf(closing, format.groups, format.halves[1]) : [];
+  applyDecider(decision, last);
+  return [...last, ...tablesOf(opening, format.groups, format.halves[0])];
+}
+
+// A deciding match settles a tied place, never a seventeenth league result.
+// The subsequent relegation playoff between the same two teams is separate.
+// https://matchcentre.mfa.com.mt/match/52751078 · https://www.rsssf.org/tablesm/malt2026.html
+const DECIDERS = {
+  "l_v0000310|2025": { day: "2026-05-05", position: 10, winner: "t_v0018554", other: "t_v0017671", played: 16, points: 15 },
+};
+function applyDecider(decision, closing) {
+  if (!decision || closing.length !== 2) return;
+  const { position, winner, other, played, points } = decision;
+  const rows = closing[1].rows;
+  const tied = rows.filter(r => r.points === points);
+  if (tied.length !== 2 || !rows.every(r => r.played === played) ||
+      tied[0].position !== position || tied[1].position !== position + 1 ||
+      tied[0].id !== other || tied[1].id !== winner) return;
+  const i = rows.indexOf(tied[0]);
+  rows.splice(i, 2, { ...tied[1], position }, { ...tied[0], position: position + 1 });
 }

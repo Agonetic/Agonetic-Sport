@@ -37,6 +37,22 @@ class OwnGoalsTest(OptaFilesCase):
     def as_filed(self, *rows):
         return [(minute, team, player, False) for _m, _k, minute, _s, team, player, _on in rows]
 
+    def test_shot_replay_moves_the_own_goal_credit_with_its_marker(self):
+        from test_panna_halves_e2e import shots_file
+        from vega.panna.ownership import _replay_opta_match_facts_from_parquets
+
+        mid = self.match("om", score=(2, 1))
+        self.sync(events=self.EVENTS, shots=self.SHOTS)
+        self.assertEqual(self.goals(mid), self.CREDITED)
+        path = shots_file(self.dir / "run1/opta_shot_events.parquet", [
+            self.SHOTS[0], shot("om", 2, 40, A, "a1"), shot("om", 3, 70, A, "a2", True)])
+        for _ in range(2):
+            done = _replay_opta_match_facts_from_parquets(
+                self.db, [(2026, mid, "om")], replay_actions=False, replay_shots=True,
+                opta_shot_events_path=path, allow_remote=False)
+            self.assertEqual(done["replayed_shots_mids"], {mid})
+            self.assertEqual(self.goals(mid), [(20, H, "h1", False), (40, A, "a1", False), (70, H, "a2", True)])
+
     def test_a_proven_own_goal_goes_to_the_other_side(self):
         """PN-140, PN-141, in one nightly sync."""
         mid = self.match("om", score=(2, 1))
@@ -127,7 +143,6 @@ class OwnGoalsTest(OptaFilesCase):
     def test_what_proves_nothing_changes_nothing(self):
         """PN-141, PN-143."""
         cases = {
-            # The shot names the goal at 40, the score refuses it and would have taken another.
             "refused": ((0, 1), [goal("refused", 40, H, "h1"), ("refused", "yellow_card", 41, 0, A, "a1", None)], [shot("refused", 1, 40, H, "h1")], {}),
             "quarrel": ((1, 1), [goal("quarrel", 40, H, "h1"), goal("quarrel", 60, A, "a1")], [shot("quarrel", 2, 40, H, "h1", True)], {}),
             "awarded": ((0, 1), [goal("awarded", 40, H, "h1")], [], {"status": "awarded"}),
@@ -197,6 +212,40 @@ class OwnGoalsTest(OptaFilesCase):
         self.sync(events=events, shots=shots)
         self.assertEqual(([m for _t, m, _p, _w in self.events(mid)], self.goals(mid)[-1]), (order, (106, H, "a1", True)))
 
+    def test_repair_credits_explicit_own_goals_the_same_way_as_import(self):
+        from vega.panna.ingest import repair_opta_events
+
+        against = self.match("against", score=(0, 1))
+        credited = self.match("credited", score=(1, 0), days=11)
+        rows = [(key, "own_goal", 30, 0, H, "h1", None) for key in ("against", "credited")]
+        self.sync(events=rows)
+        path = self.dir / "run1/opta_events.parquet"
+        want = ([(30, A, "h1", True)], [(30, H, "h1", True)])
+        self.assertEqual((self.goals(against), self.goals(credited)), want)
+        initial = self.state(against, credited)
+        self.assertEqual(repair_opta_events(self.db, path, dry_run=True)["matches_needing_repair"], 0)
+        self.assertEqual(self.state(against, credited), initial)
+        done = repair_opta_events(self.db, path)
+        self.assertEqual((self.goals(against), self.goals(credited)), want)
+        self.assertEqual((done["matches_repaired"], self.state(against, credited)), (0, initial))
+        self.db.execute("UPDATE core.match_events SET team_id=%s WHERE season_id=2026 AND match_id=%s",
+                        (self.team[H], against))
+        self.assertEqual(repair_opta_events(self.db, path)["matches_repaired"], 1)
+        self.assertEqual((self.goals(against), self.goals(credited)), want)
+        self.assertEqual(repair_opta_events(self.db, path)["matches_repaired"], 0)
+
+        self.sync(events=rows)
+        self.assertEqual((self.goals(against), self.goals(credited)), want)
+
+    def test_awarded_score_is_not_evidence_for_reversing_a_goal(self):
+        from vega.panna.ingest import repair_opta_events
+
+        mid = self.match("awarded", score=(0, 1), status="awarded")
+        self.sync(events=[("awarded", "own_goal", 30, 0, H, "h1", None)])
+        self.assertEqual(self.goals(mid), [(30, H, "h1", True)])
+        path = self.dir / "run1/opta_events.parquet"
+        self.assertEqual(repair_opta_events(self.db, path)["matches_repaired"], 0)
+
     def test_every_other_writer_keeps_the_credit(self):
         """PN-146: the comparison with the file, the replay of a match's facts, the repair of the halves."""
         from vega.panna.halves import repair_opta_halves
@@ -253,6 +302,23 @@ class OwnGoalsTest(OptaFilesCase):
         self.db.execute("UPDATE ops.family_provenance SET provider = 'pitchapi' WHERE match_id = %s", (c,))
         self.assertEqual(repair_match_pairs(self.db, pairs=[(d, c)], allow_same_provider=True, dry_run=False)["matches_merged"], 1)
         self.assertEqual(self.goals(c), self.CREDITED)
+
+    def test_a_credit_difference_requires_two_opta_reports_and_independent_proof(self):
+        from vega.panna.identity_cli import repair_match_pairs
+
+        d, c = [self.match(key, score=(2, 1), days=20) for key in ("d1", "c1")]
+        self.sync(events=[(key, *r[1:]) for key in ("d1", "c1") for r in self.EVENTS],
+                  shots=[("d1", *r[1:]) for r in self.SHOTS])
+        self.assertEqual(self.goals(d), self.CREDITED)
+        for source in ("pitchapi", "opta"):
+            with self.subTest(source=source):
+                self.db.execute("UPDATE ops.family_provenance SET provider=%s WHERE family='events' AND match_id=%s", (source, c))
+                if source == "opta":
+                    self.db.execute("DELETE FROM core.shots WHERE season_id=2026 AND match_id=%s", (d,))
+                before = self.goals(d), self.goals(c)
+                done = repair_match_pairs(self.db, pairs=[(d, c)], allow_same_provider=True, dry_run=False)
+                self.assertEqual(done["matches_merged"], 0)
+                self.assertEqual((self.goals(d), self.goals(c)), before)
 
     def old_rows(self):
         """Matches as production holds them: outside the nightly window, every goal with its scorer's team."""

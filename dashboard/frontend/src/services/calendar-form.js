@@ -3,10 +3,13 @@ import { validDay } from "./fixtures.js";
 
 // A match-nav resource contains one competition and season, including later rounds.
 // Use the Schedule's Paris date boundary, even when the viewer's clock is elsewhere.
-export function calendarForm(matches, fixture, through) {
+// `taken`: the points the league took, by club. Its table does not say when: a club it docked has no points (null) in a
+// count that stops before its last match.
+export function calendarForm(matches, fixture, through, taken = new Map()) {
   const ids = [fixture.home_team?.id, fixture.away_team?.id];
   const played = [];
-  const seen = new Set([fixture.id]);
+  const since = new Set();
+  const seen = new Set();
   for (const match of matches) {
     const { id, status, home, away } = match;
     if (
@@ -23,7 +26,11 @@ export function calendarForm(matches, fixture, through) {
       date: match.date,
       time_utc: match.timeUtc,
     });
-    if (!validDay(day) || day > through) continue;
+    if (!validDay(day)) continue;
+    if (id === fixture.id || day > through) {
+      since.add(home.id).add(away.id);
+      continue;
+    }
     seen.add(id);
     played.push({ id, day, kickoff, home, away });
   }
@@ -54,10 +61,11 @@ export function calendarForm(matches, fixture, through) {
         xga += opponent.xg;
       }
     }
-    const count = results.length;
+    const count = results.length,
+      docked = taken.get(id) ?? 0;
     return {
       played: count,
-      points,
+      points: docked && since.has(id) ? null : points - docked,
       form: results.slice(-5),
       recent: recent.slice(-5),
       goals: count ? goals / count : null,

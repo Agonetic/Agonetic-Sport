@@ -3287,5 +3287,12 @@
   "report.thread.likeliestPlace": "Самое вероятное место: {place}.",
   "player.cmp.everyFigure": "Сравнение по всем показателям",
   "club.stats.main": "Основные показатели",
-  "club.stats.every": "Все показатели"
+  "club.stats.every": "Все показатели",
+  "match.coverage.partial": "Часть статистики этого матча недоступна.",
+  "match.coverage.result": "Доступен только результат матча.",
+  "match.coverage.updating": "Статистика обновляется.",
+  "match.network.estimated": "Получатели определены предположительно по действиям в матче.",
+  "match.network.traces": "Карта передач",
+  "match.network.passer": "Все пасующие",
+  "match.network.success": "{successful} из {total} точных · Точками отмечены неточные передачи"
 }

@@ -12,8 +12,9 @@
  */
 import { createHash } from "node:crypto";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
-import { playedInGroups, groupTables } from "../group-tables.mjs";
-import { SPLIT_LEAGUES, settled, splitTables } from "../split-tables.mjs";
+import { KEPT_PLAN } from "../publication.mjs";
+import { playedInGroups, groupTables, ongoingCalendar, checksRoster } from "../group-tables.mjs";
+import { SPLIT_LEAGUES, clubsOf, settled, splitTables } from "../split-tables.mjs";
 import { checkedGoals, historicalTable } from "../standings-history.mjs";
 
 const LEAGUE = /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/,
@@ -45,21 +46,29 @@ export async function standings(req, p, read) {
   return respond(req, await standingsBody(read, competition, season), "support");
 }
 
-/** The matches of a season of a league, else of its last one with a result, and what the season is called. */
-async function seasonMatches(read, competition, season) {
+/** The matches of a season of a league, else of its last one with a result, and what the season is called. The edition is found
+ * first, and the matches asked for by its two keys, as values: joined to it, the base built every match it holds to keep one
+ * season's (docs/audits/2026-12-30/FAILURE_MODES_PAST_TABLES.md). */
+export async function seasonMatches(read, competition, season) {
+  // Registered clubs include those for which no fixture has been received yet.
+  const roster = competition === "l_214sqK" ? "e.has_archive_matches,e.team_count," :
+    checksRoster(competition) ? "e.team_count," : "";
   const played = await read(
-    `WITH edition AS (
-       SELECT e.competition_season_id,e.season,e.native_label,e.league_name FROM api.editions e
+    `WITH edition AS MATERIALIZED (
+       SELECT e.season,e.native_label,e.league_name,e.competition_season_id,${roster}
+         (SELECT k.season_id FROM api.edition_keys k WHERE k.competition_season_id=e.competition_season_id) AS season_id
+       FROM api.editions e
        WHERE e.league_id=$1 AND e.finished_count>0 AND ($2::text IS NULL OR e.season=$2 OR e.native_label=$2)
        ORDER BY e.season DESC LIMIT 1)
-     SELECT e.season,e.native_label,e.league_name,f.id,f.day::text AS day,f.status,f.home_team_id,f.home_name,f.home_image_url,f.score_home,
-       f.away_team_id,f.away_name,f.away_image_url,f.score_away,f.round_name,f.has_playoff
-     FROM edition e JOIN api.fixtures f ON f.season_id=(SELECT k.season_id FROM api.edition_keys k WHERE k.competition_season_id=e.competition_season_id)
-       AND f.competition_season_id=e.competition_season_id
-     WHERE f.day IS NOT NULL AND f.home_team_id IS NOT NULL AND f.away_team_id IS NOT NULL`,
+     SELECT e.season,e.native_label,e.league_name,${roster}f.id,f.day::text AS day,f.status,f.home_team_id,f.home_internal_id,f.home_name,f.home_image_url,f.score_home,
+       f.away_team_id,f.away_internal_id,f.away_name,f.away_image_url,f.score_away,f.round_name,f.has_playoff
+     FROM api.fixtures f CROSS JOIN edition e
+     WHERE f.season_id=(SELECT season_id FROM edition) AND f.competition_season_id=(SELECT competition_season_id FROM edition)
+       AND f.day IS NOT NULL AND f.home_team_id IS NOT NULL AND f.away_team_id IS NOT NULL`,
     [competition, season ?? null],
   );
-  const side = (r, at) => ({ id: r[`${at}_team_id`], name: r[`${at}_name`], imageUrl: r[`${at}_image_url`], score: r[`score_${at}`] == null ? null : Number(r[`score_${at}`]) });
+  const side = (r, at) => ({ id: r[`${at}_team_id`], internalId: r[`${at}_internal_id`], name: r[`${at}_name`],
+    imageUrl: r[`${at}_image_url`], score: r[`score_${at}`] == null ? null : Number(r[`score_${at}`]) });
   return { label: played[0], matches: played.map((r) => ({ id: r.id, day: r.day, status: r.status, round: r.round_name,
     playoff: r.has_playoff, home: side(r, "home"), away: side(r, "away") })) };
 }
@@ -76,25 +85,22 @@ async function splitBody(read, competition, season) {
 /** The standings body of a competition (and season), or a 404. */
 export async function standingsBody(read, competition, season) {
   if (SPLIT_LEAGUES[competition]) return splitBody(read, competition, season);
-  // Without a season: the current edition (else the latest one), as the legacy projection.
-  // Keep a withheld edition in the selection so it cannot fall through to history: J1's reviewed one (147, 150) and
-  // one whose stored ranks contradict themselves (159, FAILURE_MODES.md §43.1).
-  // The league's editions by their key, then the rows of the one kept: named by the
-  // league's public id, which the view computes for each row, the tables of every edition
-  // of the base were built before one was kept (0.15 s on 11 November 2026). The season is asked of the key:
-  // the row says the same, but once its edition's whole table is built, and the league's other seasons were built for that.
+  // Order the keys before computing any table. Keep the two boundaries so
+  // PostgreSQL stops at the first qualifying edition and reuses its rows.
+  // A withheld edition must return a 404 even if an older table exists.
   const rows = await read(
     `WITH edition AS (
-       SELECT k.competition_season_id FROM api.edition_keys k
+       SELECT t.rows FROM (
+         SELECT e.competition_season_id,coalesce(e.edition_is_current,false) AS active,e.season
+         FROM api.edition_keys e
+         WHERE e.league_id=$1 AND ($2::text IS NULL OR e.season=$2 OR e.native_label=$2)
+         ORDER BY active DESC,e.season DESC OFFSET 0) k
        CROSS JOIN LATERAL (
-         SELECT r.season,r.native_label,r.is_current FROM api.standing_rows r
-         WHERE r.competition_season_id=k.competition_season_id
-         UNION ALL
-         SELECT x.season,x.native_label,x.is_current FROM api.standings_withheld(k.competition_season_id) x
-         LIMIT 1) s
-       WHERE k.league_id=$1 AND ($2::text IS NULL OR k.season=$2 OR k.native_label=$2)
-       ORDER BY coalesce(s.is_current,false) DESC,s.season DESC LIMIT 1)
-     SELECT r.* FROM api.standing_rows r WHERE r.competition_season_id=(SELECT competition_season_id FROM edition)
+         SELECT ARRAY(SELECT r FROM api.standing_rows r
+                      WHERE r.competition_season_id=k.competition_season_id) AS rows OFFSET 0) t
+       WHERE cardinality(t.rows)>0 OR EXISTS (SELECT 1 FROM api.standings_withheld(k.competition_season_id))
+       ORDER BY k.active DESC,k.season DESC LIMIT 1)
+     SELECT r.* FROM edition CROSS JOIN LATERAL unnest(edition.rows) r
      ORDER BY CASE r.stage WHEN 'playoffs' THEN 0 WHEN 'clausura' THEN 1 WHEN 'regular' THEN 2 WHEN 'apertura' THEN 3 ELSE 4 END,
        r.stage NULLS FIRST,
        CASE WHEN r.stage = 'playoffs' THEN
@@ -107,6 +113,7 @@ export async function standingsBody(read, competition, season) {
        ELSE 0 END,
        r.group_name NULLS FIRST,r.position,r.name`,
     [competition, season ?? null],
+    KEPT_PLAN,
   );
   if (!rows.length) missing();
   const tables = new Map();
@@ -136,7 +143,8 @@ export async function standingsBody(read, competition, season) {
   };
   const edition = rows[0].season;
   let calendar;
-  const fixtures = () => calendar ??= seasonMatches(read, competition, edition).then((s) => s.matches);
+  const loadCalendar = () => calendar ??= seasonMatches(read, competition, edition);
+  const fixtures = async () => (await loadCalendar()).matches;
   if (body.source !== SOURCE_NAMES.vega) {
     body.tables = await checkedGoals(body.tables, fixtures);
     if (!body.tables.length) missing();
@@ -144,16 +152,30 @@ export async function standingsBody(read, competition, season) {
   }
   if (rows[0].is_current) return body;
   if (playedInGroups(competition, edition)) {
-    const matches = await fixtures();
+    const { matches, label } = await loadCalendar();
     // Older archives can carry a table alone. No scored calendar is not a partial group.
     if (!matches.some(settled)) return body;
+    // A withdrawn club may only have canceled fixtures and no standing.
+    if (checksRoster(competition) && Number(label?.team_count) !== clubsOf(matches).size) {
+      for (const table of body.tables) table.incomplete = true;
+      return body;
+    }
+    if (rows[0].is_current === null && body.tables.length === 1 &&
+        ongoingCalendar(competition, edition, matches, body.tables[0].rows)) return body;
     const grouped = groupTables(competition, edition, matches, new Set(rows.map((r) => r.id)));
     if (grouped) return { ...body, format: "split", tables: grouped };
     // Ecuador formerly played two single round-robins without the present groups.
     if (competition !== "l_1dmt9H" || Number(String(edition).slice(0, 4)) >= 2025)
       for (const table of body.tables) table.incomplete = true;
   } else if (body.tables.length === 1) {
-    body.tables[0] = await historicalTable(competition, edition, body.tables[0], fixtures);
+    // A native aggregate can omit entire clubs when a match remained in the archive.
+    if (competition === "l_214sqK") {
+      const calendar = await seasonMatches(read, competition, edition);
+      body.tables[0] = await historicalTable(competition, edition, body.tables[0], () => calendar.matches,
+        calendar.label?.has_archive_matches ? Number(calendar.label.team_count) : null);
+    } else {
+      body.tables[0] = await historicalTable(competition, edition, body.tables[0], fixtures, null, rows[0].is_current === null);
+    }
   }
   return body;
 }

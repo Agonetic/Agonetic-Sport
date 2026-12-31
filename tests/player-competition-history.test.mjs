@@ -123,7 +123,42 @@ test("fixtures confined to observed team spells, confirmed lineups, no inferred 
   assert.equal(states.bad, undefined);
   assert.equal(states.future, undefined);
 });
-test("upcoming needs membership evidence; foreign league and wrong team excluded", () => {
+test("the log keeps live appearances but both summaries require finished records or fixtures", () => {
+  const rows = [
+    appearance("record", "A", "2025-01-01", { goals: 1 }),
+    appearance("fixture", "A", "2025-01-02", { minutes: 10, goals: 0 }),
+    appearance("live", "A", "2025-01-03", { minutes: 15, goals: 1 }),
+    appearance("missing", "A", "2025-01-04", { minutes: 20, goals: 1 }),
+  ];
+  const history = entry(rows, [
+    match("record", "2025-01-01", "A", { status: "finished" }),
+    match("live", "2025-01-03", "A", { status: "in_play" }),
+  ]);
+  history.data.fixtures = [
+    match("fixture", "2025-01-02", "A", { status: "finished" }),
+    match("live", "2025-01-03", "A", { status: "finished" }),
+  ];
+  const result = playerCompetitionHistory([history], id, league);
+  assert.deepEqual(result.rows.map((r) => r.match.id), ["missing", "live", "fixture", "record"]);
+  for (const profile of [result.profile, result.groups[0].profile])
+    assert.deepEqual([profile.matches, profile.minutes, profile.stats.goals.sum], [2, 100, 1]);
+});
+
+test("an expired unplayed fixture has unknown participation, but documented minutes still count as played", (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-01-10T12:00Z"));
+  const history = entry([
+    appearance("old", "A", "2026-01-01", { minutes: null }),
+    appearance("played", "A", "2026-01-02"),
+  ], [
+    match("old", "2026-01-01", "A", { status: "not_started" }),
+    match("played", "2026-01-02", "A", { status: "not_started" }),
+  ]);
+  const result = playerCompetitionHistory([history], id, league);
+  assert.deepEqual(result.rows.map((r) => r.status), ["played", "participation_unknown"]);
+});
+
+test("upcoming needs membership evidence; foreign league and wrong team excluded", (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2025-12-30T12:00Z"));
   const evidence = [
     {
       match: match("next", "2026-01-01", "A", { status: "not_started" }),

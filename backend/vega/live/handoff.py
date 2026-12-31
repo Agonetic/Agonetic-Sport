@@ -131,6 +131,7 @@ def evaluate_comparison(state, events, view, public=None, *, log=None):
     out = []
     compared_families = []
     matched_fields = []
+    agreements = []
     skipped_reasons = []
 
     def _skip(reason):
@@ -190,6 +191,7 @@ def evaluate_comparison(state, events, view, public=None, *, log=None):
             out.append(("score", live, final))
         else:
             matched_fields.append("score")
+            agreements.append("score")
 
     if not view["events"]:
         _skip("events_unavailable")
@@ -220,13 +222,18 @@ def evaluate_comparison(state, events, view, public=None, *, log=None):
             if len(live_goals) != len(view["goals"]):
                 out.append(("goals", str(len(live_goals)), str(len(view["goals"]))))
             else:
+                agreements.append("goals")
                 for n, (live, (team, minute, player_id)) in enumerate(zip(live_goals, view["goals"]), 1):
-                    final_team = public.get(("team", team))
-                    if live.get("team_id") and final_team and live["team_id"] != final_team:
-                        out.append((f"goal:{n}:team", live["team_id"], final_team))
-                    final_player = public.get(("player", player_id))
-                    if live.get("player_id") and final_player and live["player_id"] != final_player:
-                        out.append((f"goal:{n}:scorer", live["player_id"], final_player))
+                    for suffix, value, final in (
+                        ("team", live.get("team_id"), public.get(("team", team))),
+                        ("scorer", live.get("player_id"), public.get(("player", player_id))),
+                    ):
+                        if value and final:
+                            field = f"goal:{n}:{suffix}"
+                            if value != final:
+                                out.append((field, value, final))
+                            else:
+                                agreements.append(field)
             if len(out) == event_mismatches_before:
                 matched_fields.append("goals")
 
@@ -242,6 +249,7 @@ def evaluate_comparison(state, events, view, public=None, *, log=None):
         "discrepancies": out,
         "matched_fields": matched_fields,
         "mismatched_fields": [f for f, _, _ in out],
+        "agreements": agreements,
     }
 
 
@@ -278,7 +286,10 @@ def merge_audit_history(prev_audit, comparison, *, check_key, now_iso, resolved_
             resolved_by_field[field] = (live_val, final_val)
     for field, prior in prev_active.items():
         if field not in cur_active and field not in resolved_by_field:
-            resolved_by_field[field] = (prior.get("live_value"), prior.get("final_value"))
+            if field in comparison.get("agreements", ()):
+                resolved_by_field[field] = (prior.get("live_value"), prior.get("final_value"))
+            else:
+                cur_active[field] = prior
     for field in sorted(resolved_by_field):
         lv, fv = resolved_by_field[field]
         history.append(
@@ -330,8 +341,8 @@ def compute_check_key(state_revision, view, fams):
     return f"{state_revision}:{view.get('core_revision')}:{','.join(fams)}:{hashlib.sha256(sig_src).hexdigest()[:12]}"
 
 
-def _apply_discrepancies_tx(conn, match_id, provider, found, now):
-    fields = [field for field, _, _ in found]
+def _apply_discrepancies_tx(conn, match_id, provider, comparison, now):
+    found = comparison["discrepancies"]
     for field, live, final in found:
         conn.execute(
             """INSERT INTO ops.live_discrepancies(match_id, provider, field, live_value, final_value, detected_at)
@@ -340,20 +351,15 @@ def _apply_discrepancies_tx(conn, match_id, provider, found, now):
                  final_value=EXCLUDED.final_value, detected_at=EXCLUDED.detected_at""",
             (match_id, provider, field, live, final, now),
         )
-    if fields:
-        cur = conn.execute(
-            """DELETE FROM ops.live_discrepancies
-               WHERE match_id = %s AND provider = %s AND NOT (field = ANY(%s::text[]))
-               RETURNING field, live_value, final_value""",
-            (match_id, provider, fields),
-        )
-    else:
-        cur = conn.execute(
-            """DELETE FROM ops.live_discrepancies
-               WHERE match_id = %s AND provider = %s
-               RETURNING field, live_value, final_value""",
-            (match_id, provider),
-        )
+    # Missing identities or a skipped comparison establish no agreement.
+    if not comparison.get("agreements"):
+        return []
+    cur = conn.execute(
+        """DELETE FROM ops.live_discrepancies
+           WHERE match_id = %s AND provider = %s AND field = ANY(%s::text[])
+           RETURNING field, live_value, final_value""",
+        (match_id, provider, comparison["agreements"]),
+    )
     return [tuple(r) for r in (cur.fetchall() or [])]
 
 
@@ -397,10 +403,9 @@ def reconcile_locked(
         if need_discrepancy_check:
             public = public_resolver(conn, view) if public_resolver is not None else {}
             comparison = evaluate_comparison(state, events, view, public, log=log)
-            found = comparison["discrepancies"]
             if verify_owner is not None:
                 verify_owner()
-            resolved_rows = _apply_discrepancies_tx(conn, match_id, provider, found, now)
+            resolved_rows = _apply_discrepancies_tx(conn, match_id, provider, comparison, now)
             audit_info = {
                 "evaluated": True,
                 "comparison": comparison,

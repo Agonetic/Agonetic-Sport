@@ -366,6 +366,43 @@ class V3Test(unittest.TestCase):
     def v(self, method, window=None, absent=None, gone=(), five=True, **kw):
         return self.p.predict(window or self.win, target(five=five), mr3, absent or {}, set(gone), method=method, **kw)
 
+    def test_an_unlabelled_keeper_slot_does_not_go_to_the_lower_numbered_forward(self):
+        xi = (15, *XI_A[1:])
+        for position in (11, 0, None):
+            with self.subTest(position=position):
+                window = [e433(k, xi, bench=(13,)) for k in range(6)]
+                for entry in window:
+                    entry.spots[15] = (position, .1, .5)
+                result = self.v("probable-v3", window)
+                self.assertEqual(xi_of(result), sorted(xi))
+                self.assertEqual(slots_of(result)[15], position)
+                if position != 11:
+                    self.assertEqual(result, self.v("probable-v2", window))
+
+    def test_missing_coordinates_use_the_line_and_leave_single_zeroes_intact(self):
+        spot = self.p._opta_fallback_spot
+        for position, x in enumerate((.1, .3, .55, .87)):
+            with self.subTest(position=position):
+                self.assertEqual(spot(position, None, None, None, None, None), (position, x, .5))
+                self.assertEqual(spot(position, 0, .4, None, None, None), (position, 0, .4))
+                self.assertEqual(spot(position, .2, 0, None, None, None), (position, .2, 0))
+        left = spot(32, 0, 0, "Defender", "Left", None)
+        right = spot(38, 0, 0, "Defender", "Right", None)
+        self.assertEqual((left, right), ((32, .3, .12), (38, .3, .88)))
+        self.assertEqual(spot(32, .35, None, "Defender", "Left", None, source="pitchapi"), (32, .35, .12))
+        self.assertEqual(spot(38, None, .23, None, None, None, source="pitchapi"), (38, .3, .23))
+
+    def test_opta_centre_backs_keep_their_own_lanes(self):
+        for sides in (("Left", "Left/Centre", "Centre/Right", "Right"),
+                      ("Left", "Centre/Left", "Right/Centre", "Right")):
+            back = [self.p._opta_fallback_spot(None, None, None, "Defender", side, None, "4-3-3")
+                    for side in sides]
+            self.assertEqual([pos for pos, _, _ in back], [32, 34, 36, 38])
+            lanes = [y for _, _, y in back]
+            self.assertEqual(lanes, sorted(set(lanes)))
+            self.assertLess(lanes[1], .5)
+            self.assertGreater(lanes[2], .5)
+
     def test_61aj_labels_by_hand(self):
         p = self.p
         f532 = {1: (11, .1, .5), 2: (51, .37, .89), 3: (33, .36, .7), 4: (35, .36, .5), 5: (37, .36, .31), 6: (59, .37, .11),
@@ -711,6 +748,174 @@ class RefreshBase(unittest.TestCase):
 
 
 class RefreshTest(RefreshBase):
+    def test_one_to_four_keeps_the_last_appearance_and_never_plays_itself(self):
+        x = self.db.execute
+        self.addCleanup(probable().reset_refresh_cache)
+        with self.db.transaction(force_rollback=True):
+            # The match now lists 4, the sheet still lists 1. Player 111 played after his injury.
+            x("UPDATE core.teams SET merged_into=4 WHERE id=1")
+            x("UPDATE core.matches SET home_team_id=4 WHERE id IN (900, 1012)")
+            x("""INSERT INTO core.player_injuries(player_id, kind, label, start_date, source, as_of)
+                 VALUES (111, 'injury', 'Thigh', '2026-11-20', 'transfermarkt', '2026-11-24')""")
+            self.run_step()
+            self.assertEqual(set(self.starters(team=OPP2)), set(BASE))
+            self.assertFalse(self.absent(team=OPP2))
+            self.assertEqual(self.sides()[TARGET, OPP2][4], date(2026, 11, 22))
+            self.assertNotIn(CUP_TIE, {match for match, _ in self.sides()})  # 4 v 1
+
+    def test_two_confirmed_sheets_for_one_club_are_not_two_matches(self):
+        x = self.db.execute
+        self.addCleanup(probable().reset_refresh_cache)
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO core.teams(id, name, merged_into)
+                 VALUES (3001, 'First', 2), (3002, 'Second', 2)""")
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, kickoff_at, match_date)
+                 VALUES (3001, 30, 2026, 'opta', 'finished', 3, 2, '2026-11-24T15:00Z', '2026-11-24')""")
+            self.lineup(3001, 3001, {200 + i: slot for i, slot in enumerate(SLOTS.values())})
+            self.lineup(3001, 3002, SLOTS)
+            self.run_step()
+            self.assertNotIn((TARGET, LORIENT), self.sides())  # ambiguous, still four usable matches
+            x("UPDATE core.matches SET away_team_id=3001 WHERE id=3001")
+            self.run_step()
+            self.assertIn((TARGET, LORIENT), self.sides())
+            self.assertEqual(self.sides()[TARGET, LORIENT][2], 5)
+            self.assertEqual(set(self.starters(team=LORIENT)), set(range(200, 211)))
+
+    def test_merged_history_plans_stay_in_scope(self):
+        p, x = probable(), self.db.execute
+        queries = (p.TARGETS, p.WINDOWS, p.FIVE, p.LAST_APPEARANCES, p.LATEST_CLUBS)
+        plans = {}
+
+        class Read:
+            def execute(_, sql, args=None):
+                if sql in queries:
+                    plans[sql] = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, args).fetchone()[0][0]["Plan"]
+                return x(sql, args)
+
+        def nodes(plan):
+            yield plan
+            for child in plan.get("Plans", ()):
+                yield from nodes(child)
+
+        with self.db.transaction(force_rollback=True):
+            x("SET LOCAL random_page_cost = 1.1")
+            x("SET LOCAL work_mem = '32MB'")
+            x("SELECT core.ensure_season_partitions(2018)")
+            x("INSERT INTO core.teams(id, name, merged_into) VALUES (3001, 'Former PSG', 1)")
+            x("UPDATE core.matches SET home_team_id=3001 WHERE id=1012")
+            x("ANALYZE core.matches, core.teams, core.lineups, core.lineup_players, core.player_match_stats")
+            p.compute(Read(), NOW)
+            self.assertEqual(set(plans), set(queries))
+            for sql, plan in plans.items():
+                with self.subTest(query=sql[:70]):
+                    self.assertEqual(plan["Temp Written Blocks"], 0)
+                    scans = [n for n in nodes(plan) if n.get("Relation Name", "").startswith(
+                        ("lineups_", "lineup_players_", "player_match_stats_")) and n["Actual Loops"]]
+                    self.assertFalse([n["Relation Name"] for n in scans if n["Relation Name"].endswith("2018")])
+                    # The seed holds fewer than 400 player rows. No scan of all players per match.
+                    self.assertLess(sum((n["Actual Rows"] + n.get("Rows Removed by Filter", 0)) * n["Actual Loops"]
+                                        for n in scans), 1500, [(n["Relation Name"], n["Actual Loops"]) for n in scans])
+
+    def test_last_club_after_a_merge_is_not_a_transfer(self):
+        # Only a later, incomplete sheet changes. The first club must keep its player when
+        # the two records are joined, even on a refresh that can reuse all ten elevens.
+        x = self.db.execute
+        self.addCleanup(probable().reset_refresh_cache)
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.teams(id, name) VALUES (3001, 'Former club record')")
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, kickoff_at, match_date)
+                 VALUES (3001, 30, 2026, 'opta', 'finished', 3001, 3, '2026-11-24T15:00Z', '2026-11-24'),
+                        (3002, 32, 2026, 'opta', 'finished', 7, 9, '2026-11-24T19:00Z', '2026-11-24')""")
+            self.lineup(3001, 3001, {111: SLOTS[111]})
+            self.lineup(3002, FRANCE, {110: SLOTS[110]})
+            self.run_step()
+            self.assertNotIn(111, self.starters())  # different clubs
+            self.assertIn(110, self.starters())     # national team
+            x("UPDATE core.teams SET merged_into=%s WHERE id=3001", (PSG,))
+            self.run_step()
+            self.assertEqual(set(self.starters()), set(BASE))
+            # The next sheet at a genuinely different club still takes him out.
+            x("UPDATE core.teams SET merged_into=%s WHERE id=3001", (MONACO,))
+            self.run_step()
+            self.assertNotIn(111, self.starters())
+            self.assertIn(110, self.starters())
+            # A national team's superseded record can have unknown status.
+            x("UPDATE core.teams SET merged_into=%s WHERE id=3001", (FRANCE,))
+            self.run_step()
+            self.assertIn(111, self.starters())
+
+    def test_a_merged_record_supplies_the_fifth_eleven_but_only_once(self):
+        x = self.db.execute
+        self.addCleanup(probable().reset_refresh_cache)
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.teams(id, name, merged_into) VALUES (3001, 'Lorient alias', %s)", (LORIENT,))
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, kickoff_at, match_date)
+                 VALUES (3001, 30, 2026, 'opta', 'finished', 3, 3001, '2026-11-24T15:00Z', '2026-11-24')""")
+            self.lineup(3001, 3001, {200 + i: slot for i, slot in enumerate(SLOTS.values())})
+            self.run_step()
+            self.assertIn((TARGET, LORIENT), self.sides())
+            self.assertEqual(self.sides()[TARGET, LORIENT][2:5], [5, date(2026, 10, 4), date(2026, 11, 24)])
+            self.assertEqual(set(self.starters(team=LORIENT)), set(range(200, 211)))
+            # The next match can still refer to the former club. Keep its actual key in the published rows.
+            x("UPDATE core.matches SET away_team_id=3001 WHERE id=%s", (TARGET,))
+            self.run_step()
+            self.assertEqual(set(self.starters(team=3001)), set(range(200, 211)))
+            self.assertNotIn((TARGET, LORIENT), self.sides())
+            x("UPDATE core.teams SET merged_into=%s WHERE id=3001", (FRANCE,))
+            self.run_step()
+            self.assertNotIn(TARGET, {match for match, _ in self.sides()})
+
+    def test_a_league_found_only_under_the_old_club_record(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.teams(id, name, merged_into) VALUES (3001, 'Former PSG', 1)")
+            x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                 VALUES ('competition', 'pitchapi', 'l_3FJFUl', %s)""", (L1,))
+            x("UPDATE core.matches SET home_team_id=3001 WHERE home_team_id=1 AND competition_season_id=%s", (L1,))
+            targets = {t.match_id: t for t, _, _ in probable().compute(self.db, NOW)}
+            self.assertEqual(set(targets), {CUP_TIE, TARGET})
+            self.assertTrue(targets[CUP_TIE].five)
+            self.assertEqual(targets[TARGET].team_id, 3001)
+
+    def test_the_same_eleven_is_published_whichever_club_record_was_moved_first(self):
+        x = self.db.execute
+        self.addCleanup(probable().reset_refresh_cache)
+        with self.db.transaction(force_rollback=True):
+            self.run_step()
+            tables = ("match_probable_lineups", "match_probable_lineup_players")
+            for table in tables:
+                x(f"CREATE TEMP TABLE before_{table} ON COMMIT DROP AS TABLE agg.{table}")
+            x("INSERT INTO core.teams(id, name, merged_into) VALUES (3001, 'Former PSG', %s)", (PSG,))
+            for match_club, sheet_club in ((3001, PSG), (3001, 3001), (PSG, 3001)):
+                with self.subTest(match=match_club, sheet=sheet_club):
+                    x("UPDATE core.matches SET home_team_id=%s WHERE id=1012", (match_club,))
+                    for table in ("lineups", "lineup_players", "player_match_stats"):
+                        x(f"UPDATE core.{table} SET team_id=%s WHERE season_id=2026 AND match_id=1012", (sheet_club,))
+                    self.run_step()
+                    for table in tables:
+                        self.assertEqual(x(f"""(TABLE before_{table} EXCEPT ALL TABLE agg.{table})
+                            UNION ALL (TABLE agg.{table} EXCEPT ALL TABLE before_{table})""").fetchall(), [], table)
+            def versions():
+                return [x(f"SELECT xmin::text, ctid FROM agg.{table} ORDER BY ctid").fetchall() for table in tables]
+            version = versions()
+            self.assertTrue(self.run_step()["skipped"])
+            self.assertEqual(versions(), version)
+
+    def test_fullbacks_keep_the_side_of_their_feed_when_coordinates_are_missing(self):
+        self.addCleanup(probable().reset_refresh_cache)
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            for missing in (None, 0):
+                x("""UPDATE core.lineup_players SET pitch_x=%s, pitch_y=%s
+                     WHERE season_id=2026 AND team_id=%s AND player_id IN (102,105)""", (missing, missing, PSG))
+                for source in ("pitchapi", "opta"):
+                    x("UPDATE core.matches SET source=%s WHERE season_id=2026 AND status='finished' AND home_team_id=%s", (source, PSG))
+                    self.run_step(method="probable-v3")
+                    starters = self.starters()
+                    with self.subTest(source=source, missing=missing):
+                        self.assertEqual((starters[102][2] > .5, starters[105][2] > .5),
+                                         (source == "pitchapi", source == "opta"))
+
     def test_uncoded_opta_starters_keep_the_catalogue_position_for_the_formation(self):
         from vega.panna.catalog import opta_position_id
 
@@ -793,6 +998,22 @@ class RefreshTest(RefreshBase):
         self.assertEqual((pos, round(x, 2), round(y, 2), rep), (34, 0.36, 0.63, 103))
         self.assertAlmostEqual(share, 0.2)
         self.assertEqual(self.absent(), [(103, "injury", "Thigh injury", date(2026, 12, 6), None)])
+
+    def test_an_unranked_reserve_can_cover_an_injured_keeper_by_his_sheet_position(self):
+        self.addCleanup(probable().reset_refresh_cache)
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("DELETE FROM agg.player_level WHERE player_id=101")
+            x("""INSERT INTO core.player_injuries(player_id, kind, label, start_date, source, as_of)
+                 VALUES (100, 'injury', 'Knee', '2026-11-24', 'transfermarkt', '2026-11-24')""")
+            for position in (11, 0):
+                x("UPDATE core.lineup_players SET position_id=%s WHERE season_id=2026 AND player_id=101", (position,))
+                for method in ("probable-v1", "probable-v2", "probable-v3"):
+                    with self.subTest(position=position, method=method):
+                        self.run_step(method=method)
+                        starters = self.starters()
+                        self.assertEqual(set(starters), set(BASE) - {100} | {101})
+                        self.assertEqual((starters[101][0], starters[101][4]), (11, 100))
 
     def test_61ar_a_bench_goalkeeper_s_old_injury(self):
         """Production, 25 Dec 2026: 17 of the 43 absent of ten Premier League matches were bench goalkeepers, for injuries ended

@@ -10,6 +10,35 @@ import {
 } from "./support/render-component.mjs";
 
 const Nothing = () => null;
+test("the player filter describes the selected basis for counts and keeps ratios in percent", async () => {
+  const filters = {};
+  const advanced = await src("services/advanced-filters.js");
+  const { AdvancedPanel } = await compile("components/AdvancedFilters.jsx", {
+    "../hooks/FootballContext.jsx": { useFootballFilters: () => ({ filters }), useFootballData: () => ({}) },
+    "../services/advanced-filters.js": advanced,
+    "../i18n/I18nProvider.jsx": { useI18n: () => ({ t: (key) => key }) },
+    "../i18n/domain.js": { localizeMetricLabel: (key) => key },
+    "./PlanGate.jsx": ({ children }) => children,
+    "./Icon.jsx": Nothing,
+    "./UI.jsx": { Segments: Nothing },
+    "./SelectPill.jsx": ({ value, options }) => options.find((option) => option.value === value).label,
+  });
+  const panel = (basis, keys) => {
+    filters.basis = basis;
+    filters.advanced = { ...advanced.EMPTY_ADVANCED, conditions: keys.map((key) => ({ key, min: 1 })) };
+    return renderToStaticMarkup(React.createElement(AdvancedPanel));
+  };
+  assert.match(panel("per90", ["goals"]), /filters\.avgPer90/);
+  assert.match(panel("perMatch", ["goals"]), /filters\.avgPerMatch/);
+  const total = panel("total", ["goals", "passAccuracy"]);
+  assert.match(total, /players\.basisTotal/);
+  assert.match(total, /filters\.passAccuracyPct/);
+  assert.doesNotMatch(total, /filters\.avgPer/);
+  const ratio = panel("total", ["passAccuracy"]);
+  assert.match(ratio, /filters\.passAccuracyPct/);
+  assert.doesNotMatch(ratio, /players\.basisTotal|filters\.avgPer/);
+});
+
 const reads = [];
 let near = false,
   answer = { loading: false };

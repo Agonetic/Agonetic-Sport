@@ -37,12 +37,15 @@ import re
 import subprocess
 import sys
 import tempfile
-import unicodedata
 
 from . import scope
+from .panna import archive_cup_legs
 from .store import Store
 
-from . import archive_attestations
+from . import archive_attestations, archive_regulation
+from .panna import (archive_austria, archive_beneficiaries, archive_cup_finals, archive_cup_ties, archive_decision_proof,
+                    archive_goal_pairs, archive_knockouts, archive_repeated_goals, archive_sides, archive_stages)
+from .panna.archive_plans import ArchiveError, canonical, store_plan, _stored
 
 LAST_ARCHIVE_SEASON = 2020
 # After LAST_ARCHIVE_SEASON, each archive competition names the PitchAPI competition that
@@ -97,6 +100,22 @@ def code_manifest():
     files = {"vega/archives.py": HERE / "archives.py", "vega/scope.py": HERE / "scope.py", "vega/store.py": HERE / "store.py",
              "archives/edition.mjs": EDITION, "archives/twins.mjs": TWINS}
     files.update({f"shared/{name}": shared / name for name in SHARED_FILES})
+    for path in (HERE / "archive_regulation.py", archive_regulation.BOOK,
+                 HERE / "panna/archive_austria.py", archive_austria.BOOK,
+                 HERE / "panna/archive_club_proof.py", HERE / "panna/catalog.py",
+                 HERE / "panna/archive_sides.py", archive_sides.BOOK,
+                 HERE / "panna/archive_beneficiaries.py", archive_beneficiaries.BOOK,
+                 HERE / "panna/archive_cup_ties.py", archive_cup_ties.BOOK,
+                 HERE / "panna/archive_cup_finals.py", archive_cup_finals.BOOK,
+                 HERE / "panna/archive_cup_legs.py", archive_cup_legs.BOOK,
+                 HERE / "panna/archive_club_proof.py",
+                 HERE / "panna/archive_knockouts.py", archive_knockouts.BOOK,
+                 HERE / "panna/archive_goal_pairs.py", archive_goal_pairs.BOOK,
+                 HERE / "panna/archive_stages.py", archive_stages.BOOK, HERE / "panna/archive_stage_proof.py",
+                 HERE / "panna/archive_plans.py", HERE / "panna/archive_repeated_goals.py", archive_repeated_goals.BOOK,
+                 HERE / "panna/archive_decision_proof.py", HERE / "panna/archive_decisions.py",
+                 HERE / "panna/archive_regulation.py", archive_decision_proof.BOOK):
+        files[f"vega/{path.resolve().relative_to(HERE)}"] = path
     for attachment in (HERE / "archive_attestations.py", archive_attestations.BUNDESLIGA_PATH, archive_attestations.SCOTLAND_PATH):
         files[f"vega/{attachment.name}"] = attachment
     builders = sorted(SCRIPTS.glob("*.py"))
@@ -142,10 +161,6 @@ QUARANTINE = {
 }
 
 
-class ArchiveError(RuntimeError):
-    pass
-
-
 def twin_keep():
     """{archive key: why} of the keys main's twin pass never merges, in the edition and in merge_twins: the reviewed
     quarantine and both attestation ledgers' keys (their own reviewed path), FAILURE_MODES.md §35."""
@@ -156,6 +171,10 @@ def twin_keep():
                 if part and part.get("key"):
                     out[part["key"]] = "ledger"
     out.update(dict.fromkeys(QUARANTINE, "quarantine"))
+    out.update(dict.fromkeys(archive_cup_legs.book()["sheets"], "reviewed_cup_leg"))
+    out.update(dict.fromkeys(archive_goal_pairs.protected_keys(), "reviewed_goal_pair"))
+    out.update(dict.fromkeys(archive_austria.protected_keys(), "reviewed_archive_edition"))
+    out.update(dict.fromkeys(archive_repeated_goals.protected_keys(), "reviewed_goal_sequence"))
     return out
 
 
@@ -189,12 +208,14 @@ def build_sources(sources, work):
 
 
 def edition(results_file, goals_file, keep_file=None):
-    return json.loads(_run(["node", str(EDITION), str(results_file or "-"), str(goals_file or "-"), str(keep_file or "-")]))
+    data = json.loads(_run(["node", str(EDITION), str(results_file or "-"), str(goals_file or "-"), str(keep_file or "-")]))
+    try:
+        return archive_austria.project(data)
+    except archive_austria.Unverified as error:
+        raise ArchiveError(str(error)) from error
 
 
-def normalize(value):
-    folded = unicodedata.normalize("NFKD", value or "").encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9]+", " ", folded).strip()
+normalize = archive_sides.normalize
 
 
 def family(competition_id):
@@ -296,7 +317,18 @@ def match_row(match):
         if kicks:
             # The reviewed document numbers the shoot-out the label only names (or omits).
             expected = (["après prolongation"] if extra else []) + [f"tirs au but {kicks[0]} – {kicks[1]}"]
-    row.update(home_score=score[0], away_score=score[1])
+    # OpenFootball distinguishes the score after regulation from the final.
+    # For reconstructed sheets and feeds with conflicting return-leg scores
+    # these cells remain unknown unless independently reviewed.
+    ft = None
+    if row["home_score_et"] is not None and match.get("competitionId") and match.get("key") in archive_regulation.reviewed():
+        ft = archive_regulation.regulation(match, row, provider_of(match))
+    elif (source and row["status"] == "finished" and row["home_score_et"] is not None
+          and match.get("competitionId") and provider_of(match) == "openfootball"):
+        supplied = _pair(source.get("ft"))
+        if supplied and list(score) == [row["home_score_et"], row["away_score_et"]] and all(a <= b for a, b in zip(supplied, score)):
+            ft = supplied
+    row.update(home_score=score[0], away_score=score[1], home_score_90=ft and ft[0], away_score_90=ft and ft[1])
     if notes_of(row) != expected:
         raise ArchiveError(f"notes of {match['key']} cannot be typed: {match.get('notes')}")
     return row
@@ -373,7 +405,7 @@ def _published_change(before, values):
     if status != now and not (status == "finished" and (
             (now == "canceled" and values["home_score"] is None and values["away_score"] is None) or now == "awarded")):
         return "status_change"
-    for pair in (("home_score_et", "away_score_et"), ("home_penalty_score", "away_penalty_score")):
+    for pair in (("home_score_90", "away_score_90"), ("home_score_et", "away_score_et"), ("home_penalty_score", "away_penalty_score")):
         old = tuple(before[c] for c in pair)
         if old != (None, None) and old != tuple(_pg_text(values[c]) for c in pair):
             return "phase_change"
@@ -384,6 +416,12 @@ def _published_change(before, values):
 
 def _hold(before, values, stored_goals, goals, events, goals_changed):
     """Why a stored match must stay as stored (FAILURE_MODES.md §22, §23), or None."""
+    if before["home_score_90"] is not None or before["away_score_90"] is not None:
+        # A file position may be reused. Never transplant a published split.
+        anchors = ("competition_season_id", "match_date", "source", "home_team_name", "away_team_name",
+                   "home_team_id", "away_team_id")
+        if any(before[c] is not None and before[c] != _pg_text(values[c]) for c in anchors):
+            return "fixture_change"
     if len(goals) < len(stored_goals):
         return "goals_lost"
     for column in ("home_team_id", "away_team_id"):
@@ -538,6 +576,9 @@ class Loader:
         fixture; otherwise it is held. A quarantined key is never removed; an edition goes only with all its matches."""
         start = int(label[:4])
         keep, kept = {m["key"] for m in matches} | set(QUARANTINE), {c["id"] for c in competitions}
+        keep.update(archive_cup_legs.book()["sheets"])
+        keep.update(archive_goal_pairs.protected_keys())
+        keep.update(archive_repeated_goals.protected_keys())
         candidates, held, refused, twins = [], [], [], []
         absorbed = absorbed or {}
         for key, mid, edition in self.conn.execute(
@@ -632,12 +673,22 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         if data.get(field):
             out[name] = data[field]
     try:
+        archive_austria.check_replay(conn, label, competitions, matches, write)
+        # A detached goal feed can reappear when a result file temporarily
+        # stops matching it. Fail before even creating its edition or sides.
+        feeds = sorted(k for k in selected if k.startswith("g:"))
+        if feeds and conn.execute(
+                """SELECT 1 FROM ops.archive_removals
+                   WHERE kind='match' AND season_id=%s AND plan_sha256 IS NULL
+                   AND archive_key=ANY(%s::text[]) LIMIT 1""", (start, feeds)).fetchone():
+            raise ArchiveError(f"{label}: a retired goal-only sheet reappeared")
         removed, held_rows, editions_out = loader.removals(label, competitions, matches, excluded, overlap,
                                                            {a["goal"]: a["result"] for a in data.get("absorbed") or []})
         if historic:
             matches = archive_attestations.project(matches, historic)
         rows = [match_row(m) for m in matches]
-    except ArchiveError as error:
+        matches, rows, unverified, reported = archive_decision_proof.project(conn, start, matches, rows, provider_of)
+    except (ArchiveError, archive_decision_proof.DisputedOrder, archive_austria.Unverified) as error:
         out["refused"] = str(error)
         return out
     wrote = False
@@ -702,22 +753,12 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
     rounds = {(e, n): i for e, n, i in conn.execute(
         "SELECT competition_season_id, name, id FROM core.rounds WHERE competition_season_id = ANY(%s)", (known_ids,)).fetchall()}
     stored = goals_stored = events_stored = columns = None
+    paired_goals = archive_goal_pairs.protected_keys()
+    sequences = archive_repeated_goals.protected_keys()
     for position, (match, row) in enumerate(zip(matches, rows)):
         key, edition_id = match["key"], editions[match["competitionId"]]
-        round_id = None
-        if match.get("round"):
-            round_id = rounds.get((edition_id, match["round"]))
-            if round_id is None:
-                if write:
-                    round_id = rounds[(edition_id, match["round"])] = conn.execute(
-                        """INSERT INTO core.rounds(competition_season_id, name) VALUES (%s,%s)
-                           ON CONFLICT (competition_season_id, name) DO UPDATE SET name=EXCLUDED.name RETURNING id""",
-                        (edition_id, match["round"]),
-                    ).fetchone()[0]
-                else:
-                    round_id = f"new:{edition_id}|{match['round']}"
         if stored is None:
-            probe = candidate_values(match, row, edition_id, start, round_id, None, None, position, provider_of)
+            probe = candidate_values(match, row, edition_id, start, None, None, None, position, provider_of)
             columns = list(probe)
             stored = {k: (ident, tuple(rest[:-3]), rest[-3], rest[-2], rest[-1]) for k, ident, *rest in conn.execute(
                 f"SELECT archive_key, id, {', '.join(f'{c}::text' for c in columns)}, revision, home_team_id, away_team_id FROM core.matches "
@@ -731,9 +772,82 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                 if event[0] == "goal":
                     goals_stored[match_id].append(tuple(event[EVENT_COLUMNS.index(c)] for c in GOAL_COLUMNS))
         known = stored.get(key)
+        leg = archive_cup_legs.book()["sheets"].get(key)
+        cup_final = known and archive_cup_finals.book()["sheets"].get(key)
+        stage = known and archive_stages.book()["sheets"].get(key)
+        round_id = None
+        if match.get("round") and key not in paired_goals and key not in sequences:
+            round_id = rounds.get((edition_id, match["round"]))
+            if round_id is None:
+                if write and not stage and not cup_final and not leg:
+                    round_id = rounds[(edition_id, match["round"])] = conn.execute(
+                        """INSERT INTO core.rounds(competition_season_id, name) VALUES (%s,%s)
+                           ON CONFLICT (competition_season_id, name) DO UPDATE SET name=EXCLUDED.name RETURNING id""",
+                        (edition_id, match["round"]),
+                    ).fetchone()[0]
+                else:
+                    round_id = f"new:{edition_id}|{match['round']}"
         before = None if known is None else {"row": dict(zip(columns, known[1])), "goals": [list(g) for g in goals_stored.get(known[0], [])],
                                               "events": events_stored.get(known[0], [])}
         reason = held_matches.get(key) or (QUARANTINE.get(key) or {}).get("reason") or (match.get("held") if known is not None else None)
+        if not reason and known and key in archive_beneficiaries.sheets():
+            # The original club spellings can point at *other* owners.
+            # Stop before Loader.side can create/rebind a team on a replay.
+            if (known[0] != archive_beneficiaries.sheets()[key].mid or None in known[3:5]
+                    or known[3] == known[4]
+                    or [before["row"][c] for c in ("home_team_name", "away_team_name", "match_date")]
+                    != [match.get("team1"), match.get("team2"), match.get("date")]
+                    or before["row"]["competition_season_id"] != str(edition_id)
+                    or [loader._key("team", archive_sides._alias(match.get("country"), match[field]))
+                        for field in ("team1", "team2")] != list(known[3:5])):
+                reason = "reviewed_goals"
+        if not reason and known and archive_cup_ties.replay_hold(key):
+            reason = "reviewed_cup_tie"
+        # A partial replay cannot prove where the other fixture's goals went.
+        # Keep both keys before side resolution can create or reassign a club.
+        if not reason and key in paired_goals:
+            reason = "reviewed_goal_pair"
+        if not reason and key in sequences:
+            reason = "reviewed_goal_sequence"
+        if not reason and key.startswith("g:") and key not in historical:
+            existing = known and goal_rows(match, known[3], known[4])
+            reason = archive_sides.replay_hold(match, before, loader, edition_id,
+                                               [[_pg_text(v) for v in g] for g in existing or []])
+        if not reason and known and key.startswith("g:") and key not in historical:
+            reason = archive_knockouts.replay_hold(key, known[0], known[2], before, row)
+        if not reason and known and key in archive_decision_proof.reviewed():
+            # Never create a new club or change a stored identity on the
+            # strength of a file position.
+            aliases = archive_decision_proof.aliases(archive_decision_proof.reviewed()[key])
+            if (key in unverified or None in known[3:5] or known[3] == known[4]
+                    or [loader._key("team", k) for k in aliases] != list(known[3:5])
+                    or before["row"]["home_team_name"] != match.get("team1")
+                    or before["row"]["away_team_name"] != match.get("team2")
+                    or before["row"]["competition_season_id"] != str(edition_id)):
+                reason = "fixture_change"
+        if not reason and leg and (not known or not archive_cup_legs.source_matches(leg, match, known, loader)):
+            reason = "reviewed_cup_leg"
+        if not reason and (stage or leg):
+            # Verify against the stored owners before Loader.side can create a
+            # club. Only the bounded command can publish the reviewed phases.
+            values = candidate_values(match, row, edition_id, start, round_id, known[3], known[4],
+                                      before["row"]["archive_position"], provider_of)
+            incoming = [[_pg_text(v) for v in g] for g in goal_rows(match, known[3], known[4])]
+            clubs = archive_cup_legs.book()["clubs"] if leg else None
+            if archive_stages.same_replay(leg or stage, known, before, {k: _pg_text(v) for k, v in values.items()},
+                                          incoming, match.get("country"), clubs=clubs):
+                continue
+            reason = "reviewed_cup_leg" if leg else "reviewed_stages"
+        if not reason and cup_final:
+            # Compare before binding a club. A replay may supply the old
+            # regulation total even after publication of the result.
+            values = candidate_values(match, row, edition_id, start, round_id, known[3], known[4],
+                                      before["row"]["archive_position"], provider_of)
+            incoming = [[_pg_text(v) for v in g] for g in goal_rows(match, known[3], known[4])]
+            if archive_cup_finals.same_replay(cup_final, known, before, {k: _pg_text(v) for k, v in values.items()},
+                                              incoming, match.get("country")):
+                continue
+            reason = "reviewed_cup_final"
         if reason:
             entry = {"key": key, "class": "held", "held": reason}
             if known is not None:
@@ -756,12 +870,35 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
             home = loader.side(match, "team1", bindings, known and known[3], write)
             away = loader.side(match, "team2", bindings, known and known[4], write)
             values = candidate_values(match, row, edition_id, start, round_id, home, away, position, provider_of)
+        if before and (values["home_score_90"] is None and values["away_score_90"] is None
+                       or key not in reported and key in archive_regulation.reviewed() and None in (
+                           before["row"]["home_score_90"], before["row"]["away_score_90"])):
+            # Backfills require a locked review. A provider-corrected clock
+            # undergoes the same review below. Never withdraw a published pair.
+            for name in ("home_score_90", "away_score_90"):
+                old = before["row"][name]
+                values[name] = int(old) if old is not None else None
         goals = goal_rows(match, home, away)
         goals_text = [tuple(_pg_text(v) for v in g) for g in goals]
         kind = compare(known and (known[0], known[1]), values, columns)
         goals_changed = known is None or goals_stored.get(known[0], []) != goals_text
         if known is not None:
             problem = _hold(before["row"], values, goals_stored.get(known[0], []), goals_text, before["events"], goals_changed)
+            if not problem and key in archive_austria.protected_keys() and (kind == "changed" or goals_changed):
+                problem = "reviewed_archive_edition"
+            if not problem and key in archive_beneficiaries.sheets() and (
+                    goals_changed or [home, away] != list(known[3:5])):
+                problem = "reviewed_goals"
+            if not problem and goals_changed and key in archive_knockouts._book():
+                problem = "reviewed_goals"
+            if not problem and key in archive_decision_proof.reviewed() and (kind == "changed" or goals_changed):
+                from .panna import archive_decisions
+                if key not in reported or not archive_decisions.confirmed_clock(conn, key, known[0], lock=write):
+                    problem = "phase_change"
+            # Use the incoming evidence, not the value carried over above.
+            if (not problem and goals_changed and row["home_score_90"] is None
+                    and before["row"]["home_score_90"] is not None and key in archive_regulation.reviewed()):
+                problem = "phase_change"
             if problem and (problem != "score_change" or not reviewed_score):
                 out["matches"].append({"key": key, "class": "held", "held": problem, "id": known[0], "revision": known[2], "before": before,
                                        "after": {"row": {c: _pg_text(values[c]) for c in columns}, "goals": [list(g) for g in goals_text]}})
@@ -984,6 +1121,51 @@ def download(url, target, client=None):
     return Path(target)
 
 
+def _twin_clubs_agree(conn, season, goal, result):
+    """A missing opponent used to send every goal to the surviving home club.
+
+    An incomplete list can still contain a reliable individual goal. Check
+    each known increment and require that both old sides can be translated.
+    """
+    for row in (goal, result):
+        if None in row[8:10] or row[8] == row[9]:
+            return False
+    rows = conn.execute("""SELECT id,archive_key,home_team_id,away_team_id,home_score,away_score
+                           FROM core.matches WHERE season_id=%s AND id=ANY(%s::int[]) ORDER BY id FOR UPDATE""",
+                        (season, [goal[0], result[0]])).fetchall()
+    if rows != sorted((r[0], r[1], r[8], r[9], r[6], r[7]) for r in (goal, result)):
+        return False
+    final = result[6:8]
+    if None in final:
+        return False
+    previous = (0, 0)
+    credited = [0, 0]
+    for mid, kind, team, h, a in conn.execute(
+            """SELECT match_id,event_type::text,team_id,score_home,score_away
+               FROM core.match_events WHERE season_id=%s AND match_id=ANY(%s::int[])
+               ORDER BY match_id,seq FOR UPDATE""", (season, [goal[0], result[0]])):
+        if mid == result[0] or kind != "goal" or team not in goal[8:10]:
+            return False
+        # score_disagreement is also set for a correctly attributed but
+        # incomplete list. Preserve it without inferring the missing goals.
+        index = 0 if team == goal[8] else 1
+        credited[index] += 1
+        if credited[index] > final[index]:
+            return False
+        if h is None or a is None:
+            previous = None
+            continue
+        if h > final[0] or a > final[1]:
+            return False
+        if previous is not None:
+            delta = h - previous[0], a - previous[1]
+            # Repeated scores can only be unambiguous in a one-sided game.
+            if min(delta) < 0 or (delta[index] == 0 and (any(delta) or min(final) > 0)):
+                return False
+        previous = h, a
+    return any(credited)
+
+
 def merge_twins(conn, held=None):
     """The archive matches stored twice (a goal-only match « g: » beside its result « r: »,
     which an earlier edition builder missed: shared/archive.js's goalTwins) become one: the
@@ -1049,6 +1231,8 @@ def merge_twins(conn, held=None):
                     reason = keep.get(goal[1]) or keep.get(result[1]) or (
                         "attested" if {goal[0], result[0]} & attested_ids or goal[1] in attested_keys else None) or (
                         "side_corrected" if {goal[0], result[0]} & corrected else None)
+                    if not reason and not _twin_clubs_agree(conn, season, goal, result):
+                        reason = "goal_sides"
                     if reason:
                         held.append({"season": label, "goal": goal[1], "result": result[1], "reason": reason})
                         print(f"archive twins held season={label} goal={goal[1]} result={result[1]} reason={reason}", flush=True)
@@ -1115,12 +1299,18 @@ def editions(sources, seasons=None):
              provider_of, excluded) for label in listed)
 
 
-def run(conn, sources, seasons=None):
+def run(conn, sources, seasons=None, *, require_empty=False):
     """Import the archive seasons (or the given labels) as their plans say, each in one transaction; returns
     {season: matches}. The library path of a fresh import and of the tests: the CLI only reaches it through
     --fresh, on seasons holding no archive match (§22)."""
     out = {}
-    with editions(sources, seasons) as (_, results_index, goals_index, _labels, seasons_data):
+    with editions(sources, seasons) as (_, results_index, goals_index, labels, seasons_data):
+        if require_empty:
+            # Check every target before the first write, using this same build even if the source changes.
+            busy = [label for label in labels if conn.execute(
+                "SELECT 1 FROM core.matches WHERE season_id = %s AND archive_key IS NOT NULL LIMIT 1", (int(label[:4]),)).fetchone()]
+            if busy:
+                raise ArchiveError(f"--fresh: {len(busy)} season(s) already hold archive matches ({', '.join(busy[:5])}); repairs need a reviewed plan")
         check_families(conn, results_index, goals_index)
         for label, data, provider_of, excluded in seasons_data:
             with conn.transaction():
@@ -1137,12 +1327,7 @@ def run(conn, sources, seasons=None):
 
 def fresh(conn, sources, seasons=None):
     """run(), only when no target season holds an archive match yet; ArchiveError otherwise, before any write."""
-    with editions(sources, seasons) as (_, _results, _goals, labels, _data):
-        busy = [label for label in labels if conn.execute(
-            "SELECT 1 FROM core.matches WHERE season_id = %s AND archive_key IS NOT NULL LIMIT 1", (int(label[:4]),)).fetchone()]
-    if busy:
-        raise ArchiveError(f"--fresh: {len(busy)} season(s) already hold archive matches ({', '.join(busy[:5])}); repairs need a reviewed plan")
-    return run(conn, sources, seasons)
+    return run(conn, sources, seasons, require_empty=True)
 
 
 def plan(conn, sources, seasons=None):
@@ -1155,10 +1340,6 @@ def plan(conn, sources, seasons=None):
                 conn.execute("SET TRANSACTION READ ONLY")
                 result["seasons"][label] = _season(conn, label, data, provider_of, excluded, {}, write=False)
     return result
-
-
-def canonical(value):
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
 def _overall(outcomes):
@@ -1268,22 +1449,6 @@ def psycopg_errors():
     import psycopg
 
     return psycopg.errors
-
-
-def store_plan(conn, approved):
-    """Keep a plan's exact canonical bytes in ops.archive_plans under their SHA-256 (migration 134); returns it."""
-    body = canonical(approved) + "\n"
-    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    with conn.transaction():
-        conn.execute("INSERT INTO ops.archive_plans(sha256, plan) VALUES (%s, %s) ON CONFLICT (sha256) DO NOTHING", (digest, body))
-    return digest
-
-
-def _stored(conn, digest):
-    row = conn.execute("SELECT plan, applied_at FROM ops.archive_plans WHERE sha256 = %s", (digest,)).fetchone()
-    if row is None or hashlib.sha256(row[0].encode("utf-8")).hexdigest() != digest:
-        raise ArchiveError(f"no stored plan {digest}")
-    return json.loads(row[0]), row[1]
 
 
 def apply_stored(conn, sources, digest, seasons=None):

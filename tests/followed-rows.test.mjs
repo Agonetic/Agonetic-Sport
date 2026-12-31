@@ -2,7 +2,10 @@
 // row at once made three reads each: the browser's queue holds 256, so past some 90 players the rest never filled.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mount } from "./support/render-tree.mjs";
+import { setImmediate } from "node:timers/promises";
+import v8 from "node:v8";
+import vm from "node:vm";
+import { mount, tree } from "./support/render-tree.mjs";
 import {
   compile,
   React,
@@ -32,7 +35,7 @@ const Season = React.createContext("2026/2027");
 const Language = React.createContext({ t: (key) => key, formatDate: String, lang: "fr" });
 const asked = new Set();
 let answers = {};
-const { useNear, usePlayerNotes } = await compile("hooks/useFollowed.js", {
+const { FollowedOwner, useNear, usePlayerNotes } = await compile("hooks/useFollowed.js", {
   "./FootballContext.jsx": {
     useFootballData: () => ({ manifest: { defaultSeason: React.useContext(Season) } }),
   },
@@ -43,7 +46,10 @@ const { useNear, usePlayerNotes } = await compile("hooks/useFollowed.js", {
   // As the real one, a read not asked for is waiting (resources.js).
   "../services/resources.js": {
     json: () => assert.fail("no request in this test"),
-    useResource: (key, _loader, enabled) => {
+    observers: new Map(),
+    cachedResource: (key) => answers[key]?.value,
+    resourceTime: () => 0,
+    useRead: (key, _loader, enabled) => {
       if (enabled) asked.add(key);
       return (enabled && answers[key]) || { loading: true };
     },
@@ -171,6 +177,7 @@ async function expanded(t, players, readNotes, highlights = followed.highlights)
       useResearch: () => research,
     },
     "../../hooks/useFollowed.js": {
+      FollowedOwner,
       useClubSeason: () => assert.fail("no club here"),
       useNear,
       usePlayerNotes: readNotes,
@@ -200,6 +207,30 @@ test("F14 only the first six rows set up reads until another comes near", async 
   assert.equal(html.match(/<output>7[,.]1<\/output>/g)?.length, 6, "first grades render immediately");
   assert.equal(html.match(/<output>–<\/output>/g)?.length, 94);
   assert.match(html, /Player 99/, "every name is there without a read");
+});
+
+test("F14 switching accounts keeps the same player link and public top grade", async (t) => {
+  const { render } = await mount(t);
+  const watches = observe(t);
+  const element = document.createElement;
+  document.createElement = (tag) => ({ ...element(tag), style: { setProperty() {} } });
+  let best;
+  const tab = await expanded(t, [...entries(6), { kind: "players", id: ID, name: "Last" }], usePlayerNotes, (input) => {
+    const top = followed.highlights(input);
+    best = top.grade?.match.grade;
+    return top;
+  });
+  const show = (id) => render(React.cloneElement(tab, { page: { ...tab.props.page, user: { id } } }));
+  answers = { [GRADES]: { value: answer } };
+  await show("one");
+  await watches[0].see(true);
+  await watches[0].see(false);
+  answers = {};
+  await show("one");
+  assert.equal(best, 71);
+  await show("two");
+  assert.equal(watches.length, 1, "the same player link stays mounted across an account refresh");
+  assert.equal(best, 71, "the same public top grade stays displayed until another answer");
 });
 
 test("F14 an offscreen player joins the top on sight, then keeps only the current season's grade", async (t) => {
@@ -238,6 +269,11 @@ test("F14 an offscreen player joins the top on sight, then keeps only the curren
   assert.equal(best.at(-1), 71);
   assert.equal(lastNotes.score, 68.4);
   assert.equal(lastNotes.team.name, "Club");
+  const known = best.length;
+  await watch.see(true);
+  await watch.see(false);
+  assert.equal(best.length, known, "the same cached grades do not redraw the top on return");
+  asked.clear();
   await show("2027/2028");
   assert.equal(best.at(-1), undefined);
   assert.deepEqual([...asked].filter((key) => key.includes(ID)), []);
@@ -267,4 +303,53 @@ test("F7 changing language the next day rechecks the end of a later player's abs
   t.mock.timers.setTime(Date.parse("2026-12-21T08:00:00Z"));
   await show("en");
   assert.equal(caption, "follow.score");
+});
+
+test("F14 a row keeps the grades and crest after the profile is freed", async (t) => {
+  v8.setFlagsFromString("--expose-gc");
+  const collect = vm.runInNewContext("gc");
+  const { render } = await mount(t);
+  const watches = observe(t);
+  const load = tree({
+    "hooks/FootballContext.jsx": { useFootballData: () => ({ season: "2026/2027" }) },
+    "services/account-onboarding.js": {},
+    "services/global-search-client.js": {},
+  });
+  const { usePlayerNotes } = load("hooks/useFollowed.js");
+  const { cachedResource, updateResource, rereadResources } = load("services/resources.js");
+  const seed = () => {
+    const profile = structuredClone(answer);
+    profile.data.teams[0].imageUrl = "/crest.png";
+    updateResource(GRADES, profile);
+    updateResource(SCORE, { player: { score: 68.4 } });
+    updateResource(ABSENCES, null);
+    return new WeakRef(profile.data.appearances);
+  };
+  const full = seed();
+  let notes;
+  const element = document.createElement;
+  document.createElement = (tag) => ({ ...element(tag), style: { setProperty() {} } });
+  const players = [...entries(6), { kind: "players", id: ID, name: "Last" }];
+  const tab = await expanded(t, players, (id, near) => {
+    const row = usePlayerNotes(id, near && id === ID);
+    if (id === ID) notes = row;
+    return row;
+  });
+  await render(tab);
+  await watches[0].see(true);
+  assert.equal(notes.settled, true);
+  assert.equal(cachedResource(GRADES).data.appearances, full.deref());
+  await watches[0].see(false);
+  rereadResources((key) => key === GRADES);
+  assert.equal(cachedResource(GRADES), undefined);
+  assert.equal(notes.settled, false);
+  assert.equal(notes.score, 68.4);
+  assert.deepEqual(notes.team, { id: "t_1", name: "Club", imageUrl: "/crest.png" });
+  assert.deepEqual(notes.grades, followed.recentGrades(answer.data, ID));
+  // A weak reference survives at least until the end of the current job.
+  await setImmediate();
+  collect();
+  await setImmediate();
+  collect();
+  assert.equal(full.deref(), undefined, "the row no longer owns the season sheet");
 });

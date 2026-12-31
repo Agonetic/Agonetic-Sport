@@ -1,8 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { runFantasyAutoSync } from "../dashboard/frontend/src/services/fantasy-autosync.js";
 import {
   clearFantasyCache,
   fetchFantasyLeagueStandings,
+  fetchFantasyHistory,
+  fetchFantasyLiveGameweek,
+  fetchFantasyRivalSquad,
   matchPlayersToVega,
   parseRosterText,
   resolveManualRoster,
@@ -156,6 +160,76 @@ test("Cartola FC live sync filters coach, falls back to previous round, and supp
   const search = await searchCartolaTeams("flamengo", { fetchImpl: fetcher });
   assert.equal(search.ok, true);
   assert.equal(search.teams[0].slug, "meu-time-fc");
+});
+
+async function assertFantraxTeamKept(rosters) {
+  clearFantasyCache();
+  const fetchImpl = async (url) => mockJsonResponse(String(url).includes("getTeamRosters")
+    ? { rosters } : {});
+  const syncFn = (params) => syncFantasyTeam({ ...params, season: "2026/2027" }, { fetchImpl });
+  const writes = [];
+  const saved = { teamId: "leagueABC123:tm2", subTeamId: "tm2", teamName: "Mine", players: [{ name: "Player" }] };
+  const result = await runFantasyAutoSync({
+    readLinks: () => ({ fantrax: saved.teamId }), readSquads: () => ({ fantrax: saved }),
+    writeSquads: (value) => writes.push(value), getAttempts: () => ({}), setAttempt: () => {}, syncFn,
+  });
+  assert.deepEqual(writes, []);
+  assert.deepEqual(result, { synced: [], skipped: ["fantrax"] });
+  return { syncFn, saved };
+}
+
+test("a missing Fantrax selection never switches to the last team in a league", async () => {
+  const { syncFn, saved } = await assertFantraxTeamKept({ tm3: { teamName: "Other", rosterItems: [] } });
+  const first = await syncFn({ providerId: "fantrax", teamId: "leagueABC123" });
+  assert.equal(first.teamId, "leagueABC123:tm3");
+  const retry = await syncFn({ providerId: "fantrax", teamId: saved.teamId });
+  assert.equal(retry.needsTeamSelection, true);
+  assert.deepEqual(retry.teams.map((team) => team.id), ["tm3"]);
+});
+
+test("a missing Fantrax roster cannot empty a saved team on refresh", async () => {
+  const { syncFn, saved } = await assertFantraxTeamKept({ tm2: { teamName: "Mine" } });
+  const retry = await syncFn({ providerId: "fantrax", teamId: saved.teamId });
+  assert.equal(retry.code, "UPSTREAM_UNAVAILABLE");
+});
+
+test("Fantrax checks the whole roster before accepting names or declaring the players unavailable", async () => {
+  const rosterItems = Array.from({ length: 9 }, (_, i) => ({ id: "p" + i }));
+  const teamId = "leagueABC123:tm2";
+  const read = async (catalog) => {
+    clearFantasyCache();
+    const fetchImpl = async (url) => {
+      const u = String(url);
+      if (u.includes("getTeamRosters")) return mockJsonResponse({ rosters: { tm2: { rosterItems } } });
+      if (u.includes("getPlayerIds?sport=MLS")) return mockJsonResponse({ p0: { name: "" } });
+      if (u.includes("getPlayerIds?sport=EPL")) return mockJsonResponse(catalog);
+      if (u.includes("/api/search?")) return mockJsonResponse({ players: [], clubs: [] });
+      return mockJsonResponse({});
+    };
+    return syncFantasyTeam({ providerId: "fantrax", teamId, season: "2026/2027" }, { fetchImpl });
+  };
+  const ninth = await read({ p8: { name: "Player, Ninth" } });
+  assert.deepEqual(ninth.players.map((p) => p.name), ["Ninth Player"]);
+  assert.equal((await read({})).code, "UPSTREAM_UNAVAILABLE");
+});
+
+test("Cartola verifies both provider responses and slug-to-ID lookups before replacing a team", async () => {
+  clearFantasyCache();
+  const other = { time_id: 99, slug: "different-team", nome: "Other" };
+  const mine = { time_id: 45, slug: "my-team", nome: "Mine" };
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.endsWith("/mercado/status")) return mockJsonResponse({ rodada_atual: 2 });
+    if (u.includes("/times?q=")) return mockJsonResponse([other, mine]);
+    if (u.includes("/time/id/45")) return mockJsonResponse({ time: mine, atletas: [{ posicao_id: 6 }] });
+    if (u.includes("/time/id/") || u.includes("/time/slug/wrong-team"))
+      return mockJsonResponse({ time: other, atletas: [{ posicao_id: 6 }] });
+    return mockJsonResponse({}, 404);
+  };
+  const read = (teamId) => syncFantasyTeam({ providerId: "cartola", teamId, season: "2026/2027" }, { fetchImpl });
+  for (const teamId of ["missing-team", "wrong-team", "12"])
+    assert.equal((await read(teamId)).code, "TEAM_NOT_FOUND", teamId);
+  assert.equal((await read("my-team")).teamId, "my-team");
 });
 
 test("Fantrax live sync prompts for team selection when league has multiple teams, then resolves roster", async () => {
@@ -344,4 +418,138 @@ test("a market that cannot be read is not kept by the browser", async (t) => {
   read.mock.mockImplementation(async () => mockJsonResponse({ events: [], teams: [], elements: [] }));
   const kept = await ask();
   assert.deepEqual([kept.status, kept.headers.get("cache-control")], [200, "public, max-age=300, stale-while-revalidate=600"]);
+});
+
+test("decimal prices, line numbering and captain tags are not part of player names", () => {
+  const pasted = "1. Sam White €5,5M, Joe Smith captain; Jane Green cap 9,5 pts\nCaptain Cook, Sally Brown £4.5";
+  assert.deepEqual(parseRosterText(pasted).map((p) => [p.name, p.isCaptain]), [
+    ["Sam White", false], ["Joe Smith", true], ["Jane Green", true], ["Captain Cook", false], ["Sally Brown", false],
+  ]);
+});
+
+test("a full first name distinguishes a Milan player from six Inter namesakes", async () => {
+  clearFantasyCache();
+  const player = { firstName: "Sam", lastName: "White", name: "Sam White", webName: "White", clubName: "AC Milan" };
+  const namesakes = Array.from({ length: 6 }, (_, id) => ({ id: "p_" + id, name: "Joe White", meta: "Inter Milan", outside: false }));
+  const deps = { apiOrigin: "https://api.vega.test", fetchImpl: readApi({
+    "white milan": namesakes,
+    "sam white": [{ id: "p_sam", name: "Sam White", meta: "Milan" }],
+  }) };
+  const [found] = await matchPlayersToVega([player], "2026/2027", deps);
+  assert.equal(found.vegaPlayerId, "p_sam");
+  clearFantasyCache();
+  deps.fetchImpl = readApi({ "white milan": namesakes });
+  const [unresolved] = await matchPlayersToVega([player], "2026/2027", deps);
+  assert.equal(unresolved.vegaPlayerId, "");
+});
+
+async function fantraxStandings(rows) {
+  clearFantasyCache();
+  const fetchImpl = async (url) => {
+    if (url.includes("getLeagueInfo")) return mockJsonResponse({ leagueName: "Local cup" });
+    if (url.includes("getStandings")) return mockJsonResponse(rows, rows ? 200 : 503);
+    if (url.includes("getTeamRosters")) return mockJsonResponse({
+      rosters: { myteam: { teamName: "Mine", rosterItems: [] }, rival: { teamName: "Rival" } },
+    });
+    return mockJsonResponse({});
+  };
+  return syncFantasyTeam({ providerId: "fantrax", teamId: "leagueABC123:myteam", season: "2026/2027" }, { fetchImpl });
+}
+
+test("unavailable Fantrax standings cannot confer first place", async () => {
+  const missing = await fantraxStandings(null);
+  assert.equal(missing.ok, true);
+  assert.equal(missing.overallRank, null);
+  assert.deepEqual(missing.leagues, []);
+});
+
+test("a Fantrax team beyond the standings display limit retains its rank and points", async () => {
+  const rows = Array.from({ length: 30 }, (_, i) => ({ teamId: String(i), points: 100 - i }));
+  rows.push({ teamId: "myteam", points: 7.9 });
+  const team = await fantraxStandings(rows);
+  assert.deepEqual([team.overallRank, team.totalPoints, team.totalManagers], [31, 7.9, 31]);
+  assert.deepEqual([team.leagues[0].rank, team.leagues[0].totalEntries], [31, 31]);
+  assert.equal(team.standings.length, 30);
+});
+
+test("Fantrax standings never copy points into the manager name", async () => {
+  const team = await fantraxStandings([{ teamId: "myteam", points: 99 }]);
+  assert.equal(team.standings[0].managerName, "");
+});
+
+function pulseliveWeek({ leagues, fixtures, published = () => true } = {}) {
+  clearFantasyCache();
+  return { apiOrigin: "https://api.vega.test", fetchImpl: async (url) => {
+    if (url.includes("bootstrap-static")) return mockJsonResponse({
+      teams: [1, 2, 6].map((id) => ({ id, short_name: "CL" + id })),
+      elements: [{ id: 1, team: 1, web_name: "Sam" }], events: [{ id: 2, is_current: true }],
+    });
+    if (url.includes("fixtures")) return mockJsonResponse(fixtures);
+    if (url.includes("/live/")) return mockJsonResponse({ elements: [{ id: 1, stats: { total_points: 5 } }] });
+    if (url.includes("/picks/")) {
+      if (url.includes("/event/2/") && !published()) return mockJsonResponse(null, 503);
+      return mockJsonResponse({ picks: [{ element: 1, position: 1 }],
+        entry_history: url.includes("/event/1/") ? { points: 30, rank: 7, total_points: 30, overall_rank: 8 } : {} });
+    }
+    if (url.includes("/entry/")) return mockJsonResponse({
+      id: 12, current_event: 2, summary_event_points: 44, summary_event_rank: 88,
+      summary_overall_points: 74, summary_overall_rank: 95, leagues,
+    });
+    return mockJsonResponse({ players: [], clubs: [] });
+  } };
+}
+
+const fpl = { providerId: "fpl", teamId: "12", season: "2026/2027" };
+
+test("overall FPL movement survives the limit on displayed mini-leagues", async () => {
+  const classic = Array.from({ length: 25 }, (_, id) => ({
+    id: id + 1, name: "League " + id, league_type: id < 20 ? "x" : "s", entry_rank: 20,
+  }));
+  classic.push({ id: 26, name: "Overall", entry_rank: 95, entry_last_rank: 130, rank_count: 1000 });
+  const team = await syncFantasyTeam(fpl, pulseliveWeek({ leagues: { classic } }));
+  assert.deepEqual([team.leagues.length, team.previousRank, team.totalManagers], [25, 130, 1000]);
+});
+
+test("old picks keep the metrics of their own week and leave the current rival cache free to retry", async () => {
+  let published = false;
+  const deps = pulseliveWeek({ published: () => published });
+  const team = await syncFantasyTeam(fpl, deps);
+  assert.deepEqual([team.gameweek, team.eventPoints, team.eventRank, team.totalPoints, team.overallRank], [1, 30, 7, 30, 8]);
+  const rival = (gameweek) => fetchFantasyRivalSquad({ ...fpl, rivalId: "12", gameweek }, deps);
+  for (const week of [1, 2, null]) {
+    const row = await rival(week);
+    assert.deepEqual([row.gameweek, row.eventPoints, row.totalPoints, row.overallRank], [1, 30, 30, 8]);
+  }
+  published = true;
+  for (const week of [2, null]) {
+    const row = await rival(week);
+    assert.deepEqual([row.gameweek, row.eventPoints, row.totalPoints], [2, 44, 74]);
+  }
+});
+
+test("a double gameweek uses one fixture for status, opponent, location and score", async () => {
+  const finished = { team_h: 1, team_a: 2, started: true, finished: true, minutes: 90, team_h_score: 2, team_a_score: 0 };
+  const upcoming = { team_h: 6, team_a: 1 };
+  const live = { ...finished, finished: false, minutes: 54 };
+  for (const [fixtures, expected] of [
+    [[finished, upcoming], ["upcoming", "CL6", false, "", 0]],
+    [[upcoming, live], ["live", "CL2", true, "2–0", 54]],
+    [[finished], ["finished", "CL2", true, "2–0", 90]],
+  ]) {
+    const game = await fetchFantasyLiveGameweek(fpl, pulseliveWeek({ fixtures }));
+    const [player] = game.players;
+    assert.deepEqual([player.fixtureState, player.opponentShort, player.isHome, player.fixtureScore, player.fixtureMinute], expected);
+  }
+});
+
+test("the 401st distinct history displaces the oldest cached history", async () => {
+  clearFantasyCache();
+  let requests = 0;
+  const fetchImpl = async () => { requests++; return mockJsonResponse({ current: [] }); };
+  const load = (id) => fetchFantasyHistory({ providerId: "fpl", teamId: String(id) }, { fetchImpl });
+  for (let id = 1; id <= 401; id++) await load(id);
+  await load(2);
+  assert.equal(requests, 401);
+  await load(1);
+  assert.equal(requests, 402);
 });

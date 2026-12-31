@@ -261,6 +261,11 @@ def _can_settle_fixtures(result, *, native, reep):
     return result.get("identity_source") == "disabled" and result.get("identity_status", "disabled") == "disabled"
 
 
+def _report_repair(summary: dict) -> int:
+    print(json.dumps(summary, indent=2, default=str))
+    return 0 if summary.get("status", "ok") == "ok" else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Native PannaData (blocs A+B+C+D) sync into Agonetic RDS.")
     parser.add_argument(
@@ -271,7 +276,13 @@ def main(argv=None) -> int:
             "repair-duplicate-players", "repair-player-ownership", "repair-entities",
             "repair-incompatible-merges", "unmerge-false-positives",
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
-            "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "settle-match-reports", "settle-namesakes",
+            "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-kick-periods", "repair-shot-clocks",
+            "repair-league-results", "link-league-archives", "restore-season-results", "recover-league-reports", "align-league-fixtures", "repair-shot-names",
+            "repair-reviewed-results", "repair-cup-overlap",
+            "settle-match-reports", "settle-namesakes", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
+            "repair-archive-repeated-goals", "repair-archive-goal-scores", "repair-archive-decisions", "repair-archive-cup-finals", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries",
+            "repair-archive-austria",
+            "repair-archive-cup-legs",
             "repair-phase3-cleanup",
             "merge-reep-zero-fact-stubs", "purge-phantom-pms", "repair-stranded-pfo",
             "repair-false-dob-merges", "repair-pitchapi-dup-players",
@@ -282,7 +293,7 @@ def main(argv=None) -> int:
         ),
         default="sync",
     )
-    parser.add_argument("--season", type=int, help="Season start year for dated-player-backfill")
+    parser.add_argument("--season", type=int, help="Season start year for dated-player-backfill, restore-season-results, repair-league-results or repair-shot-clocks")
     parser.add_argument("--batch-size", type=int, help="Matches per transaction, at most 128")
     parser.add_argument("--max-batches", type=int, help="Maximum number of backfill transactions, at most 128")
     parser.add_argument("--since", help="ISO cutoff for unmerge-false-positives or first date for native-identity-replay")
@@ -295,7 +306,8 @@ def main(argv=None) -> int:
     parser.add_argument("--opta-fixtures", default=None, help="Optional path to opta_fixtures.parquet for repair-entities Stage 3c withdrawal checks")
     parser.add_argument("--opta-players", default=None, help="Optional path to opta_players.parquet for unmerge-false-positives / repair-incompatible-merges / phase3")
     parser.add_argument("--opta-lineups", default=None, help="Optional path to opta_lineups.parquet for --mode purge-phantom-pms / repair-over11-starters / repair-phase3-cleanup")
-    parser.add_argument("--opta-shot-events", default=None, help="Optional path to opta_shot_events.parquet for --mode repair-shot-coords / repair-shot-situations")
+    parser.add_argument("--opta-shot-events", default=None, help="Optional path to opta_shot_events.parquet for --mode repair-shot-coords / repair-shot-situations / repair-shot-names / repair-kick-periods")
+    parser.add_argument("--plan-sha256", help="Digest from --dry-run for restore-season-results (one --season, 1..1000), repair-shot-names (1..10000), repair-kick-periods (1..1000), repair-archive-sides (1..1000), repair-archive-regulation or repair-reviewed-results (1..2000), repair-cup-overlap or other repair-archive modes (up to the reviewed match count), with --at-most")
     parser.add_argument("--opta-events", default=None, help="Optional path to opta_events.parquet for --mode repair-opta-events / repair-opta-halves")
     parser.add_argument("--opta-actions", action="append", default=None, help="Local events_<competition>.parquet for --mode repair-opta-halves, in place of the release's files (repeatable)")
     parser.add_argument("--opta-player-stats", default=None, help="Optional path to opta_player_stats.parquet for --mode purge-phantom-pms / repair-over11-starters / repair-phase3-cleanup / load-opta-goal-figures")
@@ -317,7 +329,7 @@ def main(argv=None) -> int:
     # Operator review buffer & entity-alias management flags (PN-104..PN-105)
     parser.add_argument("--entity-type", choices=("team", "player", "match", "competition"), default=None, help="Entity type filter/target for review, resolve-item, or entity-alias")
     parser.add_argument("--provider", default=None, help="Provider filter/target for review or resolve-item")
-    parser.add_argument("--provider-key", default=None, help="Provider key for resolve-item, or one current Opta match for repair-missing-shot-periods")
+    parser.add_argument("--provider-key", default=None, help="Provider key for resolve-item, a current Opta match for repair-missing-shot-periods, or a league paired with --season for repair-league-results")
     parser.add_argument("--reason", default=None, help="Reason filter for review (supports trailing '*' prefix)")
     parser.add_argument("--review-status", choices=("pending", "linked", "created", "ignored", "all"), default="pending", help="Status filter for --mode review")
     parser.add_argument("--limit", type=int, default=200, help="Max rows returned by --mode review (1..1000)")
@@ -343,12 +355,142 @@ def main(argv=None) -> int:
     parser.add_argument("--canon-name", default=None, help="Optional restored display name for --canon-id in --mode unhijack-team or --mode rotate-team-key")
     parser.add_argument("--detached-name", default=None, help="Optional display name for the isolated amateur team in --mode unhijack-team")
     parser.add_argument("--pair", action="append", default=None, help="Explicit '<leaves>:<stays>' pair (repeatable): matches for --mode repair-match-pairs; for --mode repair-duplicate-players and repair-entities, only these players or competitions are joined")
-    parser.add_argument("--at-most", type=int, default=None, help="Rows --mode repair-fixture-doubles may take out (default 120), clubs --mode repair-club-doubles may join (10), players --mode repair-player-doubles may join (120), or shots repair-missing-shot-periods may update (1..1000, required without --provider-key, otherwise 128). Above, it writes nothing")
+    parser.add_argument("--at-most", type=int, default=None, help="Rows --mode repair-fixture-doubles may take out (default 120), clubs --mode repair-club-doubles may join (10), players --mode repair-player-doubles may join (120), matches repair-league-results may change (1..500, required for writes), archive links and missing results link-league-archives may publish (required for writes), or shots repair-missing-shot-periods may update (1..1000, required without --provider-key, otherwise 128). Above, it writes nothing")
     parser.add_argument("--allow-same-provider", action="store_true", help="Allow merging non-cross-provider pairs in --mode repair-match-pairs")
     parser.add_argument("--allow-loser-forecasts", action="store_true", help="Transfer/deduplicate retained loser forecast logs before merging in --mode repair-match-pairs or --mode rotate-team-key")
     parser.add_argument("--keep-canon-key", action="store_true", help="Keep --canon-id's current provider key instead of promoting --dup-id's key in --mode rotate-team-key")
     args = parser.parse_args(argv)
 
+    if args.mode == "resolve-reviews" and args.dry_run:
+        print("--mode resolve-reviews does not support --dry-run. Use --mode review to inspect pending items.", file=sys.stderr)
+        return 1
+    if args.mode in ("repair-archive-austria", "repair-archive-cup-legs", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
+                     "repair-archive-repeated-goals", "repair-archive-goal-scores", "repair-archive-decisions", "repair-archive-cup-finals", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries"):
+        allowed = {"--mode", "--database-url", "--dry-run", "--at-most", "--plan-sha256"}
+        options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
+        if not set(options) <= allowed or len(set(options)) != len(options):
+            print(json.dumps({"status": "invalid_scope"}))
+            return 1
+        if args.mode == "repair-archive-austria":
+            from .archive_austria import repair
+        elif args.mode == "repair-archive-sides":
+            from .archive_sides import repair
+        elif args.mode == "repair-archive-stages":
+            from .archive_stages import repair
+        elif args.mode == "repair-archive-knockouts":
+            from .archive_knockouts import repair
+        elif args.mode == "repair-archive-decisions":
+            from .archive_decisions import repair
+        elif args.mode == "repair-archive-club-proof":
+            from .archive_club_proof import repair
+        elif args.mode == "repair-archive-beneficiaries":
+            from .archive_beneficiaries import repair
+        elif args.mode == "repair-archive-cup-ties":
+            from .archive_cup_ties import repair
+        elif args.mode in ("repair-archive-repeated-goals", "repair-archive-goal-scores"):
+            from functools import partial
+            from . import archive_repeated_goals
+            repair = partial(archive_repeated_goals.repair, headers=args.mode == "repair-archive-goal-scores")
+        elif args.mode == "repair-archive-goal-pairs":
+            from .archive_goal_pairs import repair
+        elif args.mode == "repair-archive-cup-finals":
+            from .archive_cup_finals import repair
+        elif args.mode == "repair-archive-cup-legs":
+            from .archive_cup_legs import repair
+        else:
+            from .archive_regulation import repair
+        with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
+            summary = repair(conn, dry_run=args.dry_run, at_most=args.at_most, plan_sha256=args.plan_sha256)
+        print(json.dumps(summary))
+        return 0 if summary["status"] == "ok" else 1
+    if args.mode == "repair-kick-periods":
+        from .kick_periods import repair
+        allowed = {"--mode", "--database-url", "--calc-database-url", "--opta-shot-events", "--dry-run", "--at-most", "--plan-sha256"}
+        options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
+        if not set(options) <= allowed or len(set(options)) != len(options):
+            print(json.dumps({"status": "invalid_scope"}))
+            return 1
+        calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
+        with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
+            with _LazyCalcConn(calc_url) if calc_url else nullcontext() as calc_conn:
+                summary = repair(conn, calc_conn=calc_conn, path=args.opta_shot_events, dry_run=args.dry_run,
+                                 at_most=args.at_most, plan_sha256=args.plan_sha256)
+        print(json.dumps(summary))
+        return 0 if summary["status"] == "ok" else 1
+    if args.mode in ("repair-reviewed-results", "repair-cup-overlap"):
+        if args.mode == "repair-cup-overlap":
+            from .cup_overlap import repair
+        else:
+            from .reviewed_results import repair
+        allowed = {"--mode", "--database-url", "--provider-key", "--dry-run", "--at-most", "--plan-sha256"}
+        options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
+        if not set(options) <= allowed or len(set(options)) != len(options):
+            print(json.dumps({"status": "invalid_scope"}))
+            return 1
+        with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
+            summary = repair(conn, key=args.provider_key, dry_run=args.dry_run,
+                             at_most=args.at_most, plan_sha256=args.plan_sha256)
+        print(json.dumps(summary))
+        return 0 if summary["status"] == "ok" else 1
+    if args.mode in ("repair-shot-names", "repair-shot-clocks"):
+        allowed = {"--mode", "--database-url", "--opta-shot-events", "--dry-run", "--at-most", "--plan-sha256"}
+        kwargs = {}
+        if args.mode == "repair-shot-clocks":
+            from .shot_clocks import repair
+            allowed.add("--season")
+            kwargs["season"] = args.season
+        else:
+            from .shot_names import repair
+        options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
+        if not set(options) <= allowed or len(set(options)) != len(options):
+            print(json.dumps({"status": "invalid_scope"}))
+            return 1
+        with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
+            summary = repair(conn, path=args.opta_shot_events, dry_run=args.dry_run,
+                             at_most=args.at_most, plan_sha256=args.plan_sha256, **kwargs)
+        print(json.dumps(summary))
+        return 0 if summary["status"] == "ok" else 1
+    if args.mode == "restore-season-results":
+        from ..sources.season_results import repair
+        allowed = {"--mode", "--database-url", "--season", "--dry-run", "--at-most", "--plan-sha256"}
+        options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
+        if not set(options) <= allowed or len(set(options)) != len(options) or args.season is None:
+            print(json.dumps({"status": "invalid_scope"}))
+            return 1
+        with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
+            summary = repair(conn, season=args.season, dry_run=args.dry_run, at_most=args.at_most, plan_sha256=args.plan_sha256)
+        print(json.dumps(summary))
+        return 0 if summary["status"] == "ok" else 1
+    if args.plan_sha256 is not None:
+        print(json.dumps({"status": "invalid_scope"}))
+        return 1
+    if args.mode == "link-league-archives":
+        from ..sources.league_archives import repair
+        allowed = {"--mode", "--database-url", "--dry-run", "--at-most"}
+        options = sys.argv[1:] if argv is None else argv
+        if any(arg.startswith("--") and arg.partition("=")[0] not in allowed for arg in options):
+            print(json.dumps({"status": "invalid_scope"}))
+            return 1
+        with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
+            summary = repair(conn, dry_run=args.dry_run, at_most=args.at_most)
+        print(json.dumps(summary))
+        return 0 if summary["status"] == "ok" else 1
+    if args.mode in ("repair-league-results", "recover-league-reports", "align-league-fixtures"):
+        if args.mode == "align-league-fixtures":
+            from ..sources.league_fixture_order import repair
+        elif args.mode == "recover-league-reports":
+            from ..sources.league_reports import repair
+        else:
+            from ..sources.historical_league_results import repair
+        allowed = {"--mode", "--database-url", "--season", "--provider-key", "--dry-run", "--at-most"}
+        options = sys.argv[1:] if argv is None else argv
+        if any(arg.startswith("--") and arg.partition("=")[0] not in allowed for arg in options):
+            print(json.dumps({"status": "invalid_scope"}))
+            return 1
+        with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
+            summary = repair(conn, dry_run=args.dry_run, at_most=args.at_most, league=args.provider_key, season=args.season)
+        print(json.dumps(summary))
+        return 0 if summary["status"] == "ok" else 1
     if args.mode == "dated-player-backfill":
         if args.batch_size is None:
             args.batch_size = 64
@@ -406,6 +548,8 @@ def main(argv=None) -> int:
             print(str(exc), file=sys.stderr, flush=True)
             return 1
 
+    calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
+    scratch_path = Path(args.scratch) if args.scratch else None
     with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
         if args.mode == "native-identity-validate":
             report = _validate_native_assets(conn, args.scratch)
@@ -562,7 +706,6 @@ def main(argv=None) -> int:
             try:
                 if args.canon_id is None or args.dup_id is None:
                     raise ValueError("--mode unhijack-team requires --canon-id <id> and --dup-id <id>")
-                calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
                 if calc_url:
                     if not args.dry_run and not _check_calc_privilege_ephemeral(calc_url):
                         return _fail_missing_agg_privilege(args.mode, is_calc_conn=True)
@@ -591,14 +734,12 @@ def main(argv=None) -> int:
                 print(str(exc), file=sys.stderr, flush=True)
                 print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
                 return 1
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "repair-match-pairs":
             try:
                 if not args.pair:
                     raise ValueError("--mode repair-match-pairs requires at least one --pair <dup_mid>:<canon_mid>")
-                calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
                 if calc_url:
                     if not args.dry_run and not _check_calc_privilege_ephemeral(calc_url):
                         return _fail_missing_agg_privilege(args.mode, is_calc_conn=True)
@@ -625,11 +766,9 @@ def main(argv=None) -> int:
                 print(str(exc), file=sys.stderr, flush=True)
                 print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
                 return 1
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode in ("repair-fixture-doubles", "repair-club-doubles", "repair-player-doubles"):
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
             if not args.dry_run and not (_check_calc_privilege_ephemeral(calc_url) if calc_url else _has_agg_delete_privilege(conn)):
                 return _fail_missing_agg_privilege(args.mode, is_calc_conn=bool(calc_url))
             with _LazyCalcConn(calc_url) if calc_url else nullcontext() as calc_conn:
@@ -643,7 +782,6 @@ def main(argv=None) -> int:
             try:
                 if args.canon_id is None or args.dup_id is None:
                     raise ValueError("--mode rotate-team-key requires --canon-id <id> and --dup-id <id>")
-                calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
                 if calc_url:
                     if not args.dry_run and not _check_calc_privilege_ephemeral(calc_url):
                         return _fail_missing_agg_privilege(args.mode, is_calc_conn=True)
@@ -676,23 +814,23 @@ def main(argv=None) -> int:
                 print(str(exc), file=sys.stderr, flush=True)
                 print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
                 return 1
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "resolve-reviews":
             summary = resolve_pending_team_reviews(conn)
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "repair-duplicate-players":
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
+            if not args.dry_run and not (_check_calc_privilege_ephemeral(calc_url) if calc_url else _has_agg_delete_privilege(conn)):
+                return _fail_missing_agg_privilege(args.mode, is_calc_conn=bool(calc_url))
             if calc_url:
                 with _LazyCalcConn(calc_url) as calc_conn:
                     summary = repair_duplicate_players(conn, calc_conn=calc_conn, dry_run=args.dry_run, only=checked_pairs)
             else:
                 summary = repair_duplicate_players(conn, dry_run=args.dry_run, only=checked_pairs)
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            if checked_pairs and summary.get("not_found") and summary.get("status", "ok") == "ok":
+                summary["status"] = "unconfirmed"
+            return _report_repair(summary)
 
         def _load_optional_reep(conn_r, *, required: bool = False):
             eff_r_dir = Path(args.reep_dir) if args.reep_dir else (Path(env_reep_dir) if env_reep_dir else None)
@@ -700,16 +838,19 @@ def main(argv=None) -> int:
                 return None, None
             rf_r = verify_and_prepare_reep_dir(
                 reep_dir=eff_r_dir,
-                scratch_dir=Path(args.scratch) if args.scratch else None,
+                scratch_dir=scratch_path,
             )
-            b_size = rf_r.files["bridges.parquet"].stat().st_size
-            cands_r = collect_db_candidate_keys(conn_r) if b_size > 20 * 1024 * 1024 else None
-            idx_r = build_reep_index(rf_r, candidate_keys=cands_r)
-            return idx_r, rf_r
+            try:
+                b_size = rf_r.files["bridges.parquet"].stat().st_size
+                cands_r = collect_db_candidate_keys(conn_r) if b_size > 20 * 1024 * 1024 else None
+                return build_reep_index(rf_r, candidate_keys=cands_r), rf_r
+            except BaseException:
+                # The caller only takes ownership once the index has been built.
+                if rf_r.is_ephemeral:
+                    shutil.rmtree(rf_r.directory, ignore_errors=True)
+                raise
 
         if args.mode == "repair-player-ownership":
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
-            scratch_path = Path(args.scratch) if args.scratch else None
             rf_own = None
             idx_own = None
             try:
@@ -733,12 +874,9 @@ def main(argv=None) -> int:
             finally:
                 if rf_own is not None and rf_own.is_ephemeral:
                     shutil.rmtree(rf_own.directory, ignore_errors=True)
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "repair-shot-coords":
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
-            scratch_path = Path(args.scratch) if args.scratch else None
             sh_path = Path(args.opta_shot_events) if args.opta_shot_events else None
             if calc_url:
                 if not args.dry_run and not _check_calc_privilege_ephemeral(calc_url):
@@ -753,12 +891,9 @@ def main(argv=None) -> int:
                 summary = repair_shot_coords(
                     conn, sh_path, scratch_dir=scratch_path, dry_run=args.dry_run,
                 )
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "repair-shot-situations":
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
-            scratch_path = Path(args.scratch) if args.scratch else None
             sh_path = Path(args.opta_shot_events) if args.opta_shot_events else None
             if calc_url:
                 if not args.dry_run and not _check_calc_privilege_ephemeral(calc_url):
@@ -773,17 +908,14 @@ def main(argv=None) -> int:
                 summary = repair_shot_situations(
                     conn, sh_path, scratch_dir=scratch_path, dry_run=args.dry_run,
                 )
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "repair-opta-events":
-            scratch_path = Path(args.scratch) if args.scratch else None
             ev_path = Path(args.opta_events) if args.opta_events else None
             summary = repair_opta_events(
                 conn, ev_path, scratch_dir=scratch_path, dry_run=args.dry_run,
             )
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "repair-missing-shot-periods":
             # Never mistake filters from a different mode for a request to repair every season.
@@ -792,7 +924,6 @@ def main(argv=None) -> int:
             if any(arg.startswith("--") and arg.partition("=")[0] not in allowed for arg in options):
                 print(json.dumps({"status": "invalid_scope", "error": "Use --provider-key and --at-most for this repair"}))
                 return 1
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
             with _LazyCalcConn(calc_url) if calc_url else nullcontext() as calc_conn:
                 summary = repair_missing_shot_periods(
                     conn, calc_conn=calc_conn, provider_key=args.provider_key, at_most=args.at_most, dry_run=args.dry_run,
@@ -801,9 +932,15 @@ def main(argv=None) -> int:
             return 0 if summary["status"] == "ok" else 1
 
         if args.mode == "repair-opta-halves":
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
-            if not args.dry_run and not (_check_calc_privilege_ephemeral(calc_url) if calc_url else _has_agg_delete_privilege(conn)):
-                return _fail_missing_agg_privilege(args.mode, is_calc_conn=bool(calc_url))
+            if not args.dry_run:
+                from .missing_shot_periods import _can_refresh_shot_xg
+
+                # Close the preflight connection before fetching the release (PN-96).
+                with _LazyCalcConn(calc_url) if calc_url else nullcontext(conn) as target:
+                    if not _has_agg_delete_privilege(target):
+                        return _fail_missing_agg_privilege(args.mode, is_calc_conn=bool(calc_url))
+                    if not _can_refresh_shot_xg(target):
+                        return _report_repair({"status": "calculation_access_required", "dry_run": False})
             with _LazyCalcConn(calc_url) if calc_url else nullcontext() as calc_conn:
                 summary = repair_opta_halves(
                     conn, args.opta_actions, events_path=args.opta_events, calc_conn=calc_conn, scratch_dir=args.scratch, dry_run=args.dry_run,
@@ -830,8 +967,6 @@ def main(argv=None) -> int:
             return 0
 
         if args.mode == "repair-phase3-cleanup":
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
-            scratch_path = Path(args.scratch) if args.scratch else None
             op_path = Path(args.opta_players) if args.opta_players else None
             lu_path = Path(args.opta_lineups) if args.opta_lineups else None
             ps_path = Path(args.opta_player_stats) if args.opta_player_stats else None
@@ -862,11 +997,9 @@ def main(argv=None) -> int:
             finally:
                 if rf_p3 is not None and rf_p3.is_ephemeral:
                     shutil.rmtree(rf_p3.directory, ignore_errors=True)
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "merge-reep-zero-fact-stubs":
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
             op_path = Path(args.opta_players) if args.opta_players else None
             rf_st = None
             try:
@@ -887,12 +1020,9 @@ def main(argv=None) -> int:
             finally:
                 if rf_st is not None and rf_st.is_ephemeral:
                     shutil.rmtree(rf_st.directory, ignore_errors=True)
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "purge-phantom-pms":
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
-            scratch_path = Path(args.scratch) if args.scratch else None
             lu_path = Path(args.opta_lineups) if args.opta_lineups else None
             ps_path = Path(args.opta_player_stats) if args.opta_player_stats else None
             if calc_url:
@@ -910,17 +1040,13 @@ def main(argv=None) -> int:
                     conn, ps_path, opta_lineups_path=lu_path, require_lineups=True,
                     scratch_dir=scratch_path, dry_run=args.dry_run,
                 )
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "repair-stranded-pfo":
             summary = repair_stranded_merged_pfo(conn, dry_run=args.dry_run)
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "repair-false-dob-merges":
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
-            scratch_path = Path(args.scratch) if args.scratch else None
             lu_path = Path(args.opta_lineups) if args.opta_lineups else None
             op_path = Path(args.opta_players) if args.opta_players else None
             if calc_url:
@@ -938,11 +1064,9 @@ def main(argv=None) -> int:
                     conn, opta_lineups_path=lu_path, opta_players_path=op_path,
                     scratch_dir=scratch_path, dry_run=args.dry_run,
                 )
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "repair-pitchapi-dup-players":
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
             if calc_url:
                 if not args.dry_run and not _check_calc_privilege_ephemeral(calc_url):
                     return _fail_missing_agg_privilege(args.mode, is_calc_conn=True)
@@ -956,11 +1080,9 @@ def main(argv=None) -> int:
                 summary = repair_pitchapi_lineup_duplicates(
                     conn, dry_run=args.dry_run,
                 )
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "purge-merged-team-agg":
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
             if calc_url:
                 if not args.dry_run and not _check_calc_privilege_ephemeral(calc_url):
                     return _fail_missing_agg_privilege(args.mode, is_calc_conn=True)
@@ -970,11 +1092,9 @@ def main(argv=None) -> int:
                 if not args.dry_run and not _has_agg_delete_privilege(conn):
                     return _fail_missing_agg_privilege(args.mode, is_calc_conn=False)
                 summary = purge_merged_team_agg(conn, conn, dry_run=args.dry_run, rebuild_historical=True)
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "purge-orphan-forecasts":
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
             if calc_url:
                 if not args.dry_run and not _check_calc_privilege_ephemeral(calc_url):
                     return _fail_missing_agg_privilege(args.mode, is_calc_conn=True)
@@ -984,22 +1104,17 @@ def main(argv=None) -> int:
                 if not args.dry_run and not _has_agg_delete_privilege(conn):
                     return _fail_missing_agg_privilege(args.mode, is_calc_conn=False)
                 summary = purge_orphan_match_forecasts(conn, dry_run=args.dry_run)
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "unfreeze-unplayed-dual":
             summary = unfreeze_unplayed_dual_matches(conn, dry_run=args.dry_run)
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "repair-zeroed-xmetrics":
             summary = repair_zeroed_team_xmetrics(conn, dry_run=args.dry_run)
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "repair-over11-starters":
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
-            scratch_path = Path(args.scratch) if args.scratch else None
             lu_path = Path(args.opta_lineups) if args.opta_lineups else None
             ps_path = Path(args.opta_player_stats) if args.opta_player_stats else None
             if calc_url:
@@ -1017,11 +1132,9 @@ def main(argv=None) -> int:
                     conn, opta_lineups_path=lu_path, opta_player_stats_path=ps_path,
                     scratch_dir=scratch_path, dry_run=args.dry_run,
                 )
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode == "repair-entities":
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
             if not calc_url and not args.dry_run and not _has_agg_delete_privilege(conn):
                 return _fail_missing_agg_privilege(args.mode, is_calc_conn=False)
             fx_path = Path(args.opta_fixtures) if args.opta_fixtures else None
@@ -1046,8 +1159,7 @@ def main(argv=None) -> int:
             finally:
                 if cleanup_fx and fx_path is not None:
                     fx_path.unlink(missing_ok=True)
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode in ("repair-incompatible-merges", "unmerge-false-positives"):
             import tempfile
@@ -1080,8 +1192,7 @@ def main(argv=None) -> int:
                     op_path.unlink(missing_ok=True)
                 if tmp_op_dir is not None:
                     tmp_op_dir.cleanup()
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
+            return _report_repair(summary)
 
         if args.mode in ("reep-audit", "reep-bridge"):
             rf = None
@@ -1095,7 +1206,7 @@ def main(argv=None) -> int:
                 t_prep0 = time.monotonic()
                 rf = verify_and_prepare_reep_dir(
                     reep_dir=eff_cli_reep_dir,
-                    scratch_dir=Path(args.scratch) if args.scratch else None,
+                    scratch_dir=scratch_path,
                     latest=bool(args.latest and args.mode == "reep-audit"),
                 )
                 prepare_seconds = time.monotonic() - t_prep0
@@ -1128,8 +1239,7 @@ def main(argv=None) -> int:
                     prepare_seconds=prepare_seconds,
                     build_index_seconds=build_index_seconds,
                 )
-                print(json.dumps(summary, indent=2, default=str))
-                return 0 if summary.get("status", "ok") == "ok" else 1
+                return _report_repair(summary)
             except Exception as exc:
                 degraded = {
                     "mode": args.mode,
@@ -1157,12 +1267,11 @@ def main(argv=None) -> int:
         reset_last_reep_load_state()
         eff_force = args.force or (args.mode == "backfill")
         eff_recent_days = _resolve_recent_days(args.recent_days, mode=args.mode, force=eff_force)
-        calc_url_sync = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
-        with (_LazyCalcConn(calc_url_sync) if calc_url_sync else nullcontext()) as sync_calc_conn:
+        with (_LazyCalcConn(calc_url) if calc_url else nullcontext()) as sync_calc_conn:
             result = run_sync(
                 conn,
                 calc_conn=sync_calc_conn,
-                scratch_dir=Path(args.scratch) if args.scratch else None,
+                scratch_dir=scratch_path,
                 only=only,
                 force=eff_force,
                 dry_run=args.dry_run or (args.mode == "dry-run"),

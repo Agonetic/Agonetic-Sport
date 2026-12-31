@@ -1,6 +1,6 @@
 // The account adapter of the preferences sync (VI-38, site side) and its client of /api/account. Written before
 // dashboard/frontend/src/services/account-sync.js, from docs/COMPTES_SITE.md section 5:
-//  A1 first sign-in, the account empty: the browser's contract is PUT (no If-Match), returned, the marker recorded.
+//  A1 first sign-in, the account empty: the browser's contract is PUT (If-None-Match: *), returned, the marker recorded.
 //  A2 first sign-in on this browser, the account holding data: merged, PUT with If-Match only when it differs,
 //     returned; the marker recorded only once the account holds it.
 //  A3 marker present: the account's contract as it is, nothing written; the marker is per account id.
@@ -643,6 +643,44 @@ test("A13 quota fallback references unchanged objects without serializing them i
   assert.equal(stringify.mock.calls.filter((call) => call.arguments[0]?.kind === "clubs").length, 0);
 });
 
+test("A13 fresh snapshots keep unchanged entries by position without serializing each one", async (t) => {
+  const base = contract({ lists: [{ id: "main", name: "Mix", entries: [
+    club("t_a"), { ...club("t_a"), kind: "nations" }, { id: "m_a", kind: "matches" },
+    { id: "p_a", kind: "players", name: "Alex", scope: { leagues: ["l_abc123", "l_def456"] }, replaces: true },
+  ] }] });
+  const storage = compactStorage();
+  storage.setItem(MERGED_KEY, '["acc-1"]');
+  const first = adapterFor(fakeServer(base), { local: base, storage });
+  first.adapter.rebase(await first.adapter.load());
+  const local = structuredClone(base);
+  local.lists[0].entries.shift();
+  first.setLocal(local);
+  const stringify = t.mock.method(JSON, "stringify");
+  first.adapter.keep();
+  const record = JSON.parse(storage.getItem(UNSENT_KEY));
+  assert.deepEqual(record.packed.mine.lists[0].entries, [1, 2, 3]);
+  assert.equal(stringify.mock.calls.filter((call) => call.arguments[0]?.kind).length, 0);
+});
+
+test("A13 an obvious change and its clean acknowledgement need no whole-document equality checks", async (t) => {
+  const base = withClubs("t_a", "t_b"), storage = memoryStorage();
+  storage.setItem(MERGED_KEY, '["acc-1"]');
+  const server = fakeServer(base);
+  const first = adapterFor(server, { local: base, storage });
+  first.adapter.rebase(await first.adapter.load());
+  const stringify = t.mock.method(JSON, "stringify");
+  for (const local of [withClubs("t_a"), { ...withClubs("t_a"), language: "en" }]) {
+    first.setLocal(local);
+    first.adapter.keep();
+    assert.deepEqual(JSON.parse(storage.getItem(UNSENT_KEY)).mine, local);
+    await first.adapter.save(local);
+    assert.equal(storage.getItem(UNSENT_KEY), null);
+    assert.deepEqual(server.document, local);
+  }
+  // The fake server serializes each document it receives once.
+  assert.equal(stringify.mock.calls.filter((call) => call.arguments[0]?.v === 1).length, 2);
+});
+
 test("A13 a fresh list snapshot keeps both kinds of a team and the latest nested player edit", async () => {
   const base = contract({ lists: [{ id: "main", name: "Mix", entries: [
     club("t_a"), { ...club("t_a"), kind: "nations" },
@@ -985,6 +1023,7 @@ test("the client of /api/account: paths, methods, headers, errors", async () => 
   for (const s of seen.filter((s) => s.method !== "GET")) assert.equal(s.headers["content-type"], "application/json");
   assert.equal(seen[3].headers["if-match"], "3");
   assert.equal(seen[4].headers["if-match"], undefined);
+  assert.equal(seen[4].headers["if-none-match"], "*");
   assert.deepEqual(JSON.parse(seen[3].body), NOT_CHOSEN);
   // A save outlives the page it is sent from; the other requests do not need to.
   assert.deepEqual(seen.map((s) => Boolean(s.keepalive)), seen.map((s) => s.method === "PUT"));
@@ -1010,4 +1049,175 @@ test("the client of /api/account: paths, methods, headers, errors", async () => 
   const bad = await html.getPreferences().catch((e) => e);
   assert.equal(bad.status, 502);
   assert.equal(bad.code, "ACCOUNT_UNREACHABLE");
+});
+
+test("signing out during first sign-in keeps both devices' merged favourites", async () => {
+  const server = fakeServer(withClubs("t_remote"));
+  const gate = Promise.withResolvers();
+  server.gate = gate.promise;
+  let local = withClubs("t_mine");
+  const { adapter } = adapterFor(server, { readLocal: () => local });
+  const sync = createPreferencesSync({ read: () => local, write: (value) => (local = value) });
+  sync.setAdapter(adapter);
+  await tick();
+  assert.equal(server.calls[0].method, "GET");
+  const final = adapter.flush(local);
+  gate.resolve();
+  assert.equal((await final).ok, true);
+  sync.setAdapter(null);
+  assert.deepEqual(clubsOf(server.document).sort(), ["t_mine", "t_remote"]);
+});
+
+for (const undo of [false, true]) {
+  test("signing out during conflict resolution keeps the other device's edit and the latest " + (undo ? "removal" : "addition"), async () => {
+    const original = withClubs("t_start");
+    const server = fakeServer(original);
+    const { adapter, setLocal } = adapterFor(server, { local: original });
+    adapter.rebase(await adapter.load());
+    elsewhere(server, "t_start", "t_remote");
+    const gate = Promise.withResolvers();
+    server.gate = gate.promise;
+    const sent = withClubs("t_start", "t_mine");
+    const pending = adapter.save(sent);
+    await tick();
+    const latest = undo ? original : withClubs("t_start", "t_mine", "t_last");
+    setLocal(latest);
+    adapter.keep();
+    const final = adapter.flush(latest);
+    gate.resolve();
+    await pending;
+    assert.equal((await final).ok, true);
+    assert.deepEqual(clubsOf(server.document).sort(), [...clubsOf(latest), "t_remote"].sort());
+    assert.equal(server.maxActive, 1);
+  });
+}
+
+for (const [label, createStorage] of [["full", memoryStorage], ["compact", compactStorage]]) {
+  test("a delayed tab cannot discard a newer " + label + " pending record from the same account", async () => {
+    const storage = createStorage();
+    storage.setItem(MERGED_KEY, '["acc-1"]');
+    const original = withClubs("t_a");
+    const server = fakeServer(original);
+    const first = adapterFor(server, { storage, local: original });
+    const next = adapterFor(server, {
+      storage, local: original,
+      api: { ...server.api, putPreferences: async () => { throw unreachable(); } },
+    });
+    first.adapter.rebase(await first.adapter.load());
+    next.adapter.rebase(await next.adapter.load());
+    const gate = Promise.withResolvers();
+    server.gate = gate.promise;
+    const old = first.adapter.save(withClubs("t_a", "t_b"));
+    await tick();
+    const latest = withClubs("t_a", "t_b", "t_c");
+    next.setLocal(latest);
+    next.adapter.keep();
+    await assert.rejects(next.adapter.save(latest));
+    const pending = storage.getItem(UNSENT_KEY);
+    assert.ok(pending);
+    gate.resolve();
+    await old;
+    assert.equal(storage.getItem(UNSENT_KEY), pending);
+    // Applying a sync answer to the stores also fires the browser's change listener.
+    first.setLocal(server.document);
+    first.adapter.keep();
+    assert.equal(storage.getItem(UNSENT_KEY), pending);
+    const reload = adapterFor(server, { storage, local: latest }).adapter;
+    assert.deepEqual(reload.rebase(await reload.load()), latest);
+  });
+}
+
+test("signing out during reload keeps favourites left pending by an earlier page", async () => {
+  const storage = memoryStorage(), original = withClubs("t_a");
+  storage.setItem(MERGED_KEY, '["acc-1"]');
+  const mine = withClubs("t_a", "t_local");
+  storage.setItem(UNSENT_KEY, JSON.stringify({ id: "acc-1", base: original, revision: 1, mine }));
+  const server = fakeServer(original);
+  elsewhere(server, "t_a", "t_remote");
+  const { adapter } = adapterFor(server, { local: mine, storage });
+  const load = adapter.load();
+  const final = adapter.flush(mine);
+  await load;
+  assert.equal((await final).ok, true);
+  assert.deepEqual(clubsOf(server.document).sort(), ["t_a", "t_local", "t_remote"]);
+});
+
+test("a throttled conflict read delays the final save and retries the latest edit once", async (t) => {
+  const now = Date.UTC(2028, 1, 1);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
+  const calls = [];
+  let local = withClubs("t_start");
+  let remote = local, revision = 1, throttle = true;
+  const api = createAccountApi({ fetch: async (path, { method, headers, body }) => {
+    if (path === "/api/account/billing") return Response.json({ level: 2 });
+    assert.equal(path, "/api/account/preferences");
+    calls.push(method);
+    if (method === "PUT") {
+      if (headers["if-match"] !== String(revision))
+        return Response.json({ error: { code: "STALE" }, revision }, { status: 409 });
+      remote = JSON.parse(body);
+      return Response.json({ revision: ++revision });
+    }
+    if (revision === 2 && throttle) {
+      throttle = false;
+      return new Response(null, { status: 429, headers: { "Retry-After": "30" } });
+    }
+    return Response.json({ contract: remote, revision });
+  } });
+  const read = () => local;
+  const adapter = createAccountAdapter({ api, accountId: "acc-1", readLocal: read, storage: memoryStorage() });
+  const sync = createPreferencesSync({ read, write: (value) => (local = value) });
+  const pass = async (ms) => {
+    t.mock.timers.tick(ms);
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  t.after(() => sync.setAdapter(null));
+  sync.setAdapter(adapter);
+  await pass(0);
+  remote = withClubs("t_start", "t_remote");
+  revision++;
+  local = withClubs("t_start", "t_one");
+  sync.changed();
+  await pass(1000);
+  assert.deepEqual(calls, ["GET", "PUT", "GET"]);
+  local = withClubs("t_start", "t_one", "t_two");
+  sync.changed();
+  sync.leaving();
+  await pass(1000);
+  assert.equal((await adapter.flush(local)).ok, false);
+  assert.equal((await api.getBilling()).level, 2);
+  await pass(28_999);
+  assert.deepEqual(calls, ["GET", "PUT", "GET"]);
+  await pass(1);
+  await pass(30_000);
+  assert.deepEqual(calls, ["GET", "PUT", "GET", "PUT", "GET", "PUT"]);
+  assert.deepEqual(clubsOf(remote).sort(), ["t_one", "t_remote", "t_start", "t_two"]);
+});
+
+test("two first sign-ins that both saw an empty account keep both browsers' favourites", async () => {
+  let remote = null, revision = null, firstReads = 0;
+  const ready = Promise.withResolvers(), puts = [];
+  const fetch = async (_, { method, headers, body }) => {
+    if (method === "GET") {
+      const snapshot = { contract: remote, revision };
+      if (revision == null) {
+        if (++firstReads === 2) ready.resolve();
+        await ready.promise;
+      }
+      return Response.json(snapshot);
+    }
+    puts.push([headers["if-none-match"], headers["if-match"]]);
+    if ((headers["if-none-match"] === "*" && remote) ||
+        (headers["if-match"] && Number(headers["if-match"]) !== revision))
+      return Response.json({ error: { code: "STALE" }, revision }, { status: 409 });
+    remote = JSON.parse(body);
+    return Response.json({ revision: ++revision });
+  };
+  const clients = ["t_one", "t_two"].map((id) =>
+    adapterFor({ api: createAccountApi({ fetch }) }, { local: withClubs(id) }));
+  await Promise.all(clients.map(({ adapter }) => adapter.load()));
+  assert.deepEqual(clubsOf(remote).sort(), ["t_one", "t_two"]);
+  assert.deepEqual(puts, [["*", undefined], ["*", undefined], [undefined, "1"]]);
+  assert.equal(revision, 2);
+  assert.ok(clients.every(({ storage }) => hasMerged(storage, "acc-1")));
 });

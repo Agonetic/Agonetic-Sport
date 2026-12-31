@@ -101,22 +101,29 @@ test("SF-6 every language of the site has its file of texts on the server", asyn
 });
 
 /** The tool as it is drawn for a reader whose plan is `access`, before or after the page's code. */
-function tool(access, code = true) {
-  const figure = [[0.6, 0.4]];
+function tool(access, code = true, { state, response, capture } = {}) {
+  const figure = [[0.6, 0.4, 0.8]];
   const data = {
-    player: { id: "p_0pG7uM", name: "Victor", role: "O", price: 65, team: club("t_aaaaaa", "Galatasaray") },
+    player: { id: "p_0pG7uM", name: "Victor", role: "O", price: 65, share: 70, team: club("t_aaaaaa", "Galatasaray") },
     clubs: [{ ...club("t_bbbbbb", "Everton"), league: "l_1", z: 0, to: figure }], best: "t_bbbbbb", fee: [0, 0, 0],
     leagues: [{ id: "l_1", name: "Premier League" }], stats: ["goals"], now: [0.5], ideas: [], past: [], dots: {},
+    record: { bars: [[20, 50, 45]], arrivals: 20, since: "2025-01-01" },
+    ...response,
   };
   const load = tree({
+    react: { ...React, createElement(...args) {
+      const element = React.createElement(...args);
+      if (element.type === "button" && element.props.children === "transfer.open") capture?.(element.props.onClick);
+      return element;
+    } },
     "next/link": { __esModule: true, default: ({ prefetch, ...rest }) => React.createElement("a", rest) },
     "hooks/useAccess.js": { useAccess: () => access, useLevel: () => null },
     "hooks/useStaticRender.js": { useHydrated: () => code },
-    "hooks/useToolState.js": { __esModule: true, default: () => [{ joueur: "", club: "", prix: -1, vue: "" }, () => {}] },
+    "hooks/useToolState.js": { __esModule: true, default: () => [{ joueur: "", club: "", prix: -1, vue: "", ...state }, () => {}] },
     "hooks/useCrestColours.js": { __esModule: true, default: () => ({}) },
     "i18n/I18nProvider.jsx": { useI18n: () => ({ t: (key) => key, lang: "fr" }) },
     "i18n/tools.js": { useTools: () => ({ tl: (key) => key, ready: true }) },
-    "services/resources.js": { useResource: () => ({ value: data }), json: () => {} },
+    "services/resources.js": { useResource: (_, __, enabled) => ({ value: enabled ? data : null }), json: () => {} },
     "components/ClubPicker.jsx": { PlayerPicker: () => React.createElement("search") },
     "components/IfOld.jsx": { __esModule: true, default: () => null },
     "components/SelectPill.jsx": { __esModule: true, default: () => null },
@@ -137,4 +144,64 @@ test("SF-7 only a reader without the plan is sent to the plans: not one whose pl
 test("SF-8 the price does not move before the page's code can follow it", () => {
   assert.match(tool("pending", false), /<label class="tool-range" inert="">/);
   assert.match(tool("pending", true), /<label class="tool-range">/);
+});
+
+test("no example leaves the picker available to a subscriber and an empty message to everyone", () => {
+  for (const access of ["open", "locked", "pending", "error"]) {
+    const html = tool(access, true, { response: { player: null } });
+    assert.match(html, /transfer.none/);
+    assert.equal(html.includes("<search>"), access === "open");
+  }
+});
+
+for (const vue of ["", "affiche"]) test(`playing time remains available without common stats on the ${vue || "map"}`, () => {
+  const response = {
+    stats: [], now: [], clubs: [{ ...club("t_bbbbbb", "Everton"), z: 0, to: [], league: "l_1" }],
+    dots: { 50: Array.from({ length: 100 }, (_, i) => i + 1) },
+  };
+  const html = tool("open", true, { response, state: { vue } });
+  assert.match(html, /Everton/);
+  assert.match(html, /tr-seasons/);
+  assert.match(html, /<output>50<small>%/);
+  assert.doesNotMatch(html, /transfer\.(does|per90)|90 min|NaN|undefined/);
+  assert.match(tool("open", true, { state: { vue } }), /transfer\.stat\.goals/);
+});
+
+test("the selected club stays on a fixed chance scale over both sides of the fee curve", () => {
+  const response = {
+    fee: [0, 0.24, -0.6],
+    clubs: [{ ...club("t_bbbbbb", "Everton"), z: -0.575, to: [[0.6, 0.4, 0.8]], league: "l_1" }],
+  };
+  let axis;
+  for (const [prix, chance] of [[15, 52], [0, 36], [80, 38]]) {
+    const html = tool("open", true, { state: { prix }, response });
+    const ticks = [...html.matchAll(/<text x="([\d.]+)"[^>]*>(\d+) %<\/text>/g)].map(([, x, v]) => [Number(v), Number(x)]);
+    const x = Number(html.match(/--x:([\d.]+)/)[1]) * 338 / 100;
+    const at = new Map(ticks);
+    assert.ok(Math.abs(x - (at.get(0) + (at.get(40) - at.get(0)) * chance / 40)) < 0.01, `${chance}% at ${x} on ${ticks}`);
+    axis ??= ticks;
+    assert.deepEqual(ticks, axis);
+  }
+});
+
+test("opening the poster before the slider settles preserves the map price for Back", (t) => {
+  let click;
+  tool("open", true, { state: { prix: 15 }, capture: (open) => { click = open; } });
+  const location = new URL("https://site.test/joueurs?playersView=transfer&prix=5#result");
+  const entries = [location];
+  globalThis.window = { location, history: {
+    replaceState: (_, __, url) => { entries[entries.length - 1] = new URL(url, location); },
+    pushState: (_, __, url) => entries.push(new URL(url, location)),
+  }, scrollTo() {} };
+  t.after(() => { delete globalThis.window; });
+  click();
+  assert.equal(entries.length, 2);
+  for (const url of entries) {
+    assert.equal(url.searchParams.get("prix"), "15");
+    assert.equal(url.searchParams.get("playersView"), "transfer");
+    assert.equal(url.hash, "#result");
+  }
+  assert.equal(entries[0].searchParams.has("vue"), false);
+  assert.equal(entries[1].searchParams.get("vue"), "affiche");
+  assert.equal(entries[1].searchParams.get("club"), "t_bbbbbb");
 });

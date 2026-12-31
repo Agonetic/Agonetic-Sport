@@ -892,7 +892,7 @@ export default {
   "report.outsideTop200": "Вне топ-200",
   "report.recordCol": "Баланс",
   "report.clubRecordLine":
-    "Матчей: {matches} · {wins} В, {draws} Н, {losses} П · {points} очк.",
+    "Матчей: {matches} · {wins} В, {draws} Н, {losses} П",
   "report.clubGoalsLine": "{forGoals} забито, {againstGoals} пропущено",
   "report.clubXgLine": "{xgFor} за, {xgAgainst} против",
   "report.resultCol": "Исход",

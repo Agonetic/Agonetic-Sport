@@ -86,6 +86,7 @@
 import { createHash } from "node:crypto";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
+import { KEPT_PLAN } from "../publication.mjs";
 import { flags } from "../match-actions.mjs";
 import { ROLE_LABEL } from "./rankings.mjs";
 
@@ -137,13 +138,8 @@ const RETURN = /^\/api\/players\/(p_(?:[A-Za-z0-9]{6}|v\d{7}))\/return$/;
 const HALVES = /^\/api\/players\/(p_(?:[A-Za-z0-9]{6}|v\d{7}))\/halves$/;
 const ACTIONS = /^\/api\/players\/(p_(?:[A-Za-z0-9]{6}|v\d{7}))\/actions$/;
 const FACED = /^\/api\/players\/(p_(?:[A-Za-z0-9]{6}|v\d{7}))\/faced$/;
-// GET /api/players/{id}/injuries: a player's injuries and suspensions, most recent first (api.player_injuries, 116;
-// api.player_suspensions, 174).
 const INJURIES = /^\/api\/players\/(p_(?:[A-Za-z0-9]{6}|v\d{7}))\/injuries$/;
-// GET /api/teams/{id}/absences: a club's current injured and suspended players (api.team_absences, 174).
-// GET /api/matches/{id}/absences: a match's absent players on its day (api.match_absences, 181).
 const MATCH_ABSENCES = /^\/api\/matches\/(m_(?:[A-Za-z0-9]{6}|v\d{7}))\/absences$/;
-// GET /api/players/{id}/transfers: a player's transfers, oldest first (api.player_transfers, 135).
 const TRANSFERS = /^\/api\/players\/(p_(?:[A-Za-z0-9]{6}|v\d{7}))\/transfers$/;
 // Share of a league's clubs with a squad value before a club's rank among them is given.
 export const SQUAD_RANKED = 0.75;
@@ -218,6 +214,16 @@ export function passingTriangle(pairs) {
   return { triangle, pair };
 }
 
+const CLUB_SEASON = `WITH club AS MATERIALIZED (
+  SELECT api.internal_id('team',$1) AS team_key FROM api.season_keys
+  WHERE season=$2 AND season_id=$3::smallint
+)`;
+const PASS_PAIRS = `SELECT least(e.from_player_id, e.to_player_id) AS a, greatest(e.from_player_id, e.to_player_id) AS b, sum(e.passes)::int AS passes
+FROM api.team_pass_edges e
+WHERE e.season_id=$3::smallint AND e.team_key=(SELECT team_key FROM club)
+  AND e.from_player_id <> e.to_player_id
+GROUP BY 1, 2 HAVING sum(e.passes)>0`;
+
 const SUBSTITUTES_SHOWN = 3;
 const pointsOf = (scored, conceded) => (scored > conceded ? 3 : scored === conceded ? 1 : 0);
 
@@ -290,8 +296,9 @@ const keyed = (view, alias) => `SELECT * FROM ${view} v WHERE v.season_id=${alia
 const PERSON_JOINS = (alias) => `CROSS JOIN LATERAL (${keyed("api.player_embedding_people", alias)}) p
   CROSS JOIN LATERAL (${keyed("api.player_replacement_facts", alias)}) x
   LEFT JOIN LATERAL (${keyed("api.player_profile_axes", alias)}) a ON true`;
-function person(r) {
-  const row = { id: r.player_id, name: r.name, minutes: r.minutes };
+function person(r, similarityValue) {
+  const row = put({ id: r.player_id, name: r.name }, "similarity", similarityValue);
+  row.minutes = r.minutes;
   put(row, "image_url", r.image_url);
   put(row, "role", r.role);
   put(row, "position", r.role ? (ROLE_LABEL[r.role] ?? r.role) : null);
@@ -305,10 +312,8 @@ function person(r) {
     row.axes = Object.fromEntries(AXES.map((a) => [a, r[a] === null || r[a] === undefined ? null : Math.round(r[a])]));
   return row;
 }
-// Compatibility with the replaced player's team (VI-40, docs/calculs/05-joueurs/
-// 13-remplacant-compatibilite-equipe.md): the FIT_GATE closest in profile, less his team-mates,
-// ranked by Σ weight × component ÷ Σ weights of the known components, less LEAGUE_GAP_COST per
-// point of a weaker league beyond LEAGUE_GAP_FREE (agg.player_team_fit, team_fit.py, 162).
+// Rank the nearest profiles after excluding team-mates. Missing role and style
+// redistribute their weights. Only a measured deficit can incur a penalty.
 export const FIT_WEIGHTS = { profile: 40, role: 20, style: 15, defense: 10, effort: 10, discipline: 5 };
 export const FIT_GATE = 300, FIT_MIN_SHARES = 4, FIT_MIN_STYLE = 5;
 const SHARE_KEYS = [["touches", "touches"], ["passes", "passes"], ["final_third", "finalThird"], ["chances", "chances"], ["shots", "shots"], ["defensive", "defensive"]];
@@ -318,18 +323,31 @@ const gapOf = (a, b, min) => {
   return pairs.length >= min ? 100 - pairs.reduce((sum, [x, y]) => sum + Math.abs(x - y), 0) / pairs.length : null;
 };
 const notBelow = (ref, cand) => (known(ref) && known(cand) ? 100 - Math.max(0, ref - cand) : null);
+// A club can play in several editions. Season totals cover every game. When
+// missing, the widest-covered metric is a lower bound since metrics overlap.
+const STYLE_EDITIONS = `SELECT s.*, coalesce(t.matches, s.covered_matches, 0) AS played
+  FROM api.team_style_centiles s
+  LEFT JOIN api.team_season t ON t.team_id=s.team_key AND t.season_id=s.season_id
+                             AND t.competition_season_id=s.competition_season_id`;
+
 /** Each club's style in the league edition where it has the most matches, and that league's level. */
 function clubStyles(rows) {
   const editions = new Map();
   for (const r of rows) {
     const key = `${r.team_key}:${r.competition_season_id}`;
-    if (!editions.has(key)) editions.set(key, { team: r.team_key, covered: 0, level: r.league_level, centiles: {} });
+    if (!editions.has(key)) editions.set(key, {
+      team: r.team_key, edition: r.competition_season_id, matches: 0, level: r.league_level, centiles: {},
+    });
     const e = editions.get(key);
-    e.covered += Number(r.covered_matches) || 0;
+    e.matches = Math.max(e.matches, r.played);
     e.centiles[r.metric_key] = r.percentile;
   }
   const best = new Map();
-  for (const e of editions.values()) if (!best.has(e.team) || e.covered > best.get(e.team).covered) best.set(e.team, e);
+  for (const e of editions.values()) {
+    const current = best.get(e.team);
+    if (!current || e.matches > current.matches || (e.matches === current.matches && e.edition < current.edition))
+      best.set(e.team, e);
+  }
   return best;
 }
 const styleVector = (style) => Object.keys(STYLE_AXES).map((k) => style?.centiles[k]);
@@ -384,9 +402,7 @@ function teamContext(row, style, teamName) {
 }
 
 async function replacements(read, id, params) {
-  validateParams(params, ["season", ...REPLACEMENT_PARAMS]);
-  const season = params.get("season");
-  if (!/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+  const season = seasonParam(params, REPLACEMENT_PARAMS);
   const limit = boundedInt(params.get("limit"), 1, REPLACEMENT_LIMIT) ?? REPLACEMENT_DEFAULT;
   const maxAge = boundedInt(params.get("maxAge"), 15, 45);
   const maxValue = boundedInt(params.get("maxValue"), 1, 1e12);
@@ -420,15 +436,17 @@ async function replacements(read, id, params) {
      c AS MATERIALIZED (
        SELECT d.season_id, d.player_key, d.distance FROM d CROSS JOIN m
        WHERE d.distance < m.median
-         AND ((SELECT fit_team FROM ref_fit) IS NULL OR NOT EXISTS (
-           SELECT 1 FROM api.player_team_fit t
-           WHERE t.season_id=d.season_id AND t.player_key=d.player_key AND t.team_key=(SELECT fit_team FROM ref_fit)))
      ),
      f AS MATERIALIZED (
-       SELECT c.season_id, c.player_key, c.distance FROM c
+       SELECT c.*, ((SELECT fit_team FROM ref_fit) IS NULL OR NOT EXISTS (
+         SELECT 1 FROM api.player_team_fit t
+         WHERE t.season_id=c.season_id AND t.player_key=c.player_key AND t.team_key=(SELECT fit_team FROM ref_fit)
+       )) AS eligible FROM c
        ${factJoins.join("\n       ")}
      ),
-     n AS MATERIALIZED (SELECT * FROM f ORDER BY distance, player_key LIMIT ${FIT_GATE}),
+     n AS MATERIALIZED (
+       SELECT * FROM (SELECT * FROM f ORDER BY distance, player_key LIMIT ${FIT_GATE}) nearest WHERE eligible
+     ),
      keys AS (SELECT player_key FROM me UNION ALL SELECT player_key FROM n),
      fits_raw AS MATERIALIZED (
        SELECT ft.*, ti.team_id, ti.name AS team_name
@@ -438,18 +456,17 @@ async function replacements(read, id, params) {
          AND ft.player_key=ANY(ARRAY(SELECT player_key FROM keys))
      ),
      styles_raw AS (
-       SELECT team_key, competition_season_id, metric_key, percentile, covered_matches, league_level
-       FROM api.team_style_centiles
-       WHERE season_id=(SELECT season_id FROM me)
-         AND team_key=ANY(ARRAY(SELECT DISTINCT team_key FROM fits_raw WHERE team_key IS NOT NULL))
-         AND NOT women
+       SELECT team_key, competition_season_id, metric_key, percentile, league_level, played
+       FROM (${STYLE_EDITIONS}) s
+       WHERE s.season_id=(SELECT season_id FROM me) AND s.women=(SELECT women FROM me)
+         AND s.team_key=ANY(ARRAY(SELECT DISTINCT team_key FROM fits_raw WHERE team_key IS NOT NULL))
      )
      SELECT
        (SELECT season_key FROM ref_fit) AS season_key,
        (SELECT player_key FROM ref_fit) AS player_key,
        (SELECT median FROM m) AS median,
        (SELECT players FROM m) AS compared,
-       (SELECT count(*)::int FROM f) AS matched,
+       (SELECT count(*)::int FROM f WHERE eligible) AS matched,
        coalesce((SELECT jsonb_agg(jsonb_build_object('player_key', n.player_key, 'distance', n.distance) ORDER BY n.distance, n.player_key) FROM n), '[]'::jsonb) AS candidates,
        coalesce((SELECT jsonb_agg(to_jsonb(fr)) FROM fits_raw fr), '[]'::jsonb) AS fits,
        coalesce((SELECT jsonb_agg(to_jsonb(sr)) FROM styles_raw sr), '[]'::jsonb) AS styles`,
@@ -458,15 +475,14 @@ async function replacements(read, id, params) {
   if (snap?.player_key == null) reject(404, "Donnée indisponible.");
   const seasonKey = snap.season_key;
   const refKey = snap.player_key;
-  const median = snap.median;
-  const candidates = (snap.candidates || []).map((r) => ({ ...r, median }));
+  const candidates = snap.candidates || [];
   const fits = new Map((snap.fits || []).map((r) => [r.player_key, r]));
   const styles = (snap.styles || []).length ? clubStyles(snap.styles) : new Map();
   const refFit = fits.get(refKey);
   const refStyle = refFit ? styles.get(refFit.team_key) : undefined;
   const ranked = candidates
     .map((r) => {
-      const row = fits.get(r.player_key), value = similarity(r.distance, r.median);
+      const row = fits.get(r.player_key), value = similarity(r.distance, snap.median);
       return { r, row, similarity: value, ...compatibility(value, refFit, row, refStyle, row && styles.get(row.team_key)) };
     })
     .sort((a, b) => b.exact - a.exact || a.r.distance - b.r.distance || a.r.player_key - b.r.player_key)
@@ -516,7 +532,7 @@ export function profileSpec(path, params) {
   if (CLUB_SIMILAR.test(path)) return profile(["api.team_style_centiles", "api.team_profiles", "api.team_season", PUBLIC, SEASON, ID]);
   if (SIMILAR.test(path) && REPLACEMENT_PARAMS.some((key) => params.has(key)))
     return profile([...PEOPLE, "api.player_replacement_facts", "api.player_replacement_ages", "api.player_replacement_values",
-      "api.player_profile_axes", "api.player_team_fit", "api.team_style_centiles", "api.team_identities"]);
+      "api.player_profile_axes", "api.player_team_fit", "api.team_style_centiles", "api.team_season", "api.team_identities"]);
   if (SIMILAR.test(path)) return profile(PEOPLE);
   if (path === "/api/player-market-values") return profile(["api.player_market_values", ID]);
   if (PLAYER.test(path)) return profile(["api.player_profiles", ID]);
@@ -528,9 +544,13 @@ export function profileSpec(path, params) {
 // A role's players, and its line where the role has too few to place anyone (fewer than
 // ROLE_PEERS); goalkeepers are only ever compared with goalkeepers.
 export const ROLE_PEERS = 30;
-const LINE = { goalkeeper: "G", centre_back: "D", full_back: "D", defensive_midfielder: "M", central_midfielder: "M", winger: "A", centre_forward: "A" };
+const LINE = {
+  goalkeeper: "G", centre_back: "D", full_back: "D", defensive_midfielder: "M", central_midfielder: "M",
+  attacking_midfielder: "M", wide_midfielder: "M", winger: "A", centre_forward: "A",
+};
 const PEERS_LABEL = {
-  centre_forward: "avant-centres", winger: "ailiers et milieux offensifs", central_midfielder: "milieux centraux",
+  centre_forward: "avant-centres", winger: "ailiers", central_midfielder: "milieux centraux",
+  attacking_midfielder: "milieux offensifs", wide_midfielder: "milieux excentrés",
   defensive_midfielder: "milieux défensifs", full_back: "latéraux", centre_back: "défenseurs centraux", goalkeeper: "gardiens",
   G: "gardiens", D: "défenseurs", M: "milieux", A: "attaquants",
 };
@@ -620,8 +640,8 @@ export function passShare(rows, playerKey, min = 5) {
   };
 }
 
-const seasonParam = (params) => {
-  validateParams(params, ["season"]);
+const seasonParam = (params, extras = []) => {
+  validateParams(params, ["season", ...extras]);
   const season = params.get("season");
   if (!/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
   return season;
@@ -635,6 +655,18 @@ function respond(req, data) {
   const etag = `W/"profile-v1-${createHash("sha256").update(JSON.stringify(data)).digest("hex")}"`;
   if (req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag)) return send(req, null, 200, { etag, ttl: 300 });
   return send(req, { data }, 200, { etag, ttl: 300, maxBytes: 2 * 1024 * 1024 });
+}
+
+function absence(r) {
+  return {
+    player: { id: r.player_id, name: r.name ?? null, imageUrl: r.image_url ?? null, role: r.role ?? null },
+    kind: r.kind ?? null, label: r.label ?? null, start: r.start_date, expectedReturn: r.end_date ?? null,
+    // Historical reads omit the current suspension balance.
+    matchesMissed: r.matches_missed ?? null, matchesRemaining: r.kind === "suspension" ? r.matches_remaining ?? null : null,
+    competition: r.kind === "suspension" && r.competition_code
+      ? { code: r.competition_code, id: r.competition_id ?? null, name: r.competition_name ?? null } : null,
+    readAt: r.read_on,
+  };
 }
 
 export function createProfileRoute(read, { versioned = createDataVersions(read), now = Date.now } = {}) {
@@ -817,14 +849,7 @@ async function profileAnswer(read, path, params, now = Date.now) {
         // The oldest injuries read of the squad's read players; a member never read (or read too long ago) is unknown, not available.
         asOf: squad.as_of ?? null,
         squad: { players: squad.players, read: squad.read },
-        absences: rows.map((r) => ({
-          player: { id: r.player_id, name: r.name ?? null, imageUrl: r.image_url ?? null, role: r.role ?? null },
-          kind: r.kind ?? null, label: r.label ?? null, start: r.start_date, expectedReturn: r.end_date ?? null,
-          matchesMissed: r.matches_missed ?? null, matchesRemaining: r.kind === "suspension" ? r.matches_remaining ?? null : null,
-          competition: r.kind === "suspension" && r.competition_code
-            ? { code: r.competition_code, id: r.competition_id ?? null, name: r.competition_name ?? null } : null,
-          readAt: r.read_on,
-        })),
+        absences: rows.map(absence),
       });
     }
     const matchAbsences = path.match(MATCH_ABSENCES);
@@ -837,16 +862,13 @@ async function profileAnswer(read, path, params, now = Date.now) {
         // Evaluated against JS wall clock $2 rather than SQL now() so api.data_version validates 304s in one query (GH137A-ma):
         // before kick-off the route answers 404 (no ETag); once started it stays started unless core.matches changes.
         `SELECT f.match_id, f.home_team_id, f.away_team_id, coalesce(f.day, (f.kickoff_at AT TIME ZONE 'UTC')::date)::text AS day,
-           f.status, (extract(epoch FROM f.kickoff_at) * 1000)::double precision AS kickoff_ms,
            coalesce((SELECT json_agg(json_build_object(
              'side', s.side, 'players', s.players, 'read', s.read, 'as_of', s.as_of
            )) FROM (
              SELECT side, count(*)::int AS players, count(*) FILTER (WHERE is_read)::int AS read,
                min(injuries_read_at::date) FILTER (WHERE is_read)::text AS as_of
              FROM api.match_absence_players
-             WHERE ((f.status IS NOT NULL AND f.status <> 'not_started')
-                    OR (f.kickoff_at IS NOT NULL AND (extract(epoch FROM f.kickoff_at) * 1000)::double precision <= $2::double precision))
-               AND match_key=f.match_id
+             WHERE match_key=f.match_id
              GROUP BY side
            ) s), '[]'::json) AS squads,
            coalesce((SELECT json_agg(json_build_object(
@@ -856,15 +878,14 @@ async function profileAnswer(read, path, params, now = Date.now) {
              'competition_id', a.competition_id, 'competition_name', a.competition_name, 'read_on', a.read_on::text
            ) ORDER BY a.side, a.start_date DESC, a.name, a.label)
            FROM api.match_absences a
-           WHERE ((f.status IS NOT NULL AND f.status <> 'not_started')
-                  OR (f.kickoff_at IS NOT NULL AND (extract(epoch FROM f.kickoff_at) * 1000)::double precision <= $2::double precision))
-             AND a.match_key=f.match_id), '[]'::json) AS rows
-         FROM api.match_detail_fixtures f WHERE f.match_id=api.internal_id('match',$1)`,
+           WHERE a.match_key=f.match_id), '[]'::json) AS rows
+         FROM api.match_detail_fixtures f
+         WHERE f.match_id=api.internal_id('match',$1)
+           AND (f.status <> 'not_started' OR (extract(epoch FROM f.kickoff_at) * 1000)::double precision <= $2::double precision)`,
         [matchAbsences[1], at],
+        KEPT_PLAN,
       );
-      const started = Boolean(f && ((f.status != null && f.status !== "not_started") || (f.kickoff_ms != null && f.kickoff_ms <= at)));
-      // Before the kick-off the card reads each team's absences of today (§ 59); an unknown match is 404 too.
-      if (!started) reject(404, "Donnée indisponible.");
+      if (!f) reject(404, "Donnée indisponible.");
       const { squads, rows } = f;
       const side = (key, team) => {
         const squad = squads.find((r) => r.side === key);
@@ -872,24 +893,14 @@ async function profileAnswer(read, path, params, now = Date.now) {
           team,
           asOf: squad?.as_of ?? null,
           squad: { players: squad?.players ?? 0, read: squad?.read ?? 0 },
-          absences: rows.filter((r) => r.side === key).map((r) => ({
-            player: { id: r.player_id, name: r.name ?? null, imageUrl: r.image_url ?? null, role: r.role ?? null },
-            kind: r.kind ?? null, label: r.label ?? null, start: r.start_date, expectedReturn: r.end_date ?? null,
-            // The count to serve read today says nothing of the match day (79.4).
-            matchesMissed: r.matches_missed ?? null, matchesRemaining: null,
-            competition: r.kind === "suspension" && r.competition_code
-              ? { code: r.competition_code, id: r.competition_id ?? null, name: r.competition_name ?? null } : null,
-            readAt: r.read_on,
-          })),
+          absences: rows.filter((r) => r.side === key).map(absence),
         };
       };
       return { id: matchAbsences[1], on: f.day, home: side("home", f.home_team_id), away: side("away", f.away_team_id) };
     }
     const partners = path.match(PARTNERS);
     if (partners) {
-      validateParams(params, ["season"]);
-      const season = params.get("season");
-      if (!/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+      const season = seasonParam(params);
       const rows = await read(
         `SELECT partner_id, partner_name, partner_image_url, given, received, matches FROM api.player_pass_partners
          WHERE season_id=(SELECT k.season_id FROM api.season_keys k WHERE k.season=$2) AND player_key=api.internal_id('player',$1)
@@ -904,9 +915,7 @@ async function profileAnswer(read, path, params, now = Date.now) {
     }
     const passes = path.match(PASSES);
     if (passes) {
-      validateParams(params, ["season"]);
-      const season = params.get("season");
-      if (!/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+      const season = seasonParam(params);
       const rows = await read(
         `SELECT match_key, period_code, minute, x, y, end_x, end_y, outcome_code, flags FROM api.player_passes
          WHERE season_id=(SELECT k.season_id FROM api.season_keys k WHERE k.season=$2) AND player_key=(SELECT api.internal_id('player',$1))
@@ -944,9 +953,7 @@ async function profileAnswer(read, path, params, now = Date.now) {
     }
     const halves = path.match(HALVES);
     if (halves) {
-      validateParams(params, ["season"]);
-      const season = params.get("season");
-      if (!/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+      const season = seasonParam(params);
       // One statement (one snapshot): each period's coverage (137) and its complete halves (129),
       // each view filtered by the season and the player, so that each reads his rows alone.
       const scope = "season_id=(SELECT k.season_id FROM api.season_keys k WHERE k.season=$2) AND player_key=api.internal_id('player',$1)";
@@ -975,9 +982,7 @@ async function profileAnswer(read, path, params, now = Date.now) {
     }
     const faced = path.match(FACED);
     if (faced) {
-      validateParams(params, ["season"]);
-      const season = params.get("season");
-      if (!/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+      const season = seasonParam(params);
       // The id in a sub-select: looked up once, where the bare call ran for every keeper of the season.
       const rows = await read(
         `SELECT k.shots, k.goals, k.xgot, k.keeper_key=(SELECT api.internal_id('player',$1)) AS own FROM api.keeper_shot_totals k
@@ -990,9 +995,7 @@ async function profileAnswer(read, path, params, now = Date.now) {
     }
     const actions = path.match(ACTIONS);
     if (actions) {
-      validateParams(params, ["season"]);
-      const season = params.get("season");
-      if (!/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+      const season = seasonParam(params);
       const [r] = await read(
         `SELECT * FROM api.player_action_values
          WHERE season_id=(SELECT k.season_id FROM api.season_keys k WHERE k.season=$2) AND player_key=api.internal_id('player',$1)`,
@@ -1020,9 +1023,7 @@ async function profileAnswer(read, path, params, now = Date.now) {
     }
     const ageProfile = path.match(AGE_PROFILE);
     if (ageProfile) {
-      validateParams(params, ["season"]);
-      const season = params.get("season");
-      if (!/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+      const season = seasonParam(params);
       const minutesByAge = await read(
         `SELECT age, minutes FROM api.club_age_minutes(
            (SELECT season_id FROM api.season_keys WHERE season=$2),
@@ -1035,17 +1036,11 @@ async function profileAnswer(read, path, params, now = Date.now) {
     }
     const depth = path.match(DEPTH);
     if (depth) {
-      validateParams(params, ["season"]);
-      const season = params.get("season");
-      if (!/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
-      // What makes each of the three reads below answer something, and the first row found is enough.
+      const season = seasonParam(params);
       const [has] = await read(
-        `WITH club AS MATERIALIZED (
-           SELECT api.internal_id('team',$1) AS team_key FROM api.season_keys
-           WHERE season=$2 AND season_id=$3::smallint
-         )
+        `${CLUB_SEASON}
          SELECT
-           EXISTS (SELECT 1 FROM api.team_pass_edges e WHERE e.season_id=$3::smallint AND e.team_key=(SELECT team_key FROM club)) AS passing,
+           EXISTS (${PASS_PAIRS}) AS passing,
            EXISTS (SELECT 1 FROM api.team_change_matches m WHERE m.season_id=$3::smallint AND m.team_key=(SELECT team_key FROM club) AND m.complete) AS changes,
            EXISTS (SELECT 1 FROM api.club_age_minutes($3::smallint, (SELECT team_key FROM club)) a WHERE a.age IS NOT NULL) AS ages`,
         [depth[1], season, Number(season.slice(0, 4))],
@@ -1054,21 +1049,12 @@ async function profileAnswer(read, path, params, now = Date.now) {
     }
     const passing = path.match(PASSING);
     if (passing) {
-      validateParams(params, ["season"]);
-      const season = params.get("season");
-      if (!/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+      const season = seasonParam(params);
       // The year prunes partitions at plan time. Check the full label and resolve
       // the team once, outside the four edge / action branches of the view.
       const pairs = await read(
-        `WITH club AS MATERIALIZED (
-           SELECT api.internal_id('team',$1) AS team_key FROM api.season_keys
-           WHERE season=$2 AND season_id=$3::smallint
-         )
-         SELECT least(e.from_player_id, e.to_player_id) AS a, greatest(e.from_player_id, e.to_player_id) AS b, sum(e.passes)::int AS passes
-         FROM api.team_pass_edges e
-         WHERE e.season_id=$3::smallint AND e.team_key=(SELECT team_key FROM club)
-           AND e.from_player_id <> e.to_player_id
-         GROUP BY 1, 2`,
+        `${CLUB_SEASON}
+         ${PASS_PAIRS}`,
         [passing[1], season, Number(season.slice(0, 4))],
       );
       const { triangle, pair } = passingTriangle(pairs);
@@ -1081,9 +1067,7 @@ async function profileAnswer(read, path, params, now = Date.now) {
     }
     const changes = path.match(CHANGES);
     if (changes) {
-      validateParams(params, ["season"]);
-      const season = params.get("season");
-      if (!/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+      const season = seasonParam(params);
       // core.seasons enforces id = start year (YYYY/YYYY+1), so binding $3 enables plan-time partition pruning
       // across core.match_events, core.lineup_players, and core.player_match_stats while still verifying
       // existence via api.season_keys in the same single data query (preserving strict 2-statement budget).
@@ -1128,17 +1112,16 @@ async function profileAnswer(read, path, params, now = Date.now) {
     }
     const club = path.match(CLUB_SIMILAR);
     if (club) {
-      validateParams(params, ["season", "league"]);
-      const season = params.get("season"), league = params.get("league");
-      if (!/^\d{4}\/\d{4}$/.test(season || "") || (params.has("league") && !LEAGUE.test(league))) reject(400, "Paramètre invalide.");
+      const season = seasonParam(params, ["league"]), league = params.get("league");
+      if (params.has("league") && !LEAGUE.test(league)) reject(400, "Paramètre invalide.");
       // One league cohort per club (the one with the most matches); a pair needs
       // max(5, ⌈0.75 × the club's axes⌉) axes in common.
       const rows = await read(
         // The ids are resolved once (k), not for each of the season's rows.
         `WITH k AS MATERIALIZED (SELECT api.internal_id('team',$1) AS team, api.internal_id('competition',$3) AS league),
-              s AS (SELECT * FROM api.team_style_centiles WHERE season_id=${SEASON_KEY} AND league_clubs >= ${LEAGUE_CLUBS}),
+              s AS (${STYLE_EDITIONS} WHERE s.season_id=${SEASON_KEY} AND s.league_clubs >= ${LEAGUE_CLUBS}),
               pick AS (SELECT DISTINCT ON (team_key) team_key, competition_season_id FROM s
-                       GROUP BY 1, 2 ORDER BY team_key, max(covered_matches) DESC, competition_season_id),
+                       GROUP BY 1, 2 ORDER BY team_key, max(played) DESC, competition_season_id),
               p AS (SELECT s.* FROM s JOIN pick USING (team_key, competition_season_id)
                     WHERE s.percentile IS NOT NULL AND s.covered_matches >= ${AXIS_MATCHES}),
               me AS (SELECT * FROM p WHERE team_key=(SELECT team FROM k)),
@@ -1191,9 +1174,7 @@ async function profileAnswer(read, path, params, now = Date.now) {
     const similar = path.match(SIMILAR);
     if (similar && REPLACEMENT_PARAMS.some((key) => params.has(key))) return (await replacements(read, similar[1], params));
     if (similar) {
-      validateParams(params, ["season"]);
-      const season = params.get("season");
-      if (!/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+      const season = seasonParam(params);
       // The distances are computed on the vectors alone; only the nearest are then named, one by one behind OFFSET 0: joined
       // to them, the view passes join_collapse_limit (8) and every player of every season was named first.
       const rows = await read(
@@ -1211,15 +1192,7 @@ async function profileAnswer(read, path, params, now = Date.now) {
       if (!rows.length) reject(404, "Donnée indisponible.");
       return ({
         id: similar[1], season, compared: rows[0].players,
-        similar: rows.map((r) => {
-          const row = { id: r.player_id, name: r.name, similarity: similarity(r.distance, r.median), minutes: r.minutes };
-          put(row, "image_url", r.image_url);
-          put(row, "role", r.role);
-          put(row, "position", r.role ? (ROLE_LABEL[r.role] ?? r.role) : null);
-          if (r.team_id) row.team = { id: r.team_id, name: r.team };
-          put(row, "score", r.score === null || r.score === undefined ? null : Math.round(r.score * 10) / 10);
-          return row;
-        }),
+        similar: rows.map((r) => person(r, similarity(r.distance, r.median))),
       });
     }
     if (path === "/api/player-market-values") {
@@ -1252,18 +1225,9 @@ async function profileAnswer(read, path, params, now = Date.now) {
       for (const k of ["short_name", "country_code", "image_url", "position_id"]) put(data, k, r[k]);
       if (player) {
         put(data, "shirt_number", r.shirt_number === null ? null : String(r.shirt_number));
-        put(data, "birth_date", r.birth_date);
-        put(data, "height_cm", r.height_cm);
-        put(data, "preferred_foot", r.preferred_foot);
-        put(data, "contract_until", r.contract_until);
-        put(data, "contract_team", r.contract_team);
-        put(data, "contract_until_season", r.contract_until_season);
-        put(data, "contract_season_competition", r.contract_season_competition);
-        put(data, "observed_contract_until", r.observed_contract_until);
-        put(data, "observed_contract_team", r.observed_contract_team);
-        put(data, "observed_contract_on", r.observed_contract_on);
-        put(data, "market_value_eur", r.market_value_eur);
-        put(data, "market_value_updated_at", r.market_value_updated_at);
+        for (const k of ["birth_date", "height_cm", "preferred_foot", "contract_until", "contract_team",
+          "contract_until_season", "contract_season_competition", "observed_contract_until",
+          "observed_contract_team", "observed_contract_on", "market_value_eur", "market_value_updated_at"]) put(data, k, r[k]);
       }
       return (data);
     }

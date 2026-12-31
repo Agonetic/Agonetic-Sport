@@ -174,6 +174,80 @@ class NamesakeBirthDatesTest(unittest.TestCase):
         self.assertEqual(self.reader.settle_namesakes(), {"settled": [], "left": []})
         self.assertEqual(self.birth(), FORMER)
 
+    def test_full_and_short_names_cannot_choose_between_two_people(self):
+        for birth in (FORMER, None):
+            with self.subTest(birth=birth), self.db.transaction(force_rollback=True):
+                self.player(10, birth, name="Lucas Paz", wikidata="Q259002")
+                self.db.execute("UPDATE core.players SET short_name='L. Paz' WHERE id=10")
+                self.member("935230", name="Lucas Paz")
+                self.member("777", date(2001, 1, 2), name="L. Paz")
+                self.reader.plan(link=True)
+                self.assertEqual((self.birth(), self.links(), self.links("wikidata")), (birth, [], [(10, "Q259002")]))
+
+    def test_another_clubs_short_name_disputes_the_correction_without_a_teammate(self):
+        self.player(10, matches=((230, 2023, 1), (240, 2024, 2)))
+        self.db.execute("UPDATE core.players SET short_name='G. García' WHERE id=10")
+        self.member("935230")
+        self.member("777", date(2001, 1, 2), "G. García", club="931", year=2024)
+        self.assertEqual(self.reader.settle_namesakes(dry_run=True)["settled"], [])
+        self.reader.plan(link=True)
+        self.assertEqual((self.birth(), self.links()), (FORMER, []))
+
+    def test_a_member_with_an_exact_claim_in_another_club_cannot_lend_his_birth_date(self):
+        self.player(10, wikidata="Q259002")
+        self.player(11, HIS, matches=((240, 2024, 2),))
+        self.member("935230")
+        self.member("935230", club="931", year=2024)
+        self.reader.plan(link=True)
+        self.assertEqual((self.birth(), self.links(), self.links("wikidata")),
+                         (FORMER, [(11, "935230")], [(10, "Q259002")]))
+
+    def test_disputed_profiles_cannot_supply_replacement_facts(self):
+        x = self.db.execute
+        for ledger in ("provider", "reep"):
+            for key, player in (("935230", 10), ("935230", 11), ("777", 10)):
+                with self.subTest(ledger=ledger, key=key, player=player), self.db.transaction(force_rollback=True):
+                    self.player(10, wikidata="Q259002")
+                    self.player(11, None, "Other", ())
+                    self.member("935230")
+                    if ledger == "provider":
+                        x("""INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule, quarantined_at, quarantine_reason)
+                             VALUES ('player', 'transfermarkt', %s, %s, 'snapshot', now(), 'manual')""", (key, player))
+                    else:
+                        x("""INSERT INTO ops.reep_links(entity_type, target_provider, target_key, entity_id, reep_id, release_stamp, release_sha256,
+                               direction, anchor_tier, anchor_provider, anchor_key, status, status_reason)
+                             VALUES ('player', 'transfermarkt', %s, %s, 'r1', 's', repeat('0',64), 'forward', 'tier0a', 'opta', 'k',
+                                     'quarantined', 'manual')""", (key, player))
+                    self.reader.plan(link=True)
+                    facts = x("SELECT birth_date, height_cm, preferred_foot FROM core.players WHERE id=10").fetchone()
+                    self.assertEqual((facts, self.links("wikidata")), ((FORMER, 185, None), [(10, "Q259002")]))
+
+    def test_a_previous_season_can_help_an_undated_link_but_cannot_replace_a_date(self):
+        self.player(10)
+        self.member("935230", year=2022)
+        self.assertEqual(self.reader.settle_namesakes()["settled"], [])
+        self.db.execute("UPDATE core.players SET birth_date=NULL WHERE id=10")
+        self.assertEqual(self.reader.link_players(), 1)
+
+    def test_an_undated_player_must_also_be_old_enough_at_an_unlinked_club(self):
+        self.player(10, None, matches=((230, 2023, 1), (240, 2024, 2)))
+        self.db.execute("DELETE FROM core.provider_ids WHERE provider_key='418'")
+        self.member("777", date(2009, 3, 24), club="931", year=2024)
+        self.assertEqual(self.reader.link_players(), 0)
+        self.assertEqual(self.links(), [])
+
+    def test_a_known_birth_conflict_cannot_vote_for_a_club_before_quarantine(self):
+        x = self.db.execute
+        x("INSERT INTO core.provider_clubs(provider, provider_key, name, read_on) VALUES ('transfermarkt','244','Celta',current_date)")
+        for player in (10, 11, 12):
+            key, name = str(player), f"Player {player}"
+            self.player(player, HIS, name, ((230, 2023, 3),), key=key)
+            self.member(key, FORMER if player == 12 else HIS, name, club=None)
+        x("UPDATE core.provider_players SET provider_club='244', read_on='2023-11-11'")
+        self.assertEqual(self.reader.link_clubs(), 0)
+        x("UPDATE core.provider_players SET birth_date=%s WHERE provider_key='12'", (HIS,))
+        self.assertEqual(self.reader.link_clubs(), 1)
+
     def test_a_link_to_somebody_else_is_left_for_a_person(self):  # NB-7
         for whose in ("his link", "the member's link"):
             with self.subTest(whose), self.db.transaction(force_rollback=True):

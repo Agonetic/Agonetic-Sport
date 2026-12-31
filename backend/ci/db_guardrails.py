@@ -1514,19 +1514,13 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
     "backend/vega/panna/identity_cli.py": {"W3": ("faee1561f25d671d",)},  # list_identity_reviews
     "backend/vega/panna/ingest.py": {
         "W3": (
-            "94881a97a7106fd5", "0eddafcdb259f1e7",  # repair_shot_coords
-            "04fb96e613cacc52",  # repair_shot_situations
             "0295f840098f85b8",  # load_player_stats
-            "aee258e551173b90",  # load_xmetrics
             "ca24fd3d93f2c545",  # _match_player_index
             "18a00aee52f431a7",  # load_fbref_asset
             "4a6580eec48d6a5d", "aa1ac39b1f4c8e56",  # load_understat_asset
         ),
         "W5": (
             "76997329d5aa6f4f",  # _reconcile_players_two_pass
-            "d8f131c37bd3f757", "f68f804baa340763",  # load_lineups._write_lineups_batch
-            "d4646fef208aa5c8",  # load_events
-            "aee258e551173b90",  # load_xmetrics
             "aa1ac39b1f4c8e56",  # load_understat_asset
         ),
     },
@@ -1549,12 +1543,11 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
             "3dcf773c87e26c5c",  # _classify_joint_match_separation
             # _repair_player_ownership_impl
             "ba5d280cbcdd4b7a", "7968b5933132e69f", "7d7b3a3629a196b5", "7968b5933132e69f",
-            "115824c8c002bc41", "688824a79a488970", "f64826289d9cbdb0", "ed0a81fe732f463f",
+            "115824c8c002bc41", "688824a79a488970", "ed0a81fe732f463f",
             "4c826674aa87249b", "b6ae4453d3cef537", "6220720f2cc5a25b", "9930d3491333cc8e",
             "df987487e61ef1a1",  # merge_reep_zero_fact_stubs._stub_has_zero_facts
             "56ecbdbed67ed944", "9768c72b443b25d3",  # purge_phantom_pms
             "e9b287370959d68a", "60c863b9c2621d7e",  # repair_false_dob_merges
-            "b4f851c8dbff702f",  # repair_pitchapi_lineup_duplicates
         ),
     },
     "backend/vega/panna/reconcile.py": {
@@ -1585,12 +1578,10 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
     "backend/vega/panna/reep.py": {
         "W3": (
             "ad25a90b61e2179d",  # load_unverified_reep_opta_players
-            "6424c0403f59be1c",  # _player_gender_signal_from_db
         ),
         "W5": ("ad25a90b61e2179d",),  # load_unverified_reep_opta_players
     },
     "backend/vega/panna/repair_outfield_and_uefa.py": {
-        "W3": ("45bfcdd7e976d4aa",),  # _OUTFIELD_POLLUTED_PREDICATE
         "W5": (
             "d9902c96727c5e25", "3ee7f9a855b34ea4",  # repair_outfield_keeper_pollution
             "4ab2c3a20dc2fa9a",  # repair_outfield_keeper_pollution._apply_chunk
@@ -1609,7 +1600,6 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
             "c912791840cdedf6", "efc99e67fd716ed3",  # Reader.enqueue
         ),
     },
-    "backend/vega/worker.py": {"W3": ("a78ce179d2b19f37",)},  # due_seasons
     "backend/vega/xg.py": {"W3": ("3fee6fd05b88398d",)},  # _SHOTS
 }
 

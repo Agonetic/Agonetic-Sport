@@ -1,0 +1,204 @@
+{
+  "reviewed_on": "2026-12-31",
+  "files": {
+    "aut-bundesliga.csv": {"url": "https://raw.githubusercontent.com/schochastics/football-data/6ba5e7e8f8657b6ccdeb0e89778765423f8d5aaf/data/goals_time/aut-bundesliga.csv", "sha256": "10168129f30b8bc954b323de5ac62a673244616d9ccbdfdbbd7dbfcd8721d808"},
+    "bel-pro-league.csv": {"url": "https://raw.githubusercontent.com/schochastics/football-data/6ba5e7e8f8657b6ccdeb0e89778765423f8d5aaf/data/goals_time/bel-pro-league.csv", "sha256": "810745a2946c59c95e86f69292b5041dae7506aa628a74d90c7ae137ea4620ac"},
+    "bundesliga.csv": {"url": "https://raw.githubusercontent.com/schochastics/football-data/6ba5e7e8f8657b6ccdeb0e89778765423f8d5aaf/data/goals_time/bundesliga.csv", "sha256": "579c9f0cd5938121bd16311d8d41643546f3894cbdc2b422434cadef3bc7833b"},
+    "eng-premier-league.csv": {"url": "https://raw.githubusercontent.com/schochastics/football-data/6ba5e7e8f8657b6ccdeb0e89778765423f8d5aaf/data/goals_time/eng-premier-league.csv", "sha256": "ee0c3b3f03b7b09396f48e0eaa60838931da66317bc486a021ecdc33d09d0da4"},
+    "fra-ligue-1.csv": {"url": "https://raw.githubusercontent.com/schochastics/football-data/6ba5e7e8f8657b6ccdeb0e89778765423f8d5aaf/data/goals_time/fra-ligue-1.csv", "sha256": "f988ab06ceb1ef52d71a2a88869dee2ffd10782929b7af78db79002526e4fe60"},
+    "sco-premiership.csv": {"url": "https://raw.githubusercontent.com/schochastics/football-data/6ba5e7e8f8657b6ccdeb0e89778765423f8d5aaf/data/goals_time/sco-premiership.csv", "sha256": "720c204b8cda3761cfee0fd7ae90bf560580d2e96331e8a601aca4f9658e88e2"}
+  },
+  "club_fields": ["name", "required_opta_key_for_inactive_alias"],
+  "clubs": {
+    "545": ["1. FC Köln", null],
+    "546": ["Olympique Lyonnais", null],
+    "562": ["FK Austria Wien", null],
+    "617": ["Club Brugge KV", "1oyb7oym5nwzny8vxf03szd2h"],
+    "727": ["Olympique de Marseille", null],
+    "761": ["KV Kortrijk", "1uk609mhtsfhokhaewjapb26"],
+    "775": ["Stade Rennais FC", "z1wbqtd0fz5t5eezjvrbld3h"],
+    "785": ["Brighton & Hove Albion FC", "e5p0ehyguld7egzhiedpdnc3w"],
+    "4117": ["FSV Zwickau", null],
+    "4193": ["FC Wacker Innsbruck", null],
+    "4351": ["Royal Excel Mouscron", null],
+    "4802": ["Eintracht Frankfurt", null],
+    "4807": ["FC Bayern München", null],
+    "4813": ["1. FSV Mainz 05", null],
+    "4816": ["Rangers FC", null],
+    "4893": ["Royal Antwerp FC", null],
+    "4990": ["Braunschweiger TSV Eintracht 1895", null],
+    "5052": ["SC Austria Lustenau", null],
+    "5058": ["Düsseldorfer TuS Fortuna 1895", null],
+    "5062": ["Fortuna Köln", null],
+    "5181": ["Derby County FC", "3ptd7zlc5isrongig0wij2id4"],
+    "5185": ["Wolverhampton Wanderers FC", "b9si1jn1lfxfund69e9ogcu2n"],
+    "5186": ["Queens Park Rangers FC", "72nmbktwvcj3wizfp37yjf0dp"],
+    "5192": ["West Bromwich Albion FC", "d1lhefp805y0rcbjqkpu4fq0n"],
+    "5199": ["Bolton Wanderers FC", "69t8imcdaqlgfbds2p58596my"],
+    "5203": ["West Ham United FC", "4txjdaqveermfryvbfrr4taf7"],
+    "5245": ["Stade de Reims", "3c3jcs7vc1t6vz5lev162jyv7"],
+    "5346": ["TSV 1860 München", "1e25o4gxxxnibjh9lgr9ykdfe"],
+    "5526": ["SK Austria Klagenfurt", null],
+    "5561": ["Ross County FC", null],
+    "6745": ["Eintracht Trier", null],
+    "6806": ["FC Admira Wacker Mödling", null],
+    "7019": ["FC Bayern Hof", null],
+    "7418": ["SC Viktoria 04 Köln", null],
+    "12421": ["FC Wacker Innsbruck II", null]
+  },
+  "goal_fields": ["csv_line", "identical_repeats", "clock", "player_sha256", "side", "home", "away", "original_team_id"],
+  "pairs": [
+    {
+      "season": 1976,
+      "origin": {"mid": 449760, "key": "r:engsoccerdata/germany2/2South/1976:39", "edition_id": 2604, "source": "engsoccerdata", "edition": "engsoccerdata/germany2/2South/1976", "date": "1976-08-28", "country": "Allemagne", "round": null, "home": "FC Bayern Hof", "away": "Eintracht Trier", "ids": [7019, 6745], "score": [2, 0]},
+      "target": {"mid": 449805, "key": "r:deutschland/1976-77/de.1:17", "edition_id": 2605, "source": "footballcsv", "edition": "deutschland/1976-77/de.1", "date": "1976-08-27", "country": "Allemagne", "round": "3", "home": "Bayern München", "away": "Eintracht Braunschweig", "ids": [4807, 4990], "score": [2, 2]},
+      "file": "bundesliga.csv",
+      "label": "Bayern München vs. Eintracht Braunschweig 2:2",
+      "goals": [
+        [12546, [], "52", "969293e0e2447549e083f003dee319974590af1f60927b2f277b1591c14d1103", "away", 0, 1, 6745],
+        [12547, [], "60", "cb2d4b77b298a9c7f711ca1b85a935095a7f6ffd1ccfeabdc2a5cc4bd8701948", "home", 1, 1, 7019],
+        [12548, [], "62", "fada53c9f91dc7b8ecc97fdeba3a55808bdfde75de0a6183280292271f58b73d", "home", 2, 1, 7019],
+        [12549, [], "77", "51a586ee6c57189613716f8c6a879baef94c05ddcb737a9da24b9e8d7c8877a1", "away", 2, 2, 6745]
+      ],
+      "origin_url": "https://datencenter.dfb.de/datencenter/2-bundesliga/1976-1977-sued/4-spieltag/spvgg-bayern-hof-eintracht-trier-208367",
+      "target_url": "https://datencenter.dfb.de/datencenter/bundesliga/1976-1977/3-spieltag/bayern-muenchen-eintracht-braunschweig-184079"
+    },
+    {
+      "season": 1977,
+      "origin": {"mid": 450560, "key": "r:engsoccerdata/germany2/2South/1977:327", "edition_id": 2622, "source": "engsoccerdata", "edition": "engsoccerdata/germany2/2South/1977", "date": "1978-04-21", "country": "Allemagne", "round": null, "home": "FC Bayern Hof", "away": "Eintracht Trier", "ids": [7019, 6745], "score": [1, 2]},
+      "target": {"mid": 450479, "key": "r:deutschland/1977-78/de.1:292", "edition_id": 2623, "source": "footballcsv", "edition": "deutschland/1977-78/de.1", "date": "1978-04-22", "country": "Allemagne", "round": "33", "home": "Bayern München", "away": "Eintracht Frankfurt", "ids": [4807, 4802], "score": [2, 1]},
+      "file": "bundesliga.csv",
+      "label": "Bayern München vs. Eintracht Frankfurt 2:1",
+      "goals": [
+        [14521, [], "11", "cb2d4b77b298a9c7f711ca1b85a935095a7f6ffd1ccfeabdc2a5cc4bd8701948", "home", 1, 0, 7019],
+        [14522, [], "18", "5caa7f56ce1a0d857265a39e27562dbd258e447c1b1dfdedacc93bb0aaef195e", "away", 1, 1, 6745],
+        [14523, [], "80", "9e06b9b1cc815b956f232f16099bb83715e385c81717d3c1408dd6ee4ca9315f", "home", 2, 1, 7019]
+      ],
+      "origin_url": "https://datencenter.dfb.de/datencenter/2-bundesliga/1977-1978-sued/33-spieltag/spvgg-bayern-hof-eintracht-trier-207315",
+      "target_url": "https://datencenter.intg-dfb.de/datencenter/bundesliga/1977-1978/33-spieltag/bayern-muenchen-eintracht-frankfurt-184047"
+    },
+    {
+      "season": 1978,
+      "origin": {"mid": 459404, "key": "r:engsoccerdata/germany2/2North/1978:68", "edition_id": 2639, "source": "engsoccerdata", "edition": "engsoccerdata/germany2/2North/1978", "date": "1978-09-10", "country": "Allemagne", "round": null, "home": "Fortuna Koln", "away": "SC Viktoria 04 Koln", "ids": [5062, 7418], "score": [2, 1]},
+      "target": {"mid": 459428, "key": "r:deutschland/1978-79/de.1:38", "edition_id": 2641, "source": "footballcsv", "edition": "deutschland/1978-79/de.1", "date": "1978-09-09", "country": "Allemagne", "round": "5", "home": "Fortuna Düsseldorf", "away": "1. FC Köln", "ids": [5058, 545], "score": [1, 1]},
+      "file": "bundesliga.csv",
+      "label": "Fortuna Düsseldorf vs. 1. FC Köln 1:1",
+      "goals": [
+        [14706, [], "62", "eefdb653374b28a69877a5f45b70bd39352d6b27300fe19b8a7da99dd0586d82", "away", 0, 1, null],
+        [14707, [], "66", "9daa46d8f88a4318fbe4612774aac003247868d0d884d210717c8f9889741c48", "home", 1, 1, 5062]
+      ],
+      "origin_url": "https://datencenter.dfb.de/datencenter/2-bundesliga/1978-1979-nord/7-spieltag/fortuna-koeln-fc-viktoria-koeln-206947",
+      "target_url": "https://datencenter.dfb.de/datencenter/bundesliga/1978-1979/5-spieltag/fortuna-duesseldorf-1-fc-koeln-183489"
+    },
+    {
+      "season": 2002,
+      "origin": {"mid": 583092, "key": "r:england/2002-03/eng.2:363", "edition_id": 3120, "source": "footballcsv", "edition": "england/2002-03/eng.2", "date": "2003-02-08", "country": "Angleterre", "round": "31", "home": "Brighton & Hove Albion FC", "away": "Wolverhampton Wanderers FC", "ids": [785, 5185], "score": [4, 1]},
+      "target": {"mid": 583076, "key": "r:england/2002-03/eng.1:259", "edition_id": 3125, "source": "footballcsv", "edition": "england/2002-03/eng.1", "date": "2003-02-08", "country": "Angleterre", "round": "27", "home": "West Bromwich Albion FC", "away": "Bolton Wanderers FC", "ids": [5192, 5199], "score": [1, 1]},
+      "file": "eng-premier-league.csv",
+      "label": "West Bromwich Albion vs. Bolton Wanderers 1:1",
+      "goals": [
+        [13484, [], "18", "a47d01505ce265e17d0c98e1ec32b4b1264e59a8002f8cbdca3045478de456ac", "away", 0, 1, 5185],
+        [13485, [], "90", "61c373acd7b47e623f5f42b07349bd5523ef6c83e43f525f56a774e2143fc30d", "home", 1, 1, 785]
+      ],
+      "origin_url": "https://rsssf.org/tablese/eng03.html",
+      "target_url": "https://www.irishexaminer.com/sport/soccer/arid-30087518.html"
+    },
+    {
+      "season": 2004,
+      "origin": {"mid": 601414, "key": "r:england/2004-05/eng.2:130", "edition_id": 3183, "source": "footballcsv", "edition": "england/2004-05/eng.2", "date": "2004-10-02", "country": "Angleterre", "round": "12", "home": "West Ham United FC", "away": "Wolverhampton Wanderers FC", "ids": [5203, 5185], "score": [1, 0]},
+      "target": {"mid": 601409, "key": "r:england/2004-05/eng.1:71", "edition_id": 3188, "source": "footballcsv", "edition": "england/2004-05/eng.1", "date": "2004-10-02", "country": "Angleterre", "round": "8", "home": "West Bromwich Albion FC", "away": "Bolton Wanderers FC", "ids": [5192, 5199], "score": [2, 1]},
+      "file": "eng-premier-league.csv",
+      "label": "West Bromwich Albion vs. Bolton Wanderers 2:1",
+      "goals": [
+        [15023, [], "56", "1aad6c412d308c4f4d69a74f8dfe851cda6c45c8c6f24967521446c379a96598", "home", 1, 0, 5203],
+        [15024, [], "65", "ef1a9b8b031f0b308cd52c542b8f65a247e750bc97da3186a11ffe93aee7e9a4", "home", 2, 0, 5203],
+        [15025, [], "73", "a8f264f24a2a251ff73dfa82ba2ad1ee076c404d713a6f2ee8fa203cb9913bc4", "away", 2, 1, 5185]
+      ],
+      "origin_url": "https://www.kumb.com/report0405.php?id=131",
+      "target_url": "https://www.theguardian.com/football/2004/oct/03/match.sport5"
+    },
+    {
+      "season": 2012,
+      "origin": {"mid": 657972, "key": "r:engsoccerdata/france/all/2012:374", "edition_id": 4903, "source": "engsoccerdata", "edition": "engsoccerdata/france/all/2012", "date": "2013-05-26", "country": "France", "round": null, "home": "Olympique Marseille", "away": "Stade Reims", "ids": [727, 5245], "score": [0, 0]},
+      "target": {"mid": 657973, "key": "r:engsoccerdata/france/all/2012:375", "edition_id": 4903, "source": "engsoccerdata", "edition": "engsoccerdata/france/all/2012", "date": "2013-05-26", "country": "France", "round": null, "home": "Olympique Lyon", "away": "Stade Rennes", "ids": [546, 775], "score": [2, 0]},
+      "file": "fra-ligue-1.csv",
+      "label": "Olympique Lyonnais vs. Stade Rennais 2:0",
+      "goals": [
+        [19414, [], "23", "472bfdc25cfdec32da6c8f9afb359a7fedd61076009537de25d47830b46a9a00", "home", 1, 0, 727],
+        [19415, [], "69", "f724d92a2a2b85c03ca03b653b2b0181f8bd5126a240e5cb4a9ee0bc09ffdb64", "home", 2, 0, 727]
+      ],
+      "origin_url": "https://www.bdfutbol.com/p/p.php?id=631138",
+      "target_url": "https://www.staderennais.com/actualites/equipe-pro/j38-lyon-srfc-2-0-score-final"
+    },
+    {
+      "season": 2018,
+      "origin": {"mid": 717435, "key": "r:2018-19/at.2:112", "edition_id": 5142, "source": "openfootball", "edition": "2018-19/at.2", "date": "2018-11-23", "country": "Autriche", "round": "Matchday 15", "home": "FC Wacker Innsbruck II", "away": "Austria Lustenau", "ids": [12421, 5052], "score": [0, 0]},
+      "target": {"mid": 717318, "key": "r:2018-19/at.1:86", "edition_id": 5143, "source": "openfootball", "edition": "2018-19/at.1", "date": "2018-11-24", "country": "Autriche", "round": "Matchday 15", "home": "FC Admira Wacker", "away": "Austria Wien", "ids": [6806, 562], "score": [1, 2]},
+      "file": "aut-bundesliga.csv",
+      "label": "FC Admira Wacker vs. Austria Wien 1:2",
+      "goals": [
+        [25791, [25802, 25813], "20", "28dd27866a5fa410e0739f3847b76d658d411eea7852effb2598b3865471b652", "away", 0, 1, 5052],
+        [25792, [25803, 25814], "55", "47f22d14b6b6b7aa7c67772d1ed5a6cc63114f9b9f9c4faa6082c956fc6aea64", "home", 1, 1, 12421],
+        [25793, [25804, 25815], "64", "2eb0eb1eb99edc53ff3bbd8c1afb8b3fb24bf0755486e5c49145f8923af38fd5", "away", 1, 2, 5052]
+      ],
+      "origin_url": "https://www.laola1.at/de/red/fussball/2--liga/highlight-videos/2--liga--alle-video-highlights-der-15--runde/",
+      "target_url": "https://www.bundesliga.at/de/spielbericht/saison-2018-2019/51582/matchcenter"
+    },
+    {
+      "season": 2018,
+      "origin": {"mid": 721134, "key": "r:2018-19/be.1:11", "edition_id": 5144, "source": "openfootball", "edition": "2018-19/be.1", "date": "2018-08-04", "country": "Belgique", "round": "Matchday 2", "home": "Royal Antwerp FC", "away": "KV Kortrijk", "ids": [4893, 761], "score": [0, 0]},
+      "target": {"mid": 721107, "key": "r:2018-19/be.1:15", "edition_id": 5144, "source": "openfootball", "edition": "2018-19/be.1", "date": "2018-08-05", "country": "Belgique", "round": "Matchday 2", "home": "Royal Excel Mouscron", "away": "Club Brugge KV", "ids": [4351, 617], "score": [0, 1]},
+      "file": "bel-pro-league.csv",
+      "label": "Royal Excel Mouscron vs. Club Brugge KV 0:1",
+      "goals": [
+        [10828, [], "55", "dad30f11a39f89836701800fc2bf17beb2d7f9497dc6f0ca3e9bb31272eded87", "away", 0, 1, 761]
+      ],
+      "origin_url": "https://www.walfoot.be/belgique/jupiler-pro-league/2018-2019/calendrier/journee-2/antwerp/kv-kortrijk",
+      "target_url": "https://www.walfoot.be/belgique/jupiler-pro-league/2018-2019/calendrier/journee-2/excel-mouscron/fc-bruges"
+    },
+    {
+      "season": 2019,
+      "origin": {"mid": 20710, "key": "r:2019-20/de.3:218", "edition_id": 380, "source": "openfootball", "edition": "2019-20/de.3", "date": "2020-02-02", "country": "Allemagne", "round": "Matchday 22", "home": "FSV Zwickau", "away": "TSV 1860 München", "ids": [4117, 5346], "score": [2, 2]},
+      "target": {"mid": 20766, "key": "r:2019-20/de.1:172", "edition_id": 381, "source": "openfootball", "edition": "2019-20/de.1", "date": "2020-02-01", "country": "Allemagne", "round": "Matchday 20", "home": "1. FSV Mainz 05", "away": "Bayern München", "ids": [4813, 4807], "score": [1, 3]},
+      "file": "bundesliga.csv",
+      "label": "1. FSV Mainz 05 vs. Bayern München 1:3",
+      "goals": [
+        [52781, [], "8", "cc3304fddee2e265ed2c208120f59fa33cd99796c8615bbc6022b66704fc0c4e", "away", 0, 1, 5346],
+        [52782, [], "14", "ccfc43954a50ef7835d32923bfae0fbeb1c08a77ad4601910cfeec61abfe548e", "away", 0, 2, 5346],
+        [52783, [], "26", "400030bc46b7498638dbaaf8c5b6f793fa60651ec38eff8a579a5a15c0044a40", "away", 0, 3, 5346],
+        [52784, [], "45", "0a0336a2a8638ec1a7f71ec2b56a06e5df2e77e11c62e44fdeb80a6b6c5e85c7", "home", 1, 3, 4117]
+      ],
+      "origin_url": "https://datencenter.dfb.de/datencenter/3-liga/2019-20/22-spieltag/fsv-zwickau-tsv-1860-muenchen-2280727",
+      "target_url": "https://datencenter.dfb.de/en/data-center/bundesliga/18010/20-matchday/2279414"
+    },
+    {
+      "season": 2020,
+      "origin": {"mid": 722692, "key": "r:2020-21/at.2:191", "edition_id": 5222, "source": "openfootball", "edition": "2020-21/at.2", "date": "2021-04-23", "country": "Autriche", "round": "Matchday 25", "home": "FC Wacker Innsbruck", "away": "SK Austria Klagenfurt", "ids": [4193, 5526], "score": [2, 0]},
+      "target": {"mid": 722576, "key": "r:2020-21/at.1:144", "edition_id": 5223, "source": "openfootball", "edition": "2020-21/at.1", "date": "2021-04-24", "country": "Autriche", "round": "Matchday 27", "home": "FC Admira Wacker", "away": "Austria Wien", "ids": [6806, 562], "score": [0, 2]},
+      "file": "aut-bundesliga.csv",
+      "label": "FC Admira Wacker vs. Austria Wien 0:2",
+      "goals": [
+        [29260, [], "45", "c6dcb334ab96bace343334e6986cd4e2e893b3d3aabd8f444b2fa56ab300c486", "away", 0, 1, 5526],
+        [29261, [], "88", "3b884097c2f1ea189d963cdff3c5466313f6c3c013e96aae963d8b805a3ebf48", "away", 0, 2, 5526]
+      ],
+      "origin_url": "https://sport.orf.at/stories/3076125/",
+      "target_url": "https://www.bundesliga.at/de/news/artikel/austria-nach-20-bei-admira-in-qualifikationsgruppe-leader"
+    },
+    {
+      "season": 2020,
+      "origin": {"mid": 726420, "key": "r:2020-21/en.2:291", "edition_id": 5217, "source": "openfootball", "edition": "2020-21/en.2", "date": "2021-01-23", "country": "Angleterre", "round": "Matchday 26", "home": "Queens Park Rangers FC", "away": "Derby County FC", "ids": [5186, 5181], "score": [0, 1]},
+      "target": {"mid": 726479, "key": "r:2020-21/sco.1:145", "edition_id": 5240, "source": "openfootball", "edition": "2020-21/sco.1", "date": "2021-01-23", "country": "Écosse", "round": "Matchday 25", "home": "Rangers FC", "away": "Ross County FC", "ids": [4816, 5561], "score": [5, 0]},
+      "file": "sco-premiership.csv",
+      "label": "Rangers FC vs. Ross County FC 5:0",
+      "goals": [
+        [5440, [], "6", "fbdd63b0a86d7239d3f998e643d571dbe58efaa8a7864832682c532603a3ee72", "home", 1, 0, 5186],
+        [5441, [], "28", "4b9201cbad9b8d07010c21db4da167598f149664af6db47157edff6964a479ba", "home", 2, 0, 5186],
+        [5442, [], "37", "781dcc663ffc271dbe9ed720f27738d2d4af76b898050da0b5115c4b6b70b873", "home", 3, 0, 5186],
+        [5443, [], "66", "a7d000383a60f94b179263831c4f22adf9fa3ca47c645a16379c5b6e8d1dcf38", "home", 4, 0, 5186],
+        [5444, [], "81", "788d971e0679b9ccf1337f6d7076b725840ae449b57dc3e50ac20087da355447", "home", 5, 0, 5186]
+      ],
+      "origin_url": "https://www.dcfc.co.uk/news/2021/01/match-report-queens-park-rangers-vs-derby-county",
+      "target_url": "https://www.skysports.com/football/rangers-vs-ross-co/425713"
+    }
+  ]
+}

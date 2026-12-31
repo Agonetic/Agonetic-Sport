@@ -1064,7 +1064,10 @@ def league_model(matches, leagues, *, weights=None, moves=None, tiers=None, coun
     index = {l: k for k, l in enumerate(ids)}
     n = len(ids)
     pairs, variance = moves or ([], 0.0)
-    pairs = [(index[a], index[b], m, y) for a, b, m, y in pairs if a in index and b in index and a != b and m > 0]
+    # A single mover or identical changes give no estimate of precision.
+    # Fit from matches and priors alone, including for previously cached moves.
+    pairs = [(index[a], index[b], m, y) for a, b, m, y in pairs
+             if a in index and b in index and a != b and m > 0] if variance > 0 else []
 
     def fit(ell, tau, prior):
         rounds, converged = 0, False
@@ -2289,7 +2292,10 @@ def previous_year_changed(conn, season):
                     WHERE r.kind = 'players' AND r.season_id = %(previous)s AND r.status = 'published'), '-infinity'::timestamptz)
            FROM core.matches m
            JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
-           WHERE m.season_id = %(season)s AND m.status = 'finished' AND m.match_date < %(start)s
+           WHERE m.season_id = %(season)s
+             AND ((m.status = 'finished' AND m.match_date < %(start)s)
+                  OR EXISTS (SELECT 1 FROM agg.player_power_matches pp
+                             WHERE pp.season_id = %(previous)s AND pp.match_id = m.id))
              AND EXISTS (SELECT 1 FROM core.player_match_stats s WHERE s.season_id = %(previous)s)""",
         {"season": season, "previous": season - 1, "start": start},
     ).fetchone()
@@ -2521,7 +2527,6 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
         ) as copy:
             for match in matches:
                 copy.write_row((season, *match, run))
-        conn.execute("DELETE FROM agg.player_power_roles WHERE season_id=%s", (season,))
         # Compatibility projection. The lineup models use own_total, the weighted sum of
         # appearances, not Score Agonetic's own (an Elo estimate). No second index or prior.
         with conn.cursor().copy(
@@ -2533,10 +2538,6 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
                 copy.write_row((season, player, r["role"], r["team"], r["matches"], r["minutes"], r["own"],
                                 90 * r["own"] / (r["minutes"] + LAMBDA), r["eligible"], lv.get("score"), lv.get("rank"),
                                 by_role_rank.get(player), run, r["own"], r["linked"], r["top_division"], r["universe"], r["club"]))
-        with conn.cursor().copy("COPY agg.player_power_roles(season_id, player_id, role, matches, minutes, total, rate, run_id) FROM STDIN") as copy:
-            for player, r in scored.items():
-                for role, (n, minutes, total) in r["roles"].items():
-                    copy.write_row((season, player, role, n, minutes, total, 90 * total / (minutes + LAMBDA), run))
         if write_refs:
             write_grade_references(conn, *write_refs)
         write_contribution_refs(conn, season, refs, run)

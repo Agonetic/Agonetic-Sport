@@ -46,12 +46,110 @@ test("a report's kind and season come from its id and the day", () => {
   assert.equal(gradeOf(4), 90.9);
 });
 
+const playerKey = "p_player", clubKey = "t_club01", season = currentSeason(today);
+const fixture = (id, date, status = "finished") => ({
+  id, date, status, league: { id: "l1", name: "League" },
+  home_team: { id: clubKey, name: "Home" }, away_team: { id: "t_other1", name: "Visitors" },
+  score_home: 2, score_away: 1,
+});
+const appearance = (matchId, fields = {}) => ({
+  id: "a" + matchId, playerId: playerKey, teamId: clubKey, matchId, minutes: 65,
+  name: "One", team: "Home", starter: false, gradeZ: 0, goals: 0, ...fields,
+});
+const reportSeason = () => ({
+  teams: [{ id: clubKey, name: "Home" }],
+  matches: [
+    { id: "detailed", status: "finished", date: "2026-10-10",
+      home: side(clubKey, "Home", 2, 1.4), away: side("t_other1", "Visitors", 1, 0.3) },
+    { id: "live", status: "in_play", date: "2026-11-16", home: side(clubKey, "Home", 1), away: side("t_other1", "Visitors", 0) },
+  ],
+  fixtures: [fixture("detailed", "2026-10-10"), fixture("bare", "2026-10-20"), fixture("live", "2026-11-16")],
+  appearances: [
+    appearance("detailed", { starter: true, xg: 1, grade: 48.4903434662912 }),
+    appearance("bare"),
+    appearance("live", { goals: 1, grade: 90, gradeZ: 4, starter: true }),
+  ],
+});
+
+for (const [kind, current, old] of [["player", playerKey, "p_legacy"], ["club", clubKey, "t_legacy"]]) {
+  test(`an old ${kind} link still names every image and joins the current season rows`, async () => {
+    const entity = kind === "club" ? "teams" : "players";
+    const report = await loadReport(old, { today, get: async (path) => {
+      if (path === `/api/${entity}/${old}`) return { data: { id: current, name: "Current" } };
+      if (path === `/api/read/${kind}`) return { data: reportSeason() };
+      if (path === "/api/rankings/power") return { rows: [{ teamId: current, rank: 7 }] };
+      return null;
+    } });
+    assert.equal(report.id, old);
+    if (kind === "club") assert.deepEqual([report.title, report.record.matches, report.power?.rank], ["Home", 2, 7]);
+    else assert.deepEqual(report.appearances.map((a) => a.matchId), ["detailed", "bare", "live"]);
+  });
+
+  test(`the ${kind} report reads the last page at the first page's version or refuses the mixed season`, async () => {
+    let version = "one";
+    const asks = [];
+    const get = async (path, query) => {
+      if (path.endsWith("/" + current)) return { data: { id: current } };
+      if (path !== `/api/read/${kind}`) return null;
+      const page = Number(query.page || 1), id = "m" + page;
+      asks.push([page, query.v]);
+      return {
+        meta: { version: page === 1 ? "one" : version }, pagination: { page, limit: 1, total: 2, pages: 2 },
+        data: { matches: [{ id, status: "finished", date: "2026-10-0" + page,
+          home: side(clubKey, "Home", 2), away: side("t_other1", "Visitors", 1) }], appearances: [appearance(id)] },
+      };
+    };
+    const report = await loadReport(current, { today, get });
+    assert.equal((report.record || report.seasonStats).matches, 2);
+    assert.deepEqual(asks, [[1, undefined], [2, "one"]]);
+    version = "two";
+    await assert.rejects(loadReport(current, { today, get }), /publication/i);
+  });
+}
+
+test("the player log keeps live minutes, but individual season totals only use finished results", () => {
+  const read = { data: reportSeason() };
+  const player = buildPlayerReport({ id: playerKey, season, read }, today);
+  const club = buildClubReport({ id: clubKey, season, read }, today);
+  assert.equal(player.appearances.length, 3);
+  for (const row of [player.seasonStats, club.players[0]])
+    assert.deepEqual([row.matches, row.minutes, row.grade, row.graded, row.totals?.goals ?? row.goals], [2, 130, 50, 2, 0]);
+  assert.deepEqual(player.best.map((a) => a.matchId), ["detailed"]);
+});
+
+test("a bare fixture counts once and supplies the player's date, opponent and result", () => {
+  const read = { data: reportSeason() };
+  const player = buildPlayerReport({ id: playerKey, season, read }, today);
+  const club = buildClubReport({ id: clubKey, season, read }, today);
+  const game = player.appearances.find((a) => a.matchId === "bare");
+  assert.deepEqual([game.date, game.opponent, game.result], ["2026-10-20", "Visitors", "V"]);
+  assert.deepEqual([club.record.matches, club.record.wins, club.record.xgFor], [2, 2, 1.4]);
+});
+
+test("a 65-minute substitute is not a start", () => {
+  const { seasonStats } = buildPlayerReport({ id: playerKey, season, read: { data: reportSeason() } }, today);
+  assert.equal(seasonStats.starts, 1);
+});
+
+test("an unmeasured match adds no covered minutes", () => {
+  const read = { data: reportSeason() };
+  const { seasonStats: stats } = buildPlayerReport({ id: playerKey, season, read }, today);
+  assert.deepEqual([stats.totals.xg, stats.per90.xg, stats.totals.xa, stats.per90.xa], [1, 1.38, null, null]);
+  assert.equal(buildClubReport({ id: clubKey, season, read }, today).players[0].xa, null);
+});
+
+test("a player's images use the exact grade for display and keep the published tenth", () => {
+  const r = buildPlayerReport({ id: playerKey, season, read: { data: reportSeason() } }, today);
+  assert.equal(r.best.find((a) => a.matchId === "detailed").grade, 48.5);
+  for (const n of [4, 6]) assert.ok(written(r, n, "en").includes("4.8"));
+});
+
 test("a player's season: totals, per 90, the season grade of 20 minutes or more, his matches", () => {
   const read = { data: {
     matches: [
-      { id: "m1", date: "2026-08-20", home: side("t1", "Real Madrid", 2, 1.5), away: side("t2", "Espanyol", 1, 0.4) },
-      { id: "m2", date: "2026-08-27", home: side("t3", "Sevilla", 0, 0.2), away: side("t1", "Real Madrid", 0, 1.1) },
-      { id: "m3", date: "2026-09-03", home: side("t1", "Real Madrid", 1, 0.9), away: side("t4", "Getafe", 2, 1.0) },
+      { id: "m1", status: "finished", date: "2026-08-20", home: side("t1", "Real Madrid", 2, 1.5), away: side("t2", "Espanyol", 1, 0.4) },
+      { id: "m2", status: "finished", date: "2026-08-27", home: side("t3", "Sevilla", 0, 0.2), away: side("t1", "Real Madrid", 0, 1.1) },
+      { id: "m3", status: "finished", date: "2026-09-03", home: side("t1", "Real Madrid", 1, 0.9), away: side("t4", "Getafe", 2, 1.0) },
     ],
     appearances: [
       { playerId: "p_aaaaa1", matchId: "m1", teamId: "t1", team: "Real Madrid", league: "LaLiga", minutes: 90, grade: 80, gradeZ: 2.4, goals: 2, assists: 0, xg: 1.2, shots: 4 },
@@ -111,16 +209,18 @@ test("a club's season: record, top players, projection and coming matches", () =
     ],
     fixtures: [{ id: "m9", status: "not_started", date: "2026-11-21", time_utc: "2026-11-21T20:00:00Z", home_team: { id: "t1" }, away_team: { id: "t5", name: "Celta Vigo" }, league: { name: "LaLiga" }, forecast: { home: 0.8495, draw: 0.1054, away: 0.0452 } }],
     appearances: [
-      { playerId: "p1", teamId: "t1", name: "Güler", minutes: 180, gradeZ: 1, goals: 1, assists: 1 },
-      { playerId: "p2", teamId: "t1", name: "Mbappé", minutes: 170, gradeZ: 2, goals: 2, assists: 0 },
-      { playerId: "p3", teamId: "t1", name: "Rarely", minutes: 20, gradeZ: 5, goals: 0, assists: 0 },
+      { playerId: "p1", matchId: "m1", teamId: "t1", name: "Güler", minutes: 90, gradeZ: 1, goals: 1, assists: 1 },
+      { playerId: "p1", matchId: "m2", teamId: "t1", name: "Güler", minutes: 90, gradeZ: 1, goals: 0, assists: 0 },
+      { playerId: "p2", matchId: "m1", teamId: "t1", name: "Mbappé", minutes: 80, gradeZ: 2, goals: 2, assists: 0 },
+      { playerId: "p2", matchId: "m2", teamId: "t1", name: "Mbappé", minutes: 90, gradeZ: 2, goals: 0, assists: 0 },
+      { playerId: "p3", matchId: "m1", teamId: "t1", name: "Rarely", minutes: 20, gradeZ: 5, goals: 0, assists: 0 },
     ] } };
   const projection = { competition: "l1", teams: [
     { id: "t9", name: "Barcelona", played: 12, points: 33, projectedPoints: 96, places: [0.6, 0.4, 0, 0] },
     { id: "t1", name: "Real Madrid", played: 12, points: 30, projectedPoints: 92.7, places: [0.322, 0.6, 0.074, 0.004] },
   ] };
   const r = buildClubReport({ id: "t1", season: "2026/2027", read, clubs: { rows: [{ teamId: "t1", rank: 5, score: 93.4, elo: 1961, eloChange: 50 }] }, projection }, today);
-  assert.deepEqual([r.record.wins, r.record.losses, r.record.goalsFor, r.record.points], [1, 1, 2, 3]);
+  assert.deepEqual([r.record.wins, r.record.losses, r.record.goalsFor], [1, 1, 2]);
   // A regular plays 270 minutes or more: none here, so nobody is ranked; the list holds them all.
   assert.deepEqual([r.top.length, r.players.map((p) => p.name)], [0, ["Güler", "Mbappé", "Rarely"]]);
   // The report is open to all: a club's likeliest place, never the chances of each (COMPTES_SITE.md section 16).
@@ -153,6 +253,7 @@ test("GH139-h/i: the club report's next matches take their forecast from the clu
       if (path !== "/api/read/club") return null;
       return { data: { teams: [{ id: club, name: "Real Madrid" }], competitions: [{ id: "l1", name: "LaLiga", country: "ESP" }], matches: [], appearances: [],
         fixtures: [
+          coming("old", "2026-11-01", [club, "Real Madrid"], ["t0", "No result"]),
           coming("m4", "2026-12-20", [club, "Real Madrid"], ["t5", "Celta Vigo"]),
           coming("m3", "2026-12-06", ["t4", "Getafe"], [club, "Real Madrid"]),
           coming("m2", "2026-11-29", ["t3", "Sevilla"], [club, "Real Madrid"]),
@@ -196,6 +297,33 @@ test("the match report's share text rounds the same exact grade as its image", (
   assert.match(localizeReportThread(old, french), /Krugovoy, 7,9\/10\./);
 });
 
+// On main: « Championnat : Premier League », then « 23 matchs · 14 V, 7 N, 2 D · 49 pts », the points of three competitions
+// (Arsenal, 30 December 2026: 38 in the league). And half of the published cups have no country: such a cup, first by its
+// id, was the « league » of every club of Ukraine, and the projection was asked for it.
+test("a club's report names the league it plays most, and gives no points to a record of every competition", async () => {
+  const club = "t_aaaaa1", league = { id: "l2", name: "Premier League", country: "ENG" }, cup = { id: "l1", name: "League Cup", country: null };
+  const game = (id, competition, goals) => ({ id, status: "finished", date: `2026-10-0${id.slice(1)}`, league: competition.name, leagueId: competition.id,
+    home: side(club, "Arsenal", goals, 1), away: side("t_aaaaa2", "Burnley", 1, 1) });
+  const reads = (matches) => ({ data: { teams: [{ id: club, name: "Arsenal" }], competitions: [cup, league], matches, fixtures: [], appearances: [] } });
+  const asked = [];
+  const report = await loadReport(club, { season: "2026/2027", today, get: async (path, query) => {
+    if (path === "/api/forecasts/season") asked.push(query.competition);
+    if (path === "/api/dashboard/manifest") return { seasons: [{ id: "2026/2027" }] };
+    if (path === `/api/teams/${club}`) return { data: { id: club, name: "Arsenal" } };
+    return path === "/api/read/club" ? reads([game("m1", league, 3), game("m2", league, 1), game("m3", cup, 2)]) : null;
+  } });
+  assert.deepEqual([report.club.league, asked], ["Premier League", ["l2"]]);
+  assert.deepEqual([report.record.matches, report.record.wins, report.record.draws], [3, 2, 1]);
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const text = (await technicalView(report, lang)).replace(/<[^>]*>/g, " ");
+    assert.match(text, /Premier League/);
+    assert.match(text, /\b2 [^\d]{1,3}, 1 [^\d]{1,3}, 0 /u, lang);
+    assert.doesNotMatch(text, /7 (pts?|Pkt|pnt|очк)|\{/u, lang);
+  }
+  // Nothing but a cup played yet: the cup.
+  assert.equal(buildClubReport({ id: club, season: "2026/2027", read: reads([game("m3", cup, 2)]) }, today).club.league, "League Cup");
+});
+
 // S070-02: /api/rankings/level/player gives the gaps by phase of each position he was judged in (its own `blocks` is one
 // number); the player's page shows them, and names the phases « player.family ».
 test("a player's report shows his profile by phase of play, that of the position he is ranked in", async () => {
@@ -226,7 +354,7 @@ test("a player's report shows his profile by phase of play, that of the position
 // S070-03: one scale for a match grade, the pages', on every image and in the text, in every language.
 test("a match grade is out of 10 on the images of a report and in the text to copy", () => {
   const read = { data: {
-    matches: [{ id: "m1", date: "2026-08-20", home: side("t1", "Real Madrid", 2, 1.5), away: side("t2", "Espanyol", 1, 0.4) }],
+    matches: [{ id: "m1", status: "finished", date: "2026-08-20", home: side("t1", "Real Madrid", 2, 1.5), away: side("t2", "Espanyol", 1, 0.4) }],
     appearances: [{ playerId: "p_aaaaa1", matchId: "m1", teamId: "t1", team: "Real Madrid", league: "LaLiga", minutes: 90, grade: 86.2, gradeZ: 3.2, goals: 2, assists: 0, xg: 1.2, shots: 4 }],
   } };
   const player = buildPlayerReport({ id: "p_aaaaa1", season: "2026/2027", read, power: null, profile: { data: { name: "Kylian" } }, values: null }, today);

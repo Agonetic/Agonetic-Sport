@@ -435,7 +435,7 @@ async function accountPart(t, { season = "2026/2027", links = {}, query = "" } =
     "../../services/home-country.js": { countryFlag: () => "" },
   });
   const f = { season, preferences: { homeCountry: "" }, href: String };
-  const section = await page.mount(Section, { page: { f, fantasy: { links, squads: {}, syncingId: "", saveManualSquad: (id, name, players) => saved.push([id, players.length]) } } });
+  const section = await page.mount(Section, { page: { f, fantasy: { links, squads: {}, syncing: new Set(), saveManualSquad: (id, name, players) => { saved.push([id, players.length]); return { ok: true }; } } } });
   const row = section.find((element) => element.props.provider?.id === (Object.keys(links)[0] || "fpl"));
   return { asked, saved, f, section, row: await page.mount(row.type, row.props), mount: page.mount };
 }
@@ -687,4 +687,62 @@ for (const source of ["events", "live"]) test("a plausible " + source + " scorer
   await React.act(() => missingRead(board).retry());
   await settle();
   assert.equal(board.live().liveData.liveTotal, 32);
+});
+
+test("a late failure from the first visit to a league cannot remove its fresh table", async (t) => {
+  const tables = lateReads(), page = openPage(t);
+  const pane = await page.mount(await leaguePane(tables, lateReads()), paneProps(team("fpl", "7", { leagues: [A, B] })));
+  await pane.fire(leagueButton("Famille"));
+  await pane.fire(leagueButton("Bureau"));
+  await tables.answer(2, RIVALS);
+  await tables.answer(0, { ok: false, rows: [] });
+  assert.match(pane.html(), /Les Verts/);
+  assert.doesNotMatch(pane.html(), /tableUnavailable/);
+});
+
+test("reopening the same rival discards a late failure from before the drawer was closed", async (t) => {
+  const tables = lateReads(), rivals = lateReads(), page = openPage(t);
+  const pane = await page.mount(await leaguePane(tables, rivals), paneProps(team("fpl", "7", { leagues: [A] })));
+  await tables.answer(0, RIVALS);
+  await pane.fire(rivalRow("Les Bleus"));
+  await pane.fire((element) => element.props["aria-label"] === "ui.close");
+  await pane.fire(rivalRow("Les Bleus"));
+  await rivals.answer(1, { ok: true, teamName: "Fresh", players: [] });
+  assert.match(pane.html(), /Fresh/);
+  await rivals.answer(0, { ok: false, players: [] });
+  assert.match(pane.html(), /Fresh/);
+  assert.doesNotMatch(pane.html(), /rival\.unavailable/);
+});
+
+test("Fantrax inline standings show the league as a summary without a selector", async (t) => {
+  const tables = lateReads(), page = openPage(t);
+  const props = { ...paneProps(team("fantrax", "7", { leagues: [A], standings: RIVALS.rows })), provider: leagues.FANTASY_BY_ID.fantrax };
+  const pane = await page.mount(await leaguePane(tables, lateReads()), props);
+  assert.match(pane.html(), /Les Verts/);
+  const entry = pane.find(leagueButton("Bureau"));
+  assert.notEqual(entry.type, "button");
+  assert.equal(entry.props.onClick, undefined);
+  assert.equal(entry.props["aria-pressed"], undefined);
+  assert.equal(tables.asked.length, 0);
+});
+
+test("Bench Boost uses all scoring players for live counts while keeping separate roster groups", async () => {
+  const { fetchFantasyLiveGameweek, clearFantasyCache } = await import("../dashboard/frontend/src/server/fantasy-sync.js");
+  const { default: Pane } = await compile("components/fantasy/FantasyLivePane.jsx", {
+    "next/link": link, "lucide-react": icons, "../UI.jsx": { Media: Nothing },
+  });
+  const picks = Array.from({ length: 15 }, (_, i) => ({ element: i + 1, position: i + 1 }));
+  const elements = picks.map(({ element }) => ({ id: element, team: 1, web_name: "P" + element, stats: { total_points: 3 } }));
+  for (const chip of ["", "bboost"]) {
+    clearFantasyCache();
+    const fetchImpl = async (url) => Response.json(url.includes("/picks/") ? { picks, active_chip: chip }
+      : url.includes("fixtures") ? [{ team_h: 1, team_a: 2, started: true }] : { elements, teams: [{ id: 1 }, { id: 2 }] });
+    const data = await fetchFantasyLiveGameweek({ providerId: "fpl", teamId: "7" }, { fetchImpl });
+    const html = renderToStaticMarkup(React.createElement(Pane, { t: word, href: String, liveData: data })).replace(/<[^>]+>/g, "");
+    assert.equal(data.playingCount, chip ? 15 : 11);
+    assert.match(html, chip ? /15\s*\/\s*15/ : /11\s*\/\s*11/);
+    assert.ok(html.includes("fantasyClub.filterStarters (11)"));
+    assert.ok(html.includes("account.fantasy.benchShort (4)"));
+    if (chip) assert.ok(html.includes("fantasyClub.filterAll"));
+  }
 });

@@ -48,6 +48,19 @@ const HANDLE_RE = /^[A-Za-z0-9._-]{2,64}$/;
 const NUMERIC_RE = /^[1-9]\d{0,9}$/;
 const FANTRAX_RE = /^[A-Za-z0-9._:-]{4,96}$/;
 
+function manualProvider(details) {
+  return Object.freeze({
+    featured: false,
+    syncMode: "squad_import",
+    engine: "manual",
+    apiBase: null,
+    idKind: "handle",
+    urlPattern: null,
+    idPattern: HANDLE_RE,
+    ...details,
+  });
+}
+
 export const FANTASY_PROVIDERS = Object.freeze([
   // ── England ────────────────────────────────────────────────────────────────
   Object.freeze({
@@ -90,7 +103,7 @@ export const FANTASY_PROVIDERS = Object.freeze([
     idPattern: FANTRAX_RE,
     officialUrl: "https://www.fantrax.com/",
   }),
-  Object.freeze({
+  manualProvider({
     id: "mls_fantasy",
     name: "MLS Fantasy",
     shortName: "MLS Fantasy",
@@ -98,18 +111,12 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "USA",
     competition: "MLS",
     leagueId: "l_0eg6C9",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "my-mls-xi",
     urlPattern:
       /fantasy\.mlssoccer\.com\/(?:team|entry)\/([A-Za-z0-9._-]{2,64})(?:[/?#]|$)/i,
-    idPattern: HANDLE_RE,
     officialUrl: "https://fantasy.mlssoccer.com/",
   }),
-  Object.freeze({
+  manualProvider({
     id: "ligamx_fantasy",
     name: "Liga MX Fantasy",
     shortName: "Liga MX Fantasy",
@@ -117,17 +124,10 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "MEX",
     competition: "Liga MX",
     leagueId: "l_3v84VE",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "mi-equipo-mx",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://ligamx.net/",
   }),
-  Object.freeze({
+  manualProvider({
     id: "cpl_fantasy",
     name: "Canadian Premier League Fantasy",
     shortName: "CPL Fantasy",
@@ -135,19 +135,12 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "CAN",
     competition: "Premier League",
     leagueId: "l_3UiOcj",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "cpl-xi",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://canpl.ca/",
   }),
 
   // ── France ─────────────────────────────────────────────────────────────────
-  Object.freeze({
+  manualProvider({
     id: "mpg",
     name: "MPG (Mon Petit Gazon)",
     shortName: "MPG",
@@ -155,20 +148,14 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "FRA",
     competition: "Ligue 1",
     leagueId: "l_3FJFUl",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "league-code",
     urlPattern:
       /mpg\.football\/(?:league|team)\/([A-Za-z0-9._-]{2,64})(?:[/?#]|$)/i,
-    idPattern: HANDLE_RE,
     officialUrl: "https://mpg.football/",
   }),
 
   // ── Spain ──────────────────────────────────────────────────────────────────
-  Object.freeze({
+  manualProvider({
     id: "laliga_fantasy",
     name: "LaLiga Fantasy",
     shortName: "LaLiga Fantasy",
@@ -176,17 +163,10 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "ESP",
     competition: "LaLiga",
     leagueId: "l_0ErfuF",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "manager-id",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://www.laliga.com/en-GB/laliga-fantasy",
   }),
-  Object.freeze({
+  manualProvider({
     id: "biwenger",
     name: "Biwenger",
     shortName: "Biwenger",
@@ -194,20 +174,14 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "ESP",
     competition: "LaLiga",
     leagueId: "l_0ErfuF",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "mi-liga",
     urlPattern:
       /biwenger\.as\.com\/(?:team|league)\/([A-Za-z0-9._-]{2,64})(?:[/?#]|$)/i,
-    idPattern: HANDLE_RE,
     officialUrl: "https://biwenger.as.com/",
   }),
 
   // ── Germany ────────────────────────────────────────────────────────────────
-  Object.freeze({
+  manualProvider({
     id: "bundesliga_fantasy",
     name: "Bundesliga Fantasy Manager",
     shortName: "Bundesliga Fantasy",
@@ -215,17 +189,10 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "GER",
     competition: "Bundesliga",
     leagueId: "l_1Isor4",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "manager-id",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://fantasy.bundesliga.com/",
   }),
-  Object.freeze({
+  manualProvider({
     id: "kickbase",
     name: "Kickbase",
     shortName: "Kickbase",
@@ -233,19 +200,12 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "GER",
     competition: "Bundesliga",
     leagueId: "l_1Isor4",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "manager-name",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://www.kickbase.com/",
   }),
 
   // ── Italy ──────────────────────────────────────────────────────────────────
-  Object.freeze({
+  manualProvider({
     id: "fantacalcio",
     name: "Fantacalcio",
     shortName: "Fantacalcio",
@@ -253,14 +213,7 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "ITA",
     competition: "Serie A",
     leagueId: "l_0ALvwF",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "team-id",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://www.fantacalcio.it/",
   }),
 
@@ -285,7 +238,7 @@ export const FANTASY_PROVIDERS = Object.freeze([
   }),
 
   // ── Netherlands ────────────────────────────────────────────────────────────
-  Object.freeze({
+  manualProvider({
     id: "eredivisie_fantasy",
     name: "Scorito / Eredivisie Fantasy",
     shortName: "Eredivisie Fantasy",
@@ -293,19 +246,12 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "NED",
     competition: "Eredivisie",
     leagueId: "l_4H43wr",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "team-id",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://www.scorito.com/",
   }),
 
   // ── UEFA Europe ────────────────────────────────────────────────────────────
-  Object.freeze({
+  manualProvider({
     id: "ucl_fantasy",
     name: "UEFA Champions League Fantasy",
     shortName: "UCL Fantasy",
@@ -313,14 +259,7 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "UEFA",
     competition: "Champions League",
     leagueId: "l_0bfbkO",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "team-id",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://gaming.uefa.com/",
   }),
 
@@ -344,7 +283,7 @@ export const FANTASY_PROVIDERS = Object.freeze([
     idPattern: HANDLE_RE,
     officialUrl: "https://cartola.globo.com/",
   }),
-  Object.freeze({
+  manualProvider({
     id: "gran_dt",
     name: "Gran DT",
     shortName: "Gran DT",
@@ -352,17 +291,10 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "ARG",
     competition: "Liga Profesional",
     leagueId: "l_45VZuL",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "mi-equipo-dt",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://www.grandt.clarin.com/",
   }),
-  Object.freeze({
+  manualProvider({
     id: "colombia_fantasy",
     name: "Liga BetPlay Fantasy",
     shortName: "BetPlay Fantasy",
@@ -370,14 +302,7 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "COL",
     competition: "Primera A",
     leagueId: "l_1xXulJ",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "mi-equipo",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://dimayor.com.co/",
   }),
 
@@ -418,7 +343,7 @@ export const FANTASY_PROVIDERS = Object.freeze([
     idPattern: NUMERIC_RE,
     officialUrl: "https://fantasy.allsvenskan.se/",
   }),
-  Object.freeze({
+  manualProvider({
     id: "jpl_fantasy",
     name: "Jupiler Pro League Fantasy",
     shortName: "JPL Fantasy",
@@ -426,17 +351,10 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "BEL",
     competition: "First Division A",
     leagueId: "l_2L6d1F",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "team-id",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://fantasy.proleague.be/",
   }),
-  Object.freeze({
+  manualProvider({
     id: "spfl_fantasy",
     name: "Fantasy Football Scotland",
     shortName: "Scotland Fantasy",
@@ -444,17 +362,10 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "SCO",
     competition: "Premiership",
     leagueId: "l_1LMdEO",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "team-id",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://fantasyfootballscotland.com/",
   }),
-  Object.freeze({
+  manualProvider({
     id: "superlig_fantasy",
     name: "Süper Lig Fantasy",
     shortName: "Süper Lig",
@@ -462,17 +373,10 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "TUR",
     competition: "Super Lig",
     leagueId: "l_0S1uaf",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "takim-id",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://www.tff.org/",
   }),
-  Object.freeze({
+  manualProvider({
     id: "holdet_dk",
     name: "Holdet / Superliga Manager",
     shortName: "Holdet DK",
@@ -480,17 +384,10 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "DEN",
     competition: "Superligaen",
     leagueId: "l_49Zmno",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "hold-id",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://www.holdet.dk/",
   }),
-  Object.freeze({
+  manualProvider({
     id: "ekstraklasa_fantasy",
     name: "Fantasy Ekstraklasa",
     shortName: "Ekstraklasa",
@@ -498,17 +395,10 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "POL",
     competition: "Ekstraklasa",
     leagueId: "l_214sqK",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "team-id",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://fantasy.ekstraklasa.tv/",
   }),
-  Object.freeze({
+  manualProvider({
     id: "sfl_fantasy",
     name: "Swiss Super League Fantasy",
     shortName: "Super League CH",
@@ -516,17 +406,10 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "SUI",
     competition: "Super League",
     leagueId: "l_4d6Bwl",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "team-id",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://www.sfl.ch/",
   }),
-  Object.freeze({
+  manualProvider({
     id: "at_bundesliga_fantasy",
     name: "ADMIRAL Bundesliga Fantasy",
     shortName: "Bundesliga AT",
@@ -534,17 +417,10 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "AUT",
     competition: "Bundesliga",
     leagueId: "l_3zsMpo",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "team-id",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://www.bundesliga.at/",
   }),
-  Object.freeze({
+  manualProvider({
     id: "greece_fantasy",
     name: "Super League Greece Fantasy",
     shortName: "Super League GR",
@@ -552,14 +428,7 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "GRE",
     competition: "Super League 1",
     leagueId: "l_3xwVF2",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "team-id",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://www.slgr.gr/",
   }),
 
@@ -582,7 +451,7 @@ export const FANTASY_PROVIDERS = Object.freeze([
     idPattern: NUMERIC_RE,
     officialUrl: "https://fantasy.spl.com.sa/",
   }),
-  Object.freeze({
+  manualProvider({
     id: "aleague_fantasy",
     name: "A-League Fantasy",
     shortName: "A-League Fantasy",
@@ -590,14 +459,7 @@ export const FANTASY_PROVIDERS = Object.freeze([
     country: "AUS",
     competition: "A-League",
     leagueId: "l_4MPd7x",
-    featured: false,
-    syncMode: "squad_import",
-    engine: "manual",
-    apiBase: null,
-    idKind: "handle",
     placeholder: "team-id",
-    urlPattern: null,
-    idPattern: HANDLE_RE,
     officialUrl: "https://aleagues.com.au/",
   }),
 ]);

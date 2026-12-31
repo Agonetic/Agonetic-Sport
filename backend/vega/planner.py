@@ -356,7 +356,8 @@ def _missed(conn, now):
         (now - MISSED_AFTER, now - MISSED_FOR, now - MISSED_RETRY, room),
     ).fetchall()
     return sum(
-        enqueue_or_revive(conn, "score", "summary", entity_type="match", entity_id=match_id, run_after=now, priority=PRIORITY["missed"]) is not None
+        enqueue_or_revive(conn, "score", "summary", entity_type="match", entity_id=match_id, run_after=now,
+                          priority=PRIORITY["missed"], reset_priority=True) is not None
         for (match_id,) in rows
     )
 
@@ -395,10 +396,10 @@ def observe(conn, match_id, *, kickoff_at, status, now):
     """Calendar sighting of a match: create or move its watch. Caller owns the transaction."""
     instant = _aware(now)
     row = conn.execute(
-        "SELECT state, kickoff_at FROM ops.match_watch WHERE match_id=%s FOR UPDATE",
+        "SELECT state, kickoff_at, last_status FROM ops.match_watch WHERE match_id=%s FOR UPDATE",
         (match_id,),
     ).fetchone()
-    state, previous = row if row else (None, None)
+    state, previous, last_status = row if row else (None, None, None)
     if state in ("final", "corrected"):
         return state
     if status == "finished":
@@ -410,8 +411,8 @@ def observe(conn, match_id, *, kickoff_at, status, now):
             "UPDATE ops.fetch_jobs SET state='done', updated_at=%s WHERE family='summary' AND entity_type='match' AND entity_id=%s AND state='pending'",
             (instant, match_id),
         )
-    elif state is not None and previous == kickoff_at:
-        # Nothing moved: the watch stays as the score lane left it.
+    elif state is not None and previous == kickoff_at and not (state == "stopped" and last_status in TERMINAL):
+        # A reinstatement reopens the watch even at the same time. A permanent failure stays stopped.
         return state
     elif kickoff_at is None:
         new_state, next_at = "scheduled", None
@@ -431,14 +432,11 @@ def observe(conn, match_id, *, kickoff_at, status, now):
         # any provider-imposed quota/billing deferral floor (GH #348 / P1-18).
         conn.execute(
             """UPDATE ops.fetch_jobs
-               SET run_after = CASE
-                     WHEN last_error_code IN ('DAILY_QUOTA_EXCEEDED', 'SUBSCRIPTION_SUSPENDED')
-                     THEN GREATEST(run_after, %s)
-                     ELSE %s
-                   END,
+               SET run_after = GREATEST(%s, COALESCE(provider_retry_at,
+                   CASE WHEN last_error_code IN ('DAILY_QUOTA_EXCEEDED', 'SUBSCRIPTION_SUSPENDED') THEN run_after END)),
                    updated_at = %s
                WHERE family='summary' AND entity_type='match' AND entity_id=%s AND state='pending'""",
-            (next_at, next_at, instant, match_id),
+            (next_at, instant, match_id),
         )
     return new_state
 
@@ -453,13 +451,20 @@ def after_summary(conn, match_id, *, kickoff_at, status, now, summary_changed=Fa
 
     instant = _aware(now)
     row = conn.execute(
-        "SELECT state FROM ops.match_watch WHERE match_id=%s FOR UPDATE", (match_id,)
+        "SELECT state, next_check_at FROM ops.match_watch WHERE match_id=%s FOR UPDATE", (match_id,)
     ).fetchone()
     state = row[0] if row else None
     next_at = None
     if status == "finished":
         if state == "final":
-            new_state = "corrected"
+            # A webhook may have brought the pending summary forward. Its
+            # acknowledgement frees the target for the original correction check.
+            if row[1] is not None and instant < row[1]:
+                new_state, next_at = "final", row[1]
+                enqueue(conn, "score", "summary", entity_type="match", entity_id=match_id,
+                        run_after=next_at, priority=PRIORITY["summary"])
+            else:
+                new_state = "corrected"
             if summary_changed:
                 # The provider corrected the match: details are fetched once more (skip already-collected h2h).
                 skip_h2h = h2h_already_collected(conn, match_id)

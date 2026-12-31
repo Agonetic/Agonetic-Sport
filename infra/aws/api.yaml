@@ -224,7 +224,8 @@ Resources:
         Name: vega-v2-api-ops
         HeadersConfig: {HeaderBehavior: whitelist, Headers: [X-Vega-Ops-Key]}
         CookiesConfig: {CookieBehavior: none}
-        QueryStringsConfig: {QueryStringBehavior: none}
+        # `season`: the players' pages that the worker asks for (backend/vega/player_pages.py).
+        QueryStringsConfig: {QueryStringBehavior: whitelist, QueryStrings: [season]}
   ViewerHeaders:
     Type: AWS::CloudFront::ResponseHeadersPolicy
     Properties:
@@ -287,7 +288,7 @@ Resources:
           'archives.index assets club-facts clubs.europe clubs.europe.matches clubs.europe.summary ' +
           'coach-portrait competitions cup-index cup-snapshot cup-table cups.edition cups.index ' +
           'dashboard.manifest fixtures fixtures.season forecasts.live forecasts.match forecasts.odds forecasts.season ' +
-          'forecasts.signing forecasts.signing-example forecasts.swap health league-history matchdays nations ops.status ops.home-snapshots.0 ops.home-snapshots.1 ops.home-snapshots.2 ops.home-snapshots.3 ops.home-snapshots.4 ops.match-pages.id player-form player-honours ' +
+          'forecasts.signing forecasts.signing-example forecasts.swap health league-history matchdays nations ops.status ops.home-snapshots.0 ops.home-snapshots.1 ops.home-snapshots.2 ops.home-snapshots.3 ops.home-snapshots.4 ops.match-pages.id ops.player-pages.id player-form player-honours ' +
           'player-market-values rankings.associations rankings.award ' +
           'rankings.award.player rankings.breakouts rankings.club rankings.fates ' +
           'rankings.leagues rankings.level rankings.level.history rankings.level.player rankings.match ' +
@@ -295,11 +296,11 @@ Resources:
           'read.archive read.club read.clubs read.home read.home-favourites read.home-local ' +
           'read.league read.performance read.player read.players read.presence scouting.routes search ' +
           'seasons.partition stadium standings status worldcup.matches matches.id matches.id.page matches.id.summary ' +
-          'matches.id.absences matches.id.preview matches.id.highlights matches.id.lineups.probable matches.id.lineups matches.id.events matches.id.shots ' +
+          'matches.lineups matches.events matches.id.absences matches.id.preview matches.id.highlights matches.id.lineups.probable matches.id.lineups matches.id.events matches.id.shots ' +
           'matches.id.stats matches.id.players matches.id.players.halves matches.id.players.display ' +
           'matches.id.momentum matches.id.territory matches.id.advanced matches.id.advanced.players matches.id.advanced.network matches.id.advanced.actions ' +
           'matches.id.heatmaps matches.id.h2h players.id players.id.actions players.id.faced ' +
-          'players.id.halves players.id.injuries players.id.partners players.id.passes players.id.physical players.id.return ' +
+          'players.id.halves players.id.injuries players.id.page players.id.partners players.id.passes players.id.physical players.id.return ' +
           'players.id.similar players.id.style players.id.transfers teams.id teams.id.absences ' +
           'teams.id.age-profile teams.id.depth teams.id.passing teams.id.similar teams.id.squad teams.id.substitutions ' +
           'nations.id nations.lines worldcup.matches.id live.config live.scores live.matches.id '
@@ -375,7 +376,7 @@ Resources:
           'archives.index assets club-facts clubs.europe clubs.europe.matches clubs.europe.summary ' +
           'coach-portrait competitions cup-index cup-snapshot cup-table cups.edition cups.index ' +
           'dashboard.manifest fixtures fixtures.season forecasts.live forecasts.match forecasts.odds forecasts.season ' +
-          'forecasts.signing forecasts.signing-example forecasts.swap health league-history matchdays nations ops.status ops.home-snapshots.0 ops.home-snapshots.1 ops.home-snapshots.2 ops.home-snapshots.3 ops.home-snapshots.4 ops.match-pages.id player-form player-honours ' +
+          'forecasts.signing forecasts.signing-example forecasts.swap health league-history matchdays nations ops.status ops.home-snapshots.0 ops.home-snapshots.1 ops.home-snapshots.2 ops.home-snapshots.3 ops.home-snapshots.4 ops.match-pages.id ops.player-pages.id player-form player-honours ' +
           'player-market-values rankings.associations rankings.award ' +
           'rankings.award.player rankings.breakouts rankings.club rankings.fates ' +
           'rankings.leagues rankings.level rankings.level.history rankings.level.player rankings.match ' +
@@ -383,11 +384,11 @@ Resources:
           'read.archive read.club read.clubs read.home read.home-favourites read.home-local ' +
           'read.league read.performance read.player read.players read.presence scouting.routes search ' +
           'seasons.partition stadium standings status worldcup.matches matches.id matches.id.page matches.id.summary ' +
-          'matches.id.absences matches.id.preview matches.id.highlights matches.id.lineups.probable matches.id.lineups matches.id.events matches.id.shots ' +
+          'matches.lineups matches.events matches.id.absences matches.id.preview matches.id.highlights matches.id.lineups.probable matches.id.lineups matches.id.events matches.id.shots ' +
           'matches.id.stats matches.id.players matches.id.players.halves matches.id.players.display ' +
           'matches.id.momentum matches.id.territory matches.id.advanced matches.id.advanced.players matches.id.advanced.network matches.id.advanced.actions ' +
           'matches.id.heatmaps matches.id.h2h players.id players.id.actions players.id.faced ' +
-          'players.id.halves players.id.injuries players.id.partners players.id.passes players.id.physical players.id.return ' +
+          'players.id.halves players.id.injuries players.id.page players.id.partners players.id.passes players.id.physical players.id.return ' +
           'players.id.similar players.id.style players.id.transfers teams.id teams.id.absences ' +
           'teams.id.age-profile teams.id.depth teams.id.passing teams.id.similar teams.id.squad teams.id.substitutions ' +
           'nations.id nations.lines worldcup.matches.id live.config live.scores live.matches.id '
@@ -569,6 +570,9 @@ Resources:
             # The distribution keeps its connections to the function 60 s (5 s by default):
             # a page's first reads no longer each open a new one.
             CustomOriginConfig: {OriginProtocolPolicy: https-only, OriginSSLProtocols: [TLSv1.2], OriginReadTimeout: 29, OriginKeepaliveTimeout: 60}
+            # One copy for every region, held beside the function: a first read from Europe finds what America has already read,
+            # and goes over connections AWS keeps open. To turn it off: Enabled: false, not the line removed. Test: backend/tests/test_api_origin_shield.py.
+            OriginShield: {Enabled: true, OriginShieldRegion: us-east-2}
           - Id: media
             DomainName: !ImportValue vega-v2-media-domain
             OriginAccessControlId: !GetAtt MediaOAC.Id

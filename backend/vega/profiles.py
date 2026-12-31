@@ -156,7 +156,7 @@ def finish_unlinked(conn, kind, entity_id, lease, *, now):
             ack(conn, *lease, now=now)
 
 
-def record_failure(store, kind, provider_key, code, lease=None, *, now=None, retry=True):
+def record_failure(store, kind, provider_key, code, lease=None, *, now=None, retry=True, provider_retry_at=None):
     if (
         kind not in KINDS
         or not isinstance(code, str)
@@ -183,6 +183,7 @@ def record_failure(store, kind, provider_key, code, lease=None, *, now=None, ret
                 code,
                 now=instant if explicit_time else None,
                 retry=retry,
+                provider_retry_at=provider_retry_at,
             )
     return entity_id
 

@@ -215,6 +215,113 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             ("El Fenomeno", "other"),
         )
 
+    def test_a_manual_alias_survives_removal_from_the_curated_list(self):
+        from vega.panna.identity_cli import manage_entity_alias
+        from vega.sources import curated
+
+        self._reset()
+        x = self.db.execute
+        x("SET ROLE vega_collect")
+        self.addCleanup(x, "RESET ROLE")
+        x("INSERT INTO core.players(id,name) VALUES (41,'Cristiano')")
+        x("""INSERT INTO core.entity_names(entity_type,entity_id,kind,name,normalized,source)
+             VALUES ('player',41,'alias','CR7','cr7','vega'), ('player',41,'alias','R7','r7','vega'),
+                    ('player',41,'alias','Old','old','vega')""")
+        args = dict(entity_type="player", target_id=41, add_names=["CR7", "r7"], name_kind="alias")
+        manage_entity_alias(self.db, **args)
+        self.assertEqual(manage_entity_alias(self.db, **args)["names_added"], [])
+        with patch.object(curated, "PLAYER_ALIASES", {}):
+            curated.run(self.db, None, "player_aliases", None)
+        self.assertEqual(x("SELECT name,source FROM core.entity_names ORDER BY normalized").fetchall(),
+                         [("CR7", "other"), ("r7", "other")])
+
+    def test_a_club_rename_preserves_non_latin_names_and_dates(self):
+        from vega.panna.identity_cli import manage_entity_alias
+
+        self._reset()
+        x = self.db.execute
+        x("SET ROLE vega_collect")
+        self.addCleanup(x, "RESET ROLE")
+        x("INSERT INTO core.teams(id,name) VALUES (31,'東京')")
+        args = dict(entity_type="team", target_id=31, rename_to="大阪", valid_to="2026-03-01")
+        manage_entity_alias(self.db, dry_run=True, **args)
+        self.assertEqual(x("SELECT name FROM core.teams").fetchall(), [("東京",)])
+        manage_entity_alias(self.db, **args)
+        self.assertEqual(x("SELECT name,normalized,kind,valid_to FROM core.entity_names").fetchall(),
+                         [("東京", "東京", "historical", date(2026, 3, 1))])
+        manage_entity_alias(self.db, entity_type="team", target_id=31, add_names=["京都", "札幌"], name_kind="alias")
+        self.assertCountEqual(x("SELECT normalized FROM core.entity_names WHERE kind='alias'").fetchall(), [("京都",), ("札幌",)])
+        with self.assertRaises(ValueError):
+            manage_entity_alias(self.db, entity_type="team", target_id=31, add_names=["?!"])
+
+    def test_review_count_and_page_share_a_snapshot(self):
+        from vega.panna.identity_cli import list_identity_reviews
+        from vega.panna.reconcile import record_review
+
+        self._reset()
+        execute = type(self.db).execute
+        with psycopg.connect(DSN, autocommit=True) as concurrent:
+            concurrent.execute("SET ROLE vega_collect")
+
+            def interleave(conn, query, params=None, **kw):
+                result = execute(conn, query, params, **kw)
+                if conn is self.db and "FROM ops.identity_review" in str(query):
+                    record_review(concurrent, "team", "opta", "club", "Club", [], "NO_MATCH")
+                return result
+
+            with patch.object(type(self.db), "execute", interleave):
+                page = list_identity_reviews(self.db)
+        self.assertEqual((page["total_matching"], page["returned"]), (0, 0))
+        self.assertEqual(list_identity_reviews(self.db)["returned"], 1)
+
+    def test_operator_cannot_replace_a_concurrent_key_owner_or_create_from_a_stale_review(self):
+        from vega.panna.identity_cli import manage_entity_alias, resolve_identity_review
+        from vega.panna.reconcile import record_review
+
+        self._reset()
+        x = self.db.execute
+        x("SET ROLE vega_collect")
+        self.addCleanup(x, "RESET ROLE")
+        x("INSERT INTO core.players(id,name) VALUES (41,'Original'),(42,'Other'),(43,'Former')")
+        x("UPDATE core.players SET merged_into=41 WHERE id=43")
+        x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+             VALUES ('player','opta','first',41,true),('player','opta','former',43,false)""")
+        record_review(self.db, "team", "opta", "club", "Old Club", [], "NO_MATCH", "country=ENG")
+        execute = type(self.db).execute
+        with psycopg.connect(DSN, autocommit=True) as operator:
+            operator.execute("SET ROLE vega_collect")
+            operator.execute("SET statement_timeout = '2s'")
+
+            def interleave(conn, query, params=None, **kw):
+                if conn is self.db and "SET name = %s" in str(query):
+                    manage_entity_alias(operator, entity_type="player", target_id=42,
+                                        add_old_ids=["opta:" + params[0]])
+                if conn is self.db and "INSERT INTO core.teams" in str(query):
+                    record_review(operator, "team", "opta", "club", "New Club", [], "NO_MATCH", "country=FRA")
+                return execute(conn, query, params, **kw)
+
+            with patch.object(type(self.db), "execute", interleave):
+                for flag in ("set_provider_ids", "add_old_ids"):
+                    with self.subTest(flag=flag), self.assertRaises(ValueError):
+                        manage_entity_alias(self.db, entity_type="player", target_id=41,
+                                            rename_to=flag, **{flag: ["opta:" + flag]})
+                with self.subTest("changed review"), self.assertRaises(ValueError):
+                    resolve_identity_review(self.db, entity_type="team", provider="opta", provider_key="club",
+                                            action="create")
+
+        self.assertEqual(x("SELECT name FROM core.players WHERE id=41").fetchone(), ("Original",))
+        self.assertEqual(x("SELECT count(*) FROM core.teams").fetchone(), (0,))
+        self.assertEqual(x("SELECT status,provider_name FROM ops.identity_review").fetchone(), ("pending","New Club"))
+        self.assertCountEqual(
+            x("SELECT provider_key, entity_id, is_current FROM core.provider_ids").fetchall(),
+            [("first",41,True), ("former",43,False), ("set_provider_ids",42,False), ("add_old_ids",42,False)],
+        )
+        manage_entity_alias(self.db, entity_type="player", target_id=41, set_provider_ids=["opta:former"])
+        self.assertEqual(x("SELECT provider_key, entity_id FROM core.provider_ids WHERE is_current").fetchall(),
+                         [("former",41)])
+        resolve_identity_review(self.db, entity_type="team", provider="opta", provider_key="club", action="create")
+        self.assertEqual(x("SELECT name,country_code FROM core.teams").fetchall(), [("New Club","FRA")])
+
     def test_pn105_hardening_quarantine_guards_date_conflicts_and_reconcile_edge_cases(self):
         """Audit R1 regression tests for P0-1, P1-4, P1-5, P2-1, P2-4, and reconcile_teams retired/quarantined keys."""
         self._reset()
@@ -714,6 +821,139 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         self.assertEqual(pl_q, (True, "wrong_club_anchor"))
         self.assertEqual(rl_q, ("quarantined", "wrong_club_anchor"))
 
+    def test_bulk_review_preview_never_connects_or_resolves(self):
+        with patch("vega.panna.__main__.psycopg.connect") as connect, \
+                patch("vega.panna.__main__.resolve_pending_team_reviews", return_value={}) as resolve:
+            rc, _, err = self._run_cli(["--mode", "resolve-reviews", "--dry-run"])
+            connect.assert_not_called()
+            resolve.assert_not_called()
+            self.assertNotEqual(rc, 0)
+            self.assertIn("--dry-run", err)
+
+    def test_bulk_review_respects_operator_changes_disputes_and_key_owners(self):
+        from vega.panna.identity_cli import manage_entity_alias, resolve_identity_review
+        from vega.panna.reconcile import record_review, resolve_pending_team_reviews
+
+        self._reset()
+        x = self.db.execute
+        x("SET ROLE vega_collect")
+        self.addCleanup(x, "RESET ROLE")
+        candidates = {}
+        for key in ("ignore", "dispute", "refresh", "current", "retired", "raced", "valid"):
+            candidates[key] = x("INSERT INTO core.teams(name) VALUES (%s) RETURNING id", (key,)).fetchone()[0]
+            record_review(self.db, "team", "opta", key, key, [candidates[key]],
+                          "AMBIGUOUS_TEAM_CANDIDATES", "comps=EPL; country=ENG")
+        owner, winner = [r[0] for r in x("INSERT INTO core.teams(name) VALUES ('Owner'), ('Winner') RETURNING id")]
+        manage_entity_alias(self.db, entity_type="team", target_id=owner,
+                            set_provider_ids=["opta:current"], add_old_ids=["opta:retired"])
+
+        execute = type(self.db).execute
+        with psycopg.connect(DSN, autocommit=True) as operator:
+            operator.execute("SET ROLE vega_collect")
+            operator.execute("SET statement_timeout = '2s'")
+
+            def interleave(conn, query, params=None, **kw):
+                if conn is self.db and "SELECT DISTINCT tid" in str(query):
+                    resolve_identity_review(operator, entity_type="team", provider="opta", provider_key="ignore",
+                                            action="ignore", resolved_by="operator")
+                    record_review(operator, "team", "opta", "dispute", "dispute", [candidates["dispute"]],
+                                  "REEP_ANCHOR_DISAGREEMENT", "comps=EPL; country=ENG")
+                    record_review(operator, "team", "opta", "refresh", "New club", [winner],
+                                  "AMBIGUOUS_TEAM_CANDIDATES", "comps=League_Two; country=ENG")
+                if conn is self.db and "INSERT INTO core.provider_ids" in str(query) and "raced" in params:
+                    manage_entity_alias(operator, entity_type="team", target_id=winner,
+                                        set_provider_ids=["opta:raced"])
+                return execute(conn, query, params, **kw)
+
+            with patch.object(type(self.db), "execute", interleave):
+                summary = resolve_pending_team_reviews(self.db)
+        states = {key: (status, target, by) for key, status, target, by in x(
+            "SELECT provider_key, status, resolved_entity_id, resolved_by FROM ops.identity_review"
+        )}
+        for key in ("current", "retired", "dispute", "refresh", "raced"):
+            with self.subTest(key=key):
+                self.assertEqual(states[key], ("pending", None, None))
+        self.assertEqual(states["ignore"], ("ignored", None, "operator"))
+        self.assertEqual(states["valid"][:2], ("linked", candidates["valid"]))
+        self.assertEqual((summary["linked"], summary["applied"], summary["ignored"]), (1, 1, 0))
+        self.assertEqual([d["entity_id"] for d in summary["decisions"]], [candidates["valid"]])
+        self.assertCountEqual(
+            x("SELECT provider_key, entity_id, is_current FROM core.provider_ids WHERE provider='opta'").fetchall(),
+            [("current", owner, True), ("retired", owner, False), ("raced", winner, True),
+             ("valid", candidates["valid"], True)],
+        )
+
+    def test_lost_review_insert_rolls_back_creation_and_counts_nothing(self):
+        from vega.panna.identity_cli import manage_entity_alias
+        from vega.panna.reconcile import apply_resolved_reviews
+
+        self._reset()
+        x = self.db.execute
+        x("SET ROLE vega_collect")
+        self.addCleanup(x, "RESET ROLE")
+        winner = x("INSERT INTO core.teams(name) VALUES ('Owner') RETURNING id").fetchone()[0]
+        x("""INSERT INTO ops.identity_review(entity_type, provider, provider_key, provider_name, reason, status)
+             VALUES ('team', 'opta', 'raced', 'Duplicate', 'NO_MATCH', 'created')""")
+        execute = type(self.db).execute
+        with psycopg.connect(DSN, autocommit=True) as operator:
+            operator.execute("SET ROLE vega_collect")
+            operator.execute("SET statement_timeout = '2s'")
+
+            def interleave(conn, query, params=None, **kw):
+                if conn is self.db and "INSERT INTO core.provider_ids" in str(query):
+                    manage_entity_alias(operator, entity_type="team", target_id=winner,
+                                        set_provider_ids=["opta:raced"])
+                return execute(conn, query, params, **kw)
+
+            with patch.object(type(self.db), "execute", interleave):
+                applied = apply_resolved_reviews(self.db)
+        self.assertEqual(applied, 0)
+        self.assertEqual(x("SELECT id FROM core.teams").fetchall(), [(winner,)])
+        self.assertEqual(x("SELECT entity_id FROM core.provider_ids WHERE provider_key='raced'").fetchall(), [(winner,)])
+        self.assertEqual(x("SELECT resolved_entity_id FROM ops.identity_review").fetchall(), [(None,)])
+        self.assertEqual(apply_resolved_reviews(self.db), 0)
+
+    def test_manual_links_issue_native_player_alias_only_for_an_active_target(self):
+        from vega.panna.reconcile import apply_resolved_reviews
+
+        self._reset()
+        x = self.db.execute
+        x("SET ROLE vega_collect")
+        self.addCleanup(x, "RESET ROLE")
+        x("""INSERT INTO core.players(id,name) VALUES
+             (41,'Native'),(42,'Old'),(43,'Root'),(44,'Cycle A'),(45,'Cycle B')""")
+        x("UPDATE core.players SET merged_into=CASE id WHEN 42 THEN 43 WHEN 44 THEN 45 ELSE 44 END WHERE id IN (42,44,45)")
+        x("""INSERT INTO ops.identity_review(entity_type, provider, provider_key, provider_name, reason, status, resolved_entity_id)
+             SELECT 'player', 'pitchapi', 'key'||id, name, 'MATCH', 'linked', id
+             FROM core.players WHERE id IN (41,42,44)""")
+        self.assertEqual(apply_resolved_reviews(self.db, "pitchapi"), 2)
+        self.assertEqual(x("SELECT player_id FROM core.player_native_aliases").fetchall(), [(41,)])
+        self.assertEqual(x("SELECT provider_key,entity_id FROM core.provider_ids ORDER BY 1").fetchall(),
+                         [("key41",41), ("key42",43)])
+        self.assertEqual(apply_resolved_reviews(self.db, "pitchapi"), 0)
+
+    def test_bulk_review_links_senior_clubs_with_reserve_like_names(self):
+        from vega.panna.reconcile import record_review, resolve_pending_team_reviews
+
+        self._reset()
+        x = self.db.execute
+        x("SET ROLE vega_collect")
+        self.addCleanup(x, "RESET ROLE")
+        targets = {}
+        for key, name, country, league in (("wil", "Willem II", "NED", "Eredivisie"),
+                                           ("bor", "B. Mönchengladbach", "GER", "Bundesliga")):
+            ids = [r[0] for r in x("INSERT INTO core.teams(name, country_code) VALUES (%s,%s),(%s,%s) RETURNING id",
+                                   (name, country, name, country))]
+            targets[key] = ids[1]
+            x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                 VALUES ('team','pitchapi',%s,%s)""", (key, ids[1]))
+            record_review(self.db, "team", "opta", key, name, ids, "AMBIGUOUS_TEAM_CANDIDATES",
+                          f"comps={league}; country={country}")
+        summary = resolve_pending_team_reviews(self.db)
+        self.assertEqual((summary["linked"], summary["created"]), (2, 0))
+        self.assertEqual(dict(x("SELECT provider_key, entity_id FROM core.provider_ids WHERE provider='opta'")), targets)
+        self.assertEqual(x("SELECT count(*) FROM core.teams").fetchone()[0], 4)
+
     def test_pn106_rule_based_resolve_pending_team_reviews_without_hardcoded_keys(self):
         self._reset()
         from vega.panna.reconcile import resolve_pending_team_reviews
@@ -970,6 +1210,107 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         x("""INSERT INTO agg.team_elo(match_id,team_id,season_id,elo_before,elo_after,expected,result,run_id)
              VALUES (1,1,2026,1500,1510,0.5,1,1), (2,2,2026,1500,1490,0.5,0,1), (2,3,2026,1500,1510,0.5,1,1)""")
 
+    def _duplicate_history(self, automatic):
+        self._two_clubs_and_an_opponent()
+        x = self.db.execute
+        x("""INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source, valid_from, valid_to)
+             VALUES ('team',2,'Former club','formerclub','alias','vega','1953-01-01','1990-05-01')""")
+        x("""UPDATE core.entity_names SET name='Étoile S.C.', valid_from='1990-01-01', valid_to='2000-01-01'
+             WHERE entity_type='team' AND entity_id=2 AND kind='source_spelling'""")
+        if automatic:
+            x("UPDATE core.teams SET name='Étoile SC' WHERE id=1")
+            x("UPDATE core.provider_ids SET provider='pitchapi' WHERE provider_key='amateur'")
+            x("UPDATE core.competitions SET kind='league' WHERE id=1")
+        x("""INSERT INTO core.standings_official(competition_season_id, team_id, position, played, points, source, as_of)
+             VALUES (1, 1, 12, 11, 14, 'sportscore', '2026-11-10'), (1, 2, 8, 15, 24, 'sportscore', '2026-12-01')""")
+        x("INSERT INTO core.players(name) VALUES ('Test signing')")
+        x("""INSERT INTO core.player_contracts(player_id, team_id, start_date, end_date, agent, source, as_of)
+             VALUES (1, 1, '2026-07-01', NULL, 'Jane', 'opta', '2026-07-02'),
+                    (1, 2, '2026-07-01', '2028-07-01', NULL, 'opta', '2026-07-02')""")
+        x("""UPDATE core.player_contracts SET end_season_year=2028, end_season_competition='League'
+             WHERE team_id=1""")
+        x("""INSERT INTO core.player_contracts(player_id, team_id, start_date, end_season_year,
+                                               end_season_competition, source, as_of)
+             VALUES (1, 1, '2022-07-01', NULL, NULL, 'opta', '2022-07-02'),
+                    (1, 2, '2022-07-01', 2025, 'League', 'opta', '2022-07-02')""")
+        edition = x("""INSERT INTO core.ranking_editions(kind, provider, label)
+                       VALUES ('uefa_clubs','uefa','history') RETURNING id""").fetchone()[0]
+        self.addCleanup(x, "DELETE FROM core.ranking_editions WHERE id=%s", (edition,))
+        x("INSERT INTO core.ranking_rows(edition_id,row_no,team_id) VALUES (%s,1,1), (%s,2,2)", (edition, edition))
+        x("""UPDATE core.ranking_rows SET provider_key='club-1', entity_name='Étoile SC', earned_points=8
+             WHERE team_id=2""")
+        x("""INSERT INTO core.ranking_season_points(edition_id,row_no,season_year,points)
+             VALUES (%s,1,2025,5),(%s,2,2026,8)""", (edition, edition))
+        x("INSERT INTO core.ranking_row_seasons(edition_id,row_no,season_id,points) VALUES (%s,2,2026,8)", (edition,))
+
+    def test_club_repairs_preserve_newer_table_and_compatible_history(self):
+        self._check_club_history(False)
+
+    def test_automatic_repair_preserves_newer_table_and_compatible_history(self):
+        self._check_club_history(True)
+
+    def _check_club_history(self, automatic):
+        from vega.panna.identity_cli import unhijack_team
+        from vega.panna.reconcile import repair_duplicate_entities
+
+        self._duplicate_history(automatic)
+        x = self.db.execute
+        with psycopg.connect(DSN, autocommit=True) as calc:
+            calc.execute("SET ROLE vega_calc")
+            x("SET ROLE vega_collect")
+            try:
+                if automatic:
+                    report = repair_duplicate_entities(self.db, calc_conn=calc)
+                    self.assertEqual(report["teams_merged"], 1, report)
+                else:
+                    unhijack_team(self.db, canon_id=1, dup_id=2, calc_conn=calc)
+            finally:
+                x("RESET ROLE")
+        self.assertEqual(x("SELECT merged_into FROM core.teams WHERE id=2").fetchone(), (1,))
+        self.assertEqual(x("SELECT team_id, points FROM core.standings_official").fetchall(), [(1, 24)])
+        self.assertEqual(
+            x("""SELECT team_id, end_date, end_season_year, end_season_competition, agent
+                 FROM core.player_contracts ORDER BY start_date""").fetchall(),
+            [(1, None, 2025, "League", None), (1, date(2028, 7, 1), None, None, "Jane")],
+        )
+        self.assertEqual(x("SELECT row_no, provider_key, entity_name, earned_points FROM core.ranking_rows").fetchall(),
+                         [(1, "club-1", "Étoile SC", 8)])
+        self.assertEqual(x("SELECT row_no, season_year, points FROM core.ranking_season_points ORDER BY season_year").fetchall(),
+                         [(1, 2025, 5), (1, 2026, 8)])
+        self.assertEqual(x("SELECT row_no, season_id, points FROM core.ranking_row_seasons").fetchall(), [(1, 2026, 8)])
+        self.assertEqual(
+            x("""SELECT valid_from, valid_to FROM core.entity_names
+                 WHERE entity_type='team' AND entity_id=1 AND normalized='etoilesc'""").fetchall(),
+            [(date(1990, 1, 1), date(2000, 1, 1))],
+        )
+        self.assertEqual(
+            x("SELECT entity_id, valid_from, valid_to FROM core.entity_names WHERE name='Former club'").fetchall(),
+            [(1, date(1953, 1, 1), date(1990, 5, 1))],
+        )
+
+    def test_contracts_from_different_sources_cannot_be_combined(self):
+        from vega.panna.identity_cli import unhijack_team
+
+        self._duplicate_history(False)
+        x = self.db.execute
+        x("UPDATE core.player_contracts SET source='vega' WHERE team_id=1")
+        with self.assertRaisesRegex(ValueError, "CONFLICTING_PLAYER_CONTRACT"):
+            unhijack_team(self.db, canon_id=1, dup_id=2)
+        self.assertEqual(x("SELECT count(*) FROM core.player_contracts").fetchone(), (4,))
+        self.assertEqual(x("SELECT count(*) FROM core.ranking_rows").fetchone(), (2,))
+
+    def test_same_time_table_conflict_rolls_back_the_whole_repair(self):
+        from vega.panna.identity_cli import unhijack_team
+
+        self._duplicate_history(False)
+        x = self.db.execute
+        x("UPDATE core.standings_official SET as_of='2026-12-01'")
+        with self.assertRaisesRegex(ValueError, "CONFLICTING_STANDINGS_OFFICIAL"):
+            unhijack_team(self.db, canon_id=1, dup_id=2)
+        self.assertEqual(x("SELECT team_id, points FROM core.standings_official ORDER BY team_id").fetchall(), [(1, 14), (2, 24)])
+        self.assertEqual(x("SELECT entity_id FROM core.provider_ids WHERE provider_key='professional'").fetchone(), (2,))
+        self.assertEqual(x("SELECT count(*) FROM core.teams").fetchone(), (3,))
+
     def test_unhijack_names_share_the_alias_index_without_cross_club_claims(self):
         from vega.panna.identity_cli import manage_entity_alias, unhijack_team
 
@@ -1035,6 +1376,34 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             with patch.object(reconcile, "purge_merged_team_agg", during_cleanup):
                 self.assertEqual(apply()["status"], "ok")
             self.assertTrue(importer.execute(acquire).fetchone()[0])
+
+    def test_unhijack_keeps_partial_tables_even_when_retrying_the_purge(self):
+        from vega import calculator
+        from vega.panna import reconcile
+        from vega.panna.identity_cli import unhijack_team
+
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted):
+                self._two_clubs_and_an_opponent()
+                x = self.db.execute
+                x("INSERT INTO core.teams(name) VALUES ('Unrelated')")
+                x("""INSERT INTO agg.standings(competition_season_id,team_id,position,played,won,drawn,lost,goals_for,goals_against,points)
+                     VALUES (1,4,1,7,5,0,2,6,2,15)""")
+                with psycopg.connect(DSN, autocommit=True) as collect, psycopg.connect(DSN, autocommit=True) as calc:
+                    collect.execute("SET ROLE vega_collect")
+                    calc.execute("SET ROLE vega_calc")
+                    if interrupted:
+                        with patch.object(reconcile, "purge_merged_team_agg", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+                            unhijack_team(collect, canon_id=1, dup_id=2, calc_conn=calc)
+                    result = unhijack_team(collect, canon_id=1, dup_id=2, calc_conn=calc)
+                    self.assertEqual(result["agg_status"], "ok")
+                    self.assertEqual(bool(result.get("resumed")), interrupted)
+                    calculator.process_dirty(calc)
+                self.assertEqual(x("SELECT team_id, played, points FROM agg.standings WHERE competition_season_id=1").fetchall(),
+                                 [(4, 7, 15)])
+                self.assertTrue(x("""SELECT version FROM ops.resource_versions
+                                     WHERE resource_kind='competition_season' AND resource_id=1""").fetchone())
+                self.assertFalse(x("SELECT 1 FROM ops.panna_sync_state WHERE release_tag='_unhijack_agg_pending'").fetchone())
 
     def test_unhijack_recovers_only_the_interrupted_cleanup_with_split_roles(self):
         from vega.panna import reconcile
@@ -1358,7 +1727,23 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
     def test_legacy_split_cannot_reactivate_a_protected_key_even_with_raw_evidence(self):
         self._false_dob_repair(protected=True)
 
-    def _false_dob_repair(self, *, protected):
+    def test_a_later_identity_veto_still_cleans_the_earlier_committed_split(self):
+        self._false_dob_repair(protected=True, protect_second=True)
+
+    def test_false_dob_repair_defers_two_claimants_to_the_same_unstamped_match(self):
+        self._false_dob_repair(protected=False, evidence="rival")
+
+    def test_birthdate_split_requires_agreement_on_the_player_and_coappearances(self):
+        for case in ("missing team", "wrong first", "wrong last", "equal"):
+            with self.subTest(case=case):
+                self._false_dob_repair(protected=False, evidence=case)
+
+    def test_birthdate_split_rechecks_the_players_and_team_after_a_correction(self):
+        for case in ("birthday", "name", "current key", "alias", "team", "provider"):
+            with self.subTest(case=case):
+                self._false_dob_repair(protected=False, correction=case)
+
+    def _false_dob_repair(self, *, protected, evidence=None, correction=None, protect_second=False):
         if pa is None or pq is None:
             self.skipTest("pyarrow required for repair-false-dob-merges parquet fixture")
         # A sealed baseline and its approval history deliberately survive ordinary resets.
@@ -1441,7 +1826,8 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         p_adama = _mk_player("Adama Ba", date(1993, 8, 27), None, merged_into=p_abdoullah)
         # Single-player DOB-typo control (same Opta key -> MUST remain merged)
         p_luizao_s = _mk_player("Luizão", date(1987, 1, 3), "BRA", pkey="p_luizao", okey="op_luizao", tmkey="381032")
-        p_luizao_l = _mk_player("Luizão", date(1998, 2, 20), "BRA", merged_into=p_luizao_s)
+        bah_key, bah_name = ("op_bahia", "Mario Costa") if protect_second else ("op_luizao", "Luizão")
+        p_luizao_l = _mk_player(bah_name, date(1998, 2, 20), "BRA", merged_into=p_luizao_s)
 
         m_sun = _mk_match(t_sun, t_opp, date(2025, 9, 10), "om_sun")
         m_mtn = _mk_match(t_mtn, t_opp, date(2025, 9, 15), "om_mtn")
@@ -1503,7 +1889,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             for omid, htid, opid, pname in (
                 ("om_sun", "ot_sun", "op_abdoullah", "Abdoullah Ba"),
                 ("om_mtn", "ot_mtn", "op_adama", "Adama Ba"),
-                ("om_bah", "ot_bah", "op_luizao", "Luizão"),
+                ("om_bah", "ot_bah", bah_key, bah_name),
                 ("om_third", "ot_mtn", "op_adama", "Adama Ba"),
             ):
                 for side_label, tid_s, row_p in (("home", htid, (opid, pname)), ("away", "ot_opp", (f"op_a_{omid}", "Opp"))):
@@ -1524,10 +1910,10 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             pq.write_table(pa.table(lu), lu_path)
             pq.write_table(
                 pa.table({
-                    "player_id": ["op_abdoullah", "op_adama", "op_luizao"],
-                    "player_name": ["A. Ba", "Adama Ba", "Luizão"],
-                    "first_name": ["Abdoullah", "Adama", "Luiz"],
-                    "last_name": ["Ba", "Ba", "Palhares"],
+                    "player_id": ["op_abdoullah", "op_adama", bah_key],
+                    "player_name": ["A. Ba", "Adama Ba", bah_name],
+                    "first_name": ["Abdoullah", "Adama", "Mario" if protect_second else "Luiz"],
+                    "last_name": ["Ba", "Ba", "Costa" if protect_second else "Palhares"],
                     "dob": ["2003-07-31", "1993-08-27", "1998-02-20"],
                     "nationality": ["Senegal", "Mauritania", "Brazil"],
                 }),
@@ -1536,10 +1922,80 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
 
             collect_dsn = make_conninfo(DSN, options="-c role=vega_collect")
             calc_dsn = make_conninfo(DSN, options="-c role=vega_calc")
+            claimants = [p_adama]
+            if evidence == "rival":
+                bello = _mk_player("Bello Ba", date(1994, 6, 8), None, merged_into=p_abdoullah)
+                claimants.append(bello)
+                lineup = pq.read_table(lu_path).to_pylist()
+                adama = next(row for row in lineup if row["match_id"] == "om_mtn" and row["player_id"] == "op_adama")
+                lineup.append(dict(adama, player_id="op_bello", player_name="Bello Ba", shirt_number=12.0))
+                pq.write_table(pa.Table.from_pylist(lineup), lu_path)
+                bios = pq.read_table(pl_path).to_pylist()
+                bios.append(dict(bios[1], player_id="op_bello", player_name="Bello Ba", first_name="Bello", dob="1994-06-08"))
+                pq.write_table(pa.Table.from_pylist(bios), pl_path)
+            elif evidence == "missing team":
+                lineup = pq.read_table(lu_path).to_pylist()
+                lineup.append(dict(lineup[0], match_id="om_mtn", team_id=None))
+                pq.write_table(pa.Table.from_pylist(lineup), lu_path)
+            elif evidence:
+                bios = pq.read_table(pl_path).to_pylist()
+                duplicate = dict(bios[1], dob="1993-08-27" if evidence == "equal" else "2003-07-31")
+                bios.insert(0 if evidence == "wrong first" else len(bios), duplicate)
+                pq.write_table(pa.Table.from_pylist(bios), pl_path)
+
+            if correction or (evidence and evidence != "equal"):
+                tables = ("lineup_players", "opta_lineup_details", "player_match_stats", "match_events", "shots", "match_actions")
+                with psycopg.connect(collect_dsn, autocommit=True) as db, psycopg.connect(calc_dsn, autocommit=True) as calc:
+                    paths = dict(opta_lineups_path=lu_path, opta_players_path=pl_path, calc_conn=calc)
+                    preview = repair_false_dob_merges(db, **paths, dry_run=True)
+                    self.assertEqual(preview["matches_moved"], 1 if correction else 0)
+                    transaction = type(db).transaction
+                    corrected = []
+
+                    def before_lock(connection, *args, **kwargs):
+                        if connection is db and correction and not corrected:
+                            x = self.db.execute
+                            if correction == "birthday":
+                                x("UPDATE core.players SET birth_date='1993-08-27' WHERE id=%s", (p_abdoullah,))
+                            elif correction == "name":
+                                x("UPDATE core.players SET name='Another Person' WHERE id=%s", (p_adama,))
+                            elif correction == "provider":
+                                x("UPDATE core.matches SET source='pitchapi' WHERE id=%s", (m_mtn,))
+                            elif correction == "team":
+                                for table in tables:
+                                    x(f"UPDATE core.{table} SET team_id=%s WHERE season_id=%s AND match_id=%s",
+                                      (t_opp, sid, m_mtn))
+                            else:
+                                current = correction == "current key"
+                                if current:
+                                    x("""UPDATE core.provider_ids SET is_current=false
+                                         WHERE entity_type='player' AND provider='opta' AND entity_id=%s""", (p_abdoullah,))
+                                x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                                     VALUES ('player','opta','op_a_om_mtn',%s,%s)""", (p_abdoullah, current))
+                            corrected.append(correction)
+                        return transaction(connection, *args, **kwargs)
+
+                    with patch.object(type(db), "transaction", before_lock):
+                        result = repair_false_dob_merges(db, **paths)
+                    self.assertEqual(corrected, [correction] if correction else [])
+                    self.assertEqual((result["status"], result["pairs_unmerged"], result["matches_moved"]), ("ok", 0, 0))
+                    self.assertEqual(db.execute("SELECT merged_into FROM core.players WHERE id=ANY(%s)",
+                                                (claimants,)).fetchall(), [(p_abdoullah,)] * len(claimants))
+                    for table in tables:
+                        self.assertEqual(db.execute(f"SELECT player_id FROM core.{table} WHERE season_id=%s AND match_id=%s",
+                                                    (sid, m_mtn)).fetchall(), [(p_abdoullah,)], table)
+                    self.assertEqual(db.execute("""SELECT source_player_key FROM core.match_actions
+                                   WHERE season_id=%s AND match_id=%s""", (sid, m_mtn)).fetchall(), [("op_adama",)])
+                    self.assertEqual(db.execute("""SELECT minutes_played,goals FROM core.player_match_stats
+                                   WHERE season_id=%s AND match_id=%s""", (sid, m_mtn)).fetchall(), [(80, 1)])
+                    self.assertEqual(calc.execute("""SELECT player_id,first_z FROM agg.player_match_grades
+                                     WHERE season_id=%s AND match_id=%s""", (sid, m_mtn)).fetchall(), [(p_abdoullah, 0.5)])
+                return
             if protected:
                 from vega.panna.identity_guard import baseline_report, require_preserved
                 self.db.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
-                                   VALUES ('player','opta','op_adama',%s,false)""", (p_abdoullah,))
+                                   VALUES ('player','opta',%s,%s,false)""",
+                                (bah_key, p_luizao_s) if protect_second else ("op_adama", p_abdoullah))
                 self.assertTrue(baseline_report(self.db, create=True)["ok"])
             buf = io.StringIO()
             with redirect_stdout(buf):
@@ -1556,6 +2012,15 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertEqual(json.loads(buf.getvalue())["status"], "identity_approval_required")
                 self.assertEqual(self.db.execute("SELECT count(*) FROM ops.identity_corrections").fetchone(), (0,))
+                if protect_second:
+                    report = json.loads(buf.getvalue())
+                    self.assertEqual((report["pairs_unmerged"], report["matches_moved"]), (1, 1))
+                    self.assertEqual(self.db.execute("SELECT player_id FROM core.player_match_stats WHERE match_id=%s", (m_mtn,)).fetchall(),
+                                     [(p_adama,)])
+                    self.assertEqual(self.db.execute("SELECT player_id FROM core.player_match_stats WHERE match_id=%s", (m_bah,)).fetchall(),
+                                     [(p_luizao_s,)])
+                    self.assertEqual(self.db.execute("SELECT player_id FROM agg.player_match_grades WHERE match_id=%s", (m_mtn,)).fetchall(), [])
+                    return
                 self.assertEqual(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (p_adama,)).fetchone(),
                                  (p_abdoullah,))
                 self.assertEqual(self.db.execute(

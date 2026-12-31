@@ -15,7 +15,12 @@ import {
 import { forecastPercentages, matchForecast } from "./cup-matches.js";
 import { minuteOf } from "./match-clock.js";
 import { forecastKey, winProbabilityKey } from "./match-page-reads.js";
-import { effectiveLiveMinute, liveRunning } from "./match-live.js";
+import {
+  effectiveLiveMinute,
+  inExtraTime,
+  liveRunning,
+  liveShootout,
+} from "./match-live.js";
 import { useEffect, useReducer } from "react";
 
 const none = (error) =>
@@ -149,13 +154,6 @@ function hasShootoutScore(live) {
   );
 }
 
-function inExtraTime(live) {
-  return (
-    live.period === "extra_time" ||
-    live.events?.some((e) => !e.cancelled && e.period === "extra_time") === true
-  );
-}
-
 function reportedReds(live) {
   const { home, away } = live.reds || {};
   return Number.isInteger(home) &&
@@ -181,7 +179,7 @@ export function liveForecast(
   rates,
   liveData,
   inplayModel,
-  { now = null, minMinute = null } = {},
+  { now = null, minMinute = null, read } = {},
 ) {
   const base = matchForecast(preMatch);
   if (!base) return null;
@@ -205,10 +203,8 @@ export function liveForecast(
   const ra = rates?.away;
   const profile = inplayModel?.profile;
   if (
-    typeof rh !== "number" ||
     !Number.isFinite(rh) ||
     rh <= 0 ||
-    typeof ra !== "number" ||
     !Number.isFinite(ra) ||
     ra <= 0 ||
     !Array.isArray(profile) ||
@@ -242,6 +238,7 @@ export function liveForecast(
     inplayModel.rho ?? 0,
     extra,
     true,
+    read,
   );
   if (!chances) return null;
   const [home, draw, away] = chances;
@@ -395,8 +392,8 @@ const LIVE_GOALS = new Set(["goal", "own_goal", "penalty_goal"]);
 function liveEvents(all, homeTeam, awayTeam) {
   const side = (id) =>
     id && id === homeTeam ? "home" : id && id === awayTeam ? "away" : null;
-  const dismissedPlayers = new Set();
-  const dismissedSlots = new Set();
+  const dismissedPlayers = new Map();
+  const anonymous = [];
   const events = [];
   for (const e of all) {
     if (e.period === "penalties" || e.cancelled || e.minute == null) continue;
@@ -411,26 +408,51 @@ function liveEvents(all, homeTeam, awayTeam) {
     } else if (e.period === "second_half" && minute > 90) {
       added += minute - 90;
       minute = 90;
+    } else if (e.period === "extra_time" && minute === 90) {
+      minute = 91;
     }
-    if (isRed) {
-      if (e.playerId) {
-        const key = `${e.teamId}:${e.playerId}`;
-        if (dismissedPlayers.has(key)) continue;
-        dismissedPlayers.add(key);
-      } else {
-        const slot = `${e.teamId}:${minute}:${added}`;
-        if (dismissedSlots.has(slot)) continue;
-        dismissedSlots.add(slot);
-      }
-    }
-    events.push({
+    const event = {
       minute,
       added,
       kind: isRed ? "red" : "goal",
       side: side(e.teamId),
-    });
+    };
+    if (isRed) {
+      const player = e.player ?? e.playerId;
+      const card = {
+        event,
+        type: e.type,
+        slot: `${e.teamId}:${minute}:${added}`,
+      };
+      if (player) {
+        const key = `${e.teamId}:${player}`;
+        const previous = dismissedPlayers.get(key);
+        if (previous) {
+          if (previous.type !== e.type) previous.paired = true;
+          continue;
+        }
+        dismissedPlayers.set(key, card);
+      } else anonymous.push(card);
+    }
+    events.push(event);
   }
-  return events;
+  // Give named pairs priority, even when an anonymous red arrives first.
+  if (!anonymous.length) return events;
+  const unpaired = [...dismissedPlayers.values()].filter(
+    (card) => !card.paired,
+  );
+  const companions = new Set();
+  for (const card of anonymous) {
+    const i = unpaired.findIndex(
+      (c) => c.slot === card.slot && c.type !== card.type,
+    );
+    if (i < 0) unpaired.push(card);
+    else {
+      unpaired.splice(i, 1);
+      companions.add(card.event);
+    }
+  }
+  return events.filter((event) => !companions.has(event));
 }
 
 /** Carry the published rates forward with the feed. Hide a stale timeline while
@@ -462,7 +484,6 @@ export function withLive(
       : answer;
   }
   const all = live.events || [];
-  const kicks = all.filter((e) => e.period === "penalties" && !e.cancelled);
   const events = core
     ? answer.events || []
     : liveEvents(all, match?.home?.id, match?.away?.id);
@@ -471,10 +492,8 @@ export function withLive(
     events.filter((e) => e.kind === "goal" && e.side === name).length;
   if (goals("home") !== live.score?.home || goals("away") !== live.score?.away)
     return unavailable;
-  const hasLivePenalties = hasShootoutScore(live);
-  const shootout =
-    live.period === "penalties" || kicks.length > 0 || hasLivePenalties;
-  const extra = shootout || inExtraTime(live);
+  const shootout = liveShootout(live, match);
+  const extra = inExtraTime(live);
   const last =
     finished || shootout
       ? extra
@@ -504,22 +523,15 @@ export function withLive(
       away: h < a ? 1 : 0,
     });
   }
-  const scored = (name) =>
-    kicks.filter(
-      (e) => e.type === "penalty_goal" && e.teamId === match?.[name]?.id,
-    ).length;
-  const penalties = hasLivePenalties
-    ? [live.penalties.home, live.penalties.away]
-    : kicks.length
-      ? [scored("home"), scored("away")]
-      : null;
   return {
     ...answer,
     status: finished ? "finished" : "in_play",
     points,
     events,
     live: true,
-    ...(extra ? { extraTime: true, penalties } : {}),
+    extraTime: extra || undefined,
+    shootout: Boolean(shootout),
+    penalties: shootout?.totals ?? null,
   };
 }
 
@@ -619,8 +631,8 @@ export function probabilityLines(answer) {
       .map(({ minute, at, side }) => ({ minute, at, side })),
     span: extra ? 120 : Math.max(90, points.at(-1).minute),
     extra,
-    // The shoot-out's score, [home, away], or null without one.
-    penalties: extra ? (answer.penalties ?? null) : null,
+    shootout: Boolean(answer.shootout || answer.penalties),
+    penalties: answer.penalties ?? null,
     start: points[0],
     end: points.at(-1),
     live: answer.status === "in_play" ? points.at(-1) : null,

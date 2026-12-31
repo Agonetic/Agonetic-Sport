@@ -1,4 +1,7 @@
-import { FEATURED_EUROPE_IDS } from "./competition-selector.js";
+import {
+  ARMENIAN_PREMIER,
+  FEATURED_EUROPE_IDS,
+} from "./competition-selector.js";
 import { withoutResult } from "./fixtures.js";
 import { seasonStartYear } from "./standings-zones.js";
 // Preferred first divisions in the available PitchAPI catalogue.
@@ -301,6 +304,19 @@ export function hasCompleteHomeAwaySchedule(
   );
 }
 
+// A round robin can be a single phase, or leave out the Armenian
+// head-to-head tiebreaker. Only use the published table for these formats.
+export const PUBLISHED_ONLY = new Set([
+  ARMENIAN_PREMIER,
+  "l_v0000286", // Cyprus
+  "l_v0000310", // Malta
+  "l_v0000314", // New Zealand
+]);
+
+export const canDeriveStandings = (league, matches) =>
+  SIMPLE_LEAGUES.has(league) ||
+  (!PUBLISHED_ONLY.has(league) && hasCompleteHomeAwaySchedule(matches));
+
 const FOUR_LEGS = new Set(["l_1eJSA7", "l_2tFk9k", "l_4auCPk", "l_v0000324"]);
 export const completeLeagueResults = (league, matches) =>
   hasCompleteHomeAwaySchedule(matches, {
@@ -325,12 +341,6 @@ export const standingsKey = (id, season, manifest) =>
 // Moved from CompetitionStandings.jsx so the preview of a match (§ 81.2, 81.6) applies the same rule.
 /** A table the base computed from the results, as the standings read marks it. */
 export const resultDerived = (body) => body?.source === "Vega";
-/**
- * A result-derived table is only shown for a plain league phase, the rule of
- * ResultStandings below: a league known to be one, or a finished double round-robin
- * (every club has played every other twice), or a European league phase (§ 65). Split and
- * play-off formats need the fixtures, which decide whether a table can be drawn at all.
- */
 // A European league phase since 2024/2025 (FAILURE_MODES § 65): one table, eight matches a club at most.
 const LEAGUE_PHASE_MATCHES = 8;
 export const leaguePhaseTable = (competition, season, tables) =>
@@ -339,15 +349,26 @@ export const leaguePhaseTable = (competition, season, tables) =>
   tables.length === 1 &&
   tables[0].rows.length >= 3 &&
   tables[0].rows.every((row) => (row.played || 0) <= LEAGUE_PHASE_MATCHES);
-export const plainLeagueTable = (competition, tables, season) =>
-  !tables.some((table) => table.incomplete) &&
-  (SIMPLE_LEAGUES.has(competition.id) ||
-    leaguePhaseTable(competition, season, tables) ||
-    (tables.length === 1 &&
-      tables[0].rows.length >= 3 &&
-      tables[0].rows.every(
-        (row) => row.played === 2 * (tables[0].rows.length - 1),
-      )));
+/** Outside known plain leagues, require a complete round-robin. The API also
+ * checks the actual pairings of historical Armenian editions and flags gaps. */
+export function plainLeagueTable(competition, tables, season) {
+  if (tables.some((table) => table.incomplete)) return false;
+  if (
+    SIMPLE_LEAGUES.has(competition.id) ||
+    leaguePhaseTable(competition, season, tables)
+  )
+    return true;
+  if (tables.length !== 1 || tables[0].rows.length < 3) return false;
+  const { rows } = tables[0];
+  let meetings = 2;
+  if (competition.id === ARMENIAN_PREMIER) {
+    // Armenia, FFA art. 12.01: the fourth round ended in 2023/24.
+    const year = seasonStartYear(season);
+    if (!year) return false;
+    meetings = year >= 2024 ? 3 : 4;
+  }
+  return rows.every((row) => row.played === meetings * (rows.length - 1));
+}
 
 // Leagues of two conferences or two tournaments a year, whose finished seasons still have one table of all their clubs, and
 // what comes first between two clubs level on points (docs/audits/2026-12-28/FAILURE_MODES_PAST_OVERALL_TABLES.md).

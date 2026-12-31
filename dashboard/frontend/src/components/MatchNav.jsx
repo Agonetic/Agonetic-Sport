@@ -18,6 +18,7 @@ import { useSearchParams } from "next/navigation";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useLiveScores from "../hooks/useLiveScores.js";
 import { useStaticQuery, useStaticTime } from "../hooks/useStaticRender.js";
+import { clubLabel } from "../services/club-names.js";
 import { useResource } from "../services/resources.js";
 import {
   isLiveWindow,
@@ -33,6 +34,7 @@ import {
 import { roundLabel } from "../services/competition-matchdays.js";
 import {
   loadMatchNav,
+  navPenalties,
   navPosition,
   navRounds,
   navSearch,
@@ -57,19 +59,15 @@ const instant = (m) => {
   return Number.isFinite(value) ? new Date(value) : null;
 };
 const finished = (m) =>
-  withoutResult(m) ||
   ["finished", "abandoned", "awarded", "canceled", "postponed"].includes(
     m.status,
   );
+const needsLiveScore = (m, now) =>
+  m.status === "in_play" ||
+  isLiveWindow(m, now) ||
+  isProvisionalFallbackWindow(m, now);
 const played = (m) =>
   m.status !== "not_started" && m.home.score != null && m.away.score != null;
-/** « 2 – 1 », or the kick-off time of a match to come. */
-const result = (m, locale, timeZone = "Europe/Paris") =>
-  played(m)
-    ? `${number(m.home.score)} – ${number(m.away.score)}`
-    : instant(m) && m.timeUtc
-      ? formatClock(instant(m), locale, timeZone)
-      : "–";
 const day = (m, locale, timeZone = "Europe/Paris") =>
   instant(m)
     ? formatLocalizedDate(instant(m), locale, {
@@ -91,8 +89,6 @@ const short = (group, td, locale) =>
     : group.weekly
       ? shortWeek(group, locale)
       : localizeRoundLabel(group.label, td, locale);
-const describe = (m, td, locale, timeZone = "Europe/Paris") =>
-  `${m.home.name} ${played(m) ? `${m.home.score}–${m.away.score}` : td("match.vsWord")} ${m.away.name}${played(m) ? "" : `, ${day(m, locale, timeZone)} ${result(m, locale, timeZone)}`}`;
 
 function useMatchHref(league, season) {
   const f = useFootballData();
@@ -113,8 +109,9 @@ function useMatchHref(league, season) {
   );
 }
 
-const Step = memo(function Step({ match, href, direction }) {
-  const { td, locale } = useI18n();
+const Step = memo(function Step({ match, href, direction, liveData, now }) {
+  const i18n = useI18n();
+  const { td } = i18n;
   const timeZone = useVisitorTimeZone();
   const previous = direction === "previous";
   if (!match)
@@ -123,11 +120,18 @@ const Step = memo(function Step({ match, href, direction }) {
         <Icon name={previous ? "back" : "arrow"} />
       </span>
     );
-  const label = `${previous ? td("match.prevMatch") : td("match.nextMatch")} : ${describe(match, td, locale, timeZone)}`;
+  const { description, showLive } = matchDisplay(
+    match,
+    liveData,
+    now,
+    i18n,
+    timeZone,
+  );
+  const label = `${previous ? td("match.prevMatch") : td("match.nextMatch")} : ${description}`;
   return (
     <Link
       className={s.step}
-      href={href(match)}
+      href={href(match, { isLive: showLive })}
       aria-label={label}
       title={label}
       prefetch={false}
@@ -149,6 +153,7 @@ const OFF_STATUS_KEYS = {
   postponed: "calendar.postponed",
   canceled: "calendar.canceled",
   abandoned: "calendar.abandoned",
+  awarded: "calendar.awarded",
   suspended: "calendar.suspended",
 };
 const offStatusLabel = (match, t) =>
@@ -157,6 +162,71 @@ const offStatusLabel = (match, t) =>
     : OFF_STATUS_KEYS[match?.status]
       ? t(OFF_STATUS_KEYS[match.status])
       : null;
+
+const terminalFeed = (entry) =>
+  entry?.status === "finished" || entry?.status === "abandoned";
+
+// Tiles, arrows and picker links must agree about the score, status and destination.
+function matchDisplay(
+  match,
+  liveData,
+  now,
+  { t, td, locale },
+  timeZone,
+  current = false,
+) {
+  // An unplayed fixture can expire on the calendar before its provisional final expires.
+  const isFinished =
+    finished(match) ||
+    (withoutResult(match) &&
+      !(terminalFeed(liveData) && isProvisionalFallbackWindow(match, now)));
+  const coreScore = played(match);
+  const inWindow = now == null || isLiveWindow(match, now);
+  const hasFeedLive = Boolean(liveData && liveData.status !== "scheduled");
+  const showLive =
+    !isFinished &&
+    (inWindow
+      ? hasFeedLive || match.status === "in_play"
+      : terminalFeed(liveData) || (current && hasFeedLive));
+  const offLabel =
+    (!coreScore || match.status === "suspended") && !showLive
+      ? offStatusLabel(match, t)
+      : null;
+  const tick = showLive
+    ? liveTickState(liveData, { isLive: true, kickoffText: "", t, now })
+    : null;
+  const scores =
+    tick?.scores ?? (coreScore ? [match.home.score, match.away.score] : null);
+  const penalties =
+    tick?.penalties ?? (match.status === "finished" ? match.penalties : null);
+  const penSuffix = penalties
+    ? ` (${penalties[0]}–${penalties[1]} ${t("common.penaltiesShort")})`
+    : "";
+  const result = scores
+    ? `${scores[0]}–${scores[1]}${penSuffix}`
+    : td("match.vsWord");
+  const kickoff =
+    !scores && !tick && !offLabel && match.timeUtc && instant(match)
+      ? formatClock(instant(match), locale, timeZone)
+      : null;
+  const status =
+    tick?.clock ||
+    offLabel ||
+    (!scores ? `${day(match, locale, timeZone)} ${kickoff || "–"}` : "");
+  const description = `${match.home.name} ${result} ${match.away.name}${status ? `, ${status}` : ""}`;
+  return {
+    isFinished,
+    coreScore,
+    showLive,
+    tick,
+    offLabel,
+    scores,
+    penalties,
+    penSuffix,
+    kickoff,
+    description,
+  };
+}
 
 /** Its props are all that a tile reads from the strip: a live message changes `liveData` for one match, and only that
  * tile is drawn again. */
@@ -169,34 +239,20 @@ const Tile = memo(function Tile({
   now = null,
   inplayModel = null,
 }) {
-  const { t, td, locale } = useI18n();
+  const i18n = useI18n();
+  const { t, td, locale } = i18n;
   const timeZone = useVisitorTimeZone();
-  const isFinished = finished(match);
-  const coreScore = played(match);
-  const inWindow = now != null ? isLiveWindow(match, now) : true;
-  // P2-15 + GH #409 (BH-01/BH-03): only badge live when feed has moved past "scheduled", or core is in_play
-  // INSIDE the live window (never paint a permanent red live dot on stuck core in_play past 4.5 h without feed).
-  const hasFeedLive = Boolean(liveData && liveData.status !== "scheduled");
-  const hasProvisionalTerminal = Boolean(
-    liveData &&
-    (liveData.status === "finished" || liveData.status === "abandoned"),
-  );
-  // Outside the 4.5 h window, retain terminal provisional entries or the active match's authoritative currentLive,
-  // never letting a stale nonterminal batch entry revive a neighbour tile past cutoff (Astra #3).
-  const showLive =
-    !isFinished &&
-    (inWindow
-      ? hasFeedLive || match.status === "in_play"
-      : hasProvisionalTerminal || (current && hasFeedLive));
-  const offLabel =
-    (!coreScore || match.status === "suspended") && !showLive
-      ? offStatusLabel(match, t)
-      : null;
-  const tick = showLive
-    ? liveTickState(liveData, { isLive: true, kickoffText: "", t, now })
-    : null;
-  const hasLiveScore = Boolean(tick?.scores);
-  const showScore = coreScore || hasLiveScore;
+  const {
+    isFinished,
+    coreScore,
+    showLive,
+    tick,
+    offLabel,
+    scores,
+    penalties,
+    kickoff,
+    description,
+  } = matchDisplay(match, liveData, now, i18n, timeZone, current);
   const hx = Number.isFinite(match.home?.xg) ? match.home.xg : null;
   const ax = Number.isFinite(match.away?.xg) ? match.away.xg : null;
   const showXg =
@@ -212,7 +268,7 @@ const Tile = memo(function Tile({
     : showLive
       ? tick?.tone === "over"
         ? null
-        : inplayModel && showScore
+        : inplayModel && scores
           ? computedLiveForecast?.isLive
             ? computedLiveForecast
             : null
@@ -236,17 +292,6 @@ const Tile = memo(function Tile({
         },
       )}`
     : "";
-  const sideScore = (side, idx) =>
-    hasLiveScore ? tick.scores[idx] : coreScore ? side.score : null;
-  const penSuffix = tick?.penalties
-    ? ` (${tick.penalties[0]}–${tick.penalties[1]} ${t("common.penaltiesShort")})`
-    : "";
-  const tileAriaLabel =
-    (showLive && tick
-      ? `${match.home.name} ${hasLiveScore ? `${tick.scores[0]}–${tick.scores[1]}${penSuffix}` : td("match.vsWord")} ${match.away.name}, ${tick.clock}`
-      : offLabel
-        ? `${match.home.name} ${coreScore ? `${match.home.score}–${match.away.score}` : td("match.vsWord")} ${match.away.name}, ${offLabel}`
-        : describe(match, td, locale, timeZone)) + oddsAriaSuffix;
   const tag = roundTag(group, t, td, locale);
   const sep = tag ? " · " : "";
   return (
@@ -257,7 +302,7 @@ const Tile = memo(function Tile({
         data-match-tile={match.id}
         data-live-tone={showLive && tick?.tone ? tick.tone : undefined}
         aria-current={current ? "page" : undefined}
-        aria-label={tileAriaLabel}
+        aria-label={description + oddsAriaSuffix}
         prefetch={false}
       >
         <small className={s.tileHead}>
@@ -280,9 +325,7 @@ const Tile = memo(function Tile({
               <>
                 {sep}
                 {day(match, locale, timeZone)}
-                {!coreScore && instant(match) && match.timeUtc
-                  ? ` · ${result(match, locale, timeZone)}`
-                  : ""}
+                {kickoff ? ` · ${kickoff}` : ""}
               </>
             )}
           </span>
@@ -295,7 +338,9 @@ const Tile = memo(function Tile({
         {[match.home, match.away].map((side, i) => (
           <span key={i} className={s.tileSide}>
             <ClubCrest club={side} size={16} />
-            <span className={s.tileName}>{side.name}</span>
+            <span className={s.tileName} title={side.name}>
+              {clubLabel(side.name)}
+            </span>
             {showXg && (
               <small className={s.xg}>{number(i ? ax : hx, 2)} xG</small>
             )}
@@ -304,10 +349,10 @@ const Tile = memo(function Tile({
                 {`${i === 0 ? odds.home : odds.away} %`}
               </small>
             )}
-            {showScore && (
+            {scores && (
               <strong className={s.score}>
-                {number(sideScore(side, i))}
-                {tick?.penalties ? ` (${number(tick.penalties[i])})` : ""}
+                {number(scores[i])}
+                {penalties ? ` (${number(penalties[i])})` : ""}
               </strong>
             )}
           </span>
@@ -316,12 +361,6 @@ const Tile = memo(function Tile({
     </li>
   );
 });
-
-/** A match's score, its kick-off time, or « à venir » while its time is not set. */
-const middle = (m, td, locale, timeZone = "Europe/Paris") =>
-  played(m) || (instant(m) && m.timeUtc)
-    ? result(m, locale, timeZone)
-    : td("match.upcomingLower");
 
 function Row({
   match,
@@ -332,51 +371,18 @@ function Row({
   liveData = null,
   now = null,
 }) {
-  const { t, td, locale } = useI18n();
+  const i18n = useI18n();
+  const { td, locale } = i18n;
   const timeZone = useVisitorTimeZone();
-  const isFinished = finished(match);
-  const inWindow = now != null ? isLiveWindow(match, now) : true;
-  const hasFeedLive = Boolean(liveData && liveData.status !== "scheduled");
-  const hasProvisionalTerminal = Boolean(
-    liveData &&
-    (liveData.status === "finished" || liveData.status === "abandoned"),
-  );
-  // Outside the 4.5 h window, retain terminal provisional entries or the active match's authoritative currentLive,
-  // never letting a stale nonterminal batch entry revive a neighbour tile past cutoff (Astra #3).
-  const showLive =
-    !isFinished &&
-    (inWindow
-      ? hasFeedLive || match.status === "in_play"
-      : hasProvisionalTerminal || (current && hasFeedLive));
-  const offLabel =
-    (!played(match) || match.status === "suspended") && !showLive
-      ? offStatusLabel(match, t)
-      : null;
-  const tick = showLive
-    ? liveTickState(liveData, { isLive: true, kickoffText: "", t, now })
-    : null;
-  const hasLiveScore = Boolean(tick?.scores);
-  const rowPenSuffix = tick?.penalties
-    ? ` (${tick.penalties[0]}–${tick.penalties[1]} ${t("common.penaltiesShort")})`
-    : "";
-  const rowScoreText = hasLiveScore
-    ? `${number(tick.scores[0])} – ${number(tick.scores[1])}${rowPenSuffix}`
-    : match.status === "suspended" && played(match)
-      ? `${result(match, locale, timeZone)} · ${offLabel || tick?.clock || t("calendar.suspended")}`
-      : null;
-  const rowAriaLabel =
-    showLive && tick
-      ? `${match.home.name} ${hasLiveScore ? `${tick.scores[0]}–${tick.scores[1]}${rowPenSuffix}` : td("match.vsWord")} ${match.away.name}, ${tick.clock}`
-      : offLabel
-        ? `${match.home.name} ${played(match) ? `${match.home.score}–${match.away.score}` : td("match.vsWord")} ${match.away.name}, ${offLabel}`
-        : describe(match, td, locale, timeZone);
+  const { showLive, tick, offLabel, scores, penSuffix, kickoff, description } =
+    matchDisplay(match, liveData, now, i18n, timeZone, current);
   return (
     <li>
       <Link
         className={s.row}
         href={href(match, { isLive: showLive })}
         aria-current={current ? "page" : undefined}
-        aria-label={rowAriaLabel}
+        aria-label={description}
         prefetch={false}
         onClick={onPick}
         data-day={showDay || undefined}
@@ -385,18 +391,17 @@ function Row({
           <span className={s.rowDay}>{day(match, locale, timeZone)}</span>
         )}
         <span className={`${s.rowTeam} ${s.rowHome}`}>
-          <span>{match.home.name}</span>
+          <span title={match.home.name}>{clubLabel(match.home.name)}</span>
           <ClubCrest club={match.home} size={20} />
         </span>
-        <strong className={played(match) || hasLiveScore ? s.score : s.kickoff}>
-          {rowScoreText ||
-            (showLive && tick?.clock
-              ? tick.clock
-              : offLabel || middle(match, td, locale, timeZone))}
+        <strong className={scores ? s.score : s.kickoff}>
+          {scores
+            ? `${number(scores[0])} – ${number(scores[1])}${penSuffix}${offLabel ? ` · ${offLabel}` : ""}`
+            : tick?.clock || offLabel || kickoff || td("match.upcomingLower")}
         </strong>
         <span className={s.rowTeam}>
           <ClubCrest club={match.away} size={20} />
-          <span>{match.away.name}</span>
+          <span title={match.away.name}>{clubLabel(match.away.name)}</span>
         </span>
       </Link>
     </li>
@@ -691,7 +696,13 @@ function Thread({
   }, [current, tiles]);
   return (
     <nav className={s.thread} aria-label={td("match.competitionMatchesAria")}>
-      <Step match={position.previous} href={href} direction="previous" />
+      <Step
+        match={position.previous}
+        href={href}
+        direction="previous"
+        liveData={liveByMatch[position.previous?.id]}
+        now={now}
+      />
       <ol ref={strip} className={s.strip} data-match-strip="">
         {tiles.map(({ match, group }) => (
           <Tile
@@ -706,7 +717,13 @@ function Thread({
           />
         ))}
       </ol>
-      <Step match={position.next} href={href} direction="next" />
+      <Step
+        match={position.next}
+        href={href}
+        direction="next"
+        liveData={liveByMatch[position.next?.id]}
+        now={now}
+      />
     </nav>
   );
 }
@@ -791,6 +808,19 @@ export default function MatchHead({
         const nextAwayScore = Object.hasOwn(match.away || {}, "score")
           ? match.away.score
           : m.away.score;
+        const penalties = navPenalties(match);
+        const sameGoals =
+          m.home.score === nextHomeScore && m.away.score === nextAwayScore;
+        // Never promote an in-progress tally to a final shoot-out at handoff.
+        const inherit =
+          sameGoals &&
+          (nextStatus !== "finished" ||
+            (m.status === "finished" &&
+              m.home.id === match.home?.id &&
+              m.away.id === match.away?.id &&
+              m.penalties?.[0] !== m.penalties?.[1]));
+        const nextPenalties =
+          penalties === undefined && inherit ? m.penalties : penalties;
         const nextHomeXg = Number.isFinite(match.home?.xg)
           ? match.home.xg
           : m.home.xg;
@@ -799,8 +829,8 @@ export default function MatchHead({
           : m.away.xg;
         if (
           m.status === nextStatus &&
-          m.home.score === nextHomeScore &&
-          m.away.score === nextAwayScore &&
+          m.penalties === nextPenalties &&
+          sameGoals &&
           m.home.xg === nextHomeXg &&
           m.away.xg === nextAwayXg
         ) {
@@ -810,6 +840,7 @@ export default function MatchHead({
         return {
           ...m,
           status: nextStatus,
+          penalties: nextPenalties,
           home: { ...m.home, score: nextHomeScore, xg: nextHomeXg },
           away: { ...m.away, score: nextAwayScore, xg: nextAwayXg },
         };
@@ -827,16 +858,7 @@ export default function MatchHead({
   const tiles = useMemo(() => windowOf(groups, match.id), [groups, match.id]);
   const allMatches = useMemo(() => groups.flatMap((g) => g.matches), [groups]);
   const liveTileIds = useMemo(
-    () =>
-      allMatches
-        .filter(
-          (m) =>
-            !finished(m) &&
-            (m.status === "in_play" ||
-              isLiveWindow(m, now) ||
-              isProvisionalFallbackWindow(m, now)),
-        )
-        .map((m) => m.id),
+    () => allMatches.filter((m) => needsLiveScore(m, now)).map((m) => m.id),
     [allMatches, now],
   );
   useEffect(() => {
@@ -845,7 +867,7 @@ export default function MatchHead({
       return () => window.clearInterval(id);
     }
     const curNow = Math.max(now, Date.now());
-    if (allMatches.some((m) => !finished(m) && isLiveWindow(m, curNow))) {
+    if (allMatches.some((m) => needsLiveScore(m, curNow))) {
       setNow(curNow);
       return undefined;
     }
@@ -866,8 +888,19 @@ export default function MatchHead({
   // LP-10: merge MatchDetail's authoritative live state for the current match over batch liveScores
   // so the active tile never lags behind or contradicts the hero scoreboard.
   const liveByMatch = useMemo(() => {
-    if (!currentLive || currentLive.match !== match.id) return liveScores;
+    const fixture =
+      tiles.find((item) => item.match.id === match.id)?.match || match;
     const batch = liveScores[match.id];
+    const hasCurrent = currentLive?.match === match.id;
+    // Outside the window, a batch can only correct a terminal result. The detail feed remains authoritative.
+    if (
+      batch &&
+      !terminalFeed(batch) &&
+      now != null &&
+      !isLiveWindow(fixture, now)
+    )
+      return { ...liveScores, [match.id]: hasCurrent ? currentLive : null };
+    if (!hasCurrent) return liveScores;
     const batchGen = Number.isFinite(batch?.generation)
       ? batch.generation
       : null;
@@ -881,7 +914,7 @@ export default function MatchHead({
         : (batch.revision ?? 0) > (currentLive.revision ?? 0)),
     );
     return { ...liveScores, [match.id]: batchNewer ? batch : currentLive };
-  }, [liveScores, currentLive, match.id]);
+  }, [liveScores, currentLive, match, now, tiles]);
   const href = useMatchHref(league, season);
   const [open, setOpen] = useState(false);
   const [showThread, setShowThread] = useState(false);
@@ -891,6 +924,15 @@ export default function MatchHead({
   }, [match.id]);
   const name = match.league || competition?.name || t("ui.competition");
   const compact = Boolean(renderBanner);
+  // Reuse the same corrected score as the match picker.
+  const final =
+    compact && match.status === "finished"
+      ? allMatches.find((m) => m.id === match.id)
+      : null;
+  const finalPenalties =
+    final?.penalties && final.penalties[0] !== final.penalties[1]
+      ? final.penalties
+      : null;
   // The match says its round itself: written before the season's list is there, which only adds the picker.
   const own = String(match.roundName ?? "").trim();
   const round = position
@@ -968,7 +1010,7 @@ export default function MatchHead({
           inplayModel={f.manifest?.inplayModel}
         />
       )}
-      {renderBanner?.(picker)}
+      {renderBanner?.(picker, finalPenalties)}
       {open && position && (
         <Picker
           title={`${name} · ${season}`}

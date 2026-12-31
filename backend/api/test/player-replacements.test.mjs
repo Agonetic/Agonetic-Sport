@@ -1,24 +1,6 @@
-// GET /api/players/{id}/similar?season=&limit=[&maxAge=][&maxValue=] — the « Remplaçant » tab of
-// /joueurs (VI-39). Written before the route; expected behaviour:
-//
-// - Without limit, maxAge or maxValue the answer is unchanged (players.test.mjs): the nearest
-//   eight, 0 % included.
-// - With any of them (the replacement read): the whole season's cohort is searched, the filters
-//   are applied before the limit (1–50), and only the players closer than the median distance
-//   are kept (a strict filter gives a short list, never players at 0 %). The similarity and
-//   `compared` are still measured on the unfiltered cohort, so a filter never moves a score;
-//   `matched` counts the players the filters keep, before the limit.
-// - Each player, the reference included, carries `age` (on the season's last day, 30 June, or
-//   today when sooner), `value_eur` and `value_date` (his latest valuation on that day, a
-//   valuation the source no longer lists ignored), `grade` (the season grade over every
-//   edition, from five graded matches) and `axes` (construction, création, percussion,
-//   défense, finition: the mean of his stored league centiles in each family, read in the
-//   league cohort where he played the most minutes; none for a goalkeeper or without a cohort).
-// - A birth date of ours first, else the one of his linked profile (not when the link is in
-//   quarantine).
-// - maxAge keeps the players of that age or younger, never one without an age; maxValue
-//   (euros) the players valued that much or less, never one without a value.
-// - A malformed limit (0, 51, text), maxAge (outside 15–45) or maxValue: 400.
+// VI-39. Without replacement parameters the nearest eight include ties at zero. In replacement
+// mode distance must be below the cohort median, even if the similarity rounds to zero. Age and
+// value limits exclude unknowns. The matched count precedes the result limit.
 import { before, test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";

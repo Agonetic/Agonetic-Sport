@@ -117,6 +117,17 @@ class OriginDecidesTest(unittest.TestCase):
             "FunctionAssociations": history["FunctionAssociations"],
         })
 
+    def test_what_the_worker_asks_of_the_ops_reads_reaches_the_api(self):
+        """The distribution hands on the parameters it names, no other: an address with one more would answer 400 for ever."""
+        named = re.search(r"QueryStringBehavior: whitelist, QueryStrings: \[([^\]]*)\]", block("OpsHeaders"))[1].split(", ")
+        asked = set()
+        for module in ("home_snapshots", "match_pages", "player_pages"):
+            source = (Path(__file__).resolve().parents[1] / f"vega/{module}.py").read_text()
+            addresses = re.findall(r'f"\{[a-z_.]+\}(/api/ops/[^"]*)"', source)
+            self.assertTrue(addresses, module)
+            asked |= {name for address in addresses for name in re.findall(r"[?&](\w+)=", address)}
+        self.assertEqual(asked, set(named))
+
     def test_errors_are_never_kept(self):
         distribution = block("Distribution")
         codes = re.findall(r"\{ErrorCode: (\d+), ErrorCachingMinTTL: (\d+)\}", distribution)

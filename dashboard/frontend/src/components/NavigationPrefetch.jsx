@@ -157,9 +157,12 @@ export default function NavigationPrefetch() {
       limit: 1,
       maxQueued: 1,
     });
-    const timers = new Map();
+    // A tab change or a new search can remove the link under the pointer without a
+    // pointerout. Holding that link would keep its whole old list alive.
+    const entries = new WeakMap();
+    const pending = new Set();
     const prefetchedRoutes = new Set();
-    let clickedLink = null;
+    let pressed = new WeakSet();
     const prefetchRoute = (href) => {
       const target = routePrefetchTarget(href, location.href);
       if (!target || prefetchedRoutes.has(target)) return;
@@ -179,17 +182,17 @@ export default function NavigationPrefetch() {
       actorIntent(link.href, location.href, footballRef.current) ||
       matchIntent(link.href, location.href, footballRef.current);
     const cancel = (link) => {
-      const entry = timers.get(link);
+      const entry = entries.get(link);
       if (!entry) return;
-      clearTimeout(entry.timer);
-      if (clickedLink !== link && entry.intent)
+      if (pending.delete(entry.timer)) clearTimeout(entry.timer);
+      if (!pressed.has(link) && entry.intent)
         scheduler.cancel(entry.intent.key);
-      timers.delete(link);
+      entries.delete(link);
     };
     const onPointerDown = (event) => {
       const link = linkOf(event);
       if (!link) return;
-      clickedLink = link;
+      pressed = new WeakSet([link]);
       // Fire both route & entity data prefetch on pointerdown (~80-150ms ahead of click/tap). A finger only its
       // data: it may be starting a scroll, and the route brings the page's code (up to 210 KB for a player).
       if (event.pointerType !== "touch") prefetchRoute(link.href);
@@ -203,25 +206,25 @@ export default function NavigationPrefetch() {
         link.contains(event.relatedTarget) ||
         event.pointerType === "touch" ||
         // The focus a tap leaves on its link.
-        (event.type === "focusin" && link === clickedLink)
+        (event.type === "focusin" && pressed.has(link))
       )
         return;
       const routeTarget = routePrefetchTarget(link.href, location.href);
       const intent = dataIntentOf(link);
       if (!routeTarget && !intent) return;
       cancel(link);
+      const entry = { intent };
+      entries.set(link, entry);
       const run = () => {
+        pending.delete(entry.timer);
+        entry.timer = undefined;
         if (routeTarget) prefetchRoute(link.href);
         if (intent) scheduler.add(intent);
       };
-      if (event.type === "focusin") {
-        timers.set(link, { intent });
-        run();
-      } else {
-        timers.set(link, {
-          intent,
-          timer: setTimeout(run, HOVER_DELAY_MS),
-        });
+      if (event.type === "focusin") run();
+      else {
+        entry.timer = setTimeout(run, HOVER_DELAY_MS);
+        pending.add(entry.timer);
       }
     };
     const leave = (event) => {
@@ -234,7 +237,7 @@ export default function NavigationPrefetch() {
     document.addEventListener("focusin", enter);
     document.addEventListener("focusout", leave);
     return () => {
-      for (const item of timers.values()) clearTimeout(item.timer);
+      for (const timer of pending) clearTimeout(timer);
       scheduler.stop();
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("pointerover", enter);

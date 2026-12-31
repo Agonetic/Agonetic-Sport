@@ -822,6 +822,34 @@ class ReepBridgeE2ETest(unittest.TestCase):
             },
         ]
         country_cache = {r[0] for r in self.db.execute("SELECT code FROM core.countries")}
+        # An approved forward proposal may lose its authority before acquiring the team lock.
+        key = fixtures[0]["home_team_id"]
+        claim = reep.claim_reep_link
+        for change in ("retired", "renamed", "held", "same"):
+            with self.subTest(change=change), self.db.transaction(force_rollback=True):
+                def intervene(conn, **options):
+                    self.assertEqual(options["entity_id"], t_wol)
+                    if change == "retired":
+                        conn.execute("""UPDATE core.provider_ids SET is_current=false
+                                        WHERE entity_type='team' AND provider='transfermarkt' AND provider_key='543'""")
+                    elif change == "renamed":
+                        conn.execute("UPDATE core.teams SET name='Wolves U19' WHERE id=%s", (t_wol,))
+                    elif change == "held":
+                        conn.execute("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
+                                      VALUES ('team','opta',%s,'Wolves','AMBIGUOUS','ignored')""", (key,))
+                    else:
+                        conn.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                                        VALUES ('team','opta',%s,%s)""", (key, t_wol))
+                    return claim(conn, **options)
+
+                with patch.object(reep, "claim_reep_link", side_effect=intervene) as attempt:
+                    mapping, changes = reconcile_teams(self.db, [dict(fixtures[0], home_team="Wolves FC")],
+                                                       country_cache, reep_index=idx)
+                attempt.assert_called_once()
+                self.assertEqual(mapping.get(key), t_wol if change == "same" else None)
+                self.assertEqual(changes["newly_linked"], 0)
+                self.assertEqual(self.db.execute("SELECT name FROM core.teams WHERE id=%s", (t_wol,)).fetchone()[0],
+                                 "Wolves U19" if change == "renamed" else "Wolves")
         with self.db.transaction():
             linked, stats = reconcile_teams(self.db, fixtures, country_cache, reep_index=idx)
 
@@ -886,7 +914,7 @@ class ReepBridgeE2ETest(unittest.TestCase):
     #    and _reconcile_players_two_pass shirt-conflict quarantine (no DELETE)
     # ------------------------------------------------------------------
     def test_pn58_pn61_forward_players_lineup_gated_hugo_alvarez_dissent_and_two_pass_shirt_conflict(self):
-        from vega.panna import reep
+        from vega.panna import native_identity, reep
         from vega.panna.ingest import load_lineups
 
         store = self._seed_countries_and_season("2025/2026")
@@ -1072,6 +1100,116 @@ class ReepBridgeE2ETest(unittest.TestCase):
             "team_official_json": [None] * 5,
         })
         country_cache = {r[0] for r in self.db.execute("SELECT code FROM core.countries")}
+        # Neither an opponent without a teammate nor a second copy disputing
+        # the shirt can turn an unconfirmed bridge into a verified link.
+        for target, team, shirts in (
+            ("optapaspas00000000000002", "optatbetis00000000000002", [10]),
+            ("optapaspas00000000000002", "optatcelta00000000000001", [10, 13]),
+            ("optapshcf000000000000005", "optatcelta00000000000001", [7, 99]),
+        ):
+            with self.subTest(target=target, shirts=shirts), self.db.transaction(force_rollback=True):
+                n = len(shirts)
+                conflict = _write_parquet(self.tmp, "disputed.parquet", {
+                    "match_id": ["optamshared0000000000001"] * n, "team_id": [team] * n,
+                    "player_id": [target] * n, "player_name": [bio_map[target]["player_name"]] * n,
+                    "shirt_number": shirts, "is_starter": [True] * n,
+                })
+                load_lineups(self.db, conflict, bio_map, country_cache.copy(), reep_index=idx)
+                self.assertIsNotNone(self.db.execute(
+                    """SELECT 1 FROM ops.identity_review WHERE entity_type='player' AND provider='opta'
+                         AND provider_key=%s AND reason='REEP_SHIRT_CONFLICT'""", (target,)
+                ).fetchone())
+                self.assertIsNone(self.db.execute("SELECT 1 FROM core.opta_lineup_details WHERE match_id=%s", (m_shared,)).fetchone())
+        # If the evidence changes just before publication, the ordinary
+        # matcher cannot retry a refused bridge as a fresh key.
+        claim = reep.claim_reep_link
+        key = "optapaspas00000000000002"
+        self.assertEqual(reep.forward_lineups(self.db, [m_shared, m_cup]), {
+            m_shared: {p_patha: (t_celta, 10), p_shirt_conf: (t_celta, 7)}, m_cup: {},
+        })
+        with self.db.transaction(force_rollback=True):
+            # Retiring the match key cannot make a former Opta detail
+            # independent evidence for either the claim or the validation pass.
+            self.db.execute(
+                """INSERT INTO core.opta_lineup_details(season_id, match_id, player_id, team_id)
+                   VALUES (2025,%s,%s,%s)""", (m_shared, p_patha, t_celta),
+            )
+            self.db.execute(
+                """UPDATE core.provider_ids SET is_current=false
+                   WHERE entity_type='match' AND provider='opta' AND entity_id=%s""", (m_shared,),
+            )
+            with self.subTest("forward"):
+                self.assertEqual(reep.forward_lineups(self.db, [m_shared])[m_shared], {p_shirt_conf: (t_celta, 7)})
+            with self.subTest("validation"):
+                rows = self.db.execute(native_identity.LINEUP_SQL, (2025, [m_shared])).fetchall()
+                self.assertEqual(rows, [(m_shared, t_celta, p_shirt_conf, 7)])
+
+        plan = self.db.execute(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + reep._FORWARD_LINEUPS_SQL, (2025, [m_shared, m_cup]),
+        ).fetchone()[0][0]["Plan"]
+        self.assertEqual(plan["Temp Written Blocks"], 0)
+        self.assertEqual(plan["Actual Rows"], 2)
+        pending = [plan]
+        while pending:
+            node = pending.pop()
+            pending.extend(node.get("Plans", []))
+            table = node.get("Relation Name", "")
+            if table.startswith(("lineup_players", "opta_lineup_details")) and node["Actual Loops"]:
+                self.assertTrue(table.endswith("_s2025"), table)
+                self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 2)
+
+        replacement = self.db.execute(
+            "INSERT INTO core.players(name) VALUES ('Corrected Owner') RETURNING id"
+        ).fetchone()[0]
+
+        def claim_after_change(conn, **proposal):
+            if proposal["target_key"] == key:
+                conn.execute(change, params)
+            return claim(conn, **proposal)
+
+        for change, params in (
+            ("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason,status)
+                VALUES ('player','opta',%s,'Iago Aspas',%s,'REEP_ANCHOR_DISAGREEMENT','pending')""", (key,[p_patha])),
+            ("UPDATE core.players SET merged_into=%s WHERE id=%s", (p_pathb,p_patha)),
+            ("UPDATE core.players SET name='Paul Green' WHERE id=%s", (p_patha,)),
+            ("UPDATE core.players SET birth_date='2000-08-01' WHERE id=%s", (p_patha,)),
+            ("""INSERT INTO core.provider_players(provider,provider_key,name,birth_date,read_on)
+                VALUES ('transfermarkt','72047','Other Player','1970-01-01',current_date)""", ()),
+            ("UPDATE core.provider_ids SET is_current=false WHERE provider='transfermarkt' AND provider_key='72047'", ()),
+            ("UPDATE core.provider_ids SET entity_id=%s WHERE provider='transfermarkt' AND provider_key='72047'", (replacement,)),
+            ("UPDATE core.lineup_players SET team_id=%s WHERE season_id=2025 AND match_id=%s AND player_id=%s",
+             (t_opp, m_shared, p_patha)),
+            ("DELETE FROM core.lineup_players WHERE season_id=2025 AND match_id=%s AND player_id=%s",
+             (m_shared, p_patha)),
+        ):
+            with self.subTest(change=change), self.db.transaction(force_rollback=True):
+                with patch.object(reep, "claim_reep_link", claim_after_change):
+                    load_lineups(self.db, lineups_path, bio_map, country_cache.copy(), reep_index=idx)
+                self.assertIsNone(self.db.execute("SELECT 1 FROM core.provider_ids WHERE provider_key=%s", (key,)).fetchone())
+                self.assertIsNone(self.db.execute("SELECT 1 FROM core.opta_lineup_details WHERE player_id=%s", (p_patha,)).fetchone())
+
+        with psycopg.connect(DSN, autocommit=True) as concurrent:
+            concurrent.execute("SET ROLE vega_collect")
+            concurrent.execute("SET statement_timeout = '2s'")
+            shirt_sql = """UPDATE core.lineup_players SET shirt_number=%s
+                           WHERE season_id=2025 AND match_id=%s AND player_id=%s"""
+
+            def correct_shirt(conn, **proposal):
+                if proposal["target_key"] == key:
+                    concurrent.execute(shirt_sql, (17, m_shared, p_patha))
+                return claim(conn, **proposal)
+
+            with self.db.transaction(force_rollback=True):
+                with patch.object(reep, "claim_reep_link", correct_shirt):
+                    load_lineups(self.db, lineups_path, bio_map, country_cache.copy(), reep_index=idx)
+                self.assertEqual(self.db.execute(
+                    """SELECT shirt_number FROM core.lineup_players
+                       WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (m_shared, p_patha)
+                ).fetchone(), (17,))
+                self.assertIsNone(self.db.execute("SELECT 1 FROM ops.reep_links WHERE target_key=%s", (key,)).fetchone())
+                self.assertIsNone(self.db.execute("SELECT 1 FROM core.provider_ids WHERE provider_key=%s", (key,)).fetchone())
+            concurrent.execute(shirt_sql, (10, m_shared, p_patha))
+
         load_lineups(self.db, lineups_path, bio_map, country_cache, reep_index=idx)
 
         # 1) Inverted Hugo Alvarez trap: NOT linked to p_hugo AND NOT auto-created as a duplicate!
@@ -1161,6 +1299,103 @@ class ReepBridgeE2ETest(unittest.TestCase):
     # ------------------------------------------------------------------
     # 7. PN-59: Two-connection atomic claim race & retired-key guard
     # ------------------------------------------------------------------
+    def _claim_player(self, player, key):
+        from vega.panna.reep import claim_reep_link
+
+        return claim_reep_link(
+            self.db, entity_type="player", target_provider="opta", target_key=key,
+            entity_id=player, reep_id="R_RECLAIM", release_stamp="2026-11-23.1",
+            release_sha256="a" * 64, direction="forward", anchor_tier="tier0a",
+            anchor_provider="transfermarkt", anchor_key="80011",
+        )
+
+    def test_claim_keeps_an_operator_removal_until_explicit_restoration(self):
+        from vega.panna import reep
+
+        store = self._seed_countries_and_season()
+        player = store.entity("player", "p_hold", {"name": "On Hold"})
+        with self.db.transaction():
+            self.db.execute("SET LOCAL vega.identity_correction = 'operator'")
+            self.db.execute("INSERT INTO core.provider_ids (entity_type, provider, provider_key, entity_id) "
+                            "VALUES ('player','opta','removed',%s)", (player,))
+            self.db.execute("DELETE FROM core.provider_ids WHERE provider_key='removed'")
+        self.assertFalse(self._claim_player(player, "removed").claimed)
+        self.assertIn("removed", reep.load_quarantined_reep_keys(self.db, "player", "opta"))
+        self.assertTrue(self._claim_player(player, "unrelated").claimed)
+
+    def test_claim_cannot_overwrite_a_hold_committed_after_preflight(self):
+        from vega.panna import reep
+
+        store = self._seed_countries_and_season()
+        other = store.entity("player", "p_held", {"name": "Held"})
+        original = reep._entity_has_live_block
+        for kind in ("quarantine", "pending", "ignored"):
+            player = store.entity("player", f"p_rival_{kind}", {"name": "Rival"})
+            with self.subTest(kind=kind), psycopg.connect(DSN, autocommit=True) as concurrent:
+                def hold_after_read(*args):
+                    blocked = original(*args)
+                    if not blocked:
+                        if kind == "quarantine":
+                            concurrent.execute(
+                                """INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at,quarantine_reason)
+                                   VALUES ('player','opta',%s,%s,'reep_bridge',now(),'birth_date_differs')""", (kind, other))
+                        else:
+                            concurrent.execute(
+                                """INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason,status)
+                                   VALUES ('player','opta',%s,'Held',%s,'REEP_KEY_OWNERSHIP_DISCREPANCY',%s)""", (kind, [other], kind))
+                    return blocked
+
+                with patch.object(reep, "_entity_has_live_block", side_effect=hold_after_read):
+                    result = self._claim_player(player, kind)
+                self.assertEqual(result.reason, "quarantined_or_conflicted_entity")
+                self.assertIsNone(self.db.execute("SELECT 1 FROM core.provider_ids WHERE provider_key=%s", (kind,)).fetchone())
+                self.assertIsNone(self.db.execute("SELECT 1 FROM ops.reep_links WHERE target_key=%s", (kind,)).fetchone())
+
+    def test_reclaimed_link_replaces_stale_owner_and_evidence(self):
+        from vega.panna import reep
+
+        store = self._seed_countries_and_season()
+        old = store.entity("player", "p_old", {"name": "Former"})
+        new = store.entity("player", "p_new", {"name": "Current"})
+        self.assertTrue(self._claim_player(old, "reclaimed").claimed)
+        with self.db.transaction():
+            self.db.execute("UPDATE ops.provider_links SET evidence=7 WHERE provider_key='reclaimed'")
+            self.db.execute("DELETE FROM core.provider_ids WHERE provider_key='reclaimed'")
+            reep.rebind_reep_link_key(self.db, entity_type="player", provider="opta",
+                                      provider_key="reclaimed", new_entity_id=None, reason="detached")
+        self.assertTrue(self._claim_player(new, "reclaimed").claimed)
+        self.assertEqual(self.db.execute(
+            """SELECT i.entity_id,l.entity_id,r.entity_id,l.evidence
+               FROM core.provider_ids i JOIN ops.provider_links l USING(entity_type,provider,provider_key)
+               JOIN ops.reep_links r ON r.target_key=i.provider_key AND r.target_provider=i.provider AND r.entity_type=i.entity_type
+               WHERE i.provider_key='reclaimed' AND r.status='active'""").fetchone(), (new, new, new, 1))
+
+    def test_retryable_claim_timeout_reaches_the_caller(self):
+        player = self._seed_countries_and_season().entity("player", "p_locked", {"name": "Busy"})
+        with psycopg.connect(DSN) as holder, self.db.transaction():
+            holder.execute("SELECT id FROM core.players WHERE id=%s FOR UPDATE", (player,))
+            self.db.execute("SET LOCAL lock_timeout='100ms'")
+            with self.assertRaises(psycopg.errors.LockNotAvailable):
+                self._claim_player(player, "locked")
+        self.assertTrue(self._claim_player(player, "locked").claimed)
+
+    def test_dissent_keeps_an_opta_key_that_has_two_owners_in_the_source(self):
+        from vega.panna import reep
+
+        sl = reep.ReepEntitySlice("player")
+        index = reep.ReepIndex("stamp", "a" * 64, True, False, {"player": sl}, {})
+        for rid, provider in (("R1", "transfermarkt"), ("R2", "wikidata")):
+            index.entities[rid] = reep.ReepEntityMeta(rid, "player", "A", None, None)
+            sl.ext_to_rid[provider]["key"] = rid
+            sl.rid_to_ext[provider][rid] = "key"
+            sl.rid_to_ext["opta"][rid] = "shared"
+        sl.ext_to_rid["opta"]["shared"] = reep._MULTI
+        claim, reason, blocked = reep._evaluate_entity_anchors(
+            index, "player", [("transfermarkt", "key"), ("wikidata", "key")],
+            entity_blocked=False, quarantined_keys=set(), reep_created_keys=set(),
+            tier0a_providers=("transfermarkt",))
+        self.assertEqual((claim, reason, blocked), (None, "anchor_disagreement", ["shared"]))
+
     def test_pn59_two_connection_atomic_claim_race_and_retired_key_non_reactivation(self):
         from vega.panna import reep
 
@@ -1496,6 +1731,17 @@ class ReepBridgeE2ETest(unittest.TestCase):
             "goals": [0, 1],
             "x_g": [0.12, 0.64],
         })
+        roster = pq.read_table(us_roster).to_pylist()
+        for first, last in (roster, roster[::-1]):
+            with self.subTest(first=first["player_id"]), self.db.transaction(force_rollback=True):
+                split = us_roster.with_name("split.parquet")
+                pq.write_table(pa.Table.from_pylist([first, dict(first, understat_id="unknown"), last]), split)
+                with patch("vega.panna.ingest.BATCH_SIZE", 1):
+                    self.assertEqual(load_understat_asset(self.db, "understat_roster.parquet", split, reep_index=idx), (3, 2))
+                self.assertEqual(self.db.execute(
+                    """SELECT understat_player_id, player_id, goals FROM core.understat_player_match_stats
+                       WHERE match_id=%s ORDER BY understat_player_id""", (m_nat,)).fetchall(),
+                    [("5613", p_gab_m, 0), ("7752", p_gab_f, 1)])
         load_understat_asset(self.db, "understat_roster.parquet", us_roster, reep_index=idx)
         roster_rows = dict(
             self.db.execute(
@@ -1535,6 +1781,410 @@ class ReepBridgeE2ETest(unittest.TestCase):
     # 9. PN-61: Phase 2 Staged Reverse TM, Daily Caps, Exact 0d DOB
     #    Promotion, Prerequisite Quarantine Anti-Joins & Stub Reviews
     # ------------------------------------------------------------------
+    def _market_index(self, rows, other_entities=(), overlays=()):
+        from vega.panna import reep
+
+        entities, bridges = list(other_entities), []
+        for kind, key, name, gender in rows:
+            rid = f"R{key}"
+            entities.append((rid, kind, name, gender, "FRA"))
+            opta, market = ("team", "verein") if kind == "team" else ("person", "spieler")
+            bridges.append((rid, "opta", opta, f"opta{key:0>18}", kind))
+            bridges.append((rid, "transfermarkt", market, key, kind))
+        path, sha = _build_reep_release_dir(
+            self.tmp / "market", entities=entities, bridges=bridges, overlay_links=overlays,
+        )
+        return reep.build_reep_index(reep.verify_and_prepare_reep_dir(reep_dir=path, expected_release_sha256=sha))
+
+    def test_forward_audit_respects_target_blocks_and_unanimous_anchors(self):
+        from vega.panna import reep
+
+        self._seed_countries_and_season()
+        x = self.db.execute
+        rows, overlay = [], []
+        local = {"team": {}, "player": {}}
+        expected = {}
+        for kind, prefix, name in (("team", 1, "Lens"), ("player", 2, "Jean Pierre")):
+            other = x(f"INSERT INTO core.{kind}s(name) VALUES ('Other') RETURNING id").fetchone()[0]
+            for i, issue in enumerate(("quarantine", "conflict", "disagreement", "ok")):
+                key = str(1000 * prefix + i)
+                opta = f"opta{key:0>18}"
+                rows.append((kind, key, name, "men"))
+                entity = x(f"INSERT INTO core.{kind}s(name) VALUES (%s) RETURNING id", (name,)).fetchone()[0]
+                local[kind][entity] = ({"name": name, "country": "FRA", "is_national": False} if kind == "team"
+                                       else (name, None, "FRA", None))
+                x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                     VALUES (%s,'transfermarkt',%s,%s)""", (kind, key, entity))
+                if issue == "quarantine":
+                    x("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at,quarantine_reason)
+                         VALUES (%s,'opta',%s,%s,'reep_bridge',now(),'name_differs')""", (kind, opta, other))
+                elif issue == "conflict":
+                    x("""INSERT INTO ops.provider_link_conflicts(entity_type,provider,provider_key,entity_id,reason)
+                         VALUES (%s,'opta',%s,%s,'name_differs')""", (kind, opta, other))
+                elif issue == "disagreement":
+                    rival = x(f"INSERT INTO core.{kind}s(name) VALUES (%s) RETURNING id", (name,)).fetchone()[0]
+                    rival_key = key + "1"
+                    local[kind][rival] = local[kind][entity]
+                    rows.append((kind, rival_key, name, "men"))
+                    overlay.append((f"R{key}", f"Q{key}", kind))
+                    x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                         VALUES (%s,'wikidata',%s,%s),(%s,'transfermarkt',%s,%s)""",
+                      (kind, f"Q{key}", rival, kind, rival_key, rival))
+                else:
+                    expected[kind] = opta
+        idx = self._market_index(rows, overlays=overlay)
+        team = reep.propose_forward_teams(self.db, idx, [], {}, local["team"], set(), set(), None, None, only_batch_keys=False)
+        player = reep.propose_forward_players(self.db, idx, None, {}, local["player"], set(), only_batch_keys=False)
+        for kind, result, vetoes in (("team", team, team.vetoed_opta_tids), ("player", player, player.vetoed_opta_pids)):
+            with self.subTest(kind=kind):
+                self.assertEqual(len(vetoes), 2)
+                self.assertEqual(list(result.proposals), [expected[kind]])
+                self.assertEqual(result.funnel["passes_all_vetoes"], 1)
+
+    def test_wikidata_anchor_preserves_current_market_vetoes(self):
+        from vega.panna import reep
+
+        self._seed_countries_and_season()
+        rows, overlay, players, bios = [], [], {}, {}
+        dob = date(1999, 2, 1)
+        for key, name, born in (("3001", "Tony Smith", dob), ("3002", "Jean Pierre", date(1980, 3, 5)),
+                                ("3003", "Jean Pierre", dob)):
+            rows.append(("player", key, "Jean Pierre", "men"))
+            overlay.append((f"R{key}", f"Q{key}", "player"))
+            pid = self.db.execute("INSERT INTO core.players(name,birth_date) VALUES ('Jean Pierre',%s) RETURNING id", (dob,)).fetchone()[0]
+            self.db.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                               VALUES ('player','wikidata',%s,%s),('player','transfermarkt',%s,%s)""",
+                            (f"Q{key}", pid, key + "0", pid))
+            self.db.execute("""INSERT INTO core.provider_players(provider,provider_key,name,birth_date,read_on)
+                               VALUES ('transfermarkt',%s,%s,%s,current_date)""", (key + "0", name, born))
+            players[pid] = ("Jean Pierre", dob, "FRA", None)
+            bios[f"opta{key:0>18}"] = {"full_name": "Jean Pierre", "dob": dob}
+        idx = self._market_index(rows, overlays=overlay)
+        result = reep.propose_forward_players(self.db, idx, list(bios), bios, players, set())
+        self.assertEqual(list(result.proposals), [f"opta{3003:018d}"])
+        self.assertEqual(result.veto_counts["dob_conflict"], 1)
+        self.assertEqual(result.veto_counts["name_conflict"], 1)
+
+    def test_reverse_omits_held_keys_and_requires_a_matching_local_club_name(self):
+        from vega.panna import reep
+
+        self._seed_countries_and_season()
+        x = self.db.execute
+        rows = []
+        for kind, prefix, name in (("team", 4, "Lens"), ("player", 5, "Jean Pierre")):
+            for i, issue in enumerate(("pending", "ignored", "ok", "empty", "alias")):
+                if i > 2 and kind == "player":
+                    continue
+                key = str(1000 * prefix + i)
+                rows.append((kind, key, name, "men"))
+                eid = x(f"INSERT INTO core.{kind}s(name) VALUES (%s) RETURNING id", (name if i <= 2 else "",)).fetchone()[0]
+                x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                     VALUES (%s,'opta',%s,%s)""", (kind, f"opta{key:0>18}", eid))
+                if issue in {"pending", "ignored"}:
+                    x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
+                         VALUES (%s,'transfermarkt',%s,%s,'REEP_KEY_OWNERSHIP_DISCREPANCY',%s)""", (kind, key, name, issue))
+                if issue == "alias":
+                    x("""INSERT INTO core.entity_names(entity_type,entity_id,source,name,normalized,kind)
+                         VALUES ('team',%s,'pitchapi','Lens','lens','alias')""", (eid,))
+        idx = self._market_index(rows)
+        staged = reep.stage_reverse_transfermarkt_reads(self.db, idx)
+        with self.subTest("queue"):
+            self.assertEqual(staged["players_queued"], 1)
+            self.assertEqual(staged["clubs_queued"], 2)
+        x("""INSERT INTO core.provider_clubs(provider,provider_key,name,country_key,is_national,read_on)
+             SELECT 'transfermarkt', key, 'Lens', 'FRA', false, current_date
+             FROM unnest(ARRAY['4000','4001','4002','4003','4004']) AS key""")
+        plan = reep._preview_reverse_transfermarkt(self.db, idx)
+        self.assertEqual({row[0] for row in plan["clubs_to_promote"]}, {"4002", "4004"})
+        self.assertEqual(reep.promote_staged_reverse_transfermarkt(self.db, idx)["clubs_promoted"], 2)
+
+    def test_reverse_budget_counts_admissions_independently_of_queue_priority(self):
+        from datetime import datetime, timedelta, timezone
+        from vega.panna import reep
+
+        self._seed_countries_and_season()
+        rows = [("player", key, "Jean Pierre", "men") for key in ("7001", "7002")]
+        index = self._market_index(rows)
+        for _, key, name, _ in rows:
+            pid = self.db.execute("INSERT INTO core.players(name) VALUES (%s) RETURNING id", (name,)).fetchone()[0]
+            self.db.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                               VALUES ('player','opta',%s,%s)""", (f"opta{key:0>18}", pid))
+        day = datetime(2026, 12, 1, 10, tzinfo=timezone.utc)
+
+        def queued(now):
+            with self.db.transaction():
+                self.db.execute("SET LOCAL ROLE vega_collect")
+                return reep.stage_reverse_transfermarkt_reads(self.db, index, max_players=1, now=now)["players_queued"]
+
+        with self.db.transaction(force_rollback=True):
+            self.assertEqual(queued(day), 1)
+        self.assertEqual(queued(day), 1)
+        self.db.execute("UPDATE ops.transfermarkt_reads SET priority=1 WHERE kind='profile' AND priority=9")
+        with self.subTest("reprioritized"):
+            self.assertEqual(queued(day + timedelta(minutes=3)), 0)
+        tomorrow = day + timedelta(days=1)
+        self.db.execute("""INSERT INTO ops.transfermarkt_reads(kind,provider_key,priority,next_due_at)
+                           VALUES ('profile','7999',9,%s)""", (tomorrow,))
+        self.assertEqual(queued(tomorrow), 1)
+
+    def test_stub_reviews_require_empty_independent_teams_and_open_targets(self):
+        from vega.panna import reep
+
+        store = self._seed_countries_and_season()
+        x = self.db.execute
+        league = store.entity("competition", "cup", {"name": "Cup", "kind": "cup"})
+        edition, season = store.edition(league, "2025/2026")
+        entities, bridges = [], []
+        for i, issue in enumerate(("linked", "ignored", "market", "history", "derived_stub", "derived_target", "ok")):
+            key, rid, opta = str(8000 + i), f"R{i}", f"opta{8000+i:018d}"
+            entities.append((rid, "team", "Lens", "men", "FRA"))
+            bridges.extend([(rid, "uefa", "team", key, "team"), (rid, "opta", "team", opta, "team")])
+            stub, target = [x("INSERT INTO core.teams(name) VALUES ('Lens') RETURNING id").fetchone()[0] for _ in range(2)]
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                 VALUES ('team','uefa',%s,%s), ('team','opta',%s,%s)""", (key, stub, opta, target))
+            if issue in {"linked", "ignored"}:
+                x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
+                     VALUES ('team','uefa',%s,'Lens','REEP_STUB_MERGE_CANDIDATE',%s)""", (key, issue))
+            elif issue == "market":
+                x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                     VALUES ('team','transfermarkt',%s,%s)""", (key, stub))
+            elif issue == "history":
+                x("""INSERT INTO core.matches(competition_season_id,season_id,match_date,status,home_team_id,away_team_id,source)
+                     VALUES (%s,%s,'2025-11-02','not_started',%s,%s,'opta')""", (edition, season, stub, target))
+            elif issue.startswith("derived"):
+                anchor = ("uefa", key, stub) if issue == "derived_stub" else ("opta", opta, target)
+                x("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule)
+                     VALUES ('team',%s,%s,%s,'reep_bridge')""", anchor)
+        path, sha = _build_reep_release_dir(self.tmp / "stubs", entities=entities, bridges=bridges)
+        idx = reep.build_reep_index(reep.verify_and_prepare_reep_dir(reep_dir=path, expected_release_sha256=sha))
+        preview = reep.generate_stub_merge_reviews(self.db, idx, dry_run=True)
+        find = reep._find_stub_merge_candidates
+
+        def settle_after_discovery(conn, index):
+            candidates = find(conn, index)
+            x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
+                 VALUES ('team','uefa','8006','Lens','REEP_STUB_MERGE_CANDIDATE','ignored')""")
+            return candidates
+
+        with self.db.transaction(force_rollback=True), patch.object(reep, "_find_stub_merge_candidates", settle_after_discovery):
+            self.assertEqual(reep.generate_stub_merge_reviews(self.db, idx)["reviews_recorded"], 0)
+        applied = reep.generate_stub_merge_reviews(self.db, idx)
+        with self.subTest("eligible"):
+            self.assertEqual(preview["candidates_found"], 1)
+        with self.subTest("recorded"):
+            self.assertEqual(applied["reviews_recorded"], 1)
+        self.assertEqual(reep.generate_stub_merge_reviews(self.db, idx)["reviews_recorded"], 0)
+        self.assertEqual(x("SELECT provider_key,status FROM ops.identity_review ORDER BY provider_key").fetchall(),
+                         [("8000", "linked"), ("8001", "ignored"), ("8006", "pending")])
+
+    def test_moved_match_claim_releases_its_savepoint_locks(self):
+        from vega.panna import reep
+
+        store = self._seed_countries_and_season()
+        editions = [store.edition(store.entity("competition", key, {"name": key, "kind": "league"}), "2025/2026")[0]
+                    for key in ("first", "second")]
+        teams = [store.entity("team", key, {"name": key}) for key in ("home", "away")]
+        mid = self.db.execute(
+            """INSERT INTO core.matches(competition_season_id,season_id,match_date,status,home_team_id,away_team_id,source)
+               VALUES (%s,2025,'2025-11-02','not_started',%s,%s,'opta') RETURNING id""", (editions[0], *teams),
+        ).fetchone()[0]
+        with psycopg.connect(DSN, autocommit=True) as concurrent, self.db.transaction():
+            concurrent.execute("SET ROLE vega_collect")
+            execute = self.db.execute
+
+            def move_between_reads(sql, *args, **kwargs):
+                if "SELECT competition_season_id FROM core.matches" in sql:
+                    result = execute(sql, *args, **kwargs)
+                    concurrent.execute("UPDATE core.matches SET competition_season_id=%s WHERE id=%s", (editions[1], mid))
+                    return result
+                return execute(sql, *args, **kwargs)
+
+            with patch.object(self.db, "execute", side_effect=move_between_reads):
+                claim = reep.claim_reep_link(
+                    self.db, entity_type="match", entity_id=mid, target_provider="fbref", target_key="1234abcd",
+                    reep_id="R1", release_stamp="2026-11-23.1", release_sha256="b" * 64, direction="forward",
+                    anchor_tier="tier0a", anchor_provider="opta", anchor_key="opta000000000000000001",
+                )
+            self.assertEqual(claim.reason, "edition_moved_retry")
+            self.assertEqual(concurrent.execute("SELECT id FROM core.matches WHERE id=%s FOR UPDATE NOWAIT", (mid,)).fetchone(), (mid,))
+
+    def test_reverse_requires_unanimous_independent_anchors_and_age_bands(self):
+        from vega.panna import reep
+
+        self._seed_countries_and_season()
+        rows = [
+            ("team", "4001", "Lens", "men"), ("player", "4002", "Jean Pierre", "men"),
+            ("team", "4003", "Lens U19", "men"), ("team", "4004", "Lens U19", "men"),
+            ("team", "4005", "Lens U19", "men"), ("player", "4006", "Jean Pierre", "men"),
+        ]
+        other, overlays = [], []
+        for kind, key, name, _ in rows:
+            local_name = "Lens" if key == "4003" else name
+            if kind == "team":
+                eid = self.db.execute(
+                    "INSERT INTO core.teams(name, country_code, is_national) VALUES (%s, 'FRA', false) RETURNING id",
+                    (local_name,),
+                ).fetchone()[0]
+            else:
+                eid = self.db.execute(
+                    "INSERT INTO core.players(name, birth_date) VALUES (%s, '1995-03-20') RETURNING id", (name,),
+                ).fetchone()[0]
+            self.db.execute(
+                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES (%s, 'opta', %s, %s)",
+                (kind, f"opta{key:0>18}", eid),
+            )
+            if key == "4004":
+                self.db.execute(
+                    """INSERT INTO core.entity_names(entity_type, entity_id, source, name, normalized, kind)
+                       VALUES ('team', %s, 'pitchapi', 'Lens U21', 'lens u21', 'alias')""", (eid,),
+                )
+            if key in {"4001", "4002", "4006"}:
+                other.append((f"X{key}", kind, "Other", "men", "FRA"))
+                overlays.append((f"X{key}", f"Q{key}", kind))
+                self.db.execute(
+                    "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES (%s, 'wikidata', %s, %s)",
+                    (kind, f"Q{key}", eid),
+                )
+            if key == "4006":
+                self.db.execute(
+                    """INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule)
+                       VALUES ('player', 'wikidata', 'Q4006', %s, 'reep_bridge')""", (eid,),
+                )
+
+        idx = self._market_index(rows, other, overlays)
+        reep.stage_reverse_transfermarkt_reads(self.db, idx)
+        with self.subTest(stage="queue"):
+            self.assertEqual(self.db.execute("SELECT provider_key FROM ops.transfermarkt_reads ORDER BY 1").fetchall(),
+                             [("4005",), ("4006",)])
+        self.db.execute(
+            """INSERT INTO core.provider_clubs(provider, provider_key, name, country_key, is_national, read_on)
+               SELECT 'transfermarkt', k, n, 'FRA', false, current_date
+               FROM (VALUES ('4001','Lens'), ('4003','Lens'), ('4004','Lens U19'), ('4005','Lens U19')) AS c(k,n)"""
+        )
+        self.db.execute(
+            """INSERT INTO core.provider_players(provider, provider_key, name, birth_date, read_on)
+               VALUES ('transfermarkt', '4002', 'Jean Pierre', '1995-03-20', current_date),
+                      ('transfermarkt', '4006', 'Jean Pierre', '1995-03-20', current_date)"""
+        )
+        reep.promote_staged_reverse_transfermarkt(self.db, idx)
+        with self.subTest(stage="promotion"):
+            self.assertEqual(self.db.execute(
+                "SELECT provider_key FROM core.provider_ids WHERE provider = 'transfermarkt' ORDER BY 1",
+            ).fetchall(), [("4005",), ("4006",)])
+        for names in (["Lens U19", "Lens U21"], ["Lens U21", "Lens U19", "Lens U19"]):
+            with self.subTest(names=names):
+                self.assertIsNone(reep.team_age_band_from_names(names))
+
+    def test_reverse_country_mapping_uses_independent_canonical_codes(self):
+        from vega.panna import reep
+
+        self._seed_countries_and_season()
+        self.db.execute("INSERT INTO core.countries(code, name_fr) VALUES ('DEU', 'DEU') ON CONFLICT DO NOTHING")
+        self.db.execute(
+            """INSERT INTO core.provider_clubs(provider, provider_key, name, country_key, is_national, read_on)
+               SELECT 'transfermarkt', k, 'Lens', '40', false, current_date
+               FROM unnest(ARRAY['5001', '5002', '5003', '5004', '5005']) k"""
+        )
+        for key, country in [("5001", "FRA"), ("5002", "GER"), ("5003", "DEU"), ("5004", "FRA"), ("5005", "FRA")]:
+            tid = self.db.execute(
+                "INSERT INTO core.teams(name, country_code, is_national) VALUES ('Lens', %s, false) RETURNING id",
+                (country,),
+            ).fetchone()[0]
+            provider, value = ("opta", f"opta{key:0>18}") if key == "5001" else ("transfermarkt", key)
+            self.db.execute(
+                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team', %s, %s, %s)",
+                (provider, value, tid),
+            )
+            if key == "5004":
+                self.db.execute(
+                    """INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule)
+                       VALUES ('team','transfermarkt',%s,%s,'reep_bridge')""", (key, tid),
+                )
+            if key == "5005":
+                self.db.execute(
+                    """INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule,
+                                                      quarantined_at, quarantine_reason)
+                       VALUES ('team','transfermarkt',%s,%s,'snapshot',now(),'check')""", (key, tid),
+                )
+        idx = self._market_index([("team", "5001", "Lens", "men")])
+        self.assertEqual(reep.promote_staged_reverse_transfermarkt(self.db, idx)["clubs_promoted"], 0)
+
+    def test_player_planners_respect_team_and_statistics_only_gender_evidence(self):
+        from vega.panna import reep
+
+        store = self._seed_countries_and_season()
+        away = store.entity("team", "away", {"name": "Nice"})
+        rows, market_players = [], {}
+        for case, club, league, gender in [
+            (1, "Lens Women", "Premier League", "men"),
+            (2, "Lens", "Women Premier League", "men"),
+            (3, "Lens Women", "Premier League", "women"),
+            (4, "Lens", "Premier League", "men"),
+            (5, "Lens", "Premier League", "men"),
+        ]:
+            team = store.entity("team", f"t{case}", {"name": club})
+            cid = store.entity("competition", f"c{case}", {"name": league, "kind": "league"})
+            if case == 5:
+                self.db.execute("UPDATE core.competitions SET is_women = true WHERE id = %s", (cid,))
+            edition, season = store.edition(cid, "2024/2025" if case == 2 else "2025/2026")
+            mid = self.db.execute(
+                """INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, home_score, away_score, source)
+                   VALUES (%s, %s, make_date(%s, 8, 1), 'finished', %s, %s, 2, 1, 'opta') RETURNING id""",
+                (edition, season, season, team, away),
+            ).fetchone()[0]
+            for forward in (False, True):
+                key = str(6000 + case + 10 * forward)
+                rows.append(("player", key, "Jean Pierre", gender))
+                pid = self.db.execute(
+                    "INSERT INTO core.players(name, birth_date) VALUES ('Jean Pierre', '1995-03-20') RETURNING id"
+                ).fetchone()[0]
+                if forward:
+                    market_players[pid] = ("Jean Pierre", date(1995, 3, 20), None, None)
+                provider, value = ("transfermarkt", key) if forward else ("opta", f"opta{key:0>18}")
+                self.db.execute(
+                    "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('player', %s, %s, %s)",
+                    (provider, value, pid),
+                )
+                self.db.execute(
+                    """INSERT INTO core.provider_players(provider, provider_key, name, birth_date, read_on)
+                       VALUES ('transfermarkt', %s, 'Jean Pierre', '1995-03-20', current_date)""", (key,),
+                )
+                if case == 2:
+                    self.db.execute(
+                        """INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played)
+                           VALUES (%s, %s, %s, %s, 90)""", (season, mid, team, pid),
+                    )
+                else:
+                    self.db.execute(
+                        """INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter)
+                           VALUES (%s, %s, %s, %s, true)""", (season, mid, team, pid),
+                    )
+
+        idx = self._market_index(rows)
+        proposals = reep.propose_forward_players(self.db, idx, None, {}, market_players, set(), only_batch_keys=False)
+        with self.subTest(direction="forward"):
+            self.assertEqual(set(proposals.proposals), {f"opta{k:0>18}" for k in ("6013", "6014")})
+        reep.promote_staged_reverse_transfermarkt(self.db, idx)
+        with self.subTest(direction="reverse"):
+            self.assertEqual(self.db.execute(
+                "SELECT provider_key FROM core.provider_ids WHERE provider = 'transfermarkt' AND provider_key LIKE '600%' ORDER BY 1",
+            ).fetchall(), [("6003",), ("6004",)])
+
+        params = dict(seasons=[2024], players=list(market_players))
+        plan = self.db.execute(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + reep._PLAYER_GENDER_SQL, params,
+        ).fetchone()[0][0]["Plan"]
+        self.assertEqual(plan["Temp Written Blocks"], 0)
+        self.assertEqual(plan["Actual Rows"], 1)
+        pending = [plan]
+        while pending:
+            node = pending.pop()
+            pending.extend(node.get("Plans", []))
+            table = node.get("Relation Name", "")
+            if table.startswith(("lineup_players", "player_match_stats")) and node["Actual Loops"]:
+                self.assertTrue(table.endswith("_s2024"), table)
+                self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 1)
+
     def test_pn61_phase2_staged_reverse_tm_and_quarantine_antijoins(self):
         from vega.panna import reep
         from vega.transfermarkt import Reader
@@ -1666,6 +2316,33 @@ class ReepBridgeE2ETest(unittest.TestCase):
                           ('transfermarkt', '182893', 'Seko Fofana', '1995-05-08', '2026-11-28')"""  # 1-day DOB diff -> MUST NOT promote!
             )
 
+        # A proposal made before the source or recipient changes must wait for a fresh plan.
+        original = reep.claim_reep_link
+        for change in ("anchor", "recipient", "fetched", "provenance"):
+            def changed_before_claim(conn, **proposal):
+                kind = proposal["entity_type"]
+                if change == "anchor":
+                    conn.execute("UPDATE core.provider_ids SET is_current=false WHERE entity_type=%s AND provider='opta' AND provider_key=%s",
+                                 (kind, proposal["anchor_key"]))
+                elif change == "recipient":
+                    sql = ("UPDATE core.teams SET is_national=true WHERE id=%s" if kind == "team" else
+                           "UPDATE core.players SET birth_date=birth_date+1 WHERE id=%s")
+                    conn.execute(sql, (proposal["entity_id"],))
+                elif change == "fetched":
+                    sql = ("UPDATE core.provider_clubs SET is_national=true WHERE provider='transfermarkt' AND provider_key=%s"
+                           if kind == "team" else
+                           "UPDATE core.provider_players SET birth_date=birth_date+1 WHERE provider='transfermarkt' AND provider_key=%s")
+                    conn.execute(sql, (proposal["target_key"],))
+                else:
+                    conn.execute("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule)
+                                    VALUES (%s,'opta',%s,%s,'reep_bridge')""",
+                                 (kind, proposal["anchor_key"], proposal["entity_id"]))
+                return original(conn, **proposal)
+
+            with self.subTest(change=change), self.db.transaction(force_rollback=True), \
+                    patch.object(reep, "claim_reep_link", side_effect=changed_before_claim):
+                stale = reep.promote_staged_reverse_transfermarkt(self.db, idx)
+                self.assertEqual((stale["clubs_promoted"], stale["players_promoted"], stale["skipped"]), (0, 0, 2))
         promo = reep.promote_staged_reverse_transfermarkt(self.db, idx)
         self.assertEqual(promo["clubs_promoted"], 1)
         self.assertEqual(promo["players_promoted"], 1)
@@ -1749,7 +2426,6 @@ class ReepBridgeE2ETest(unittest.TestCase):
             stamp="2026-12-01.1",
         )
 
-        # Understat metadata uses distinct spelling so ONLY Reep v2 can link it!
         us_meta = _write_parquet(self.tmp / "understat", "understat_metadata.parquet", {
             "understat_id": ["77701"],
             "match_date": ["2025-11-26"],
@@ -1762,9 +2438,6 @@ class ReepBridgeE2ETest(unittest.TestCase):
             "home_xg": [1.85],
             "away_xg": [0.45],
         })
-        # Make name fallback fail unless Reep v2 matches by using a different team name only Reep bridges? Wait:
-        # Stage 0 corroborates home/away team compatibility, so instead test frozen-asset replay when v1 skipped
-        # an asset or didn't match, then v2 replays cleanly with zero duplicates!
         assets = [_asset_entry("understat-latest", us_meta)]
 
         # Run 1 under pin v1

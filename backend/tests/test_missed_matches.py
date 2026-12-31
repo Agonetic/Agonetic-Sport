@@ -139,12 +139,16 @@ class MissedMatchesTest(unittest.TestCase):
 
     def test_m10_an_answer_with_a_new_date_starts_its_watch(self):
         self.season_calendar(self.finished("m_aaaaaa"))
+        self.db.execute("UPDATE core.matches SET home_score_ht=1,away_score_ht=0 WHERE id=%s", (self.mid("m_aaaaaa"),))
         again = self.now + timedelta(days=3)
         self.api.routes["/matches/m_aaaaaa"] = match("m_aaaaaa", again, "not_started")
         self.assertEqual(self.at(self.now).get("missed"), 1)
         self.drain()
         self.assertEqual(self.at(self.now + timedelta(hours=1)).get("missed", 0), 0)
         self.assertNotEqual(self.watch("m_aaaaaa")[0], "final")
+        self.assertEqual(self.db.execute("""SELECT status::text,match_date,home_score,away_score,home_score_ht,away_score_ht
+                                            FROM core.matches WHERE id=%s""", (self.mid("m_aaaaaa"),)).fetchone(),
+                         ("not_started", again.date(), None, None, None, None))
 
     def test_m11_a_year_of_matches_is_read_quickly(self):
         self.season_calendar(self.finished("m_aaaaaa"))

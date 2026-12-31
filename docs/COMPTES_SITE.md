@@ -52,7 +52,7 @@ Forwarding: `POST /api/account/session`, `POST /api/account/onboarding`, `POST /
 | P6 | The JWT reaches the browser, a log or a URL. | It is fetched server-side (`auth.token()`), put in `X-Vega-Session` only, never in an answer, a header back, a log line or an error. The browser's `Cookie`, `Origin` and other headers are not forwarded upstream. |
 | P7 | A personal answer is cached (Vercel, a browser). | Every answer of the route, errors included, says `Cache-Control: no-store`; `dynamic = "force-dynamic"`. |
 | P8 | The account API is down, slow or answers something else than JSON. | `502 ACCOUNT_UNREACHABLE` (`retry: true`) after 8 s at most (25 s for what asks Stripe, P8b), or on a non-JSON answer; no upstream text is shown. |
-| P9 | The status or body of the API is altered (a 409's `revision`, a 503's code). | Status and JSON body passed through as they are, `If-Match` forwarded when it is a revision, `Content-Disposition` kept for the export. |
+| P9 | The status or body of the API is altered (a 409's `revision`, a 503's code). | Status and JSON body passed through as they are, `If-Match` forwarded when it is a revision or `If-None-Match` when it is `*`, `Content-Disposition` kept for the export. |
 | P10 | A huge body. | Over 4 MiB: `413 BODY_TOO_LARGE`, nothing forwarded (the API's own bound). |
 
 ## 3. First sign-in merge (`tests/account-merge.test.mjs`)
@@ -95,7 +95,7 @@ API sees the same `PUT` as before. Failure modes C1 to C8:
 
 | # | What can go wrong | Expected outcome |
 | --- | --- | --- |
-| A1 | First sign-in on a new account loses the browser's data. | `GET` gives `contract: null`: the browser's contract (`readLocal`, i.e. `toContract` of the stores) is `PUT` without `If-Match`, returned by `load`, the marker recorded. |
+| A1 | First sign-in on a new account loses the browser's data. | `GET` gives `contract: null`: the browser sends its contract with `If-None-Match: *`. If another device saved first, the browser rereads the account on `409 STALE` and merges as in A2. It records the marker only after success. |
 | A2 | First sign-in on this browser for an account that has data. | Merge (section 3); `PUT` with `If-Match: <revision>` only when the merge differs from the account's; the merged contract returned; the marker recorded only after the account holds it. |
 | A3 | Signing in again on a browser that already merged re-adds what another device deleted. | Marker present for that account id: the account's contract is returned as it is, nothing written. The marker is per account id (`vega.account.merged.v1` in localStorage). |
 | A4 | The browser's stores are not loaded yet when `load` runs (the merge would see empty stores). | `load` rejects (a failed load, tried again on the next change); nothing is written. `AccountSync` sets the adapter only once both stores are ready. |

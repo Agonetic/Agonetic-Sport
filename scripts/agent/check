@@ -53,7 +53,8 @@ def site_tests():
 
 
 def build():
-    code, log = sh("bun run build", cwd=ROOT / "dashboard", NEXT_PUBLIC_API_ORIGIN="https://dngp6kh9jx2bl.cloudfront.net")
+    code, log = sh("bun run build", cwd=ROOT / "dashboard", VEGA_HOMES_AHEAD="0",
+                   NEXT_PUBLIC_API_ORIGIN="https://dngp6kh9jx2bl.cloudfront.net")
     if code:
         return code, log
     return sh("python3 tests/support/bundle_budget.py dashboard/frontend/.next")

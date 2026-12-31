@@ -147,6 +147,23 @@ test("a preview makes none and asks nothing; VEGA_HOMES_AHEAD decides everywhere
   assert.deepEqual(await count({ VERCEL_ENV: "production", VEGA_HOMES_AHEAD: "0" }), [false, 0]);
 });
 
+test("verification builds ask for no live home or standings while publication still makes its pages", async (t) => {
+  const file = (name) => readFile(new URL(`../${name}`, import.meta.url), "utf8");
+  const ci = (await file(".github/workflows/ci.yml")).match(/- name: Site build\n([\s\S]+?)\n      - /)?.[1];
+  const local = (await file("scripts/agent/check")).match(/def build\(\):([\s\S]+?)\ndef /)?.[1];
+  for (const [label, command] of [["CI", ci], ["local", local]]) {
+    await t.test(label, async () => {
+      assert.match(command, /bun run build/);
+      const env = { VEGA_HOMES_AHEAD: command.match(/VEGA_HOMES_AHEAD\s*[:=]\s*["']?([01])/)?.[1] };
+      let requests = 0;
+      const { made } = await page({ env, prepare: () => { requests++; return ready(); } });
+      assert.deepEqual([(await made()).length, requests], [0, 0]);
+    });
+  }
+  const publish = await page({ env: { VERCEL_ENV: "production" }, prepare: ready });
+  assert.equal((await publish.made()).length, 2 * Object.values(HOMES_AHEAD).flat().length);
+});
+
 test("a build waits for a slow API; a visitor's home keeps its own limit", async (t) => {
   globalThis.React = React; // the page does not import it
   t.after(() => delete globalThis.React);

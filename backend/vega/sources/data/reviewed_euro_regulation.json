@@ -1,0 +1,241 @@
+{
+  "1960": {
+    "source": "https://raw.githubusercontent.com/openfootball/euro/88d150a6c8db43925ea327b87e990f653c999b11/1960--france/euro.txt",
+    "native_digest": "1a132316f69372acd75697064cf3ccfa60d2e5f42ee0042f4d9950822fa375bd",
+    "matches": {
+      "euro:1960:1960-07-10|Soviet Union|Yugoslavia|": {
+        "ft": [1, 1], "et": [2, 1], "p": null,
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/025a-0eb0ecf360cc-a9532565e049-1000--uie/",
+          "https://www.rsssf.org/tables/60e.html"
+        ],
+        "review": "Ponedelnik marque le seul but de la prolongation après une égalisation soviétique en seconde période."
+      }
+    }
+  },
+  "1964": {
+    "source": "https://raw.githubusercontent.com/openfootball/euro/88d150a6c8db43925ea327b87e990f653c999b11/1964--spain/euro.txt",
+    "native_digest": "ae2fccd215606052ac50892030c88eb490c447ec4de48bc9cfe33aeeb3cf802a",
+    "matches": {
+      "euro:1964:1964-06-17|Spain|Hungary|": {
+        "ft": [1, 1], "et": [2, 1], "p": null,
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0253-0d7b30679e5d-024cb42f103e-1000--hosts-spain-edge-hungary-to-reach-euro-1964-final/",
+          "https://www.rsssf.org/tables/64e.html"
+        ],
+        "review": "Les Hongrois égalisent avant le terme du temps réglementaire. Amancio marque en prolongation."
+      },
+      "euro:1964:1964-06-20|Hungary|Denmark|": {
+        "ft": [1, 1], "et": [3, 1], "p": null,
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0254-0d7b2e9bc8d3-9a3d3436692a-1000--hungary-deny-denmark-euro-1964-third-place-in-extra-time/",
+          "https://www.rsssf.org/tables/64e.html"
+        ],
+        "review": "Le Danemark égalise avant la fin du temps réglementaire. Novák marque les deux buts supplémentaires."
+      }
+    }
+  },
+  "1968": {
+    "source": "https://raw.githubusercontent.com/openfootball/euro/88d150a6c8db43925ea327b87e990f653c999b11/1968--italy/euro.txt",
+    "native_digest": "8f267a0865bd261873f864fb26e020e8769f63813af24cc5ab334482559e21ed",
+    "matches": {
+      "euro:1968:1968-06-05|Italy|Soviet Union|": {
+        "ft": [0, 0], "et": [0, 0], "p": null,
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0253-0d7de24da703-f89876226e63-1000--lucky-man-facchetti-on-italy-s-semi-coin-toss/",
+          "https://www.rsssf.org/tables/68e.html"
+        ],
+        "review": "Aucun but pendant le match ni la prolongation. Qualification italienne au tirage au sort, aucune séance."
+      },
+      "euro:1968:1968-06-08|Italy|Yugoslavia|": {
+        "ft": [1, 1], "et": [1, 1], "p": null,
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0253-0d7b2f5cc895-397374efc71d-1000--hosts-italy-earn-final-replay/",
+          "https://www.rsssf.org/tables/68e.html"
+        ],
+        "review": "Domenghini égalise avant la prolongation, qui ne change rien au score. La finale rejouée le 10 juin est une autre rencontre."
+      }
+    }
+  },
+  "1976": {
+    "source": "https://raw.githubusercontent.com/openfootball/euro/88d150a6c8db43925ea327b87e990f653c999b11/1976--yugoslavia/euro.txt",
+    "native_digest": "e9ccfea9cafeac1a25df2e04e79e6a6abcbf4c1e8444b42f2da8fe46f58bb25e",
+    "matches": {
+      "euro:1976:1976-06-16|Czechoslovakia|Netherlands|": {
+        "ft": [1, 1], "et": [3, 1], "p": null,
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0254-0d7b2e5381a3-a1ffd58abfeb-1000--czechoslovakia-battle-rain-and-netherlands-to-reach-euro-/",
+          "https://www.rsssf.org/tables/76e.html"
+        ],
+        "review": "Le but contre son camp d’Ondruš égalise pour les Pays-Bas. Nehoda et Veselý marquent ensuite en prolongation."
+      },
+      "euro:1976:1976-06-17|West Germany|Yugoslavia|": {
+        "ft": [2, 2], "et": [4, 2], "p": null,
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0253-0d7b2f7dcc13-76f3e0e04bc2-1000--west-germany-reach-1976-euro-final-after-muller-s-debut-hat/",
+          "https://www.rsssf.org/tables/76e.html"
+        ],
+        "review": "Dieter Müller égalise avant la fin de la seconde période puis marque deux fois en prolongation."
+      },
+      "euro:1976:1976-06-19|Netherlands|Yugoslavia|": {
+        "ft": [2, 2], "et": [3, 2], "p": null,
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0254-0d7b2f2bcf30-fadcecdbfdfa-1000--netherlands-edge-yugoslavia-in-euro-1976-third-place-thr/",
+          "https://www.rsssf.org/tables/76e.html"
+        ],
+        "review": "La Yougoslavie revient à deux partout avant la prolongation. Ruud Geels marque le but décisif en prolongation."
+      },
+      "euro:1976:1976-06-20|Czechoslovakia|West Germany|": {
+        "ft": [2, 2], "et": [2, 2], "p": [5, 3],
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0253-0d7b2fd33353-cdc961ca4218-1000--panenka-makes-his-name-as-czechoslovakia-beat-west-germany-i/",
+          "https://www.rsssf.org/tables/76e.html"
+        ],
+        "review": "Hölzenbein égalise dans les dernières secondes du temps réglementaire. Aucun but en prolongation, séance gagnée par la Tchécoslovaquie."
+      }
+    }
+  },
+  "1984": {
+    "source": "https://raw.githubusercontent.com/openfootball/euro/88d150a6c8db43925ea327b87e990f653c999b11/1984--france/euro.txt",
+    "native_digest": "20cbfda5e483f828fdefa11a389744ce87b2bc84c5123cf4654522a9755b5f1e",
+    "matches": {
+      "euro:1984:1984-06-23|France|Portugal|": {
+        "ft": [1, 1], "et": [3, 2], "p": null,
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0253-0d7bc1ebf7a3-f7b699066a9c-1000--france-put-paid-to-plucky-portugal/",
+          "https://www.rsssf.org/tables/84e-full.html"
+        ],
+        "review": "Jordão égalise avant la prolongation puis donne l’avantage au Portugal. Domergue et Platini répondent en prolongation."
+      },
+      "euro:1984:1984-06-24|Spain|Denmark|": {
+        "ft": [1, 1], "et": [1, 1], "p": [5, 4],
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0253-0d7b303323bf-edc45f4f96ed-1000--spain-down-denmark-in-euro-1984-semi-final-shoot-out/",
+          "https://www.rsssf.org/tables/84e-full.html"
+        ],
+        "review": "Lerby et Maceda marquent dans les deux premières périodes. Le Danemark figure en premier sur les deux fiches, la séance revient à l’Espagne."
+      }
+    }
+  },
+  "1992": {
+    "source": "https://raw.githubusercontent.com/openfootball/euro/88d150a6c8db43925ea327b87e990f653c999b11/1992--sweden/euro.txt",
+    "native_digest": "00c390e1135408cd3d078aff819f7606d68c92d9d739c85bd0637236d421000b",
+    "matches": {
+      "euro:1992:1992-06-22|Netherlands|Denmark|": {
+        "ft": [2, 2], "et": [2, 2], "p": [4, 5],
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0253-0d7b304421ec-0ee876f51d67-1000%E2%80%93schmeichel-helps-denmark-down-netherlands-in-euro-1992-s/",
+          "https://www.rsssf.org/tables/92e.html",
+          "https://www.uefa.com/uefaeuro/history/news/0254-0d7da767d01b-0b2169173753-1000--dutch-and-danes-start-together-again/"
+        ],
+        "review": "Rijkaard égalise à la 86e. La prolongation est sans but, le Danemark gagne la séance."
+      }
+    }
+  },
+  "1996": {
+    "source": "https://raw.githubusercontent.com/openfootball/euro/88d150a6c8db43925ea327b87e990f653c999b11/1996--england/euro.txt",
+    "native_digest": "ea39b6b8e4752413ee7f1c779d2f4b5283929290e30a5773401d3c69ff87d131",
+    "matches": {
+      "euro:1996:1996-06-22|England|Spain|": {
+        "ft": [0, 0], "et": [0, 0], "p": [4, 2],
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/025f-0fe8a7a67576-7d8e686e8b30-1000--penalty-shoot-outs/",
+          "https://rsssf.org/tables/96e.html"
+        ],
+        "review": "Aucun but, y compris en prolongation. Séance remportée par l’Angleterre, reprise selon l’ordre local."
+      },
+      "euro:1996:1996-06-22|France|Netherlands|": {
+        "ft": [0, 0], "et": [0, 0], "p": [5, 4],
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/025f-0fe8a7a67576-7d8e686e8b30-1000--penalty-shoot-outs/",
+          "https://rsssf.org/tables/96e.html"
+        ],
+        "review": "Aucun but, y compris en prolongation. Séance remportée par la France."
+      },
+      "euro:1996:1996-06-26|France|Czech Republic|": {
+        "ft": [0, 0], "et": [0, 0], "p": [5, 6],
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0254-0d7b2e29cedb-16d78790a71e-1000--czechs-prevail-on-penalties-against-france-to-reach-euro-96-/",
+          "https://rsssf.org/tables/96e.html"
+        ],
+        "review": "Aucun but en 120 minutes, victoire tchèque aux tirs au but."
+      },
+      "euro:1996:1996-06-26|England|Germany|": {
+        "ft": [1, 1], "et": [1, 1], "p": [5, 6],
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0253-0d7b301cbfd1-46785d59fbda-1000--hosts-denied-by-germany-in-epic-semi-final/",
+          "https://rsssf.org/tables/96e.html"
+        ],
+        "review": "Shearer puis Kuntz marquent avant la pause. La séance est gagnée par l’Allemagne, citée en premier par l’UEFA."
+      },
+      "euro:1996:1996-06-30|Germany|Czech Republic|": {
+        "ft": [1, 1], "et": [2, 1], "p": null,
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0253-0d7b2f43dce4-36bc8c73471c-1000%E2%80%93bierhoff-the-hero-of-germany-s-euro-96-final-win-against/",
+          "https://rsssf.org/tables/96e.html"
+        ],
+        "review": "Bierhoff égalise en seconde période puis inscrit le but en or."
+      }
+    }
+  },
+  "2000": {
+    "source": "https://raw.githubusercontent.com/openfootball/euro/88d150a6c8db43925ea327b87e990f653c999b11/2000--belgium-netherlands/euro.txt",
+    "native_digest": "b989f897fffca108d4894d3ba5b001f30a062e7301e8329008343c41c36be68a",
+    "matches": {
+      "euro:2000:2000-06-28|Portugal|France|": {
+        "ft": [1, 1], "et": [1, 2], "p": null,
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0253-0d7b2f7cefdf-999bebc5cb29-1000--france-make-portugal-pay-the-penalty-in-euro-2000-semi-f/",
+          "https://www.rsssf.org/tables/00e.html"
+        ],
+        "review": "Henry égalise après la pause. Le penalty en or de Zidane est un but de prolongation, aucune séance."
+      },
+      "euro:2000:2000-06-29|Italy|Netherlands|": {
+        "ft": [0, 0], "et": [0, 0], "p": [3, 1],
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0253-0d7b2f86b0b0-c97e4540cb98-1000--spot-on-italy-inflict-more-woe-for-dutch/",
+          "https://www.rsssf.org/tables/00e.html"
+        ],
+        "review": "Les deux penalties néerlandais manqués en jeu ne sont pas ceux de la séance. Aucun but en 120 minutes, l’Italie remporte la séance."
+      },
+      "euro:2000:2000-07-02|France|Italy|": {
+        "ft": [1, 1], "et": [2, 1], "p": null,
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0253-0d7bc734e690-7b83edc35463-1000--trezeguet-sinks-italy-as-france-clinch-euro-2000/",
+          "https://www.rsssf.org/tables/00e.html"
+        ],
+        "review": "Wiltord égalise dans le temps additionnel de la seconde période. Trezeguet inscrit le but en or."
+      }
+    }
+  },
+  "2004": {
+    "source": "https://raw.githubusercontent.com/openfootball/euro/88d150a6c8db43925ea327b87e990f653c999b11/2004--portugal/euro.txt",
+    "native_digest": "b294eb8f402223b385fa6b4e03c54b52fc37ba5a804104282308ef476f40ba47",
+    "matches": {
+      "euro:2004:2004-06-24|Portugal|England|": {
+        "ft": [1, 1], "et": [2, 2], "p": [6, 5],
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0253-0d7b43cc5503-081cbf17da0c-1000--portugal-hold-their-nerve-against-england-to-reach-euro-2/",
+          "https://www.rsssf.org/tables/04e.html"
+        ],
+        "review": "Postiga répond à Owen avant le terme du temps réglementaire. Rui Costa et Lampard marquent en prolongation avant la séance."
+      },
+      "euro:2004:2004-06-26|Sweden|Netherlands|": {
+        "ft": [0, 0], "et": [0, 0], "p": [4, 5],
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0253-0d7b43c1ad82-34b4b15311f8-1000--netherlands-eliminate-sweden-in-euro-2004-quarter-final-shoo/",
+          "https://www.rsssf.org/tables/04e.html"
+        ],
+        "review": "Aucun but en 120 minutes. Les Pays-Bas gagnent la séance."
+      },
+      "euro:2004:2004-07-01|Greece|Czech Republic|": {
+        "ft": [0, 0], "et": [1, 0], "p": null,
+        "urls": [
+          "https://www.uefa.com/uefaeuro/history/news/0253-0d7b43e4d6d3-1e43d840c0a8-1000--dellas-delight-stuns-czech-republic/",
+          "https://www.rsssf.org/tables/04e.html"
+        ],
+        "review": "Aucun but dans le temps réglementaire. Dellas inscrit le but en argent dans le temps additionnel de la première période de prolongation."
+      }
+    }
+  }
+}

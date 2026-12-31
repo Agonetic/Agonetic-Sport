@@ -14,7 +14,7 @@ import json
 import re
 from urllib.parse import urlencode
 
-from . import SourceError, cup_periods, international_goals, snapshot
+from . import SourceError, cup_periods, euro_regulation, international_goals, snapshot
 from ..period_scores import SCORE_FIELDS, consistent
 from ..seasons import sporting_season
 from ..store import Store
@@ -396,6 +396,24 @@ def save(conn, kind, competition, season, body, now):
                                                     f"{', '.join(numbers)}" + (f" (and {len(twice) - 1} more)" if len(twice) > 1 else ""))
     digest = rows_digest(body.get("name"), rows)
     stored = conn.execute("SELECT id, cup_digest, cup_name FROM core.competition_seasons WHERE cup_key=%s", (cup_key,)).fetchone()
+    # Only the historical OpenFootball projection can supply the native edition behind this review.
+    review = (euro_regulation.reviews().get(season) if kind == "open-cups" and competition == "euro"
+              and season in EURO_HISTORY_YEARS and (stored or "source" in body) else None)
+    if review:
+        rows = euro_regulation.supplement(season, body, rows, digest, review)
+        digest = rows_digest(body["name"], rows)
+        if stored:
+            changes = euro_regulation.replay(conn, season, rows, stored, digest, review)
+            updated = conn.execute(
+                """UPDATE core.competition_seasons SET cup_checked_at=%s,
+                       cup_updated_at=CASE WHEN %s THEN %s ELSE cup_updated_at END, cup_digest=%s, updated_at=now()
+                   WHERE id=%s AND cup_key=%s AND season_id=%s AND native_label=%s AND cup_digest=%s AND cup_name=%s""",
+                (now, bool(changes), now, digest, stored[0], cup_key, int(season) - 1, season, stored[1], stored[2]),
+            )
+            euro_regulation.require(updated.rowcount == 1, cup_key)
+            if changes:
+                _notify_edition(conn, stored[0])
+            return changes
     before, renumbered = {}, {}
     if stored is None or stored[1] != digest:
         before = snapshot.stored(conn, provider, stored and stored[0])
@@ -435,7 +453,7 @@ def save(conn, kind, competition, season, body, now):
     if stored is not None and stored[1] == digest:
         return 0  # the same rows: nothing written again
     elsewhere = snapshot.elsewhere(conn, provider, edition, [key for key, _ in rows if key not in before])
-    if typed_dfb and elsewhere:
+    if (typed_dfb or review) and elsewhere:
         raise SourceError("PERIODS_CONFLICT", f"match keys already bound to another edition: {', '.join(sorted(elsewhere))}")
     snapshot.guard(provider, elsewhere, {key: m["status"] for key, m in rows}, cup_key)
     before.update(elsewhere)
@@ -462,13 +480,17 @@ def save(conn, kind, competition, season, body, now):
         "UPDATE core.competition_seasons SET cup_digest=%s, cup_updated_at=CASE WHEN %s THEN %s ELSE cup_updated_at END WHERE id=%s",
         (digest, bool(changes) or renamed, now, edition),
     )
-    if (changes or renamed) and (typed_dfb or kind == "open-cups" and competition in CUP_PUBLICATION):
-        conn.execute(
-            """INSERT INTO ops.resource_versions(resource_kind,resource_id) VALUES ('competition_season',%s)
-               ON CONFLICT (resource_kind,resource_id) DO UPDATE
-                 SET version=ops.resource_versions.version+1, updated_at=now()""", (edition,),
-        )
+    if (changes or renamed) and (typed_dfb or review or kind == "open-cups" and competition in CUP_PUBLICATION):
+        _notify_edition(conn, edition)
     return changes
+
+
+def _notify_edition(conn, edition):
+    conn.execute(
+        """INSERT INTO ops.resource_versions(resource_kind,resource_id) VALUES ('competition_season',%s)
+           ON CONFLICT (resource_kind,resource_id) DO UPDATE
+             SET version=ops.resource_versions.version+1, updated_at=now()""", (edition,),
+    )
 
 
 def _query(scope):

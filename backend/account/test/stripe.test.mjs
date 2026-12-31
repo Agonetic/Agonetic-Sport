@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createFrontFromEnv } from "../src/front.mjs";
 import { CONSENT, LANGUAGES, MAILS } from "../src/billing-texts.mjs";
 import { mailsOwed, TERMS, termsLines, UNREAD, writeMail } from "../src/mails.mjs";
-import { canWithdraw, isSigned, unusedPart } from "../src/stripe.mjs";
+import { canWithdraw, createStripeBilling, isSigned, unusedPart } from "../src/stripe.mjs";
 import { createStore, createPool } from "../src/store.mjs";
 import { localInvoker } from "../src/store-client.mjs";
 import { setUpStripe } from "../scripts/stripe-setup.mjs";
@@ -1480,6 +1480,60 @@ test("R9: the same on a deleted account: stopped at the first event, with an ale
   assert.match(s.logs.join("\n"), /a deleted account still paid: stopped.+"refund":"refused"/);
 });
 
+// New purchases awaiting their first webhook. The store decides which reads still apply.
+function mailBatch() {
+  const clock = () => 1_800_000_000;
+  const stripe = createStripeStandIn({ clock }), sent = [], logs = [];
+  const purchase = (id, plan = "pro") => {
+    const customer = `cus_${id}`;
+    stripe.kept.customers.set(customer, { id: customer, email: `${id}@example.com`, metadata: { vega_account: id } });
+    const price = { id: "price_" + id, unit_amount: 1999, currency: "eur", metadata: { vega_plan: plan }, recurring: { interval: "month" } };
+    const sub = { id: "sub_" + id, customer, status: "active", start_date: clock(), metadata: {}, items: { data: [{ price, current_period_end: clock() + 30 * DAY }] } };
+    stripe.kept.subscriptions.set(sub.id, sub);
+    return sub;
+  };
+  const store = { call: async () => ({ written: true }) };
+  const billing = createStripeBilling({
+    secretKey: KEY, webhookSecret: SECRET, clock, store, site: SITE_URL, log: (line) => logs.push(JSON.parse(line)),
+    mailer: { contact: "a@b.c", send: async (to) => { sent.push(to); return true; } },
+    fetch: (url, options) => url.startsWith(SITE_URL) ? new Response(termsPage("/terms")) : stripe.fetch(url, options),
+  });
+  return { purchase, stripe, billing, store, sent, logs };
+}
+
+test("a superseded subscription read sends and stamps nothing, including on the daily run", async () => {
+  const { purchase, stripe, billing, store, sent } = mailBatch();
+  const sub = purchase("older");
+  store.call = async (command) => {
+    assert.equal(command, "recordSubscription");
+    return { written: false };
+  };
+  const { body, signature } = stripe.event("customer.subscription.created", sub);
+  assert.deepEqual(await billing.webhook({ raw: Buffer.from(body), signature }), { ok: true });
+  assert.deepEqual(await billing.daily(), { read: 1, sent: 0 });
+  assert.deepEqual(sent, []);
+  assert.deepEqual(sub.metadata, {});
+});
+
+test("K9: an unknown daily price never triggers a Plus confirmation", async () => {
+  const { purchase, billing, sent, logs } = mailBatch();
+  const sub = purchase("unknown", null);
+  assert.deepEqual(await billing.daily(), { read: 1, sent: 0 });
+  assert.equal(logs.at(-1).unwritten, 1);
+  assert.deepEqual(sent, []);
+  assert.deepEqual(sub.metadata, {});
+});
+
+test("daily reports each concurrent confirmation exactly once", async () => {
+  const { purchase, billing, sent, logs } = mailBatch();
+  purchase("a");
+  purchase("b");
+  assert.deepEqual(await billing.daily(), { read: 2, sent: 2 });
+  assert.deepEqual(sent.sort(), ["a@example.com", "b@example.com"]);
+  assert.equal(logs.at(-1).sent, 2);
+  assert.deepEqual(await billing.daily(), { read: 2, sent: 0 });
+});
+
 test("M1: each mail once: the confirmation, the end of the trial, the cancellation", { skip }, async () => {
   const s = await open();
   const sub = await s.buy(), held = s.stripe.kept.subscriptions.get(sub.id);
@@ -1634,6 +1688,8 @@ test("M11: a confirmation sent after a cancellation announces no payment; dates 
   const text = (...args) => writeMail("confirm", sub(...args), { site: SITE_URL, contact: "a@b.c" }).text;
   assert.match(text("fr"), /Prochain paiement : le 1er février 2027\./);
   assert.doesNotMatch(text("fr", { cancel_at_period_end: true }), /Prochain paiement|se renouvelle/);
+  assert.match(text("fr", { cancel_at_period_end: true }), /jusqu'au 1er février 2027/);
+  assert.match(text("en", { cancel_at: Date.UTC(2027, 1, 1, 12) / 1000 }), /access until 1 February 2027/);
   assert.match(text("en"), /€6\.99 per month\. Next payment: 1 February 2027\./);
   assert.match(text("ru"), /1 февраля 2027 г\.\n/);
   assert.match(text("fr"), /seule la part déjà fournie reste due\./);

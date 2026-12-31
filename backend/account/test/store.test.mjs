@@ -352,3 +352,21 @@ test("W4: a plan needs no choice and spends none; what is not a match is refused
   assert.equal((await rowsOf(db, "w5")).weekly_matches, 0);
   await refusal({ command: "openMatch", accountId: "w5", match: "m_AbC123" }, "ACCOUNT_ERASED");
 });
+
+test("two concurrent conditional creates leave the first document at revision one", { skip }, async () => {
+  const second = createStore({ pool: createPool(DSN, { role: "vega_account" }) });
+  const accountId = "first-two", documents = ["dark", "light"].map(theme => contract({ theme }));
+  let results;
+  try {
+    results = await Promise.all([store, second].map((writer, index) =>
+      writer.handle({ command: "putPreferences", accountId, preferences: documents[index], createOnly: true })));
+  } finally {
+    await second.end();
+  }
+  const winner = results.findIndex(r => r.ok);
+  assert.notEqual(winner, -1);
+  assert.equal(results[winner].value.revision, 1);
+  assert.equal(results[1 - winner].code, "STALE");
+  assert.equal(results[1 - winner].revision, 1);
+  assert.deepEqual(await ok({ command: "getPreferences", accountId }), { contract: documents[winner], revision: 1 });
+});

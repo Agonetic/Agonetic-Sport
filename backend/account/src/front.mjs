@@ -8,7 +8,7 @@
  *   POST   /account/session            the account ensured, its level and a fresh pass
  *   POST   /account/match              { match }: the one a free account opens this week; the session's answer, its new pass
  *   GET    /account/preferences        { contract, revision }: the document as sent, or nulls
- *   PUT    /account/preferences        stores the body's document; { revision }; If-Match optional
+ *   PUT    /account/preferences        stores the body's document; { revision }; optional If-Match or If-None-Match: *
  *   GET    /account/export             everything the AWS side holds about the account
  *   GET    /account/billing            the plan, its subscription, and whether one can be bought or managed
  *   POST   /account/billing            the same, read again at Stripe first
@@ -58,7 +58,7 @@ const isChange = (value) => isOf(["plan", "interval"], value);
 const isMatch = (value) => value !== null && typeof value === "object" && Object.keys(value).join() === "match" && typeof value.match === "string" && MATCH_ID.test(value.match);
 const SHAPES = { checkout: isOrder, portal: isChange, openMatch: isMatch };
 // A revision as If-Match gives it: digits, or an entity tag's quotes around them.
-const REVISION = /^"?([1-9][0-9]{0,15})"?$/;
+const REVISION = /^("?)([1-9][0-9]{0,15})\1$/;
 const JSON_TYPE = /^application\/json\s*(;.*)?$/i;
 /** status, retry, message, by code. */
 const CODES = {
@@ -206,7 +206,7 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
       }
     },
     getPreferences: async (accountId) => reply(200, await store.call("getPreferences", { accountId })),
-    putPreferences: async (accountId, { preferences, ifMatch }) => reply(200, await store.call("putPreferences", { accountId, preferences, ...(ifMatch !== undefined && { ifMatch }) })),
+    putPreferences: async (accountId, input) => reply(200, await store.call("putPreferences", { accountId, ...input })),
     async export(accountId) {
       const held = await store.call("export", { accountId });
       const body = {
@@ -319,8 +319,8 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
       let ifMatch;
       if (headers["if-match"] !== undefined) {
         const found = REVISION.exec(headers["if-match"].trim());
-        if (!found || !Number.isSafeInteger(Number(found[1]))) return failure("INVALID_REQUEST", cors, { message: "If-Match : une révision attendue." });
-        ifMatch = Number(found[1]);
+        if (!found || !Number.isSafeInteger(Number(found[2]))) return failure("INVALID_REQUEST", cors, { message: "If-Match : une révision attendue." });
+        ifMatch = Number(found[2]);
       }
       if (!JSON_TYPE.test(headers["content-type"] ?? "")) return failure("UNSUPPORTED_MEDIA_TYPE", cors);
       const raw = bytesOf(event);
@@ -342,7 +342,10 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
           note.reason = error.code;
           return failure(error.code, cors, { message: error.message });
         }
-        input = { preferences: value, ifMatch };
+        const createOnly = headers["if-none-match"] !== undefined;
+        if (createOnly && (headers["if-none-match"].trim() !== "*" || ifMatch !== undefined))
+          return failure("INVALID_REQUEST", cors);
+        input = { preferences: value, ...(ifMatch !== undefined && { ifMatch }), ...(createOnly && { createOnly }) };
       }
     }
 

@@ -13,7 +13,7 @@ import { LEVELS, PRICES, TRIAL_DAYS } from "../../../dashboard/shared/plan-acces
 import { CONSENT, LANGUAGES } from "./billing-texts.mjs";
 import { isEnding, languageOf, mailerFromEnv, mailsOwed, periodEnd, siteOf, stateOf, TERMS, termsLines, termsUrl, UNREAD, WITHDRAWAL_DAYS, writeMail } from "./mails.mjs";
 import { withTimeout } from "./session.mjs";
-import { StoreRefusal } from "./store-client.mjs";
+import { StoreRefusal, StoreUnavailable } from "./store-client.mjs";
 
 export const STRIPE_VERSION = "2026-12-16.endive";
 const INVOICE_EVENTS = new Set(["invoice.paid", "invoice.payment_failed", "invoice.payment_action_required"]);
@@ -503,7 +503,7 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
   /** The account of a subscription: on its customer or, once the customer is deleted (only its id is left), on itself. */
   const accountOf = ({ customer, metadata }) => customer?.metadata?.vega_account ?? (customer?.deleted ? metadata?.vega_account : undefined);
   /**
-   * Writes a subscription, just read from Stripe, on its account. False: not one of ours, or its account is gone. One
+   * Writes a subscription, just read from Stripe, on its account. False: superseded, foreign or already erased. One
    * that still renews on a deleted account is stopped, for nobody could cancel it any more; a period begun within the
    * days of a withdrawal is given back, an older one is not.
    */
@@ -511,13 +511,13 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     const accountId = accountOf(sub);
     if (!accountId) return false;
     const level = Math.max(...sub.items.data.map(({ price }) => levelOf(price)));
-    if (level < LEVELS.plus) throw new Error("a subscription to no known plan");
+    if (!(level >= LEVELS.plus)) throw new Error("a subscription to no known plan");
     const { price } = sub.items.data[0], end = periodEnd(sub);
     // A test card costs nothing: what it buys on a real site lasts a day, from the purchase.
     const last = isTest ? sub.start_date + DAY : Infinity;
     const isLateAllowed = PAYING.has(sub.status) && !isEnding(sub);
     try {
-      const { language } = await store.call("recordSubscription", {
+      const { written, language } = await store.call("recordSubscription", {
         accountId,
         customerId: sub.customer.id,
         subscription: {
@@ -535,6 +535,7 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
           readAt,
         },
       });
+      if (written === false) return false;
       // The e-mails speak the language chosen on the site since, not the one of the day of the order.
       if (LANGUAGES.includes(language)) sub.metadata = { ...sub.metadata, vega_lang: language };
     } catch (error) {
@@ -789,10 +790,12 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
           const next = await nextOf(sub);
           const isOurs = await record(sub, readAt, next).catch((error) => {
             unwritten += 1;
-            // Stripe's failure is the one of a deleted account whose subscription could not be stopped: it gets no mail.
-            return !(error instanceof BillingError);
+            // Only a storage outage permits delivery without a confirmed write (M2).
+            return error instanceof StoreUnavailable;
           });
-          if (isOurs) sent += await sendOwed(sub, next).catch(() => 0);
+          if (!isOurs) return;
+          const count = await sendOwed(sub, next).catch(() => 0);
+          sent += count;
         };
         read += page.data.length;
         const ours = page.data.filter(accountOf);

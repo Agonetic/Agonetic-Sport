@@ -1001,8 +1001,8 @@ export default function MatchDetail({ match: initialMatch }) {
       live.penalties)
       ? liveShootout(live, match)
       : null;
-  // How a finished match went past the 90th, from the read the chart shares (/api/forecasts/live):
-  // the summary does not say it.
+  // The timeline knows about extra time and penalties. Without goal minutes
+  // there may be no timeline, but the calendar can still report a shoot-out.
   const past = useMatchWinProbability(
     match.id,
     match.status === "finished" && !running,
@@ -1233,12 +1233,16 @@ export default function MatchDetail({ match: initialMatch }) {
       <MatchNav
         renderBanner={
           review
-            ? (picker) => (
+            ? (picker, penalties) => (
                 <SummaryBanner
                   review={review}
                   picker={picker}
                   phoneTitle={phoneTitle}
-                  afterNote={afterNote}
+                  afterNote={
+                    !past && !shootout && !running && penalties
+                      ? `${td("match.shootoutTitle")} ${penalties[0]}–${penalties[1]}`
+                      : afterNote
+                  }
                   href={(team) => teamHref(f, match, team)}
                 />
               )

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 import gc
 import hashlib
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ import re
 import resource
 import shutil
 import sys
+import tempfile
 import threading
 import time
 from urllib.parse import urljoin, urlparse
@@ -781,6 +783,14 @@ def _default_fetcher(url: str, timeout: float):
     return opener.open(req, timeout=max(1.0, float(timeout)))
 
 
+def _response_chunk(resp) -> bytes:
+    chunk = resp.read(DOWNLOAD_CHUNK_BYTES)
+    # HTTPResponse.read(n) can reach EOF with bytes outstanding in Content-Length.
+    if not chunk and (remaining := getattr(resp, "length", None)):
+        raise IncompleteRead(b"", remaining)
+    return chunk
+
+
 def _read_bounded_bytes(url: str, *, max_bytes: int, deadline: float, fetcher, max_retries: int = 3) -> bytes:
     last_exc: Exception | None = None
     for attempt in range(max(1, max_retries)):
@@ -793,7 +803,7 @@ def _read_bounded_bytes(url: str, *, max_bytes: int, deadline: float, fetcher, m
                 while True:
                     if time.monotonic() > deadline:
                         raise ReepTimeoutError(f"Reep download deadline exceeded while reading {url}")
-                    chunk = resp.read(DOWNLOAD_CHUNK_BYTES)
+                    chunk = _response_chunk(resp)
                     if not chunk:
                         break
                     buf.extend(chunk)
@@ -837,7 +847,7 @@ def _download_verified_file(
                 while True:
                     if time.monotonic() > deadline:
                         raise ReepTimeoutError(f"Reep download deadline exceeded while streaming {dest.name}")
-                    chunk = resp.read(DOWNLOAD_CHUNK_BYTES)
+                    chunk = _response_chunk(resp)
                     if not chunk:
                         break
                     written += len(chunk)
@@ -1009,10 +1019,10 @@ def _verify_and_prepare_reep_dir_impl(
             files=resolved,
         )
 
-    # Remote download path into ephemeral scratch_dir/reep (always cleaned on partial/error!)
+    # Preparation precedes the writer lock. Each caller must own its entire cleanup tree.
     base_scratch = Path(scratch_dir) if scratch_dir else Path("/tmp/panna-scratch")
-    target_dir = base_scratch / "reep"
-    target_dir.mkdir(parents=True, exist_ok=True)
+    base_scratch.mkdir(parents=True, exist_ok=True)
+    target_dir = Path(tempfile.mkdtemp(prefix="reep-", dir=base_scratch))
     try:
         free_bytes = shutil.disk_usage(target_dir).free
         if free_bytes < min_free_bytes:
@@ -1117,12 +1127,18 @@ def _verify_and_prepare_reep_dir_impl(
         resolved = {}
         for fname, safe_key, exp_sha, exp_bytes in validated_entries:
             dest = target_dir / fname
-            # Reuse already-verified file in scratch if present
-            if dest.is_file():
-                cur_sha, cur_len = _sha256_file(dest)
-                if cur_len == exp_bytes and cur_sha == exp_sha:
-                    resolved[fname] = dest
-                    continue
+            # A pre-populated scratch cache is read-only. Verify our copy, since the
+            # original can disappear or be replaced while another worker is active.
+            cached = base_scratch / "reep" / fname
+            try:
+                if cached.is_file() and cached.stat().st_size == exp_bytes:
+                    shutil.copyfile(cached, dest)
+                    if _sha256_file(dest) == (exp_sha, exp_bytes):
+                        resolved[fname] = dest
+                        continue
+                    dest.unlink()
+            except FileNotFoundError:
+                pass
             file_url = f"{base}/{safe_key}"
             _download_verified_file(
                 file_url,
@@ -1144,7 +1160,7 @@ def _verify_and_prepare_reep_dir_impl(
             latest_mode=latest,
             files=resolved,
         )
-    except Exception:
+    except BaseException:
         shutil.rmtree(target_dir, ignore_errors=True)
         raise
 

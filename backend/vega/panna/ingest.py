@@ -2039,6 +2039,7 @@ def load_shot_events(
     pf = pq.ParquetFile(path)
     total_rows = 0
     by_match: dict[tuple[int, int, str], list[tuple]] = defaultdict(list)
+    penalty_takers = defaultdict(dict)
 
     for batch in pf.iter_batches(batch_size=BATCH_SIZE):
         total_rows += batch.num_rows
@@ -2074,6 +2075,8 @@ def load_shot_events(
             situation = _map_situation(safe_str(cols["situation"][i])) if "situation" in cols else None
             is_og = bool(cols["is_own_goal"][i]) if "is_own_goal" in cols and cols["is_own_goal"][i] is not None else False
             is_blk = bool(cols["is_blocked"][i]) if "is_blocked" in cols and cols["is_blocked"][i] is not None else None
+            if opid and ev_id and situation == "penalty" and minute is not None and minute >= 90:
+                penalty_takers[vmid, omid][ev_id] = opid
             row_tup = (
                 minute if minute is not None else -1, second, ev_id, vtid, None, minute, vpid, x, y, xg, xgot,
                 is_on_target, gy, gz, outcome, situation, body_part, is_blk, is_og, source,
@@ -2127,7 +2130,7 @@ def load_shot_events(
                 if vmid not in kept.attested:
                     # What settle_shots_by_order adds to these rows (PN-182), before they are compared with the base.
                     told = order_halves([(s[2], s[5], s[1]) for s in shots])
-                halves = kept.shots(vmid, incoming[vmid])
+                halves = kept.shots(vmid, incoming[vmid], takers=penalty_takers.get((vmid, omid)))
                 keys = Counter(s[2] for s in shots) if vmid in kept.reviewed else None
                 shots = sorted(((*s[:4], half, *s[5:]) for s, half in zip(shots, halves)), key=_sh_sort_key)
                 touched.add((vmid, sid))

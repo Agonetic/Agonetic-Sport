@@ -68,7 +68,9 @@ def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta
             return []
         rows.append(Row("shot", minute, sec, team, player, period, how == "penalty", outcome == "goal", own, outcome, x, y))
         keys.append(key)
-        if actor and (player is not None or actor == label):
+        # The complete shot file and the raw action may agree on an external
+        # key even when neither row has a player profile. Do not assign one.
+        if actor:
             takers[key] = actor
         if player is not None and minute >= 90 and outcome == "goal" and not own:
             credits.setdefault((player, minute), set()).add((team, actor))

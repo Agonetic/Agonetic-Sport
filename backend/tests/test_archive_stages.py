@@ -321,3 +321,30 @@ class ArchiveStagesTest(unittest.TestCase):
                                            away_score_et,home_penalty_score,away_penalty_score,decided_on_penalties
                                            FROM api.archive_matches WHERE match_id=%s""", (mid,)).fetchone(),
                                  (*goals[-1][2:], None, None, None, None, *kicks, True))
+
+    def test_spanish_reports_correct_counts_without_inventing_periods(self):
+        # The first and last raw labels say 4-2. The middle label says 9-8.
+        # The federation yearbooks and contemporary reports give other counts.
+        cases = (
+            (600801, 2004, 3204, "g:esp-copa-del-rey:2004-10-27:1045", "Espagne", "2004-10-27", None, 5264,
+             (10363, "Terrassa FC", "Terrassa FC", True),
+             (4707, "Espanyol Barcelona", "Reial Club Deportiu Espanyol de Barcelona", True),
+             ((8, "Jesús Muñoz", 1, 0), (80, "Martín Posse", 1, 1)), (5, 3)),
+            (702137, 2016, 5080, "g:esp-copa-del-rey:2016-09-07:1362", "Espagne", "2016-09-07", None, 7200,
+             (12189, "SD Formentera", "SD Formentera", True), (12299, "Lorca FC", "Lorca FC", True),
+             ((8, "Haritz Albisua", 0, 1), (18, "Mikel", 0, 2), (72, "Lolo", 1, 2), (76, "Lolo", 2, 2)), (10, 9)),
+            (736422, 2024, 6621, "g:esp-copa-del-rey:2024-10-09:503", "Espagne", "2024-10-09", None, 140,
+             (13052, "CD Gévora", "CD Gévora", True), (13067, "Playas de Sotavento", "Playas de Sotavento", True),
+             ((10, "Sosa Ojeda", 0, 1), (86, "Adri González", 1, 1)), (2, 1)),
+        )
+        self.seed(cases)
+        before = self.snapshot()
+        plan = self.cli("--dry-run")
+        self.assertEqual(self.cli("--plan-sha256", plan["plan_sha256"], "--at-most", "8")["updated"], 8)
+        self.assertEqual(self.snapshot()[1:-1], before[1:-1])
+        for mid, *_, goals, kicks in cases:
+            with self.subTest(mid=mid):
+                self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,
+                                           away_score_et,home_penalty_score,away_penalty_score,decided_on_penalties
+                                           FROM api.archive_matches WHERE match_id=%s""", (mid,)).fetchone(),
+                                 (*goals[-1][2:], None, None, None, None, *kicks, True))

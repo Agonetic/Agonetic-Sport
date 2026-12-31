@@ -55,6 +55,14 @@ def read_edition(results, goals):
 
 
 class Edition(unittest.TestCase):
+    def test_worker_manifest_covers_the_review_and_its_identity_checks(self):
+        run = subprocess.run([sys.executable, "-c", "import json, vega.archives as a; print(json.dumps(a.code_manifest()))"],
+                             check=True, capture_output=True, timeout=30, text=True)
+        packaged = json.loads(run.stdout)
+        required = {"vega/panna/archive_austria.py", "vega/sources/data/reviewed_archive_austria.json",
+                    "vega/panna/archive_club_proof.py", "vega/panna/catalog.py"}
+        self.assertEqual(required - packaged.keys(), set())
+
     def test_operator_rejects_unrelated_or_repeated_options_before_connection(self):
         for extra in (("--provider-key", "other"), ("--dry-run", "--dry-run")):
             result = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-archive-austria", *extra],
@@ -241,6 +249,13 @@ class Repair(unittest.TestCase):
         self.assertEqual((repeat["matches"], repeat["known"], repeat["held"]), (0, 164, {}))
         self.command("--at-most", "170", "--plan-sha256", repeat["plan_sha256"])
         self.assertEqual(after, self.snapshot())
+        with self.db.transaction(force_rollback=True):
+            self.x("UPDATE core.matches SET archive_position=NULL WHERE id=594366")
+            self.x("SET LOCAL ROLE vega_collect")
+            from vega.panna.archive_austria import repair
+            report = repair(self.db, at_most=170, plan_sha256=repeat["plan_sha256"])
+            self.assertEqual((report["status"], report["updated"]), ("plan_changed", 0))
+            self.assertTrue(report["held"])
 
     def test_competing_claims_incomplete_goals_and_missing_or_reserved_keys_hold_the_entire_unit(self):
         probes = [
@@ -256,6 +271,8 @@ class Repair(unittest.TestCase):
             "INSERT INTO ops.archive_removals(kind,id,season_id,archive_key) VALUES('match',88888,2003,'" + MISSING + "')",
             "INSERT INTO core.matches(competition_season_id,season_id,home_team_id,away_team_id,status,source,match_date)"
             " VALUES(3150,2003,9169,9575,'finished','worldclub','2003-09-13')",
+            "INSERT INTO core.matches(competition_season_id,season_id,home_team_name,away_team_name,status,source,match_date)"
+            " VALUES(3150,2003,'Schwarz-Weiß Bregenz','VfB Admira Wacker Mödling','finished','worldclub','2003-09-13')",
             "INSERT INTO core.match_events(match_id,season_id,event_type,seq) VALUES(595441,2003,'goal',8)",
         ]
         for sql in probes:

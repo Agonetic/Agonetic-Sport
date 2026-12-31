@@ -38,7 +38,17 @@ def after_extra_time(rows, facts, evidence, shoot_out: ShootOut, went: bool | No
         return None
     own = _named(rows, goals, evidence) or {i for i in goals if rows[i].own} or _by_figures(rows, goals, evidence.figures)
 
-    def side_is_proven(i, some) -> bool:
+    def take_shot(goal, available) -> bool:
+        # Match in clock order. The earliest eligible shot leaves later
+        # attempts available for the next goal by the same scorer.
+        for minute in range(goal.minute - 1, goal.minute + 2):
+            shot = goal.team, goal.player, minute
+            if shot in available:
+                available.remove(shot)
+                return True
+        return False
+
+    def side_is_proven(i, some, available) -> bool:
         """An own goal is; an ordinary one by its shot, or when its player's figures leave no doubt (PN-157)."""
         goal = rows[i]
         if i in own:
@@ -48,8 +58,7 @@ def after_extra_time(rows, facts, evidence, shoot_out: ShootOut, went: bool | No
             return (evidence.goal_counts.get(clock) == 1
                     and sum((rows[j].team, rows[j].minute) == clock for j in some) == 1
                     and (goal.team, None, goal.minute) in evidence.goal_shots)
-        if any((team, player) == (goal.team, goal.player) and minute is not None and abs(minute - goal.minute) <= 1
-                           for team, player, minute in evidence.goal_shots):
+        if take_shot(goal, available):
             return True
         his = [j for j in some if rows[j].player == goal.player]
         against = sum(j in own for j in his)
@@ -66,7 +75,13 @@ def after_extra_time(rows, facts, evidence, shoot_out: ShootOut, went: bool | No
         if total(regular) != tuple(facts.at_90) or not all(
                 rows[i].period == "extra_time" or (rows[i].period is None and rows[i].minute > 90) for i in extra):
             return None
-        return total(some) if extra and all(side_is_proven(i, some) for i in extra) else None
+        available = set(evidence.goal_shots)
+        for i in sorted(regular, key=lambda i: rows[i].minute):
+            if i not in own and rows[i].player is not None:
+                take_shot(rows[i], available)
+        if extra and all(side_is_proven(i, some, available) for i in sorted(extra, key=lambda i: rows[i].minute)):
+            return total(some)
+        return None
 
     score = read(goals)
     if not shoot_out.held or (score and score[0] == score[1]):
@@ -124,7 +139,8 @@ _TO_READ = f"""SELECT m.id, m.home_score, m.away_score, m.home_score_90, m.away_
            AND num_nulls(m.home_penalty_score, m.away_penalty_score) <> 1
            AND (num_nulls(m.home_score_et, m.away_score_et) = 0
                 OR (num_nulls(m.home_score_et, m.away_score_et) = 2 AND num_nulls(m.home_penalty_score, m.away_penalty_score) = 0))
-           AND {_ALONE} END
+           AND (({_ALONE}) OR (m.source = 'opta' AND m.home_score = m.home_score_et AND m.away_score = m.away_score_et
+                AND m.computed_extra_time = ARRAY[m.home_score_90, m.away_score_90, m.home_score_et, m.away_score_et])) END
    ORDER BY m.id"""
 
 
@@ -212,6 +228,11 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
             """UPDATE core.matches m
                SET home_score = n.h, away_score = n.a, home_score_90 = n.h90, away_score_90 = n.a90, home_score_et = n.het, away_score_et = n.aet,
                    home_penalty_score = n.hp, away_penalty_score = n.ap,
+                   computed_extra_time = CASE
+                       WHEN n.het IS NULL THEN NULL
+                       WHEN (m.home_score_90, m.away_score_90, m.home_score_et, m.away_score_et)
+                            IS DISTINCT FROM (n.h90, n.a90, n.het, n.aet) THEN ARRAY[n.h90, n.a90, n.het, n.aet]
+                       ELSE m.computed_extra_time END,
                    computed_shootout = CASE WHEN n.computed THEN ARRAY[n.hp, n.ap] END
                FROM unnest(%s::integer[], %s::smallint[], %s::smallint[], %s::smallint[], %s::smallint[], %s::smallint[], %s::smallint[],
                            %s::smallint[], %s::smallint[], %s::boolean[]) AS n(id, h, a, h90, a90, het, aet, hp, ap, computed)

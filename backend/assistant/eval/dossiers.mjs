@@ -17,7 +17,8 @@ import { answerQuestion } from "../src/agent/loop.mjs";
 import { createNames } from "../src/agent/names.mjs";
 import { systemOf } from "../src/agent/prompt.mjs";
 import { DOSSIERS_WRITTEN } from "../src/dossier/tool.mjs";
-import { AGENT_TOOLS, runTool } from "../src/tools/index.mjs";
+import { AGENT_TOOLS } from "../src/agent/tools.mjs";
+import { runTool } from "../src/tools/index.mjs";
 import { createCatalogue } from "../src/tools/scope.mjs";
 
 /** Dollars a dossier: three paid on 31 December 2026, 0.045 to 0.050. */

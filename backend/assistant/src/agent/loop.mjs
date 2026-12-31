@@ -4,7 +4,7 @@
  * precedes it is refused by the API. Failure modes: FAILURE_MODES.md, section 3.
  */
 import Anthropic from "@anthropic-ai/sdk";
-import { AGENT_TOOLS } from "../tools/index.mjs";
+import { AGENT_TOOLS } from "./tools.mjs";
 import { METRICS } from "../tools/players.mjs";
 import { costOf } from "./cost.mjs";
 import { createLinks } from "./links.mjs";

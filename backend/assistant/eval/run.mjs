@@ -14,6 +14,7 @@
  * and VEGA_PASS_KEY_CURRENT too, or VEGA_EVAL_FREE=1: every question a free account's, what a plan opens not judged. No quota is counted: this never goes through the account store.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -23,7 +24,8 @@ import { createLocalApi } from "../src/agent/local-api.mjs";
 import { clientOf, DEFAULT_EFFORT, messagesOf } from "../src/agent/handler.mjs";
 import { createNames } from "../src/agent/names.mjs";
 import { systemOf } from "../src/agent/prompt.mjs";
-import { AGENT_TOOLS, runTool } from "../src/tools/index.mjs";
+import { AGENT_TOOLS } from "../src/agent/tools.mjs";
+import { runTool } from "../src/tools/index.mjs";
 import { createCatalogue } from "../src/tools/scope.mjs";
 import { faultsOf, unreadNumbers } from "./check.mjs";
 import { QUESTIONS } from "./questions.mjs";
@@ -33,7 +35,9 @@ const HERE = { answerQuestion, systemOf, runTool, tools: AGENT_TOOLS, createCata
 async function codeOf(folder) {
   const from = (path) => import(pathToFileURL(resolve(folder, "src", path)).href);
   const [loop, prompt, tools, scope] = await Promise.all(["agent/loop.mjs", "agent/prompt.mjs", "tools/index.mjs", "tools/scope.mjs"].map(from));
-  return { answerQuestion: loop.answerQuestion, systemOf: prompt.systemOf, runTool: tools.runTool, tools: tools.AGENT_TOOLS ?? tools.TOOLS, createCatalogue: scope.createCatalogue };
+  // An older copy has no such file: its tools are all in tools/index.mjs.
+  const { AGENT_TOOLS } = existsSync(resolve(folder, "src/agent/tools.mjs")) ? await from("agent/tools.mjs") : tools;
+  return { answerQuestion: loop.answerQuestion, systemOf: prompt.systemOf, runTool: tools.runTool, tools: AGENT_TOOLS ?? tools.TOOLS, createCatalogue: scope.createCatalogue };
 }
 
 /** The tokens of an ordinary question, three turns and three reads: a guess, until a series has been paid. */

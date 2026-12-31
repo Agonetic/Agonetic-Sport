@@ -164,7 +164,7 @@ test("M1 the proxy leaves the MCP server's addresses alone, and only while it is
 });
 
 test("L1 the texts, in every language", async () => {
-  const { AGENT_TOOLS } = await import("../backend/assistant/src/tools/index.mjs").catch((error) => {
+  const { AGENT_TOOLS } = await import("../backend/assistant/src/agent/tools.mjs").catch((error) => {
     if (error.code === "ERR_MODULE_NOT_FOUND") return {};
     throw error;
   });

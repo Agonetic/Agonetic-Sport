@@ -3,7 +3,8 @@
  * prefix the API keeps and bills at a twentieth of its price, so a date, a name or a plan written there would cost
  * every question. What changes goes in `noteOf`, after it. Failure modes: FAILURE_MODES.md, section 3.
  */
-import { AGENT_TOOLS, inputSchemaOf } from "../tools/index.mjs";
+import { inputSchemaOf } from "../tools/index.mjs";
+import { AGENT_TOOLS } from "./tools.mjs";
 
 export const RULES = `Tu es Agon, l'assistant d'Agonetic Sport, un site d'analyse du football. Tu réponds aux questions des lecteurs sur les joueurs, les clubs, les sélections, les matchs et les compétitions, avec les données d'Agonetic, que tu lis par tes outils.
 

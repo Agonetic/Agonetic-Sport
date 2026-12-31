@@ -9,7 +9,8 @@ import { factsOf } from "../src/dossier/facts.mjs";
 import { DOSSIERS_WRITTEN } from "../src/dossier/tool.mjs";
 import { faultsOf, NotWritten, RULES, wordsOf } from "../src/dossier/write.mjs";
 import { ReadRefusal } from "../src/tools/api.mjs";
-import { AGENT_TOOLS, runTool, TOOLS } from "../src/tools/index.mjs";
+import { AGENT_TOOLS } from "../src/agent/tools.mjs";
+import { runTool, TOOLS } from "../src/tools/index.mjs";
 import { answersOf, FORBIDDEN, MATCH, readerOf } from "./fixtures/dossier.mjs";
 import { startModel } from "./support-model.mjs";
 

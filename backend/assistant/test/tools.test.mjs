@@ -9,7 +9,8 @@ import { eventsBody, lineupsBody, probableLineupsBody } from "../../api/src/matc
 import { createKeyring, verifyPass } from "../../account/src/pass.mjs";
 import { createApi, ReadRefusal } from "../src/tools/api.mjs";
 import { z } from "zod";
-import { AGENT_TOOLS, inputSchemaOf, OWN_TOOLS, runTool, TOOLS } from "../src/tools/index.mjs";
+import { AGENT_TOOLS, OWN_TOOLS } from "../src/agent/tools.mjs";
+import { inputSchemaOf, runTool, TOOLS } from "../src/tools/index.mjs";
 import { competitionOf, createCatalogue, nationOf, seasonOf, ToolRefusal } from "../src/tools/scope.mjs";
 import { ANSWERS, CALLS, fakeApi, FORBIDDEN, json } from "./fixtures/api.mjs";
 

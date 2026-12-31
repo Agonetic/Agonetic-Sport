@@ -7,7 +7,7 @@ import { createLinks } from "../src/agent/links.mjs";
 import { answerQuestion, subjectOf } from "../src/agent/loop.mjs";
 import { createNames } from "../src/agent/names.mjs";
 import { LANGS, RULES, systemOf, TOOL_DEFINITIONS } from "../src/agent/prompt.mjs";
-import { AGENT_TOOLS } from "../src/tools/index.mjs";
+import { AGENT_TOOLS } from "../src/agent/tools.mjs";
 import { SUPPORTED_LANGUAGES } from "../../../dashboard/frontend/src/i18n/config.js";
 import { startModel } from "./support-model.mjs";
 

@@ -12,8 +12,8 @@ pass signed at the reader's level, so the gate that refuses a reserved read to a
 
 | Folder | What it holds |
 |---|---|
-| `src/tools` | The tools both doors share, the ones of the assistant alone (`OWN_TOOLS`: `alerts.mjs`, an alert made, listed, stopped), the API client, the names people use turned into identifiers |
-| `src/agent` | The model loop, the prompt, the HTTP handler of the assistant |
+| `src/tools` | The tools both doors share, the alerts, which only the assistant has (`alerts.mjs`), the API client, the names people use turned into identifiers |
+| `src/agent` | The model loop, the prompt, the HTTP handler of the assistant, the tools it alone has (`OWN_TOOLS`, `tools.mjs`) |
 | `src/dossier` | The match dossier: its figures, its words, the tool that makes it (Agon's alone) |
 | `src/mcp` | The MCP handler, its key and token checks, the questions ready to pick (`prompts.mjs`), the charts (`charts.mjs`) |
 | `lambda` | The two entries |

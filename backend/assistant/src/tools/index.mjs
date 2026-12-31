@@ -1,13 +1,12 @@
 /**
- * The reading tools, the same for the site's assistant and for the MCP server (TOOLS), then Agon's own. Each reads Agonetic's public API
- * with the reader's own pass and gives a short answer. None but the alerts (alerts.mjs) writes, and none takes an address, a path or SQL.
+ * The reading tools, the same for the site's assistant and for the MCP server; Agon's own are in agent/tools.mjs. Each reads
+ * Agonetic's public API with the reader's own pass and gives a short answer. None writes, takes an address, a path or SQL.
  *
  * Left out of every tool on purpose (FAILURE_MODES.md, section 6): bookmakers' odds, Transfermarkt's values, contracts,
  * transfers and injuries, football-data.co.uk's archives, UEFA's and FIFA's coefficients, photos and crests, the
  * operators' routes, and any read in bulk.
  */
 import { z } from "zod";
-import { dossier_match } from "../dossier/tool.mjs";
 import { ReadRefusal } from "./api.mjs";
 import { chartOf } from "./chart.mjs";
 import { analyser_club } from "./investigation.mjs";
@@ -18,7 +17,6 @@ import { calendrier, match, prevision_match } from "./matches.mjs";
 import { ballon_or, classement_agonetic, prevision_saison } from "./rankings.mjs";
 import { chercher_joueurs, comparer_joueurs, joueurs_ressemblants } from "./recruiter.mjs";
 import { simuler_saison } from "./scenarios.mjs";
-import { creer_alerte, mes_alertes } from "./alerts.mjs";
 import { ToolRefusal } from "./scope.mjs";
 import { planName, UNNAMED } from "./shape.mjs";
 import { simuler_transfert } from "./transfers.mjs";
@@ -44,19 +42,6 @@ export const TOOLS = Object.freeze({
   simuler_transfert,
   analyser_club,
 });
-
-/**
- * Agon's alone, never on the MCP server: they ask the model for more at our expense, or write for the reader's account.
- * They come after the others, a new one at the end.
- */
-export const OWN_TOOLS = Object.freeze({
-  creer_alerte,
-  mes_alertes,
-  dossier_match,
-});
-
-/** All that Agon has, in the order the model is given them. */
-export const AGENT_TOOLS = Object.freeze({ ...TOOLS, ...OWN_TOOLS });
 
 /** A tool's input as JSON Schema. */
 export function inputSchemaOf(tool) {

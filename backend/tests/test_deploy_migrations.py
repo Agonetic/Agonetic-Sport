@@ -332,7 +332,8 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "342_matchday_goal_reports.sql",
          "343_nation_fixture_aliases.sql",
          "344_reep_change_tracking.sql",
-         "345_disputed_transfermarkt_reads.sql"]
+         "345_disputed_transfermarkt_reads.sql",
+         "346_verified_goal_attributions.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603

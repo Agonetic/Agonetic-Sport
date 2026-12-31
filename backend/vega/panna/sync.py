@@ -157,8 +157,10 @@ def _native_evidence_checkpoint(conn, handler, asset):
         from .native_schedule import historical_schedule
 
         spellings = {}
-        results = historical_schedule(conn, datetime.now(timezone.utc).date(), spellings=spellings)
+        conflicts = {}
+        results = historical_schedule(conn, datetime.now(timezone.utc).date(), spellings=spellings, disputes=conflicts)
         sides = {side for row in rows for side in row[2:4]}
+        rows.extend(("disputed", *key) for key in sorted(conflicts))
         sides.update(side for row in results for side in row[1:3])
         for team, names in pitch_team_spellings(conn, sides).items():
             spellings.setdefault(team, set()).update(names)

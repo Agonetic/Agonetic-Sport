@@ -994,6 +994,8 @@ def reconcile_teams(
     from .reep import is_womens_text, load_quarantined_reep_keys, team_age_band_from_names
     from .native_identity import _bindings, hold_candidates, native_claims, native_holds, undisputed_keys
 
+    from .native_schedule import add_result, confirmed_schedule, meeting_key
+
     native = native_holds(conn, "team")
     undisputed = undisputed_keys(conn, "team") if native else set()
     if not dry_run and native is None:
@@ -1046,12 +1048,24 @@ def reconcile_teams(
     team_comps: dict[str, set[str]] = defaultdict(set)
     team_schedule: dict[str, list[tuple]] = defaultdict(list)
 
+    reported = {}
+    for fx in fixtures:
+        row = tuple(fx[k] for k in ("match_date", "home_team_id", "away_team_id", "home_score", "away_score"))
+        if None not in row:
+            add_result(reported, row)
+    seen_reports = set()
     for fx in fixtures:
         comp = fx["competition"]
         day = fx["match_date"]
         hs, as_ = fx["home_score"], fx["away_score"]
         hid, aid = fx["home_team_id"], fx["away_team_id"]
         hname, aname = fx["home_team"], fx["away_team"]
+        if day and hid and aid and reported.get(meeting_key(day, hid, aid), True) is None:
+            continue
+        observation = day, hid, aid, hs, as_, hname, aname, comp
+        if observation in seen_reports:
+            continue
+        seen_reports.add(observation)
         if hid:
             if hname:
                 team_names[hid][hname] += 1
@@ -1100,11 +1114,10 @@ def reconcile_teams(
             core_to_teams[core].append((tid, forms))
 
     independent_names = defaultdict(set)
-    meetings = ()
     if native:
-        from .native_schedule import historical_schedule
-
-        meetings = historical_schedule(conn, datetime.now(timezone.utc).date(), spellings=independent_names)
+        days = {day for key in unlinked for day, _, opp, _, hs, vs in team_schedule[key]
+                if opp in linked and hs is not None and vs is not None}
+        meetings = confirmed_schedule(conn, datetime.now(timezone.utc).date(), vote_days=days, spellings=independent_names)
         # A provider's own calendar spelling must participate in the whole
         # ambiguity check, even when another feed supplied the display name.
         for tid, spellings in independent_names.items():
@@ -1135,25 +1148,8 @@ def reconcile_teams(
         lambda: defaultdict(list)
     )
     if native:
-        # A calendar-year competition and a season crossing New Year can
-        # both play on the same UTC day. Preserve both sides of any dispute.
-        days = defaultdict(set)
-        for key in unlinked:
-            for day, _, opp, _, hs, vs in team_schedule[key]:
-                if opp in linked and hs is not None and vs is not None:
-                    for season in (day.year - 1, day.year):
-                        if season >= 2021:
-                            days[season].add(day)
-        held = native_holds(conn, "match")
-        results = defaultdict(set)
         for day, home, away, hs, vs in meetings:
-            results[day, min(home,away), max(home,away)].add((home,away,hs,vs))
-        for season, selected in days.items():
-            for _, day, home, away, hs, vs in direct_pitch_results(conn, season, days=selected, holds=held):
-                results[day, min(home,away), max(home,away)].add((home,away,hs,vs))
-        for (day, _, _), pairs in results.items():
-            if len(pairs) == 1:
-                vega_matches_by_day[day].append(next(iter(pairs)))
+            vega_matches_by_day[day].append((home, away, hs, vs))
     else:
         for mday, htid, atid, hs, as_ in conn.execute(
             """SELECT m.match_date,
@@ -1285,7 +1281,7 @@ def reconcile_teams(
             cand_is_youth = _is_youth_name(info["name"])
             if is_youth != cand_is_youth:
                 continue
-            if womens_only and not _WOMENS_NAME_RE.search(info["name"] or ""):
+            if womens_only != any(is_womens_text(name) for name in info["all_names"]):
                 # Never merge a women's league club into an unmarked men's team
                 continue
             filtered.add(tid)
@@ -1325,7 +1321,7 @@ def reconcile_teams(
                             continue
                     elif is_youth != (team_age_band_from_names(cand_names) != "senior"):
                         continue
-                    if womens_only and not any(is_womens_text(n) for n in cand_names if n):
+                    if womens_only != any(is_womens_text(n) for n in cand_names if n):
                         continue
                     opp_ok = False
                     if opp_linked is not None:
@@ -1333,11 +1329,10 @@ def reconcile_teams(
                     elif opp_name and cand_opp in vega_teams:
                         opp_ok = any(_names_compatible(opp_name, vn) for vn in vega_teams[cand_opp]["all_names"])
                     if opp_ok:
-                        if native:
-                            if (cand_self, cand_opp) in seen_opponents:
-                                continue
-                            seen_opponents.add((cand_self, cand_opp))
-                        votes[cand_self] += 1
+                        vote = (cand_self, cand_opp, None if native else mday)
+                        if vote not in seen_opponents:
+                            seen_opponents.add(vote)
+                            votes[cand_self] += 1
         return votes
 
     def _is_top10_tier3_youth(canonical_name: str, country: str | None) -> bool:
@@ -1360,15 +1355,15 @@ def reconcile_teams(
         )
 
     def _commit_team_link(opta_tid: str, chosen: int, canonical_name: str, *, allow_rename: bool = True):
-        stats["newly_linked"] += 1
-        linked[opta_tid] = chosen
-        used_vega_ids.add(chosen)
         if not dry_run:
-            conn.execute(
+            inserted = conn.execute(
                 """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
-                   VALUES ('team', 'opta', %s, %s, true) ON CONFLICT DO NOTHING""",
+                   VALUES ('team', 'opta', %s, %s, true) ON CONFLICT DO NOTHING RETURNING entity_id""",
                 (opta_tid, chosen),
-            )
+            ).fetchone()
+            if not inserted:
+                stats["ambiguous"] += 1
+                return
             old_name = vega_teams[chosen]["name"]
             if allow_rename and old_name and old_name != canonical_name:
                 conn.execute(
@@ -1387,14 +1382,19 @@ def reconcile_teams(
                 (chosen, canonical_name, team_name_key(canonical_name)),
             )
 
+        stats["newly_linked"] += 1
+        linked[opta_tid] = chosen
+        used_vega_ids.add(chosen)
+
     # Precompute traits & competition priority for every unlinked Opta team (PN-42)
     traits: dict[str, dict] = {}
     for opta_tid in unlinked:
-        canonical_name = team_names[opta_tid].most_common(1)[0][0] if team_names[opta_tid] else ""
+        names = team_names[opta_tid]
+        canonical_name = min(names, key=lambda n: (-names[n], n), default="")
         comps = team_comps[opta_tid]
         country, is_nat = _infer_team_traits(opta_tid)
         is_youth = _is_youth_name(canonical_name)
-        min_tier = min((competition_meta(c)[3] or 99) for c in comps) if comps else 99
+        min_tier = min((competition_meta(c)[3] or 99 for c in comps if not _is_domestic_cup_comp(c)), default=99)
         traits[opta_tid] = {
             "name": canonical_name,
             "comps": comps,
@@ -1427,12 +1427,11 @@ def reconcile_teams(
                     if not same_opp:
                         return True
                     if (
-                        vm_is_home == is_home
-                        and hs is not None
+                        hs is not None
                         and as_ is not None
                         and vm_hs is not None
                         and vm_as is not None
-                        and (hs, as_) != (vm_hs, vm_as)
+                        and (hs, as_) != ((vm_hs, vm_as) if vm_is_home == is_home else (vm_as, vm_hs))
                     ):
                         return True
         return False
@@ -1540,6 +1539,7 @@ def reconcile_teams(
                 used_vega_ids.add(prop.vega_tid)
                 stage0_done.add(opta_tid)
                 continue
+            profile = vega_teams[prop.vega_tid]
             claim = claim_reep_link(
                 conn,
                 entity_type="team",
@@ -1556,22 +1556,28 @@ def reconcile_teams(
                 evidence=max(1, prop.schedule_votes),
                 entity_name=cname,
                 check_pn55_team=True,
+                expected_team=(profile["name"], profile["country"], profile["is_national"]),
             )
+            # A refusal under lock can invalidate the cached team for other keys too.
+            # Leave both sides out of ordinary matching until the next fresh read.
+            stage0_done.add(opta_tid)
+            used_vega_ids.add(prop.vega_tid)
             if claim.claimed:
                 stats["newly_linked"] += 1
                 stats["reep_stage0"] = stats.get("reep_stage0", 0) + 1
                 linked[opta_tid] = prop.vega_tid
-                used_vega_ids.add(prop.vega_tid)
-                stage0_done.add(opta_tid)
                 # Zero Stage 0 renames: preserve core.teams.name; record Opta spelling in entity_names only on confirmed claim!
                 conn.execute(
                     """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
                        VALUES ('team', %s, %s, %s, 'official', 'opta') ON CONFLICT DO NOTHING""",
                     (prop.vega_tid, cname, team_name_key(cname)),
                 )
-            elif claim.reason in ("ownership_discrepancy", "retired_key_conflict", "entity_already_has_provider"):
-                stats["ambiguous"] += 1
-                stage0_done.add(opta_tid)
+            else:
+                if claim.reason == "already_claimed_same_entity" and claim.entity_id == prop.vega_tid:
+                    linked[opta_tid] = prop.vega_tid
+                    stats["already_linked"] += 1
+                else:
+                    stats["ambiguous"] += 1
         if stage0_done:
             remaining = [t for t in remaining if t not in stage0_done]
 
@@ -1605,7 +1611,7 @@ def reconcile_teams(
         scored_links.sort()
         linked_this_pass: set[str] = set()
         for _neg_cnt, _cup, _tier, _neg_m, opta_tid, best_tid in scored_links:
-            if best_tid in used_vega_ids:
+            if best_tid in used_vega_ids or _schedule_contradiction(opta_tid, best_tid):
                 continue
             _commit_team_link(opta_tid, best_tid, traits[opta_tid]["name"], allow_rename=True)
             linked_this_pass.add(opta_tid)
@@ -1656,6 +1662,12 @@ def reconcile_teams(
             if len(active_tier3) == 1 and not (low_div_or_cup and votes.get(active_tier3[0], 0) == 0):
                 chosen = active_tier3[0]
 
+        if chosen is not None and _schedule_contradiction(opta_tid, chosen):
+            stats["ambiguous"] += 1
+            if not dry_run:
+                record_review(conn, "team", "opta", opta_tid, canonical_name, [chosen],
+                              "AMBIGUOUS_TEAM_CANDIDATES", context="schedule conflict")
+            continue
         if chosen is not None:
             allow_rename = not (low_div_or_cup and votes.get(chosen, 0) == 0 and chosen in pitch_bound)
             _commit_team_link(opta_tid, chosen, canonical_name, allow_rename=allow_rename)

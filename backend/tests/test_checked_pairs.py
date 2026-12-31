@@ -186,10 +186,110 @@ class Competitions(clubs.Base):
     def repair(self, dry_run=False, **only):
         from vega.panna.reconcile import repair_duplicate_entities
         with self.roles() as calc:
+            calc.execute("SET lock_timeout='3s'")
             return repair_duplicate_entities(self.db, calc_conn=calc, dry_run=dry_run, **only)
 
     def edition(self, country, season):
         return self.one("SELECT id FROM core.competition_seasons WHERE competition_id = %s AND season_id = %s", self.kept[country], season)
+
+    def add_appearance(self, season):
+        edition, game, club = self.x(
+            """SELECT cs.id, m.id, m.home_team_id
+               FROM core.competition_seasons cs JOIN core.matches m ON m.competition_season_id=cs.id
+               WHERE cs.competition_id=%s AND cs.season_id=%s ORDER BY m.id LIMIT 1""", self.left["IRL"], season,
+        ).fetchone()
+        player = self.one("INSERT INTO core.players(name) VALUES ('Scorer') RETURNING id")
+        self.x("""INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, goals, touches)
+                  VALUES (%s,%s,%s,%s,90,1,40)""", season, game, club, player)
+        self.dirty(edition)
+        self.table(edition)
+        self.assertEqual(self.minutes(player), [(edition, 90)])
+        return edition, player
+
+    def minutes(self, player):
+        return self.x("SELECT competition_season_id, minutes FROM agg.player_season_stats WHERE player_id=%s", player).fetchall()
+
+    def test_interrupted_table_publication_can_finish_only_the_selected_pair(self):
+        departing, retained = self.left["IRL"], self.kept["IRL"]
+        source, player = self.add_appearance(2025)
+        destination = self.edition("IRL", 2025)
+        with patch("vega.calculator.make_table", side_effect=RuntimeError("publication interrupted")):
+            with self.assertRaisesRegex(RuntimeError, "publication interrupted"):
+                self.repair(only={departing: retained})
+        self.assertEqual(self.one("SELECT count(*) FROM core.matches WHERE competition_season_id=%s", destination), 3)
+        self.assertEqual(self.one("SELECT count(*) FROM agg.standings WHERE competition_season_id=%s", source), 4)
+        self.assertEqual(self.repair(only={departing: self.kept["ISL"]})["competitions_merged"], 0)
+        self.assertEqual(self.repair(True, only={departing: retained})["competitions_found"], 1)
+        self.assertEqual(self.one("SELECT count(*) FROM agg.standings WHERE competition_season_id=%s", source), 4)
+        self.x("UPDATE agg.standings SET points=points+1 WHERE competition_season_id=%s", source)
+        self.assertEqual(self.repair(only={departing: retained})["competitions_merged"], 0)
+        self.x("UPDATE agg.standings SET points=points-1 WHERE competition_season_id=%s", source)
+        with patch("vega.panna.reconcile._rebind_provider_ids", side_effect=RuntimeError("retirement interrupted")):
+            with self.assertRaisesRegex(RuntimeError, "retirement interrupted"):
+                self.repair(only={departing: retained})
+        self.assertEqual(self.one("SELECT count(*) FROM agg.standings WHERE competition_season_id=%s", source), 0)
+        self.assertEqual(self.one("SELECT revision FROM ops.dirty_scopes WHERE competition_season_id=%s", destination), 1)
+        self.assertEqual(self.repair(only={departing: retained})["competitions_merged"], 1)
+        self.assertEqual(self.repair(only={departing: retained})["competitions_merged"], 0)
+        self.assertEqual(self.one("SELECT count(*) FROM agg.standings WHERE competition_season_id=%s", source), 0)
+        self.assertEqual(sorted(n for n, _ in self.table(destination).values()), [1, 1, 2, 2])
+        self.assertEqual(self.minutes(player), [(destination, 90)])
+        self.assertIsNone(self.edition("ISL", 2021))
+
+    def test_retirement_commits_the_request_for_player_totals(self):
+        from vega.panna.reconcile import repair_duplicate_entities
+
+        departing, retained = self.left["IRL"], self.kept["IRL"]
+        _, player = self.add_appearance(2025)
+        destination = self.edition("IRL", 2025)
+        db = self.db
+
+        class StopAfterRetirement:
+            def __getattr__(self, attr):
+                return getattr(db, attr)
+
+            @contextmanager
+            def transaction(self, *args, **kwargs):
+                with db.transaction(*args, **kwargs) as tx:
+                    yield tx
+                if not db.execute("SELECT id FROM core.competitions WHERE id=%s", (departing,)).fetchone():
+                    raise RuntimeError("retired")
+
+        with self.roles() as calc, self.assertRaisesRegex(RuntimeError, "retired"):
+            calc.execute("SET lock_timeout='3s'")
+            repair_duplicate_entities(StopAfterRetirement(), calc_conn=calc, only={departing: retained})
+        self.assertEqual(self.repair(only={departing: retained})["competitions_merged"], 0)
+        self.assertEqual(self.one("SELECT revision FROM ops.dirty_scopes WHERE competition_season_id=%s", destination), 1)
+        self.table(destination)
+        self.assertEqual(self.minutes(player), [(destination, 90)])
+
+    def test_knockout_overlap_keeps_the_players_minutes_on_an_empty_peer(self):
+        departing, retained = self.left["IRL"], self.kept["IRL"]
+        source = self.one("SELECT id FROM core.competition_seasons WHERE competition_id=%s AND season_id=2021", departing)
+        semi = self.one("""INSERT INTO core.rounds(competition_season_id,name,stage)
+                           VALUES (%s,'Semi-finals','knockout') RETURNING id""", source)
+        self.x("UPDATE core.matches SET round_id=%s WHERE competition_season_id=%s", semi, source)
+        _, player = self.add_appearance(2021)
+        self.assertEqual(self.table(source), {})
+        target = self.one("""INSERT INTO core.competition_seasons(competition_id, season_id, native_label)
+                             VALUES (%s,2021,'2021') RETURNING id""", retained)
+        self.assertEqual(self.repair(only={departing: retained})["competitions_merged"], 1)
+        self.assertEqual(self.table(target), {})
+        self.assertEqual(self.minutes(player), [(target, 90)])
+
+    def test_same_fixture_twice_cannot_award_two_wins(self):
+        source, target = self.left["IRL"], self.kept["IRL"]
+        edition = self.edition("IRL", 2025)
+        self.x("UPDATE core.matches SET match_date='2025-09-20', home_score=2, away_score=1 WHERE competition_season_id=%s", edition)
+        before = self.state()
+        for dry in (True, False, False):
+            result = self.repair(dry, only={source: target})
+            self.assertEqual(result["competitions_found"], 0)
+            self.assertEqual(result["held_competitions"], [[source, target]])
+            self.assertEqual(self.state(), before)
+        self.x("UPDATE core.matches SET match_date='2025-09-01' WHERE competition_season_id=%s", edition)
+        self.assertEqual(self.repair(only={source: target})["competitions_merged"], 1)
+        self.assertEqual(max(points for _, points in self.table(edition).values()), 6)
 
     def test_competition_rechecks_both_provider_keys_after_planning(self):
         from vega.panna import reconcile

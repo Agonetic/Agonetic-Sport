@@ -581,3 +581,85 @@ class RepairKicks(OptaFilesCase):
             with self.subTest(kind=kind):
                 self.assertEqual(self.command("--dry-run")["shots"], 0)
             self.db.execute("DELETE FROM ops.identity_review WHERE entity_type=%s AND provider_key=%s", (kind, key))
+
+    def held_equaliser(self, *, penalty=True):
+        mid = self.held_actions(5, 102, 104, 106, 107)
+        # A player with an unresolved profile scored in stoppage time and
+        # also took a kick. Only the shot sheet retains the existing credit.
+        self.db.execute("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,candidate_entity_ids)
+                           VALUES ('player','opta','a3','N','AMBIGUOUS',ARRAY[%s]::int[])""", (self.player["a3"],))
+        self.db.execute("""UPDATE core.shots SET period='second_half'
+                           WHERE season_id=2026 AND match_id=%s AND provider_shot_key='5'""", (mid,))
+        if not penalty:
+            self.file[1] = self.file[1][:7]
+            self.replace(self.file)
+            self.db.execute("""UPDATE core.shots SET situation='regular_play'
+                               WHERE season_id=2026 AND match_id=%s AND provider_shot_key='5'""", (mid,))
+        return mid
+
+    def test_a_withheld_equaliser_stays_in_play_when_the_entire_session_has_raw_actions(self):
+        from vega.panna.kick_periods import repair
+
+        mid = self.held_equaliser()
+        self.publish_scores()
+        frozen = self.unchanged_fields(mid)
+        before = self.state()
+        preview = self.command("--dry-run")
+        self.assertEqual(preview["moves"], [["104", "second_half", "penalties"], ["107", "second_half", "penalties"]])
+        self.assertEqual(before, self.state())
+        # Neither the published score nor a matching player-minute pair
+        # can fill in a missing or contradictory action on either side.
+        for change in (
+            "UPDATE core.match_actions SET source_player_key='a1' WHERE event_id=5",
+            "UPDATE core.match_actions SET source_player_key=NULL WHERE event_id=5",
+            "UPDATE core.match_actions SET source_team_key='other' WHERE event_id=5",
+            "UPDATE core.match_actions SET period_code=5 WHERE event_id=5",
+            "UPDATE core.match_actions SET period_code=3 WHERE event_id=5",
+            "UPDATE core.match_actions SET second=second-1 WHERE event_id=5",
+            "UPDATE core.match_actions SET x=40 WHERE event_id=5",
+            "UPDATE core.match_actions SET type_code=15 WHERE event_id=5",
+            "UPDATE core.match_actions SET team_id=NULL WHERE event_id=5",
+            "DELETE FROM core.match_actions WHERE event_id IN (102,104,106,107)",
+            "DELETE FROM core.match_actions WHERE event_id=101",
+            "DELETE FROM core.match_actions WHERE event_id=5",
+            "UPDATE core.match_events SET period='first_half' WHERE minute=91",
+            "UPDATE core.provider_ids SET is_current=false WHERE entity_type='player' AND provider_key='a3'",
+            "UPDATE core.shots SET period='penalties' WHERE season_id=2026 AND provider_shot_key='5'",
+        ):
+            with self.subTest(change=change), self.db.transaction(force_rollback=True):
+                self.db.execute(change)
+                self.assertEqual(repair(self.db, path=self.dir / "opta_shot_events.parquet", dry_run=True)["shots"], 0)
+        self.assertEqual(self.apply(preview)["updated"], 2)
+        self.assertEqual(self.unchanged_fields(mid), frozen)
+        self.assertEqual(self.shots(mid)[5][1], "second_half")
+        self.assertEqual(self.db.execute("""SELECT id,vega_xg FROM api.match_shot_rows
+            WHERE season_id=2026 AND match_id=%s AND vega_xg IS NOT NULL ORDER BY id""", (mid,)).fetchall(),
+                         [("4", 0.5), ("5", 0.75)])
+        self.assertEqual(self.db.execute("""SELECT event_id,player_id,source_player_key FROM core.match_actions
+            WHERE event_id IN (5,106) ORDER BY event_id""").fetchall(), [(5, None, "a3"), (106, None, "a3")])
+        done = self.state()
+        empty = self.command("--dry-run")
+        self.assertEqual(self.apply(empty)["updated"], 0)
+        self.assertEqual(self.state(), done)
+
+    def test_a_late_open_play_credit_need_not_resolve_a_player_to_time_the_following_kicks(self):
+        mid = self.held_equaliser(penalty=False)
+        before = self.unchanged_fields(mid)
+        preview = self.command("--dry-run")
+        self.assertEqual(preview["moves"], [["104", "second_half", "penalties"], ["107", "second_half", "penalties"]])
+        self.assertEqual(self.apply(preview)["updated"], 2)
+        self.assertEqual(self.unchanged_fields(mid), before)
+        self.assertEqual(self.shots(mid)[5][1], "second_half")
+
+    def test_reimport_keeps_the_held_penalty_in_play_and_the_other_seven_in_the_decision(self):
+        mid = self.held_equaliser()
+        self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.db.execute("""UPDATE core.shots SET period='penalties'
+            WHERE season_id=2026 AND match_id=%s AND provider_shot_key IN ('104','107')""", (mid,))
+        self.publish_scores()
+        for order in (self.file[::-1], self.file):
+            self.sync(shots=order)
+            self.assertEqual({key: attempt[1] for key, attempt in self.shots(mid).items()},
+                             {4: "second_half", 5: "second_half", **dict.fromkeys(range(101,108), "penalties")})
+            self.assertEqual(self.db.execute("""SELECT player_id FROM core.match_actions WHERE season_id=2026
+               AND match_id=%s AND event_id=5""", (mid,)).fetchone(), (None,))

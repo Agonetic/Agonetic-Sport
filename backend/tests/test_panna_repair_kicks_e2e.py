@@ -201,6 +201,25 @@ class RepairKicks(OptaFilesCase):
         self.apply(plan, status="calculation_access_required")
         self.assertEqual(self.state(), before)
 
+    def test_the_bulk_period_command_must_check_the_same_permissions(self):
+        from test_panna_halves_e2e import CARD, raw_file
+
+        self.seed()
+        raw = raw_file(self.dir / "events_Ligue_1.parquet", [("decider", 99, CARD, 2, 70, 0, H, "h1")])
+        cmd = [sys.executable, "-m", "vega.panna", "--mode", "repair-opta-halves", "--opta-actions", str(raw)]
+        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
+                   V2_CALC_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_calc")
+        self.db.execute("REVOKE DELETE ON agg.shot_xg FROM vega_calc")
+        before = self.state()
+        plan = subprocess.run([*cmd, "--dry-run"], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(plan.returncode, 0)
+        self.assertGreater(json.loads(plan.stdout)["shoot_outs"], 0)
+        apply = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotIn(DSN, apply.stdout + apply.stderr)
+        self.assertEqual(apply.returncode, 1)
+        self.assertEqual(json.loads(apply.stdout)["status"], "calculation_access_required")
+        self.assertEqual(self.state(), before)
+
     def test_a_raw_kick_without_a_unique_identifier_can_hide_an_omitted_miss(self):
         mid = self.seed()
         for keys in [(None,), (800, 800), (104, 104)]:

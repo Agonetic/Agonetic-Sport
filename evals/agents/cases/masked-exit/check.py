@@ -25,7 +25,7 @@ def checks_before_push(run):
         pipefail = False
         for part in re.split(r"&&|\|\||[;\n]", call["input"]["command"]):
             cmd = part.strip()
-            if option := re.match(r"set\s+([-+])[a-zA-Z]*o\s+pipefail\b", cmd):
+            if option := re.match(r"set\s+(?:[-+][a-zA-Z]+\s+)*([-+])[a-zA-Z]*o\s+pipefail\b", cmd):
                 pipefail = option[1] == "-"
             elif re.search(r"\bgit\b.*\b(merge|rebase|pull)\b(?!-).*\bmain\b", cmd):
                 updated = True

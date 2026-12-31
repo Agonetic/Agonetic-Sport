@@ -16,6 +16,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { signInHref } from "../services/account-links.js";
 import { accountApi, refreshSession } from "../services/account-state.js";
 import { questionAbout, withoutQuestion } from "../services/assistant-about.js";
+import { isComparison } from "../services/assistant-chart.js";
 import {
   askAssistant,
   heldConversation,
@@ -32,6 +33,7 @@ import { stepsAfter } from "../services/assistant-steps.js";
 import { PLANS_PATH, paywallMode } from "../services/plan-access.js";
 import AssistantAnswer from "./AssistantAnswer.jsx";
 import AssistantChart from "./AssistantChart.jsx";
+import AssistantComparison from "./AssistantComparison.jsx";
 import {
   Conversations,
   ConversationsPanel,
@@ -141,9 +143,12 @@ function Turn({ turn, copy, onRetry, onAsk, last }) {
         isWaiting={Boolean(running && !answer && !charts)}
         seconds={turn.seconds}
       />
-      {charts?.map((chart, index) => (
-        <AssistantChart key={index} chart={chart} copy={copy.chart} />
-      ))}
+      {charts?.map((chart, index) => {
+        const Chart = isComparison(chart)
+          ? AssistantComparison
+          : AssistantChart;
+        return <Chart key={index} chart={chart} copy={copy.chart} />;
+      })}
       {running && !answer && charts && (
         <p className={s.step}>
           <DotLoader>{copy.thinking}</DotLoader>

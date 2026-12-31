@@ -1,0 +1,159 @@
+/* Players side by side: the figure, and its place among the players of the position as a bar under it. */
+.table {
+  width: 100%;
+  margin-top: 14px;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.table :is(th, td) {
+  padding: 9px 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  vertical-align: top;
+}
+.table thead :is(th, td) {
+  padding: 0 0 4px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.35;
+  letter-spacing: 0;
+  text-transform: none;
+  vertical-align: bottom;
+}
+.table tr > :first-child {
+  width: 32%;
+  padding-right: 16px;
+}
+.table tr > :not(:first-child) {
+  padding-right: 14px;
+}
+.table tbody th {
+  color: var(--ink-strong);
+  font-size: 14px;
+  font-weight: 500;
+}
+.table tbody th a {
+  color: inherit;
+  text-decoration: none;
+}
+.table tbody th a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.table small {
+  display: block;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 400;
+}
+.table td {
+  position: relative;
+}
+.table b {
+  display: block;
+  color: var(--ink);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.table i {
+  display: block;
+  height: 4px;
+  margin-top: 5px;
+  background: linear-gradient(var(--muted), var(--muted)) left /
+    calc(100% * var(--place)) 100% no-repeat var(--border);
+}
+.table [data-highest] b {
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+.table [data-highest] i {
+  background-image: linear-gradient(var(--ink-strong), var(--ink-strong));
+}
+/* The place in words: for a screen reader always, for the others under the mouse or the finger. */
+.table td span {
+  position: absolute;
+  z-index: 3;
+  right: 0;
+  bottom: calc(100% - 4px);
+  width: max-content;
+  max-width: 300px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-pop);
+  color: var(--ink-strong);
+  font-size: 13px;
+  opacity: 0;
+  pointer-events: none;
+}
+.table td:hover span {
+  opacity: 1;
+}
+.note {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+/* A phone: each player over his figures, two or three to a line, each under its own name. */
+@media (max-width: 640px) {
+  .table,
+  .table tbody {
+    display: block;
+  }
+  .table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px 14px;
+    padding: 14px 0;
+  }
+  .table[data-pairs] tbody tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .table tbody tr > :is(:first-child, :not(:first-child)) {
+    width: auto;
+    padding: 0;
+  }
+  .table tbody th {
+    grid-column: 1 / -1;
+  }
+  .table td {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+  .table td::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.3;
+  }
+  /* The place in words stays inside the screen: from the edge of an outer column, around the middle one. */
+  .table td:nth-child(3n + 2) span {
+    right: auto;
+    left: 0;
+  }
+  .table td:nth-child(3n) span {
+    right: 50%;
+    max-width: 220px;
+    transform: translateX(50%);
+  }
+  .table[data-pairs] td:nth-child(n) span {
+    right: 0;
+    left: auto;
+    transform: none;
+  }
+  .table[data-pairs] td:nth-child(even) span {
+    right: auto;
+    left: 0;
+  }
+}

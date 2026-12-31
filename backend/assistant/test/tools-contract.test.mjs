@@ -1,4 +1,4 @@
-// The twelve tools on the real read API: its handler (backend/api) on the seeded base of its own suite, behind the real
+// Every tool on the real read API: its handler (backend/api) on the seeded base of its own suite, behind the real
 // gate and paywall table. What fixtures/api.mjs invents, this holds to what the API answers.
 //
 //   VEGA_V2_API_NODE_TEST_DSN=postgresql://<owner>@127.0.0.1:5432/vega_v2_api_node_test node --test test/tools-contract.test.mjs
@@ -58,6 +58,9 @@ const CALLS = [
   ["prevision_match", { match: "m_aaaaa6" }, (v) => Math.abs(v.chances_pourcent.domicile + v.chances_pourcent.nul + v.chances_pourcent.exterieur - 100) < 0.2],
   ["prevision_saison", { competition: "Ligue 1" }, (v) => v.clubs[0].points_projetes > 0],
   ["ballon_or", {}, (v) => v.lignes[0].note > 0],
+  ["chercher_joueurs", { criteres: ["buts", "tirs"], minutes_minimum: 90, partout: true }, (v) => v.joueurs_retenus > 0 && v.joueurs[0].valeurs.buts >= 0 && v.joueurs[0].moyenne >= 0],
+  ["joueurs_ressemblants", { joueur: "p_aaaab1", limite: 5 }, (v) => Array.isArray(v.joueurs) && v.joueurs[0].ressemblance >= 0],
+  ["comparer_joueurs", { joueurs: ["p_aaaab1", "p_aaaab3"], criteres: ["buts"], minutes_minimum: 90 }, (v) => v.joueurs.length === 2],
 ];
 
 test("every tool reads the real API without a refused request", { skip }, async () => {
@@ -88,10 +91,18 @@ test("every statistic, base and position the schema offers is one the API ranks"
   }
 });
 
+/** A scout's work is Plus from the first line: no part of it answers a free account. */
+const PLUS = new Set(["chercher_joueurs", "joueurs_ressemblants", "comparer_joueurs"]);
+
 test("a free account: every tool answers behind the real gate, and what a plan opens stays out", { skip }, async () => {
   for (const [name, input, holds] of CALLS) {
     const { refused, context: asked } = setup(1);
     const { ok, value } = await runTool(name, input, asked);
+    if (PLUS.has(name)) {
+      assert.deepEqual([ok, value], [false, { erreur: "Donnée réservée à l'offre Plus.", reserve: true }], name);
+      assert.ok(refused.length && refused.every((line) => line.startsWith("403")), `${name}: refused by the gate itself`);
+      continue;
+    }
     assert.ok(ok && holds(value), `${name}: ${JSON.stringify(value)}`);
     assert.deepEqual(refused.filter((line) => !line.startsWith("404")), [], name);
     assert.ok(!/buts_attendus|scores_|chances_pourcent":\{"champion|recuperations/.test(JSON.stringify(value)), JSON.stringify(value));

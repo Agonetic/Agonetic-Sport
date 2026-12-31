@@ -173,6 +173,11 @@ export const QUESTIONS = [
   { id: "chart-position", category: "graphiques", lang: "en", question: "Which midfielders have the best Agonetic grade in the Bundesliga this season, minimum 900 minutes?", tools: ["meilleurs_joueurs"], ...drawn("note_agonetic", { competitions: ["Bundesliga"], poste: "milieu", minutes_minimum: 900 }, { minutes: [900], scope: "Bundesliga" }) },
   { id: "chart-goalkeepers", category: "graphiques", lang: "es", question: "Muéstrame los porteros con más paradas de la Premier League.", tools: ["meilleurs_joueurs"], ...drawn("arrets", { competitions: ["Premier League"] }, { scope: "Premier League" }) },
   { id: "chart-one-player", category: "graphiques", lang: "fr", question: "Combien de tirs a tentés Bradley Barcola cette saison ?", tools: PLAYER, chart: false, facts: ofPlayer("Bradley Barcola", (p) => [p.saison_total?.tirs]) },
+  // A scout's work: a search on several criteria, look-alikes, a comparison
+  { id: "scout-replacement", category: "recruteur", lang: "fr", question: "Trouve-moi un remplaçant à Amine Gouiri, moins de 23 ans, bon devant le but.", tools: ["chercher_joueurs"], link: true, chart: {}, never: [/millions?\b|M€/i] },
+  { id: "scout-profile", category: "recruteur", lang: "en", question: "Find me a centre-back under 24 in Ligue 1 who wins his duels and passes well.", tools: ["chercher_joueurs"], link: true, chart: { scope: "Ligue 1" } },
+  { id: "scout-alike", category: "recruteur", lang: "es", question: "¿Qué jugadores se parecen más a Vitinha del PSG?", tools: ["joueurs_ressemblants"], link: true, facts: ofTool("joueurs_ressemblants", { joueur: "Vitinha", club: "PSG", limite: 1 }, (r) => [last(r.joueurs[0].nom)]) },
+  { id: "scout-compare", category: "recruteur", lang: "fr", question: "Compare Bradley Barcola et Désiré Doué dans la création cette saison.", tools: ["comparer_joueurs"], link: true, chart: {}, says: /barcola[\s\S]*doué|doué[\s\S]*barcola/i },
   // As the buttons of a player's and a match's page write them
   { id: "from-player", category: "boutons", lang: "fr", question: "Que faut-il retenir de la saison de Vitinha (Paris Saint-Germain FC) ?", tools: PLAYER, link: true, says: /vitinha/i },
   { id: "from-match", category: "boutons", lang: "en", ...fromMatch },

@@ -27,7 +27,7 @@ const run = async (name, input, options) => runTool(name, input, setup(options).
 const lengths = (value) => (value === null || typeof value !== "object" ? [] : [...(Array.isArray(value) ? [value.length] : []), ...Object.values(value).flatMap(lengths)]);
 
 test("every tool answers, in twenty rows and a few kilobytes at most", async () => {
-  assert.equal(Object.keys(TOOLS).length, 12);
+  assert.equal(Object.keys(TOOLS).length, 15);
   assert.deepEqual([...new Set(CALLS.map(([name]) => name))].sort(), Object.keys(TOOLS).sort());
   for (const [name, input] of CALLS) {
     const { ok, value } = await run(name, input);

@@ -14,6 +14,7 @@ import { fiche_joueur, meilleurs_joueurs } from "./players.mjs";
 import { classement, fiche_club, fiche_selection } from "./teams.mjs";
 import { calendrier, match, prevision_match } from "./matches.mjs";
 import { ballon_or, classement_agonetic, prevision_saison } from "./rankings.mjs";
+import { chercher_joueurs, comparer_joueurs, joueurs_ressemblants } from "./recruiter.mjs";
 import { ToolRefusal } from "./scope.mjs";
 import { planName, UNNAMED } from "./shape.mjs";
 
@@ -31,6 +32,9 @@ export const TOOLS = Object.freeze({
   prevision_match,
   prevision_saison,
   ballon_or,
+  chercher_joueurs,
+  joueurs_ressemblants,
+  comparer_joueurs,
 });
 
 /**

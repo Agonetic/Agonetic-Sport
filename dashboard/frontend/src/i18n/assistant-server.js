@@ -54,6 +54,9 @@ const COPY = {
       prevision_match: "Pronostic du match",
       prevision_saison: "Projection de la saison",
       ballon_or: "Course au Ballon d’Or",
+      chercher_joueurs: "Recherche de joueurs",
+      joueurs_ressemblants: "Joueurs ressemblants",
+      comparer_joueurs: "Comparaison",
     },
     chart: {
       minutes: "{count} minutes au moins",
@@ -62,6 +65,12 @@ const COPY = {
       more: "Voir plus",
       since: "depuis le {date}",
       until: "jusqu’au {date}",
+      comparison: {
+        title: "Comparaison",
+        reference: "à remplacer",
+        better: "Mieux que {share} des joueurs de son poste",
+        note: "Par 90 minutes. La barre situe chacun parmi les joueurs de son poste.",
+      },
       rounds: {
         seiziemes: "à partir des seizièmes de finale",
         huitiemes: "à partir des huitièmes de finale",
@@ -77,6 +86,9 @@ const COPY = {
         win: "Vainqueur",
         final: "En finale",
         sf: "En demi-finale",
+        finishingDelta: "Buts − xG",
+        similarity: "Ressemblance",
+        fit: "Compatibilité",
       },
     },
     plans: {
@@ -143,6 +155,9 @@ const COPY = {
       prevision_match: "Match forecast",
       prevision_saison: "Season projection",
       ballon_or: "Ballon d’Or race",
+      chercher_joueurs: "Player search",
+      joueurs_ressemblants: "Similar players",
+      comparer_joueurs: "Comparison",
     },
     chart: {
       minutes: "At least {count} minutes",
@@ -151,6 +166,12 @@ const COPY = {
       more: "Show more",
       since: "since {date}",
       until: "until {date}",
+      comparison: {
+        title: "Comparison",
+        reference: "to replace",
+        better: "Better than {share} of players in his position",
+        note: "Per 90 minutes. The bar places each one among the players in his position.",
+      },
       rounds: {
         seiziemes: "from the round of 32 on",
         huitiemes: "from the round of 16 on",
@@ -166,6 +187,9 @@ const COPY = {
         win: "Winner",
         final: "In the final",
         sf: "In the semi-finals",
+        finishingDelta: "Goals − xG",
+        similarity: "Similarity",
+        fit: "Fit",
       },
     },
     plans: {
@@ -232,6 +256,9 @@ const COPY = {
       prevision_match: "Pronóstico del partido",
       prevision_saison: "Proyección de la temporada",
       ballon_or: "Carrera por el Balón de Oro",
+      chercher_joueurs: "Búsqueda de jugadores",
+      joueurs_ressemblants: "Jugadores parecidos",
+      comparer_joueurs: "Comparación",
     },
     chart: {
       minutes: "Al menos {count} minutos",
@@ -240,6 +267,12 @@ const COPY = {
       more: "Ver más",
       since: "desde el {date}",
       until: "hasta el {date}",
+      comparison: {
+        title: "Comparación",
+        reference: "a sustituir",
+        better: "Mejor que el {share} de los jugadores de su puesto",
+        note: "Por 90 minutos. La barra sitúa a cada uno entre los jugadores de su puesto.",
+      },
       rounds: {
         seiziemes: "desde los dieciseisavos de final",
         huitiemes: "desde los octavos de final",
@@ -255,6 +288,9 @@ const COPY = {
         win: "Ganador",
         final: "En la final",
         sf: "En semifinales",
+        finishingDelta: "Goles − xG",
+        similarity: "Parecido",
+        fit: "Encaje",
       },
     },
     plans: {
@@ -321,6 +357,9 @@ const COPY = {
       prevision_match: "Spielprognose",
       prevision_saison: "Saisonprognose",
       ballon_or: "Rennen um den Ballon d’Or",
+      chercher_joueurs: "Spielersuche",
+      joueurs_ressemblants: "Ähnliche Spieler",
+      comparer_joueurs: "Vergleich",
     },
     chart: {
       minutes: "Mindestens {count} Minuten",
@@ -329,6 +368,12 @@ const COPY = {
       more: "Mehr anzeigen",
       since: "seit dem {date}",
       until: "bis zum {date}",
+      comparison: {
+        title: "Vergleich",
+        reference: "zu ersetzen",
+        better: "Besser als {share} der Spieler auf seiner Position",
+        note: "Pro 90 Minuten. Der Balken zeigt den Platz unter den Spielern seiner Position.",
+      },
       rounds: {
         seiziemes: "ab dem Sechzehntelfinale",
         huitiemes: "ab dem Achtelfinale",
@@ -344,6 +389,9 @@ const COPY = {
         win: "Sieger",
         final: "Im Finale",
         sf: "Im Halbfinale",
+        finishingDelta: "Tore − xG",
+        similarity: "Ähnlichkeit",
+        fit: "Passung",
       },
     },
     plans: {
@@ -411,6 +459,9 @@ const COPY = {
       prevision_match: "Pronostico della partita",
       prevision_saison: "Proiezione della stagione",
       ballon_or: "Corsa al Pallone d’Oro",
+      chercher_joueurs: "Ricerca di giocatori",
+      joueurs_ressemblants: "Giocatori simili",
+      comparer_joueurs: "Confronto",
     },
     chart: {
       minutes: "Almeno {count} minuti",
@@ -419,6 +470,12 @@ const COPY = {
       more: "Mostra altro",
       since: "dal {date}",
       until: "fino al {date}",
+      comparison: {
+        title: "Confronto",
+        reference: "da sostituire",
+        better: "Meglio del {share} dei giocatori del suo ruolo",
+        note: "Per 90 minuti. La barra colloca ciascuno tra i giocatori del suo ruolo.",
+      },
       rounds: {
         seiziemes: "dai sedicesimi di finale",
         huitiemes: "dagli ottavi di finale",
@@ -434,6 +491,9 @@ const COPY = {
         win: "Vincitore",
         final: "In finale",
         sf: "In semifinale",
+        finishingDelta: "Gol − xG",
+        similarity: "Somiglianza",
+        fit: "Compatibilità",
       },
     },
     plans: {
@@ -500,6 +560,9 @@ const COPY = {
       prevision_match: "Wedstrijdprognose",
       prevision_saison: "Seizoensprognose",
       ballon_or: "Strijd om de Ballon d’Or",
+      chercher_joueurs: "Spelers zoeken",
+      joueurs_ressemblants: "Vergelijkbare spelers",
+      comparer_joueurs: "Vergelijking",
     },
     chart: {
       minutes: "Minstens {count} minuten",
@@ -508,6 +571,12 @@ const COPY = {
       more: "Meer tonen",
       since: "sinds {date}",
       until: "tot en met {date}",
+      comparison: {
+        title: "Vergelijking",
+        reference: "te vervangen",
+        better: "Beter dan {share} van de spelers op zijn positie",
+        note: "Per 90 minuten. De balk toont de plaats onder de spelers op zijn positie.",
+      },
       rounds: {
         seiziemes: "vanaf de zestiende finales",
         huitiemes: "vanaf de achtste finales",
@@ -523,6 +592,9 @@ const COPY = {
         win: "Winnaar",
         final: "In de finale",
         sf: "In de halve finale",
+        finishingDelta: "Doelpunten − xG",
+        similarity: "Gelijkenis",
+        fit: "Geschiktheid",
       },
     },
     plans: {
@@ -589,6 +661,9 @@ const COPY = {
       prevision_match: "Prognóstico da partida",
       prevision_saison: "Projeção da temporada",
       ballon_or: "Corrida pela Bola de Ouro",
+      chercher_joueurs: "Busca de jogadores",
+      joueurs_ressemblants: "Jogadores parecidos",
+      comparer_joueurs: "Comparação",
     },
     chart: {
       minutes: "Pelo menos {count} minutos",
@@ -597,6 +672,12 @@ const COPY = {
       more: "Ver mais",
       since: "desde {date}",
       until: "até {date}",
+      comparison: {
+        title: "Comparação",
+        reference: "a substituir",
+        better: "Melhor que {share} dos jogadores da sua posição",
+        note: "Por 90 minutos. A barra situa cada um entre os jogadores da sua posição.",
+      },
       rounds: {
         seiziemes: "a partir dos 16 avos de final",
         huitiemes: "a partir dos oitavos de final",
@@ -612,6 +693,9 @@ const COPY = {
         win: "Vencedor",
         final: "Na final",
         sf: "Nas meias-finais",
+        finishingDelta: "Gols − xG",
+        similarity: "Semelhança",
+        fit: "Compatibilidade",
       },
     },
     plans: {
@@ -678,6 +762,9 @@ const COPY = {
       prevision_match: "Прогноз матча",
       prevision_saison: "Прогноз сезона",
       ballon_or: "Гонка за «Золотой мяч»",
+      chercher_joueurs: "Поиск игроков",
+      joueurs_ressemblants: "Похожие игроки",
+      comparer_joueurs: "Сравнение",
     },
     chart: {
       minutes: "Не менее {count} мин",
@@ -686,6 +773,12 @@ const COPY = {
       more: "Показать ещё",
       since: "с {date}",
       until: "по {date}",
+      comparison: {
+        title: "Сравнение",
+        reference: "кого заменить",
+        better: "Лучше, чем {share} игроков его позиции",
+        note: "За 90 минут. Полоса показывает место среди игроков его позиции.",
+      },
       rounds: {
         seiziemes: "начиная с 1/16 финала",
         huitiemes: "начиная с 1/8 финала",
@@ -701,6 +794,9 @@ const COPY = {
         win: "Победитель",
         final: "В финале",
         sf: "В полуфинале",
+        finishingDelta: "Голы − xG",
+        similarity: "Сходство",
+        fit: "Совместимость",
       },
     },
     plans: {

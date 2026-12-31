@@ -10,17 +10,34 @@ const ROWS_LEFT = 3;
 /** The totals that are also read by 90 minutes. */
 const BY_90 = ["goals", "assists", "xg", "npxg", "xa"];
 
+/** Whether its lines are a comparison: every measure at once, with its place (components/AssistantComparison.jsx). */
+export const isComparison = ({ rows }) => Boolean(rows[0]?.ranks);
+
+/** The highest figure of each measure of a comparison, by its place in `measures`; null when nobody has one. */
+export const highestOf = ({ measures, rows }) =>
+  measures.map((_, index) => {
+    const known = rows
+      .map((row) => row.values[index])
+      .filter((value) => Number.isFinite(value));
+    return known.length ? Math.max(...known) : null;
+  });
+
 /**
  * The measures of a chart, { key, base?, unit?, valueOf, isRanked }. A total is also given by 90 minutes; it ranks
  * the lines only when the chart holds every player, since the best by 90 minutes may be under the last of the best
  * totals.
  */
 export function measuresOf({ measures, isWhole, rows }) {
-  const given = measures.map((measure, index) => ({
+  const all = measures.map((measure, index) => ({
     ...measure,
     isRanked: true,
     valueOf: (row) => row.values[index],
   }));
+  // A bar cannot say a figure under zero, which only a comparison may hold.
+  const drawn = all.filter(({ valueOf }) =>
+    rows.every((row) => !(valueOf(row) < 0)),
+  );
+  const given = drawn.length ? drawn : all;
   const [first] = given;
   const isTimed = rows.every((row) => row.minutes > 0);
   if (first.base !== "total" || !BY_90.includes(first.key) || !isTimed)

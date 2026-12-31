@@ -94,11 +94,12 @@ export function createApi({ origin, keyring, fetch: ask = fetch, clock = () => M
         }
       }
       /**
-       * Some reads give everyone their main half, and the rest with `depth=full` (docs/COMPTES_SITE.md section 16). The level
-       * that opens the rest, or null when this reader's does. The gate decides; this only spares a read it would refuse.
+       * Some reads give everyone their main half, and the rest with `depth=full` (docs/COMPTES_SITE.md section 16), or more
+       * with another parameter (`query`). The level that opens the rest, or null when this reader's does. The gate
+       * decides; this only spares a read it would refuse.
        */
-      read.missing = (path) => {
-        const needed = levelOfRead(`${path}?depth=full`);
+      read.missing = (path, query = "depth=full") => {
+        const needed = levelOfRead(`${path}?${query}`);
         return level >= needed ? null : namesPlans ? needed : UNNAMED;
       };
       return read;

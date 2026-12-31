@@ -130,7 +130,7 @@ test("M6 the quota is told to the model in the call's answer; the rest goes on",
     const store = { calls: held.calls, call: (command, fields) => (fields.calls ? Promise.reject(new StoreRefusal("QUOTA_REACHED", "", details)) : held.call(command, fields)) };
     const { connect, asked } = await setup({ store });
     const client = await connect();
-    assert.equal((await client.listTools()).tools.length, 12);
+    assert.equal((await client.listTools()).tools.length, Object.keys(TOOLS).length);
     const result = await client.callTool({ name: "ballon_or", arguments: {} });
     assert.equal(result.isError, true);
     assert.match(said(result).erreur, words);

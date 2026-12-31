@@ -321,11 +321,14 @@ test("the subject of a step: a name the reader typed or read, never an identifie
   assert.equal(subjectOf({ joueur: "p_aaaab1" }, names), "Élie Durand");
   assert.equal(subjectOf({ joueur: "p_aaaab9" }, names), null);
   assert.equal(subjectOf({ competitions: ["Ligue 1"], statistique: "buts" }, names), "Ligue 1");
+  assert.equal(subjectOf({ criteres: ["buts"], a_la_place_de: "Élie Durand" }, names), "Élie Durand");
+  // Several names: those found say them, each with its page.
+  assert.equal(subjectOf({ joueurs: ["p_aaaab1", "Kern"] }, names), null);
   assert.equal(subjectOf({}, names), null);
 });
 
 test("the tools' definitions stay small and the eight languages are the site's", () => {
-  assert.ok(JSON.stringify(TOOL_DEFINITIONS).length < 14_000);
+  assert.ok(JSON.stringify(TOOL_DEFINITIONS).length < 1300 * TOOL_DEFINITIONS.length);
   assert.deepEqual([...LANGS].sort(), [...SUPPORTED_LANGUAGES].sort());
 });
 
@@ -369,7 +372,7 @@ test("a chart leaves for the page, the model is told, and its own field never re
   assert.deepEqual(results.map((r) => r.graphique), ["affiché au lecteur", "affiché au lecteur", "pas affiché", undefined, undefined]);
   assert.ok("INVALID_JSON" in results[3], "a field of the wrong kind is refused, as any other");
   const offered = TOOL_DEFINITIONS.filter((t) => "graphique" in t.input_schema.properties).map((t) => t.name);
-  assert.deepEqual(offered, ["meilleurs_joueurs", "prevision_saison"]);
+  assert.deepEqual(offered, ["meilleurs_joueurs", "prevision_saison", "chercher_joueurs", "joueurs_ressemblants", "comparer_joueurs"]);
 });
 
 test("each read says when it ended and what it found, by name and page (L20)", async () => {

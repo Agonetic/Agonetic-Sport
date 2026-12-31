@@ -3,11 +3,12 @@
 //  G7 raising the minutes never empties the chart, and never shows as « the best » lines that a part of a list cannot tell.
 //  G8 one number of decimals for a measure; the same order at the same figure, whatever the order the lines came in.
 //  G10 the shared picture: nothing written past its edge, its line of facts cut between two facts, a readable file name.
+//  G11 a comparison: the highest figure of each criterion, unknown ones apart; a figure under zero has no bar elsewhere.
 //  G9 every measure and round the tools can send has its words, in every language.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { ROWS_SHOWN, digitsOf, linesOf, measuresOf, minutesOf } from "../dashboard/frontend/src/services/assistant-chart.js";
+import { ROWS_SHOWN, digitsOf, highestOf, isComparison, linesOf, measuresOf, minutesOf } from "../dashboard/frontend/src/services/assistant-chart.js";
 import { fileNameOf, fit, wrap } from "../dashboard/frontend/src/services/chart-image.js";
 import { assistantCopy } from "../dashboard/frontend/src/i18n/assistant-server.js";
 import { SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
@@ -51,17 +52,16 @@ test("G8 the figures of a measure are written alike, and ties keep their order",
 });
 
 test("G9 the words of every measure and round", async () => {
-  const tools = await Promise.all([import("../backend/assistant/src/tools/players.mjs"), import("../backend/assistant/src/tools/inputs.mjs")]).catch((error) => {
+  const tools = await Promise.all([import("../backend/assistant/src/tools/players.mjs"), import("../backend/assistant/src/tools/inputs.mjs"), import("../backend/assistant/src/tools/recruiter.mjs")]).catch((error) => {
     if (error.code === "ERR_MODULE_NOT_FOUND") return null;
     throw error;
   });
   if (!tools) return;
-  const [{ METRICS }, { round }] = tools;
+  const [{ METRICS }, { round }, { CRITERIA }] = tools;
   for (const lang of SUPPORTED_LANGUAGES) {
     const { chart } = assistantCopy(lang);
     const core = JSON.parse(fs.readFileSync(new URL(`../dashboard/frontend/public/i18n/core/${lang}.json`, import.meta.url), "utf8"));
-    // « finishingDelta » goes under zero: it is never drawn.
-    for (const key of Object.values(METRICS).filter((key) => key !== "finishingDelta")) assert.ok(chart.measures[key] ?? core[`metrics.${key}`], `${lang} ${key}`);
+    for (const key of new Set([...Object.values(METRICS), ...Object.values(CRITERIA)])) assert.ok(chart.measures[key] ?? core[`metrics.${key}`], `${lang} ${key}`);
     assert.deepEqual(Object.keys(chart.rounds), round.options, lang);
   }
 });
@@ -79,4 +79,14 @@ test("G10 the shared picture's words", () => {
   assert.equal(fileNameOf("Buts", "Ligue 1 · 2026/2027 · à partir des quarts"), "agonetic-buts-ligue-1-2026-2027-a-partir-des-quarts.png");
   assert.match(fileNameOf("Голы", "x".repeat(20), "mots ".repeat(40)), /^agonetic-голы-x{20}(-mots)+\.png$/u);
   assert.ok(fileNameOf("mots ".repeat(40)).length <= 84);
+});
+
+test("G11 a comparison", () => {
+  const rows = [{ name: "A", values: [0.4, -0.1, null], ranks: [80, 20, null] }, { name: "B", values: [0.6, -0.3, null], ranks: [90, 5, null] }];
+  const chart = { measures: [{ key: "goals", base: "per90" }, { key: "finishingDelta", base: "per90" }, { key: "xa", base: "per90" }], rows, isWhole: false };
+  assert.deepEqual([isComparison(chart), isComparison(goals(SCORERS)), isComparison({ rows: [] })], [true, false, false]);
+  assert.deepEqual(highestOf(chart), [0.6, -0.1, null]);
+  // Where a comparison is drawn as bars (the applications' cards), what goes under zero is left out unless it is all there is.
+  assert.deepEqual(measuresOf(chart).map((one) => one.key), ["goals", "xa"]);
+  assert.equal(measuresOf({ ...chart, measures: [chart.measures[1]], rows: rows.map((row) => ({ ...row, values: [row.values[1]] })) }).length, 1);
 });

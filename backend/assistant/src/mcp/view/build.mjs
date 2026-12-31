@@ -12,8 +12,8 @@ import { assistantCopy } from "../../../../../dashboard/frontend/src/i18n/assist
 
 const SITE = new URL("../../../../../dashboard/frontend/", import.meta.url);
 const here = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
-/** The statistics a player can be ranked on (../../tools/players.mjs, METRICS); held to it by M30. */
-const METRICS = ["goals", "assists", "xg", "npxg", "xa", "shots", "shotsOnTarget", "chancesCreated", "bigChancesCreated", "touchesBox", "dribbles", "passesAccurate", "passAccuracy", "passesFinalThird", "duelsWon", "tackles", "interceptions", "recoveries", "clearances", "saves", "goalsPrevented", "fouls", "wasFouled"];
+/** The statistics a player can be ranked on (../../tools/players.mjs, METRICS, and recruiter.mjs, CRITERIA); held to them by M30. */
+const METRICS = ["goals", "assists", "xg", "npxg", "xa", "shots", "shotsOnTarget", "chancesCreated", "bigChancesCreated", "touchesBox", "dribbles", "passesAccurate", "passAccuracy", "passesFinalThird", "duelsWon", "tackles", "interceptions", "recoveries", "clearances", "saves", "goalsPrevented", "fouls", "wasFouled", "duelRate", "blocks"];
 
 function textsOf(lang) {
   const site = JSON.parse(readFileSync(new URL(`public/i18n/core/${lang}.json`, SITE), "utf8"));

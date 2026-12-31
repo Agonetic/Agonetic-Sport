@@ -1,7 +1,7 @@
 /**
  * The chart of an answer as a picture to share: what the reader has on the screen (measure, minutes, lines), drawn
  * again on a canvas in the page's own colours and type, and signed. Loaded by the button of
- * components/AssistantChart.jsx, so the page does not carry it. Tests: tests/assistant-chart.test.mjs.
+ * components/AssistantChart.jsx or AssistantComparison.jsx, so the page does not carry it. Tests: tests/assistant-chart.test.mjs.
  */
 
 import { SITE_HOST } from "../brand-config.js";
@@ -9,6 +9,7 @@ import { SITE_HOST } from "../brand-config.js";
 const WIDTH = 1080,
   EDGE = 60,
   ROW = 78,
+  HEAD = 26,
   NAMES = 400,
   VALUES = 110,
   LOGO = { width: 170, height: 37 };
@@ -62,8 +63,11 @@ const pictureOf = (src) =>
     image.src = src;
   });
 
-/** `lines`: [{ name, team?, value, share }], the value as it is read and its share of the longest bar. */
-async function draw({ title, under, lines }, figure) {
+/**
+ * `lines`: [{ name, team?, value, share }], the value as it is read and its share of the longest bar; or, under `heads`,
+ * a comparison's: [{ name, team?, cells: [{ text, place, isHighest }] }].
+ */
+async function draw({ title, under, lines, heads: columns = [] }, figure) {
   const colour = (node) => getComputedStyle(node).color;
   const ink = colour(figure.querySelector("strong"));
   const muted = colour(figure.querySelector("figcaption"));
@@ -87,7 +91,13 @@ async function draw({ title, under, lines }, figure) {
   const room = WIDTH - 2 * EDGE;
   const heads = wrap(title, room, widthIn(type(44, 600)));
   const subs = wrap(under, room, widthIn(type(26)));
-  const top = EDGE + heads.length * 54 + subs.length * 36 + 34;
+  const from = EDGE + NAMES + 24;
+  const column = (WIDTH - EDGE - from) / columns.length;
+  const labels = columns.map((text) =>
+    wrap(text, column - 16, widthIn(type(20))),
+  );
+  const labelled = Math.max(0, ...labels.map((label) => label.length)) * HEAD;
+  const top = EDGE + heads.length * 54 + subs.length * 36 + 34 + labelled;
   canvas.width = WIDTH;
   canvas.height = top + lines.length * ROW + 40 + LOGO.height + EDGE;
 
@@ -100,9 +110,19 @@ async function draw({ title, under, lines }, figure) {
     write(line, EDGE, EDGE + heads.length * 54 + 28 + i * 36, type(26), muted),
   );
 
-  const from = EDGE + NAMES + 24;
+  labels.forEach((label, i) =>
+    label.forEach((line, n) =>
+      write(
+        line,
+        from + i * column,
+        top - (label.length - n) * HEAD + 16,
+        type(20),
+        muted,
+      ),
+    ),
+  );
   const longest = WIDTH - EDGE - VALUES - from;
-  lines.forEach(({ name, team, value, share }, i) => {
+  lines.forEach(({ name, team, value, share, cells }, i) => {
     const middle = top + i * ROW + ROW / 2;
     const cut = (text, font) => fit(text, NAMES, widthIn(font));
     write(
@@ -112,7 +132,22 @@ async function draw({ title, under, lines }, figure) {
       type(28, 500),
       ink,
     );
-    if (team) write(cut(team, type(21)), EDGE, middle + 25, type(21), muted);
+    if (team) {
+      const font = type(widthIn(type(21))(team) > NAMES ? 18 : 21);
+      write(cut(team, font), EDGE, middle + 25, font, muted);
+    }
+    cells?.forEach(({ text, place, isHighest }, n) => {
+      const left = from + n * column;
+      write(text, left, middle + 2, type(27, isHighest ? 600 : 400), ink);
+      if (place === null) return;
+      pen.fillStyle = muted;
+      pen.globalAlpha = 0.25;
+      pen.fillRect(left, middle + 16, column - 20, 7);
+      pen.globalAlpha = 1;
+      pen.fillStyle = isHighest ? ink : muted;
+      pen.fillRect(left, middle + 16, (column - 20) * place, 7);
+    });
+    if (cells) return;
     pen.fillStyle = ink;
     pen.beginPath();
     pen.roundRect(

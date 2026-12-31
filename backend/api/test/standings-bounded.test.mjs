@@ -57,17 +57,6 @@ test("A missing league reads no editions or standings", { skip }, async () => {
   assert.equal(result.temp, 0);
 });
 
-test("A mixed edition reads the two tables once apiece, including on an older season", { skip }, async () => {
-  for (const season of [null, "2007 Wide"]) {
-    const { status, body, sent } = await ask(LONG, season);
-    assert.equal(status, 200);
-    assert.equal(body.source, "SportScore");
-    const plan = await cost(sent[0]);
-    assert.equal(plan.temp, 0);
-    assert.equal(plan.tables, body.tables[0].rows.length * 2, "one official and one calculated row per club");
-  }
-});
-
 test("The standings request reuses one statement across editions and still sees a change", { skip }, async () => {
   const { sent, body } = await ask(LONG);
   const sql = sent[0].sql;

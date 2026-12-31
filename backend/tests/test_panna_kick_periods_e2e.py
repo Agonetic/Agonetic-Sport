@@ -134,3 +134,52 @@ class KickPeriods(OptaFilesCase):
                       (SAVED, GOAL)[i%2], "Penalty") for i in range(6))
         self.sync(shots=shots)
         self.assertEqual(self.phases(mid), {80: "extra_time", **dict.fromkeys(range(90, 96), "penalties")})
+
+    def test_in_play_save_after_the_series_clock_ends_with_or_without_a_published_decision(self):
+        for base, played, extra in [(90, "second_half", {}), (120, "extra_time", {
+                "home_score_90": 0, "away_score_90": 0, "home_score_et": 0, "away_score_et": 0})]:
+            for known in (True, False):
+                with self.subTest(base=base, known=known):
+                    owner = f"saved{base}{known}"
+                    decision = dict(home_penalty_score=3, away_penalty_score=0) if known else {}
+                    mid = self.match(owner, score=(0, 0), days=113, **decision, **extra)
+                    shots = [(owner, 80, base+6, 31, H, "h1", SAVED, "Penalty")]
+                    shots.extend((owner, 90+i, base+i, 2, (A, H)[i%2], ("a1", "h2")[i%2],
+                                  (SAVED, GOAL)[i%2], "Penalty") for i in range(6))
+                    self.sync(shots=shots)
+                    expected = {80: played, **dict.fromkeys(range(90, 96), "penalties")}
+                    self.assertEqual(self.phases(mid), expected)
+                    self.sync(raw=[(owner, 9, CARD, 4 if extra else 2, base-1, 0, H, "h1")])
+                    self.assertEqual(self.phases(mid), expected)
+
+    def test_a_rebound_proves_the_save_was_in_play_even_when_both_decisions_are_legal(self):
+        for known in (True, False):
+            with self.subTest(known=known):
+                owner = f"rebound{known}"
+                decision = dict(home_penalty_score=3, away_penalty_score=0) if known else {}
+                mid = self.match(owner, score=(1, 1), days=120, **decision)
+                shots = [(owner, 1, 38, 0, A, "a1", GOAL),
+                         (owner, 2, 90, 1, H, "h1", SAVED, "Penalty"), (owner, 3, 90, 3, H, "h1", GOAL)]
+                shots.extend((owner, 90+i, 90+i, 30, (A, H)[i%2], ("a1", "h2")[i%2],
+                              (SAVED, GOAL)[i%2], "Penalty") for i in range(6))
+                self.sync(shots=shots, events=[(owner, "goal", 38, 0, A, "a1", None),
+                                               (owner, "goal", 90, 3, H, "h1", None)])
+                self.assertEqual(self.phases(mid), {1: "first_half", 2: "second_half", 3: "second_half",
+                                                    **dict.fromkeys(range(90, 96), "penalties")})
+
+    def test_a_missing_attempt_cannot_be_replaced_by_a_save_followed_by_a_rebound(self):
+        mid = self.match("cup", score=(1, 1), days=140, home_penalty_score=2, away_penalty_score=4)
+        shots = [("cup", 1, 25, 51, A, "a1", GOAL),
+                 ("cup", 2, 90, 32, H, "h1", SAVED, "Penalty"), ("cup", 3, 90, 34, H, "h1", GOAL)]
+        # The second shoot-out attempt (a save) has yet to arrive. Sorted by
+        # clock, the in-play save fits its place and even makes the right score.
+        shots.extend(("cup", 10+i, m, s, team, player, kind, "Penalty")
+                     for i, (m, s, team, player, kind) in enumerate([
+                         (90, 1, A, "a1", GOAL), (91, 58, A, "a2", SAVED),
+                         (92, 52, H, "h1", GOAL), (94, 11, A, "a3", GOAL),
+                         (94, 57, H, "h2", MISS), (95, 46, A, "a1", GOAL),
+                         (96, 27, H, "h3", GOAL), (97, 18, A, "a2", GOAL)]))
+        self.sync(shots=shots, events=[("cup", "goal", 25, 51, A, "a1", None),
+                                       ("cup", "goal", 90, 34, H, "h1", None)])
+        self.assertEqual(self.phases(mid)[2], "second_half")
+        self.assertEqual(self.score(mid), (1, 1, 2, 4))

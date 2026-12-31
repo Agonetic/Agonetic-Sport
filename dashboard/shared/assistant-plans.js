@@ -16,6 +16,13 @@ export const ASSISTANT_PLANS = {
   3: { week: 690_000 },
   4: { week: 5_000_000 },
 };
+/**
+ * Countries (ISO-2) where the assistant is never open, whatever the plan: Anthropic does not serve its models to a person
+ * who is there (https://www.anthropic.com/legal/supported-regions). Russia: the owner's choice, 31 December 2026. The
+ * MCP server is not concerned: the model is the reader's own. A country added here needs its line in OFFERS too
+ * (dashboard/frontend/src/services/visitor-offer.js), which is what tells the browser.
+ */
+export const ASSISTANT_CLOSED = ["RU"];
 /** What an open question holds of the week until its cost is known, and keeps if its end is never told: an ordinary one. */
 export const QUESTION_HELD = 10_000;
 

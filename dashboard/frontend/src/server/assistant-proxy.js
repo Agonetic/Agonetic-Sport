@@ -4,6 +4,7 @@
  * the answer on as it is written, event by event. Nothing is read, kept or logged here. Tests:
  * tests/assistant-proxy.test.mjs. Refusals have the account API's envelope (account-proxy.js).
  */
+import { isAssistantClosed } from "../services/assistant-country.js";
 import { failure, refuseWrite } from "./account-proxy.js";
 import { readBounded } from "./feedback.js";
 
@@ -34,6 +35,8 @@ export async function handleAssistantRequest(
   if (request.method !== "POST")
     return failure("METHOD_NOT_ALLOWED", { allow: "POST" });
   if (new URL(request.url).search) return failure("INVALID_REQUEST");
+  if (isAssistantClosed(request.headers.get("x-vercel-ip-country")))
+    return failure("COUNTRY_CLOSED");
   const refusal = refuseWrite(request);
   if (refusal) return refusal;
   const body = await readBounded(request, MAX_BODY);

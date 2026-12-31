@@ -675,8 +675,10 @@ test("FM-W2.9: proxy.js routes default-state vega.home.v1 and Header Logo focus=
     "./src/services/home-bootstrap-preferences.js": homePrefs,
     "./src/services/account-switch.js": accountSwitch,
     "./src/services/player-matches-page.js": await import("../dashboard/frontend/src/services/player-matches-page.js"),
+    "./src/services/assistant-country.js": await import("../dashboard/frontend/src/services/assistant-country.js"),
     "./src/services/assistant-path.js": await import("../dashboard/frontend/src/services/assistant-path.js"),
     "./src/services/view-pages.js": await import("../dashboard/frontend/src/services/view-pages.js"),
+    "./src/services/visitor-offer.js": await import("../dashboard/frontend/src/services/visitor-offer.js"),
   });
 
   const makeReq = (rawUrl, { headers = {}, cookies = {} } = {}) => {

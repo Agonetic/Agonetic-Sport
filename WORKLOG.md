@@ -17,6 +17,14 @@
 - Not seen yet: the real model with these two tools (five questions added to the trial series), what they cost a reader, and a transfer on the real figures, which needs a Pro account.
 - To put online: with the other three points, one Deploy, then the page on the beta.
 
+# Agon is closed in Russia, for good (31 December 2026, `claude/agon-russie`)
+
+- hugo: « je ne pense pas que l'on puisse fournir de l'IA pour la Russie », then « même quand Agon sera live, il ne sera pas dispo en Russie ». Anthropic does not serve its models to a person who is there (https://www.anthropic.com/legal/supported-regions).
+- `/agon` and a past conversation say so, in the reader's language; every link to them is hidden before the page is drawn; `/offres` seen from Russia has no line of Agon nor of the plugins. The question itself is refused by the site's server (`/api/assistant`, 451 `COUNTRY_CLOSED`) before the session is read: a tab left open when a VPN goes off gets there.
+- The function on AWS is unchanged, so no Deploy: only the site's server holds the session's token, so nobody reaches it another way from a browser.
+- The list is `ASSISTANT_CLOSED` (`dashboard/shared/assistant-plans.js`), Russia alone. The plugins stay open: the model is the reader's own, and their requests come from its maker's servers, without the reader's country.
+- hugo is in Moscow: without a VPN he no longer sees Agon on the beta either.
+
 # The plugin's first real try: Claude drew its own chart (31 December 2026, `claude/graphique-annonce`)
 
 - Question (owner): the plugin is connected in Claude on the beta, check it. Sign-in and five calls went through, no error. « Montre-moi les meilleurs buteurs de Ligue 1 en graphique » gave the right figures in a chart drawn by Claude, not ours.
@@ -575,3 +583,9 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - Five questions ready to pick in Claude, « Prépare-moi le match de ce soir » first, and the site's chart shown inside Claude and ChatGPT. Their rules allow it. The chart travels beside the figures, so the model reads no more than before.
 - The private beta stands behind Vercel's sign-in, which no application passes: there the server is reached at its function's own address, and the Deploy now accepts it.
 - To put online: a Deploy (one empty table, everything still off for the public), then the beta's site, then Neon's OAuth server, which touches the live sign-in: hugo's agreement first.
+
+# Prices in roubles for visitors in Russia (31 December 2026, `claude/offre-russie`)
+
+- hugo: « les prix doivent être en rouble », then « met en rouble, on va trouver une solution ». Plus 599 ₽ a month, 5 990 ₽ a year; Pro 1 790 ₽ and 17 900 ₽: the euro's prices at the Bank of Russia's rate of the day (88.50), rounded. They live in `src/services/visitor-offer.js`, shown and never charged: nothing changed in Stripe.
+- Nothing is sold there: Stripe says a card issued in Russia will not pass and does not take Mir, and the Union forbids its companies to connect to Mir or SBP since 25 January 2026 (Regulation 833/2014, article 5ac). The buttons say « Pas encore en vente », the trial and the terms of a sale leave; a free account and an own subscription stay.
+- The pages are one file for every country: the proxy sends Russia to a page of its own for `/offres`, and a session cookie (`vega.country`) tells the browser for the price on a lock. The terms of sale keep their euros as long as nothing is sold in roubles.

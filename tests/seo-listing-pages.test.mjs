@@ -57,6 +57,7 @@ import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-pr
 import * as accountSwitch from "../dashboard/frontend/src/services/account-switch.js";
 import * as playerMatchesPage from "../dashboard/frontend/src/services/player-matches-page.js";
 import * as viewPages from "../dashboard/frontend/src/services/view-pages.js";
+import * as visitorOffer from "../dashboard/frontend/src/services/visitor-offer.js";
 import { publicPathname, routeEntitySegment } from "../dashboard/frontend/src/services/route-data.js";
 import { buildSitemapEntries } from "../dashboard/frontend/src/server/seo.js";
 import {
@@ -84,8 +85,10 @@ async function loadProxy() {
     "./src/services/home-bootstrap-preferences.js": homePrefs,
     "./src/services/account-switch.js": accountSwitch,
     "./src/services/player-matches-page.js": playerMatchesPage,
+    "./src/services/assistant-country.js": await import("../dashboard/frontend/src/services/assistant-country.js"),
     "./src/services/assistant-path.js": await import("../dashboard/frontend/src/services/assistant-path.js"),
     "./src/services/view-pages.js": viewPages,
+    "./src/services/visitor-offer.js": visitorOffer,
   });
   return proxy;
 }

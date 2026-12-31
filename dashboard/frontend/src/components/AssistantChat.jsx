@@ -394,7 +394,10 @@ export default function AssistantChat({ copy, isPast }) {
         if (error.status === 401) refreshSession({ force: true });
         else if (error.code === "LEVEL_REQUIRED") setQuota({ level: 1 });
         else setQuota({ ...error.details, used: 100 });
-      } else
+      } else if (error.code === "COUNTRY_CLOSED")
+        // A VPN went off since the page was opened: its address now says where Agon is closed.
+        window.location.reload();
+      else
         close(name, {
           error: { retry: error.retry },
           answer: "",

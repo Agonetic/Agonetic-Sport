@@ -290,6 +290,210 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
         plain_zip(folder / "footballcsv-soccerdata-test.zip", "soccerdata-master/1990-91/eng.2.csv", [])
         return source
 
+    def return_leg_source(self, *, home="Dinamo Zagreb › CRO (4)", day=27, total="2-2", supplied="1-2"):
+        source = self.ordinal_sources([])
+        text = io.StringIO()
+        writer = csv.writer(text)
+        writer.writerow(["Stage", "Round", "Group", "Date", "Team 1", "FT", "HT", "Team 2", "∑FT", "ET", "P", "Comments"])
+        for i in range(52):
+            first = home.replace("(4)", f"({i + 1})") if i < 3 else f"Home {i} › ENG (1)"
+            second = "Newcastle United FC › ENG (1)" if i == 2 else f"Away {i} › CRO (1)"
+            writer.writerow(["Qualifying", "Leg 1", "", "(Wed) 23 Jul 1997 (W29)", first,
+                             "1-0", "0-0", second, "", "", "", ""])
+        writer.writerow(["Qualifying", "Qual. Round 2 | Leg 2", "", f"(Wed) {day} Aug 1997 (W34)", home,
+                         supplied + " (*)", "0-0", "Newcastle United FC › ENG (2)", "2-4 (agg.)",
+                         total + " (a.e.t.)", "", ""])
+        with zipfile.ZipFile(source / "openfootball/footballcsv-europe-test.zip", "w") as archive:
+            archive.writestr("europe-champions-league-master/1997-98/champs.csv", text.getvalue())
+        return source
+
+    def test_return_leg_replays_use_the_reviewed_split_only_on_the_original_sheet(self):
+        key, season = "r:europe/1997-98/champs:52", "1997/1998"
+        def result():
+            return self.x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,away_score_et
+                             FROM core.matches WHERE archive_key=%s""", (key,)).fetchone()
+        for change in ({"day": 20}, {"home": "Another team › CRO (4)"}, {"total": "3-2"}, {"supplied": "0-0"}, {}):
+            with self.subTest(change=change):
+                self.x("TRUNCATE core.matches, core.rounds, core.competition_seasons, core.source_revisions RESTART IDENTITY CASCADE")
+                source = self.return_leg_source(**change)
+                self.fresh(source, (season,))
+                score = (3, 2) if "total" in change else (2, 2)
+                self.assertEqual(result(), (*score, *((None, None) if change else (2, 1)), *score))
+                snapshot = self.state(), self.events(), self.published()
+                self.fresh(source, (season,))
+                self.assertEqual((self.state(), self.events(), self.published()), snapshot)
+
+    def test_an_archive_row_number_cannot_transfer_a_regulation_score_to_another_fixture(self):
+        key, season = "r:europe/1997-98/champs:52", "1997/1998"
+        self.fresh(self.return_leg_source(), (season,))
+        def result():
+            return self.x("SELECT to_jsonb(m) FROM core.matches m WHERE archive_key=%s", (key,)).fetchone()
+        before = result()
+        self.assertEqual(before[0]["home_score_90"], 2)
+        for change in (dict(day=20), dict(home="Another team › CRO (4)"), dict(home="Another team › CRO (4)", day=20)):
+            with self.subTest(change=change):
+                source = self.return_leg_source(**change, supplied="0-0")
+                plan = archives.plan(self.db, source, {season})
+                archives.apply(self.db, source, plan, {season})
+                self.assertEqual(result(), before)
+                self.assertEqual(self.entries(plan, season)[key]["class"], "held")
+
+    def test_a_public_record_also_requires_an_unchanged_goal_sheet(self):
+        key = "g:aut-bundesliga:2023-06-05:1118"
+        home, away = "Wolfsberger AC", "Austria Lustenau"
+        def sheet(clocks):
+            return dict(key=key, competitionId="g:aut-bundesliga", competition="Bundesliga",
+                        country="Autriche", date="2023-06-05", round="", team1=home, team2=away,
+                        score=[1, 2], notes=["après prolongation"], source=None,
+                        goals=[dict(minute=t, score=s, side=side, player="Player")
+                               for t, s, side in zip(clocks, ([1, 0], [1, 1], [1, 2]), ("home", "away", "away"))])
+        original = sheet(("85", "90+6", "105"))
+        with self.db.transaction():
+            data = dict(matches=[original], competitions=[dict(id="g:aut-bundesliga", name="Bundesliga", country="Autriche")])
+            self.assertFalse(archives._season(self.db, "2022/2023", data, archives.provider_of, {}, {}, write=True)["refused"])
+        mid, h, a = self.x("""UPDATE core.matches SET archive_position=4 WHERE archive_key=%s
+                             RETURNING id, home_score_90,away_score_90""", (key,)).fetchone()
+        self.assertEqual((h, a), (1, 1))
+        self.x("UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL WHERE id=%s", (mid,))
+        preview = self.regulation_command("--dry-run")
+        self.assertEqual(preview["matches"], 1)
+        with self.subTest("clocks in storage"):
+            self.assertEqual(self.x("""UPDATE core.match_events SET minute=minute+10, source_minute='95'
+                                       WHERE season_id=2022 AND match_id=%s AND minute=85""", (mid,)).rowcount, 1)
+            self.regulation_command("--plan-sha256", preview["plan_sha256"], "--at-most", "1", status="plan_changed")
+        for change in (dict(scoreDisagreement=True), dict(minute="95"), dict(side="away")):
+            with self.subTest(change=change):
+                changed = sheet(("85", "90+6", "105"))
+                changed["goals"][0].update(change)
+                self.assertIsNone(archives.match_row(changed)["home_score_90"])
+
+    def test_a_reviewed_goal_sequence_must_still_match_in_file_and_in_storage(self):
+        key = "g:dfb-pokal:2024-08-16:74"
+        def sheet(last_equaliser):
+            rows = [("2024-2025", "2024-08-10", f"A{i} vs. B{i} 1:0", f"Scorer {i}", f"A{i}", "50", "1", "0")
+                    for i in range(74)]
+            for minute, home, away, team in (("11", 1, 0, "Hallescher FC"), ("48", 1, 1, "FC St. Pauli"),
+                                             ("62", 2, 1, "Hallescher FC"), (last_equaliser, 2, 2, "FC St. Pauli"),
+                                             ("110", 2, 3, "FC St. Pauli")):
+                rows.append(("2024-2025", "2024-08-16", "Hallescher FC vs. FC St. Pauli 2:3 n.V.",
+                             "Player", team, minute, str(home), str(away)))
+            return self.sources({"dfb-pokal": rows})
+        for equaliser, expected in (("94", (None, None)), ("90+4", (2, 2))):
+            with self.subTest(equaliser=equaliser):
+                self.fresh(sheet(equaliser), ("2024/2025",))
+                row = self.x("""SELECT id,home_score_90,away_score_90,home_score_et,away_score_et
+                                FROM core.matches WHERE archive_key=%s""", (key,)).fetchone()
+                self.assertIsNotNone(row)
+                self.assertEqual(row[1:], (*expected, 2, 3))
+                if equaliser == "90+4":
+                    with self.subTest("later reimport"), self.db.transaction(force_rollback=True):
+                        changed = sheet("94")
+                        saved = self.state(), self.events()
+                        plan = archives.plan(self.db, changed, {"2024/2025"})
+                        archives.apply(self.db, changed, plan, {"2024/2025"})
+                        self.assertEqual(self.entries(plan, "2024/2025")[key]["class"], "held")
+                        self.assertEqual((self.state(), self.events()), saved)
+                self.x("UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL WHERE id=%s", (row[0],))
+                report = self.regulation_command("--dry-run")
+                self.assertEqual(report["matches"], int(equaliser == "90+4"))
+                if equaliser == "90+4":
+                    self.assertEqual(self.x("""UPDATE core.match_events SET period='extra_time' WHERE season_id=2024
+                                              AND match_id=%s AND source_minute='90+4'""", (row[0],)).rowcount, 1)
+                    self.regulation_command("--plan-sha256", report["plan_sha256"], "--at-most", "1",
+                                            status="plan_changed")
+                    self.assertEqual(self.regulation_command("--dry-run")["matches"], 0)
+            self.x("TRUNCATE core.matches, core.rounds, core.competition_seasons, core.source_revisions RESTART IDENTITY CASCADE")
+
+    def regulation_command(self, *args, status="ok"):
+        options = "-c%20role%3Dvega_collect"
+        if "--dry-run" in args:
+            options += "%20-c%20default_transaction_read_only%3Don"
+        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=" + options)
+        done = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-archive-regulation", *args],
+                              env=env, capture_output=True, timeout=30, text=True)
+        self.assertNotIn(DSN, done.stdout + done.stderr)
+        self.assertEqual(done.returncode, int(status != "ok"), done.stderr[-210:])
+        result = json.loads(done.stdout)
+        self.assertEqual(result["status"], status, result)
+        return result
+
+    def test_regulation_backfill_is_approved_atomic_and_visible_to_readers(self):
+        source, season, key = self.return_leg_source(), "1997/1998", "r:europe/1997-98/champs:52"
+        self.fresh(source, (season,))
+        mid, = self.x("""UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL
+                         WHERE archive_key=%s RETURNING id""", (key,)).fetchone()
+        def all_data():
+            return (self.x("SELECT xmin::text,* FROM core.matches ORDER BY id").fetchall(),
+                    self.events(), self.published())
+        before, api = all_data(), self.api(season)
+        preview = self.regulation_command("--dry-run")
+        self.assertEqual(preview["matches"], 1, preview)
+        self.assertEqual((preview["dry_run"], preview["updated"]), (True, 0))
+        token = preview["plan_sha256"]
+        self.regulation_command(status="invalid_scope")
+        self.regulation_command("--dry-run", "--at-most", "1", status="invalid_scope")
+        self.regulation_command("--dry-run", "--season", "1997", status="invalid_scope")
+        self.regulation_command("--plan-sha256", token, "--at-most", "0", status="invalid_scope")
+        self.regulation_command("--plan-sha256", "0"*64, "--at-most", "1", status="plan_changed")
+        self.assertEqual(all_data(), before)
+        self.x("UPDATE core.matches SET revision=revision+1 WHERE id=%s", (mid,))
+        self.regulation_command("--plan-sha256", token, "--at-most", "1", status="plan_changed")
+        current = self.regulation_command("--dry-run")
+        self.assertNotEqual(token, current["plan_sha256"])
+        self.x("""CREATE TEMP TABLE untouched AS SELECT id,to_jsonb(m) - 'home_score_90' - 'away_score_90'
+                  - 'updated_at' - 'revision' AS fields FROM core.matches m""")
+        applied = self.regulation_command("--plan-sha256", current["plan_sha256"], "--at-most", "1")
+        self.assertEqual(applied["matches"], 1)
+        self.assertEqual(applied, current | {"dry_run": False, "updated": 1})
+        self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90 FROM api.archive_matches
+                                   WHERE match_id=%s""", (mid,)).fetchone(), (2, 2, 2, 1))
+        after = self.api(season)
+        self.assertEqual((api[0], after[0]), (200, 200))
+        self.assertNotEqual(api[1:], after[1:])
+        self.assertEqual(self.x("""WITH actual AS (SELECT id,to_jsonb(m) - 'home_score_90' - 'away_score_90'
+                   - 'updated_at' - 'revision' FROM core.matches m)
+                   (TABLE actual EXCEPT ALL TABLE untouched) UNION ALL (TABLE untouched EXCEPT ALL TABLE actual)""").fetchall(), [])
+        self.assertEqual(self.events(), before[1])
+        known = all_data()
+        self.assertEqual(self.regulation_command("--dry-run")["matches"], 0)
+        self.regulation_command("--plan-sha256", current["plan_sha256"], "--at-most", "1", status="plan_changed")
+        self.fresh(source, (season,))
+        self.assertEqual(all_data(), known)
+
+    def test_regulation_backfill_does_not_replace_a_changed_or_disputed_sheet(self):
+        source = self.return_leg_source()
+        self.fresh(source, ("1997/1998",))
+        mid, = self.x("""UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL
+                         WHERE archive_key='r:europe/1997-98/champs:52' RETURNING id""").fetchone()
+        for change in ("home_score_90=2", "home_score_90=0,away_score_90=0", "away_score=1", "home_score_et=1",
+                       "home_team_name=away_team_name", "home_score_ht=3,away_score_ht=1", "decided_on_penalties=true",
+                       "home_penalty_score=2,away_penalty_score=3", "match_date=match_date+1", "date_unverified=true",
+                       "source='opta'", "status='awarded'"):
+            with self.subTest(change=change):
+                self.x(f"UPDATE core.matches SET {change} WHERE id=%s", (mid,))
+                self.assertEqual(self.regulation_command("--dry-run")["matches"], 0)
+            self.x("""UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL,home_score=2,away_score=2,
+                      home_score_et=2,away_score_et=2,home_score_ht=NULL,away_score_ht=NULL,home_penalty_score=NULL,
+                      away_penalty_score=NULL,home_team_name='Dinamo Zagreb › CRO (4)',match_date='1997-08-27',
+                      date_unverified=NULL,decided_on_penalties=NULL,source='footballcsv',status='finished' WHERE id=%s""", (mid,))
+        self.assertEqual(self.regulation_command("--dry-run")["matches"], 1)
+        self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'summary','opta')", (mid,))
+        self.addCleanup(self.x, "DELETE FROM ops.family_provenance WHERE match_id=%s AND family='summary'", (mid,))
+        self.assertEqual(self.regulation_command("--dry-run")["matches"], 0)
+        def reimport():
+            approved = archives.plan(self.db, source, {"1997/1998"})
+            archives.apply(self.db, source, approved, {"1997/1998"})
+            self.assertEqual(self.x("SELECT home_score_90,away_score_90 FROM core.matches WHERE id=%s",
+                                    (mid,)).fetchone(), (None, None))
+        with self.subTest("outside owner"):
+            reimport()
+        self.x("DELETE FROM ops.family_provenance WHERE match_id=%s AND family='summary'", (mid,))
+        self.x("""UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL,
+                  home_score_ht=0,away_score_ht=2 WHERE id=%s""", (mid,))
+        self.assertEqual(self.regulation_command("--dry-run")["held"], {"half_time": 1})
+        with self.subTest("conflicting half"):
+            reimport()
+
     def test_22k_an_appearance_ordinal_never_mints_a_team(self):
         rows = [("Group A", "(Wed) 17 Sep 2008 (W1)", "Real Madrid › ESP (1)", "2-0", "1-0", "Liverpool FC › ENG (1)"),
                 ("Group A", "(Tue) 21 Oct 2008 (W3)", "Liverpool FC › ENG (2)", "1-1", "0-0", "Real Madrid › ESP (2)")]
@@ -512,6 +716,8 @@ class PackagedLayoutTest(unittest.TestCase):
         self.assertEqual(json.loads(packaged.stdout), archives.code_manifest())
         self.assertIn("shared/legacy-8018e08/archive.js", archives.code_manifest())
         self.assertIn("vega/archives.py", archives.code_manifest())
+        self.assertIn("vega/archive_regulation.py", archives.code_manifest())
+        self.assertIn("vega/sources/data/reviewed_archive_regulation.json", archives.code_manifest())
         # 35i (FAILURE_MODES.md §35): merge_twins's script under the Dockerfile's variables alone. Before: TWINS named
         # <root>/backend/archives/twins.mjs, outside the image's /app, and no manifest entry bound it.
         self.assertIn("archives/twins.mjs", archives.code_manifest())

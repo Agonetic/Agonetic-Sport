@@ -618,12 +618,13 @@ def _resolve_coach(conn, raw_official: str | None, cache: dict[str, int]) -> int
         name = safe_str(raw_official)
     if not name:
         return None
-    key = normalize(name)
-    if key in cache:
-        return cache[key]
-    row = conn.execute("SELECT id FROM core.coaches WHERE lower(name)=lower(%s) LIMIT 1", (name,)).fetchone()
-    cid = row[0] if row else conn.execute("INSERT INTO core.coaches(name) VALUES (%s) RETURNING id", (name,)).fetchone()[0]
-    cache[key] = cid
+    if name in cache:
+        return cache[name]
+    matches = conn.execute("SELECT id FROM core.coaches WHERE lower(name)=lower(%s) LIMIT 2", (name,)).fetchall()
+    if len(matches) > 1:
+        return None
+    cid = matches[0][0] if matches else conn.execute("INSERT INTO core.coaches(name) VALUES (%s) RETURNING id", (name,)).fetchone()[0]
+    cache[name] = cid
     return cid
 
 
@@ -4883,6 +4884,34 @@ def load_fbref_asset(conn, asset_name: str, path: Path, *, reep_index=None) -> t
     return total_rows, written
 
 
+def _understat_rosters(pf, match_map):
+    """Keep the entire match together for name resolution, even with aliases or interleaved rows."""
+    last = {}
+    seen = 0
+    for batch in pf.iter_batches(batch_size=BATCH_SIZE, columns=["understat_id"]):
+        seen += batch.num_rows
+        for key in pc.unique(batch.column("understat_id")).to_pylist():
+            if match := match_map.get(safe_str(key)):
+                last[match[0]] = seen
+
+    pending = defaultdict(list)
+    seen = 0
+    for batch in pf.iter_batches(batch_size=BATCH_SIZE):
+        seen += batch.num_rows
+        keys = batch.column("understat_id")
+        if pa.types.is_dictionary(keys.type):
+            keys = keys.dictionary_decode()
+        groups = defaultdict(list)
+        for key in pc.unique(keys).to_pylist():
+            if match := match_map.get(safe_str(key)):
+                groups[last[match[0]]].append(key)
+        for end, values in groups.items():
+            pending[end].append(batch.filter(pc.is_in(keys, value_set=pa.array(values, type=keys.type))))
+        ready = sorted(end for end in pending if end <= seen)
+        if ready:
+            yield pa.Table.from_batches([part for end in ready for part in pending.pop(end)])
+
+
 def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) -> tuple[int, int]:
     pf = pq.ParquetFile(path)
     total_rows = 0
@@ -5009,10 +5038,10 @@ def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) 
 
         claimed_us_player_keys: set[str] = set(existing_us_pmap.keys())
 
-        for batch in pf.iter_batches(batch_size=BATCH_SIZE):
+        total_rows = pf.metadata.num_rows
+        for batch in _understat_rosters(pf, mmap):
             cols = batch.to_pydict()
             n = batch.num_rows
-            total_rows += n
 
             # Group batch rows by (sid, vmid, vtid) for two-phase resolution:
             # Phase 1: Stage 0 Reep / existing understat player_id (lineup-verified!)
@@ -5020,8 +5049,6 @@ def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) 
             grouped: dict[tuple[int, int, int], list[tuple[int, str, str | None, str | None]]] = defaultdict(list)
             for i in range(n):
                 usid = safe_str(cols["understat_id"][i])
-                if not usid or usid not in mmap:
-                    continue
                 vmid, sid, htid, atid = mmap[usid]
                 is_home = bool(cols["is_home"][i]) if "is_home" in cols and cols["is_home"][i] is not None else (safe_str(cols["h_a"][i]) == "h")
                 vtid = htid if is_home else atid

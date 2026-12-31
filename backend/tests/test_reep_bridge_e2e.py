@@ -1729,6 +1729,17 @@ class ReepBridgeE2ETest(unittest.TestCase):
             "goals": [0, 1],
             "x_g": [0.12, 0.64],
         })
+        roster = pq.read_table(us_roster).to_pylist()
+        for first, last in (roster, roster[::-1]):
+            with self.subTest(first=first["player_id"]), self.db.transaction(force_rollback=True):
+                split = us_roster.with_name("split.parquet")
+                pq.write_table(pa.Table.from_pylist([first, dict(first, understat_id="unknown"), last]), split)
+                with patch("vega.panna.ingest.BATCH_SIZE", 1):
+                    self.assertEqual(load_understat_asset(self.db, "understat_roster.parquet", split, reep_index=idx), (3, 2))
+                self.assertEqual(self.db.execute(
+                    """SELECT understat_player_id, player_id, goals FROM core.understat_player_match_stats
+                       WHERE match_id=%s ORDER BY understat_player_id""", (m_nat,)).fetchall(),
+                    [("5613", p_gab_m, 0), ("7752", p_gab_f, 1)])
         load_understat_asset(self.db, "understat_roster.parquet", us_roster, reep_index=idx)
         roster_rows = dict(
             self.db.execute(

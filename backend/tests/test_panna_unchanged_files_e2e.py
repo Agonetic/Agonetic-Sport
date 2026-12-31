@@ -715,6 +715,56 @@ class UnchangedFilesTest(OptaFilesCase):
                 self.night(but=tuple(k for k in FILES if k != file), **{file: rows})
                 self.assertEqual(self.queued(), set(self.team.values()))
 
+    def test_coach_names_survive_case_and_non_latin_letters_across_batches(self):
+        import json
+        from test_panna_halves_e2e import lineups_file
+        from vega.panna import ingest
+        path = self.dir / "lineups.parquet"
+        for size in (1, 4):
+            for home, away in (("田中健", "山田和"), ("Álvaro", "Alvaro")):
+                with (self.subTest(size=size, home=home), self.db.transaction(force_rollback=True),
+                      mock.patch.object(ingest, "BATCH_SIZE", size)):
+                    lineups_file(path, LINEUPS[:4])
+                    officials = [json.dumps({"name": home})] * 2 + [json.dumps([{"type": "manager", "name": away}])] * 2
+                    pq.write_table(pq.read_table(path).append_column("team_official_json", pa.array(officials)), path)
+                    for _ in range(2):
+                        ingest.load_lineups(self.db, path, {}, set())
+                        self.assertEqual(dict(self.db.execute(
+                            """SELECT l.side::text,c.name FROM core.lineups l JOIN core.coaches c ON c.id=l.coach_id
+                               WHERE l.season_id=2026 AND l.match_id=%s""", (self.m1,)).fetchall()),
+                            {"home": home, "away": away})
+                    self.assertEqual(self.db.execute("SELECT count(*) FROM core.coaches").fetchone()[0], 2)
+
+    def test_an_ambiguous_official_does_not_replace_a_confirmed_coach(self):
+        from test_panna_halves_e2e import lineups_file
+        from vega.panna import ingest
+        path = lineups_file(self.dir / "lineups.parquet", LINEUPS[:2])
+        players = pq.read_table(path)
+        self.db.execute("INSERT INTO core.coaches(name) VALUES ('Alex Lee'),('ALEX LEE')")
+        for coach in ("Confirmed", "Alex Lee", "Alex Lee"):
+            pq.write_table(players.append_column("team_official_json", pa.array([coach, coach])), path)
+            ingest.load_lineups(self.db, path, {}, set())
+            self.assertEqual(self.db.execute(
+                """SELECT c.name FROM core.lineups l JOIN core.coaches c ON c.id=l.coach_id
+                   WHERE l.season_id=2026 AND l.match_id=%s""", (self.m1,)).fetchall(), [("Confirmed",)])
+
+    def test_action_ids_keep_bigint_precision_in_text_columns(self):
+        from vega.panna import catalog, ingest
+        path = raw_file(self.dir / "actions.parquet", [("m1", i, CARD, 1, i, 0, H, "h1") for i in (1, 2, 3)])
+        rows = pq.read_table(path)
+        keys = [2**53, 2**53 + 1, 2**63 - 1]
+        pq.write_table(rows.set_column(rows.schema.get_field_index("event_id"), "event_id", pa.array(list(map(str, keys)))), path)
+        for expected in (3, 0):
+            self.assertEqual(ingest.load_match_actions(self.db, path), (3, expected))
+            self.assertEqual([k for k, in self.db.execute(
+                "SELECT event_id FROM core.match_actions WHERE season_id=2026 AND match_id=%s ORDER BY ordinal",
+                (self.m1,))], keys)
+        for raw, exact in (("-9223372036854775808", -(2**63)), ("9223372036854775808", None),
+                           ("9.007199254740993e15", 2**53 + 1), ("123.0", 123), ("nan", None)):
+            self.assertEqual(catalog.safe_bigint(raw, strict_exact=True), exact)
+        with self.assertRaisesRegex(ValueError, "LOSSY_INT_CONVERSION"):
+            catalog.safe_bigint("123.000000000000001", strict_exact=True)
+
     def test_raw_actions_cut_between_two_batches(self):
         """N12: a match is compared batch by batch: whatever moves, the base ends with the file's rows and nothing else."""
         from vega.panna import ingest

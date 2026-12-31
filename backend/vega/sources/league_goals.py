@@ -8,7 +8,7 @@ Never create a game, resolve a player by name or replace an existing feed.
 import json
 from pathlib import Path
 
-from . import lock_scope
+from . import historical_league_results as historical, lock_scope
 from .historical_league_results import Conflict, require
 from .league_reports import _calendar_edition
 from .season_results import _confirmed_external, _digest
@@ -102,6 +102,26 @@ def _apply(conn, store, sid, ed, mid, home, away, events):
     store._dirty(mid, ed, [(None, home), (None, away)])
 
 
+def _historical_rows(conn, scope, ed, sid, review, holds, lock):
+    """Reuse the original calendar check before crediting an individually restored match."""
+    catalog = json.loads((DATA / "historical_league_results.json").read_text())
+    matches = [r for r in catalog if r["league"] == scope["league"]
+               and r["season"] == f"{sid}/{sid + 1}" and r.get("reference") == review["source"]]
+    require(len(matches) == 1, "unreviewed calendar")
+    original = matches[0]
+    edition = historical._edition(conn, original, lock)
+    require(edition == (ed, sid, "pitchapi"), "different calendar")
+    # The result repair must be a no-op, including the reviewed sides, kickoff,
+    # half-time score and the digest of all the other fixtures in this edition.
+    now = conn.execute("SELECT now()").fetchone()[0]
+    require(not historical._plan(conn, original, edition, holds, now, lock), "pending result repair")
+    keys = {"league-sheet:" + s["evidence"]: s["evidence"]
+            for s in original["sheets"] if s["decision"] == "add"}
+    return [(str(g["match_date"]), g["home_team_id"], g["away_team_id"],
+             g["home_score"], g["away_score"], keys[g["sheet"]])
+            for g in historical._schedule(conn, *edition, False) if g["sheet"] in keys]
+
+
 def repair(conn, *, season, dry_run, at_most, plan_sha256):
     result = dict(status="ok", dry_run=dry_run, matches=0, updated=0)
     reviews = [v for v in json.loads((DATA / "league_goals.json").read_text()) if v["year"] == season]
@@ -114,7 +134,7 @@ def repair(conn, *, season, dry_run, at_most, plan_sha256):
             if not conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended('vega_v2_panna_sync',0))").fetchone()[0]:
                 return result | {"status": "busy"}
             holds = _identity_holds(conn, "match")
-            teams = _identity_holds(conn, "team").blocked_entities
+            team_holds = _identity_holds(conn, "team")
             planned, seen = [], set()
             for review in reviews:
                 code = review["competition"]
@@ -123,8 +143,12 @@ def repair(conn, *, season, dry_run, at_most, plan_sha256):
                         and review["source"] == f"https://www.rsssf.org/tablesi/ijs{season}.html"
                         and review["sheets"], "unreviewed source")
                 candidates = [s for s in catalog if s["competition"] == code and s["year"] == season]
-                require(len(candidates) == 1, "unreviewed competition")
-                result_set = candidates[0]
+                if "historical_league" in review:
+                    require(not candidates, "overlapping calendars")
+                    result_set = dict(competition=code, year=season, league=review["historical_league"])
+                else:
+                    require(len(candidates) == 1, "unreviewed competition")
+                    result_set = candidates[0]
                 lock_scope(conn, "sportscore", "standings:" + result_set["league"])
                 ed, sid, _ = _calendar_edition(conn, result_set | {"closing": True}, not dry_run)
                 conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"fixture_ed:{ed}",))
@@ -132,8 +156,13 @@ def repair(conn, *, season, dry_run, at_most, plan_sha256):
                     SELECT 1 FROM core.competitions c JOIN core.competition_seasons s ON s.competition_id=c.id
                     WHERE s.id=%s AND c.country_code='ISL' AND NOT c.is_international""", (ed,)).fetchone(),
                         "wrong country")
-                reports = {row[5]: row for row in result_set["results"]}
-                require(len(reports) == len(result_set["results"]), "duplicate report")
+                if "historical_league" in review:
+                    rows = _historical_rows(conn, result_set, ed, sid, review,
+                                            {"match": holds, "team": team_holds}, not dry_run)
+                else:
+                    rows = result_set["results"]
+                reports = {row[5]: row for row in rows}
+                require(len(reports) == len(rows), "duplicate report")
                 participants = {team for row in reports.values() if row[5] in review["sheets"] for team in row[1:3]}
                 for team, pin in result_set.get("resolved_external", {}).items():
                     if int(team) in participants:
@@ -142,7 +171,7 @@ def repair(conn, *, season, dry_run, at_most, plan_sha256):
                     require(key in reports and key not in seen, "unknown or repeated report")
                     seen.add(key)
                     row = reports[key]
-                    require(teams.isdisjoint(row[1:3]), "disputed team")
+                    require(team_holds.blocked_entities.isdisjoint(row[1:3]), "disputed team")
                     change = _check(conn, ed, sid, row, goals, holds, not dry_run)
                     if change:
                         planned.append(change)

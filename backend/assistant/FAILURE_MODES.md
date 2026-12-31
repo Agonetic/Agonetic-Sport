@@ -144,14 +144,15 @@ since no tool writes, and each read is still judged by the gate.
 | M30 | A chart in a language, or on a statistic, that has no words. | The site's own words, in the 8 languages; `tests/chart-view.test.mjs` refuses a page older than its sources. |
 | M31 | In the application, the page is cut, keeps an empty frame, or opens an address by itself. | It says its height at each change, takes none when there is nothing to draw, follows the application's language, light or dark, and asks it to open the site's pages (`tests/e2e/mcp-chart.e2e.mjs`, with the official bridge). |
 | M32 | The private beta: its site stands behind Vercel's sign-in, which no application passes. | The address given is the function's own, and the Deploy accepts that one beside the site's. The pages a tool names stay the public site's. |
+| M33 | The application knows that a tool draws, and never opens the page: Claude drew its own chart (31 December 2026, the first real call). After the call it asked for the list of resources, which did not name the page, and stopped there. | The list names the page of today, the server says that it draws (`io.modelcontextprotocol/ui`), and the result names the page again. In the log, a `resources/read` follows the first `tools/call` that draws. |
 
 The whole sign-in, from the address alone to the first figure, then « Déconnecter » and coming back, runs in
 `tests/e2e/accounts/plugin.e2e.mjs` on Better Auth's own OAuth server, at the site's address and at the function's own.
-Neon's, and the real applications, are not covered before the opening.
+Neon's own signed Claude in on the beta, up to the first figures (31 December 2026); ChatGPT and Gemini are not tried.
 
-A Function URL is reported to rename `WWW-Authenticate` to `x-amzn-Remapped-WWW-Authenticate` on a `401`. The site's relay
-of `/mcp` gives it its name back (`dashboard/frontend/src/server/mcp-proxy.js`). At the function's own address (M32) a client
-finds the sign-in without it, at the metadata's usual path: played by the same rehearsal, not seen on AWS.
+A Function URL renames `WWW-Authenticate` to `x-amzn-Remapped-WWW-Authenticate` on a `401` (seen on 31 December
+2026). The site's relay of `/mcp` gives it its name back (`dashboard/frontend/src/server/mcp-proxy.js`). At the function's own address (M32) a client
+finds the sign-in without it, at the metadata's usual path: played by the same rehearsal, and Claude does.
 
 ## 6. What the tools never give
 

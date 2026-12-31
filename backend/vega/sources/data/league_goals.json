@@ -185,5 +185,8 @@
     "https://www.transfermarkt.com/spielbericht/index/spielbericht/4177126": [[0, 7, 0, "Atli Arnarson", "pen"], [1, 45, 0, "Benedikt Darius Gardarsson", "pen"], [0, 54, 0, "Anton Søjberg", null], [1, 72, 0, "Thordur Gunnar Hafthorsson", null]],
     "https://www.transfermarkt.com/spielbericht/index/spielbericht/4177136": [[0, 45, 0, "Edon Osmani", null], [1, 51, 0, "Asgeir Eythorsson", null], [1, 64, 0, "Orri Sveinn Segatta", null], [1, 70, 0, "Benedikt Darius Gardarsson", "pen"]],
     "https://www.transfermarkt.com/spielbericht/index/spielbericht/4177142": [[0, 26, 0, "Arnor Breki Asthorsson", null], [0, 36, 0, "Petur Bjarnason", null], [1, 39, 0, "Aron Snaer Ingason", null], [0, 45, 5, "Nikulas Val Gunnarsson", null], [0, 54, 0, "Petur Bjarnason", null], [0, 90, 0, "Benedikt Darius Gardarsson", null]]
+  }},
+  {"competition": "Icelandic_Premier", "year": 2024, "historical_league": "l_1TTHxD", "source": "https://www.rsssf.org/tablesi/ijs2024.html", "credit": "Denis Polsinelli et RSSSF", "sheets": {
+    "https://www.ksi.is/oll-mot/mot?banner-tab=matches-and-results&id=190129&playerId=9752&teamId=5386&toggle=results": [[1, 1, 0, "Asgeir Sigurgeirsson", null], [0, 44, 0, "Kari Gautason", "og"], [1, 67, 0, "Hallgrimur Mar Steingrimsson", "pen"], [1, 78, 0, "Vidar Orn Kjartansson", null]]
   }}
 ]

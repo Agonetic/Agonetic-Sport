@@ -1,0 +1,140 @@
+"""An identity review must not erase the timing of the same provider attempt."""
+
+from collections import defaultdict
+import json
+import os
+import subprocess
+import sys
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from test_panna_halves_e2e import A, DSN, H, MISS, SAVED, OptaFilesCase, raw_file, shots_file
+
+
+class ShotClocks(OptaFilesCase):
+    def cup(self):
+        self.mid = self.match("cup", score=(0, 0), home_score_et=0, away_score_et=0, home_score_90=0, away_score_90=0)
+        self.attempts = [("cup", 101, 47, 19, H, "h1", MISS), ("cup", 102, 60, 21, H, "h1", MISS),
+                         ("cup", 103, 93, 14, H, "h1", SAVED), ("cup", 104, 50, 23, A, "a1", MISS)]
+        self.source = shots_file(self.dir / "opta_shot_events.parquet", self.attempts)
+        self.raw = [(key, ev, kind, phase, minute, tick, team, player)
+                    for (key, ev, minute, tick, team, player, kind), phase in zip(self.attempts, (1, 2, 3, 2))]
+        self.sync(shots=self.attempts, raw=self.raw)
+        self.x = self.db.execute
+        self.expected = ["first_half", "second_half", "extra_time", "second_half"]
+        self.assertEqual(self.phases(), self.expected)
+
+    def phases(self):
+        return [v for v, in self.x("""SELECT period::text FROM core.shots WHERE season_id=2026 AND match_id=%s
+                                     ORDER BY provider_shot_key""", (self.mid,))]
+
+    def hold(self):
+        self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason,status)
+                  VALUES ('player','opta','h1','N',%s,'inconsistent','ignored')""", ([self.player["h1"]],))
+
+    def publish(self, rows):
+        from vega.panna import action_publications, halves, ingest
+
+        path = raw_file(self.dir / "events_Ligue_1.parquet", rows)
+        table = pq.read_table(path)
+        # Match the shot file's actual coordinates. The generic fixture uses the centre of the field.
+        pq.write_table(table.set_column(table.schema.get_field_index("x"), "x", pa.array([90.0] * len(rows))), path)
+        selected, observed = action_publications.inspect(self.db, path, path.name, recent_days=None, started=None)
+        loaded = defaultdict(halves.RawHalves)
+        ingest.load_match_actions(self.db, path, selected=selected, halves=loaded)
+        result = halves.settle_opta_halves(self.db, loaded)
+        action_publications.remember(self.db, path.name, observed)
+        return result
+
+    def missing(self):
+        self.x("""UPDATE core.match_actions SET player_id=NULL,source_player_key='h1',x=90
+                  WHERE season_id=2026 AND match_id=%s AND player_id=%s""", (self.mid, self.player["h1"]))
+        self.x("""UPDATE core.shots SET period=NULL,second=NULL
+                  WHERE season_id=2026 AND match_id=%s AND provider_shot_key IN ('101','103')""", (self.mid,))
+
+    def command(self, *args, status="ok"):
+        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
+                   V2_CALC_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_calc")
+        if "--dry-run" in args:
+            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        call = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-shot-clocks",
+                               "--opta-shot-events", str(self.source), *args],
+                              env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotIn(DSN, call.stdout + call.stderr)
+        self.assertEqual(call.returncode, 0 if status == "ok" else 1,
+                         call.stderr.partition("invalid choice:")[2][:85] or call.stderr[-285:])
+        response = json.loads(call.stdout)
+        self.assertEqual(response["status"], status, response)
+        return response
+
+    def test_an_action_only_refresh_can_withhold_the_player_and_keep_the_clock(self):
+        self.cup()
+        self.hold()
+        self.assertEqual(self.publish(self.raw)["unknown_shots"], 0)
+        self.assertEqual(self.phases(), self.expected)
+        self.assertEqual(self.x("""SELECT count(*) FROM core.match_actions WHERE season_id=2026 AND match_id=%s
+                                   AND player_id IS NULL AND source_player_key='h1'""", (self.mid,)).fetchone()[0], 3)
+        corrected = [(*self.raw[0][:3], 2, *self.raw[0][4:]), *self.raw[1:]]
+        self.publish(corrected)
+        self.assertEqual(self.phases(), ["second_half", *self.expected[1:]])
+
+    def test_the_shot_import_and_both_ownership_and_clock_replays_use_the_same_source(self):
+        from vega.panna import ingest, ownership
+
+        self.cup()
+        self.hold()
+        self.missing()
+        ingest.load_shot_events(self.db, self.source)
+        self.assertEqual(self.phases(), self.expected)
+        ownership._replay_opta_match_facts_from_parquets(
+            self.db, [(2026, self.mid, "cup")], replay_actions=False, replay_events=False,
+            replay_shots=True, allow_remote=False, opta_shot_events_path=self.source, scratch_dir=self.dir)
+        self.assertEqual(self.phases(), self.expected)
+
+    def test_repair_rechecks_both_files_limits_and_revision_without_assigning_anyone(self):
+        self.cup()
+        self.hold()
+        self.missing()
+        self.x("""UPDATE core.shots SET player_id=NULL WHERE season_id=2026 AND match_id=%s
+                  AND provider_shot_key='103'""", (self.mid,))
+        self.x("""UPDATE core.match_actions SET team_id=NULL,source_team_key=%s WHERE season_id=2026
+                  AND match_id=%s AND event_id=101""", (H, self.mid))
+        before = self.phases()
+        self.x("""CREATE TEMP TABLE saved AS SELECT * FROM core.shots WHERE season_id=2026 AND match_id=%s""", (self.mid,))
+        plan = self.command("--dry-run")
+        self.assertEqual((plan["matches"], plan["shots"], plan["periods"]), (1, 2, {"first_half": 1, "extra_time": 1}))
+        self.assertEqual(self.phases(), before)
+        digest = ["--plan-sha256", plan["plan"]]
+        self.command("--at-most", "1", *digest, status="too_many")
+        self.command("--at-most", "2", "--plan-sha256", "0" * 64, status="changed")
+        self.x("UPDATE core.match_actions SET second=28 WHERE season_id=2026 AND match_id=%s AND event_id=101", (self.mid,))
+        self.command("--at-most", "2", *digest, status="changed")
+        self.assertEqual(self.phases(), before)
+        self.x("UPDATE core.match_actions SET second=19 WHERE season_id=2026 AND match_id=%s AND event_id=101", (self.mid,))
+        self.assertEqual(self.command("--at-most", "2", *digest)["updated"], 2)
+        self.assertEqual(self.phases(), self.expected)
+        old = "SELECT to_jsonb(s)-'updated_at'-'period' FROM saved s"
+        new = "SELECT to_jsonb(s)-'updated_at'-'period' FROM core.shots s WHERE season_id=2026 AND match_id=%s"
+        for a, b in ((old, new), (new, old)):
+            self.assertEqual(self.x(f"({a}) EXCEPT ALL ({b})", (self.mid,)).fetchall(), [])
+        revision = self.x("SELECT revision FROM core.matches WHERE id=%s", (self.mid,)).fetchone()
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.assertEqual(self.x("SELECT revision FROM core.matches WHERE id=%s", (self.mid,)).fetchone(), revision)
+
+    def test_disputed_inputs_and_kicks_stay_out_of_a_clock_only_repair(self):
+        self.cup()
+        self.missing()
+        for change in ("source_player_key='a1'", "team_id=NULL,source_team_key='other'", "minute=51",
+                       "second=45", "second=NULL", "x=4", "type_code=14", "period_code=5", "period_code=10"):
+            with self.subTest(change=change):
+                self.x(f"UPDATE core.match_actions SET {change} WHERE season_id=2026 AND match_id=%s AND event_id=101", (self.mid,))
+                self.assertEqual(self.command("--dry-run")["periods"], {"extra_time": 1})
+                self.x("""UPDATE core.match_actions SET source_player_key='h1',team_id=%s,source_team_key=NULL,minute=47,
+                          second=19,x=90,type_code=13,period_code=1 WHERE season_id=2026 AND match_id=%s AND event_id=101""",
+                       (self.team[H], self.mid))
+        self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,event_id,type_code)
+                  VALUES(2026,%s,999,101,17)""", (self.mid,))
+        self.assertEqual(self.command("--dry-run")["periods"], {"extra_time": 1})
+        shots_file(self.source, [*self.attempts, self.attempts[2]])
+        self.assertEqual(self.command("--dry-run")["shots"], 0)

@@ -1,8 +1,9 @@
 /**
- * The store's commands for the alerts (sql/014). Agon and the site make, list and delete those of one account; the hourly
+ * The store's commands for the alerts (sql/014 and 015). Agon and the site make, list and delete those of one account; the hourly
  * check (alert-run.mjs) reads everybody's, writes what each found and what was sent. An alert whose account no longer has
  * the plan stays, sleeps, and wakes with it. Failure modes: FAILURE_MODES.md, section 22.
  */
+import { createHash } from "node:crypto";
 import { ALERT_PLANS, ALERT_TITLE_MAX } from "../../../dashboard/shared/assistant-plans.js";
 import { isRule } from "./alert-rules.mjs";
 import { isName } from "./apps.mjs";
@@ -10,9 +11,11 @@ import { isName } from "./apps.mjs";
 /** The e-mails of alerts in a day: for one account, and in all. Our sender gives 100, which the sign-in codes need first. */
 export const MAILS_A_DAY = 3;
 export const MAILS_A_DAY_IN_ALL = 30;
-/** What one check of an alert may add: past it, the rule is too wide to be of use. */
+/** How many finds fit in the initial rule or a single store write during an hourly check. */
 export const FINDS_MAX = 100;
 const DUE_MAX = 200;
+/** A single message and its acknowledgement both fit the store's payload limit. */
+const MAIL_MAX = 1000;
 
 const ALERT_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const SEALED = /^[\w-]{1,16}(\.[\w-]{1,700}){3}$/;
@@ -35,10 +38,16 @@ export const ALERT_COMMANDS = {
   deleteAlert: { required: ["alertId"], optional: [], isValid: (c) => isAlertId(c.alertId) },
   moveAlerts: { required: ["sealed"], optional: [], isValid: (c) => isSealed(c.sealed) },
   recordFinds: { required: ["alertId", "finds"], optional: [], isValid: (c) => isAlertId(c.alertId) && isFinds(c.finds) },
-  markMailed: { required: ["finds"], optional: [], isValid: (c) => Array.isArray(c.finds) && c.finds.length >= 1 && c.finds.length <= 1000 && c.finds.every((one) => isAlertId(one?.alertId) && isMark(one.mark)) },
+  reserveAlertMail: { required: ["sealed", "lang"], optional: [], isValid: (c) => isSealed(c.sealed) && isLang(c.lang) },
+  releaseAlertMail: { required: ["deliveryId"], optional: [], isValid: (c) => isAlertId(c.deliveryId) },
+  markMailed: {
+    required: [], optional: ["deliveryId", "finds"],
+    isValid: (c) => c.deliveryId !== undefined ? isAlertId(c.deliveryId) && c.finds === undefined
+      : Array.isArray(c.finds) && c.finds.length >= 1 && c.finds.length <= MAIL_MAX && c.finds.every((one) => isAlertId(one?.alertId) && isMark(one.mark)),
+  },
   // Everybody's: for the hourly check alone, which has no account of its own.
   dueAlerts: { required: [], optional: [], keyed: true },
-  owedAlerts: { required: [], optional: [], keyed: true },
+  owedAlerts: { required: [], optional: ["headersOnly"], keyed: true, isValid: (c) => c.headersOnly === undefined || c.headersOnly === true },
 };
 
 const PLANS = Object.keys(ALERT_PLANS).map(Number);
@@ -57,6 +66,36 @@ const alertOf = (row) => ({ id: row.alert_id, title: row.title, createdAt: row.c
 const INSERT_FINDS = `INSERT INTO account.alert_finds (account_id, alert_id, mark, detail, is_known)
   SELECT a.account_id, a.alert_id, f.mark, f.detail, $4 FROM account.alerts a, jsonb_to_recordset($3::jsonb) AS f(mark text, detail jsonb)
   WHERE a.account_id = $1 AND a.alert_id = $2 ON CONFLICT DO NOTHING`;
+
+/** One day of receipts, including any e-mail in flight. A retry already has a place in both allowances. */
+async function allowance(client) {
+  const { rows } = await client.query(
+    `SELECT account_id, delivery_id, mailed_at > now() - interval '1 hour' AS recent, retry_at > now() AS sending,
+       retry_at <= now() AND EXISTS (SELECT 1 FROM account.alert_finds f WHERE f.delivery_id = d.delivery_id) AS retry
+     FROM account.alert_deliveries d WHERE mailed_at > now() - interval '24 hours'`,
+  );
+  const byAccount = Map.groupBy(rows, (row) => row.account_id);
+  let room = MAILS_A_DAY_IN_ALL - rows.length;
+  return (id) => {
+    const mine = byAccount.get(id) ?? [];
+    if (mine.some((row) => row.sending)) return null;
+    const retry = mine.find((row) => row.retry);
+    if (retry) return { deliveryId: retry.delivery_id };
+    if (room <= 0 || mine.length >= MAILS_A_DAY || mine.some((row) => row.recent)) return null;
+    room--;
+    return { deliveryId: null };
+  };
+}
+
+async function batchOf(client, id, deliveryId) {
+  const { rows } = await client.query(
+    `SELECT f.alert_id AS "alertId", a.title, a.rule->>'kind' AS kind, a.rule->>'stat' AS stat, f.mark, f.detail
+     FROM account.alert_finds f JOIN account.alerts a USING (account_id, alert_id)
+     WHERE f.account_id = $1 AND f.mailed_at IS NULL AND NOT f.is_known AND f.delivery_id IS NOT DISTINCT FROM $2::uuid
+     ORDER BY f.found_at, a.created_at, f.alert_id, f.mark LIMIT $3`, [id, deliveryId, MAIL_MAX],
+  );
+  return rows.map(({ stat, ...row }) => stat ? { ...row, stat } : row);
+}
 
 /** `transaction`, `withRetry` and `Refusal` are the store's own (store.mjs). */
 export function alertCommands({ transaction, withRetry, Refusal }) {
@@ -105,34 +144,81 @@ export function alertCommands({ transaction, withRetry, Refusal }) {
         await client.query("UPDATE account.alerts SET checked_at = now() WHERE account_id = $1 AND alert_id = $2", [id, alertId]);
         return { added: finds.length ? (await client.query(INSERT_FINDS, [id, alertId, JSON.stringify(finds), false])).rowCount : 0 };
       }, { write: true }),
-    /**
-     * The e-mails owed, one an account: { mails: [{ accountId, sealed, lang, finds: [{ alertId, title, kind, stat, mark, detail }] }], held }.
-     * `held`: the accounts that wait for the day's limits, theirs or everybody's. The oldest find first, so that none waits for ever.
-     */
-    owedAlerts: () =>
+    /** Oldest find first. The hourly run asks only for headers, so 30 large messages never cross in one invocation. */
+    owedAlerts: (_, { headersOnly }) =>
       withRetry(async (client) => {
+        await client.query("DELETE FROM account.alert_deliveries WHERE mailed_at <= now() - interval '24 hours'");
         const { rows } = await client.query(
-          `WITH ${AWAKE}, sent AS (
-             SELECT account_id, count(DISTINCT mailed_at)::int AS n FROM account.alert_finds WHERE mailed_at > now() - interval '24 hours' GROUP BY account_id)
-           SELECT w.account_id, w.sealed, w.lang, coalesce(s.n, 0) AS sent, (SELECT coalesce(sum(n), 0) FROM sent)::int AS sent_in_all,
-             jsonb_agg(jsonb_build_object('alertId', a.alert_id, 'title', a.title, 'rule', a.rule, 'mark', f.mark, 'detail', f.detail) ORDER BY a.created_at, a.alert_id, f.found_at, f.mark) AS finds
-           FROM account.alert_finds f JOIN account.alerts a USING (account_id, alert_id) JOIN awake w USING (account_id) LEFT JOIN sent s USING (account_id)
+          `WITH ${AWAKE} SELECT w.account_id, w.sealed, w.lang
+           FROM account.alert_finds f JOIN awake w USING (account_id)
            WHERE f.mailed_at IS NULL AND NOT f.is_known AND w.level >= $1
-           GROUP BY w.account_id, w.sealed, w.lang, s.n ORDER BY min(f.found_at), w.account_id`,
-          [ALERT_LEVEL],
+           GROUP BY w.account_id, w.sealed, w.lang ORDER BY min(f.found_at), w.account_id`, [ALERT_LEVEL],
         );
-        const room = Math.max(0, MAILS_A_DAY_IN_ALL - (rows[0]?.sent_in_all ?? 0));
-        const ready = rows.filter((row) => row.sent < MAILS_A_DAY).slice(0, room);
-        const findOf = ({ alertId, title, rule, mark, detail }) => ({ alertId, title, kind: rule.kind, ...(rule.stat && { stat: rule.stat }), mark, detail });
-        return { ok: true, value: { mails: ready.map((row) => ({ accountId: row.account_id, sealed: row.sealed, lang: row.lang, finds: row.finds.map(findOf) })), held: rows.length - ready.length } };
+        const placeFor = await allowance(client), mails = [];
+        for (const { account_id: accountId, sealed, lang } of rows) {
+          const place = placeFor(accountId);
+          if (!place) continue;
+          mails.push({ accountId, sealed, lang, ...(!headersOnly && { finds: await batchOf(client, accountId, place.deliveryId) }) });
+        }
+        return { ok: true, value: { mails, held: rows.length - mails.length } };
       }),
-    /** Sent, all at one instant: an e-mail counts once in its day. */
-    markMailed: (id, { finds }) =>
-      transaction(id, async (client) => ({
-        marked: (await client.query(
+    /** Lock only while reserving the sender's allowance. Never hold a transaction over the network call. */
+    reserveAlertMail: (id, { sealed, lang }) =>
+      transaction(id, async (client) => {
+        const target = await client.query(
+          "SELECT 1 FROM account.alert_targets WHERE account_id = $1 AND sealed = $2 AND lang = $3 AND account.level_of(account_id) >= $4",
+          [id, sealed, lang, ALERT_LEVEL],
+        );
+        if (!target.rowCount) return null;
+        await client.query("SELECT pg_advisory_xact_lock(38, 15)");
+        const place = (await allowance(client))(id);
+        if (!place) return null;
+        const finds = await batchOf(client, id, place.deliveryId);
+        if (!finds.length) return null;
+        // A front invocation lives for 60 s at most. A later one retries the exact same batch if no answer came.
+        if (place.deliveryId) {
+          await client.query("UPDATE account.alert_deliveries SET retry_at = now() + interval '1 minute' WHERE account_id = $1 AND delivery_id = $2", [id, place.deliveryId]);
+          return { ...place, finds };
+        }
+        // The same finds get the same key even after a definite refusal released the slot. Keep it through a
+        // partial deletion too, without retaining any address, name, or copy of the deleted alert.
+        const items = JSON.stringify(finds.map(({ alertId, mark }) => ({ alertId, mark })));
+        const key = createHash("sha256").update(items).digest("hex").slice(0, 32);
+        const { rows: [receipt] } = await client.query(
+          "INSERT INTO account.alert_deliveries (account_id, delivery_id, retry_at) VALUES ($1, $2, now() + interval '1 minute') RETURNING delivery_id", [id, key],
+        );
+        await client.query(
+          `UPDATE account.alert_finds f SET delivery_id = $3 FROM jsonb_to_recordset($2::jsonb) AS s("alertId" uuid, mark text)
+           WHERE f.account_id = $1 AND f.alert_id = s."alertId" AND f.mark = s.mark`,
+          [id, items, receipt.delivery_id],
+        );
+        return { deliveryId: receipt.delivery_id, finds };
+      }, { write: true }),
+    /** A definite refusal gives back the place and detaches the finds. */
+    releaseAlertMail: (id, { deliveryId }) =>
+      transaction(id, async (client) => {
+        await client.query("DELETE FROM account.alert_deliveries WHERE account_id = $1 AND delivery_id = $2 AND retry_at IS NOT NULL", [id, deliveryId]);
+      }, { write: true }),
+    markMailed: (id, { deliveryId, finds }) =>
+      transaction(id, async (client) => {
+        if (deliveryId) {
+          const { rowCount } = await client.query(
+            `WITH sent AS (
+               UPDATE account.alert_deliveries SET retry_at = NULL WHERE account_id = $1 AND delivery_id = $2 AND retry_at IS NOT NULL RETURNING mailed_at)
+             UPDATE account.alert_finds f SET mailed_at = sent.mailed_at, delivery_id = NULL FROM sent
+             WHERE f.account_id = $1 AND f.delivery_id = $2`, [id, deliveryId],
+          );
+          return { marked: rowCount };
+        }
+        // The previous front may still be running during the rollout.
+        const { rowCount } = await client.query(
           `UPDATE account.alert_finds f SET mailed_at = now() FROM jsonb_to_recordset($2::jsonb) AS s("alertId" uuid, mark text)
-           WHERE f.account_id = $1 AND f.alert_id = s."alertId" AND f.mark = s.mark AND f.mailed_at IS NULL`, [id, JSON.stringify(finds)])).rowCount,
-      }), { write: true }),
+           WHERE f.account_id = $1 AND f.alert_id = s."alertId" AND f.mark = s.mark AND f.mailed_at IS NULL AND NOT f.is_known AND f.delivery_id IS NULL`,
+          [id, JSON.stringify(finds)],
+        );
+        if (rowCount) await client.query("INSERT INTO account.alert_deliveries (account_id) VALUES ($1)", [id]);
+        return { marked: rowCount };
+      }, { write: true }),
   };
 }
 

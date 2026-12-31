@@ -4,7 +4,6 @@
  * and the pass keys. What does not fit in its time waits for the next hour, the alerts left alone the longest first.
  * Failure modes: FAILURE_MODES.md, section 22.
  */
-import { createHash } from "node:crypto";
 import { createApi } from "../../assistant/src/tools/api.mjs";
 import { createCatalogue } from "../../assistant/src/tools/scope.mjs";
 import { posterPath } from "../../../dashboard/shared/alert-poster.js";
@@ -99,10 +98,10 @@ export function createAlertRun({ store, origin, keyring, seal, mailer, site, now
       }
     }
 
-    const { mails, held: waiting } = await store.call("owedAlerts");
+    const { mails, held: waiting } = await store.call("owedAlerts", { headersOnly: true });
     told.held = waiting;
     for (const [i, owed] of mails.entries()) {
-      const { accountId, sealed, lang, finds } = owed;
+      const { accountId, sealed, lang } = owed;
       if (!mailer || now() - started > times.mail) {
         told.held += mails.length - i;
         break;
@@ -112,18 +111,27 @@ export function createAlertRun({ store, origin, keyring, seal, mailer, site, now
         told.unreadable += 1;
         continue;
       }
-      // The same finds give the same key: should the base not hear that they left, Resend sends them once.
-      const key = `vega-alert-${createHash("sha256").update(JSON.stringify([accountId, lang, finds])).digest("hex").slice(0, 48)}`;
+      const batch = await write("reserveAlertMail", { accountId, sealed, lang });
+      if (!batch) {
+        told.held += 1;
+        continue;
+      }
+      const { deliveryId, finds } = batch;
+      // An interrupted send uses the same key, even if new finds arrived between attempts.
+      const key = `vega-alert-${deliveryId}`;
       // What it reads is open to everybody: no plan is asked for.
       const story = await storyInTime(leadOf(finds), shared(api.reader({ accountId, level: 1 }), held, 1));
-      const { ok, name } = await mailer.deliver(to, writeAlertMail({ lang, finds, story }, { site, contact: mailer.contact }), key);
-      // The same finds, another picture than an hour ago: that one has left, and the base did not hear it.
-      if (!ok && name !== ALREADY_LEFT) {
+      const answer = await mailer.deliver(to, writeAlertMail({ lang, finds, story }, { site, contact: mailer.contact }), key);
+      // Resend distinguishes a key already used with another body (e.g. a deleted alert) from a request still in flight.
+      const alreadySent = answer.status === 409 && answer.name === ALREADY_LEFT;
+      if (!answer.ok && !alreadySent) {
+        // Only a definite refusal gives back the place. Keep the batch if the outcome is unknown.
+        if (answer.status >= 400 && answer.status < 500 && answer.status !== 409) await write("releaseAlertMail", { accountId, deliveryId });
         told.unsent += 1;
         continue;
       }
       if (!story.isDrawn) told.plain += 1;
-      await write("markMailed", { accountId, finds: finds.map(({ alertId, mark }) => ({ alertId, mark })) });
+      await write("markMailed", { accountId, deliveryId });
       told.mailed += 1;
     }
     // Counts alone: no address, no account and nothing of what is watched.

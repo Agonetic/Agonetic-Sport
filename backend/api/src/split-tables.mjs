@@ -178,5 +178,26 @@ export function splitTables(league, matches, today, season) {
   if (!opening) return null;
   const closing = opening.groups.length && opening.rest.some(settled) ? championship(opening.rest, format.meetings, true) : null;
   if (opening.rest.some(settled) && opening.groups.length && !closing) return null;
-  return [...(closing ? tablesOf(closing, format.groups, format.halves[1]) : []), ...tablesOf(opening, format.groups, format.halves[0])];
+  const last = closing ? tablesOf(closing, format.groups, format.halves[1]) : [];
+  applyDecider(league, year, last);
+  return [...last, ...tablesOf(opening, format.groups, format.halves[0])];
+}
+
+// A deciding match settles a tied place, never a seventeenth league result.
+// The subsequent relegation playoff between the same two teams is separate.
+// https://matchcentre.mfa.com.mt/match/52751078 · https://www.rsssf.org/tablesm/malt2026.html
+const DECIDERS = {
+  "l_v0000310|2025": { position: 10, winner: "t_v0018554", other: "t_v0017671", played: 16, points: 15 },
+};
+function applyDecider(league, year, closing) {
+  const decision = DECIDERS[league + "|" + year];
+  if (!decision || closing.length !== 2) return;
+  const { position, winner, other, played, points } = decision;
+  const rows = closing[1].rows;
+  const tied = rows.filter(r => r.points === points);
+  if (tied.length !== 2 || !rows.every(r => r.played === played) ||
+      tied[0].position !== position || tied[1].position !== position + 1 ||
+      tied[0].id !== other || tied[1].id !== winner) return;
+  const i = rows.indexOf(tied[0]);
+  rows.splice(i, 2, { ...tied[1], position }, { ...tied[0], position: position + 1 });
 }

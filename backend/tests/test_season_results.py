@@ -133,6 +133,12 @@ class SeasonResults(unittest.TestCase):
             (data / "season_results.json").read_text()
         )}
         packs = json.loads((data / "league_goals.json").read_text())
+        # Include the case where a whole Icelandic season disappears.
+        self.assertCountEqual(
+            [v["year"] for v in packs if v["competition"] == "Icelandic_Premier"],
+            [year for (league, year), edition in catalog.items() if league == "Icelandic_Premier"
+             and any(row[3] + row[4] for row in edition["results"])],
+        )
         self.assertTrue(packs)
         original_year = self.year
         self.x("INSERT INTO core.countries(code) VALUES ('ISL') ON CONFLICT DO NOTHING")
@@ -191,6 +197,11 @@ class SeasonResults(unittest.TestCase):
                 held.add((team, provider, key))
             with self.subTest(year=self.year):
                 plan = self.command("--dry-run", mode="restore-league-goals")
+                # Every scoring fixture in the reviewed Icelandic backfill has a list.
+                # Compare with the independent results, including the missing sheet case.
+                if pack["competition"] == "Icelandic_Premier":
+                    scored = {row[5] for row in self.review["results"] if row[3] + row[4]}
+                    self.assertSetEqual(set(pack["sheets"]), scored)
                 self.assertEqual(plan["matches"], len(pack["sheets"]))
                 self.assertEqual(plan["goals"], sum(map(len, pack["sheets"].values())))
                 for team, (opta, provider, key) in pins.items():

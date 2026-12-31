@@ -1,3 +1,10 @@
+# The plugin's first real try: Claude drew its own chart (31 December 2026, `claude/graphique-annonce`)
+
+- Question (owner): the plugin is connected in Claude on the beta, check it. Sign-in and five calls went through, no error. « Montre-moi les meilleurs buteurs de Ligue 1 en graphique » gave the right figures in a chart drawn by Claude, not ours.
+- The log: after the call Claude asked for the tools, then for the list of resources, and never for the chart's page. The list was empty, since the specification lets a server leave such a page out of it.
+- Now the list names the page, the server says that it draws, and each result names the page again. The site's address leaves the server's own card: nothing read it, and the author of another connector saw Claude stop drawing with it (modelcontextprotocol/ext-apps, issue 671).
+- Not seen yet: that Claude then opens the page. A `resources/read` in the log after a `tools/call` tells.
+- To put online: a Deploy; nothing of the site.
 # Agon: its name, its address, its reasoning shown, and what comes next (31 December 2026, `claude/agent-ia-et-mcp`)
 
 - Question (owner): the assistant takes a name, « Agon »; it knows the favourite clubs and players; two or three questions to go on with; the names it writes open their pages; its reasoning shown as at Claude or ChatGPT, tools included; the address follows the name.

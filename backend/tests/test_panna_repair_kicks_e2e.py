@@ -32,8 +32,8 @@ class RepairKicks(OptaFilesCase):
         self.apply(unknown, status="changed")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM core.shots WHERE is_blocked").fetchone()[0], 1)
 
-    def held_actions(self, *withheld):
-        mid = self.seed()
+    def held_actions(self, *withheld, extra=False):
+        mid = self.seed(extra=extra)
         # The equaliser and the second kick are at 91:45. Only the latter
         # has a raw period-five action with a withheld local player link.
         for i, (_, key, minute, second, side, actor, kind, *_) in enumerate(self.file, 1):
@@ -42,7 +42,7 @@ class RepairKicks(OptaFilesCase):
                 event_id, team_id, player_id, source_player_key, minute, second, type_code, period_code, x, y)
                 VALUES (2026,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,90,50)""",
                 (mid, i, key, self.team[side], None if held else self.player[actor], actor if held else None,
-                 minute, second, kind, 5 if key >= 100 else 2))
+                 minute, second, kind, 5 if key >= 100 else 4 if extra else 2))
         return mid
 
     def test_a_legacy_save_and_conversion_need_both_raw_sources_not_a_new_player_link(self):
@@ -524,21 +524,50 @@ class RepairKicks(OptaFilesCase):
         self.assertEqual(json.loads(apply.stdout)["status"], "calculation_access_required")
         self.assertEqual(self.state(), before)
 
-    def crossed_clocks(self, second):
-        mid = self.held_actions(104)
+    def crossed_clocks(self, second, *, extra=False):
+        mid = self.held_actions(104, extra=extra)
+        if not extra:
+            self.db.execute("UPDATE core.matches SET home_score_90=1,away_score_90=1 WHERE id=%s", (mid,))
         # Two complete feeds time the visitor's first kick just before
         # the home team's, or at the very same second. Keep both clocks.
-        self.file[3] = (*self.file[3][:2], 90, second, *self.file[3][4:])
+        minute = 120 if extra else 90
+        self.file[3] = (*self.file[3][:2], minute, second, *self.file[3][4:])
         self.file[2], self.file[3] = self.file[3], self.file[2]
         self.replace(self.file)
-        self.db.execute("""UPDATE core.match_actions SET minute=90,second=%s
-            WHERE season_id=2026 AND match_id=%s AND event_id=102""", (second, mid))
-        self.db.execute("""UPDATE core.shots SET minute=90,second=NULL
-            WHERE season_id=2026 AND match_id=%s AND provider_shot_key='102'""", (mid,))
+        self.db.execute("""UPDATE core.match_actions SET minute=%s,second=%s
+            WHERE season_id=2026 AND match_id=%s AND event_id=102""", (minute, second, mid))
+        self.db.execute("""UPDATE core.shots SET minute=%s,second=NULL
+            WHERE season_id=2026 AND match_id=%s AND provider_shot_key='102'""", (minute, mid))
         self.db.execute("""UPDATE core.shots SET period=CASE WHEN provider_shot_key='107'
-            THEN 'penalties'::core.period ELSE 'second_half' END
-            WHERE season_id=2026 AND match_id=%s AND provider_shot_key IN ('5','107')""", (mid,))
+            THEN 'penalties'::core.period ELSE %s::core.period END
+            WHERE season_id=2026 AND match_id=%s AND provider_shot_key IN ('5','107')""",
+            ("extra_time" if extra else "second_half", mid))
         return mid
+
+    def test_conflicting_duration_scores_invalidate_a_crossed_decision(self):
+        mid = self.crossed_clocks(17, extra=True)
+        plan = self.command("--dry-run")
+        self.assertEqual(plan["moves"], [["104", "extra_time", "penalties"]])
+        for field in ("away_score_et=NULL", "away_score_et=0", "away_score_90=1", "home_score_90=NULL"):
+            with self.subTest(field=field):
+                self.db.execute("UPDATE core.matches SET " + field + " WHERE id=%s", (mid,))
+                self.assertEqual(self.command("--dry-run")["shots"], 0)
+                self.db.execute("UPDATE core.matches SET home_score_90=0,away_score_90=0,away_score_et=1 WHERE id=%s", (mid,))
+        self.db.execute("UPDATE core.matches SET away_score_et=NULL WHERE id=%s", (mid,))
+        self.apply(plan, limit=1, status="changed")
+        self.assertEqual(self.shots(mid)[104][1], "extra_time")
+
+    def test_a_stored_rebuild_checks_linked_kicks_before_accepting_a_crossed_clock(self):
+        mid = self.crossed_clocks(17)
+        for field in ("source_player_key='a2'", "source_team_key='other'", "x=x-10"):
+            with self.subTest(field=field):
+                self.db.execute(f"UPDATE core.match_actions SET {field} WHERE season_id=2026 AND match_id=%s AND event_id=101", (mid,))
+                self.rebuild()
+                self.assertEqual(self.shots(mid)[104][1], "second_half")
+                self.db.execute("""UPDATE core.match_actions SET source_player_key=NULL,source_team_key=NULL,x=90
+                    WHERE season_id=2026 AND match_id=%s AND event_id=101""", (mid,))
+        self.rebuild()
+        self.assertEqual(self.shots(mid)[104][1], "penalties")
 
     def test_tied_clocks_need_the_complete_keyed_decision_and_leave_every_tick_unchanged(self):
         mid = self.crossed_clocks(40)
@@ -597,9 +626,42 @@ class RepairKicks(OptaFilesCase):
             self.sync(shots=entries)
             self.assertEqual({key: attempt[1] for key, attempt in self.shots(mid).items()},
                              {4: "second_half", 5: "second_half", **dict.fromkeys(range(101,108), "penalties")})
-            self.assertEqual(self.db.execute("""SELECT id FROM api.match_shot_rows
+            self.assertEqual(self.db.execute("""SELECT id,vega_xg FROM api.match_shot_rows
                 WHERE season_id=2026 AND match_id=%s AND vega_xg IS NOT NULL ORDER BY id""", (mid,)).fetchall(),
-                [("4",), ("5",)])
+                [("4", 0.5), ("5", 0.75)])
+
+    def test_a_crossed_decision_is_not_replaced_by_a_short_or_disputed_reissue(self):
+        mid = self.crossed_clocks(17)
+        x = self.db.execute
+        x("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.publish_scores()
+        self.assertEqual(self.apply(self.command("--dry-run"), limit=1)["updated"], 1)
+        prior = self.state()
+        for field in ("source_player_key='a2'", "source_team_key='other'", "x=x-10"):
+            with self.subTest(field=field):
+                x(f"UPDATE core.match_actions SET {field} WHERE season_id=2026 AND match_id=%s AND event_id=101", (mid,))
+                self.sync(shots=self.file)
+                self.assertEqual(self.state(), prior)
+                x("""UPDATE core.match_actions SET source_player_key=NULL,source_team_key=NULL,x=90
+                     WHERE season_id=2026 AND match_id=%s AND event_id=101""", (mid,))
+        for key in (101, 104, 107):
+            with self.subTest(omitted=key):
+                self.sync(shots=[s for s in self.file if s[1] != key])
+                self.assertEqual(self.state(), prior)
+        self.sync(shots=self.file)
+        self.assertEqual(self.shots(mid)[104][1], "penalties")
+        self.assertIsNotNone(x("""SELECT second FROM core.shots WHERE season_id=2026
+            AND match_id=%s AND provider_shot_key='104'""", (mid,)).fetchone()[0])
+
+    def test_a_changed_played_shot_still_requires_the_normal_full_recalculation(self):
+        mid = self.crossed_clocks(17)
+        self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.publish_scores()
+        self.sync(shots=[(*r[:2], 67, *r[3:]) if r[1] == 4 else r for r in self.file])
+        self.assertEqual(self.db.execute("""SELECT minute FROM core.shots WHERE season_id=2026
+            AND match_id=%s AND provider_shot_key='4'""", (mid,)).fetchone()[0], 67)
+        self.assertEqual(self.db.execute("""SELECT count(*) FROM agg.shot_xg
+            WHERE season_id=2026 AND match_id=%s""", (mid,)).fetchone()[0], 0)
 
     def test_a_raw_kick_without_a_unique_identifier_can_hide_an_omitted_miss(self):
         mid = self.seed()

@@ -433,7 +433,6 @@ def elo_due(conn):
     run_id, fast_due = row[0], row[1]
     if run_id is None or fast_due:
         return bool(fast_due)
-    watermark = None
     try:
         wm_row = conn.execute("SELECT ops.elo_input_watermark()").fetchone()
         watermark = wm_row[0] if wm_row else None
@@ -1624,18 +1623,9 @@ class Worker:
                 self._daily_step(("projections", season), now, lambda s=season: forecast.refresh(self.calc_conn, s))
         if not in_global:
             return seasons
-        # Every season's player ranking is of the present method: a season the rules above leave
-        # out (no match in 400 days, an archive season) is ranked again, its ranking alone, most
-        # recent first and STALE_RANKINGS a pass. Without player statistics it is a quick, empty run.
-        # After them come, oldest first (power.stale_rankings), the years whose level (Score Agonetic v9.1)
-        # is missing, of another version or other settings, or older than the year before's (a
-        # year's level reads the year before's), and the years whose ranking read another national
-        # Elo than the one the step above published (§56).
         from . import award, power
 
-        # Fast award-only upgrade (e.g. v2.1 -> v2.2 trophy weights): when level is already current
-        # and stored individual VOR is version-compatible, reread honours & cards in seconds before
-        # power.stale_rankings() would otherwise schedule a full Score Agonetic recompute.
+        # Do award-only upgrades first. Full rankings are capped per pass and some levels depend on earlier years.
         award_deferred = _run_award_upgrades(self, now, stop)
         if stop():
             return seasons
@@ -1653,6 +1643,8 @@ class Worker:
         # year changed after its race started has its honours and cards read again, the ranking and the level as
         # they are. Asked once a UTC day (60x); a year whose reread failed is tried again after the wait that day.
 
+        if self._award == now.date() and not self._award_due:
+            return seasons
         if self._award != now.date() and not stop():
             ok, due = self._daily_step(("award due",), now, lambda: award.due(self.calc_conn), persist_success=False)
             if ok:
@@ -1726,6 +1718,9 @@ class Worker:
             return Counter()
 
     def run(self, *, max_jobs=None, until_idle=False, plan_every=60, slow_plan_every=900, calc_every=30, media_every=300, webhook_every=5, idle_sleep=5, stop=None):
+        if max_jobs is not None and max_jobs <= 0:
+            self.release_held()
+            return 0
         requested_stop = stop or (lambda: False)
 
         def stop():
@@ -1933,21 +1928,16 @@ class Worker:
                 NormalizedFamily(references=batch.references, unknown_paths=batch.unknown_paths),
                 family=family,
             )
-            # Sort groups by integer competition_season_id ascending (matching reconcile_matches & repair_duplicate_entities!)
-            # so multi-edition calendars NEVER invert fixture_ed advisory lock order against Opta ingestion (40P01).
+            # Take fixture_ed locks in edition order. New editions are provisioned only when saved.
             ordered_groups = []
             for (competition, season), rows in groups.items():
-                sort_ed = 10**9
                 try:
-                    with self.conn.transaction():
-                        ed_probe = self._edition_for(competition, season, rows)
-                    if ed_probe is not None:
-                        sort_ed = ed_probe
+                    edition = self._edition_for(competition, season, rows, lookup=True)
                 except StoreError:
-                    pass
-                ordered_groups.append((sort_ed, str(competition), str(season), competition, season, rows))
-            ordered_groups.sort(key=lambda g: (g[0], g[1], g[2]))
-            for _sort_ed, _sc, _ss, competition, season, rows in ordered_groups:
+                    edition = None
+                order = (edition is None, edition, str(competition), str(season))
+                ordered_groups.append((order, competition, season, rows))
+            for _, competition, season, rows in sorted(ordered_groups, key=lambda group: group[0]):
                 try:
                     with self.conn.transaction():
                         self._save_group(competition, season, rows, family, now, batch.collector_received_at)
@@ -2049,9 +2039,12 @@ class Worker:
                 now=now,
             )
 
-    def _edition_for(self, competition, season, rows):
+    def _edition_for(self, competition, season, rows, *, lookup=False):
         if competition is not None and season is not None:
-            edition, _ = self.store.edition(self.store.resolve("competition", competition), season)
+            ident = self.store.resolve("competition", competition)
+            if lookup:
+                return self.store.known_edition(ident, season)
+            edition, _ = self.store.edition(ident, season)
             return edition
         # No edition in the payload: a known match keeps the edition it was stored under.
         known = {
@@ -3214,6 +3207,8 @@ def main(argv=None):
         "(default: VEGA_SCHEDULE_WINDOWS env var)",
     )
     args = parser.parse_args(argv)
+    if args.max_jobs is not None and args.max_jobs < 1:
+        parser.error("--max-jobs must be positive")
     schedule_windows = schedule.enabled_from_env() if args.schedule_windows is None else bool(args.schedule_windows)
     if args.weekly_from is not None and (
         "backfill" in args.lanes.split(",") or args.until_idle or args.max_requests is not None

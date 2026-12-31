@@ -347,6 +347,12 @@ class SideProcessTest(unittest.TestCase):
             self.assertEqual(path.read_text(), "1000")
             self.assertFalse(prefer_as_oom_victim(str(Path(folder) / "missing" / "oom_score_adj")))
 
+    def test_the_cli_requires_a_positive_job_limit(self):
+        for limit in ("0", "-1"):
+            with unittest.mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stderr(io.StringIO()) as message, self.assertRaises(SystemExit):
+                main(["--max-jobs", limit])
+            self.assertIn("--max-jobs must be positive", message.getvalue())
+
     def test_the_side_process_is_for_the_long_running_worker(self):
         for extra in (["--until-idle"], ["--max-jobs", "1"], ["--lanes", "backfill"]):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
@@ -1400,6 +1406,8 @@ class WorkerTest(unittest.TestCase):
             self.worker.daily()
             self.now += timedelta(minutes=1)
             self.worker.daily()
+        stamp = "SELECT last_success_at FROM ops.daily_steps WHERE step='award due'"
+        self.assertEqual(self.db.execute(stamp).fetchone(), (asked[-1],))
         self.assertEqual((len(asked), len(reread)), (2, 1))
         # The day after, the year listed: read again once.
         self.now += timedelta(days=1)
@@ -1421,6 +1429,7 @@ class WorkerTest(unittest.TestCase):
             self.worker.daily()
             self.now += timedelta(minutes=1)
             self.worker.daily()
+        self.assertEqual(self.db.execute(stamp).fetchone(), (reread[-1][0],))
         self.assertEqual((len(asked), len(reread)), (4, 3))
         self.assertRegex(out.getvalue(), r"daily step=award 2025 error=WORKER_RUNTIMEERROR@test_worker\.py:\d+ retry_at=")
         self.assertNotIn("a player's name", out.getvalue())
@@ -2226,6 +2235,18 @@ class WorkerTest(unittest.TestCase):
             self.worker.client.fetch("/matches/m_aaaaaa/lineups")
         self.assertEqual((refused.exception.code, refused.exception.status), ("PLAN_UPGRADE_REQUIRED", 403))
 
+    def test_exhausted_job_budget_leaves_the_queue_alone_after_reconnecting(self):
+        enqueue(self.db, "score", "calendar", target_date=self.now.date(), run_after=self.now, priority=95)
+        for left in (0, -1):
+            worker = Worker(Store(self.db), self.worker.client, clock=lambda: self.now)
+            worker.calc_enabled = worker.side_enabled = False
+            with self.subTest(left=left), unittest.mock.patch.object(worker, "publish"), \
+                    unittest.mock.patch.object(planner, "plan"), unittest.mock.patch.object(worker, "mirror") as mirror:
+                self.assertEqual(worker.run(max_jobs=left, idle_sleep=0, until_idle=True), 0)
+                self.assertEqual(self.api.calls, [])
+                self.assertEqual(self.db.execute("SELECT state, attempts FROM ops.fetch_jobs").fetchall(), [("pending", 0)])
+                mirror.assert_not_called()
+
     def test_a_request_cap_releases_the_unsent_summary_and_keeps_its_watch(self):
         start = self.now
         self.calendar(match("m_caps01", start - timedelta(hours=2), "in_play"))
@@ -2366,6 +2387,30 @@ class WorkerTest(unittest.TestCase):
         self.assertNotIn("outcome=deferred", out3.getvalue())
         self.assertEqual(out3.getvalue().count("provider_paused=true"), 1, "provider_paused=true MUST still fire when release loses lease")
         self.assertIn("release=lease_lost", out3.getvalue())
+
+    def test_calendar_orders_editions_without_rewriting_them(self):
+        kickoff = self.now + timedelta(hours=5)
+        first = match("m_aaaaaa", kickoff, "not_started")
+        second = match("m_bbbbbb", kickoff, "not_started", season="2024/2025", home=AWAY, away=HOME)
+        x = self.db.execute
+        x("""CREATE TEMP TABLE edition_changes(id integer, action text);
+             CREATE FUNCTION pg_temp.track_edition() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN
+                 INSERT INTO edition_changes VALUES (NEW.id, TG_OP);
+                 RETURN NEW;
+               END $$;
+             CREATE TRIGGER track_edition AFTER INSERT OR UPDATE OF native_label ON core.competition_seasons
+             FOR EACH ROW EXECUTE FUNCTION pg_temp.track_edition()""")
+        store = self.worker.store
+        for rows in ((first, second), (second, first)):
+            self.calendar(*rows)
+            enqueue(self.db, "score", "calendar", target_date=self.now.date(), run_after=self.now, priority=95)
+            with unittest.mock.patch.object(store, "save_matches", wraps=store.save_matches) as save:
+                self.assertEqual(self.worker.step(), 1)
+            ids = [row[0] for row in x("SELECT id FROM core.competition_seasons ORDER BY id")]
+            self.assertEqual(len(ids), 2)
+            self.assertEqual([call.args[1] for call in save.call_args_list], ids)
+            self.assertEqual(x("SELECT id, action FROM edition_changes ORDER BY id").fetchall(), [(i, "INSERT") for i in ids])
 
     def test_date_matches_without_edition_and_new_statuses(self):
         # Real /date responses name the competition but not the edition.

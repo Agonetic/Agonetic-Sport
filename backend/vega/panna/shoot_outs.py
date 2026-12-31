@@ -154,7 +154,9 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None):
         # existing first attempt based on the other attempts alone.
         first = order[0]
         known = previous[first] if previous is not None else rows[first].period
-        if known is not None:
+        # A previous miss may have happened in extra time even before
+        # that score is published. Let the clock rule settle it in play.
+        if known is not None or rows[first].minute < 120 <= rows[order[1]].minute:
             periods[order.pop(0)] = known
     periods.update(dict.fromkeys(order, "penalties"))
     played = [r for i, r in enumerate(rows) if r.goal and periods.get(i) != "penalties"]

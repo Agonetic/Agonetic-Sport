@@ -5,13 +5,13 @@
  * FAILURE_MODES.md, section 9.
  */
 import { z } from "zod";
+import { mayPlayAhead, playsAhead } from "../../../../dashboard/frontend/src/services/club-season.js";
 import { chanceAt } from "../../../../dashboard/frontend/src/services/transfer.js";
 import { club as clubName, player } from "./inputs.mjs";
 import { optional } from "./players.mjs";
 import { actorSeason } from "./population.mjs";
-import { replaySeason } from "./replay.mjs";
 import { chartOfShift, clubsOf, compare, leagueOf, lineOf, seasonToReplay } from "./scenarios.mjs";
-import { seasonOf, ToolRefusal } from "./scope.mjs";
+import { clubSeasonOf, ToolRefusal } from "./scope.mjs";
 import { clubOf, doubtOf, playerOf } from "./search.mjs";
 import { clean, pages, reservedNote, round } from "./shape.mjs";
 
@@ -24,18 +24,31 @@ const STATS = {
 const byMinutes = (a, b) => b.minutes - a.minutes;
 
 /** A club's players this season, those who played the most first. */
-async function rosterOf(club, season, read) {
-  const { data } = await read("/api/read/players", { playedFor: club, season, sort: "minutes", direction: "desc", page: 1, limit: 60 });
-  return data.players.map((p) => ({ id: p.id, name: p.name, position: p.position, minutes: p.profile?.minutes ?? 0 })).sort(byMinutes);
+async function rosterOf(club, season, read, requested) {
+  const query = { playedFor: club, season, sort: "minutes", direction: "desc", limit: 60 };
+  const { data, pagination, meta } = await read("/api/read/players", { ...query, page: 1 });
+  const players = data.players.slice();
+  // Only a named replacement can require looking past the most-used players. Stay on the same publication.
+  for (let page = 2; requested && players.length < pagination?.total && !players.some((p) => p.id === requested); page++) {
+    const generation = meta?.generation;
+    if (!generation || page > 20) throw new ToolRefusal("Effectif incomplet. Réessayer.");
+    const next = await read("/api/read/players", { ...query, page, generation });
+    if (next.meta?.generation !== generation || !next.data.players.length) throw new ToolRefusal("Effectif modifié pendant la lecture. Réessayer.");
+    players.push(...next.data.players);
+  }
+  return players.map((p) => ({ id: p.id, name: p.name, position: p.position, minutes: p.profile?.minutes ?? 0 })).sort(byMinutes);
 }
 
 /**
  * The club's players of his role with enough minutes to be compared, those who play the most first, each with what he is
  * worth beside him (`worth`, in points a season: the more, the better), and how many of them start together (`starters`).
  */
-async function rolemates(who, club, season, read) {
-  const roster = await rosterOf(club, season, read);
-  const others = roster.filter((p) => p.id !== who).slice(0, CANDIDATES_MAX);
+async function rolemates(who, club, season, read, requested) {
+  const roster = await rosterOf(club, season, read, requested);
+  const candidates = roster.filter((p) => p.id !== who);
+  const others = candidates.slice(0, CANDIDATES_MAX);
+  const named = requested && candidates.find((p) => p.id === requested);
+  if (named && !others.includes(named)) others[CANDIDATES_MAX - 1] = named;
   if (!others.length) return { roster, mates: [], starters: 1 };
   const { swaps } = (await optional(read("/api/forecasts/swap", { season, out: who, candidates: others.map((p) => p.id).join(",") }))) ?? { swaps: [] };
   const mates = others.flatMap((p, i) => (swaps[i]?.estimate ? [{ ...p, worth: swaps[i].estimate.pointsPerSeason }] : []));
@@ -52,8 +65,14 @@ const understudy = ({ mates, starters }) => mates[starters - 1] ?? null;
 const swap = (season, out, into, read) => optional(read("/api/forecasts/swap", { season, out, in: into }));
 
 /** The club he played for last, his national team apart. */
-async function clubOfPlayer(id, season, read) {
-  const data = await optional(actorSeason(read, "player", { player: id, season }));
+async function clubOfPlayer(id, known, read, today) {
+  // Only the full player detail marks national-team appearances.
+  const inSeason = (season) => optional(actorSeason(read, "player", { player: id, season, detail: "full" }));
+  let data = await inSeason(known.defaultSeason);
+  if (mayPlayAhead(known, data?.appearances, today ? Date.parse(today) : undefined)) {
+    const next = await inSeason(known.clubsAhead.season);
+    if (playsAhead(known, data?.appearances, next?.appearances)) data = next;
+  }
   const [last] = (data?.appearances ?? []).filter((a) => !a.teamIsNational && a.teamId).sort((a, b) => String(b.date).localeCompare(String(a.date)));
   return last ? { id: last.teamId, name: last.team } : null;
 }
@@ -90,33 +109,35 @@ export const simuler_transfert = {
     club: clubName.optional().describe("Le club où il irait ; sans lui, son club joue sans lui"),
     a_la_place_de: player.optional().describe("Le joueur dont il prend la place, si la question le dit"),
   }),
-  async run({ joueur, club: named, a_la_place_de: instead }, { read, catalogue, draw }) {
+  async run({ joueur, club: named, a_la_place_de: instead }, { read, catalogue, draw, today }) {
     const known = await catalogue(read);
-    const { label } = seasonOf(known);
     const [who, meant] = await Promise.all([playerOf(joueur, undefined, { read, catalogue }), named ? clubOf(named, undefined, { read, catalogue }) : null]);
-    const [signing, home] = await Promise.all([optional(read("/api/forecasts/signing", { player: who.id })), clubOfPlayer(who.id, label, read)]);
-    if (!home) throw new ToolRefusal(`Aucun match de ce joueur avec un club en ${label} chez Agonetic.`);
+    const [signing, home] = await Promise.all([optional(read("/api/forecasts/signing", { player: who.id })), clubOfPlayer(who.id, known, read, today)]);
+    if (!home) throw new ToolRefusal("Aucun match de ce joueur avec un club cette saison chez Agonetic.");
     if (meant?.id === home.id) throw new ToolRefusal(`Il joue déjà à ${home.name}.`);
-    const [there, here] = await Promise.all([meant && rolemates(who.id, meant.id, label, read), rolemates(who.id, home.id, label, read)]);
+    const club = meant?.id ?? home.id;
+    const { label } = clubSeasonOf(known, club);
+    const homeLabel = clubSeasonOf(known, home.id).label;
+    const requested = meant && instead && (await playerOf(instead, label, { read, catalogue }, named)).id;
+    const [there, here] = await Promise.all([meant && rolemates(who.id, meant.id, label, read, requested), rolemates(who.id, home.id, homeLabel, read)]);
     let taken = there && displaced(there);
-    if (there && instead) {
-      const { id } = await playerOf(instead, undefined, { read, catalogue }, named);
-      taken = there.mates.find((p) => p.id === id);
+    if (requested) {
+      taken = there.mates.find((p) => p.id === requested);
       if (!taken) throw new ToolRefusal("Ces deux joueurs ne se comparent pas : il faut le même poste et assez de minutes sur deux saisons.", { joueurs_du_meme_poste: there.mates.slice(0, 5).map((p) => p.name) });
     }
     const next = understudy(here);
-    const league = await leagueOf(meant?.id ?? home.id, known, read);
+    const league = await leagueOf(club, known, read);
     const [gain, loss, season] = await Promise.all([
       taken && swap(label, taken.id, who.id, read),
-      next && swap(label, who.id, next.id, read),
-      seasonToReplay(league, known, read),
+      next && swap(homeLabel, who.id, next.id, read),
+      seasonToReplay(league, known, read, club, today),
     ]);
     const { start, projection, missing } = season;
     const plays = (id) => projection.teams.some((t) => t.id === id);
     const levels = new Map([[meant?.id, gain], [home.id, loss]].filter(([id, answer]) => id && plays(id) && answer?.estimate).map(([id, answer]) => [id, answer.estimate.elo]));
     const concerned = [...(meant ? [meant.id] : []), ...(plays(home.id) ? [home.id] : [])];
-    const isMeasured = levels.has(meant?.id ?? home.id);
-    const result = isMeasured && compare(season, replaySeason(start, { levels }));
+    const isMeasured = levels.has(club);
+    const result = isMeasured && compare(season, season.replay({ levels }));
     if (isMeasured) draw?.(chartOfShift(season, result, concerned));
     const his = here.roster.find((p) => p.id === who.id);
     const place = (id) => start.index.get(id);

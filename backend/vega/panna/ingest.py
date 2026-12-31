@@ -1680,7 +1680,7 @@ def load_events(
 
 
 _SHOTS_AGG_PENDING_TAG = "_shots_agg_pending"
-_PERIOD_JOURNALS = ("kick_periods", "missing_periods", "halves", "reload_periods")
+_PERIOD_JOURNALS = ("kick_periods:", "missing_periods:", "halves:", "load_shots:periods:", "replay_shots:periods:")
 
 
 def _record_shots_agg_pending_tx(cur, asset_name: str, sid_mids: list[tuple[int, int]]) -> None:
@@ -1749,7 +1749,7 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
             data = json.loads(ckpt)
         except ValueError:
             continue
-        periods_only = aname.partition(":")[0] in _PERIOD_JOURNALS
+        periods_only = aname.startswith(_PERIOD_JOURNALS)
         for pair in data.get("sid_mids") or ():
             if isinstance(pair, (list, tuple)) and len(pair) == 2:
                 (period_changes if periods_only else sid_mids).add((int(pair[0]), int(pair[1])))
@@ -1967,7 +1967,8 @@ def _publish_shot_changes_tx(conn, pairs, changed, labels_only, *, asset_prefix,
     if changed - period_changes:
         _journal_shots_agg_tx(conn, sorted(changed - period_changes), asset_prefix=asset_prefix)
     if changed & period_changes:
-        _journal_shots_agg_tx(conn, sorted(changed & period_changes), asset_prefix="reload_periods")
+        # A lineup retry drains only replay_shots, never the main loader.
+        _journal_shots_agg_tx(conn, sorted(changed & period_changes), asset_prefix=f"{asset_prefix}:periods")
 
 
 def _map_body_part(raw: str | None) -> str | None:

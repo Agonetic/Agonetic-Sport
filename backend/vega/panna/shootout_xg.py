@@ -1,6 +1,6 @@
 """Rebuild missing in-game xG after an older shoot-out correction purged the entire fixture."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 import re
 
 import psycopg
@@ -29,12 +29,19 @@ ORDER BY m.id, q.shot_no"""
 def _plan(conn, calc, model, scope, *, lock=False):
     owners = {(sid, mid): owner[0] for sid, mid, owner in _owners(conn, scope, lock=lock)}
     for sid, mids in _by_season(owners).items():
-        if lock:
-            conn.execute("""SELECT shot_no FROM core.shots WHERE season_id=%s AND match_id=ANY(%s)
-                            ORDER BY match_id,shot_no FOR SHARE""", (sid, mids)).fetchall()
+        # Even two shots at the same coordinates can change keys. Bind the
+        # preview to all attempts, including the kicks omitted by the model.
+        sheets = defaultdict(list)
+        for mid, *shot in conn.execute(
+            """SELECT match_id,shot_no,provider_shot_key,period,team_id,player_id,minute,second,
+                      body_part,situation,outcome,x,y,is_own_goal
+               FROM core.shots WHERE season_id=%s AND match_id=ANY(%s) ORDER BY match_id,shot_no"""
+            + (" FOR SHARE" if lock else ""), (sid, mids)):
+            sheets[mid].append(shot)
+        digests = {mid: _digest(sheet) for mid, sheet in sheets.items()}
         args = dict(season=sid, matches=mids, model=model[0], penalty=model[2], **dict(zip(xg.TERMS, model[3:])))
         for mid, revision, home, away, no, score in calc.execute(CANDIDATES, args):
-            yield sid, mid, owners[sid, mid], revision, home, away, no, score
+            yield sid, mid, owners[sid, mid], revision, home, away, digests[mid], no, score
 
 
 def _restore(conn, calc, model, planned):
@@ -51,7 +58,7 @@ def _restore(conn, calc, model, planned):
             return "changed"
         # Recompute no other fixture, and never update an existing calculation.
         # A concurrent publication aborts the transaction instead of replacing it.
-        values = [(sid, mid, no, score) for sid, mid, _, _, _, _, no, score in planned]
+        values = [(sid, mid, no, score) for sid, mid, *_, no, score in planned]
         calc.execute("""WITH filled AS (
               INSERT INTO agg.shot_xg(season_id,match_id,shot_no,xg,model_id)
               SELECT sid,mid,no,value,%s FROM unnest(%s::smallint[],%s::integer[],%s::smallint[],%s::real[])
@@ -77,7 +84,10 @@ def repair(conn, *, calc_conn=None, dry_run=False, at_most=None, plan_sha256=Non
         if _pending(conn):
             return report | {"status": "pending_calculations"}
         calc = calc_conn or conn
-        if not _can_refresh_shot_xg(calc):
+        if not _can_refresh_shot_xg(calc) or not calc.execute(
+            """SELECT has_table_privilege(current_user, to_regclass('core.matches'), 'SELECT')
+                  AND has_any_column_privilege(current_user, to_regclass('agg.xg_models'), 'UPDATE')"""
+        ).fetchone()[0]:
             return report | {"status": "calculation_access_required"}
         model = xg._latest(calc)
         if model is None:

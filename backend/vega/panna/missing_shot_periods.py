@@ -118,7 +118,8 @@ def _pending(conn, *, periods_only=False):
     from .ingest import _PERIOD_JOURNALS
     return conn.execute(
         """SELECT EXISTS (SELECT 1 FROM ops.panna_sync_state WHERE release_tag = %s AND status = 'pending'
-                          AND (NOT %s OR split_part(asset_name, ':', 1) = ANY(%s::text[])))""",
+                          AND (NOT %s OR EXISTS (SELECT 1 FROM unnest(%s::text[]) AS p(prefix)
+                                                 WHERE starts_with(asset_name, p.prefix))))""",
         (_SHOTS_AGG_PENDING_TAG, periods_only, list(_PERIOD_JOURNALS))).fetchone()[0]
 
 

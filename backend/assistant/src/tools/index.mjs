@@ -15,8 +15,10 @@ import { classement, fiche_club, fiche_selection } from "./teams.mjs";
 import { calendrier, match, prevision_match } from "./matches.mjs";
 import { ballon_or, classement_agonetic, prevision_saison } from "./rankings.mjs";
 import { chercher_joueurs, comparer_joueurs, joueurs_ressemblants } from "./recruiter.mjs";
+import { simuler_saison } from "./scenarios.mjs";
 import { ToolRefusal } from "./scope.mjs";
 import { planName, UNNAMED } from "./shape.mjs";
+import { simuler_transfert } from "./transfers.mjs";
 
 // The order is part of the prompt's cached prefix: a new tool goes at the end.
 export const TOOLS = Object.freeze({
@@ -35,6 +37,8 @@ export const TOOLS = Object.freeze({
   chercher_joueurs,
   joueurs_ressemblants,
   comparer_joueurs,
+  simuler_saison,
+  simuler_transfert,
 });
 
 /**

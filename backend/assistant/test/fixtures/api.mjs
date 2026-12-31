@@ -2,6 +2,8 @@
  * The read API as the tools see it, played from a few invented answers in its real shapes (test/tools-contract.test.mjs
  * holds the same tools against the real handler). Every field a tool must never repeat carries INTERDIT.
  */
+import { SEASON_ANSWERS } from "./season.mjs";
+
 export const FORBIDDEN = "INTERDIT";
 const image = `https://cdn.test/${FORBIDDEN}.webp`;
 const club = (id, name) => ({ id, name, image_url: image, imageUrl: image });
@@ -144,7 +146,7 @@ export function fakeApi({ instead = () => null } = {}) {
     const other = await instead(url, asked.length);
     if (other) return other;
     const answer = ANSWERS[url.pathname];
-    const body = typeof answer === "function" ? answer(url.searchParams) : answer;
+    const body = SEASON_ANSWERS[url.pathname]?.(url.searchParams) ?? (typeof answer === "function" ? answer(url.searchParams) : answer);
     return body ? json(body) : missing();
   };
   return { fetch, asked };
@@ -175,4 +177,7 @@ export const CALLS = [
   ["chercher_joueurs", { criteres: ["buts", "xg_hors_penalty", "tirs", "reussite_devant_le_but"], a_la_place_de: "Élie Durand", age_maximum: 22, limite: 10 }],
   ["joueurs_ressemblants", { joueur: "p_aaaaa1", limite: 20 }],
   ["comparer_joueurs", { joueurs: ["p_aaaaa1", "p_scout1", "p_scout2"], criteres: ["buts", "xa"] }],
+  ["simuler_saison", { hypotheses: [{ club: "Bonn", resultat: "victoire", prochains: 3 }] }],
+  ["simuler_transfert", { joueur: "p_wtf5A0", club: "Bonn" }],
+  ["simuler_transfert", { joueur: "p_wtf1A0" }],
 ];

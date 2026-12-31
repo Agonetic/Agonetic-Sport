@@ -141,10 +141,37 @@
 .bar::before {
   content: "";
   flex: none;
-  width: calc((100% - 56px) * var(--share));
+  width: calc((100% - var(--figure, 56px)) * var(--share));
   height: 10px;
   border-radius: 0 4px 4px 0;
   background: var(--ink-strong);
+}
+/* « Et si… » : a line where the figure was before; what is lost stays, pale, up to it. */
+.bar[data-was] {
+  --figure: 132px;
+  --end: max(var(--share), var(--was), 0.001);
+  position: relative;
+  height: 20px;
+}
+.bar[data-was]::before {
+  width: calc((100% - var(--figure)) * var(--end));
+  background: linear-gradient(
+    to right,
+    var(--ink-strong) calc(100% * var(--share) / var(--end)),
+    var(--border-strong) 0
+  );
+}
+.bar[data-was] b {
+  white-space: nowrap;
+}
+.bar[data-was]::after {
+  content: "";
+  position: absolute;
+  left: calc((100% - var(--figure)) * var(--was));
+  width: 2px;
+  height: 20px;
+  background: var(--muted);
+  box-shadow: 0 0 0 1.5px var(--bg);
 }
 .bar b {
   color: var(--ink-strong);

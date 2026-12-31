@@ -5,7 +5,7 @@ import { memo, useRef, useState } from "react";
 import Link from "next/link";
 import { translate } from "../i18n/engine.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-import { digitsOf, highestOf } from "../services/assistant-chart.js";
+import { digitsOf, bestOf } from "../services/assistant-chart.js";
 import chartStyles from "./AssistantChart.module.css";
 import s from "./AssistantComparison.module.css";
 
@@ -14,7 +14,7 @@ export default memo(function AssistantComparison({ chart, copy }) {
   const [isSharing, setIsSharing] = useState(false);
   const figure = useRef(null);
   const { rows, scope, measures, position } = chart;
-  const highest = highestOf(chart);
+  const highest = bestOf(chart);
   const format = (value, options) =>
     new Intl.NumberFormat(locale, options).format(value);
   // « Buts attendus · xG »: the head of a column has room for the short one.

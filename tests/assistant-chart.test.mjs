@@ -8,7 +8,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { ROWS_SHOWN, digitsOf, highestOf, isComparison, linesOf, measuresOf, minutesOf } from "../dashboard/frontend/src/services/assistant-chart.js";
+import { ROWS_SHOWN, bestOf, digitsOf, highestOf, isComparison, linesOf, measuresOf, minutesOf, shiftOf } from "../dashboard/frontend/src/services/assistant-chart.js";
 import { fileNameOf, fit, wrap } from "../dashboard/frontend/src/services/chart-image.js";
 import { assistantCopy } from "../dashboard/frontend/src/i18n/assistant-server.js";
 import { SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
@@ -85,8 +85,39 @@ test("G11 a comparison", () => {
   const rows = [{ name: "A", values: [0.4, -0.1, null], ranks: [80, 20, null] }, { name: "B", values: [0.6, -0.3, null], ranks: [90, 5, null] }];
   const chart = { measures: [{ key: "goals", base: "per90" }, { key: "finishingDelta", base: "per90" }, { key: "xa", base: "per90" }], rows, isWhole: false };
   assert.deepEqual([isComparison(chart), isComparison(goals(SCORERS)), isComparison({ rows: [] })], [true, false, false]);
-  assert.deepEqual(highestOf(chart), [0.6, -0.1, null]);
+  assert.deepEqual(bestOf(chart), [0.6, -0.1, null]);
   // Where a comparison is drawn as bars (the applications' cards), what goes under zero is left out unless it is all there is.
   assert.deepEqual(measuresOf(chart).map((one) => one.key), ["goals", "xa"]);
   assert.equal(measuresOf({ ...chart, measures: [chart.measures[1]], rows: rows.map((row) => ({ ...row, values: [row.values[1]] })) }).length, 1);
+});
+
+test("X11 « et si »: the line of before is on the same scale as the bar, and any other chart has none", () => {
+  const shift = { measures: [{ key: "champion", unit: "percent" }, { key: "projectedPoints" }], isWhole: false, rows: [{ name: "Marseille", values: [4, 62.4], before: [1.5, 57.8] }, { name: "Paris", values: [80, 82.9], before: [91, 83.2] }] };
+  const [title, points] = measuresOf(shift);
+  const lines = linesOf(shift.rows, title);
+  assert.deepEqual(lines.map(({ row, value, was }) => [row.name, value, was]), [["Paris", 80, 91], ["Marseille", 4, 1.5]]);
+  // The favourite falls: the longest is what he had.
+  assert.equal(highestOf(lines), 91);
+  assert.equal(highestOf(linesOf(shift.rows, points)), 83.2);
+  assert.equal(highestOf(linesOf(SCORERS, measuresOf(goals(SCORERS))[0])), 6);
+  assert.equal(highestOf([]), 1);
+  // Two figures that read the same are one, and a whole figure after a decimal one keeps the decimal.
+  const read = (value) => value.toFixed(digitsOf(shift.rows, title));
+  assert.deepEqual(shift.rows.map((row) => shiftOf(title, row, read)), ["1.5 → 4.0", "91.0 → 80.0"]);
+  assert.equal(shiftOf(title, { values: [100], before: [99.96] }, read), "100.0");
+  assert.equal(shiftOf(measuresOf(goals(SCORERS))[0], SCORERS[0], String), String(SCORERS[0].values[0]));
+  assert.ok(linesOf(SCORERS, measuresOf(goals(SCORERS))[1]).every(({ was }) => was === undefined));
+});
+
+test("G9 the words of a scenario's chances", async () => {
+  const scenarios = await import("../backend/assistant/src/tools/scenarios.mjs").catch((error) => {
+    if (error.code === "ERR_MODULE_NOT_FOUND") return null;
+    throw error;
+  });
+  if (!scenarios) return;
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const { chart } = assistantCopy(lang);
+    assert.ok(chart.shift, lang);
+    for (const key of Object.values(scenarios.MEASURES)) assert.ok(chart.measures[key], `${lang} ${key}`);
+  }
 });

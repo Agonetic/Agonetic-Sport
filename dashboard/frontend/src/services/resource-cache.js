@@ -121,6 +121,7 @@ export function createResourceCache({
               ...(error?.name === "AbortError"
                 ? {}
                 : {
+                    errorStatus: error?.status,
                     [item.hasValue ? "refreshError" : "error"]:
                       error?.message || String(error),
                   }),

@@ -88,6 +88,7 @@ class ExportTest(unittest.TestCase):
         ids, forecasts = [], []
         for engine in ("server", "browser"):
             sample = capture("inplay", engine)
+            sample["parameters"]["rho"] = -0.08  # present in the browser manifest
             ids.append(self.seal(sample)["version_sha256"])
             forecasts.append(json.loads(self.out.read_text())["rows"][0]["p"])
             self.out.unlink()

@@ -86,7 +86,9 @@ def validate(method, params, inputs, version):
             _, home, away = vector(inputs["terms"], 3)
             require(min(home, away) > 0, "invalid hybrid scales")
     elif method == "inplay":
-        fields(params, "version profile down up", "ahead behind")
+        fields(params, "version profile down up", "ahead behind rho")
+        if "rho" in params:
+            number(params["rho"])
         require(version == params["version"], "wrong in-play version")
         profile = vector(params["profile"], 7)
         require(min(profile) >= 0 and abs(sum(profile) - 1) < 0.001, "invalid minute profile")

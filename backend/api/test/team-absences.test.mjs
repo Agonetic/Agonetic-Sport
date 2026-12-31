@@ -2,6 +2,7 @@
 // from api.team_absence_players and api.team_absences; the contract the club screen is built on.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { quarantinePlayerLink } from "./transfermarkt-fixture.mjs";
 import pg from "pg";
 import { get, skip } from "./context.mjs";
 
@@ -64,4 +65,10 @@ test("the current squad's absences, in the contract's shape, cached as /injuries
   // /injuries carries the suspension with the injuries' keys.
   assert.deepEqual(injuries.body.data.injuries[0],
     { kind: "suspension", label: "Yellow card suspension", start: today.c, end: today.e, days: 7, matchesMissed: 0, season: 2025 });
+
+  await quarantinePlayerLink(owner, 101, "retired");
+  const changed = await get(`/api/teams/${team}/absences`, { "if-none-match": response.headers.get("etag") });
+  assert.equal(changed.response.status, 200);
+  assert.deepEqual(changed.body.data.squad, { players: 3, read: 1 });
+  assert.deepEqual(changed.body.data.absences, []);
 });

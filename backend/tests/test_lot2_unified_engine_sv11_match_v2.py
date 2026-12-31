@@ -38,6 +38,11 @@ class Lot2UnifiedEngineSV11MatchV2Test(unittest.TestCase):
         self.assertEqual(ue.award_match_stake("champions_league", "playoff", "Knockout round play-offs"), 1.15)
         self.assertEqual(ue.award_match_stake("champions_league", "qualifying", "First qualifying round"), 1.00)
 
+    def test_third_place_overrides_a_knockout_stage(self):
+        for stage, name in (("playoff", "Third-place play-off"), ("final", "Petite-finale"), ("final", "3rd–place")):
+            with self.subTest(stage=stage, name=name):
+                self.assertEqual(ue.award_match_stake("champions_league", stage, name), 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

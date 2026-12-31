@@ -1,0 +1,250 @@
+[
+  {
+    "competition": "Tunisian_Ligue_1",
+    "season": 2026,
+    "match": "6khv8876ihwy551be5372ubys",
+    "date": "2026-10-10",
+    "clubs": ["9h6b0x2q2pon2kcm65pjz73ry", "1owjf2cxeccbbsfcus5g9nsqr"],
+    "half": [1, 0],
+    "score": [1, 0],
+    "sources": ["https://www.lapresse.tn/2026/10/12/ligue-1-5e-journee-sacres-hammam-lifois/"],
+    "goals": [
+      [30, "first_half", 0, "bnpdikngtsfjkcgi3pfdelpg4", "M. Omri", "reported_once"],
+      [30, "first_half", 0, "b1ba2youltc8il80sorzf5xxw", "M. Omri", "reported_once"]
+    ]
+  },
+  {
+    "competition": "Armenian_Premier",
+    "season": 2026,
+    "match": "ba0unfmc067922evykkfrut5g",
+    "date": "2026-09-19",
+    "clubs": ["8m135k5lrfhwtx9dxxxf56cq", "1xbvyokv7i6retzwi0gyp5zx0"],
+    "half": [0, 0],
+    "score": [1, 1],
+    "sources": ["https://premierleague.ffa.am/en/games/f96148"],
+    "goals": [
+      [95, "second_half", 1, "9qss96d865ohcn9dtw7w43dg", "C. Lago", "own"],
+      [96, "second_half", 1, "7notfbojvxu09xfpyjk2fe4no", "H. Minasyan"]
+    ]
+  },
+  {
+    "competition": "Armenian_Premier",
+    "season": 2026,
+    "match": "bgy5os106vd85o91q4qs43sb8",
+    "date": "2026-10-24",
+    "clubs": ["5xry5ba4p6an2karmgh1ma3yc", "6vx5338870hj9h2pek3c44phd"],
+    "half": [0, 0],
+    "score": [0, 1],
+    "sources": ["https://premierleague.ffa.am/en/games/f96168"],
+    "goals": [
+      [86, "second_half", 1, "bjtr35t49epv2yed1uavi4vf8", "P. Ejike"]
+    ]
+  },
+  {
+    "competition": "Armenian_Premier",
+    "season": 2026,
+    "match": "box3a4ddxoqcf5q9q2598latw",
+    "date": "2026-11-30",
+    "clubs": ["2evrs5ueow5u3fw9gto1rbswk", "6vx5338870hj9h2pek3c44phd"],
+    "half": [0, 2],
+    "score": [0, 6],
+    "sources": ["https://premierleague.ffa.am/en/games/f96191"],
+    "goals": [
+      [7, "first_half", 1, "dy18w5i42zbfrjzh53by3ulsl", "D. Terteryan"],
+      [28, "first_half", 1, "3rcmtdmfti92u6u20knesm4us", "J. Granado"],
+      [50, "second_half", 1, "bjtr35t49epv2yed1uavi4vf8", "P. Ejike"],
+      [67, "second_half", 1, "dy18w5i42zbfrjzh53by3ulsl", "D. Terteryan"],
+      [77, "second_half", 1, "bjtr35t49epv2yed1uavi4vf8", "P. Ejike"],
+      [86, "second_half", 1, "42pepo5l7ay7hor1q1urxc8ut", "R. Hakobyan"]
+    ]
+  },
+  {
+    "competition": "Armenian_Premier",
+    "season": 2026,
+    "match": "bnu1cr06qtywwavrkvkosjdas",
+    "date": "2026-11-30",
+    "clubs": ["1xbvyokv7i6retzwi0gyp5zx0", "e3c3aotjsfoewbuow17vqm0kq"],
+    "half": [0, 2],
+    "score": [0, 4],
+    "sources": ["https://premierleague.ffa.am/en/games/f96188", "https://tert.am/am/news/2026/11/30/ararat-armenia/4292198"],
+    "goals": [
+      [44, "first_half", 1, "7v3gbz56454fadpqntuay5l91", "Sandro Lima"],
+      [47, "first_half", 1, "7v3gbz56454fadpqntuay5l91", "Sandro Lima"],
+      [50, "second_half", 1, "6l3qxy394ay9e61daa1j6h42x", "Zidane Banjaqui"],
+      [88, "second_half", 1, "evsrix4aokl5o7dlx9zc41h49", "França"]
+    ]
+  },
+  {
+    "competition": "Bulgarian_First_League",
+    "season": 2026,
+    "match": "95wwaez0s0y5lgg289myy702c",
+    "date": "2026-10-23",
+    "clubs": ["4kazatxv1xzxdg2470lxzbdyi", "4410w9r2fza5ruwgcv0b2kz3"],
+    "half": [3, 0],
+    "score": [4, 0],
+    "sources": ["https://bpfl.bg/schedule/2645"],
+    "goals": [
+      [13, "first_half", 0, "5mqxl3iuwpj45y6tmaejdclih", "Elias Franco"],
+      [29, "first_half", 1, "5364og0py3dkqtz05qpfote5l", "D. Naumov", "own"],
+      [44, "first_half", 0, "5wvs1tmq5it4vywm96vp03ff9", "P. Vitanov"],
+      [84, "second_half", 0, "7n8u3sibev69l712gtkfvl6uh", "M. Zemzemi"]
+    ]
+  },
+  {
+    "competition": "Bulgarian_First_League",
+    "season": 2026,
+    "match": "96849nju962h8x1kv88l93190",
+    "date": "2026-10-26",
+    "clubs": ["3p57ay8255exmoe275uofnle9", "6uhzci0mwrzly1e4trka6k4ea"],
+    "half": [1, 0],
+    "score": [2, 0],
+    "sources": ["https://bpfl.bg/schedule/2649"],
+    "goals": [
+      [25, "first_half", 0, "dpcjb50fsv7snckiq51bxnaax", "Á. Martino"],
+      [88, "second_half", 0, "avmg3kgpwdej4epsavjtxiyvo", "L. Godoy"]
+    ]
+  },
+  {
+    "competition": "Bulgarian_First_League",
+    "season": 2026,
+    "match": "9aon961k7es3wk5faoe0wkr2s",
+    "date": "2026-10-30",
+    "clubs": ["4kazatxv1xzxdg2470lxzbdyi", "58qugv325er2846lbm4gvjzlp"],
+    "half": [2, 1],
+    "score": [6, 1],
+    "sources": ["https://bpfl.bg/schedule/2659"],
+    "goals": [
+      [20, "first_half", 1, "35sa6uqlar0yfcsjvanlgsjkk", "A. Ivanov"],
+      [22, "first_half", 0, "5mqxl3iuwpj45y6tmaejdclih", "Elias Franco"],
+      [28, "first_half", 0, "dbkr1w2xlwnyssid1tv0jlujt", "B. Benamar"],
+      [48, "second_half", 0, "7pxzswwfd8bgrgqibnis0pec5", "A. Iliev", "penalty"],
+      [59, "second_half", 0, "b3xqm05pvbce52xbhdqmarap5", "G. Rusev"],
+      [67, "second_half", 0, "6itgc0fyas9afcm3skw21gnx0", "H. Cuéllar"],
+      [82, "second_half", 0, "7pxzswwfd8bgrgqibnis0pec5", "A. Iliev"]
+    ]
+  },
+  {
+    "competition": "Bulgarian_First_League",
+    "season": 2026,
+    "match": "992dry48oaczowabha8m0rn6c",
+    "date": "2026-11-07",
+    "clubs": ["6uhzci0mwrzly1e4trka6k4ea", "4kazatxv1xzxdg2470lxzbdyi"],
+    "half": [0, 0],
+    "score": [2, 2],
+    "sources": ["https://bpfl.bg/schedule/2656", "https://bpfl.bg/news/cetiri-gola-cerven-karton-i-dramaticno-22-mezdu-ludogorec-i-cska-1948-video"],
+    "goals": [
+      [51, "second_half", 0, "c10ewwsfv925u0rv2eflj5ixg", "P. Stanić"],
+      [79, "second_half", 1, "7pxzswwfd8bgrgqibnis0pec5", "A. Iliev"],
+      [81, "second_half", 1, "b3xqm05pvbce52xbhdqmarap5", "G. Rusev"],
+      [97, "second_half", 0, "1lxhy1lbej32wpkv7du4g1lud", "I. Chochev"]
+    ]
+  },
+  {
+    "competition": "Bulgarian_First_League",
+    "season": 2026,
+    "match": "98frnf2swtvjagohluodops0k",
+    "date": "2026-11-08",
+    "clubs": ["58qugv325er2846lbm4gvjzlp", "5y0ugwe1fh4wt4nsen0n47cxl"],
+    "half": [1, 2],
+    "score": [3, 2],
+    "sources": ["https://bpfl.bg/schedule/2657", "https://topsport.bg/parva-liga/spartak-varna-arda-3-2-sokolite-osashtestviha-vpechetlyavasht-obrat.html"],
+    "goals": [
+      [15, "first_half", 1, "c1x5k2zjd25x0ongw5ull1k2d", "B. Karagaren"],
+      [34, "first_half", 1, "6dr2jha12tnzkgc8gtugocsbu", "Derick"],
+      [36, "first_half", 0, "9qdram0xhslnku7t1ohiidul0", "C. Okoh"],
+      [52, "second_half", 0, "35sa6uqlar0yfcsjvanlgsjkk", "A. Ivanov"],
+      [85, "second_half", 0, "9qdram0xhslnku7t1ohiidul0", "C. Okoh"]
+    ]
+  },
+  {
+    "competition": "Bulgarian_First_League",
+    "season": 2026,
+    "match": "9cw5rf9y85voxhy4b55ewfm6s",
+    "date": "2026-11-22",
+    "clubs": ["4410w9r2fza5ruwgcv0b2kz3", "3p57ay8255exmoe275uofnle9"],
+    "half": [2, 0],
+    "score": [3, 3],
+    "sources": ["https://botevplovdiv.bg/en/botev-and-cska-share-six-goal-thriller-at-the-kolezha"],
+    "goals": [
+      [31, "first_half", 0, "1okkhen6trkl0jn7fx7bk21w4", "S. Tsonov"],
+      [36, "first_half", 0, "1okkhen6trkl0jn7fx7bk21w4", "S. Tsonov"],
+      [51, "second_half", 1, "dr2upvki95vzd9pclkjpsjs2d", "J. Gbamin"],
+      [57, "second_half", 1, "5l4fkm9a0pvfi9qiy6gipf71m", "J. Zwarts"],
+      [80, "second_half", 1, "avmg3kgpwdej4epsavjtxiyvo", "L. Godoy"],
+      [81, "second_half", 0, "dzvfy2v54jr6t3mpp9q1hy82y", "Mauro Rodrigues"]
+    ]
+  },
+  {
+    "competition": "Bulgarian_First_League",
+    "season": 2026,
+    "match": "9hygqrnjjmov0gp4pfj8tydjo",
+    "date": "2026-12-06",
+    "clubs": ["3j83f5kj3zeed0f5qg85d3lws", "c3yrcw3g5bj4rlmcxw9i8tale"],
+    "half": [0, 0],
+    "score": [1, 1],
+    "sources": ["https://bpfl.bg/schedule/2747"],
+    "goals": [
+      [52, "second_half", 1, "5xa8x19ah0gsc4yxd31xbazft", "K. Dimitrov"],
+      [71, "second_half", 0, "aynwkpiteltfei3x5txm84opg", "R. Leijten"]
+    ]
+  },
+  {
+    "competition": "Tunisian_Ligue_1",
+    "season": 2026,
+    "match": "6d7zlynmb7wnkedhduryho1ec",
+    "date": "2026-08-30",
+    "clubs": ["8uspwtlw2da5l8x4ga4mtq8fo", "5gn5kjewqnr9t45abrezl7gjd"],
+    "half": [0, 0],
+    "score": [2, 1],
+    "sources": ["https://www.lapresse.tn/2026/08/30/ligue-1-letoile-du-sahel-decroche-son-premier-succes-de-la-saison-face-a-metlaoui/", "https://www.mosaiquefm.net/mobile/fr/article/1528749"],
+    "goals": [
+      [72, "second_half", 0, "1r68qapki9lvfofucj7tumo7o", "A. Fejjari"],
+      [77, "second_half", 1, "7jfo7em57dfs3bk1f9q7b3i8k", "O. Naffati"],
+      [82, "second_half", 0, "8m4ojqfupge365h4b1v6m2oes", "O. Abid", "penalty"]
+    ]
+  },
+  {
+    "competition": "Tunisian_Ligue_1",
+    "season": 2026,
+    "match": "6yohr4esochoownby9zteckr8",
+    "date": "2026-12-13",
+    "clubs": ["404ybbsambuyx0gajvre3kzj6", "3s830ae09zdviu2cnqxixflq1"],
+    "half": [1, 0],
+    "score": [1, 1],
+    "sources": ["https://www.tunisienumerique.com/tn-live-ligue-1-pro-resume-du-135e-petit-derby-st-1-1-est/", "https://www.lapresse.tn/2026/12/13/ligue-1-le-stade-tunisien-et-lesperance-de-tunis-se-neutralisent-1-1/"],
+    "goals": [
+      [29, "first_half", 0, "c44yctces7382jarq98e37ff9", "Y. Oumarou"],
+      [82, "second_half", 1, "7wlwd9yo0z03djo89wilufmne", "Lucas Ribeiro Costa"]
+    ]
+  },
+  {
+    "competition": "Tunisian_Ligue_1",
+    "season": 2026,
+    "match": "6zabn41l3bcm4l5dx82rjvgus",
+    "date": "2026-12-22",
+    "clubs": ["3s830ae09zdviu2cnqxixflq1", "25ts9gzqoq19m95udz7hjz1d7"],
+    "half": [2, 0],
+    "score": [3, 0],
+    "sources": ["https://www.tunisienumerique.com/ligue-1-lesperance-de-tunis-recoit-lesperance-de-zarzis-en-match-en-retard/", "https://e-s-tunis.com/fr/amp/2026/12/22/16182-est-esz-3-0-les-sang-et-or-sans-forcer"],
+    "goals": [
+      [8, "first_half", 0, "dfdq5f5mrzq9zaj1mrfhk5905", "Y. Belaïli", "penalty"],
+      [46, "first_half", 0, "18jfa5ikm600pp6opgjqxsc9g", "R. Chikhaoui"],
+      [77, "second_half", 0, "6h2ook9hxtzchc47twwn4ipnu", "A. Alilet"]
+    ]
+  },
+  {
+    "competition": "Tunisian_Ligue_1",
+    "season": 2026,
+    "match": "72nar5zktsefuvgh8qrl993bo",
+    "date": "2026-12-27",
+    "clubs": ["d9agxbf1cgeg20ktaa1j5arj4", "1p5jtz8tz3vfj55our9bsuzz0"],
+    "half": [0, 0],
+    "score": [2, 1],
+    "sources": ["https://www.lapresse.tn/2026/12/27/ligue-1-le-club-africain-et-lus-monastir-frappent-la-course-au-titre-se-resserre/", "https://www.sofascore.com/football/match/us-monastir-olympique-beja/JRysNRy"],
+    "goals": [
+      [47, "second_half", 0, "3r1pbsynrtuconkxw2utuxn9w", "R. Jerbi"],
+      [70, "second_half", 0, "9r5us2pjbzoin8ny664wtslw", "A. Bouassida", "penalty"],
+      [84, "second_half", 1, "3xrd6oycuq8pf1p7tz3mvpqs", "Y. Azib"]
+    ]
+  }
+]

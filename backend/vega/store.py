@@ -414,6 +414,20 @@ def migrate(conn, *, vector=False, brief=frozenset()):
             conn.execute("SELECT ops.track_data_changes()")
 
 
+def _fixture_fields(row):
+    home = row.get("home_team_id")
+    away = row.get("away_team_id")
+    day = row.get("match_date")
+    if isinstance(day, str):
+        try:
+            day = date.fromisoformat(day[:10])
+        except ValueError:
+            return None
+    if not home or not away or not isinstance(day, date):
+        return None
+    return home, away, day, row.get("status"), row.get("home_score"), row.get("away_score")
+
+
 def _scores_compatible(home, away, other_home, other_away):
     return (
         (home is None or other_home is None or home == other_home)
@@ -913,19 +927,10 @@ class Store:
         """Attach PitchAPI to an unambiguous Opta-only match in the same edition instead of duplicating (PN-44)."""
         if not self._has_provenance:
             return None
-        htid = row.get("home_team_id")
-        atid = row.get("away_team_id")
-        mday = row.get("match_date")
-        if isinstance(mday, str):
-            try:
-                mday = date.fromisoformat(mday[:10])
-            except ValueError:
-                return None
-        if not htid or not atid or not isinstance(mday, date):
+        fixture = _fixture_fields(row)
+        if fixture is None:
             return None
-        status = row.get("status")
-        hs = row.get("home_score")
-        as_ = row.get("away_score")
+        htid, atid, mday, status, hs, as_ = fixture
         candidates = self.conn.execute(
             """SELECT m.id, m.match_date, m.home_score, m.away_score, m.status::text
                FROM core.matches m
@@ -981,19 +986,10 @@ class Store:
 
     def _match_existing_pitchapi_match(self, competition_season_id, sid, row):
         """Find an unambiguous existing PitchAPI match for the same fixture to prevent PitchAPI-vs-PitchAPI duplicates (PN-48)."""
-        htid = row.get("home_team_id")
-        atid = row.get("away_team_id")
-        mday = row.get("match_date")
-        if isinstance(mday, str):
-            try:
-                mday = date.fromisoformat(mday[:10])
-            except ValueError:
-                return None
-        if not htid or not atid or not isinstance(mday, date):
+        fixture = _fixture_fields(row)
+        if fixture is None:
             return None
-        status = row.get("status")
-        hs = row.get("home_score")
-        as_ = row.get("away_score")
+        htid, atid, mday, status, hs, as_ = fixture
         has_team_merge = "merged_into" in self.columns.get("teams", ())
         if has_team_merge:
             candidates = self.conn.execute(
@@ -1198,9 +1194,7 @@ class Store:
         except StoreError:
             ident, is_opta, key_is_current = None, False, True
         if ident is not None and not key_is_current:
-            # PN-56j: A retired (is_current=false) PitchAPI key resolves read-only without overwriting live entity metadata!
-            self._cache_set("resolve", (kind, key), ident)
-            self._cache_set("key_current", (kind, key), False)
+            # A retired key resolves read-only, before any metadata writes.
             return ident
         linked_existing_opta = False
         if ident is None and kind == "team":

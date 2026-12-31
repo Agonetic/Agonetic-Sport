@@ -62,37 +62,8 @@
   border-radius: 50%;
 }
 
-/* ---------------------------------------------------------------- bubble */
-.hoverable {
-  cursor: default;
-  outline: none;
-}
-.hoverable:hover,
-.hoverable:focus-visible,
-.hoverable[aria-expanded="true"] {
-  background: var(--surface-hover);
-}
-.bubble {
-  position: fixed;
-  z-index: 1000;
-  padding: 12px 14px;
-  border: 1px solid var(--border-strong);
-  /* The match page's rounding, as the round picker's window (hugo, 26 Nov: 10 px at 11 h 23, § 74; 22 px at 12 h 05, § 75). */
-  border-radius: var(--match-radius, 22px);
-  background: var(--surface-raised);
-  box-shadow: var(--shadow-pop);
-  color: var(--ink);
-  font-size: var(--text-sm);
-  line-height: 1.4;
-  text-align: left;
-  pointer-events: none;
-}
-/* A bubble with a link in it (FAILURE_MODES § 71): it takes the pointer. */
-.bubbleInteractive {
-  pointer-events: auto;
-}
 /* A player's last matches before the kick-off (§ 71). */
-.recent .bubbleHead {
+.recent .recentHead {
   justify-content: space-between;
 }
 .recentStrip {
@@ -172,19 +143,6 @@
   border-color: var(--accent);
   color: var(--accent-dark);
 }
-.bubbleHead {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 4px;
-  color: var(--ink-strong);
-  font-weight: 650;
-}
-.bubbleNote {
-  margin: 0 0 6px;
-  color: var(--muted);
-  font-size: var(--text-xs);
-}
 .bubbleTitle {
   margin: 10px 0 4px;
   padding-top: 8px;
@@ -201,23 +159,6 @@
   margin: 6px 0 4px;
   font-size: var(--text-xs);
   font-weight: 600;
-}
-.bubbleRow,
-.bubbleLine {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: 12px;
-  padding: 3px 0;
-  font-variant-numeric: tabular-nums;
-}
-.bubbleRow b,
-.bubbleLine b {
-  min-width: 40px;
-  text-align: right;
-  font-weight: 600;
-}
-.bubbleLine small {
-  color: var(--muted);
 }
 .bubbleCard {
   display: grid;

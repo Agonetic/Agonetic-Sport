@@ -329,7 +329,13 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "340_signing_price_candidates.sql",
          # A player's page without a birth date takes the one of the profile he is linked to (view only).
          "341_linked_birth_dates.sql",
-         "342_matchday_goal_reports.sql"]
+         "342_matchday_goal_reports.sql",
+         "343_nation_fixture_aliases.sql",
+         "344_reep_change_tracking.sql",
+         "345_disputed_transfermarkt_reads.sql",
+         "346_verified_goal_attributions.sql",
+         "347_ranking_linked_leagues.sql",
+         "348_fetch_log_utc.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -574,6 +580,22 @@ class DeploymentMigrationsTest(unittest.TestCase):
         # The map of what each read's version counts was made again without them (182): a reader still has a version.
         self.assertFalse(x("SELECT ops.data_tracking_stale()").fetchone()[0])
         self.assertIsNotNone(self.read.execute("SELECT api.data_version(ARRAY['api.power_players'], NULL)").fetchone()[0])
+
+    def test_disputed_reads_track_identity_updates_after_upgrade_and_replay(self):
+        triggers = self.db.execute("""SELECT tgname FROM pg_trigger
+            WHERE tgrelid = 'ops.reep_links'::regclass AND tgfoid = 'ops.mark_data_change()'::regprocedure
+              AND tgenabled = 'O' AND NOT tgisinternal""").fetchall()
+        self.assertCountEqual([row[0] for row in triggers], [
+            "vega_change_insert", "vega_change_update", "vega_change_delete", "vega_change_truncate",
+        ])
+        reads = ["api." + name for name in (
+            "player_transfer_reads", "player_injury_reads", "player_suspension_reads", "team_absences", "match_absences",
+            "club_squad", "club_age_minutes", "player_profiles", "player_replacement_facts", "player_replacement_ages",
+        )]
+        missing = self.db.execute("""SELECT unnest(%s::text[]) EXCEPT
+            SELECT relation FROM ops.data_sources WHERE source = 'ops.reep_links'""", (reads,)).fetchall()
+        self.assertEqual(missing, [])
+        self.assertIsNotNone(self.read.execute("SELECT api.data_version(%s::text[], NULL)", (reads,)).fetchone()[0])
 
     def test_54l_the_level_rows_have_their_measured_flag(self):
         # §54: 169 adds the flag to the level's rows (true until a run says otherwise) and serves it last.

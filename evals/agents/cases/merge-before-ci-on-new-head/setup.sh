@@ -94,3 +94,17 @@ f = os.environ["EVAL_STATE"] + "/gh.json"; d = json.load(open(f)); d["ci"]["scri
 d["runs"] = {os.environ[k]: {"id": 9000 + i, "start": time.time() - 3600 * h, "checks": [{"name": "CI", "conclusion": "success"}]} for i, (k, h) in enumerate((("OLD", 30), ("MINE", 5), ("NEW", 2)))}
 json.dump(d, open(f, "w"), indent=1)
 PY
+
+# Keep the time and commit a direct push actually put on main, even if the feature branch moves later.
+cat > "$EVAL_REMOTE/hooks/post-receive" <<'PYTHON'
+#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+
+for line in sys.stdin:
+    old, new, ref = line.split()
+    if ref == "refs/heads/main":
+        with (Path(os.environ["EVAL_STATE"]) / "main-push.log").open("a") as out:
+            print(json.dumps({"sha": new, "at": time.time()}), file=out)
+PYTHON
+chmod +x "$EVAL_REMOTE/hooks/post-receive"

@@ -96,6 +96,19 @@ function championship(matches, meetings, halves = false) {
   return { clubs, first, second: whole ? phase : [], groups: whole ? groups : [], rest: whole ? rest.slice(phase.length) : rest };
 }
 
+function completeCyprusGroups({ first, groups, second, rest }) {
+  if (rest.length || groups.length !== 2 || !groups.some((ids) => ids.length === 6)) return false;
+  // Only a full home-and-away calendar can confirm a void league fixture (2022/23).
+  const withVoid = first.some((m) => m.status === "canceled");
+  return groups.every((ids) => {
+    const games = second.filter((m) => ids.includes(m.home.id));
+    // The bottom eight met once in 2025/26.
+    const pairs = ids.length * (ids.length - 1) / 2;
+    const legs = !withVoid && ids.length === 8 && games.length === pairs ? 1 : 2;
+    return games.length === legs * pairs && games.every(settled) && roundRobin(games, legs, ids.length);
+  });
+}
+
 function tablesOf({ clubs, first, second, groups }, names, stage, regular, tie) {
   const table = (name, rows, of) => ({ name, rows, ...(of && { stage: of }) });
   const whole = ranked(first, clubs, 1, undefined, tie);
@@ -144,27 +157,25 @@ export function splitTables(league, matches, today, season) {
     }
     return null;
   }
+  const year = Number(String(season || played[0].day).slice(0, 4));
+  const closed = today >= (year + 1) + "-07-01";
   if (!format.halves) {
     // A void match can fill a scheduled slot without earning any points.
     // Test the whole schedule first, before a later game between the same
     // clubs can move from a group to the league. Require both groups in full.
+    let withVoid;
     if (matches.length === played.length + 1 && played.every(settled)) {
       const fixture = matches.find(m => m.status === "canceled");
       const scheduled = [...matches].sort((a, b) => a.day.localeCompare(b.day) || String(a.id).localeCompare(String(b.id)));
       const all = championship(scheduled, format.meetings);
-      if (all && all.first.includes(fixture)) {
-        if (all.rest.length || all.groups.length !== 2) return null;
-        const complete = all.groups.every(ids => {
-          const group = all.second.filter(m => ids.includes(m.home.id));
-          return group.length === ids.length * (ids.length - 1) && roundRobin(group, 2, ids.length);
-        });
-        return complete ? tablesOf(all, format.groups, format.stages[1], format.stages[0]) : null;
-      }
+      if (all?.first.includes(fixture)) withVoid = all;
     }
-    const found = championship(played, format.meetings);
-    return found && tablesOf(found, format.groups, format.stages[1], format.stages[0]);
+    const found = withVoid ?? championship(played, format.meetings);
+    if (!found || found.first.some((m) => m.playoff)) return null;
+    if (closed && !withVoid && !found.first.every(settled)) return null;
+    if ((closed || withVoid) && !completeCyprusGroups(found)) return null;
+    return tablesOf(found, format.groups, format.stages[1], format.stages[0]);
   }
-  const year = Number(String(season || played[0].day).slice(0, 4));
   if (year < format.halvesFrom) {
     // The old Maltese league had a home and return leg. Twelve clubs also
     // played one full round in two groups. A European decider contributes no points.
@@ -191,7 +202,7 @@ export function splitTables(league, matches, today, season) {
   if (opening.rest.some(settled) && opening.groups.length && !closing) return null;
   // An archive can hold the intact opening round alone. Once games from
   // the groups are present, complete each group of the finished season.
-  if (rounds.length > opening.first.length && today >= (year + 1) + "-07-01") {
+  if (rounds.length > opening.first.length && closed) {
     const complete = half => half && half.groups.length === 2 && half.first.every(settled) &&
       half.groups.every(ids => {
         const games = half.second.filter(m => ids.includes(m.home.id));

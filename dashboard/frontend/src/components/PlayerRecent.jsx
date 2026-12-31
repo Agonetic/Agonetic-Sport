@@ -23,6 +23,7 @@ import {
   localizeRecentTileLabel,
 } from "../i18n/details-client.js";
 import s from "./MatchTabs.module.css";
+import tip from "./HoverCard.module.css";
 
 const tone = (grade) =>
   grade == null
@@ -65,7 +66,7 @@ export default function PlayerRecent({
   const n = form?.matches.length || 0;
   return (
     <div className={s.recent} data-player-recent={playerId}>
-      <p className={s.bubbleHead}>
+      <p className={`${tip.bubbleHead} ${s.recentHead}`}>
         <span>{name}</span>
         {form?.grade != null && (
           <span
@@ -77,7 +78,7 @@ export default function PlayerRecent({
         )}
       </p>
       {form ? (
-        <p className={s.bubbleNote}>
+        <p className={tip.bubbleNote}>
           {n
             ? td(pluralKey("player.recent.played", n), {
                 label,
@@ -87,7 +88,7 @@ export default function PlayerRecent({
             : td("player.recent.none", { label })}
         </p>
       ) : (
-        <p className={s.bubbleNote}>
+        <p className={tip.bubbleNote}>
           {read.error
             ? td("player.recent.unavailable")
             : td("player.recent.loading")}

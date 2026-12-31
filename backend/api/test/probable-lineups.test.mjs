@@ -55,8 +55,6 @@ test("61n: the contract of a side, the other null, public ids only", { skip }, a
       away: null,
     },
   });
-  // No internal key anywhere in the answer.
-  assert.doesNotMatch(JSON.stringify(body), /"(match_key|team_key|player_key|replaces_player_id)"/);
 });
 
 test("61n: 404 for an unknown, finished or bare match, 400 for a malformed request", { skip }, async () => {

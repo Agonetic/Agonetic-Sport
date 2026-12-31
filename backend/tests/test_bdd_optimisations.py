@@ -310,6 +310,23 @@ class BddOptimisationsTest(unittest.TestCase):
             with self.subTest(table=f"{schema}.{table}"):
                 self.assertTrue(opts, f"{schema}.{table} must have storage/autovacuum reloptions")
 
+    def test_collector_writes_both_sides_of_utc_month_boundary_in_local_sessions(self):
+        with self.db.transaction(force_rollback=True):
+            self.x("SET LOCAL ROLE vega_collect")
+            for zone, instant, month in (
+                ("Europe/Paris", "2030-12-31 23:59:59.999999+00", "203012"),
+                ("America/New_York", "2031-01-01 00:00:00+00", "203101"),
+            ):
+                with self.subTest(zone=zone), self.db.transaction():
+                    self.x("SELECT set_config('TimeZone', %s, true)", (zone,))
+                    self.x("SELECT ops.ensure_fetch_log_partition(%s)", (instant,))
+                    row = self.x(
+                        "INSERT INTO ops.fetch_log(fetched_at) VALUES (%s) "
+                        "RETURNING tableoid::regclass::text, current_setting('TimeZone')",
+                        (instant,),
+                    ).fetchone()
+                    self.assertEqual(row, ("ops.fetch_log_" + month, zone))
+
     def test_GH178_purge_old_fetch_log_partitions_and_store_memoization(self):
         old_dt = datetime(2020, 1, 15, tzinfo=timezone.utc)
         now_dt = datetime.now(timezone.utc)

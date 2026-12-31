@@ -15,11 +15,13 @@ MODEL = {"profile": [0.13, 0.14, 0.18, 0.16, 0.16, 0.16, 0.07], "down": 0.6, "up
 RHO = -0.03
 
 
-class StepsTest(unittest.TestCase):
+class VectorAssertions(unittest.TestCase):
     def close(self, got, want):
-        for a, b in zip(got, want):
+        for a, b in zip(got, want, strict=True):
             self.assertAlmostEqual(a, b, places=6)
 
+
+class StepsTest(VectorAssertions):
     def test_the_share_of_goals_still_to_come(self):
         got = [inplay.remaining(MODEL["profile"], m, a) for m, a in ((0, 0), (15, 0), (37.5, 0), (60, 0), (89, 0), (90, 0), (90, 4), (90, 12))]
         self.close(got, [1.0, 0.87, 0.64, 0.39, 0.080667, 0.07, 0.035, 0.0])
@@ -248,7 +250,7 @@ class StepsTest(unittest.TestCase):
             matches.append((1.5, 1.2, sorted(events)))
         model = inplay.fit(matches)
         self.assertEqual((model["matches"], model["red_matches"]), (6000, 2000))
-        for got, want in zip(model["profile"], profile):
+        for got, want in zip(model["profile"], profile, strict=True):
             self.assertAlmostEqual(got, want, delta=0.012)
         self.assertAlmostEqual(sum(model["profile"]), 1.0, places=9)
         self.assertAlmostEqual(model["down"], down, delta=0.06)
@@ -262,7 +264,7 @@ class StepsTest(unittest.TestCase):
         self.assertEqual((clean["down"], clean["up"]), (1.0, 1.0))
 
 
-class ExtraTimeTest(unittest.TestCase):
+class ExtraTimeTest(VectorAssertions):
     """Extra time (issue #68), the same failure modes and values as the read API's suite
     (backend/api/test/inplay.test.mjs): with `extra`, the timeline runs to the 120th; 0..90
     are the regulation timeline's own; from the 91st the goals to come are Poisson(λ ×
@@ -273,10 +275,6 @@ class ExtraTimeTest(unittest.TestCase):
 
     TILT = {**MODEL, "ahead": 0.85, "behind": 1.15}
     REGULATION = [(23, 0, "goal", "home"), (45, 3, "goal", "away")]
-
-    def close(self, got, want):
-        for a, b in zip(got, want):
-            self.assertAlmostEqual(a, b, places=6)
 
     def test_the_share_still_to_come_after_the_90th(self):
         self.close([inplay.extra_remaining(m) for m in (90, 91, 105, 119, 120)], [1 / 3, 0.322222, 1 / 6, 0.011111, 0.0])

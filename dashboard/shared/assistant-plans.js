@@ -44,6 +44,9 @@ export const MCP_LEVEL = Math.min(...Object.keys(MCP_PLANS).map(Number));
 
 /** Personal keys one account may hold at a time. */
 export const MCP_KEYS_MAX = 5;
+/** Applications one account may let in at a time: each time ChatGPT is added counts as one. The longest name of one. */
+export const MCP_APPS_MAX = 30;
+export const APP_NAME_MAX = 80;
 /** The longest name of a key, and the longest question, in characters. */
 export const KEY_NAME_MAX = 40;
 export const QUESTION_MAX = 1000;

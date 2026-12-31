@@ -32,6 +32,7 @@ const SENDERS = {
   "src/components/AssistantChat.jsx": [["app/api/account/[[...path]]/route.js", "POST"]],
   "src/components/account/AccountKeys.jsx": [["app/api/account/[[...path]]/route.js", "POST"]],
   "src/services/account-sync.js": [["app/api/account/[[...path]]/route.js", "POST"], ["app/api/account/[[...path]]/route.js", "PUT"], ["app/api/account/[[...path]]/route.js", "DELETE"]],
+  "src/services/authorize.js": [["app/api/account/[[...path]]/route.js", "POST"]],
   "src/services/assistant-client.js": [["app/api/assistant/route.js", "POST"]],
   "src/services/reserved-analysis.js": [["app/api/analyses/[kind]/route.js", "POST"]],
 };

@@ -381,10 +381,10 @@ export const privacy = {
                   "Jusqu'à la révocation de la clé ou la suppression du compte",
                 ],
                 [
-                  "Applications que vous avez autorisées (Claude, ChatGPT, Gemini) : leur nom, la date et votre accord",
+                  "Applications que vous avez autorisées (Claude, ChatGPT, Gemini) : leur nom, leur adresse, votre accord, sa date et le jour de la dernière utilisation",
                   "Leur ouvrir les données de votre offre, avec votre compte",
-                  "Neon",
-                  "Jusqu'à la suppression du compte",
+                  "Neon, AWS",
+                  "Jusqu'à leur déconnexion dans « Mon compte » ou la suppression du compte",
                 ],
                 [
                   "Nombre d'appels par heure",

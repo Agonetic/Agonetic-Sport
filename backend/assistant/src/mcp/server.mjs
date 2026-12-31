@@ -97,7 +97,7 @@ export function createMcp({ store, api, siteOrigin, address, tokens = null, cloc
       note.reason = found.reason;
       if (found.reason === "unavailable") return refuse(503, "AUTH_UNAVAILABLE", "Connexion momentanément indisponible.", { "retry-after": "30" });
       if (found.reason) return unknown("invalid_token");
-      used.fields.accountId = found.accountId;
+      Object.assign(used.fields, found);
     }
     try {
       const { accountId, level } = await store.call(used.command, used.fields);
@@ -109,7 +109,7 @@ export function createMcp({ store, api, siteOrigin, address, tokens = null, cloc
       }
       if (!(error instanceof StoreRefusal)) throw error;
       note.reason = error.code;
-      if (error.code === "KEY_INVALID" || error.code === "ACCOUNT_ERASED") return unknown("invalid_token");
+      if (["KEY_INVALID", "APP_UNKNOWN", "ACCOUNT_ERASED"].includes(error.code)) return unknown("invalid_token");
       if (error.code === "LEVEL_REQUIRED") return refuse(403, "LEVEL_REQUIRED", "L'offre de ce compte n'ouvre pas le serveur MCP d'Agonetic Sport.");
       // The key is good and the plan opens the server: the model is told, in the call's own answer.
       if (error.code === "QUOTA_REACHED") return { refusal: error.details };

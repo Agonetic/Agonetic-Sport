@@ -61,7 +61,7 @@ const COPY = {
       data: [
         "Les données de football comprises dans votre offre, et rien d’autre : ni votre mot de passe, ni vos paiements, ni vos favoris.",
         "Vos conversations restent dans votre application. Agonetic Sport reçoit seulement ce qu’elle cherche : un joueur, un club, un match.",
-        "Pour arrêter, retirez Agonetic Sport dans votre application.",
+        "Pour arrêter, déconnectez votre IA dans « Mon compte ».",
       ],
       plans: "Voir les offres",
       privacy: "Confidentialité",
@@ -75,7 +75,7 @@ const COPY = {
       data: "Lire les données de football comprises dans votre offre",
       name: "Voir votre nom",
       email: "Voir votre adresse e-mail",
-      stay: "Rester connectée sans vous le redemander",
+      stay: "Rester connectée, jusqu’à ce que vous la déconnectiez dans « Mon compte »",
       never:
         "Elle ne verra ni votre mot de passe, ni vos paiements, et ne pourra rien modifier.",
       host: "Vous retournerez ensuite vers {host}.",
@@ -88,6 +88,8 @@ const COPY = {
         "Cette demande n’est plus valable. Relancez la connexion depuis votre application.",
       failed:
         "La connexion n’a pas abouti. Relancez-la depuis votre application.",
+      limit:
+        "Trop d’applications sont connectées à votre compte. Déconnectez-en une dans « Mon compte », puis recommencez.",
     },
   },
   en: {
@@ -148,7 +150,7 @@ const COPY = {
       data: [
         "The football data your plan opens, and nothing else: not your password, your payments or your favourites.",
         "Your conversations stay in your app. Agonetic Sport only receives what it looks up: a player, a club, a match.",
-        "To stop, remove Agonetic Sport in your app.",
+        "To stop, disconnect your AI in “My account”.",
       ],
       plans: "See the plans",
       privacy: "Privacy",
@@ -162,7 +164,7 @@ const COPY = {
       data: "Read the football data your plan opens",
       name: "See your name",
       email: "See your e-mail address",
-      stay: "Stay connected without asking you again",
+      stay: "Stay connected, until you disconnect it in “My account”",
       never:
         "It will not see your password or your payments, and cannot change anything.",
       host: "You will then go back to {host}.",
@@ -175,6 +177,8 @@ const COPY = {
         "This request is no longer valid. Start the connection again from your app.",
       failed:
         "The connection did not go through. Start it again from your app.",
+      limit:
+        "Too many apps are connected to your account. Disconnect one in “My account”, then try again.",
     },
   },
   es: {
@@ -235,7 +239,7 @@ const COPY = {
       data: [
         "Los datos de fútbol que abre tu plan, y nada más: ni tu contraseña, ni tus pagos, ni tus favoritos.",
         "Tus conversaciones se quedan en tu aplicación. Agonetic Sport solo recibe lo que busca: un jugador, un club, un partido.",
-        "Para dejarlo, quita Agonetic Sport en tu aplicación.",
+        "Para dejarlo, desconecta tu IA en «Mi cuenta».",
       ],
       plans: "Ver los planes",
       privacy: "Privacidad",
@@ -249,7 +253,7 @@ const COPY = {
       data: "Leer los datos de fútbol que abre tu plan",
       name: "Ver tu nombre",
       email: "Ver tu dirección de correo",
-      stay: "Seguir conectada sin volver a pedírtelo",
+      stay: "Seguir conectada, hasta que la desconectes en «Mi cuenta»",
       never: "No verá tu contraseña ni tus pagos, y no podrá cambiar nada.",
       host: "Después volverás a {host}.",
       local: "Después volverás a una aplicación de este dispositivo.",
@@ -261,6 +265,8 @@ const COPY = {
         "Esta solicitud ya no es válida. Vuelve a iniciar la conexión desde tu aplicación.",
       failed:
         "La conexión no se ha completado. Vuelve a iniciarla desde tu aplicación.",
+      limit:
+        "Hay demasiadas aplicaciones conectadas a tu cuenta. Desconecta una en «Mi cuenta» y vuelve a intentarlo.",
     },
   },
   de: {
@@ -321,7 +327,7 @@ const COPY = {
       data: [
         "Die Fußballdaten, die Ihr Tarif öffnet, und sonst nichts: weder Ihr Passwort noch Ihre Zahlungen oder Favoriten.",
         "Ihre Gespräche bleiben in Ihrer App. Agonetic Sport erhält nur, was sie nachschlägt: einen Spieler, einen Verein, ein Spiel.",
-        "Zum Beenden entfernen Sie Agonetic Sport in Ihrer App.",
+        "Zum Beenden trennen Sie Ihre KI in „Mein Konto“.",
       ],
       plans: "Tarife ansehen",
       privacy: "Datenschutz",
@@ -335,7 +341,7 @@ const COPY = {
       data: "Die Fußballdaten lesen, die Ihr Tarif öffnet",
       name: "Ihren Namen sehen",
       email: "Ihre E-Mail-Adresse sehen",
-      stay: "Verbunden bleiben, ohne Sie erneut zu fragen",
+      stay: "Verbunden bleiben, bis Sie sie in „Mein Konto“ trennen",
       never:
         "Sie sieht weder Ihr Passwort noch Ihre Zahlungen und kann nichts ändern.",
       host: "Danach kehren Sie zu {host} zurück.",
@@ -348,6 +354,8 @@ const COPY = {
         "Diese Anfrage ist nicht mehr gültig. Starten Sie die Verbindung in Ihrer App neu.",
       failed:
         "Die Verbindung kam nicht zustande. Starten Sie sie in Ihrer App neu.",
+      limit:
+        "Mit Ihrem Konto sind zu viele Apps verbunden. Trennen Sie eine in „Mein Konto“ und versuchen Sie es erneut.",
     },
   },
   it: {
@@ -408,7 +416,7 @@ const COPY = {
       data: [
         "I dati di calcio che apre il tuo piano, e nient’altro: né la password, né i pagamenti, né i preferiti.",
         "Le tue conversazioni restano nella tua app. Agonetic Sport riceve solo ciò che cerca: un giocatore, un club, una partita.",
-        "Per smettere, rimuovi Agonetic Sport nella tua app.",
+        "Per smettere, scollega la tua IA in «Il mio account».",
       ],
       plans: "Vedi i piani",
       privacy: "Privacy",
@@ -422,7 +430,7 @@ const COPY = {
       data: "Leggere i dati di calcio che apre il tuo piano",
       name: "Vedere il tuo nome",
       email: "Vedere il tuo indirizzo e-mail",
-      stay: "Restare collegata senza chiedertelo di nuovo",
+      stay: "Restare collegata, finché non la scolleghi in «Il mio account»",
       never:
         "Non vedrà la password né i pagamenti, e non potrà modificare nulla.",
       host: "Poi tornerai a {host}.",
@@ -434,6 +442,8 @@ const COPY = {
       expired:
         "Questa richiesta non è più valida. Riavvia il collegamento dalla tua app.",
       failed: "Il collegamento non è riuscito. Riavvialo dalla tua app.",
+      limit:
+        "Troppe app sono collegate al tuo account. Scollegane una in «Il mio account», poi riprova.",
     },
   },
   nl: {
@@ -494,7 +504,7 @@ const COPY = {
       data: [
         "De voetbalgegevens die je abonnement opent, en verder niets: niet je wachtwoord, je betalingen of je favorieten.",
         "Je gesprekken blijven in je app. Agonetic Sport krijgt alleen wat die opzoekt: een speler, een club, een wedstrijd.",
-        "Stoppen? Verwijder Agonetic Sport in je app.",
+        "Stoppen? Ontkoppel je AI in ‘Mijn account’.",
       ],
       plans: "Abonnementen bekijken",
       privacy: "Privacy",
@@ -508,7 +518,7 @@ const COPY = {
       data: "De voetbalgegevens lezen die je abonnement opent",
       name: "Je naam zien",
       email: "Je e-mailadres zien",
-      stay: "Gekoppeld blijven zonder het opnieuw te vragen",
+      stay: "Gekoppeld blijven, tot je haar ontkoppelt in ‘Mijn account’",
       never:
         "De app ziet je wachtwoord en je betalingen niet en kan niets wijzigen.",
       host: "Daarna ga je terug naar {host}.",
@@ -520,6 +530,8 @@ const COPY = {
       expired:
         "Dit verzoek is niet meer geldig. Start de koppeling opnieuw vanuit je app.",
       failed: "De koppeling is niet gelukt. Start ze opnieuw vanuit je app.",
+      limit:
+        "Er zijn te veel apps aan je account gekoppeld. Ontkoppel er een in ‘Mijn account’ en probeer het opnieuw.",
     },
   },
   pt: {
@@ -580,7 +592,7 @@ const COPY = {
       data: [
         "Os dados de futebol que o seu plano abre, e mais nada: nem a sua senha, nem os seus pagamentos, nem os seus favoritos.",
         "Suas conversas ficam no seu aplicativo. O Agonetic Sport recebe apenas o que ele procura: um jogador, um clube, uma partida.",
-        "Para parar, remova o Agonetic Sport no seu aplicativo.",
+        "Para parar, desconecte a sua IA em “Minha conta”.",
       ],
       plans: "Ver os planos",
       privacy: "Privacidade",
@@ -594,7 +606,7 @@ const COPY = {
       data: "Ler os dados de futebol que o seu plano abre",
       name: "Ver o seu nome",
       email: "Ver o seu e-mail",
-      stay: "Continuar conectado sem pedir de novo",
+      stay: "Continuar conectado, até você o desconectar em “Minha conta”",
       never:
         "Ele não verá a sua senha nem os seus pagamentos, e não poderá alterar nada.",
       host: "Depois você voltará para {host}.",
@@ -606,6 +618,8 @@ const COPY = {
       expired:
         "Este pedido não é mais válido. Inicie a conexão de novo no seu aplicativo.",
       failed: "A conexão não foi concluída. Inicie de novo no seu aplicativo.",
+      limit:
+        "Há aplicativos demais conectados à sua conta. Desconecte um em “Minha conta” e tente de novo.",
     },
   },
   ru: {
@@ -666,7 +680,7 @@ const COPY = {
       data: [
         "Футбольные данные, которые открывает ваш тариф, и ничего больше: ни пароль, ни платежи, ни избранное.",
         "Ваши разговоры остаются в приложении. Agonetic Sport получает только то, что оно ищет: игрока, клуб, матч.",
-        "Чтобы отключить, удалите Agonetic Sport в своём приложении.",
+        "Чтобы прекратить, отключите свой ИИ в разделе «Мой аккаунт».",
       ],
       plans: "Смотреть тарифы",
       privacy: "Конфиденциальность",
@@ -680,7 +694,7 @@ const COPY = {
       data: "Читать футбольные данные, которые открывает ваш тариф",
       name: "Видеть ваше имя",
       email: "Видеть ваш адрес e-mail",
-      stay: "Оставаться подключённым без повторного запроса",
+      stay: "Оставаться подключённым, пока вы не отключите его в разделе «Мой аккаунт»",
       never: "Оно не увидит ваш пароль и платежи и не сможет ничего изменить.",
       host: "Затем вы вернётесь на {host}.",
       local: "Затем вы вернётесь в приложение на этом устройстве.",
@@ -691,6 +705,8 @@ const COPY = {
       expired:
         "Этот запрос больше не действует. Начните подключение заново в своём приложении.",
       failed: "Подключение не удалось. Начните его заново в своём приложении.",
+      limit:
+        "К вашему аккаунту подключено слишком много приложений. Отключите одно в разделе «Мой аккаунт» и попробуйте снова.",
     },
   },
 };

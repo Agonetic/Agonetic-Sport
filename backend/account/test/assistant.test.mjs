@@ -192,11 +192,13 @@ test("P4: a key whose name exists and whose secret is another's is refused like 
 
 test("P5: calls are counted by the hour and the month; the refused one is not", { skip }, async () => {
   const id = await at("p5", 3),
-    { hour, month } = MCP_PLANS[3];
-  assert.deepEqual((await store.call("useMcp", { accountId: id, calls: 2 })).left, { hour: hour - 2, month: month - 2 });
+    { hour, month } = MCP_PLANS[3],
+    clientId = "client-p5";
+  await store.call("allowApp", { accountId: id, clientId, name: "Claude", host: null });
+  assert.deepEqual((await store.call("useMcp", { accountId: id, clientId, calls: 2 })).left, { hour: hour - 2, month: month - 2 });
   await db.query("UPDATE account.mcp_usage SET calls = $2 WHERE account_id = $1", [id, hour]);
-  await refusal(store.call("useMcp", { accountId: id, calls: 1 }), "QUOTA_REACHED", { scope: "hour", limit: hour });
-  assert.equal((await store.call("useMcp", { accountId: id, calls: 0 })).left.hour, 0);
+  await refusal(store.call("useMcp", { accountId: id, clientId, calls: 1 }), "QUOTA_REACHED", { scope: "hour", limit: hour });
+  assert.equal((await store.call("useMcp", { accountId: id, clientId, calls: 0 })).left.hour, 0);
   assert.equal((await db.query("SELECT sum(calls)::int AS n FROM account.mcp_usage WHERE account_id = $1", [id])).rows[0].n, hour);
 });
 
@@ -209,14 +211,6 @@ test("P6: an account that leaves its plan keeps its keys, at the level and the l
   const { level, left } = await store.call("useMcpKey", used);
   assert.deepEqual([level, left], [1, { hour: MCP_PLANS[1].hour - 2, month: MCP_PLANS[1].month - 2 }]);
   assert.equal((await ask("GET", "/account/keys", id)).body.keys.length, 1);
-});
-
-test("P9: somebody who signed up from a plugin is counted at the first call; asking only writes nothing", { skip }, async () => {
-  assert.equal((await store.call("useMcp", { accountId: "p9", calls: 0 })).level, 1);
-  assert.equal((await db.query("SELECT 1 FROM account.accounts WHERE account_id = 'p9'")).rowCount, 0);
-  assert.deepEqual((await store.call("useMcp", { accountId: "p9", calls: 1 })).left, { hour: MCP_PLANS[1].hour - 1, month: MCP_PLANS[1].month - 1 });
-  await store.call("erase", { accountId: "p9" });
-  await refusal(store.call("useMcp", { accountId: "p9", calls: 1 }), "ACCOUNT_ERASED");
 });
 
 test("P7: a deleted account leaves no count and no key", { skip }, async () => {
@@ -241,7 +235,7 @@ test("P8: a command with a missing, extra or foreign field reaches no statement"
     ["closeQuestion", { accountId: id, attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", isRefunded: true, usage: USAGE, cost: 0.5 }],
     ["closeQuestion", { accountId: id, attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", isRefunded: true, usage: { input: -1, cached: 0, output: 0 }, cost: 0 }],
     ["createMcpKey", { accountId: id, keyId: "x", secretHash: "y", name: "z" }],
-    ["useMcp", { accountId: id, calls: 1.5 }],
+    ["useMcp", { accountId: id, clientId: "x", calls: 1.5 }],
     ["useMcpKey", { accountId: id, ...createKey(), text: undefined, calls: 1 }],
   ];
   for (const [command, fields] of bad) await refusal(store.call(command, fields), "INVALID_COMMAND");

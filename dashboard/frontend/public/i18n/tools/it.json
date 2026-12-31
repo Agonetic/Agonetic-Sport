@@ -520,5 +520,7 @@
   "lock.matchModels": "I nostri pronostici prima della partita rispetto a ciò che è successo",
   "lock.free": "{count} schede gratuite",
   "lock.preStyle": "Prima della partita: dove attacca ogni squadra, e cosa concede l’altra",
-  "mcp.add": "Come aggiungerlo"
+  "mcp.add": "Come aggiungerlo",
+  "mcp.disconnect": "Scollega",
+  "mcp.leaves": "Perde subito l’accesso."
 }

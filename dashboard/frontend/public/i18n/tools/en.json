@@ -520,5 +520,7 @@
   "lock.matchModels": "Our pre-match forecasts against what happened",
   "lock.free": "{count} free tabs",
   "lock.preStyle": "Before the match: where each team attacks, and what the other concedes",
-  "mcp.add": "How to add it"
+  "mcp.add": "How to add it",
+  "mcp.disconnect": "Disconnect",
+  "mcp.leaves": "It loses access right away."
 }

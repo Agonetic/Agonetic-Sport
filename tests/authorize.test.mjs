@@ -4,6 +4,9 @@
 //  R1 a request is Neon's signed query, given back as it came; unsigned, without its client or out of time, it is none.
 //  R2 the page says where the person goes back to: a site by its host, whatever the name the application gave itself.
 //  R3 a request kept while the person signs in survives a reload; without storage, nothing breaks.
+//  R4 the account lets an application in before Neon does, under a name a person can read; what Neon then refuses is undone,
+//     unless it was in already.
+//  R5 what Neon still holds of an application the account took out is erased, so that it asks again if it comes back.
 //  P1 every language has every text, with the same holes.
 //  P2 the address of the server is in Claude's own link; nothing else of the site's is.
 //  P3 the pages exist only while the MCP server is on, and no search engine is sent to the agreement's.
@@ -11,7 +14,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { AUTHORIZE_PATH, ENTER_PATH, keepRequest, keptRequest, requestOf, returnOf } from "../dashboard/frontend/src/services/authorize.js";
+import { AUTHORIZE_PATH, ENTER_PATH, forgetOthers, keepRequest, keptRequest, letIn, nameOf, requestOf, returnOf } from "../dashboard/frontend/src/services/authorize.js";
 import { authorizeCopy, pluginsCopy } from "../dashboard/frontend/src/i18n/plugins-server.js";
 import { SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
 import { PLUGINS } from "../dashboard/shared/plugins.js";
@@ -55,6 +58,61 @@ test("R3 a request kept survives a reload", (t) => {
   set({ get() { throw new Error("SecurityError"); } });
   keepRequest(QUERY);
   assert.equal(keptRequest(), "");
+});
+
+test("R4 the account lets an application in, then Neon", async () => {
+  const request = requestOf(QUERY, NOW);
+  const play = ({ isNew = true, refuses } = {}) => {
+    const done = [];
+    const call = async (method, path, { body }) => {
+      done.push([method, path, body]);
+      if (refuses === "account") throw Object.assign(new Error("full"), { code: "APPS_LIMIT" });
+      return { isNew };
+    };
+    const consent = async () => {
+      done.push("consent");
+      if (refuses === "neon") throw new Error("neon");
+    };
+    return { done, work: letIn(request, "Claude", { call, consent }) };
+  };
+  const enter = ["POST", "/apps", { clientId: "c_1", name: "Claude", host: "claude.ai" }];
+  const leave = ["POST", "/apps/remove", { clientId: "c_1" }];
+  const good = play();
+  await good.work;
+  assert.deepEqual(good.done, [enter, "consent"]);
+  const full = play({ refuses: "account" });
+  await assert.rejects(full.work, { code: "APPS_LIMIT" });
+  assert.deepEqual(full.done, [enter]);
+  const refused = play({ refuses: "neon" });
+  await assert.rejects(refused.work, /neon/);
+  assert.deepEqual(refused.done, [enter, "consent", leave]);
+  const known = play({ refuses: "neon", isNew: false });
+  await assert.rejects(known.work, /neon/);
+  assert.deepEqual(known.done, [enter, "consent"]);
+  // An application of the device has no host to say.
+  const sent = [];
+  await letIn({ ...request, returns: "local" }, "Claude Code", { call: async (...asked) => (sent.push(asked), {}), consent: async () => {} });
+  assert.equal(sent[0][2].body.host, null);
+
+  // The store takes a name of 80 characters at most, with nothing hidden in it (backend/account/src/apps.mjs).
+  assert.equal(nameOf("  Cla\u202eude\n Code\u0000 "), "Claude Code");
+  assert.equal([...nameOf("🏟".repeat(200))].length, 80);
+  for (const none of ["", "  \u200b ", null, undefined, 3]) assert.equal(nameOf(none), "");
+});
+
+test("R5 what Neon holds of an application taken out is erased", async () => {
+  const erased = [];
+  const held = [{ id: "1", clientId: "in" }, { id: "2", clientId: "out" }, { id: "3", clientId: "out" }];
+  const oauth2 = { getConsents: async () => ({ data: held }), deleteConsent: async ({ id }) => (erased.push(id), {}) };
+  await forgetOthers(async () => ({ oauth2 }), [{ clientId: "in" }]);
+  assert.deepEqual(erased, ["2", "3"]);
+  // Neon out of reach, or its OAuth server off: the account's own list has decided already.
+  await forgetOthers(async () => ({ oauth2: { getConsents: async () => ({ error: { status: 404 } }) } }), []);
+  await forgetOthers(async () => ({ oauth2: { getConsents: async () => { throw new Error("down"); } } }), []);
+  await forgetOthers(async () => null, []);
+  // A list the account could not give erases nothing.
+  await forgetOthers(async () => ({ oauth2 }), undefined);
+  assert.equal(erased.length, 2);
 });
 
 test("P1 the texts, in every language", () => {

@@ -520,5 +520,7 @@
   "lock.matchModels": "Nos pronostics d’avant-match face à ce qui s’est passé",
   "lock.free": "{count} onglets gratuits",
   "lock.preStyle": "Avant le match : où chaque équipe attaque, et ce que l’autre concède",
-  "mcp.add": "Comment l’ajouter"
+  "mcp.add": "Comment l’ajouter",
+  "mcp.disconnect": "Déconnecter",
+  "mcp.leaves": "Elle perd l’accès tout de suite."
 }

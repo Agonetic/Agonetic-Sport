@@ -26,6 +26,8 @@ export const ACCOUNT_ROUTES = Object.freeze({
   "conversations/delete": ["POST"],
   keys: ["GET", "POST"],
   "keys/revoke": ["POST"],
+  apps: ["POST"],
+  "apps/remove": ["POST"],
   "": ["DELETE"],
 });
 /** The POSTs that carry something to read: the others send an empty body. */
@@ -35,6 +37,8 @@ const WITH_BODY = new Set([
   "match",
   "keys",
   "keys/revoke",
+  "apps",
+  "apps/remove",
   "conversations/open",
   "conversations/delete",
 ]);

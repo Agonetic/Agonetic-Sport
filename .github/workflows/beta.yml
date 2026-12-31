@@ -15,9 +15,9 @@ on:
 permissions:
   contents: write
   issues: write
-# One push waits and one more is kept behind it, the newest: every change arrives. A run by hand does not queue behind them.
+# Only one automatic run may check and merge at a time. Manual runs keep their own queue.
 concurrency:
-  group: beta-follows-main-${{ github.event_name }}
+  group: beta-follows-main-${{ github.event_name == 'workflow_dispatch' && 'manual' || 'automatic' }}
   cancel-in-progress: false
 jobs:
   merge:
@@ -29,19 +29,30 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TITLE: "La bêta ne suit plus le site public : main et beta se contredisent"
     steps:
-      - name: Wait until an hour after beta last moved
-        if: github.event_name == 'push'
-        run: |
-          ahead=$(gh api "repos/$GH_REPO/compare/beta...main" --jq .ahead_by)
-          if [ "$ahead" = 0 ]; then echo "beta already has main"; exit 0; fi
-          moved=$(gh api "repos/$GH_REPO/commits/beta" --jq .commit.committer.date)
-          left=$(( $(date -d "$moved" +%s) + 3600 - $(date +%s) ))
-          if [ "$left" -gt 3600 ]; then left=3600; fi
-          echo "beta last moved at $moved"
-          if [ "$left" -gt 0 ]; then echo "waiting $left s"; sleep "$left"; fi
       - name: Merge
         id: merge
         run: |
+          check_beta() {
+            ahead=$(gh api "repos/$GH_REPO/compare/beta...main" --jq .ahead_by)
+            if [ "$ahead" = 0 ]; then echo "beta already has main"; exit 0; fi
+            moved=$(gh api "repos/$GH_REPO/commits/beta" --jq .commit.committer.date)
+            moved_at=$(date -d "$moved" +%s)
+            left=$(( moved_at + 3600 - $(date +%s) ))
+            echo "beta last moved at $moved"
+          }
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+            check_beta
+            # Only a push waits. The hourly fallback can try again next time.
+            if [ "$GITHUB_EVENT_NAME" = push ] && [ "$left" -gt 0 ] && [ "$left" -le 3600 ]; then
+              echo "waiting $left s"
+              sleep "$left"
+              check_beta
+            fi
+            if [ "$left" -gt 0 ]; then
+              echo "deferred=1" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           # 201 merged, 204 nothing new, 409 conflict; anything else is a failure of this job.
           if gh api "repos/$GH_REPO/merges" -f base=beta -f head=main -f commit_message="Merge main into beta" --jq .sha 2> error.txt; then
             echo "conflict=" >> "$GITHUB_OUTPUT"
@@ -51,6 +62,7 @@ jobs:
             cat error.txt; exit 1
           fi
       - name: Say a conflict once, and its end
+        if: steps.merge.outputs.deferred != '1'
         env:
           CONFLICT: ${{ steps.merge.outputs.conflict }}
         run: |

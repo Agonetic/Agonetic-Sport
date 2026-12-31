@@ -392,6 +392,100 @@ class NativeRoster(unittest.TestCase):
                        (self.year,[game])).fetchone()[0][0]["Plan"]
             self.assertEqual(plan["Temp Written Blocks"],0)
 
+    def test_empty_name_keys_are_neither_roster_proof_nor_a_veto(self):
+        from vega.panna.ingest import load_squads
+
+        mid, _ = self.seed()
+        sql = self.db.execute
+        sql("DELETE FROM core.lineup_players WHERE season_id=%s AND match_id=%s", (self.year, mid))
+        sql("UPDATE core.provider_players SET name='山口一郎' WHERE provider_key='222'")
+        other = sql("INSERT INTO core.players(name) VALUES ('Other') RETURNING id").fetchone()[0]
+        asset = self.asset([("first", "north")])
+        load_squads(self.db, Path(asset["path"]), {self.year}, verified_asset=asset,
+                    bio_map={"first": {"full_name": "高田圭二"}})
+        report = self.native.refresh_native_identity(self.db)
+        self.assertEqual(report["tm_confirmed"], 0)
+        self.assertEqual(sql("SELECT count(*) FROM ops.native_squad_memberships WHERE candidate_tm_key IS NOT NULL").fetchone(), (0,))
+        asset = self.asset([("new", "north")], self.now + timedelta(seconds=1))
+        load_squads(self.db, Path(asset["path"]), {self.year}, verified_asset=asset, bio_map={})
+        self.assertEqual(self.native.roster_vetoes(self.db, [("new", other, 1)]), set())
+
+    def unclaimed_appearance(self):
+        mid, pid = self.seed()
+        sql = self.db.execute
+        sql("DELETE FROM core.provider_ids WHERE provider='opta' AND entity_type='player'")
+        self.spelling(pid, "Alex First")
+        team = sql("SELECT home_team_id FROM core.matches WHERE id=%s", (mid,)).fetchone()[0]
+        row = dict(player_id="candidate", player_name="Alex First", vega_match_id=mid, vega_team_id=team, shirt_number=7)
+        return mid, pid, row
+
+    def test_current_biography_can_dispute_a_claim_without_changing_the_snapshot(self):
+        from vega.panna.ingest import load_squads
+        from vega.panna.reconcile import reconcile_players_for_appearances
+
+        _, _, row = self.unclaimed_appearance()
+        sql = self.db.execute
+        owner = sql("INSERT INTO core.players(name) VALUES ('Alex First') RETURNING id").fetchone()[0]
+        sql("UPDATE core.provider_ids SET entity_id=%s WHERE provider='transfermarkt' AND provider_key='222'", (owner,))
+        asset = self.asset([("candidate", "north")])
+        bios = {"candidate": {"full_name": "Alex First", "player_name": "Alex First"}}
+        sql("SET ROLE vega_collect")
+        sql("SET vega.native_identity_batch='27897dd9-bfcd-4fe9-9aa4-a956e19041c8'")
+        load_squads(self.db, Path(asset["path"]), {self.year}, verified_asset=asset, bio_map={"other": {}})
+        original = self.tracked()
+        load_squads(self.db, Path(asset["path"]), {self.year}, verified_asset=asset, bio_map=bios)
+        self.assertEqual(self.tracked(), original)
+        self.assertNotIn("candidate", reconcile_players_for_appearances(self.db, [row], bios, set()))
+        self.assertEqual(sql("SELECT reason FROM ops.native_identity_candidates WHERE provider_key='candidate'").fetchone(),
+                         ("provider_disagreement",))
+        self.assertEqual(self.tracked(), original)
+
+    def test_replaced_pitch_lineup_defers_the_claim_until_evidence_agrees(self):
+        from unittest.mock import patch
+        import psycopg
+        from vega.normalize import NormalizedFamily
+        from vega.panna.reconcile import reconcile_players_for_appearances
+        from vega.store import Store
+
+        mid, pid, row = self.unclaimed_appearance()
+        sql = self.db.execute
+        sql("SET ROLE vega_collect")
+        sql("SET vega.native_identity_batch='27897dd9-bfcd-4fe9-9aa4-a956e19041c8'")
+        read = self.native.pitch_player_spellings
+        with psycopg.connect(DSN, autocommit=True) as other:
+            other.execute("SET ROLE vega_collect")
+            other.execute("SET lock_timeout='2s'")
+            store = Store(other)
+
+            def correct(number):
+                self.assertTrue(store.save_family(mid, "lineups", NormalizedFamily(rows={
+                    "core.lineups": [dict(team_id="t_AAAAAA", side="home")],
+                    "core.lineup_players": [dict(team_id="t_AAAAAA", player_id="p_AAAAAA", shirt_number=number)],
+                })))
+
+            def interleave(*args, **kwargs):
+                spellings = read(*args, **kwargs)
+                correct(8)
+                return spellings
+
+            with patch.object(self.native, "pitch_player_spellings", interleave):
+                self.assertNotIn("candidate", reconcile_players_for_appearances(self.db, [row], {}, set()))
+            self.assertIsNone(other.execute("SELECT 1 FROM core.provider_ids WHERE provider_key='candidate'").fetchone())
+            self.assertEqual(other.execute("SELECT count(*) FROM ops.native_identity_evidence").fetchone(), (0,))
+            self.assertEqual(other.execute("SELECT reason FROM ops.native_identity_candidates WHERE provider_key='candidate'").fetchone(),
+                             ("unconfirmed_lineup",))
+            correct(7)
+            claim = self.native.native_claims
+
+            def publish(*args):
+                with self.assertRaises(psycopg.errors.LockNotAvailable):
+                    other.execute("SELECT id FROM core.matches WHERE id=%s FOR UPDATE NOWAIT", (mid,))
+                return claim(*args)
+
+            with patch.object(self.native, "native_claims", publish):
+                self.assertEqual(reconcile_players_for_appearances(self.db, [row], {}, set()).get("candidate"), pid)
+        self.assertEqual(sql("SELECT observations FROM ops.native_identity_evidence").fetchall(), [(1,)])
+
     def test_native_disagreeing_tm_owner_vetoes_positive_lineup(self):
         # Even if the latest snapshot has not yet been evaluated, a roster
         # owner contradicting an otherwise exact lineup must defer the claim.

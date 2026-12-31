@@ -100,10 +100,10 @@ class NativeLineupRecovery(unittest.TestCase):
             observed.append(self.db.info.transaction_status)
             return compare(*args)
 
-        def checking(conn, claims):
+        def checking(conn, claims, *, bio_map):
             vetoes.append(conn.info.transaction_status)
             self.assertEqual(sql("SELECT count(*) FROM ops.native_identity_evidence").fetchone()[0], 0)
-            return veto(conn, claims)
+            return veto(conn, claims, bio_map=bio_map)
 
         def writing(conn, kind, candidates):
             writes.append(conn.info.transaction_status)

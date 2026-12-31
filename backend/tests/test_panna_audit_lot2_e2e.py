@@ -1140,6 +1140,67 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
         return self.db.execute("""SELECT context,candidate_entity_ids FROM ops.identity_review
                               WHERE reason='FROZEN_ROUND_SIBLING_COLLISION' ORDER BY context""").fetchall()
 
+    def test_round_collision_records_each_displaced_ordinal(self):
+        from vega.panna import ownership
+
+        mid, ids = self._overfull_side(duplicates=True)
+        dst, src = ids[0], ids[11]
+        ed = self._round_slots(mid, [dst, src, src], race=True)
+        self.db.execute("SET ROLE vega_collect")
+        self.assertEqual(ownership.repair_pitchapi_lineup_duplicates(self.db, calc_conn=self.calc_db)["pairs_merged"], 2)
+        expected = [(f"table=agg.{table};edition={ed};round=r1;dropped_ord={slot}", sorted((dst, src)))
+                    for table in ("round_season_race", "round_teams") for slot in (2, 3)]
+        self.assertEqual(self._round_displacements(), expected)
+        self.assertEqual(self.calc_db.execute("SELECT slot,player_id FROM agg.round_teams").fetchall(), [(1, dst)])
+        self.assertEqual(self.calc_db.execute("SELECT rank,player_id FROM agg.round_season_race").fetchall(), [(1, dst)])
+
+    def test_dob_split_reviews_both_frozen_conflicts_on_direct_and_batch_retry(self):
+        from vega.panna import ownership
+
+        for direct in (True, False):
+            with self.subTest(direct=direct):
+                mid, src, dst = self._split_grades(dob=True)
+                ed = self._round_slots(mid, [src, dst, src], race=True)
+                if direct:
+                    self.assertEqual(ownership.repair_false_dob_merges(self.db, calc_conn=self.calc_db)["status"], "ok")
+                else:
+                    self._replay_grades()
+                expected = [(1, src), (2, dst), (3, src)]
+                self.assertEqual(self.calc_db.execute("SELECT slot,player_id FROM agg.round_teams ORDER BY slot").fetchall(), expected)
+                self.assertEqual(self.calc_db.execute("SELECT rank,player_id FROM agg.round_season_race ORDER BY rank").fetchall(), expected)
+                rows = self.db.execute("""SELECT reason,context,candidate_entity_ids FROM ops.identity_review
+                                       WHERE reason LIKE 'FROZEN_ROUND_SPLIT%' ORDER BY reason""").fetchall()
+                scope = f"edition={ed};round=r1;match_id={mid}"
+                self.assertEqual(rows, [
+                    ("FROZEN_ROUND_SPLIT_CONFLICT", f"table=agg.round_teams;{scope};slot=1,3", sorted((src, dst))),
+                    ("FROZEN_ROUND_SPLIT_RACE_REVIEW", f"table=agg.round_season_race;{scope};rank=1,3", sorted((src, dst))),
+                ])
+                self.assertFalse(self.db.execute("SELECT 1 FROM ops.panna_sync_state WHERE release_tag=%s",
+                                                 (ownership._AGG_PENDING_TAG,)).fetchone())
+
+    def test_missing_index_still_serializes_replay_with_the_importer(self):
+        from vega.panna import ownership
+
+        begin, src, dst, mid, _ = self._stub_repair(deferred=True)
+        self._grade(mid, src, 2.5)
+        self.db.execute("SET ROLE vega_collect")
+        self.assertEqual(begin()["merged"], 1)
+
+        def replay(**kwargs):
+            return ownership.merge_reep_zero_fact_stubs(self.db, reep_index=None, calc_conn=self.calc_db, **kwargs)["status"]
+
+        with psycopg.connect(DSN, autocommit=True) as importer:
+            importer.execute("SET ROLE vega_collect")
+            self.assertTrue(importer.execute("SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0])
+            self.assertEqual(replay(dry_run=True), "ok")
+            self.assertEqual(replay(), "locked")
+            self.assertEqual(self._grades(mid), [(src, 2.5, 2.5)])
+            self.assertTrue(self.db.execute("SELECT 1 FROM ops.panna_sync_state WHERE release_tag=%s",
+                                            (ownership._AGG_PENDING_TAG,)).fetchone())
+            self.assertTrue(importer.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0])
+        self.assertEqual(replay(), "ok")
+        self.assertEqual(self._grades(mid), [(dst, 2.5, 2.5)])
+
     def test_round_displacements_are_identical_for_direct_merge_and_recovery(self):
         from vega.panna import ownership
 

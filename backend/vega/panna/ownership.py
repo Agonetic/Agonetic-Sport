@@ -4688,7 +4688,7 @@ def _publish_round_displacements(conn):
         ).fetchall()
         for table, edition, key, root, player, slot in sorted(rows):
             record_review(
-                conn, "player", "opta", f"frozen_round_sibling:{table}:{edition}:{key}:{root}:{player}",
+                conn, "player", "opta", f"frozen_round_sibling:{table}:{edition}:{key}:{root}:{player}:{slot}",
                 f"player:{root}", [root, player], "FROZEN_ROUND_SIBLING_COLLISION",
                 context=f"table=agg.{table};edition={edition};round={key};dropped_ord={slot}",
             )
@@ -9069,53 +9069,7 @@ def _repair_player_ownership_impl(
                 affected_seasons.update(int(s) for s, _m, _fp, _tp in fact_migrated_pm)
                 affected_seasons.update(int(s) for _p, s in fact_changed_pid_seasons)
 
-                # Split and grade conflicts leave the disputed source row in place.
-                # Actual displacements are recorded in the calculator transaction.
-                preflight_reviews: list[tuple[str, str, list[int], str, str]] = []
-                if fact_migrated_pm:
-                    for m_sid, m_mid, m_from, m_to in sorted(fact_migrated_pm):
-                        if "round_teams" in agg_table_cols:
-                            rt_conflicts = agg_target.execute(
-                                """SELECT rt.competition_season_id, rt.round_key, rt.slot
-                                   FROM agg.round_teams rt
-                                   WHERE rt.season_id = %s AND rt.match_id = %s AND rt.player_id = %s
-                                     AND EXISTS (
-                                       SELECT 1 FROM core.player_match_stats pms
-                                       WHERE pms.season_id = rt.season_id AND pms.match_id = rt.match_id AND pms.player_id = %s
-                                     )
-                                     AND EXISTS (
-                                       SELECT 1 FROM agg.round_teams c
-                                       WHERE c.competition_season_id = rt.competition_season_id
-                                         AND c.round_key = rt.round_key
-                                         AND c.player_id = %s
-                                     )""",
-                                (m_sid, m_mid, m_from, m_to, m_to),
-                            ).fetchall()
-                            for cs_id, rkey, slot_v in rt_conflicts:
-                                preflight_reviews.append((
-                                    f"frozen_round_split:{cs_id}:{rkey}:{m_mid}:{m_from}:{m_to}",
-                                    f"player:{m_to}",
-                                    [m_from, m_to],
-                                    "FROZEN_ROUND_SPLIT_CONFLICT",
-                                    f"table=agg.round_teams;edition={cs_id};round={rkey};match_id={m_mid};slot={slot_v}",
-                                ))
-                        if "round_season_race" in agg_table_cols:
-                            race_rows = agg_target.execute(
-                                """SELECT r.competition_season_id, r.round_key, r.rank
-                                   FROM agg.round_season_race r
-                                   JOIN core.matches m ON m.id = %s AND m.competition_season_id = r.competition_season_id
-                                   WHERE r.player_id = %s""",
-                                (m_mid, m_from),
-                            ).fetchall()
-                            for cs_id, rkey, rank_v in race_rows:
-                                preflight_reviews.append((
-                                    f"frozen_race_split:{cs_id}:{rkey}:{m_mid}:{m_from}:{m_to}",
-                                    f"player:{m_from}",
-                                    [m_from, m_to],
-                                    "FROZEN_ROUND_SPLIT_RACE_REVIEW",
-                                    f"table=agg.round_season_race;edition={cs_id};round={rkey};match_id={m_mid};rank={rank_v}",
-                                ))
-
+                preflight_reviews = []
                 if grade_moves and "first_z" in agg_table_cols.get("player_match_grades", ()):
                     g_ts_sql = "graded_at" if "graded_at" in agg_table_cols["player_match_grades"] else "changed_at"
                     for move in sorted(grade_moves):
@@ -9123,11 +9077,7 @@ def _repair_player_ownership_impl(
                         if review:
                             preflight_reviews.append(review)
 
-                if preflight_reviews:
-                    with conn.transaction():
-                        with conn.cursor() as cur:
-                            for rev_key, rev_name, rev_cands, rev_reason, rev_ctx in preflight_reviews:
-                                record_review(cur, "player", "opta", rev_key, rev_name, rev_cands, rev_reason, context=rev_ctx)
+                _publish_player_reviews(conn, preflight_reviews)
 
                 p6_chunk_sz = max(1, int(_PASS6_CHUNK_SIZE))
                 # 249 invalidates dated facts on the source write. The
@@ -9336,8 +9286,10 @@ def _repair_player_ownership_impl(
 
                     # 1. Frozen published round snapshots (agg.round_teams, agg.round_season_race) — Fable P0-1 + Astra R5 P1-6 & P1-7 + PN-71:
                     #    1a. Repoint verified Pass 1 split appearances on agg.round_teams (same match_id!) to their true owner.
-                    if fact_migrated_pm and "round_teams" in agg_table_cols:
-                        agg_chunks_failed = not _move_split_rounds(agg_target, fact_migrated_pm, agg_table_pks, summary)
+                    if fact_migrated_pm:
+                        agg_chunks_failed = not _move_split_rounds(
+                            conn, agg_target, fact_migrated_pm, agg_table_cols, agg_table_pks, summary,
+                        )
 
                     if merged_canon_chunks and not agg_chunks_failed and not _merge_rounds(
                         conn, agg_target, merged_canon_chunks, merged_root_map, agg_table_cols, agg_table_pks, summary,
@@ -10283,7 +10235,60 @@ def repair_stranded_merged_pfo(conn, *, dry_run: bool = False) -> dict:
     return summary
 
 
-def _move_split_rounds(agg_target, moved, pks, summary):
+def _publish_player_reviews(conn, reviews):
+    if reviews:
+        with conn.transaction():
+            for key, name, candidates, reason, context in reviews:
+                record_review(conn, "player", "opta", key, name, candidates, reason, context=context)
+
+
+def _split_round_reviews(agg, moves, tables):
+    """Report surviving conflicts and ambiguous rankings for both replay paths."""
+    reviews = []
+    for sid, mid, src, dst in moves:
+        if "round_teams" in tables:
+            for edition, key, slots in agg.execute(
+                """SELECT rt.competition_season_id, rt.round_key, string_agg(rt.slot::text, ',' ORDER BY rt.slot)
+                   FROM agg.round_teams rt
+                   WHERE rt.season_id = %s AND rt.match_id = %s AND rt.player_id = %s
+                     AND EXISTS (
+                       SELECT 1 FROM core.player_match_stats pms
+                       WHERE pms.season_id = rt.season_id AND pms.match_id = rt.match_id AND pms.player_id = %s
+                     )
+                     AND EXISTS (
+                       SELECT 1 FROM agg.round_teams c
+                       WHERE c.competition_season_id = rt.competition_season_id
+                         AND c.round_key = rt.round_key AND c.player_id = %s
+                     )
+                   GROUP BY rt.competition_season_id, rt.round_key""",
+                (sid, mid, src, dst, dst),
+            ):
+                reviews.append((
+                    f"frozen_round_split:{edition}:{key}:{mid}:{src}:{dst}", f"player:{dst}", [src, dst],
+                    "FROZEN_ROUND_SPLIT_CONFLICT",
+                    f"table=agg.round_teams;edition={edition};round={key};match_id={mid};slot={slots}",
+                ))
+        if "round_season_race" in tables:
+            for edition, key, ranks in agg.execute(
+                """SELECT r.competition_season_id, r.round_key, string_agg(r.rank::text, ',' ORDER BY r.rank)
+                   FROM agg.round_season_race r
+                   JOIN core.matches m ON m.id = %s AND m.competition_season_id = r.competition_season_id
+                   WHERE r.player_id = %s
+                   GROUP BY r.competition_season_id, r.round_key""",
+                (mid, src),
+            ):
+                reviews.append((
+                    f"frozen_race_split:{edition}:{key}:{mid}:{src}:{dst}", f"player:{src}", [src, dst],
+                    "FROZEN_ROUND_SPLIT_RACE_REVIEW",
+                    f"table=agg.round_season_race;edition={edition};round={key};match_id={mid};rank={ranks}",
+                ))
+    return reviews
+
+
+def _move_split_rounds(conn, agg_target, moved, tables, pks, summary):
+    if "round_teams" not in tables:
+        _publish_player_reviews(conn, _split_round_reviews(agg_target, sorted(moved), tables))
+        return True
     rt_ord_sql = _pk_order_sql(pks.get("round_teams"), "rt")
     for c_idx, mig_chunk in enumerate(_chunked(sorted(moved), _PASS6_CHUNK_SIZE)):
         def _tx_rt_mig(_chunk=mig_chunk):
@@ -10319,23 +10324,26 @@ def _move_split_rounds(agg_target, moved, pks, summary):
                     (m_to, m_sid, m_mid, m_from, m_to, m_to),
                 )
                 updated += max(0, int(cur_u.rowcount or 0))
-            return updated
-        ok, count = _run_agg_tx_with_retry(agg_target, _tx_rt_mig, label=f"round_teams:mig:{c_idx}")
+            # A new destination slot may have appeared since discovery. Check while source slots are locked.
+            return updated, _split_round_reviews(agg_target, _chunk, tables)
+        ok, result = _run_agg_tx_with_retry(agg_target, _tx_rt_mig, label=f"round_teams:mig:{c_idx}")
         if not ok:
             return False
+        count, reviews = result
+        _publish_player_reviews(conn, reviews)
         if "round_teams_reparented" in summary:
             summary["round_teams_reparented"] += count
     return True
 
 
-def _finish_changed_appearances(agg_target, operation, entries, agg_tables, agg_pks, summary):
+def _finish_changed_appearances(conn, agg_target, operation, entries, agg_tables, agg_pks, summary):
     """Only invalidate grades missing a live appearance. A birth-date split also moves published slots."""
     purged_pm = {tuple(row) for data in entries for row in data.get("changed_pm", ())}
     migrations = {tuple(row) for data in entries for row in data.get("migrated_pm", ())}
     moved_surv_eds = {(pid, edition) for data in entries for pid in data["pids"] for edition in data["eds"]}
     if not purged_pm or any(not data.get("changed_pm") for data in entries):
         return False
-    if migrations and "round_teams" in agg_tables and not _move_split_rounds(agg_target, migrations, agg_pks, summary):
+    if migrations and not _move_split_rounds(conn, agg_target, migrations, agg_tables, agg_pks, summary):
         return False
     all_ok = True
     for tbl in ("player_match_grades", "player_grade_exclusions"):
@@ -10516,7 +10524,7 @@ def _replay_ownership_jobs(conn, agg, operation, summary, pending):
         ).fetchall())
         ok = live == expected and _finish_merged_appearances(conn, agg, operation, live, columns, pks, summary)
     else:
-        ok = _finish_changed_appearances(agg, operation, jobs.values(), columns, pks, summary)
+        ok = _finish_changed_appearances(conn, agg, operation, jobs.values(), columns, pks, summary)
     if not ok:
         summary["status"] = "incomplete"
         return False
@@ -10541,7 +10549,7 @@ def _while_import_idle(repair):
     """
     @wraps(repair)
     def run(conn, *, reep_index, dry_run=False, **kwargs):
-        if dry_run or reep_index is None:
+        if dry_run:
             return repair(conn, reep_index=reep_index, dry_run=dry_run, **kwargs)
         if not conn.execute("SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0]:
             return {"status": "locked", "dry_run": False, "candidates": 0, "merged": 0, "skipped": 0, "agg_rows_deleted": 0}

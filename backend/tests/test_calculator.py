@@ -162,6 +162,49 @@ class CalculatorTest(LeagueFixture):
         ).fetchall()
         self.assertEqual(standings, [(1, 1, 2, 6), (2, 2, 2, 1), (3, 3, 2, 1)])
 
+    def test_2b_unplayed_statistics_leave_the_whole_player_season_unchanged(self):
+        from vega.calculator import PLAYER_SQL
+
+        x = self.db.execute
+        args = dict(cs=1, sid=2025, players=[], teams=[], all=True)
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.players(id,name) VALUES(12,'Advanced only')")
+            x("""INSERT INTO core.player_match_advanced
+                 (season_id,match_id,team_id,player_id,minutes_played,passes,pass_accuracy,take_ons_won,take_ons)
+                 VALUES(2025,1,1,10,90,50,80,2,3),(2025,1,1,12,45,20,75,1,2)""")
+            x(PLAYER_SQL, args)
+            self.assertEqual(self.player(10, "adv_passes_sum", "adv_pass_accuracy_w", "adv_take_on_success_n"), (50, 50, 1))
+            self.assertEqual(self.player(12, "appearances", "minutes"), (1, 45))
+            x("CREATE TEMP TABLE played AS SELECT * FROM agg.player_season_stats")
+            x("""INSERT INTO core.player_match_stats
+                 (season_id,match_id,team_id,player_id,minutes_played,goals,xg,accurate_passes,accurate_passes_total,top_speed_kmh)
+                 VALUES(2025,5,1,10,NULL,1,1.2,75,76,45),(2025,2,2,11,0,0,0,0,0,50),
+                       (2025,5,1,12,0,0,0,0,0,0)""")
+            x("""INSERT INTO core.player_match_advanced
+                 (season_id,match_id,team_id,player_id,minutes_played,passes,pass_accuracy,take_ons_won,take_ons)
+                 VALUES(2025,5,1,10,NULL,80,75,3,5),(2025,2,2,11,0,10,50,1,2)""")
+            plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + PLAYER_SQL, args).fetchone()[0][0]["Plan"]
+            self.assertEqual(x("""SELECT count(*) FROM (
+                                    (TABLE played EXCEPT ALL TABLE agg.player_season_stats)
+                                    UNION ALL (TABLE agg.player_season_stats EXCEPT ALL TABLE played)
+                                  ) differences""").fetchone()[0], 0)
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            partitions = set()
+            todo = [plan]
+            while todo:
+                node = todo.pop()
+                todo.extend(node.get("Plans", []))
+                relation = node.get("Relation Name", "")
+                if relation.startswith(("player_match_stats", "player_match_advanced", "lineup_players")):
+                    partitions.add(relation)
+                    rows = node["Actual Rows"] + node.get("Rows Removed by Filter", 0)
+                    self.assertLessEqual(rows * node["Actual Loops"], 25, relation)
+            self.assertEqual(partitions, {"player_match_stats_s2025", "player_match_advanced_s2025", "lineup_players_s2025"})
+            versions = "SELECT player_id, xmin, ctid, updated_at FROM agg.player_season_stats ORDER BY player_id"
+            before = x(versions).fetchall()
+            self.assertEqual(x(PLAYER_SQL, args).rowcount, 0)
+            self.assertEqual(x(versions).fetchall(), before)
+
     def test_3_dirty_scopes_are_processed_and_published(self):
         from vega.calculator import process_dirty
 

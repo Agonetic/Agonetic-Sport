@@ -2045,6 +2045,30 @@ class ModelsTest(unittest.TestCase):
             (8, 0),
         )
 
+    def test_passing_ranks_need_a_record_for_every_appearance(self):
+        from vega import calculator
+
+        cohort = self.cohort("player:2025:cs:1:D")
+        x = self.db.execute
+        for minutes, made, tried in ((0, 0, 0), (None, 75, 76)):
+            with self.subTest(minutes=minutes), self.db.transaction(force_rollback=True):
+                x("""UPDATE core.player_match_stats SET minutes_played=%s, accurate_passes=%s, accurate_passes_total=%s
+                     WHERE season_id=2025 AND player_id=101 AND match_id=2""", (minutes, made, tried))
+                for passes in (None, 0):
+                    x("""UPDATE core.player_match_stats SET accurate_passes=%s, accurate_passes_total=%s, touches=NULL
+                         WHERE season_id=2025 AND player_id=101 AND match_id=1""", (passes, passes))
+                    calculator.refresh_competition_season(self.db, 1)
+                    models.refresh_cohort(self.db, cohort)
+                    values = dict(x("""SELECT metric_key, value_p90 FROM agg.player_percentiles
+                                        WHERE cohort_id=%s AND player_id=101 AND metric_key IN ('accurate_passes','pass_completion')""",
+                                    (cohort,)).fetchall())
+                    if passes is None:
+                        self.assertEqual(values, {})
+                    else:
+                        # A known zero on the pitch counts. Unknown or zero minutes never do.
+                        self.assertAlmostEqual(values["accurate_passes"], 12 * 31 / 13, places=4)
+                        self.assertAlmostEqual(values["pass_completion"], 100 * 31 / 41, places=4)
+
     def expected_distribution(self):
         """The rows build() inserted, counted per line, metric and value (all play 90 minutes)."""
         expected = Counter()

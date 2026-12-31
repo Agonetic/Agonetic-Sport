@@ -60,8 +60,11 @@ def _metric_aggregates(metric, alias, minutes, *, prefix=""):
     """SELECT items aggregating one metric over rows of `alias`."""
     col = f"{alias}.{metric.column}"
     filled = _finite_real(col) if metric.real else f"{col} IS NOT NULL"
-    names = [name for name, _ in metric_columns(metric, prefix=prefix, minutes=minutes is not None)]
-    kinds = dict(metric_columns(metric, prefix=prefix, minutes=minutes is not None))
+    # Keep a player's season row even if they never played, but count only appearances
+    # in the value, coverage and minutes. A bench zero cannot cover a missing match.
+    if minutes is not None:
+        filled = f"{minutes} > 0 AND {filled}"
+    known = f" FILTER (WHERE {filled})" if metric.real or minutes is not None else ""
     items = []
     if metric.rule == "weighted_mean":
         weight = f"{alias}.{metric.weight}"
@@ -71,17 +74,21 @@ def _metric_aggregates(metric, alias, minutes, *, prefix=""):
             f"sum({weight}) FILTER (WHERE {both})",
         ]
     elif metric.rule == "max":
-        items.append(f"max({col}) FILTER (WHERE {filled})" if metric.real else f"max({col})")
+        items.append(f"max({col}){known}")
     else:  # sum and match_mean keep the plain sum; a mean divides it by _n.
-        items.append(f"sum({col}::double precision) FILTER (WHERE {filled})" if metric.real else f"sum({col})")
-    items.append(f"count(*) FILTER (WHERE {filled})" if metric.real else f"count({col})")
+        value = f"{col}::double precision" if metric.real else col
+        items.append(f"sum({value}){known}")
+    items.append(f"count(*){known}" if known else f"count({col})")
     if minutes is not None:
         items.append(f"sum({minutes}) FILTER (WHERE {filled})")
-    return [f"({expr}){_cast(kinds[name])} AS {name}" for expr, name in zip(items, names)]
+    columns = metric_columns(metric, prefix=prefix, minutes=minutes is not None)
+    return [f"({expr}){_cast(kind)} AS {name}" for expr, (name, kind) in zip(items, columns, strict=True)]
 
 
 def _ratio_aggregates(ratio, alias, *, prefix=""):
     present = " AND ".join(f"{alias}.{c} IS NOT NULL" for c in ratio.columns)
+    if ratio.table in (PLAYER_BASE, PLAYER_ADVANCED):
+        present = f"{alias}.minutes_played > 0 AND {present}"
     num = " ".join(f"{alias}.{t}" if t.isidentifier() else t for t in _tokens(ratio.numerator))
     den = " ".join(f"{alias}.{t}" if t.isidentifier() else t for t in _tokens(ratio.denominator))
     names = [name for name, _ in ratio_columns(ratio, prefix=prefix)]
@@ -182,7 +189,11 @@ INSERT INTO agg.player_season_stats AS target (player_id, team_id, competition_s
 SELECT k.player_id, k.team_id, %(cs)s, %(sid)s,
   coalesce(b.appearances, a.appearances, 0), coalesce(st.starts, 0), coalesce(b.minutes, a.minutes, 0),
   {", ".join(f"b.{c}" for c in b_cols)}, {", ".join(f"a.{c}" for c in a_cols)}
-FROM k LEFT JOIN b USING (player_id, team_id) LEFT JOIN a USING (player_id, team_id)
+FROM k
+-- A sheet containing only bench rows contributes the key, not empty coverage
+-- counts or a zero that hides minutes available from the other source.
+LEFT JOIN (SELECT * FROM b WHERE appearances > 0) b USING (player_id, team_id)
+LEFT JOIN (SELECT * FROM a WHERE appearances > 0) a USING (player_id, team_id)
 LEFT JOIN st USING (player_id, team_id)
 ORDER BY k.player_id, k.team_id
 ON CONFLICT (player_id, team_id, competition_season_id) DO UPDATE SET

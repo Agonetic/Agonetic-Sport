@@ -32,17 +32,68 @@ class RepairKicks(OptaFilesCase):
         self.apply(unknown, status="changed")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM core.shots WHERE is_blocked").fetchone()[0], 1)
 
-    def test_a_period_five_goal_can_be_timed_without_resolving_its_player(self):
+    def held_actions(self, *withheld):
         mid = self.seed()
         # The equaliser and the second kick are at 91:45. Only the latter
         # has a raw period-five action with a withheld local player link.
         for i, (_, key, minute, second, side, actor, kind, *_) in enumerate(self.file, 1):
-            held = key == 102
+            held = key in withheld
             self.db.execute("""INSERT INTO core.match_actions(season_id, match_id, ordinal,
                 event_id, team_id, player_id, source_player_key, minute, second, type_code, period_code, x, y)
                 VALUES (2026,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,90,50)""",
                 (mid, i, key, self.team[side], None if held else self.player[actor], actor if held else None,
                  minute, second, kind, 5 if key >= 100 else 2))
+        return mid
+
+    def test_a_legacy_save_and_conversion_need_both_raw_sources_not_a_new_player_link(self):
+        mid = self.held_actions(102, 104)
+        self.db.execute("""UPDATE core.shots SET player_id=NULL, reported_player_key=NULL,
+                           period='second_half', second=NULL
+                           WHERE season_id=2026 AND match_id=%s AND provider_shot_key='102'""", (mid,))
+        self.db.execute("""UPDATE core.shots SET period='penalties' WHERE season_id=2026
+                           AND match_id=%s AND provider_shot_key IN ('107')""", (mid,))
+        old = self.state()
+        plan = self.command("--dry-run")
+        self.assertEqual(self.state(), old)
+        self.assertEqual(plan["moves"], [["5", "penalties", "second_half"], ["102", "second_half", "penalties"],
+                                         ["104", "second_half", "penalties"]])
+        for change in ("source_player_key=NULL", "source_player_key='a3'", "type_code=14",
+                       "second=9", "x=0", "y=NULL", "team_id=NULL", "period_code=2"):
+            with self.subTest(change=change), self.db.transaction(force_rollback=True):
+                from vega.panna.kick_periods import repair
+                self.db.execute("UPDATE core.match_actions SET " + change + " WHERE event_id=104")
+                self.assertEqual(repair(self.db, path=self.dir / "opta_shot_events.parquet", dry_run=True)["shots"], 0)
+        self.db.execute("""UPDATE core.shots SET reported_player_key='wrong' WHERE season_id=2026
+                           AND match_id=%s AND provider_shot_key='102'""", (mid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.db.execute("""UPDATE core.shots SET reported_player_key=NULL WHERE season_id=2026
+                           AND match_id=%s AND provider_shot_key='102'""", (mid,))
+        self.db.execute("""INSERT INTO core.match_actions(season_id, match_id, ordinal,
+            event_id, team_id, source_player_key, minute, second, type_code, period_code, x, y)
+            SELECT season_id, match_id, 98, event_id, team_id, source_player_key, minute, second, 1, 5, x, y
+            FROM core.match_actions WHERE season_id=2026 AND match_id=%s AND event_id=104""", (mid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.db.execute("DELETE FROM core.match_actions WHERE season_id=2026 AND match_id=%s AND ordinal=98", (mid,))
+        current = self.command("--dry-run")
+        self.assertEqual(current["moves"], plan["moves"])
+        self.assertEqual(self.apply(current)["updated"], 3)
+        self.assertEqual(self.db.execute("""SELECT player_id, reported_player_key,period::text FROM core.shots
+                  WHERE season_id=2026 AND match_id=%s AND provider_shot_key='102'""", (mid,)).fetchall(),
+                         [(None, None, "penalties")])
+
+    def test_a_shot_refresh_keeps_the_held_action_clock_even_if_attempts_arrive_backwards(self):
+        mid = self.held_actions(102, 104)
+        self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.db.execute("UPDATE core.shots SET period='second_half' WHERE season_id=2026 AND match_id=%s", (mid,))
+        for order in (self.file[::-1], self.file):
+            self.sync(shots=order)
+            self.assertEqual({key: attempt[1] for key, attempt in self.shots(mid).items()},
+                             {4: "second_half", 5: "second_half", **dict.fromkeys(range(101,108), "penalties")})
+            self.assertEqual(self.db.execute("""SELECT event_id,player_id FROM core.match_actions WHERE season_id=2026
+               AND match_id=%s AND event_id IN (102,104) ORDER BY event_id""", (mid,)).fetchall(), [(102,None),(104,None)])
+
+    def test_a_period_five_goal_can_be_timed_without_resolving_its_player(self):
+        mid = self.held_actions(102)
         self.db.execute("""UPDATE core.shots SET period=CASE WHEN provider_shot_key='102'
                            THEN 'second_half'::core.period ELSE 'penalties' END
                            WHERE season_id=2026 AND match_id=%s AND provider_shot_key IN ('102','104','107')""", (mid,))

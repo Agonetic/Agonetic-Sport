@@ -157,6 +157,11 @@ class ArchiveGoalPairs(unittest.TestCase):
             "UPDATE core.match_events SET match_id=459428,team_id=545 WHERE seq=0",
             "INSERT INTO core.match_events(season_id,match_id,seq,event_type) VALUES (1978,459428,0,'goal')",
             "INSERT INTO core.shots(season_id,match_id,shot_no,team_id) VALUES(1978,459404,1,5062)",
+            "INSERT INTO core.match_h2h_meetings(season_id,match_id,seq) VALUES (1978,459428,0)",
+            "INSERT INTO core.understat_match_stats(season_id,match_id,understat_match_key) VALUES (1978,459404,'foreign')",
+            """INSERT INTO core.international_goals(match_id,position,side,own_goal,penalty)
+                   VALUES (459428,1,'away',false,false)""",
+            "INSERT INTO core.match_ties(match_id,tie_format,tie_key) VALUES (459404,'two_leg','other')",
             "INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (459428,'summary','opta')",
             "INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('match','uefa','aa',459428)",
             """INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason)

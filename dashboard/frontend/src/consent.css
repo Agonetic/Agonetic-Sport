@@ -116,6 +116,26 @@
   }
 }
 
+/* Pass the measured height to the page edge and legal contents only.
+   An inherited variable otherwise restyles every match on opening. */
+@property --consent-h {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+html[data-consent="open"]
+  :is(
+    body,
+    .app-shell,
+    .site-footer,
+    .legal-workspace,
+    .legal,
+    .legal-body,
+    .legal-toc
+  ) {
+  --consent-h: inherit;
+}
+
 /* While the bar is open the page's last lines can be scrolled clear of it. */
 html[data-consent="open"] .site-footer {
   margin-top: calc(var(--consent-h, 0px) + 32px);

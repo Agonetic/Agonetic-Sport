@@ -120,11 +120,14 @@ export default function Consent() {
   useLayoutEffect(() => {
     const root = document.documentElement;
     if (!shown || !card.current) return;
+    const banner = card.current;
+    const phone = window.matchMedia("(max-width: 640px)");
     const measure = () => {
-      const footer = document
-        .querySelector(".site-footer")
-        ?.getBoundingClientRect();
-      const height = card.current?.offsetHeight || 0,
+      // On phones the banner stays above the tabs even at the bottom.
+      const footer = phone.matches
+        ? null
+        : document.querySelector(".site-footer")?.getBoundingClientRect();
+      const height = banner.offsetHeight,
         room = window.innerHeight - height - EDGE;
       // Above the footer when it would cover it, and never off the screen: a page still empty has its footer high up.
       const lift =
@@ -132,13 +135,16 @@ export default function Consent() {
           ? Math.min(window.innerHeight - footer.top, room - EDGE)
           : 0;
       root.style.setProperty("--consent-h", `${height}px`);
-      root.style.setProperty(
+      banner.style.setProperty(
         "--consent-up",
         `${Math.max(0, Math.round(lift))}px`,
       );
     };
+    const onScroll = () => {
+      if (!phone.matches) measure();
+    };
     root.dataset.consent = "open";
-    window.addEventListener("scroll", measure, { passive: true });
+    window.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("resize", measure);
     const observer =
       typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
@@ -149,11 +155,11 @@ export default function Consent() {
     observer?.observe(document.body);
     return () => {
       observer?.disconnect();
-      window.removeEventListener("scroll", measure);
+      window.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", measure);
       delete root.dataset.consent;
       root.style.removeProperty("--consent-h");
-      root.style.removeProperty("--consent-up");
+      banner.style.removeProperty("--consent-up");
     };
   }, [shown]);
 

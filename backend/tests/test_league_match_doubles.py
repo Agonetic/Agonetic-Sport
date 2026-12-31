@@ -652,6 +652,67 @@ class TwoSources(Base):
                 self.assertTrue(store.save_family(separate, family, partial))
                 self.assertEqual(self.count(table, separate), 1)
 
+    def test_external_shot_replay_after_a_merge_preserves_retired_key_evidence(self):
+        from tempfile import TemporaryDirectory
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna import ingest
+        ours, theirs = self.final()
+        ordinary = self.match(self.edition, self.home, self.away, date(SEASON, 10, 4))
+        files = (
+            ("fbref", "shots.parquet", ingest.load_fbref_asset),
+            ("understat", "understat_shots.parquet", ingest.load_understat_asset),
+        )
+        with TemporaryDirectory() as root:
+            def write(provider, name, load, reports, *, shot_ids=True):
+                rows = [dict(player="One", minute=minute, x_g=xg,
+                             **(dict(fbref_id=key, outcome="Saved") if provider == "fbref"
+                                else dict(understat_id=key, is_home=True, id=str(minute) if shot_ids else None, result="SavedShot")))
+                        for key, minute, xg in reports]
+                path = Path(root) / name
+                pq.write_table(pa.Table.from_pylist(rows), path)
+                with self.db.transaction():
+                    self.x("SET LOCAL ROLE vega_collect")
+                    return load(self.db, name, path)
+
+            keys, before = {}, {}
+            for provider, name, load in files:
+                keys[provider] = [self.key("match", provider, m) for m in (ours, theirs)]
+                before[provider] = ingest._external_match_map(self.db, provider)
+                a, b = keys[provider]
+                self.assertEqual(write(provider, name, load, [(a, 21, .1), (b, 47, .2)]), (2, 2))
+            self.settle()
+            self.assertGone(theirs, ours)
+            for provider, name, load in files:
+                with self.subTest(provider):
+                    def shots():
+                        return self.x(f"""SELECT minute::int, round(xg::numeric, 1)::float FROM core.{provider}_shots
+                                         WHERE season_id=%s AND match_id=%s ORDER BY 1""", SEASON, ours).fetchall()
+                    a, b = keys[provider]
+                    self.assertEqual(shots(), [(21, .1), (47, .2)])
+                    with patch.object(ingest, "_external_match_map", return_value=before[provider]):
+                        write(provider, name, load, [(a, 21, .1), (b, 47, .2)])
+                    self.assertEqual(self.count(provider + "_shots", theirs), 0)
+                    self.assertEqual(shots(), [(21, .1), (47, .2)])
+                    for xg in (.1, .3, .3):
+                        write(provider, name, load, [(a, 21, xg), (b, 47, .2)])
+                        self.assertEqual(shots(), [(21, xg), (47, .2)])
+                    write(provider, name, load, [(a, 21, .4), (a, 65, .5)])
+                    self.assertEqual(shots(), [(21, .4), (47, .2), (65, .5)])
+                    single = self.key("match", provider, ordinary)
+                    write(provider, name, load, [(single, 21, .1), (single, 47, .2)])
+                    write(provider, name, load, [(single, 21, .4)])
+                    self.assertEqual(self.count(provider + "_shots", ordinary), 1)
+                    if provider == "understat":
+                        self.assertEqual(write(provider, name, load, [(a, 21, .6)], shot_ids=False), (1, 0))
+                        self.assertEqual(shots(), [(21, .4), (47, .2), (65, .5)])
+                        self.assertEqual(self.one("""SELECT outcome FROM ops.match_observations
+                                                 WHERE match_id=%s AND provider='understat' AND family='shots'""", ours), "conflict")
+                        self.assertEqual(write(provider, name, load, [(a, 21, .6), (a, 65, .5)]), (2, 2))
+                        self.assertEqual(shots(), [(21, .6), (47, .2), (65, .5)])
+                        self.assertEqual(self.one("""SELECT outcome FROM ops.match_observations
+                                                 WHERE match_id=%s AND provider='understat' AND family='shots'""", ours), "ok")
+
     def test_pitch_refresh_keeps_the_other_sources_extra_measurements(self):
         from vega.normalize import NormalizedFamily
         from vega.store import Store

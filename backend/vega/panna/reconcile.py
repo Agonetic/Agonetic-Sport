@@ -8752,8 +8752,11 @@ def _execute_match_merges(
                 ):
                     details_by_loser[d_mid] = {}
                 if (rule in league_rules and recheck_league is not None) or d_mid in details_by_loser:
-                    if any((row[4], row[11], row[12], *row[7:11], *row[13:19], row[19], row[3]) !=
-                           (rec[8], rec[9], rec[13], *rec[6:8], *rec[11:13], *rec[14:20], rec[10], rec[20])
+                    # The league planner includes kick-off. The calendar projection
+                    # keeps it separately and matches on the date checked above.
+                    if any((row[4], row[11], row[12], *row[7:11], *row[13:19], row[19]) !=
+                           (rec[8], rec[9], rec[13], *rec[6:8], *rec[11:13], *rec[14:20], rec[10])
+                           or (rule in league_rules and recheck_league is not None and row[3] != rec[20])
                            for row, rec in ((live_matches[d_mid], d_rec), (live_matches[c_mid], c_rec))):
                         continue
                 # Re-verify ALL score phases (FT, HT, 90, ET, penalties), round_id, and leg consistency under lock!
@@ -8978,7 +8981,7 @@ def _execute_match_merges(
                     if d_mid in details_by_loser:
                         if _league_coverage_conflict(cur, d_rec, c_rec, lock=True, plan=details_by_loser[d_mid]):
                             continue
-                        if recheck_league and league_pairs.get((rule, d_mid, c_mid)) != details_by_loser[d_mid]:
+                        if rule == "one_match_two_sources" and recheck_league and league_pairs.get((rule, d_mid, c_mid)) != details_by_loser[d_mid]:
                             continue
                         if _league_shot_annotations(agg_target, sid, d_mid) or _different_forecasts(agg_target, sid, d_mid, c_mid):
                             continue

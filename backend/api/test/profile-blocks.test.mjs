@@ -4,7 +4,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
 import { get, skip } from "./context.mjs";
-import { centileOf, passShare, physicalBlock, roleCohort, ROLE_PEERS } from "../src/routes/profiles.mjs";
+import { createProfileRoute, centileOf, passShare, physicalBlock, roleCohort, ROLE_PEERS } from "../src/routes/profiles.mjs";
 
 let owner;
 before(async () => {
@@ -32,6 +32,21 @@ test("a centile counts ties half; a role too small gives way to its line", () =>
   assert.deepEqual([backs.scope, backs.key, backs.label, backs.rows.length], ["line", "D", "défenseurs", 12]);
   assert.equal(roleCohort(rows, "goalkeeper").rows.length, 1);
   assert.equal(roleCohort(rows, null), null);
+});
+
+test("attacking and wide midfielders use their own peers, then the midfield line", () => {
+  for (const [role, label] of [["attacking_midfielder", "milieux offensifs"], ["wide_midfielder", "milieux excentrés"]]) {
+    const peers = Array.from({ length: 30 }, (_, i) => ({
+      role, player_id: i, minutes: 540, distance_m: 9000 + i * 100, networks: 10, received: 100 + i * 10, total: 1000,
+    }));
+    const games = Array.from({ length: 6 }, () => ({ minutes: 90, distance: 11900 }));
+    const physical = physicalBlock({ name: "League", role, games, peers });
+    assert.deepEqual(physical.cohort, { scope: "role", key: role, label, players: 30 });
+    assert.equal(physical.metrics.find((m) => m.key === "distance").percentile, 98);
+    assert.equal(passShare(peers, 29).percentile, 98);
+    assert.deepEqual(roleCohort([{ role }, { role: "winger" }, { role: "central_midfielder" }], role).rows,
+      [{ role }, { role: "central_midfielder" }]);
+  }
 });
 
 test("a competition's physical block places the player once he is tracked 450 minutes", () => {
@@ -143,4 +158,27 @@ test("which reserved blocks a club has: each one said present answers, each one 
     }
   }
   assert.equal((await get("/api/teams/t_aaaaa1/depth")).response.status, 400);
+});
+
+test("depth requires a positive total in a passing pair", { skip }, async () => {
+  const block = async (path) => get(`/api/teams/t_aaaaa1/${path}?season=2025/2026`);
+  for (const [out, back, expected] of [[null, null, false], [0, 0, false], [4, -4, false], [4, -3, true]]) {
+    await owner.query(`UPDATE core.pass_network_edges
+                       SET passes=CASE WHEN match_id=1 AND from_player_id=101 AND to_player_id=102 THEN $1::smallint
+                                       WHEN match_id=1 AND from_player_id=102 AND to_player_id=101 THEN $2::smallint END
+                       WHERE season_id=2025 AND team_id=1`, [out, back]);
+    assert.equal((await block("depth")).body.data.passing, expected);
+    const { response, body } = await block("passing");
+    assert.equal(response.status, expected ? 200 : 404);
+    if (expected) assert.equal(body.data.pair.passes, 1);
+  }
+});
+
+test("the form and profile labels include both midfield positions", async () => {
+  const url = new URL("https://api.test/api/players/p_aaaab1/actions?season=2025/2026");
+  for (const [role, label] of [["wide_midfielder", "Milieu excentré"], ["attacking_midfielder", "Milieu offensif"]]) {
+    const route = createProfileRoute(async () => [{ role, computed_at: "2026-11-09T12:00Z" }]);
+    const { data } = await (await route(new Request(url), url.pathname, url.searchParams)).json();
+    assert.equal(data.position, label);
+  }
 });

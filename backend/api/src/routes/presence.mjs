@@ -42,7 +42,11 @@ export function createPresenceRoute(read) {
     const [snapshot] = await read(
       `WITH publication AS MATERIALIZED (${publication}),
        actor AS MATERIALIZED (SELECT api.internal_id('player',${actor}) id),
-       requested AS MATERIALIZED (${requestedRows}),
+       requested AS MATERIALIZED (
+         SELECT min(match_key) AS match_key, match_id
+         FROM (${requestedRows}) resolved
+         GROUP BY match_id, CASE WHEN match_id IS NULL THEN match_key END
+       ),
        eligible AS MATERIALIZED (
          SELECT r.match_key,a.season_id,a.match_id,min(a.team_id) team_id FROM requested r
          JOIN api.player_appearances a ON a.match_id=r.match_id AND a.player_id=(SELECT id FROM actor)

@@ -1,20 +1,8 @@
-// « Remplaçant » ranks by compatibility with the replaced player's team (VI-40). Written before the
-// read; method and edge cases: docs/calculs/05-joueurs/13-remplacant-compatibilite-equipe.md.
-//
-// Expected behaviour of /api/players/{id}/similar in replacement mode (limit, maxAge or maxValue):
-// - The 300 closest in profile (closer than the median, after the filters), less the players whose
-//   main club is the replaced player's (agg.player_team_fit), are ranked by `fit.score`:
-//   Σ weight × component ÷ Σ weights of the known components, weights profile 40, role 20, style 15,
-//   defense 10, effort 10, discipline 5; then less 0.15 per point of league gap beyond 50, when the
-//   candidate's league is weaker (`levelGap`, returned only then: a gap of 50 or less costs nothing). Ties: the closer profile first.
-// - profile = the similarity; role = 100 − mean |Δ role centile| on the shares both have (4 or
-//   more); style = 100 − mean |Δ centile| of the two clubs on the style axes both have (5 or more),
-//   each club in the league edition where it has the most matches; defense, effort, discipline =
-//   100 − max(0, replaced − candidate). An unknown component is null and leaves the score.
-// - `reference` and each candidate carry `context`: his club, his shares, defensive work, effort,
-//   discipline figures and his club's style, for the comparison panel.
-// - The read without the replacement parameters is unchanged (players.test.mjs).
-import { before, test } from "node:test";
+// VI-40. Take up to 300 nearest profiles after filters, strictly below median distance. Exclude
+// team-mates before ranking by the weighted mean of known profile, role and style scores (40, 20, 15).
+// Deduct defense, effort and discipline deficits (0.10, 0.10, 0.05), plus 0.15 per point of league
+// gap beyond 50 for weaker leagues. The closer profile wins a tie.
+import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
 import { get, skip } from "./context.mjs";
@@ -35,12 +23,14 @@ const FIT = [
   [113, 4, [50, 50, 50, 50, 50, 50], 70, null, 80],
 ];
 
+let db;
 before(async () => {
   if (skip) return;
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
   await db.connect();
-  try { await setup((sql, values) => db.query(sql, values)); } finally { await db.end(); }
+  await setup((sql, values) => db.query(sql, values));
 });
+after(() => db?.end());
 
 async function setup(x) {
   const zeros = Array(8).fill(0).join(",");
@@ -89,12 +79,7 @@ test("candidates are ranked by compatibility with the replaced player's team", {
     ["p_aaaab7", 35], // no row: the profile alone
     ["p_aaaab6", 30],
   ]);
-});
-
-test("a team-mate of the replaced player is never proposed", { skip }, async () => {
-  const data = await read();
-  assert.ok(!data.similar.some((p) => p.id === "p_aaaab8"));
-  assert.equal(data.matched, 5);
+  assert.equal(data.matched, 5); // team-mate p_aaaab8 also excluded from the count
 });
 
 test("each component, null when unknown, and the league gap", { skip }, async () => {
@@ -125,4 +110,49 @@ test("the filters still apply before the ranking", { skip }, async () => {
   const data = await read("limit=40&maxValue=1");
   assert.deepEqual(data.similar, []);
   assert.equal(data.matched, 0);
+});
+
+test("the women's cohort keeps its club comparisons and league gap", { skip }, async () => {
+  const flip = () => db.query(`
+    UPDATE agg.player_embeddings SET women=NOT women WHERE season_id=2025;
+    UPDATE agg.player_team_fit SET universe=CASE universe WHEN 'men' THEN 'women' ELSE 'men' END WHERE season_id=2025;
+    UPDATE agg.league_levels SET universe=CASE universe WHEN 'men' THEN 'women' ELSE 'men' END WHERE competition_id IN (1,9301)`);
+  await flip();
+  try {
+    const { similar } = await read();
+    assert.deepEqual(similar.slice(0, 2).map((p) => [p.id, p.fit.style, p.levelGap]), [
+      ["p_aaaab5", 90, undefined], ["p_aaab13", 100, 200],
+    ]);
+  } finally { await flip(); }
+});
+
+test("style follows games played despite incomplete measurements or a tied edition", { skip }, async (t) => {
+  t.after(() => db.query(`
+    DELETE FROM agg.team_percentiles WHERE team_id=2 AND cohort_id IN (SELECT id FROM agg.cohorts WHERE key='team:2025:cs:9301');
+    UPDATE agg.team_percentiles SET covered_matches=20 WHERE team_id=2;
+    DELETE FROM agg.team_season_stats WHERE team_id=2 AND competition_season_id IN (1,9301)`));
+  await db.query(`INSERT INTO agg.team_season_stats
+      (team_id,competition_season_id,season_id,matches,won,drawn,lost,goals_for,goals_against,points,clean_sheets)
+    VALUES (2,1,2025,12,12,0,0,12,0,36,0), (2,9301,2025,8,8,0,0,8,0,24,0)
+    ON CONFLICT (team_id,competition_season_id) DO UPDATE SET matches=excluded.matches,won=excluded.won,drawn=0,lost=0;
+    UPDATE agg.team_percentiles SET covered_matches=6 WHERE team_id=2;
+    INSERT INTO agg.team_percentiles(cohort_id,team_id,metric_key,value,covered_matches,percentile,rank)
+      SELECT cohort_id, 2, metric_key, 5, 8, 5, 1 FROM agg.team_percentiles WHERE team_id=4`);
+  for (const [matches, style] of [[12, 60], [8, 60], [7, 5]]) {
+    await db.query("UPDATE agg.team_season_stats SET matches=$1,won=$1 WHERE team_id=2 AND competition_season_id=1", [matches]);
+    const p = (await read()).similar.find((p) => p.id === "p_aaaab5");
+    assert.equal(p.context.style.possession, style);
+  }
+});
+
+test("a team-mate occupies one of the nearest 300 slots before being excluded", { skip }, async () => {
+  await db.query(`
+    UPDATE agg.player_embeddings SET e2=0.1 WHERE player_id=108;
+    INSERT INTO core.players(id,name) SELECT i, 'Candidate ' || i FROM generate_series(10001,10600) i;
+    INSERT INTO agg.player_embeddings(season_id,player_id,minutes,women,e1,e2,e3,e4,e5,e6,e7,e8,e9,e10)
+    SELECT 2025,i,900,false,CASE WHEN i<10300 THEN 0.98 ELSE 3 END,0,0,0,0,0,0,0,0,0 FROM generate_series(10001,10600) i`);
+  const candidates = async () => (await read()).similar.map((p) => p.id);
+  assert.ok(!(await candidates()).includes("p_aaaab5"));
+  await db.query("UPDATE agg.player_embeddings SET e1=50 WHERE player_id=10001");
+  assert.ok((await candidates()).includes("p_aaaab5"));
 });

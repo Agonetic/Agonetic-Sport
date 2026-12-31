@@ -142,6 +142,7 @@ test("P1 to P5: nations set side by side are what their pages and their players'
   // P3: an id that names no national team takes nothing from the others.
   assert.deepEqual((await together([spain, "t_zzzzzz", "t_w31001"])).body.data.nations, [spanish]);
   assert.deepEqual((await together(["t_wfrold"])).body.data.nations, [french], "a team merged into another");
+  assert.deepEqual((await together([france, "t_wfrold", spain])).body.data.nations, [french, spanish]);
   // P5: a season without levels keeps the Elo; one the base does not hold has nobody.
   assert.deepEqual((await together([france], "2024%2F2025")).body.data.nations, [{ ...french, players: [] }]);
   assert.deepEqual((await together([france], "1800%2F1801")).body.data.nations, []);

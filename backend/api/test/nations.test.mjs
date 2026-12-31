@@ -276,3 +276,20 @@ test("51m. a nation's place in the world ranking says whether it is provisional"
   assert.equal(nationOf(row).ranking.provisional, false);
   assert.equal(nationOf({ ...row, rank: null }).ranking, undefined);
 });
+
+test("the latest squad and the tournament use the same edition across New Year", async () => {
+  const own = { team_id: "t_v0013507", name: "Senegal", matches: 2 };
+  const last = { competition: "Africa Cup of Nations", match_date: "2026-01-18", home_id: own.team_id, away_id: "t_zzzzzz" };
+  const player = { competition: last.competition, last_date: last.match_date, name: "X" };
+  const url = new URL(`http://test/api/nations/${own.team_id}?season=2025%2F2026`);
+  for (const status of ["awarded", "finished"]) {
+    const matches = [
+      { ...last, status },
+      { ...last, match_date: "2026-01-14", status: "finished", edition: "nations-results:afcon:2025" },
+    ];
+    const route = createNationRoute(async () => [{ own, matches, players: [player] }]);
+    const { data } = await (await route(new Request(url), url.pathname, url.searchParams)).json();
+    assert.deepEqual(data.tournaments.map((t) => t.label), ["CAN 2025"]);
+    assert.equal(data.players.competition, data.tournaments[0].label);
+  }
+});

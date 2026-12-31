@@ -296,7 +296,16 @@ def match_row(match):
         if kicks:
             # The reviewed document numbers the shoot-out the label only names (or omits).
             expected = (["après prolongation"] if extra else []) + [f"tirs au but {kicks[0]} – {kicks[1]}"]
-    row.update(home_score=score[0], away_score=score[1])
+    # OpenFootball distinguishes the score after regulation from the final.
+    # For reconstructed sheets and feeds with conflicting return-leg scores
+    # these cells remain unknown unless independently reviewed.
+    ft = None
+    if (source and row["status"] == "finished" and row["home_score_et"] is not None
+            and match.get("competitionId") and provider_of(match) == "openfootball"):
+        supplied = _pair(source.get("ft"))
+        if supplied and list(score) == [row["home_score_et"], row["away_score_et"]] and all(a <= b for a, b in zip(supplied, score)):
+            ft = supplied
+    row.update(home_score=score[0], away_score=score[1], home_score_90=ft and ft[0], away_score_90=ft and ft[1])
     if notes_of(row) != expected:
         raise ArchiveError(f"notes of {match['key']} cannot be typed: {match.get('notes')}")
     return row
@@ -373,7 +382,7 @@ def _published_change(before, values):
     if status != now and not (status == "finished" and (
             (now == "canceled" and values["home_score"] is None and values["away_score"] is None) or now == "awarded")):
         return "status_change"
-    for pair in (("home_score_et", "away_score_et"), ("home_penalty_score", "away_penalty_score")):
+    for pair in (("home_score_90", "away_score_90"), ("home_score_et", "away_score_et"), ("home_penalty_score", "away_penalty_score")):
         old = tuple(before[c] for c in pair)
         if old != (None, None) and old != tuple(_pg_text(values[c]) for c in pair):
             return "phase_change"
@@ -756,6 +765,11 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
             home = loader.side(match, "team1", bindings, known and known[3], write)
             away = loader.side(match, "team2", bindings, known and known[4], write)
             values = candidate_values(match, row, edition_id, start, round_id, home, away, position, provider_of)
+        if before and values["home_score_90"] is None and values["away_score_90"] is None:
+            # Missing in this file is not a withdrawal of a published period.
+            for name in ("home_score_90", "away_score_90"):
+                old = before["row"][name]
+                values[name] = int(old) if old is not None else None
         goals = goal_rows(match, home, away)
         goals_text = [tuple(_pg_text(v) for v in g) for g in goals]
         kind = compare(known and (known[0], known[1]), values, columns)

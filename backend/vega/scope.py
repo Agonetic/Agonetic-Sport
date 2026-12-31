@@ -386,8 +386,11 @@ def _locked_plan(conn, country_plan):
                         AND entity_id=ANY(%s) ORDER BY entity_id,provider,provider_key FOR UPDATE""", (ids,))
         conn.execute("""SELECT id FROM core.competition_seasons WHERE competition_id=ANY(%s)
                         ORDER BY id FOR UPDATE""", (ids,))
+        # Deleting calculated grades and zeros queues a dated-player refresh.
+        # Its foreign key needs KEY SHARE on the match from the other session.
+        # Pin the row against edits and deletion, then upgrade after calculation.
         conn.execute("""SELECT id FROM core.matches WHERE competition_season_id=ANY(%s)
-                        ORDER BY id FOR UPDATE""", ([eid for row in country_plan for eid in row["editions"]],))
+                        ORDER BY id FOR NO KEY UPDATE""", ([eid for row in country_plan for eid in row["editions"]],))
         _reviewed(country_plan, conn)
         for row in country_plan:
             if _blocking(conn, row["competition"], row["editions"], row["matches"]):
@@ -438,6 +441,8 @@ def purge(conn, calc, *, country_plan=None):
                 counts["held"] = counts.get("held", 0) + 1
                 continue
             with calc.transaction():
+                if approved is not None:
+                    calc.execute("SET LOCAL lock_timeout='3s'")
                 if approved is None and not _lock(calc):
                     break  # another task purges now
                 editions, matches, seasons = _scope(calc, competition)
@@ -471,6 +476,9 @@ def purge(conn, calc, *, country_plan=None):
                 editions, matches, seasons = _scope(conn, competition)
                 if approved is not None:
                     _check_targets(approved[competition], editions, matches)
+                    conn.execute("SELECT id FROM core.matches WHERE id=ANY(%s) ORDER BY id FOR UPDATE", (matches,))
+                    if _blocking(conn, competition, editions, matches):
+                        raise RuntimeError("PROTECTED_COMPETITION")
                     _details(conn, approved[competition])
                 teams = [r[0] for r in conn.execute(
                     "SELECT home_team_id FROM core.matches WHERE id = ANY(%s) UNION SELECT away_team_id FROM core.matches WHERE id = ANY(%s)",

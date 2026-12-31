@@ -17,7 +17,16 @@ async function comparison(t, { saved = false, size = 3 } = {}) {
     ...element(args.at(-1)),
     style: { setProperty() {} },
   });
-  const state = { open: false, reads: 0 };
+  const state = {
+    open: false,
+    reads: 0,
+    football: {
+      manifest: { seasons: [] },
+      data: { teams: [] },
+      filters: {},
+      client: { id: 1 },
+    },
+  };
   const profiles = Array.from({ length: 32 }, (_, i) => {
     const stats = Object.fromEntries(
       [...METRIC_PRESETS.overview.keys, "goals", "assists", "fouls"].map(
@@ -61,12 +70,7 @@ async function comparison(t, { saved = false, size = 3 } = {}) {
       },
     },
     "hooks/FootballContext.jsx": {
-      useFootball: () => ({
-        manifest: { seasons: [] },
-        data: { teams: [] },
-        filters: {},
-        client: { id: 1 },
-      }),
+      useFootball: () => state.football,
     },
     "hooks/ResearchContext.jsx": {
       useResearch: () => ({
@@ -82,7 +86,12 @@ async function comparison(t, { saved = false, size = 3 } = {}) {
     "components/PlanGate.jsx": none,
     "components/Icon.jsx": none,
     "services/ballon-dor.js": { usePlayerPower: none },
-    "services/resources.js": { useResource: () => ({ value: samples }) },
+    "services/resources.js": {
+      useResource(key, loader, enabled) {
+        if (enabled) state.readKeys.push(key);
+        return { value: samples };
+      },
+    },
     "components/UI.jsx": {
       AsyncState: ({ children, resource }) => {
         state.axes = new Map();
@@ -107,6 +116,7 @@ async function comparison(t, { saved = false, size = 3 } = {}) {
   state.show = async (open, selected = state.selected) => {
     state.selected = selected;
     state.open = open;
+    state.readKeys = [];
     await render(React.createElement(Comparison, saved ? {} : { ids }));
   };
   state.switchToAttack = () => act(() => state.attack());
@@ -188,3 +198,48 @@ test("a pair keeps its distinct overview ranks and totals across plan and preset
   assert.deepEqual(view.rows, ["goals", "xg", "shots", "shotsOnTarget"]);
   assert.deepEqual(view.ranks, view.rows);
 });
+
+// These transitions require changing the publication or account underneath
+// an open page. Exercise both the selected players and their comparison group.
+for (const size of [2, 3, 4]) {
+  test(`comparison of ${size} keeps only equivalent reads across catalogue changes`, async (t) => {
+    const view = await comparison(t, { size });
+    const f = view.football;
+    const compactReads = { players: true, player: true };
+    const catalogue = {
+      seasons: [],
+      storage: "aws-relational",
+      capabilities: { compactReads },
+      publicationVersion: "a",
+    };
+    async function keys(changes = {}, compactMode = true) {
+      f.client = { id: f.client.id + 1 };
+      f.compactMode = compactMode;
+      f.manifest = { ...catalogue, ...changes };
+      await view.show(changes.depth === "full");
+      assert.equal(
+        view.readKeys.length,
+        size === 2 && f.manifest.capabilities.compactReads.player ? 2 : 1,
+      );
+      return view.readKeys;
+    }
+    const current = await keys();
+    assert.deepEqual(await keys(), current);
+    for (const change of [
+      { publicationVersion: "b" },
+      { depth: "full" },
+      { explicitPublication: true },
+    ]) {
+      const updated = await keys(change);
+      for (const key of current)
+        assert.ok(!updated.includes(key), JSON.stringify(change));
+    }
+    const noVersion = { publicationVersion: "" };
+    assert.notDeepEqual(await keys(noVersion), await keys(noVersion));
+    assert.notDeepEqual(await keys({}, false), await keys({}, false));
+    const directoryOnly = { capabilities: { compactReads: { players: true } } };
+    const directory = await keys(directoryOnly);
+    assert.deepEqual(await keys(directoryOnly), directory);
+    assert.ok(!current.includes(directory[0]));
+  });
+}

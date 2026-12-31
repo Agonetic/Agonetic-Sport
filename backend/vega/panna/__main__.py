@@ -846,8 +846,15 @@ def main(argv=None) -> int:
             return 0 if summary["status"] == "ok" else 1
 
         if args.mode == "repair-opta-halves":
-            if not args.dry_run and not (_check_calc_privilege_ephemeral(calc_url) if calc_url else _has_agg_delete_privilege(conn)):
-                return _fail_missing_agg_privilege(args.mode, is_calc_conn=bool(calc_url))
+            if not args.dry_run:
+                from .missing_shot_periods import _can_refresh_shot_xg
+
+                # Close the preflight connection before fetching the release (PN-96).
+                with _LazyCalcConn(calc_url) if calc_url else nullcontext(conn) as target:
+                    if not _has_agg_delete_privilege(target):
+                        return _fail_missing_agg_privilege(args.mode, is_calc_conn=bool(calc_url))
+                    if not _can_refresh_shot_xg(target):
+                        return _report_repair({"status": "calculation_access_required", "dry_run": False})
             with _LazyCalcConn(calc_url) if calc_url else nullcontext() as calc_conn:
                 summary = repair_opta_halves(
                     conn, args.opta_actions, events_path=args.opta_events, calc_conn=calc_conn, scratch_dir=args.scratch, dry_run=args.dry_run,

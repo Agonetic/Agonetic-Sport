@@ -15,6 +15,13 @@ function byMeetingsThenAwayGoals(a, b, rows, matches) {
     goals + (m.away.id === club.id && rows.get(m.home.id)?.points === club.points ? m.away.score : 0), 0);
   return byMeetings(a, b, rows, matches) || awayGoals(b) - awayGoals(a);
 }
+// Bosnia uses overall difference for ordinary league places. The head-to-head
+// table decides a title, European qualification or survival, not a mid-table tie.
+function bosnianTie(a, b, rows, matches) {
+  const above = [...rows.values()].filter(r => r.points > a.points).length;
+  const through = rows.size - [...rows.values()].filter(r => r.points < a.points).length;
+  return above >= 4 && through <= rows.size - 2 ? 0 : byMeetings(a, b, rows, matches);
+}
 const byPlace = "place"; // in a group: the place after the first phase
 
 // BFU art. 4. Away goals separate a pair, not a mini-league of three or more.
@@ -54,20 +61,23 @@ export const GROUP_LEAGUES = Object.freeze({
     { since: 2023, exact: true, meetings: 2, tie: byMeetings, groups: [{ size: 6, name: TITLE, legs: 1 }] },
     ...two(1, 6, 5, [2, 2], { until: 2022, exact: true, tie: byMeetings }),
   ],
-  l_1TTHxD: two(2, 6, 6, [1, 1], { since: 2022, exact: true }), // Iceland
+  l_1TTHxD: [ // Iceland added championship and relegation groups in 2022.
+    { until: 2021, legs: () => 2 },
+    ...two(2, 6, 6, [1, 1], { since: 2022, exact: true }),
+  ],
   l_v0000259: single(() => 2), // Sweden
   l_v0000303: single(() => 2), // Kazakhstan
   l_v0000312: single(() => 3, byWins), // Hungary
   l_v0000304: single(() => 4, byMeetings), // Kosovo
   l_v0000265: single(n => n === 12 ? 3 : 4, azeriWins), // Azerbaijan
-  l_v0000267: single(n => n === 10 ? 4 : 3, byMeetings), // Bosnia and Herzegovina
+  l_v0000267: single(n => n === 10 ? 4 : 3, bosnianTie), // Bosnia and Herzegovina
   l_v0000308: single(n => n === 10 ? 4 : 3, byMeetings), // North Macedonia
   l_1LMdEO: two(3, 6, 6, [1, 1]), // Scotland
   l_49Zmno: two(2, 6, 6, [2, 2]), // Denmark
   l_3zsMpo: two(2, 6, 6, [2, 2], { tie: byMeetingsThenAwayGoals }, { half: "down" }), // Austria
   l_4d6Bwl: [...two(3, 6, 6, [1, 1]), { meetings: 4, groups: [] }], // Switzerland, ten clubs and no group before 2023/24
   l_16Sq13: two(2, 6, 8, [2, 1]), // Israel
-  l_2xBPKk: two(2, 8, 8, [1, 1], { tie: byMeetings, groupTie: byPlace }), // Serbia
+  l_2xBPKk: two(2, 8, 8, [1, 1], { tie: byDirectGamesAndPairAwayGoals, groupTie: byPlace }), // Serbia
   l_4MU9Yh: two(2, 6, 6, [2, 2], { tie: byMeetings }), // Slovakia
   l_3Ci5Cg: two(2, 6, 6, [(year) => year >= 2025 ? 2 : 1, 1]), // Finland expanded its title group in 2025
   l_0kSJLz: two(2, 6, 10, [2, 1], { tie: byMeetings, groupTie: byPlace }, { half: "up", own: true }), // Romania
@@ -209,6 +219,12 @@ const LETTERS = {
 };
 // Points taken from a club, during the first phase and after it: the published tables say so, no match does.
 const TAKEN = {
+  // The bulletins distinguish regular-season sanctions from those after the split.
+  "l_v0000267|2021": { t_v0000324: [3,0] }, // Velež, https://www.rsssf.org/tablesb/bih2022.html
+  "l_v0000303|2021": { t_v0003810: [3,0] }, // Jetisu, https://www.rsssf.org/tablesk/kaz2021.html
+  "l_0kSJLz|2021": { t_v0015236: [22,42], t_v0018716: [0,26] }, // Gaz Metan, Academica, https://www.rsssf.org/tablesr/roem2022.html
+  "l_0kSJLz|2022": { t_365rsF: [9,0] }, // Hermannstadt, https://www.rsssf.org/tablesr/roem2023.html
+  "l_2xBPKk|2022": { t_v0018762: [0,9] }, // Kolubara, https://www.rsssf.org/tabless/serv2023.html
   // Published decisions. The matches (including awarded results) still count.
   // https://www.gibraltarfa.com/news/manchester-62-fc-deducted-a-further-6-points-by-club-licensing-units-fib-830
   "l_v0000294|2025": { t_v0015306: [12,0] }, // Manchester 62 FC

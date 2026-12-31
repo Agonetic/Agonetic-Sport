@@ -8,8 +8,8 @@ import { createReferenceRoute } from "../src/routes/reference.mjs";
 const seasons = JSON.parse(readFileSync(new URL("./fixtures/league-decisions.json", import.meta.url)));
 
 async function standings({ league, season, clubs, games, original }, current = null) {
-  const fixtures = games.map(([day, h, a, score_home, score_away, status], i) => ({
-    id: "m_v" + String(i).padStart(7, "0"), day, season, league_name: league, status, score_home, score_away,
+  const fixtures = games.map(([day, h, a, score_home, score_away, status, has_playoff], i) => ({
+    id: "m_v" + String(i).padStart(7, "0"), day, season, has_playoff, team_count: clubs.length, league_name: league, status, score_home, score_away,
     home_team_id: clubs[h][0], home_name: clubs[h][1], away_team_id: clubs[a][0], away_name: clubs[a][1],
   })).reverse();
   const aggregate = original.map(([club,position,played,wins,draws,losses,goals_for,goals_against,points]) => ({
@@ -24,7 +24,8 @@ async function standings({ league, season, clubs, games, original }, current = n
   return result.json();
 }
 
-for (const sample of seasons) {
+const recovered = JSON.parse(readFileSync(new URL("./fixtures/recovered-seasons.json", import.meta.url)));
+for (const sample of [...seasons, ...recovered]) {
   const { league, season, clubs, tables, reference } = sample;
   test(`${league} ${season} — decisions and final ranks agree with ${reference}`, async () => {
     const body = await standings(sample);
@@ -36,7 +37,20 @@ for (const sample of seasons) {
       assert.deepEqual(t.rows.map(r => [clubs.findIndex(c => c[0] === r.id), r.position, r.played, r.wins,
         r.draws, r.losses, r.goalsFor, r.goalsAgainst, r.points]), expected);
     }
+    if (sample.name) assert.equal(body.tables[0].name, sample.name);
     const cut = { ...sample, games: sample.games.slice(1) };
+    if (sample.league === "l_v0000314") {
+      // The title game cannot fill a missing group fixture.
+      const [,home,away] = sample.games.at(-1);
+      const games = sample.games.filter(([,a,b,,,,final]) => final || ![home,away].includes(a) || ![home,away].includes(b));
+      await assert.rejects(standings({ ...sample, games }), e => e.status === 404);
+      await assert.rejects(standings({ ...cut, games: cut.games.slice(0, -1) }), e => e.status === 404);
+      return;
+    }
+    if (recovered.includes(sample)) {
+      assert.equal((await standings(cut)).tables[0].incomplete, true);
+      return;
+    }
     if (groups.length) {
       await assert.rejects(standings(cut), (e) => e.status === 404);
     } else {

@@ -127,10 +127,19 @@ export function splitTables(league, matches, today, season) {
     // The last matches of the season that make a whole round-robin, with or without its final.
     for (const day of new Set(played.map((m) => m.day))) {
       const late = played.filter((m) => m.day >= day);
-      for (const phase of [late, late.slice(0, -1)]) {
+      // Never use a marked final to replace the meeting of the same two
+      // teams in the league. Older feeds have no marker on the decider.
+      const phases = late.at(-1)?.playoff ? [late.slice(0, -1)] : [late, late.slice(0, -1)];
+      for (const phase of phases) {
         const clubs = clubsOf(phase);
-        if (clubs.size > 5 && phase.length === (clubs.size * (clubs.size - 1)) / 2 && new Set(phase.map(pairOf)).size === phase.length)
-          return phase.some(settled) ? [{ name: "", rows: ranked(phase, clubs) }] : null;
+        if (clubs.size > 5 && phase.length === (clubs.size * (clubs.size - 1)) / 2 && new Set(phase.map(pairOf)).size === phase.length) {
+          // The 2021 championship was cancelled. Only the South Central Series
+          // was played, with its own final. https://www.nzfootball.co.nz/newsarticle/110526
+          const year = Number(String(season || day).slice(0, 4));
+          const name = year === 2021 ? "South Central Series" : "";
+          const tie = year <= 2022 ? byMeetings : byDifference;
+          return phase.some(settled) ? [{ name, rows: ranked(phase, clubs, 1, undefined, tie) }] : null;
+        }
       }
     }
     return null;

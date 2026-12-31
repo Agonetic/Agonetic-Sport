@@ -505,6 +505,7 @@ test("F4: the summary reads the season's statistics, goals and shots once, not o
   const { loops, scans, ungrouped, seasons, temp } = await touched(one(statements, /\) records/), BY_INDEX);
   assert.deepEqual([loops.team_match_stats, loops.match_events, loops.shots], [1, 1, 1]);
   assert.equal(scans.team_power, 1, "read the season's club rankings once for the list, levels and women's teams");
+  assert.equal(loops.team_power, 1, "the shared ranking scan runs just once");
   assert.deepEqual(ungrouped.filter((name) => ["shots", "match_events"].includes(name)), [],
     "group page reads even when minute and goal aggregates could take index order");
   assert.deepEqual(seasons, ["s2025"], "no other season's partition");

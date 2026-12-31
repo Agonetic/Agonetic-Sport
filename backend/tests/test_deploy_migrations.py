@@ -311,7 +311,8 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          # 324 appends the current-edition flag to the read API keys (-- vega:online).
          "324_standings_edition_order.sql",
          # 325 appends the regulation pair to archive reads (-- vega:online).
-         "325_archive_regulation.sql"]
+         "325_archive_regulation.sql",
+         "326_pair_inplay_cards.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603

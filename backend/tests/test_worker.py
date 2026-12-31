@@ -1042,6 +1042,8 @@ class WorkerTest(unittest.TestCase):
         # 090: lineup.refresh decides by itself whether a fit is due; the daily pass asks it once a UTC day.
         from vega import lineup
 
+        # The second pass is still today. The third is one minute later at UTC midnight.
+        self.now = self.now.replace(hour=23, minute=58)
         answers, calls = [None, 28524], []
 
         def refresh(conn):
@@ -1057,7 +1059,7 @@ class WorkerTest(unittest.TestCase):
             self.worker.daily()
         self.assertEqual(calls, [True])  # asked once; nothing was due, nothing is logged
         self.assertNotIn("lineup model", out.getvalue())
-        self.now += timedelta(days=1)
+        self.now += timedelta(minutes=1)
         with contextlib.redirect_stdout(out):
             self.worker.daily()
         self.assertEqual(calls, [True, True])

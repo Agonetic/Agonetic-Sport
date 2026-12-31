@@ -150,10 +150,13 @@ class ReviewedReplays(unittest.TestCase):
     def test_a_changed_fixture_is_not_frozen_by_the_previous_review(self):
         self.review()
         self.x("UPDATE core.matches SET match_date=match_date+1 WHERE id=%s", (self.mid,))
+        self.x("DELETE FROM ops.resource_versions WHERE resource_kind='player'")
         path = events_file(self.path, [(KEY, "yellow_card", 68, 0, HOME, "home-player", None)])
         self.assertEqual(ingest.load_events(self.db, path), (1, 1))
         self.assertEqual(self.x("SELECT event_type::text FROM core.match_events WHERE match_id=%s",
                                 (self.mid,)).fetchall(), [("yellow_card",)])
+        self.assertEqual(self.x("SELECT resource_id FROM ops.resource_versions WHERE resource_kind='player' ORDER BY 1").fetchall(),
+                         [(self.p1,), (self.p2,)], "also invalidate the scorer who left the sheet")
 
     def test_a_replay_cannot_erase_a_period_when_the_time_on_the_clock_is_ambiguous(self):
         self.review()
@@ -182,6 +185,7 @@ class ReviewedReplays(unittest.TestCase):
     def test_both_clubs_are_recalculated_when_the_goal_list_becomes_complete(self):
         self.review()
         self.x("DELETE FROM ops.dirty_scopes")
+        self.x("DELETE FROM ops.resource_versions WHERE resource_kind='player'")
         self.x("DELETE FROM core.match_events WHERE match_id=%s AND seq=3", (self.mid,))
         path = events_file(self.path, GOALS)
         for reader in (ingest.load_events, ingest.repair_opta_events):
@@ -190,6 +194,9 @@ class ReviewedReplays(unittest.TestCase):
                 reader(self.db, path)
                 self.assertEqual(self.x("SELECT team_id FROM ops.dirty_scopes WHERE scope_kind='team_season' ORDER BY 1").fetchall(),
                                  [(self.home,), (self.away,)])
+                self.assertEqual(self.x("""SELECT resource_id FROM ops.resource_versions
+                                           WHERE resource_kind='player' ORDER BY 1""").fetchall(),
+                                 [(self.p1,), (self.p2,)], "a goal can name a player without a lineup")
                 current = self.snapshot()
                 reader(self.db, path)
                 self.assertEqual(self.snapshot(), current)

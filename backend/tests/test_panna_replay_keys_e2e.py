@@ -64,6 +64,94 @@ class ReplayKeys(OptaFilesCase):
         self.assertEqual(self.replay("shots", False)["replayed_shots_mids"], {self.mid})
         self.assertEqual(self.shots(self.mid), before)
 
+    def test_a_matching_key_or_minute_cannot_clear_a_known_actor(self):
+        from test_panna_halves_e2e import events_file
+
+        sub = ("om", "substitution", 60, 2, H, "h1", "h3")
+        self.sync(shots=[self.attempt], raw=[self.action], events=[sub])
+        self.assertEqual(self.db.execute("""SELECT related_player_id FROM core.match_events
+                        WHERE season_id=2026 AND match_id=%s""", (self.mid,)).fetchall(), [(self.player["h3"],)])
+        valid = self.plan("events", "actions", "shots")
+        self.assertEqual(valid["mode"], "opta_parquet")
+        for actor in (None, "not-linked"):
+            with self.subTest(actor=actor), self.db.transaction(force_rollback=True):
+                shots_file(self.files / "opta_shot_events.parquet", [(*self.attempt[:5], actor, MISS)])
+                raw_file(self.files / "events_Ligue_1.parquet", [(*self.action[:-1], actor)])
+                events_file(self.files / "opta_events.parquet", [(*sub[:-1], actor)])
+                for family in ("events", "shots", "actions"):
+                    with self.db.transaction(force_rollback=True):
+                        self.rejected(family)
+                shots_file(self.files / "opta_shot_events.parquet", [self.attempt])
+                raw_file(self.files / "events_Ligue_1.parquet", [self.action])
+                self.assertEqual(self.plan("events", "actions", "shots")["mode"], "unseparable")
+                row = valid["pq_ev"][0]
+                before = self.snapshot()
+                self.assertEqual(self.apply_pair(dict(valid, pq_ev=[(*row[:7], actor, *row[8:])])), ([], set()))
+                self.assertEqual(self.snapshot(), before)
+        shots_file(self.files / "opta_shot_events.parquet", [(*self.attempt[:5], "h2", MISS)])
+        raw_file(self.files / "events_Ligue_1.parquet", [(*self.action[:-1], "h2")])
+        events_file(self.files / "opta_events.parquet", [(*sub[:-1], "h2")])
+        for family in ("events", "shots", "actions"):
+            self.assertEqual(self.replay(family, False)[f"replayed_{family}_mids"], {self.mid})
+        self.assertEqual(self.db.execute("""SELECT e.related_player_id,s.player_id,a.player_id FROM core.match_events e
+                 JOIN core.shots s USING(season_id, match_id) JOIN core.match_actions a USING(season_id, match_id)
+                 WHERE e.season_id=2026 AND e.match_id=%s""", (self.mid,)).fetchall(), [(self.player["h2"],)*3])
+
+    def test_a_pair_repair_needs_more_than_identity_and_event_keys(self):
+        import pyarrow.parquet as pq
+
+        self.sync(shots=[self.attempt], raw=[self.action])
+        full = self.plan("actions", "shots")
+        self.assertEqual(full["mode"], "opta_parquet")
+        for path, target, fields in (
+            ("events_Ligue_1.parquet", "pq_ma", {"team_id": 1, "minute": 9, "type_id": 7}),
+            ("opta_shot_events.parquet", "pq_sh", {"team_id": 3, "minute": 5, "type_id": 14, "xg": 9}),
+        ):
+            file = self.files / path
+            table = pq.read_table(file)
+            for field, column in fields.items():
+                with self.subTest(path=path, field=field), self.db.transaction(force_rollback=True):
+                    pq.write_table(table.drop_columns([field]), file)
+                    plan = self.plan("actions", "shots")
+                    row = list(full[target][0])
+                    row[column] = None
+                    before = self.snapshot()
+                    self.assertEqual(self.apply_pair({**full, target: [tuple(row)]}), ([], set()))
+                    self.assertEqual(self.snapshot(), before)
+                    self.assertEqual(plan["mode"], "unseparable")
+            pq.write_table(table, file)
+
+    def test_competition_alias_files_must_agree_before_reassigning_an_action(self):
+        from vega.panna.ownership import _load_joint_opta_parquets
+
+        self.sync(raw=[self.action])
+        self.db.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                        SELECT 'competition','opta','Earlier',competition_id,false
+                        FROM core.competition_seasons WHERE id=%s""", (self.ed,))
+        watch = {"om": {"h1", "h2"}}
+
+        def joint_rows():
+            return _load_joint_opta_parquets(scratch=self.files, allow_remote=False, needed_ev_omids={},
+                       needed_sh_omids={}, needed_ma_omids_by_comp={"Earlier": watch,"Ligue_1": watch})["ma_rows"].get("om", [])
+
+        old = self.files / "events_Earlier.parquet"
+        current = self.files / "events_Ligue_1.parquet"
+        corrected = (*self.action[:-1], "h2")
+        for early, later in ((corrected, self.action), (self.action, corrected)):
+            with self.subTest(early=early[-1]):
+                raw_file(old, [early])
+                raw_file(current, [later])
+                self.rejected("actions")
+                self.assertEqual(joint_rows(), [])
+        raw_file(old, [corrected])
+        for fallback in (False, True):
+            if fallback:
+                current.unlink()
+            self.assertEqual(len(joint_rows()), 1)
+            self.assertEqual(self.replay("actions", False)["replayed_actions_mids"], {self.mid})
+            self.assertEqual(self.db.execute("""SELECT player_id FROM core.match_actions
+                    WHERE season_id=2026 AND match_id=%s""", (self.mid,)).fetchall(), [(self.player["h2"],)])
+
     def test_joint_order_includes_the_other_teams_shots(self):
         self.sync(shots=[("om", 1, 49, 1, H, "h1", MISS), ("om", 2, 46, 2, A, "a1", SAVED)])
         before = {1: (2, "first_half"), 2: (1, "second_half")}

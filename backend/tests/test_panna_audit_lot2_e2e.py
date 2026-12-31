@@ -819,6 +819,59 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
             "PN-95: agg.player_grade_editions loser row must be purged by merge_reep_zero_fact_stubs",
         )
 
+    def test_phantom_minutes_require_the_current_player_and_action(self):
+        from vega.panna import ownership
+
+        for case in ("played", "new stamp", "lost raw alias", "lost action alias", "unverified card", "unverified deletion", "card"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as td:
+                self._reset()
+                x = self.db.execute
+                _, _, home, _, mid = self._seed_comp_teams_match()
+                pid = self._mk_player("First Name", okey="p")
+                other = self._mk_player("Other Name", okey="w")
+                x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                     VALUES ('player','opta','old',%s,false)""", (pid,))
+                x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number)
+                     VALUES (2025,%s,%s,%s,false,14)""", (mid, home, pid))
+                x("""INSERT INTO core.opta_lineup_details(season_id,match_id,team_id,player_id,minutes_played,opta_player_key)
+                     VALUES (2025,%s,%s,%s,0,'p')""", (mid, home, pid))
+                x("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played)
+                     VALUES (2025,%s,%s,%s,75)""", (mid, home, pid))
+                raw_played = case in ("played", "new stamp", "lost raw alias")
+                if not raw_played:
+                    code = 1 if case == "lost action alias" else 43 if case == "unverified deletion" else 17
+                    key = "old" if code == 1 else "p" if case == "card" else None
+                    x("""INSERT INTO core.match_actions(season_id,match_id,team_id,ordinal,player_id,type_code,source_player_key)
+                         VALUES (2025,%s,%s,1,%s,%s,%s)""", (mid, home, pid, code, key))
+                base = dict(match_id=["om_ev1"]*2, team_id=["ot_h"]*2, player_id=["p","w"])
+                lu = _write_parquet(Path(td)/"opta_lineups.parquet", dict(base, minutes_played=[0,90],
+                      is_starter=[False,True], sub_on_minute=[None,None], sub_off_minute=[None,None]))
+                ps = _write_parquet(Path(td)/"opta_player_stats.parquet", dict(base,
+                      player_id=["old" if case == "lost raw alias" else "p","w"],
+                      minsPlayed=[65 if raw_played else None,90], touches=[35 if raw_played else 0,102]))
+                scan = ownership._scan_opta_player_stats_presence
+
+                def change_during_scan(*args, **kwargs):
+                    with psycopg.connect(DSN) as writer:
+                        if case == "new stamp":
+                            writer.execute("""UPDATE core.opta_lineup_details SET opta_player_key='w'
+                                  WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, pid))
+                        if case.startswith("lost"):
+                            writer.execute("""UPDATE core.provider_ids SET entity_id=%s
+                                  WHERE entity_type='player' AND provider='opta' AND provider_key='old'""", (other,))
+                    return scan(*args, **kwargs)
+
+                with patch.object(ownership, "_scan_opta_player_stats_presence", change_during_scan):
+                    result = ownership.purge_phantom_pms(self.db, ps, opta_lineups_path=lu, require_lineups=True,
+                                                         calc_conn=self.calc_db, scratch_dir=Path(td))
+                self.assertEqual(result["status"], "ok", result)
+                self.assertEqual(x("""SELECT minutes_played FROM core.opta_lineup_details
+                           WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, pid)).fetchone(),
+                           (65 if case == "played" else 0,))
+                self.assertEqual(x("""SELECT minutes_played FROM core.player_match_stats
+                           WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, pid)).fetchone(),
+                           None if case == "card" else (75,))
+
     def test_pn98_case_b_surviving_pms_guard_and_phase3_advisory_lock(self):
         """PN-98: PN-87 Case B must demote (not delete) lineup_players when surviving PMS cannot be purged; repair_phase3_cleanup must respect vega_v2_panna_sync lock."""
         from vega.panna import reconcile

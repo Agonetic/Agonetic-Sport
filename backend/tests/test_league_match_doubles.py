@@ -949,8 +949,9 @@ class TwoSources(Base):
         shared, double = self.players("Alexis Vega", "Paulinho", "Erik Lira", "Kevin Mier"), self.players("K. Mier")
         self.told(ours, shared, 12, saves=3)
         self.told(theirs, [*shared[:3], *double], 11, xg=0.4)
-        for player in shared[:3]:
-            self.x("INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, position) VALUES (%s, %s, %s, %s, 'Striker')", SEASON, theirs, self.home, player)
+        self.x("""INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, position)
+                  SELECT season_id, match_id, team_id, player_id, 'Striker' FROM core.lineup_players
+                  WHERE season_id=%s AND match_id=%s AND player_id=ANY(%s)""", SEASON, theirs, shared[:3])
         run = self.one("INSERT INTO agg.power_runs(kind, season_id, method_version) VALUES ('elo', %s, 'test') RETURNING id", SEASON)
         for match, z in ((ours, 1.5), (theirs, 1.1)):
             for player in (shared[0], *(double if match == theirs else ())):
@@ -975,6 +976,14 @@ class TwoSources(Base):
         self.assertEqual({p for (p,) in self.x("SELECT provider::text FROM core.provider_ids WHERE entity_type = 'match' AND entity_id = %s AND is_current", ours)}, {"pitchapi", "opta"})
         self.assertEqual(self.x("SELECT player_id, first_z FROM agg.player_match_grades WHERE match_id IN (%s, %s)", ours, theirs).fetchall(), [(shared[0], 1.5)])
         self.assertEqual(self.x("SELECT status::text, resolved_entity_id FROM ops.identity_review WHERE provider_key = 'op_final'").fetchone(), ("linked", ours))
+        self.assertNothing(self.edition)
+
+    def test_an_opta_detail_cannot_place_a_starter_on_the_opposing_team(self):
+        ours, theirs = self.final()
+        player, = self.players("Paulinho")
+        self._starter(ours, self.away, player, 7)
+        self.x("""INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, position)
+                  VALUES (%s,%s,%s,%s,'Striker')""", SEASON, theirs, self.home, player)
         self.assertNothing(self.edition)
 
     def test_an_independently_identified_shirt_keeps_both_sources_measurements(self):

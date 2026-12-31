@@ -13,23 +13,23 @@ from vega.store import Store
 DSN = os.getenv("VEGA_V2_ARCHIVE_CORRECTIONS_TEST_DSN")
 
 # Raw goal rows and the exact missing pairs, including an archived shoot-out
-# flag, a replay, a two-legged return and a final with two possible 90s.
+# flag, a replay, a two-legged return and a final with an independently attested draw.
 CASES = (
     (736528, 2024, 6618, "g:dfb-pokal:2024-08-18:89", "Allemagne", "2024-08-18", None, 246,
      (5063, "1. FC Saarbrücken", "1. FC Saarbrücken", True), (4999, "1. FC Nürnberg", "1. FC Nürnberg", True),
-     ((12, "Michal Ševčík", 0, 1), (80, "Kai Brünker", 1, 1)), (None, None, None, None, 3, 5)),
+     ((12, "Michal Ševčík", 0, 1), (80, "Kai Brünker", 1, 1)), (1, 1, 1, 1, 3, 5)),
     (514652, 1990, 2843, "r:engsoccerdata/facup/all/1990:113", "Angleterre", "1991-01-09", "3", 2404,
      (6042, "Wimbledon", "Wimbledon", True), (863, "Aston Villa", "Aston Villa FC", True),
      ((119, "Alan Cork", 1, 0),), (0, 0, 1, 0, None, None)),
     (532212, 1994, 2906, "r:engsoccerdata/facup/all/1994:135", "Angleterre", "1995-02-08", "4", 1878,
      (861, "Chelsea", "Chelsea FC", False), (5202, "Millwall", "Millwall FC", False),
-     ((71, "Mark Stein", 1, 0), (79, "Dave Savage", 1, 1)), (None, None, None, None, 4, 5)),
+     ((71, "Mark Stein", 1, 0), (79, "Dave Savage", 1, 1)), (1, 1, 1, 1, 4, 5)),
     (544486, 1996, 2950, "r:engsoccerdata/leaguecup/all/1996:118", "Angleterre", "1996-09-24", "2", 4185,
      (944, "Wycombe Wanderers", "Wycombe Wanderers FC", True), (5112, "Nottingham Forest", "Nottingham Forest FC", True),
      ((38, "Paul McCarthy", 1, 0), (102, "Jason Lee", 1, 1)), (1, 0, 1, 1, None, None)),
     (541318, 1996, 2950, "r:engsoccerdata/leaguecup/all/1996:159", "Angleterre", "1997-04-06", "final", 1017,
      (1005, "Leicester City", "Leicester City FC", True), (5194, "Middlesbrough", "Middlesbrough FC", False),
-     ((95, "Fabrizio Ravanelli", 0, 1), (118, "Emile Heskey", 1, 1)), (None, None, 1, 1, None, None)),
+     ((95, "Fabrizio Ravanelli", 0, 1), (118, "Emile Heskey", 1, 1)), (0, 0, 1, 1, None, None)),
 )
 
 
@@ -320,9 +320,9 @@ class ArchiveStagesTest(unittest.TestCase):
                 self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,
                                            away_score_et,home_penalty_score,away_penalty_score,decided_on_penalties
                                            FROM api.archive_matches WHERE match_id=%s""", (mid,)).fetchone(),
-                                 (*goals[-1][2:], None, None, None, None, *kicks, True))
+                                 (*goals[-1][2:], *((0, 0) if mid == 638064 else goals[-1][2:]), *goals[-1][2:], *kicks, True))
 
-    def test_spanish_reports_correct_counts_without_inventing_periods(self):
+    def test_spanish_reports_correct_counts_and_confirm_the_duration(self):
         # The first and last raw labels say 4-2. The middle label says 9-8.
         # The federation yearbooks and contemporary reports give other counts.
         cases = (
@@ -347,4 +347,43 @@ class ArchiveStagesTest(unittest.TestCase):
                 self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,
                                            away_score_et,home_penalty_score,away_penalty_score,decided_on_penalties
                                            FROM api.archive_matches WHERE match_id=%s""", (mid,)).fetchone(),
-                                 (*goals[-1][2:], None, None, None, None, *kicks, True))
+                                 (*goals[-1][2:], *goals[-1][2:], *goals[-1][2:], *kicks, True))
+
+    def test_direct_shootout_and_unconfirmed_duration_are_distinct(self):
+        cases = (
+            (720844, 2018, 5135, "r:engsoccerdata/leaguecup/all/2018:10", "Angleterre", "2018-08-14", "1", 9573,
+             (4318, "Macclesfield Town", "Macclesfield Town", True), (999, "Bradford City", "Bradford City AFC", True),
+             ((60, "Fiacre Kelleher", 1, 0), (62, "Luca Colville", 1, 1)), (1, 1, None, None, 4, 2)),
+            # Reports put the 2-2 before extra time. The stored event says 111,
+            # so only the shootout is independently safe to publish.
+            (692394, 2015, 5039, "g:esp-copa-del-rey:2015-10-14:1360", "Espagne", "2015-10-14", None, 7259,
+             (4445, "UD Logroñés", "UD Logroñés", True), (4473, "UCAM Murcia CF", "UCAM Murcia CF", True),
+             ((44, "Carlos Fernández", 1, 0), (66, "Pallarés", 1, 1), (84, "Góngora", 1, 2),
+              (111, "Iker Alegre", 2, 2)), (None, None, None, None, 5, 4)),
+            # The equalizer is filed as 91. The club attests second-half stoppage time.
+            (653523, 2011, 4878, "g:fra-coupe-de-france:2012-01-07:2029", "France", "2012-01-07", None, 3609,
+             (4499, "Sablé FC", "Sablé FC", True), (6938, "CS Sedan", "CS Sedan", True),
+             ((7, "Mamadou Diallo", 0, 1), (42, "Emmanuel Thibault", 1, 1), (71, "Romain Dupont", 2, 1),
+              (79, "Pierrick Valdivia", 2, 2), (87, "Quentin Bacha", 3, 2), (91, "Abdoulay Diaby", 3, 3)),
+             (3, 3, 3, 3, 4, 2)),
+            # The documented 3-3 does not occur in the score progression.
+            (525568, 1992, 2876, "r:engsoccerdata/leaguecup/all/1992:89", "Angleterre", "1992-10-06", "2", 2844,
+             (5190, "Blackburn Rovers", "Blackburn Rovers FC", True),
+             (935, "Huddersfield Town", "Huddersfield Town FC", True),
+             ((0, "Alan Shearer", 1, 0), (0, "Alan Shearer", 2, 0), (0, "Roy Wegerle", 3, 0),
+              (0, "Mike Newell", 4, 0), (0, "Gary Barnett", 4, 1), (0, "Iwan Roberts", 4, 2),
+              (0, "Simon Ireland", 4, 3)), (None, None, 4, 3, None, None)),
+        )
+        self.seed(cases)
+        self.x("UPDATE core.matches SET revision=3 WHERE id=525568")
+        self.x("""INSERT INTO ops.archive_removals(kind,id,season_id,archive_key)
+                  VALUES ('match',525549,1992,'g:eng-league-cup:1992-10-06:381')""")
+        before = self.snapshot()
+        plan = self.cli("--dry-run")
+        self.assertEqual(self.cli("--plan-sha256", plan["plan_sha256"], "--at-most", "9")["updated"], 9)
+        self.assertEqual(self.snapshot()[1:-1], before[1:-1])
+        for mid, *_, phases in cases:
+            with self.subTest(mid=mid):
+                self.assertEqual(self.x("""SELECT home_score_90,away_score_90,home_score_et,away_score_et,
+                                           home_penalty_score,away_penalty_score
+                                           FROM api.archive_matches WHERE match_id=%s""", (mid,)).fetchone(), phases)

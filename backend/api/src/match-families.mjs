@@ -116,13 +116,10 @@ export const PLAYER_LAYOUTS = {
 // Known outfield positions use outfield unless genuine positive keeper actions occurred
 // (emergency outfield goalkeeper). Unknown positions never trigger keeper layout solely
 // from Opta's outfield team goals_conceded or 0.0 xgot_faced/goals_prevented sentinels.
-const POSITIVE_KEEPER_COLUMNS = [
-  "saves", "diving_saves", "high_claims", "punches",
-  "saves_inside_box", "sweeper_actions", "penalties_saved", "shootout_penalties_saved",
-];
 const KEEPER_PRESENCE_COLUMNS = [
   "saves", "diving_saves", "high_claims", "punches", "saves_inside_box", "sweeper_actions",
 ];
+const POSITIVE_KEEPER_COLUMNS = [...KEEPER_PRESENCE_COLUMNS, "penalties_saved", "shootout_penalties_saved"];
 const finiteNum = (v) => {
   const n = Number(v);
   return Number.isFinite(n) ? n : 0;
@@ -130,7 +127,7 @@ const finiteNum = (v) => {
 const hasPositiveKeeperAction = (r) =>
   POSITIVE_KEEPER_COLUMNS.some((c) => finiteNum(r[c]) > 0)
   || finiteNum(r.xgot_faced) > 0
-  || (present(r.goals_prevented) && Number.isFinite(Number(r.goals_prevented)) && Number(r.goals_prevented) !== 0);
+  || finiteNum(r.goals_prevented) !== 0;
 
 export const isKeeper = (r) => {
   const pos = r.position_id;
@@ -277,7 +274,6 @@ export function advancedEntry(r, player) {
     if (Object.keys(values).length) out[group] = values;
     else if (player && group === "goalkeeping") out.goalkeeping = null;
   }
-  if (player && !("goalkeeping" in out)) out.goalkeeping = null;
   return out;
 }
 

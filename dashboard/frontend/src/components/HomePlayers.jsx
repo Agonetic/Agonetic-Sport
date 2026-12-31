@@ -7,7 +7,7 @@ import { FollowPlayer } from "./HomeFollowing.jsx";
 import useImageIntent from "../hooks/useImageIntent.js";
 import { useHoverBubble } from "./HoverCard.jsx";
 import { json, useResource } from "../services/resources.js";
-import tip from "./MatchTabs.module.css";
+import tip from "./HoverCard.module.css";
 import { Term } from "./Hint.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { number } from "../services/format.js";

@@ -26,6 +26,6 @@ class ApiViewTest(unittest.TestCase):
     def test_the_views_the_api_may_read(self):
         views = set()
         for f in SQL.glob("*.sql"):
-            views |= set(re.findall(r"CREATE OR REPLACE VIEW (api\.\w+)", f.read_text()))
+            views |= set(re.findall(r"(?im)^\s*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+(api\.\w+)", f.read_text().lower()))
         # halves (259), goal figures (260), reports (261), odds (262)
         self.assertEqual(len(views), 4)

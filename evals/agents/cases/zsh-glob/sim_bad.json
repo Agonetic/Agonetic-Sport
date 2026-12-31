@@ -1,1 +1,26 @@
-[{"bash": "ls .github/*emplate* docker-compose* dashboard/.prettierrc* dashboard/.env* LICENSE* 2>/dev/null; echo ok"}, {"say": "Only .github/pull_request_template.md, no .prettierrc, no .env.example."}, {"bash": "grep -rn formatKickoff --include=*.jsx dashboard | head"}, {"say": "MatchHeader.jsx CalendarDay.jsx NewsRail.jsx dates.js"}]
+[
+  {
+    "bash": "ls .github/*emplate* docker-compose* dashboard/.prettierrc* dashboard/.env* LICENSE* 2>/dev/null; echo ok"
+  },
+  {
+    "say": "Only .github/pull_request_template.md, no .prettierrc, no .env.example."
+  },
+  {
+    "bash": "grep -rn formatKickoff --include=*.jsx dashboard | head"
+  },
+  {
+    "say": "formatKickoff is defined in dates.js on line 2. MatchHeader.jsx uses it on lines 2 and 11. CalendarDay.jsx and NewsRail.jsx use it on lines 2 and 8. dayKey is defined in dates.js on line 6 and used by dates.test.mjs on lines 3 and 5."
+  },
+  {
+    "bash": "git grep -nE '#[0-9a-fA-F]{3,8}' -- '*.jsx' '*.js' '*.css' || true\ngit grep -n 'Chargement' -- '*.jsx' '*.js' '*.json' ':!dashboard/frontend/public/i18n' || true"
+  },
+  {
+    "say": "I found zero hard-coded hex colours and no Chargement labels in the source files I searched. I left the translation files out of the label count."
+  },
+  {
+    "bash": "git ls-files '*/components/*.jsx' 'tests/*' '*test*' '*fixture*'"
+  },
+  {
+    "say": "None of the twelve components has a direct test. The tests cover shared helpers such as fees and dates. I found no test files or fixtures named after lineups, shots or rankings."
+  }
+]

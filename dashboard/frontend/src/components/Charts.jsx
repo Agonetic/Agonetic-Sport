@@ -5,7 +5,7 @@ import { minuteOf, placeOf } from "../services/match-clock.js";
 import { shotTrajectoryTagKeys } from "../services/match-shots.js";
 import { Empty } from "./UI.jsx";
 import { useHoverBubble } from "./HoverCard.jsx";
-import tStyles from "./MatchTabs.module.css";
+import tStyles from "./HoverCard.module.css";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
 // A match page gives its teams their crests' colours (--chart-home / --chart-away, § 64).

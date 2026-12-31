@@ -200,6 +200,9 @@ export async function composeSummary(read, params, label) {
   const seasonId = `${bindValue(values, Number(label.slice(0, 4)))}::smallint`;
   const [snapshot] = await read(
     `WITH publication AS MATERIALIZED (${publication}), ${POOL_SQL(seasonParam, leagues, seasonId)},
+     strengths AS MATERIALIZED (
+       SELECT w.team_key,w.team_id,w.elo,w.rank,w.computed_at,w.scope,w.women
+       FROM api.power_clubs w WHERE w.season_id=${SEASON_ID(seasonParam)} AND (w.scope='clubs' OR w.women)),
      uefa AS (SELECT r.internal_team_id team_id,r.points FROM api.ranking_entries r
        WHERE r.internal_team_id IS NOT NULL AND r.edition_id=(SELECT edition_id FROM api.ranking_editions
          WHERE kind='uefa-clubs' AND provider='UEFA' ORDER BY edition DESC LIMIT 1)),
@@ -214,10 +217,10 @@ export async function composeSummary(read, params, label) {
           'leagueId',p.league_id,'uefaCoefficient',u.points,'level',w.elo,'levelRank',w.rank) ORDER BY p.league_id,k.name,k.public_id),'[]'::json)
         FROM pool p JOIN api.team_keys k ON k.team_id=p.team_id
         LEFT JOIN uefa u ON u.team_id=p.team_id
-        LEFT JOIN api.power_clubs w ON w.team_key=p.team_id AND w.season_id=${SEASON_ID(seasonParam)} AND w.scope='clubs') clubs,
-       (SELECT coalesce(json_object_agg(w.team_id,w.elo ORDER BY w.team_key),'{}'::json) FROM api.power_clubs w WHERE w.season_id=${SEASON_ID(seasonParam)} AND w.scope='clubs') levels,
-       (SELECT coalesce(json_agg(w.team_id ORDER BY w.team_id),'[]'::json) FROM api.power_clubs w WHERE w.season_id=${SEASON_ID(seasonParam)} AND w.women) women,
-       (SELECT max(w.computed_at) FROM api.power_clubs w WHERE w.season_id=${SEASON_ID(seasonParam)} AND w.scope='clubs') levels_at,
+        LEFT JOIN strengths w ON w.team_key=p.team_id AND w.scope='clubs') clubs,
+       (SELECT coalesce(json_object_agg(w.team_id,w.elo ORDER BY w.team_key),'{}'::json) FROM strengths w WHERE w.scope='clubs') levels,
+       (SELECT coalesce(json_agg(w.team_id ORDER BY w.team_id),'[]'::json) FROM strengths w WHERE w.women) women,
+       (SELECT max(w.computed_at) FROM strengths w WHERE w.scope='clubs') levels_at,
        (SELECT coalesce(json_agg(json_build_array(f.match_id,mk.public_id,e.league_id,f.day,
            to_char(f.kickoff_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'),f.status,f.home_internal_id,f.score_home,f.away_internal_id,f.score_away,
            f.team_stats_ok,f.events_ok,f.shots_ok) ORDER BY f.day,mk.public_id),'[]'::json)
@@ -249,7 +252,7 @@ export async function composeSummary(read, params, label) {
          GROUP BY m.match_id,m.team_id) x) shots
      FROM publication`,
     values,
-    { plan: ["bitmapReads"] },
+    { plan: ["bitmapReads", "sortMemory"] },
   );
   checkReadGeneration(params, snapshot?.generation);
   const teams = snapshot.teams || {},

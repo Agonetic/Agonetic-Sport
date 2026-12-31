@@ -766,6 +766,13 @@ class RepairKicks(OptaFilesCase):
         self.sync(shots=self.file)
         self.assertEqual([self.shots(mid)[k][1] for k in (104,107)], ["second_half"]*2)
 
+    def test_an_anonymous_in_play_goal_cannot_hide_a_contradictory_action_key(self):
+        mid = self.held_equaliser(penalty=False)
+        self.db.execute("""UPDATE core.shots SET player_id=NULL, reported_player_key='a3'
+                           WHERE season_id=2026 AND match_id=%s AND provider_shot_key='5'""", (mid,))
+        self.db.execute("UPDATE core.match_actions SET source_player_key='a1' WHERE event_id=5")
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+
     def test_a_contradictory_shootout_club_blocks_the_import_as_well_as_the_repair(self):
         mid = self.held_equaliser()
         self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))

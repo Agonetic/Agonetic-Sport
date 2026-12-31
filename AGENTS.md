@@ -12,7 +12,7 @@ Football analytics dashboard (Next.js), Node Read/Account APIs, Python worker, a
 - Site tests: `node --test tests/*.test.mjs`
 - Site build: `(cd dashboard && bun run build)`. CI then enforces the gzip budgets of `tests/support/bundle_budget.py`. Run it on your build before pushing frontend changes: `python3 tests/support/bundle_budget.py dashboard/frontend/.next`.
 - Changed frontend files: `dashboard/node_modules/.bin/prettier --check <files>`
-- Preview of the site: Vercel builds `main` alone, a pull request gets no link by itself. For one, push a copy of your last commit, since Vercel passes over a commit it already saw on another branch: `git push origin "$(git commit-tree HEAD^{tree} -p HEAD -m Preview):refs/heads/preview/<name>"`. Delete that branch after.
+- Preview of the site: Vercel builds `main` and `beta` alone, a pull request gets no link by itself. For one, push a copy of your last commit, since Vercel passes over a commit it already saw on another branch: `git push origin "$(git commit-tree HEAD^{tree} -p HEAD -m Preview):refs/heads/preview/<name>"`. Delete that branch after.
 - The site is live once the `Vercel` status of the commit on `main` is green. Red within seconds and no build: the Vercel account tied to the commit's GitHub author has a read-only seat. Its owner has to fix that; never change the author of a commit to get through. The next push that passes also publishes what was refused.
 - API check: `node --test backend/api/test/route-neutrality.test.mjs`
 - Python tests (no DB): `PYTHONPATH=backend:backend/tests python3 -m unittest backend/tests/test_ci_zones.py backend/tests/test_db_guardrails.py`
@@ -25,6 +25,13 @@ Football analytics dashboard (Next.js), Node Read/Account APIs, Python worker, a
 - Give CI's verdict in this session, never a promise to look later.
 - Anything else longer than a minute (a suite, a build): a background command whose own end wakes you.
 - Never a fixed `sleep` (command or tool) before looking, nor a loop that greps a log. A sleep is for a time of day: a scheduled import, a kick-off.
+
+## The beta
+- `beta.agonetic.com` shows the branch `beta`, to the members of the Vercel team alone. It is `main` plus what the owner wants to try before the public: a new design, the assistant, the MCP. Fixes and speed go to `main` as always; `beta.yml` merges `main` into `beta` every hour.
+- Work for the beta keeps its own branch, made from `main`. Put it on the beta with a merge commit: `git checkout beta && git pull && git merge --no-ff <branch> && git push origin beta`. A fast-forward shows nothing, since Vercel passes over a commit it already saw.
+- Never merge `beta` into `main`: once the owner likes a feature, its own branch goes to `main` by its pull request, alone.
+- The beta reads the real data and the real accounts: what is changed in an account there is changed on the public site. Payments are refused there. It never needs a change of a table that `main` uses.
+- The issue « La bêta ne suit plus le site public » means a conflict: merge `main` into `beta` by hand and keep both sides.
 
 ## Merging
 - Never merge a pull request whose CI is red, or has not finished on its last commit. Read the failed job's log first. Your change is the cause: fix it on the branch. CI itself failed (a stalled download, a test that is red without your change too): say so with the line of the log, re-run the failed job and wait for green. If it stays red, merge only when the owner has accepted that red check in their own words.

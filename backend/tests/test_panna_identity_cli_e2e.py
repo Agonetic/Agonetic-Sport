@@ -1468,7 +1468,10 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
     def test_legacy_split_cannot_reactivate_a_protected_key_even_with_raw_evidence(self):
         self._false_dob_repair(protected=True)
 
-    def _false_dob_repair(self, *, protected):
+    def test_false_dob_repair_defers_two_claimants_to_the_same_unstamped_match(self):
+        self._false_dob_repair(protected=False, rival=True)
+
+    def _false_dob_repair(self, *, protected, rival=False):
         if pa is None or pq is None:
             self.skipTest("pyarrow required for repair-false-dob-merges parquet fixture")
         # A sealed baseline and its approval history deliberately survive ordinary resets.
@@ -1646,6 +1649,27 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
 
             collect_dsn = make_conninfo(DSN, options="-c role=vega_collect")
             calc_dsn = make_conninfo(DSN, options="-c role=vega_calc")
+            if rival:
+                bello = _mk_player("Bello Ba", date(1994, 6, 8), None, merged_into=p_abdoullah)
+                lineup = pq.read_table(lu_path).to_pylist()
+                adama = next(row for row in lineup if row["match_id"] == "om_mtn" and row["player_id"] == "op_adama")
+                lineup.append(dict(adama, player_id="op_bello", player_name="Bello Ba", shirt_number=12.0))
+                pq.write_table(pa.Table.from_pylist(lineup), lu_path)
+                bios = pq.read_table(pl_path).to_pylist()
+                bios.append(dict(bios[1], player_id="op_bello", player_name="Bello Ba", first_name="Bello", dob="1994-06-08"))
+                pq.write_table(pa.Table.from_pylist(bios), pl_path)
+                with psycopg.connect(collect_dsn, autocommit=True) as db, psycopg.connect(calc_dsn, autocommit=True) as calc:
+                    for preview in (True, False):
+                        result = repair_false_dob_merges(db, opta_lineups_path=lu_path, opta_players_path=pl_path,
+                                                         calc_conn=calc, dry_run=preview)
+                        self.assertEqual((result["status"], result["pairs_unmerged"], result["matches_moved"]), ("ok", 0, 0))
+                        self.assertEqual(db.execute("SELECT merged_into FROM core.players WHERE id=ANY(%s)",
+                                                    ([p_adama, bello],)).fetchall(), [(p_abdoullah,), (p_abdoullah,)])
+                        self.assertEqual(db.execute("""SELECT player_id,source_player_key FROM core.match_actions
+                                   WHERE season_id=%s AND match_id=%s""", (sid, m_mtn)).fetchall(), [(p_abdoullah, "op_adama")])
+                        self.assertEqual(db.execute("""SELECT player_id,goals FROM core.player_match_stats
+                                   WHERE season_id=%s AND match_id=%s""", (sid, m_mtn)).fetchall(), [(p_abdoullah, 1)])
+                return
             if protected:
                 from vega.panna.identity_guard import baseline_report, require_preserved
                 self.db.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)

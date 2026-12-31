@@ -6204,9 +6204,10 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                            FROM pg_temp._panna_merge_map m
                            WHERE p.entity_type = 'player' AND p.entity_id = m.dup_pid"""
                     )
+                    rebound = cur.rowcount
                     for dp_r, cp_r in live_pairs:
                         _rebind_reep_links_safe(cur, "player", int(dp_r), int(cp_r), reason="player_merged")
-                    _rlog("step5a_provider_ids", rebound=cur.rowcount or 0, seconds=round(time.monotonic() - t_sub, 1))
+                    _rlog("step5a_provider_ids", rebound=rebound, seconds=round(time.monotonic() - t_sub, 1))
 
                     # 5b. core.entity_names: keep distinct duplicate spellings as aliases on canon_pid
                     t_sub = time.monotonic()
@@ -8064,7 +8065,7 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
                           "player_name", "source_minute", "score_disagreement")),
         ("shots", ("outcome", "keeper_id", "situation", "body_part", "is_blocked", "is_on_target",
                    "xg", "xgot", "goal_crossed_y", "goal_crossed_z", "is_inside_box", "blocked_x", "blocked_y",
-                   "is_saved_off_line", "x", "y")),
+                   "is_saved_off_line", "x", "y", "second")),
     ):
         columns = ("minute", "minute_added", "period", "team_id", "player_id", "is_own_goal", *fields)
         columns += ("provider_shot_key", "shot_no") if table == "shots" else ("seq",)
@@ -8192,7 +8193,7 @@ def _timeline_pairs(left, right, columns):
     return shared
 
 
-def _align_match_details(cur, sid, loser, keeper, plan):
+def _align_match_details(cur, sid, loser, keeper, plan, moved_families):
     """Fill only null measurements on proven matches, then remove only
     those observations. Unmatched periods and all remaining keyed rows
     go through the ordinary lossless merge."""
@@ -8221,6 +8222,8 @@ def _align_match_details(cur, sid, loser, keeper, plan):
                 fill=sql.SQL(", ").join(sql.SQL("{f}=coalesce(c.{f},d.{f})").format(f=f) for f in updates),
                 missing=sql.SQL(" OR ").join(sql.SQL("(c.{f} IS NULL AND d.{f} IS NOT NULL)").format(f=f) for f in updates)),
                 ([a[-1] for a, _ in pairs], [b[-1] for _, b in pairs], sid, loser, sid, keeper))
+            if cur.rowcount:
+                moved_families.add("shots" if table == "shots" else "events")
         cur.execute(sql.SQL("DELETE FROM core.{} WHERE season_id=%s AND match_id=%s AND {}=ANY(%s)").format(
             sql.Identifier(table), numbered), (sid, loser, [a[-1] for a, _ in pairs]))
 
@@ -8330,12 +8333,17 @@ def _merge_missing_requests(cur, sid, loser, keeper):
         cur.execute("DELETE FROM ops.missing_match_data WHERE match_id=ANY(%s) AND family=ANY(%s::ops.fetch_family[])",
                     ([keeper, loser], filled))
     if any(mid == loser and family not in filled for mid, family in missing):
-        # A surviving request keeps its own attempt count and due date.
+        # A transport error delegates the retry date to its job. A pending
+        # job on the retired ID is deleted below. Keep its due date here.
         cur.execute(
             """INSERT INTO ops.missing_match_data
                  (match_id, family, reason, requests, first_missing_at, last_request_at, next_request_at)
-               SELECT %s, family, reason, requests, first_missing_at, last_request_at, next_request_at
-               FROM ops.missing_match_data WHERE match_id=%s ON CONFLICT (match_id, family) DO NOTHING""",
+               SELECT %s, d.family, d.reason, d.requests, d.first_missing_at, d.last_request_at,
+                      coalesce(d.next_request_at, (
+                          SELECT min(j.run_after) FROM ops.fetch_jobs j
+                          WHERE d.reason='error' AND j.lane='details' AND j.state='pending'
+                            AND j.entity_type='match' AND j.entity_id=d.match_id AND j.family=d.family))
+               FROM ops.missing_match_data d WHERE d.match_id=%s ON CONFLICT (match_id, family) DO NOTHING""",
             (keeper, loser),
         )
 
@@ -9375,8 +9383,9 @@ def _execute_match_merges(
                 )
                 promote_loser_pitch_key = bool(rule.startswith("pitch_") and not is_ghost_rule and is_live_progression and d_mid in pitch)
                 eff_adopt_opta = bool(adopt_opta_date and (d_mid in opta_only))
+                moved_families: set[str] = set()
                 if d_mid in details_by_loser:
-                    _align_match_details(cur, sid, d_mid, c_mid, details_by_loser[d_mid])
+                    _align_match_details(cur, sid, d_mid, c_mid, details_by_loser[d_mid], moved_families)
                 if is_ghost_rule:
                     if rule in _PREPARED_GHOST_RULES:
                         # Discard obsolete pre-match forecast lineups & h2h on the retired ghost loser
@@ -9488,7 +9497,6 @@ def _execute_match_merges(
                 # 6. All keyed per-team, per-player, per-period, per-edge, and match tables (Astra R4 P0-7/P0-8 + R5 P0-5/P1-5):
                 #    merge row-by-row by actual PK, coalescing compatible NULLs (including Opta xMetrics on player_match_stats
                 #    and team_match_stats) and retaining conflicting non-FK external/Opta payloads + external match keys!
-                moved_families: set[str] = set()
                 if summary_moved:
                     moved_families.add("summary")
                 for tbl, pk_cols, fam, preserve_conflicts in keyed_match_tables:
@@ -9862,11 +9870,11 @@ def _execute_match_merges(
                 else:
                     # Pass A (Astra R5 P0-6): Same non-NULL provider_shot_key -> coalesce ALL compatible NULL factual
                     # fields onto c ONLY when ALL non-NULL factual fields agree AND the key pair is strictly 1-to-1!
-                    upd_sh0 = cur.execute(
+                    shot_changes = cur.execute(
                         """WITH same_key_pairs AS (
                              SELECT c.shot_no AS c_sn, d.shot_no AS d_sn,
                                     d.minute, d.minute_added, d.team_id, d.player_id, d.x, d.y, d.outcome,
-                                    d.period, d.keeper_id, d.xg, d.xgot, d.is_on_target,
+                                    d.period, d.second, d.keeper_id, d.xg, d.xgot, d.is_on_target,
                                     d.goal_crossed_y, d.goal_crossed_z, d.is_inside_box, d.situation, d.body_part,
                                     d.is_blocked, d.blocked_x, d.blocked_y, d.is_own_goal, d.is_saved_off_line,
                                     count(*) OVER (PARTITION BY c.shot_no) AS c_deg,
@@ -9885,6 +9893,7 @@ def _execute_match_merges(
                               AND (c.y IS NULL OR d.y IS NULL OR c.y = d.y)
                               AND (c.outcome IS NULL OR d.outcome IS NULL OR c.outcome = d.outcome)
                               AND (c.period IS NULL OR d.period IS NULL OR c.period = d.period)
+                              AND (c.second IS NULL OR d.second IS NULL OR c.second = d.second)
                               AND (c.keeper_id IS NULL OR d.keeper_id IS NULL OR c.keeper_id = d.keeper_id)
                               AND (c.xg IS NULL OR d.xg IS NULL OR c.xg = d.xg)
                               AND (c.xgot IS NULL OR d.xgot IS NULL OR c.xgot = d.xgot)
@@ -9912,6 +9921,7 @@ def _execute_match_merges(
                                y = coalesce(c.y, m.y),
                                outcome = coalesce(c.outcome, m.outcome),
                                period = coalesce(c.period, m.period),
+                               second = coalesce(c.second, m.second),
                                keeper_id = coalesce(c.keeper_id, m.keeper_id),
                                xg = coalesce(c.xg, m.xg),
                                xgot = coalesce(c.xgot, m.xgot),
@@ -9930,12 +9940,12 @@ def _execute_match_merges(
                            FROM matched_key m
                            WHERE c.season_id = %s AND c.match_id = %s AND c.shot_no = m.c_sn""",
                         (sid, c_mid, sid, d_mid, sid, c_mid),
-                    )
+                    ).rowcount
                     # Pass B1: Keyed loser -> unkeyed keeper (unambiguous 1-to-1)
-                    upd_sh1 = cur.execute(
+                    shot_changes += cur.execute(
                         """WITH c_unkeyed AS (
                              SELECT c.shot_no, c.minute, c.minute_added, c.team_id, c.player_id, c.x, c.y, c.outcome,
-                                    c.period, c.keeper_id, c.xg, c.xgot, c.is_on_target,
+                                    c.period, c.second, c.keeper_id, c.xg, c.xgot, c.is_on_target,
                                     c.goal_crossed_y, c.goal_crossed_z, c.is_inside_box, c.situation, c.body_part,
                                     c.is_blocked, c.blocked_x, c.blocked_y, c.is_own_goal, c.is_saved_off_line
                              FROM core.shots c
@@ -9953,7 +9963,7 @@ def _execute_match_merges(
                                )
                            ),
                            d_keyed AS (
-                             SELECT d.shot_no, d.provider_shot_key, d.period, d.keeper_id, d.xg, d.xgot, d.is_on_target,
+                             SELECT d.shot_no, d.provider_shot_key, d.period, d.second, d.keeper_id, d.xg, d.xgot, d.is_on_target,
                                     d.goal_crossed_y, d.goal_crossed_z, d.is_inside_box, d.situation, d.body_part,
                                     d.is_blocked, d.blocked_x, d.blocked_y, d.is_own_goal, d.is_saved_off_line,
                                     d.minute, d.minute_added, d.team_id, d.player_id, d.x, d.y, d.outcome
@@ -9988,6 +9998,7 @@ def _execute_match_merges(
                               AND cu.y IS NOT DISTINCT FROM dk.y
                               AND cu.outcome IS NOT DISTINCT FROM dk.outcome
                               AND (cu.period IS NULL OR dk.period IS NULL OR cu.period = dk.period)
+                              AND (cu.second IS NULL OR dk.second IS NULL OR cu.second = dk.second)
                               AND (cu.keeper_id IS NULL OR dk.keeper_id IS NULL OR cu.keeper_id = dk.keeper_id)
                               AND (cu.xg IS NULL OR dk.xg IS NULL OR cu.xg = dk.xg)
                               AND (cu.xgot IS NULL OR dk.xgot IS NULL OR cu.xgot = dk.xgot)
@@ -10006,6 +10017,7 @@ def _execute_match_merges(
                            UPDATE core.shots c
                            SET provider_shot_key = m.provider_shot_key,
                                period = coalesce(c.period, m.period),
+                               second = coalesce(c.second, m.second),
                                keeper_id = coalesce(c.keeper_id, m.keeper_id),
                                xg = coalesce(c.xg, m.xg),
                                xgot = coalesce(c.xgot, m.xgot),
@@ -10024,12 +10036,12 @@ def _execute_match_merges(
                            FROM matched_1to1 m
                            WHERE c.season_id = %s AND c.match_id = %s AND c.shot_no = m.c_sn""",
                         (sid, c_mid, sid, c_mid, sid, d_mid, sid, c_mid, sid, d_mid, sid, c_mid),
-                    )
+                    ).rowcount
                     # Pass B2 (Astra R4 P0-9): Unkeyed loser -> ANY unique keeper (keyed OR unkeyed), unambiguous 1-to-1
-                    upd_sh1b = cur.execute(
+                    shot_changes += cur.execute(
                         """WITH c_unique AS (
                              SELECT c.shot_no, c.minute, c.minute_added, c.team_id, c.player_id, c.x, c.y, c.outcome,
-                                    c.period, c.keeper_id, c.xg, c.xgot, c.is_on_target,
+                                    c.period, c.second, c.keeper_id, c.xg, c.xgot, c.is_on_target,
                                     c.goal_crossed_y, c.goal_crossed_z, c.is_inside_box, c.situation, c.body_part,
                                     c.is_blocked, c.blocked_x, c.blocked_y, c.is_own_goal, c.is_saved_off_line
                              FROM core.shots c
@@ -10058,6 +10070,7 @@ def _execute_match_merges(
                                    AND (c.y IS NULL OR dk.y IS NULL OR c.y = dk.y)
                                    AND (c.outcome IS NULL OR dk.outcome IS NULL OR c.outcome = dk.outcome)
                                    AND (c.period IS NULL OR dk.period IS NULL OR c.period = dk.period)
+                                   AND (c.second IS NULL OR dk.second IS NULL OR c.second = dk.second)
                                    AND (c.keeper_id IS NULL OR dk.keeper_id IS NULL OR c.keeper_id = dk.keeper_id)
                                    AND (c.xg IS NULL OR dk.xg IS NULL OR c.xg = dk.xg)
                                    AND (c.xgot IS NULL OR dk.xgot IS NULL OR c.xgot = dk.xgot)
@@ -10075,7 +10088,7 @@ def _execute_match_merges(
                                )
                            ),
                            d_unkeyed AS (
-                             SELECT d.shot_no, d.period, d.keeper_id, d.xg, d.xgot, d.is_on_target,
+                             SELECT d.shot_no, d.period, d.second, d.keeper_id, d.xg, d.xgot, d.is_on_target,
                                     d.goal_crossed_y, d.goal_crossed_z, d.is_inside_box, d.situation, d.body_part,
                                     d.is_blocked, d.blocked_x, d.blocked_y, d.is_own_goal, d.is_saved_off_line,
                                     d.minute, d.minute_added, d.team_id, d.player_id, d.x, d.y, d.outcome
@@ -10105,6 +10118,7 @@ def _execute_match_merges(
                               AND cu.y IS NOT DISTINCT FROM du.y
                               AND cu.outcome IS NOT DISTINCT FROM du.outcome
                               AND (cu.period IS NULL OR du.period IS NULL OR cu.period = du.period)
+                              AND (cu.second IS NULL OR du.second IS NULL OR cu.second = du.second)
                               AND (cu.keeper_id IS NULL OR du.keeper_id IS NULL OR cu.keeper_id = du.keeper_id)
                               AND (cu.xg IS NULL OR du.xg IS NULL OR cu.xg = du.xg)
                               AND (cu.xgot IS NULL OR du.xgot IS NULL OR cu.xgot = du.xgot)
@@ -10122,6 +10136,7 @@ def _execute_match_merges(
                            )
                            UPDATE core.shots c
                            SET period = coalesce(c.period, m.period),
+                               second = coalesce(c.second, m.second),
                                keeper_id = coalesce(c.keeper_id, m.keeper_id),
                                xg = coalesce(c.xg, m.xg),
                                xgot = coalesce(c.xgot, m.xgot),
@@ -10140,11 +10155,11 @@ def _execute_match_merges(
                            FROM matched_rev m
                            WHERE c.season_id = %s AND c.match_id = %s AND c.shot_no = m.c_sn""",
                         (sid, c_mid, sid, c_mid, sid, d_mid, sid, d_mid, sid, d_mid, sid, c_mid),
-                    )
+                    ).rowcount
                     # Pass C (Astra R5 P0-6): Unified 1-to-1 counterpart reservation across keyed & unkeyed rows.
                     # Every keeper row can satisfy AT MOST ONE loser row; conflicting same-key payloads AND ambiguous
                     # 2-to-1 unkeyed partial matches are ALWAYS preserved on c_mid!
-                    upd_sh2 = cur.execute(
+                    shot_changes += cur.execute(
                         """WITH base AS (
                              SELECT coalesce(max(shot_no), 0) AS max_sn
                              FROM core.shots
@@ -10153,7 +10168,7 @@ def _execute_match_merges(
                            c_rows AS (
                              SELECT shot_no, provider_shot_key,
                                     minute, minute_added, team_id, player_id, x, y, outcome,
-                                    period, keeper_id, xg, xgot, is_on_target,
+                                    period, second, keeper_id, xg, xgot, is_on_target,
                                     goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
                                     is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
                              FROM core.shots
@@ -10162,7 +10177,7 @@ def _execute_match_merges(
                            d_rows AS (
                              SELECT shot_no, provider_shot_key,
                                     minute, minute_added, team_id, player_id, x, y, outcome,
-                                    period, keeper_id, xg, xgot, is_on_target,
+                                    period, second, keeper_id, xg, xgot, is_on_target,
                                     goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
                                     is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
                              FROM core.shots
@@ -10172,7 +10187,7 @@ def _execute_match_merges(
                              SELECT *, row_number() OVER (
                                PARTITION BY provider_shot_key,
                                             minute, minute_added, team_id, player_id, x, y, outcome,
-                                            period, keeper_id, xg, xgot, is_on_target,
+                                            period, second, keeper_id, xg, xgot, is_on_target,
                                             goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
                                             is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
                                ORDER BY shot_no
@@ -10184,7 +10199,7 @@ def _execute_match_merges(
                              SELECT *, row_number() OVER (
                                PARTITION BY provider_shot_key,
                                             minute, minute_added, team_id, player_id, x, y, outcome,
-                                            period, keeper_id, xg, xgot, is_on_target,
+                                            period, second, keeper_id, xg, xgot, is_on_target,
                                             goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
                                             is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
                                ORDER BY shot_no
@@ -10205,6 +10220,7 @@ def _execute_match_merges(
                               AND c.y IS NOT DISTINCT FROM d.y
                               AND c.outcome IS NOT DISTINCT FROM d.outcome
                               AND c.period IS NOT DISTINCT FROM d.period
+                              AND c.second IS NOT DISTINCT FROM d.second
                               AND c.keeper_id IS NOT DISTINCT FROM d.keeper_id
                               AND c.xg IS NOT DISTINCT FROM d.xg
                               AND c.xgot IS NOT DISTINCT FROM d.xgot
@@ -10237,6 +10253,7 @@ def _execute_match_merges(
                               AND (d.y IS NULL OR c.y = d.y)
                               AND (d.outcome IS NULL OR c.outcome = d.outcome)
                               AND (d.period IS NULL OR c.period = d.period)
+                              AND (d.second IS NULL OR c.second = d.second)
                               AND (d.keeper_id IS NULL OR c.keeper_id = d.keeper_id)
                               AND (d.xg IS NULL OR c.xg = d.xg)
                               AND (d.xgot IS NULL OR c.xgot = d.xgot)
@@ -10265,7 +10282,7 @@ def _execute_match_merges(
                            c_u_rn AS (
                              SELECT *, row_number() OVER (
                                PARTITION BY minute, minute_added, team_id, player_id, x, y, outcome,
-                                            period, keeper_id, xg, xgot, is_on_target,
+                                            period, second, keeper_id, xg, xgot, is_on_target,
                                             goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
                                             is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
                                ORDER BY shot_no
@@ -10276,7 +10293,7 @@ def _execute_match_merges(
                            d_u_rn AS (
                              SELECT *, row_number() OVER (
                                PARTITION BY minute, minute_added, team_id, player_id, x, y, outcome,
-                                            period, keeper_id, xg, xgot, is_on_target,
+                                            period, second, keeper_id, xg, xgot, is_on_target,
                                             goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
                                             is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
                                ORDER BY shot_no
@@ -10296,6 +10313,7 @@ def _execute_match_merges(
                               AND c.y IS NOT DISTINCT FROM d.y
                               AND c.outcome IS NOT DISTINCT FROM d.outcome
                               AND c.period IS NOT DISTINCT FROM d.period
+                              AND c.second IS NOT DISTINCT FROM d.second
                               AND c.keeper_id IS NOT DISTINCT FROM d.keeper_id
                               AND c.xg IS NOT DISTINCT FROM d.xg
                               AND c.xgot IS NOT DISTINCT FROM d.xgot
@@ -10332,6 +10350,7 @@ def _execute_match_merges(
                               AND c.y IS NOT DISTINCT FROM d.y
                               AND c.outcome IS NOT DISTINCT FROM d.outcome
                               AND (d.period IS NULL OR c.period = d.period)
+                              AND (d.second IS NULL OR c.second = d.second)
                               AND (d.keeper_id IS NULL OR c.keeper_id = d.keeper_id)
                               AND (d.xg IS NULL OR c.xg = d.xg)
                               AND (d.xgot IS NULL OR c.xgot = d.xgot)
@@ -10386,8 +10405,8 @@ def _execute_match_merges(
                            FROM to_move tm
                            WHERE d.season_id = %s AND d.match_id = %s AND d.shot_no = tm.old_sn AND tm.new_sn IS NOT NULL""",
                         (sid, c_mid, sid, c_mid, sid, d_mid, c_mid, sid, d_mid),
-                    )
-                    if (upd_sh0.rowcount or 0) + (upd_sh1.rowcount or 0) + (upd_sh1b.rowcount or 0) + (upd_sh2.rowcount or 0) > 0:
+                    ).rowcount
+                    if shot_changes:
                         moved_families.add("shots")
 
                 # 8d. core.understat_shots: bidirectional 1-to-1 carry & distinct/conflicting shot preservation

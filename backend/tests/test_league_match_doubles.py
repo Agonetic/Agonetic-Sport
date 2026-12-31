@@ -460,6 +460,49 @@ class TwoSources(Base):
                              [("first_half", i) for i in (12, 22, 32)])
             self.assertNothing(self.edition)
 
+    def test_one_save_keeps_its_second_coverage_and_owner_through_merge_and_retry(self):
+        day = date(SEASON, 12, 3)
+        for route, second in (("nightly", 6), ("manual", 0), ("explicit", 6), ("same provider", 0)):
+            with self.subTest(route):
+                edition, (home, away, *_) = self.league(route, 4)
+                donor = "pitchapi" if route == "same provider" else "opta"
+                ours = self.match(edition, home, away, day)
+                theirs = self.match(edition, home, away, day, by=donor)
+                self.x("""INSERT INTO core.shots(season_id, match_id, team_id, shot_no, provider_shot_key, minute,
+                                                second, period, xg, outcome, x, y)
+                            VALUES (%s,%s,%s,1,'51',52,NULL,NULL,NULL,'saved',91,50),
+                                   (%s,%s,%s,8,'51',52,%s,'first_half',.87,'saved',91,50)""",
+                       SEASON, ours, home, SEASON, theirs, home, second)
+                self.x("INSERT INTO core.match_coverage(season_id, match_id, shots) VALUES (%s,%s,'ok')",
+                       SEASON, theirs)
+                self.x("INSERT INTO ops.family_provenance(match_id, family, provider) VALUES (%s,'shots',%s)",
+                       theirs, donor)
+                if route == "explicit":
+                    self.x("INSERT INTO ops.family_provenance(match_id, family, provider) VALUES (%s,'shots','pitchapi')", ours)
+                for attempt in range(2):
+                    if route == "nightly" or (route == "explicit" and attempt):
+                        self.settle()
+                    else:
+                        self._manual_pair(ours, theirs, explicit=route == "explicit")
+                    self.assertGone(theirs, ours)
+                    self.assertEqual(self.x("""
+                        SELECT s.second, s.period, round(s.xg::numeric, 2)::float, c.shots, p.provider
+                        FROM core.shots s LEFT JOIN core.match_coverage c USING(season_id, match_id)
+                        LEFT JOIN ops.family_provenance p ON p.match_id=s.match_id AND p.family='shots'
+                        WHERE s.season_id=%s AND s.match_id=%s""", SEASON, ours).fetchall(),
+                        [(second, "first_half", .87, "ok", "pitchapi" if route == "explicit" else donor)])
+
+    def test_saves_at_distinct_seconds_are_not_one_shot(self):
+        ours, theirs = self.final()
+        self.x("""INSERT INTO core.shots(season_id, match_id, team_id, shot_no, provider_shot_key, minute, second, outcome, x, y)
+                    VALUES (%s,%s,%s,1,'51',52,33,'saved',91,50), (%s,%s,%s,8,'51',52,6,'saved',91,50)""",
+               SEASON, ours, self.home, SEASON, theirs, self.home)
+        self.assertNothing(self.edition)
+        self._manual_pair(ours, theirs)
+        self.assertEqual(self.ids(self.edition), {ours, theirs})
+        self.assertEqual(self.x("""SELECT second FROM core.shots WHERE season_id=%s AND match_id IN (%s,%s)
+                                   ORDER BY match_id""", SEASON, ours, theirs).fetchall(), [(33,), (6,)])
+
     def test_different_shot_numbers_do_not_prevent_unique_enrichment(self):
         ours, theirs = self.final()
         for mid, n, period in ((ours, 2, None), (theirs, 9, "extra_time")):
@@ -779,6 +822,30 @@ class TwoSources(Base):
             self.assertEqual(done["replayed_events_mids"], {match})
             self.assertEqual(done["replayed_shots_mids"], {match})
             self.assertReloaded(match)
+
+    def test_retiring_the_only_job_keeps_its_pending_network_retry_due(self):
+        from vega import jobs, planner
+        from vega.store import Store
+        day = date(SEASON, 12, 3)
+        ours = self.match(self.edition, self.home, self.away, day, by="both")
+        theirs = self.match(self.edition, self.home, self.away, day)
+        now = self.one("SELECT clock_timestamp()")
+        jobs.enqueue(self.db, "details", "network", entity_type="match", entity_id=theirs, run_after=now)
+        job = jobs.claim(self.db, "details", now=now)
+        lease = (job["id"], job["lease_token"])
+        store = Store(self.db)
+        store.record_failure(theirs, "network", "TRANSPORT_ERROR", lease=lease)
+        jobs.fail(self.db, *lease, "TRANSPORT_ERROR", now=now)
+        due = self.one("SELECT run_after FROM ops.fetch_jobs WHERE id=%s", job["id"])
+        self.assertEqual(due, now + timedelta(seconds=30))
+        store.record_failure(theirs, "advanced", "TRANSPORT_ERROR")
+        self._manual_pair(ours, theirs)
+        self.assertGone(theirs, ours)
+        self.assertEqual(planner._missing(self.db, due - timedelta(seconds=1)), 0)
+        self.assertEqual(planner._missing(self.db, due), 1)
+        self.assertEqual(planner._missing(self.db, due + timedelta(days=1)), 0)
+        self.assertEqual(self.x("""SELECT entity_id, family FROM ops.fetch_jobs WHERE state='pending'
+                                   AND lane='details' AND entity_type='match'""").fetchall(), [(ours, "network")])
 
     def test_a_merge_closes_fulfilled_requests_and_retains_unanswered_ones(self):
         ours, theirs = self.final()

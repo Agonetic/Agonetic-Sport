@@ -44,6 +44,7 @@ from .extra_time import settle_extra_time
 from .halves import ACTIONS, KeptHalves, Row, credit_own_goals, facts_of, order_halves
 from .shot_evidence import goal_action, prior_credits, same_credit, shot_outcome as _map_shot_outcome, taker_label
 from .reconcile import (
+    FixtureCoverage,
     _in_transaction,
     _name_keys,
     _names_compatible,
@@ -720,13 +721,14 @@ def load_fixtures(
     ed_keys = sorted(by_edition.keys(), key=lambda k: (k[0] or "", k[1]))
 
     match_stats = {"matched_existing": 0, "created": 0, "skipped_quarantined_team": 0, "quarantined_match": 0, "updated": 0}
+    coverage = FixtureCoverage()
     ed_chunk_size = 25
     for start in range(0, len(ed_keys), ed_chunk_size):
         chunk_fixtures: list[dict] = []
         for ek in ed_keys[start : start + ed_chunk_size]:
             chunk_fixtures.extend(by_edition[ek])
         with conn.transaction():
-            linked, chunk_stats = reconcile_matches(conn, chunk_fixtures, comp_map, team_map, season_cache)
+            linked, chunk_stats = reconcile_matches(conn, chunk_fixtures, comp_map, team_map, season_cache, coverage=coverage)
             stat_observations.record_opta(conn, "summary", (
                 (linked[fx["match_id"]][0], tuple(fx[k] for k in (
                     "season_id", "competition", "match_date", "match_status", "home_team_id", "away_team_id",
@@ -742,7 +744,11 @@ def load_fixtures(
             pin_opta_calendar(conn, calendar, competitions=calendar_competitions, asset_sha256=verified_asset["sha256"],
                               published=verified_asset["updated_at"])
     written = match_stats["created"] + match_stats["updated"] + match_stats["matched_existing"]
-    return total_rows, written, {"eligible_fixtures": len(eligible), "teams": team_stats, "matches": match_stats}
+    # A full calendar cannot have fewer distinct fixtures than the matches
+    # currently linked to this provider. Do not let a fragment authorize retirements.
+    unique = len({fx["match_id"] for fx in eligible})
+    return total_rows, written, {"eligible_fixtures": len(eligible), "teams": team_stats, "matches": match_stats,
+                                 "calendar_covered": unique >= coverage.current_matches and bool(written or coverage.confirmed_unchanged)}
 
 
 def read_players_bio_map(path: Path, *, native_identity: bool = False) -> tuple[int, list[dict], dict[str, dict]]:

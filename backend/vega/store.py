@@ -145,6 +145,21 @@ def _keep_pitch_periods(row, existing):
             row.pop(field, None)
 
 
+def cancellation_day(row):
+    """A later result must postdate neither reported day. Use this only to veto a cancellation."""
+    if row.get("status") != "canceled":
+        return None
+    day, kickoff = row.get("match_date"), row.get("kickoff_at")
+    if isinstance(day, datetime):
+        day = day.date()
+    elif isinstance(day, str):
+        day = date.fromisoformat(day[:10])
+    if isinstance(kickoff, datetime):
+        utc = kickoff.astimezone(timezone.utc).date()
+        return min(day, utc) if day else utc
+    return day
+
+
 def obsolete_cancellation(status, day, stored_status, stored_day):
     """Cancel the old date without withdrawing the result of a later replay."""
     return (status == "canceled" and stored_status in COUNTED_STATUSES
@@ -2075,10 +2090,15 @@ class Store:
                         locked = self.conn.execute(
                             """SELECT status::text, home_score, away_score, home_score_ht, away_score_ht,
                                       home_score_90, away_score_90, home_score_et, away_score_et,
-                                      home_penalty_score, away_penalty_score FROM core.matches WHERE id=%s FOR UPDATE""",
+                                      home_penalty_score, away_penalty_score, match_date FROM core.matches WHERE id=%s FOR UPDATE""",
                             (matched_mid,),
                         ).fetchone()
                         locked_mids.add(matched_mid)
+                        if locked:
+                            locked, match_day = locked[:-1], locked[-1]
+                            if obsolete_cancellation(row.get("status"), cancellation_day(row), locked[0], match_day):
+                                self._hold_fixture_sides(key, row, [matched_mid])
+                                continue
                         active = self.conn.execute(
                             """SELECT bool_or(is_current) FROM core.provider_ids
                                WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s""",
@@ -2142,6 +2162,9 @@ class Store:
                         if locked:
                             cur_status = locked[1]
                             incoming_status = row.get("status")
+                            if obsolete_cancellation(incoming_status, cancellation_day(row), cur_status, locked[2]):
+                                self._hold_fixture_sides(key, row, [matched_mid])
+                                continue
                             row_day = row.get("match_date")
                             if isinstance(row_day, datetime):
                                 row_day = row_day.date()
@@ -2190,10 +2213,12 @@ class Store:
                     current = self.conn.execute(
                         """SELECT competition_season_id,season_id,home_team_id,away_team_id,source::text,match_date,status::text,first_finished_at,
                                   home_score,away_score,home_score_ht,away_score_ht,home_score_90,away_score_90,
-                                  home_score_et,away_score_et,home_penalty_score,away_penalty_score
+                                  home_score_et,away_score_et,home_penalty_score,away_penalty_score,
+                                  (kickoff_at AT TIME ZONE 'UTC')::date
                            FROM core.matches WHERE id=%s FOR UPDATE""",
                         (mid,),
                     ).fetchone()
+                    current, kickoff_day = current[:-1], current[-1]
                     live_date, live_status = current[5], current[6]
                     incoming_day = row.get("match_date")
                     if isinstance(incoming_day, datetime):
@@ -2204,7 +2229,7 @@ class Store:
                         except ValueError:
                             incoming_day = None
                     incoming_status = row.get("status")
-                    if obsolete_cancellation(incoming_status, incoming_day, live_status, live_date):
+                    if obsolete_cancellation(incoming_status, cancellation_day(row), live_status, live_date or kickoff_day):
                         ids_out[orig_idx] = mid
                         continue
                     if (incoming_status == "finished" and live_status not in COUNTED_STATUSES

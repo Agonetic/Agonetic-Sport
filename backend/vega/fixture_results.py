@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 from . import scope
 from .normalize import MATCH_STATUSES, normalize_result
 from .seasons import season_id, sporting_season
-from .store import StoreError
+from .store import StoreError, cancellation_day
 
 
 UPSERT = """
@@ -28,10 +28,15 @@ UPSERT = """
     ON CONFLICT (match_key) DO UPDATE SET
         status=excluded.status, family=excluded.family, observed_at=excluded.observed_at,
         competition_key=excluded.competition_key, season_label=excluded.season_label,
-        match_date=excluded.match_date, home_key=excluded.home_key, away_key=excluded.away_key,
+        match_date=CASE WHEN excluded.status='finished' THEN excluded.match_date END,
+        home_key=excluded.home_key, away_key=excluded.away_key,
         home_name=excluded.home_name, away_name=excluded.away_name,
         home_score=excluded.home_score, away_score=excluded.away_score
     WHERE old.observed_at < excluded.observed_at
+      -- Only a cancellation carries a withdrawal date. Check against this
+      -- independent result while locked, without keeping the date on a tombstone.
+      AND (excluded.status <> 'withdrawn' OR old.status <> 'finished'
+           OR excluded.match_date IS NULL OR excluded.match_date >= old.match_date)
       -- A later calendar cannot undo a summary correction for the same
       -- meeting, but it can withdraw the meeting or report a reschedule.
       AND (old.family <> 'summary' OR old.status <> 'finished' OR excluded.family='summary'
@@ -70,6 +75,8 @@ def observations(batch, *, family):
         if competition in scope.REMOVED or status not in MATCH_STATUSES:
             continue
         item = dict(match_key=key, status="withdrawn", family=family, observed_at=at.isoformat())
+        if cancelled := cancellation_day(row):
+            item["match_date"] = cancelled.isoformat()
         if status == "finished":
             home, away = teams[2*i:2*i+2]
             names = [(ref.fields.get("name") or "").strip() for ref in (home, away)]

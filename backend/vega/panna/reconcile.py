@@ -2829,6 +2829,12 @@ def reconcile_matches(
                  AND entity_id IS NULL""",
             {"keys": sorted(fresh)},
         )}
+    # A missing score is compatible with any result in the nearby-date search.
+    # Do not let a cancelled fixture acquire the replay's key or its detail imports.
+    for key, mid in new_links:
+        item = prepared_by_key[key]
+        if obsolete_cancellation(item["status"], item["mday"], *existing_rows[mid][:2]):
+            on_hold.add(key)
     if on_hold:
         stats["quarantined_match"] += len(on_hold)
         stats["matched_existing"] -= sum(k in on_hold for k, _ in new_links)
@@ -2900,6 +2906,16 @@ def reconcile_matches(
                             stats["quarantined_match"] += 1
                             quarantined_opta_mids.add(k)
                 existing_rows.update(locked_rows(need_load_mids))
+
+    # A date-less played fixture can still have an authoritative kickoff. Read just
+    # those exceptional rows together, without changing ordinary calendar matching.
+    undated = {linked[key][0] for key, item in prepared_by_key.items()
+               if item["status"] == "canceled" and key in linked and key not in alias_opta_keys
+               and existing_rows[linked[key][0]][1] is None}
+    kickoff_days = dict(conn.execute(
+        "SELECT id, (kickoff_at AT TIME ZONE 'UTC')::date FROM core.matches WHERE id=ANY(%s)",
+        (sorted(undated),),
+    )) if undated else {}
 
     # Pass 4: Build updates & inserts from confirmed links (historical Opta aliases resolve only, NEVER overwrite!)
     # Preload competition/round metadata for any PitchAPI-backed finished match with a potential AET score gap so
@@ -3002,7 +3018,7 @@ def reconcile_matches(
             # over the actual venue, attendance, referee or final result.
             if cur[0] in ("finished", "awarded") and status in ("not_started", "postponed", "suspended", "in_play"):
                 continue
-            if obsolete_cancellation(status, mday, cur[0], cur[1]):
+            if obsolete_cancellation(status, mday, cur[0], cur[1] or kickoff_days.get(vega_mid)):
                 continue
             is_lifecycle_rewind = cur[0] == "in_play" and status in ("not_started", "postponed", "suspended")
             eff_status = cur[0] if is_lifecycle_rewind else status

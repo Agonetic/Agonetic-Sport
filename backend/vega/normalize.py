@@ -334,7 +334,7 @@ def _match(out, item):
     # the provider moved kept the day it was first stored with, and was listed on it. The
     # day is the kick-off's UTC day: so it is wherever the provider gives both (every
     # finished match of the base between 20 October and 10 November 2026).
-    if "date" not in item and row.get("kickoff_at") is not None:
+    if row.get("match_date") is None and row.get("kickoff_at") is not None:
         row["match_date"] = row["kickoff_at"].date()
     if "has_playoff" in item:
         row["has_playoff"] = _bool(item["has_playoff"])

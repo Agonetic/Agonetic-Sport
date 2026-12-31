@@ -114,6 +114,10 @@ class ReviewedResults(unittest.TestCase):
                   ('team','pitchapi',%s,%s),('team','pitchapi',%s,%s),('match','pitchapi',%s,%s)""",
                (league, comp, cup, comp, home, h, away, a, key, mid))
         self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES(%s,'shots','opta')", (mid,))
+        last = 2 if case == CAMBRIDGE else 4 if case[5][-1] is None else 5
+        self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,team_id,type_code,period_code,minute)
+                  SELECT %s,%s,n,%s,1,n,(ARRAY[42,82,102,112,120])[n] FROM generate_series(1,%s) n""",
+               (case[3], mid, h, last))
         return mid, ed, h, a
 
     def pitch(self, case, edition, **scores):
@@ -195,6 +199,20 @@ class ReviewedResults(unittest.TestCase):
                 held = repair(self.db, dry_run=False, at_most=1, plan_sha256=sample["plan"], key=None)
                 self.assertEqual((held["status"], held["matches"]), ("changed", 0))
                 self.assertEqual(self.snapshot(), before)
+
+    def test_only_documented_periods_can_repair_a_double_linked_match(self):
+        mid, _ed, *_ = self.dual(CROATIA)
+        self.x("DELETE FROM core.match_actions WHERE season_id=2022 AND match_id=%s AND period_code=4", (mid,))
+        plan = self.command("--dry-run")
+        self.assertIn(CROATIA[0], plan["held"])
+        self.assertEqual(self.read(mid), CROATIA[5])
+
+    def test_an_explicit_period_in_the_feed_prevents_removing_extra_time(self):
+        mid, _, h, _ = self.dual(CAMBRIDGE)
+        self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,team_id,type_code,period_code,minute)
+                  VALUES(2021,%s,3,%s,1,3,101)""", (mid, h))
+        self.assertIn(CAMBRIDGE[0], self.command("--dry-run")["held"])
+        self.assertEqual(self.read(mid), CAMBRIDGE[5])
 
     def test_cambridge_release_a_disputed_review_to_the_normal_importer(self):
         # The same two clubs can meet again. The decision must still name both *current* sheets.

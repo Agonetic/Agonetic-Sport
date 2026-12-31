@@ -251,6 +251,8 @@ class ReplayKeys(OptaFilesCase):
         shots = kicks("om", "H+ A- H+ A- H+ A-")
         shots[2] = (*shots[2][:5], "h4", *shots[2][6:])
         self.sync(shots=shots)
+        # A database rollback does not undo a previous subtest's Parquet edit.
+        self.files = self.dir / f"run{self.run}"
         for i, (_, key, minute, second, side, actor, kind, *_) in enumerate(shots, 1):
             held = key in withheld
             self.db.execute("""INSERT INTO core.match_actions(season_id, match_id, ordinal,
@@ -300,7 +302,7 @@ class ReplayKeys(OptaFilesCase):
 
     def test_player_correction_neither_invents_nor_loses_a_kick_when_a_teammate_is_disputed(self):
         for held, change in (
-            ((50,), "other_taker"), ((50,), "no_taker"), ((50,), "different_location"),
+            ((50,), "other_taker"), ((50,), "no_taker"), ((50,), "different_location"), ((50,), "other_action"),
             ((50, 51), "other_profile"), ((50, 51), "other_second"), ((50, 51), "other_action"),
             ((50, 51, 52, 53, 54), "other_action"), ((50, 51, 52, 53, 54), "other_second"),
         ):

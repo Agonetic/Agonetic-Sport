@@ -166,7 +166,7 @@ export async function standingsBody(read, competition, season) {
       body.tables[0] = await historicalTable(competition, edition, body.tables[0], () => calendar.matches,
         calendar.label?.has_archive_matches ? Number(calendar.label.team_count) : null);
     } else {
-      body.tables[0] = await historicalTable(competition, edition, body.tables[0], fixtures);
+      body.tables[0] = await historicalTable(competition, edition, body.tables[0], fixtures, null, rows[0].is_current === null);
     }
   }
   return body;

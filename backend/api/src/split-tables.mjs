@@ -136,6 +136,21 @@ export function splitTables(league, matches, today, season) {
     return null;
   }
   if (!format.halves) {
+    // A void match can fill a scheduled slot without earning any points.
+    // Test the whole schedule first, before a later game between the same
+    // clubs can move from a group to the league. Require both groups in full.
+    if (matches.length === played.length + 1 && played.every(settled)) {
+      const fixture = matches.find(m => m.status === "canceled");
+      const scheduled = [...matches].sort((a,b) => a.day.localeCompare(b.day) || String(a.id).localeCompare(String(b.id)));
+      const all = championship(scheduled, format.meetings);
+      if (all && all.first.includes(fixture) && !all.rest.length && all.groups.length === 2) {
+        const complete = all.groups.every(ids => {
+          const group = all.second.filter(m => ids.includes(m.home.id));
+          return group.length === ids.length * (ids.length-1) && roundRobin(group, 2, ids.length);
+        });
+        return complete ? tablesOf(all, format.groups, format.stages[1], format.stages[0]) : null;
+      }
+    }
     const found = championship(played, format.meetings);
     return found && tablesOf(found, format.groups, format.stages[1], format.stages[0]);
   }

@@ -145,6 +145,30 @@ def _keep_pitch_periods(row, existing):
             row.pop(field, None)
 
 
+def _terminal_periods(row, previous=()):
+    """Keep the first final result independent of a running shoot-out or an impossible split."""
+    awarded = row.get("status") == "awarded"
+    total = row.get("home_score"), row.get("away_score")
+    if awarded or None in total:
+        for field in SCORE_FIELDS[2:]:
+            row.pop(field, None)
+    else:
+        # A bad half-time does not discredit an otherwise complete later report.
+        if not consistent(tuple(row.get(k) for k in SCORE_FIELDS)):
+            if not consistent(tuple(row.get(k) if k not in SCORE_FIELDS[2:4] else None for k in SCORE_FIELDS)):
+                for field in SCORE_FIELDS[4:]:
+                    row.pop(field, None)
+            if not consistent(tuple(row.get(k) for k in SCORE_FIELDS)):
+                for field in SCORE_FIELDS[2:4]:
+                    row.pop(field, None)
+    if previous:
+        for field, value in zip(SCORE_FIELDS, previous, strict=True):
+            if value is not None and (field in SCORE_FIELDS[4:] or (awarded and field in SCORE_FIELDS[2:4])):
+                row.setdefault(field, None)
+        if awarded:
+            row.update(computed_shootout=None, decided_on_penalties=None)
+
+
 def dirty_scope_order(kind, player, team):
     """The one order in which a transaction touches an edition's rows of ops.dirty_scopes.
     The collector marks them and the calculator clears them in this order: two transactions
@@ -2129,10 +2153,12 @@ class Store:
                     # A phase whose pair another source's observation governs (core.match_score_selections, 186;
                     # backend/panna/FAILURE_MODES.md section 8): its two cells are not this writer's to write, nor to
                     # compare. Read under the match's lock, which the publication takes too.
+                    governed = set()
                     for (phase,) in self.conn.execute(
                         "SELECT score_phase FROM core.match_score_selections WHERE match_id=%s", (mid,)
                     ).fetchall():
                         for column in GOVERNED_CELLS.get(phase, ()):
+                            governed.add(column)
                             row.pop(column, None)
                     # The provider sends no shoot-out score: its blank erases none (backend/vega/panna/FAILURE_MODES.md, PN-192).
                     for column in ("home_penalty_score", "away_penalty_score"):
@@ -2147,16 +2173,30 @@ class Store:
                         if not owned or not self._align_opta_sides(mid, current, row, source, incoming_day):
                             self._hold_fixture_sides(key, row, [mid])
                             continue
+                    elif crossed and live_status in COUNTED_STATUSES:
+                        self._hold_fixture_sides(key, row, [mid])
+                        continue
+                    first_final = incoming_status in COUNTED_STATUSES and live_status not in COUNTED_STATUSES
+                    if first_final:
+                        _terminal_periods(row, current[8:])
                     if live_status in ("finished", "awarded"):
                         if owned and (live_status == "awarded" or incoming_status not in (None, "finished")):
                             for field in SCORE_FIELDS:
                                 row.pop(field, None)
                         elif not owned and current[4] == "pitchapi":
-                            if incoming_status in (None, "finished"):
+                            if incoming_status == "awarded" and row.get("home_score") is not None:
+                                _terminal_periods(row, current[8:])
+                            elif (live_status == "awarded" or incoming_status in (
+                                    "in_play", "not_started", "postponed", "suspended", "awarded")):
+                                ids_out[orig_idx] = mid
+                                continue
+                            elif incoming_status in (None, "finished"):
                                 _keep_pitch_periods(row, current[8:])
                             elif any(value is not None for value in current[12:]):
                                 ids_out[orig_idx] = mid
                                 continue
+                    for field in governed:
+                        row.pop(field, None)
                     if owned:
                         row.pop("source", None)
                         allow_lifecycle_forward = (live_status, incoming_status) in _LIFECYCLE_FORWARD
@@ -2237,6 +2277,12 @@ class Store:
                                         continue
                                     if c in ("match_date", "kickoff_at") and allow_schedule_update:
                                         continue
+                                    if c in SCORE_FIELDS[4:] and allow_live_scores:
+                                        # These cells were provisional until the first final report.
+                                        if first_final or row[c] is not None:
+                                            continue
+                                    if c in SCORE_FIELDS[2:4] and first_final and incoming_status == "awarded":
+                                        continue
                                     if c in ("home_score", "away_score", "home_score_ht", "away_score_ht") and allow_live_scores and row.get(c) is not None:
                                         continue
                                     if c in ("home_score", "away_score") and allow_aet_advance and row.get(c) is not None:
@@ -2291,6 +2337,8 @@ class Store:
                             if tid:
                                 split_check_teams.add(int(tid))
                 else:
+                    if row.get("status") in COUNTED_STATUSES:
+                        _terminal_periods(row)
                     cols = list(row)
                     mid = self.conn.execute(
                         sql.SQL(

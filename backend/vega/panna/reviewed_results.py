@@ -67,11 +67,26 @@ def _correction(r):
         correction = "shoot_out"
     if r.get("correction") != correction or (correction and len(set(r["sources"])) < 2):
         raise ValueError("An existing phase requires an explicit, corroborated correction")
+    if "pitch" in r:
+        # A second provider may corroborate the duration, never replace either score or a shoot-out.
+        pitch = r["pitch"]
+        if (not isinstance(pitch, dict) or set(pitch) != {"match", "competition", "clubs"}
+                or not re.fullmatch(r"m_[A-Za-z0-9]+", pitch["match"])
+                or not re.fullmatch(r"l_[A-Za-z0-9]+", pitch["competition"])
+                or not isinstance(pitch["clubs"], list) or len(pitch["clubs"]) != 2 or len(set(pitch["clubs"])) != 2
+                or any(not re.fullmatch(r"t_[A-Za-z0-9]+", key) for key in pitch["clubs"])
+                or any(r.get(field) for field in ("archive", "cup", "fixture"))
+                or len({urlsplit(url).hostname for url in r["sources"]}) < 2
+                or (original, at_90, kicks) != (final, regular, penalties)
+                or not (after == _NONE and extra == final or
+                        correction == "no_extra_time" and penalties == _NONE and after == regular == final)):
+            raise ValueError("A shared sheet can only establish the duration of one identified fixture")
 
 
 @cache
 def reports():
     records = {}
+    pitch_keys = set()
     for r in json.loads(_SOURCE.read_text()):
         key = r["match"]
         if (key in records or not key or not r["sources"] or len(set(r["clubs"])) != 2 or len(r["clubs"]) != 2
@@ -86,6 +101,10 @@ def reports():
                 or r["before"][0] not in (final, regular) or r["before"] == r["result"]):
             raise ValueError("Inconsistent match evidence")
         _correction(r)
+        if "pitch" in r:
+            if r["pitch"]["match"] in pitch_keys:
+                raise ValueError("Two reports name the same Pitch fixture")
+            pitch_keys.add(r["pitch"]["match"])
         records[key] = r
     return records
 
@@ -116,9 +135,9 @@ _LOOKUP = "SELECT " + _ANCHORS + """,cs.competition_id,m.competition_season_id,m
       OR EXISTS (SELECT 1 FROM core.match_redirects x WHERE x.old_match_id=m.id)
       OR EXISTS (SELECT 1 FROM core.match_score_selections x WHERE x.match_id=m.id)
       OR EXISTS (SELECT 1 FROM core.team_side_corrections x WHERE x.match_id=m.id)
-      OR EXISTS (SELECT 1 FROM core.teams t WHERE t.id IN (m.home_team_id,m.away_team_id) AND t.merged_into IS NOT NULL),
+      OR EXISTS (SELECT 1 FROM core.teams t WHERE t.id IN (m.home_team_id,m.away_team_id) AND t.merged_into IS NOT NULL)
+      OR EXISTS (SELECT 1 FROM ops.family_provenance f WHERE f.match_id=m.id AND f.family='summary' AND f.provider<>'opta'),
     EXISTS (SELECT 1 FROM core.provider_ids p WHERE p.entity_type='match' AND p.provider='pitchapi' AND p.entity_id=m.id)
-      OR EXISTS (SELECT 1 FROM ops.family_provenance f WHERE f.match_id=m.id AND f.family='summary' AND f.provider<>'opta')
     """ + _LINKS + " AND o.provider_key=ANY(%s) ORDER BY m.id"
 
 
@@ -130,22 +149,53 @@ def _same(r, row):
             and (bool(r.get("archive") or r.get("cup")) or row[9] == r["competition"]))
 
 
+def _published(conn, rows, stored=None):
+    book = reports()
+    accepted, shared = set(), {}
+    for row in rows:
+        sheet = book.get(row[0])
+        if not _same(sheet, row):
+            continue
+        scores = stored[row[1]] if stored is not None else tuple(zip(row[10::2], row[11::2]))
+        if sheet["result"] != scores:
+            continue
+        if "pitch" in sheet:
+            shared[row[0]] = sheet
+        else:
+            accepted.add(row[1])
+    if shared:
+        # The second link, provenance and period evidence must still be valid on replay.
+        accepted.update(c.mid for c in _plan(conn, shared, False)[0] if c.before == c.sheet["result"])
+    return accepted
+
+
 def protected(conn, stored):
     """Only keep the exact reviewed phases for the same two teams on the same day."""
     if not stored:
         return set()
-    book = reports()
-    return {row[1] for row in conn.execute(_KEEP, (sorted(stored),))
-            if _same(r := book.get(row[0]), row) and r["result"] == stored[row[1]]}
+    return _published(conn, conn.execute(_KEEP, (sorted(stored),)), stored)
 
 
 def applied(conn, mids):
     """Return only exact current reviewed fixtures. The result alone is never a match."""
     if not mids:
         return set()
-    book = reports()
-    return {row[1] for row in conn.execute(_APPLIED, (sorted(mids),))
-            if _same(r := book.get(row[0]), row) and r["result"] == tuple(zip(row[10::2], row[11::2]))}
+    return _published(conn, conn.execute(_APPLIED, (sorted(mids),)))
+
+
+@cache
+def _interruptions():
+    return {r["pitch"]["match"]: r for r in reports().values()
+            if "pitch" in r and r.get("correction") == "no_extra_time"}
+
+
+def confirmed_interruption(conn, key, mid):
+    """Keep the absence of a decider only while both providers still name this precise completed game."""
+    sheet = _interruptions().get(key)
+    if not sheet:
+        return False
+    changes, _, _ = _plan(conn, {sheet["match"]: sheet}, False)
+    return any(c.mid == mid and c.before == sheet["result"] for c in changes)
 
 
 class Change(NamedTuple):
@@ -161,6 +211,66 @@ class Change(NamedTuple):
     decider: bool | None
     before: tuple
     sheet: dict
+
+
+def _shared_fixtures(conn, rows, book, lock):
+    """Match both providers under the existing fixture locks. A historic link alone grants nothing."""
+    claims, seasons = {}, defaultdict(list)
+    for row in rows:
+        key, mid, sid = row[:3]
+        pitch = book[key].get("pitch")
+        if not pitch:
+            continue
+        comp, _, home, away = row[10:14]
+        claims[mid] = {("match", pitch["match"]): mid, ("competition", pitch["competition"]): comp,
+                       ("team", pitch["clubs"][0]): home, ("team", pitch["clubs"][1]): away}
+        seasons[sid].append(mid)
+    if not claims:
+        return {}
+    keys = {k for links in claims.values() for k in links}
+    if lock:
+        conn.execute("""SELECT p.entity_id FROM unnest(%s::core.entity_type[], %s::text[]) k(entity_type,provider_key)
+                        JOIN core.provider_ids p USING(entity_type,provider_key)
+                        WHERE p.provider='pitchapi' ORDER BY p.entity_type,p.provider_key FOR SHARE OF p""",
+                     tuple(map(list, zip(*sorted(keys)))))
+    families = defaultdict(set)
+    for mid, family in conn.execute(
+        """SELECT match_id,family::text FROM ops.family_provenance WHERE match_id=ANY(%s) AND provider='opta'
+           AND family IN ('summary','events','shots') ORDER BY match_id,family""" + (" FOR SHARE" if lock else ""),
+        (sorted(claims),)):
+        families[mid].add(family)
+    periods = defaultdict(set)
+    for sid, mids in sorted(seasons.items()):
+        for mid, period in conn.execute(
+            """SELECT DISTINCT match_id,period_code FROM core.match_actions
+               WHERE season_id=%s::smallint AND match_id=ANY(%s) AND period_code BETWEEN 1 AND 5""", (sid, mids)):
+            periods[mid].add(period)
+    retired = defaultdict(list)
+    for mid, old, result in conn.execute(
+        """SELECT match_id,old_match_id,retired_result FROM core.match_redirects
+           WHERE match_id=ANY(%s) ORDER BY match_id,old_match_id""" + (" FOR SHARE" if lock else ""),
+        (sorted(claims),)):
+        retired[mid].append((old, result))
+    owners = confirmed_owners(conn, keys, provider="pitchapi")
+    valid = {}
+    for row in rows:
+        key, mid, sid = row[:3]
+        if mid not in claims:
+            continue
+        final, regular, extra, penalties = book[key]["result"]
+        # A redirect alone cannot identify the leg or the score of the retired copy.
+        # Its ordered record is captured by _execute_match_merges when both copies were played.
+        anchor = [row[11], sid, book[key]["date"], row[12], row[13], "finished"]
+        if any(not isinstance(result, list) or len(result) != 11 or result[:6] != anchor
+               or tuple(result[6:8]) not in (regular, final) for old, result in retired[mid]):
+            continue
+        expected = {1, 2} if extra == _NONE else {1, 2, 3, 4}
+        if penalties != _NONE:
+            expected.add(5)
+        if (all(owners.get(k) == entity for k, entity in claims[mid].items())
+                and families[mid] == {"summary", "events", "shots"} and periods[mid] == expected):
+            valid[mid] = retired[mid]
+    return valid
 
 
 def _plan(conn, book, lock):
@@ -188,6 +298,7 @@ def _plan(conn, book, lock):
     owners = confirmed_owners(conn, clubs | {("match", row[0]) for row in rows}
                               | {("competition", row[9]) for row in rows if row[9]})
     verified = _confirmed_clubs(conn) if clubs - owners.keys() else set()
+    linked = _shared_fixtures(conn, rows, book, lock)
     counts = Counter(row[0] for row in rows)
     changes, held = [], {}
     for row in rows:
@@ -198,11 +309,13 @@ def _plan(conn, book, lock):
         scores = tuple(zip(values[::2], values[1::2]))
         if counts[key] != 1 or not _same(r, row) or h == a:
             held[key] = "fixture"
-        elif status != "finished" or source != "opta" or protected or shared:
+        elif status != "finished" or source != "opta" or protected or shared != ("pitch" in r):
+            held[key] = "protected"
+        elif shared and (mid not in linked or computed is not None or decider is not None):
             held[key] = "protected"
         elif (owners.get(("match", key)) != mid
               or (not (r.get("archive") or r.get("cup")) and owners.get(("competition", row[9])) != comp)
-              or any(owners.get(("team", p)) != t and (p, t) not in verified
+              or any(owners.get(("team", p)) != t and (shared or (p, t) not in verified)
                      for p, t in zip(r["clubs"], (h, a)))):
             held[key] = "identity"
         elif ((ht is None) != (at is None)
@@ -213,7 +326,9 @@ def _plan(conn, book, lock):
         elif scores != r["result"] or computed is not None or not r.get("archive"):
             # A later file can replace only the list of goals. Recheck that list even if
             # the result is still right, without publishing an unchanged match.
-            changes.append(Change(key, mid, sid, ed, h, a, rev, computed, (ht, at), decider, scores, r))
+            # Bind the receipt to the exact prior sheets without changing the report catalogue.
+            sheet = r | {"retired": linked[mid]} if linked.get(mid) else r
+            changes.append(Change(key, mid, sid, ed, h, a, rev, computed, (ht, at), decider, scores, sheet))
     return sorted(changes), held, len(book) - len(counts)
 
 
@@ -252,7 +367,7 @@ def _event_plan(conn, changes, *, lock):
     """
     grouped = defaultdict(dict)
     for c in changes:
-        if not c.sheet.get("archive"):
+        if not c.sheet.get("archive") and "pitch" not in c.sheet:
             grouped[c.sid][c.mid] = c.sheet["result"]
     plan = {}
     for sid, scores in sorted(grouped.items()):
@@ -283,8 +398,7 @@ def _event_plan(conn, changes, *, lock):
     return plan
 
 
-def _apply(conn, changes, events):
-    store = Store(conn)
+def _write_scores(conn, changes):
     pairs = [sum(c.sheet["result"], ()) for c in changes]
     changed = conn.execute(
         """UPDATE core.matches m SET home_score=q.h,away_score=q.a,home_score_90=q.h90,away_score_90=q.a90,
@@ -296,6 +410,23 @@ def _apply(conn, changes, events):
         ([c.mid for c in changes], *map(list, zip(*pairs))))
     if changed.rowcount != len(changes):
         raise RuntimeError("The reviewed result scope changed")
+
+
+def _apply(conn, changes, events):
+    store = Store(conn)
+    if shared := [c for c in changes if "pitch" in c.sheet]:
+        # A duration correction cannot write the published score, shoot-out or provenance columns.
+        changed = conn.execute(
+            """UPDATE core.matches m SET home_score_et=q.h,away_score_et=q.a,
+                      revision=revision+1,updated_at=now()
+               FROM unnest(%s::integer[],%s::bigint[],%s::smallint[],%s::smallint[]) AS q(id,rev,h,a)
+               WHERE m.id=q.id AND m.revision=q.rev
+                 AND (m.home_score_et,m.away_score_et) IS DISTINCT FROM (q.h,q.a)""",
+            tuple(map(list, zip(*[(c.mid, c.revision, *c.sheet["result"][2]) for c in shared]))))
+        if changed.rowcount != len(shared):
+            raise RuntimeError("The reviewed duration scope changed")
+    if ordinary := [c for c in changes if "pitch" not in c.sheet]:
+        _write_scores(conn, ordinary)
     for sid, matches in events.items():
         halves._write_events(conn, sid, matches)
     for c in changes:

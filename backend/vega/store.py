@@ -2284,6 +2284,16 @@ class Store:
                         row.pop(field, None)
                     if owned:
                         row.pop("source", None)
+                        # The verified absence of a decider is not a blank for a stale report to fill.
+                        # Keep the normal provider rules for metadata and for every other match.
+                        if (live_status == "finished" and incoming_status in (None, "finished")
+                                and all(v is None for v in current[14:18])
+                                and any(row.get(k) is not None for k in SCORE_FIELDS[6:])):
+                            from .panna.reviewed_results import confirmed_interruption
+
+                            if confirmed_interruption(self.conn, key, mid):
+                                for field in SCORE_FIELDS[6:]:
+                                    row.pop(field, None)
                         allow_lifecycle_forward = (live_status, incoming_status) in _LIFECYCLE_FORWARD
                         allow_schedule_update = (live_status in ("not_started", "postponed", "suspended")) and not linked_opta_match
                         # R2-P1-1 + R4-P1-3: Never enable live score writes on postponement/suspension (NULL scores!)

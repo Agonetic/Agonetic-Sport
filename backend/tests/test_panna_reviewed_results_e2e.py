@@ -21,6 +21,23 @@ BRAVO = ("1av3mtdh246ykdx5mdrqp0r8", "2lbr7regnbv6iu85us8odueax", "5qfb5yqzzf9xj
 PORTO = ("9dzxpcpznr3qrsnii5pnkq710", "66bsnl0zjb7l5akwo00h0y5me", "y24w9got73fwjja30v5fcxk1",
          2026, "2026-11-20", (1, 1, 1, 1, 1, 1, None, None))
 
+# The whole fixture has two current provider identities. These are historical examples,
+# including one interruption and one return leg settled after a scoreless extra period.
+CAMBRIDGE = ("58p616aj0stbx6ad2edsmq904", "dmz37633qbsvl7gncq5s51yjw", "80jtkz2echk6yyyb9e2595cxr",
+             2021, "2022-01-03", (0, 0, 0, 0, 0, 0, None, None))
+RANGERS = ("31n1dnpkizs85o8efdfk6nvo4", "cnnku8uihko7u4th0fms4pvg6", "26t6lvlpql4w5wu1ih73qpy36",
+           2021, "2022-04-14", (3, 1, 2, 1, None, None, None, None))
+MOLDE = ("affinuvv1oan5vkj6y0q0vrpw", "51xekmm31jztuvdliya7idg5d", "45v50owpvshpijizwwlcw4lni",
+         2024, "2025-02-20", (0, 1, 0, 1, None, None, 4, 5))
+CROATIA = ("6pjywulo227g9olkreqoforxm", "4njsfszcgd9m765d6suktsz2a", "ajab3nmpoltsoeqcuoyi4pwzx",
+           2022, "2022-12-09", (1, 1, 0, 0, None, None, 4, 2))
+DUAL = {
+    CAMBRIDGE: ("League_One", "l_0ahLw8", "t_1MrEvG", "t_107Djm", "m_2Fyfcj"),
+    RANGERS: ("UEL", "l_38d9HA", "t_0TPUj3", "t_2kXart", "m_1vTihW"),
+    MOLDE: ("Conference_League", "l_2WZ2tt", "t_4YIcUe", "t_14EJ9t", "m_1iXIQJ"),
+    CROATIA: ("World_Cup", "l_1XLtP0", "t_26dFyq", "t_3PHH2o", "m_1aB0YO"),
+}
+
 
 @unittest.skipUnless(DSN, "local test database")
 class ReviewedResults(unittest.TestCase):
@@ -87,6 +104,202 @@ class ReviewedResults(unittest.TestCase):
 
     def apply(self, preview, *args, **kw):
         return self.command("--at-most", str(preview["matches"]), "--plan-sha256", preview["plan"], *args, **kw)
+
+    def dual(self, case):
+        mid, ed, h, a = self.game(case)
+        comp, = self.x("SELECT competition_id FROM core.competition_seasons WHERE id=%s", (ed,)).fetchone()
+        league, cup, home, away, key = DUAL[case]
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+                  ('competition','opta',%s,%s),('competition','pitchapi',%s,%s),
+                  ('team','pitchapi',%s,%s),('team','pitchapi',%s,%s),('match','pitchapi',%s,%s)""",
+               (league, comp, cup, comp, home, h, away, a, key, mid))
+        self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES(%s,'shots','opta')", (mid,))
+        last = 2 if case == CAMBRIDGE else 4 if case[5][-1] is None else 5
+        self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,team_id,type_code,period_code,minute)
+                  SELECT %s,%s,n,%s,1,n,(ARRAY[42,82,102,112,120])[n] FROM generate_series(1,%s) n""",
+               (case[3], mid, h, last))
+        return mid, ed, h, a
+
+    def pitch(self, case, edition, **scores):
+        from datetime import date
+        from vega.normalize import NormalizedFamily
+        from vega.store import Store
+
+        _, _, home, away, key = DUAL[case]
+        row = dict(id=key, status="finished", home_team_id=home, away_team_id=away, match_date=date.fromisoformat(case[4]),
+                   home_score=case[5][0], away_score=case[5][1], **scores)
+        with self.db.transaction():
+            self.x("SET LOCAL ROLE vega_collect")
+            Store(self.db).save_matches(NormalizedFamily(rows={"core.matches": [row]}), edition)
+
+    def test_dual_evidence_changes_only_the_duration_and_not_the_source_or_shoot_out(self):
+        games = {case: self.dual(case) for case in DUAL}
+        # A write to an unchanged column can still fire an UPDATE OF trigger.
+        self.x("""CREATE FUNCTION core.reject_unrelated_score_write() RETURNS trigger LANGUAGE plpgsql
+                  AS $$ BEGIN RAISE EXCEPTION 'This review owns the extra-time pair alone'; END $$""")
+        self.x("""CREATE TRIGGER duration_only BEFORE UPDATE OF home_score,away_score,home_score_90,away_score_90,
+                  home_penalty_score,away_penalty_score,computed_shootout,decided_on_penalties,source ON core.matches
+                  FOR EACH ROW EXECUTE FUNCTION core.reject_unrelated_score_write()""")
+        mid, _, h, _ = games[CAMBRIDGE]
+        self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period)
+                  VALUES(2021,%s,1,%s,'yellow_card',108,'second_half')""", (mid, h))
+        self.x("""INSERT INTO core.shots(season_id,match_id,team_id,shot_no,minute,period,outcome)
+                  VALUES(2021,%s,%s,1,112,'second_half','saved')""", (mid, h))
+        before = self.snapshot()
+        def unchanged():
+            return (self.x("""SELECT id, to_jsonb(m) - ARRAY['home_score_et','away_score_et','updated_at','revision']
+                              FROM core.matches m ORDER BY id""").fetchall(),
+                    self.x("SELECT xmin::text,* FROM ops.family_provenance ORDER BY match_id,family").fetchall())
+        original = unchanged()
+        plan = self.command("--dry-run")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual((plan["matches"], plan["events"], plan["held"]), (4, 0, {}))
+        self.assertEqual(plan["phases"], dict(final=0, regular=0, extra=4, penalties=0))
+        self.assertEqual(self.apply(plan)["updated"], 4)
+        self.assertEqual(unchanged(), original)
+        self.assertEqual(self.snapshot()[1:4], before[1:4])
+        for case, (game, ed, *_teams) in games.items():
+            score = case[5]
+            after = (None, None) if case == CAMBRIDGE else score[:2]
+            self.assertEqual(self.read(game), (*score[:4], *after, *score[6:]))
+            self.assertTrue(self.x("""SELECT 1 FROM ops.resource_versions WHERE resource_kind='match'
+                                      AND resource_id=%s""", (game,)).fetchone())
+            self.assertTrue(self.x("""SELECT 1 FROM ops.resource_versions WHERE resource_kind='competition_season'
+                                      AND resource_id=%s""", (ed,)).fetchone())
+        self.assertFalse(self.x("SELECT 1 FROM ops.dirty_scopes WHERE scope_kind='competition_season'").fetchone())
+        done = self.snapshot()
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+        self.apply(plan, status="changed")
+        self.command(mode="repair-opta-extra-time")
+        self.assertEqual(self.snapshot(), done)
+
+    def test_dual_duration_requires_current_undisputed_owners_and_all_three_opta_families(self):
+        mid, _ed, h, a = self.dual(MOLDE)
+        sample = self.command("--dry-run")
+        self.assertEqual(sample["matches"], 1)
+        for sql, params in [
+            ("UPDATE core.provider_ids SET is_current=false WHERE provider_key='m_1iXIQJ'", ()),
+            ("DELETE FROM core.provider_ids WHERE provider_key='m_1iXIQJ'", ()),
+            ("UPDATE core.provider_ids SET provider_key='m_Xy3Wz1' WHERE provider_key='m_1iXIQJ'", ()),
+            ("UPDATE core.provider_ids SET provider_key='t_Xy3Wz1' WHERE provider_key='t_14EJ9t'", ()),
+            ("UPDATE core.provider_ids SET provider_key='l_Xy3Wz1' WHERE provider_key='l_2WZ2tt'", ()),
+            ("UPDATE ops.family_provenance SET provider='pitchapi' WHERE family='events'", ()),
+            ("UPDATE ops.family_provenance SET provider='pitchapi' WHERE family='summary'", ()),
+            ("DELETE FROM ops.family_provenance WHERE family='shots'", ()),
+            ("UPDATE core.matches SET date_unverified=true", ()),
+            ("UPDATE core.matches SET match_date=match_date+1", ()),
+            ("UPDATE core.matches SET home_team_id=%s,away_team_id=%s", (a, h)),
+            ("UPDATE core.matches SET home_penalty_score=3", ()),
+            ("UPDATE core.matches SET computed_shootout=ARRAY[4,5]::smallint[]", ()),
+            ("UPDATE core.matches SET source='pitchapi'", ()),
+            ("""INSERT INTO ops.identity_baseline_keys
+                (entity_type,provider,provider_key,entity_id,is_current,withheld,redirected)
+                VALUES ('team','pitchapi','t_14EJ9t',%s,true,false,false)""", (h,)),
+        ]:
+            with self.subTest(sql=sql), self.db.transaction(force_rollback=True):
+                from vega.panna.reviewed_results import repair
+
+                self.x(sql, params)
+                self.x("SET LOCAL ROLE vega_collect")
+                before = self.snapshot()
+                held = repair(self.db, dry_run=False, at_most=1, plan_sha256=sample["plan"], key=None)
+                self.assertEqual((held["status"], held["matches"]), ("changed", 0))
+                self.assertEqual(self.snapshot(), before)
+
+    def test_only_documented_periods_can_repair_a_double_linked_match(self):
+        mid, _ed, *_ = self.dual(CROATIA)
+        self.x("DELETE FROM core.match_actions WHERE season_id=2022 AND match_id=%s AND period_code=4", (mid,))
+        plan = self.command("--dry-run")
+        self.assertIn(CROATIA[0], plan["held"])
+        self.assertEqual(self.read(mid), CROATIA[5])
+
+    def test_an_explicit_period_in_the_feed_prevents_removing_extra_time(self):
+        mid, _, h, _ = self.dual(CAMBRIDGE)
+        self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,team_id,type_code,period_code,minute)
+                  VALUES(2021,%s,3,%s,1,3,101)""", (mid, h))
+        self.assertIn(CAMBRIDGE[0], self.command("--dry-run")["held"])
+        self.assertEqual(self.read(mid), CAMBRIDGE[5])
+
+    def retired_sheet(self, case):
+        mid, ed, home, away = self.dual(case)
+        # Match the ordered array retained by _execute_match_merges.
+        return mid, [ed, case[3], case[4], home, away, "finished", *case[5][:2], None, None, None]
+
+    def test_retired_result_with_a_conflict_or_reverse_leg_cannot_authorise_the_repair(self):
+        mid, record = self.retired_sheet(RANGERS)
+        for changed in [None, record[:6] + [4, 1] + record[8:],
+                        record[:3] + [record[4], record[3], "finished", 1, 3] + record[8:],
+                        record[:2] + ["2022-04-07"] + record[3:], record[:5] + ["awarded"] + record[6:]]:
+            with self.subTest(retired=changed):
+                self.x("""INSERT INTO core.match_redirects(old_match_id,match_id,retired_result)
+                          VALUES(5002,%s,%s::jsonb) ON CONFLICT(old_match_id) DO UPDATE
+                          SET retired_result=EXCLUDED.retired_result""", (mid, json.dumps(changed) if changed else None))
+                plan = self.command("--dry-run")
+                self.assertEqual(plan["matches"], 0)
+                self.assertIn(RANGERS[0], plan["held"])
+                self.assertEqual(self.read(mid), RANGERS[-1])
+
+    def test_a_retired_copy_added_after_preview_requires_a_new_receipt(self):
+        mid, record = self.retired_sheet(MOLDE)
+        preview = self.command("--dry-run")
+        self.x("""INSERT INTO core.match_redirects(old_match_id,match_id,retired_result)
+                  VALUES(5003,%s,%s::jsonb)""", (mid, json.dumps(record)))
+        self.apply(preview, status="changed")
+        self.assertEqual(self.read(mid), MOLDE[-1])
+        new = self.command("--dry-run")
+        self.assertNotEqual(new["plan"], preview["plan"])
+        self.assertEqual(self.apply(new)["updated"], 1)
+        self.assertEqual(self.read(mid), (0, 1, 0, 1, 0, 1, 4, 5))
+
+    def test_cambridge_release_a_disputed_review_to_the_normal_importer(self):
+        # The same two clubs can meet again. The decision must still name both *current* sheets.
+        mid, ed, *_ = self.dual(CAMBRIDGE)
+        self.x("UPDATE core.matches SET home_score_et=NULL,away_score_et=NULL WHERE id=%s", (mid,))
+        for sql in [
+            "UPDATE core.provider_ids SET provider_key='l_S3X2W1' WHERE provider_key='l_0ahLw8'",
+            "UPDATE ops.family_provenance SET provider='pitchapi' WHERE family='events'",
+            "UPDATE core.matches SET date_unverified=true",
+        ]:
+            with self.subTest(sql=sql), self.db.transaction(force_rollback=True):
+                self.x(sql)
+                self.pitch(CAMBRIDGE, ed, home_score_et=0, away_score_et=0)
+                self.assertEqual(self.read(mid), CAMBRIDGE[5])
+
+    def test_cambridge_stale_pitch_replay_keeps_the_interruption_and_accepts_metadata(self):
+        mid, ed, *_ = self.dual(CAMBRIDGE)
+        self.x("UPDATE core.matches SET home_score_et=NULL,away_score_et=NULL WHERE id=%s", (mid,))
+        expected = self.read(mid)
+        self.pitch(CAMBRIDGE, ed, home_score_et=0, away_score_et=0, attendance=123)
+        self.assertEqual(self.read(mid), expected)
+        self.assertEqual(self.x("SELECT attendance FROM core.matches WHERE id=%s", (mid,)).fetchone(), (123,))
+        self.pitch(CAMBRIDGE, ed, home_penalty_score=5, away_penalty_score=4)
+        self.assertEqual(self.read(mid), expected)
+        self.x("UPDATE core.matches SET match_date=match_date+1 WHERE id=%s", (mid,))
+        self.pitch(CAMBRIDGE, ed, home_score_et=0, away_score_et=0)
+        self.assertEqual(self.read(mid), CAMBRIDGE[5])
+
+    def test_two_provider_replays_keep_reviewed_periods_until_the_regular_score_changes(self):
+        from datetime import date
+        from vega.panna.reconcile import reconcile_matches
+
+        mid, ed, h, a = self.dual(RANGERS)
+        key, home, away, sid, day, _ = RANGERS
+        comp, = self.x("SELECT competition_id FROM core.competition_seasons WHERE id=%s", (ed,)).fetchone()
+        preview = self.command("--dry-run")
+        self.assertEqual(preview["matches"], 1)
+        self.assertEqual(self.apply(preview)["updated"], 1)
+        self.pitch(RANGERS, ed, home_score_90=2, away_score_90=1, home_score_et=None, away_score_et=None)
+        for hs, away_score in [(2, 1), (3, 1), (2, 0)]:
+            row = dict(match_id=key, competition="UEL", season_id=sid, season_raw=f"{sid}/{sid+1}",
+                       match_date=date.fromisoformat(day), match_status="Played", home_team_id=home, away_team_id=away,
+                       home_team=home, away_team=away, home_score_ht=None, away_score_ht=None, attendance=None,
+                       home_score=hs, away_score=away_score)
+            with self.db.transaction():
+                self.x("SET LOCAL ROLE vega_collect")
+                reconcile_matches(self.db,[row],{"UEL":comp},{home:h,away:a},{sid})
+            expected = (2, 0, None, None, None, None, None, None) if away_score == 0 else (3, 1, 2, 1, 3, 1, None, None)
+            self.assertEqual(self.read(mid), expected)
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
 
     def test_preview_apply_and_replay_cover_archives_and_both_kinds_of_shoot_out(self):
         bristol, archive, *_ = self.game(BRISTOL)
@@ -488,7 +701,10 @@ import sys, pathlib
 reviewed_results._SOURCE = pathlib.Path(sys.argv[1])
 raise SystemExit(__main__.main(["--mode", "repair-reviewed-results", "--dry-run"]))
 """
+        signature = {"match": "m_2Fyfcj", "competition": "l_0ahLw8", "clubs": ["t_1MrEvG", "t_107Djm"]}
         reports = [
+            row | {"pitch": signature, "sources": ["https://first.example/map", "https://second.example/report"]},
+            row | {"pitch": {}},
             row | {"sources": ["https://"]},
             row | {"before": row["result"], "result": ["0-0", "0-0", None, None]},
             row | {"before": ["0-0", "0-0", "0-0", None]},

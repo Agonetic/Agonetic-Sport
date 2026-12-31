@@ -17,6 +17,7 @@ import { duelZones, duelLane } from "../services/duel-zones.js";
 import { duelTrend } from "../services/duel-trend.js";
 import { usePlayerActions, actionRows } from "../services/player-actions.js";
 import PlanGate, { LockMark } from "./PlanGate.jsx";
+import DotLoader from "./DotLoader.jsx";
 import { Missing } from "./UI.jsx";
 
 function useZones(sample, rows) {
@@ -274,7 +275,11 @@ function FormGraph({ sample, points, keys, max, loading }) {
     return (
       <div className="pc-no-map">
         {sample.name} ·{" "}
-        {loading ? td("player.form.loading") : td("player.cmp.lowSample")}
+        {loading ? (
+          <DotLoader>{td("player.form.loading")}</DotLoader>
+        ) : (
+          td("player.cmp.lowSample")
+        )}
       </div>
     );
   const index = cursor ?? points.length - 1,
@@ -426,7 +431,9 @@ function Models({ sample }) {
       </h4>
       {!data &&
         (read.loading ? (
-          <p>{td("player.style.loading")}</p>
+          <p>
+            <DotLoader>{td("player.style.loading")}</DotLoader>
+          </p>
         ) : (
           <Missing read={read} />
         ))}

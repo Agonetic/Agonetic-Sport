@@ -1,3 +1,12 @@
+# The waiting signs come from Dot Matrix (31 December 2026, `claude/loaders-dotmatrix`)
+
+- Question (owner): for the assistant and any other loader of the site, those of https://dotmatrix.zzzzshawn.cloud only.
+- Done: one component, `DotLoader.jsx`. Their « Twin Orbit » for a page that opens (it replaces the logo that breathed, and its game of the mouse); their « Core Spiral » in the buttons that turned (fantasy, account) and before the blocks that only said « Chargement… ». The assistant's own is on `claude/loaders-assistant`.
+- Brought in as plain CSS, 25 dots that change opacity alone: their React version draws again at each step, and the JavaScript budget has some 300 bytes left. Same timings, same order of the dots. Still without motion under `prefers-reduced-motion`.
+- Their licence is their own: a product may use them, nobody may offer them again as components. The notice stays in `DotLoader.module.css`.
+- Not touched: the grey shapes of the pages (skeletons), which Dot Matrix does not have, and the dots of a live match, which are no wait.
+- Fixed on the way: under the mouse, « Actualiser » of the fantasy page was dark on dark.
+
 # The assistant's server, switched off (31 December 2026, `claude/assistant-serveur`)
 
 - Choice (owner, 31 Dec, on a card): the assistant goes on the private beta first, on the same AWS, invisible on the public site. A Deploy runs from main alone, so its server half comes to main without the pages; these, the plugins and their notes stay on `claude/agent-ia-et-mcp` (PR 654).

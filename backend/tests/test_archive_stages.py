@@ -144,13 +144,13 @@ class ArchiveStagesTest(unittest.TestCase):
     def test_bounded_write_public_read_and_reimport(self):
         before = self.snapshot()
         plan = self.cli("--dry-run")
-        self.assertEqual((plan["matches"], plan["known"], plan["updated"], plan["absent"]), (5, 0, 0, 888))
+        self.assertEqual((plan["matches"], plan["known"], plan["updated"], plan["absent"]), (5, 0, 0, 887))
         token = plan["plan_sha256"]
         self.cli(status="invalid_scope")
         self.cli("--dry-run", "--dry-run", status="invalid_scope")
         self.cli("--dry-run", "--at-most", "1", status="invalid_scope")
         self.cli("--season", "1996", "--dry-run", status="invalid_scope")
-        self.cli("--plan-sha256", token, "--at-most", "894", status="invalid_scope")
+        self.cli("--plan-sha256", token, "--at-most", "893", status="invalid_scope")
         self.cli("--plan-sha256", token, "--at-most", "4", status="plan_changed")
         self.cli("--plan-sha256", "0" * 64, "--at-most", "5", status="plan_changed")
         self.assertEqual(self.snapshot(), before)
@@ -387,3 +387,17 @@ class ArchiveStagesTest(unittest.TestCase):
                 self.assertEqual(self.x("""SELECT home_score_90,away_score_90,home_score_et,away_score_et,
                                            home_penalty_score,away_penalty_score
                                            FROM api.archive_matches WHERE match_id=%s""", (mid,)).fetchone(), phases)
+
+    def test_duplicated_goal_log_does_not_authorize_even_the_shootout(self):
+        self.seed((
+            (732869, 2021, 6597, "g:fra-coupe-de-france:2021-11-27:2233", "France", "2021-11-27", None, 992,
+             (12654, "Vénissieux FC", "Vénissieux FC", True), (12761, "Moulins Yzeure Foot", "Moulins Yzeure Foot", True),
+             ((3, "Maxime Pélican", 0, 1), (3, "Maxime Pélican", 0, 2),
+              (75, "Bilel Guechi", 1, 2), (75, "Bilel Guechi", 2, 2)), ()),
+        ))
+        plan = self.cli("--dry-run")
+        self.assertEqual(self.cli("--plan-sha256", plan["plan_sha256"], "--at-most", "6")["updated"], 5)
+        self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,
+                                   away_score_et,home_penalty_score,away_penalty_score,revision
+                                   FROM core.matches WHERE id=732869""").fetchone(),
+                         (2, 2, None, None, None, None, None, None, 1))

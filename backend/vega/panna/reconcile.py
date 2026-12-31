@@ -7956,6 +7956,17 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
                     return "lineup_players"
                 aliases[player] = choices[0]
 
+    starters = [
+        {(aliases.get(player, player), team) for player, team, _, starts in lineup if starts and team is not None}
+        for lineup in (left, right)
+    ]
+    if any(n > 11 for n in Counter(team for _, team in starters[0] | starters[1]).values()):
+        return "lineup_players"
+    if len(unplayed) == 1:
+        predicted, reported = starters if unplayed[0][1] == loser else reversed(starters)
+        if predicted - reported:
+            return "lineup_players"
+
     for table, keys, _family, beside in _KEYED_MATCH_TABLES:
         if beside:
             # There is no FK for provider detail. A conflicting row left on
@@ -7986,6 +7997,10 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
             keys = (*keys, "team_id")
         left, right = rows(table, keys)
         if table == "player_match_stats":
+            # Only the departing feed changes IDs. A retained row under that
+            # same ID would become a second full appearance for one shirt.
+            if any(row[0] in aliases for row in right):
+                return table
             left = [(aliases.get(p, p), *rest) for p, *rest in left]
             if len({r[0] for r in left}) != len(left):
                 return table
@@ -8068,7 +8083,7 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
             old = kept.get(new[-1], new)
             merged.append(tuple(x if x is not None else y for x, y in zip(new, old)))
         goals = Counter()
-        for _, _, period, team, _, own, outcome, *detail in merged:
+        for _, _, period, team, player, own, outcome, *detail in merged:
             if wrong_side(team):
                 return table
             if table == "match_events" and period != "penalties":
@@ -8084,7 +8099,7 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
             # Events credit the beneficiary. Own-goal shots can name
             # the defender's side instead. Do not infer a goal from them.
             if outcome == "goal" and not (table == "shots" and own):
-                if team is None:
+                if team is None or (not own and disputed_side(player, team)):
                     return table
                 goals[team, period] += 1
         if _league_excess_goals(goals, teams, final, half, normal, penalties):
@@ -8162,6 +8177,14 @@ def _timeline_pairs(left, right, columns):
                 used.add(choices[0][-1])
                 shared.append((old, choices[0]))
     if unmatched_a:
+        if "provider_shot_key" in columns:
+            # Alignment removes the exact copy before the general shot merge.
+            # Do not let another attempt reuse the same retained observation.
+            key = columns.index("provider_shot_key")
+            for old in unmatched_a:
+                for paired, kept in shared:
+                    if old[key] in (None, kept[key] or paired[key]) and compatible(old, kept):
+                        return None
         for new_id, item in unmatched_b.items():
             if new_id not in used and any(not item[2] or not old[2] or item[2] == old[2] for old in unmatched_a):
                 return None

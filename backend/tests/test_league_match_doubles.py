@@ -837,6 +837,76 @@ class TwoSources(Base):
                     self.assertEqual(measurements(), before)
                 self.assertEqual(self.settle()["merged"], 0)
 
+    def _starter(self, game, team, player, number):
+        self.x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number)
+                  VALUES (%s,%s,%s,%s,true,%s)""", SEASON, game, team, player, number)
+
+    def test_a_prediction_cannot_make_a_twelfth_starter(self):
+        day = date(SEASON, 12, 3)
+        probable = self.match(self.edition, self.home, self.away, day, status="not_started")
+        played = self.match(self.edition, self.home, self.away, day, by="opta")
+        for number, player in enumerate(self.players(*[f"Person {n}" for n in range(12)]), 1):
+            self._starter(probable if number == 12 else played, self.home, player, number)
+        self.assertNothing(self.edition)
+        self.x("DELETE FROM core.lineup_players WHERE season_id=%s AND match_id=%s AND shirt_number=11", SEASON, played)
+        self.assertNothing(self.edition)
+        self.x("DELETE FROM core.lineup_players WHERE season_id=%s AND match_id=%s", SEASON, probable)
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertEqual(self.count("lineup_players", probable), 10)
+
+    def test_partial_lineups_can_complete_eleven_without_creating_a_twelfth_starter(self):
+        ours, theirs = self.final()
+        for number, player in enumerate(self.players(*[f"Person {n}" for n in range(12)]), 1):
+            self._starter(ours if number < 7 else theirs, self.home, player, number)
+        self.assertNothing(self.edition)
+        self.x("DELETE FROM core.lineup_players WHERE season_id=%s AND match_id=%s AND shirt_number=12", SEASON, theirs)
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertEqual(self.count("lineup_players", ours), 11)
+
+    def test_the_scorer_and_the_lineup_must_agree_on_the_team(self):
+        day = date(SEASON, 12, 3)
+        for label, own, away, expected in (("normal", None, True, 0), ("explicit", False, True, 0),
+                                           ("same side", False, False, 1), ("own goal", True, True, 1)):
+            with self.subTest(label):
+                ed, (a, b, *_) = self.league(label)
+                ours = self.match(ed, a, b, day)
+                theirs = self.match(ed, a, b, day, by="opta")
+                p = self.players("Player")[0]
+                self._starter(ours, b if away else a, p, 10)
+                self.x("""INSERT INTO core.match_events(season_id,match_id,team_id,seq,minute,event_type,player_id,is_own_goal)
+                          VALUES (%s,%s,%s,1,65,'goal',%s,%s)""", SEASON, theirs, a, p, own)
+                self.assertEqual(self.settle(dry_run=True)["found"], expected)
+                self.assertEqual(self.settle()["merged"], expected)
+                self.assertEqual(self.ids(ed), {ours} if expected else {ours, theirs})
+                self.assertNothing(ed)
+
+    def test_shirt_alignment_cannot_duplicate_stats_already_under_one_identity(self):
+        ours, theirs = self.final()
+        p, q = self.players("Ali Camara", "Ali Camara")
+        self._starter(ours, self.home, p, 10)
+        self._starter(theirs, self.home, q, 10)
+        for mid, xg, saves in ((ours, None, 3), (theirs, 0.4, None)):
+            self.x("""INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, xg, saves)
+                      VALUES (%s,%s,%s,%s,90,%s,%s)""", SEASON, mid, self.home, q, xg, saves)
+        self.assertNothing(self.edition)
+        self.x("UPDATE core.player_match_stats SET player_id=%s WHERE season_id=%s AND match_id=%s", p, SEASON, ours)
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertEqual(self.x("SELECT player_id,minutes_played,xg,saves FROM core.player_match_stats WHERE season_id=%s AND match_id=%s",
+                                SEASON, ours).fetchall(), [(p, 90, 0.4, 3)])
+        self.assertNothing(self.edition)
+
+    def test_the_second_save_cannot_reuse_an_exact_pair_in_the_same_minute(self):
+        ours, theirs = self.final()
+        for mid, n, key, xg in ((ours, 2, "51", None), (theirs, 9, "51", None), (theirs, 10, None, 0.6)):
+            self.x("""INSERT INTO core.shots(season_id, match_id, team_id, shot_no, provider_shot_key, minute, outcome, x, y, xg)
+                      VALUES (%s,%s,%s,%s,%s,68,'saved',91,50,%s)""", SEASON, mid, self.home, n, key, xg)
+        self.assertNothing(self.edition)
+        self.x("UPDATE core.shots SET provider_shot_key='52' WHERE season_id=%s AND match_id=%s AND shot_no=10", SEASON, theirs)
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertEqual(self.x("SELECT provider_shot_key,xg FROM core.shots WHERE season_id=%s AND match_id=%s ORDER BY 1",
+                                SEASON, ours).fetchall(), [("51", None), ("52", 0.6)])
+        self.assertNothing(self.edition)
+
     def test_a_one_sided_family_cannot_contradict_the_fixture(self):
         day = date(SEASON, 12, 3)
         for label in ("other side", "other side's figures", "other squad", "more goals", "wrong scorer side",

@@ -120,6 +120,23 @@ FOREIGN_KIND = {
 }
 
 
+def _periods_conflict(row, existing):
+    """Compare complete reports before filling any gaps in an owned result."""
+    for i, side in enumerate(("home", "away")):
+        values = {}
+        for phase, prior in zip(SCORE_PHASES, existing[i::2], strict=True):
+            reported = row.get(f"{side}_{phase}")
+            if reported is not None and prior is not None and reported != prior:
+                return True
+            values[phase] = prior if reported is None else reported
+        if values["score_et"] is not None and values["score"] is not None and values["score_et"] != values["score"]:
+            return True
+        goals = [values[p] for p in ("score_ht", "score_90", "score") if values[p] is not None]
+        if goals != sorted(goals):
+            return True
+    return False
+
+
 def dirty_scope_order(kind, player, team):
     """The one order in which a transaction touches an edition's rows of ops.dirty_scopes.
     The collector marks them and the calculator clears them in this order: two transactions
@@ -2127,7 +2144,8 @@ class Store:
                             and incoming_status in (None, "finished")
                             and any(
                                 row.get(k) is not None
-                                for k in ("home_score_et", "away_score_et", "home_penalty_score", "away_penalty_score")
+                                for k in ("home_score_90", "away_score_90", "home_score_et", "away_score_et",
+                                          "home_penalty_score", "away_penalty_score")
                             )
                         ):
                             ex_scores = self.conn.execute(
@@ -2141,7 +2159,7 @@ class Store:
                                 ex_hs, ex_as, ex_hht, ex_aht, ex_h90, ex_a90, ex_het, ex_aet, ex_hpen, ex_apen = ex_scores
                                 from .panna.reconcile import _aet_scores_compatible
 
-                                if _aet_scores_compatible(
+                                allow_aet_advance = _aet_scores_compatible(
                                     row.get("home_score"), row.get("away_score"),
                                     ex_hs, ex_as,
                                     pa_hht=row.get("home_score_ht"), pa_aht=row.get("away_score_ht"),
@@ -2152,23 +2170,27 @@ class Store:
                                     opta_het=ex_het, opta_aet=ex_aet,
                                     pa_hpen=row.get("home_penalty_score"), pa_apen=row.get("away_penalty_score"),
                                     opta_hpen=ex_hpen, opta_apen=ex_apen,
-                                ):
-                                    allow_aet_advance = True
-                                    # P1-6: Handle explicit None in row["home_score_90"] / row["away_score_90"]!
-                                    if ex_h90 is None and ex_hs is not None and row.get("home_score_90") is None:
-                                        row["home_score_90"] = ex_hs
-                                    if ex_a90 is None and ex_as is not None and row.get("away_score_90") is None:
-                                        row["away_score_90"] = ex_as
-                                elif (
-                                    ex_hs is not None and ex_as is not None
-                                    and row.get("home_score") == ex_hs and row.get("away_score") == ex_as
-                                    and row.get("home_penalty_score") is not None and row.get("away_penalty_score") is not None
-                                ):
-                                    # P1-6: Equal AET score (e.g. 1-1 AET + 4-3 pens) still records 90-min Opta baseline!
-                                    if ex_h90 is None and row.get("home_score_90") is None:
-                                        row["home_score_90"] = ex_hs
-                                    if ex_a90 is None and row.get("away_score_90") is None:
-                                        row["away_score_90"] = ex_as
+                                )
+                                if not allow_aet_advance and _periods_conflict(row, ex_scores):
+                                    if crossed:
+                                        self._hold_fixture_sides(key, row, [mid])
+                                        continue
+                                    for phase in SCORE_PHASES:
+                                        row.pop(f"home_{phase}", None)
+                                        row.pop(f"away_{phase}", None)
+                                else:
+                                    # Only a plain Opta result observed before the first
+                                    # decider can be the baseline. Never splice two feeds.
+                                    first_kicks = (
+                                        None not in (ex_hs, ex_as)
+                                        and (row.get("home_score"), row.get("away_score")) == (ex_hs, ex_as)
+                                        and all(v is None for v in (ex_het, ex_aet, ex_hpen, ex_apen,
+                                                                     row.get("home_score_et"), row.get("away_score_et")))
+                                        and row.get("home_penalty_score") is not None and row.get("away_penalty_score") is not None
+                                    )
+                                    if ((allow_aet_advance or first_kicks) and ex_h90 is None and ex_a90 is None
+                                            and row.get("home_score_90") is None and row.get("away_score_90") is None):
+                                        row["home_score_90"], row["away_score_90"] = ex_hs, ex_as
                         opta_cols = [c for c in OPTA_MATCH_CELLS if c != "source" and c in row]
                         if opta_cols:
                             existing = self.conn.execute(

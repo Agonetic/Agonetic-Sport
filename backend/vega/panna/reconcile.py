@@ -1883,6 +1883,12 @@ def _aet_scores_compatible(
     """True when PitchAPI (120-min post-ET) and Opta (90-min regular-time) scores satisfy strict AET monotonicity (PN-67)."""
     if pa_hs is None or pa_as is None or opta_hs is None or opta_as is None:
         return False
+    # A score that has already gone to extra time or penalties is not evidence
+    # of the earlier result, even if the two lineups and the half time agree.
+    if any(v is not None for v in (opta_het, opta_aet, opta_hpen, opta_apen)):
+        return False
+    if (pa_het is not None or pa_aet is not None) and (pa_het, pa_aet) != (pa_hs, pa_as):
+        return False
     if pa_hs < opta_hs or pa_as < opta_as or (pa_hs + pa_as) <= (opta_hs + opta_as):
         return False
     if (pa_hht is not None and opta_hht is not None and pa_hht != opta_hht) or (
@@ -1896,14 +1902,6 @@ def _aet_scores_compatible(
     if (pa_h90 is not None and pa_h90 != opta_hs) or (pa_a90 is not None and pa_a90 != opta_as):
         return False
     if (opta_h90 is not None and opta_h90 != opta_hs) or (opta_a90 is not None and opta_a90 != opta_as):
-        return False
-    if (pa_het is not None and opta_het is not None and pa_het != opta_het) or (
-        pa_aet is not None and opta_aet is not None and pa_aet != opta_aet
-    ):
-        return False
-    if (pa_hpen is not None and opta_hpen is not None and pa_hpen != opta_hpen) or (
-        pa_apen is not None and opta_apen is not None and pa_apen != opta_apen
-    ):
         return False
     return True
 

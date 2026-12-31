@@ -41,18 +41,19 @@ async function touched({ sql, values, options }, settings = []) {
     for (const name of options?.plan ?? []) await owner.query(`SET LOCAL ${PLANNER_SETTINGS[name]}`);
     for (const setting of settings) await owner.query(`SET LOCAL ${setting}`);
     const { rows: [row] } = await owner.query("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, values);
-    const tables = {}, loops = {}, scans = {}, seasons = new Set(), root = row["QUERY PLAN"][0].Plan;
+    const tables = {}, loops = {}, scans = {}, ungrouped = [], seasons = new Set(), root = row["QUERY PLAN"][0].Plan;
     (function walk(node) {
       if (node["Relation Name"]) {
         const name = node["Relation Name"].replace(/_s\d{4}$/, "");
         tables[name] = (tables[name] ?? 0) + node["Actual Loops"] * (node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0));
         loops[name] = (loops[name] ?? 0) + node["Actual Loops"];
         if (node["Actual Loops"]) scans[name] = (scans[name] ?? 0) + 1;
+        if (node["Actual Loops"] && node["Node Type"] === "Index Scan" && node.Disabled) ungrouped.push(name);
         if (name !== node["Relation Name"]) seasons.add(node["Relation Name"].slice(name.length + 1));
       }
       for (const child of node.Plans ?? []) walk(child);
     })(root);
-    return { tables, loops, scans, seasons: [...seasons], temp: (root["Temp Read Blocks"] ?? 0) + (root["Temp Written Blocks"] ?? 0) };
+    return { tables, loops, scans, ungrouped, seasons: [...seasons], temp: (root["Temp Read Blocks"] ?? 0) + (root["Temp Written Blocks"] ?? 0) };
   } finally {
     await owner.query("ROLLBACK");
   }
@@ -501,9 +502,11 @@ test("F6: the rule the summary repeats is written once in SQL: changed there, it
 test("F4: the summary reads the season's statistics, goals and shots once, not once a match", { skip }, async () => {
   const { statements, status } = await ask(`/api/clubs/europe/summary?season=${S}`);
   assert.equal(status, 200);
-  const { loops, scans, seasons, temp } = await touched(one(statements, /\) records/), BY_INDEX);
+  const { loops, scans, ungrouped, seasons, temp } = await touched(one(statements, /\) records/), BY_INDEX);
   assert.deepEqual([loops.team_match_stats, loops.match_events, loops.shots], [1, 1, 1]);
   assert.equal(scans.team_power, 1, "read the season's club rankings once for the list, levels and women's teams");
+  assert.deepEqual(ungrouped.filter((name) => ["shots", "match_events"].includes(name)), [],
+    "group page reads even when minute and goal aggregates could take index order");
   assert.deepEqual(seasons, ["s2025"], "no other season's partition");
   assert.equal(temp, 0);
 });

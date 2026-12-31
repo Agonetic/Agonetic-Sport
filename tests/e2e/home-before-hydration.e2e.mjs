@@ -1,4 +1,6 @@
 // On a kept home, the match can start and the screen can rotate before the application loads.
+// Run with a full week and with a short strip (three results, one kickoff).
+// Also replay a match already in progress on the server, with no score in the HTML yet.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test, { after } from "node:test";
@@ -63,7 +65,7 @@ for (const status of ["in_play", "finished"]) {
     const id = html.match(
       /data-ticker-anchor=""[\s\S]*?data-live-first="([^"]+)"/,
     )?.[1];
-    assert.ok(kickoff && id, "the week needs one upcoming fixture");
+    assert.ok(kickoff && id, "the week needs one upcoming or live fixture");
     const now = new Date(kickoff + 90_000);
     await page.clock.setFixedTime(now);
     await page.route("**/*.js*", (route) => route.abort());
@@ -86,6 +88,10 @@ for (const status of ["in_play", "finished"]) {
     );
     await page.goto(home);
     const link = page.locator("[data-ticker-anchor] .home-tick-top");
+    const scores = page.locator("[data-ticker-anchor] .home-tick-team [data-live-first]:not([hidden])");
+    await scores.first().waitFor({ timeout: 5000 });
+    const spoken = (await link.ariaSnapshot()).split("\n")[0];
+    assert.ok(!spoken.includes("%"), spoken);
     const current = link.locator("[data-live-first]:not([hidden])");
     await current.waitFor({ timeout: 5000 });
     const text = await current.evaluate((label) => {
@@ -109,8 +115,10 @@ test("the strip follows a later rotation until the visitor scrolls it", async (t
     viewport: { width: 1280, height: 900 },
   });
   t.after(() => page.close());
-  await page.goto(home, { waitUntil: "networkidle" });
+  // Live scores can keep polling. Wait for the strip's observer and the fonts instead.
+  await page.goto(home);
   await page.locator(".home-ticker[data-watch]").waitFor();
+  await page.evaluate(() => document.fonts.ready);
   const resize = async (width) => {
     await page.setViewportSize({ width, height: 844 });
     await page.evaluate(
@@ -130,11 +138,27 @@ test("the strip follows a later rotation until the visitor scrolls it", async (t
     return card.left >= bounds.left - 1 && card.right <= bounds.right + 1;
   });
   assert.equal(fits, true, "the upcoming match is still fully visible");
+  // When every card fits, the browser resets the offset to zero on its
+  // own. Coming back to a phone should still reveal the kickoff.
+  await resize(1280);
+  await resize(390);
+  assert.equal(await strip.evaluate((nav) => {
+    const card = nav.querySelector("[data-ticker-anchor]").getBoundingClientRect();
+    const bounds = nav.getBoundingClientRect();
+    return card.left >= bounds.left - 1 && card.right <= bounds.right + 1;
+  }), true, "the next kickoff survived a second rotation");
   await strip.evaluate((nav) => nav.scrollTo({ left: 0, behavior: "instant" }));
   await resize(600);
   assert.equal(
     await strip.evaluate((nav) => nav.scrollLeft),
     0,
     "the visitor owns the position after a scroll",
+  );
+  await resize(1280);
+  await resize(390);
+  assert.equal(
+    await strip.evaluate((nav) => nav.scrollLeft),
+    0,
+    "returning from a width that fits every card respects a previous manual scroll",
   );
 });

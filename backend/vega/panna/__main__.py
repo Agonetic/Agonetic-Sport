@@ -276,7 +276,8 @@ def main(argv=None) -> int:
             "repair-duplicate-players", "repair-player-ownership", "repair-entities",
             "repair-incompatible-merges", "unmerge-false-positives",
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
-            "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-league-results", "link-league-archives", "recover-league-reports", "repair-shot-names",
+            "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-kick-periods",
+            "repair-league-results", "link-league-archives", "recover-league-reports", "repair-shot-names",
             "settle-match-reports", "settle-namesakes",
             "repair-phase3-cleanup",
             "merge-reep-zero-fact-stubs", "purge-phantom-pms", "repair-stranded-pfo",
@@ -301,8 +302,8 @@ def main(argv=None) -> int:
     parser.add_argument("--opta-fixtures", default=None, help="Optional path to opta_fixtures.parquet for repair-entities Stage 3c withdrawal checks")
     parser.add_argument("--opta-players", default=None, help="Optional path to opta_players.parquet for unmerge-false-positives / repair-incompatible-merges / phase3")
     parser.add_argument("--opta-lineups", default=None, help="Optional path to opta_lineups.parquet for --mode purge-phantom-pms / repair-over11-starters / repair-phase3-cleanup")
-    parser.add_argument("--opta-shot-events", default=None, help="Optional path to opta_shot_events.parquet for --mode repair-shot-coords / repair-shot-situations / repair-shot-names")
-    parser.add_argument("--plan-sha256", help="repair-shot-names requires the digest from --dry-run and --at-most 1..10000 for writes")
+    parser.add_argument("--opta-shot-events", default=None, help="Optional path to opta_shot_events.parquet for --mode repair-shot-coords / repair-shot-situations / repair-shot-names / repair-kick-periods")
+    parser.add_argument("--plan-sha256", help="Digest from --dry-run for repair-shot-names (1..10000) or repair-kick-periods (1..1000), with --at-most")
     parser.add_argument("--opta-events", default=None, help="Optional path to opta_events.parquet for --mode repair-opta-events / repair-opta-halves")
     parser.add_argument("--opta-actions", action="append", default=None, help="Local events_<competition>.parquet for --mode repair-opta-halves, in place of the release's files (repeatable)")
     parser.add_argument("--opta-player-stats", default=None, help="Optional path to opta_player_stats.parquet for --mode purge-phantom-pms / repair-over11-starters / repair-phase3-cleanup / load-opta-goal-figures")
@@ -359,6 +360,20 @@ def main(argv=None) -> int:
     if args.mode == "resolve-reviews" and args.dry_run:
         print("--mode resolve-reviews does not support --dry-run. Use --mode review to inspect pending items.", file=sys.stderr)
         return 1
+    if args.mode == "repair-kick-periods":
+        from .kick_periods import repair
+        allowed = {"--mode", "--database-url", "--calc-database-url", "--opta-shot-events", "--dry-run", "--at-most", "--plan-sha256"}
+        options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
+        if not set(options) <= allowed or len(set(options)) != len(options):
+            print(json.dumps({"status": "invalid_scope"}))
+            return 1
+        calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
+        with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
+            with _LazyCalcConn(calc_url) if calc_url else nullcontext() as calc_conn:
+                summary = repair(conn, calc_conn=calc_conn, path=args.opta_shot_events, dry_run=args.dry_run,
+                                 at_most=args.at_most, plan_sha256=args.plan_sha256)
+        print(json.dumps(summary))
+        return 0 if summary["status"] == "ok" else 1
     if args.mode == "repair-shot-names":
         from .shot_names import repair
         allowed = {"--mode", "--database-url", "--opta-shot-events", "--dry-run", "--at-most", "--plan-sha256"}
@@ -831,8 +846,15 @@ def main(argv=None) -> int:
             return 0 if summary["status"] == "ok" else 1
 
         if args.mode == "repair-opta-halves":
-            if not args.dry_run and not (_check_calc_privilege_ephemeral(calc_url) if calc_url else _has_agg_delete_privilege(conn)):
-                return _fail_missing_agg_privilege(args.mode, is_calc_conn=bool(calc_url))
+            if not args.dry_run:
+                from .missing_shot_periods import _can_refresh_shot_xg
+
+                # Close the preflight connection before fetching the release (PN-96).
+                with _LazyCalcConn(calc_url) if calc_url else nullcontext(conn) as target:
+                    if not _has_agg_delete_privilege(target):
+                        return _fail_missing_agg_privilege(args.mode, is_calc_conn=bool(calc_url))
+                    if not _can_refresh_shot_xg(target):
+                        return _report_repair({"status": "calculation_access_required", "dry_run": False})
             with _LazyCalcConn(calc_url) if calc_url else nullcontext() as calc_conn:
                 summary = repair_opta_halves(
                     conn, args.opta_actions, events_path=args.opta_events, calc_conn=calc_conn, scratch_dir=args.scratch, dry_run=args.dry_run,

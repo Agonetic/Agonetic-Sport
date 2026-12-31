@@ -272,3 +272,10 @@ class MissingShotPeriods(OptaFilesCase):
                     seen.add(node["Relation Name"])
                     self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 1)
             self.assertEqual(seen, {f"{relation}s{sid}"})
+
+    def test_the_kick_is_untouched_when_the_calculator_cannot_lock_shot_estimates(self):
+        mid = self.seed("kicks", period=5, home_penalty_score=4, away_penalty_score=3)
+        self.db.execute("REVOKE UPDATE ON agg.shot_xg FROM vega_calc")
+        before = self.state(mid)
+        self.command("--provider-key", "kicks", status="calculation_access_required")
+        self.assertEqual(self.state(mid), before)

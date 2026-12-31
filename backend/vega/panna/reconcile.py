@@ -16,6 +16,7 @@ from psycopg import sql
 
 from .. import match_reports
 from ..league_meetings import ReviewedMeetings
+from ..period_scores import combine
 from ..seasons import SPRINTS
 from ..sources import alias_seed, normalize, team_name_key
 from ..sources.curated import CLUB_ALIASES
@@ -1887,9 +1888,15 @@ def _aet_scores_compatible(
     # of the earlier result, even if the two lineups and the half time agree.
     if any(v is not None for v in (opta_het, opta_aet, opta_hpen, opta_apen)):
         return False
+    if any((a is None) != (b is None) for a, b in (
+        (opta_h90, opta_a90), (pa_h90, pa_a90), (opta_hht, opta_aht), (pa_hht, pa_aht)
+    )):
+        return False
     if (pa_het is not None or pa_aet is not None) and (pa_het, pa_aet) != (pa_hs, pa_as):
         return False
     if (pa_hpen is not None or pa_apen is not None) and (pa_hpen is None or pa_apen is None or pa_hpen == pa_apen):
+        return False
+    if pa_hpen is not None and pa_hs - pa_as != opta_hs - opta_as:
         return False
     if pa_hs < opta_hs or pa_as < opta_as or (pa_hs + pa_as) <= (opta_hs + opta_as):
         return False
@@ -8447,6 +8454,13 @@ def _execute_match_merges(
                 ]
                 if rule != "knockout_aet_same_day":
                     score_leg_pairs.extend([(d_hs, c_hs), (d_as, c_as)])
+                    if not combine(
+                        (d_hs, d_as, d_hht, d_aht, d_h90, d_a90, d_het, d_aet, d_hpen, d_apen),
+                        (c_hs, c_as, c_hht, c_aht, c_h90, c_a90, c_het, c_aet, c_hpen, c_apen),
+                    ):
+                        if rule == "pitch_rescheduled_ghost" and c_ed is not None:
+                            aborted_2a_editions.add(c_ed)
+                        continue
                 if rule not in _PREPARED_GHOST_RULES | {"pitch_rescheduled_ghost", "pitch_same_day_result", "opta_vs_opta_superseded_ghost", "knockout_aet_same_day"}:
                     score_leg_pairs.append((d_rid, c_rid))
                 if any(a is not None and b is not None and a != b for a, b in score_leg_pairs):
@@ -11809,13 +11823,7 @@ def _repair_duplicate_entities_impl(
         )
 
     def _all_score_phases_ok(r1, r2) -> bool:
-        return (
-            _match_scores_ok(r1[6], r1[7], r2[6], r2[7])
-            and _match_scores_ok(r1[11], r1[12], r2[11], r2[12])
-            and _match_scores_ok(r1[14], r1[15], r2[14], r2[15])
-            and _match_scores_ok(r1[16], r1[17], r2[16], r2[17])
-            and _match_scores_ok(r1[18], r1[19], r2[18], r2[19])
-        )
+        return combine((*r1[6:8], *r1[11:13], *r1[14:20]), (*r2[6:8], *r2[11:13], *r2[14:20]))
 
     def _load_match_snapshot():
         p_mids = {

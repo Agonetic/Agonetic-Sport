@@ -35,9 +35,9 @@ class SeasonResults(unittest.TestCase):
         y = self.year = date.today().year - 3
         Store(self.db).season(f"{y}/{y + 1}")
         self.cid = self.x(
-            "INSERT INTO core.competitions(name,kind) VALUES ('PrvaLiga','league') RETURNING id"
+            "INSERT INTO core.competitions(name,kind) VALUES ('HNL','league') RETURNING id"
         ).fetchone()[0]
-        self.link("competition", "Slovenian_Liga", self.cid)
+        self.link("competition", "Croatian_HNL", self.cid)
         self.ed = self.edition(y)
         self.clubs = []
         for club in "ABCDE":
@@ -60,7 +60,7 @@ class SeasonResults(unittest.TestCase):
             self.link("match", "m" + str(n), mid)
             self.original.append([mid, str(day), status, h, t, hs, gs, None, None])
         self.review = dict(
-            competition="Slovenian_Liga",
+            competition="Croatian_HNL",
             year=y,
             league=f"l_v{self.cid:07d}",
             reference="https://example.org/standings",
@@ -249,7 +249,7 @@ class SeasonResults(unittest.TestCase):
         self.command("--at-most", "3", "--plan-sha256", proof["plan_sha256"])
         fixture = dict(
             match_id="confirmed",
-            competition="Slovenian_Liga",
+            competition="Croatian_HNL",
             season_id=self.year,
             season_raw=f"{self.year}/{self.year + 1}",
             match_date=date(self.year, 3, 9),
@@ -267,7 +267,7 @@ class SeasonResults(unittest.TestCase):
         with self.db.transaction():
             self.x("SET LOCAL ROLE vega_collect")
             reconcile_matches(
-                self.db, [fixture], {"Slovenian_Liga": self.cid}, dict(zip("ABCDE", self.clubs)), {self.year}
+                self.db, [fixture], {"Croatian_HNL": self.cid}, dict(zip("ABCDE", self.clubs)), {self.year}
             )
         self.assertEqual(
             self.x("""SELECT status,source FROM core.matches m JOIN core.provider_ids p

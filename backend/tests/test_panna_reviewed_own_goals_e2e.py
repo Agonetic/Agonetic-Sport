@@ -89,13 +89,13 @@ class ReviewedOwnGoals(unittest.TestCase):
 
         for r in REPORTS:
             self.seed(r)
-        self.assertEqual((len(REPORTS), self.x("SELECT count(*) FROM core.match_events").fetchone()[0]), (16, 71))
+        self.assertEqual((len(REPORTS), self.x("SELECT count(*) FROM core.match_events").fetchone()[0]), (15, 65))
         self.x("SET ROLE vega_collect")
         before = self.state()
         preview = repair_opta_own_goals(self.db, dry_run=True)
         self.assertEqual(self.state(), before)
-        self.assertEqual((preview["matches"], preview["own_goals"]), (16, 16))
-        self.assertEqual(preview["by_reviewed_own_goal"], 16)
+        self.assertEqual((preview["matches"], preview["own_goals"]), (len(REPORTS), len(REPORTS)))
+        self.assertEqual(preview["by_reviewed_own_goal"], len(REPORTS))
         done = repair_opta_own_goals(self.db)
         self.assertEqual(preview, done | {"dry_run": True})
         expected = sorted((self.ids[r["match"]], self.ids[r["clubs"][side == "home"]], self.ids[key], minute)

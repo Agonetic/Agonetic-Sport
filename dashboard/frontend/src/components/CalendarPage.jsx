@@ -1,7 +1,6 @@
 "use client";
 // Only the selected fixture reads season history, using the match page's
 // shared navigation cache. All rows reuse the paged week and live feed.
-import "../calendar.css";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {

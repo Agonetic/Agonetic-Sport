@@ -1,3 +1,8 @@
+/* Every calendar and match route imports this sheet. Keep the three sets of rules
+   together so a match opened from the calendar needs no extra global styles. */
+@import "./match-pills.css";
+@import "./calendar.css";
+
 /* Match detail: context, scoreboard, key figures, then intentional analysis views. */
 .match-workspace {
   padding-top: 20px;

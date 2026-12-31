@@ -201,11 +201,12 @@ const config = {
   // own their freshness; this does not enable new route prefetch requests.
   experimental: {
     staleTimes: { dynamic: 240 },
-    // Keep small entries from paying for the styles of the match and scouting panels.
+    // Share more styles across routes while weighting small entries enough to keep
+    // the match tabs off the home page (home-delivery.e2e.mjs).
     cssChunking: {
       type: "graph",
-      requestCost: 24_000,
-      weightDistribution: 0.1,
+      requestCost: 600_000,
+      weightDistribution: 1,
     },
     // Balance entry requests and shared chunks against the site-wide gzip
     // budget. Check both the home page and lazy match and scouting panels.

@@ -1,5 +1,4 @@
 "use client";
-import "../calendar.css";
 import { useSearchParams } from "next/navigation";
 import { useStaticQuery } from "../hooks/useStaticRender.js";
 import React, { lazy, Suspense, useEffect, useRef } from "react";

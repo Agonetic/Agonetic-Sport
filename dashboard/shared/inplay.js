@@ -299,7 +299,7 @@ export function ctmcOutcome(
   model,
   added = 0,
 ) {
-  const read = ctmcReader(rateHome, rateAway, model);
+  const read = ctmcReader(rateHome, rateAway, model, { singleScore: true });
   return read(minute, scoreHome, scoreAway, redsHome, redsAway, added);
 }
 
@@ -319,7 +319,7 @@ export function minuteOutcome(
   rho,
   extra,
   live,
-  read = ctmcReader(rateHome, rateAway, model),
+  read = ctmcReader(rateHome, rateAway, model, { singleScore: true }),
 ) {
   if (extra && (minute > 90 || (live && minute === 90))) {
     const share = extraRemaining(minute);

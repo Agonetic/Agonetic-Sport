@@ -38,7 +38,7 @@ import re
 from . import MAX_SILENT, SILENT, SourceError, failure, failure_once, fixture_identity, open_matchday_history, opta_leagues, same_match, snapshot
 from .cups import _round, _team
 from .. import match_reports
-from ..scope import REMOVED_FOLDERS
+from ..scope import excluded_folder
 from ..seasons import sporting_season
 from ..store import Store
 
@@ -721,7 +721,7 @@ def prepare(conn, get, scope, now):
         folder = str(league.get("folder") or "").split("/")[-1]
         if not FOLDER.fullmatch(folder) or folder.split("_", 1)[0] not in EUROPE:
             continue
-        if folder in REMOVED_FOLDERS:
+        if excluded_folder(folder):
             continue  # removed by the user (18 Nov 2026); what was written before goes with scope.purge
         wanted.append((league, folder))
     folders = [folder for _, folder in wanted]

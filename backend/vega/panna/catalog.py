@@ -3,6 +3,7 @@
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from http.client import IncompleteRead
+import hashlib
 import json
 import math
 import re
@@ -10,6 +11,7 @@ import time
 import urllib.error
 import urllib.request
 
+from .. import scope
 from ..power import is_non_league_competition
 from ..seasons import sporting_season
 
@@ -578,6 +580,8 @@ def competition_meta(code: str) -> tuple[str, str | None, str, int, bool, bool, 
 def resolve_season_id(competition: str | None, season_raw: str | None, match_day: date | None = None) -> int | None:
     """Resolve Agonetic season_id (starting year, e.g. 2021 for 2021/2022) or None if before 2021/2022."""
     comp = (competition or "").strip()
+    if scope.excluded_opta(comp):
+        return None
     raw = (str(season_raw or "")).strip()
     if comp in DATED_COMPETITIONS or DATED_NAME_RE.search(comp):
         if match_day is None:
@@ -682,6 +686,30 @@ def _read_release(req):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _release_countries(assets):
+    """Use the verified country catalogue for new competition codes as well.
+    The public download never receives the release API's credentials."""
+    files = [a for a in assets if a.get("name") == "opta-catalog.json"]
+    if not files:
+        return {}  # old releases used stable competition keys only
+    if len(files) != 1 or not 1 <= int(files[0].get("size") or 0) <= 4_000_000:
+        raise ValueError("invalid country catalog")
+    asset = files[0]
+    req = urllib.request.Request(f"https://github.com/{REPO}/releases/download/opta-latest/opta-catalog.json")
+
+    def read():
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.read(int(asset["size"]) + 1)
+
+    body = retry_download(read)
+    if len(body) != int(asset["size"]) or asset.get("digest") != "sha256:" + hashlib.sha256(body).hexdigest():
+        raise ValueError("country catalog changed during discovery")
+    rows = json.loads(body).get("competitions")
+    if not isinstance(rows, dict) or not rows:
+        raise ValueError("empty country catalog")
+    return {code: row.get("country") for code, row in rows.items()}
+
+
 def discover_github_assets(token: str | None = None, releases: tuple[str, ...] = ("opta-latest", "fbref-latest", "understat-latest")) -> list[dict]:
     """Fetch release metadata from GitHub API and return A+B+C+D assets in dependency order."""
     headers = {"User-Agent": "vega-sport-panna-sync", "Accept": "application/vnd.github+json"}
@@ -692,13 +720,20 @@ def discover_github_assets(token: str | None = None, releases: tuple[str, ...] =
         url = f"{GITHUB_API}/repos/{REPO}/releases/tags/{tag}"
         req = urllib.request.Request(url, headers=headers)
         rel = retry_download(lambda: _read_release(req))
-        for a in rel.get("assets", []):
+        assets = rel.get("assets", [])
+        countries = _release_countries(assets) if tag == "opta-latest" else {}
+        for a in assets:
             name = a.get("name", "")
             if classify_asset(tag, name) is None:
                 continue
+            if tag == "opta-latest" and OPTA_EVENTS_RE.fullmatch(name):
+                code = name[len("events_"):-len(".parquet")]
+                if scope.excluded_opta(code, countries.get(code)):
+                    continue
             raw_d = (a.get("digest") or "").strip()
             digest = raw_d or None
             found.append({
+                **({"countries": countries} if countries and name in ("opta_fixtures.parquet", "squads.parquet") else {}),
                 "release_tag": tag,
                 "name": name,
                 "size": int(a.get("size") or 0),

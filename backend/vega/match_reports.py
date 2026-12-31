@@ -9,6 +9,8 @@ from collections import Counter, defaultdict
 from datetime import date, timedelta
 from typing import NamedTuple
 
+from . import scope
+
 LOCK = "hashtextextended('vega_v2_panna_sync', 0)"
 KINDS = {"GOAL": "goal", "CARD": "card", "SUBSTITUTE": "substitution", "SHOOTOUT": "kick"}
 OURS = {"goal": "goal", "substitution": "substitution", "yellow_card": "card", "second_yellow": "card", "red_card": "card"}
@@ -46,6 +48,20 @@ CODES = {
     "Concacaf_Nations_League": ("CNLA", "CNLB", "CNLC", "CNLQ", "CNNF"), "UEFA_Nations_League": ("UNLA", "UNLB", "UNLC", "UNLD", "UNFI"),
     "UEFA_Euros": ("EURO",), "World_Cup": ("FIWC",), "Copa_America": ("COPA",), "CONCACAF_Gold_Cup": ("GOCU",),
 }
+
+
+# Club schedules include ties outside the calendars we explicitly request.
+# Group the extra domestic codes by association, never by the club.
+_DOMESTIC = {
+    "CYP": ("ZYPA", "ZYPM", "CYSC", "CPO1"),
+    "SVN": ("SL2", "SL2P", "POSL"),
+    "SWE": ("SE1", "SE2", "SE3N", "SE3S"),
+}
+
+
+def removed_codes():
+    return ({code for key, codes in CODES.items() if scope.excluded_opta(key) for code in codes}
+            | {code for country, codes in _DOMESTIC.items() if scope.excluded(country) for code in codes})
 
 
 class Game(NamedTuple):
@@ -339,7 +355,7 @@ def _queue_reports(conn, now, current: int, sid: int, mids) -> int:
 
 
 def _in_need(conn, now, sid: int, mids=None) -> list[tuple]:
-    return conn.execute(_IN_NEED, {"sid": sid, "before": (now - MIN_AGE).date(), "codes": list(CODES), "mids": None if mids is None else list(mids)}).fetchall()
+    return conn.execute(_IN_NEED, {"sid": sid, "before": (now - MIN_AGE).date(), "codes": [k for k in CODES if not scope.excluded_opta(k)], "mids": None if mids is None else list(mids)}).fetchall()
 
 
 def _at_their_clubs(conn, wanted: dict[int, tuple[set[str], set[int]]]) -> set[str]:
@@ -443,6 +459,10 @@ def _follow(conn) -> None:
 def write_games(conn, code: str, year: int, games: list[Game], now, current: int) -> int:
     """Keep a season's list, link its games to our matches and queue the reports those need. A link made stays, or follows
     its match; a game no longer listed stays too. A report is read for the matches Opta has: a game is linked to no other."""
+    blocked = removed_codes()
+    games = [g for g in games if code not in blocked and g.code not in blocked]
+    if not games:
+        return 0
     follow(conn)
     conn.cursor().executemany(
         """INSERT INTO ops.provider_games AS o (game_key, competition_code, season_year, played_on, home_club, away_club, home_score, away_score,
@@ -453,8 +473,6 @@ def write_games(conn, code: str, year: int, games: list[Game], now, current: int
            WHERE (o.played_on, o.home_score, o.away_score, o.minutes, o.shoot_out, o.winner_club)
              IS DISTINCT FROM (EXCLUDED.played_on, EXCLUDED.home_score, EXCLUDED.away_score, EXCLUDED.minutes, EXCLUDED.shoot_out, EXCLUDED.winner_club)""",
         [(g.key, g.code or code, year, g.day, g.home, g.away, g.home_score, g.away_score, g.minutes, g.shoot_out, g.winner) for g in games])
-    if not games:
-        return 0
     ours = [key for key, theirs in CODES.items() if code in theirs]
     matches = conn.execute(
         """SELECT m.id, m.match_date, m.home_team_id, m.away_team_id, coalesce(m.home_score_90, m.home_score), coalesce(m.away_score_90, m.away_score), m.season_id

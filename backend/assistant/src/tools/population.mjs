@@ -22,7 +22,7 @@ export async function actorSeason(read, kind, query) {
   let total, generation, pages;
   for (let page = 1; page <= MAX_PAGES; page++) {
     const { data, pagination: p, meta } = await nextPage(read, "/api/read/" + kind,
-      { leagues: "all", ...query, detail: "summary", page, limit: PAGE_SIZE, generation }, page === 1);
+      { leagues: "all", detail: "summary", ...query, page, limit: PAGE_SIZE, generation }, page === 1);
     if (!Array.isArray(data?.fixtures)) throw incomplete();
     const version = meta?.generation ?? p?.generation;
     if (page === 1) {

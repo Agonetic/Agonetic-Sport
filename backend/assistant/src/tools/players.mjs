@@ -58,7 +58,7 @@ export const fiche_joueur = {
     const known = await catalogue(read);
     let { label } = seasonOf(known, saison);
     const missing = read.missing("/api/read/player");
-    const seasonData = (season) => optional(actorSeason(read, "player", { player: joueur, season, depth: missing ? null : "full" }));
+    const seasonData = (season) => optional(actorSeason(read, "player", { player: joueur, season, detail: "full", depth: missing ? null : "full" }));
     const [profile, current] = await Promise.all([read(`/api/players/${joueur}`), seasonData(label)]);
     let data = current;
     // Calendar-year players switch when the club page does, unless the reader explicitly chose a season.

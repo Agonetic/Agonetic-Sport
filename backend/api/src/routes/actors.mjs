@@ -221,8 +221,7 @@ export function actorQuery(kind, scope, actor, includes, pagination, generation,
 // copy with it is still right, and a new version would refuse (409) the next pages of a list being read during a Deploy.
 // The one exception: the players' figures that a plan opens left these answers without `depth=full` (club-7, club-played-5,
 // player-3), so an older copy is no longer right.
-// player-4: the matches played with a national team are marked, apart from the club's.
-const SHAPE = { league: "league-3", club: "club-7", player: "player-4" };
+const SHAPE = { league: "league-3", club: "club-7", player: "player-3" };
 
 /**
  * The version of an actor's read that names no publication. A league's is its edition's.
@@ -333,7 +332,9 @@ export function createActorRoute(read, { clock = Date.now } = {}) {
     checkReadGeneration(params, snapshot?.generation);
     const appearances = (snapshot.appearances || []).map((a) => {
       const row = appearanceRecord(a, { omitNulls: true, core });
-      if (kind === "player" && a.team_is_national === true) row.teamIsNational = true;
+      // For the assistant (backend/assistant), in the full detail alone: the summary is a part of the pages kept ready
+      // (player-page.mjs), whose shape stays as it is.
+      if (kind === "player" && detail === "full" && a.team_is_national === true) row.teamIsNational = true;
       return row;
     });
     const ids = new Map();

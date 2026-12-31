@@ -254,7 +254,7 @@ class AssistantSelectionTest(unittest.TestCase):
             sys.path.pop(0)
         files = changed_suites._scan_js_imports_into_dashboard(
             ROOT, [ROOT / "backend/assistant/src", ROOT / "backend/assistant/lambda"])
-        self.assertIn("dashboard/frontend/src/services/country-codes.js", files)
+        self.assertIn("dashboard/frontend/src/services/flag-names.js", files)
         self.assertIn("dashboard/frontend/src/services/national-flags.js", files)
         zones = changed_suites.shared_dashboard_zones(ROOT)
         script = [sys.executable, str(ROOT / "infra/aws/deploy_components.py")]

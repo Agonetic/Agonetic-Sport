@@ -395,13 +395,13 @@ test("a season pins the publication and cannot silently omit, repeat or mix page
 });
 
 test("official and provisional starters are chosen separately on each side as the team sheets arrive", async () => {
-  const match = "m_aaaaa3", f = { id: match, home_team_id: "t_aaaaa1", away_team_id: "t_aaaaa3" };
+  const match = "m_aaaaa3", f = { id: match, home_team_id: "t_aaaaa1", away_team_id: "t_aaaaa3", home_internal_id: 1, away_internal_id: 3 };
   const probable = probableLineupsBody(f,
     ["home", "away"].map((side) => ({ side, team_key: side, computed_at: "2026-12-27" })),
     ["home", "away"].map((team_key) => ({ team_key, name: "Probable " + team_key, role: "starter" })));
   for (const confirmed of [true, false, null]) {
     const published = lineupsBody(f,
-      [{ internal_team_id: 1, side: "home", coach: "Coach", confirmed }],
+      [{ internal_team_id: 1, retained_team_id: "t_aaaaa1", coach: "Coach", confirmed }],
       [{ internal_team_id: 1, name: "Titulaire", is_starter: true }]);
     const instead = (url) => {
       if (url.pathname.endsWith("/lineups")) return json({ data: published });

@@ -358,6 +358,21 @@ class ShotClocks(OptaFilesCase):
             self.assertEqual(halves.repair_opta_halves(self.db, paths=[path])["matches_read"], 1)
             self.assertEqual(self.phases(), [None if changed else "first_half"])
 
+    def test_a_file_of_only_passes_cannot_resurrect_a_reused_event_from_the_stored_actions(self):
+        from vega.panna import halves, ingest
+
+        self.boundary_case()
+        plan = self.command("--dry-run")
+        self.command("--at-most", "1", "--plan-sha256", plan["plan"])
+        club = "7u6a9femhquay3jnk6ysgiwx9"
+        path = raw_file(self.dir / "events_Ligue_1.parquet", [(self.owner, 2354407711, 1, 1, 23, 12, club, "h1")])
+        halves.repair_opta_halves(self.db, paths=[path])
+        self.assertEqual(self.phases(), [None])
+        self.x("DELETE FROM core.match_actions")
+        self.x("UPDATE core.shots SET period='first_half'")
+        ingest.load_shot_events(self.db, self.source)
+        self.assertEqual(self.phases(), ["first_half"])
+
     def test_a_replayed_actor_may_be_resolved_to_the_same_existing_player_but_no_one_else(self):
         from vega.panna import halves
 

@@ -12,7 +12,7 @@ from .halves import Row, _by_season, _stored_actions, facts_of
 from .ingest import (_bump_matches_tx, _drain_shots_agg_pending, _journal_shots_agg_tx,
                      _lock_and_verify_current_opta_matches, _opta_team_map)
 from .missing_shot_periods import _LOCK, _OWNERS, _can_refresh_shot_xg, _pending
-from .native_identity import _identity_holds
+from .native_identity import _identity_holds, sealed_candidate_clubs
 from .ownership import _scan_opta_shots_for_omids
 from .reviewed_own_goals import confirmed_owners
 from .shoot_outs import confirmed_conversions, confirmed_periods, conversion_owners
@@ -113,8 +113,25 @@ def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta
     return changes
 
 
+def _candidate_clubs(conn, keys):
+    """Keep PN-201 limited to the sealed, still current club. Never confirm a player this way."""
+    sealed = sealed_candidate_clubs(conn)
+    if not sealed:
+        return {}
+    return {("team", key): team for key, team in conn.execute(
+        """SELECT k.provider_key,k.entity_id FROM ops.identity_live_keys k
+           JOIN core.teams t ON t.id=k.entity_id AND t.merged_into IS NULL
+           WHERE k.entity_type='team' AND k.provider='opta' AND k.provider_key=ANY(%s::text[])
+             AND k.is_current AND k.withheld AND NOT k.redirected
+             AND NOT EXISTS (SELECT 1 FROM ops.identity_corrected_keys c
+               WHERE (c.entity_type,c.provider,c.provider_key)=(k.entity_type,k.provider,k.provider_key)
+               AND c.entity_id IS DISTINCT FROM k.entity_id)""", (sorted(keys),))
+        if (key, team) in sealed}
+
+
 def _plan(conn, owners, files, *, lock=False):
     teams = _opta_team_map(conn)
+    candidates = None
     for sid, mids in _by_season(owners).items():
         for offset in range(0, len(mids), 50):
             batch = mids[offset:offset+50]
@@ -137,6 +154,12 @@ def _plan(conn, owners, files, *, lock=False):
             needed.update(("player", s[6]) for mid in batch for s in files[owners[sid, mid][0]]
                           if s[6] and s[5] is not None and s[5] >= 90 and s[14] == "goal")
             confirmed = confirmed_owners(conn, needed)
+            missing = {key for kind, key in needed - confirmed.keys() if kind == "team"}
+            if missing:
+                if candidates is None:
+                    candidates = _candidate_clubs(conn, {s[3] for rows in files.values() for s in rows if s[3]})
+                confirmed.update((("team", key), candidates["team", key]) for key in missing
+                                 if ("team", key) in candidates)
             independent = conversion_owners(conn, {m for (_, m), r in raw.items() if r.kick_keys}, lock=lock)
             for mid in batch:
                 owner = owners[sid, mid]

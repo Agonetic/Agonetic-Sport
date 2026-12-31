@@ -92,7 +92,17 @@ class ArchiveLeague(unittest.TestCase):
         self.assertEqual(result["status"], status, result)
         return result
 
+    def test_the_binding_digest_checks_match_ownership_without_selecting_the_league(self):
+        before = self.state()
+        self.review["opta"] = sha256(f"another-key {self.year}-08-02 B A finished 2 1".encode()).hexdigest()
+        for args in (("--dry-run",), ("--at-most", "4")):
+            result = self.run_command(*args, status="conflict")
+            self.assertEqual((result["reason"], result["written"]), ("opta bindings", 0))
+            self.assertEqual(self.state(), before)
+
     def test_calendar_keeps_the_match_and_goal_history_and_can_be_replayed(self):
+        # Production reviews pin the existing match identities as well as the results.
+        self.review["opta"] = sha256(f"existing {self.year}-08-02 B A finished 2 1".encode()).hexdigest()
         before = self.state()
         self.run_command(status="invalid_scope")
         self.run_command("--dry-run", "--report-identity-separately", status="invalid_scope")

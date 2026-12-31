@@ -138,7 +138,7 @@ test("Q7: past the day's five, a question that cost something counts although no
 
 test("Q6: the front tells the share used and the day it starts again, for the session's own account, and no amount", { skip }, async () => {
   const id = await at("q6", 2);
-  await answered(id, 30_000);
+  await answered(id, WEEK / 5);
   const { status, body } = await ask("GET", "/account/assistant", id);
   assert.equal(status, 200);
   assert.deepEqual(body, { level: 2, used: 20, resetsOn: await nextMonday() });

@@ -45,7 +45,17 @@ function refractionMap(width, height) {
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
-  const context = canvas.getContext("2d", { willReadFrequently: true });
+  // Writing pixels to a document canvas can stall a phone for a frame.
+  // Transfer the finished bitmap instead when both contexts support it.
+  const options = { willReadFrequently: true };
+  const offscreen =
+    typeof OffscreenCanvas === "function" &&
+    OffscreenCanvas.prototype.transferToImageBitmap
+      ? new OffscreenCanvas(width, height)
+      : null;
+  const source = offscreen?.getContext("2d", options);
+  const target = source && canvas.getContext("bitmaprenderer");
+  const context = target ? source : canvas.getContext("2d", options);
   const image = context.createImageData(width, height);
   const pixels = new Uint32Array(
     image.data.buffer,
@@ -84,6 +94,7 @@ function refractionMap(width, height) {
     }
   }
   context.putImageData(image, 0, 0);
+  if (target) target.transferFromImageBitmap(offscreen.transferToImageBitmap());
   return canvas.toDataURL();
 }
 

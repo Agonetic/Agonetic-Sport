@@ -178,3 +178,74 @@ test("reuse the delivered sizes and the server's position on a phone", async (t)
     bar: 0,
   });
 });
+
+// A straight stretch has a single displacement throughout each row.
+// Observe the work only between allocating and writing the navigation map.
+test("the glass computes the straight section once per row and keeps the exact bend", async (t) => {
+  const page = await browser.newPage({
+    viewport: { width: 412, height: 823 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  t.after(() => page.close());
+  await page.addInitScript(() => {
+    const proto = CanvasRenderingContext2D.prototype;
+    const create = proto.createImageData;
+    const put = proto.putImageData;
+    const hypot = Math.hypot;
+    let active;
+    let middle;
+    window.bends = [];
+    Math.hypot = function (...args) {
+      if (active && args[0] === 0) middle++;
+      return hypot(...args);
+    };
+    proto.createImageData = function (...args) {
+      if (this.canvas.width > this.canvas.height && this.canvas.width >= 100) {
+        active = this;
+        middle = 0;
+      }
+      return create.apply(this, args);
+    };
+    proto.putImageData = function (image, ...args) {
+      if (active === this) {
+        active = null;
+        const { width, height, data } = image;
+        const radius = height / 2;
+        const pixel = new Uint8ClampedArray(4);
+        let wrong = 0;
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) {
+            const dx =
+              x + 0.5 - Math.min(Math.max(x + 0.5, radius), width - radius);
+            const dy = y + 0.5 - radius;
+            const distance = hypot(dx, dy);
+            const inset = radius - distance;
+            const bend =
+              inset > 0 && inset < 16 && distance > 0
+                ? (1 - inset / 16) ** 2
+                : 0;
+            pixel[0] = 128 + (bend ? (dx / distance) * bend * 127 : 0);
+            pixel[1] = 128 + (bend ? (dy / distance) * bend * 127 : 0);
+            pixel[2] = 128;
+            pixel[3] = 255;
+            for (let c = 0; c < 4; c++)
+              if (pixel[c] !== data[4 * (y * width + x) + c]) wrong++;
+          }
+        }
+        window.bends.push({ width, height, middle, wrong });
+      }
+      return put.call(this, image, ...args);
+    };
+  });
+  await page.goto(home);
+  await page.locator(".tabbar.is-refracting").waitFor();
+  await page.setViewportSize({ width: 341, height: 764 });
+  await page.waitForFunction(
+    () => new Set(window.bends.map((b) => b.width)).size > 1,
+  );
+  for (const map of await page.evaluate(() => window.bends)) {
+    assert.equal(map.wrong, 0);
+    assert.ok(map.middle <= map.height, JSON.stringify(map));
+  }
+});

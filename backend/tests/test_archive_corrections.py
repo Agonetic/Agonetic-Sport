@@ -473,6 +473,23 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
         self.assertEqual(self.x("SELECT count(*) FROM core.teams").fetchone(), clubs)
         self.assertEqual(self.decision_command("--dry-run")["matches"], 0)
 
+    def test_an_archive_decision_cannot_follow_a_swapped_or_missing_club_binding(self):
+        game = self.cup_result(1998, 45, "1998-11-24", "Slough Town", "Macclesfield Town", [1, 1], [9, 8])
+        self.historical_sheet(1998, [game])
+        self.x("""UPDATE core.matches SET home_penalty_score=9,away_penalty_score=8,home_score_90=NULL,away_score_90=NULL,
+                  (home_team_id,away_team_id)=(away_team_id,home_team_id)""")
+        with self.subTest(case="swapped"):
+            self.assertEqual(self.decision_command("--dry-run")["matches"], 0)
+        self.x("UPDATE core.matches SET (home_team_id,away_team_id)=(away_team_id,home_team_id)")
+        self.x("""DELETE FROM core.provider_ids WHERE provider='vega' AND entity_type='team'
+                  AND provider_key='archive:angleterre:slough town'""")
+        before = self.x("SELECT id,name FROM core.teams ORDER BY id").fetchall(), self.state(), self.published()
+        with self.subTest(case="missing"):
+            self.assertEqual(self.decision_command("--dry-run")["matches"], 0)
+        self.historical_sheet(1998, [game])
+        self.assertEqual((self.x("SELECT id,name FROM core.teams ORDER BY id").fetchall(),
+                          self.state(), self.published()), before)
+
     def test_repaired_return_leg_requires_two_clubs_then_the_complete_original_goal_sequence(self):
         game = dict(key="g:europa-league:2006-09-28:1818", competitionId="g:europa-league", country="Europe",
                     competition="Europa League", date="2006-09-28", round="", team1="CD Nacional",
@@ -548,6 +565,10 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
         self.assertEqual(times(), [(90, "90"), (94, "94")])
         self.x("UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL WHERE season_id=1977")
         self.x("UPDATE core.match_events SET minute=90,source_minute='90' WHERE season_id=1977 AND seq=4")
+        plan = self.decision_command("--dry-run")
+        self.assertEqual(plan["matches"], 1)
+        self.x("UPDATE core.matches SET home_score_90=2,away_score_90=2 WHERE season_id=1977")
+        self.decision_command("--at-most", "1", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
         plan = self.decision_command("--dry-run")
         self.assertEqual(plan["matches"], 1)
         for name, value in (("player_name", "Other"), ("minute_added", 4), ("period", "second_half"),

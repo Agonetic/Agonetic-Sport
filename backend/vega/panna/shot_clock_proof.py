@@ -53,7 +53,7 @@ def clock_period(c, shot, links, sides, *, club=None, actor=None, previous=None)
     if (c is None or c.code not in (1, 2, 3, 4) or c.kind not in (13, 14, 15, 16)
             or c.minute is None or shot.minute != c.minute or c.second is None or not 0 <= c.second < 60
             or shot.second not in (None, c.second) or shot.outcome != shot_outcome(False, c.kind)
-            or shot.goal != (c.kind == 16) or (shot.penalty and c.minute >= 90)):
+            or shot.goal != (c.kind == 16)):
         return None
     # A clock never legitimizes a new owner. Equal external keys suffice when neither
     # side has an actor, but a key must still match each existing internal credit.

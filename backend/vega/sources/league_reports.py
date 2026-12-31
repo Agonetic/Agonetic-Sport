@@ -64,6 +64,68 @@ def _scheduled(conn, sid, game, previous, day, home, away, holds):
     return game["id"]
 
 
+def _national_round(conn, review, ed, reports, evidence, holds, lock):
+    """A later national round can identify the clubs missing from a regional feed.
+
+    Only trust distinct native results from the very same competition. The full
+    reviewed calendar still binds every added score, date and pair of Opta keys.
+    """
+    phase = review["national"]
+    sid, code, final = review["year"], review["code"], phase["final"]
+    require(review.get("closing") and not review.get("fixtures") and
+            phase["code"] in CODES[review["competition"]] and phase["code"] != code and
+            phase["reference"].startswith("https://"), "national phase")
+    rounds = [row for row in reports if row[1].year == sid]
+    pairs = {frozenset(r[2:4]) for r in rounds}
+    clubs = {club for row in rounds for club in row[2:4]}
+    require(len(clubs) >= 6 and all(len(pair) == 2 for pair in pairs) and
+            len(pairs) == len(rounds) == len(clubs) * (len(clubs)-1) // 2 == len(review["reports"]) and
+            {r[0] for r in rounds} == set(review["reports"]), "national round")
+    seen = set()
+    for year in sorted(phase["anchors"]):
+        require(sid < year <= date.today().year, "evidence season")
+        results = conn.execute("""
+            SELECT g.home_club,g.away_club,g.played_on,g.home_score,g.away_score,
+                   m.home_team_id,m.away_team_id,m.match_date,m.home_score,m.away_score,m.id,p.provider_key
+            FROM ops.provider_games g
+            JOIN core.matches m ON m.season_id=%s AND m.id=g.match_id
+            JOIN core.competition_seasons s ON s.id=m.competition_season_id AND s.season_id=m.season_id
+            JOIN core.competition_seasons original ON original.id=%s AND original.competition_id=s.competition_id
+            JOIN core.provider_ids p ON p.entity_type='match' AND p.provider='opta' AND p.entity_id=m.id AND p.is_current
+            WHERE g.competition_code=%s AND g.season_year BETWEEN %s AND %s AND g.minutes=90 AND NOT g.shoot_out
+              AND g.played_on BETWEEN %s AND LEAST(%s, CURRENT_DATE) AND m.status='finished' AND m.source='opta'
+              AND m.date_unverified IS NOT TRUE AND s.archive_key IS NULL AND s.cup_key IS NULL
+            ORDER BY m.id""" + (" FOR SHARE OF g,m,s,p" if lock else ""),
+            (year, ed, code, year-1, year, date(year,1,1), date(year,12,31))).fetchall()
+        for h, a, played, hs, gs, home, away, day, x, y, mid, key in results:
+            if h not in clubs and a not in clubs:
+                continue
+            require(mid not in seen and not holds.blocked(key, mid) and h != a and home != away and
+                    None not in (hs, gs) and (played,hs,gs) == (day,x,y), "unconfirmed anchor")
+            seen.add(mid)
+            evidence[h].append(home)
+            evidence[a].append(away)
+    require(all(len(evidence[c]) >= CLUB_RESULTS and len(set(evidence[c])) == 1 for c in clubs),
+            "unconfirmed national club")
+    # Reject both a changed key holder and a different key claimed by this team.
+    owners = {c: evidence[c][0] for c in clubs}
+    for key, uid in conn.execute("""
+        SELECT provider_key, entity_id FROM core.provider_ids WHERE provider='transfermarkt'
+        AND entity_type='team' AND is_current AND (provider_key=ANY(%s) OR entity_id=ANY(%s))
+        """ + (" FOR SHARE" if lock else ""), (list(clubs), list(owners.values()))):
+        require(owners.get(key) == uid, "club reassigned")
+    play = conn.execute("""
+        SELECT game_key,played_on,home_club,away_club,home_score,away_score,minutes,shoot_out,match_id
+        FROM ops.provider_games WHERE competition_code=%s AND season_year=%s AND game_key=%s
+        """ + (" FOR SHARE" if lock else ""), (phase["code"], sid, final)).fetchone()
+    require(play and play[1].year == sid and play[1] > max(r[1] for r in rounds) and
+            frozenset(play[2:4]) in pairs and play[6] == 120 and not play[7] and
+            None not in play[4:6] and play[4] != play[5], "national final")
+    rh, ra = phase["regular"]
+    require(0 <= rh == ra <= min(play[4:6]), "regulation score")
+    return play, {"home_score_90": rh, "away_score_90": ra, "home_score_et": play[4], "away_score_et": play[5]}
+
+
 def _plan(conn, review, edition, lock, today):
     ed, sid, _ = edition
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"fixture_ed:{ed}",))
@@ -117,16 +179,27 @@ def _plan(conn, review, edition, lock, today):
                 and hs is not None and gs is not None and (game["hs"], game["gs"]) == (hs, gs), "report conflict")
         evidence[h].append(game["h"])
         evidence[a].append(game["a"])
+    holds = _identity_holds(conn, "match")
+    keys = list(review["reports"])
+    periods = {}
+    bindings = []
+    if "national" in review:
+        final, periods = _national_round(conn, review, ed, reports, evidence, holds, lock)
+        require(final[0] not in by_key, "duplicate final")
+        by_key[final[0]] = final
+        keys.append(final[0])
+        bindings.append("regular " + " ".join(map(str, review["national"]["regular"])))
     owners = {key: ids[0] for key, ids in evidence.items() if len(ids) >= CLUB_RESULTS and len(set(ids)) == 1}
     require(len(set(owners.values())) == len(owners), "ambiguous club")
     clubs = _identity_holds(conn, "team")
-    holds = _identity_holds(conn, "match")
     confirmed = _confirmed_clubs(conn)
     additions = []
-    for key in review["reports"]:
+    for key in keys:
         require(key in by_key, "missing report")
         _, day, h, a, hs, gs, minutes, pens, mid = by_key[key]
-        require((day > last if closing else day < first) and sid <= day.year <= sid+1 and day + MIN_AGE <= today and minutes == 90 and not pens and
+        bindings.append(" ".join(map(str, by_key[key][:7])))
+        extra = periods if periods and key == final[0] else {}
+        require((day > last if closing else day < first) and sid <= day.year <= sid+1 and day + MIN_AGE <= today and minutes == (120 if extra else 90) and not pens and
                 None not in (hs, gs) and min(hs, gs) >= 0, "outside reviewed rounds")
         home, away = owners.get(h), owners.get(a)
         for club in (home, away):
@@ -141,6 +214,10 @@ def _plan(conn, review, edition, lock, today):
             require(mid in (None, game["id"]) and game["id"] not in holds.blocked_entities and
                     (game["day"], game["h"], game["a"], game["status"], game["hs"], game["gs"]) ==
                     (day, home, away, "finished", hs, gs), "reassigned report")
+            if extra:
+                result = conn.execute("""SELECT home_score_90,away_score_90,home_score_et,away_score_et
+                    FROM core.matches WHERE season_id=%s AND id=%s""", (sid,game["id"])).fetchone()
+                require(result == tuple(extra.values()), "changed final")
             continue
         require(mid is None and not conn.execute("""SELECT 1 FROM core.provider_ids
             WHERE entity_type='match' AND provider='vega' AND provider_key=%s""", (sheet,)).fetchone(), "prior claim")
@@ -148,9 +225,11 @@ def _plan(conn, review, edition, lock, today):
         if previous:
             target = _scheduled(conn, sid, scheduled.pop(previous[0], None), previous, day, home, away, holds)
         record(day, home, away, "finished", hs, gs)
-        values = dict(status="finished", match_date=day, home_score=hs, away_score=gs)
+        values = dict(status="finished", match_date=day, home_score=hs, away_score=gs, **extra)
         additions.append((sheet, {}, target, home, away, values))
     require(not scheduled, "unresolved fixture")
+    # The calendar alone cannot detect two reports swapping their game keys.
+    require(_digest(bindings) == review["bindings"], "report bindings")
     require(_digest(entries) == review["calendar"], "calendar")
     return additions
 

@@ -147,6 +147,35 @@ class ShotClocks(OptaFilesCase):
                                    WHERE season_id=2026 AND match_id=%s AND provider_shot_key='101'""",
                                 (self.mid,)).fetchone(), (None, None, None, None))
 
+    def test_a_withheld_shot_club_keeps_its_clock_when_the_action_still_has_the_club(self):
+        from vega.panna import ingest
+
+        self.cup()
+        self.x("""UPDATE core.shots SET team_id=NULL,second=NULL
+                  WHERE season_id=2026 AND match_id=%s AND team_id=%s""", (self.mid, self.team[H]))
+        self.x("UPDATE core.match_actions SET x=90 WHERE season_id=2026 AND match_id=%s", (self.mid,))
+        self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason,status)
+                  VALUES ('team','opta',%s,'N',%s,'inconsistent','ignored')""", (H, [self.team[H]]))
+        self.x("SET vega.native_identity_batch='27897dd9-bfcd-4fe9-9aa4-a956e19041c8'")
+        self.assertNotIn(H, ingest._opta_team_map(self.db))
+        ingest.load_shot_events(self.db, self.source)
+        self.assertEqual(self.x("""SELECT count(*) FROM core.shots WHERE season_id=2026 AND match_id=%s
+                                 AND team_id IS NULL""", (self.mid,)).fetchone()[0], 3)
+        with self.subTest("file refresh"):
+            self.assertEqual(self.phases(), self.expected)
+        self.x("RESET vega.native_identity_batch")
+        self.x("""UPDATE core.shots SET period=CASE WHEN provider_shot_key='101' THEN 'first_half'::core.period
+                   ELSE 'extra_time'::core.period END WHERE season_id=2026 AND match_id=%s
+                   AND provider_shot_key IN ('101','103')""", (self.mid,))
+        self.publish(self.raw)
+        with self.subTest("action refresh"):
+            self.assertEqual(self.phases(), self.expected)
+        self.x("SET vega.native_identity_batch='27897dd9-bfcd-4fe9-9aa4-a956e19041c8'")
+        self.x("""INSERT INTO ops.identity_baseline_keys(entity_type,provider,provider_key,entity_id,is_current,withheld,redirected)
+                  VALUES ('team','opta',%s,%s,true,true,false)""", (H, self.team[A]))
+        ingest.load_shot_events(self.db, self.source)
+        self.assertIsNone(self.phases()[0], "the player alone cannot override a changed team key")
+
     def test_an_extra_time_penalty_on_the_field_is_not_part_of_the_decision(self):
         self.cup()
         self.missing()

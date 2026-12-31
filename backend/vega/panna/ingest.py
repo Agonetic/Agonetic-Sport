@@ -2169,6 +2169,43 @@ def load_shot_events(
     return total_rows, written
 
 
+_REPEATED_SHOT = object()
+_STORED_SHOT_DUPLICATES = """
+    SELECT match_id, provider_shot_key FROM core.shots
+    WHERE season_id = %s AND match_id = ANY(%s)
+    GROUP BY match_id, provider_shot_key HAVING count(*) > 1
+"""
+
+
+def _stored_shot_duplicates(conn, matches):
+    """Check each bounded batch again under the match locks when applying a repair."""
+    by_season = defaultdict(list)
+    for sid, mid in matches:
+        by_season[sid].append(mid)
+    repeated = defaultdict(set)
+    for sid, mids in by_season.items():
+        for mid, key in conn.execute(_STORED_SHOT_DUPLICATES, (sid, mids)):
+            repeated[sid, mid].add(key)
+    return repeated
+
+
+def _merge_shot_repairs(items, repeated):
+    """A current event must identify one attempt. Retired match aliases must also agree."""
+    current = next((values for _, retired, values in items if not retired), None)
+    if current is not None:
+        return {key: value for key, value in current.items()
+                if value is not _REPEATED_SHOT and key not in repeated}, []
+    values = {}
+    conflicts = set()
+    for _, _, events in items:
+        for key, value in events.items():
+            if value is _REPEATED_SHOT or values.setdefault(key, value) != value:
+                conflicts.add(key)
+    for key in conflicts | repeated:
+        values.pop(key, None)
+    return values, sorted(conflicts)
+
+
 def repair_shot_coords(
     conn,
     opta_shot_events_path: Path | None = None,
@@ -2232,10 +2269,7 @@ def repair_shot_coords(
             raise ValueError(f"MISSING_REQUIRED_COLUMNS: opta_shot_events missing {missing_cols}")
         want_cols = ["match_id", "event_id", "x", "y", "goalmouth_y", "goalmouth_z"]
 
-        # Map Opta raw coords by (season_id, match_id, omid, is_retired) -> {event_id: coord_or_set_for_retired}
-        # R3-P1-4: Store a set of observed coord tuples per event_id for retired keys so intra-key conflicts are
-        # quarantined deterministically regardless of Parquet row order!
-        coords_by_smo: dict[tuple[int, int, str, bool], dict[str, tuple | set[tuple]]] = defaultdict(dict)
+        coords_by_smo = defaultdict(dict)
         for batch in pf.iter_batches(batch_size=BATCH_SIZE, columns=want_cols):
             cols = batch.to_pydict()
             n = batch.num_rows
@@ -2258,11 +2292,8 @@ def repair_shot_coords(
                 raw_gy = safe_real(cols["goalmouth_y"][i])
                 raw_gz = safe_real(cols["goalmouth_z"][i])
                 norm_c = normalize_opta_shot_coords(raw_x, raw_y, raw_gy, raw_gz)
-                key_smo_r = (int(sid), int(vmid), omid, is_ret)
-                if is_ret:
-                    coords_by_smo[key_smo_r].setdefault(ev_id, set()).add(norm_c)
-                else:
-                    coords_by_smo[key_smo_r][ev_id] = norm_c
+                events = coords_by_smo[int(sid), int(vmid), omid, is_ret]
+                events[ev_id] = norm_c if ev_id not in events else _REPEATED_SHOT
 
         # R2-P1-3b: Group ALL Opta keys for each (season_id, match_id) together so multi-retired-key matches are
         # ALWAYS evaluated atomically in the same chunk (quarantining conflicting retired coords instead of overwriting)!
@@ -2274,37 +2305,13 @@ def repair_shot_coords(
         dry_counted_keys: set[tuple[int, int, str]] = set()
         dry_updated_sms: set[tuple[int, int]] = set()
 
-        def _merge_sm_coords(sm_items: list[tuple[str, bool, dict]]) -> tuple[dict[str, tuple], list[str]]:
-            """Return (safe_ev_coords, conflict_ev_ids) for one match; quarantines any conflicting retired event_id."""
-            cur_items = [(o, evm) for o, is_r, evm in sm_items if not is_r]
-            if cur_items:
-                out: dict[str, tuple] = {}
-                for _o, evm in cur_items:
-                    for ev_k, coord_t in evm.items():
-                        out.setdefault(ev_k, coord_t)
-                return out, []
-            by_ev: dict[str, set[tuple]] = defaultdict(set)
-            for _o, _is_r, evm in sm_items:
-                for ev_k, coord_val in evm.items():
-                    if isinstance(coord_val, set):
-                        by_ev[ev_k].update(coord_val)
-                    else:
-                        by_ev[ev_k].add(coord_val)
-            safe_out: dict[str, tuple] = {}
-            conflicts: list[str] = []
-            for ev_k, coord_set in by_ev.items():
-                if len(coord_set) == 1:
-                    safe_out[ev_k] = next(iter(coord_set))
-                else:
-                    conflicts.append(ev_k)
-            return safe_out, sorted(conflicts)
-
         for start in range(0, len(ordered_sms), max(1, int(chunk_size))):
             chunk_sms = ordered_sms[start:start + max(1, int(chunk_size))]
             chunk_mids = sorted({m for _s, m in chunk_sms})
             chunk_entries = [(s, m, o, r) for s, m in chunk_sms for o, r in entries_by_sm[(s, m)]]
 
             if dry_run:
+                repeated = _stored_shot_duplicates(conn, chunk_sms)
                 u_sids: list[int] = []
                 u_mids: list[int] = []
                 u_keys: list[str] = []
@@ -2314,7 +2321,7 @@ def repair_shot_coords(
                 u_gz: list[float | None] = []
                 for sid, vmid in chunk_sms:
                     sm_items = [(o, r, coords_by_smo.pop((sid, vmid, o, r), {})) for o, r in entries_by_sm[(sid, vmid)]]
-                    safe_map, _confs = _merge_sm_coords(sm_items)
+                    safe_map, _confs = _merge_shot_repairs(sm_items, repeated[sid, vmid])
                     for ev_id, (nx, ny, ngy, ngz) in safe_map.items():
                         u_sids.append(sid)
                         u_mids.append(vmid)
@@ -2346,6 +2353,7 @@ def repair_shot_coords(
 
             def _apply_coord_chunk(c_sms=chunk_sms, c_mids=chunk_mids, c_entries=chunk_entries):
                 conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE", (c_mids,))
+                repeated = _stored_shot_duplicates(conn, c_sms)
                 cur_pairs = sorted({(o, m) for _s, m, o, r in c_entries if not r})
                 live_cur_pairs: set[tuple[str, int]] = set()
                 if cur_pairs:
@@ -2394,7 +2402,7 @@ def repair_shot_coords(
                             live_sm_items.append((omid, is_ret, ev_map))
                     if not live_sm_items:
                         continue
-                    safe_map, conf_evs = _merge_sm_coords(live_sm_items)
+                    safe_map, conf_evs = _merge_shot_repairs(live_sm_items, repeated[sid, vmid])
                     if conf_evs:
                         record_review(
                             conn, "match", "opta", f"retired_shot_coord_conflict:{vmid}", f"match:{vmid}",
@@ -2586,7 +2594,7 @@ def repair_shot_situations(
             raise ValueError(f"MISSING_REQUIRED_COLUMNS: opta_shot_events missing {missing_cols}")
         want_cols = ["match_id", "event_id", "situation"]
 
-        sits_by_smo: dict[tuple[int, int, str, bool], dict[str, str | None | set[str | None]]] = defaultdict(dict)
+        sits_by_smo = defaultdict(dict)
         for batch in pf.iter_batches(batch_size=BATCH_SIZE, columns=want_cols):
             cols = batch.to_pydict()
             n = batch.num_rows
@@ -2604,41 +2612,14 @@ def repair_shot_situations(
                 if not ev_id or not ev_id.isdigit():
                     continue
                 exp_sit = _map_situation(safe_str(cols["situation"][i]))
-                key_smo_r = (int(sid), int(vmid), omid, is_ret)
-                if is_ret:
-                    sits_by_smo[key_smo_r].setdefault(ev_id, set()).add(exp_sit)
-                else:
-                    sits_by_smo[key_smo_r][ev_id] = exp_sit
+                events = sits_by_smo[int(sid), int(vmid), omid, is_ret]
+                events[ev_id] = exp_sit if ev_id not in events else _REPEATED_SHOT
 
         entries_by_sm: dict[tuple[int, int], list[tuple[str, bool]]] = defaultdict(list)
         for sid_k, vmid_k, omid_k, is_ret_k in sorted(sits_by_smo.keys(), key=lambda x: (x[1], x[0], x[3], x[2])):
             entries_by_sm[(sid_k, vmid_k)].append((omid_k, is_ret_k))
         ordered_sms = sorted(entries_by_sm.keys(), key=lambda x: (x[1], x[0]))
         summary["matches_scanned"] = len(ordered_sms)
-
-        def _merge_sm_sits(sm_items: list[tuple[str, bool, dict]]) -> tuple[dict[str, str | None], list[str]]:
-            cur_items = [(o, evm) for o, is_r, evm in sm_items if not is_r]
-            if cur_items:
-                out: dict[str, str | None] = {}
-                for _o, evm in cur_items:
-                    for ev_k, sit_v in evm.items():
-                        out.setdefault(ev_k, sit_v)
-                return out, []
-            by_ev: dict[str, set[str | None]] = defaultdict(set)
-            for _o, _is_r, evm in sm_items:
-                for ev_k, sit_val in evm.items():
-                    if isinstance(sit_val, set):
-                        by_ev[ev_k].update(sit_val)
-                    else:
-                        by_ev[ev_k].add(sit_val)
-            safe_out: dict[str, str | None] = {}
-            conflicts: list[str] = []
-            for ev_k, sit_set in by_ev.items():
-                if len(sit_set) == 1:
-                    safe_out[ev_k] = next(iter(sit_set))
-                else:
-                    conflicts.append(ev_k)
-            return safe_out, sorted(conflicts)
 
         step = max(1, int(chunk_size))
         for start in range(0, len(ordered_sms), step):
@@ -2647,13 +2628,14 @@ def repair_shot_situations(
             chunk_entries = [(s, m, o, r) for s, m in chunk_sms for o, r in entries_by_sm[(s, m)]]
 
             if dry_run:
+                repeated = _stored_shot_duplicates(conn, chunk_sms)
                 u_sids: list[int] = []
                 u_mids: list[int] = []
                 u_keys: list[str] = []
                 u_sits: list[str | None] = []
                 for sid, vmid in chunk_sms:
                     sm_items = [(o, r, sits_by_smo.pop((sid, vmid, o, r), {})) for o, r in entries_by_sm[(sid, vmid)]]
-                    safe_map, _confs = _merge_sm_sits(sm_items)
+                    safe_map, _confs = _merge_shot_repairs(sm_items, repeated[sid, vmid])
                     for ev_id, exp_sit in safe_map.items():
                         u_sids.append(sid)
                         u_mids.append(vmid)
@@ -2678,6 +2660,7 @@ def repair_shot_situations(
 
             def _apply_sit_chunk(c_sms=chunk_sms, c_mids=chunk_mids, c_entries=chunk_entries):
                 conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE", (c_mids,))
+                repeated = _stored_shot_duplicates(conn, c_sms)
                 cur_pairs = sorted({(o, m) for _s, m, o, r in c_entries if not r})
                 live_cur_pairs: set[tuple[str, int]] = set()
                 if cur_pairs:
@@ -2727,7 +2710,7 @@ def repair_shot_situations(
                             live_sm_items.append((omid, is_ret, ev_map))
                     if not live_sm_items:
                         continue
-                    safe_map, conf_evs = _merge_sm_sits(live_sm_items)
+                    safe_map, conf_evs = _merge_shot_repairs(live_sm_items, repeated[sid, vmid])
                     if conf_evs:
                         record_review(
                             conn, "match", "opta", f"retired_shot_situation_conflict:{vmid}", f"match:{vmid}",

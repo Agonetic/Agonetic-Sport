@@ -276,7 +276,7 @@ def main(argv=None) -> int:
             "repair-duplicate-players", "repair-player-ownership", "repair-entities",
             "repair-incompatible-merges", "unmerge-false-positives",
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
-            "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-league-results", "repair-shot-names",
+            "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-league-results", "link-league-archives", "repair-shot-names",
             "settle-match-reports", "settle-namesakes",
             "repair-phase3-cleanup",
             "merge-reep-zero-fact-stubs", "purge-phantom-pms", "repair-stranded-pfo",
@@ -350,7 +350,7 @@ def main(argv=None) -> int:
     parser.add_argument("--canon-name", default=None, help="Optional restored display name for --canon-id in --mode unhijack-team or --mode rotate-team-key")
     parser.add_argument("--detached-name", default=None, help="Optional display name for the isolated amateur team in --mode unhijack-team")
     parser.add_argument("--pair", action="append", default=None, help="Explicit '<leaves>:<stays>' pair (repeatable): matches for --mode repair-match-pairs; for --mode repair-duplicate-players and repair-entities, only these players or competitions are joined")
-    parser.add_argument("--at-most", type=int, default=None, help="Rows --mode repair-fixture-doubles may take out (default 120), clubs --mode repair-club-doubles may join (10), players --mode repair-player-doubles may join (120), matches repair-league-results may change (1..500, required for writes), or shots repair-missing-shot-periods may update (1..1000, required without --provider-key, otherwise 128). Above, it writes nothing")
+    parser.add_argument("--at-most", type=int, default=None, help="Rows --mode repair-fixture-doubles may take out (default 120), clubs --mode repair-club-doubles may join (10), players --mode repair-player-doubles may join (120), matches repair-league-results may change (1..500, required for writes), archive links and missing results link-league-archives may publish (required for writes), or shots repair-missing-shot-periods may update (1..1000, required without --provider-key, otherwise 128). Above, it writes nothing")
     parser.add_argument("--allow-same-provider", action="store_true", help="Allow merging non-cross-provider pairs in --mode repair-match-pairs")
     parser.add_argument("--allow-loser-forecasts", action="store_true", help="Transfer/deduplicate retained loser forecast logs before merging in --mode repair-match-pairs or --mode rotate-team-key")
     parser.add_argument("--keep-canon-key", action="store_true", help="Keep --canon-id's current provider key instead of promoting --dup-id's key in --mode rotate-team-key")
@@ -374,6 +374,17 @@ def main(argv=None) -> int:
     if args.plan_sha256 is not None:
         print(json.dumps({"status": "invalid_scope"}))
         return 1
+    if args.mode == "link-league-archives":
+        from ..sources.league_archives import repair
+        allowed = {"--mode", "--database-url", "--dry-run", "--at-most"}
+        options = sys.argv[1:] if argv is None else argv
+        if any(arg.startswith("--") and arg.partition("=")[0] not in allowed for arg in options):
+            print(json.dumps({"status": "invalid_scope"}))
+            return 1
+        with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
+            summary = repair(conn, dry_run=args.dry_run, at_most=args.at_most)
+        print(json.dumps(summary))
+        return 0 if summary["status"] == "ok" else 1
     if args.mode == "repair-league-results":
         from ..sources.historical_league_results import repair
         allowed = {"--mode", "--database-url", "--season", "--provider-key", "--dry-run", "--at-most"}

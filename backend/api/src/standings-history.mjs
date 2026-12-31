@@ -105,13 +105,20 @@ function segundaRound(round, clubs) {
 
 /** Keep the original data and signal an incomplete edition when an exact regular
  * calendar cannot be reconciled, even if every team happens to have the same count. */
-export async function historicalTable(league, season, table, fixtures) {
+export async function historicalTable(league, season, table, fixtures, archiveTeams = null) {
   const { rows } = table;
   const year = Number(String(season).slice(0, 4));
   // FFA art. 12.01 changed from four meetings to three in 2024/25.
   const meetings = league === ARMENIA ? (year >= 2024 ? 3 : 4) : HOME_AWAY.has(league) ? 2 : FOUR_LEGS.has(league) ? 4 : null;
   if (!meetings && league !== USL && league !== MLS) return table;
   const incomplete = { ...table, incomplete: true };
+  if (archiveTeams !== null && league === "l_214sqK") {
+    const games = await fixtures();
+    if (!games.every(settled) || games.some(m => m.playoff)) return incomplete;
+    const phase = roundRobin(games, 2, archiveTeams);
+    if (!phase || phase.length !== games.length) return incomplete;
+    return { ...table, rows: ranked(phase, clubsOf(phase), 1, undefined, byMeetings) };
+  }
   if (!rows.length || !rows[0].played || rows.some((r) => r.played !== rows[0].played)) return incomplete;
   if (league === MLS) return { ...table, rows: positions([...rows].sort((a, b) => b.points - a.points || byWins(a, b))) };
   if (meetings && rows[0].played !== meetings * (rows.length - 1)) return incomplete;

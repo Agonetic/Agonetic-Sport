@@ -52,12 +52,15 @@ export const GROUP_LEAGUES = Object.freeze({
   l_4MU9Yh: two(2, 6, 6, [2, 2], { tie: byMeetings }), // Slovakia
   l_3Ci5Cg: two(2, 6, 6, [(year) => year >= 2025 ? 2 : 1, 1]), // Finland expanded its title group in 2025
   l_0kSJLz: two(2, 6, 10, [2, 1], { tie: byMeetings, groupTie: byPlace }, { half: "up", own: true }), // Romania
-  l_0F4I4F: [{ meetings: 2, tie: byMeetings, groups: [{ size: 6, name: TITLE, legs: 1 }, { size: 4 }, { size: 6, name: DOWN, legs: 1 }] }], // Czechia
+  l_0F4I4F: [{ meetings: 2, tie: byMeetings, groupTie: byPlace, groups: [{ size: 6, name: TITLE, legs: 1 }, { size: 4 }, { size: 6, name: DOWN, legs: 1 }] }], // Czechia
   l_2L6d1F: [ // Belgium
     { meetings: 2, tie: byWins, groupTie: byPlace, groups: [{ size: 6, name: TITLE, half: "up", own: true }, { size: 6, name: EUROPE, half: "up", own: true }, { size: 4, name: DOWN }] },
     { meetings: 2, tie: byWins, groupTie: byPlace, groups: [{ size: 4, name: TITLE, half: "up", own: true }, { size: 4, name: EUROPE, half: "up", own: true }] },
   ],
-  l_3xwVF2: [{ meetings: 2, tie: byMeetings, groups: [{ size: 4, name: TITLE }, { size: 4, name: EUROPE, half: "up" }, { size: 6, name: DOWN }] }], // Greece
+  l_3xwVF2: [ // Greece: the older split has six playing for the title and eight avoiding relegation.
+    { meetings: 2, tie: byMeetings, groups: [{ size: 4, name: TITLE }, { size: 4, name: EUROPE, half: "up" }, { size: 6, name: DOWN }] },
+    ...two(2, 6, 8, [2, 1], { tie: byMeetings }),
+  ],
   l_v0000270: [bulgarian(4, 8), bulgarian(6, 6), bulgarian(6, 4)], // Bulgaria
   l_1dmt9H: [{ meetings: 2, groups: [{ size: 6, name: TITLE }, { size: 6, name: "Group 2" }, { size: 4, name: DOWN }] }], // Ecuador
   l_1xXulJ: [{ tournaments: ["apertura", "clausura"] }], // Colombia

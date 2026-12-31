@@ -288,6 +288,7 @@ export async function fixturePage(req, p, read) {
   // match compared. The cursor's public id is a join there, made after the names: a lookup in the WHERE is priced for every
   // match of the season, and next to that price the planner no longer tells a join by key from one that reads every club.
   // Two clubs meet a few times: they keep the direct read.
+  let page = "";
   if (!teams.length) {
     const lean = [];
     if (leagues.length) lean.push(`d.competition_season_id=ANY(ARRAY(SELECT e.competition_season_id FROM api.edition_keys e WHERE e.league_id=ANY(${leagueBind}::text[])))`);
@@ -302,16 +303,19 @@ export async function fixturePage(req, p, read) {
     if (q) lean.push(`${foldSql("d.names")} LIKE ${textBind}`);
     if (cursor) lean.push(keyset("d", ...cursor));
     const matches = q
-      ? `SELECT x.*,e.season,e.native_label,concat_ws(' ',h.name,a.name,e.league) AS names${cursor ? ",k.public_id AS id" : ""} FROM api.home_match_dates x
-        JOIN api.edition_keys e ON e.competition_season_id=x.competition_season_id
+      ? `SELECT x.*,concat_ws(' ',h.name,a.name,x.league) AS names${cursor ? ",k.public_id AS id" : ""} FROM api.home_match_dates x
         LEFT JOIN api.home_team_names h ON h.team_internal_id=x.home_internal_id
         LEFT JOIN api.home_team_names a ON a.team_internal_id=x.away_internal_id${cursor ? " JOIN api.match_keys k ON k.match_id=x.match_id" : ""}`
       : "SELECT x.*,(SELECT k.public_id FROM api.match_keys k WHERE k.match_id=x.match_id) AS id FROM api.home_match_dates x";
-    terms.push(`f.match_id=ANY(ARRAY(SELECT d.match_id FROM (
+    // Bound the page once before expanding both calendar sources. Both
+    // have the same immutable match key, and all filters apply above.
+    page = `WITH picked AS MATERIALIZED (SELECT d.match_id FROM (
       ${matches}) d
-      ${lean.length ? "WHERE " + lean.join(" AND ") : ""} ORDER BY d.day ${direction} NULLS LAST FETCH FIRST (${bind(args.limit + 1)}::bigint) ROWS WITH TIES))`);
+      ${lean.length ? "WHERE " + lean.join(" AND ") : ""} ORDER BY d.day ${direction} NULLS LAST FETCH FIRST (${bind(args.limit + 1)}::bigint) ROWS WITH TIES)`;
+    terms.length = 0;
+    terms.push("f.match_id=ANY(ARRAY(SELECT match_id FROM picked))");
   }
-  const rows = `SELECT ${FIXTURE_COLUMNS},${FORECAST_COLUMN} FROM api.fixtures f ${terms.length ? "WHERE " + terms.join(" AND ") : ""}
+  const rows = `${page} SELECT ${FIXTURE_COLUMNS},${FORECAST_COLUMN} FROM api.fixtures f ${terms.length ? "WHERE " + terms.join(" AND ") : ""}
  ORDER BY f.day ${direction} NULLS LAST,f.id ${direction} LIMIT ${bind(args.limit + 1)}`;
   // Planner settings (db.mjs, PLANNER_SETTINGS): the joins are made as written. A search by text, which compares the names of
   // a whole season, is given 3 s, not the reader's 8.

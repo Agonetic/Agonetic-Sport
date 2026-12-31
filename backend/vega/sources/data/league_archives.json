@@ -1,0 +1,134 @@
+[
+  {
+    "league": "l_0F4I4F",
+    "season": "2021/2022",
+    "reference": "https://www.rsssf.org/tablest/tsje2022.html",
+    "calendar": "ed2eae907b5b8f4bfe2b3b0767fc29c7857e0eefc72ece1d3e522db583ff7744",
+    "opta": "65473101643405c7730b697657265fcef75ffe8c57efaa345b729fdafa6eabe9",
+    "aliases": {
+      "FC Fastav Zlín": "aj1nbeiatqrs6e47mnhjidn15",
+      "Slavia Praha": "8kpapuorr6hf0vosnovbreqqd"
+    }
+  },
+  {
+    "league": "l_0F4I4F",
+    "season": "2022/2023",
+    "reference": "https://www.rsssf.org/tablest/tsje2023.html",
+    "calendar": "829ba03f8bc34bff52dabae81e43cfb19ac5320c8462d98dfee08201baa04f61",
+    "opta": "a8ea87cc40b7c6aa7714be50e9e0b670a76d36af73a55cebb80c4c5ad397034d",
+    "aliases": {
+      "Slavia Praha": "8kpapuorr6hf0vosnovbreqqd"
+    },
+    "missing": [
+      [
+        "2022-07-30",
+        "aj1nbeiatqrs6e47mnhjidn15",
+        "2qui2adwsi022vu84b8gdw4z0",
+        0,
+        0
+      ]
+    ]
+  },
+  {
+    "league": "l_0F4I4F",
+    "season": "2023/2024",
+    "reference": "https://www.rsssf.org/tablest/tsje2024.html",
+    "calendar": "390a0c6b5ef522055b3a824de77bf68fa0ea8a37093fa8f5f228370f29bd6880",
+    "opta": "449aeba68c03d67b852d3588cb90d5b65b3614ac66886dda3607c590ca36b7fb",
+    "aliases": {
+      "Slavia Praha": "8kpapuorr6hf0vosnovbreqqd"
+    },
+    "missing": [
+      [
+        "2023-07-29",
+        "dfvvrv84skv23rsn1k6kt4slc",
+        "bp5x8iw8pstucx6s4iqht6xqf",
+        0,
+        0
+      ],
+      [
+        "2023-07-29",
+        "4xbgquadoen1b303u4hi9nhg9",
+        "bdz8tx20ekj1ryi2e2u13jdl",
+        0,
+        0
+      ]
+    ]
+  },
+  {
+    "league": "l_214sqK",
+    "season": "2021/2022",
+    "reference": "https://www.rsssf.org/tablesp/pol2022.html",
+    "calendar": "610db1ae08b8df79d07909752437949c919268fd4e69d2286d3da6c439fa3b2d",
+    "opta": "786084aa5386cd9edf3e179795faa8bd7fd5ef672984ab981308738c6d308351",
+    "missing": [
+      [
+        "2021-07-23",
+        "duvz7klp081jpg8fx5nze7ks7",
+        "5iq037iifttb7jw2zkz2z57pj",
+        0,
+        0
+      ]
+    ]
+  },
+  {
+    "league": "l_214sqK",
+    "season": "2022/2023",
+    "reference": "https://www.rsssf.org/tablesp/pol2023.html",
+    "calendar": "56535e508b107692b8f7daef66857c7b7b2cfb0ef16945a6d6a71b548887b143",
+    "opta": "8efaf856c9e6dcd9ef5622c7884cb65f8a56766382e4d45350431de75d8f74dd",
+    "missing": [
+      [
+        "2022-07-15",
+        "145oko43h2g50ck9kn3d51xae",
+        "2672w7jn6onmk0lmpsp94eutg",
+        0,
+        0
+      ]
+    ]
+  },
+  {
+    "league": "l_214sqK",
+    "season": "2023/2024",
+    "reference": "https://www.rsssf.org/tablesp/pol2024.html",
+    "calendar": "e9233a75f95ff83fc99ed50720d7631d3c1771ce322766dbe6057f728e64fd9b",
+    "opta": "92ee0785b56707b2825e49251e032815736b099477e4dbec63932fd40b44e9f5",
+    "missing": [
+      [
+        "2023-07-30",
+        "3ail506t69cxr60r1p6wlfqmb",
+        "d7i1aj8vnexyqv76yt03d54wc",
+        0,
+        0
+      ]
+    ]
+  },
+  {
+    "league": "l_214sqK",
+    "season": "2024/2025",
+    "reference": "https://www.rsssf.org/tablesp/pol2025.html",
+    "calendar": "2fcde8fbbf97a0d016f59be888f47d5a17d9be2bdec4d93bd212f317af3284d3",
+    "opta": "6a2c7edede3db5a873490d1b158ecb1eb70dff4a8ffce024c1eada85b91614ae"
+  },
+  {
+    "league": "l_3xwVF2",
+    "season": "2021/2022",
+    "reference": "https://www.rsssf.org/tablesg/grk2022.html",
+    "calendar": "878b574fa91511aba1c5cb0f18a8a247a6a9fde60b31444b3df4fa820468e3df",
+    "opta": "61e49acf525cdaac764f732cfc5ec04d8fc4e2b5f47000d866c627f601f6d8d8"
+  },
+  {
+    "league": "l_3xwVF2",
+    "season": "2022/2023",
+    "reference": "https://www.rsssf.org/tablesg/grk2023.html",
+    "calendar": "5fc8f18ff0b25242e2fec6bcae804097c8ce599d27bdaafbb0e101cdf4a1b69d",
+    "opta": "9340990f6f0512eef3960b60d2352214a7ba96126b1f1c13c89ade71aa0c4196"
+  },
+  {
+    "league": "l_3xwVF2",
+    "season": "2023/2024",
+    "reference": "https://www.rsssf.org/tablesg/grk2024.html",
+    "calendar": "3293d65a0a7c0af4dac1db46779aa8224f6fcef1f3fb4848e937029842729ec5",
+    "opta": "58fcbb0b73f19228c8eec21cfa199381883a0dfb25a121ad2d7e7f8a525a4c59"
+  }
+]

@@ -99,8 +99,10 @@ def _reason(row, sheet, context, events, bindings):
         return "changed_goals"
 
 
-def _plan(conn, lock):
+def _plan(conn, lock, *, only=None):
     book = reviewed()
+    if only is not None:
+        book = {only: book[only]}
     rows = conn.execute(_SHEETS + (" FOR UPDATE OF m FOR SHARE OF cs" if lock else ""),
                         ([sheet["season"] for sheet in book.values()], list(book))).fetchall()
     context = {mid: data for mid, *data in conn.execute(
@@ -143,6 +145,13 @@ def _plan(conn, lock):
                 clocks=sum(len(c[-2]) for c in changes), known=held.pop("known", 0), held=dict(held),
                 absent=len(book)-len(rows), targets_sha256=_digest(targets),
                 plan_sha256=_digest([book, changes, observations])), changes
+
+
+def confirmed_clock(conn, key, mid, *, lock):
+    """Require the same ownership, old goal list and published fields as the operator."""
+    _, changes = _plan(conn, lock, only=key)
+    return (len(changes) == 1 and changes[0][0] == mid and bool(changes[0][4])
+            and not changes[0][5])
 
 
 def _apply(conn, changes):

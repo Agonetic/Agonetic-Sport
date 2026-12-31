@@ -80,7 +80,7 @@ def fields(sheet):
                 home_penalty_score=t["kicks"] and t["kicks"][0], away_penalty_score=t["kicks"] and t["kicks"][1])
 
 
-def _matches(sheet, season, match, row, provider):
+def _matches(sheet, season, match, row, provider, *, corrected=False):
     if (season != sheet["season"] or provider != sheet["provider"] or match.get("competitionId") != sheet["edition"]
             or (match.get("date"), match.get("team1"), match.get("team2"), match.get("round") or "")
             != (sheet["date"], sheet["home"], sheet["away"], sheet["round"])
@@ -93,9 +93,10 @@ def _matches(sheet, season, match, row, provider):
         return False
     goals = match.get("goals") or []
     return len(goals) == len(sheet["goals"]) and all(
-        (g.get("minute"), g.get("player"), g.get("side"), g.get("score")) == (minute, player, side, [h, a])
+        (g.get("minute"), g.get("player"), g.get("side"), g.get("score"))
+        == (verified if corrected else minute, player, side, [h, a])
         and not g.get("scoreDisagreement")
-        for g, (minute, player, side, h, a, _) in zip(goals, sheet["goals"]))
+        for g, (minute, player, side, h, a, verified) in zip(goals, sheet["goals"]))
 
 
 def reordered(records, key, new_date):
@@ -116,17 +117,23 @@ def project(conn, season, matches, rows, provider_of):
     candidates = {m["key"]: i for i, m in enumerate(matches) if m["key"] in book}
     moved = {k for k, s in book.items() if s["season"] == season and s["date"] != s["verified"]["date"]}
     if not candidates and not moved:
-        return matches, rows, set()
+        return matches, rows, set(), set()
     stored = dict(conn.execute("""SELECT archive_key, match_date::text FROM core.matches
                      WHERE season_id=%s AND archive_key=ANY(%s) AND archive_key IS NOT NULL""",
                                (season, sorted(moved | set(candidates)))).fetchall())
     held = set(stored)
+    reported = set()
     matches = list(matches)
     for key, index in candidates.items():
         sheet = book[key]
         match, row = matches[index], rows[index]
         if not _matches(sheet, season, match, row, provider_of(match)):
-            continue
+            # A return leg can arrive with the corrected clock already in the
+            # source. Keep that evidence separate from our own projection.
+            if ("first_leg" not in sheet or sheet["verified"]["date"] != sheet["date"]
+                    or not _matches(sheet, season, match, row, provider_of(match), corrected=True)):
+                continue
+            reported.add(key)
         day = sheet["verified"]["date"]
         if key in stored and stored[key] != day:
             # Until the dated record has been repaired, its neighbours keep
@@ -152,4 +159,4 @@ def project(conn, season, matches, rows, provider_of):
         if (key not in candidates or stored[key] != book[key]["date"]
                 or matches[candidates[key]].get("date") != stored[key]):
             raise DisputedOrder(f"{key}: the corrected archive order cannot be verified")
-    return matches, rows, held
+    return matches, rows, held, reported

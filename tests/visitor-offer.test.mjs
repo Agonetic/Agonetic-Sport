@@ -192,6 +192,9 @@ test("VO-7 a lock's card says the price of the visitor's country, without a tria
   const russia = await card(OFFERS.RU), monthly = defaultI18nContext.t("account.plan.month", { price: "599 ₽" });
   assert.ok(russia.includes(plain(monthly)), russia);
   assert.doesNotMatch(russia, /€|lock\.trial/);
+  const buy = defaultI18nContext.t("account.plan.upgrade", { plan: "" }).trim(), see = defaultI18nContext.t("account.plan.see");
+  assert.ok(russia.includes(see) && !russia.includes(buy), "the button promises the plans, not a purchase");
   const elsewhere = await card(offerOf("FR"));
   assert.match(elsewhere, /lock\.trial 6,99 € \/ mois/);
+  assert.ok(elsewhere.includes(buy));
 });

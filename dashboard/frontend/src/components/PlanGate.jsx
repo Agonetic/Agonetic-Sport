@@ -280,7 +280,9 @@ export function PlanLock({
         ) : (
           <div className={s.actions}>
             <PlansLink className={s.cta} plan={plan}>
-              {t("account.plan.upgrade", { plan: name })}
+              {offer.isSold
+                ? t("account.plan.upgrade", { plan: name })
+                : t("account.plan.see")}
             </PlansLink>
             <span data-awaited={(trial && !sentence) || undefined}>
               {(trial &&

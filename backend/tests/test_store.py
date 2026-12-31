@@ -209,6 +209,20 @@ class StoreTest(unittest.TestCase):
                                       FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
                                  (1, 1, *old, None, None, None, None))
 
+    def test_a_ninety_only_report_and_a_tied_shootout_cannot_advance_a_stored_result(self):
+        fixture = self._opta_calendar()
+        x = self.db.execute
+        mid = fixture("2026-03-19", (1, 1), key="m_001039")
+        for extra in [dict(home_score_90=1, away_score_90=1),
+                      dict(home_penalty_score=3, away_penalty_score=3)]:
+            with self.subTest(extra=extra), self.db.transaction(force_rollback=True):
+                request = dict(self._away_first("m_001039", "2026-03-19", (2, 2)), home_team=self.a, away_team=self.b)
+                batch = self.normalize("summary", request)
+                batch.rows["core.matches"][0].update(extra)
+                self.store.save_matches(batch, self.edition)
+                self.assertEqual(x("""SELECT home_score,away_score,home_score_90,away_score_90,home_penalty_score,away_penalty_score
+                                     FROM core.matches WHERE id=%s""", (mid,)).fetchone(), (1, 1, None, None, None, None))
+
     def test_new_reversed_calendar_key_cannot_take_the_first_leg_or_create_a_duplicate(self):
         fixture = self._opta_calendar()
         fixture("2026-01-03", (1, 2), reverse=True)

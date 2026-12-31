@@ -189,6 +189,26 @@ class CupDates(Base):
                 self.assertEqual(self.target(provider, key), original)
                 self.assertEqual(self.ids(self.ed), {original})
 
+    def lineups(self, clubs, first, second):
+        for team in clubs:
+            for i in range(3):
+                player = self.one("INSERT INTO core.players(name) VALUES (%s) RETURNING id", f"Player {team} {i}")
+                for mid in (first, second):
+                    self.x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter)
+                              VALUES (%s,%s,%s,%s,true)""", SEASON, mid, team, player)
+
+    def test_lineups_alone_cannot_resolve_a_score_conflict_on_the_return(self):
+        self.cup()
+        other = self.played("pitchapi", (1, 1), -7)
+        same = self.played("pitchapi", (3, 2))
+        self.x("UPDATE core.matches SET home_penalty_score=4, away_penalty_score=3 WHERE id=%s", same)
+        duplicate = self.played("opta", (1, 1))
+        self.lineups(self.clubs, same, duplicate)
+        before = {m: self.snapshot(m) for m in (other, same, duplicate)}
+        self.assertEqual(repair_duplicate_entities(self.db, dry_run=True)["matches_found"], 0)
+        repair_duplicate_entities(self.db, dry_run=False)
+        self.assertEqual({m: self.snapshot(m) for m in before}, before)
+
     def test_repair_reserves_both_ends_even_without_lineup_proof(self):
         self.cup()
         clubs = self.clubs
@@ -205,12 +225,7 @@ class CupDates(Base):
         repair_duplicate_entities(self.db, dry_run=False)
         self.assertGone(shifted, moved)
         self.assertEqual({m: self.snapshot(m) for m in original}, original)
-        for team in clubs:
-            for i in range(3):
-                player = self.one("INSERT INTO core.players(name) VALUES (%s) RETURNING id", f"Player {team} {i}")
-                for mid in (same, duplicate):
-                    self.x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter)
-                              VALUES (%s,%s,%s,%s,true)""", SEASON, mid, team, player)
+        self.lineups(clubs, same, duplicate)
         dry = repair_duplicate_entities(self.db, dry_run=True)
         self.assertEqual([(x["dup_mid"], x["canon_mid"], x["rule"]) for x in dry["sample_matches"]],
                          [(duplicate, same, "knockout_aet_same_day")])

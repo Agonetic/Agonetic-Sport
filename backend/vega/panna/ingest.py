@@ -49,6 +49,7 @@ from .reconcile import (
     _names_compatible,
     _player_names_compatible,
     _run_tx_with_retry,
+    _unambiguous_bios,
     ensure_season,
     record_review,
     reconcile_competitions,
@@ -757,7 +758,6 @@ def read_players_bio_map(path: Path, *, native_identity: bool = False) -> tuple[
     """Read opta_players.parquet into (total_rows, bio_rows, bio_map) without mutating RDS."""
     pf = pq.ParquetFile(path)
     bio_rows = []
-    bio_map: dict[str, dict] = {}
     total_rows = 0
     for batch in pf.iter_batches(batch_size=BATCH_SIZE):
         cols = batch.to_pydict()
@@ -790,8 +790,8 @@ def read_players_bio_map(path: Path, *, native_identity: bool = False) -> tuple[
             if native_identity:
                 entry.update(dob=None, country_code=None, height_cm=None)
             bio_rows.append(entry)
-            bio_map[pid] = entry
-    return total_rows, bio_rows, bio_map
+    bio_map = _unambiguous_bios(bio_rows)
+    return total_rows, list(bio_map.values()), bio_map
 
 
 def load_players_bio(conn, path: Path, country_cache: set[str], *, native_identity: bool = False) -> tuple[int, int, dict[str, dict]]:

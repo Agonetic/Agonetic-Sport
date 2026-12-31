@@ -231,6 +231,15 @@ def _has_player_native_aliases_table(conn) -> bool:
     return bool(conn.execute("SELECT to_regclass('core.player_native_aliases') IS NOT NULL").fetchone()[0])
 
 
+def _provider_key_state(conn, entity_type, provider, key, *, lock):
+    lock_clause = " FOR UPDATE" if lock else ""
+    return conn.execute(
+        f"""SELECT entity_id, is_current FROM core.provider_ids
+            WHERE entity_type = %s AND provider = %s AND provider_key = %s{lock_clause}""",
+        (entity_type, provider, key),
+    ).fetchone()
+
+
 def _ensure_player_native_alias(conn, active_id: int, had_cur_pitchapi: bool) -> None:
     """Preserve previously published native `p_v<id>` handle before promoting a PitchAPI key (P1-2)."""
     if not had_cur_pitchapi and _has_player_native_aliases_table(conn):
@@ -629,7 +638,7 @@ def resolve_identity_review(
         if review_id is not None:
             row = conn.execute(
                 f"""SELECT id, entity_type::text, provider::text, provider_key, provider_name,
-                           context, status, resolved_entity_id
+                           context, status, resolved_entity_id, xmin::text
                     FROM ops.identity_review
                     WHERE id = %s{lock_sql}""",
                 (review_id,),
@@ -637,7 +646,7 @@ def resolve_identity_review(
         else:
             row = conn.execute(
                 f"""SELECT id, entity_type::text, provider::text, provider_key, provider_name,
-                           context, status, resolved_entity_id
+                           context, status, resolved_entity_id, xmin::text
                     FROM ops.identity_review
                     WHERE entity_type = %s AND provider = %s AND provider_key = %s{lock_sql}""",
                 (entity_type, provider, provider_key),
@@ -646,20 +655,15 @@ def resolve_identity_review(
             raise ValueError("Matching ops.identity_review row not found")
         return row
 
-    def _lock_and_verify_review(expected_rid: int, expected_et: str, expected_prov: str, expected_pkey: str) -> None:
-        """Phase 4: Lock ops.identity_review AFTER Phases 1-3 and re-check status/key (R2-P2-1)."""
-        locked = _fetch_review(lock=True)
-        l_rid, l_et, l_prov, l_pkey, _l_pname, _l_ctx, l_status, l_resolved_id = locked
-        if (l_rid, l_et, l_prov, l_pkey) != (expected_rid, expected_et, expected_prov, expected_pkey):
-            raise ValueError(f"Concurrent identity change on review id={expected_rid}")
-        if l_status != "pending" and not force:
-            raise ValueError(
-                f"Review id={l_rid} already has status={l_status!r} (resolved_entity_id={l_resolved_id}); pass --force to override"
-            )
+    def _lock_and_verify_review(expected: tuple) -> None:
+        # The provider name, country, candidates or reason can change while a review stays pending.
+        if _fetch_review(lock=True) != expected:
+            raise ValueError(f"Concurrent identity change on review id={expected[0]}")
 
     def _run_body() -> dict:
         # Read unlocked upfront for fast-fail & dry-run parity; ops.identity_review is locked strictly in Phase 4 (R2-P2-1)!
-        rid, et, prov, pkey, pname, ctx, cur_status, cur_resolved_id = _fetch_review(lock=False)
+        observed = _fetch_review(lock=False)
+        rid, et, prov, pkey, pname, ctx, cur_status, cur_resolved_id, _version = observed
         if cur_status != "pending" and not force:
             raise ValueError(
                 f"Review id={rid} already has status={cur_status!r} (resolved_entity_id={cur_resolved_id}); pass --force to override"
@@ -667,7 +671,7 @@ def resolve_identity_review(
 
         if action == "ignore":
             if not dry_run:
-                _lock_and_verify_review(rid, et, prov, pkey)
+                _lock_and_verify_review(observed)
                 conn.execute(
                     """UPDATE ops.identity_review
                        SET status = 'ignored', resolved_entity_id = NULL,
@@ -718,7 +722,7 @@ def resolve_identity_review(
                     (et, prov, pkey, new_id),
                 )
                 # Phase 4: lock & update ops.identity_review (rolls back Phase 1 if concurrently modified)
-                _lock_and_verify_review(rid, et, prov, pkey)
+                _lock_and_verify_review(observed)
                 conn.execute(
                     """UPDATE ops.identity_review
                        SET status = 'created', resolved_entity_id = %s, resolved_by = %s,
@@ -745,12 +749,7 @@ def resolve_identity_review(
             # Validate name & date-range conflicts upfront in BOTH dry_run and live (P1-4, P2-3)
             _check_entity_name_conflict(conn, et, active_id, pname, "historical", vf, vt)
 
-        existing_row = conn.execute(
-            """SELECT entity_id, is_current
-               FROM core.provider_ids
-               WHERE entity_type = %s AND provider = %s AND provider_key = %s""",
-            (et, prov, pkey),
-        ).fetchone()
+        existing_row = _provider_key_state(conn, et, prov, pkey, lock=not dry_run)
         ex_eid = None
         ex_is_cur = False
         if existing_row is not None:
@@ -776,31 +775,12 @@ def resolve_identity_review(
             ).fetchall()
         ]
         other_cur_keys = [k for k in cur_keys if k != pkey]
-        had_cur_pitchapi = bool(
-            et == "player"
-            and prov == "pitchapi"
-            and conn.execute(
-                """SELECT 1 FROM core.provider_ids
-                   WHERE entity_type = 'player' AND provider = 'pitchapi'
-                     AND entity_id = %s AND is_current""",
-                (active_id,),
-            ).fetchone()
-        )
 
-        # Determine exact key transition (handling merged-loser-owned keys cleanly — P1-3!)
         if existing_row is not None and ex_eid == active_id:
-            if ex_is_cur:
-                key_mode = "already_bound"
-            elif retire_old_key or not other_cur_keys:
-                key_mode = "promoted_current"
-            else:
-                key_mode = "already_bound"
-        elif existing_row is not None and ex_eid != active_id:
-            # Key was stranded on a merged loser -> always repoint onto active_id!
-            if other_cur_keys:
-                key_mode = "promoted_current" if retire_old_key else "repointed_retired"
-            else:
-                key_mode = "promoted_current"
+            key_mode = "promoted_current" if not ex_is_cur and (retire_old_key or not other_cur_keys) else "already_bound"
+        elif existing_row is not None:
+            # Always repoint a stranded key onto the active root.
+            key_mode = "promoted_current" if retire_old_key or not other_cur_keys else "repointed_retired"
         elif other_cur_keys:
             key_mode = "promoted_current" if retire_old_key else "retired_alias"
         else:
@@ -815,7 +795,7 @@ def resolve_identity_review(
 
             # Complete ALL core.* writes BEFORE any ops.provider_links / ops.reep_links writes (P1-1)!
             if key_mode in ("promoted_current", "linked_current") and et == "player" and prov == "pitchapi":
-                _ensure_player_native_alias(conn, active_id, had_cur_pitchapi)
+                _ensure_player_native_alias(conn, active_id, bool(cur_keys))
 
             if key_mode == "promoted_current":
                 for old_k in other_cur_keys:
@@ -868,7 +848,7 @@ def resolve_identity_review(
                 )
 
             # Phase 4: lock & update ops.identity_review strictly AFTER Phases 1-3 (R2-P2-1)
-            _lock_and_verify_review(rid, et, prov, pkey)
+            _lock_and_verify_review(observed)
             conn.execute(
                 """UPDATE ops.identity_review
                    SET status = 'linked', resolved_entity_id = %s, resolved_by = %s,
@@ -1061,45 +1041,25 @@ def manage_entity_alias(
             )
             planned_add_names.append((a_clean, a_kind, a_vf, a_vt))
 
-        # Pre-validate ownership of every key in add_old_ids, set_provider_ids, replace_wrong_keys, AND quarantine_links!
-        old_id_states: dict[tuple[str, str], tuple[int, bool] | None] = {}
-        for prov, key in old_id_pairs:
-            row = conn.execute(
-                "SELECT entity_id, is_current FROM core.provider_ids WHERE entity_type = %s AND provider = %s AND provider_key = %s",
-                (entity_type, prov, key),
-            ).fetchone()
+        # Lock existing keys in a consistent order. An absent key must still be claimed at insert time.
+        key_states = {}
+        for prov, key in sorted(set(old_id_pairs) | set(set_id_pairs)):
+            row = _provider_key_state(conn, entity_type, prov, key, lock=not dry_run)
             if row is not None:
-                owner_root, _, _ = _resolve_active_root(conn, entity_type, row[0], lock=False)
+                owner_root = _resolve_active_root(conn, entity_type, row[0])[0]
                 if owner_root != active_id:
                     raise ValueError(
                         f"Key ({entity_type}, {prov}, {key}) is already owned by different entity_id={owner_root} (raw {row[0]})"
                     )
-                if row[0] == active_id and row[1]:
+                if (prov, key) in old_id_pairs and row == (active_id, True):
                     raise ValueError(
                         f"Key ({entity_type}, {prov}, {key}) is already is_current=true on {entity_type} id={active_id}; cannot add as old_id"
                     )
-            old_id_states[(prov, key)] = (row[0], bool(row[1])) if row is not None else None
-
-        set_id_states: dict[tuple[str, str], tuple[int, bool] | None] = {}
-        for prov, key in set_id_pairs:
-            row = conn.execute(
-                "SELECT entity_id, is_current FROM core.provider_ids WHERE entity_type = %s AND provider = %s AND provider_key = %s",
-                (entity_type, prov, key),
-            ).fetchone()
-            if row is not None:
-                owner_root, _, _ = _resolve_active_root(conn, entity_type, row[0], lock=False)
-                if owner_root != active_id:
-                    raise ValueError(
-                        f"Key ({entity_type}, {prov}, {key}) is already owned by different entity_id={owner_root} (raw {row[0]})"
-                    )
-            set_id_states[(prov, key)] = (row[0], bool(row[1])) if row is not None else None
+            key_states[prov, key] = row
 
         wrong_keys_present: list[tuple[str, str]] = []
-        for prov, key in wrong_key_pairs:
-            row = conn.execute(
-                "SELECT entity_id FROM core.provider_ids WHERE entity_type = %s AND provider = %s AND provider_key = %s",
-                (entity_type, prov, key),
-            ).fetchone()
+        for prov, key in sorted(wrong_key_pairs):
+            row = _provider_key_state(conn, entity_type, prov, key, lock=not dry_run)
             if row is not None:
                 owner_root, _, _ = _resolve_active_root(conn, entity_type, row[0], lock=False)
                 if owner_root != active_id:
@@ -1144,7 +1104,7 @@ def manage_entity_alias(
 
         # Snapshot pre-mutation PitchAPI state for player_native_aliases preservation (P1-2)
         had_cur_pitchapi = bool(
-            entity_type == "player"
+            entity_type == "player" and "pitchapi" in seen_set_provs and not dry_run
             and conn.execute(
                 """SELECT 1 FROM core.provider_ids
                    WHERE entity_type = 'player' AND provider = 'pitchapi'
@@ -1187,7 +1147,7 @@ def manage_entity_alias(
                 })
             plan["old_ids_added"] = [
                 f"{p}:{k}" for p, k in old_id_pairs
-                if old_id_states[(p, k)] is None or old_id_states[(p, k)][0] != active_id
+                if key_states[(p, k)] is None or key_states[(p, k)][0] != active_id
             ]
             plan["wrong_keys_removed"] = [f"{p}:{k}" for p, k in wrong_keys_present]
             plan["provider_ids_set"] = [f"{p}:{k}" for p, k in set_id_pairs]
@@ -1249,70 +1209,51 @@ def manage_entity_alias(
         for prov, key in sorted(set_id_pairs):
             if entity_type == "player" and prov == "pitchapi":
                 _ensure_player_native_alias(conn, active_id, had_cur_pitchapi)
-                had_cur_pitchapi = True
             demote_keys = [
                 r[0]
                 for r in conn.execute(
                     """SELECT provider_key FROM core.provider_ids
                        WHERE entity_type = %s AND provider = %s AND entity_id = %s
                          AND is_current AND provider_key <> %s
-                       ORDER BY provider_key""",
+                       ORDER BY provider_key FOR UPDATE""",
                     (entity_type, prov, active_id, key),
                 ).fetchall()
             ]
             for dk in demote_keys:
                 conn.execute(
                     """UPDATE core.provider_ids SET is_current = false, updated_at = now()
-                       WHERE entity_type = %s AND provider = %s AND provider_key = %s""",
-                    (entity_type, prov, dk),
+                       WHERE entity_type = %s AND provider = %s AND provider_key = %s AND entity_id = %s AND is_current""",
+                    (entity_type, prov, dk, active_id),
                 )
                 ops_rebind.append((prov, dk, active_id, False, "manual_key_retired"))
                 mutated = True
-            ex = conn.execute(
-                "SELECT entity_id, is_current FROM core.provider_ids WHERE entity_type = %s AND provider = %s AND provider_key = %s",
-                (entity_type, prov, key),
-            ).fetchone()
-            if ex is None:
-                conn.execute(
-                    """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
-                       VALUES (%s, %s, %s, %s, true)""",
-                    (entity_type, prov, key, active_id),
-                )
-                mutated = True
-            elif ex[0] != active_id or not ex[1]:
-                conn.execute(
-                    """UPDATE core.provider_ids SET entity_id = %s, is_current = true, updated_at = now()
-                       WHERE entity_type = %s AND provider = %s AND provider_key = %s""",
-                    (active_id, entity_type, prov, key),
-                )
-                if ex[0] != active_id:
-                    ops_rebind.append((prov, key, active_id, True, "key_rebound"))
-                mutated = True
-            plan["provider_ids_set"].append(f"{prov}:{key}")
 
-        # 1e) Add retired old_id entries (is_current=false; repoint if stranded on merged loser P1-3)
-        for prov, key in sorted(old_id_pairs):
-            ex = conn.execute(
-                "SELECT entity_id, is_current FROM core.provider_ids WHERE entity_type = %s AND provider = %s AND provider_key = %s",
-                (entity_type, prov, key),
-            ).fetchone()
-            if ex is None:
-                conn.execute(
+        # 1e) Apply the exact states we validated. A concurrent insert cannot be taken over.
+        for (prov, key), previous in key_states.items():
+            current = seen_set_provs.get(prov) == key
+            if current:
+                plan["provider_ids_set"].append(f"{prov}:{key}")
+            if previous == (active_id, current):
+                continue
+            if previous is None:
+                if not conn.execute(
                     """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
-                       VALUES (%s, %s, %s, %s, false)""",
-                    (entity_type, prov, key, active_id),
-                )
-                mutated = True
-                plan["old_ids_added"].append(f"{prov}:{key}")
-            elif ex[0] != active_id:
+                       VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING entity_id""",
+                    (entity_type, prov, key, active_id, current),
+                ).fetchone():
+                    raise ValueError(f"Concurrent assignment of key ({entity_type}, {prov}, {key})")
+            else:
                 conn.execute(
-                    """UPDATE core.provider_ids SET entity_id = %s, is_current = false, updated_at = now()
+                    """UPDATE core.provider_ids SET entity_id = %s, is_current = %s, updated_at = now()
                        WHERE entity_type = %s AND provider = %s AND provider_key = %s""",
-                    (active_id, entity_type, prov, key),
+                    (active_id, current, entity_type, prov, key),
                 )
-                ops_rebind.append((prov, key, active_id, False, "manual_key_retired"))
-                mutated = True
+                if previous[0] != active_id:
+                    reason = "key_rebound" if current else "manual_key_retired"
+                    ops_rebind.append((prov, key, active_id, current, reason))
+            if not current:
                 plan["old_ids_added"].append(f"{prov}:{key}")
+            mutated = True
 
         # 1f) Optional Wikidata metadata reset (founded_year + wikidata_fetched_at)
         if reset_wikidata:
@@ -3189,7 +3130,6 @@ def rotate_team_key(
         #   5. ops.reep_links
         touched_editions: set[int] = set()
         merged_ov = 0
-        reviews_closed = 0
         sorted_lock_eds = sorted(all_lock_ed_ids)
         try:
             with conn.transaction():

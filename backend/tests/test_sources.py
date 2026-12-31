@@ -846,6 +846,31 @@ class UefaTest(unittest.TestCase):
             self.assertEqual(x("""SELECT id FROM core.venues WHERE id BETWEEN 6101 AND 6103
                                   AND wikidata_fetched_at IS NOT NULL ORDER BY id""").fetchall(), [(6102,)])
 
+    def test_wikidata_rechecks_corrections_before_restoring_a_name_match_or_postponing_a_club(self):
+        from vega.panna.identity_cli import manage_entity_alias
+
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("SET LOCAL ROLE vega_collect")
+            x("INSERT INTO core.teams(id, name, country_code) VALUES (5605,'North','FRA'), (5606,'South','FRA')")
+            x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                 VALUES ('team','wikidata','Q5605',5605)""")
+            manage_entity_alias(self.db, entity_type="team", target_id=5605,
+                                replace_wrong_keys=["wikidata:Q5605"], quarantine_links=["wikidata:Q5605"],
+                                quarantine_reason="wrong_club", reset_wikidata=True)
+            reply = {"sourceUrl":"https://www.wikidata.org/entity/Q5605", "founded":"1900"}
+            with self.subTest("name cannot restore an explicitly removed identity"):
+                self.assertFalse(wikidata.save_club(self.db, 5605, reply, NOW, expected=(None,None)))
+                self.assertIsNone(x("SELECT 1 FROM core.provider_ids WHERE provider_key='Q5605'").fetchone())
+                self.assertEqual(x("SELECT founded_year FROM core.teams WHERE id=5605").fetchone(), (None,))
+            manage_entity_alias(self.db, entity_type="team", target_id=5606,
+                                set_provider_ids=["wikidata:Q5606"], reset_wikidata=True)
+            with self.subTest("an old miss cannot delay the corrected club"):
+                wikidata.save_club(self.db, 5606, None, NOW, expected=(None,None))
+                self.assertEqual(x("SELECT wikidata_fetched_at FROM core.teams WHERE id=5606").fetchone(), (None,))
+            wikidata.save_club(self.db, 5606, None, NOW, expected=(None,"Q5606"))
+            self.assertEqual(x("SELECT wikidata_fetched_at FROM core.teams WHERE id=5606").fetchone(), (NOW,))
+
     def test_wikidata_restores_only_verified_club_associations_and_retains_history(self):
         from vega.store import Store
 

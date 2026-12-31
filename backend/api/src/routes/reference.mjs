@@ -83,25 +83,22 @@ async function splitBody(read, competition, season) {
 /** The standings body of a competition (and season), or a 404. */
 export async function standingsBody(read, competition, season) {
   if (SPLIT_LEAGUES[competition]) return splitBody(read, competition, season);
-  // Without a season: the current edition (else the latest one), as the legacy projection.
-  // Keep a withheld edition in the selection so it cannot fall through to history: J1's reviewed one (147, 150) and
-  // one whose stored ranks contradict themselves (159, FAILURE_MODES.md §43.1).
-  // The league's editions by their key, then the rows of the one kept: named by the
-  // league's public id, which the view computes for each row, the tables of every edition
-  // of the base were built before one was kept (0.15 s on 11 November 2026). The season is asked of the key:
-  // the row says the same, but once its edition's whole table is built, and the league's other seasons were built for that.
+  // Order the keys before computing any table. Keep the two boundaries so
+  // PostgreSQL stops at the first qualifying edition and reuses its rows.
+  // A withheld edition must return a 404 even if an older table exists.
   const rows = await read(
     `WITH edition AS (
-       SELECT k.competition_season_id FROM api.edition_keys k
+       SELECT t.rows FROM (
+         SELECT e.competition_season_id,coalesce(e.edition_is_current,false) AS active,e.season
+         FROM api.edition_keys e
+         WHERE e.league_id=$1 AND ($2::text IS NULL OR e.season=$2 OR e.native_label=$2)
+         ORDER BY active DESC,e.season DESC OFFSET 0) k
        CROSS JOIN LATERAL (
-         SELECT r.season,r.native_label,r.is_current FROM api.standing_rows r
-         WHERE r.competition_season_id=k.competition_season_id
-         UNION ALL
-         SELECT x.season,x.native_label,x.is_current FROM api.standings_withheld(k.competition_season_id) x
-         LIMIT 1) s
-       WHERE k.league_id=$1 AND ($2::text IS NULL OR k.season=$2 OR k.native_label=$2)
-       ORDER BY coalesce(s.is_current,false) DESC,s.season DESC LIMIT 1)
-     SELECT r.* FROM api.standing_rows r WHERE r.competition_season_id=(SELECT competition_season_id FROM edition)
+         SELECT ARRAY(SELECT r FROM api.standing_rows r
+                      WHERE r.competition_season_id=k.competition_season_id) AS rows OFFSET 0) t
+       WHERE cardinality(t.rows)>0 OR EXISTS (SELECT 1 FROM api.standings_withheld(k.competition_season_id))
+       ORDER BY k.active DESC,k.season DESC LIMIT 1)
+     SELECT r.* FROM edition CROSS JOIN LATERAL unnest(edition.rows) r
      ORDER BY CASE r.stage WHEN 'playoffs' THEN 0 WHEN 'clausura' THEN 1 WHEN 'regular' THEN 2 WHEN 'apertura' THEN 3 ELSE 4 END,
        r.stage NULLS FIRST,
        CASE WHEN r.stage = 'playoffs' THEN

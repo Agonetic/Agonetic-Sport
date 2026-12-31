@@ -121,6 +121,29 @@ class ArchiveTwinsTest(unittest.TestCase):
             merged = archives.merge_twins(self.collect, held)
         return merged, held, out.getvalue()
 
+    def test_merge_requires_two_real_sides_on_both_rows(self):
+        self.seed_apart()
+        for key in (TWIN, RESULT):
+            with self.subTest(key=key), self.db.transaction(force_rollback=True):
+                self.x("UPDATE core.matches SET away_team_id=NULL WHERE archive_key=%s", (key,))
+                before = self.state()
+                held = []
+                self.assertEqual(archives.merge_twins(self.db, held), {})
+                self.assertEqual(self.state(), before)
+                self.assertIn("goal_sides", {r["reason"] for r in held})
+
+    def test_do_not_transfer_a_goal_to_the_losing_side_or_an_unrelated_club(self):
+        self.seed_apart()
+        rows = self.rows()
+        for wrong in (rows[TWIN][6], rows[EVERTON][5], None):
+            with self.subTest(team=wrong), self.db.transaction(force_rollback=True):
+                self.x("UPDATE core.match_events SET team_id=%s WHERE match_id=%s", (wrong, rows[TWIN][0]))
+                before = self.state()
+                held = []
+                self.assertEqual(archives.merge_twins(self.db, held), {})
+                self.assertEqual(self.state(), before)
+                self.assertIn("goal_sides", {r["reason"] for r in held})
+
     def read(self, *requests):
         done = subprocess.run([NODE, str(ROOT / "tests" / "read_http.mjs"), DSN, json.dumps(list(requests))],
                               capture_output=True, text=True, timeout=120)

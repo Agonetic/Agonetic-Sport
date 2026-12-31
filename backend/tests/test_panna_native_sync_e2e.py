@@ -950,9 +950,15 @@ class NativeSync(unittest.TestCase):
             self.assertEqual(self.db.execute(recorded).fetchall(), [("cancelled", None, None), ("drawn", None, None)])
         self.assertEqual(self._import_again(name), (0, 0))
         # Given another day by the source, a tie removed does not come back, and does not stop the import either.
-        publish([*first, fixture("drawn", "Zarica", "Trzic", on=day + timedelta(days=9)), *drawn[1:], *played, fixture("new", "Izola", "Trzic", "Played", ("2", "0"), on=day + timedelta(days=9))])
+        publish([*first, fixture("drawn", "Zarica", "Trzic", on=day + timedelta(days=12)), *drawn[1:], *played, fixture("new", "Izola", "Trzic", "Played", ("2", "0"), on=day + timedelta(days=9))])
         self.assertEqual(self._import_again(name), (0, 0))
         self.assertEqual((self._match("drawn"), self._match("new")[1:]), (None, ("finished", 2, 0)))
+        # A forced backfill uses the legacy fixture path. It must respect the same withdrawal.
+        self.assertEqual(self.invoke(["--mode", "backfill", "--only", "opta_fixtures"], collect=True), 0, self.summary)
+        self.assertIn(name, self.loaded)
+        self.assertIsNone(self._match("drawn"))
+        for _ in range(2):
+            self.assertEqual(self._import_again(name), (0, 0))
         # A key that goes with no command still stops it.
         self.db.execute("DELETE FROM core.provider_ids WHERE entity_type='match' AND provider='opta' AND provider_key='alone'")
         self.assertEqual(self._import_again(name), (1, 1))

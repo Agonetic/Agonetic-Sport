@@ -7191,7 +7191,7 @@ def _club_identities(db, pair=None):
 
 
 def _repoint_team_on_matches(cur, from_tid: int, to_tid: int, matches_by_season: dict[int, list[int]]):
-    """Repoint a team across core.matches and all 25 per-match tables using indexed (season_id, match_id) lookups."""
+    """Repoint a team across matches and their reports using indexed (season_id, match_id) lookups."""
     if not matches_by_season:
         return
     all_mids = [mid for mids in matches_by_season.values() for mid in mids]
@@ -7231,6 +7231,10 @@ def _repoint_team_on_matches(cur, from_tid: int, to_tid: int, matches_by_season:
             move(tbl, sid, mids)
         for tbl in _PER_MATCH_TEAM_COL_TABLES:
             move(tbl, sid, mids)
+        cur.execute(
+            "UPDATE ops.opta_goal_figures SET team_id = %s WHERE season_id = %s AND match_id = ANY(%s) AND team_id = %s",
+            (to_tid, sid, mids, from_tid),
+        )
         cur.execute(
             "UPDATE core.match_h2h_meetings SET home_team_id = %s WHERE season_id = %s AND match_id = ANY(%s) AND home_team_id = %s",
             (to_tid, sid, mids, from_tid),
@@ -8117,6 +8121,14 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
             if _league_excess_goals(goals, teams, final, half, normal, penalties):
                 return table
     if aliases:
+        # A shirt match does not establish a replacement for the Opta
+        # player behind an independently recorded goal.
+        if cur.execute(
+            """SELECT 1 FROM ops.opta_goal_figures
+               WHERE season_id=%s AND match_id IN (%s,%s) AND player_id=ANY(%s) LIMIT 1""",
+            (sid, loser, keeper, sorted(aliases)),
+        ).fetchone():
+            return "opta_goal_figures"
         # The ordinary keyed conflict check joins on player_id. Check the
         # two differently numbered copies of this shirt before aligning them.
         for table in ("lineup_players", "player_match_stats"):
@@ -8342,6 +8354,7 @@ def _find_fk_table_conflict(
     core_table_cols: dict[str, list[str]] | None = None,
     skip_tables: frozenset[str] = frozenset(),
     team_id_remap: dict[int, int] | None = None,
+    lock_figures: bool = False,
 ) -> str | None:
     """Astra R5 P0-5: Preflight ALL FK-cascading keyed match tables for conflicting non-NULL payloads on PK collisions.
 
@@ -8352,6 +8365,18 @@ def _find_fk_table_conflict(
     """
     if core_table_cols is None:
         core_table_cols = _load_core_match_table_cols(cur)
+
+    # Each nonempty file is the whole report, including players with no
+    # minutes. Combining different files could invent an extra own goal.
+    figures = sql.SQL("""SELECT match_id, player_id, team_id, goals, own_goals FROM ops.opta_goal_figures
+                         WHERE season_id=%s AND match_id IN (%s,%s) ORDER BY match_id, player_id""")
+    if lock_figures:
+        figures += sql.SQL(" FOR UPDATE")
+    reports = defaultdict(set)
+    for mid, player, team, goals, own in cur.execute(figures, (sid, d_mid, c_mid)):
+        reports[mid].add((player, (team_id_remap or {}).get(team, team), goals, own))
+    if len(reports) == 2 and reports[d_mid] != reports[c_mid]:
+        return "opta_goal_figures"
 
     def _norm_expr(alias: str, col: str) -> sql.Composable:
         col_ref = sql.SQL("{a}.{c}").format(a=sql.SQL(alias), c=sql.Identifier(col))
@@ -9246,6 +9271,7 @@ def _execute_match_merges(
                         c_mid,
                         core_table_cols=core_table_cols,
                         skip_tables=pair_skip_tables,
+                        lock_figures=True,
                     )
                     if conflict_tbl is not None:
                         record_review(
@@ -9748,6 +9774,19 @@ def _execute_match_merges(
                         "DELETE FROM core.match_actions WHERE season_id = %s AND match_id = %s",
                         (sid, d_mid),
                     )
+
+                # This table intentionally has no match FK. Move its proof
+                # before the events are credited, leaving duplicate reports
+                # untouched on the keeper. The preflight locked both copies.
+                cur.execute(
+                    """DELETE FROM ops.opta_goal_figures d USING ops.opta_goal_figures c
+                       WHERE d.season_id=%s AND d.match_id=%s AND c.season_id=d.season_id AND c.match_id=%s
+                         AND c.player_id=d.player_id AND c.team_id IS NOT DISTINCT FROM d.team_id
+                         AND (c.goals,c.own_goals)=(d.goals,d.own_goals)""",
+                    (sid, d_mid, c_mid),
+                )
+                cur.execute("UPDATE ops.opta_goal_figures SET match_id=%s WHERE season_id=%s AND match_id=%s",
+                            (c_mid, sid, d_mid))
 
                 # 8b. core.match_events: preserve distinct & conflicting timeline payloads across ALL factual columns
                 #     with gap-safe smallint seq allocation (Astra P0 history + Astra R6 fixtures.py #2!)

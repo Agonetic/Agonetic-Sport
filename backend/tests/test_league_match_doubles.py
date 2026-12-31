@@ -1688,6 +1688,66 @@ class TwoSources(Base):
             finally:
                 self.x("RESET ROLE")
 
+    def test_manual_match_cleanup_keeps_the_own_goal_figure_for_later_replays(self):
+        from vega.panna.halves import credit_own_goals, uncredit_own_goals
+        day = date(SEASON, 12, 3)
+        ours = self.match(self.edition, self.home, self.away, day, score=(1, 2))
+        theirs = self.match(self.edition, self.home, self.away, day, score=(1, 2), by="opta")
+        first, second, defender = self.players("Forward", "Visitor", "Defender")
+        for seq, (minute, side, player) in enumerate(((20, self.home, first), (42, self.away, second), (65, self.away, defender)), 1):
+            self.x("""INSERT INTO core.match_events(season_id, match_id, seq, minute, event_type, team_id, player_id, is_own_goal)
+                      VALUES (%s,%s,%s,%s,'goal',%s,%s,%s)""", SEASON, theirs, seq, minute, side, player, player == defender)
+        self.x("INSERT INTO ops.family_provenance(match_id, family, provider) VALUES (%s,'events','opta')", theirs)
+        self.x("""INSERT INTO ops.opta_goal_figures(season_id, match_id, player_id, team_id, goals, own_goals)
+                  VALUES (%s,%s,%s,%s,0,1)""", SEASON, theirs, defender, self.home)
+        self._manual_pair(ours, theirs, explicit=True)
+        self.assertGone(theirs, ours)
+        uncredit_own_goals(self.db, SEASON, [ours])
+        self.assertEqual(self.one("SELECT team_id FROM core.match_events WHERE match_id=%s AND minute=65", ours), self.home)
+        self.assertEqual(credit_own_goals(self.db, [(SEASON, ours)]), {ours})
+        self.assertEqual(self.one("SELECT team_id FROM core.match_events WHERE match_id=%s AND minute=65 AND is_own_goal", ours), self.away)
+        self.assertEqual(credit_own_goals(self.db, [(SEASON, ours)]), set())
+        self.assertEqual(self.x("SELECT match_id, player_id, team_id, own_goals FROM ops.opta_goal_figures").fetchall(),
+                         [(ours, defender, self.home, 1)])
+
+    def test_conflicting_goal_reports_hold_the_pair_until_the_files_agree(self):
+        ours, theirs = self.final()
+        player, = self.players("Defender")
+        for match, goals, own in ((ours, 1, 0), (theirs, 0, 1)):
+            self.x("""INSERT INTO ops.opta_goal_figures(season_id, match_id, player_id, team_id, goals, own_goals)
+                      VALUES (%s,%s,%s,%s,%s,%s)""", SEASON, match, player, self.home, goals, own)
+        with self.assertRaisesRegex(ValueError, "CONFLICTING_OPTA_GOAL_FIGURES_PAYLOAD"):
+            self._manual_pair(ours, theirs, explicit=True)
+        self.assertEqual(self.ids(self.edition), {ours, theirs})
+        self.x("UPDATE ops.opta_goal_figures SET goals=1, own_goals=0 WHERE match_id=%s", theirs)
+        self._manual_pair(ours, theirs, explicit=True)
+        self.assertGone(theirs, ours)
+        self.assertEqual(self.x("SELECT match_id, player_id, goals, own_goals FROM ops.opta_goal_figures").fetchall(),
+                         [(ours, player, 1, 0)])
+
+    def test_matching_shirts_do_not_transfer_an_opta_own_goal_figure(self):
+        ours, theirs = self.final()
+        left, right = self.players("Ali Camara", "Ali Camara")
+        self._starter(ours, self.home, left, 10)
+        self._starter(theirs, self.home, right, 10)
+        self.x("""INSERT INTO ops.opta_goal_figures(season_id, match_id, player_id, team_id, goals, own_goals)
+                  VALUES (%s,%s,%s,%s,0,1)""", SEASON, theirs, right, self.home)
+        self.assertEqual(self.settle()["merged"], 0)
+        self.x("DELETE FROM ops.opta_goal_figures WHERE season_id=%s AND match_id=%s", SEASON, theirs)
+        self.assertEqual(self.settle()["merged"], 1)
+
+    def test_goal_figures_follow_a_team_correction_only_on_the_selected_match(self):
+        from vega.panna.reconcile import _repoint_team_on_matches
+        changed, other = self.final()
+        player, = self.players("Defender")
+        for match in (changed, other):
+            self.x("""INSERT INTO ops.opta_goal_figures(season_id, match_id, player_id, team_id, goals, own_goals)
+                      VALUES (%s,%s,%s,%s,0,1)""", SEASON, match, player, self.home)
+        replacement = self.teams[2]
+        _repoint_team_on_matches(self.db, self.home, replacement, {SEASON: [changed]})
+        self.assertEqual(dict(self.x("SELECT match_id, team_id FROM ops.opta_goal_figures")),
+                         {changed: replacement, other: self.home})
+
     def test_manual_match_cleanup_joins_only_corroborated_goals_and_shots(self):
         ours, theirs = self.final()
         players = self.players("A", "B", "C", "D")

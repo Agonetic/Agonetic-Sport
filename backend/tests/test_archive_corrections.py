@@ -323,6 +323,50 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
                 self.fresh(source, (season,))
                 self.assertEqual((self.state(), self.events(), self.published()), snapshot)
 
+    def test_an_archive_row_number_cannot_transfer_a_regulation_score_to_another_fixture(self):
+        key, season = "r:europe/1997-98/champs:52", "1997/1998"
+        self.fresh(self.return_leg_source(), (season,))
+        def result():
+            return self.x("SELECT to_jsonb(m) FROM core.matches m WHERE archive_key=%s", (key,)).fetchone()
+        before = result()
+        self.assertEqual(before[0]["home_score_90"], 2)
+        for change in (dict(day=20), dict(home="Another team › CRO (4)"), dict(home="Another team › CRO (4)", day=20)):
+            with self.subTest(change=change):
+                source = self.return_leg_source(**change, supplied="0-0")
+                plan = archives.plan(self.db, source, {season})
+                archives.apply(self.db, source, plan, {season})
+                self.assertEqual(result(), before)
+                self.assertEqual(self.entries(plan, season)[key]["class"], "held")
+
+    def test_a_public_record_also_requires_an_unchanged_goal_sheet(self):
+        key = "g:aut-bundesliga:2023-06-05:1118"
+        home, away = "Wolfsberger AC", "Austria Lustenau"
+        def sheet(clocks):
+            return dict(key=key, competitionId="g:aut-bundesliga", competition="Bundesliga",
+                        country="Autriche", date="2023-06-05", round="", team1=home, team2=away,
+                        score=[1, 2], notes=["après prolongation"], source=None,
+                        goals=[dict(minute=t, score=s, side=side, player="Player")
+                               for t, s, side in zip(clocks, ([1, 0], [1, 1], [1, 2]), ("home", "away", "away"))])
+        original = sheet(("85", "90+6", "105"))
+        with self.db.transaction():
+            data = dict(matches=[original], competitions=[dict(id="g:aut-bundesliga", name="Bundesliga", country="Autriche")])
+            self.assertFalse(archives._season(self.db, "2022/2023", data, archives.provider_of, {}, {}, write=True)["refused"])
+        mid, h, a = self.x("""UPDATE core.matches SET archive_position=4 WHERE archive_key=%s
+                             RETURNING id, home_score_90,away_score_90""", (key,)).fetchone()
+        self.assertEqual((h, a), (1, 1))
+        self.x("UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL WHERE id=%s", (mid,))
+        preview = self.regulation_command("--dry-run")
+        self.assertEqual(preview["matches"], 1)
+        with self.subTest("clocks in storage"):
+            self.assertEqual(self.x("""UPDATE core.match_events SET minute=minute+10, source_minute='95'
+                                       WHERE season_id=2022 AND match_id=%s AND minute=85""", (mid,)).rowcount, 1)
+            self.regulation_command("--plan-sha256", preview["plan_sha256"], "--at-most", "1", status="plan_changed")
+        for change in (dict(scoreDisagreement=True), dict(minute="95"), dict(side="away")):
+            with self.subTest(change=change):
+                changed = sheet(("85", "90+6", "105"))
+                changed["goals"][0].update(change)
+                self.assertIsNone(archives.match_row(changed)["home_score_90"])
+
     def test_a_reviewed_goal_sequence_must_still_match_in_file_and_in_storage(self):
         key = "g:dfb-pokal:2024-08-16:74"
         def sheet(last_equaliser):

@@ -51,7 +51,7 @@ def _owners(conn, scope, *, lock=False):
 
 def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta_events=False):
     """Match the entire file by key, then read the provider's order independently of shot_no."""
-    rows, keys, credits = [], [], {}
+    rows, keys, credits, takers = [], [], {}, {}
     stored = {s[1]: s for s in shots}
     if not shots or len(stored) != len(shots) or stored.keys() != {s[2] for s in source} or len(shots) != len(source):
         return []
@@ -68,6 +68,8 @@ def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta
             return []
         rows.append(Row("shot", minute, sec, team, player, period, how == "penalty", outcome == "goal", own, outcome, x, y))
         keys.append(key)
+        if actor and (player is not None or actor == label):
+            takers[key] = actor
         if player is not None and minute >= 90 and outcome == "goal" and not own:
             credits.setdefault((player, minute), set()).add((team, actor))
     goals = {}
@@ -79,10 +81,11 @@ def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta
                                         for team, actor in credits[k])):
                 return []
             goals[k] = None if k in goals else phase
-    phases = confirmed_periods(rows, facts, goals, keys, raw)
+    clocks = raw.kick_clocks(rows, keys, takers, facts) if raw else {}
+    phases = confirmed_periods(rows, facts, goals, keys, raw, clocks=clocks)
     conversions = not phases and opta_events
     if conversions:
-        phases = confirmed_conversions(rows, facts, events, keys, raw)
+        phases = confirmed_conversions(rows, facts, events, keys, raw, clocks=clocks)
         if phases and any(source[i][6] is not None and rows[i].player is None for i in phases):
             return []
     if not phases:
@@ -140,6 +143,8 @@ def _plan(conn, owners, files, *, lock=False):
                                  opta_events=mid in independent)
                 if moves:
                     relevant = [(s[1], actions.shots[s[1]]) for s in shots[mid] if actions and s[1] in actions.shots]
+                    if actions and actions.unlinked_kicks:
+                        relevant.extend(sorted(actions.unlinked_kicks.items()))
                     proof = _digest([owner, facts[mid], shots[mid], events[mid], relevant])
                     yield Change(sid, mid, owner[0], proof, moves)
 

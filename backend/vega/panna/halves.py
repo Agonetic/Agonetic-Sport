@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 from .. import match_reports
 from . import reviewed_own_goals
-from .catalog import safe_bigint, safe_real, safe_smallint, safe_str
+from .catalog import normalize_opta_shot_coords, safe_bigint, safe_real, safe_smallint, safe_str
 from .own_goals import Evidence, other_side, own_goals
 from .shot_evidence import (PERIODS, has_review, recheck_taker, reviewed_fixtures, reviewed_goal_keys,
                             reviewed_goal_period, reviewed_period, shot_outcome, supported_period)
@@ -230,11 +230,12 @@ def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None 
 class RawHalves:
     """The periods of one match's raw shots, goals, cards and substitutions."""
 
-    __slots__ = ("shots", "actions", "actors", "extra", "kick_keys")
+    __slots__ = ("shots", "actions", "actors", "extra", "kick_keys", "unlinked_kicks")
 
     def __init__(self, whole: bool = True):
         self.shots: dict[str, tuple | None] = {}
         self.kick_keys: list[str | None] = []
+        self.unlinked_kicks: dict[str, tuple] = {}
         self.actions: dict[tuple, set[int | None]] = defaultdict(set)
         self.actors: set[tuple] = set()
         self.extra = False if whole else None  # extra time played; unknown when the match has no raw action
@@ -243,7 +244,7 @@ class RawHalves:
         kind = ACTIONS.get(type_code)
         if kind is None:
             if event_id is not None:
-                self.shots[str(event_id)] = None
+                self.discard(str(event_id))
             return
         if period_code in (3, 4):
             self.extra = True
@@ -256,6 +257,11 @@ class RawHalves:
             key = str(event_id)
             # A goal with a reported but unresolved actor is not an anonymous goal.
             unresolved = kind == "goal" and player is None and bool(source_player)
+            if key in self.shots:
+                self.discard(key)
+            elif unresolved and period_code == 5 and type_code == 16:
+                # This cannot supply a player link or prove a shot on its own.
+                self.unlinked_kicks[key] = (team, source_player, minute, second, x, y)
             self.shots[key] = (None if key in self.shots or kind not in ("shot", "goal") or unresolved
                                else (team, player, minute, type_code, period_code, x, y, second))
         if kind == "shot" or minute is None:
@@ -265,6 +271,36 @@ class RawHalves:
             self.actions[(kind, "player", player, minute)].add(period_code)
         if team is not None:
             self.actions[(kind, "team", team, minute)].add(period_code)
+
+    def discard(self, key):
+        self.shots[key] = None
+        self.unlinked_kicks.pop(key, None)
+
+    def kick_clocks(self, rows, keys, takers, facts):
+        """Only for verifying the whole decision. Never fill a local actor."""
+        if (not self.unlinked_kicks or not takers or not facts.shoot_out or None in facts.penalties
+                or facts.penalties[0] == facts.penalties[1] or len(rows) != len(keys)
+                or len(set(keys)) != len(keys) or len(self.kick_keys) != len(set(self.kick_keys))):
+            return {}
+        clocks = {}
+        for key, row in zip(keys, rows):
+            if key not in self.unlinked_kicks:
+                continue
+            team, actor, minute, second, x, y = self.unlinked_kicks[key]
+            if (not actor or takers.get(key) != actor or team is None or team != row.team
+                    or not row.goal or row.outcome != "goal" or row.own or not row.penalty
+                    or minute is None or minute < 90 or row.minute != minute or second is None
+                    or not 0 <= second < 60 or row.second != second):
+                return {}
+            # A thin event sheet uses two zeroes for a missing location.
+            if (x, y) == (0, 0) and (row.x, row.y) == (None, None):
+                clocks[key] = second
+                continue
+            mx, my, _, _ = normalize_opta_shot_coords(x, y, None, None)
+            if (None in (mx, my, row.x, row.y) or abs(mx - row.x) > 0.00011 or abs(my - row.y) > 0.00011):
+                return {}
+            clocks[key] = second
+        return clocks if clocks.keys() == self.unlinked_kicks.keys() else {}
 
     def event(self, event_type, team, player, related, minute) -> int | None:
         """The period code of an event, None when the raw file does not settle it (PN-125)."""
@@ -311,14 +347,15 @@ def read_raw_halves(path: Path, match_map: dict, team_map: dict, player_map: dic
                 safe_smallint(second, strict_exact=True), safe_real(x), safe_real(y), source_player=safe_str(player))
     # Avoid keeping a season of passes in memory. Probe the two key columns only
     # for possible collisions with an attempt from the first pass.
-    keys = {int(k) for raw in out.values() for k, action in raw.shots.items() if action is not None}
+    keys = {int(k) for raw in out.values() for k, action in raw.shots.items()
+            if action is not None or k in raw.unlinked_kicks}
     if keys:
         others = ~ds.field("type_id").isin(list(ACTIONS)) & ds.field("event_id").isin(list(keys))
         for batch in data.to_batches(columns=["match_id", "event_id"], filter=others):
             for match, event in zip(*batch.to_pydict().values()):
                 target = match_map.get(safe_str(match))
                 if target and (raw := out.get((target[1], target[0]))) is not None:
-                    raw.shots[str(safe_bigint(event, strict_exact=True))] = None
+                    raw.discard(str(safe_bigint(event, strict_exact=True)))
     return out
 
 
@@ -854,7 +891,7 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
     keys = _action_ids(row[1] for rows in shots.values() for row in rows)
     if keys:
         for mid, key in conn.execute(_OTHER_ACTIONS, (sid, list(shots), keys, list(ACTIONS))):
-            halves[sid, mid].shots[str(key)] = None
+            halves[sid, mid].discard(str(key))
     reports = match_reports.load(conn, sid, mids)
     own_reviews = reviewed_own_goals.load(conn, events, facts)
     confirmed = reviewed_results.applied(conn, mids)

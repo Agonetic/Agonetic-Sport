@@ -13,7 +13,7 @@ import psycopg
 from psycopg import sql
 
 from . import joined_details, ml_observations
-from .league_meetings import ReviewedMeetings
+from .league_meetings import ReviewedMeetings, permits_event_refresh
 from .normalize import NormalizedFamily, number
 from .period_scores import SCORE_FIELDS, SCORE_PHASES, consistent
 from .seasons import LAST_ARCHIVE_SEASON, season_id, sporting_season
@@ -1452,7 +1452,7 @@ class Store:
             queue_first_seen(self.conn, kind, ident)
         return ident
 
-    def references(self, batch):
+    def references(self, batch, *, reviewed_match=None):
         grouped = {}
         for ref in batch.references:
             if ref.entity_type == "match":
@@ -1518,6 +1518,8 @@ class Store:
                     (resolved_ids,),
                 )
                 locked[kind] = set(resolved_ids)
+        if reviewed_match and not permits_event_refresh(self.conn, *reviewed_match, batch):
+            raise StoreError("PARTIAL_AFTER_REVIEW")
         known = self._known_references(items, locked)
         for (kind, key), fields in items:
             if (kind, key) not in known:
@@ -2750,7 +2752,8 @@ class Store:
                 ("pitchapi:match:" + key,),
             )
             match_row = self.conn.execute(
-                "SELECT season_id,competition_season_id,home_team_id,away_team_id,status::text FROM core.matches WHERE id=%s FOR UPDATE",
+                """SELECT season_id,competition_season_id,home_team_id,away_team_id,status::text,source::text
+                   FROM core.matches WHERE id=%s FOR UPDATE""",
                 (mid,),
             ).fetchone()
             if match_row is None:
@@ -2759,7 +2762,7 @@ class Store:
 
                     ack(self.conn, *lease)
                 return False
-            sid, eid, home, away, status = match_row
+            sid, eid, home, away, status, source = match_row
             # PN-52: Re-verify BOTH Opta family ownership AND current PitchAPI key UNDER the parent match lock
             # (handles concurrent Opta takeover and key demotion even when provider_key was not passed explicitly).
             for frame in self._cache_stack:
@@ -2792,7 +2795,8 @@ class Store:
                 # rows of an accepted answer: refused, the rows kept; the failure path makes the family due again
                 # (FAILURE_MODES.md §37, E02d). A first empty answer is written as before.
                 raise StoreError("EMPTY_AFTER_OBSERVATION")
-            self.references(batch)
+            review = (sid, mid) if source == "vega" and family == "events" else None
+            self.references(batch, reviewed_match=review)
             self._unknown(family, batch)
             fingerprint = digest(batch)
             prior = self.conn.execute(
@@ -2818,6 +2822,7 @@ class Store:
                 or prior[0] is None
                 or bytes(prior[0]) != fingerprint
                 or (self._has_provenance and batch.coverage == "ok" and prior_prov == "opta")
+                or (family == "events" and prior_prov == "vega")
             )
             if (changed and family == "shots" and prior_prov == "pitchapi" and batch.coverage == "ok"
                     and prior and prior[0] is not None and prior[1] == "ok"

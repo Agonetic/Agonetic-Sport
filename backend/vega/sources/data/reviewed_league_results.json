@@ -11,7 +11,14 @@
         "away": "1xbvyokv7i6retzwi0gyp5zx0",
         "score": [1, 4],
         "halftime": [0, 2],
-        "evidence": "https://premierleague.ffa.am/en/games/f96108"
+        "evidence": "https://premierleague.ffa.am/en/games/f96108",
+        "scorers": [
+          [1, 31, 0, "Levon Petrosyan", null],
+          [1, 42, 0, "Hamlet Minasyan", "pen"],
+          [1, 70, 0, "Janik Davtyan", null],
+          [0, 86, 0, "Petros Avetisyan", "pen"],
+          [1, 90, 3, "Artur Danielyan", null]
+        ]
       },
       {
         "decision": "duplicate",
@@ -43,7 +50,16 @@
         "away": "4kazatxv1xzxdg2470lxzbdyi",
         "score": [2, 2],
         "halftime": [2, 0],
-        "evidence": "https://bpfl.bg/schedule/2469"
+        "evidence": "https://bpfl.bg/schedule/2469",
+        "report": "https://bpfl.bg/news/4-gola-za-start-na-sezona-spartak-varna-i-cska-1948-ne-izliecixa-pobeditel-video",
+        "clock_check": "https://bntnews.bg/news/spartak-varna-i-cska-1948-ne-se-pobediha-v-otkrivashtiya-mach-na-sezona-1403762news.html",
+        "clock_note": "The league report and BNT put the second goal at 45, the sheet at 36. The sheet and BNT put the penalty at 51. The late Martínez goal was disallowed.",
+        "scorers": [
+          [0, 13, 0, "Georg Stojanovski", null],
+          [0, 45, 0, "Joey Tshitoku", null],
+          [1, 51, 0, "Mamadou Lamine Diallo", "pen"],
+          [1, 77, 0, "Frédéric Maciel", null]
+        ]
       },
       {
         "decision": "missing",
@@ -52,7 +68,12 @@
         "away": "dh8dclby3pro34ot9l49iflw",
         "score": [2, 1],
         "halftime": [1, 0],
-        "evidence": "https://bpfl.bg/schedule/2470"
+        "evidence": "https://bpfl.bg/schedule/2470",
+        "scorers": [
+          [0, 22, 0, "Kristian Dimitrov", null],
+          [0, 70, 0, "Akram Bouras", null],
+          [1, 84, 0, "Denislav Minchev", null]
+        ]
       }
     ],
     "order": {
@@ -78,7 +99,14 @@
         "score": [2, 2],
         "halftime": [2, 0],
         "evidence": "https://rfef.es/sites/default/files/sanciones/Resolucion_TFE_AND_2D.pdf",
-        "report": "https://www.laliga.com/es-FR/partido/temporada-2026-2027-laliga-hypermotion-cd-tenerife-fc-andorra-12"
+        "report": "https://www.laliga.com/es-FR/partido/temporada-2026-2027-laliga-hypermotion-cd-tenerife-fc-andorra-12",
+        "clock_check": "https://www.laliga.com/en-CA/match/temporada-2026-2027-laliga-hypermotion-cd-tenerife-fc-andorra-12",
+        "scorers": [
+          [0, 3, 0, "Christian Gomis", null],
+          [0, 39, 0, "Enric Gallego", "pen"],
+          [1, 83, 0, "Lautaro de León", "pen"],
+          [1, 88, 0, "Stefan Golubović", null]
+        ]
       }
     ]
   },

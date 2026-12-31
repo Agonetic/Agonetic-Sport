@@ -305,6 +305,22 @@ class RawHalves:
         self.unlinked_kicks.pop(key, None)
         self.unlinked_clocks.pop(key, None)
 
+    def matching_kick_clock(self, key, row, taker, *, retain=False):
+        """A single clock can reject a replay. Only a complete series can prove the phase."""
+        team, actor, minute, second, x, y, kind = self.unlinked_kicks[key]
+        if (not actor or (not retain and taker != actor) or team is None or team != row.team
+                or row.goal != (kind == 16) or row.outcome != shot_outcome(False, kind) or row.own or not row.penalty
+                or minute is None or minute < 90 or row.minute != minute or second is None
+                or not 0 <= second < 60 or row.second not in (None, second)):
+            return None
+        # A thin event sheet uses two zeroes for a missing location.
+        if (x, y) == (0, 0) and (row.x, row.y) == (None, None):
+            return second
+        mx, my, _, _ = normalize_opta_shot_coords(x, y, None, None)
+        if None in (mx, my, row.x, row.y) or abs(mx - row.x) > 0.00011 or abs(my - row.y) > 0.00011:
+            return None
+        return second
+
     def kick_clocks(self, rows, keys, takers, facts, *, previous=None):
         """Only for verifying the whole decision. Never fill a local actor."""
         if (not self.unlinked_kicks or not takers or not facts.shoot_out or None in facts.penalties
@@ -315,23 +331,13 @@ class RawHalves:
         for i, (key, row) in enumerate(zip(keys, rows)):
             if key not in self.unlinked_kicks:
                 continue
-            team, actor, minute, second, x, y, kind = self.unlinked_kicks[key]
             # A legacy, entirely unlinked shot may keep a confirmed period,
             # never acquire one from the sole unresolved action. A conflicting
             # key is not missing evidence. The entire series must still agree.
             retain = (previous is not None and previous[i] == "penalties" and row.player is None
                       and key in takers and takers[key] is None)
-            if (not actor or (not retain and takers.get(key) != actor) or team is None or team != row.team
-                    or row.goal != (kind == 16) or row.outcome != shot_outcome(False, kind) or row.own or not row.penalty
-                    or minute is None or minute < 90 or row.minute != minute or second is None
-                    or not 0 <= second < 60 or row.second not in (None, second)):
-                return {}
-            # A thin event sheet uses two zeroes for a missing location.
-            if (x, y) == (0, 0) and (row.x, row.y) == (None, None):
-                clocks[key] = second
-                continue
-            mx, my, _, _ = normalize_opta_shot_coords(x, y, None, None)
-            if (None in (mx, my, row.x, row.y) or abs(mx - row.x) > 0.00011 or abs(my - row.y) > 0.00011):
+            second = self.matching_kick_clock(key, row, takers.get(key), retain=retain)
+            if second is None:
                 return {}
             clocks[key] = second
         return clocks if clocks.keys() == self.unlinked_kicks.keys() else {}

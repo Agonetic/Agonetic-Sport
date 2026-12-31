@@ -313,7 +313,8 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          # 325 appends the regulation pair to archive reads (-- vega:online).
          "325_archive_regulation.sql",
          "326_pair_inplay_cards.sql",
-         "327_league_goal_sheets.sql"]
+         "327_league_goal_sheets.sql",
+         "328_computed_extra_time.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -540,11 +541,12 @@ class DeploymentMigrationsTest(unittest.TestCase):
                WHERE table_schema='core' AND table_name='shots' AND column_name='second'""").fetchone(),
             ("smallint", "YES", None))
 
-    def test_existing_shootout_scores_are_not_assigned_an_invented_origin(self):
-        self.assertEqual(self.db.execute(
-            """SELECT udt_name, is_nullable, column_default FROM information_schema.columns
-               WHERE table_schema='core' AND table_name='matches' AND column_name='computed_shootout'""").fetchone(),
-            ("_int2", "YES", None))
+    def test_existing_cup_scores_are_not_assigned_an_invented_origin(self):
+        for column in ("computed_shootout", "computed_extra_time"):
+            self.assertEqual(self.db.execute(
+                """SELECT udt_name, is_nullable, column_default FROM information_schema.columns
+                   WHERE table_schema='core' AND table_name='matches' AND column_name=%s""", (column,)).fetchone(),
+                ("_int2", "YES", None), column)
 
     def test_310_the_unread_tables_are_gone_and_the_versions_still_read(self):
         x = self.db.execute

@@ -403,7 +403,7 @@ def _write_scores(conn, changes):
     changed = conn.execute(
         """UPDATE core.matches m SET home_score=q.h,away_score=q.a,home_score_90=q.h90,away_score_90=q.a90,
            home_score_et=q.het,away_score_et=q.aet,home_penalty_score=q.hp,away_penalty_score=q.ap,
-           computed_shootout=NULL,revision=revision+1,updated_at=now()
+           computed_shootout=NULL,computed_extra_time=NULL,revision=revision+1,updated_at=now()
            FROM unnest(%s::integer[],%s::smallint[],%s::smallint[],%s::smallint[],%s::smallint[],
                        %s::smallint[],%s::smallint[],%s::smallint[],%s::smallint[])
              AS q(id,h,a,h90,a90,het,aet,hp,ap) WHERE m.id=q.id""",
@@ -415,9 +415,9 @@ def _write_scores(conn, changes):
 def _apply(conn, changes, events):
     store = Store(conn)
     if shared := [c for c in changes if "pitch" in c.sheet]:
-        # A duration correction cannot write the published score, shoot-out or provenance columns.
+        # Only replace the duration and retire any inference about it. Keep the final score and kicks.
         changed = conn.execute(
-            """UPDATE core.matches m SET home_score_et=q.h,away_score_et=q.a,
+            """UPDATE core.matches m SET home_score_et=q.h,away_score_et=q.a,computed_extra_time=NULL,
                       revision=revision+1,updated_at=now()
                FROM unnest(%s::integer[],%s::bigint[],%s::smallint[],%s::smallint[]) AS q(id,rev,h,a)
                WHERE m.id=q.id AND m.revision=q.rev

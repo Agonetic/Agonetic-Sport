@@ -18,7 +18,9 @@ from .shot_names import _asset, _same_block_marker, _same_position
 SHOTS_SQL = """SELECT s.match_id,s.shot_no,s.provider_shot_key,s.team_id,s.player_id,s.minute,s.second,
                       s.outcome::text,s.x,s.y,s.is_blocked,s.is_own_goal,s.situation::text,
                       s.reported_player_key,m.revision,s.period::text
-               FROM core.shots s JOIN core.matches m ON m.id=s.match_id AND m.season_id=s.season_id
+               FROM core.shots s
+               JOIN LATERAL (SELECT revision FROM core.matches
+                             WHERE id=s.match_id AND season_id=s.season_id LIMIT 1) m ON true
                WHERE s.season_id=%s AND s.match_id=ANY(%s) ORDER BY s.match_id,s.shot_no"""
 ACTIONS_SQL = """SELECT match_id,event_id::text,team_id,player_id,minute,type_code,period_code,x,y,second,
                         source_team_key,source_player_key

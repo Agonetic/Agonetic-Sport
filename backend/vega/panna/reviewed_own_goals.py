@@ -87,7 +87,7 @@ class Review(NamedTuple):
         return placed
 
 
-def confirmed_owners(conn, keys):
+def confirmed_owners(conn, keys, *, provider="opta"):
     """The actual current owner must be unmerged, undisputed and consistent with prior decisions."""
     if not keys:
         return {}
@@ -95,7 +95,7 @@ def confirmed_owners(conn, keys):
         """SELECT k.entity_type::text,k.provider_key,k.entity_id
            FROM unnest(%s::core.entity_type[],%s::text[]) AS pick(entity_type,provider_key)
            JOIN ops.identity_live_keys k USING(entity_type,provider_key)
-           WHERE k.provider='opta' AND k.is_current AND NOT k.withheld AND NOT k.redirected
+           WHERE k.provider=%s AND k.is_current AND NOT k.withheld AND NOT k.redirected
              AND NOT EXISTS (SELECT 1 FROM ops.identity_baseline_keys b
                WHERE (b.entity_type,b.provider,b.provider_key)=(k.entity_type,k.provider,k.provider_key)
                AND (b.withheld OR b.redirected OR NOT b.is_current OR b.entity_id<>k.entity_id))
@@ -108,8 +108,8 @@ def confirmed_owners(conn, keys):
                WHERE (c.entity_type,c.provider,c.provider_key)=(k.entity_type,k.provider,k.provider_key)
                AND c.entity_id IS DISTINCT FROM k.entity_id)
              AND NOT EXISTS (SELECT 1 FROM ops.native_identity_candidates c
-               WHERE (c.entity_type,c.provider_key)=(k.entity_type,k.provider_key)
-               AND c.reason='contradictory_lineup')""", tuple(map(list, zip(*sorted(keys)))))}
+               WHERE k.provider='opta' AND (c.entity_type,c.provider_key)=(k.entity_type,k.provider_key)
+               AND c.reason='contradictory_lineup')""", (*map(list, zip(*sorted(keys))), provider))}
 
 
 def load(conn, mids, facts, *, incoming=None):

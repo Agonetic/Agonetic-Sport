@@ -21,8 +21,8 @@ const pageRoutes = [
         if (rel[0] === "home" || rel[0] === "home-dynamic" || rel[0] === "home-shell") return "/";
         // Entity ISR (`/e/[id]`), a tool's view (`/v/[view]`), soft-nav shell (`/s`), and dynamic override (`/d`) map to
         // their public directory route.
-        // The plans of a country with an offer of its own (`/[country]`) are /offres.
-        const own = rel.findIndex((part, i) => i > 0 && ["e", "v", "d", "s", "[country]"].includes(part));
+        // The plans of a country with an offer of its own (`/[country]`) are /offres, the assistant where it is closed (`/closed`) is /agon.
+        const own = rel.findIndex((part, i) => i > 0 && ["e", "v", "d", "s", "[country]", "closed"].includes(part));
         const pub = own > 0 ? rel.slice(0, own) : rel;
         return "/" + pub.join("/");
       })

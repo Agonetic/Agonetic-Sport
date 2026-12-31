@@ -47,6 +47,15 @@ def _validate(key, sheet, files):
     for name in ("result", "goals", "report"):
         if name in proof and not re.fullmatch("[0-9a-f]{64}", files[proof[name]["file"]]):
             raise ValueError("missing pinned source")
+    # A public score can be better documented than the local goal list.
+    # Still bind that list exactly, including an empty or incomplete one.
+    timeline = proof["timeline"]
+    previous = [0, 0]
+    for minute, *score in timeline:
+        if (not minute or not _pair(score) or [a - b for a, b in zip(score, previous)] not in ([1, 0], [0, 1])
+                or any(x > y for x, y in zip(score, final))):
+            raise ValueError("invalid goal sequence")
+        previous = score
     if method == "explicit_ft_et":
         if regular != sheet["reported"] or "result" not in proof:
             raise ValueError("different source score")
@@ -57,14 +66,8 @@ def _validate(key, sheet, files):
         if not proof.get("urls") or not all(url.startswith(("https://", "http://")) for url in proof["urls"]):
             raise ValueError("missing independent result")
         if method != "public_record":
-            timeline = proof["timeline"]
             if len(timeline) != sum(final) or len(timeline) != len(proof["goals"]["lines"]):
                 raise ValueError("incomplete goal sequence")
-            previous = [0, 0]
-            for minute, *score in timeline:
-                if not minute or not _pair(score) or [a - b for a, b in zip(score, previous)] not in ([1, 0], [0, 1]):
-                    raise ValueError("invalid goal sequence")
-                previous = score
             if previous != final or (sum(regular) and timeline[sum(regular) - 1][1:] != regular):
                 raise ValueError("unreachable score")
     else:
@@ -91,16 +94,15 @@ def regulation(match, row, provider):
             or [row["home_penalty_score"], row["away_penalty_score"]] != (sheet["kicks"] or [None, None])
             or row["decided_on_penalties"] or (match.get("source") or {}).get("ft") != sheet["reported"]):
         return None
-    timeline = sheet["evidence"].get("timeline")
-    if timeline is not None:
-        goals = match.get("goals") or []
-        if len(goals) != len(timeline):
+    timeline = sheet["evidence"]["timeline"]
+    goals = match.get("goals") or []
+    if len(goals) != len(timeline):
+        return None
+    home = 0
+    for goal, (minute, h, a) in zip(goals, timeline):
+        side = "home" if h > home else "away"
+        if (goal.get("side") != side or str(goal.get("minute")) != minute
+                or goal.get("score") != [h, a] or goal.get("scoreDisagreement")):
             return None
-        home = 0
-        for goal, (minute, h, a) in zip(goals, timeline):
-            side = "home" if h > home else "away"
-            if (goal.get("side") != side or str(goal.get("minute")) != minute
-                    or goal.get("score") != [h, a] or goal.get("scoreDisagreement")):
-                return None
-            home = h
+        home = h
     return sheet["regulation"]

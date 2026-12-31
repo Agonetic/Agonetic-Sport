@@ -33,7 +33,7 @@ JOIN core.competition_seasons cs ON cs.id=m.competition_season_id AND cs.season_
 ORDER BY m.id
 """
 _GOALS = """
-SELECT match_id,source_minute,score_home,score_away,team_id,score_disagreement,minute,minute_added
+SELECT match_id,source_minute,score_home,score_away,team_id,score_disagreement,minute,minute_added,period::text,seq
 FROM core.match_events
 WHERE season_id=%s AND match_id=ANY(%s) AND event_type='goal'
 ORDER BY match_id,seq
@@ -59,14 +59,19 @@ def _reason(row, sheet):
         return "known" if [hr, ar] == sheet["regulation"] else "existing_score"
 
 
-def _same_goals(row, timeline, goals):
+def _same_goals(row, sheet, goals):
+    timeline = sheet["evidence"]["timeline"]
     if len(goals) != len(timeline):
         return False
     last_home = 0
-    for (minute, h, a), (raw, left, right, team, disputed, clock, added) in zip(timeline, goals):
+    for i, ((minute, h, a), (raw, left, right, team, disputed, clock, added, period, seq)) in enumerate(zip(timeline, goals)):
         expected = row[5] if h > last_home else row[6]
+        # A typed period is additional evidence. In particular 90+4 is
+        # regulation even when a goal in extra time has an earlier clock.
+        allowed = ("first_half", "second_half") if i < sum(sheet["regulation"]) else ("extra_time",)
         parts = re.fullmatch(r"\s*(\d{1,3})(?:\s*\+\s*(\d{1,2}))?\s*'?\s*", minute)
-        if (not parts or disputed or (minute, h, a) != (raw, left, right)
+        if (not parts or disputed or seq != i or (minute, h, a) != (raw, left, right)
+                or (period is not None and period not in allowed)
                 or (team is not None and team != expected)
                 or (clock, added) != (int(parts[1]), int(parts[2]) if parts[2] else None)):
             return False
@@ -80,30 +85,30 @@ def _plan(conn, *, lock):
                         ([sheet["season"] for sheet in book.values()], list(book))).fetchall()
     held = Counter()
     changes = []
+    observations = {}
     by_season = defaultdict(list)
     for row in rows:
         sheet = book[row[4]]
         reason = _reason(row, sheet)
         if reason:
             held[reason] += 1
-        elif "timeline" in sheet["evidence"]:
-            by_season[row[2]].append(row)
         else:
-            changes.append((*row[:9], *sheet["regulation"]))
+            by_season[row[2]].append(row)
     for season, candidates in sorted(by_season.items()):
         goals = defaultdict(list)
         for mid, *goal in conn.execute(_GOALS + (" FOR SHARE" if lock else ""), (season, [row[0] for row in candidates])):
             goals[mid].append(goal)
         for row in candidates:
             sheet = book[row[4]]
-            if _same_goals(row, sheet["evidence"]["timeline"], goals[row[0]]):
+            if _same_goals(row, sheet, goals[row[0]]):
+                observations[row[0]] = goals[row[0]]
                 changes.append((*row[:9], *sheet["regulation"]))
             else:
                 held["changed_goals"] += 1
     changes.sort()
     report = dict(status="ok", matches=len(changes), known=held.pop("known", 0), held=dict(held), absent=len(book)-len(rows),
                   targets_sha256=_digest([[r[0], r[4], *r[-2:]] for r in changes]),
-                  plan_sha256=_digest([book, changes]))
+                  plan_sha256=_digest([book, changes, observations]))
     return report, changes
 
 

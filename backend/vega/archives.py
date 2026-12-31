@@ -302,13 +302,13 @@ def match_row(match):
     # For reconstructed sheets and feeds with conflicting return-leg scores
     # these cells remain unknown unless independently reviewed.
     ft = None
-    if (source and row["status"] == "finished" and row["home_score_et"] is not None
-            and match.get("competitionId") and provider_of(match) == "openfootball"):
+    if row["home_score_et"] is not None and match.get("competitionId") and match.get("key") in archive_regulation.reviewed():
+        ft = archive_regulation.regulation(match, row, provider_of(match))
+    elif (source and row["status"] == "finished" and row["home_score_et"] is not None
+          and match.get("competitionId") and provider_of(match) == "openfootball"):
         supplied = _pair(source.get("ft"))
         if supplied and list(score) == [row["home_score_et"], row["away_score_et"]] and all(a <= b for a, b in zip(supplied, score)):
             ft = supplied
-    if ft is None and row["home_score_et"] is not None and match.get("competitionId"):
-        ft = archive_regulation.regulation(match, row, provider_of(match))
     row.update(home_score=score[0], away_score=score[1], home_score_90=ft and ft[0], away_score_90=ft and ft[1])
     if notes_of(row) != expected:
         raise ArchiveError(f"notes of {match['key']} cannot be typed: {match.get('notes')}")
@@ -397,6 +397,15 @@ def _published_change(before, values):
 
 def _hold(before, values, stored_goals, goals, events, goals_changed):
     """Why a stored match must stay as stored (FAILURE_MODES.md §22, §23), or None."""
+    if before["home_score_90"] is not None or before["away_score_90"] is not None:
+        # A file position may be reused. Never transplant a published split.
+        anchors = ("competition_season_id", "match_date", "source", "home_team_name", "away_team_name",
+                   "home_team_id", "away_team_id")
+        if any(before[c] is not None and before[c] != _pg_text(values[c]) for c in anchors):
+            return "fixture_change"
+        if (goals_changed and values["archive_key"] in archive_regulation.reviewed()
+                and values["home_score_90"] is None):
+            return "phase_change"
     if len(goals) < len(stored_goals):
         return "goals_lost"
     for column in ("home_team_id", "away_team_id"):
@@ -769,8 +778,11 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
             home = loader.side(match, "team1", bindings, known and known[3], write)
             away = loader.side(match, "team2", bindings, known and known[4], write)
             values = candidate_values(match, row, edition_id, start, round_id, home, away, position, provider_of)
-        if before and values["home_score_90"] is None and values["away_score_90"] is None:
-            # Missing in this file is not a withdrawal of a published period.
+        if before and (values["home_score_90"] is None and values["away_score_90"] is None
+                       or key in archive_regulation.reviewed() and None in (
+                           before["row"]["home_score_90"], before["row"]["away_score_90"])):
+            # Only the locked, source-aware repair can backfill a stored sheet.
+            # Nor does an omission withdraw a published period.
             for name in ("home_score_90", "away_score_90"):
                 old = before["row"][name]
                 values[name] = int(old) if old is not None else None

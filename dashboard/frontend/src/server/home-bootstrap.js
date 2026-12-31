@@ -378,7 +378,8 @@ export async function prepareHomeBootstrap(
           ),
           summary.data.featured,
           result,
-          madeAt(),
+          // A kept catalogue backdates the page, not this table's freshness check.
+          now,
         ),
       };
       return result;

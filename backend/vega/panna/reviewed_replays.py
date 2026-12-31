@@ -1,4 +1,4 @@
-"""Protect the published event list when Opta replays a reviewed cup result."""
+"""Protect the published events and shots when Opta replays a reviewed cup result."""
 
 from collections import Counter, defaultdict
 
@@ -74,3 +74,60 @@ def permits(sheets, mid, events, facts):
             return False
         additions[possible[0]] -= count
     return True
+
+
+def preserve_shots(conn, owners, rows, touched, facts):
+    """A complete schema does not imply a complete list. Check each published
+    attempt under the match lock before replacing its list and provenance.
+    """
+    book = reviewed_results.reports()
+    checked = reviewed_results.applied(conn, [mid for key, mid in owners if key in book])
+    if not checked:
+        return rows
+    ids = sorted(checked)
+    held = {mid for mid, in conn.execute(
+        """SELECT match_id FROM ops.family_provenance WHERE match_id=ANY(%s)
+           AND family IN ('summary','shots') AND provider<>'opta'
+           UNION ALL SELECT match_id FROM core.archive_match_attestations WHERE match_id=ANY(%s)""", (ids, ids))}
+    proposed = {}
+    goals = Counter()
+    for row in rows:
+        mid, team, key, period = row[1], row[3], row[4], row[5]
+        if mid not in checked:
+            continue
+        game = facts[mid]
+        if not key or (mid, key) in proposed or team not in (game.home, game.away):
+            held.add(mid)
+            continue
+        proposed[mid, key] = row
+        if row[15] != "goal":
+            continue
+        kicks = period == "penalties"
+        score = game.penalties if kicks else game.final
+        side = (team == game.away) ^ bool(row[19])
+        goals[mid, kicks, side] += 1
+        if goals[mid, kicks, side] > (score[side] or 0):
+            held.add(mid)
+    seasons = defaultdict(list)
+    for mid, sid in touched:
+        if mid in checked and mid not in held:
+            seasons[sid].append(mid)
+    for sid, mids in seasons.items():
+        for mid, key, name, actor, *old in conn.execute(
+            """SELECT match_id,provider_shot_key,reported_player_name,reported_player_key,
+                      team_id,period::text,minute,player_id,outcome::text,is_own_goal,second
+               FROM core.shots WHERE season_id=%s AND match_id=ANY(%s)
+               ORDER BY match_id,shot_no FOR NO KEY UPDATE""", (sid, sorted(mids))):
+            row = proposed.pop((mid, key), None)
+            if row is None:
+                held.add(mid)
+                continue
+            new = (row[3], row[5], row[6], row[7], row[15], row[19], row[20])
+            if any(value is not None and value != given for value, given in zip(old, new)):
+                held.add(mid)
+            if row[7] is None and ((name and not row[21]) or (actor and actor != row[23])):
+                held.add(mid)
+    if not held:
+        return rows
+    touched.difference_update([(m, s) for m, s in touched if m in held])
+    return [r for r in rows if r[1] not in held]

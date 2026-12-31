@@ -2103,6 +2103,7 @@ def load_shot_events(
                                  s[19][1] if s[19] else None))
             if "player_name" not in pf.schema_arrow.names:
                 rows = _complete_partial_shots(conn, rows, touched)
+            rows = reviewed_replays.preserve_shots(conn, live_cur_pairs, rows, touched, kept.facts)
             rows = joined_details.preserve_played_lists(conn, "shots", rows, touched)
             if not rows:
                 return 0

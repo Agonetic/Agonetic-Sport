@@ -211,10 +211,14 @@ def _replace_shot_labels(conn, sid, mids, names, period_changes):
     """A spelling change cannot replace the shots, purge xG or invalidate any player's figures."""
     changes = conn.execute(sql.SQL("""
         SELECT s.match_id, bool_and(({old_facts}) IS NOT DISTINCT FROM ({new_facts})),
-               bool_and(s.provider_shot_key IS NOT NULL AND
+               (bool_and(s.provider_shot_key IS NOT NULL AND
                  (t.provider_shot_key,t.team_id,t.minute,t.x,t.y,t.body_part,t.situation,t.outcome,t.is_own_goal)
                  IS NOT DISTINCT FROM
                  (s.provider_shot_key,s.team_id,s.minute,s.x,s.y,s.body_part,s.situation,s.outcome,s.is_own_goal))
+                -- A change in clock precision can swap the ordinals of a
+                -- played shot and a kick. Probabilities are keyed by ordinal.
+                OR (bool_or(s.period='penalties' AND t.period IS DISTINCT FROM 'penalties')
+                    AND bool_or(t.period='penalties' AND s.period IS DISTINCT FROM 'penalties')))
                AND bool_or((s.period IS NOT DISTINCT FROM 'penalties') <> (t.period IS NOT DISTINCT FROM 'penalties'))
         FROM {s} s
         LEFT JOIN {t} t ON t.season_id = %(sid)s AND t.match_id = s.match_id AND t.shot_no = s.shot_no
@@ -2063,8 +2067,11 @@ def load_shot_events(
     recent_days: int | None = None,
     sync_started_at=None,
 ) -> tuple[int, int]:
+    from .native_identity import withheld_opta_matches
+
     match_map = _opta_effective_match_map(conn)
     skip_mids = _settled_skip_mids_by_provenance(conn, recent_days, "shots", sync_started_at=sync_started_at)
+    skip_mids = skip_mids | withheld_opta_matches(conn)
     if skip_mids:
         match_map = {k: v for k, v in match_map.items() if v[0] not in skip_mids}
     team_map = _opta_team_map(conn)
@@ -2114,7 +2121,8 @@ def load_shot_events(
                 penalty_takers[vmid, omid][ev_id] = opid
             if ev_id in shot_boundaries.catalog():
                 clock_sources[vmid, omid][ev_id] = otid, opid, situation, is_blk
-            elif (vtid is None or vpid is None) and minute is not None and (45 <= minute <= 57 or minute >= 90):
+            elif minute is not None and (((vtid is None or vpid is None) and 45 <= minute <= 57)
+                                        or (minute >= 90 and (vtid is None or vpid is None or is_goal or situation == "penalty"))):
                 clock_sources[vmid, omid][ev_id] = otid, opid
             row_tup = (
                 minute if minute is not None else -1, second, ev_id, vtid, None, minute, vpid, x, y, xg, xgot,
@@ -2166,12 +2174,32 @@ def load_shot_events(
             for (sid, vmid, omid), shots in chunk_:
                 if (omid, vmid) not in live_cur_pairs:
                     continue
+                if vmid in disputed:
+                    # A less precise reissue may still describe a previously
+                    # credited kick. Require the exact action and stored shot
+                    # before keeping the credit. Don't copy the action clock.
+                    multiplicity = Counter(s[2] for s in shots)
+                    for i, s in enumerate(shots):
+                        if s[1] is not None or not s[19] or multiplicity[s[2]] != 1:
+                            continue
+                        club, actor = s[19][:2]
+                        player = held.get(actor)
+                        if player is None:
+                            continue
+                        key, attempt = incoming[vmid][i]
+                        known = attempt._replace(player=player)
+                        tick = kept.replay_second(vmid, key, known, actor, club)
+                        if tick is not None:
+                            shots[i] = (*s[:6], player, *s[7:19], None)
+                            incoming[vmid][i] = (key, known._replace(second=tick))
                 told = {}
                 if vmid not in kept.attested:
                     # What settle_shots_by_order adds to these rows (PN-182), before they are compared with the base.
                     told = order_halves([(s[2], s[5], s[1]) for s in shots])
                 halves = kept.shots(vmid, incoming[vmid], takers=penalty_takers.get((vmid, omid)),
-                                    sources=clock_sources.get((vmid, omid)))
+                                    sources=clock_sources.get((vmid, omid)), whole_file=True)
+                if halves is None:
+                    continue
                 keys = Counter(s[2] for s in shots) if vmid in kept.reviewed else None
                 shots = sorted(((*s[:4], half, *s[5:]) for s, half in zip(shots, halves)), key=_sh_sort_key)
                 touched.add((vmid, sid))

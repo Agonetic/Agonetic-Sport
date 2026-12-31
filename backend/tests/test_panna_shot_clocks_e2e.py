@@ -316,6 +316,94 @@ class ShotClocks(OptaFilesCase):
         self.boundary_case(split=True)
         self.boundary_roundtrip("second_half")
 
+    def test_a_partial_action_publication_does_not_remove_a_proven_period_but_a_key_collision_does(self):
+        from vega.panna import halves, ingest
+
+        self.boundary_case()
+        plan = self.command("--dry-run")
+        self.command("--at-most", "1", "--plan-sha256", plan["plan"])
+        club = "7u6a9femhquay3jnk6ysgiwx9"
+        path = raw_file(self.dir / "events_Ligue_1.parquet", [(self.owner, 123, 17, 1, 23, 12, club, "h1")])
+        self.assertEqual(halves.repair_opta_halves(self.db, paths=[path])["matches_read"], 1)
+        self.assertEqual(self.phases(), ["first_half"])
+        self.x("UPDATE core.match_actions SET event_id=123,type_code=17 WHERE event_id=2354407711")
+        ingest.load_shot_events(self.db, self.source)
+        self.assertEqual(self.phases(), ["first_half"])
+        self.x("UPDATE core.match_actions SET event_id=2354407711 WHERE event_id=123")
+        raw_file(path, [(self.owner, 2354407711, 17, 1, 23, 12, club, "h1")])
+        halves.repair_opta_halves(self.db, paths=[path])
+        self.assertEqual(self.phases(), [None])
+        ingest.load_shot_events(self.db, self.source)
+        self.assertEqual(self.phases(), [None])
+
+    def test_a_raw_file_must_independently_confirm_the_start_and_break_before_reusing_stored_markers(self):
+        from vega.panna import halves
+
+        self.boundary_case()
+        home, away = "7u6a9femhquay3jnk6ysgiwx9", "dou7ln8mgantsyu4mw8eq1cct"
+        rows = [(self.owner, i, 1, 1, 0, 0, home, None) for i in range(1588)]
+        for i, ev, kind, half, minute, tick, team in self.x(
+                "SELECT ordinal,event_id,type_code,period_code,minute,second,team_id FROM core.match_actions"):
+            rows[i] = (self.owner, ev, kind, half, minute, tick, home if team == self.team[H] else away, None)
+        for changed in (False, True):
+            if changed:
+                rows[811], rows[-3] = rows[-3], rows[811]
+                rows[-2], rows[-4] = rows[-4], rows[-2]
+            path = raw_file(self.dir / "events_Ligue_1.parquet", rows)
+            table = pq.read_table(path)
+            for col, n in (("x", 83.6), ("y", 63.3)):
+                table = table.set_column(table.schema.get_field_index(col), col, pa.array([n] * len(rows)))
+            pq.write_table(table, path)
+            self.x("UPDATE core.shots SET period=NULL")
+            self.assertEqual(halves.repair_opta_halves(self.db, paths=[path])["matches_read"], 1)
+            self.assertEqual(self.phases(), [None if changed else "first_half"])
+
+    def test_a_replayed_actor_may_be_resolved_to_the_same_existing_player_but_no_one_else(self):
+        from vega.panna import halves
+
+        self.boundary_case(moved=True)
+        home, away = "avggs3u2b5cu8i1dnzknhth52", "i9syypvx4y58uy9r2oxzuisd"
+        rows = [(self.owner, i, 1, 1, 0, 0, home, None) for i in range(1648)]
+        for i, ev, kind, half, minute, tick, team, actor in self.x(
+                "SELECT ordinal,event_id,type_code,period_code,minute,second,team_id,source_player_key FROM core.match_actions"):
+            rows[i] = (self.owner, ev, kind, half, minute, tick, home if team == self.team[H] else away, actor)
+        for actor, expected in (("7upcymlpcp1zi8gojnl4krnpx", "second_half"), ("h1", None)):
+            rows[1047] = (*rows[1047][:-1], actor)
+            path = raw_file(self.dir / "events_Ligue_1.parquet", rows)
+            table = pq.read_table(path)
+            for col, n in (("x", 68.7), ("y", 78.9)):
+                table = table.set_column(table.schema.get_field_index(col), col, pa.array([n] * len(rows)))
+            pq.write_table(table, path)
+            self.x("UPDATE core.shots SET period=NULL")
+            halves.repair_opta_halves(self.db, paths=[path])
+            self.assertEqual(self.phases(), [expected])
+            self.assertEqual(self.x("SELECT player_id FROM core.shots").fetchone()[0], self.player["a1"])
+
+    def test_the_shot_file_cannot_reuse_a_review_after_the_situation_or_block_flag_changes(self):
+        from vega.panna import ingest
+
+        self.boundary_case()
+        original = pq.read_table(self.source)
+        for field, value in (("situation", "FromCorner"), ("is_blocked", True)):
+            with self.subTest(field=field):
+                table = original.set_column(original.schema.get_field_index(field), field, pa.array([value]))
+                pq.write_table(table, self.source)
+                ingest.load_shot_events(self.db, self.source)
+                self.assertEqual(self.phases(), [None])
+
+    def test_contradictory_shot_details_cannot_supply_a_reviewed_clock_on_replay(self):
+        from vega.panna import halves
+
+        self.boundary_case()
+        for change in ("reported_player_key='alien',reported_player_name='Elsewhere'", "is_blocked=true",
+                       "situation='from_corner'"):
+            with self.subTest(change=change):
+                self.x("UPDATE core.shots SET period=NULL,is_blocked=false,reported_player_key=NULL,reported_player_name=NULL")
+                self.x(f"UPDATE core.shots SET {change}")
+                self.assertEqual(self.command("--dry-run")["shots"], 0)
+                halves.settle_opta_halves(self.db, halves._stored_actions(self.db, 2026, [self.mid]))
+                self.assertEqual(self.phases(), [None])
+
     def test_withheld_key_only_keeps_the_same_preexisting_credit(self):
         self.boundary_case(moved=True)
         self.boundary_roundtrip("second_half")

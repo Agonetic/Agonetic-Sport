@@ -191,7 +191,9 @@ test("SH-17: a match without shots is told by halves, its half-time line after t
 test("SH-4, SH-21: 94' of the second half is no extra time, and a goal past 90 hides no half-time score", () => {
   const late = matchTimeline([event(30, "FirstHalf", "goal", H, "a"), event(94, "SecondHalf", "goal", H, "b")], named(1, 0));
   assert.deepEqual([late.extraTime, late.rows.map((r) => r.extra)], [false, [false, false]]);
-  const extra = matchTimeline([event(30, "FirstHalf", "goal", H, "a"), event(94, null, "goal", H, "b")], named(1, 0));
+  const unknown = matchTimeline([event(30, "FirstHalf", "goal", H, "a"), event(94, null, "goal", H, "b")], named(2, 0));
+  assert.deepEqual([unknown.extraTime, unknown.halfTime], [false, "1–0"]);
+  const extra = matchTimeline([event(30, "FirstHalf", "goal", H, "a"), event(94, "ExtraTime", "goal", H, "b")], named(1, 0));
   assert.deepEqual([extra.extraTime, extra.halfTime], [true, "1–0"]);
   assert.equal(halfTimeScore(homeShotReview(match(2, 0, [goal(30, "FirstHalf", H), goal(95, null, H)])).rows), "1–0");
 });

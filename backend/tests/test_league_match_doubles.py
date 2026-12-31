@@ -1049,6 +1049,56 @@ class TwoSources(Base):
                                                      model_version, kickoff_at, first_computed_at, computed_at)
                   VALUES (%s, 2026, 0.45, 0.25, 0.30, 1.5, 1.2, -0.02, 1550, 1500, 0.1, 0.0, 'v2', '2026-12-03T02:00Z', '2026-12-02T12:00Z', '2026-12-03T01:00Z')""", match)
 
+    def _both_forecasts(self):
+        keeper, other = self.final()
+        self.forecast(other)
+        self.x("""INSERT INTO agg.match_lineup_forecasts(match_id, season_id, home_win, draw, away_win, home_goals, away_goals,
+                  likely_home, likely_away, home_elo, away_elo, home_deviation, away_deviation, elo_per_unit)
+                  VALUES (%s, 2026, 0.4, 0.3, 0.3, 1.5, 1.3, 1, 1, 1500, 1490, 10, 10, 1)""", other)
+        return keeper, other
+
+    def _forecasts_at(self, match, calc=None):
+        rows = calc.execute if calc is not None else self.x
+        self.assertEqual(rows("SELECT match_id,home_win FROM agg.match_forecast_log").fetchall(), [(match, 0.45)])
+        self.assertEqual(rows("SELECT match_id,home_win FROM agg.match_lineup_forecasts").fetchall(), [(match, 0.4)])
+
+    def test_automatic_rollback_drops_only_new_forecasts_before_retry(self):
+        from vega.panna import reconcile
+        keeper, other = self._both_forecasts()
+        with patch.object(reconcile, "_record_fixture_agg_pending_tx", side_effect=psycopg.errors.LockNotAvailable) as checkpoint:
+            result = self.settle()
+        checkpoint.assert_called_once()
+        self.assertEqual(result["merged"], 0)
+        self.assertEqual(self.ids(self.edition), {keeper, other})
+        self._forecasts_at(other)
+        self.assertEqual(self.settle()["merged"], 1)
+        self._forecasts_at(keeper)
+
+    def test_manual_failure_after_commit_keeps_both_forecasts_through_retry(self):
+        from vega.panna import identity_cli, reconcile
+        keeper, other = self._both_forecasts()
+        drain = reconcile._drain_fixture_agg_pending
+
+        def fail_after_redirect(*args, **kwargs):
+            if self.one("SELECT count(*) FROM core.match_redirects WHERE old_match_id=%s", other):
+                raise InterruptedError
+            return drain(*args, **kwargs)
+
+        with psycopg.connect(DSN, autocommit=True) as calc:
+            calc.execute("SET ROLE vega_calc")
+            self.x("SET ROLE vega_collect")
+            try:
+                def run():
+                    identity_cli.repair_match_pairs(self.db, pairs=[(other, keeper)], allow_loser_forecasts=True, calc_conn=calc)
+                with patch.object(reconcile, "_drain_fixture_agg_pending", fail_after_redirect), self.assertRaises(InterruptedError):
+                    run()
+                self.assertEqual(self.ids(self.edition), {keeper})
+                self._forecasts_at(keeper, calc)
+                run()
+                self._forecasts_at(keeper, calc)
+            finally:
+                self.x("RESET ROLE")
+
     def test_ld2_the_row_that_stays_takes_the_families_it_lacks(self):
         ours, theirs = self.final()
         self.told(theirs, self.players("A", "B", "C", "D"), 11)

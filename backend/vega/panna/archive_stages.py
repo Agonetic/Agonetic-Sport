@@ -152,7 +152,7 @@ def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
                                      at_most=at_most, plan_sha256=plan_sha256)
 
 
-def same_replay(sheet, known, before, candidate, goals, country):
+def same_replay(sheet, known, before, candidate, goals, country, *, clubs=None):
     """Recognize identical facts before any club binding or event write."""
     from .archive_sides import _alias
 
@@ -164,7 +164,7 @@ def same_replay(sheet, known, before, candidate, goals, country):
     stored = before["row"]
     for side, owner in (("home", home), ("away", away)):
         alias = _alias(country, stored[side + "_team_name"])
-        binding = book()["clubs"].get(alias)
+        binding = (book()["clubs"] if clubs is None else clubs).get(alias)
         if not binding or binding[0] != owner:
             return False
     expected = sheet.phases if rev == sheet.revision + 1 else (None,) * 6

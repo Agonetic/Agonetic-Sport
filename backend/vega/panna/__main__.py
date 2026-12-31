@@ -282,6 +282,7 @@ def main(argv=None) -> int:
             "settle-match-reports", "settle-namesakes", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
             "repair-archive-repeated-goals", "repair-archive-goal-scores", "repair-archive-decisions", "repair-archive-cup-finals", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries",
             "repair-archive-austria",
+            "repair-archive-cup-legs",
             "repair-phase3-cleanup",
             "merge-reep-zero-fact-stubs", "purge-phantom-pms", "repair-stranded-pfo",
             "repair-false-dob-merges", "repair-pitchapi-dup-players",
@@ -363,7 +364,7 @@ def main(argv=None) -> int:
     if args.mode == "resolve-reviews" and args.dry_run:
         print("--mode resolve-reviews does not support --dry-run. Use --mode review to inspect pending items.", file=sys.stderr)
         return 1
-    if args.mode in ("repair-archive-austria", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
+    if args.mode in ("repair-archive-austria", "repair-archive-cup-legs", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
                      "repair-archive-repeated-goals", "repair-archive-goal-scores", "repair-archive-decisions", "repair-archive-cup-finals", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries"):
         allowed = {"--mode", "--database-url", "--dry-run", "--at-most", "--plan-sha256"}
         options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
@@ -394,6 +395,8 @@ def main(argv=None) -> int:
             from .archive_goal_pairs import repair
         elif args.mode == "repair-archive-cup-finals":
             from .archive_cup_finals import repair
+        elif args.mode == "repair-archive-cup-legs":
+            from .archive_cup_legs import repair
         else:
             from .archive_regulation import repair
         with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:

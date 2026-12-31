@@ -470,7 +470,8 @@ Both live in `backend/assistant` (its README holds the contract). The site adds 
 
 Each needs the accounts too. Absent, none of it exists: 404, no entry, no row, and nothing about it in `/confidentialite`. Both
 are frozen at build time: a change of either takes a new deployment. The numbers shown are those of
-`dashboard/shared/assistant-plans.js`, which the store counts with.
+`dashboard/shared/assistant-plans.js`, which the store counts with. The assistant's week is an
+amount of money: the site shows its share used, and on `/offres` how many times more a plan has, never the amount.
 
 | # | What can go wrong | Expected outcome |
 | --- | --- | --- |
@@ -488,7 +489,7 @@ are frozen at build time: a change of either takes a new deployment. The numbers
 | C1 | The network cuts an event, or a letter, in two. | Put back together. |
 | C2 | The answer ends without its last event. | An error, with « Réessayer ». |
 | C3 | The conversation told again grows without end. | The last six answered turns, 4,000 characters each. |
-| C4 | The limit reached is not said, or its date is wrong. | The limit, and the day it opens again (midnight UTC, in the person's time). |
+| C4 | The week used up is not said, or its date is wrong; the circle says less than was used. | The share the store gave after each answer, in a circle and in words, then the day it opens again (Monday, midnight UTC, in the person's time). Held by `tests/e2e/assistant-entry.e2e.mjs`. |
 | C5 | The next person on this browser reads the conversation. | Kept in `sessionStorage` (`vega.assistant`), for this tab, and forgotten at sign-out. |
 | M1 | `/mcp` is taken for a page, and redirected to a language. | Passed on untouched while it is on; 404 while it is off. |
 | M2 | The site's cookies leave for the MCP server with a client's request. | Only the bearer, the origin and the protocol's headers go up. |

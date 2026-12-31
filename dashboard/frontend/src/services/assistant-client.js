@@ -80,17 +80,6 @@ export async function askAssistant(body, { signal, on, fetch: ask = fetch }) {
   }
 }
 
-/** When a limit opens again: the next day or month, UTC. */
-export function resetOf(scope, now = new Date()) {
-  const [y, m, d] = [now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()];
-  return new Date(
-    scope === "month" ? Date.UTC(y, m + 1) : Date.UTC(y, m, d + 1),
-  );
-}
-/** The limit with nothing left, or null. A month that is over says more than a day that is. */
-export const spentOf = (left) =>
-  ["month", "day"].find((scope) => left?.[scope] === 0) ?? null;
-
 export function keptTurns() {
   try {
     const kept = JSON.parse(sessionStorage.getItem(CONVERSATION_KEY));

@@ -6,7 +6,6 @@
 //  C1 events cut anywhere, CRLF, comments and unreadable data do not lose the others.
 //  C2 a refusal is thrown with its details; an answer cut before its end is an error that may be tried again.
 //  C3 what is told again: answered turns only, six, bounded, never half of a character.
-//  C4 the limits: the one that says most, and when it opens again (UTC, end of month and year).
 //  M1 the MCP server's addresses reach their rewrite (next.config.mjs) when it is on, whatever the language; off, they
 //     are pages that do not exist. /assistant is a public page of the visitor's language.
 //  L1 every language has every text, with the same holes; the tools named are the assistant's own.
@@ -15,7 +14,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { blocksOf, inline } from "../dashboard/frontend/src/services/assistant-text.js";
-import { TURNS_TOLD, askAssistant, eventsOf, historyOf, resetOf, spentOf } from "../dashboard/frontend/src/services/assistant-client.js";
+import { TURNS_TOLD, askAssistant, eventsOf, historyOf } from "../dashboard/frontend/src/services/assistant-client.js";
 import { assistantCopy, assistantPlansCopy } from "../dashboard/frontend/src/i18n/assistant-server.js";
 import * as i18nConfig from "../dashboard/frontend/src/i18n/config.js";
 import * as accountSwitch from "../dashboard/frontend/src/services/account-switch.js";
@@ -76,7 +75,7 @@ test("C1 events survive any cut", () => {
 });
 
 test("C1 C2 a question to its end, byte by byte", async () => {
-  const bytes = new TextEncoder().encode('event: step\ndata: {"tool":"classement","subject":"Ligue 1"}\n\nevent: text\ndata: {"text":"Été ⚽"}\n\nevent: done\ndata: {"stop":"end","left":{"day":9}}\n\n');
+  const bytes = new TextEncoder().encode('event: step\ndata: {"tool":"classement","subject":"Ligue 1"}\n\nevent: text\ndata: {"text":"Été ⚽"}\n\nevent: done\ndata: {"stop":"end","used":6,"resetsOn":"2027-01-04"}\n\n');
   const body = () => new ReadableStream({ start(c) { for (const byte of bytes) c.enqueue(new Uint8Array([byte])); c.close(); } });
   const seen = [];
   let sent;
@@ -85,16 +84,16 @@ test("C1 C2 a question to its end, byte by byte", async () => {
     fetch: async (url, init) => ((sent = { url, ...init }), new Response(body())),
   });
   assert.deepEqual(seen, [["step", "classement"], ["text", "Été ⚽"]]);
-  assert.deepEqual(end, { name: "done", data: { stop: "end", left: { day: 9 } } });
+  assert.deepEqual(end, { name: "done", data: { stop: "end", used: 6, resetsOn: "2027-01-04" } });
   assert.equal(sent.url, "/api/assistant");
   assert.equal(sent.credentials, "same-origin");
 
   const cut = await askAssistant({}, { on() {}, fetch: async () => new Response('event: text\ndata: {"text":"a"}\n\n') });
   assert.deepEqual(cut, { name: "error", data: { retry: true } });
-  const details = { code: "QUOTA_REACHED", scope: "month", resetsOn: "2027-01-01", level: 2 };
+  const details = { code: "QUOTA_REACHED", scope: "week", resetsOn: "2027-01-04", level: 2 };
   await assert.rejects(
     askAssistant({}, { on() {}, fetch: async () => Response.json({ ok: false, error: details }, { status: 429 }) }),
-    (error) => error.status === 429 && error.code === "QUOTA_REACHED" && error.details.scope === "month",
+    (error) => error.status === 429 && error.code === "QUOTA_REACHED" && error.details.resetsOn === "2027-01-04",
   );
   await assert.rejects(askAssistant({}, { on() {}, fetch: async () => new Response("<html>", { status: 502 }) }), (error) => error.status === 502);
 });
@@ -109,16 +108,6 @@ test("C3 what is told again of the conversation", () => {
   assert.deepEqual(Object.keys(told[0]), ["question", "answer"]);
   assert.ok(told[5].answer.length <= 4000);
   assert.ok(historyOf([{ question: "q", answer: `${"x".repeat(3999)}🏆` }])[0].answer.isWellFormed());
-});
-
-test("C4 the limit reached and when it opens again", () => {
-  assert.equal(spentOf({ day: 0, month: 12 }), "day");
-  assert.equal(spentOf({ day: 0, month: 0 }), "month");
-  assert.equal(spentOf({ day: 1, month: 1 }), null);
-  assert.equal(spentOf(undefined), null);
-  assert.equal(resetOf("day", new Date("2026-12-31T23:59:00Z")).toISOString(), "2027-01-01T00:00:00.000Z");
-  assert.equal(resetOf("month", new Date("2026-12-25T10:00:00Z")).toISOString(), "2027-01-01T00:00:00.000Z");
-  assert.equal(resetOf("day", new Date("2026-02-28T10:00:00Z")).toISOString(), "2026-03-01T00:00:00.000Z");
 });
 
 test("M1 the proxy leaves the MCP server's addresses alone, and only while it is on", async (t) => {

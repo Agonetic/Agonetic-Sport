@@ -41,7 +41,8 @@ export function plansMetadata(lang = DEFAULT_LANGUAGE) {
   };
 }
 
-/** The assistant and the MCP server, each once it is on: how much of it a plan has, from the numbers the servers count with. */
+/** The assistant and the MCP server, each once it is on: how much of it a plan has, from the numbers the servers count with.
+ *  The assistant's week is an amount of ours, not said: the first plan has it, the next ones so many times more. */
 function AssistantRows({ lang, no }) {
   const copy = assistantPlansCopy(lang);
   const rows = [
@@ -51,8 +52,14 @@ function AssistantRows({ lang, no }) {
   if (!rows.length) return null;
   const count = (value) =>
     new Intl.NumberFormat(LANGUAGE_META[lang]?.locale || lang).format(value);
-  const amount = (plan) =>
-    translate(copy, "month", { count: count(plan.month) }, lang);
+  const weeks = Object.values(ASSISTANT_PLANS).map(({ week }) => week);
+  const amount = ({ month, week }) => {
+    if (month) return translate(copy, "month", { count: count(month) }, lang);
+    const times = week / Math.min(...weeks);
+    return times > 1
+      ? translate(copy, "times", { count: count(times) }, lang)
+      : copy.included;
+  };
   return (
     <tbody>
       <tr>

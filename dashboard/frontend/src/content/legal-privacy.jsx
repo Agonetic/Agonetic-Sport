@@ -355,7 +355,7 @@ export const privacy = {
             nowrap={[2]}
             rows={[
               ...when(assistantOn(), [
-                "Nombre de questions par jour et quantité de texte traitée",
+                "Nombre de questions par jour, quantité de texte traitée et ce qu'elle a coûté",
                 "Appliquer les limites de votre offre, suivre les coûts",
                 "AWS",
                 "Jusqu'à la suppression du compte",

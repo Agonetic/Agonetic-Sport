@@ -18,8 +18,6 @@ import {
   historyOf,
   keepTurns,
   keptTurns,
-  resetOf,
-  spentOf,
 } from "../services/assistant-client.js";
 import { PLANS_PATH, paywallMode } from "../services/plan-access.js";
 import AssistantAnswer from "./AssistantAnswer.jsx";
@@ -27,7 +25,7 @@ import s from "./AssistantChat.module.css";
 
 const HERE = "/assistant";
 
-/** The questions the account may still ask ({ level, plan, left }), or null when that could not be read. */
+/** The account's week ({ level, used, resetsOn }: a share in %, a Monday), or null when that could not be read. */
 const fetchAssistant = () =>
   accountApi()
     .call("GET", "/assistant")
@@ -38,6 +36,27 @@ function Arrow() {
     <svg viewBox="0 0 20 20" aria-hidden="true">
       <path d="M10 16V4.5M5 9.2l5-4.9 5 4.9" />
     </svg>
+  );
+}
+
+/** The share of the week used: a circle that fills, and the same in words. */
+function Week({ used, children }) {
+  return (
+    <span className={s.week}>
+      <svg viewBox="0 0 20 20" aria-hidden="true">
+        <circle cx="10" cy="10" r="8" />
+        {used > 0 && (
+          <circle
+            cx="10"
+            cy="10"
+            r="8"
+            pathLength="100"
+            strokeDasharray={`${used} 100`}
+          />
+        )}
+      </svg>
+      {children}
+    </span>
   );
 }
 
@@ -83,10 +102,9 @@ export default function AssistantChat({ copy }) {
   const { status, user } = useAccount();
   const [turns, setTurns] = useState([]);
   const [text, setText] = useState("");
-  // What the account may still ask: { level, left }, null until read. `closed`: a refusal's own words on it.
-  // The assistant belongs to the paid plans: `isOffered`, somebody without one reads which plans have it.
+  // The account's week, null until read. The assistant belongs to the paid plans: `isOffered`, somebody without one
+  // reads which plans have it.
   const [quota, setQuota] = useState(null);
-  const [closed, setClosed] = useState(null);
   const field = useRef(null);
   const thread = useRef(null);
   const running = useRef(null);
@@ -150,7 +168,6 @@ export default function AssistantChat({ copy }) {
     const controller = (running.current = new AbortController());
     hasAsked.current = true;
     setText("");
-    setClosed(null);
     setTurns([...before, { question, answer: "", steps: [], running: true }]);
     // The words come faster than the page is drawn: one drawing a frame.
     let written = "",
@@ -181,7 +198,8 @@ export default function AssistantChat({ copy }) {
           ? { stop: end.data.stop }
           : { error: end.data, answer: "" }),
       });
-      if (end.data.left) setQuota((was) => ({ ...was, left: end.data.left }));
+      const { used, resetsOn } = end.data;
+      if (resetsOn) setQuota((was) => ({ ...was, used, resetsOn }));
     } catch (error) {
       cancelAnimationFrame(frame);
       if (controller.signal.aborted) {
@@ -196,7 +214,7 @@ export default function AssistantChat({ copy }) {
         setText(question);
         if (error.status === 401) refreshSession({ force: true });
         else if (error.code === "LEVEL_REQUIRED") setQuota({ level: 1 });
-        else setClosed(error.details);
+        else setQuota({ ...error.details, used: 100 });
       } else close({ error: { retry: error.retry }, answer: "" });
     } finally {
       running.current = null;
@@ -204,24 +222,15 @@ export default function AssistantChat({ copy }) {
   }
 
   const say = (key, values) => translate(copy, key, values, lang);
-  const spent = closed?.scope ?? spentOf(quota?.left);
-  const level = closed?.level ?? quota?.level;
+  const { level, used, resetsOn } = quota ?? {};
+  const spent = used >= 100;
   const isOffered =
     status === "signed-out" || Boolean(quota && !(level >= ASSISTANT_LEVEL));
-  const reset = () =>
-    new Intl.DateTimeFormat(locale, {
-      day: "numeric",
-      month: "long",
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(
-      closed?.resetsOn
-        ? new Date(`${closed.resetsOn}T00:00:00Z`)
-        : resetOf(spent),
+  // The week starts on a Monday at midnight UTC: said at the reader's own hour, which may be a Sunday's.
+  const reset = (parts) =>
+    new Intl.DateTimeFormat(locale, { weekday: "long", ...parts }).format(
+      new Date(`${resetsOn}T00:00:00Z`),
     );
-  const left = Object.entries(quota?.left ?? {})
-    .map(([scope, count]) => say(`${scope}Left`, { count }))
-    .join(", ");
   const isEmpty = turns.length === 0;
 
   return (
@@ -287,7 +296,16 @@ export default function AssistantChat({ copy }) {
           </div>
         ) : spent && !isRunning ? (
           <div className={s.closed} role="status">
-            <p>{say(spent, { date: reset() })}</p>
+            <p>
+              {say("spent", {
+                date: reset({
+                  day: "numeric",
+                  month: "long",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                }),
+              })}
+            </p>
             {paywallMode() && !(level >= LEVELS.pro) && (
               <Link
                 prefetch={false}
@@ -357,10 +375,15 @@ export default function AssistantChat({ copy }) {
         )}
         <p className={s.made}>
           {copy.made}
-          {left && !spent && status === "signed-in" && (
-            <span>
-              {copy.left} {left}
-            </span>
+          {used >= 0 && !isOffered && status === "signed-in" && (
+            <Week used={used}>
+              {say("week", {
+                share: new Intl.NumberFormat(locale, {
+                  style: "percent",
+                }).format(used / 100),
+                day: reset(),
+              })}
+            </Week>
           )}
         </p>
       </div>

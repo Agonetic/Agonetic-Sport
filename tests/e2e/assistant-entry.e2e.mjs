@@ -42,14 +42,27 @@ try {
       if (request.resourceType() === "script") await scripts.promise;
       if (url.pathname === "/api/assistant") {
         asked.push(request.postDataJSON().question);
+        if (asked.length > 1)
+          return route.fulfill({
+            status: 429,
+            json: {
+              ok: false,
+              error: {
+                code: "QUOTA_REACHED",
+                scope: "week",
+                level: 2,
+                resetsOn: "2027-01-04",
+              },
+            },
+          });
         return route.fulfill({
           contentType: "text/event-stream",
-          body: 'event: text\ndata: {"text":"Réponse simulée"}\n\nevent: done\ndata: {"stop":"end","left":{"day":9,"month":99}}\n\n',
+          body: 'event: text\ndata: {"text":"Réponse simulée"}\n\nevent: done\ndata: {"stop":"end","used":7,"resetsOn":"2027-01-04"}\n\n',
         });
       }
       const reply =
         url.pathname === "/api/account/assistant"
-          ? [200, { level: 2, left: { day: 10, month: 100 } }]
+          ? [200, { level: 2, used: 0, resetsOn: "2027-01-04" }]
           : account.answer(request.method(), url.pathname, null);
       if (reply) return route.fulfill({ status: reply[0], json: reply[1] });
       return route.continue();
@@ -75,13 +88,26 @@ try {
     assert.deepEqual(asked, []);
     await page.locator("main form button[type=submit]").click();
     await page.getByText("Réponse simulée").waitFor();
+    const week = page.locator("main form ~ p span", { hasText: "7" });
+    await week.waitFor();
+    assert.equal(
+      await week.locator("circle").last().getAttribute("stroke-dasharray"),
+      "7 100",
+    );
     await page.reload();
     await page.getByText("Réponse simulée").waitFor();
     assert.deepEqual(asked, [expected]);
+    // The week used up in another tab: said with its day, and the conversation stays.
+    await field.fill("Encore une");
+    await page.locator("main form button[type=submit]").click();
+    await page.getByText("Votre limite de la semaine est atteinte").waitFor();
+    assert.match(await page.locator("main").innerText(), /4 janvier/);
+    assert.equal(await field.count(), 0);
+    assert.ok(await page.getByText("Réponse simulée").isVisible());
     console.log(
       width,
       draft ? "draft" : "suggestion",
-      "kept, sent once, restored",
+      "kept, sent once, restored, its week shown then used up",
     );
     await page.close();
   }

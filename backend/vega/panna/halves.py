@@ -15,7 +15,7 @@ from .catalog import safe_bigint, safe_real, safe_smallint, safe_str
 from .own_goals import Evidence, other_side, own_goals
 from .shot_evidence import (PERIODS, has_review, recheck_taker, reviewed_fixtures, reviewed_goal_keys,
                             reviewed_goal_period, reviewed_period, shot_outcome, supported_period)
-from .shoot_outs import played_extra_time
+from .shoot_outs import confirmed_periods, played_extra_time
 
 ACTIONS = {13: "shot", 14: "shot", 15: "shot", 16: "goal", 17: "card", 18: "substitution", 19: "substitution"}
 EVENTS = {"goal": "goal", "substitution": "substitution", "yellow_card": "card", "second_yellow": "card", "red_card": "card"}
@@ -44,6 +44,7 @@ class Facts(NamedTuple):
     league: bool = False
     final: tuple = (None, None)  # of a finished match only: the score of an awarded one is a decision (PN-143)
     first_kick: int | None = None  # the minute the stored shoot-out starts (PN-193)
+    penalties: tuple = (None, None)
 
 
 # A score that counts extra time says nothing of the first 90 minutes.
@@ -56,12 +57,13 @@ FACTS = """m.home_team_id, m.away_team_id, m.home_score_ht, m.away_score_ht,
    WHERE cs.id = m.competition_season_id),
   CASE WHEN m.status = 'finished' THEN m.home_score END, CASE WHEN m.status = 'finished' THEN m.away_score END,
   (SELECT CASE WHEN count(*) = count(s.minute) THEN min(s.minute) END FROM core.shots s
-   WHERE s.season_id = m.season_id AND s.match_id = m.id AND s.period = 'penalties')"""
+   WHERE s.season_id = m.season_id AND s.match_id = m.id AND s.period = 'penalties'),
+  m.home_penalty_score, m.away_penalty_score"""
 
 
 def _facts(row) -> Facts:
-    home, away, h1, a1, h90, a90, extra, shoot_out, league, h, a, first_kick = row
-    return Facts(home, away, (h1, a1), (h90, a90), extra, shoot_out, bool(league), (h, a), first_kick)
+    home, away, h1, a1, h90, a90, extra, shoot_out, league, h, a, first_kick, hp, ap = row
+    return Facts(home, away, (h1, a1), (h90, a90), extra, shoot_out, bool(league), (h, a), first_kick, (hp, ap))
 
 
 def facts_of(conn, mids, *, lock: bool = False) -> dict[int, Facts]:
@@ -203,10 +205,11 @@ def _kicks(rows: list[Row]) -> set[int]:
     return {i for _m, _s, i in run} if len(run) >= 5 else set()
 
 
-def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None = None, last: int | None = None) -> list[str | None]:
+def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None = None, last: int | None = None,
+                 *, keys=None, raw=None) -> list[str | None]:
     """The periods of all the shots of a match. `goals`: {(player, minute): half} of its goal events; `last`: their last minute."""
-    kicks = _kicks(rows)
-    halves = ["penalties" if i in kicks else row.period for i, row in enumerate(rows)]
+    phases = confirmed_periods(rows, facts, goals, keys, raw) or dict.fromkeys(_kicks(rows), "penalties")
+    halves = [phases.get(i, row.period) for i, row in enumerate(rows)]
     if facts.first_kick is None and "penalties" in halves:  # the kicks of a file not stored yet
         first = [row.minute for row, half in zip(rows, halves) if half == "penalties"]
         facts = facts._replace(first_kick=None if None in first else min(first))
@@ -536,7 +539,8 @@ class KeptHalves:
         raw = self.raw_shots.get(mid)
         return settle_shots([row._replace(period=self._shot_period(mid, key, row) if keys[key] == 1 else None)
                              for key, row in rows], self.facts.get(mid, Facts()),
-                            self.goals.get(mid, {}), extra=True if raw and raw.extra else None, last=self.last.get(mid))
+                            self.goals.get(mid, {}), extra=True if raw and raw.extra else None, last=self.last.get(mid),
+                            keys=[key for key, _ in rows], raw=raw)
 
 
 class Event(NamedTuple):
@@ -854,7 +858,8 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
             if new.kind == "goal" or "penalties" in (old.period, new.period):
                 calculate.add(mid)
         goals = {(r.player, r.minute): half for r, half in zip(rows, settled) if r.kind == "goal"}
-        for stored_shot, shot, period in zip(shots[mid], taken, settle_shots(taken, facts[mid], goals, extra)):
+        phases = settle_shots(taken, facts[mid], goals, extra, keys=[s[1] for s in shots[mid]], raw=raw)
+        for stored_shot, shot, period in zip(shots[mid], taken, phases):
             no, key, player, _minute, old, *_, name, review = stored_shot
             if reviewed_only and (not review or "penalties" in (old, period)):
                 continue

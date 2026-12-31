@@ -67,6 +67,62 @@ def score_from_kicks(taken: list[Kick], home, away) -> tuple[int, int] | None:
     return shoot_out_score([(k.team == home, k.goal) for k in taken])
 
 
+def confirmed_periods(rows, facts, goals, keys, raw):
+    """Split late penalties only when both the played score and the whole decision agree.
+
+    The provider's clock restarts at 90 or 120. An equaliser and a kick can even
+    share a second. Remove only an independently identified in-play penalty
+    before ordering the kicks. A stored period by itself is not a raw action.
+    """
+    teams = facts.home, facts.away
+    if (None in facts.final or None in teams or facts.home == facts.away or keys is None
+            or facts.shoot_out and None in facts.penalties):
+        return None
+    late = [i for i, r in enumerate(rows) if r.penalty and r.minute is not None and r.minute >= 90]
+    if len(late) < 6 or None in keys or len(set(keys)) != len(rows):
+        return None
+    if any((r.goal and r.team not in teams) or (r.period == "penalties" and i not in late)
+           or (r.penalty and r.minute is None) for i, r in enumerate(rows)):
+        return None
+    actors = Counter((r.player, r.minute) for r in rows if r.goal)
+    periods, order = {}, []
+    for i in late:
+        row, key = rows[i], keys[i]
+        if (row.own or row.team not in teams or row.outcome not in ("goal", "miss", "saved", "post")
+                or row.second is None or not 0 <= row.second < 60):
+            return None
+        explicit = None
+        if raw is not None and key in raw.shots:
+            explicit = raw.shot(key, row)
+            if explicit is None:
+                return None  # conflicting ID, clock, taker or outcome
+        actor = row.player, row.minute
+        event = goals.get(actor) if row.goal and row.player is not None and actors[actor] == 1 else None
+        if explicit and explicit != "penalties":
+            periods[i] = explicit
+        elif not explicit and event in ("second_half", "extra_time"):
+            periods[i] = event
+        else:
+            order.append(i)
+    if len(order) < 6:
+        return None
+    order.sort(key=lambda i: (rows[i].minute, rows[i].second))
+    for a, b in zip(order, order[1:]):
+        if rows[a].team == rows[b].team or (rows[a].minute, rows[a].second) == (rows[b].minute, rows[b].second):
+            return None
+    decision = [(rows[i].team == facts.home, rows[i].goal) for i in order]
+    score = shoot_out_score(decision)
+    if score is None or facts.shoot_out and score != facts.penalties:
+        return None
+    if not decision[0][1] and shoot_out_score(decision[1:]) == score:
+        return None  # the opening miss might still belong to play
+    periods.update(dict.fromkeys(order, "penalties"))
+    played = [r for i, r in enumerate(rows) if r.goal and periods.get(i) != "penalties"]
+    if tuple(sum((r.team == team) != r.own for r in played) for team in teams) != facts.final:
+        return None
+    return periods
+
+
 def played_extra_time(first_kick: int | None) -> bool | None:
     """Whether the kicks came after extra time (PN-193)."""
     if first_kick is None or AT_ONCE <= first_kick < AFTER_EXTRA_TIME:

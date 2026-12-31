@@ -796,7 +796,9 @@ export default function CompetitionStandings({
         season={season}
       />
     );
-  if (enabled && external.error)
+  // A league without a publishable table returns 404. After checking
+  // the fixtures, show the existing empty state and keep real failures retryable.
+  if (enabled && external.error && (cup || external.errorStatus !== 404))
     return (
       <div className="standings-unavailable">
         <p role="status">{t("competitions.standingsTempUnavailable")}</p>

@@ -114,6 +114,21 @@ class MissingDataTest(unittest.TestCase):
         self.drain()
         self.assertEqual(self.missing(DETAIL_FAMILIES), {})
 
+    def test_a_failed_later_request_keeps_the_answer_count_and_uses_the_job_deadline(self):
+        self.played()
+        mid = self.mid("m_aaaaaa")
+        self.pass_time(2.1)
+        first = self.db.execute("SELECT first_missing_at FROM ops.missing_match_data WHERE match_id=%s AND family='network'",
+                                (mid,)).fetchone()
+        self.api.errors["/matches/m_aaaaaa" + PATHS["network"]] = (500, "INTERNAL_SERVER_ERROR")
+        self.assertIn("network", self.round())
+        self.assertEqual(self.missing(["network"]), {"network": ("error", 1, None)})
+        self.assertEqual(self.db.execute("SELECT first_missing_at FROM ops.missing_match_data WHERE match_id=%s AND family='network'",
+                                         (mid,)).fetchone(), first)
+        self.assertEqual(self.due(), 0)
+        self.assertTrue(self.db.execute("""SELECT 1 FROM ops.fetch_jobs WHERE entity_id=%s AND family='network'
+                                        AND state='pending' AND run_after > now()""", (mid,)).fetchone())
+
     def test_d5_a_request_that_fails_is_written_down_and_keeps_its_own_retries(self):
         self.played()
         mid = self.mid("m_aaaaaa")

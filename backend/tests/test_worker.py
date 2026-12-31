@@ -319,7 +319,7 @@ class SideProcessTest(unittest.TestCase):
             return types.SimpleNamespace(closed=False, execute=lambda sql: types.SimpleNamespace(fetchone=lambda: (len(calls),)))
 
         worker = types.SimpleNamespace(conn=connection(), calc_conn=connection(), clock=lambda: datetime(2026, 12, 1, 12, tzinfo=timezone.utc), schedule_windows=False,
-                                       daily=lambda: calls.append("daily"), mirror=lambda: calls.append("mirror"))
+                                       daily=lambda *, stop: calls.append("daily"), mirror=lambda: calls.append("mirror"))
 
         def sleep(seconds):
             now[0] += seconds
@@ -1536,8 +1536,8 @@ class WorkerTest(unittest.TestCase):
             self.assertEqual(self.db.execute("SELECT home_score, away_score FROM core.matches WHERE id=%s", (mid,)).fetchone(), (2, 1))
         # A previous live response is not proof of a confirmed final score.
         self.db.execute("DELETE FROM ops.independent_fixture_results WHERE match_key=%s", (key,))
-        late = {"id": key, "status": "finished", "away_score": 2}
-        self.assertEqual(self.worker._defer_to_summary([late]), [late])
+        calendar()
+        self.assertEqual(self.db.execute("SELECT home_score, away_score FROM core.matches WHERE id=%s", (mid,)).fetchone(), (2, 0))
 
     def test_match_lifecycle_from_calendar_to_correction(self):
         start = self.now
@@ -3441,6 +3441,41 @@ class W11WorkerDispatchTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(opened, [env["V2_DATABASE_URL"]], "locked --side-work once must not open calc_conn")
         self.assertIn("skipped=locked", out.getvalue())
+
+    def test_dispatcher_retries_only_the_lost_temporary_calculator(self):
+        from vega.worker import EcsDailyDispatcher
+
+        for temporary, calculator_lost, worker_lost in ((True, True, False), (True, False, False),
+                                                         (True, True, True), (False, True, False)):
+            with self.subTest(temporary=temporary, calculator_lost=calculator_lost, worker_lost=worker_lost):
+                primary, calc = unittest.mock.Mock(closed=False), unittest.mock.Mock(closed=False)
+                primary.execute.return_value.fetchone.return_value = (1,)
+
+                @contextlib.contextmanager
+                def scoped():
+                    try:
+                        yield calc
+                    finally:
+                        if temporary:
+                            calc.close()
+                            calc.closed = True
+
+                def fail(conn, calculator, now, **kwargs):
+                    conn.closed, calculator.closed = worker_lost, calculator_lost
+                    raise psycopg.OperationalError("daily readiness query failed")
+
+                worker = types.SimpleNamespace(conn=primary, _calc_conn=None if temporary else calc,
+                                               _scoped_calc_conn=scoped, clock=lambda: datetime.now(timezone.utc))
+                dispatch = EcsDailyDispatcher(cluster="test", task_definition="daily", subnets=[], security_groups=[],
+                                              ecs_client=unittest.mock.Mock(), due_check=fail)
+                if temporary and calculator_lost and not worker_lost:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(dispatch.tick(worker), "error")
+                    self.assertEqual(dispatch.tick(worker), "backoff")
+                else:
+                    with self.assertRaises(psycopg.OperationalError):
+                        dispatch.tick(worker)
+                self.assertEqual(calc.close.call_count, int(temporary))
 
     def test_W11_ecs_dispatcher_dedup_launch_backoff_and_metrics(self):
         from vega import worker as worker_mod

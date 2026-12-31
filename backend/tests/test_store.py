@@ -300,6 +300,64 @@ class StoreTest(unittest.TestCase):
                                      FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
                                  (1, 1, None, None, None, None))
 
+    def _fresh_pair(self):
+        from vega.normalize import NormalizedFamily
+
+        self._opta_calendar()
+        return NormalizedFamily(rows={"core.matches": [
+            dict(id=key, match_date=date(2026, 1, 3), status="not_started",
+                 home_team_id=self.a["id"], away_team_id=self.b["id"])
+            for key in ("m_000002", "m_000001")
+        ]})
+
+    def test_two_fresh_fixture_keys_need_one_insert_and_no_relock(self):
+        from unittest.mock import patch
+
+        pair = self._fresh_pair()
+        with patch.object(self.store, "_save_matches_once", wraps=self.store._save_matches_once) as attempt:
+            first, second = self.store.save_matches(pair, self.edition)
+        self.assertEqual(first, second)
+        self.assertEqual(attempt.call_count, 1)
+        self.assertEqual(self.db.execute("""SELECT provider_key, is_current FROM core.provider_ids
+                              WHERE entity_type='match' AND entity_id=%s ORDER BY provider_key""", (first,)).fetchall(),
+                         [("m_000001", True), ("m_000002", False)])
+
+    def test_a_late_match_outside_the_lock_set_never_disables_the_final_retry_check(self):
+        from unittest.mock import patch
+        from vega.store import StoreError
+
+        pair = self._fresh_pair()
+        pair.rows["core.matches"].pop()
+        # A concurrent match appears after every initial probe, including the last retry.
+        late = iter(value for i in range(6) for value in (None, 4000 + i))
+        with patch.object(self.store, "_match_opta_only_match", side_effect=lambda *args: next(late)):
+            with self.assertRaisesRegex(StoreError, "MATCH_LOCK_ORDER_RETRY_EXHAUSTED"):
+                self.store.save_matches(pair, self.edition)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches").fetchone()[0], 0)
+
+    def test_capture_setup_fault_preserves_the_main_write_and_restores_timeouts(self):
+        from unittest.mock import Mock, patch
+
+        batch = self._fresh_pair()
+        batch.rows["core.matches"].pop()
+        proxy = Mock(wraps=self.db)
+        proxy.closed = False
+        def fail_setup(query, *args, **kwargs):
+            if isinstance(query, str) and query.startswith("SET LOCAL lock_timeout='100ms'"):
+                return self.db.execute("SELECT 1 / 0")
+            return self.db.execute(query, *args, **kwargs)
+        proxy.execute.side_effect = fail_setup
+        with self.db.transaction():
+            self.db.execute("SET LOCAL lock_timeout='2s'; SET LOCAL statement_timeout='5s'")
+            with patch.object(self.store, "conn", proxy), self.assertLogs("vega.store", level="WARNING"):
+                mid, = self.store.save_matches(batch, self.edition)
+            self.assertEqual(self.db.execute("SELECT current_setting('lock_timeout'), current_setting('statement_timeout')").fetchone(),
+                             ("2s", "5s"))
+        self.assertEqual(self.db.execute("SELECT status FROM core.matches WHERE id=%s", (mid,)).fetchone(), ("not_started",))
+        self.assertFalse(self.db.execute("SELECT 1 FROM ml_shadow.fixture_schedule_revisions WHERE match_id=%s", (mid,)).fetchone())
+        self.store.save_matches(batch, self.edition)
+        self.assertTrue(self.db.execute("SELECT 1 FROM ml_shadow.fixture_schedule_revisions WHERE match_id=%s", (mid,)).fetchone())
+
     def test_new_reversed_calendar_key_cannot_take_the_first_leg_or_create_a_duplicate(self):
         fixture = self._opta_calendar()
         fixture("2026-01-03", (1, 2), reverse=True)
@@ -548,6 +606,22 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(self.db.execute("SELECT id FROM core.matches").fetchall(), [(mid,)])
             self.assertEqual(self.db.execute("SELECT provider_key FROM core.provider_ids WHERE entity_type='match'").fetchall(),
                              [(current["id"],)])
+
+    def test_delayed_cancellation_keeps_both_the_replay_day_and_adjacent_source_slots(self):
+        self._opta_calendar()
+        first = self._away_first("m_108318", "2026-05-14", (2, 1))
+        second = self._away_first("m_108319", "2026-05-22", (3, 0))
+        mid, = self.store.save_matches(self.normalize("summary", first), self.edition)
+        self.db.execute("UPDATE ops.family_state SET status='ok' WHERE match_id=%s AND family='summary'", (mid,))
+        old = self._away_first(first["id"], "2026-05-13", (None, None), status="canceled")
+        for family in ("league_matches", "calendar"):
+            batch = self.normalize("league_matches", {"matches": [old, second]})
+            ignored, accepted = self.store.save_matches(batch, self.edition, family=family)
+            self.assertIsNone(ignored)
+            self.assertIsNotNone(accepted)
+            self.assertEqual(self.db.execute(
+                "SELECT id,status::text,match_date::text,home_score FROM core.matches ORDER BY match_date"
+            ).fetchall(), [(mid, "finished", first["date"], 2), (accepted, "finished", second["date"], 3)])
 
     def test_grouped_pitch_calendar_reserves_the_replay_without_creating_a_cancelled_duplicate(self):
         fixture = self._opta_calendar()
@@ -895,6 +969,8 @@ class StoreTest(unittest.TestCase):
                                    (key,)).fetchone(), (status, "prior review"))
 
     def test_pitchapi_names_follow_current_unmerged_keys_only(self):
+        from unittest.mock import patch
+
         x = self.db.execute
         entity = self.store.entity
         with self.db.transaction():
@@ -929,6 +1005,14 @@ class StoreTest(unittest.TestCase):
                           (named, "New Spelling", "new spelling", "pitchapi"),
                           (hidden, "Prior Claim", "prior claim", "opta"),
                           (dual, "Pitch Spelling", "pitch spelling", "pitchapi")])
+        for provenance in (True, False):
+            with patch.object(self.store, "_has_provenance", provenance), self.store._tx_cache():
+                for key, expected in (("p_aa0003", (hidden, False, False)), ("p_aa0004", (hidden, False, False)),
+                                      ("p_aa0005", (dual, provenance, True))):
+                    self.assertEqual(self.store._resolve_entry_with_current("player", key), expected)
+                    with patch.object(self.store, "conn", None):
+                        self.assertEqual(self.store._resolve_entry_with_current("player", key), expected)
+                        self.assertEqual(self.store.resolve("player", key), expected[0])
 
     def test_unchanged_lineup_accepts_late_spellings_in_one_write(self):
         x = self.db.execute

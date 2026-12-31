@@ -26,6 +26,7 @@ class ArchiveRepeatedGoals(unittest.TestCase):
         self.db = fresh(DSN)
         self.addCleanup(self.db.close)
         self.x = self.db.execute
+        self.x("SET TIME ZONE 'UTC'")  # Compare the exact JSON representation used by the receipt.
         self.mode = REPEATS
 
     def seed(self, mid, rev, sid, eid, key, edition, country, day, ht, at, score, position, goals,
@@ -197,3 +198,66 @@ class ArchiveRepeatedGoals(unittest.TestCase):
         self.assertEqual(self.public(2012)[2], (5, 1, 0))
         self.assertEqual(self.images(), before)
         self.assertIn(MOLDE, archives.twin_keep())
+
+    def test_accumulating_copies_and_late_daley_are_not_extra_goals(self):
+        self.venissieux()
+        self.seed(545741, 1, 1997, 2984, "r:engsoccerdata/turkey/all/1997:301", "engsoccerdata/turkey/all/1997",
+                  "Turquie", "1998-05-10", (4794, "Bursaspor", "Bursaspor", None),
+                  (757, "Trabzonspor", "Trabzonspor Kulübü", None), (1, 2), 215,
+                  [(11, "Ünal Karaman", 0, 1, 757), (11, "Ünal Karaman", 0, 2, 757),
+                   (39, "Ilian Iliev", 1, 2, 4794), (39, "Ilian Iliev", 2, 2, 4794),
+                   (63, "Ogün Temizkanoğlu", 2, 3, 757), (63, "Ogün Temizkanoğlu", 2, 4, 757)], disagreement=True)
+        self.seed(664244, 1, 2012, 4917, MOLDE, "g:nor-eliteserien", "Norvège", "2012-10-07",
+                  (553, "Molde FK", "Molde FK", None), (11813, "Sandnes Ulf", "Sandnes Ulf", None), (3, 2), 6378,
+                  [(3, "Mattias Moström", 1, 0, 553), (23, "Jo Inge Berget", 2, 0, 553),
+                   (23, "Jo Inge Berget", 3, 0, 553), (84, "Tommy Høiland", 3, 1, 11813),
+                   (85, "Anel Rashkaj", 3, 2, 11813), (86, "Vegard Forren", 4, 2, 553)], disagreement=True)
+        self.seed(522224, 1, 1991, 2857, "r:soccerdata/1991-92/eng.1:40", "soccerdata/1991-92/eng.1",
+                  "Angleterre", "1991-08-28", (5203, "West Ham United", "West Ham United FC", None),
+                  (863, "Aston Villa", "Aston Villa FC", None), (3, 1), 4861,
+                  [(50, "Tony Daley", 0, 1, 863), (66, "Mike Small", 1, 1, 5203), (68, "Leroy Rosenior", 2, 1, 5203),
+                   (87, "Kenny Brown", 3, 1, 5203), (90, "Tony Daley", 3, 2, 863)], disagreement=True)
+        for sid, events in ((1991, 5), (1997, 6), (2012, 6)):
+            self.assertEqual(self.public(sid)[2], (events, 1, events))
+        preview = self.cli("--dry-run")
+        self.assertEqual((preview["matches"], preview["copies"]), (4, 7))
+        self.cli("--at-most", "3", "--plan-sha256", preview["plan_sha256"], status="plan_changed")
+        self.apply(4)
+        for sid, clocks, scores in (
+            (1991, ["50", "66", "68", "87"], [(0, 1), (1, 1), (2, 1), (3, 1)]),
+            (1997, ["11", "39", "63"], [(0, 1), (1, 1), (1, 2)]),
+            (2012, ["3", "23", "84", "85", "86"], [(1, 0), (2, 0), (2, 1), (2, 2), (3, 2)]),
+        ):
+            header, events, counts = self.public(sid)
+            self.assertEqual((header[:2], header[-1]), (scores[-1], len(scores)))
+            self.assertEqual([e[0] for e in events], clocks)
+            self.assertEqual([e[3:5] for e in events], scores)
+            self.assertEqual(counts, (len(scores), 1, 0))
+        self.assertNotIn("g:esp-copa-del-rey:2021-12-01:1448", archives.twin_keep())
+
+    def test_german_headers_preserve_all_fourteen_distinct_goals(self):
+        self.seed(450086, 1, 1976, 2618, "g:dfb-pokal:1976-08-08:340", "g:dfb-pokal", "Allemagne", "1976-08-08",
+                  (7589, "TV Unterboihingen", "TV Unterboihingen", None), (7625, "SG Dielheim", "SG Dielheim", None),
+                  (8, 0), 4959, [(3, "Bubi Röcker", 1, 0, 7589), (10, "Bruno Großmann", 2, 0, 7589),
+                                 (22, "Bruno Großmann", 3, 0, 7589), (36, "H. Großmann", 4, 0, 7589),
+                                 (50, "H. Großmann", 5, 0, 7589), (52, "F.-R. Gramlich", 5, 1, 7625),
+                                 (66, "Theo Stetter", 6, 1, 7589), (68, "Striegel", 7, 1, 7589),
+                                 (80, "H. Großmann", 8, 1, 7589), (88, "Haberkorn", 8, 2, 7625)], disagreement=True)
+        self.seed(455038, 1, 1977, 2636, "g:dfb-pokal:1977-08-10:355", "g:dfb-pokal", "Allemagne", "1977-08-10",
+                  (7678, "Alemannia Plaidt", "Alemannia Plaidt", None),
+                  (7686, "Lichterfelder SU", "Lichterfelder SU", None), (2, 1), 4892,
+                  [(25, "D. Gilke", 0, 1, 7686), (43, "Ottmar Schmitz", 1, 1, 7678),
+                   (55, "Günter Kleemann", 2, 1, 7678), (77, "Peter Kemp", 3, 1, 7678)], disagreement=True)
+        self.assertEqual(self.cli("--dry-run")["matches"], 0)
+        self.mode = HEADERS
+        before = self.images()
+        self.assertEqual(self.public(1976)[2], (10, 1, 10))
+        self.assertEqual(self.public(1977)[2], (4, 1, 4))
+        self.apply(2)
+        for key, image in self.images().items():
+            self.assertEqual(image["events"], [e | {"score_disagreement": None} for e in before[key]["events"]])
+        for sid, score in ((1976, (8, 2)), (1977, (3, 1))):
+            header, events, counts = self.public(sid)
+            self.assertEqual(header[:2], score)
+            self.assertEqual(events[-1][3:5], score)
+            self.assertEqual(counts, (sum(score), 1, 0))

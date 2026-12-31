@@ -1173,7 +1173,16 @@ function ClubPlace({ id, match, served, name }) {
       : preferredOverallTables(value?.tables)
           .map((table) => table.rows?.find((row) => row.id === id)?.position)
           .find(Number.isFinite);
-  return place == null ? null : (
+  // If the document included a rank that expired during hydration, keep
+  // its line while the replacement loads. Never carry the old rank forward
+  // or make a different club or season pay for the empty space.
+  const [initial] = useState(() => (place == null ? null : { id, url }));
+  if (place == null) {
+    return value === undefined && initial?.id === id && initial?.url === url ? (
+      <small aria-hidden="true">{"\u00a0"}</small>
+    ) : null;
+  }
+  return (
     <small>
       {ordinal(place, lang)} · {shortCompetition(leagueId, name)}
     </small>

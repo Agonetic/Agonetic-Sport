@@ -42,7 +42,7 @@ from . import scope
 from .store import Store
 
 from . import archive_attestations, archive_regulation
-from .panna import archive_beneficiaries, archive_decision_proof, archive_knockouts, archive_sides
+from .panna import archive_beneficiaries, archive_cup_ties, archive_decision_proof, archive_knockouts, archive_sides
 
 LAST_ARCHIVE_SEASON = 2020
 # After LAST_ARCHIVE_SEASON, each archive competition names the PitchAPI competition that
@@ -100,6 +100,7 @@ def code_manifest():
     for path in (HERE / "archive_regulation.py", archive_regulation.BOOK,
                  HERE / "panna/archive_sides.py", archive_sides.BOOK,
                  HERE / "panna/archive_beneficiaries.py", archive_beneficiaries.BOOK,
+                 HERE / "panna/archive_cup_ties.py", archive_cup_ties.BOOK,
                  HERE / "panna/archive_knockouts.py", archive_knockouts.BOOK,
                  HERE / "panna/archive_decision_proof.py", HERE / "panna/archive_decisions.py",
                  HERE / "panna/archive_regulation.py", archive_decision_proof.BOOK):
@@ -776,6 +777,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                     or [loader._key("team", archive_sides._alias(match.get("country"), match[field]))
                         for field in ("team1", "team2")] != list(known[3:5])):
                 reason = "reviewed_goals"
+        if not reason and known and archive_cup_ties.replay_hold(key):
+            reason = "reviewed_cup_tie"
         if not reason and key.startswith("g:") and key not in historical:
             existing = known and goal_rows(match, known[3], known[4])
             reason = archive_sides.replay_hold(match, before, loader, edition_id,

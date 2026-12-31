@@ -22,6 +22,7 @@ export default {
   "nav.calendar": "Календарь",
   "nav.matches": "Матчи",
   "nav.assistant": "Ассистент",
+  "nav.ask": "Спросить ИИ",
   "nav.backTo": "Назад: {label}",
   "nav.segmentAllCompetitions": "Все",
   "nav.segmentAllPlayers": "Все",

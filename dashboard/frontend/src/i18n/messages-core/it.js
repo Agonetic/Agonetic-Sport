@@ -22,6 +22,7 @@ export default {
   "nav.calendar": "Calendario",
   "nav.matches": "Partite",
   "nav.assistant": "Assistente",
+  "nav.ask": "Chiedi all’IA",
   "nav.backTo": "Indietro: {label}",
   "nav.segmentAllCompetitions": "Tutte",
   "nav.segmentAllPlayers": "Tutti",

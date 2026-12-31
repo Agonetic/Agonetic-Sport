@@ -2,10 +2,14 @@
 import { z } from "zod";
 import { ROWS_MAX } from "./shape.mjs";
 
-const id = (letter, what) => z.string().regex(new RegExp(`^${letter}_(?:[A-Za-z0-9]{6}|v\\d{7})$`)).describe(what);
-export const playerId = id("p", "Identifiant du joueur (p_…), donné par rechercher");
-export const clubId = id("t", "Identifiant du club (t_…), donné par rechercher");
-export const matchId = id("m", "Identifiant du match (m_…), donné par calendrier, fiche_club ou fiche_selection");
+const idOf = (letter) => new RegExp(`^${letter}_(?:[A-Za-z0-9]{6}|v\\d{7})$`);
+export const PLAYER_ID = idOf("p");
+export const CLUB_ID = idOf("t");
+const name = z.string().trim().min(2).max(80);
+/** A name, or the identifier another tool gave: search.mjs, playerOf and clubOf. */
+export const player = name.describe("Prénom et nom, par exemple « Kylian Mbappé », ou identifiant (p_…)");
+export const club = name.describe("Nom du club, par exemple « Marseille », ou identifiant (t_…)");
+export const matchId = z.string().regex(idOf("m")).describe("Identifiant du match (m_…), donné par calendrier, fiche_club ou fiche_selection");
 export const season = z.string().regex(/^\d{4}(?:[/-](?:\d{2}|\d{4}))?$/).optional().describe("Saison, par exemple 2026/2027 ; sans elle, la saison en cours");
 // Standings can also use an edition's exact name from the competition catalogue.
 export const edition = z.string().trim().min(4).max(72).optional().describe("Saison ou libellé exact de l’édition dans le catalogue");

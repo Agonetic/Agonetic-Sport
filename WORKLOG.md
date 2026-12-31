@@ -1,3 +1,13 @@
+# Ask the assistant from a match or a player, share a chart, and fewer turns before an answer (31 December 2026, `claude/agent-ia-et-mcp`)
+
+- Question (owner): of five ideas for the assistant, the third, fourth and fifth: are its figures right with charts too, can it answer sooner, and can it be asked from a match or a player, with a chart shared as an image.
+- « Demander à l'IA » on both pages, an icon in the phone's bar: it opens the assistant with the question written, never sent. The address carries the names alone; the assistant's page writes the sentence in the reader's language. A question that comes this way begins its own conversation.
+- A chart's image shows what is on the screen, and names its measure, its minutes and Agonetic: the phone's share sheet, a file on a computer. Drawn in the browser, nothing is sent.
+- Sooner: the tools take « PSG » or « Kylian Mbappé » themselves, where the model first had to look each name up, one more turn every time.
+- Fixed on the way: a club's name could give its women's team (« Manchester City »), whose power rank is counted apart.
+- 62 questions now, charts included, and `--against` to have another copy of the code answer them at the same moment. Not run with the real model yet.
+- To put online: the page alone for the buttons and the image; a whole Deploy for the tools.
+
 # Charts in the assistant's answers, and the conversations it keeps (31 December 2026, `claude/agent-ia-et-mcp`)
 
 - Question (owner): an interactive chart when the question suits one, on the example « best scorers with more than 34 minutes, Champions League alone, from the quarter-finals on ». Then: find one's questions again, on the side as at OpenAI, and go back to them.

@@ -2,11 +2,13 @@
 //  G6 a total is also ranked by 90 minutes only when the chart holds every player; otherwise it is said, never ranked.
 //  G7 raising the minutes never empties the chart, and never shows as « the best » lines that a part of a list cannot tell.
 //  G8 one number of decimals for a measure; the same order at the same figure, whatever the order the lines came in.
+//  G10 the shared picture: nothing written past its edge, its line of facts cut between two facts, a readable file name.
 //  G9 every measure and round the tools can send has its words, in every language.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { ROWS_SHOWN, digitsOf, linesOf, measuresOf, minutesOf } from "../dashboard/frontend/src/services/assistant-chart.js";
+import { fileNameOf, fit, wrap } from "../dashboard/frontend/src/services/chart-image.js";
 import { assistantCopy } from "../dashboard/frontend/src/i18n/assistant-server.js";
 import { SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
 
@@ -62,4 +64,19 @@ test("G9 the words of every measure and round", async () => {
     for (const key of Object.values(METRICS).filter((key) => key !== "finishingDelta")) assert.ok(chart.measures[key] ?? core[`metrics.${key}`], `${lang} ${key}`);
     assert.deepEqual(Object.keys(chart.rounds), round.options, lang);
   }
+});
+
+test("G10 the shared picture's words", () => {
+  const width = (text) => [...text].length;
+  assert.equal(fit("Durand", 6, width), "Durand");
+  assert.equal(fit("Jean Durand", 6, width), "Jean…");
+  assert.ok(width(fit("🇫🇷🇫🇷🇫🇷🇫🇷", 5, width)) <= 5);
+  const plain = (lines) => lines.map((line) => line.replaceAll("\u00a0", " "));
+  assert.deepEqual(plain(wrap("Ligue 1 · 2026/2027 · 34 minutes au moins", 24, width)), ["Ligue 1 · 2026/2027 ·", "34 minutes au moins"]);
+  // A fact longer than the line is cut between its words.
+  assert.deepEqual(plain(wrap("Ligue 1 · à partir des quarts de finale", 16, width)), ["Ligue 1 · à", "partir des", "quarts de finale"]);
+  assert.deepEqual(wrap("Buts", 16, width), ["Buts"]);
+  assert.equal(fileNameOf("Buts", "Ligue 1 · 2026/2027 · à partir des quarts"), "agonetic-buts-ligue-1-2026-2027-a-partir-des-quarts.png");
+  assert.match(fileNameOf("Голы", "x".repeat(20), "mots ".repeat(40)), /^agonetic-голы-x{20}(-mots)+\.png$/u);
+  assert.ok(fileNameOf("mots ".repeat(40)).length <= 84);
 });

@@ -68,7 +68,6 @@
               "description": "A player's season",
               "prompt": "How is Ousmane Dembélé's season going?",
               "tools_triggered": [
-                "rechercher",
                 "fiche_joueur"
               ],
               "expected_behavior": "The player is found by name, then his season totals and his last five matches are given, with a link to his page."
@@ -77,7 +76,6 @@
               "description": "Next match of a club",
               "prompt": "When is Arsenal's next match?",
               "tools_triggered": [
-                "rechercher",
                 "calendrier"
               ],
               "expected_behavior": "The club is found by name, then its next match is given with the opponent, the date and the competition."

@@ -13,6 +13,7 @@ import { translate } from "../i18n/engine.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { signInHref } from "../services/account-links.js";
 import { accountApi, refreshSession } from "../services/account-state.js";
+import { questionAbout, withoutQuestion } from "../services/assistant-about.js";
 import {
   askAssistant,
   heldConversation,
@@ -165,6 +166,8 @@ export default function AssistantChat({ copy }) {
   const [hasFailed, setHasFailed] = useState(false);
   const wanted = useRef(null);
   const [text, setText] = useState("");
+  // Where the visitor comes back to after signing in: with the question a page wrote for them, if any.
+  const [here, setHere] = useState(HERE);
   // The account's week, null until read. The assistant belongs to the paid plans: `isOffered`, somebody without one
   // reads which plans have it.
   const [quota, setQuota] = useState(null);
@@ -175,18 +178,21 @@ export default function AssistantChat({ copy }) {
 
   useEffect(() => {
     // Keep words typed into the server-rendered field. A suggested question only fills an empty field.
-    setText(
-      field.current?.value ||
-        new URLSearchParams(location.search).get("q")?.slice(0, QUESTION_MAX) ||
-        "",
-    );
+    const suggested =
+      questionAbout(location.search, copy.about, { lang, locale }) ||
+      new URLSearchParams(location.search).get("q");
+    setText(field.current?.value || suggested?.slice(0, QUESTION_MAX) || "");
+    if (suggested) setHere(HERE + location.search);
     refreshSession().then(({ status }) => {
-      if (status !== "signed-in") return;
+      // A question from another page begins its own conversation; the last one is in the list.
+      if (status !== "signed-in" || suggested) return;
       const held = heldConversation();
       setId(held.id);
       setTurns(held.turns);
     });
     return () => running.current?.abort();
+    // Once, at the opening: the address is the one the page was opened with.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const accountId = user?.id;
   useEffect(() => {
@@ -247,6 +253,8 @@ export default function AssistantChat({ copy }) {
     setId(name);
     hasAsked.current = true;
     setText("");
+    // Asked: a reload shows its answer, not the question again.
+    history.replaceState(null, "", HERE + withoutQuestion(location.search));
     setTurns([...before, { question, answer: "", steps: [], running: true }]);
     // The words come faster than the page is drawn: one drawing a frame.
     let written = "",
@@ -472,7 +480,7 @@ export default function AssistantChat({ copy }) {
                 <Link
                   prefetch={false}
                   className={s.pill}
-                  href={signInHref(HERE)}
+                  href={signInHref(here)}
                 >
                   {t("account.signIn")}
                 </Link>

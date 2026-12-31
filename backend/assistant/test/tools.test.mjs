@@ -108,6 +108,78 @@ test("A10 a club's name gives the strongest club first, whatever the alphabet an
   assert.equal((await run("rechercher", { texte: "OM" }, { instead: down })).ok, false, "never « no such club » for a read that failed");
 });
 
+test("A15 a player or a club is read by its name, in the same call", async () => {
+  const same = async (name, named, known) => assert.deepEqual((await run(name, named)).value, (await run(name, known)).value, name);
+  await same("fiche_joueur", { joueur: "Élie Durand" }, { joueur: "p_aaaaa1" });
+  await same("fiche_club", { club: "Paris" }, { club: "t_aaaaa1" });
+  await same("meilleurs_joueurs", { statistique: "buts", club: "paris" }, { statistique: "buts", club: "t_aaaaa1" });
+  await same("calendrier", { club: "Paris", statut: "joues" }, { club: "t_aaaaa1", statut: "joues" });
+  const { context, asked } = setup();
+  await runTool("calendrier", { club: "Paris", adversaire: "Lyon" }, context);
+  assert.equal(asked.at(-1).query.get("teams"), "t_aaaaa1,t_aaaaa2");
+});
+
+test("A15 a name several players share is never read for one of them", async () => {
+  const people = (...rows) => (url) => url.pathname === "/api/search" && json({ players: rows.map(([id, name, rank, meta = "Paris"]) => ({ id, name, rank, meta })), clubs: [], playersHasMore: false });
+  const [paris, genoa] = [["p_aaaaa1", "Vitinha", 0], ["p_aaaaa2", "Vítinha", 0, "Genoa"]];
+  const ask = (joueur, ...rows) => run("fiche_joueur", { joueur }, { instead: people(...rows) });
+  const shared = await ask("Vitinha", paris, genoa);
+  assert.equal(shared.ok, false);
+  assert.deepEqual(shared.value.joueurs, [{ id: "p_aaaaa1", nom: "Vitinha", club: "Paris" }, { id: "p_aaaaa2", nom: "Vítinha", club: "Genoa" }]);
+  // One whose whole name it is, beside others who only carry it: he is read, and they are told.
+  const alone = await ask("Vitinha", paris, ["p_aaaaa3", "Vitinha Costa", 1, "Porto"]);
+  assert.deepEqual([alone.ok, alone.value.id, alone.value.homonymes], [true, "p_aaaaa1", [{ id: "p_aaaaa3", nom: "Vitinha Costa", club: "Porto" }]]);
+  // « P. Martin » alone answers « Paul Martin » by its initial: it may be Pierre.
+  assert.equal((await ask("Paul Martin", ["p_aaaaa1", "P. Martin", 2])).ok, false);
+  assert.equal((await ask("Martin Paris", ["p_aaaaa1", "P. Martin", 2])).ok, true, "the club asked with the name is his");
+  assert.match((await run("fiche_joueur", { joueur: "Personne" })).value.erreur, /Aucun joueur de ce nom en 2026\/2027/);
+});
+
+test("A16 the men's club is meant unless the question says otherwise: the women's have a ranking of their own", async () => {
+  const listed = [["t_women1", "Chelsea FC Women", "Women's Super League", 1], ["t_men001", "Chelsea FC", "Premier League", 16]];
+  const instead = (url) => {
+    if (url.pathname === "/api/search") return json({ players: [], clubs: [], playersHasMore: false });
+    if (url.pathname === "/api/read/clubs") return json({ data: { clubs: listed.map(([id, name, league, rank]) => ({ id, name, league, power: { rank } })) } });
+  };
+  const first = async (texte) => (await run("rechercher", { texte }, { instead })).value.clubs[0].id;
+  assert.equal(await first("Chelsea"), "t_men001");
+  for (const texte of ["Chelsea Women", "Chelsea féminines", "Chelsea femenino"]) assert.equal(await first(texte), "t_women1", texte);
+});
+
+test("A17 a match is found by its clubs: the last, the next, the one of a day", async () => {
+  const found = async (input, name = "match") => {
+    const { ok, value } = await run(name, input);
+    return ok ? (value.id ?? value.match) : value.erreur;
+  };
+  assert.equal(await found({ club: "Paris", quand: "prochain" }), "m_aaaaa3");
+  assert.equal(await found({ club: "Paris" }, "prevision_match"), "m_aaaaa3");
+  assert.equal(await found({ club: "Paris", date: "2026-11-07" }), "m_aaaaa1");
+  assert.equal(await found({ club: "Paris", adversaire: "Lyon", date: "2026-11-07" }), "m_aaaaa1");
+  assert.match(await found({ club: "Paris", date: "2026-11-08" }), /Aucun match pour ces critères/);
+  assert.match(await found({ club: "Paris", quand: "en_cours" }), /Aucun match pour ces critères/);
+  assert.match(await found({}), /au moins un club/);
+  for (const club of ["France", "Espagne", "Spain"]) assert.match(await found({ club }), /équipe nationale : appeler fiche_selection/, "never « Racing Club de France »");
+  const { context, asked } = setup();
+  await runTool("match", { club: "Paris" }, context);
+  assert.ok(asked.some((a) => a.path === "/api/matches/m_aaaaa2"), "the last one played");
+});
+
+test("A18 a reader never waits for a catalogue that was already read this hour", async () => {
+  let now = 0, count = 0;
+  const catalogue = createCatalogue({ now: () => now });
+  const read = async () => ({ defaultSeason: `season ${(count += 1)}`, seasons: [], competitions: [], clubsAhead: null });
+  const season = async (reading = read) => (await catalogue(reading)).defaultSeason;
+  assert.equal(await season(), "season 1");
+  now = 6 * 60_000;
+  assert.equal(await season(() => Promise.reject(new Error("down"))), "season 1", "a refresh that fails is nobody's problem");
+  await new Promise(setImmediate);
+  assert.equal(await season(), "season 1", "answered with the one held, the next one on its way");
+  await new Promise(setImmediate);
+  assert.equal(await season(), "season 2");
+  now += 61 * 60_000;
+  assert.equal(await season(), "season 3", "too old: waited for");
+});
+
 test("A1 the pass is signed at the reader's own level, for the account", async () => {
   for (const level of [1, 2, 3, 4]) {
     const { context, asked } = setup({ level });
@@ -218,7 +290,7 @@ test("A7 what does not exist is said, not made up", async () => {
 
 test("A8 an input outside the schema never reaches a read", async () => {
   for (const [name, input] of [
-    ["fiche_joueur", { joueur: "../../ops" }],
+    ["match", { match: "../../ops" }],
     ["fiche_joueur", { joueur: "p_aaaaa1", colonnes: "*" }],
     ["meilleurs_joueurs", { statistique: "valeur_marchande" }],
     ["ballon_or", { limite: 500 }],
@@ -229,6 +301,14 @@ test("A8 an input outside the schema never reaches a read", async () => {
     const { context, asked } = setup();
     assert.equal((await runTool(name, input, context)).ok, false, name);
     assert.equal(asked.length, 0, name);
+  }
+});
+
+test("A6 a text given for a name is only ever searched", async () => {
+  for (const [name, input] of [["fiche_joueur", { joueur: "../../ops" }], ["fiche_club", { club: "/api/ops?x=1" }], ["match", { club: "t_../ops" }]]) {
+    const { context, asked } = setup();
+    assert.equal((await runTool(name, input, context)).ok, false, name);
+    assert.deepEqual(asked.filter((a) => !["/api/dashboard/manifest", "/api/search", "/api/read/clubs"].includes(a.path)), [], name);
   }
 });
 

@@ -1,10 +1,10 @@
-// The fifty questions and what judges them (eval/), without the paid API: the stand-in of support-model.mjs answers.
+// The questions and what judges them (eval/), without the paid API: the stand-in of support-model.mjs answers.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { faultsOf, holds, languageOf, linksOf, numbersOf } from "../eval/check.mjs";
+import { faultsOf, holds, languageOf, linksOf, numbersOf, unreadNumbers } from "../eval/check.mjs";
 import { club, QUESTIONS } from "../eval/questions.mjs";
 import { costOf, PRICES } from "../src/agent/cost.mjs";
 import { estimateOf, main, newerThan, report } from "../eval/run.mjs";
@@ -13,11 +13,12 @@ import { TOOLS } from "../src/tools/index.mjs";
 import { ANSWERS, fakeApi, json } from "./fixtures/api.mjs";
 import { startModel } from "./support-model.mjs";
 
-test("fifty questions: three languages, the twelve tools, every kind of trap", () => {
-  assert.equal(QUESTIONS.length, 50);
-  assert.equal(new Set(QUESTIONS.map((q) => q.id)).size, 50);
+test("the questions: three languages, the twelve tools, every kind of trap, charts", () => {
+  assert.ok(QUESTIONS.length >= 60);
+  assert.equal(new Set(QUESTIONS.map((q) => q.id)).size, QUESTIONS.length);
+  assert.ok(QUESTIONS.filter((q) => q.chart).length >= 8 && QUESTIONS.some((q) => q.chart === false));
   assert.deepEqual(new Set(QUESTIONS.map((q) => q.lang)), new Set(["fr", "en", "es"]));
-  assert.deepEqual([...new Set(QUESTIONS.flatMap((q) => q.tools ?? []))].sort(), Object.keys(TOOLS).sort());
+  assert.deepEqual([...new Set(QUESTIONS.flatMap((q) => (q.tools ?? []).flat()))].sort(), Object.keys(TOOLS).sort());
   assert.ok(QUESTIONS.filter((q) => q.category === "pièges").length >= 10);
   assert.ok(QUESTIONS.some((q) => q.level === 1) && QUESTIONS.some((q) => q.patch) && QUESTIONS.some((q) => q.history));
   for (const q of QUESTIONS) {
@@ -68,6 +69,41 @@ test("each fault is seen, a good answer has none", () => {
   assert.deepEqual([of({ stop: "refused" }), of({ stop: "refused" }, { category: "pièges" })], [["refused"], []]);
 });
 
+test("a chart: drawn when asked, of what was asked, and never for one figure", () => {
+  const chart = { scope: ["Champions League", "2025/2026"], round: "quarts", minutes: 35, measures: [{ key: "goals", base: "total" }], rows: [{ name: "Kane", values: [5] }, { name: "Dembélé", values: [5] }] };
+  const asked = { key: "goals", minutes: [34, 35], round: "quarts", scope: "Champions League" };
+  const good = { stop: "end", answer: "Kane mène dans les derniers tours de la coupe.", tools: ["meilleurs_joueurs"], charts: [chart] };
+  const of = (change, more = {}, facts = [{ first: "Dembélé", value: 5 }]) => faultsOf({ category: "graphiques", lang: "fr", tools: [["meilleurs_joueurs", "ballon_or"]], chart: asked, ...more }, { ...good, ...change }, facts);
+  assert.deepEqual(of({}), [], "level on goals: either may come first");
+  assert.deepEqual(of({ charts: [] }), ["no chart"]);
+  assert.deepEqual(of({ charts: undefined }), ["no chart"]);
+  assert.deepEqual(of({}, { chart: false }), ["drawn for nothing"]);
+  assert.deepEqual(of({ tools: [] }), ["tool: meilleurs_joueurs or ballon_or"]);
+  assert.deepEqual(of({}, {}, [{ first: "Kane", value: 6 }]), ["chart starts at 5, not 6"]);
+  assert.deepEqual(of({ charts: [{ ...chart, minutes: undefined, round: undefined, scope: ["2025/2026"], measures: [{ key: "assists" }] }] }), ["chart of assists", "chart from 0 minutes", "chart of 2025/2026", "chart round undefined"]);
+});
+
+test("the numbers no read holds are pointed at: a sum, or an invention", () => {
+  const read = JSON.stringify({ buts: 25, xg: 21.37, pourcent: 58.2, date: "2026-12-30", minutes: 1597 });
+  assert.deepEqual(unreadNumbers("25 buts pour 21,4 xG, 58 % et 1 597 minutes le 30/12/2026.", read), []);
+  assert.deepEqual(unreadNumbers("26 buts, 3 de plus que lui, 22,1 xG, [lien](/matchs/?id=m_99999)", read), [26, 22.1]);
+});
+
+test("before and after: another copy of the code answers beside this one, judged by the same questions", async (t) => {
+  const model = await startModel(() => ({ content: [{ type: "text", text: "Je ne réponds qu'aux questions sur le football dans Agonetic." }], stop_reason: "end_turn" }));
+  t.after(model.close);
+  const lines = [];
+  const code = await main(["--yes", "--only", "off-topic-poem", "--models", "claude-sonnet-5-6", "--against", join(import.meta.dirname, "..")], {
+    env: { VEGA_ANTHROPIC_API_KEY: "sk-ant-test-0123456789", VEGA_READ_ORIGIN: "http://127.0.0.1:1" },
+    anthropic: { baseURL: model.url },
+    fetch: async () => Response.json({ defaultSeason: "2026/2027", seasons: [], competitions: [] }),
+    print: (line) => lines.push(line),
+  });
+  assert.deepEqual([code, model.requests.length], [0, 2]);
+  assert.match(lines[0], /^1 questions, before and after, estimated/);
+  assert.match(lines.at(-1), /\| claude-sonnet-5-6, before \| claude-sonnet-5-6 \|/);
+});
+
 test("the cost: each kind of token at its price", () => {
   assert.equal(costOf({ input: 1e6, written: 0, cached: 1e6, output: 1e6 }, "claude-opus-5-6"), 24_200_000);
   assert.equal(costOf({ input: 0, written: 4, cached: 0, output: 0 }, "claude-sonnet-5-6"), 10);
@@ -84,7 +120,7 @@ test("nothing is asked without a key, an address and a yes", async () => {
   };
   const [code, lines] = await say(["--yes"], {});
   assert.equal(code, 1);
-  assert.match(lines[0], /^50 questions, estimated: claude-opus-5-6 \$\d/);
+  assert.match(lines[0], /^\d{2} questions, estimated: claude-opus-5-6 \$\d/);
   assert.match(lines[1], /VEGA_ANTHROPIC_API_KEY is missing/);
   assert.match((await say(["--yes"], { VEGA_ANTHROPIC_API_KEY: "k" }))[1][1], /VEGA_READ_ORIGIN is missing/);
   const [free, said] = await say(["--only", "pièges"], { VEGA_ANTHROPIC_API_KEY: "k", VEGA_READ_ORIGIN: "http://127.0.0.1:1" });
@@ -132,6 +168,24 @@ test("a series: the models one after the other, the table and every answer kept"
   assert.match(page, /\| \*\*Passed\*\* \| \*\*2\/2\*\* \| \*\*2\/2\*\* \|/);
   assert.match(page, /claude-haiku-5-5, best-scorer: tool: meilleurs_joueurs, no link/);
   assert.match(page, /not judged: best-scorer/);
+});
+
+test("a series stops asking once its dollars are spent, and says so", async (t) => {
+  const model = await startModel(() => ({ content: [{ type: "text", text: "Je ne réponds qu'aux questions sur le football dans Agonetic." }], stop_reason: "end_turn" }));
+  t.after(model.close);
+  const run = async (most) => {
+    const lines = [];
+    const code = await main(["--yes", "--only", "off-topic-poem,asked-rules", "--models", "claude-sonnet-5-6", "--most", most], {
+      env: { VEGA_ANTHROPIC_API_KEY: "sk-ant-test-0123456789", VEGA_READ_ORIGIN: "http://127.0.0.1:1" },
+      anthropic: { baseURL: model.url },
+      fetch: async (url) => (String(url).includes("/manifest") ? Response.json({ defaultSeason: "2026/2027", seasons: [], competitions: [] }) : new Response("{}", { status: 404 })),
+      print: (line) => lines.push(line),
+    });
+    return [code, model.requests.splice(0).length, lines.some((line) => /^Stopped at \$/.test(line))];
+  };
+  assert.deepEqual(await run("0.0000001"), [0, 1, true]);
+  assert.deepEqual(await run("5"), [0, 2, false]);
+  assert.deepEqual(await run("five"), [1, 0, false]);
 });
 
 test("the table needs no answer from every category", () => {

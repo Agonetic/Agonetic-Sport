@@ -27,6 +27,12 @@ const COPY = {
     stopped: "Réponse arrêtée",
     length: "Réponse coupée, trop longue",
     refused: "L’assistant ne répond pas à cette question.",
+    about: {
+      player: "Que faut-il retenir de la saison {season} de {player} ?",
+      playerNow: "Que faut-il retenir de la saison de {player} ?",
+      match: "Que faut-il retenir de {match}, le {date} ?",
+      next: "Que faut-il savoir avant {match}, le {date} ?",
+    },
     examples: [
       "Qui marque le plus en Ligue 1 cette saison ?",
       "Quelles chances Arsenal a-t-il d’être champion ?",
@@ -49,6 +55,7 @@ const COPY = {
     chart: {
       minutes: "{count} minutes au moins",
       played: "{count} minutes",
+      share: "Partager en image",
       more: "Voir plus",
       since: "depuis le {date}",
       until: "jusqu’au {date}",
@@ -106,6 +113,12 @@ const COPY = {
     stopped: "Answer stopped",
     length: "Answer cut short, too long",
     refused: "The assistant does not answer this question.",
+    about: {
+      player: "What stands out in {player}’s {season} season?",
+      playerNow: "What stands out in {player}’s season?",
+      match: "What should I take away from {match} on {date}?",
+      next: "What should I know before {match} on {date}?",
+    },
     examples: [
       "Who scores the most in Ligue 1 this season?",
       "What are Arsenal’s chances of winning the title?",
@@ -128,6 +141,7 @@ const COPY = {
     chart: {
       minutes: "At least {count} minutes",
       played: "{count} minutes",
+      share: "Share as an image",
       more: "Show more",
       since: "since {date}",
       until: "until {date}",
@@ -185,6 +199,12 @@ const COPY = {
     stopped: "Respuesta detenida",
     length: "Respuesta cortada, demasiado larga",
     refused: "El asistente no responde a esta pregunta.",
+    about: {
+      player: "¿Qué destacar de la temporada {season} de {player}?",
+      playerNow: "¿Qué destacar de la temporada de {player}?",
+      match: "¿Qué hay que destacar del {match} del {date}?",
+      next: "¿Qué hay que saber antes del {match} del {date}?",
+    },
     examples: [
       "¿Quién marca más en la Ligue 1 esta temporada?",
       "¿Qué opciones tiene el Arsenal de ser campeón?",
@@ -207,6 +227,7 @@ const COPY = {
     chart: {
       minutes: "Al menos {count} minutos",
       played: "{count} minutos",
+      share: "Compartir como imagen",
       more: "Ver más",
       since: "desde el {date}",
       until: "hasta el {date}",
@@ -264,6 +285,12 @@ const COPY = {
     stopped: "Antwort gestoppt",
     length: "Antwort gekürzt, zu lang",
     refused: "Der Assistent beantwortet diese Frage nicht.",
+    about: {
+      player: "Was ist an der Saison {season} von {player} bemerkenswert?",
+      playerNow: "Was ist an der Saison von {player} bemerkenswert?",
+      match: "Was bleibt von {match} am {date} in Erinnerung?",
+      next: "Was sollte man vor {match} am {date} wissen?",
+    },
     examples: [
       "Wer trifft in der Ligue 1 diese Saison am häufigsten?",
       "Wie stehen Arsenals Chancen auf den Titel?",
@@ -286,6 +313,7 @@ const COPY = {
     chart: {
       minutes: "Mindestens {count} Minuten",
       played: "{count} Minuten",
+      share: "Als Bild teilen",
       more: "Mehr anzeigen",
       since: "seit dem {date}",
       until: "bis zum {date}",
@@ -344,6 +372,12 @@ const COPY = {
     stopped: "Risposta fermata",
     length: "Risposta tagliata, troppo lunga",
     refused: "L’assistente non risponde a questa domanda.",
+    about: {
+      player: "Cosa spicca nella stagione {season} di {player}?",
+      playerNow: "Cosa spicca nella stagione di {player}?",
+      match: "Cosa ricordare di {match} del {date}?",
+      next: "Cosa sapere prima di {match} del {date}?",
+    },
     examples: [
       "Chi segna di più in Ligue 1 in questa stagione?",
       "Che possibilità ha l’Arsenal di vincere il titolo?",
@@ -366,6 +400,7 @@ const COPY = {
     chart: {
       minutes: "Almeno {count} minuti",
       played: "{count} minuti",
+      share: "Condividi come immagine",
       more: "Mostra altro",
       since: "dal {date}",
       until: "fino al {date}",
@@ -423,6 +458,12 @@ const COPY = {
     stopped: "Antwoord gestopt",
     length: "Antwoord afgekapt, te lang",
     refused: "De assistent beantwoordt deze vraag niet.",
+    about: {
+      player: "Wat valt op aan het seizoen {season} van {player}?",
+      playerNow: "Wat valt op aan het seizoen van {player}?",
+      match: "Wat viel op bij {match} op {date}?",
+      next: "Wat moet ik weten vóór {match} op {date}?",
+    },
     examples: [
       "Wie scoort dit seizoen het meest in de Ligue 1?",
       "Hoe groot is de kans dat Arsenal kampioen wordt?",
@@ -445,6 +486,7 @@ const COPY = {
     chart: {
       minutes: "Minstens {count} minuten",
       played: "{count} minuten",
+      share: "Delen als afbeelding",
       more: "Meer tonen",
       since: "sinds {date}",
       until: "tot en met {date}",
@@ -502,6 +544,12 @@ const COPY = {
     stopped: "Resposta interrompida",
     length: "Resposta cortada, longa demais",
     refused: "O assistente não responde a esta pergunta.",
+    about: {
+      player: "O que destacar da temporada {season} de {player}?",
+      playerNow: "O que destacar da temporada de {player}?",
+      match: "O que destacar do jogo {match} de {date}?",
+      next: "O que saber antes do jogo {match} de {date}?",
+    },
     examples: [
       "Quem marca mais gols na Ligue 1 nesta temporada?",
       "Quais as chances do Arsenal de ser campeão?",
@@ -524,6 +572,7 @@ const COPY = {
     chart: {
       minutes: "Pelo menos {count} minutos",
       played: "{count} minutos",
+      share: "Partilhar como imagem",
       more: "Ver mais",
       since: "desde {date}",
       until: "até {date}",
@@ -581,6 +630,12 @@ const COPY = {
     stopped: "Ответ остановлен",
     length: "Ответ обрезан, слишком длинный",
     refused: "Ассистент не отвечает на этот вопрос.",
+    about: {
+      player: "Чем запомнился сезон {season} игрока {player}?",
+      playerNow: "Чем запомнился сезон игрока {player}?",
+      match: "Чем запомнился матч {match}, {date}?",
+      next: "Что нужно знать перед матчем {match}, {date}?",
+    },
     examples: [
       "Кто больше всех забивает в Лиге 1 в этом сезоне?",
       "Каковы шансы «Арсенала» стать чемпионом?",
@@ -603,6 +658,7 @@ const COPY = {
     chart: {
       minutes: "Не менее {count} мин",
       played: "{count} мин",
+      share: "Поделиться картинкой",
       more: "Показать ещё",
       since: "с {date}",
       until: "по {date}",

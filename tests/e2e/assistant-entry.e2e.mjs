@@ -178,6 +178,28 @@ try {
     assert.match(await said.innerText(), /3 matchs · 200 minutes · Total : 22/);
     const bubble = await said.boundingBox();
     assert.ok(bubble.x >= 0 && bubble.x + bubble.width <= width);
+    // What is on the screen as a picture, which says its measure and its minutes: the phone's share sheet, a file where
+    // there is a mouse.
+    const share = chart.getByRole("button", { name: "Partager en image" });
+    const file = /^agonetic-buts-par-90-min-champions-league-.*\.png$/;
+    if (isPhone) {
+      await page.evaluate(() => {
+        navigator.canShare = () => true;
+        navigator.share = async ({ files: [{ name, type, size }] }) =>
+          (window.shared = [name, type, size]);
+      });
+      await share.tap();
+      const shared = await page.waitForFunction(() => window.shared);
+      const [name, type, size] = await shared.jsonValue();
+      assert.match(name, file);
+      assert.ok(type === "image/png" && size > 10_000, `${type} ${size}`);
+    } else {
+      const [saved] = await Promise.all([
+        page.waitForEvent("download"),
+        share.click(),
+      ]);
+      assert.match(saved.suggestedFilename(), file);
+    }
     await page.reload();
     await page.getByText("Réponse simulée").waitFor();
     assert.equal((await names()).length, 10);
@@ -218,6 +240,23 @@ try {
     await page.getByText("Votre limite de la semaine est atteinte").waitFor();
     assert.match(await page.locator("main").innerText(), /4 janvier/);
     assert.equal(await field.count(), 0);
+    // From a match's page: its question is written, not asked, and begins its own conversation. Asked, it leaves the
+    // address, where the site's season stays.
+    await page.goto(
+      `${origin}/assistant?home=FC+Test&away=AS+Essai&date=2026-08-16&season=2026%2F2027`,
+    );
+    await page.waitForFunction(
+      () => document.querySelector("main textarea")?.value,
+    );
+    assert.equal(
+      await field.inputValue(),
+      "Que faut-il retenir de FC Test – AS Essai, le 16 août 2026 ?",
+    );
+    assert.equal(asked.length, 2);
+    assert.equal(await page.locator("main article").count(), 0);
+    await page.locator("main form button[type=submit]").click();
+    await page.getByText("Votre limite de la semaine est atteinte").waitFor();
+    assert.equal(new URL(page.url()).search, "?season=2026%2F2027");
     console.log(
       width,
       draft ? "draft" : "suggestion",

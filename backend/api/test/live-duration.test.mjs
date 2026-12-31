@@ -77,6 +77,22 @@ const cases = [
   ["the two regulation scores place an unmarked equaliser before a documented extra-time winner", 120, {
     final: [1, 2], regular: [1, 1], extra: [1, 2], events: [away(58), home(94), away(107, "extra_time")],
   }],
+  ["the stored regulation pair puts the winner at the start of extra time even without a period", 120, {
+    final: [2, 1], regular: [1, 1], events: [away(24, "first_half"), home(94, "second_half"), home(90)],
+  }],
+  ["a return leg with the score at 90 and only a shot to prove extra time", 120, {
+    final: [2, 1], regular: [2, 1], kicks: [3, 1], events: [...base, home(50)],
+    shots: [[99, "extra_time"], [122, "penalties"]],
+  }],
+  ["two unmarked goals on the same side separated by the score at 90", 120, {
+    final: [1, 2], regular: [1, 1], events: [home(50), away(94), away(108)],
+  }],
+  ["the score at 90 alone does not extend a game if one side would lose a goal", 90, {
+    final: [1, 0], regular: [0, 1], events: [home(30, "first_half")],
+  }, [1, 0]],
+  ["the score at 90 limits unmarked goals independently for each side", 120, {
+    final: [2, 1], regular: [1, 1], events: [home(52), away(90), home(90)],
+  }],
 ];
 
 test("single and grouped curves distinguish regulation, extra time and shoot-outs", { skip }, async (t) => {

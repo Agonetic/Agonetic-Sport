@@ -335,6 +335,174 @@ class ReplacedTies(Base):
         self.assertEqual(self.ids(ed), {wrong, played})
 
 
+class ExternalHolds(Base):
+    """A second source may confirm a result without resolving another source's dispute."""
+
+    def setUp(self):
+        from tempfile import TemporaryDirectory
+
+        super().setUp()
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.edition, teams = self.league("Liga MX", 4)
+        self.teams = teams
+        self.days = [date(SEASON, 10, d) for d in (1, 7)]
+        self.matches = [self.match(self.edition, *teams[i*2:i*2+2], day, by="opta") for i, day in enumerate(self.days)]
+
+    def hold(self, kind, key, *owners, provider="pitchapi", status="pending", db=None):
+        (db or self.db).execute("""
+            INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status,candidate_entity_ids)
+            VALUES (%s,%s,%s,'External claim','ownership',%s,%s)
+        """, (kind, provider, key, status, list(owners)))
+
+    def load(self, provider, *, shots=None, db=None, reports=None):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna import ingest
+
+        fb = provider == "fbref"
+        table = "metadata" if shots is None else "shots"
+        path = self.root / (("" if fb else "understat_") + table + ".parquet")
+        rows = []
+        for i, day in enumerate(self.days):
+            row = {provider + "_id": f"game-{i}"}
+            if shots is None:
+                row.update(season=f"{SEASON}-{SEASON+1}", match_date=day.isoformat(),
+                           home_team=f"Liga MX {2*i}", away_team=f"Liga MX {2*i+1}",
+                           home_team_id=f"h{i}", away_team_id=f"a{i}", home_score=1, away_score=0, home_xg=1.5)
+            else:
+                row.update(minute=shots, x_g=0.1, player="Example", is_home=True,
+                           id=str(shots), outcome="Saved", result="SavedShot")
+            rows.append(row)
+        if reports:
+            rows = reports(rows)
+        pq.write_table(pa.Table.from_pylist(rows), path)
+        conn = db or self.db
+        with conn.transaction():
+            conn.execute("SET LOCAL ROLE vega_collect")
+            conn.execute("SELECT set_config('vega.native_identity_batch',gen_random_uuid()::text,true)")
+            return (ingest.load_fbref_asset if fb else ingest.load_understat_asset)(conn, path.name, path)
+
+    def owners(self, provider, kind="match"):
+        return {mid for mid, in self.x("""SELECT entity_id FROM core.provider_ids
+            WHERE provider=%s AND entity_type=%s AND is_current""", provider, kind)}
+
+    def test_disputed_match_cannot_anchor_new_matches_clubs_or_stats(self):
+        held, clear = self.matches
+        self.hold("match", "review", held)
+        for provider in ("fbref", "understat"):
+            with self.subTest(provider):
+                self.load(provider)
+                self.assertEqual(self.owners(provider), {clear})
+                self.assertEqual(self.owners(provider, "team"), set(self.teams[2:]))
+        self.assertEqual(self.x("SELECT match_id FROM core.understat_match_stats").fetchall(), [(clear,)])
+
+    def test_blocked_club_is_not_claimed_on_an_undisputed_match(self):
+        self.hold("team", "review", self.teams[0])
+        self.hold("team", "a0", provider="fbref", status="ignored")
+        self.load("fbref")
+        self.assertEqual(self.owners("fbref", "team"), set(self.teams[2:]))
+        self.assertEqual(self.owners("fbref"), set(self.matches))
+
+    def test_ignored_match_key_is_local_to_its_source_and_does_not_abort_the_file(self):
+        self.hold("match", "game-0", provider="understat", status="ignored")
+        for provider in ("fbref", "understat"):
+            self.load(provider)
+        self.assertEqual(self.owners("fbref"), set(self.matches))
+        self.assertEqual(self.owners("understat"), {self.matches[1]})
+
+    def test_dispute_after_binding_preserves_prior_shots_and_does_not_refill_stats(self):
+        for provider in ("fbref", "understat"):
+            self.load(provider)
+            self.assertEqual(self.load(provider, shots=12), (2, 2))
+        self.hold("match", "review", self.matches[0])
+        self.x("DELETE FROM core.understat_match_stats")
+        for provider in ("fbref", "understat"):
+            with self.subTest(provider):
+                self.load(provider)
+                result = self.load(provider, shots=77)
+                self.assertEqual(self.owners(provider), set(self.matches))
+                self.assertEqual(self.x(f"SELECT match_id,minute::integer FROM core.{provider}_shots ORDER BY match_id").fetchall(),
+                                 list(zip(self.matches, (12, 77))))
+                self.assertEqual(result, (2, 1))
+        self.assertEqual(self.x("SELECT match_id FROM core.understat_match_stats").fetchall(), [(self.matches[1],)])
+
+    def test_dispute_does_not_make_another_candidate_unique(self):
+        other = self.match(self.edition, *self.teams[:2], self.days[0] + timedelta(days=1))
+        self.hold("match", "review", other)
+        self.load("fbref")
+        self.assertEqual(self.owners("fbref"), {self.matches[1]})
+
+    def test_a_late_dispute_protects_the_old_shots_and_stops_a_new_claim(self):
+        self.load("fbref")
+        self.load("fbref", shots=12)
+        db, hold, matches = self.db, self.hold, self.matches
+        with psycopg.connect(DSN, autocommit=True) as concurrent:
+            class Changed:
+                def __init__(self, lock, owner):
+                    self.lock, self.owner, self.changed = lock, owner, False
+
+                def __getattr__(self, prop):
+                    return getattr(db, prop)
+
+                def execute(self, query, params=None):
+                    if not self.changed and self.lock in str(query):
+                        hold("match", f"late-{self.owner}", self.owner, db=concurrent)
+                        self.changed = True
+                    return db.execute(query, params)
+
+            replacing = Changed("FOR NO KEY UPDATE", matches[0])
+            self.load("fbref", shots=77, db=replacing)
+            claiming = Changed("pg_advisory_xact_lock", matches[1])
+            self.load("understat", db=claiming)
+            self.assertTrue(replacing.changed and claiming.changed)
+            self.assertEqual(self.x("SELECT match_id,minute::integer FROM core.fbref_shots ORDER BY match_id").fetchall(),
+                             list(zip(matches, (12, 77))))
+            self.assertEqual(self.owners("understat"), set())
+
+    def test_a_held_external_alias_is_not_evidence_but_an_equal_key_at_another_source_is(self):
+        for provider in ("fbref", "understat"):
+            self.load(provider)
+        self.hold("match", "game-0", provider="fbref", status="ignored")
+        self.assertEqual(self.load("understat", shots=9), (2, 2))
+        self.assertEqual(self.load("fbref", shots=9), (2, 1))
+        self.assertEqual(self.x("SELECT match_id FROM core.fbref_shots").fetchall(), [(self.matches[1],)])
+
+    def test_contradictory_metadata_never_chooses_an_owner_by_file_order(self):
+        self.hold("match", "review", self.matches[0])
+        for provider in ("fbref", "understat"):
+            for reverse in (False, True):
+                with self.subTest(provider=provider, reverse=reverse):
+                    def reports(rows):
+                        return [dict(row, **{provider + "_id": f"same-{reverse}"})
+                                for row in (reversed(rows) if reverse else rows)]
+
+                    self.load(provider, reports=reports)
+                    self.assertFalse(self.owners(provider))
+        self.assertEqual(self.one("SELECT count(*) FROM core.understat_match_stats"), 0)
+
+    def test_conflicting_repeat_cannot_change_existing_stats_or_block_unrelated_matches(self):
+        self.load("understat")
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                def reports(rows):
+                    first, other = rows
+                    dup = dict(other, understat_id=first["understat_id"], home_xg=4.5)
+                    clear = dict(other, home_xg=2.5)
+                    return ([dup, first] if reverse else [first, dup]) + [clear, clear]
+
+                self.load("understat", reports=reports)
+                self.assertEqual(self.x("SELECT home_xg FROM core.understat_match_stats ORDER BY match_id").fetchall(),
+                                 [(1.5,), (2.5,)])
+
+    def test_conflicting_stats_on_the_same_fixture_are_not_a_last_row_vote(self):
+        self.load("understat")
+        self.load("understat", reports=lambda rows: rows + [dict(rows[0], home_xg=6.5)])
+        self.assertEqual(self.x("SELECT home_xg FROM core.understat_match_stats ORDER BY match_id").fetchall(),
+                         [(1.5,), (1.5,)])
+
+
 class TwoSources(Base):
     """LD-1 to LD-3: one final, from PitchAPI and from Opta."""
 

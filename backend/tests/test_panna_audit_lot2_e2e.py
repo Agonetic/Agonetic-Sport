@@ -736,7 +736,7 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                     self.assertEqual(past(), before)
                     self.assertFalse(x("SELECT 1 FROM ops.panna_sync_state WHERE asset_name='p2:interrupted'").fetchone())
 
-    def _collision(self, td, *, conflict=None, sub=False):
+    def _collision(self, td, *, conflict=None, sub=False, shirt_owner=None):
         self._reset()
         x = self.db.execute
         _, _, home, away, mid = self._seed_comp_teams_match()
@@ -759,6 +759,8 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
             for number in range(2 if team == "ot_h" and not sub else 1, 12):
                 key = "w2" if team == "ot_h" and number == 2 and conflict in ("witness", "unmapped witness") else f"{team}{number}"
                 rows.append((team, key, 14 if key == "w2" else number, True, number))
+        if shirt_owner:
+            rows[1] = ("ot_h", shirt_owner, 13, True, 2)
         if conflict in ("starter first", "bench first"):
             rows.insert(0 if conflict == "bench first" else len(rows), ("ot_h", "ot_h11", 11, False, None))
         elif conflict in ("unlinked", "null"):
@@ -772,6 +774,67 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
             "dob": [date(1998, 5, 10) if key == "c" else date(2003, 10, 4) for key in players],
         })
         return mid, away, ids, dict(opta_players_path=bios, opta_lineups_path=lu, calc_conn=self.calc_db)
+
+    def test_shirt_repair_rechecks_the_historical_alias_and_biography_after_planning(self):
+        from vega.panna.ownership import repair_player_ownership
+
+        for change in ("alias", "biography", "none"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as td:
+                mid, _, players, files = self._collision(td, shirt_owner="old")
+                owner = players["c"]
+                other = self._mk_player("Another Player")
+                self.db.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                                   VALUES ('player','opta','old',%s,false)""", (owner,))
+                self.db.execute("""INSERT INTO core.entity_names(entity_type,entity_id,name,normalized,kind,source)
+                                   VALUES ('player',%s,'Other Person','otherperson','source_spelling','pitchapi')""", (owner,))
+                execute = psycopg.Cursor.execute
+                reached = False
+
+                def correct(cur, query, *args, **kw):
+                    nonlocal reached
+                    if cur.connection is self.db and not reached and "SELECT id, merged_into FROM core.players WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE" in str(query):
+                        reached = True
+                        with psycopg.connect(DSN) as operator:
+                            operator.execute("SET ROLE vega_collect")
+                            operator.execute("SET lock_timeout='2s'")
+                            if change == "alias":
+                                operator.execute("""UPDATE core.provider_ids SET entity_id=%s
+                                                    WHERE provider='opta' AND entity_type='player' AND provider_key='old'""", (other,))
+                            elif change == "biography":
+                                operator.execute("""INSERT INTO core.provider_players(provider,provider_key,name,birth_date,read_on)
+                                                    VALUES ('transfermarkt','829187','Alex Hermans','1998-05-10','2026-10-12')
+                                                    ON CONFLICT DO NOTHING""")
+                                operator.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                                                    VALUES ('player','transfermarkt','829187',%s,true)""", (owner,))
+                    return execute(cur, query, *args, **kw)
+
+                with patch.object(psycopg.Cursor, "execute", correct):
+                    result = repair_player_ownership(self.db, **files)
+                self.assertTrue(reached, result)
+                self.assertEqual(self.db.execute("SELECT shirt_number FROM core.lineup_players WHERE match_id=%s AND player_id=%s",
+                                                 (mid, owner)).fetchone(), (13 if change == "none" else 14,))
+
+    def test_a_pitch_lineup_without_a_team_cannot_block_a_verified_shirt_correction(self):
+        from vega.panna.ownership import repair_player_ownership
+
+        with tempfile.TemporaryDirectory() as td:
+            mid, _, players, files = self._collision(td, shirt_owner="c")
+            owner = players["c"]
+            x = self.db.execute
+            history = x("""INSERT INTO core.matches(competition_season_id, season_id, home_team_id, away_team_id,
+                           match_date, status, source) SELECT competition_season_id, season_id, home_team_id,
+                           away_team_id,'2025-08-03','finished','pitchapi' FROM core.matches WHERE id=%s RETURNING id""",
+                        (mid,)).fetchone()[0]
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                 VALUES ('player','pitchapi','p_029',%s,true),('match','pitchapi','m_029',%s,true)""", (owner, history))
+            x("""INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter,shirt_number)
+                 VALUES (2025,%s,NULL,%s,true,14)""", (history, owner))
+            for preview in (True, False):
+                repair_player_ownership(self.db, **files, dry_run=preview)
+                self.assertEqual(x("SELECT shirt_number FROM core.lineup_players WHERE match_id=%s AND player_id=%s",
+                                   (mid, owner)).fetchone(), (14 if preview else 13,))
+                self.assertEqual(x("SELECT team_id,shirt_number FROM core.lineup_players WHERE match_id=%s AND player_id=%s",
+                                   (history, owner)).fetchone(), (None, 14))
 
     def test_appearance_evidence_is_season_scoped_and_skips_pitch_only_details(self):
         from vega.panna.ownership import _APPEARANCE_TEAMS
@@ -1230,6 +1293,32 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                 WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, ids[-1])).fetchone(), (15,))
         self.assertEqual(self.db.execute("""SELECT is_starter FROM core.lineup_players
                 WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, ids[-1])).fetchone(), (False,))
+
+    def test_temporary_file_failure_releases_the_shared_lock_for_both_raw_repairs(self):
+        from vega.panna import ownership
+
+        self._reset()
+        x = self.db.execute
+        _, _, home, _, mid = self._seed_comp_teams_match()
+        player = self._mk_player("First Name", okey="p")
+        loser = self._mk_player("Other Name", dob=date(2002, 1, 23))
+        x("UPDATE core.players SET merged_into=%s WHERE id=%s", (player, loser))
+        x("""INSERT INTO core.opta_lineup_details(season_id,match_id,team_id,player_id,minutes_played)
+             VALUES (2025,%s,%s,%s,0)""", (mid, home, player))
+        x("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played)
+             VALUES (2025,%s,%s,%s,75)""", (mid, home, player))
+        for repair in (ownership.repair_false_dob_merges, ownership.purge_phantom_pms):
+            with self.subTest(repair=repair.__name__), tempfile.TemporaryDirectory() as td:
+                with (
+                    patch.object(ownership, "_materialize_asset_if_needed", return_value=(Path(td) / "missing", True)),
+                    patch.object(Path, "unlink", side_effect=PermissionError("cleanup failed")),
+                ):
+                    with self.assertRaisesRegex(PermissionError, "cleanup failed"):
+                        repair(self.db, scratch_dir=Path(td))
+                with psycopg.connect(DSN, autocommit=True) as other:
+                    self.assertTrue(other.execute(
+                        "SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync',0))"
+                    ).fetchone()[0])
 
     def test_lineup_cleanup_error_does_not_hold_the_import_lock(self):
         from vega.panna import ownership

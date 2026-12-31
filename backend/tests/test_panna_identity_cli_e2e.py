@@ -1727,6 +1727,9 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
     def test_legacy_split_cannot_reactivate_a_protected_key_even_with_raw_evidence(self):
         self._false_dob_repair(protected=True)
 
+    def test_a_later_identity_veto_still_cleans_the_earlier_committed_split(self):
+        self._false_dob_repair(protected=True, protect_second=True)
+
     def test_false_dob_repair_defers_two_claimants_to_the_same_unstamped_match(self):
         self._false_dob_repair(protected=False, evidence="rival")
 
@@ -1740,7 +1743,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             with self.subTest(case=case):
                 self._false_dob_repair(protected=False, correction=case)
 
-    def _false_dob_repair(self, *, protected, evidence=None, correction=None):
+    def _false_dob_repair(self, *, protected, evidence=None, correction=None, protect_second=False):
         if pa is None or pq is None:
             self.skipTest("pyarrow required for repair-false-dob-merges parquet fixture")
         # A sealed baseline and its approval history deliberately survive ordinary resets.
@@ -1823,7 +1826,8 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         p_adama = _mk_player("Adama Ba", date(1993, 8, 27), None, merged_into=p_abdoullah)
         # Single-player DOB-typo control (same Opta key -> MUST remain merged)
         p_luizao_s = _mk_player("Luizão", date(1987, 1, 3), "BRA", pkey="p_luizao", okey="op_luizao", tmkey="381032")
-        p_luizao_l = _mk_player("Luizão", date(1998, 2, 20), "BRA", merged_into=p_luizao_s)
+        bah_key, bah_name = ("op_bahia", "Mario Costa") if protect_second else ("op_luizao", "Luizão")
+        p_luizao_l = _mk_player(bah_name, date(1998, 2, 20), "BRA", merged_into=p_luizao_s)
 
         m_sun = _mk_match(t_sun, t_opp, date(2025, 9, 10), "om_sun")
         m_mtn = _mk_match(t_mtn, t_opp, date(2025, 9, 15), "om_mtn")
@@ -1885,7 +1889,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             for omid, htid, opid, pname in (
                 ("om_sun", "ot_sun", "op_abdoullah", "Abdoullah Ba"),
                 ("om_mtn", "ot_mtn", "op_adama", "Adama Ba"),
-                ("om_bah", "ot_bah", "op_luizao", "Luizão"),
+                ("om_bah", "ot_bah", bah_key, bah_name),
                 ("om_third", "ot_mtn", "op_adama", "Adama Ba"),
             ):
                 for side_label, tid_s, row_p in (("home", htid, (opid, pname)), ("away", "ot_opp", (f"op_a_{omid}", "Opp"))):
@@ -1906,10 +1910,10 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             pq.write_table(pa.table(lu), lu_path)
             pq.write_table(
                 pa.table({
-                    "player_id": ["op_abdoullah", "op_adama", "op_luizao"],
-                    "player_name": ["A. Ba", "Adama Ba", "Luizão"],
-                    "first_name": ["Abdoullah", "Adama", "Luiz"],
-                    "last_name": ["Ba", "Ba", "Palhares"],
+                    "player_id": ["op_abdoullah", "op_adama", bah_key],
+                    "player_name": ["A. Ba", "Adama Ba", bah_name],
+                    "first_name": ["Abdoullah", "Adama", "Mario" if protect_second else "Luiz"],
+                    "last_name": ["Ba", "Ba", "Costa" if protect_second else "Palhares"],
                     "dob": ["2003-07-31", "1993-08-27", "1998-02-20"],
                     "nationality": ["Senegal", "Mauritania", "Brazil"],
                 }),
@@ -1990,7 +1994,8 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             if protected:
                 from vega.panna.identity_guard import baseline_report, require_preserved
                 self.db.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
-                                   VALUES ('player','opta','op_adama',%s,false)""", (p_abdoullah,))
+                                   VALUES ('player','opta',%s,%s,false)""",
+                                (bah_key, p_luizao_s) if protect_second else ("op_adama", p_abdoullah))
                 self.assertTrue(baseline_report(self.db, create=True)["ok"])
             buf = io.StringIO()
             with redirect_stdout(buf):
@@ -2007,6 +2012,15 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertEqual(json.loads(buf.getvalue())["status"], "identity_approval_required")
                 self.assertEqual(self.db.execute("SELECT count(*) FROM ops.identity_corrections").fetchone(), (0,))
+                if protect_second:
+                    report = json.loads(buf.getvalue())
+                    self.assertEqual((report["pairs_unmerged"], report["matches_moved"]), (1, 1))
+                    self.assertEqual(self.db.execute("SELECT player_id FROM core.player_match_stats WHERE match_id=%s", (m_mtn,)).fetchall(),
+                                     [(p_adama,)])
+                    self.assertEqual(self.db.execute("SELECT player_id FROM core.player_match_stats WHERE match_id=%s", (m_bah,)).fetchall(),
+                                     [(p_luizao_s,)])
+                    self.assertEqual(self.db.execute("SELECT player_id FROM agg.player_match_grades WHERE match_id=%s", (m_mtn,)).fetchall(), [])
+                    return
                 self.assertEqual(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (p_adama,)).fetchone(),
                                  (p_abdoullah,))
                 self.assertEqual(self.db.execute(

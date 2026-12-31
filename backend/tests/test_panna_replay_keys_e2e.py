@@ -57,6 +57,53 @@ class ReplayKeys(OptaFilesCase):
                 "h1", ["h2"], self.team, is_po_vs_po=True, shots_touched_out=touched)
         return result, touched
 
+    def test_a_replay_cannot_restore_an_opta_team_key_held_by_the_importer(self):
+        from vega.panna.ingest import _opta_team_map
+        from vega.panna.reconcile import record_review
+
+        self.sync(shots=[self.attempt], raw=[self.action], events=[("om", "yellow_card", 47, 2, H, "h1", None)])
+        record_review(self.db, "team", "opta", H, "Held", [self.team[H]], "REEP_KEY_CONFLICT")
+        self.assertNotIn(H, _opta_team_map(self.db))
+        self.db.execute("UPDATE core.shots SET x=80 WHERE match_id=%s", (self.mid,))
+        for family in ("shots", "events", "actions"):
+            with self.subTest(family=family):
+                self.rejected(family)
+
+    def test_an_operator_changing_the_player_during_the_scan_defers_the_replay(self):
+        from unittest.mock import patch
+        import psycopg
+        from test_panna_halves_e2e import DSN
+        from vega.panna.identity_cli import manage_entity_alias
+
+        self.sync(shots=[self.attempt], raw=[self.action], events=[("om", "yellow_card", 47, 2, H, "h1", None)])
+        original = psycopg.Cursor.execute
+        owner = self.player["h1"]
+        with psycopg.connect(DSN, autocommit=True) as operator:
+            operator.execute("SET ROLE vega_collect")
+            operator.execute("SET lock_timeout='2s'")
+            for family, table in (("actions", "match_actions"), ("events", "match_events"), ("shots", "shots")):
+                new = self.db.execute("INSERT INTO core.players(name) VALUES (%s) RETURNING id", (family,)).fetchone()[0]
+                before = self.snapshot()
+                changed = False
+
+                def reassign(cur, query, *args, **kw):
+                    nonlocal changed
+                    if cur.connection is self.db and not changed and "FROM core.matches WHERE id = %s FOR NO KEY UPDATE" in str(query):
+                        changed = True
+                        manage_entity_alias(operator, entity_type="player", target_id=owner, replace_wrong_keys=["opta:h1"])
+                        manage_entity_alias(operator, entity_type="player", target_id=new, set_provider_ids=["opta:h1"])
+                    return original(cur, query, *args, **kw)
+
+                with self.subTest(family=family), patch.object(psycopg.Cursor, "execute", reassign):
+                    result = self.replay(family, False)
+                    self.assertTrue(changed)
+                    self.assertEqual(result[f"replayed_{family}_mids"], set())
+                    self.assertEqual(self.snapshot(), before)
+                owner = new
+                self.assertEqual(self.replay(family, False)[f"replayed_{family}_mids"], {self.mid})
+                self.assertEqual(self.db.execute(f"SELECT player_id FROM core.{table} WHERE match_id=%s", (self.mid,)).fetchall(),
+                                 [(owner,)])
+
     def test_whole_replay_reads_the_original_order_before_sorting(self):
         self.sync(shots=[("om", 1, 49, 1, H, "h1", MISS), ("om", 2, 46, 2, H, "h2", SAVED)])
         before = {1: (2, "first_half"), 2: (1, "second_half")}

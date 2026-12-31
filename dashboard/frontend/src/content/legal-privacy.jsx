@@ -358,8 +358,8 @@ export const privacy = {
                 qu'elle a trouvé, la langue du site et votre adresse e-mail,
                 chiffrée, pour vous écrire. Aucune intelligence artificielle ne
                 participe à cette surveillance. Vous supprimez une alerte à tout
-                moment, à côté de vos conversations ; avec la dernière, votre
-                adresse est effacée de nos serveurs AWS.
+                moment, à côté de vos conversations ou dans « Mon compte » ;
+                avec la dernière, votre adresse est effacée de nos serveurs AWS.
               </p>
               <p>
                 Anthropic efface ce qu'elle reçoit sous 30 jours, sauf si la loi

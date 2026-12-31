@@ -1,13 +1,16 @@
 /**
  * The e-mail of what an account's alerts found: one for all of them, the names first (texts: alert-texts.mjs). The players'
- * pages are the public site's; the alerts themselves are where Agon is.
+ * pages are the public site's; the alerts are deleted in « Mon compte ».
  */
-import { button, footLines, heading, links, mailPage, paragraph, people } from "../../../dashboard/shared/mail-page.js";
+import { button, footLines, heading, links, mailPage, note, people } from "../../../dashboard/shared/mail-page.js";
 import { ALERT_MAILS } from "./alert-texts.mjs";
 import { LOCALES } from "./mails.mjs";
 
-/** The alerts beside Agon, where it answers: the beta until it opens to the public (backend/assistant/DEPLOYMENT.md). */
-export const AGON = "https://beta.agonetic.com/agon#alertes";
+/**
+ * Where the reader sees and deletes them: « Mon compte », open where Agon is not (Russia), so that nobody receives e-mails
+ * without a way to end them. The beta's until Agon opens to the public (backend/assistant/DEPLOYMENT.md).
+ */
+export const ALERTS_PAGE = "https://beta.agonetic.com/compte#assistants";
 /** The names in the subject, and the lines of one alert: past them, how many more. */
 const NAMES_MAX = 3;
 const LINES_MAX = 15;
@@ -48,8 +51,8 @@ export function writeAlertMail({ lang, finds }, { site, contact }) {
     const rest = list.length - LINES_MAX;
     const lines = list.slice(0, LINES_MAX).map((one) => lineOf(one, { copy, locale, site }));
     // A match whose grade never came has no figure to explain.
-    const note = lines.some(({ value }) => value) ? fill(copy[kind], { stat: copy.stats[stat] }) : "";
-    return { name, lines, notes: [rest > 0 ? `+${rest}` : "", note].filter(Boolean) };
+    const meaning = lines.some(({ value }) => value) ? fill(copy[kind], { stat: copy.stats[stat] }) : "";
+    return { name, lines, notes: [rest > 0 ? `+${rest}` : "", meaning].filter(Boolean) };
   });
   // A single line: its page is the thing to open. Several: each name is its own link.
   const only = finds.length === 1 ? [finds[0].kind === "player" ? copy.match : copy.page, parts[0].lines[0].url] : null;
@@ -60,7 +63,7 @@ export function writeAlertMail({ lang, finds }, { site, contact }) {
       title,
       ...parts.flatMap(({ name, lines, notes }) => [...(isOne ? [] : [name]), ...lines.map((l) => [joined([l.name, l.about]), joined([l.value, l.below]), l.url].filter(Boolean).join("\n")), ...notes]),
       why,
-      `${copy.manage} : ${AGON}`,
+      `${copy.manage} : ${ALERTS_PAGE}`,
       footLines(lang, contact).join("\n"),
     ].join("\n\n"),
     html: mailPage({
@@ -70,11 +73,11 @@ export function writeAlertMail({ lang, finds }, { site, contact }) {
       site,
       contact,
       inner:
-        parts.map(({ name, lines, notes }) => (isOne ? "" : heading(name)) + people(lines) + notes.map((note) => paragraph(note, true)).join("")).join("") +
+        parts.map(({ name, lines, notes }) => (isOne ? "" : heading(name)) + people(lines) + notes.map(note).join("")).join("") +
         (only ? button(...only) : "") +
-        `<div style="height:${only ? 0 : 14}px;line-height:0"></div>` +
-        paragraph(why, true) +
-        links([[copy.manage, AGON]]),
+        `<div style="height:${only ? 16 : 40}px;line-height:0"></div>` +
+        note(why) +
+        links([[copy.manage, ALERTS_PAGE]]),
     }),
   };
 }

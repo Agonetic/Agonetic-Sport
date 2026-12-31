@@ -522,5 +522,10 @@
   "lock.preStyle": "Voor de wedstrijd: waar elk team aanvalt, en wat het andere weggeeft",
   "mcp.add": "Zo voeg je het toe",
   "mcp.disconnect": "Ontkoppelen",
-  "mcp.leaves": "De app verliest meteen de toegang."
+  "mcp.leaves": "De app verliest meteen de toegang.",
+  "agon.alert": "Agon-melding",
+  "agon.quiet": "Niets nieuws",
+  "agon.paused": "Gepauzeerd, zonder Plus of Pro",
+  "agon.delete": "Verwijderen",
+  "agon.failed": "De server heeft niet geantwoord."
 }

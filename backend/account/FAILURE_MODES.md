@@ -568,7 +568,8 @@ The rules it can hold are `src/alert-rules.mjs`; the numbers that say « explose
 | L15 | The read API is down, slow, or half answers. | An alert half read finds nothing and keeps its turn: nobody is said found or gone on a failure. The check stops by itself before its function does. |
 | L16 | Anybody starts the check from the web, or one schedule starts the work of the other. | Only the event of its own AWS rule starts it. |
 | L17 | The check breaks for days in silence. | It says so in one line that the « left undone » alarm counts. The line holds counts, never an address, an account or a title. |
+| L18 | Agon is closed where the reader is (Russia), or their plan ended, and the e-mails cannot be stopped. | The alerts are listed and deleted in « Mon compte », Assistants IA, where the e-mails lead, whatever the country and the plan. |
 
 **What it does not do.** It knows no transfer, injury, club or coming match. A condition is looked at every hour, so a
-player who meets it and loses it within the hour is not seen. The link « Gérer mes alertes » (`AGON`,
+player who meets it and loses it within the hour is not seen. The link « Gérer mes alertes » (`ALERTS_PAGE`,
 `src/alert-mails.mjs`) opens the private beta until Agon is public (`backend/assistant/DEPLOYMENT.md`).

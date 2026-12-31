@@ -6,7 +6,7 @@
 //  H1 a tab holds the name with its turns, the finished ones alone; what an older page left there is nothing.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { groupsOf, usedNow } from "../dashboard/frontend/src/services/assistant-conversations.js";
+import { groupsOf, newsOf, usedNow } from "../dashboard/frontend/src/services/assistant-conversations.js";
 import { CONVERSATION_KEY } from "../dashboard/frontend/src/services/account-hint.js";
 import { heldConversation, holdConversation } from "../dashboard/frontend/src/services/assistant-client.js";
 
@@ -61,4 +61,12 @@ test("H1 what the tab holds", (t) => {
     store.set(CONVERSATION_KEY, left);
     assert.deepEqual(heldConversation(), nothing, left);
   }
+});
+
+test("an alert says whom it found last and when, that nothing is new, or that the plan has no alerts any more", () => {
+  const copy = { quiet: "Rien de nouveau", paused: "En pause" };
+  const last = { at: "2026-12-28T12:00:00Z", names: ["Khalil Ayari", "Ayyoub Bouaddi"] };
+  assert.equal(newsOf({ last }, copy, "fr-FR"), "28 déc. · Khalil Ayari, Ayyoub Bouaddi");
+  assert.equal(newsOf({}, copy, "fr-FR"), "Rien de nouveau");
+  assert.equal(newsOf({ last, isPaused: true }, copy, "fr-FR"), "En pause");
 });

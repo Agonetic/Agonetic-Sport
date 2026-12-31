@@ -1,6 +1,6 @@
 // From a local assistant-enabled build or dev server: node tests/e2e/assistant-alerts.e2e.mjs http://localhost:3306 [folder]
 // The alerts beside Agon (AssistantConversations.jsx): one asked for in a conversation shows there with whom it found, goes
-// in two steps, and an e-mail's link opens the list on a phone. The person and the answers are simulated. `folder`: pictures.
+// in two steps, here and in « Mon compte », where the e-mails lead (account/AccountAlerts.jsx). The person and the answers are simulated. `folder`: pictures.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { accountStandIn } from "./support/account-stand-in.mjs";
@@ -125,6 +125,8 @@ try {
           resetsOn: "2027-01-04",
         }),
         "/api/account/conversations": () => ({ conversations: PAST }),
+        // Where the MCP server is on too, as on the beta.
+        "/api/account/keys": () => ({ level: 2, keys: [], apps: [], max: 5 }),
         "/api/account/alerts": () => ({ level: 2, max, alerts }),
         "/api/account/alerts/delete": ({ id }) => {
           if (isDown) return null;
@@ -150,9 +152,9 @@ try {
     const titles = () =>
       watched.locator("li p").evaluateAll((all) => all.map((one) => one.title));
 
-    // Where an e-mail leads: the list, open by itself on a phone.
-    await page.goto(`${origin}/agon#alertes`);
-    await list.waitFor();
+    await page.goto(`${origin}/agon`);
+    if (isPhone)
+      await press(page.getByRole("button", { name: "Conversations" }));
     await watched.locator("li").first().waitFor();
     assert.deepEqual(
       await titles(),
@@ -213,8 +215,8 @@ try {
     }));
     max = 0;
     await page.goto(`${origin}/agon`);
-    await page.goto(`${origin}/agon#alertes`);
-    await page.reload();
+    if (isPhone)
+      await press(page.getByRole("button", { name: "Conversations" }));
     await watched.locator("li").first().waitFor();
     assert.equal((await titles()).length, 4);
     await press(watched.getByRole("button", { name: "Voir plus" }));
@@ -229,6 +231,35 @@ try {
       ),
       false,
     );
+
+    // Where an e-mail leads: the same alerts in the account's settings, deleted in two steps too.
+    alerts = HELD;
+    max = 5;
+    await page.goto(`${origin}/compte#assistants`);
+    const part = page.locator("#assistants");
+    const rows = part.locator(".settings-row");
+    await part.getByText(HELD[0].title).waitFor();
+    assert.match(
+      await rows.first().innerText(),
+      /Alerte Agon · 28 déc\. · Khalil Ayari, Ayyoub Bouaddi/,
+    );
+    await rows.first().scrollIntoViewIfNeeded();
+    await picture("account");
+    const bin = part.getByRole("button", {
+      name: `Supprimer : ${HELD[0].title}`,
+    });
+    await press(bin);
+    await press(part.getByRole("button", { name: "Annuler" }));
+    assert.equal(alerts.length, 2);
+    await press(bin);
+    isDown = true;
+    await press(bin);
+    await part.getByText("Le serveur n’a pas répondu.").waitFor();
+    assert.equal(await part.getByText(/^Alerte Agon/).count(), 2);
+    isDown = false;
+    await press(bin);
+    await part.getByText(HELD[0].title).waitFor({ state: "detached" });
+    assert.equal(alerts.length, 1);
     await context.close();
   }
   console.log("alerts: ok");

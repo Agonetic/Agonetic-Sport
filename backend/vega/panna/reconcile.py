@@ -2609,7 +2609,18 @@ def reconcile_matches(
                     and (home, away) == (as_, hs)):
                 p1_proposals[opta_mid] = [(0, mid, season)]
             continue
-        pool = [c for c in by_teams.get((htid, atid), ()) if c[0] not in opta_linked_mids and c[0] not in reserved]
+        meetings = by_teams.get((htid, atid), ())
+        if status == "canceled":
+            # A different row may already have the exact key. Check before excluding
+            # claimed matches, or a stale cancellation becomes a second fixture on replay.
+            days = [(day, state) for _, _, ed, day, _, _, state in meetings if ed == ed_id and day]
+            if (not any(day == mday for day, _ in days)
+                    and any((day - mday).days <= 2 and obsolete_cancellation(status, mday, state, day)
+                            for day, state in days)):
+                stats["quarantined_match"] += 1
+                quarantined_opta_mids.add(opta_mid)
+                continue
+        pool = [c for c in meetings if c[0] not in opta_linked_mids and c[0] not in reserved]
         cands = [
             (abs((mday - em_day).days), mid, m_sid)
             for mid, m_sid, em_ed_id, em_day, em_hs, em_as, _em_st in pool

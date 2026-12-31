@@ -146,7 +146,7 @@ def _keep_pitch_periods(row, existing):
 
 
 def cancellation_day(row):
-    """A later result must postdate neither reported day. Use this only to veto a cancellation."""
+    """If the two dates disagree, neither can withdraw a result played after the earlier date."""
     if row.get("status") != "canceled":
         return None
     day, kickoff = row.get("match_date"), row.get("kickoff_at")
@@ -2080,6 +2080,10 @@ class Store:
                     if matched_mid is None:
                         matched_mid = self._match_opta_only_match(competition_season_id, sid, row)
                         if matched_mid in reserved:
+                            # The same calendar gives the played fixture its own exact key.
+                            # An unbound cancellation cannot claim it or create a second match.
+                            if row.get("status") == "canceled":
+                                continue
                             matched_mid = None
                     if matched_mid is not None:
                         if reviewed and matched_mid in reviewed.ids and sheet is None:
@@ -2097,7 +2101,6 @@ class Store:
                         if locked:
                             locked, match_day = locked[:-1], locked[-1]
                             if obsolete_cancellation(row.get("status"), cancellation_day(row), locked[0], match_day):
-                                self._hold_fixture_sides(key, row, [matched_mid])
                                 continue
                         active = self.conn.execute(
                             """SELECT bool_or(is_current) FROM core.provider_ids
@@ -2163,7 +2166,6 @@ class Store:
                             cur_status = locked[1]
                             incoming_status = row.get("status")
                             if obsolete_cancellation(incoming_status, cancellation_day(row), cur_status, locked[2]):
-                                self._hold_fixture_sides(key, row, [matched_mid])
                                 continue
                             row_day = row.get("match_date")
                             if isinstance(row_day, datetime):

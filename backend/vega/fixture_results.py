@@ -46,7 +46,7 @@ UPSERT = """
             old.match_date, old.home_score, old.away_score)
            IS DISTINCT FROM
            (excluded.status, excluded.home_key, excluded.away_key, excluded.home_name, excluded.away_name,
-            excluded.match_date, excluded.home_score, excluded.away_score)
+            CASE WHEN excluded.status='finished' THEN excluded.match_date END, excluded.home_score, excluded.away_score)
            OR (old.family <> 'summary' AND excluded.family='summary' AND excluded.status='finished')
            OR (excluded.status='finished' AND (
                (excluded.competition_key IS NOT NULL AND old.competition_key IS DISTINCT FROM excluded.competition_key)

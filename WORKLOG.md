@@ -1,3 +1,14 @@
+# Agon finds a player, and explains a club (31 December 2026, `claude/agent-ia-et-mcp`)
+
+- Question (owner): « permettre à Agon de faire des trucs sympas et poussés », then « lance les 5 points alors ». These are the first and the fourth.
+- A player to find: several statistics at once, each placed among the players of the same position, with an age, a position, a club or a player to replace; who looks like him; a comparison of two to six. The page draws every criterion with its bar.
+- Why a club concedes, scores or wins less: its figures against its championship and its season before, the gap in goals shared out among its causes, when and how the goals come, the matches that weigh most. The instructions ask for the fact first, then the cause that weighs most, then what the figures do not say.
+- Rennes, on the real figures: 2.14 goals conceded a match for 1.46 on average, as many shots as the others, chances a little better, and above all keepers who stop less than expected.
+- Found on the way: a list of more than a hundred rows failed when the data moved on between two pages, for up to a minute. It starts over now.
+- Match hours are the reader's own, no longer UTC.
+- Both open with Plus. Not seen yet: the real model with these tools, and what they cost a reader.
+- To put online: the common Deploy with the four other threads, then the page on the beta.
+
 # Our logo in Claude and ChatGPT (31 December 2026, `claude/logo-plugins`)
 
 - Question (owner): « on met logo de agonetic » in place of the « M » beside the tool's name in Claude.

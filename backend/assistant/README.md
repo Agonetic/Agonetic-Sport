@@ -17,7 +17,7 @@ pass signed at the reader's level, so the gate that refuses a reserved read to a
 | `src/dossier` | The match dossier: its figures, its words, the tool that makes it (Agon's alone) |
 | `src/mcp` | The MCP handler, its key and token checks, the questions ready to pick (`prompts.mjs`), the charts (`charts.mjs`) |
 | `lambda` | The two entries |
-| `eval` | Fifty questions and their checks, to choose a model on facts |
+| `eval` | The questions and their checks, to choose a model or judge a change on facts |
 
 The quotas are `dashboard/shared/assistant-plans.js`; the store that counts them is `backend/account/src/assistant-store.mjs`.
 The assistant's is a week, from Monday (UTC), counted in what the model costs us (`src/agent/cost.mjs`), not in questions: a
@@ -27,7 +27,8 @@ What can go wrong: `FAILURE_MODES.md`. How to open either: `DEPLOYMENT.md`.
 ## The assistant's request
 
 `POST /assistant/ask`, header `X-Vega-Session` (the Neon session's JWT, added by the site's relay `/api/assistant`, never
-seen by the browser), JSON body:
+seen by the browser), and `X-Vega-Zone`, the reader's time zone as their browser names it (« Europe/Paris »), in which the
+hours of the matches are then given; JSON body:
 
 ```json
 { "question": "Qui marque le plus en Ligue 1 ?", "history": [{ "question": "…", "answer": "…" }], "lang": "fr", "conversation": "4350855c-dced-47a2-8980-99a5edb7e499" }

@@ -246,3 +246,23 @@ Tests: `test/dossier.test.mjs`, `test/assistant-handler.test.mjs`. What it costs
 | D11 | Another application has dossiers written at our expense. | The MCP server does not have the tool. |
 | D12 | The public read says who asked, tells one identifier from another, or takes the copies the questions need. | Match, language, day and content alone; `404` for any other address. The site keeps each one for a day, since none ever changes. |
 | D13 | A cup won on neutral ground becomes a win « on this ground »; a figure is said without its club. | Each meeting is given with its competition, the instructions say that its ground is unknown, and that a sentence names whose its figures are. |
+
+## 11. A player to find, and why a club concedes, scores or wins less
+
+Written on 31 December 2026: `chercher_joueurs`, `joueurs_ressemblants`, `comparer_joueurs` (`src/tools/recruiter.mjs`), then
+`analyser_club` (`src/tools/investigation.mjs`). Tests: `test/recruiter.test.mjs`, `test/investigation.test.mjs`,
+`test/tools-contract.test.mjs`, `tests/assistant-chart.test.mjs`. The base's side of the search: `backend/api/test`.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| E1 | Players of several positions are ranked on one scale. | Each figure is placed among those of the same position; the average of these places sorts the list. |
+| E2 | The player to replace, or his own club's, is proposed in his place. | Left out; his own line is beside the others, marked. |
+| E3 | The search gives a market value, a wage or a contract. | None is read: Agonetic does not hand them to an AI (section 6). |
+| E4 | Nobody meets the criteria, or somebody has too few minutes to be measured. | Said, with what to loosen; whoever is not measured is named, never placed. |
+| E5 | A free account, here or through another application, gets a part of it. | Both start with Plus, refused by the gate itself; age and fit on a likeness need Pro. |
+| E6 | A « why » is answered with a likely story. | The gap to the championship's average is shared out whole among its causes (how many shots, how good, how well struck, the keeper, own goals), so the parts add up to it. |
+| E7 | A club is compared with others that played something else: a cup's first rounds, another competition. | One championship or one league phase, the same for every club, as the club's page counts it. |
+| E8 | An own goal is counted for the wrong side; a match without its shots passes for one without a goal. | An own goal counts against its author's team; only the matches whose shots give the whole score are shared out, and their number is given. |
+| E9 | Luck passes for a fault of the club. | The part due to finishing or to the keeper is apart, and the instructions say that under twenty matches it may be chance. |
+| E10 | A bar grows with the goals conceded, and reads as good. | A longer bar is always a better place among the clubs, and the line under the chart says so. |
+| E11 | The first page of a long list comes from the edge under an older publication: the next one is refused, for as long as a minute, all evening on a match night. | The list starts over, twice at most, with pages that the edge does not hold (`src/tools/population.mjs`). Seen on 31 December 2026 on Ligue 1. |

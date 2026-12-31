@@ -18,7 +18,7 @@ import sys
 import psycopg
 
 from .. import calculator, forecast, models
-from .reconcile import _in_transaction, _run_tx_with_retry
+from .reconcile import _in_transaction, _queue_repair_editions, _run_tx_with_retry, filter_safe_rebuild_editions
 
 
 UEFA_PITCHAPI_KEYS = ("l_0bfbkO", "l_38d9HA", "l_2WZ2tt")
@@ -102,19 +102,47 @@ _OUTFIELD_POLLUTED_PREDICATE = """
 """
 
 
-def _enqueue_dirty_editions(conn, edition_ids: set[int]) -> int:
-    if not edition_ids:
-        return 0
-    ordered = sorted(edition_ids)
-    conn.execute(
-        """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
-           SELECT 'competition_season'::ops.scope_kind, NULL::integer, NULL::integer, cs_id
-           FROM unnest(%s::integer[]) AS t(cs_id)
+# An Opta sheet may belong to a game that PitchAPI now owns. Keep
+# the keeper evidence on those games, including a retired Opta link.
+_OUTFIELD_ROWS = """
+    FROM core.player_match_stats s
+    JOIN core.matches m ON m.id=s.match_id AND m.season_id=s.season_id
+    LEFT JOIN core.lineup_players lp
+      ON lp.season_id=s.season_id AND lp.match_id=s.match_id AND lp.player_id=s.player_id
+    LEFT JOIN core.opta_lineup_details old
+      ON old.season_id=s.season_id AND old.match_id=s.match_id AND old.player_id=s.player_id
+     AND (m.source='opta' OR EXISTS (
+         SELECT 1 FROM core.provider_ids p
+         WHERE p.entity_type='match' AND p.provider='opta' AND p.entity_id=m.id
+     ) OR EXISTS (
+         SELECT 1 FROM ops.family_provenance f
+         WHERE f.match_id=m.id AND f.provider='opta' AND f.family='lineups'
+     ))
+    LEFT JOIN core.players pl ON pl.id=s.player_id
+    WHERE s.season_id = %s
+"""
+
+
+def _queue_player_updates(conn, rows):
+    """Corrections to an outfielder never change a result. Only refresh affected players and teams."""
+    match_ids, player_ids, team_ids = zip(*rows)
+    return conn.execute(
+        """WITH changed AS (
+               UPDATE core.matches SET updated_at = now()
+               WHERE id = ANY(%s) AND status = 'finished'
+               RETURNING id, competition_season_id
+           )
+           INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
+           SELECT DISTINCT 'player_season'::ops.scope_kind, s.player_id, s.team_id, m.competition_season_id
+           FROM unnest(%s::integer[], %s::integer[], %s::integer[]) s(match_id, player_id, team_id)
+           JOIN changed m ON m.id = s.match_id
+           WHERE m.competition_season_id IS NOT NULL
+           ORDER BY m.competition_season_id, s.player_id, s.team_id
            ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id)
-           DO UPDATE SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
-        (ordered,),
-    )
-    return len(ordered)
+           DO UPDATE SET revision = ops.dirty_scopes.revision + 1, queued_at = now()
+           RETURNING competition_season_id, player_id, team_id, id, revision""",
+        (sorted(set(match_ids)), list(match_ids), list(player_ids), list(team_ids)),
+    ).fetchall()
 
 
 def _bump_resource_versions(conn, pairs: list[tuple[str, int]]) -> None:
@@ -163,7 +191,7 @@ def repair_outfield_keeper_pollution(
     candidate_matches = 0
     updated_rows = 0
     chunks = 0
-    dirty_editions: set[int] = set()
+    dirty_editions: dict[int, dict[tuple[int, int], tuple[int, int]]] = {}
     per_season: dict[int, dict[str, int]] = {}
 
     for sid in season_ids:
@@ -172,13 +200,7 @@ def repair_outfield_keeper_pollution(
                 int(r[0])
                 for r in conn.execute(
                     f"""SELECT DISTINCT s.match_id
-                        FROM core.player_match_stats s
-                        LEFT JOIN core.lineup_players lp
-                          ON lp.season_id = s.season_id AND lp.match_id = s.match_id AND lp.player_id = s.player_id
-                        LEFT JOIN core.opta_lineup_details old
-                          ON old.season_id = s.season_id AND old.match_id = s.match_id AND old.player_id = s.player_id
-                        LEFT JOIN core.players pl ON pl.id = s.player_id
-                        WHERE s.season_id = %s AND {_OUTFIELD_POLLUTED_PREDICATE}
+                        {_OUTFIELD_ROWS} AND {_OUTFIELD_POLLUTED_PREDICATE}
                         ORDER BY s.match_id""",
                     (sid,),
                 ).fetchall()
@@ -194,13 +216,7 @@ def repair_outfield_keeper_pollution(
                 with conn.transaction():
                     cnt = conn.execute(
                         f"""SELECT count(*)
-                            FROM core.player_match_stats s
-                            LEFT JOIN core.lineup_players lp
-                              ON lp.season_id = s.season_id AND lp.match_id = s.match_id AND lp.player_id = s.player_id
-                            LEFT JOIN core.opta_lineup_details old
-                              ON old.season_id = s.season_id AND old.match_id = s.match_id AND old.player_id = s.player_id
-                            LEFT JOIN core.players pl ON pl.id = s.player_id
-                            WHERE s.season_id = %s AND s.match_id = ANY(%s)
+                            {_OUTFIELD_ROWS} AND s.match_id = ANY(%s)
                               AND {_OUTFIELD_POLLUTED_PREDICATE}""",
                         (sid, batch_mids),
                     ).fetchone()[0]
@@ -216,13 +232,7 @@ def repair_outfield_keeper_pollution(
                 mutated = conn.execute(
                     f"""WITH targets AS (
                           SELECT s.season_id, s.match_id, s.player_id
-                          FROM core.player_match_stats s
-                          LEFT JOIN core.lineup_players lp
-                            ON lp.season_id = s.season_id AND lp.match_id = s.match_id AND lp.player_id = s.player_id
-                          LEFT JOIN core.opta_lineup_details old
-                            ON old.season_id = s.season_id AND old.match_id = s.match_id AND old.player_id = s.player_id
-                          LEFT JOIN core.players pl ON pl.id = s.player_id
-                          WHERE s.season_id = %s AND s.match_id = ANY(%s)
+                          {_OUTFIELD_ROWS} AND s.match_id = ANY(%s)
                             AND {_OUTFIELD_POLLUTED_PREDICATE}
                           ORDER BY s.season_id, s.match_id, s.player_id
                           FOR UPDATE OF s
@@ -244,35 +254,20 @@ def repair_outfield_keeper_pollution(
                         WHERE s.season_id = t.season_id
                           AND s.match_id = t.match_id
                           AND s.player_id = t.player_id
-                        RETURNING s.match_id""",
+                        RETURNING s.match_id, s.player_id, s.team_id""",
                     (sid_, mids_),
                 ).fetchall()
-                if not mutated:
-                    return 0, set()
-                mutated_mids = sorted({int(r[0]) for r in mutated})
-                # Touch core.matches.updated_at (already locked in ascending id order) so worker.due_seasons
-                # detects historical season changes for player_level / player_power / player_match_grades.
-                eds = {
-                    int(r[0])
-                    for r in conn.execute(
-                        """UPDATE core.matches
-                           SET updated_at = now()
-                           WHERE id = ANY(%s) AND status = 'finished'
-                           RETURNING competition_season_id""",
-                        (mutated_mids,),
-                    ).fetchall()
-                    if r[0] is not None
-                }
-                if eds:
-                    _enqueue_dirty_editions(conn, eds)
-                return len(mutated), eds
+                return len(mutated), _queue_player_updates(conn, mutated) if mutated else []
 
-            rows_updated, chunk_eds = _run_tx_with_retry(
+            rows_updated, scopes = _run_tx_with_retry(
                 conn, _apply_chunk, label=f"repair_outfield:{sid}:{start}",
             )
             s_cand += rows_updated
             s_upd += rows_updated
-            dirty_editions.update(chunk_eds)
+            for edition, player, team, scope, revision in scopes:
+                requests = dirty_editions.setdefault(edition, {})
+                if refresh_agg:
+                    requests[player, team] = (scope, revision)
             chunks += 1
         candidate_rows += s_cand
         updated_rows += s_upd
@@ -284,18 +279,17 @@ def repair_outfield_keeper_pollution(
         for cs_id in sorted(dirty_editions):
             def _refresh_one(cs_=cs_id):
                 agg.execute("SELECT pg_advisory_xact_lock(92002, %s)", (cs_,))
-                dirty_row = agg.execute(
-                    "SELECT id, revision FROM ops.dirty_scopes WHERE scope_kind = 'competition_season' AND competition_season_id = %s",
-                    (cs_,),
-                ).fetchone()
-                calculator.refresh_competition_season(agg, cs_, _locked=True, defer_rollups=False)
-                if agg.execute("SELECT to_regclass('ops.deferred_edition_rollups')").fetchone()[0]:
-                    agg.execute("DELETE FROM ops.deferred_edition_rollups WHERE competition_season_id = %s", (cs_,))
-                if dirty_row:
-                    agg.execute(
-                        "DELETE FROM ops.dirty_scopes WHERE id = %s AND revision = %s",
-                        dirty_row,
-                    )
+                requests = dirty_editions[cs_]
+                calculator.refresh_competition_season(
+                    agg, cs_, players=set(requests), teams={t for _, t in requests},
+                    table_teams=set(), _locked=True, defer_rollups=False,
+                )
+                ids, revisions = zip(*requests.values())
+                agg.execute(
+                    """DELETE FROM ops.dirty_scopes d USING unnest(%s::bigint[],%s::bigint[]) q(id, revision)
+                       WHERE d.id=q.id AND d.revision=q.revision""",
+                    (list(ids), list(revisions)),
+                )
                 models.mark_cohorts(agg, cs_)
                 _bump_resource_versions(agg, [("competition_season", cs_), ("home", 1)])
 
@@ -312,6 +306,22 @@ def repair_outfield_keeper_pollution(
         "refreshed_editions": refreshed_editions,
         "per_season": per_season,
     }
+
+
+_SUMMER_MATCHES = """
+    SELECT m.id
+    FROM core.matches m
+    JOIN core.provider_ids op ON op.entity_id=m.id AND op.entity_type='match'
+         AND op.provider='opta' AND op.is_current
+    WHERE m.competition_season_id = %s AND m.round_id IS NULL
+      AND m.match_date >= make_date(%s, 6, 1)
+      AND m.match_date < make_date(%s, 9, 5)
+      AND NOT EXISTS (
+          SELECT 1 FROM core.provider_ids pa
+          WHERE pa.entity_type='match' AND pa.provider='pitchapi'
+            AND pa.is_current AND pa.entity_id=m.id
+      )
+"""
 
 
 def repair_uefa_qualifying_rounds(
@@ -362,21 +372,7 @@ def repair_uefa_qualifying_rounds(
         cs_i, sid_i = int(cs_id), int(sid)
         with conn.transaction():
             targets = conn.execute(
-                """SELECT m.id
-                   FROM core.matches m
-                   WHERE m.competition_season_id = %s
-                     AND m.round_id IS NULL
-                     AND m.match_date IS NOT NULL
-                     AND m.match_date >= make_date(%s, 6, 1)
-                     AND m.match_date < make_date(%s, 9, 5)
-                     AND NOT EXISTS (
-                       SELECT 1 FROM core.provider_ids pa
-                       WHERE pa.entity_type = 'match'
-                         AND pa.provider = 'pitchapi'
-                         AND pa.is_current
-                         AND pa.entity_id = m.id
-                     )
-                   ORDER BY m.id""",
+                _SUMMER_MATCHES + " ORDER BY m.id",
                 (cs_i, sid_i, sid_i),
             ).fetchall()
         mids = [int(r[0]) for r in targets]
@@ -389,26 +385,10 @@ def repair_uefa_qualifying_rounds(
             def _apply_core(cs_=cs_i, sid_=sid_i):
                 conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"fixture_ed:{cs_}",))
                 locked_mids = [
-                    int(r[0])
-                    for r in conn.execute(
-                        """SELECT m.id
-                           FROM core.matches m
-                           WHERE m.competition_season_id = %s
-                             AND m.round_id IS NULL
-                             AND m.match_date IS NOT NULL
-                             AND m.match_date >= make_date(%s, 6, 1)
-                             AND m.match_date < make_date(%s, 9, 5)
-                             AND NOT EXISTS (
-                               SELECT 1 FROM core.provider_ids pa
-                               WHERE pa.entity_type = 'match'
-                                 AND pa.provider = 'pitchapi'
-                                 AND pa.is_current
-                                 AND pa.entity_id = m.id
-                             )
-                           ORDER BY m.id
-                           FOR UPDATE""",
-                        (cs_, sid_, sid_),
-                    ).fetchall()
+                    mid for mid, in conn.execute(
+                        _SUMMER_MATCHES + " AND m.id=ANY(%s) ORDER BY m.id FOR UPDATE OF m, op",
+                        (cs_, sid_, sid_, mids),
+                    )
                 ]
                 if not locked_mids:
                     return 0
@@ -441,7 +421,7 @@ def repair_uefa_qualifying_rounds(
                     (qual_rid, locked_mids),
                 ).rowcount
                 if n_upd > 0:
-                    _enqueue_dirty_editions(conn, {cs_})
+                    _queue_repair_editions(conn, filter_safe_rebuild_editions(conn, {cs_}, agg_conn=agg))
                 return n_upd
 
             upd = _run_tx_with_retry(conn, _apply_core, label=f"repair_uefa_core:{cs_i}")
@@ -449,7 +429,8 @@ def repair_uefa_qualifying_rounds(
                 # Phase 2: agg standings refresh on calc_conn under (92002, cs) lock.
                 def _apply_agg(cs_=cs_i):
                     agg.execute("SELECT pg_advisory_xact_lock(92002, %s)", (cs_,))
-                    calculator.make_table(agg, cs_)
+                    if filter_safe_rebuild_editions(agg, {cs_}):
+                        calculator.make_table(agg, cs_)
                     _bump_resource_versions(agg, [("competition_season", cs_), ("home", 1)])
 
                 _run_tx_with_retry(agg, _apply_agg, label=f"repair_uefa_agg:{cs_i}")

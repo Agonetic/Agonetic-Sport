@@ -154,3 +154,27 @@ test("a league home revalidates the national results of its displayed week, incl
     await owner.query("UPDATE core.matches SET home_score=5 WHERE season_id=2025 AND id=9301");
   }
 });
+
+test("a merged opponent counts once on the list and the nation page", { skip }, async () => {
+  const list = (await get("/api/nations?season=2025/2026")).body.data.nations;
+  const page = (await get(`/api/nations/${ids.team9302}?season=2025/2026`)).body.data;
+  assert.equal(page.matches.filter((m) => m.home.id === ids.team9301).length, 1);
+  assert.equal(list.find((n) => n.id === ids.team9302).matches, page.matches.length);
+});
+
+test("a nation whose games still reference an old spelling has a working home link", { skip }, async (t) => {
+  t.after(async () => {
+    await owner.query("UPDATE core.matches SET home_team_id=9301 WHERE id=9302 AND season_id=2025");
+    await owner.query("UPDATE core.matches SET away_team_id=9301 WHERE id=9310 AND season_id=2025");
+  });
+  await owner.query("UPDATE core.matches SET home_team_id=9307 WHERE id=9302 AND season_id=2025");
+  await owner.query("UPDATE core.matches SET away_team_id=9307 WHERE id=9310 AND season_id=2025");
+  const homePage = (await get(home)).body.data;
+  const link = homePage.internationals.find((m) => m.id === ids.match9301).home;
+  assert.equal(link.page, true);
+  const page = await get(`/api/nations/${link.id}?season=2025/2026`);
+  assert.equal(page.response.status, 200);
+  assert.equal(page.body.data.matches.length, 2);
+  const list = (await get("/api/nations?season=2025/2026")).body.data.nations;
+  assert.equal(list.find((n) => n.id === link.id).matches, 2);
+});

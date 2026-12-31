@@ -19,6 +19,8 @@ pass signed at the reader's level, so the gate that refuses a reserved read to a
 | `eval` | Fifty questions and their checks, to choose a model on facts |
 
 The quotas are `dashboard/shared/assistant-plans.js`; the store that counts them is `backend/account/src/assistant-store.mjs`.
+The assistant's is a week, from Monday (UTC), counted in what the model costs us (`src/agent/cost.mjs`), not in questions: a
+long conversation uses more of it than a short question. The reader sees the share used and the day it starts again.
 What can go wrong: `FAILURE_MODES.md`. How to open either: `DEPLOYMENT.md`.
 
 ## The assistant's request
@@ -27,14 +29,19 @@ What can go wrong: `FAILURE_MODES.md`. How to open either: `DEPLOYMENT.md`.
 seen by the browser), JSON body:
 
 ```json
-{ "question": "Qui marque le plus en Ligue 1 ?", "history": [{ "question": "…", "answer": "…" }], "lang": "fr" }
+{ "question": "Qui marque le plus en Ligue 1 ?", "history": [{ "question": "…", "answer": "…" }], "lang": "fr", "conversation": "4350855c-dced-47a2-8980-99a5edb7e499" }
 ```
 
-`question`: 1,000 characters at most. `history`: the last turns as text, oldest first, 6 at most, kept by the browser alone;
-each text is read up to 4,000 characters. `lang`: one of the site's eight.
+`question`: 1,000 characters at most. `history`: the last turns as text, oldest first, 6 at most, as the browser holds them;
+each text is read up to 4,000 characters. `lang`: one of the site's eight. `conversation`: the name, a UUID, that the page
+gave to this conversation; without it nothing is kept.
+
+What is answered is then kept in the account (`backend/account/src/conversation-store.mjs`): the question, the answer, the
+reads named and the charts, as they were shown, a stopped answer up to where it stopped. A failure or a refusal is not. The
+page lists, opens and deletes through the account API (`/account/conversations`).
 
 Refused before anything is spent: a JSON `{ "ok": false, "error": { "code", "message", "retry", … } }`, as the account API
-gives. `QUOTA_REACHED` (429) adds `scope` (`day` or `month`), `limit`, `level` and `resetsOn`.
+gives. `QUOTA_REACHED` (429) adds `scope` (`week`), `level` and `resetsOn` (the Monday it opens again).
 
 Accepted: `200 text/event-stream`, one JSON object per event:
 
@@ -42,9 +49,10 @@ Accepted: `200 text/event-stream`, one JSON object per event:
 |---|---|---|
 | `step` | `{ "tool", "subject" }` | A tool is being read; `subject`: the person, club, match or competition it is about, by name, or null |
 | `text` | `{ "text" }` | A piece of the answer, in Markdown (paragraphs, lists, bold, tables, links to `/…` pages) |
+| `chart` | `{ "scope", "measures", "rows", … }` | The lines of a read, to draw above the answer (`src/tools/chart.mjs`): two at most, never taken back by `reset` |
 | `reset` | `{}` | Forget the text received so far: the answer starts again |
-| `done` | `{ "left", "stop" }` | The end. `left`: the questions left, by limit. `stop`: `end`, `length` (cut short), `refused` (declined: no text; `refunded` is then there too) |
-| `error` | `{ "code", "message", "retry", "left", "refunded" }` | The end, without an answer. `refunded`: whether the question was given back (`REFUNDS_PER_DAY`) |
+| `done` | `{ "used", "resetsOn", "stop", "kept" }` | The end. `kept`: whether it is in its conversation (absent when none was named). `used`: the share of the week used, 0 to 100; at 100 no question is taken. `stop`: `end`, `length` (cut short), `refused` (declined: no text; `refunded` is then there too) |
+| `error` | `{ "code", "message", "retry", "used", "resetsOn", "refunded" }` | The end, without an answer. `refunded`: whether the question was given back (`REFUNDS_PER_DAY`) |
 
 A comment line (`: …`) keeps the connection open. Nothing after `done` or `error`.
 

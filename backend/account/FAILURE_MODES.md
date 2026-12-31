@@ -460,18 +460,19 @@ Written on 29 December 2026. A free account opens the whole analysis of one matc
 
 ## 18. The assistant's questions and the MCP server's keys (`src/assistant-store.mjs`, `src/keys.mjs`, `test/assistant.test.mjs`)
 
-Written on 25 Dec 2026, changed on 30 Dec (the assistant for paid plans alone, the MCP server for every account). The quotas are `dashboard/shared/assistant-plans.js`. The two functions that spend them are
+Written on 25 Dec 2026, changed on 30 Dec (the assistant for paid plans alone, the MCP server for every account) and on 31 Dec (the assistant's
+week, counted in what the model costs). The quotas are `dashboard/shared/assistant-plans.js`. The two functions that spend them are
 `backend/assistant` (its own `FAILURE_MODES.md`).
 
 | # | What can go wrong | Expected outcome |
 |---|---|---|
 | Q1 | A free account asks the assistant. | Refused with the plan that opens it; nothing is written. |
-| Q2 | The day's or the month's limit is passed. | Refused before the model is called, with the limit reached and the day it opens again (UTC). |
-| Q3 | Two questions sent together take the last one twice. | Counted and allowed in one transaction, under the account's lock. |
-| Q4 | The model or the network fails: the question is lost. | Given back. What it spent in tokens stays counted. |
+| Q2 | The week's cost is passed, by short questions or by long ones. | Refused before the model is called, with the Monday it opens again (UTC). The last question may go over: its cost is known at its end. |
+| Q3 | Questions sent together all pass before any has cost anything. | Each open one holds an ordinary question's cost (`QUESTION_HELD`), counted in one transaction under the account's lock. |
+| Q4 | The model or the network fails: the question is lost. | Given back. Its tokens stay counted, its cost does not. |
 | Q7 | Questions made to fail, one after the other, spend our money for free. | Those that cost something are given back five times a day at most. |
 | Q5 | A lost reply is sent again, or one account closes another's question. | One receipt a question: only its own account closes it, and only the first result counts. |
-| Q6 | One account reads another's count. | The account is the session's, never a field of the request. |
+| Q6 | One account reads another's count. | The account is the session's, never a field of the request. The answer is a share, never an amount. |
 | P1 | A key leaks from the base, the list, the export or a log. | Only its SHA-256 is held, and it is never given out. The text is shown once. |
 | P2 | Keys made by the hundred, or with a name that hides something. | Every account may make one, five at most, a visible name. |
 | P3 | A revoked key still opens; a key revoked by somebody else. | It stops at the next call; only its own account revokes it. |
@@ -485,4 +486,22 @@ Written on 25 Dec 2026, changed on 30 Dec (the assistant for paid plans alone, t
 A reservation and its daily counters commit together. The account's own receipt (`sql/008`) holds the day and the
 outcome, with no question or answer text. A lost settlement reply can be retried with that receipt without
 repeating a credit or token charge. A function killed before sending any settlement leaves the question
-reserved and its tokens unknown.
+open: it keeps an ordinary question's cost, and its tokens are unknown.
+
+## 19. The assistant's conversations (`src/conversation-store.mjs`, `sql/011_assistant_conversations.sql`, `test/conversations.test.mjs`)
+
+Written on 31 December 2026: a person finds a conversation again and goes on with it (the owner's request). Until then
+nothing of what was asked or answered was kept. The assistant writes a turn once its answer has ended; the page lists,
+opens and deletes. The question's receipt (`sql/008`) names the turn and still holds no text.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| V1 | Somebody reads, continues or deletes another account's conversation by its name. | The account is the session's, and every statement carries it: the same `404 CONVERSATION_GONE` as for a name that never was. Two accounts may choose the same name. |
+| V2 | A lost reply is sent again: the turn is there twice. | Its receipt is its key: kept once, and said kept. |
+| V3 | A conversation deleted in one window comes back because it goes on in another. | Only a first question makes a conversation; a later one whose conversation is gone is answered and not kept. |
+| V4 | The base grows without end; an export passes what a function may answer (6 MB). | 200 conversations and 3 MB an account: past either, the one left alone the longest goes first, never the one in use. |
+| V5 | The plan ends, and the person can no longer read or erase what they wrote. | Reading and deleting ask no plan. |
+| V6 | The conversations stay after the account, or are missing from its export. | They go with it, and the export holds them whole. |
+| V7 | A malformed command, half of an emoji, a NUL the base refuses. | Refused before any statement. |
+| V8 | A title of a thousand characters or of several lines. | The first question on one line, 80 characters, cut between two. |
+| V9 | A log keeps a title, a question or a conversation's name. | Never: the route and the status, as everywhere. |

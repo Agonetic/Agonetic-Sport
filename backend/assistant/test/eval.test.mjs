@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { faultsOf, holds, languageOf, linksOf, numbersOf } from "../eval/check.mjs";
 import { club, QUESTIONS } from "../eval/questions.mjs";
-import { costOf, estimateOf, main, newerThan, PRICES, report } from "../eval/run.mjs";
+import { costOf, PRICES } from "../src/agent/cost.mjs";
+import { estimateOf, main, newerThan, report } from "../eval/run.mjs";
 import { questionOf } from "../src/agent/handler.mjs";
 import { TOOLS } from "../src/tools/index.mjs";
 import { ANSWERS, fakeApi, json } from "./fixtures/api.mjs";
@@ -68,7 +69,9 @@ test("each fault is seen, a good answer has none", () => {
 });
 
 test("the cost: each kind of token at its price", () => {
-  assert.equal(costOf({ input: 1e6, written: 0, cached: 1e6, output: 1e6 }, PRICES["claude-opus-5-6"]), 24.2);
+  assert.equal(costOf({ input: 1e6, written: 0, cached: 1e6, output: 1e6 }, "claude-opus-5-6"), 24_200_000);
+  assert.equal(costOf({ input: 0, written: 4, cached: 0, output: 0 }, "claude-sonnet-5-6"), 10);
+  assert.equal(costOf({ input: 0, written: 0, cached: 1, output: 0 }, "claude-sonnet-5-6"), 1, "never under the bill");
   const [opus, sonnet, haiku] = estimateOf(Object.keys(PRICES), 50).map((e) => e.dollars);
   assert.ok(opus > sonnet && sonnet > haiku && opus < 10);
 });

@@ -102,7 +102,7 @@ export const ANSWERS = {
     },
   }),
   "/api/read/clubs": (q) => ({ data: { clubs: DIRECTORY.filter((c) => !q.has("q") || plain(c.name).includes(plain(q.get("q")))) } }),
-  "/api/read/players": (q) => ({ data: { players: Array.from({ length: Number(q.get("limit")) + 5 }, (_, i) => player(`p_rank${String(i).padStart(2, "0")}`, `Joueur ${i + 1}`, { [q.get("sort")]: 20 - i / 3 })) }, pagination: { total: 512 } }),
+  "/api/read/players": (q) => ({ data: { players: Array.from({ length: Number(q.get("limit")) + 5 }, (_, i) => player(`p_rank${String(i).padStart(2, "0")}`, `Joueur ${i + 1}`, { [q.get("sort")]: Math.max(0, 20 - i / 3) })) }, pagination: { total: 512 } }),
   "/api/player-form": { data: { as_of: "2026-11-14", up: [{ id: "p_aaaaa1", name: "Élie Durand", team: PARIS, position: "Avant-centre", grade_last: 71, grade_before: 52, delta: 19, image }], down: [] } },
   "/api/standings": { season: "2026/2027", fetchedAt: "2026-11-20T05:00:00Z", source: "Vega", tables: [{ name: "Ligue 1", rows: [{ position: 1, id: PARIS.id, name: "Paris", crest: image, points: 26, played: 11, wins: 8, draws: 2, losses: 1, goalsFor: 25, goalsAgainst: 9, difference: 16 }] }] },
   "/api/fixtures": (q) => ({ data: { matches: FIXTURES.filter((f) => (q.get("status") === "upcoming" ? f.status === "not_started" : q.get("status") === "played" ? f.status === "finished" : true) && (!q.get("from") || f.date >= q.get("from"))) }, pagination: { nextCursor: null } }),

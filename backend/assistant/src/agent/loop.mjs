@@ -6,7 +6,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { TOOLS } from "../tools/index.mjs";
 import { createLinks } from "./links.mjs";
-import { TOOL_DEFINITIONS } from "./prompt.mjs";
+import { askedOf, TOOL_DEFINITIONS } from "./prompt.mjs";
 
 export const LIMITS = Object.freeze({
   /** Tool calls a question may make. */
@@ -17,6 +17,8 @@ export const LIMITS = Object.freeze({
   result: 24_000,
   /** The whole question, in milliseconds. The function's own timeout is above it. */
   timeMs: 90_000,
+  /** Charts shown with one answer. */
+  charts: 2,
   /** Turns sent again after a broken one, in the whole question. */
   retries: 1,
 });
@@ -51,8 +53,8 @@ const known = (object) => Object.fromEntries(Object.entries(object ?? {}).filter
 const isOurs = (error) => error instanceof Anthropic.APIError && error.status >= 400 && error.status < 500 && ![408, 409, 429].includes(error.status);
 
 /**
- * `messages`: the earlier turns and the question; `system`: systemOf(...); `run(name, input)`: runTool under the
- * reader's pass; `emit(event, data)`: `step`, `text` and `reset`; `signal`: aborted when the reader leaves.
+ * `messages`: the earlier turns and the question; `system`: systemOf(...); `run(name, input, { isDrawn })`:
+ * runTool under the reader's pass; `emit(event, data)`: `step`, `chart`, `text` and `reset`; `signal`: aborted when the reader leaves.
  *
  * Gives { stop, fault?, reason?, hasText, usage, tools, turns, models, cutLinks? } and throws nothing the outside can
  * cause. `cutLinks`: how many links to a page no tool gave were left as their words.
@@ -70,6 +72,7 @@ export async function answerQuestion({ client, model, effort, system, messages, 
   /** Names of the exceptions our own reads threw: a bug to look for, whatever the answer. */
   const faults = [];
   let calls = 0,
+    charts = 0,
     turns = 0,
     pauses = 0,
     retries = limits.retries,
@@ -132,7 +135,8 @@ export async function answerQuestion({ client, model, effort, system, messages, 
     }
   }
 
-  async function read({ id, name, input }) {
+  async function read({ id, name, input: sent }) {
+    const { input, isDrawn } = askedOf(name, sent);
     over.throwIfAborted();
     const result = (value, isOk) => ({ type: "tool_result", tool_use_id: id, content: JSON.stringify(value), ...(!isOk && { is_error: true }) });
     calls += 1;
@@ -146,18 +150,24 @@ export async function answerQuestion({ client, model, effort, system, messages, 
     let out;
     try {
       over.throwIfAborted();
-      out = await run(name, input);
+      out = await run(name, input, { isDrawn });
       over.throwIfAborted();
     } catch (error) {
       if (over.aborted) throw error;
       faults.push(error?.name ?? "Error");
       out = { ok: false, value: { erreur: "Donnée momentanément indisponible." } };
     }
-    if (!isValid) return result({ ...out.value, INVALID_JSON: JSON.stringify(input ?? null).slice(0, 500) }, false);
+    if (!isValid) return result({ ...out.value, INVALID_JSON: JSON.stringify(sent ?? null).slice(0, 500) }, false);
     if (JSON.stringify(out.value).length > limits.result) return result({ erreur: "Résultat trop long : demander moins de lignes ou une seule saison." }, false);
     learn(names, out.value);
     links.learn(out.value);
-    return result(out.value, out.ok);
+    if (!isDrawn || !out.ok) return result(out.value, out.ok);
+    const isShown = Boolean(out.chart) && charts < limits.charts;
+    if (isShown) {
+      charts += 1;
+      emit("chart", out.chart);
+    }
+    return result({ ...out.value, graphique: isShown ? "affiché au lecteur" : "pas affiché" }, true);
   }
   /** The broken turn sent once more, the same: false when that was already done. */
   const again = () => {

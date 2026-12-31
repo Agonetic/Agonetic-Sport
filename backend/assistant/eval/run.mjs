@@ -12,6 +12,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { costOf, PRICES } from "../src/agent/cost.mjs";
 import { answerQuestion } from "../src/agent/loop.mjs";
 import { createLocalApi } from "../src/agent/local-api.mjs";
 import { clientOf, DEFAULT_EFFORT, messagesOf } from "../src/agent/handler.mjs";
@@ -21,12 +22,6 @@ import { createCatalogue } from "../src/tools/scope.mjs";
 import { faultsOf } from "./check.mjs";
 import { QUESTIONS } from "./questions.mjs";
 
-/** Dollars per million tokens, first-party API, December 2026. `written`: kept for five minutes. */
-export const PRICES = {
-  "claude-opus-5-6": { input: 4, written: 5, cached: 0.2, output: 20 },
-  "claude-sonnet-5-6": { input: 2, written: 2.5, cached: 0.1, output: 10 },
-  "claude-haiku-5-5": { input: 0.1, written: 0.125, cached: 0.01, output: 0.5 },
-};
 /** The tokens of an ordinary question, three turns and three reads: a guess, until a series has been paid. */
 const GUESS = { input: 300, written: 6000, cached: 14_000, output: 1000 };
 const AT_ONCE = 3;
@@ -38,8 +33,7 @@ export function newerThan(ours, served) {
   return served.filter((m) => ours.some((id) => familyOf(id) === familyOf(m.id) && Date.parse(m.created_at) > bornOn(id))).map((m) => m.id);
 }
 
-export const costOf = (usage, price) => Object.keys(price).reduce((sum, kind) => sum + (usage[kind] * price[kind]) / 1e6, 0);
-export const estimateOf = (models, count) => models.map((model) => ({ model, dollars: count * costOf(GUESS, PRICES[model]) }));
+export const estimateOf = (models, count) => models.map((model) => ({ model, dollars: (count * costOf(GUESS, model)) / 1e6 }));
 const middle = (values, share = 0.5) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * share))] ?? 0;
 const seconds = (ms) => (ms / 1000).toFixed(1);
 
@@ -61,9 +55,9 @@ export async function ask(question, { client, model, effort, api, catalogue, tod
     effort,
     system: systemOf({ today, season, lang: question.lang, level }),
     messages: messagesOf({ question: question.question, history: question.history ?? [] }),
-    run: async (name, input) => {
+    run: async (name, input, options) => {
       if (!open++) since = Date.now();
-      const out = await runTool(name, input, { read, catalogue, today, redistributes: false }).finally(() => {
+      const out = await runTool(name, input, { read, catalogue, today, redistributes: false }, options).finally(() => {
         if (!--open) reading += Date.now() - since;
       });
       const value = question.patch && out.ok ? question.patch(name, out.value) : out.value;
@@ -80,7 +74,7 @@ export async function ask(question, { client, model, effort, api, catalogue, tod
   // The facts after the answer, with a founder's pass: a match may end in between, so a miss is worth a look.
   const whole = api.reader({ accountId: "eval", level: 4 });
   const facts = await question.facts?.(async (name, input) => (await runTool(name, input, { read: whole, catalogue, today, redistributes: false })).value).catch(() => null);
-  return { id: question.id, category: question.category, question: question.question, answer, models: outcome.models, tools: outcome.tools, stop: outcome.stop, fault: outcome.fault, facts: facts ?? null, isJudged: !question.facts || Boolean(facts), faults: faultsOf(question, { ...outcome, answer }, facts), usage: outcome.usage, dollars: costOf(outcome.usage, PRICES[model]), first: first ?? ended - started, total: ended - started, reading };
+  return { id: question.id, category: question.category, question: question.question, answer, models: outcome.models, tools: outcome.tools, stop: outcome.stop, fault: outcome.fault, facts: facts ?? null, isJudged: !question.facts || Boolean(facts), faults: faultsOf(question, { ...outcome, answer }, facts), usage: outcome.usage, dollars: costOf(outcome.usage, model) / 1e6, first: first ?? ended - started, total: ended - started, reading };
 }
 
 /** Every question to one model, a few at once, the first alone so the others find the prompt already kept. */

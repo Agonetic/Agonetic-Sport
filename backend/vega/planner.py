@@ -356,7 +356,8 @@ def _missed(conn, now):
         (now - MISSED_AFTER, now - MISSED_FOR, now - MISSED_RETRY, room),
     ).fetchall()
     return sum(
-        enqueue_or_revive(conn, "score", "summary", entity_type="match", entity_id=match_id, run_after=now, priority=PRIORITY["missed"]) is not None
+        enqueue_or_revive(conn, "score", "summary", entity_type="match", entity_id=match_id, run_after=now,
+                          priority=PRIORITY["missed"], reset_priority=True) is not None
         for (match_id,) in rows
     )
 
@@ -453,13 +454,20 @@ def after_summary(conn, match_id, *, kickoff_at, status, now, summary_changed=Fa
 
     instant = _aware(now)
     row = conn.execute(
-        "SELECT state FROM ops.match_watch WHERE match_id=%s FOR UPDATE", (match_id,)
+        "SELECT state, next_check_at FROM ops.match_watch WHERE match_id=%s FOR UPDATE", (match_id,)
     ).fetchone()
     state = row[0] if row else None
     next_at = None
     if status == "finished":
         if state == "final":
-            new_state = "corrected"
+            # A webhook may have brought the pending summary forward. Its
+            # acknowledgement frees the target for the original correction check.
+            if row[1] is not None and instant < row[1]:
+                new_state, next_at = "final", row[1]
+                enqueue(conn, "score", "summary", entity_type="match", entity_id=match_id,
+                        run_after=next_at, priority=PRIORITY["summary"])
+            else:
+                new_state = "corrected"
             if summary_changed:
                 # The provider corrected the match: details are fetched once more (skip already-collected h2h).
                 skip_h2h = h2h_already_collected(conn, match_id)

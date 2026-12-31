@@ -293,11 +293,12 @@ def next_score_check(kickoff, now):
     return None
 
 
-def enqueue_or_revive(conn, lane, family, **target):
+def enqueue_or_revive(conn, lane, family, *, reset_priority=False, **target):
     """enqueue(), except that a failed job on the same target is given a new try.
 
     A failed row still holds the active-target slot: without this, a lineups forecast
     that failed before kickoff would block the lineups fetched after the final whistle.
+    A budgeted catch-up job must reset the priority inherited from a previous live attempt.
     """
     job = enqueue(conn, lane, family, **target)
     if job is not None:
@@ -308,11 +309,13 @@ def enqueue_or_revive(conn, lane, family, **target):
         else datetime.now(timezone.utc)
     )
     clause, values = target_clause(target)
+    priority = target.get("priority", 0)
     row = conn.execute(
         f"""UPDATE ops.fetch_jobs SET state='pending', lane=%s, attempts=0, run_after=%s,
-              priority=GREATEST(priority, %s), last_error_code=NULL, updated_at=%s
+              priority=CASE WHEN %s THEN %s ELSE GREATEST(priority, %s) END,
+              last_error_code=NULL, updated_at=%s
             WHERE family=%s AND {clause} AND state='failed' RETURNING id""",
-        (lane, instant, target.get("priority", 0), instant, family, *values),
+        (lane, instant, reset_priority, priority, priority, instant, family, *values),
     ).fetchone()
     return row[0] if row else None
 

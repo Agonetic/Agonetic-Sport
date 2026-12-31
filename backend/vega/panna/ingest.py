@@ -224,7 +224,9 @@ def _replace_shot_labels(conn, sid, mids, names, period_changes):
                 -- played shot and a kick. Probabilities are keyed by ordinal.
                 OR (bool_or(s.period='penalties' AND t.period IS DISTINCT FROM 'penalties')
                     AND bool_or(t.period='penalties' AND s.period IS DISTINCT FROM 'penalties')))
-               AND bool_or((s.period IS NOT DISTINCT FROM 'penalties') <> (t.period IS NOT DISTINCT FROM 'penalties'))
+               AND bool_or((s.period IS NOT DISTINCT FROM 'penalties') <> (t.period IS NOT DISTINCT FROM 'penalties')
+                           OR (s.period = 'penalties' AND t.period = 'penalties'
+                               AND s.provider_shot_key <> t.provider_shot_key))
         FROM {s} s
         LEFT JOIN {t} t ON t.season_id = %(sid)s AND t.match_id = s.match_id AND t.shot_no = s.shot_no
         WHERE s.season_id = %(sid)s AND s.match_id = ANY(%(mids)s)

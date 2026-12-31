@@ -73,7 +73,7 @@ const creditOf = (match) => CREDITS.find(([edition]) => edition.test(match.editi
 export const fiche_selection = {
   title: "Fiche d'une sélection",
   description:
-    "Une équipe nationale : son bilan de la saison, son rang mondial Agonetic, ses derniers et prochains matchs, son parcours dans les grands tournois et ses joueurs de la dernière compétition. Accepte le nom de la sélection en français ou en anglais.",
+    "Une équipe nationale : son bilan de la saison, son rang mondial Agonetic, ses derniers et prochains matchs, son parcours dans les grands tournois et ses joueurs de la dernière compétition. Accepte son nom dans les langues du site.",
   input: z.strictObject({ selection: z.string().trim().min(2).max(60).describe("Nom (« Espagne ») ou identifiant (t_…)"), saison: season }),
   async run({ selection, saison }, { read, catalogue, redistributes }) {
     const known = await catalogue(read);

@@ -9,7 +9,7 @@ import { eventsBody, lineupsBody, probableLineupsBody } from "../../api/src/matc
 import { createKeyring, verifyPass } from "../../account/src/pass.mjs";
 import { createApi, ReadRefusal } from "../src/tools/api.mjs";
 import { inputSchemaOf, runTool, TOOLS } from "../src/tools/index.mjs";
-import { competitionOf, createCatalogue, seasonOf, ToolRefusal } from "../src/tools/scope.mjs";
+import { competitionOf, createCatalogue, nationOf, seasonOf, ToolRefusal } from "../src/tools/scope.mjs";
 import { ANSWERS, CALLS, fakeApi, FORBIDDEN, json } from "./fixtures/api.mjs";
 
 const NOW = 1_798_100_000; // 2026-12-24
@@ -312,6 +312,14 @@ test("A6 the reads go to one exact origin, with no redirect followed and no path
   assert.ok(asked.length > 2 && asked.every(({ options }) => options.redirect === "error"));
   await assert.rejects(context.read("https://elsewhere.test/api/x"), ReadRefusal);
   await assert.rejects(context.read("/api/../account"), ReadRefusal);
+});
+
+test("A10 a national team is found in each of the site's languages: a refusal costs one more turn", async () => {
+  for (const selection of ["France", "Francia", "Frankreich", "Frankrijk", "França", "Франция"])
+    assert.equal((await run("fiche_selection", { selection })).value.nom, "France", selection);
+  const home = [{ id: "t_eng001", name: "England" }, { id: "t_sco001", name: "Scotland" }, { id: "t_usa001", name: "USA" }, { id: "t_rus001", name: "Russia" }];
+  for (const [text, id] of [["Inglaterra", "t_eng001"], ["Schottland", "t_sco001"], ["Estados Unidos", "t_usa001"], ["Rusia", "t_rus001"], ["Шотландия", "t_sco001"], ["Atlántida", undefined]])
+    assert.equal(nationOf(home, text)?.id, id, text);
 });
 
 test("A7 what does not exist is said, not made up", async () => {

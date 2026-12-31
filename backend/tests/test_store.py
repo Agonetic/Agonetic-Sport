@@ -847,6 +847,8 @@ class StoreTest(unittest.TestCase):
                                    (key,)).fetchone(), (status, "prior review"))
 
     def test_pitchapi_names_follow_current_unmerged_keys_only(self):
+        from unittest.mock import patch
+
         x = self.db.execute
         entity = self.store.entity
         with self.db.transaction():
@@ -881,6 +883,14 @@ class StoreTest(unittest.TestCase):
                           (named, "New Spelling", "new spelling", "pitchapi"),
                           (hidden, "Prior Claim", "prior claim", "opta"),
                           (dual, "Pitch Spelling", "pitch spelling", "pitchapi")])
+        for provenance in (True, False):
+            with patch.object(self.store, "_has_provenance", provenance), self.store._tx_cache():
+                for key, expected in (("p_aa0003", (hidden, False, False)), ("p_aa0004", (hidden, False, False)),
+                                      ("p_aa0005", (dual, provenance, True))):
+                    self.assertEqual(self.store._resolve_entry_with_current("player", key), expected)
+                    with patch.object(self.store, "conn", None):
+                        self.assertEqual(self.store._resolve_entry_with_current("player", key), expected)
+                        self.assertEqual(self.store.resolve("player", key), expected[0])
 
     def test_unchanged_lineup_accepts_late_spellings_in_one_write(self):
         x = self.db.execute

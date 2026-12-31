@@ -393,6 +393,13 @@ def migrate(conn, *, vector=False, brief=frozenset()):
             conn.execute("SELECT ops.track_data_changes()")
 
 
+def _scores_compatible(home, away, other_home, other_away):
+    return (
+        (home is None or other_home is None or home == other_home)
+        and (away is None or other_away is None or away == other_away)
+    )
+
+
 def digest(batch):
     # JSON is a transient canonical serializer for a hash, never a stored response.
     def encode(value):
@@ -634,58 +641,31 @@ class Store:
         if not persisted:
             return 0
         htid, atid, mday, hs, as_ = persisted
-        if isinstance(mday, datetime):
-            mday = mday.date()
-        elif isinstance(mday, str):
-            try:
-                mday = date.fromisoformat(mday[:10])
-            except ValueError:
-                return 0
         if not htid or not atid or not isinstance(mday, date):
             return 0
-        has_team_merge = "merged_into" in self.columns.get("teams", ())
-        if has_team_merge:
-            rows = self.conn.execute(
-                """SELECT m.id, m.home_score, m.away_score
-                   FROM core.matches m
-                   JOIN core.provider_ids op
-                     ON op.entity_type = 'match' AND op.provider = 'opta' AND op.entity_id = m.id AND op.is_current
-                   LEFT JOIN core.teams th ON th.id = m.home_team_id
-                   LEFT JOIN core.teams ta ON ta.id = m.away_team_id
-                   WHERE m.competition_season_id = %s AND m.season_id = %s
-                     AND m.id <> %s
-                     AND coalesce(th.merged_into, m.home_team_id) = %s
-                     AND coalesce(ta.merged_into, m.away_team_id) = %s
-                     AND m.match_date IS NOT NULL
-                     AND abs(m.match_date - %s::date) <= 2
-                     AND NOT EXISTS (
-                       SELECT 1 FROM core.provider_ids pa
-                       WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi' AND pa.entity_id = m.id AND pa.is_current
-                     )""",
-                (competition_season_id, sid, mid, htid, atid, mday),
-            ).fetchall()
-        else:
-            rows = self.conn.execute(
-                """SELECT m.id, m.home_score, m.away_score
-                   FROM core.matches m
-                   JOIN core.provider_ids op
-                     ON op.entity_type = 'match' AND op.provider = 'opta' AND op.entity_id = m.id AND op.is_current
-                   WHERE m.competition_season_id = %s AND m.season_id = %s
-                     AND m.id <> %s
-                     AND m.home_team_id = %s AND m.away_team_id = %s
-                     AND m.match_date IS NOT NULL
-                     AND abs(m.match_date - %s::date) <= 2
-                     AND NOT EXISTS (
-                       SELECT 1 FROM core.provider_ids pa
-                       WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi' AND pa.entity_id = m.id AND pa.is_current
-                     )""",
-                (competition_season_id, sid, mid, htid, atid, mday),
-            ).fetchall()
+        rows = self.conn.execute(
+            """SELECT m.id, m.home_score, m.away_score
+               FROM core.matches m
+               JOIN core.provider_ids op
+                 ON op.entity_type = 'match' AND op.provider = 'opta' AND op.entity_id = m.id AND op.is_current
+               LEFT JOIN core.teams th ON th.id = m.home_team_id
+               LEFT JOIN core.teams ta ON ta.id = m.away_team_id
+               WHERE m.competition_season_id = %s AND m.season_id = %s
+                 AND m.id <> %s
+                 AND coalesce(th.merged_into, m.home_team_id) = %s
+                 AND coalesce(ta.merged_into, m.away_team_id) = %s
+                 AND m.match_date IS NOT NULL
+                 AND abs(m.match_date - %s::date) <= 2
+                 AND NOT EXISTS (
+                   SELECT 1 FROM core.provider_ids pa
+                   WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi' AND pa.entity_id = m.id AND pa.is_current
+                 )""",
+            (competition_season_id, sid, mid, htid, atid, mday),
+        ).fetchall()
         hits = [
             int(omid)
             for omid, em_hs, em_as in rows
-            if (hs is None or em_hs is None or hs == em_hs)
-            and (as_ is None or em_as is None or as_ == em_as)
+            if _scores_compatible(hs, as_, em_hs, em_as)
         ]
         if len(hits) != 1:
             return 0
@@ -710,14 +690,48 @@ class Store:
         )
         return 1
 
+    _SPLIT_OVERLAPS = """
+        WITH slots AS (
+          SELECT slot.tid, slot.side, slot.opp, m.match_date,
+                 (m.status IN ('not_started', 'postponed', 'canceled')
+                  AND m.home_score IS NULL AND m.away_score IS NULL
+                  AND m.home_score_ht IS NULL AND m.away_score_ht IS NULL
+                  AND m.home_score_90 IS NULL AND m.away_score_90 IS NULL
+                  AND m.home_score_et IS NULL AND m.away_score_et IS NULL
+                  AND m.home_penalty_score IS NULL AND m.away_penalty_score IS NULL) AS is_ghost
+          FROM core.matches m
+          CROSS JOIN LATERAL (VALUES (m.home_team_id, 'H', m.away_team_id),
+                                     (m.away_team_id, 'A', m.home_team_id)) slot(tid,side,opp)
+          WHERE m.competition_season_id = %(edition)s AND m.season_id = %(season)s
+            AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL
+            AND m.match_date IS NOT NULL
+        )
+        SELECT s2.tid, count(DISTINCT (s1.side, s1.opp)) AS shared_slots
+        FROM slots s1
+        JOIN slots s2
+          ON s2.side = s1.side AND s2.opp = s1.opp AND s2.tid <> s1.tid
+         AND abs(s1.match_date - s2.match_date) <= 3
+         AND (s1.is_ghost OR s2.is_ghost)
+        JOIN core.teams t2 ON t2.id = s2.tid
+        JOIN core.provider_ids p2
+          ON p2.entity_type = 'team' AND p2.provider = 'pitchapi' AND p2.entity_id = s2.tid AND p2.is_current
+        WHERE s1.tid = %(team)s AND t2.merged_into IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM core.matches h2h
+            WHERE h2h.competition_season_id = %(edition)s AND h2h.season_id = %(season)s
+              AND ((h2h.home_team_id = %(team)s AND h2h.away_team_id = s2.tid)
+                   OR (h2h.home_team_id = s2.tid AND h2h.away_team_id = %(team)s))
+          )
+        GROUP BY s2.tid
+        HAVING count(DISTINCT (s1.side, s1.opp)) >= 2
+        ORDER BY shared_slots DESC, s2.tid ASC"""
+
     def _flag_same_provider_team_split(self, competition_season_id, sid, team_ids):
         """Queue deduplicated SAME_PROVIDER_TEAM_SPLIT when a PitchAPI team shares >= 2 identical (side, opponent)
         slots within 3 days (at least one unplayed scoreless ghost per slot) with a single other active PitchAPI team
         in the same edition without ever playing head-to-head (PN-110)."""
         if not team_ids or not self._has_provenance or not self._has_identity_review:
             return 0
-        has_merge = "merged_into" in self.columns.get("teams", ())
-        merge_filter = "AND t2.merged_into IS NULL" if has_merge else ""
         flagged = 0
         for tid in sorted(int(t) for t in team_ids if t):
             p_row = self.conn.execute(
@@ -732,53 +746,7 @@ class Store:
                 continue
             pkey, tname = str(p_row[0]), str(p_row[1] or f"team:{tid}")
             overlaps = self.conn.execute(
-                f"""WITH slots AS (
-                      SELECT home_team_id AS tid, 'H' AS side, away_team_id AS opp,
-                             match_date,
-                             (status IN ('not_started', 'postponed', 'canceled')
-                              AND home_score IS NULL AND away_score IS NULL
-                              AND home_score_ht IS NULL AND away_score_ht IS NULL
-                              AND home_score_90 IS NULL AND away_score_90 IS NULL
-                              AND home_score_et IS NULL AND away_score_et IS NULL
-                              AND home_penalty_score IS NULL AND away_penalty_score IS NULL) AS is_ghost
-                      FROM core.matches
-                      WHERE competition_season_id = %s AND season_id = %s
-                        AND home_team_id IS NOT NULL AND away_team_id IS NOT NULL
-                        AND match_date IS NOT NULL
-                      UNION ALL
-                      SELECT away_team_id AS tid, 'A' AS side, home_team_id AS opp,
-                             match_date,
-                             (status IN ('not_started', 'postponed', 'canceled')
-                              AND home_score IS NULL AND away_score IS NULL
-                              AND home_score_ht IS NULL AND away_score_ht IS NULL
-                              AND home_score_90 IS NULL AND away_score_90 IS NULL
-                              AND home_score_et IS NULL AND away_score_et IS NULL
-                              AND home_penalty_score IS NULL AND away_penalty_score IS NULL) AS is_ghost
-                      FROM core.matches
-                      WHERE competition_season_id = %s AND season_id = %s
-                        AND home_team_id IS NOT NULL AND away_team_id IS NOT NULL
-                        AND match_date IS NOT NULL
-                    )
-                    SELECT s2.tid, count(DISTINCT (s1.side, s1.opp)) AS shared_slots
-                    FROM slots s1
-                    JOIN slots s2
-                      ON s2.side = s1.side AND s2.opp = s1.opp AND s2.tid <> s1.tid
-                     AND abs(s1.match_date - s2.match_date) <= 3
-                     AND (s1.is_ghost OR s2.is_ghost)
-                    JOIN core.teams t2 ON t2.id = s2.tid
-                    JOIN core.provider_ids p2
-                      ON p2.entity_type = 'team' AND p2.provider = 'pitchapi' AND p2.entity_id = s2.tid AND p2.is_current
-                    WHERE s1.tid = %s {merge_filter}
-                      AND NOT EXISTS (
-                        SELECT 1 FROM core.matches h2h
-                        WHERE h2h.competition_season_id = %s AND h2h.season_id = %s
-                          AND ((h2h.home_team_id = %s AND h2h.away_team_id = s2.tid)
-                               OR (h2h.home_team_id = s2.tid AND h2h.away_team_id = %s))
-                      )
-                    GROUP BY s2.tid
-                    HAVING count(DISTINCT (s1.side, s1.opp)) >= 2
-                    ORDER BY shared_slots DESC, s2.tid ASC""",
-                (competition_season_id, sid, competition_season_id, sid, tid, competition_season_id, sid, tid, tid),
+                self._SPLIT_OVERLAPS, {"edition": competition_season_id, "season": sid, "team": tid}
             ).fetchall()
             if not overlaps:
                 continue
@@ -795,7 +763,11 @@ class Store:
                      reason = EXCLUDED.reason,
                      context = EXCLUDED.context,
                      updated_at = now()
-                   WHERE ops.identity_review.status = 'pending'""",
+                   WHERE ops.identity_review.status = 'pending'
+                     AND (ops.identity_review.provider_name, ops.identity_review.candidate_entity_ids,
+                          ops.identity_review.reason, ops.identity_review.context)
+                         IS DISTINCT FROM
+                         (EXCLUDED.provider_name, EXCLUDED.candidate_entity_ids, EXCLUDED.reason, EXCLUDED.context)""",
                 (
                     pkey,
                     tname,
@@ -933,40 +905,23 @@ class Store:
         status = row.get("status")
         hs = row.get("home_score")
         as_ = row.get("away_score")
-        has_team_merge = "merged_into" in self.columns.get("teams", ())
-        if has_team_merge:
-            candidates = self.conn.execute(
-                """SELECT m.id, m.match_date, m.home_score, m.away_score, m.status::text
-                   FROM core.matches m
-                   JOIN core.provider_ids op
-                     ON op.entity_type='match' AND op.entity_id=m.id AND op.provider='opta' AND op.is_current
-                   LEFT JOIN core.teams th ON th.id = m.home_team_id
-                   LEFT JOIN core.teams ta ON ta.id = m.away_team_id
-                   WHERE m.competition_season_id = %s AND m.season_id = %s
-                     AND coalesce(th.merged_into, m.home_team_id) = %s
-                     AND coalesce(ta.merged_into, m.away_team_id) = %s
-                     AND m.match_date IS NOT NULL
-                     AND NOT EXISTS (
-                       SELECT 1 FROM core.provider_ids pa
-                       WHERE pa.entity_type='match' AND pa.entity_id=m.id AND pa.provider='pitchapi'
-                     )""",
-                (competition_season_id, sid, htid, atid),
-            ).fetchall()
-        else:
-            candidates = self.conn.execute(
-                """SELECT m.id, m.match_date, m.home_score, m.away_score, m.status::text
-                   FROM core.matches m
-                   JOIN core.provider_ids op
-                     ON op.entity_type='match' AND op.entity_id=m.id AND op.provider='opta' AND op.is_current
-                   WHERE m.competition_season_id = %s AND m.season_id = %s
-                     AND m.home_team_id = %s AND m.away_team_id = %s
-                     AND m.match_date IS NOT NULL
-                     AND NOT EXISTS (
-                       SELECT 1 FROM core.provider_ids pa
-                       WHERE pa.entity_type='match' AND pa.entity_id=m.id AND pa.provider='pitchapi'
-                     )""",
-                (competition_season_id, sid, htid, atid),
-            ).fetchall()
+        candidates = self.conn.execute(
+            """SELECT m.id, m.match_date, m.home_score, m.away_score, m.status::text
+               FROM core.matches m
+               JOIN core.provider_ids op
+                 ON op.entity_type='match' AND op.entity_id=m.id AND op.provider='opta' AND op.is_current
+               LEFT JOIN core.teams th ON th.id = m.home_team_id
+               LEFT JOIN core.teams ta ON ta.id = m.away_team_id
+               WHERE m.competition_season_id = %s AND m.season_id = %s
+                 AND coalesce(th.merged_into, m.home_team_id) = %s
+                 AND coalesce(ta.merged_into, m.away_team_id) = %s
+                 AND m.match_date IS NOT NULL
+                 AND NOT EXISTS (
+                   SELECT 1 FROM core.provider_ids pa
+                   WHERE pa.entity_type='match' AND pa.entity_id=m.id AND pa.provider='pitchapi'
+                 )""",
+            (competition_season_id, sid, htid, atid),
+        ).fetchall()
         if not candidates:
             return None
 
@@ -977,16 +932,10 @@ class Store:
             if exact:
                 return exact[0] if len(exact) == 1 else None
 
-        def _scores_compatible(em_hs, em_as):
-            return (
-                (hs is None or em_hs is None or hs == em_hs)
-                and (as_ is None or em_as is None or as_ == em_as)
-            )
-
         unplayed = {"not_started", "postponed"}
         tier1 = [
             mid for mid, em_day, em_hs, em_as, _em_st in candidates
-            if abs((mday - em_day).days) <= 2 and _scores_compatible(em_hs, em_as)
+            if abs((mday - em_day).days) <= 2 and _scores_compatible(hs, as_, em_hs, em_as)
         ]
         if len(tier1) == 1:
             return tier1[0]
@@ -1005,7 +954,7 @@ class Store:
             mid for mid, em_day, em_hs, em_as, em_st in candidates
             if abs((mday - em_day).days) <= 21
             and status in unplayed and em_st in unplayed
-            and _scores_compatible(em_hs, em_as)
+            and _scores_compatible(hs, as_, em_hs, em_as)
         ]
         return tier3[0] if len(tier3) == 1 else None
 
@@ -1053,16 +1002,10 @@ class Store:
         if not candidates:
             return None
 
-        def _scores_compatible(em_hs, em_as):
-            return (
-                (hs is None or em_hs is None or hs == em_hs)
-                and (as_ is None or em_as is None or as_ == em_as)
-            )
-
         # Rule A: exact same day (unless both finished with conflicting scores)
         same_day = [
             (mid, em_st) for mid, em_day, em_hs, em_as, em_st in candidates
-            if mday == em_day and not (status == "finished" and em_st == "finished" and not _scores_compatible(em_hs, em_as))
+            if mday == em_day and not (status == "finished" and em_st == "finished" and not _scores_compatible(hs, as_, em_hs, em_as))
         ]
         if len(same_day) == 1:
             return same_day[0]
@@ -1072,7 +1015,7 @@ class Store:
         close_2d = [
             (mid, em_st) for mid, em_day, em_hs, em_as, em_st in candidates
             if abs((mday - em_day).days) <= 2
-            and _scores_compatible(em_hs, em_as)
+            and _scores_compatible(hs, as_, em_hs, em_as)
             and not (status == "finished" and em_st == "finished")
         ]
         return close_2d[0] if len(close_2d) == 1 else None
@@ -1084,17 +1027,13 @@ class Store:
         hit, cached = self._cache_get("resolve", (kind, key))
         cur_hit, cached_cur = self._cache_get("key_current", (kind, key))
         if hit and cur_hit:
-            if kind in ("team", "player", "match") and self._has_provenance:
-                opta_hit, is_opta = self._cache_get("opta", (kind, cached))
-                if not opta_hit:
-                    is_opta = self._is_opta_entity(kind, cached)
-                return cached, is_opta, bool(cached_cur)
-            return cached, False, bool(cached_cur)
+            return cached, self._is_opta_entity(kind, cached), bool(cached_cur)
         # Coaches, referees and venues have only a name at PitchAPI: that name is their
         # provider key, so homonyms can later be split by another source (Wikidata QID).
         table = ENTITY_TABLE.get(kind)
         follow_merge = kind in ("team", "player") and "merged_into" in self.columns.get(table, ())
-        if kind in ("team", "player", "match") and self._has_provenance:
+        check_opta = self._has_provenance and kind in ("team", "player", "match")
+        if check_opta:
             if follow_merge:
                 row = self.conn.execute(
                     sql.SQL(
@@ -1121,17 +1060,10 @@ class Store:
                        FROM core.provider_ids WHERE entity_type=%s AND provider='pitchapi' AND provider_key=%s""",
                     (kind, key),
                 ).fetchone()
-            if not row:
-                raise StoreError("UNRESOLVED_REFERENCE")
-            ident, is_opta, is_cur = row[0], bool(row[1]), bool(row[2])
-            self._cache_set("resolve", (kind, key), ident)
-            self._cache_set("key_current", (kind, key), is_cur)
-            self._cache_set("opta", (kind, ident), is_opta)
-            return ident, is_opta, is_cur
-        if follow_merge:
+        elif follow_merge:
             row = self.conn.execute(
                 sql.SQL(
-                    """SELECT coalesce(e.merged_into, p.entity_id), (p.is_current AND e.merged_into IS NULL)
+                    """SELECT coalesce(e.merged_into, p.entity_id), false, (p.is_current AND e.merged_into IS NULL)
                        FROM core.provider_ids p
                        LEFT JOIN core.{} e ON e.id = p.entity_id
                        WHERE p.entity_type=%s AND p.provider='pitchapi' AND p.provider_key=%s"""
@@ -1140,24 +1072,20 @@ class Store:
             ).fetchone()
         else:
             row = self.conn.execute(
-                "SELECT entity_id, is_current FROM core.provider_ids WHERE entity_type=%s AND provider='pitchapi' AND provider_key=%s",
+                "SELECT entity_id, false, is_current FROM core.provider_ids WHERE entity_type=%s AND provider='pitchapi' AND provider_key=%s",
                 (kind, key),
             ).fetchone()
         if not row:
             raise StoreError("UNRESOLVED_REFERENCE")
-        ident, is_cur = row[0], bool(row[1])
+        ident, is_opta, is_cur = row[0], bool(row[1]), bool(row[2])
         self._cache_set("resolve", (kind, key), ident)
         self._cache_set("key_current", (kind, key), is_cur)
-        return ident, False, is_cur
-
-    def _resolve_entry(self, kind, key):
-        """Resolve a PitchAPI provider key (following merged_into on teams/players) and its Opta flag."""
-        ident, is_opta, _ = self._resolve_entry_with_current(kind, key)
-        return ident, is_opta
+        if check_opta:
+            self._cache_set("opta", (kind, ident), is_opta)
+        return ident, is_opta, is_cur
 
     def resolve(self, kind, key):
-        ident, _ = self._resolve_entry(kind, key)
-        return ident
+        return self._resolve_entry_with_current(kind, key)[0]
 
     def has(self, kind, key):
         try:
@@ -1425,9 +1353,10 @@ class Store:
             queue_first_seen(self.conn, kind, ident)
         return ident
 
-    def references(self, batch):
+    @staticmethod
+    def _reference_fields(references):
         grouped = {}
-        for ref in batch.references:
+        for ref in references:
             if ref.entity_type == "match":
                 continue
             key = ref.provider_key or ref.natural_name
@@ -1437,6 +1366,10 @@ class Store:
             fields.update({k: v for k, v in ref.fields.items() if v is not None})
             if ref.natural_name:
                 fields["name"] = ref.natural_name
+        return grouped
+
+    def references(self, batch):
+        grouped = self._reference_fields(batch.references)
         items = sorted(grouped.items())
         # Acquire per-key advisory locks in sorted (kind, key) order first, then pre-lock existing
         # entity rows in ascending numeric id order per kind to prevent AB/BA deadlocks against repair.
@@ -1457,32 +1390,21 @@ class Store:
                 continue
             follow_merge = kind in ("team", "player") and "merged_into" in self.columns.get(table, ())
             if follow_merge:
-                resolved_ids = sorted({
-                    r[0]
-                    for r in self.conn.execute(
-                        sql.SQL(
-                            """SELECT DISTINCT coalesce(e.merged_into, p.entity_id)
-                               FROM core.provider_ids p
-                               LEFT JOIN core.{} e ON e.id = p.entity_id
-                               WHERE p.entity_type=%s AND p.provider='pitchapi'
-                                 AND p.provider_key = ANY(%s) AND p.is_current"""
-                        ).format(sql.Identifier(table)),
-                        (kind, kind_keys),
-                    ).fetchall()
-                    if r[0] is not None
-                })
+                query = sql.SQL(
+                    """SELECT DISTINCT coalesce(e.merged_into, p.entity_id)
+                       FROM core.provider_ids p
+                       LEFT JOIN core.{} e ON e.id = p.entity_id
+                       WHERE p.entity_type=%s AND p.provider='pitchapi'
+                         AND p.provider_key = ANY(%s) AND p.is_current"""
+                ).format(sql.Identifier(table))
             else:
-                resolved_ids = sorted({
-                    r[0]
-                    for r in self.conn.execute(
-                        """SELECT DISTINCT entity_id
-                           FROM core.provider_ids
-                           WHERE entity_type=%s AND provider='pitchapi'
-                             AND provider_key = ANY(%s) AND is_current""",
-                        (kind, kind_keys),
-                    ).fetchall()
-                    if r[0] is not None
-                })
+                query = sql.SQL(
+                    """SELECT DISTINCT entity_id
+                       FROM core.provider_ids
+                       WHERE entity_type=%s AND provider='pitchapi'
+                         AND provider_key = ANY(%s) AND is_current"""
+                )
+            resolved_ids = [ident for (ident,) in self.conn.execute(query, (kind, kind_keys))]
             if resolved_ids:
                 self.conn.execute(
                     sql.SQL("SELECT id FROM core.{} WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE").format(
@@ -1869,22 +1791,14 @@ class Store:
                     # even when the provider has yet to supply its first team references.
                     reviewed = ReviewedMeetings(self.conn, competition_season_id)
                     resolved_mids.update(reviewed.ids)
-                ref_teams = {}
-                for ref in batch.references:
-                    if ref.entity_type == "team":
-                        rk = ref.provider_key or ref.natural_name
-                        if rk is not None:
-                            rf = ref_teams.setdefault(rk, {})
-                            rf.update({k: v for k, v in ref.fields.items() if v is not None})
-                            if ref.natural_name:
-                                rf["name"] = ref.natural_name
+                ref_teams = self._reference_fields(ref for ref in batch.references if ref.entity_type == "team")
                 for source in raw_sources:
                     if source["id"] in bound_keys:
                         continue
                     ht_key = source.get("home_team_id")
                     at_key = source.get("away_team_id")
-                    ht_id = self._resolve_team_readonly(ht_key, ref_teams.get(ht_key))
-                    at_id = self._resolve_team_readonly(at_key, ref_teams.get(at_key))
+                    ht_id = self._resolve_team_readonly(ht_key, ref_teams.get(("team", ht_key)))
+                    at_id = self._resolve_team_readonly(at_key, ref_teams.get(("team", at_key)))
                     if ht_id and at_id:
                         probe = {
                             "home_team_id": ht_id,

@@ -12695,7 +12695,7 @@ def repair_pitchapi_lineup_duplicates(
     Opta-attested starter slot (PN-92A).
 
     Preserves BOTH PitchAPI `p_*` keys on the canonical survivor (`is_current=true` on canonical +
-    `is_current=false` on duplicate, both resolved permanently by `Store._resolve_entry` and
+    `is_current=false` on duplicate, both resolved permanently by `Store._resolve_entry_with_current` and
     `api.internal_id`), strictly isolates `core`/`ops` vs `agg` permissions (safe under `vega_collect`
     + `vega_calc` split roles!), runs `_sweep_residual_unindexed_refs`, and cleans/migrates ALL
     `agg.*` tables dynamically (including `round_teams`, `round_season_race`, `match_probable_lineups`,

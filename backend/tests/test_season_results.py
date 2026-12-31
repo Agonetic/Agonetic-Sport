@@ -191,6 +191,11 @@ class SeasonResults(unittest.TestCase):
                 held.add((team, provider, key))
             with self.subTest(year=self.year):
                 plan = self.command("--dry-run", mode="restore-league-goals")
+                # Every scoring fixture in the reviewed Icelandic backfill has a list.
+                # Compare with the independent results, including the missing sheet case.
+                if pack["competition"] == "Icelandic_Premier":
+                    scored = {row[5] for row in self.review["results"] if row[3] + row[4]}
+                    self.assertSetEqual(set(pack["sheets"]), scored)
                 self.assertEqual(plan["matches"], len(pack["sheets"]))
                 self.assertEqual(plan["goals"], sum(map(len, pack["sheets"].values())))
                 for team, (opta, provider, key) in pins.items():

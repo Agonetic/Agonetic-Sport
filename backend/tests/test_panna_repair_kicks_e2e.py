@@ -653,6 +653,27 @@ class RepairKicks(OptaFilesCase):
         self.assertEqual(self.unchanged_fields(mid), before)
         self.assertEqual(self.shots(mid)[5][1], "second_half")
 
+    def test_a_held_goal_requires_consistent_credits_and_every_raw_kick_including_linked_ones(self):
+        from vega.panna.kick_periods import repair
+
+        self.held_equaliser(penalty=False)
+        self.assertEqual(self.command("--dry-run")["shots"], 2)
+        for change in (
+            "UPDATE core.match_actions SET source_team_key='other' WHERE event_id=104",
+            "UPDATE core.match_actions SET source_team_key='other' WHERE event_id=105",
+            "UPDATE core.match_actions SET source_player_key='a2' WHERE event_id=105",
+            "UPDATE core.match_actions SET x=47 WHERE event_id=105",
+            "UPDATE core.match_actions SET y=10 WHERE event_id=105",
+            "UPDATE core.match_actions SET second=NULL WHERE event_id=105",
+            "UPDATE core.match_events SET is_own_goal=true WHERE minute=91",
+            "UPDATE core.match_events SET player_id=NULL WHERE minute=91",
+            "UPDATE core.match_events SET minute=92 WHERE minute=91",
+            "DELETE FROM core.match_events WHERE minute=91",
+        ):
+            with self.subTest(change=change), self.db.transaction(force_rollback=True):
+                self.assertGreater(self.db.execute(change).rowcount, 0)
+                self.assertEqual(repair(self.db, path=self.dir / "opta_shot_events.parquet", dry_run=True)["shots"], 0)
+
     def test_reimport_keeps_the_held_penalty_in_play_and_the_other_seven_in_the_decision(self):
         mid = self.held_equaliser()
         self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))

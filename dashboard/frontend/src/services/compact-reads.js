@@ -139,10 +139,13 @@ export function playerReadParams(
   // holds it (this browser, the distribution) keeps it until that changes. Named by the
   // publication, it was read again every five minutes: 5 MB that had not changed.
   const generation = compactGeneration(f.manifest);
+  // A shared link checks the profiles against its own publication on receipt.
+  const pinned =
+    f.manifest?.explicitPublication ?? isExplicitPublication(generation);
   const profiles = cohort && f.manifest?.capabilities?.playerProfiles === true;
   const versionedDirectory =
     !cohort &&
-    !isExplicitPublication(generation) &&
+    !pinned &&
     f.manifest?.capabilities?.versionedReads?.players === true;
   const supportsCohortFilters =
     f.manifest?.capabilities?.playerCohortFilters === true;
@@ -165,7 +168,9 @@ export function playerReadParams(
     leagues: compactScope(
       directoryScopeIds(f.manifest, f.season, f.focus, filters),
     ),
-    generation: profiles || versionedDirectory ? undefined : generation,
+    generation:
+      (profiles && !pinned) || versionedDirectory ? undefined : generation,
+    ...(pinned ? { versioned: 0 } : {}),
     depth: f.manifest?.depth,
     ...(profiles ? { detail: "profile" } : {}),
     q: cohort ? "" : filters.query,
@@ -241,7 +246,7 @@ export async function readCompact(
       !params.generation ||
       params.versioned ||
       params.v ||
-      // A link's actor read (versioned: 0) stays pinned after leaving the link.
+      // A link's read (versioned: 0) stays pinned after leaving the link.
       params.versioned === 0 ||
       isExplicitPublication(params.generation) ||
       signal?.aborted
@@ -257,6 +262,10 @@ export async function readCompact(
   }
 }
 
+const pinnedProfiles = (kind, params) =>
+  kind === "players" && params.versioned === 0 && params.detail === "profile";
+class StaleProfiles extends Error {}
+
 /** The address of a compact read. */
 export function compactReadPath(kind, params) {
   // `versioned`: the API validates this read by its own version. Its address names no
@@ -266,7 +275,10 @@ export function compactReadPath(kind, params) {
   const { versioned, ...named } = params;
   const query = compactQuery({
     ...named,
-    ...(versioned ? { generation: undefined } : {}),
+    // Profile queries only accept their selection version, never a generation.
+    ...(versioned || pinnedProfiles(kind, params)
+      ? { generation: undefined }
+      : {}),
   });
   return `/api/read/${kind}?${query}`;
 }
@@ -310,9 +322,18 @@ async function readCompactOnce(kind, params, { signal, fetcher }) {
     body.meta.generation = params.generation;
     if (body.pagination) body.pagination.generation = params.generation;
   }
+  const mismatch =
+    kind === "players" &&
+    versioned === 0 &&
+    params.generation &&
+    (body.meta?.generation !== params.generation ||
+      body.pagination?.generation !== params.generation);
+  if (mismatch && params.detail === "profile")
+    throw new StaleProfiles(PUBLICATION_UNAVAILABLE);
   const generation = body.pagination?.generation || body.meta?.generation;
   if (
     !body.data ||
+    mismatch ||
     !generation ||
     (params.generation && params.generation !== generation)
   )
@@ -321,7 +342,19 @@ async function readCompactOnce(kind, params, { signal, fetcher }) {
 }
 
 /** Explicit analysis/detail intent only: complete aggregates or one actor, one generation. */
-export async function readCompactPages(
+export async function readCompactPages(kind, params, options) {
+  try {
+    return await readSelectionPages(kind, params, options);
+  } catch (error) {
+    // Even on retry, a cached group can predate the link or be newer.
+    // Replace all its pages once, strictly at the requested publication.
+    if (!(error instanceof StaleProfiles) || options?.signal?.aborted)
+      throw error;
+    return readSelectionPages(kind, { ...params, detail: undefined }, options);
+  }
+}
+
+async function readSelectionPages(
   kind,
   params,
   { signal, fetcher = fetch, onPage, parallelPages = false } = {},
@@ -377,7 +410,12 @@ export async function readCompactPages(
       throw new Error("La pagination des données est invalide.");
     // An answer that names its own version fences its next pages with it (`v`); any
     // other, with the publication it was read in.
-    if ((params.versioned || !params.generation) && result.meta?.version) {
+    if (
+      (params.versioned ||
+        !params.generation ||
+        pinnedProfiles(kind, params)) &&
+      result.meta?.version
+    ) {
       version ||= result.meta.version;
       if (result.meta.version !== version)
         throw new Error(
@@ -427,14 +465,19 @@ export async function readCompactPages(
         Array.from({ length: count }, (_, index) => load(first + index)),
       );
       signal?.throwIfAborted();
-      for (const item of settled)
-        if (
-          item.status === "rejected" &&
-          (width === 1 ||
-            item.reason?.throttled ||
-            ![502, 503, 504].includes(item.reason?.status))
-        )
-          throw item.reason;
+      // Check the whole batch before restarting it. A conflict on one
+      // page must not mask a refusal or rate limit on another.
+      let restart;
+      for (const item of settled) {
+        if (item.status !== "rejected") continue;
+        const error = item.reason;
+        if (error?.throttled) throw error;
+        if (error?.status === 409 || error instanceof StaleProfiles)
+          restart ??= error;
+        else if (width === 1 || ![502, 503, 504].includes(error?.status))
+          throw error;
+      }
+      if (restart) throw restart;
       for (let index = 0; index < settled.length; index++) {
         signal?.throwIfAborted();
         const item = settled[index];

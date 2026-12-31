@@ -830,16 +830,20 @@ export default function PlayerComparison({ onClose, ids }) {
     if (ids) setPreviewKeys(comparisonMetrics);
     else r.setSettings({ comparisonMetrics });
   };
-  // Expanding the slim catalogue replaces FootballDataClient without
-  // changing either compact read. Keep both mounted for that publication.
-  // Local and unversioned reads still depend on the actual client instance.
-  const compactReads =
-    supportsCompactRead(f.manifest, "players") &&
-    supportsCompactRead(f.manifest, "player");
+  // Expanding the catalogue replaces the client mid-read. The same
+  // published groups and match logs still belong to this selection, even
+  // for three or four players. Local data can come from the client itself.
+  const groups = supportsCompactRead(f.manifest, "players");
+  const compactReads = groups && supportsCompactRead(f.manifest, "player");
   const compactPair = paired && compactReads;
-  const generation = compactPair && compactGeneration(f.manifest);
+  const generation = f.compactMode && groups && compactGeneration(f.manifest);
   const source = generation
-    ? "publication:" + generation
+    ? JSON.stringify([
+        generation,
+        f.manifest.depth,
+        f.manifest.explicitPublication,
+        compactReads,
+      ])
     : "client:" + f.client.id;
   const selection = source + ":" + entries.map(comparisonKey).join("|");
   // Their own matches: the role and minutes that narrow what is read of the others, then the duel's match by match.

@@ -178,19 +178,22 @@ test("the compact directory isolates explicit publications in both directions", 
   const directory = load("hooks/useCompactRead.js").default;
   const { holdExplicitPublication } = load("services/publication-change.js");
   const page = await mount(t), seen = [];
-  function List({ generation }) {
-    const read = directory("players", { season: "2027/2028", generation });
+  function List({ generation, versioned }) {
+    const read = directory("players", { season: "2027/2028", generation, versioned });
     seen.push(read.value?.generation ?? (read.error ? "error" : "grey"));
     return null;
   }
-  async function draw(generation) {
+  async function draw(generation, versioned) {
     seen.length = 0;
-    await page.render(h(List, { generation }));
+    await page.render(h(List, { generation, versioned }));
     for (let i = 0; i < 8; i++) await page.act(() => setImmediate());
     return [...new Set(seen)];
   }
   assert.deepEqual(await draw("ordinary"), ["grey", "ordinary"]);
   assert.deepEqual(await draw("updated"), ["ordinary", "updated"]);
+  // A new link names its publication at render, before its layout effect holds it.
+  assert.deepEqual(await draw("first-link", 0), ["grey", "first-link"]);
+  assert.deepEqual(await draw("second-link", 0), ["grey", "second-link"]);
   const release = holdExplicitPublication("pinned");
   const pinned = await draw("pinned");
   release();

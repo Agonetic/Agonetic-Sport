@@ -6780,6 +6780,39 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
 
 
 
+def _incompatible_player_merges(conn, rows):
+    """Undo only a contradiction. A merge consolidates the two lineups into one."""
+    disputed = []
+    possible_aliases = {}
+    for pair in rows:
+        duplicate, old_name, born, keeper, name, birthday = pair
+        if born and birthday and abs((born - birthday).days) > 1:
+            disputed.append(pair)
+        elif not _player_names_compatible(old_name, name):
+            disputed.append(pair)
+            # A spelling recorded during the merge can be a transliteration or
+            # a single-name nickname. A conflicting date always wins above.
+            if (_player_names_compatible(old_name, name, same_shirt=True)
+                    or min(len(_name_tokens(old_name)), len(_name_tokens(name))) == 1):
+                possible_aliases[duplicate] = (keeper, old_name)
+    if not possible_aliases:
+        return disputed
+    keepers, spellings = zip(*possible_aliases.values())
+    seasons = [sid for sid, in conn.execute("SELECT DISTINCT season_id FROM core.competition_seasons")]
+    retained = set(conn.execute(
+        """SELECT DISTINCT n.entity_id, n.name
+           FROM core.entity_names n
+           JOIN unnest(%s::integer[],%s::text[]) AS v(player, alias)
+             ON n.entity_id=v.player AND n.name=v.alias
+           WHERE n.entity_type='player' AND n.kind='source_spelling' AND n.source='opta'
+             AND EXISTS (
+               SELECT 1 FROM core.lineup_players l
+               WHERE l.season_id=ANY(%s) AND l.player_id=n.entity_id AND l.shirt_number>0
+               GROUP BY l.team_id, l.shirt_number HAVING count(DISTINCT l.match_id)>=2
+             )""", (list(keepers), list(spellings), seasons)).fetchall())
+    return [pair for pair in disputed if possible_aliases.get(pair[0]) not in retained]
+
+
 @guarded_repair
 def unmerge_incompatible_merges(
     conn,
@@ -6810,12 +6843,7 @@ def unmerge_incompatible_merges(
                ORDER BY dp.id""",
             (since,),
         ).fetchall()
-        bad = [
-            (dp_id, dp_name, dp_dob, cp_id, cp_name, cp_dob)
-            for dp_id, dp_name, dp_dob, cp_id, cp_name, cp_dob in rows
-            if (not _player_names_compatible(dp_name or "", cp_name or "", same_shirt=False))
-            or (dp_dob is not None and cp_dob is not None and dp_dob != cp_dob)
-        ]
+        bad = _incompatible_player_merges(conn, rows)
         summary = {
             "since": since,
             "checked": len(rows),
@@ -6863,22 +6891,44 @@ def unmerge_incompatible_merges(
         lock_pids = sorted({pid for dp_id, _dn, _dd, cp_id, _cn, _cd in bad for pid in (dp_id, cp_id)})
         with conn.transaction():
             with conn.cursor() as cur:
-                live_merged = dict(
-                    cur.execute(
-                        "SELECT id, merged_into FROM core.players WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
-                        (lock_pids,),
-                    ).fetchall()
-                )
-                live_bad = [
-                    (dp_id, dp_name, dp_dob, cp_id, cp_name, cp_dob)
-                    for dp_id, dp_name, dp_dob, cp_id, cp_name, cp_dob in bad
-                    if live_merged.get(dp_id) == cp_id
-                ]
+                locked = cur.execute(
+                    """WITH players AS (
+                         SELECT id, name, birth_date, merged_into FROM core.players
+                         WHERE id = ANY(%s) ORDER BY id FOR UPDATE
+                       )
+                       SELECT d.id,d.name,d.birth_date,c.id,c.name,c.birth_date
+                       FROM players d JOIN players c ON d.merged_into=c.id
+                       WHERE c.merged_into IS NULL ORDER BY d.id""",
+                    (lock_pids,),
+                ).fetchall()
+                expected = {(row[0], row[3]) for row in bad}
+                live_bad = _incompatible_player_merges(cur, [row for row in locked if (row[0], row[3]) in expected])
                 if not live_bad:
                     return summary
                 bad_dup_ids = [r[0] for r in live_bad]
                 bad_canon_ids = sorted({r[3] for r in live_bad})
                 bad_aliases = [(r[3], r[1]) for r in live_bad if r[1]]
+                # The provider trigger cannot see a redirect-only change. The
+                # same precedence as ops.keep_legacy_identity applies here.
+                held = cur.execute(
+                    """SELECT k.entity_id,k.provider_key,
+                              CASE WHEN c.id IS NOT NULL THEN c.entity_id ELSE coalesce(b.entity_id,a.entity_id) END
+                       FROM core.provider_ids k
+                       LEFT JOIN LATERAL (
+                         SELECT id,entity_id FROM ops.identity_corrections
+                         WHERE entity_type=k.entity_type AND provider=k.provider AND provider_key=k.provider_key
+                         ORDER BY id DESC LIMIT 1
+                       ) c ON true
+                       LEFT JOIN ops.identity_baseline_keys b USING(entity_type,provider,provider_key)
+                       LEFT JOIN ops.native_identity_additions a USING(entity_type,provider,provider_key)
+                       WHERE k.entity_type='player' AND k.provider='opta' AND k.entity_id=ANY(%s)
+                       ORDER BY k.provider_key FOR UPDATE OF k""", (bad_canon_ids,),
+                ).fetchall()
+                redirects = {(row[0], row[3]) for row in live_bad}
+                if any((original, current) in redirects for current, _, original in held):
+                    return {**summary, "status": "identity_approval_required",
+                            "action": "Review the key with a supported identity command."}
+                canon_opta_keys = [(current, key) for current, key, _ in held]
                 # 1. Restore merged_into = NULL on locked, verified falsely merged rows
                 cur.execute(
                     "UPDATE core.players SET merged_into = NULL, updated_at = now() WHERE id = ANY(%s)",
@@ -6900,12 +6950,6 @@ def unmerge_incompatible_merges(
                 for dp_id, dp_name, dp_dob, cp_id, cp_name, cp_dob in live_bad:
                     dup_info_by_cid[cp_id].append((dp_id, dp_name or "", dp_dob, cp_name or "", cp_dob))
 
-                canon_opta_keys = cur.execute(
-                    """SELECT entity_id, provider_key
-                       FROM core.provider_ids
-                       WHERE entity_type = 'player' AND provider = 'opta' AND entity_id = ANY(%s)""",
-                    (bad_canon_ids,),
-                ).fetchall()
                 all_cand_okeys = sorted({okey for _cid, okey in canon_opta_keys})
 
                 # Production source B: core.opta_lineup_details.opta_player_key stamped on dup_id OR moved onto canon_id (Migration 197)
@@ -6997,29 +7041,23 @@ def unmerge_incompatible_merges(
 
                 keys_to_detach: list[tuple[int, int, str]] = []
                 for cp_id, okey in canon_opta_keys:
-                    matched_dp: int | None = None
-                    bio_entry = opta_bio_by_key.get(okey)
-                    db_names = db_names_by_okey.get(okey, [])
-                    for dp_id, dp_name, dp_dob, cp_name, cp_dob in dup_info_by_cid.get(cp_id, ()):
-                        # Astra R6 fixtures.py + Claude R6 P1-A: Explicit Opta bio is authoritative!
-                        # Never detach a key whose explicit bio confirms canon (even if a stale ops.identity_review
-                        # spelling matches dup), and do not fall back to lower-quality review spellings when a bio exists!
-                        if bio_entry is not None:
-                            if _bio_confirms_canon(bio_entry[0], bio_entry[1], cp_name, cp_dob):
-                                matched_dp = None
-                                break
-                            if _matches_dup_not_canon(bio_entry[0], bio_entry[1], dp_name, dp_dob, cp_name, cp_dob):
-                                matched_dp = dp_id
-                                break
+                    candidates = dup_info_by_cid[cp_id]
+                    stamped = {pid for pid, *_ in candidates if (pid, okey) in stamped_dup_keys}
+                    bio = opta_bio_by_key.get(okey)
+                    if bio is not None:
+                        names, dob = bio
+                        if _bio_confirms_canon(names, dob, *candidates[0][3:]):
                             continue
-                        if (dp_id, okey) in stamped_dup_keys:
-                            matched_dp = dp_id
-                            break
-                        if db_names and _matches_dup_not_canon(db_names, None, dp_name, dp_dob, cp_name, cp_dob):
-                            matched_dp = dp_id
-                            break
-                    if matched_dp is not None:
-                        keys_to_detach.append((cp_id, matched_dp, okey))
+                        matches = {pid for pid, *info in candidates if _matches_dup_not_canon(names, dob, *info)}
+                        dated = {pid for pid, _, born, *_ in candidates if dob and born == dob and pid in matches}
+                        matches = dated or (matches & stamped) or matches
+                    elif stamped:
+                        matches = stamped
+                    else:
+                        names = db_names_by_okey.get(okey, [])
+                        matches = {pid for pid, *info in candidates if _matches_dup_not_canon(names, None, *info)}
+                    if len(matches) == 1:
+                        keys_to_detach.append((cp_id, matches.pop(), okey))
 
                 if keys_to_detach:
                     cur.execute(

@@ -343,5 +343,90 @@ class Nightly(Base):
         self.assertEqual((code, self.merged()), (0, {self.gone: self.stays}), out)
 
 
+class Undo(Base):
+    def undo(self, **kwargs):
+        from vega.panna.reconcile import unmerge_incompatible_merges
+        return unmerge_incompatible_merges(self.db, since="2020-01-01", **kwargs)
+
+    def test_merge_and_undo_agree_on_supported_names_and_one_day_birth_differences(self):
+        from vega.panna.reconcile import repair_duplicate_players
+
+        self.x("UPDATE core.players SET birth_date='1999-03-24' WHERE id=%s", self.gone)
+        self.x("UPDATE core.players SET birth_date='1999-03-25' WHERE id=%s", self.stays)
+        self.plays(self.tie, self.stays, 20)
+        pairs = {self.gone: self.stays}
+        for alias, name, shirt in (("Ali Youssif", "Ali Youssef", 24), ("Koke", "Jorge Resurrección", 6)):
+            old, keep = self.player(alias, "opta"), self.player(name, "pitchapi")
+            pairs[old] = keep
+            for match in (self.told, self.tie):
+                self.plays(match, old, shirt)
+                self.plays(match, keep, shirt)
+        with self.roles() as calc:
+            repair_duplicate_players(self.db, calc_conn=calc, only=pairs)
+        self.assertEqual(self.merged(), pairs)
+        preview = self.undo(dry_run=True)
+        applied = self.undo()
+        self.assertEqual((preview["found"], applied["unmerged"], self.merged()), (0, 0, pairs))
+
+    def test_undo_rechecks_corrected_profiles_before_removing_the_redirect(self):
+        from vega.panna.reconcile import unmerge_incompatible_merges
+
+        self.x("UPDATE core.players SET name='Unrelated Name', merged_into=%s WHERE id=%s", self.stays, self.gone)
+        db = self.db
+
+        class CorrectedBeforeLock:
+            def __getattr__(self, attr):
+                return getattr(db, attr)
+
+            def transaction(conn):
+                with clubs.psycopg.connect(clubs.DSN) as other:
+                    other.execute("UPDATE core.players SET name='Ilan Daf' WHERE id=%s", (self.gone,))
+                return db.transaction()
+
+        result = unmerge_incompatible_merges(CorrectedBeforeLock(), since="2020-01-01")
+        self.assertEqual((result["found"], result["unmerged"], self.merged()), (1, 0, {self.gone: self.stays}))
+
+    def _disputed_redirects(self):
+        candidates = [self.one("INSERT INTO core.players(name,birth_date,merged_into) VALUES ('Tony Perez',%s,%s) RETURNING id",
+                               birthday, self.stays) for birthday in ("1999-02-02", "1998-02-02")]
+        self.key("player", "opta", self.stays, "disputed")
+        self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason)
+                  VALUES ('player','opta','disputed','Tony Perez','NAME')""")
+        self.stamp(self.told, self.stays)
+        return candidates
+
+    def stamp(self, match, player):
+        self.x("""INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, opta_player_key)
+                  VALUES (2026, %s, %s, %s, 'disputed')""", match, self.home, player)
+
+    def test_a_stamped_key_beats_a_shared_review_name_even_on_the_higher_id(self):
+        _, stamped = self._disputed_redirects()
+        self.stamp(self.tie, stamped)
+        result = self.undo()
+        self.assertEqual((result["unmerged"], result["opta_links_reset"]), (2, 1))
+        self.assertEqual(self.x("SELECT DISTINCT player_id FROM core.opta_lineup_details").fetchall(), [(stamped,)])
+        self.assertEqual(self.undo()["unmerged"], 0)
+
+    def test_an_ambiguous_review_cannot_choose_between_identical_names(self):
+        self._disputed_redirects()
+        result = self.undo()
+        self.assertEqual((result["unmerged"], result["opta_links_reset"]), (2, 0))
+        self.assertEqual(self.one("SELECT entity_id FROM core.provider_ids WHERE provider_key='disputed'"), self.stays)
+        self.assertEqual(self.one("SELECT player_id FROM core.opta_lineup_details"), self.stays)
+
+    def test_explicit_birthday_can_distinguish_the_two_names(self):
+        import tempfile
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        _, dated = self._disputed_redirects()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "opta_players.parquet"
+            pq.write_table(pa.table({"player_id": ["disputed"], "player_name": ["Tony Perez"],
+                                     "dob": ["1998-02-02"]}), path)
+            self.assertEqual(self.undo(opta_players_path=path)["opta_links_reset"], 1)
+        self.assertEqual(self.one("SELECT player_id FROM core.opta_lineup_details"), dated)
+
+
 if __name__ == "__main__":
     unittest.main()

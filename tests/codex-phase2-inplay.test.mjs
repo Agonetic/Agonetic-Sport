@@ -90,14 +90,21 @@ test("a live reader keeps only the observed score per minute and remains exact a
     if (!args.length && this.length === 2 * CTMC_MAX_DIFF + 1) copies++;
     return Reflect.apply(slice, this, args);
   };
-  let actual;
+  let actual, one, forecast;
   try {
     actual = states.map((state) => live(...state));
+    one = ctmcOutcome(1.6, 1.1, 64, 1, 0, 0, 0, V3);
+    forecast = liveForecast(
+      { home: 0.5, draw: 0.3, away: 0.2 }, { home: 1.6, away: 1.1 },
+      { status: "in_play", period: "second_half", minute: 64, score: { home: 1, away: 0 } }, V3,
+    );
   } finally {
     Array.prototype.map = map;
     Array.prototype.slice = slice;
   }
   assert.deepEqual(actual, expected);
+  assert.deepEqual(one, expected[0]);
+  assert.deepEqual([forecast.home, forecast.draw, forecast.away], expected[0]);
   assert.ok(triplets <= states.length, `built ${triplets} probability arrays for ${states.length} live readings`);
   assert.equal(copies, 0, "avoid duplicating every possible score for each minute");
 });

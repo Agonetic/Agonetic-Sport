@@ -7,7 +7,7 @@ import { createLinks } from "../src/agent/links.mjs";
 import { answerQuestion, subjectOf } from "../src/agent/loop.mjs";
 import { createNames } from "../src/agent/names.mjs";
 import { LANGS, RULES, systemOf, TOOL_DEFINITIONS } from "../src/agent/prompt.mjs";
-import { TOOLS } from "../src/tools/index.mjs";
+import { AGENT_TOOLS } from "../src/tools/index.mjs";
 import { SUPPORTED_LANGUAGES } from "../../../dashboard/frontend/src/i18n/config.js";
 import { startModel } from "./support-model.mjs";
 
@@ -66,7 +66,7 @@ test("the request: the kept prefix first, what changes after it, no refused para
   assert.deepEqual(body.system[0], { type: "text", text: RULES, cache_control: { type: "ephemeral" } });
   assert.match(body.system[1].text, /2026-12-25.*2026\/2027.*français.*Plus/);
   assert.equal(body.system[1].cache_control, undefined);
-  assert.deepEqual(body.tools.map((t) => t.name), Object.keys(TOOLS));
+  assert.deepEqual(body.tools.map((t) => t.name), Object.keys(AGENT_TOOLS));
   assert.ok(body.tools.every((t) => t.eager_input_streaming === true && t.input_schema.type === "object"));
   assert.deepEqual(body.output_config, { effort: "low" });
   assert.deepEqual([body.fallbacks, headers[0]["anthropic-beta"]], [undefined, undefined], "no older model answers instead (L11)");
@@ -108,18 +108,40 @@ test("the tools of one turn are read together and answered in one message (L3)",
   assert.deepEqual(requests[1].messages.at(-1).content.map((b) => b.tool_use_id), ["a", "b", "c"]);
 });
 
-test("six reads, then told to answer, and in the end unable to read (L4)", async () => {
-  const stubborn = (body, i) => (body.tool_choice?.type === "none" ? say("Avec ce que j'ai lu.") : use(...[0, 1, 2, 3].map((n) => search(`t${i}_${n}`))));
+test("twelve reads, then told to answer, and in the end unable to read (L4)", async () => {
+  const stubborn = (body, i) => (body.tool_choice?.type === "none" ? say("Avec ce que j'ai lu.") : use(...[0, 1, 2, 3, 4].map((n) => search(`t${i}_${n}`))));
   const { outcome, ran, requests, shown } = await play(stubborn);
-  assert.equal(ran.length, 6);
+  assert.equal(ran.length, 12);
   assert.equal(shown, "Avec ce que j'ai lu.");
-  assert.deepEqual([outcome.stop, outcome.turns], ["end", 4]);
-  const second = requests[2].messages.at(-1).content;
-  assert.deepEqual(second.map((b) => b.is_error ?? false), [false, false, true, true, false]);
-  assert.match(second.at(-1).text, /Réponds maintenant/);
-  assert.equal(requests[2].tool_choice, undefined, "first only asked: the kept messages still serve");
-  assert.deepEqual(requests[3].tool_choice, { type: "none" });
+  assert.deepEqual([outcome.stop, outcome.turns], ["end", 5]);
+  const third = requests[3].messages.at(-1).content;
+  assert.deepEqual(third.map((b) => b.is_error ?? false), [false, false, true, true, true, false]);
+  assert.match(third.at(-1).text, /Réponds maintenant/);
+  assert.equal(requests[3].tool_choice, undefined, "first only asked: the kept messages still serve");
+  assert.deepEqual(requests[4].tool_choice, { type: "none" });
   assert.ok(requests.every((r) => !["any", "tool"].includes(r.tool_choice?.type)));
+});
+
+test("a question that costs too much answers with what it has read, whatever the reads left (L24)", async () => {
+  const dear = { ...use(search("a")), usage: { input_tokens: 41_000, output_tokens: 10 } };
+  const { requests, outcome, ran } = await play([dear, say("ok")]);
+  assert.equal(ran.length, 1);
+  assert.match(requests[1].messages.at(-1).content.at(-1).text, /Réponds maintenant/);
+  assert.equal(outcome.stop, "end");
+  const cheap = await play([use(search("a")), say("ok")]);
+  assert.equal(cheap.requests[1].messages.at(-1).content.length, 1, "an ordinary one is told nothing");
+});
+
+test("what a tool asked of the model itself is in the question's cost, even when the tool then fails (L23)", async () => {
+  const more = { input_tokens: 1000, cache_read_input_tokens: 30, output_tokens: 200 };
+  const alone = (await play([use(search("a")), say("ok")])).outcome.usage;
+  const { outcome } = await play([use(search("a")), say("ok")], {
+    run: async (name, input, { spend }) => {
+      spend(more);
+      throw new Error("lost");
+    },
+  });
+  assert.deepEqual(outcome.usage, { ...alone, input: alone.input + 1000, cached: alone.cached + 30, output: alone.output + 200 });
 });
 
 test("an input the schema refuses is not read, and comes back as it was received (L5)", async () => {

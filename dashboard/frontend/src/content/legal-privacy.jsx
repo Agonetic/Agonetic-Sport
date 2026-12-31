@@ -596,6 +596,12 @@ export const privacy = {
                 "Jusqu'à la fermeture du navigateur",
               ],
               [
+                <code>vega.country</code>,
+                "Cookie",
+                "Votre pays, là où nos prix ou nos services sont différents",
+                "Jusqu'à la fermeture du navigateur",
+              ],
+              [
                 <code>statarena.language</code>,
                 "Stockage local",
                 "Langue choisie",

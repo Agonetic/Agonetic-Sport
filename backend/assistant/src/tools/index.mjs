@@ -1,5 +1,5 @@
 /**
- * The twelve reading tools, the same for the site's assistant and for the MCP server. Each reads Agonetic's public API
+ * The reading tools, the same for the site's assistant and for the MCP server (TOOLS), then Agon's own. Each reads Agonetic's public API
  * with the reader's own pass and gives a short answer. Nothing here writes, and none takes an address, a path or SQL.
  *
  * Left out of every tool on purpose (FAILURE_MODES.md, section 6): bookmakers' odds, Transfermarkt's values, contracts,
@@ -33,6 +33,15 @@ export const TOOLS = Object.freeze({
   ballon_or,
 });
 
+/**
+ * Agon's alone, never on the MCP server: they ask the model for more at our expense, or write for the reader's account.
+ * They come after the others, a new one at the end.
+ */
+export const OWN_TOOLS = Object.freeze({});
+
+/** All that Agon has, in the order the model is given them. */
+export const AGENT_TOOLS = Object.freeze({ ...TOOLS, ...OWN_TOOLS });
+
 /** A tool's input as JSON Schema. */
 export function inputSchemaOf(tool) {
   const { $schema: _, ...schema } = z.toJSONSchema(tool.input, { io: "input" });
@@ -49,18 +58,20 @@ const REFUSALS = {
 /**
  * Runs one tool: `{ ok, value }`, `value` being what the model reads, a refusal included. Only a fault of our own
  * code or a cancelled question is thrown. `context`: { read, catalogue, today, redistributes }. `isDrawn`: the lines are
- * for the page too, as `chart` (chart.mjs), when the read can be drawn.
+ * for the page too, as `chart` (chart.mjs), when the read can be drawn. `tools`: those the caller offers; Agon's own
+ * are unknown to a caller that does not name them. `spend(usage)`: told of what a tool asked of the model itself, as
+ * the API says it, for the question's cost; a tool that needs it is one of Agon's own.
  */
-export async function runTool(name, input, context, { isDrawn = false } = {}) {
-  if (!Object.hasOwn(TOOLS, name)) return { ok: false, value: { erreur: "Outil inconnu." } };
-  const tool = TOOLS[name];
+export async function runTool(name, input, context, { isDrawn = false, tools = TOOLS, spend } = {}) {
+  if (!Object.hasOwn(tools, name)) return { ok: false, value: { erreur: "Outil inconnu." } };
+  const tool = tools[name];
   const parsed = tool.input.safeParse(input);
   if (!parsed.success)
     return { ok: false, value: { erreur: "Paramètres invalides.", details: parsed.error.issues.slice(0, 5).map((i) => `${i.path.join(".") || "entrée"} : ${i.message}`) } };
   let chart = null;
   const draw = isDrawn && tool.isDrawable ? (lines) => (chart = chartOf(lines)) : null;
   try {
-    const value = await tool.run(parsed.data, { ...context, draw });
+    const value = await tool.run(parsed.data, { ...context, draw, spend });
     return { ok: true, value, ...(chart && { chart }) };
   } catch (error) {
     if (error instanceof ToolRefusal) return { ok: false, value: { erreur: error.message, ...error.details } };

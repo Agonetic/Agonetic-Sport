@@ -12,6 +12,7 @@ import * as playerMatchesPage from "../dashboard/frontend/src/services/player-ma
 import { publicPathname } from "../dashboard/frontend/src/services/route-data.js";
 import * as relay from "../dashboard/frontend/src/services/relay.js";
 import * as viewPages from "../dashboard/frontend/src/services/view-pages.js";
+import * as visitorOffer from "../dashboard/frontend/src/services/visitor-offer.js";
 import { compile, React, renderToStaticMarkup, root } from "./support/render-component.mjs";
 import { tree } from "./support/render-tree.mjs";
 
@@ -24,9 +25,11 @@ const { proxy } = await compile("../proxy.js", {
   "./src/services/home-bootstrap-preferences.js": homePrefs,
   "./src/services/player-matches-page.js": playerMatchesPage,
   "./src/services/account-switch.js": await import("../dashboard/frontend/src/services/account-switch.js"),
+  "./src/services/assistant-country.js": await import("../dashboard/frontend/src/services/assistant-country.js"),
   "./src/services/assistant-path.js": await import("../dashboard/frontend/src/services/assistant-path.js"),
   "./src/services/relay.js": relay,
   "./src/services/view-pages.js": viewPages,
+  "./src/services/visitor-offer.js": visitorOffer,
 });
 
 const ID = "p_2Hn7OB",

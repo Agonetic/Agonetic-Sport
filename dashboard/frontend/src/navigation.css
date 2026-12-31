@@ -272,6 +272,10 @@ button.nav-button {
   background: var(--pill-quiet-hover);
   color: var(--pill-quiet-ink);
 }
+/* Every link to the assistant, where it is closed (services/assistant-country.js). */
+[data-agon="closed"] a[href^="/agon"] {
+  display: none !important;
+}
 .topbar-ask[aria-current] .icon {
   fill: currentColor;
 }

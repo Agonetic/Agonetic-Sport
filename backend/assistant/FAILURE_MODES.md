@@ -68,7 +68,7 @@ does. What the model says, no test holds: `eval/` measures it.
 | L1 | A date or a plan in the rules loses the kept prefix, and every question pays the tools in full. A parameter the model refuses. | The rules and the tools never change; what does comes after them. No sampling, no forced call, no thinking switched off. |
 | L2 | The conversation is edited between two turns: the API refuses the thinking that follows. | It only grows, and each turn goes back as it came. |
 | L3 | Several tools asked together, answered apart. | Read together, answered in one message. |
-| L4 | A question reads without end. | Six calls. The next ones are refused, the model is told to answer, and then cannot read any more. |
+| L4 | A question reads without end. | Twelve calls. The next ones are refused, the model is told to answer, and then cannot read any more. |
 | L5 | A tool's input is cut, malformed or outside its schema. | Never read. It comes back as received, so the model can ask again; not JSON at all, the turn is sent once more. |
 | L6 | « Je regarde… » stays above the answer. | Words before a call are taken back (`reset`). |
 | L7 | A fault of ours in a tool. | « Indisponible » for the model, the exception's name alone in the log. |
@@ -79,7 +79,7 @@ does. What the model says, no test holds: `eval/` measures it.
 | L12 | An empty answer, a schema not met, a pause, a stop this code does not know. | Sent once more, a pause resumed three times at most; then `ASSISTANT_NO_ANSWER`. |
 | L13 | The API refuses. | Our fault (key, credit, request): `ASSISTANT_UNAVAILABLE`, no retry offered. Its load: `ASSISTANT_BUSY`, after the SDK's own two retries. |
 | L14 | The stream breaks midway. | The text is taken back and the turn sent once more. One such retry in a question, whatever the cause. |
-| L15 | An answer that never ends. | 90 seconds for the whole question: what is shown stays (`length`), nothing shown is `ASSISTANT_TIMEOUT`. |
+| L15 | An answer that never ends. | 140 seconds for the whole question: what is shown stays (`length`), nothing shown is `ASSISTANT_TIMEOUT`. |
 | L16 | The reader leaves. | The turn and the reads stop, nothing more is asked. |
 | L17 | The model makes up a page's address. | `src/agent/links.mjs`: a link leads to a page a tool gave, or whose identifier it gave. Any other keeps its words alone, and the log counts it (`cutLinks`). |
 | L18 | A player, a club or a match is named without its link: the model forgot it, or its tool gave the club's name alone. | `src/agent/names.mjs`: each name the tools gave opens its page, the first time it is written and in every line of a table; the club of a row has the page its read gave. The same links however the text is cut. |
@@ -87,6 +87,8 @@ does. What the model says, no test holds: `eval/` measures it.
 | L20 | The reader waits before a list of tools and does not see what they gave. | `read` ends each step, with the first names it found and their pages; kept with the turn. |
 | L21 | The follow-up questions show in the answer, half written, or after an answer cut short. | `src/agent/next.mjs` takes their block out of the stream, whatever the pieces: three at most, 120 characters each. Sent at the end of a whole answer alone. The block alone is no answer. |
 | L22 | A favourite's name, which the reader's own browser wrote, passes for an instruction, or reaches a log. | Letters, figures and a few signs alone, after the kept rules, said to be data. The log holds none. |
+| L23 | A tool asks the model for more (a file to write), and the weekly limit does not see it. | `spend(usage)` adds it to the question's own, at once, so a tool that then fails is counted too. Only a tool of `OWN_TOOLS` may: the MCP server has none of them. |
+| L24 | A long search eats a reader's week in one question. | Past 0.08 dollar it reads nothing more, and answers with what it has. |
 
 The earlier turns are the browser's word. A person can write a false answer into them: they mislead themselves alone,
 since no tool writes, and each read is still judged by the gate.

@@ -8,7 +8,8 @@ import { scoreGrid } from "../../../dashboard/shared/inplay.js";
 import { eventsBody, lineupsBody, probableLineupsBody } from "../../api/src/match-families.mjs";
 import { createKeyring, verifyPass } from "../../account/src/pass.mjs";
 import { createApi, ReadRefusal } from "../src/tools/api.mjs";
-import { inputSchemaOf, runTool, TOOLS } from "../src/tools/index.mjs";
+import { z } from "zod";
+import { AGENT_TOOLS, inputSchemaOf, OWN_TOOLS, runTool, TOOLS } from "../src/tools/index.mjs";
 import { competitionOf, createCatalogue, nationOf, seasonOf, ToolRefusal } from "../src/tools/scope.mjs";
 import { ANSWERS, CALLS, fakeApi, FORBIDDEN, json } from "./fixtures/api.mjs";
 
@@ -699,4 +700,13 @@ test("a projection's place is the site's, by its points; where a club ends most 
   const { value } = await run("prevision_saison", { competition: "Ligue 1" }, { instead });
   assert.deepEqual(value.clubs.map((c) => [c.club, c.rang, c.place_la_plus_frequente]), [["Paris", 1, 1], ["Monaco", 2, 3], ["Marseille", 3, 2]]);
   assert.equal((await run("prevision_saison", { competition: "Ligue 1", limite: 1, page: 2 }, { instead })).value.clubs[0].rang, 2);
+});
+
+test("Agon's own tools are unknown to who does not name them: the MCP server never runs one", async () => {
+  assert.deepEqual(Object.keys(AGENT_TOOLS), [...Object.keys(TOOLS), ...Object.keys(OWN_TOOLS)]);
+  const spent = [];
+  const tools = { ...TOOLS, ecrire: { title: "Écrire", input: z.strictObject({}), run: async (input, { spend }) => (spend({ output_tokens: 5 }), { fait: true }) } };
+  assert.deepEqual(await runTool("ecrire", {}, setup().context), { ok: false, value: { erreur: "Outil inconnu." } });
+  assert.deepEqual(await runTool("ecrire", {}, setup().context, { tools, spend: (usage) => spent.push(usage) }), { ok: true, value: { fait: true } });
+  assert.deepEqual(spent, [{ output_tokens: 5 }]);
 });

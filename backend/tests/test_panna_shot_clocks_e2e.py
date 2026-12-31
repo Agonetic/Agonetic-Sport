@@ -146,6 +146,18 @@ class ShotClocks(OptaFilesCase):
                                    WHERE season_id=2026 AND match_id=%s AND provider_shot_key='101'""",
                                 (self.mid,)).fetchone(), (None, None, None, None))
 
+    def test_an_extra_time_penalty_on_the_field_is_not_part_of_the_decision(self):
+        self.cup()
+        self.missing()
+        self.attempts[2] = (*self.attempts[2], "Penalty")
+        self.x("""UPDATE core.shots SET situation='penalty' WHERE season_id=2026 AND match_id=%s
+                  AND provider_shot_key='103'""", (self.mid,))
+        self.hold()
+        self.publish(self.raw)
+        from vega.panna import ingest
+        ingest.load_shot_events(self.db, shots_file(self.source, self.attempts))
+        self.assertEqual(self.phases(), self.expected)
+
     def test_an_active_player_key_that_moved_since_the_seal_cannot_attest_a_legacy_shot(self):
         self.cup()
         self.missing()

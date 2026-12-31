@@ -172,6 +172,8 @@ const config = {
   // own their freshness; this does not enable new route prefetch requests.
   experimental: {
     staleTimes: { dynamic: 240 },
+    // Keep small entries from paying for the styles of the match and scouting panels.
+    cssChunking: { type: "graph", requestCost: 8000, weightDistribution: 1 },
     // Limit copies of shared modules across lazy views. With the default merge cap, the match
     // and scouting pages push the site past the JS budget. This cap saves 18 KB compressed
     // for two extra files on matches. Lowering the minimum alone costs four extra files there.

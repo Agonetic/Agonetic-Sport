@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from urllib.parse import urlparse
 
@@ -13,7 +14,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from template_base import fresh
 from vega.normalize import normalize_family
 from vega.sources import sportscore
-from vega.store import Store
+from vega.store import Store, StoreError
 
 DSN = os.getenv("VEGA_V2_SOURCES_TEST_DSN")
 ARM, BUL, ESP, TUN = "l_v0000260", "l_v0000270", "l_3kyHLd", "l_v0000332"
@@ -203,6 +204,109 @@ class ReviewedLeagueResults(unittest.TestCase):
     def test_the_annulled_result_has_no_scorer_review(self):
         self.league(TUN)
         self.scorers("--dry-run", status="invalid_scope")
+
+    def test_a_conflicting_regulation_score_blocks_the_whole_round_even_after_preview(self):
+        self.league(BUL)
+        self.read(self.widget((0, 1, 2, 2), (2, 3, 2, 1)))
+        receipt = self.scorers("--dry-run")["plan_sha256"]
+        self.x("""UPDATE core.matches SET home_score_90=2,away_score_90=0
+                  WHERE competition_season_id=%s AND source='vega' AND home_team_id=%s""", (self.ed, self.ids[2]))
+        initial = self.snapshot()
+        self.scorers("--at-most", "2", "--plan-sha256", receipt, status="conflict")
+        self.assertEqual(self.snapshot(), initial)
+        self.assertEqual(self.x("SELECT count(*) FROM core.match_events WHERE season_id=%s", (self.year,)).fetchone(), (0,))
+
+    def test_a_second_meeting_after_the_preview_blocks_the_review(self):
+        self.league(ESP)
+        day = date(2026, 11, 2)
+        self.game(0, 1, day, (None, None), "not_started", "m_0pqafD")
+        self.read(self.widget((0, 1, 2, 2)))
+        receipt = self.scorers("--dry-run")["plan_sha256"]
+        self.game(0, -1, day, (None, None), "not_started")
+        initial = self.snapshot()
+        self.scorers("--at-most", "1", "--plan-sha256", receipt, status="conflict")
+        self.assertEqual(self.snapshot(), initial)
+        self.assertEqual(self.x("SELECT count(*) FROM core.match_events WHERE season_id=%s", (self.year,)).fetchone(), (0,))
+
+    def test_a_new_opta_key_cannot_replace_reviewed_names_or_added_time_with_a_card(self):
+        from test_panna_halves_e2e import events_file
+        from vega.panna.ingest import load_events
+
+        self.league(ARM)
+        self.game(2, 3, date(2026, 8, 8), (3, 1), key="bkdr7qwihvu0ruvp78dc8sfmc")
+        self.read(self.widget((0, 1, 1, 4), (2, 3, 3, 1)))
+        self.scorers("--at-most", "1", "--plan-sha256", self.scorers("--dry-run")["plan_sha256"])
+        mid, = self.x("SELECT id FROM core.matches WHERE competition_season_id=%s AND source='vega'",
+                      (self.ed,)).fetchone()
+        key = "late-opta-record"
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  VALUES ('match','opta',%s,%s)""", (key, mid))
+        def timeline():
+            return self.x("""SELECT minute,minute_added,player_name,score_home,score_away FROM api.match_event_rows
+                             WHERE match_id=%s AND season_id=%s ORDER BY seq""", (mid, self.year)).fetchall()
+        before = timeline()
+        self.assertEqual((len(before), before[-1]), (5, (90, 3, "Artur Danielyan", 1, 4)))
+        with TemporaryDirectory() as tmp, self.db.transaction():
+            path = events_file(Path(tmp) / "events.parquet", [(key, "yellow", 20, 0, SIDES[ARM][0][1], None, None)])
+            self.x("SET LOCAL ROLE vega_collect")
+            self.assertEqual(load_events(self.db, path), (1, 0))
+        self.assertEqual(timeline(), before)
+        self.assertEqual(self.x("SELECT provider FROM ops.family_provenance WHERE match_id=%s AND family='events'",
+                                (mid,)).fetchone(), ("vega",))
+
+    def pitch_events(self):
+        self.league(ESP)
+        key = "m_0pqafD"
+        mid = self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", key)
+        self.read(self.widget((0, 1, 2, 2)))
+        receipt = self.scorers("--dry-run")["plan_sha256"]
+        self.scorers("--at-most", "1", "--plan-sha256", receipt)
+        before = self.snapshot()
+        def replay(events):
+            batch = normalize_family("events", {"events": events}, match_id=key)
+            return self.store.save_family(mid, "events", batch, provider_key=key)
+
+        def timeline():
+            return self.x("""SELECT minute,player_name,player_id FROM api.match_event_rows
+                             WHERE match_id=%s AND season_id=%s ORDER BY seq""", (mid, self.year)).fetchall()
+
+        listed = timeline()
+        goals = [
+            dict(event_type="Goal", team_id=SIDES[ESP][i//2][1], minute=m,
+                 player=dict(id=f"p_12345{i}", name=name), is_penalty=i in (1, 2), is_own_goal=False,
+                 score_home=min(i+1, 2), score_away=max(0, i-1), period="FirstHalf" if i < 2 else "SecondHalf")
+            for i, (m, name, _) in enumerate(listed)
+        ]
+        self.assertEqual(len(goals), 4)
+        card = dict(event_type="YellowCard", team_id=SIDES[ESP][0][1], minute=90)
+        return mid, replay, timeline, goals, card, listed, before
+
+    def test_pitch_cannot_replace_a_review_with_a_fragment(self):
+        mid, replay, timeline, goals, card, listed, before = self.pitch_events()
+        for fragment in ([card], goals[:3]+[card], goals[:3]+[dict(goals[3], player=None)],
+                         goals[:3]+[dict(goals[3], player=dict(id="p_123459", name="Another Scorer"))],
+                         goals[:3]+[dict(goals[3], minute=87)], goals[:3]+[dict(goals[3], team_id=SIDES[ESP][0][1])],
+                         goals[:3]+[dict(goals[3], score_away=1)], goals[:3]+[dict(goals[3], is_penalty=True)],
+                         [goals[1], goals[0], *goals[2:]]):
+            with self.assertRaisesRegex(StoreError, "PARTIAL_AFTER_REVIEW"):
+                replay(fragment)
+            self.assertEqual((self.snapshot(), timeline()), (before, listed))
+
+    def test_a_complete_pitch_refresh_is_still_protected_on_the_next_read(self):
+        mid, replay, timeline, goals, card, listed, _ = self.pitch_events()
+        self.assertTrue(replay(goals+[card]))
+        self.assertEqual(timeline(), [(m, name, f"p_12345{i}") for i, (m, name, _) in enumerate(listed)]
+                         + [(90, None, None)])
+        self.assertFalse(replay(goals+[card]))
+        after = timeline()
+        with self.assertRaisesRegex(StoreError, "PARTIAL_AFTER_REVIEW"):
+            replay([card])
+        with self.assertRaisesRegex(StoreError, "PARTIAL_AFTER_REVIEW"):
+            replay([*goals[:3], dict(goals[3], player=dict(id="p_123459", name=listed[3][1])), card])
+        self.assertEqual(timeline(), after)
+        self.scorers("--dry-run", status="conflict")
+        self.assertEqual(self.x("SELECT provider FROM ops.family_provenance WHERE match_id=%s AND family='events'",
+                                (mid,)).fetchone(), ("pitchapi",))
 
     def test_an_incomplete_opening_day_cannot_receive_a_partial_batch(self):
         self.league(BUL)

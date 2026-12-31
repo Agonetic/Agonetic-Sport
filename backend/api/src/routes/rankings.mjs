@@ -74,6 +74,7 @@
  */
 import { reject, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
+import { confirmedEvents, GOAL_READS } from "../confirmed-goals.mjs";
 import { KEPT_PLAN } from "../publication.mjs";
 import { SETTLING_TTL } from "./matches.mjs";
 import { rates as inplayRates, regulationMinute, scoreGrid, timeline as inplayTimeline } from "../../../../dashboard/shared/inplay.js";
@@ -113,7 +114,7 @@ const READS = {
     "api.cup_stage_odds", "api.cup_round_opponents", "api.power_clubs", "api.cup_team_groups"],
   "/api/forecasts/live": ["api.match_strengths", "api.forecast_models", "api.inplay_models", "api.match_inplay_events", "api.match_clocks",
     "api.match_lineup_forecasts", "api.match_forecasts", "api.match_forecast_terms", "api.match_forecast_log",
-    "api.match_event_rows", "api.match_shots", ID],
+    ...GOAL_READS, ID],
   "/api/forecasts/swap": ["api.forecast_models", "api.lineup_models", "api.player_own_totals", "api.power_clubs", "api.team_league_matches",
     "api.league_level_seasons", "api.league_levels", SEASON, ID],
   "/api/rankings/associations": ["api.ranking_editions", "api.ranking_entries", "api.ranking_season_points"],
@@ -680,12 +681,20 @@ async function liveProbability(read, id, s) {
   };
 }
 
+async function confirmedForecastRows(read, rows) {
+  const corrected = await confirmedEvents(read, rows.map(s => ({
+    season_id: s.season_id, match_id: s.match_key, status: s.status,
+    score_home: s.home_score, score_away: s.away_score, events: s.events,
+  })));
+  return rows.map(s => corrected.has(s.match_key) ? { ...s, events: corrected.get(s.match_key) } : s);
+}
+
 async function liveForecasts(read, params) {
   if (!params.has("matches")) {
     validateParams(params, ["match"]);
     const id = params.get("match");
     if (!MATCH.test(id || "")) reject(400, "Paramètre invalide.");
-    const [row] = await read(LIVE_SQL, [id], KEPT_PLAN);
+    const [row] = await confirmedForecastRows(read, await read(LIVE_SQL, [id], KEPT_PLAN));
     const value = await liveProbability(read, id, row);
     if (!value) reject(404, "Donnée indisponible.");
     return { value, ttl: value.status === "finished" ? 60 : SETTLING_TTL };
@@ -694,7 +703,8 @@ async function liveForecasts(read, params) {
   const ids = params.get("matches").split(",");
   if (ids.length < 2 || ids.length > 16 || ids.some((id) => !MATCH.test(id)) || new Set(ids).size !== ids.length)
     reject(400, "Paramètre invalide.");
-  const rows = new Map((await read(LIVE_GROUP_SQL, [ids])).map((row) => [row.requested, row]));
+  const forecasts = await confirmedForecastRows(read, await read(LIVE_GROUP_SQL, [ids]));
+  const rows = new Map(forecasts.map((row) => [row.requested, row]));
   const matches = {};
   // The feed may be ahead of the base. Keep the shorter freshness for any group still settling.
   let ttl = 60;

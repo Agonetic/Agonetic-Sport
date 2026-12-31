@@ -23,12 +23,17 @@ class RepairKicks(OptaFilesCase):
             ELSE 'second_half' END, second=NULL WHERE season_id=2026 AND minute>=121""", (matches[-1],))
         before = self.state()
         observations = [self.unchanged_fields(mid) for mid in matches]
+        def scorecards():
+            return self.db.execute("""SELECT to_jsonb(m) - 'revision' - 'updated_at', revision
+                FROM core.matches m ORDER BY id""").fetchall()
+        published = scorecards()
         plan = self.command("--dry-run")
         self.assertEqual(self.state(), before)
         self.assertEqual((plan["matches"], plan["shots"], plan["periods"]), (3, 19, {"penalties": 19}))
         self.assertCountEqual([k for k, _, _ in plan["moves"]], keys)
-        self.assertEqual(self.apply(plan)["updated"], 19)
-        self.assertEqual(self.state()[1:4], before[1:4])
+        self.assertEqual(self.apply(plan, limit=19)["updated"], 19)
+        self.assertEqual(self.state()[2:4], before[2:4])
+        self.assertEqual(scorecards(), [(card, version + 1) for card, version in published])
         self.assertEqual([self.unchanged_fields(mid) for mid in matches], observations)
         self.assertEqual(self.command("--dry-run")["shots"], 0)
 

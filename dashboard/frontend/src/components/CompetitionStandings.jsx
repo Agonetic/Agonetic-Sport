@@ -32,6 +32,7 @@ import {
   standingZones,
 } from "../services/standings-zones.js";
 import {
+  PUBLISHED_ONLY,
   SIMPLE_LEAGUES,
   localizeStandingsGroup,
   localizeStandingsStage,
@@ -632,6 +633,13 @@ export default function CompetitionStandings({
   const derived = resultDerived(external.value);
   const published = external.value?.tables;
   const incomplete = derived && published?.some((table) => table.incomplete);
+  // Fixtures cannot reconstruct a split table or its tiebreakers. Avoid
+  // a second read across publication versions and retry the table itself.
+  const tableError =
+    enabled &&
+    !external.value &&
+    Boolean(external.error) &&
+    PUBLISHED_ONLY.has(competition.id);
   const whole = useMemo(
     () =>
       derived && !current ? wholeSeasonTable(competition, published) : null,
@@ -648,9 +656,20 @@ export default function CompetitionStandings({
       external.value.format === "split" ||
       plainLeagueTable(competition, published, season));
   useEffect(() => {
-    if (!incomplete && (!enabled || (!external.loading && !readable)))
+    if (
+      !tableError &&
+      !incomplete &&
+      (!enabled || (!external.loading && !readable))
+    )
       onNeedFixtures?.();
-  }, [enabled, incomplete, external.loading, readable, onNeedFixtures]);
+  }, [
+    enabled,
+    tableError,
+    incomplete,
+    external.loading,
+    readable,
+    onNeedFixtures,
+  ]);
   useEffect(() => {
     if (external.value) onStandings?.(incomplete ? null : external.value);
   }, [external.value, incomplete, onStandings]);
@@ -756,6 +775,26 @@ export default function CompetitionStandings({
       </div>
     );
   }
+  // A 404 for a league with no publishable table is an absence, not an outage.
+  function unavailable() {
+    if (enabled && external.error && (cup || external.errorStatus !== 404))
+      return (
+        <div className="standings-unavailable">
+          <p role="status">{t("competitions.standingsTempUnavailable")}</p>
+          <button className="button button-secondary" onClick={external.retry}>
+            {t("errors.retry")}
+          </button>
+        </div>
+      );
+    return (
+      <Empty>
+        {!current
+          ? t("competitions.noSeasonStandings")
+          : t("competitions.standingsUnavailableNow")}
+      </Empty>
+    );
+  }
+  if (tableError) return unavailable();
   if (fixturesLoading)
     return expectTable ? (
       <StandingsTableSkeleton label={t("competitions.loadingStandings")} />
@@ -796,22 +835,5 @@ export default function CompetitionStandings({
         season={season}
       />
     );
-  // A league without a publishable table returns 404. After checking
-  // the fixtures, show the existing empty state and keep real failures retryable.
-  if (enabled && external.error && (cup || external.errorStatus !== 404))
-    return (
-      <div className="standings-unavailable">
-        <p role="status">{t("competitions.standingsTempUnavailable")}</p>
-        <button className="button button-secondary" onClick={external.retry}>
-          {t("errors.retry")}
-        </button>
-      </div>
-    );
-  return (
-    <Empty>
-      {!current
-        ? t("competitions.noSeasonStandings")
-        : t("competitions.standingsUnavailableNow")}
-    </Empty>
-  );
+  return unavailable();
 }

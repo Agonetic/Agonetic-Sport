@@ -89,3 +89,80 @@ for (const path of pages) {
     assert.equal(await retry.count(), 0);
   });
 }
+
+// A new publication can replace fixture pages during a visit. A 404 for a
+// multi-phase table cannot be repaired by combining its regions or stages.
+for (const [league, id] of [
+  ["l_v0000314", "m_v0784219"], // New Zealand, regional stage
+  ["l_v0000286", "m_v0765186"], // Cyprus
+  ["l_v0000310", "m_v0781392"], // Malta
+  ["l_v0000260", "m_v0816783"], // Armenia, head-to-head table
+]) {
+  test(`Missing archived table despite changing fixture publication (${league})`, async (t) => {
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage({ locale: "fr-FR" });
+    await page
+      .context()
+      .addCookies([{ name: "vega.lang", value: "fr", url: origin.href }]);
+    let unavailable = true;
+    const replies = [];
+    await page.route("**/api/standings?**", async (route) => {
+      if (
+        new URL(route.request().url()).searchParams.get("competition") !==
+        league
+      )
+        return route.continue();
+      const status = unavailable ? 503 : 404;
+      replies.push(status);
+      await route.fulfill({
+        status,
+        json: {
+          ok: false,
+          available: false,
+          error: {
+            code: unavailable ? "UNAVAILABLE" : "RESOURCE_NOT_FOUND",
+            retry: unavailable,
+          },
+        },
+      });
+    });
+    await page.route(
+      /\/api\/(?:fixtures(?:\/season)?|seasons\/partition)\?/,
+      async (route) => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.get("league") !== league) return route.continue();
+        if (url.pathname === "/api/fixtures/season")
+          return route.fulfill({
+            status: 409,
+            json: { error: { code: "PUBLICATION_CHANGED" } },
+          });
+        await route.fulfill({
+          status: 200,
+          json: {
+            data: { matches: [] },
+            pagination: { generation: "1", nextCursor: null },
+          },
+        });
+      },
+    );
+    await page.goto(new URL(`/matchs?id=${id}&view=standings`, origin).href, {
+      waitUntil: "domcontentloaded",
+    });
+    const card = page.locator(".match-standings-card:visible").first();
+    const outcome = card
+      .locator(".chart-empty,.standings-unavailable,.standings-table,.sb-table")
+      .first();
+    await outcome.waitFor({ timeout: 18000 });
+    assert.equal(replies.at(-1), 503);
+    assert.equal(
+      await outcome.locator('[role="status"]').textContent({ timeout: 2000 }),
+      "Le classement est temporairement indisponible.",
+    );
+    unavailable = false;
+    await outcome.getByRole("button", { name: "Réessayer" }).click();
+    await card.getByText(missing, { exact: true }).waitFor({ timeout: 12000 });
+    assert.equal(replies.at(-1), 404);
+    assert.equal((await outcome.innerText()).trim(), missing);
+  });
+}

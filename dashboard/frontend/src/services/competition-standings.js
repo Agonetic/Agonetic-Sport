@@ -304,11 +304,18 @@ export function hasCompleteHomeAwaySchedule(
   );
 }
 
-// Two legs in Armenia are only part of the season. Its final order also
-// relies on head-to-head results, so use the verified table alone.
+// A round robin can be a single phase, or leave out the Armenian
+// head-to-head tiebreaker. Only use the published table for these formats.
+export const PUBLISHED_ONLY = new Set([
+  ARMENIAN_PREMIER,
+  "l_v0000286", // Cyprus
+  "l_v0000310", // Malta
+  "l_v0000314", // New Zealand
+]);
+
 export const canDeriveStandings = (league, matches) =>
   SIMPLE_LEAGUES.has(league) ||
-  (league !== ARMENIAN_PREMIER && hasCompleteHomeAwaySchedule(matches));
+  (!PUBLISHED_ONLY.has(league) && hasCompleteHomeAwaySchedule(matches));
 
 const FOUR_LEGS = new Set(["l_1eJSA7", "l_2tFk9k", "l_4auCPk", "l_v0000324"]);
 export const completeLeagueResults = (league, matches) =>

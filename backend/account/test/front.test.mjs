@@ -177,7 +177,7 @@ test("PUT and GET: the document goes to the store as sent; the answers are the s
 test("H17: If-Match carries a revision to the store; anything else is 400; STALE is 409 with the revision", async () => {
   const { handler, auth, calls } = setup({ answer: (c) => (c.ifMatch === 3 ? { ok: true, value: { revision: 4 } } : { ok: false, code: "STALE", message: "stale", revision: 5 }) });
   const put = (ifMatch) => handler(event("PUT", "/account/preferences", { headers: { ...auth(), "Content-Type": "application/json", "If-Match": ifMatch }, body: JSON.stringify(contract()) }));
-  for (const bad of ["*", "abc", "0", "-1", "1.5", "3, 4", 'W/"3"', ""]) {
+  for (const bad of ["*", "abc", "0", "-1", "1.5", "3, 4", 'W/"3"', '"3', '3"', ""]) {
     const out = plain(await put(bad));
     assert.equal(out.statusCode, 400, bad);
     assert.equal(json(out).error.code, "INVALID_REQUEST");
@@ -495,4 +495,19 @@ test("W8: a second match in the week is a 409 that says when; a plan's pass name
   const body = json(await ask(plus));
   assert.equal(verifyPass(body.pass, plus.keyring, NOW).match, null);
   assert.equal(body.weekly, null);
+});
+
+test("a conditional first write reaches the store, and ambiguous conditions are refused", async () => {
+  const { handler, auth, calls } = setup({ answer: () => ({ ok: false, code: "STALE", message: "stale", revision: 1 }) });
+  const put = (conditions) => handler(event("PUT", "/account/preferences", {
+    headers: { ...auth(), "Content-Type": "application/json", ...conditions }, body: JSON.stringify(contract()),
+  }));
+  const stale = plain(await put({ "If-None-Match": "*" }));
+  assert.equal(stale.statusCode, 409);
+  assert.equal(json(stale).revision, 1);
+  assert.equal(calls[0].createOnly, true);
+  assert.equal(calls[0].ifMatch, undefined);
+  for (const conditions of [{ "If-None-Match": "1" }, { "If-None-Match": "*", "If-Match": "1" }])
+    assert.equal(plain(await put(conditions)).statusCode, 400);
+  assert.equal(calls.length, 1);
 });

@@ -362,3 +362,69 @@ test("a game is found whether its name is typed with or without its spaces, neve
   assert.deepEqual(found("ligue1"), found("Ligue 1"));
   assert.ok(found("USA").every((id) => FANTASY_PROVIDERS.find((p) => p.id === id).country === "USA"));
 });
+
+test("Fantrax preserves fractional points at the team and row levels", () => {
+  const squad = cleanFantasySquad("fantrax", {
+    teamId: "league:one", totalPoints: 7.9, standings: [{ totalPoints: 7.9 }],
+  });
+  assert.equal(squad.totalPoints, 7.9);
+  assert.equal(squad.standings[0].totalPoints, squad.totalPoints);
+});
+
+test("an older response cannot overwrite a manual sync of the same linked team or its watchlist", async () => {
+  const teamId = "12";
+  const updated = { teamId, gameweek: 8, syncedAt: "2026-12-01T18:00:00Z" };
+  let saved = { fpl: { teamId, gameweek: 6 } };
+  let pushes = 0;
+  const result = await runFantasyAutoSync({
+    readLinks: () => ({ fpl: teamId }),
+    readSquads: () => structuredClone(saved),
+    writeSquads: (next) => { saved = next; },
+    getAttempts: () => ({}), setAttempt: () => {},
+    updateResearch: () => { pushes++; },
+    syncFn: async () => {
+      saved.fpl = updated;
+      return { ok: true, teamId, gameweek: 7, syncedAt: "2026-12-01T17:59:50Z",
+        players: [{ name: "Former player", vegaPlayerId: "p_1" }] };
+    },
+  });
+  assert.deepEqual(result, { synced: [], skipped: ["fpl"] });
+  assert.deepEqual(saved.fpl, updated);
+  assert.equal(pushes, 0);
+});
+
+test("a confirmed new season or unmatched squad updates the saved fantasy list; a failure leaves it alone", async () => {
+  const squad = { teamId: "12", teamName: "London", players: [{ name: "One", vegaPlayerId: "p_1" }] };
+  const existing = syncSquadToResearchLists(EMPTY_RESEARCH, "fpl", squad, "2025/2026").lists.at(-1);
+  let research = { ...EMPTY_RESEARCH, lists: [existing], activeList: existing.id };
+  const refresh = (result) => runFantasyAutoSync({
+    season: "2026/2027", readLinks: () => ({ fpl: "12" }), readSquads: () => ({}),
+    writeSquads: () => {}, getAttempts: () => ({}), setAttempt: () => {},
+    getResearchData: () => research, updateResearch: (apply) => { research = apply(research); },
+    syncFn: async () => result,
+  });
+  await refresh({ ok: true, ...squad });
+  assert.equal(research.lists[0].entries[0].season, "2026/2027");
+  await refresh({ ok: false });
+  assert.equal(research.lists[0].entries[0].id, "p_1");
+  const unmatched = { ...squad, players: [{ name: "Unmatched" }] };
+  await refresh({ ok: true, ...unmatched });
+  assert.deepEqual(research.lists, EMPTY_RESEARCH.lists);
+  assert.equal(research.activeList, "main");
+  assert.equal(fantasyWatchlistChanged(research, "fpl", unmatched), false);
+  assert.equal(buildFantasyIndex({ fpl: unmatched }, research.lists).playerIds.has("p_1"), false);
+});
+
+test("moving manual bookmarks on unlink handles an absent or duplicate destination without losing entries", () => {
+  const match = { kind: "matches", id: "m_1", name: "Match" };
+  const club = { kind: "clubs", id: "t_1", name: "Club" };
+  const fantasy = { id: "fantasy-fpl", name: "Fantasy", entries: [match, club] };
+  for (const lists of [[fantasy], [{ id: "saved", name: "Custom", entries: [match] }, fantasy]]) {
+    const data = { ...EMPTY_RESEARCH, activeList: fantasy.id, lists };
+    const before = structuredClone(data);
+    const next = syncSquadToResearchLists(data, "fpl", null);
+    assert.deepEqual(next.lists.map((l) => l.id), [lists.length === 1 ? "main" : "saved"]);
+    assert.deepEqual(next.lists[0].entries.map((e) => e.id), ["m_1", "t_1"]);
+    assert.deepEqual(data, before);
+  }
+});

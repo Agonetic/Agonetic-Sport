@@ -144,19 +144,56 @@ test("PR-6 a part is used as long as a browser would keep it", () =>
   }));
 
 test("PR-7 a reader that leaves leaves its part", () => {
-  let give;
+  const started = Promise.withResolvers(), answer = Promise.withResolvers();
   return browser(async ({ asked }) => {
     expectMatchPage(manifest, MATCH);
     const stop = new AbortController();
     const first = read(parts[1], { signal: stop.signal });
     stop.abort();
     await assert.rejects(first, { name: "AbortError" });
+    assert.deepEqual(asked, [], "the reader left before the page request began");
     const second = read(parts[1]);
-    give(Response.json(whole()));
+    await started.promise;
+    answer.resolve(Response.json(whole()));
     assert.deepEqual((await second).body, { data: parts[1] });
     assert.deepEqual(asked, [PAGE]);
-  }, { page: () => new Promise((resolve) => (give = resolve)) });
+  }, { page: () => { started.resolve(); return answer.promise; } });
 });
+
+test("PR-6 settled parts respect max-age zero, Age and the shared-cache distinction", async () => {
+  for (const [control, age, elapsed] of [["public, max-age=0, s-maxage=15", 0, 1], ["max-age=300", 289, 12_000], ["private, no-store", 0, 1]]) {
+    await browser(async ({ asked, clock }) => {
+      expectMatchPage(manifest, MATCH);
+      const both = await Promise.all([read(parts[1]), read(parts[2])]);
+      assert.deepEqual(both.map((answer) => answer.body.data), [parts[1], parts[2]]);
+      clock.ms += elapsed;
+      assert.deepEqual((await read(parts[3])).body, { data: "own" });
+      assert.deepEqual(asked, [PAGE, parts[3]]);
+    }, { page: () => Response.json(whole(), { headers: { "cache-control": control, age: String(age) } }) });
+  }
+});
+
+for (const from of ["page", "early GET"])
+  test("PR-7 leaving as the " + from + " resolves keeps the prepared answer", () =>
+    browser(async ({ asked }) => {
+      const stop = new AbortController();
+      const part = parts[0];
+      if (from === "page") {
+        expectMatchPage(manifest, MATCH);
+        window.__vegaMatchPage.answer = Promise.resolve({ parts: whole().data.parts, until: Infinity });
+      } else {
+        window.__vegaReadsAhead = { at: Date.now(), reads: { [part]: Promise.resolve(Response.json({ data: part })) } };
+      }
+      const leaving = read(part, { signal: stop.signal });
+      // The response wins the race just before the cancelled reader would take its part.
+      if (from === "page") await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      stop.abort();
+      await assert.rejects(leaving, { name: "AbortError" });
+      assert.deepEqual((await read(part)).body, { data: part });
+      assert.deepEqual(asked, []);
+    }));
 
 test("PR-8 the script's own text", async () => {
   assert.ok(!matchPageScript("</script><b>").includes("</script"));

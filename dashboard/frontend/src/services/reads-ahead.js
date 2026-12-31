@@ -29,7 +29,6 @@ async function waited(read, signal) {
   });
   const answer = await Promise.race([read, left]);
   signal?.removeEventListener("abort", leave);
-  signal?.throwIfAborted();
   return answer;
 }
 
@@ -39,6 +38,7 @@ async function answerAhead(input, { method = "GET", signal } = {}) {
   const read = ahead?.reads?.[input];
   if (!read || method !== "GET" || Date.now() - ahead.at > KEEP_MS) return null;
   const response = await waited(read, signal);
+  signal?.throwIfAborted();
   // A body is read once.
   if (ahead.reads[input] !== read) return null;
   delete ahead.reads[input];
@@ -64,19 +64,23 @@ async function partOfPage(input, { method = "GET", signal } = {}) {
   const more = method === "GET" && page?.more?.exec(input)?.[0];
   const part = more || (method === "GET" && page?.left?.get(input));
   if (!part) return null;
+  signal?.throwIfAborted();
+  // Readers already waiting share even an answer with max-age=0.
+  const started = Date.now();
   page.answer ||= askMatchPage(page.url, PAGE_TIMEOUT_MS);
   const answer = await waited(page.answer, signal);
+  signal?.throwIfAborted();
   const held = (page.left.delete(input) || more) && answer?.parts?.[part];
-  if (!held || Date.now() > answer.until) return null;
+  if (!held || started > answer.until) return null;
   // Once: whoever asks again wants the answer of now.
   delete answer.parts[part];
   return Response.json(held.body, { status: held.status });
 }
 
 export async function fetchAhead(input, options) {
-  return (
-    (await answerAhead(input, options)) ||
-    (await partOfPage(input, options)) ||
-    fetch(input, options)
-  );
+  const answer =
+    (await answerAhead(input, options)) || (await partOfPage(input, options));
+  if (answer) return answer;
+  options?.signal?.throwIfAborted();
+  return fetch(input, options);
 }

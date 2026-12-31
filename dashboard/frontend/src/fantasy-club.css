@@ -925,12 +925,14 @@ button.fc-pill:hover {
   background: var(--veil-2);
   color: var(--ink);
   text-align: left;
-  cursor: pointer;
   transition:
     background 0.15s,
     color 0.15s;
 }
-.fantasy-mini-league:not([aria-pressed="true"]):hover:not(:disabled) {
+button.fantasy-mini-league {
+  cursor: pointer;
+}
+button.fantasy-mini-league:not([aria-pressed="true"]):hover:not(:disabled) {
   background: var(--pill-quiet-hover);
 }
 .fantasy-mini-league[aria-pressed="true"] {

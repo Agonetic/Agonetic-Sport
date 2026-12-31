@@ -1,6 +1,6 @@
 // The account adapter of the preferences sync (VI-38, site side) and its client of /api/account. Written before
 // dashboard/frontend/src/services/account-sync.js, from docs/COMPTES_SITE.md section 5:
-//  A1 first sign-in, the account empty: the browser's contract is PUT (no If-Match), returned, the marker recorded.
+//  A1 first sign-in, the account empty: the browser's contract is PUT (If-None-Match: *), returned, the marker recorded.
 //  A2 first sign-in on this browser, the account holding data: merged, PUT with If-Match only when it differs,
 //     returned; the marker recorded only once the account holds it.
 //  A3 marker present: the account's contract as it is, nothing written; the marker is per account id.
@@ -1023,6 +1023,7 @@ test("the client of /api/account: paths, methods, headers, errors", async () => 
   for (const s of seen.filter((s) => s.method !== "GET")) assert.equal(s.headers["content-type"], "application/json");
   assert.equal(seen[3].headers["if-match"], "3");
   assert.equal(seen[4].headers["if-match"], undefined);
+  assert.equal(seen[4].headers["if-none-match"], "*");
   assert.deepEqual(JSON.parse(seen[3].body), NOT_CHOSEN);
   // A save outlives the page it is sent from; the other requests do not need to.
   assert.deepEqual(seen.map((s) => Boolean(s.keepalive)), seen.map((s) => s.method === "PUT"));
@@ -1191,4 +1192,32 @@ test("a throttled conflict read delays the final save and retries the latest edi
   await pass(30_000);
   assert.deepEqual(calls, ["GET", "PUT", "GET", "PUT", "GET", "PUT"]);
   assert.deepEqual(clubsOf(remote).sort(), ["t_one", "t_remote", "t_start", "t_two"]);
+});
+
+test("two first sign-ins that both saw an empty account keep both browsers' favourites", async () => {
+  let remote = null, revision = null, firstReads = 0;
+  const ready = Promise.withResolvers(), puts = [];
+  const fetch = async (_, { method, headers, body }) => {
+    if (method === "GET") {
+      const snapshot = { contract: remote, revision };
+      if (revision == null) {
+        if (++firstReads === 2) ready.resolve();
+        await ready.promise;
+      }
+      return Response.json(snapshot);
+    }
+    puts.push([headers["if-none-match"], headers["if-match"]]);
+    if ((headers["if-none-match"] === "*" && remote) ||
+        (headers["if-match"] && Number(headers["if-match"]) !== revision))
+      return Response.json({ error: { code: "STALE" }, revision }, { status: 409 });
+    remote = JSON.parse(body);
+    return Response.json({ revision: ++revision });
+  };
+  const clients = ["t_one", "t_two"].map((id) =>
+    adapterFor({ api: createAccountApi({ fetch }) }, { local: withClubs(id) }));
+  await Promise.all(clients.map(({ adapter }) => adapter.load()));
+  assert.deepEqual(clubsOf(remote).sort(), ["t_one", "t_two"]);
+  assert.deepEqual(puts, [["*", undefined], ["*", undefined], [undefined, "1"]]);
+  assert.equal(revision, 2);
+  assert.ok(clients.every(({ storage }) => hasMerged(storage, "acc-1")));
 });

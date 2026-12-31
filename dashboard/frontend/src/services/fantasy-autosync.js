@@ -82,7 +82,6 @@ export async function runFantasyAutoSync({
     retryMs,
     attemptedAt: getAttempts(),
   });
-  if (!initialTargets.length) return { synced: [], skipped: [] };
 
   const synced = [];
   const skipped = [];
@@ -95,7 +94,8 @@ export async function runFantasyAutoSync({
     }
 
     // Re-check fresh localStorage right before fetching (handles cross-tab refreshes or disconnects).
-    const liveTargets = staleLiveFantasyTargets(readLinks(), readSquads(), {
+    const before = readSquads();
+    const liveTargets = staleLiveFantasyTargets(readLinks(), before, {
       now: now(),
       ttlMs,
       retryMs,
@@ -110,6 +110,7 @@ export async function runFantasyAutoSync({
       continue;
     }
 
+    const revision = JSON.stringify(before?.[target.providerId]);
     inFlight.add(key);
     setAttempt(key, now());
     try {
@@ -125,11 +126,13 @@ export async function runFantasyAutoSync({
         continue;
       }
 
-      // Guard against the user disconnecting or changing teamId while the fetch was in flight.
+      // A manual refresh can replace the same team while this request is pending.
       const latestLinks = readLinks();
+      const currentSquads = readSquads();
       if (
         !latestLinks ||
-        latestLinks[stillNeeded.providerId] !== stillNeeded.teamId
+        latestLinks[stillNeeded.providerId] !== stillNeeded.teamId ||
+        JSON.stringify(currentSquads?.[target.providerId]) !== revision
       ) {
         skipped.push(stillNeeded.providerId);
         continue;
@@ -144,11 +147,8 @@ export async function runFantasyAutoSync({
         continue;
       }
 
-      const currentSquads = readSquads();
       writeSquads({ ...currentSquads, [stillNeeded.providerId]: clean });
 
-      // Only push a watchlist update (and AWS preferences sync) when the squad's matched
-      // player list or team name actually changed, avoiding redundant Account API writes.
       if (typeof updateResearch === "function") {
         const currentResearch =
           typeof getResearchData === "function" ? getResearchData() : null;

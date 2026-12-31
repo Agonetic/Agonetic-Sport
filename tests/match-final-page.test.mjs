@@ -82,7 +82,7 @@ async function open(t, { endpoints = false, fallback, minutes = 113, feed = null
         return { data: enabled ? say.feed : null, settling: false };
       },
     },
-    "../hooks/useEarlyLive.js": { __esModule: true, default: () => null },
+    "../hooks/useEarlyLive.js": { __esModule: true, default: (_, pending) => (say.probing = pending, null) },
     "../hooks/useFinalRead.js": await compile("hooks/useFinalRead.js", {}),
     "../hooks/useLeagueSeason.js": { __esModule: true, default: () => ({ loading: true }) },
     "../hooks/useCrestColours.js": { __esModule: true, default: () => ({}) },
@@ -580,3 +580,17 @@ for (const [label, fallback, home] of [
     else assert.equal(seen.score, home + " – 1");
   });
 }
+
+test("a delayed retry does not extend the provisional score probe", async (t) => {
+  let tries = 0;
+  const fallback = { read: async () => {
+    if (++tries === 1) throw Object.assign(new Error("busy"), { retryable: true, retryAfterMs: 3000 });
+    return resultAt(2, 3);
+  } };
+  const page = await open(t, { minutes: 280, fallback });
+  assert.equal(page.say.probing, true);
+  await React.act(async () => t.mock.timers.tick(1800));
+  assert.deepEqual([tries, page.say.probing], [1, false]);
+  await page.wait(2);
+  assert.deepEqual([tries, page.seen().score], [2, "3 – 1"]);
+});

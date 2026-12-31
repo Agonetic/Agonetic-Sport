@@ -18,6 +18,7 @@ export function withoutCompanionReds(events) {
     (kind === "secondyellow" ? dismissal : red).push(row);
   }
   if (!dismissal.length || !red.length) return events;
+  const result = events.slice();
   const drop = new Set();
   const match = (same) => {
     for (const e of red) {
@@ -26,7 +27,12 @@ export function withoutCompanionReds(events) {
         (other) => other.cancelled === e.cancelled && same(e, other),
       );
       if (i !== -1) {
-        dismissal.splice(i, 1);
+        const [second] = dismissal.splice(i, 1);
+        if (!second.player && e.player)
+          result[second.index] = {
+            ...events[second.index],
+            player: events[e.index].player,
+          };
         drop.add(e.index);
       }
     }
@@ -37,15 +43,23 @@ export function withoutCompanionReds(events) {
     (!a.team || !b.team || a.team === b.team);
   match((a, b) => samePlayer(a, b) && a.clock === b.clock);
   match(samePlayer);
+  // Without both names, the team and clock must identify just one pair.
+  const possible = (a, b) =>
+    (!a.player || !b.player) &&
+    a.timed &&
+    a.team &&
+    a.team === b.team &&
+    a.clock === b.clock &&
+    a.cancelled === b.cancelled;
   match(
     (a, b) =>
-      !a.player &&
-      a.timed &&
-      a.team &&
-      a.team === b.team &&
-      a.clock === b.clock,
+      possible(a, b) &&
+      !dismissal.some((other) => other !== b && possible(a, other)) &&
+      !red.some(
+        (other) => other !== a && !drop.has(other.index) && possible(other, b),
+      ),
   );
-  return events.filter((_, i) => !drop.has(i));
+  return result.filter((_, i) => !drop.has(i));
 }
 
 export function summarizeDiscipline(id, results) {
@@ -54,13 +68,13 @@ export function summarizeDiscipline(id, results) {
     if (!Array.isArray(result?.events)) continue;
     const seen = new Set();
     const events = result.events.filter((event) => {
-      if (event.player?.id !== id) return false;
       if (!event.id) return true;
       if (seen.has(event.id)) return false;
       seen.add(event.id);
       return true;
     });
     for (const event of withoutCompanionReds(events)) {
+      if (event.player?.id !== id) continue;
       const kind = String(event.event_type || "").toLowerCase();
       if (kind === "yellowcard") totals.yellow++;
       if (kind === "secondyellow") totals.secondYellow++;

@@ -203,3 +203,25 @@ test("a Fantasy list hidden on clubs uses the visible list for links and the act
   assert.equal(current().isFavorite("clubs", club.id), false);
   assert.equal(links.at(-1).className, "favorites-empty-cta");
 });
+
+test("club and match bookmarks from an active fantasy list survive squad refresh and unlink", async (t) => {
+  const { syncSquadToResearchLists } = await import("../dashboard/frontend/src/services/fantasy-squads.js");
+  const fantasy = { id: "fantasy-fpl", name: "Squad", entries: [other] };
+  const existing = { ...main, entries: [player] };
+  const { current, show, act, links, reset } = await saved(t, [existing, fantasy], fantasy.id);
+  await show();
+  await act(() => current().toggleFavorite(club));
+  const game = { kind: "matches", id: "m_1", name: "Match" };
+  await act(() => current().toggleFavorite(game));
+  const refreshed = { teamName: "Latest", players: [{ name: "Fresh", vegaPlayerId: "p_3" }] };
+  for (const roster of [refreshed, null]) {
+    await act(() => current().update((before) => syncSquadToResearchLists(before, "fpl", roster)));
+    const visible = current().data.lists.find((list) => list.id === "main");
+    assert.deepEqual(visible.entries.map((entry) => entry.id), ["p_1", club.id, game.id]);
+    if (roster) assert.deepEqual(current().currentList.entries.map((entry) => entry.id), ["p_3"]);
+    await show("players");
+    reset();
+    await show("clubs");
+    assert.match(links[0].href, /^\/clubs\/\?id=t_1/);
+  }
+});

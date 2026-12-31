@@ -91,6 +91,7 @@ export function createAccountApi({
     if (method !== "GET") headers["content-type"] = type;
     if (ifMatch !== undefined && ifMatch !== null)
       headers["if-match"] = String(ifMatch);
+    else if (method === "PUT" && preferences) headers["if-none-match"] = "*";
     let response;
     try {
       response = await fetchImpl(`${base}${path}`, {
@@ -506,26 +507,23 @@ export function createAccountAdapter({
       const held = await api.getPreferences();
       const remote = held?.contract ?? null;
       revision = Number.isSafeInteger(held?.revision) ? held.revision : null;
-      if (remote === null) {
-        const mine = validateContract(local);
-        ((left = null), (opened = local));
-        await put(mine);
-        markMerged(storage, accountId);
-        return mine;
-      }
-      if (!readable(remote)) return remote; // another version: the seam stops and reports, nothing written
-      const theirs = validateContract(remote);
-      if (hasMerged(storage, accountId)) {
+      if (remote !== null && !readable(remote)) return remote;
+      const theirs = remote === null ? null : validateContract(remote);
+      if (theirs && round === 0 && hasMerged(storage, accountId)) {
         base = theirs;
         return theirs;
       }
       ((left = null), (opened = local));
+      // Both devices may have read an empty account. The loser of the create
+      // retries this same first-sign-in merge against the winning revision.
       let rejected;
-      const { contract: merged, error } = mergeFirstSignIn(theirs, local, {
-        onFull: (kind) => {
-          rejected = kind;
-        },
-      });
+      const { contract: merged, error } = theirs
+        ? mergeFirstSignIn(theirs, local, {
+            onFull: (kind) => {
+              rejected = kind;
+            },
+          })
+        : { contract: validateContract(local) };
       if (error) report(error);
       if (JSON.stringify(merged) === JSON.stringify(theirs)) {
         base = theirs;

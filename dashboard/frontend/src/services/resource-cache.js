@@ -81,7 +81,7 @@ export function createResourceCache({
     item.retained = retain;
     let pending;
     pending = Promise.resolve()
-      .then(() => loader({ signal: controller.signal }))
+      .then(() => loader({ signal: controller.signal, force }))
       .then(
         (value) => {
           if (item.pending === pending && entries.get(key) === item) {
@@ -166,6 +166,7 @@ export function createResourceCache({
     load,
     observers,
     recent,
+    pending: (key) => entries.get(key)?.pending,
     peek: (key) => entries.get(key)?.snapshot,
     updatedAt: (key) => entries.get(key)?.updatedAt ?? -Infinity,
     peekSince(key, since) {

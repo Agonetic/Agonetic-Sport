@@ -109,7 +109,15 @@ export function rereadResources(test) {
   for (const key of observers.keys())
     if (!cache.peek(key) && test(key)) cache.forget(key);
   for (const key of [...cache.keys()]) if (test(key)) cache.forget(key);
-  for (const reread of [...onScreen]) reread(test);
+  // An answer already on its way may still describe the live match. All
+  // subscribers join one fresh read after it settles, if still on screen.
+  for (const read of onScreen) {
+    if (!test(read.key)) continue;
+    const refresh = () => {
+      if (onScreen.has(read)) void read.retry();
+    };
+    Promise.resolve(cache.pending(read.key)).then(refresh, refresh);
+  }
 }
 const answered = Object.freeze({ loading: false });
 /**
@@ -243,22 +251,19 @@ export function useRead(key, loader, enabled, stamp) {
       read.load(reconnect && { reconnect }).catch(() => {});
       reconnect = undefined;
     };
-    const reread = (test) => {
-      if (test(key)) void retry();
-    };
     refreshIfStale();
-    onScreen.add(reread);
+    onScreen.add(read);
     window.addEventListener("focus", refreshIfStale);
     // What failed while the browser was offline comes back with the connection, without a tap.
     window.addEventListener("online", refreshIfStale);
     document.addEventListener("visibilitychange", refreshIfStale);
     return () => {
-      onScreen.delete(reread);
+      onScreen.delete(read);
       window.removeEventListener("focus", refreshIfStale);
       window.removeEventListener("online", refreshIfStale);
       document.removeEventListener("visibilitychange", refreshIfStale);
     };
-  }, [key, enabled, retry, stamp]);
+  }, [key, enabled, read, stamp]);
   return {
     ...result,
     retry,

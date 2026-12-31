@@ -1008,6 +1008,39 @@ class TwoSources(Base):
             self.assertReloaded(match)
         self.assertEqual(self.one("SELECT xg FROM core.shots WHERE season_id=%s AND match_id=%s", SEASON, match), 0.25)
 
+    def test_event_repair_keeps_joined_clock_evidence_during_preview_and_rewrite(self):
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import events_file
+        from vega.panna import ingest
+        match, account, home, person, _ = self.reloaded()
+        with TemporaryDirectory() as root:
+            path = Path(root) / "opta_events.parquet"
+            card = account, "yellow_card", 52, 6, home, person, None
+            events_file(path, [card])
+            ingest.load_events(self.db, path)
+            self.assertReloaded(match)
+            self.x("""INSERT INTO ops.family_provenance(match_id, family, provider) VALUES (%s,'events','opta')
+                      ON CONFLICT (match_id,family) DO UPDATE SET provider='opta'""", match)
+            with self.subTest("unchanged"):
+                for dry in (True, False, False):
+                    done = ingest.repair_opta_events(self.db, path, dry_run=dry)
+                    self.assertEqual(done["matches_needing_repair"], 0)
+                    self.assertReloaded(match)
+            events_file(path, [card, (account, "yellow_card", 74, 0, home, person, None)])
+            self.assertEqual(ingest.repair_opta_events(self.db, path, dry_run=True)["matches_needing_repair"], 1)
+            for changed in (1, 0):
+                self.assertEqual(ingest.repair_opta_events(self.db, path)["matches_repaired"], changed)
+                self.assertEqual(self.x("""SELECT minute, period, minute_added FROM core.match_events
+                                          WHERE season_id=%s AND match_id=%s ORDER BY seq""", SEASON, match).fetchall(),
+                                 [(52, "first_half", 7), (74, "second_half", None)])
+
+            # The second card was withdrawn and the first card moved.
+            events_file(path, [(account, "yellow_card", 36, 6, home, person, None)])
+            self.assertEqual(ingest.repair_opta_events(self.db, path)["matches_repaired"], 1)
+            self.assertEqual(self.x("""SELECT minute, period, minute_added FROM core.match_events
+                                      WHERE season_id=%s AND match_id=%s""", SEASON, match).fetchall(),
+                             [(36, "first_half", None)])
+
     def test_manual_replay_keeps_the_same_merged_details_as_a_normal_import(self):
         from tempfile import TemporaryDirectory
         from test_panna_halves_e2e import shots_file, events_file, SAVED

@@ -51,7 +51,7 @@ def _reused_ids(values):
     return {entry for entry, count in counts.items() if count > 1}
 
 
-def previous(conn, table, pairs):
+def previous(conn, table, pairs, *, lock=True):
     """Joined matches, including later links with a verified weekly observation."""
     if table not in _FIELDS or not pairs:
         return {}
@@ -75,7 +75,8 @@ def previous(conn, table, pairs):
     else:
         fields += ("provider_shot_key",)
     query = sql.SQL("""SELECT match_id, team_id, player_id, minute, {kind}, {details} FROM core.{table}
-                       WHERE season_id=%s AND match_id=ANY(%s) ORDER BY match_id, {number} FOR UPDATE""").format(
+                       WHERE season_id=%s AND match_id=ANY(%s) ORDER BY match_id, {number}{lock}""").format(
+        lock=sql.SQL(" FOR UPDATE" if lock else ""),
         table=sql.Identifier(table),
         kind=sql.Identifier("outcome" if table == "shots" else "event_type"),
         number=sql.Identifier("shot_no" if table == "shots" else "seq"),
@@ -158,9 +159,9 @@ def enrich(conn, table, known, rows, *, rejects_joined_shot=None):
         _restore_goal_scores(conn, rows, scores)
 
 
-def supplement(conn, table, columns, rows, *, rejects_joined_shot=None):
+def supplement(conn, table, columns, rows, *, rejects_joined_shot=None, lock=True):
     """Adapt the fixed-column batches the file loaders use. Leave ordinary files untouched."""
-    known = previous(conn, table, {r[:2] for r in rows})
+    known = previous(conn, table, {r[:2] for r in rows}, lock=lock)
     if not known:
         return columns, rows
     selected = {key[0] for key in known}

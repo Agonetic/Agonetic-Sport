@@ -1501,6 +1501,14 @@ def _with_kept_halves(evs: list[tuple], kept: KeptHalves, vmid: int) -> list[tup
     return normalize_opta_own_goal_teams(ordered, facts.home, facts.away, *facts.final)
 
 
+_EVENT_FIELDS = ["season_id", "match_id", "seq", "team_id", "event_type", "minute", "period",
+                 "player_id", "related_player_id", "is_own_goal", "is_penalty"]
+
+
+def _event_rows(sid, vmid, ordered):
+    return [(sid, vmid, seq, *event[2:10]) for seq, event in enumerate(ordered[:32767], start=1)]
+
+
 @_again_after_deadlock
 def load_events(
     conn,
@@ -1559,20 +1567,14 @@ def load_events(
                 if evs is None or not reviewed_replays.permits(sheets, vmid, evs, kept.facts.get(vmid)):
                     continue
                 touched.add((vmid, sid))
-                for seq, (_, _, vtid, ev_type, minute, period, pid, rel, is_og, is_pen, _ev_id) in enumerate(evs, start=1):
-                    if seq > 32767:
-                        break
-                    rows.append((sid, vmid, seq, vtid, ev_type, minute, period, pid, rel, is_og, is_pen))
+                rows.extend(_event_rows(sid, vmid, evs))
             rows = joined_details.preserve_played_lists(conn, "events", rows, touched)
             if rows:
                 stat_observations.record_opta(conn, "events", ((r[1], r) for r in rows))
                 marked = _mark_family_opta(conn, touched, ("events",))
                 event_players: set[int] = set()
                 count, changed = _replace_matches(
-                    conn, "match_events",
-                    ["season_id", "match_id", "seq", "team_id", "event_type", "minute", "period",
-                     "player_id", "related_player_id", "is_own_goal", "is_penalty"],
-                    rows, event_players=event_players,
+                    conn, "match_events", _EVENT_FIELDS, rows, event_players=event_players,
                 )
                 written += count
                 changed |= marked
@@ -5675,27 +5677,25 @@ def repair_opta_events(
                 kept = KeptHalves(conn, [(k[0], k[1]) for k in chunk_keys], "match_events", incoming_goals=observed_goals)
                 sheets = replays.sheets(conn, chunk_keys, kept.own_reviews, lock=False)
                 kept.fixed_duration = {m for m, sheet in sheets.items() if sheet and sheet.result}
-                diff_entries: list[tuple[int, int, str, int | None, list[tuple], set[int]]] = []
+                proposed = {}
                 for key in chunk_keys:
                     sid, vmid, omid, ed_id = key
                     raw_evs = by_match.pop(key)
                     evs_sorted = _with_kept_halves(raw_evs, kept, vmid)
                     if evs_sorted is None or not reviewed_replays.permits(sheets, vmid, evs_sorted, kept.facts.get(vmid)):
                         continue
-                    evs_sorted = evs_sorted[:32767]
-                    want_sig = [
-                        (vtid, ev_type, minute, period, pid, rel, bool(is_og), bool(is_pen))
-                        for _, _, vtid, ev_type, minute, period, pid, rel, is_og, is_pen, _eid in evs_sorted
-                    ]
-                    cur_sig = existing_by_sm.get((sid, vmid), [])
-                    if want_sig != cur_sig:
-                        old_pids: set[int] = set()
-                        for _vt, _et, _mn, _pr, opid, orel, _og, _pn in cur_sig:
-                            if opid is not None:
-                                old_pids.add(int(opid))
-                            if orel is not None:
-                                old_pids.add(int(orel))
-                        diff_entries.append((sid, vmid, omid, ed_id, evs_sorted, old_pids))
+                    proposed[key] = _event_rows(sid, vmid, evs_sorted)
+                # Compare the same periods as a normal reload. Retain the original
+                # proposals so _replace_matches rechecks the evidence under lock.
+                _, preview = joined_details.supplement(
+                    conn, "match_events", _EVENT_FIELDS,
+                    [row for rows in proposed.values() for row in rows], lock=False,
+                )
+                wanted = defaultdict(list)
+                for row in preview:
+                    wanted[row[:2]].append(row[3:11])
+                diff_entries = [(*key, rows) for key, rows in proposed.items()
+                                if wanted[key[:2]] != existing_by_sm[key[:2]]]
 
                 if not diff_entries:
                     continue
@@ -5704,7 +5704,7 @@ def repair_opta_events(
                     continue
 
                 def _apply_chunk(_diff=diff_entries):
-                    lock_mids = sorted({m for _s, m, _o, _ed, _evs, _op in _diff})
+                    lock_mids = sorted({entry[1] for entry in _diff})
                     rows_to_ins = []
                     repaired_sm: list[tuple[int, int]] = []
                     event_players: set[int] = set()
@@ -5750,33 +5750,21 @@ def repair_opta_events(
                         ).fetchall()
                     }
                     skipped_live = 0
-                    for sid, vmid, omid, _, evs_sorted, old_pids in _diff:
+                    for sid, vmid, omid, _, rows in _diff:
                         if ((omid, vmid) not in live_ok
                                 or locked_sheets.get(vmid, ()) != sheets.get(vmid, ())
                                 or vmid in reviewed and confirmed.get(vmid) != kept.own_reviews[vmid]):
                             skipped_live += 1
                             continue
                         repaired_sm.append((sid, vmid))
-                        event_players.update(old_pids)
-                        for seq, (_, _, vtid, ev_type, minute, period, pid, rel, is_og, is_pen, _eid) in enumerate(evs_sorted, start=1):
-                            if pid is not None:
-                                event_players.add(int(pid))
-                            if rel is not None:
-                                event_players.add(int(rel))
-                            rows_to_ins.append((sid, vmid, vtid, seq, ev_type, minute, period, pid, rel, is_og, is_pen))
+                        rows_to_ins.extend(rows)
                     if repaired_sm:
-                        _mark_family_opta(conn, {(vmid, sid) for sid, vmid in repaired_sm}, ("events",))
-                        _bulk_delete_by_season_match(conn, "match_events", repaired_sm)
-                        w_cnt = _copy_upsert(
-                            conn, "match_events",
-                            ["season_id", "match_id", "team_id", "seq", "event_type", "minute", "period",
-                             "player_id", "related_player_id", "is_own_goal", "is_penalty"],
-                            rows_to_ins,
-                            ["season_id", "match_id", "seq"],
-                            return_rowcount=True,
+                        marked = _mark_family_opta(conn, {(vmid, sid) for sid, vmid in repaired_sm}, ("events",))
+                        w_cnt, changed = _replace_matches(
+                            conn, "match_events", _EVENT_FIELDS, rows_to_ins, event_players=event_players,
                         )
-                        _publish_matches_tx(conn, set(repaired_sm), event_players=event_players)
-                        return len(repaired_sm), w_cnt, skipped_live
+                        _publish_matches_tx(conn, changed | marked, event_players=event_players)
+                        return len(changed), w_cnt, skipped_live
                     return 0, 0, skipped_live
 
                 m_cnt, r_cnt, sk_cnt = _run_tx_with_retry(conn, _apply_chunk, label=f"repair_opta_events:{wave_start}:{chunk_start}")

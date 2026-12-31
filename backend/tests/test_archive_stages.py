@@ -271,6 +271,30 @@ class ArchiveGoalOrderTest(ArchiveStageFixture):
         self.assertEqual((held["matches"], sum(held["held"].values())), (0, 7))
         self.assertEqual(self.snapshot(), before)
 
+    def test_import_must_report_drift_even_when_the_file_matches_the_changed_database(self):
+        cases = self.seed_order()
+        plan = self.order_cli("--dry-run")
+        self.order_cli("--at-most", "7", "--plan-sha256", plan["plan_sha256"])
+        for column, sql in (
+            ("scorer", "UPDATE core.match_events SET player_name='Changed' WHERE season_id=1990 AND match_id=516189 AND seq=0"),
+            ("flag", "UPDATE core.match_events SET is_penalty=true WHERE season_id=1990 AND match_id=516189 AND seq=0"),
+            ("owner", "DELETE FROM core.provider_ids WHERE provider='opta' AND entity_id=5183"),
+        ):
+            with self.subTest(column=column), self.db.transaction(force_rollback=True):
+                self.assertEqual(self.x(sql).rowcount, 1)
+
+                def corrected(match):
+                    goals = match["goals"]
+                    match["goals"] = [dict(goals[i], score=score) for i, score in
+                                      zip((0, 3, 1, 2), ([1, 0], [1, 1], [2, 1], [3, 1]))]
+                    if column == "scorer":
+                        match["goals"][0]["player"] = "Changed"
+
+                before = self.snapshot()
+                result = self.replay(1990, corrected, cases)
+                self.assertEqual([r["class"] for r in result["matches"]], ["held"])
+                self.assertEqual(self.snapshot(), before)
+
 
 class ArchiveStagesTest(ArchiveStageFixture):
     def test_reload_drift_cannot_create_clubs_or_change_goals_even_before_the_command(self):

@@ -436,7 +436,70 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
         return dict(key=f"r:{competition}:{index}", competitionId=competition, competition="FA Cup",
                     country="Angleterre", date=day, round=stage, team1=home, team2=away, score=score,
                     source=dict(et=score, p=kicks, nonmatch="NA"), dateNote=False,
-                    notes=["après prolongation", f"tirs au but {kicks[0]} – {kicks[1]}"])
+                    notes=["après prolongation"] + ([f"tirs au but {kicks[0]} – {kicks[1]}"] if kicks else []))
+
+    def test_draw_at_ninety_does_not_decide_the_duration_of_the_first_final(self):
+        first = self.cup_result(1875, 24, "1876-03-11", "Wanderers", "Old Etonians", [1, 1], None, "f")
+        first["source"]["neutral"] = True
+        first["notes"].append("terrain neutre")
+        self.historical_sheet(1875, [first])
+
+        def result():
+            return self.x("""SELECT home_score_90,away_score_90,home_score_et,away_score_et,is_neutral,
+                                    home_penalty_score,away_penalty_score FROM core.matches""").fetchone()
+        original = result()[2:]
+        self.assertEqual(original, (1, 1, True, None, None))
+        with self.subTest(case="fresh"):
+            self.assertEqual(result()[:2], (1, 1))
+        self.x("UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL")
+        plan = self.regulation_command("--dry-run")
+        self.assertEqual(plan["matches"], 1)
+        self.regulation_command("--at-most", "1", "--plan-sha256", plan["plan_sha256"])
+        self.assertEqual(result(), (1, 1, *original))
+        before = self.state(), self.published()
+        self.historical_sheet(1875, [first])
+        self.assertEqual((self.state(), self.published()), before)
+        self.assertEqual(self.regulation_command("--dry-run")["matches"], 0)
+
+    def test_four_cup_replays_separate_regulation_from_extra_time_and_unplayed_kicks(self):
+        doncaster = self.cup_result(1993, 47, "1993-12-01", "Doncaster Rovers", "Shrewsbury Town", [1, 2], None)
+        marine = self.cup_result(1993, 41, "1993-11-29", "Marine", "Stalybridge Celtic", [4, 4], [2, 4])
+        runcorn = self.cup_result(1994, 44, "1994-11-22", "Runcorn", "Halifax Town", [1, 3], None)
+        neighbour = self.cup_result(1994, 45, "1994-11-22", "A", "B", [1, 2], None)
+        oxford = self.cup_result(1999, 48, "1999-11-09", "Oxford City", "Wycombe Wanderers", [1, 1], None)
+
+        def replay():
+            self.historical_sheet(1993, [doncaster, marine])
+            self.historical_sheet(1994, [runcorn, neighbour])
+            self.historical_sheet(1999, [oxford])
+
+        def results():
+            return self.x("""SELECT match_date::text,home_team_name,home_score_90,away_score_90,
+                                    home_score_et,away_score_et,home_penalty_score,away_penalty_score
+                             FROM core.matches ORDER BY season_id,archive_position""").fetchall()
+        expected = [("1993-12-01", "Doncaster Rovers", 1, 1, 1, 2, None, None),
+                    ("1993-11-29", "Marine", 3, 3, 4, 4, 2, 4),
+                    ("1994-11-22", "A", None, None, 1, 2, None, None),
+                    ("1994-11-21", "Runcorn", 1, 1, 1, 3, None, None),
+                    ("1999-11-09", "Oxford City", 1, 1, 1, 1, None, None)]
+        replay()
+        with self.subTest(case="fresh"):
+            self.assertEqual(results(), expected)
+        self.x("""UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL,
+                  match_date=CASE WHEN season_id=1994 THEN '1994-11-22'::date ELSE match_date END,
+                  archive_position=CASE WHEN season_id=1994 THEN (archive_key=%s)::int ELSE archive_position END""",
+               (neighbour["key"],))
+        before = self.state(), self.published(), results()
+        plan = self.decision_command("--dry-run")
+        self.assertEqual((plan["matches"], plan["positions"], plan["clocks"]), (4, 2, 0))
+        self.assertEqual((self.state(), self.published(), results()), before)
+        self.decision_command("--at-most", "4", "--plan-sha256", plan["plan_sha256"])
+        self.assertEqual(results(), expected)
+        self.assertFalse(self.events())
+        before = self.state(), self.published(), results()
+        replay()
+        self.assertEqual((self.state(), self.published(), results()), before)
+        self.assertEqual(self.decision_command("--dry-run")["matches"], 0)
 
     def test_existing_decisions_need_an_exact_confirmed_preview_even_with_an_empty_timeline(self):
         slough = self.cup_result(1998, 45, "1998-11-24", "Slough Town", "Macclesfield Town", [1, 1], [9, 8])

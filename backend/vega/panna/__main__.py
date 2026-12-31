@@ -280,7 +280,7 @@ def main(argv=None) -> int:
             "repair-league-results", "link-league-archives", "recover-league-reports", "align-league-fixtures", "repair-shot-names",
             "repair-reviewed-results", "repair-cup-overlap",
             "settle-match-reports", "settle-namesakes", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
-            "repair-archive-decisions", "repair-archive-cup-finals", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries",
+            "repair-archive-repeated-goals", "repair-archive-goal-scores", "repair-archive-decisions", "repair-archive-cup-finals", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries",
             "repair-archive-austria",
             "repair-phase3-cleanup",
             "merge-reep-zero-fact-stubs", "purge-phantom-pms", "repair-stranded-pfo",
@@ -364,7 +364,7 @@ def main(argv=None) -> int:
         print("--mode resolve-reviews does not support --dry-run. Use --mode review to inspect pending items.", file=sys.stderr)
         return 1
     if args.mode in ("repair-archive-austria", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
-                     "repair-archive-decisions", "repair-archive-cup-finals", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries"):
+                     "repair-archive-repeated-goals", "repair-archive-goal-scores", "repair-archive-decisions", "repair-archive-cup-finals", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries"):
         allowed = {"--mode", "--database-url", "--dry-run", "--at-most", "--plan-sha256"}
         options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
         if not set(options) <= allowed or len(set(options)) != len(options):
@@ -386,6 +386,10 @@ def main(argv=None) -> int:
             from .archive_beneficiaries import repair
         elif args.mode == "repair-archive-cup-ties":
             from .archive_cup_ties import repair
+        elif args.mode in ("repair-archive-repeated-goals", "repair-archive-goal-scores"):
+            from functools import partial
+            from . import archive_repeated_goals
+            repair = partial(archive_repeated_goals.repair, headers=args.mode == "repair-archive-goal-scores")
         elif args.mode == "repair-archive-goal-pairs":
             from .archive_goal_pairs import repair
         elif args.mode == "repair-archive-cup-finals":

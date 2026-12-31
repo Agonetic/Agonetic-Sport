@@ -1,5 +1,8 @@
 """The five formerly unresolvable goal sheets, read and repaired under the collector role."""
+import json
 import os
+import subprocess
+import sys
 import unittest
 
 from template_base import fresh, is_disposable_local_dsn
@@ -130,6 +133,41 @@ class ArchiveClubProof(unittest.TestCase):
         return [self.x(f"SELECT xmin::text,to_jsonb(r) FROM {table} r ORDER BY 2").fetchall()
                 for table in ("core.matches", "core.match_events", "core.teams", "core.provider_ids",
                               "core.team_side_corrections", "ops.resource_versions")]
+
+    def test_operator_only_publishes_the_dry_run_and_rejects_other_modes_options(self):
+        def run(*args, expected="ok"):
+            options = "-c%20role%3Dvega_collect"
+            if "--dry-run" in args:
+                options += "%20-c%20default_transaction_read_only%3Don"
+            proc = subprocess.run(
+                [sys.executable, "-m", "vega.panna", "--mode", "repair-archive-club-proof", *args],
+                env=dict(os.environ, V2_DATABASE_URL=DSN + "?options=" + options),
+                capture_output=True, timeout=30, text=True,
+            )
+            self.assertNotIn(DSN, proc.stdout + proc.stderr)
+            self.assertEqual(proc.returncode, int(expected != "ok"), proc.stderr[:150])
+            report = json.loads(proc.stdout)
+            self.assertEqual(report["status"], expected)
+            return report
+
+        before = self.snapshot()
+        preview = run("--dry-run")
+        self.assertEqual((preview["matches"], preview["goals"], preview["updated"]), (5, 16, 0))
+        token = preview["plan_sha256"]
+        run(expected="invalid_scope")
+        run("--season", "2019", "--dry-run", expected="invalid_scope")
+        run("--dry-run", "--dry-run", expected="invalid_scope")
+        run("--at-most", "6", "--plan-sha256", token, expected="invalid_scope")
+        run("--at-most", "4", "--plan-sha256", token, expected="plan_changed")
+        run("--at-most", "5", "--plan-sha256", "0" * 64, expected="plan_changed")
+        self.assertEqual(self.snapshot(), before)
+        applied = run("--at-most", "5", "--plan-sha256", token)
+        self.assertEqual((applied["updated"], applied["targets_sha256"]), (5, preview["targets_sha256"]))
+        after = self.snapshot()
+        self.assertNotEqual(before, after)
+        self.assertEqual(run("--dry-run")["matches"], 0)
+        run("--at-most", "5", "--plan-sha256", token, expected="plan_changed")
+        self.assertEqual(self.snapshot(), after)
 
     def test_preview_write_publish_and_replay_all_five_without_touching_other_facts(self):
         before = self.snapshot()

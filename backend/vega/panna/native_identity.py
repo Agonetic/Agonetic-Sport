@@ -467,11 +467,17 @@ def _tm_rosters(conn, stamp, scopes, *, holds=None):
         blocked = blocked or owner in holds.blocked_entities
         if not blocked and ("transfermarkt", key) in holds.provider_keys:
             continue
-        by_name[club, year, normalize(name)].append((key, shirt, owner, blocked))
+        if folded := normalize(name):
+            by_name[club, year, folded].append((key, shirt, owner, blocked))
     return by_name
 
 
-def roster_vetoes(conn, claims):
+def _roster_matches(rosters, club, year, name):
+    folded = normalize(name)
+    return rosters.get((club, year, folded), ()) if folded else ()
+
+
+def roster_vetoes(conn, claims, *, bio_map=None):
     """A positive lineup must not override a competing current TM roster owner.
 
     Re-read the current observation, including snapshots awaiting evaluation.
@@ -511,7 +517,10 @@ def roster_vetoes(conn, claims):
     matches = defaultdict(set)
     for key,club,year,name in rows:
         team = clubs.get(club, _Binding())
-        targets = tm.get((team.tm, year, normalize(name or "")), [])
+        # A verified biography can change while the dated squad stays identical.
+        bio = (bio_map or {}).get(key) or {}
+        current_name = bio.get("full_name") or bio.get("player_name") or name
+        targets = _roster_matches(tm, team.tm, year, current_name)
         arrival = arrivals.get(proposed[key])
         if team.blocked or len(targets) > 1 or (arrival and arrival[0] != team.entity):
             contested.add(key)
@@ -582,7 +591,7 @@ def _decisions(conn, stamp, rows):
         target = None
         lineup_ok = bool(shirts) and not (player.legacy or team.legacy)
         tm_ok = False
-        matches = tm.get((team.tm, year, normalize(name or player.name or "")), []) if kind == "club" else []
+        matches = _roster_matches(tm, team.tm, year, name or player.name) if kind == "club" else ()
         issue = None
         if multiplicity[key, kind] != 1:
             issue = "multiple_memberships"

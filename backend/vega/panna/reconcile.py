@@ -4226,12 +4226,37 @@ def reconcile_players_for_appearances(
                 )
                 enriched_pids.add(opid)
 
+    def unchanged_lineup_claims(claims):
+        if not claims:
+            return []
+        # Store.save_family takes the match FOR UPDATE before replacing a
+        # lineup. Lock only the proposed players' games, in the same order.
+        games = {key: {a["vega_match_id"] for a in by_opta_pid[key] if a.get("vega_match_id")}
+                 for key, _, _ in claims}
+        mids = {mid for ids in games.values() for mid in ids}
+        ordered = sorted(mids)
+        conn.execute("SELECT id FROM core.matches WHERE id=ANY(%s::int[]) ORDER BY id FOR SHARE", (ordered,))
+
+        # A new rival can invalidate uniqueness even if the chosen player's
+        # shirt is unchanged. Check both sides, including removed appearances.
+        remaining = {side: len(rows) for side, rows in match_lineups.items() if side[0] in mids}
+        changed = set()
+        for mid, tid, pid, shirt, played in independent_lineup_rows(conn, ordered, with_minutes=True):
+            if ((pid, "", shirt) not in match_lineups.get((mid, tid), ())
+                    or played != pitch_played.get((mid, tid, pid))):
+                changed.add(mid)
+            else:
+                remaining[mid, tid] -= 1
+        changed.update(mid for (mid, _), n in remaining.items() if n)
+        return [row for row in claims if games[row[0]].isdisjoint(changed)]
+
     def publish_native(claims, possible):
         # No writes or open transaction during the whole-file comparison.
         # Re-read roster conflicts and live ownership on each write attempt.
         def write():
-            contested = roster_vetoes(conn, claims)
-            accepted = native_claims(conn, "player", [row for row in claims if row[0] not in contested])
+            contested = roster_vetoes(conn, claims, bio_map=bio_map)
+            eligible = unchanged_lineup_claims([row for row in claims if row[0] not in contested])
+            accepted = native_claims(conn, "player", eligible)
             hold_candidates(conn, "player", native_contradictions + [
                 (k,ids,"provider_disagreement" if k in contested else "unconfirmed_lineup")
                 for k,ids in possible.items() if k not in accepted

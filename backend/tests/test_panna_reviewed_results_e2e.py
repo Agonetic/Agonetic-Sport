@@ -134,6 +134,12 @@ class ReviewedResults(unittest.TestCase):
 
     def test_dual_evidence_changes_only_the_duration_and_not_the_source_or_shoot_out(self):
         games = {case: self.dual(case) for case in DUAL}
+        # A write to an unchanged column can still fire an UPDATE OF trigger.
+        self.x("""CREATE FUNCTION core.reject_unrelated_score_write() RETURNS trigger LANGUAGE plpgsql
+                  AS $$ BEGIN RAISE EXCEPTION 'This review owns the extra-time pair alone'; END $$""")
+        self.x("""CREATE TRIGGER duration_only BEFORE UPDATE OF home_score,away_score,home_score_90,away_score_90,
+                  home_penalty_score,away_penalty_score,computed_shootout,decided_on_penalties,source ON core.matches
+                  FOR EACH ROW EXECUTE FUNCTION core.reject_unrelated_score_write()""")
         mid, _, h, _ = games[CAMBRIDGE]
         self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period)
                   VALUES(2021,%s,1,%s,'yellow_card',108,'second_half')""", (mid, h))

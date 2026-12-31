@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 import contextlib
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -2141,12 +2142,21 @@ def _find_regular_edition_reschedules(
     return matches_out
 
 
+@dataclass
+class FixtureCoverage:
+    """Evidence for a whole import, independent of changes made by each chunk."""
+    current_matches: int = 0
+    confirmed_unchanged: bool = False
+
+
 def reconcile_matches(
     conn,
     fixtures: list[dict],
     comp_map: dict[str, int],
     team_map: dict[str, int],
     season_cache: set[int],
+    *,
+    coverage: FixtureCoverage | None = None,
 ) -> tuple[dict[str, tuple[int, int]], dict]:
     """Reconcile eligible Opta fixtures into core.matches using shared slot locks, tiered windows, and Tier 5 regularity sweep (PN-43/PN-48/PN-49)."""
     from .native_identity import native_holds
@@ -2395,7 +2405,9 @@ def reconcile_matches(
                 bool(fin_at is not None or hs_ht is not None or as_ht is not None),
             )
     opta_linked_mids: set[int] = {mid for pkey, (mid, _) in linked.items() if pkey not in alias_opta_keys}
-    stats["current_matches"] = len(opta_linked_mids)
+    if coverage is not None:
+        # Each chunk sees the same registry. Never add its size across chunks.
+        coverage.current_matches = max(coverage.current_matches, len(opta_linked_mids))
 
     pitch_mids: set[int] = {
         r[0]
@@ -3069,9 +3081,9 @@ def reconcile_matches(
                 # A confirmed, unchanged fixture proves calendar coverage even
                 # though it contributes no writes. Never count unrelated keys,
                 # retired aliases, excluded results or a different edition.
-                if (cur[10] == ed_id and linked[opta_mid][1] == sid
+                if (coverage is not None and cur[10] == ed_id and linked[opta_mid][1] == sid
                         and mday is not None and cur[1] == mday):
-                    stats["unchanged"] = stats.get("unchanged", 0) + 1
+                    coverage.confirmed_unchanged = True
                 summary_metadata(vega_mid, cur, preserve_source)
             # PN-109 prevention: detect already-bound Opta-only match that converged onto a PitchAPI-only fixture
             if vega_mid not in pitch_mids and cur[10] is not None and new_day is not None:

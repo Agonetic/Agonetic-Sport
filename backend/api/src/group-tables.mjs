@@ -49,13 +49,19 @@ const two = (meetings, first, second, legs, rules, group) => [{ meetings, ...rul
  * top of those points; a group without a name plays ties and has no table. `tie`, `groupTie`: between clubs level on points.
  */
 export const GROUP_LEAGUES = Object.freeze({
+  l_v0000345: single(() => 2), // Women's Super League
+  l_v0000294: [ // Gibraltar: from 2023/24 only the top six play on.
+    { since: 2023, exact: true, meetings: 2, tie: byMeetings, groups: [{ size: 6, name: TITLE, legs: 1 }] },
+    ...two(1, 6, 5, [2, 2], { until: 2022, exact: true, tie: byMeetings }),
+  ],
+  l_1TTHxD: two(2, 6, 6, [1, 1], { since: 2022, exact: true }), // Iceland
   l_v0000259: single(() => 2), // Sweden
   l_v0000303: single(() => 2), // Kazakhstan
   l_v0000312: single(() => 3, byWins), // Hungary
   l_v0000304: single(() => 4, byMeetings), // Kosovo
   l_v0000265: single(n => n === 12 ? 3 : 4, azeriWins), // Azerbaijan
   l_v0000267: single(n => n === 10 ? 4 : 3, byMeetings), // Bosnia and Herzegovina
-  l_v0000308: single(() => 3, byMeetings), // North Macedonia
+  l_v0000308: single(n => n === 10 ? 4 : 3, byMeetings), // North Macedonia
   l_1LMdEO: two(3, 6, 6, [1, 1]), // Scotland
   l_49Zmno: two(2, 6, 6, [2, 2]), // Denmark
   l_3zsMpo: two(2, 6, 6, [2, 2], { tie: byMeetingsThenAwayGoals }, { half: "down" }), // Austria
@@ -204,6 +210,8 @@ const LETTERS = {
 // Points taken from a club, during the first phase and after it: the published tables say so, no match does.
 const TAKEN = {
   // Published decisions. The matches (including awarded results) still count.
+  // https://www.gibraltarfa.com/news/manchester-62-fc-deducted-a-further-6-points-by-club-licensing-units-fib-830
+  "l_v0000294|2025": { t_v0015306: [12,0] }, // Manchester 62 FC
   "l_v0000267|2023": { t_v0000291: [3,0] }, // FK Sarajevo
   "l_v0000267|2024": { t_v0018196: [3,0] }, // Sloboda Tuzla
   "l_16Sq13|2022": { t_3EwBw0: [0,3], t_3A3W9Z: [0,3], t_2W4Cwa: [0,3], t_2YA08x: [0,1] }, // Maccabi Haifa FC, Hapoel Be'er Sheva FC, Beitar Jerusalem FC, Hapoel Tel Aviv FC
@@ -214,6 +222,46 @@ const TAKEN = {
   "l_2xBPKk|2024": { t_2qtUBs: [0,6] }, // FK Tekstilac Odžaci
   "l_3zsMpo|2022": { t_1AVPg7: [3,0] }, // FK Austria Wien
 };
+
+function formatsFor(league, year) {
+  return (GROUP_LEAGUES[league] ?? []).filter(f => year >= (f.since ?? 0) && year <= (f.until ?? Infinity));
+}
+
+// Only these domestic formats require the entire registered field in the table.
+export const checksRoster = league => GROUP_LEAGUES[league]?.some(f => f.legs || f.exact);
+
+// Some calendars never mark a season as current. Keep the existing standings
+// only if the scheduled legs are all present and every result agrees with them.
+// A postponed game alone cannot keep a closed season open.
+export function ongoingCalendar(league, season, matches, rows) {
+  const year = Number(String(season).slice(0, 4)), today = new Date().toISOString().slice(0,10);
+  const [format] = formatsFor(league, year);
+  if (!format?.legs && !format?.exact) return false;
+  const clubs = clubsOf(matches), legs = format.legs?.(clubs.size) ?? format.meetings;
+  // A four-leg league can publish its second home-and-away cycle only after
+  // the winter break. Keep the table provisional until the season expires.
+  const winter = legs === 4 && today < (year+1)+"-07-01" &&
+    matches.every(m => settled(m) && m.day >= year+"-07-01" && m.day <= today);
+  if (clubs.size !== rows.length || (!winter && !matches.some(m => m.status === "not_started")) ||
+      matches.some(m => m.playoff || Number(m.day.slice(0,4)) > year+1 ||
+        !(settled(m) || m.status === "postponed" || (m.status === "not_started" && m.day >= today))) ||
+      roundRobin(matches, winter ? 2 : legs, clubs.size)?.length !== matches.length) return false;
+  const byId = new Map(rows.map(r => [r.id, r]));
+  return ranked(matches, clubs).every(r => ["played","wins","draws","losses","goalsFor","goalsAgainst","points"]
+    .every(field => r[field] === byId.get(r.id)?.[field]));
+}
+
+// There are no additional play-offs outside these groups. Every team must
+// have reached the right group, and no score may go unused.
+function exactGroups(tables, played, ids, format) {
+  const regular = tables.at(-1).rows, groups = tables.slice(0,-1);
+  if (ids?.size !== regular.length || regular.some(r => !ids.has(r.id)) ||
+      (format.groups.length > 1 && groups.flatMap(t => t.rows).length !== regular.length)) return false;
+  return groups.every(t => {
+    const members = new Set(t.rows.map(r => r.id));
+    return t.matchesCounted === played.length && t.rows.every(r => members.has(regular[r.position-1]?.id));
+  });
+}
 
 /** Whether the seasons of `league` are played in groups, the season of label `season` for a European cup. */
 export const playedInGroups = (league, season) => league in GROUP_LEAGUES || !!tunisianFormat(league, season) || `${league}|${String(season).slice(0, 4)}` in LETTERS;
@@ -238,7 +286,8 @@ export function groupTables(league, season, matches, ids) {
     if (phases.some((phase) => phase?.length !== 12) || new Set(groups.flatMap((group) => [...group])).size !== 32) return null;
     return groups.map((group, n) => ({ name: `Group ${"ABCDEFGH"[n]}`, rows: ranked(phases[n], new Map([...group].map((id) => [id, clubs.get(id)])), 1, undefined, byMeetings) }));
   }
-  for (const format of GROUP_LEAGUES[league] ?? []) {
+  const year = Number(String(season).slice(0, 4));
+  for (const format of formatsFor(league, year)) {
     const leagueGames = played.filter((m) => !m.playoff && (!m.round || /^\d+$/.test(m.round)));
     if (format.legs) {
       const clubs = clubsOf(leagueGames);
@@ -254,8 +303,10 @@ export function groupTables(league, season, matches, ids) {
         ? rows.filter(r => r.id !== "t_v0017446" && r.id !== "t_v0017479") : rows;
       return [{ name: "", rows: placed.map((r,i) => ({...r, position:i+1})) }];
     }
+    const rules = league === "l_v0000294" && year >= 2025 ? { ...format, groupTie: byPlace } : format;
     const tables = format.tournaments ? tournaments(format.tournaments, played)
-      : championship(format, leagueGames, TAKEN[edition] ?? {}, Number(String(season).slice(0, 4)));
+      : championship(rules, leagueGames, TAKEN[edition] ?? {}, year);
+    if (tables && format.exact && !exactGroups(tables, played, ids, format)) continue;
     if (tables && (league !== "l_v0000270" || completeBulgarian(tables, leagueGames, ids))) return tables;
   }
   return null;

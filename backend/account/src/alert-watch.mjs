@@ -84,7 +84,7 @@ async function formOf(rule, { read, catalogue, today, ...context }) {
   const lists = await each(rule.leagues, async ({ id }) => {
     const season = seasonOfLeague(all, id, today);
     const { data } = await read("/api/player-form", { season, leagues: id, limit: FORM_ROWS, list: isRise ? "grades" : "minutes" });
-    const line = (row, before, last) => ({ mark: markOf(row.id, season), id: row.id, name: row.name, team: row.team?.name, position: row.position, before, last });
+    const line = (row, before, last) => ({ mark: markOf(row.id, season), id: row.id, name: row.name, team: row.team?.name, position: row.position, before, last, photo: row.image_url, club: row.team?.id, league: id, grades: isRise ? row.grades : null });
     return isRise
       ? // Back from an injury, he finds his level again: no surprise.
         (data.up ?? []).filter((row) => row.grade_last >= RISE.last && row.delta >= RISE.gain && !row.injury_return).map((row) => line(row, row.grade_before, row.grade_last))

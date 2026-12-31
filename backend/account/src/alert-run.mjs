@@ -4,13 +4,13 @@
  * and the pass keys. What does not fit in its time waits for the next hour, the alerts left alone the longest first.
  * Failure modes: FAILURE_MODES.md, section 22.
  */
-import { createHash } from "node:crypto";
 import { createApi } from "../../assistant/src/tools/api.mjs";
 import { createCatalogue } from "../../assistant/src/tools/scope.mjs";
 import { posterPath } from "../../../dashboard/shared/alert-poster.js";
-import { writeAlertMail } from "./alert-mails.mjs";
+import { shownInMail, writeAlertMail } from "./alert-mails.mjs";
 import { leadOf, storyOf } from "./alert-story.mjs";
-import { createBirths, findsOf } from "./alert-watch.mjs";
+import { FINDS_MAX } from "./alert-store.mjs";
+import { addAges, createBirths, findsOf } from "./alert-watch.mjs";
 import { ALREADY_LEFT } from "./mails.mjs";
 import { StoreRefusal, StoreUnavailable } from "./store-client.mjs";
 
@@ -79,25 +79,30 @@ export function createAlertRun({ store, origin, keyring, seal, mailer, site, now
   async function check() {
     const started = now(), today = new Date(started).toISOString().slice(0, 10), held = new Map();
     const told = { due: 0, checked: 0, failed: 0, found: 0, mailed: 0, plain: 0, unsent: 0, unreadable: 0, held: 0 };
+    const signal = AbortSignal.timeout(times.check);
     const due = await store.call("dueAlerts");
     told.due = due.length;
     for (const { accountId, alertId, level, rule } of due) {
-      if (now() - started > times.check) break;
+      if (signal.aborted || now() - started > times.check) break;
       let finds = [];
       try {
-        ({ finds } = await findsOf(rule, { read: shared(api.reader({ accountId, level }), held, level), catalogue, today, birthOf }));
+        ({ finds } = await findsOf(rule, { read: shared(api.reader({ accountId, level, signal }), held, level), catalogue, today, birthOf, checking: true }));
         told.checked += 1;
       } catch {
         // Written as checked all the same: one that always fails must not stay ahead of the others.
         told.failed += 1;
       }
-      told.found += (await write("recordFinds", { accountId, alertId, finds }))?.added ?? 0;
+      // Keep each store call bounded. Even an empty or failed check must move to the back of the queue.
+      for (let i = 0; i === 0 || i < finds.length; i += FINDS_MAX) {
+        told.found += (await write("recordFinds", { accountId, alertId, finds: finds.slice(i, i + FINDS_MAX) }))?.added ?? 0;
+      }
     }
 
-    const { mails, held: waiting } = await store.call("owedAlerts");
+    const { mails, held: waiting, unconfirmed } = await store.call("owedAlerts", { headersOnly: true });
+    if (unconfirmed) log(JSON.stringify({ alerts: "broken", reason: "DeliveryUnconfirmed", count: unconfirmed }));
     told.held = waiting;
     for (const [i, owed] of mails.entries()) {
-      const { accountId, sealed, lang, finds } = owed;
+      const { accountId, sealed, lang } = owed;
       if (!mailer || now() - started > times.mail) {
         told.held += mails.length - i;
         break;
@@ -107,18 +112,42 @@ export function createAlertRun({ store, origin, keyring, seal, mailer, site, now
         told.unreadable += 1;
         continue;
       }
-      // The same finds give the same key: should the base not hear that they left, Resend sends them once.
-      const key = `vega-alert-${createHash("sha256").update(JSON.stringify([accountId, lang, finds])).digest("hex").slice(0, 48)}`;
-      // What it reads is open to everybody: no plan is asked for.
-      const story = await storyInTime(leadOf(finds), shared(api.reader({ accountId, level: 1 }), held, 1));
-      const { ok, name } = await mailer.deliver(to, writeAlertMail({ lang, finds, story }, { site, contact: mailer.contact }), key);
-      // The same finds, another picture than an hour ago: that one has left, and the base did not hear it.
-      if (!ok && name !== ALREADY_LEFT) {
+      const batch = await write("reserveAlertMail", { accountId, sealed, lang });
+      if (!batch) {
+        told.held += 1;
+        continue;
+      }
+      const { deliveryId, finds } = batch;
+      // An interrupted send uses the same key, even if new finds arrived between attempts.
+      const key = `vega-alert-${deliveryId}`;
+      // Only public reads. Ages that were not required by the rule have the time of the poster and no more.
+      const lead = leadOf(finds), ages = new AbortController();
+      const read = shared(api.reader({ accountId, level: 1, signal: ages.signal }), held, 1);
+      void addAges(shownInMail(finds, lead), { read, today, birthOf, signal: ages.signal });
+      let story, ready;
+      try {
+        story = await storyInTime(lead, shared(api.reader({ accountId, level: 1 }), held, 1));
+        ready = await write("checkAlertMail", { accountId, sealed, lang, deliveryId, size: finds.length });
+      } finally {
+        ages.abort();
+      }
+      if (!ready) {
+        // A retry might already have left. Only a new, unsent reservation can be returned here.
+        if (!batch.retry) await write("releaseAlertMail", { accountId, deliveryId });
+        told.held += 1;
+        continue;
+      }
+      const answer = await mailer.deliver(to, writeAlertMail({ lang, finds, story }, { site, contact: mailer.contact }), key);
+      // Resend distinguishes a key already used with another body (e.g. a deleted alert) from a request still in flight.
+      const alreadySent = answer.status === 409 && answer.name === ALREADY_LEFT;
+      if (!answer.ok && !alreadySent) {
+        // A refusal of a retry says nothing about whether the original request was accepted.
+        if (!batch.retry && answer.status >= 400 && answer.status < 500 && answer.status !== 409) await write("releaseAlertMail", { accountId, deliveryId });
         told.unsent += 1;
         continue;
       }
       if (!story.isDrawn) told.plain += 1;
-      await write("markMailed", { accountId, finds: finds.map(({ alertId, mark }) => ({ alertId, mark })) });
+      await write("markMailed", { accountId, deliveryId });
       told.mailed += 1;
     }
     // Counts alone: no address, no account and nothing of what is watched.

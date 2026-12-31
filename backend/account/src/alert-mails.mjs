@@ -18,6 +18,12 @@ export const ALERTS_PAGE = "https://beta.agonetic.com/compte#assistants";
 const NAMES_MAX = 3;
 const LINES_MAX = 15;
 
+/** The opening player and the lines that follow, excluding anyone represented only by a count. */
+export function shownInMail(finds, lead) {
+  const others = Map.groupBy(finds.filter((one) => one !== lead), (one) => one.alertId);
+  return [lead, ...[...others.values()].flatMap((list) => list.slice(0, LINES_MAX))];
+}
+
 const fill = (text, values) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
 const joined = (parts) => parts.filter(Boolean).join(" · ");
 

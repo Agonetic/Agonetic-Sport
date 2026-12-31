@@ -23,7 +23,7 @@ const FORM_ROWS = 50;
 const TOGETHER = 6;
 
 const DAY_MS = 86_400_000;
-const LINE_OF = { Gardien: "G", "Défenseur central": "D", "Latéral / piston": "D", "Milieu défensif": "M", "Milieu central": "M", "Milieu offensif": "M", "Ailier / milieu offensif": "A", "Avant-centre": "A" };
+const LINE_OF = { Gardien: "G", "Défenseur central": "D", "Latéral / piston": "D", "Milieu défensif": "M", "Milieu central": "M", "Milieu excentré": "M", "Milieu offensif": "M", "Ailier / milieu offensif": "A", "Avant-centre": "A" };
 
 export const ageOn = (birth, day) => Number(day.slice(0, 4)) - Number(birth.slice(0, 4)) - Number(day.slice(5) < birth.slice(5, 10));
 const tenth = (value) => Math.round(value * 10) / 10;
@@ -61,12 +61,21 @@ export function createBirths({ most = 20_000 } = {}) {
   };
 }
 
+/** Optional ages on the e-mail only. Use the same small groups and cache as the rules, stopping at dispatch. */
+export async function addAges(shown, { read, today, birthOf, signal }) {
+  await each(shown, async ({ kind, detail }) => {
+    if (signal.aborted || kind === "player" || Number.isFinite(detail.age)) return;
+    const birth = await birthOf(read, detail.id).catch(() => null);
+    if (!signal.aborted && birth) detail.age = ageOn(birth, today);
+  });
+}
+
 /** The people of `rows` the rule asks for: { finds, undated }. Somebody of unknown age is never taken for a youngster: they are named apart. */
-async function chosen(rows, rule, { read, today, birthOf }) {
+async function chosen(rows, rule, { read, today, birthOf, checking }) {
   const asksAge = rule.ageMin !== undefined || rule.ageMax !== undefined;
   const wanted = rows.filter(({ position }) => !rule.line || LINE_OF[position] === rule.line);
   const people = await each(wanted, async ({ mark, position: _, ...person }) => {
-    const birth = await birthOf(read, person.id);
+    const birth = asksAge || !checking ? await birthOf(read, person.id) : null;
     return { mark, detail: known({ ...person, age: birth && ageOn(birth, today) }) };
   });
   return {
@@ -93,12 +102,38 @@ async function formOf(rule, { read, catalogue, today, ...context }) {
   return chosen([...new Map(lists.flat().map((row) => [row.id, row])).values()], rule, { read, today, ...context });
 }
 
-/** The players whose figure of the season is at `min` or more, over the competitions asked for together. `isWhole`: false when more are there than one read gives. */
+/** A new rule must fit on one page. An existing one may grow: follow the descending ranking until it falls below
+ * the threshold, on the same publication throughout. Never announce part of a changed or truncated ranking. */
+async function ranking(read, query, rule, checking) {
+  const rows = [], seen = new Set();
+  let total, generation;
+  for (let page = 1; ; page++) {
+    const { data: { players }, pagination: p } = await read("/api/read/players", { ...query, page, limit: FINDS_MAX, generation });
+    if (page === 1) {
+      total = p?.total;
+      generation = p?.generation;
+    }
+    if (checking && (p || page > 1)) {
+      if (!Number.isSafeInteger(total) || total < 0 || p?.total !== total || p.page !== page || p.limit !== FINDS_MAX ||
+          p.generation !== generation || players.length !== Math.min(FINDS_MAX, total - rows.length)) throw new ReadRefusal("changed");
+    }
+    for (const row of players) {
+      if (!row.id || seen.has(row.id)) throw new ReadRefusal("changed");
+      seen.add(row.id);
+      if (row[rule.stat] >= rule.min) rows.push(row);
+    }
+    if (!checking || players.length < FINDS_MAX || rows.length < page * FINDS_MAX || rows.length === total) break;
+    if (!generation) throw new ReadRefusal("changed");
+  }
+  return rows;
+}
+
+/** The players whose figure of the season is at `min` or more, over the competitions asked for together. */
 async function statOf(rule, { read, catalogue, today, ...context }) {
   const all = await catalogue(read);
   const seasons = rule.leagues ? Map.groupBy(rule.leagues, ({ id }) => seasonOfLeague(all, id, today)) : new Map([[all.defaultSeason, null]]);
   const lists = await each([...seasons], async ([season, leagues]) => {
-    const { data } = await read("/api/read/players", {
+    const rows = await ranking(read, {
       season,
       leagues: leagues ? leagues.map(({ id }) => id).sort().join(",") : "all",
       basis: "total",
@@ -108,14 +143,12 @@ async function statOf(rule, { read, catalogue, today, ...context }) {
       ...(["goals", "assists", "grade"].includes(rule.stat) ? { ranking: rule.stat } : { measured: 1 }),
       minTotalMinutes: rule.minutes,
       depth: isCoreStat(rule.stat) || rule.stat === "grade" ? null : "full",
-      page: 1,
-      limit: FINDS_MAX,
-    });
-    return data.players.filter((row) => row[rule.stat] >= rule.min).map((row) => ({ mark: markOf(row.id, season), id: row.id, name: row.name, team: row.team?.split(" · ")[0], position: row.position, value: tenth(row[rule.stat]) }));
+    }, rule, context.checking);
+    return rows.map((row) => ({ mark: markOf(row.id, season), id: row.id, name: row.name, team: row.team?.split(" · ")[0], position: row.position, value: tenth(row[rule.stat]) }));
   });
   // The read has filtered the line already, by the season's matches.
   const { line: _, ...rest } = rule;
-  return { ...(await chosen(lists.flat(), rest, { read, today, ...context })), isWhole: lists.every((rows) => rows.length < FINDS_MAX) };
+  return { ...(await chosen(lists.flat(), rest, { read, today, ...context })), isWhole: context.checking || lists.every((rows) => rows.length < FINDS_MAX) };
 }
 
 /** One player's finished matches of the last days that the rule asks for, once their figures are there. */
@@ -157,5 +190,6 @@ const KINDS = { rise: formOf, starter: formOf, stat: statOf, player: matchesOf }
  */
 export async function findsOf(rule, context) {
   const { finds, undated, isWhole = true } = await KINDS[rule.kind](rule, context);
+  if (context.checking) return { finds, undated, isWhole };
   return { finds: finds.slice(0, FINDS_MAX), undated, isWhole: isWhole && finds.length <= FINDS_MAX };
 }

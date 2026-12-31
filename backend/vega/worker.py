@@ -38,7 +38,7 @@ from .jobs import FIRST_FAMILIES, LeaseLost, ack, claim, fail, release
 from .normalize import NormalizedFamily, NormalizationError, normalize_family, normalize_result, response_receipt
 from .pilot import DETAILS, safe_code
 from .pitchapi import MAX_RETRY_AFTER, RECOVER_AFTER, DbPacer, PitchClient, PitchError
-from .seasons import SPRINTS, provider_edition, vega_edition
+from .seasons import LAST_ARCHIVE_SEASON, SPRINTS, provider_edition, vega_edition
 from .store import CONNECTION, Store, StoreError, connect, connect_local, migrate
 
 DEFAULT_LANES = ("score", "details", "reference")
@@ -255,7 +255,7 @@ def due_seasons(conn, now):
     from .xg import MIN_FIT as XG_MIN_FIT
 
     # The minimum samples for the global models span seasons. Read one partition at a time,
-    # newest first, and stop as soon as the combined threshold is met.
+    # newest first, then the shared archive once. Stop at the combined threshold.
     return [
         s
         for (s,) in conn.execute(
@@ -289,12 +289,14 @@ def due_seasons(conn, now):
                        AND EXISTS (SELECT 1 FROM core.shots sh WHERE sh.season_id = m.season_id)
                        AND NOT EXISTS (SELECT 1 FROM agg.shot_xg v WHERE v.season_id = m.season_id)
                        AND (EXISTS (SELECT 1 FROM agg.xg_models)
-                            OR EXISTS (SELECT 1 FROM (SELECT id FROM core.seasons ORDER BY id DESC) y
+                            OR EXISTS (SELECT 1 FROM (SELECT id FROM core.seasons WHERE id > %(archive)s ORDER BY id DESC) y
                                   CROSS JOIN LATERAL (
                                       SELECT 1 FROM core.shots sh
                                       WHERE sh.season_id = y.id
                                       LIMIT %(shots)s + 1
                                   ) sample
+                                  UNION ALL
+                                  SELECT 1 FROM core.shots sh WHERE sh.season_id <= %(archive)s
                                   OFFSET %(shots)s LIMIT 1)))
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.kickoff_at > %(now)s - interval '400 days' AND m.kickoff_at <= %(now)s)
@@ -306,12 +308,14 @@ def due_seasons(conn, now):
                        AND bool_or(m.kickoff_at > %(now)s - interval '30 days' AND m.kickoff_at <= %(now)s)
                        AND NOT EXISTS (SELECT 1 FROM agg.inplay_models)
                        AND EXISTS (SELECT 1 FROM agg.forecast_models)
-                       AND EXISTS (SELECT 1 FROM (SELECT id FROM core.seasons ORDER BY id DESC) y
+                       AND EXISTS (SELECT 1 FROM (SELECT id FROM core.seasons WHERE id > %(archive)s ORDER BY id DESC) y
                                   CROSS JOIN LATERAL (
                                       SELECT 1 FROM core.match_events g
                                       WHERE g.season_id = y.id AND g.event_type = 'goal'
                                       LIMIT %(goals)s + 1
                                   ) sample
+                                  UNION ALL
+                                  SELECT 1 FROM core.match_events g WHERE g.season_id <= %(archive)s AND g.event_type = 'goal'
                                   OFFSET %(goals)s LIMIT 1))
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.kickoff_at > %(now)s - interval '400 days' AND m.kickoff_at <= %(now)s)
@@ -321,15 +325,17 @@ def due_seasons(conn, now):
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.kickoff_at > %(now)s - interval '30 days' AND m.kickoff_at <= %(now)s)
                        AND NOT EXISTS (SELECT 1 FROM agg.return_curves)
-                       AND EXISTS (SELECT 1 FROM (SELECT id FROM core.seasons ORDER BY id DESC) y
+                       AND EXISTS (SELECT 1 FROM (SELECT id FROM core.seasons WHERE id > %(archive)s ORDER BY id DESC) y
                                   CROSS JOIN LATERAL (
                                       SELECT 1 FROM core.player_match_stats a
                                       WHERE a.season_id = y.id AND a.minutes_played > 0
                                       LIMIT %(appearances)s + 1
                                   ) sample
+                                  UNION ALL
+                                  SELECT 1 FROM core.player_match_stats a WHERE a.season_id <= %(archive)s AND a.minutes_played > 0
                                   OFFSET %(appearances)s LIMIT 1))
                ORDER BY 1""",
-            {"now": now, "after": RECOMPUTE_AFTER, "past": RECOMPUTE_PAST_AFTER, "method": METHOD_VERSION, "shots": XG_MIN_FIT, "goals": INPLAY_MIN_FIT, "appearances": RETURNS_MIN_APPEARANCES, "breakout": BREAKOUT_VERSION,
+            {"archive": LAST_ARCHIVE_SEASON, "now": now, "after": RECOMPUTE_AFTER, "past": RECOMPUTE_PAST_AFTER, "method": METHOD_VERSION, "shots": XG_MIN_FIT, "goals": INPLAY_MIN_FIT, "appearances": RETURNS_MIN_APPEARANCES, "breakout": BREAKOUT_VERSION,
              "profiles": PROFILE_MIN_PLAYERS, "profile_minutes": PROFILE_MIN_MINUTES, "profile_version": PROFILE_VERSION},
         ).fetchall()
     ]

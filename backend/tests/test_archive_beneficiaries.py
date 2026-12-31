@@ -60,7 +60,10 @@ class ArchiveBeneficiaries(unittest.TestCase):
                     alias = f"archive:{archives.normalize(country)}:{archives.normalize(name)}"
                     x("INSERT INTO core.teams(id,name) VALUES (%s,%s)", (team, name))
                     x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
-                         VALUES ('team','vega',%s,%s,true)""", (alias, team))
+                         VALUES ('team','vega',%s,%s,%s)""", (alias, team, team != 672))
+                    if team == 672:
+                        x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                             VALUES ('team','opta','independent-witness',%s,true)""", (team,))
                 x("""INSERT INTO core.matches(id,season_id,competition_season_id,archive_key,match_date,status,source,
                             home_team_id,home_team_name,away_team_id,away_team_name,home_score,away_score,revision,
                             round_id,archive_position,home_score_90,away_score_90,home_score_et,away_score_et)

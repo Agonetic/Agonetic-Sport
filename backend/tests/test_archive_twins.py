@@ -144,6 +144,17 @@ class ArchiveTwinsTest(unittest.TestCase):
                 self.assertEqual(self.state(), before)
                 self.assertIn("goal_sides", {r["reason"] for r in held})
 
+    def test_running_score_exceeding_the_fixture_blocks_the_move(self):
+        self.seed_apart()
+        mid = self.rows()[TWIN][0]
+        self.x("""UPDATE core.match_events SET score_home=5,score_away=0,score_disagreement=NULL
+                  WHERE match_id=%s""", (mid,))
+        before = self.state()
+        held = []
+        self.assertEqual(archives.merge_twins(self.db, held), {})
+        self.assertEqual(self.state(), before)
+        self.assertIn("goal_sides", {r["reason"] for r in held})
+
     def read(self, *requests):
         done = subprocess.run([NODE, str(ROOT / "tests" / "read_http.mjs"), DSN, json.dumps(list(requests))],
                               capture_output=True, text=True, timeout=120)

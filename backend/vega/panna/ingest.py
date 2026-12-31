@@ -42,7 +42,7 @@ from .catalog import (
 )
 from . import reviewed_own_goals, reviewed_replays, reviewed_results
 from .extra_time import settle_extra_time
-from .halves import ACTIONS, KeptHalves, Row, _without_raw, credit_own_goals, facts_of, order_halves
+from .halves import ACTIONS, KeptHalves, RawHalves, Row, _without_raw, credit_own_goals, facts_of, order_halves
 from .shot_evidence import goal_action, prior_credits, same_credit, shot_outcome as _map_shot_outcome, taker_label
 from .reconcile import (
     FixtureCoverage,
@@ -3960,6 +3960,11 @@ def load_match_actions(
                 (mids, [ordinals[mid] for mid in mids], sid)).fetchall()})
 
         _run_tx_with_retry(conn, _drop_tails, label=f"load_match_actions:tails:{sid}")
+    if halves is not None:
+        # A pass may reuse the last shot's key. Check stored keys even on replay,
+        # without treating an action file of passes as evidence against extra time.
+        for pair in (kept_matches | cleared_matches) - halves.keys():
+            halves[pair] = RawHalves(whole=False)
     return total_rows, written
 
 

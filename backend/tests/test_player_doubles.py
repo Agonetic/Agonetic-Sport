@@ -519,6 +519,32 @@ class DatedHistory(Base):
 
 
 class Observation(Base):
+    def test_stranded_observations_do_not_assign_an_ambiguous_source_slot_by_id(self):
+        from vega.panna.ownership import repair_stranded_merged_pfo
+
+        another = self.player("Another Name", "pitchapi")
+        self.x("UPDATE core.players SET merged_into=%s WHERE id=%s", self.gone, another)
+        self.x("UPDATE core.players SET merged_into=%s WHERE id=%s", self.stays, self.gone)
+        self.key("player", "transfermarkt", self.stays, "101")
+        self.x("""INSERT INTO core.player_fact_observations(source, source_player_id, player_id, source_url, observed_on) VALUES
+                  ('other','A',%s,'https://source/a','2026-07-24'), ('other','B',%s,'https://source/b','2026-07-24'),
+                  ('transfermarkt_snapshot','101',%s,'https://source/101','2026-07-24'),
+                  ('transfermarkt_snapshot','102',%s,'https://source/102','2026-07-24')""",
+               self.gone, another, another, self.gone)
+        for dry, count in ((True, 1), (False, 1), (False, 0)):
+            with self.roles():
+                result = repair_stranded_merged_pfo(self.db, dry_run=dry)
+            self.assertEqual((result["repaired"], result["skipped"]), (count, 3))
+            self.assertEqual(self.x("SELECT source_player_id FROM core.player_fact_observations WHERE player_id=%s",
+                                    self.stays).fetchall(), [] if dry else [("101",)])
+        self.x("DELETE FROM core.player_fact_observations WHERE source='other' AND source_player_id='B'")
+        for preview in (True, False):
+            with self.roles():
+                result = repair_stranded_merged_pfo(self.db, dry_run=preview)
+            self.assertEqual((result["repaired"], result["skipped"]), (1, 1))
+            self.assertEqual(self.one("SELECT player_id FROM core.player_fact_observations WHERE source='other'"),
+                             self.gone if preview else self.stays)
+
     def test_stranded_observation_requires_the_survivors_transfermarkt_identity(self):
         from vega.panna.ownership import repair_stranded_merged_pfo
 

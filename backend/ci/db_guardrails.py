@@ -1554,7 +1554,6 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
             "df987487e61ef1a1",  # merge_reep_zero_fact_stubs._stub_has_zero_facts
             "56ecbdbed67ed944", "9768c72b443b25d3",  # purge_phantom_pms
             "e9b287370959d68a", "60c863b9c2621d7e",  # repair_false_dob_merges
-            "b4f851c8dbff702f",  # repair_pitchapi_lineup_duplicates
         ),
     },
     "backend/vega/panna/reconcile.py": {

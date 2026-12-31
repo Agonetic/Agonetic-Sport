@@ -10064,10 +10064,23 @@ def _repair_player_ownership_impl(
             shutil.rmtree(ephemeral_scratch, ignore_errors=True)
 
 
-def _can_move_merged_observation(cur, is_tm_src, surv_pid, dup_spid, existing, *, lock):
-    """A redirect cannot assign another person's Transfermarkt history, even to an empty profile."""
-    if not is_tm_src:
-        return existing is None
+def _can_move_merged_observation(cur, src, surv_pid, dup_spid, existing, *, lock):
+    """Require one claimant for the survivor's slot, or the survivor's own Transfermarkt key."""
+    if "transfermarkt" not in src.lower():
+        if existing is not None:
+            return False
+        # The source supplies no identity link. Include indirect redirects so
+        # the order of the stranded players cannot decide between snapshots.
+        return cur.execute(
+            """WITH RECURSIVE linked(id) AS (
+                   SELECT %s::integer
+                   UNION
+                   SELECT p.id FROM core.players p JOIN linked l ON p.merged_into=l.id
+               )
+               SELECT 1 FROM core.player_fact_observations f JOIN linked l ON l.id=f.player_id
+               WHERE f.source=%s AND f.source_player_id<>%s LIMIT 1""",
+            (surv_pid, src, dup_spid),
+        ).fetchone() is None
     query = """SELECT provider_key FROM core.provider_ids
                WHERE entity_type='player' AND provider='transfermarkt'
                  AND entity_id=%s AND is_current ORDER BY provider_key"""
@@ -10136,7 +10149,7 @@ def repair_stranded_merged_pfo(conn, *, dry_run: bool = False) -> dict:
                 other_pid = int(o_row[0])
 
         if dry_run:
-            allowed = _can_move_merged_observation(conn, is_tm_src, surv_pid, dup_spid, surv_pfo_pre, lock=False)
+            allowed = _can_move_merged_observation(conn, src, surv_pid, dup_spid, surv_pfo_pre, lock=False)
             summary["repaired" if allowed else "skipped"] += 1
             continue
 
@@ -10197,7 +10210,7 @@ def repair_stranded_merged_pfo(conn, *, dry_run: bool = False) -> dict:
 
                             if not tx_skipped:
                                 touched_pids = {surv_pid, dup_pid}
-                                if not _can_move_merged_observation(cur, is_tm_src, surv_pid, dup_spid, surv_pfo, lock=True):
+                                if not _can_move_merged_observation(cur, src, surv_pid, dup_spid, surv_pfo, lock=True):
                                     tx_skipped = True
                                 elif surv_pfo is None:
                                     cur.execute(
@@ -12749,6 +12762,76 @@ def _pitchapi_dup_names_compatible(
     return False
 
 
+def _pitch_duplicate_starters_sql(*, locked):
+    """Use the lineup provider independently of the calendar. Read the bounded sheets once under lock."""
+    scope = "MATERIALIZED" if locked else "NOT MATERIALIZED"
+    return f"""
+    WITH lineup_feeds AS (
+      SELECT match_id, provider AS source
+      FROM ops.family_provenance WHERE family='lineups'
+    ), opta_details AS {scope} (
+      SELECT d.season_id, d.match_id, d.player_id, d.team_id, d.formation_place,
+             d.position, d.sub_on_minute, d.opta_player_key
+      FROM core.opta_lineup_details d
+      JOIN lineup_feeds f ON f.match_id = d.match_id AND f.source = 'opta'
+      WHERE d.season_id >= 2021
+        AND (%(seasons)s::smallint[] IS NULL OR d.season_id=ANY(%(seasons)s))
+        AND (%(mids)s::int[] IS NULL OR d.match_id=ANY(%(mids)s))
+    ), starters AS {scope} (
+      SELECT season_id, match_id, team_id, player_id, shirt_number
+      FROM core.lineup_players
+      WHERE season_id >= 2021 AND team_id IS NOT NULL AND is_starter
+        AND (%(seasons)s::smallint[] IS NULL OR season_id=ANY(%(seasons)s))
+        AND (%(mids)s::int[] IS NULL OR match_id=ANY(%(mids)s))
+    ), ov_fp AS MATERIALIZED (
+      SELECT lp.season_id, lp.match_id, lp.team_id, array_agg(d.player_id) AS starters
+      FROM starters lp
+      LEFT JOIN opta_details d
+        ON d.season_id = lp.season_id AND d.match_id = lp.match_id AND d.player_id = lp.player_id
+       AND d.team_id = lp.team_id AND d.formation_place BETWEEN 1 AND 11
+       AND lower(coalesce(d.position, '')) <> 'substitute'
+       AND (d.sub_on_minute IS NULL OR d.sub_on_minute <= 0)
+      GROUP BY 1, 2, 3
+      HAVING count(*) > 11 AND count(d.player_id) = 11 AND count(DISTINCT d.formation_place) = 11
+    )
+    SELECT lp1.player_id AS p1, lp2.player_id AS p2, count(*)::int AS same_sh
+    FROM ov_fp k
+    JOIN starters lp1
+      ON lp1.season_id = k.season_id AND lp1.match_id = k.match_id AND lp1.team_id = k.team_id
+     AND lp1.shirt_number > 0
+    LEFT JOIN opta_details o1
+      ON o1.season_id = lp1.season_id AND o1.match_id = lp1.match_id AND o1.player_id = lp1.player_id
+    JOIN starters lp2
+      ON lp2.season_id = k.season_id AND lp2.match_id = k.match_id AND lp2.team_id = k.team_id
+     AND lp2.shirt_number = lp1.shirt_number
+     AND lp2.player_id <> lp1.player_id AND lp2.player_id = ANY(k.starters)
+    JOIN opta_details o2
+      ON o2.season_id = lp2.season_id AND o2.match_id = lp2.match_id AND o2.player_id = lp2.player_id
+    JOIN core.players pl1 ON pl1.id = lp1.player_id AND pl1.merged_into IS NULL
+    JOIN core.players pl2 ON pl2.id = lp2.player_id AND pl2.merged_into IS NULL
+    WHERE o1.player_id IS NULL
+      AND (%(pitch)s::int IS NULL OR lp1.player_id=%(pitch)s)
+      AND (%(opta)s::int IS NULL OR lp2.player_id=%(opta)s)
+      AND EXISTS (
+        SELECT 1 FROM core.provider_ids pp1
+        WHERE pp1.entity_type = 'player' AND pp1.entity_id = lp1.player_id
+          AND pp1.provider = 'pitchapi' AND pp1.is_current
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM core.provider_ids po1
+        WHERE po1.entity_type = 'player' AND po1.entity_id = lp1.player_id
+          AND po1.provider = 'opta' AND po1.is_current
+      )
+      AND EXISTS (
+        SELECT 1 FROM core.provider_ids po2
+        WHERE po2.entity_type = 'player' AND po2.entity_id = lp2.player_id
+          AND po2.provider = 'opta' AND po2.is_current
+          AND (o2.opta_player_key IS NULL OR o2.opta_player_key=po2.provider_key)
+      )
+    GROUP BY 1, 2
+    ORDER BY 3 DESC, 1, 2"""
+
+
 @guarded_repair
 def repair_pitchapi_lineup_duplicates(
     conn,
@@ -12786,65 +12869,8 @@ def repair_pitchapi_lineup_duplicates(
             return summary
 
     try:
-        # Discover candidate (p1_no_old_pitchapi, p2_with_old_opta) sharing positive shirt_number on Opta-owned exact11_fp >11 matches
         cand_rows = conn.execute(
-            """WITH ov_fp AS MATERIALIZED (
-                 SELECT lp.season_id, lp.match_id, lp.team_id
-                 FROM core.lineup_players lp
-                 LEFT JOIN core.opta_lineup_details d
-                   ON d.season_id = lp.season_id AND d.match_id = lp.match_id AND d.player_id = lp.player_id
-                 WHERE lp.season_id >= 2021
-                   AND lp.team_id IS NOT NULL
-                   AND EXISTS (
-                     SELECT 1 FROM ops.family_provenance fp
-                     WHERE fp.match_id = lp.match_id AND fp.family = 'lineups' AND fp.provider = 'opta'
-                   )
-                 GROUP BY 1, 2, 3
-                 HAVING count(*) FILTER (WHERE lp.is_starter IS TRUE) > 11
-                    AND count(*) FILTER (
-                      WHERE d.formation_place BETWEEN 1 AND 11
-                        AND lower(coalesce(d.position, '')) <> 'substitute'
-                        AND (d.sub_on_minute IS NULL OR d.sub_on_minute <= 0)
-                    ) = 11
-                    AND count(DISTINCT d.formation_place) FILTER (
-                      WHERE d.formation_place BETWEEN 1 AND 11
-                        AND lower(coalesce(d.position, '')) <> 'substitute'
-                        AND (d.sub_on_minute IS NULL OR d.sub_on_minute <= 0)
-                    ) = 11
-               )
-               SELECT lp1.player_id AS p1, lp2.player_id AS p2, count(*)::int AS same_sh
-               FROM ov_fp k
-               JOIN core.lineup_players lp1
-                 ON lp1.season_id = k.season_id AND lp1.match_id = k.match_id AND lp1.team_id = k.team_id
-                AND lp1.is_starter IS TRUE AND lp1.shirt_number > 0
-               LEFT JOIN core.opta_lineup_details o1
-                 ON o1.season_id = lp1.season_id AND o1.match_id = lp1.match_id AND o1.player_id = lp1.player_id
-               JOIN core.lineup_players lp2
-                 ON lp2.season_id = k.season_id AND lp2.match_id = k.match_id AND lp2.team_id = k.team_id
-                AND lp2.is_starter IS TRUE AND lp2.shirt_number = lp1.shirt_number
-                AND lp2.player_id <> lp1.player_id
-               JOIN core.opta_lineup_details o2
-                 ON o2.season_id = lp2.season_id AND o2.match_id = lp2.match_id AND o2.player_id = lp2.player_id
-               JOIN core.players pl1 ON pl1.id = lp1.player_id AND pl1.merged_into IS NULL
-               JOIN core.players pl2 ON pl2.id = lp2.player_id AND pl2.merged_into IS NULL
-               WHERE o1.player_id IS NULL
-                 AND EXISTS (
-                   SELECT 1 FROM core.provider_ids pp1
-                   WHERE pp1.entity_type = 'player' AND pp1.entity_id = lp1.player_id
-                     AND pp1.provider = 'pitchapi' AND pp1.is_current
-                 )
-                 AND NOT EXISTS (
-                   SELECT 1 FROM core.provider_ids po1
-                   WHERE po1.entity_type = 'player' AND po1.entity_id = lp1.player_id
-                     AND po1.provider = 'opta' AND po1.is_current
-                 )
-                 AND EXISTS (
-                   SELECT 1 FROM core.provider_ids po2
-                   WHERE po2.entity_type = 'player' AND po2.entity_id = lp2.player_id
-                     AND po2.provider = 'opta' AND po2.is_current
-                 )
-               GROUP BY 1, 2
-               ORDER BY 3 DESC, 1, 2"""
+            _pitch_duplicate_starters_sql(locked=False), {"seasons": None, "mids": None, "pitch": None, "opta": None},
         ).fetchall()
         summary["candidate_pairs"] = len(cand_rows)
         if not cand_rows:
@@ -13116,22 +13142,12 @@ def repair_pitchapi_lineup_duplicates(
                             ).fetchone()[0]:
                                 break
 
-                            # Absence of a conflicting shirt is insufficient if the positive evidence vanished.
                             supporting = cur.execute(
-                                """SELECT count(*)
-                                   FROM core.lineup_players a
-                                   JOIN core.lineup_players b ON b.season_id=a.season_id AND b.match_id=a.match_id
-                                     AND b.team_id=a.team_id AND b.shirt_number=a.shirt_number
-                                   JOIN ops.family_provenance fp ON fp.match_id=a.match_id
-                                     AND fp.family='lineups' AND fp.provider='opta'
-                                   WHERE a.player_id=%s AND b.player_id=%s AND a.season_id>=2021
-                                     AND a.match_id=ANY(%s) AND a.is_starter AND b.is_starter AND a.shirt_number>0
-                                     AND (SELECT count(*) FROM core.lineup_players t
-                                          WHERE t.season_id=a.season_id AND t.match_id=a.match_id
-                                            AND t.team_id=a.team_id AND t.is_starter) > 11""",
-                                (orig_p1, orig_p2, lock_mids),
-                            ).fetchone()[0]
-                            if supporting < same_sh or _defer_history_conflict(cur, dup_pid, canon_pid):
+                                _pitch_duplicate_starters_sql(locked=True),
+                                {"seasons": sorted(set(live_d) | set(live_c)), "mids": lock_mids,
+                                 "pitch": orig_p1, "opta": orig_p2},
+                            ).fetchone()
+                            if not supporting or supporting[2] < same_sh or _defer_history_conflict(cur, dup_pid, canon_pid):
                                 break
                             pref_dup_opta = ("opta" in live_keys_by_p[dup_pid] and "opta" not in live_keys_by_p[canon_pid])
                             by_s = _merge_player_full(

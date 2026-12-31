@@ -421,6 +421,83 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
             ids.append(pid)
         return mid, ids
 
+    def test_duplicate_starter_query_preserves_candidates_and_scopes_the_locked_check(self):
+        from vega.panna.ownership import _pitch_duplicate_starters_sql, repair_pitchapi_lineup_duplicates
+
+        mid, ids = self._overfull_side(duplicates=True)
+        for locked in (False, True):
+            query = _pitch_duplicate_starters_sql(locked=locked)
+            args = dict(seasons=[2025] if locked else None, mids=[mid] if locked else None,
+                        pitch=ids[11] if locked else None, opta=ids[0] if locked else None,
+                        pitch_ids=ids[11:12] if locked else ids[11:], opta_ids=ids[:1] if locked else ids[:2])
+            self.assertEqual(self.db.execute(
+                f"""WITH actual AS ({query}), wanted AS (
+                     SELECT p,o,1 FROM unnest(%(pitch_ids)s::int[],%(opta_ids)s::int[]) AS t(p,o))
+                    (TABLE actual EXCEPT ALL TABLE wanted) UNION ALL (TABLE wanted EXCEPT ALL TABLE actual)""",
+                args,
+            ).fetchall(), [])
+        plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query,
+                               args).fetchone()[0][0]["Plan"]
+        self.assertEqual(plan["Temp Written Blocks"], 0)
+        pending = [plan]
+        while pending:
+            node = pending.pop()
+            relation = node.get("Relation Name", "")
+            if node["Actual Loops"] and relation.startswith(("lineup_players", "opta_lineup_details")):
+                self.assertIn("2025", relation)
+                self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 13)
+            pending.extend(node.get("Plans", []))
+        self.assertEqual(repair_pitchapi_lineup_duplicates(self.db, calc_conn=self.calc_db)["pairs_merged"], 2)
+        stamp = "SELECT xmin::text,updated_at FROM core.lineup_players WHERE season_id=2025 AND match_id=%s ORDER BY player_id"
+        before = self.db.execute(stamp, (mid,)).fetchall()
+        self.assertEqual(repair_pitchapi_lineup_duplicates(self.db, calc_conn=self.calc_db)["pairs_merged"], 0)
+        self.assertEqual(self.db.execute(stamp, (mid,)).fetchall(), before)
+
+    def test_pitch_duplicate_needs_its_own_opta_starter_and_key(self):
+        from vega.panna import ownership
+
+        repair = ownership.repair_pitchapi_lineup_duplicates
+        for reason in ("bench", "key", "changed key", "changed starter"):
+            with self.subTest(reason=reason):
+                mid, ids = self._overfull_side(duplicates=True)
+                x = self.db.execute
+                x("UPDATE core.matches SET source='pitchapi' WHERE id=%s", (mid,))
+                if reason == "bench":
+                    # The other eleven places still make a complete team.
+                    extra = self._mk_player("New Keeper", okey="op_extra")
+                    x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number)
+                         SELECT season_id, match_id, team_id, %s,true,51 FROM core.lineup_players WHERE player_id=%s""",
+                      (extra, ids[0]))
+                    x("""INSERT INTO core.opta_lineup_details(season_id,match_id,team_id,player_id,formation_place,opta_player_key)
+                         SELECT season_id,match_id,team_id,%s,1,'op_extra' FROM core.opta_lineup_details WHERE player_id=%s""",
+                      (extra, ids[0]))
+                    x("UPDATE core.opta_lineup_details SET position='Substitute',formation_place=NULL WHERE player_id=%s", (ids[0],))
+                elif reason == "key":
+                    x("UPDATE core.opta_lineup_details SET opta_player_key='op_over_9' WHERE player_id=%s", (ids[0],))
+
+                changed = False
+                original = ownership._collect_player_sid_mids
+
+                def change_before_lock(conn, pid):
+                    nonlocal changed
+                    matched = original(conn, pid)
+                    if reason.startswith("changed") and pid == ids[11] and not changed:
+                        changed = True
+                        with psycopg.connect(DSN, autocommit=True) as operator:
+                            if reason == "changed key":
+                                operator.execute("UPDATE core.opta_lineup_details SET opta_player_key='op_over_9' WHERE player_id=%s", (ids[0],))
+                            else:
+                                operator.execute("UPDATE core.opta_lineup_details SET sub_on_minute=30 WHERE player_id=%s", (ids[0],))
+                    return matched
+
+                self.assertEqual(repair(self.db, dry_run=True)["pairs_merged"], 2 if reason.startswith("changed") else 1)
+                with patch.object(ownership, "_collect_player_sid_mids", change_before_lock):
+                    result = repair(self.db, calc_conn=self.calc_db)
+                self.assertEqual(changed, reason.startswith("changed"))
+                self.assertEqual(x("SELECT merged_into FROM core.players WHERE id=%s", (ids[11],)).fetchone(), (None,), result)
+                self.assertEqual(x("SELECT merged_into FROM core.players WHERE id=%s", (ids[0],)).fetchone(), (None,), result)
+                self.assertEqual(result["pairs_merged"], 0 if reason == "changed starter" else 1, result)
+
     def test_duplicates_require_live_starter_shirt_and_lineup_provenance(self):
         from vega.panna import ownership
 

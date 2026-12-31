@@ -30,7 +30,6 @@ import {
   supportsCompactRead,
 } from "../services/compact-reads.js";
 import { UEFA_NATIONS_ID } from "../services/uefa-nations-snapshot.js";
-import { number } from "../services/format.js";
 import { nationalTeamName } from "../services/national-flags.js";
 import { isNationalTeamCompetition } from "../services/player-team-seasons.js";
 import { AsyncState, Media, Skeleton } from "./UI.jsx";
@@ -401,14 +400,7 @@ export default function PlayerSeasonStats({ id, season }) {
 
 const NO_DISCIPLINE = new Map();
 
-function PerformanceRows({
-  id,
-  history,
-  season,
-  competition,
-  hasSeasons,
-  children,
-}) {
+function PerformanceRows({ id, history, season, competition, hasSeasons }) {
   const f = useFootball();
   const { t, td } = useI18n();
   const entries = history.value;
@@ -470,7 +462,7 @@ function PerformanceRows({
     () => [
       ...new Map(
         [
-          visibleEntries.flatMap(({ data }) => data?.matches || []),
+          ...visibleEntries.flatMap(({ data }) => data?.matches || []),
           ...(fixtures.value || []).map(({ match }) => match),
         ].map((match) => [match.id, match]),
       ).values(),
@@ -586,14 +578,13 @@ function PerformanceRows({
               {td("player.seasonStats.presenceNote")}
             </p>
           )}
-          {children}
         </>
       )}
     </>
   );
 }
 
-export function PlayerPerformanceStats({ id, children }) {
+export function PlayerPerformanceStats({ id }) {
   const f = useFootball();
   const { t, td, locale } = useI18n();
   const params = useSearchParams();
@@ -603,7 +594,7 @@ export function PlayerPerformanceStats({ id, children }) {
       const index = await playerRoutes(f.manifest, { players: [id] }, fetch, {
         signal,
       });
-      return { index, seasons: playerHistorySeasons(index, id) };
+      return { index };
     },
     Boolean(f.manifest && id),
     {
@@ -636,14 +627,16 @@ export function PlayerPerformanceStats({ id, children }) {
       }))
       .sort((a, b) => a.name.localeCompare(b.name, locale));
   }, [f.manifest, routing.value, id, nationsLeagueLabel, td, locale]);
+  const knownCompetition = competitionOptions.some(
+    ({ id }) => id === competition,
+  );
   const validCompetition =
     competition === "all" ||
-    competitionOptions.some(({ id }) => id === competition) ||
+    knownCompetition ||
     (!routing.value &&
       (competition === UEFA_NATIONS_ID ||
         f.manifest?.competitions?.some(({ id }) => id === competition)));
   const selectedCompetitionName =
-    competitionOptions.find(({ id }) => id === competition)?.name ||
     f.manifest?.competitions?.find(({ id }) => id === competition)?.name ||
     (competition === UEFA_NATIONS_ID
       ? nationsLeagueLabel
@@ -708,8 +701,7 @@ export function PlayerPerformanceStats({ id, children }) {
           <CompetitionPicker
             value={competition}
             competitions={
-              competition !== "all" &&
-              !competitionOptions.some(({ id }) => id === competition)
+              competition !== "all" && !knownCompetition
                 ? [
                     {
                       id: competition,
@@ -764,9 +756,7 @@ export function PlayerPerformanceStats({ id, children }) {
           season={season}
           competition={competition}
           hasSeasons={seasons.length > 0}
-        >
-          {competition === "all" && season === f.season && children}
-        </PerformanceRows>
+        />
       )}
     </section>
   );

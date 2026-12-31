@@ -1146,6 +1146,51 @@ test("a service failure after transport recovery is final for a group", async ()
   }
 });
 
+test("all competitions in an earlier season retain match links, teams, score and disciplinary sheets", async () => {
+  const { React, defaultI18nStub, renderToStaticMarkup } =
+    await import("./support/render-component.mjs");
+  const { tree } = await import("./support/render-tree.mjs");
+  const { aggregateSeason } = await import("../dashboard/frontend/src/services/season-player.js");
+  const game = {
+    ...a,
+    home: { ...a.home, name: "Home", score: 2 },
+    away: { ...a.away, name: "Away", score: 0 },
+  };
+  const competition = { id: league, name: "League" };
+  const appearances = [{ playerId: player, matchId: a.id, teamId: team, leagueId: league, minutes: 90, date: a.date }];
+  const data = { teams: [game.home, game.away], competitions: [competition], matches: [game], appearances };
+  const history = [{ season, data, profile: aggregateSeason(appearances, player) }];
+  const f = {
+    manifest: { ...manifest, competitions: [competition] },
+    season: "2032/2033", statusKnown: true, client: { id: "local" },
+    href: (path, { id }) => path + "?id=" + id,
+  };
+  const sheets = [];
+  const load = tree({
+    "next/navigation": { useSearchParams: () => new URLSearchParams({ performanceSeason: season }) },
+    "next/link": ({ children, href }) => React.createElement("a", { href }, children),
+    "hooks/FootballContext.jsx": { useFootball: () => f, useFootballData: () => f },
+    "hooks/usePlayerSheets.js": (key, _, enabled) => {
+      if (enabled) sheets.push(key);
+      return enabled ? { value: new Map([[a.id, { ...empty, yellow: 1 }]]) } : {};
+    },
+    "services/resources.js": { useResource: (key) => ({
+      value: key.endsWith(":routes") ? { index: { routes: { [player]: { [season]: [league] } } } } : history,
+    }) },
+    "components/PlayerProfileFilters.jsx": () => null,
+    "components/CompetitionPicker.jsx": { CompetitionPicker: () => null },
+    "components/SeasonSelect.jsx": () => null,
+    "components/UI.jsx": { AsyncState: () => null, Segments: () => null },
+    "components/Hint.jsx": { Term: ({ children }) => children },
+    "i18n/I18nProvider.jsx": defaultI18nStub,
+  });
+  const { PlayerPerformanceStats } = load("components/PlayerSeasonStats.jsx");
+  const html = renderToStaticMarkup(React.createElement(PlayerPerformanceStats, { id: player }));
+  assert.match(html, /Home.*href="\/matchs\/\?id=m_000001".*>2 – 0<.*Away/);
+  assert.deepEqual(sheets.map((key) => key.split(":cards:")[1]), [a.id]);
+  assert.match(html, /<td>90<\/td><td>1<\/td>/);
+});
+
 test("the history keeps rows and cards until a new publication's sheets arrive", async (t) => {
   const { React, defaultI18nStub } =
     await import("./support/render-component.mjs");

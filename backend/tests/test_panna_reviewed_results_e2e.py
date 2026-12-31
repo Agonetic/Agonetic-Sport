@@ -328,6 +328,28 @@ class ReviewedResults(unittest.TestCase):
         self.assertEqual(self.read(mid), (1, 2, 1, 1, 1, 2, None, None))
         self.assertEqual(self.snapshot()[1:4], before[1:4])
 
+    def test_an_active_alias_cannot_override_a_different_sealed_owner(self):
+        mid, h, a, p1, p2 = self.bdin_events()
+        other = self.game(BRAVO)[0]
+        preview = self.command("--dry-run", "--provider-key", BDIN[0])
+        self.assertEqual(preview["matches"], 1)
+        self.assertGreater(preview["events"], 0)
+        for kind, key, wrong in [("team", BDIN[1], a), ("match", BDIN[0], other),
+                                 ("player", "home-player", p2)]:
+            with self.subTest(kind=kind):
+                self.x("""INSERT INTO ops.identity_baseline_keys
+                          (entity_type,provider,provider_key,entity_id,is_current,withheld,redirected)
+                          VALUES (%s,'opta',%s,%s,true,false,false)""", (kind, key, wrong))
+                try:
+                    before = self.snapshot()
+                    revised = self.command("--dry-run", "--provider-key", BDIN[0])
+                    self.assertEqual(revised["matches"], 1 if kind == "player" else 0)
+                    self.assertEqual(revised["events"], 0)
+                    self.apply(preview, "--provider-key", BDIN[0], status="changed")
+                    self.assertEqual(self.snapshot(), before)
+                finally:
+                    self.x("DELETE FROM ops.identity_baseline_keys WHERE entity_type=%s AND provider_key=%s", (kind, key))
+
     def test_reviewed_goals_still_respect_a_disputed_player_on_both_replay_paths(self):
         from vega.panna.halves import RawHalves, credit_own_goals, settle_opta_halves
 

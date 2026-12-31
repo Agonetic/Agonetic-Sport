@@ -1,0 +1,69 @@
+{
+  "r:engsoccerdata/facup/all/1994:115": {
+    "regulation": [1, 1],
+    "order": [0, 1, 2, 3],
+    "report": "The 19 January account (79.123) describes a first-half Stoke goal, an equaliser in the second half and two Bristol goals in extra time. Preserve the existing scorer list.",
+    "urls": [
+      "https://groups.google.com/g/rec.sport.soccer/c/faFYeDGyrMY/m/OQPbSVPSPQAJ",
+      "https://decnotes.datacellar.net/showtopic.php?conf=1445&topic=1073741931#u1073807432",
+      "https://www.thefa.com/competitions/thefacup/results-archive"
+    ]
+  },
+  "r:engsoccerdata/leaguecup/all/1990:111": {
+    "regulation": [1, 1],
+    "order": [0, 3, 1, 2],
+    "report": "The second leg at Fratton Park reached 1–1 before Clarke and Neill scored in extra time. Keep both identical Clarke occurrences. Minute reports disagree but the half and scorer order agree.",
+    "urls": [
+      "https://groups.google.com/g/rec.sport.soccer/c/rlRFtoTZEhM/m/q7k-K_P9W6cJ",
+      "https://en.wikipedia.org/wiki/1990%E2%80%9391_Cardiff_City_F.C._season#League_Cup",
+      "https://www.pompeyrama.com/match.php?mid=2125"
+    ]
+  },
+  "r:engsoccerdata/leaguecup/all/1991:90": {
+    "regulation": [1, 1],
+    "order": [1, 0, 2],
+    "report": "The 9 October account lists Hendrie and Quinn in regulation. The visitors won in extra time. The Bournemouth archive identifies their other scorer as Parkinson.",
+    "urls": [
+      "https://groups.google.com/g/rec.sport.soccer/c/Rn6r7S-qgDA/m/nJU_KqEhjVwJ",
+      "https://www.rednblack.net/museum/mens-results/match/29994",
+      "https://www.11v11.com/matches/afc-bournemouth-v-middlesbrough-08-october-1991-32375/"
+    ]
+  },
+  "r:engsoccerdata/leaguecup/all/1991:96": {
+    "regulation": [4, 1],
+    "order": [0, 2, 4, 3, 1, 5],
+    "report": "The 10 October report puts Cadette after Codner, then Meade, Byrne and Holdsworth. The second leg reached 4–1 in regulation after a 1–4 first leg.",
+    "urls": [
+      "https://groups.google.com/g/rec.sport.soccer/c/6fdnPT66WzM/m/-lldrAzjUWwJ",
+      "https://www.planetbrentford.com/match/4326",
+      "https://www.brightonandhovenews.org/2024/03/08/brighton-and-hove-albion-need-to-restore-spirit-of-91/"
+    ]
+  },
+  "r:engsoccerdata/leaguecup/all/1992:89": {
+    "regulation": [3, 3],
+    "order": [0, 2, 4, 5, 6, 1, 3],
+    "report": "Shearer and Wegerle, three Huddersfield goals, then Shearer made it level before Newell won it in extra time. The contemporary sequence resolves a conflicting retrospective aggregate. Preserve the source spelling Barnett.",
+    "urls": [
+      "https://www.independent.co.uk/sport/football-roundup-newell-comes-to-rovers-rescue-1555855.html",
+      "https://www.11v11.com/matches/blackburn-rovers-v-huddersfield-town-06-october-1992-32538/"
+    ]
+  },
+  "r:engsoccerdata/leaguecup/all/1993:103": {
+    "regulation": [3, 3],
+    "order": [4, 5, 0, 1, 6, 2, 3],
+    "report": "The Express records a 3–3 draw at 90. The Mirror and Telegraph describe the first two Watford goals, the equaliser before half-time, then Hessenthaler, Moralee and Verveer. No new clock is assigned.",
+    "urls": [
+      "https://oldwatford.com/1993/10/06/6th-october-1993-league-cup-second-round-second-leg-millwall-4-watford-3-after-extra-time-millwall-win-4-3-on-aggregate/",
+      "https://www.independent.co.uk/sport/faootball-brown-puts-southampton-in-the-dark-1509220.html"
+    ]
+  },
+  "r:engsoccerdata/leaguecup/all/1993:109": {
+    "regulation": [1, 1],
+    "order": [0, 3, 1, 2],
+    "report": "The Posh Trust sheet lists 1–1 at full time, then goals by McGlashan and Oliver. Use the date on the sheet, 5 October, which 11v11 confirms.",
+    "urls": [
+      "https://www.theposhtrust.co.uk/matchesplayed/1009/tony-adcock/19931004-barnsley?order=asc&sort=srt",
+      "https://www.11v11.com/matches/peterborough-united-v-barnsley-05-october-1993-32705/"
+    ]
+  }
+}

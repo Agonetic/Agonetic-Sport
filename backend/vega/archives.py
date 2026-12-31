@@ -44,7 +44,7 @@ from .store import Store
 
 from . import archive_attestations, archive_regulation
 from .panna import (archive_austria, archive_beneficiaries, archive_cup_finals, archive_cup_ties, archive_decision_proof,
-                    archive_goal_pairs, archive_knockouts, archive_repeated_goals, archive_sides, archive_stages)
+                    archive_goal_order, archive_goal_pairs, archive_knockouts, archive_repeated_goals, archive_sides, archive_stages)
 from .panna.archive_plans import ArchiveError, canonical, store_plan, _stored
 
 LAST_ARCHIVE_SEASON = 2020
@@ -112,6 +112,7 @@ def code_manifest():
                  HERE / "panna/archive_knockouts.py", archive_knockouts.BOOK,
                  HERE / "panna/archive_goal_pairs.py", archive_goal_pairs.BOOK,
                  HERE / "panna/archive_stages.py", archive_stages.BOOK, HERE / "panna/archive_stage_proof.py",
+                 HERE / "panna/archive_goal_order.py", archive_goal_order.BOOK,
                  HERE / "panna/archive_plans.py", HERE / "panna/archive_repeated_goals.py", archive_repeated_goals.BOOK,
                  HERE / "panna/archive_decision_proof.py", HERE / "panna/archive_decisions.py",
                  HERE / "panna/archive_regulation.py", archive_decision_proof.BOOK):
@@ -161,6 +162,10 @@ QUARANTINE = {
 }
 
 
+def _protected_sequences():
+    return archive_repeated_goals.protected_keys() | archive_goal_order.decisions().keys()
+
+
 def twin_keep():
     """{archive key: why} of the keys main's twin pass never merges, in the edition and in merge_twins: the reviewed
     quarantine and both attestation ledgers' keys (their own reviewed path), FAILURE_MODES.md §35."""
@@ -174,7 +179,7 @@ def twin_keep():
     out.update(dict.fromkeys(archive_cup_legs.book()["sheets"], "reviewed_cup_leg"))
     out.update(dict.fromkeys(archive_goal_pairs.protected_keys(), "reviewed_goal_pair"))
     out.update(dict.fromkeys(archive_austria.protected_keys(), "reviewed_archive_edition"))
-    out.update(dict.fromkeys(archive_repeated_goals.protected_keys(), "reviewed_goal_sequence"))
+    out.update(dict.fromkeys(_protected_sequences(), "reviewed_goal_sequence"))
     return out
 
 
@@ -580,7 +585,7 @@ class Loader:
         keep, kept = {m["key"] for m in matches} | set(QUARANTINE), {c["id"] for c in competitions}
         keep.update(archive_cup_legs.book()["sheets"])
         keep.update(archive_goal_pairs.protected_keys())
-        keep.update(archive_repeated_goals.protected_keys())
+        keep.update(_protected_sequences())
         candidates, held, refused, twins = [], [], [], []
         absorbed = absorbed or {}
         for key, mid, edition in self.conn.execute(
@@ -757,6 +762,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
     stored = goals_stored = events_stored = columns = None
     paired_goals = archive_goal_pairs.protected_keys()
     sequences = archive_repeated_goals.protected_keys()
+    verified_orders = None
     for position, (match, row) in enumerate(zip(matches, rows)):
         key, edition_id = match["key"], editions[match["competitionId"]]
         if stored is None:
@@ -829,6 +835,13 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                 reason = "fixture_change"
         if not reason and leg and (not known or not archive_cup_legs.source_matches(leg, match, known, loader)):
             reason = "reviewed_cup_leg"
+        if not reason and stage and known[2] > stage.revision and key in archive_goal_order.decisions():
+            if verified_orders is None:
+                # The loader projection omits annotations and external keys.
+                # Check the signed sheets once for this season before skipping.
+                verified_orders = archive_goal_order.verified_replays(conn, stored.keys())
+            if known[0] not in verified_orders:
+                reason = "reviewed_goal_sequence"
         if not reason and (stage or leg):
             # Verify against the stored owners before Loader.side can create a
             # club. Only the bounded command can publish the reviewed phases.

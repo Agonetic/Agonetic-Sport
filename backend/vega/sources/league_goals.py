@@ -11,7 +11,7 @@ from pathlib import Path
 from . import lock_scope
 from .historical_league_results import Conflict, require
 from .league_reports import _calendar_edition
-from .season_results import _digest
+from .season_results import _confirmed_external, _digest
 from ..panna.native_identity import _identity_holds
 from ..scope import excluded_opta
 from ..store import Store
@@ -134,6 +134,10 @@ def repair(conn, *, season, dry_run, at_most, plan_sha256):
                         "wrong country")
                 reports = {row[5]: row for row in result_set["results"]}
                 require(len(reports) == len(result_set["results"]), "duplicate report")
+                participants = {team for row in reports.values() if row[5] in review["sheets"] for team in row[1:3]}
+                for team, pin in result_set.get("resolved_external", {}).items():
+                    if int(team) in participants:
+                        require(_confirmed_external(conn, int(team), pin, not dry_run), "unconfirmed side")
                 for key, goals in sorted(review["sheets"].items()):
                     require(key in reports and key not in seen, "unknown or repeated report")
                     seen.add(key)

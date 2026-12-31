@@ -92,6 +92,30 @@ class RepairKicks(OptaFilesCase):
             self.assertEqual(self.db.execute("""SELECT event_id,player_id FROM core.match_actions WHERE season_id=2026
                AND match_id=%s AND event_id IN (102,104) ORDER BY event_id""", (mid,)).fetchall(), [(102,None),(104,None)])
 
+    def test_the_period_rebuild_checks_stored_raw_takers_when_no_shot_file_is_present(self):
+        from test_panna_halves_e2e import CARD, raw_file
+
+        mid = self.held_actions(102, 104)
+        self.db.execute("""UPDATE core.shots SET period='second_half'
+                           WHERE season_id=2026 AND match_id=%s AND provider_shot_key IN ('102','104')""", (mid,))
+        # Neither the source player nor the corrected clock is to be linked or copied into the shot.
+        self.db.execute("""UPDATE core.shots SET player_id=NULL, reported_player_key='a2'
+                           WHERE season_id=2026 AND match_id=%s AND provider_shot_key='104'""", (mid,))
+        raw = raw_file(self.dir / "events_Ligue_1.parquet", [("other", 99, CARD, 2, 70, 0, H, "h1")])
+        cmd = [sys.executable, "-m", "vega.panna", "--mode", "repair-opta-halves", "--opta-actions", str(raw)]
+        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
+                   V2_CALC_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_calc")
+        for repeat in range(2):
+            now = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(now.returncode, 0)
+            self.assertEqual({k: v[1] for k, v in self.shots(mid).items()},
+                             {4: "second_half", 5: "second_half", **dict.fromkeys(range(101,108), "penalties")})
+            self.assertEqual(self.db.execute("""SELECT player_id,reported_player_key,second FROM core.shots
+              WHERE season_id=2026 AND match_id=%s AND provider_shot_key='104'""", (mid,)).fetchone(),
+                             (None, "a2", None))
+            if repeat:
+                self.assertEqual(json.loads(now.stdout)["shots"], 0)
+
     def test_a_period_five_goal_can_be_timed_without_resolving_its_player(self):
         mid = self.held_actions(102)
         self.db.execute("""UPDATE core.shots SET period=CASE WHEN provider_shot_key='102'

@@ -444,6 +444,75 @@ class Undo(Base):
         self.assertEqual(self.one("SELECT player_id FROM core.opta_lineup_details"), dated)
 
 
+class GoalFigures(Base):
+    def _figure(self, player, match, *, own=1):
+        self.x("""INSERT INTO ops.opta_goal_figures(season_id, match_id, player_id, team_id, goals, own_goals)
+                  VALUES (2026, %s, %s, %s, %s, %s)""", match, player, self.home, 1 - own, own)
+
+    def test_goal_figures_follow_the_scorer_on_a_nightly_merge(self):
+        from vega.panna.own_goals import repair_opta_own_goals
+
+        self.x("UPDATE core.matches SET home_score=1, away_score=2 WHERE id=%s", self.tie)
+        self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'events','opta')", self.tie)
+        for seq, team, scorer in ((1, self.home, None), (2, self.home, self.gone), (3, self.away, None)):
+            self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,player_id)
+                      VALUES (2026,%s,%s,%s,'goal',%s,%s)""", self.tie, seq, team, seq * 20, scorer)
+        self._figure(self.gone, self.tie)
+
+        def preview():
+            with self.roles():
+                result = repair_opta_own_goals(self.db, dry_run=True)
+            self.assertEqual((result["by_figures"], result["own_goals"]), (1, 1))
+
+        preview()
+        self.assertEqual(self.settle()["joined"], 1)
+        preview()
+        figures = "SELECT player_id, goals, own_goals, xmin::text FROM ops.opta_goal_figures"
+        before = self.x(figures).fetchall()
+        self.assertEqual([row[:3] for row in before], [(self.stays, 0, 1)])
+        self.assertEqual(self.settle()["joined"], 0)
+        preview()
+        self.assertEqual(self.x(figures).fetchall(), before)
+        with self.roles():
+            self.assertEqual(repair_opta_own_goals(self.db)["own_goals"], 1)
+        self.assertEqual(self.x("""SELECT player_id, team_id FROM core.match_events
+                                   WHERE season_id=2026 AND match_id=%s AND is_own_goal""", self.tie).fetchall(),
+                         [(self.stays, self.away)])
+
+    def test_same_scorer_figures_collapse_but_conflicting_figures_hold_the_merge(self):
+        from vega.panna.ownership import _defer_history_conflict
+
+        self._figure(self.gone, self.tie)
+        self._figure(self.stays, self.tie, own=0)
+        for dry in (True, False):
+            result = self.settle(dry_run=dry)
+            self.assertEqual((result["joined"], result["held"]), (0, [[self.gone, self.stays]]))
+            with self.roles(), self.db.transaction():
+                self.assertTrue(_defer_history_conflict(self.db, self.gone, self.stays, dry_run=dry))
+        self.assertFalse(self.merged())
+        self.x("UPDATE ops.opta_goal_figures SET goals=0,own_goals=1 WHERE player_id=%s", self.stays)
+        self.assertEqual(self.settle()["joined"], 1)
+        self.assertEqual(self.x("SELECT player_id,goals,own_goals FROM ops.opta_goal_figures").fetchall(),
+                         [(self.stays, 0, 1)])
+
+    def test_full_ownership_merge_preserves_goal_figures_without_an_appearance(self):
+        from vega.panna.goal_figures import _PLAYER_FIGURES
+        from vega.panna.ownership import _merge_player_full
+
+        other = self.match(self.league_, self.home, self.away, TODAY - timedelta(days=12), (0, 1), "opta")
+        self._figure(self.gone, other)
+        self.x("""INSERT INTO ops.opta_goal_figures(season_id,match_id,player_id,goals,own_goals)
+                  SELECT 2026, 100000+i, 100000+i, 1, 0 FROM generate_series(1,8192) i""")
+        self.x("ANALYZE ops.opta_goal_figures")
+        with self.roles(), self.db.transaction():
+            plan = self.one("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + _PLAYER_FIGURES + " FOR UPDATE",
+                            [self.stays, self.gone])[0]["Plan"]
+            self.assertEqual((plan["Temp Written Blocks"], plan["Actual Rows"]), (0, 1))
+            self.assertIn("opta_goal_figures_player", str(plan))
+            _merge_player_full(self.db, self.gone, self.stays, [])
+        self.assertEqual(self.one("SELECT player_id FROM ops.opta_goal_figures WHERE match_id=%s", other), self.stays)
+
+
 class DatedHistory(Base):
     def _history(self):
         self.key("player", "transfermarkt", self.stays, "20719")
@@ -686,8 +755,13 @@ class Split(Base):
                       VALUES (2026, %s, 1, %s, %s)""", game, self.away, self.stays)
             self.x("""INSERT INTO ops.family_provenance(match_id, family, provider)
                       VALUES (%s, 'events', %s), (%s, 'shots', 'opta')""", game, "opta" if game == solo else "pitchapi", game)
+        for game, team in ((solo, self.away), (mixed, self.away), (self.tie, self.home)):
+            self.x("""INSERT INTO ops.opta_goal_figures(season_id, match_id, player_id, team_id, goals, own_goals)
+                      VALUES (2026, %s, %s, %s, 1, 0)""", game, self.stays, team)
         self.assertEqual(self.repair()["unhijack_repaired"], 1)
         owner = self.displaced()
+        self.assertEqual(dict(self.x("SELECT match_id, player_id FROM ops.opta_goal_figures")),
+                         {solo: owner, mixed: self.stays, self.tie: self.stays})
         self.assertEqual(self.x("SELECT player_id FROM core.match_events ORDER BY match_id").fetchall(), [(owner,), (self.stays,)])
         self.assertEqual(self.x("SELECT player_id FROM core.shots ORDER BY match_id").fetchall(), [(owner,), (owner,)])
         self.assertEqual(self.one("SELECT count(*) FROM ops.resource_versions WHERE resource_kind='match' AND resource_id=ANY(%s)",

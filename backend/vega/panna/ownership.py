@@ -38,6 +38,7 @@ from .catalog import (
     safe_smallint,
     safe_str,
 )
+from .goal_figures import figure_conflicts, move_player_figures
 from .halves import KeptHalves, Row, order_halves, seat_events
 from .identity_guard import guarded_repair, identity_approval
 from .own_goals import other_side
@@ -1266,6 +1267,10 @@ def _move_match_scoped_player_facts(
         ev_by_s = _fam_ok(kh_only_sid_mids, "events")
         for sid, mids in ev_by_s.items():
             cur.execute(
+                "UPDATE ops.opta_goal_figures SET player_id = %s WHERE season_id = %s AND match_id = ANY(%s) AND player_id = %s",
+                (to_pid, sid, mids, from_pid),
+            )
+            cur.execute(
                 "UPDATE core.match_events SET player_id = %s WHERE season_id = %s AND match_id = ANY(%s) AND player_id = %s",
                 (to_pid, sid, mids, from_pid),
             )
@@ -1931,12 +1936,14 @@ def _defer_history_conflict(cur, dup_pid: int, canon_pid: int, *, dry_run: bool 
     table = "player_honour_titles" if conflict else reconcile_dated_history(
         cur, [(dup_pid, canon_pid)], lock=not dry_run
     ).get((dup_pid, canon_pid))
+    if not table and figure_conflicts(cur, [(dup_pid, canon_pid)], lock=not dry_run):
+        table = "opta_goal_figures"
     if table:
         if not dry_run:
             record_review(
                 cur, "player", "opta", f"history_conflict:{table}:{canon_pid}:{dup_pid}",
                 f"player:{canon_pid}", [canon_pid, dup_pid], "CONFLICTING_HISTORY_VALUE",
-                context=f"table=core.{table}",
+                context=f"table={'ops' if table == 'opta_goal_figures' else 'core'}.{table}",
             )
         return True
     # A missing expiry can be filled from the same source. A season and a date
@@ -2024,8 +2031,12 @@ def _merge_player_full(
         pitch_side = "dup"
     cur.execute("SET LOCAL vega.allow_history_delete = 'on'")
 
-    if reconcile_dated_history(cur, [(dup_pid, canon_pid)], apply=True):
+    pair = [(dup_pid, canon_pid)]
+    if figure_conflicts(cur, pair, lock=True):
+        raise _AbortPass1Pair("Conflicting goal figures after the identity check")
+    if reconcile_dated_history(cur, pair, apply=True):
         raise _AbortPass1Pair("Conflicting dated observations after the identity check")
+    move_player_figures(cur, pair)
 
     # 0. Record demonstrably issued native p_v* markers BEFORE rebinding provider_ids!
     _record_native_aliases_before_merge(cur, dup_pid, canon_pid)

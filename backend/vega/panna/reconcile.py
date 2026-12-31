@@ -5632,11 +5632,13 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
     reclaim_dups = claim_unique_targets(rec_scored)
     by_reclaim = len(reclaim_dups)
 
+    from .goal_figures import figure_conflicts, move_player_figures
     from .player_history import reconcile_dated_history
 
     for dp, cp in _find_player_appearance_conflicts(conn, set(merge_map.items())):
         del merge_map[dp]
-    for dp, cp in reconcile_dated_history(conn, merge_map.items()):
+    disputes = set(reconcile_dated_history(conn, merge_map.items()))
+    for dp, cp in disputes | figure_conflicts(conn, merge_map.items()):
         del merge_map[dp]
         unhijack_map.pop(dp, None)
     not_found: list[list[int]] = []
@@ -6152,6 +6154,8 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
 
                     current, _ = find_player_doubles(conn)
                     live_pairs = [(dp, cp) for dp, cp in live_pairs if current.get(dp) == cp]
+                conflicting = figure_conflicts(cur, live_pairs, lock=True)
+                live_pairs = [pair for pair in live_pairs if pair not in conflicting]
                 disputed = reconcile_dated_history(cur, live_pairs, apply=True)
                 live_pairs = [pair for pair in live_pairs if pair not in disputed]
                 if only is not None:
@@ -6163,6 +6167,7 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                     spells_left = match_scopes([dp for dp, _ in live_pairs])
                     # An action belongs to the redirect. Roll it back on any later veto.
                     repoint_actions(live_pairs)
+                    move_player_figures(cur, live_pairs)
                     cur.execute("DROP TABLE IF EXISTS pg_temp._panna_merge_map")
                     cur.execute(
                         """CREATE TEMP TABLE _panna_merge_map (

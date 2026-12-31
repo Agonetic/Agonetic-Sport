@@ -112,11 +112,21 @@ class ExportTest(unittest.TestCase):
         entries = self.cli("inventory")
         self.assertIn("site.inplay.browser", {r["id"] for r in entries})
         self.assertIn("site.power.server", {r["id"] for r in entries})
+        self.assertEqual(next(r for r in entries if r["id"] == "site.award.server")["version"], "vega-award-v3.1")
         sample = capture("xg")
         sample["parameters"] = {"coefficients": [-2.0, 1.0]}
         sample["rows"][0]["inputs"] = {"terms": [1, 0.5]}
+        self.seal(sample, error=True)
+        sample["parameters"] = {"coefficients": [-2.0, 1.0] + [0] * 13, "penalty": 0.76}
+        sample["rows"][0]["inputs"] = dict(penalty=False, situation="open_play", body="foot", distance=12, angle=0.5)
         self.seal(sample)
         self.assertAlmostEqual(json.loads(self.out.read_text())["rows"][0]["p"], 0.1824255238)
         self.out.unlink()
+        sample["rows"][0]["inputs"] = {"penalty": True}
+        self.seal(sample)
+        self.assertEqual(json.loads(self.out.read_text())["rows"][0]["p"], 0.76)
+        self.out.unlink()
+        sample["parameters"]["coefficients"][2] = 10
+        self.seal(sample, error=True)
         sample["rows"][0]["inputs"] = {"terms": [1]}
         self.seal(sample, error=True)

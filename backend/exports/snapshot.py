@@ -23,7 +23,7 @@ TASKS = {
     "actions": ("actions",),
     "players": ("level", "embedding", "award", "breakout", "returns", "signing", "team_fit"),
 }
-CONSTANTS = {"power": "ELO_METHOD_VERSION", "level": "METHOD_VERSION"}
+CONSTANTS = {"award": "AWARD_VERSION", "power": "ELO_METHOD_VERSION", "level": "METHOD_VERSION"}
 
 
 def source(path):
@@ -96,11 +96,22 @@ def validate(method, params, inputs, version):
         require(type(inputs["minute"]) is int and 0 <= inputs["minute"] < 98, "outside live regulation")
         require(all(type(v) is int and v >= 0 for v in vector(inputs["state"], 4)), "invalid score or reds")
     else:
-        fields(params, "coefficients")
-        fields(inputs, "terms")
-        size = len(params["coefficients"])
-        vector(params["coefficients"], size)
-        vector(inputs["terms"], size)
+        fields(params, "coefficients penalty")
+        require(0 <= number(params["penalty"]) <= 1, "invalid penalty estimate")
+        vector(params["coefficients"], len(params["coefficients"]))
+        require(type(inputs["penalty"]) is bool, "missing penalty flag")
+        if inputs["penalty"]:
+            fields(inputs, "penalty")
+        else:
+            fields(inputs, "penalty situation body distance angle")
+            key(inputs["situation"])
+            key(inputs["body"])
+            require(
+                inputs["situation"] != "penalty"
+                and number(inputs["distance"]) >= 0
+                and 0 <= number(inputs["angle"]) <= math.pi,
+                "invalid shot geometry",
+            )
 
 
 def compute(files, method, params, rows, browser):

@@ -19,10 +19,16 @@ def run(method, model, rows):
         for x in rows:
             yield ctmc_outcome(*x["rates"], min(90, x["minute"]), *x["state"], model, added=max(0, x["minute"] - 90))
     elif method == "xg":
-        from vega.xg import probability
+        from vega.xg import TERMS, features, probability, violations
 
+        coefficients = model["coefficients"]
+        if len(coefficients) != len(TERMS) or violations(coefficients):
+            raise ValueError("invalid shot model")
         for x in rows:
-            yield probability(model["coefficients"], x["terms"])
+            if x["penalty"]:
+                yield model["penalty"]
+            else:
+                yield probability(coefficients, features(x["situation"], x["body"], x["distance"], x["angle"]))
     else:
         raise ValueError("unsupported method")
 

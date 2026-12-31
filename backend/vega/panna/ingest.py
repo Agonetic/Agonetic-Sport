@@ -211,10 +211,15 @@ def _replace_shot_labels(conn, sid, mids, names, period_changes):
     """A spelling change cannot replace the shots, purge xG or invalidate any player's figures."""
     changes = conn.execute(sql.SQL("""
         SELECT s.match_id, bool_and(({old_facts}) IS NOT DISTINCT FROM ({new_facts})),
-               (bool_and(s.provider_shot_key IS NOT NULL AND
+               (bool_and(s.provider_shot_key IS NOT NULL AND (
+                 -- A corrected clock can reorder kicks even when only one
+                 -- attempt changes period. Neither kick is eligible for xG.
+                 (s.period IS NOT DISTINCT FROM 'penalties' AND t.period IS NOT DISTINCT FROM 'penalties'
+                  AND t.provider_shot_key IS NOT NULL)
+                 OR
                  (t.provider_shot_key,t.team_id,t.minute,t.x,t.y,t.body_part,t.situation,t.outcome,t.is_own_goal)
                  IS NOT DISTINCT FROM
-                 (s.provider_shot_key,s.team_id,s.minute,s.x,s.y,s.body_part,s.situation,s.outcome,s.is_own_goal))
+                 (s.provider_shot_key,s.team_id,s.minute,s.x,s.y,s.body_part,s.situation,s.outcome,s.is_own_goal)))
                 -- A change in clock precision can swap the ordinals of a
                 -- played shot and a kick. Probabilities are keyed by ordinal.
                 OR (bool_or(s.period='penalties' AND t.period IS DISTINCT FROM 'penalties')

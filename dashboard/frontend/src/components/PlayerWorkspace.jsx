@@ -8,7 +8,7 @@ import PlayerDirectory, {
   setForm,
 } from "./PlayerDirectory.jsx";
 import { directoryStyles } from "./directory-board-styles.js";
-import { Filters, QueryField } from "./Layout.jsx";
+import { Filters, QueryField } from "./PlayerFilters.jsx";
 import { ResearchLists, ResearchTabs, useHasSaved } from "./ResearchUI.jsx";
 import { formFilter } from "../services/player-form.js";
 import { useFootballData } from "../hooks/FootballContext.jsx";

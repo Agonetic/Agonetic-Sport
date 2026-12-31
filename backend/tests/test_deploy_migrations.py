@@ -305,7 +305,9 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          # 320 appends regulation, extra time and penalties to the existing public cup table view.
          "320_cup_table_shootouts.sql",
          # Archive membership is additive. Change the readers after releasing the FK locks.
-         "321_league_match_links.sql", "322_league_archive_reads.sql"]
+         "321_league_match_links.sql", "322_league_archive_reads.sql",
+         # 323 exposes both original regulation scores to the in-play read view (-- vega:online).
+         "323_match_strengths_regulation.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603

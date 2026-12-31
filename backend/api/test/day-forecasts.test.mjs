@@ -82,8 +82,9 @@ test("the grouped statement returns exactly the single rows and prunes the other
   assert.equal(Plan["Temp Written Blocks"], 0);
   assert.equal(Plan["Actual Rows"], played.length);
   const scans = nodes(Plan).filter((n) => n["Actual Loops"] && n["Relation Name"]);
-  const partitions = scans.filter((n) => /^(match_events|match_momentum)/.test(n["Relation Name"]));
+  const partitions = scans.filter((n) => /^(match_events|match_momentum|shots)/.test(n["Relation Name"]));
   assert.ok(partitions.some((n) => n["Relation Name"].startsWith("match_events")));
+  assert.ok(partitions.some((n) => n["Relation Name"].startsWith("shots")));
   for (const n of partitions) {
     assert.match(n["Relation Name"], /_s2023$/);
     assert.ok(n["Actual Loops"] <= played.length);

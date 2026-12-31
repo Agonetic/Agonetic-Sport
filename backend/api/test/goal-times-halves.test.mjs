@@ -14,7 +14,7 @@ before(async () => {
 });
 after(() => owner?.end());
 
-test("a shoot-out alone is no extra time; an event at 106' or later is", { skip }, async () => {
+test("a late unmarked event is a fallback only for old sheets without the score at 90", { skip }, async () => {
   const live = async () => (await get("/api/forecasts/live?match=m_shoot1")).body;
   const event = (minute) => owner.query(
     `INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute)
@@ -26,6 +26,9 @@ test("a shoot-out alone is no extra time; an event at 106' or later is", { skip 
   assert.deepEqual([straight.points.length, "extraTime" in straight, straight.penalties], [91, false, [4, 3]]);
   assert.deepEqual([straight.points.at(-1).home, straight.points.at(-1).draw, straight.points.at(-1).away], [0, 1, 0]);
   await event(107);
+  const known = await live();
+  assert.deepEqual([known.points.length, "extraTime" in known, known.penalties], [91, false, [4, 3]]);
+  await owner.query("UPDATE core.matches SET home_score_90=NULL, away_score_90=NULL WHERE id=" + SHOOT);
   const extra = await live();
   assert.deepEqual([extra.points.length, extra.extraTime, extra.penalties], [121, true, [4, 3]]);
 });

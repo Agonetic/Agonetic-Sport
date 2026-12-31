@@ -42,7 +42,10 @@ ORDER = (
     (521222, 1991, 2861, "leaguecup", 96, "1991-10-09", 3859, 521186, 474,
      (785, "Brighton & Hove Albion", "Brighton & Hove Albion FC", True), (711, "Brentford", "Brentford FC", False),
      ("John Byrne", "John Byrne", "Robert Codner", "Raphael Meade"), ("Richard Cadette", "Dean Holdsworth"),
-     (0, 1, 2, 3, 4, 5), (4, 1)),
+     (0, 2, 4, 3, 1, 5), (4, 1)),
+    (521253, 1991, 2861, "leaguecup", 90, "1991-10-08", 3890, 521226, 456,
+     (611, "AFC Bournemouth", "AFC Bournemouth", True), (5194, "Middlesbrough", "Middlesbrough FC", False),
+     ("Jimmy Quinn",), ("John Hendrie", "Gary Parkinson"), (1, 0, 2), (1, 1)),
     (525568, 1992, 2876, "leaguecup", 89, "1992-10-06", 2844, 525549, 381,
      (5190, "Blackburn Rovers", "Blackburn Rovers FC", True), (935, "Huddersfield Town", "Huddersfield Town FC", True),
      ("Alan Shearer", "Alan Shearer", "Roy Wegerle", "Mike Newell"), ("Gary Barnett", "Iwan Roberts", "Simon Ireland"),
@@ -184,11 +187,11 @@ class ArchiveStagesTest(unittest.TestCase):
         cases = self.seed_order()
         before = self.snapshot()
         plan = self.order_cli("--dry-run")
-        self.assertEqual((plan["matches"], plan["known"], plan["held"]), (6, 0, {}))
-        self.order_cli("--at-most", "5", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
+        self.assertEqual((plan["matches"], plan["known"], plan["held"]), (7, 0, {}))
+        self.order_cli("--at-most", "6", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
         self.assertEqual(self.snapshot(), before)
-        ok = self.order_cli("--at-most", "6", "--plan-sha256", plan["plan_sha256"])
-        self.assertEqual(ok["updated"], 6)
+        ok = self.order_cli("--at-most", "7", "--plan-sha256", plan["plan_sha256"])
+        self.assertEqual(ok["updated"], 7)
         after = self.snapshot()
         self.assertEqual(after[2:-1], before[2:-1])
         self.assertEqual(sorted(r[1]["resource_id"] for r in after[-1]), [1990, 1991, 1992, 1993, 1994])
@@ -210,9 +213,9 @@ class ArchiveStagesTest(unittest.TestCase):
         for sid in sorted({c[1] for c in cases}):
             self.assertFalse(self.replay(sid, cases=cases)["wrote"])
         self.assertFalse(self.replay(1990, lambda m: m.update(team1="Unrelated", round="Wrong"), cases)["wrote"])
-        self.order_cli("--at-most", "6", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
+        self.order_cli("--at-most", "7", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
         repeat = self.order_cli("--dry-run")
-        self.assertEqual((repeat["matches"], repeat["known"]), (0, 6))
+        self.assertEqual((repeat["matches"], repeat["known"]), (0, 7))
         self.assertEqual(self.snapshot(), after)
 
     def test_reviewed_order_requires_the_whole_original_sheet_and_both_owners(self):
@@ -220,14 +223,15 @@ class ArchiveStagesTest(unittest.TestCase):
         plan = self.order_cli("--dry-run")
         self.x("UPDATE core.match_events SET player_name='Changed' WHERE season_id=1990 AND match_id=516189 AND seq=0")
         self.x("UPDATE core.matches SET home_score_90=2 WHERE id=521222")
+        self.x("UPDATE core.matches SET computed_extra_time=ARRAY[1,2]::smallint[] WHERE id=521253")
         self.x("UPDATE core.match_events SET minute=80 WHERE season_id=1992 AND match_id=525568 AND seq=1")
         self.x("UPDATE core.teams SET name='Different' WHERE id=5202")
         self.x("DELETE FROM ops.archive_removals WHERE id=529336")
         self.x("UPDATE core.matches SET revision=revision+1 WHERE id=532465")
         before = self.snapshot()
-        self.order_cli("--at-most", "6", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
+        self.order_cli("--at-most", "7", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
         held = self.order_cli("--dry-run")
-        self.assertEqual((held["matches"], sum(held["held"].values())), (0, 6))
+        self.assertEqual((held["matches"], sum(held["held"].values())), (0, 7))
         self.assertEqual(self.snapshot(), before)
 
     def test_reload_drift_cannot_create_clubs_or_change_goals_even_before_the_command(self):

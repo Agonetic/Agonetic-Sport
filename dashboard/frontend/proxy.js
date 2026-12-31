@@ -16,6 +16,7 @@ import {
   playerMatchesQuery,
   playerMatchesSegment,
 } from "./src/services/player-matches-page.js";
+import { RELAY_COOKIE, RELAY_COUNTRIES } from "./src/services/relay.js";
 import { viewPage, viewQuery } from "./src/services/view-pages.js";
 import { OFFER_COOKIE, hasOwnOffer } from "./src/services/visitor-offer.js";
 
@@ -343,11 +344,24 @@ export function proxy(request) {
     });
   }
 
+  // Where the API's distribution is cut, the browser reads it through the site (src/services/relay.js), until it
+  // comes from elsewhere: a VPN, a trip. The session's cookie: the country is asked again at each page opened.
+  const relayed = request.cookies.get(RELAY_COOKIE)?.value === "1";
+  const relay = RELAY_COUNTRIES.includes(trimmedCountry);
+  if (!isRsc && relay !== relayed) {
+    response.cookies.set(RELAY_COOKIE, relay ? "1" : "", {
+      path: "/",
+      ...(relay ? {} : { maxAge: 0 }),
+      sameSite: "lax",
+      secure: request.nextUrl?.protocol === "https:",
+    });
+  }
+
   return response;
 }
 
 export const config = {
   matcher: [
-    "/((?!api|data|_next/static|_next/image|fonts|i18n|styles|branding|trophies|favicon\\.ico|apple-touch-icon\\.png|site\\.webmanifest|manifest\\.webmanifest|robots\\.txt|sitemap\\.xml).*)",
+    "/((?!api|data|relay/|_next/static|_next/image|fonts|i18n|styles|branding|trophies|favicon\\.ico|apple-touch-icon\\.png|site\\.webmanifest|manifest\\.webmanifest|robots\\.txt|sitemap\\.xml).*)",
   ],
 };

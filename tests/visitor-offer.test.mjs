@@ -41,6 +41,7 @@ async function loadProxy() {
     "./src/i18n/config.js": i18nConfig,
     "./src/services/home-bootstrap-preferences.js": homePrefs,
     "./src/services/player-matches-page.js": playerMatchesPage,
+    "./src/services/relay.js": await import("../dashboard/frontend/src/services/relay.js"),
     "./src/services/view-pages.js": viewPages,
     "./src/services/visitor-offer.js": visitorOffer,
   });

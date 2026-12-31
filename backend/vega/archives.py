@@ -1115,12 +1115,18 @@ def editions(sources, seasons=None):
              provider_of, excluded) for label in listed)
 
 
-def run(conn, sources, seasons=None):
+def run(conn, sources, seasons=None, *, require_empty=False):
     """Import the archive seasons (or the given labels) as their plans say, each in one transaction; returns
     {season: matches}. The library path of a fresh import and of the tests: the CLI only reaches it through
     --fresh, on seasons holding no archive match (§22)."""
     out = {}
-    with editions(sources, seasons) as (_, results_index, goals_index, _labels, seasons_data):
+    with editions(sources, seasons) as (_, results_index, goals_index, labels, seasons_data):
+        if require_empty:
+            # Check every target before the first write, using this same build even if the source changes.
+            busy = [label for label in labels if conn.execute(
+                "SELECT 1 FROM core.matches WHERE season_id = %s AND archive_key IS NOT NULL LIMIT 1", (int(label[:4]),)).fetchone()]
+            if busy:
+                raise ArchiveError(f"--fresh: {len(busy)} season(s) already hold archive matches ({', '.join(busy[:5])}); repairs need a reviewed plan")
         check_families(conn, results_index, goals_index)
         for label, data, provider_of, excluded in seasons_data:
             with conn.transaction():
@@ -1137,12 +1143,7 @@ def run(conn, sources, seasons=None):
 
 def fresh(conn, sources, seasons=None):
     """run(), only when no target season holds an archive match yet; ArchiveError otherwise, before any write."""
-    with editions(sources, seasons) as (_, _results, _goals, labels, _data):
-        busy = [label for label in labels if conn.execute(
-            "SELECT 1 FROM core.matches WHERE season_id = %s AND archive_key IS NOT NULL LIMIT 1", (int(label[:4]),)).fetchone()]
-    if busy:
-        raise ArchiveError(f"--fresh: {len(busy)} season(s) already hold archive matches ({', '.join(busy[:5])}); repairs need a reviewed plan")
-    return run(conn, sources, seasons)
+    return run(conn, sources, seasons, require_empty=True)
 
 
 def plan(conn, sources, seasons=None):

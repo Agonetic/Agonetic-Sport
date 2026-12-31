@@ -12,7 +12,7 @@ import { keyringOf } from "../../../account/src/front.mjs";
 import { createSessionVerifier } from "../../../account/src/session.mjs";
 import { createStoreClient, lambdaInvoker, StoreRefusal, StoreUnavailable } from "../../../account/src/store-client.mjs";
 import { createApi } from "../tools/api.mjs";
-import { runTool } from "../tools/index.mjs";
+import { AGENT_TOOLS, runTool } from "../tools/index.mjs";
 import { createCatalogue } from "../tools/scope.mjs";
 import { pages } from "../tools/shape.mjs";
 import { costOf, PRICES } from "./cost.mjs";
@@ -164,7 +164,7 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
         effort,
         system: systemOf({ today, season, lang: question.lang, level: asked.level, favorites }),
         messages: messagesOf(question),
-        run: (name, input, options) => runTool(name, input, context, options),
+        run: (name, input, options) => runTool(name, input, context, { ...options, tools: AGENT_TOOLS }),
         emit: show,
         names,
         signal,

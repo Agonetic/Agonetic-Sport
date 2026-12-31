@@ -63,7 +63,7 @@ are told to the model as data, so « mon équipe » is answered at once.
 A comment line (`: …`) keeps the connection open. Nothing after `done` or `error`.
 
 The codes of `error`: `ASSISTANT_BUSY`, `ASSISTANT_TIMEOUT`, `ASSISTANT_NO_ANSWER` (`retry: true`), `ASSISTANT_UNAVAILABLE`
-(our key or our request: `retry: false`), `INTERNAL`. A question lasts 90 seconds at most, and six reads.
+(our key or our request: `retry: false`), `INTERNAL`. A question lasts 140 seconds at most, and twelve reads.
 
 ## On this computer
 

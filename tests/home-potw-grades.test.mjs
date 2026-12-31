@@ -6,6 +6,7 @@ import { React, compile, renderToStaticMarkup, src } from "./support/render-comp
 const { number } = await src("services/format.js");
 const grades = await src("services/grades.js");
 const stub = {
+  "../hooks/useImageIntent.js": { __esModule: true, ...(await src("hooks/useImageIntent.js")) },
   "next/link": { __esModule: true, default: ({ prefetch, ...props }) => React.createElement("a", props) },
   "./Icon.jsx": { __esModule: true, default: () => null },
   "./UI.jsx": { Media: () => null },

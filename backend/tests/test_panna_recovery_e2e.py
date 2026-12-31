@@ -179,6 +179,134 @@ class ReepDownloadRecovery(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN, "needs a disposable local PostgreSQL 18 database")
+class CompetitionRecovery(unittest.TestCase):
+    def setUp(self):
+        if not is_disposable_local_dsn(DSN):
+            raise RuntimeError("local disposable database required")
+        self.db = fresh(DSN)
+        self.addCleanup(self.db.close)
+        self.db.execute("SET ROLE vega_collect")
+        self.db.execute("INSERT INTO core.countries(code) VALUES ('ENG'),('JPN') ON CONFLICT DO NOTHING")
+
+    def test_native_fixtures_respect_key_and_candidate_holds_without_hiding_uncontested_keys(self):
+        from datetime import date
+        from vega.panna import ingest
+        from vega.panna.identity_guard import baseline_report, require_preserved
+
+        x = self.db.execute
+        x("""INSERT INTO core.competitions(id, name, country_code, kind) VALUES
+             (91,'Premier League','ENG','league'),(92,'Unrelated','ENG','league'),
+             (93,'Pending','ENG','league'),(94,'Ignored','ENG','league'),(95,'Free','ENG','league')""")
+        x("INSERT INTO core.teams(id, name) VALUES (51,'North'),(52,'West')")
+        x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES
+             ('competition','pitchapi','l_AAAAAA',91),('competition','opta','Unrelated',92),
+             ('competition','opta','Pending',93),('competition','opta','Ignored',94),
+             ('team','opta','north',51),('team','opta','west',52)""")
+        x("""INSERT INTO ops.identity_review(entity_type, provider, provider_key, provider_name,
+                                              candidate_entity_ids, reason, status) VALUES
+             ('competition','opta','other','Other',ARRAY[91,92],'COMPETITION_ALIAS','pending'),
+             ('competition','opta','Pending','Pending',ARRAY[93],'COMPETITION_ALIAS','pending'),
+             ('competition','opta','Ignored','Ignored',ARRAY[94,95],'COMPETITION_ALIAS','ignored')""")
+        self.assertTrue(baseline_report(self.db, create=True)["ok"])
+        require_preserved(self.db)
+        codes = ["EPL", "Pending", "Ignored", "Unrelated", "Free"]
+        n = len(codes)
+        with tempfile.TemporaryDirectory() as root:
+            path = _write_parquet(Path(root), "fixtures.parquet", {
+                "match_id": [f"match_{code}" for code in codes], "competition": codes,
+                "season": ["2025/2026"]*n, "match_status": ["Played"]*n,
+                "match_date": [date(2025,9,i+1) for i in range(n)],
+                "home_team_id": ["north"]*n, "away_team_id": ["west"]*n,
+                "home_team": ["North"]*n, "away_team": ["West"]*n,
+                "home_score": [2]*n, "away_score": [1]*n,
+            })
+            for attempt in range(2):
+                ingest.load_fixtures(self.db, path, set(), set())
+                with self.subTest(attempt=attempt):
+                    self.assertEqual(x("""SELECT cs.competition_id FROM core.matches m JOIN core.competition_seasons cs
+                                         ON cs.id=m.competition_season_id ORDER BY 1""").fetchall(), [(92,), (95,)])
+                    self.assertEqual(x("SELECT count(*) FROM core.competitions").fetchone()[0], 5)
+                    self.assertIsNone(x("SELECT 1 FROM core.provider_ids WHERE provider_key='EPL'").fetchone())
+                    self.assertTrue(require_preserved(self.db)["ok"])
+
+    def test_competition_import_keeps_exact_non_latin_evidence_and_respects_women_metadata(self):
+        from vega.panna.reconcile import reconcile_competitions
+
+        x = self.db.execute
+        x("""INSERT INTO core.competitions(id, name, country_code, kind, is_women) VALUES
+             (91,'東京大学','JPN','league',false),(92,'大阪工業','JPN','league',false),
+             (93,'Premier League','ENG','league',true),(94,'Premier League','ENG','league',false)""")
+        codes = {"大阪工業", "京都大学", "EPL"}
+        linked = reconcile_competitions(self.db, codes, set())
+        with self.subTest("exact spelling"):
+            self.assertEqual(linked["大阪工業"], 92)
+        with self.subTest("distinct name"):
+            self.assertEqual(x("SELECT name FROM core.competitions WHERE id=%s", (linked["京都大学"],)).fetchone(),
+                             ("京都大学",))
+        with self.subTest("women flag"):
+            self.assertEqual(linked["EPL"], 94)
+        self.assertEqual(reconcile_competitions(self.db, codes, set()), linked)
+
+    def test_new_competitions_keep_international_and_women_flags_on_retry(self):
+        from vega.panna.reconcile import reconcile_competitions
+
+        flags = {"EPL": (False, False, "men"), "WSL": (False, True, "women"),
+                 "FA_Cup": (False, False, "men"), "UCL": (True, False, "men"),
+                 "World_Cup": (True, False, "men")}
+        for attempt in range(2):
+            reconcile_competitions(self.db, set(flags), set())
+            actual = {key: (international, women, gender) for key, international, women, gender in self.db.execute(
+                """SELECT p.provider_key, c.is_international, c.is_women, c.gender
+                   FROM core.provider_ids p JOIN core.competitions c ON c.id=p.entity_id
+                   WHERE p.entity_type='competition' AND p.provider='opta'"""
+            )}
+            with self.subTest(attempt=attempt):
+                self.assertEqual(actual, flags)
+
+    def test_competition_losing_a_key_cannot_supply_fixtures_or_leave_an_orphan(self):
+        import psycopg
+        from vega.panna.reconcile import reconcile_competitions
+
+        x = self.db.execute
+        x("INSERT INTO core.competitions(id, name) VALUES (91,'Premier League'), (92,'Owner'), (93,'Other owner')")
+        execute = type(self.db).execute
+        owners = {"EPL": 92, "UCL": 93}
+        with psycopg.connect(DSN, autocommit=True) as operator:
+            operator.execute("SET ROLE vega_collect")
+            operator.execute("SET statement_timeout = '2s'")
+
+            def interleave(conn, query, params=None, **kw):
+                if conn is self.db and "INSERT INTO core.provider_ids" in str(query):
+                    key = next(k for k in owners if k in params)
+                    operator.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                                        VALUES ('competition','opta',%s,%s)""", (key, owners[key]))
+                return execute(conn, query, params, **kw)
+
+            with patch.object(type(self.db), "execute", interleave):
+                linked = reconcile_competitions(self.db, set(owners), set())
+        self.assertEqual(linked, {})
+        self.assertEqual(x("SELECT count(*) FROM core.competitions").fetchone()[0], 3)
+        self.assertEqual(reconcile_competitions(self.db, set(owners), set()), owners)
+
+    def test_competition_repair_rejects_empty_name_matches_and_cross_gender_merges(self):
+        from vega.panna.reconcile import repair_duplicate_entities
+
+        x = self.db.execute
+        x("""INSERT INTO core.competitions(id, name, country_code, kind, gender) VALUES
+             (91,'東京大学','JPN','league','men'),(92,'大阪工業','JPN','league','men'),
+             (93,'Super League','ENG','league','women'),(94,'Super League','ENG','league','men'),
+             (95,'Open League','ENG','league','men'),(96,'Open League','ENG','league','men'),
+             (97,'Top Division','ENG','league','women'),(98,'Top Division','ENG','league','men')""")
+        x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+             ('competition','opta','東京大学',91),('competition','pitchapi','l_AAAAAA',92),
+             ('competition','opta','Super_League',93),('competition','pitchapi','l_BBBBBB',94),
+             ('competition','opta','Open_League',95),('competition','pitchapi','l_CCCCCC',96),
+             ('competition','pitchapi','l_DDDDDD',97),('competition','opta','Top_Division',98)""")
+        report = repair_duplicate_entities(self.db, dry_run=True)
+        self.assertEqual([(r["dup_cid"], r["canon_cid"]) for r in report["sample_competitions"]], [(95,96)])
+
+
+@unittest.skipUnless(DSN, "needs a disposable local PostgreSQL 18 database")
 class NightlyRecovery(unittest.TestCase):
     def setUp(self):
         if not is_disposable_local_dsn(DSN, exact=("vega_v2_pannadata_e2e",), prefixes=("vega_v2_reep_",)):

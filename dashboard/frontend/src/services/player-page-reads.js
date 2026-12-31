@@ -44,4 +44,6 @@ export function expectPlayerPage(manifest, id, season) {
       playerPageMore(id, season),
       compactGeneration(manifest) || manifest.retrievedAt || manifest,
     );
+  else if (globalThis.window?.__vegaMatchPage?.generation)
+    delete window.__vegaMatchPage;
 }

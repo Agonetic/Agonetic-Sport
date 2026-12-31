@@ -326,7 +326,9 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "337_archive_scoreless_decisions.sql",
          "338_signing_price_samples.sql",
          "339_signing_price_range.sql",
-         "340_signing_price_candidates.sql"]
+         "340_signing_price_candidates.sql",
+         # A player's page without a birth date takes the one of the profile he is linked to (view only).
+         "341_linked_birth_dates.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603

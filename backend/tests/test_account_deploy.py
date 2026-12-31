@@ -418,7 +418,7 @@ class AccountDeployTest(unittest.TestCase):
             ("s3 cp", f"s3://{RELEASES}/releases/v2-account/{front}.zip"),
             ("s3 cp", f"s3://{RELEASES}/releases/v2-account/{store}.zip"),
             ("deploy", "vega-v2-account", "FrontReleaseKey", "StoreReleaseKey", "AccountDatabaseUrl", "NeonAuthUrl", "SiteOrigins", "PassKeys",
-             "PassKeyCurrent", "NeonApiKey", "NeonProjectId", "NeonBranchId", "StripeSecretKey", "StripeWebhookSecret", "ResendApiKey", "MailFrom"),
+             "PassKeyCurrent", "NeonApiKey", "NeonProjectId", "NeonBranchId", "StripeSecretKey", "StripeWebhookSecret", "ResendApiKey", "MailFrom", "ReadOrigin"),
             # GH202, GH257, GH220-s: read-only verification probes run in parallel after the last stack (DEP-W2-3).
             ("wave", [[p] for p in PROBES]),
         ])
@@ -429,7 +429,8 @@ class AccountDeployTest(unittest.TestCase):
             "FrontReleaseKey": f"releases/v2-account/{front}.zip", "StoreReleaseKey": f"releases/v2-account/{store}.zip",
             "AccountDatabaseUrl": url, "NeonAuthUrl": NEON["/vega/v2/neon-auth-url"], "SiteOrigins": NEON["/vega/v2/site-origins"],
             "PassKeys": f"k1:{key}", "PassKeyCurrent": "k1", "NeonApiKey": "", "NeonProjectId": NEON["/vega/v2/neon-project-id"],
-            "NeonBranchId": NEON["/vega/v2/neon-branch-id"], "StripeSecretKey": "", "StripeWebhookSecret": "", "ResendApiKey": "", "MailFrom": ""})
+            "NeonBranchId": NEON["/vega/v2/neon-branch-id"], "StripeSecretKey": "", "StripeWebhookSecret": "", "ResendApiKey": "", "MailFrom": "",
+            "ReadOrigin": "https://d111111abcdef8.cloudfront.net"})
         self.assertIn("payments answer 503 PAYMENTS_UNAVAILABLE", run.out)
         # What is passed is what account.yaml accepts.
         for name, value in given.items():

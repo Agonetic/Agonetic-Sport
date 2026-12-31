@@ -98,8 +98,8 @@ Resources:
       Architectures: [arm64]
       Handler: index.handler
       MemorySize: 1024
-      # A question reads up to six tools between the model's turns; the code gives up before.
-      Timeout: 120
+      # A question reads up to twelve tools between the model's turns; the code gives up before (140 s).
+      Timeout: 170
       # A copy per question being answered. A public URL and a paid key: the cap bounds both.
       ReservedConcurrentExecutions: 10
       Role: !GetAtt AssistantRole.Arn

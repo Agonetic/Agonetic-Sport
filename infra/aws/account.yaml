@@ -60,6 +60,11 @@ Parameters:
     Default: ''
     AllowedPattern: '([^<>@]+ <[^<>@ ]+@[a-z0-9.-]+>)?'
     Description: 'Their sender, on a domain verified at Resend, e.g. Agonetic Sport <support@agonetic.com>; SSM /vega/v2/mail-from'
+  ReadOrigin:
+    Type: String
+    Default: ''
+    AllowedPattern: '(https://[a-z0-9.-]+)?'
+    Description: 'The read API behind CloudFront (ApiOrigin of vega-v2-api), which the hourly check of the alerts reads; empty, it does nothing'
 Conditions:
   # Payments are open: deploy.sh gives Stripe's two settings together, and never without Resend's.
   Payments: !Not [!Equals [!Ref StripeSecretKey, '']]
@@ -181,6 +186,7 @@ Resources:
           VEGA_STRIPE_WEBHOOK_SECRET: !Ref StripeWebhookSecret
           VEGA_RESEND_API_KEY: !Ref ResendApiKey
           VEGA_MAIL_FROM: !Ref MailFrom
+          VEGA_READ_ORIGIN: !Ref ReadOrigin
       LoggingConfig: {LogFormat: JSON, ApplicationLogLevel: INFO, SystemLogLevel: WARN}
       Tags: [{Key: project, Value: vega-v2}]
   # Public: the Neon session is the caller's proof. No CORS configuration here: the function
@@ -217,6 +223,22 @@ Resources:
       Action: lambda:InvokeFunction
       Principal: events.amazonaws.com
       SourceArn: !GetAtt DailyMails.Arn
+  # Every hour, what the alerts asked of Agon find, and their e-mails (src/alert-run.mjs). A quarter past: the grades of the
+  # evening's matches come within the hour.
+  HourlyAlerts:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: vega-v2-account-alerts
+      Description: The alerts that people asked Agon for, every hour
+      ScheduleExpression: cron(15 * * * ? *)
+      Targets: [{Id: front, Arn: !GetAtt Front.Arn, Input: '{"source":"aws.events","run":"alerts"}'}]
+  HourlyAlertsInvoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Front
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt HourlyAlerts.Arn
   # --- Alarms (docs/audits/2026-12-25/FAILURE_MODES_ACCOUNT_ALARMS.md; infra/aws/README.md, Alerts) ---
   # On the topic of alerts.yaml, deployed just before. Here and not there: the filters need the log group above.
   FailuresAlarm:
@@ -266,13 +288,14 @@ Resources:
       AlarmActions: [!ImportValue vega-v2-alerts-topic]
       OKActions: [!ImportValue vega-v2-alerts-topic]
   # What nobody tries again before the next morning, or ever: an e-mail not sent, a subscription the daily run could not
-  # write, a refund Stripe refuses for good (400 to 404), the note that an e-mail left, or an incident to review.
+  # write, a refund Stripe refuses for good (400 to 404), the note that an e-mail left, an incident to review, an hour of the
+  # alerts that broke, or an alert whose address no key opens.
   LeftUndoneFilter:
     Type: AWS::Logs::MetricFilter
     Condition: Payments
     Properties:
       LogGroupName: !Ref FrontLogs
-      FilterPattern: '%billing_review|not_sent|unwritten\W+[1-9]|POST\x20refunds\W+status\W+40[0-4]|POST\x20subscriptions\W+status\W+40[0-4]%'
+      FilterPattern: '%billing_review|not_sent|unwritten\W+[1-9]|POST\x20refunds\W+status\W+40[0-4]|POST\x20subscriptions\W+status\W+40[0-4]|alerts\W+broken|unreadable\W+[1-9]%'
       MetricTransformations:
         - {MetricNamespace: Vega/Account, MetricName: LeftUndone, MetricValue: '1', Unit: Count}
   # Two days in one window: the same failure every morning is one e-mail, not one a day. CloudWatch then looks once an hour.
@@ -281,7 +304,7 @@ Resources:
     Condition: Payments
     Properties:
       AlarmName: vega-v2-account-left-undone
-      AlarmDescription: Check the account logs for unfinished mail, refunds, subscriptions or billing_review events requiring attention in Stripe
+      AlarmDescription: Check the account logs for unfinished mail, refunds, subscriptions or billing_review events requiring attention in Stripe, or alerts of Agon that did not leave
       Namespace: Vega/Account
       MetricName: LeftUndone
       Statistic: Sum

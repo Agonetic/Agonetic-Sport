@@ -2,6 +2,9 @@
  * The read API as the tools see it, played from a few invented answers in its real shapes (test/tools-contract.test.mjs
  * holds the same tools against the real handler). Every field a tool must never repeat carries INTERDIT.
  */
+import { clubRead, leagueRead } from "./league.mjs";
+import { SEASON_ANSWERS } from "./season.mjs";
+
 export const FORBIDDEN = "INTERDIT";
 const image = `https://cdn.test/${FORBIDDEN}.webp`;
 const club = (id, name) => ({ id, name, image_url: image, imageUrl: image });
@@ -95,14 +98,31 @@ export const ANSWERS = {
   "/api/rankings/power": { rows: [{ rank: 1, teamId: PARIS.id, name: "Paris", country: "FRA", score: 96.1, elo: 1903.2, eloChange: 4.1, crest: image }, { rank: 2, teamId: LYON.id, name: "Lyon", country: "FRA", score: 81, elo: 1702, eloChange: -3 }] },
   "/api/rankings/award": { total: 1, rows: [{ rank: 1, playerId: "p_aaaaa1", name: "Élie Durand", team: "Paris", position: "Avant-centre", score: 91.2, individualScore: 55, collectiveScore: 27, fairPlayScore: 9, image }] },
   "/api/rankings/match": { grades: [{ playerId: "p_aaaaa1", name: "Élie Durand", team: "Paris", grade: 78.2, minutes: 90, goals: 1, assists: 0, image }] },
-  "/api/read/club": (q) => ({
+  "/api/read/club": (q) => (q.has("played") ? clubRead(q) : {
     data: {
       teams: [PARIS, LYON, LILLE], competitions: [{ id: LIGUE_1.id, name: "Ligue 1", country: "FRA", imageUrl: image }], fixtures: q.get("team") === PARIS.id ? FIXTURES : [],
       matches: [{ id: "m_aaaaa1", date: "2026-11-07", status: "finished", home: side(PARIS, 2, 1.9), away: side(LYON, 0, 0.4) }],
     },
   }),
+  "/api/read/league": leagueRead,
   "/api/read/clubs": (q) => ({ data: { clubs: DIRECTORY.filter((c) => !q.has("q") || plain(c.name).includes(plain(q.get("q")))) } }),
   "/api/read/players": (q) => ({ data: { players: Array.from({ length: Number(q.get("limit")) + 5 }, (_, i) => player(`p_rank${String(i).padStart(2, "0")}`, `Joueur ${i + 1}`, { [q.get("sort")]: Math.max(0, 20 - i / 3) })) }, pagination: { total: 512 } }),
+  "/api/read/players/scout": (q) => {
+    const metrics = q.get("metrics").split(","), among = q.get("among")?.split(",");
+    const of = (figures) => Object.fromEntries(metrics.map((key, i) => [key, figures[Math.min(i, 1)]]));
+    const row = (id, name, age, team) => ({ id, name, age, role: "centre_forward", position: "Avant-centre", team, score: 70.5, matches: 14, minutes: 1100, peers: 92, values: of([0.71, 0.5]), ranks: of([95, 90]), mean: 93, image });
+    const all = (among ?? Array.from({ length: Number(q.get("limit")) }, (_, i) => `p_scout${i}`)).map((id) => (id === "p_aaaaa1" ? row(id, "Élie Durand", 25, { id: PARIS.id, name: "Paris" }) : row(id, `Recrue ${id.at(-1)}`, 20, { id: LYON.id, name: "Lyon" })));
+    return { data: { season: q.get("season"), minutes: Number(q.get("minutes")), metrics, total: among ? all.length : 41, ...(q.has("maxAge") && { unknownAges: 3 }), players: all } };
+  },
+  "/api/players/p_aaaaa1/similar": (q) => ({
+    data: {
+      id: "p_aaaaa1", season: q.get("season"), compared: 2400, matched: 300,
+      similar: Array.from({ length: Number(q.get("limit") ?? 20) }, (_, i) => ({
+        id: `p_same${String(i).padStart(2, "0")}`, name: `Sosie ${i}`, similarity: 88 - i, minutes: 900, image_url: image, role: "centre_forward", position: "Avant-centre", team: LYON, score: 71.2,
+        ...(q.has("limit") && { age: 21, value_eur: FORBIDDEN, value_date: FORBIDDEN, grade: 66, axes: { construction: 40, creation: 52, percussion: 77, defense: 12, finishing: 91 }, fit: { score: 81, profile: 88 } }),
+      })),
+    },
+  }),
   "/api/player-form": { data: { as_of: "2026-11-14", up: [{ id: "p_aaaaa1", name: "Élie Durand", team: PARIS, position: "Avant-centre", grade_last: 71, grade_before: 52, delta: 19, image }], down: [] } },
   "/api/standings": { season: "2026/2027", fetchedAt: "2026-11-20T05:00:00Z", source: "Vega", tables: [{ name: "Ligue 1", rows: [{ position: 1, id: PARIS.id, name: "Paris", crest: image, points: 26, played: 11, wins: 8, draws: 2, losses: 1, goalsFor: 25, goalsAgainst: 9, difference: 16 }] }] },
   "/api/fixtures": (q) => ({ data: { matches: FIXTURES.filter((f) => (q.get("status") === "upcoming" ? f.status === "not_started" : q.get("status") === "played" ? f.status === "finished" : true) && (!q.get("from") || f.date >= q.get("from"))) }, pagination: { nextCursor: null } }),
@@ -128,7 +148,7 @@ export function fakeApi({ instead = () => null } = {}) {
     const other = await instead(url, asked.length);
     if (other) return other;
     const answer = ANSWERS[url.pathname];
-    const body = typeof answer === "function" ? answer(url.searchParams) : answer;
+    const body = SEASON_ANSWERS[url.pathname]?.(url.searchParams) ?? (typeof answer === "function" ? answer(url.searchParams) : answer);
     return body ? json(body) : missing();
   };
   return { fetch, asked };
@@ -156,4 +176,12 @@ export const CALLS = [
   ["prevision_match", { match: "m_aaaaa3" }],
   ["prevision_saison", { competition: "Ligue 1" }],
   ["ballon_or", {}],
+  ["chercher_joueurs", { criteres: ["buts", "xg_hors_penalty", "tirs", "reussite_devant_le_but"], a_la_place_de: "Élie Durand", age_maximum: 22, limite: 10 }],
+  ["joueurs_ressemblants", { joueur: "p_aaaaa1", limite: 20 }],
+  ["comparer_joueurs", { joueurs: ["p_aaaaa1", "p_scout1", "p_scout2"], criteres: ["buts", "xa"] }],
+  ["simuler_saison", { hypotheses: [{ club: "Bonn", resultat: "victoire", prochains: 3 }] }],
+  ["simuler_transfert", { joueur: "p_wtf5A0", club: "Bonn" }],
+  ["simuler_transfert", { joueur: "p_wtf1A0" }],
+  ["analyser_club", { club: "t_aaaaa1", sujet: "buts_encaisses" }],
+  ["analyser_club", { club: "Paris", sujet: "resultats" }],
 ];

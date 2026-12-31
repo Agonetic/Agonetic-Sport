@@ -2635,7 +2635,7 @@ if [ "$COMPONENTS" = all ] && [ "$ACCOUNT" = on ]; then
     AccountDatabaseUrl="$account_url" NeonAuthUrl="$neon_auth_url" SiteOrigins="$site_origins" \
     PassKeys="k1:$pass_key" PassKeyCurrent=k1 NeonApiKey="$neon_key" NeonProjectId="$neon_project_id" \
     NeonBranchId="$neon_branch_id" StripeSecretKey="$stripe_key" StripeWebhookSecret="$stripe_hook" \
-    ResendApiKey="$resend_key" MailFrom="$mail_from"
+    ResendApiKey="$resend_key" MailFrom="$mail_from" ReadOrigin="$(output vega-v2-api ApiOrigin)"
   # Read by the owner for Vercel (ACCOUNT_API_ORIGIN), from a terminal or the stack's outputs; masked in the workflow's log.
   front_url=$(output vega-v2-account FrontUrl)
   [ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$front_url"

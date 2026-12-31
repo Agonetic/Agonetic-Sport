@@ -519,6 +519,23 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(reader.step(), "gave_up")
         self.assertEqual(q("SELECT kind, never_read FROM api.provider_reader_progress WHERE kind = 'squad'"), [("squad", 0)])
 
+    def test_a_player_without_a_birth_date_shows_his_linked_profiles(self):
+        x = self.db.execute
+        date_of = lambda player: x("SELECT birth_date FROM api.player_profiles WHERE player_id = %s", (player,)).fetchone()[0]
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.players(id, name, birth_date) VALUES (920, 'Player Undated', NULL), (921, 'Player Dated', '2004-05-06')")
+            # No contract: the date alone is known of them.
+            x("""INSERT INTO core.provider_players(provider, provider_key, birth_date, read_on)
+                 VALUES ('transfermarkt', '9920', '2005-02-12', '2026-12-28'), ('transfermarkt', '9921', '1999-01-01', '2026-12-28')""")
+            self.assertIsNone(date_of(920))
+            x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+                 VALUES ('player', 'transfermarkt', '9920', 920, true), ('player', 'transfermarkt', '9921', 921, true)""")
+            self.assertEqual((date_of(920), date_of(921)), ("2005-02-12", "2004-05-06"))
+            # A doubted link gives nothing.
+            x("""INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule, quarantined_at, quarantine_reason)
+                 VALUES ('player', 'transfermarkt', '9920', 920, 'snapshot', now(), 'name_differs')""")
+            self.assertIsNone(date_of(920))
+
     def test_p1_10_key_and_entity_quarantine_across_team_player_enqueue_focus_squad(self):
         x = self.db.execute
         with self.db.transaction(force_rollback=True):

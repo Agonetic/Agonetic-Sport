@@ -320,6 +320,22 @@ const phased = async (competition, season, tables) => {
   return renderToStaticMarkup(e(Standings, { competition, season, matches: [], served: true }));
 };
 
+test("a named replacement stage stays visible on its own above both versions of the table", async () => {
+  const league = { id: "l_split1", name: "National League", seasons: ["2031", "2030"] };
+  for (const [name, title] of [["South Central Series", ["South Central Series"]], [league.name, []], ["", []]]) {
+    const Standings = await standings([{ name, rows: SHIELD }], [], "Vega", "2030", { format: "split" });
+    for (const detailed of [false, true]) {
+      const html = renderToStaticMarkup(e(Standings, {
+        competition: league, season: "2030", matches: [], served: true, compact: !detailed,
+        renderLeague: detailed ? rows => e("table", { "data-rows": rows.length }) : undefined,
+      }));
+      assert.match(html, detailed ? /data-rows="3"/ : /standings-table/);
+      assert.deepEqual([...html.matchAll(/<h3>([^<]*)<\/h3>/g)].map(m => m[1]), title);
+      if (title.length) assert.ok(html.indexOf("<h3>") < html.indexOf("<table"));
+    }
+  }
+});
+
 test("GT-2 a group whose points were halved says so, the others do not", async () => {
   const greece = { id: "l_3xwVF2", name: "Super League 1", seasons: ["2026/2027", "2024/2025"] };
   const html = await phased(greece, "2024/2025", [

@@ -42,7 +42,7 @@ from . import scope
 from .store import Store
 
 from . import archive_attestations, archive_regulation
-from .panna import archive_sides
+from .panna import archive_knockouts, archive_sides
 
 LAST_ARCHIVE_SEASON = 2020
 # After LAST_ARCHIVE_SEASON, each archive competition names the PitchAPI competition that
@@ -98,7 +98,8 @@ def code_manifest():
              "archives/edition.mjs": EDITION, "archives/twins.mjs": TWINS}
     files.update({f"shared/{name}": shared / name for name in SHARED_FILES})
     for path in (HERE / "archive_regulation.py", archive_regulation.BOOK,
-                 HERE / "panna/archive_sides.py", archive_sides.BOOK):
+                 HERE / "panna/archive_sides.py", archive_sides.BOOK,
+                 HERE / "panna/archive_knockouts.py", archive_knockouts.BOOK):
         files[f"vega/{path.resolve().relative_to(HERE)}"] = path
     for attachment in (HERE / "archive_attestations.py", archive_attestations.BUNDESLIGA_PATH, archive_attestations.SCOTLAND_PATH):
         files[f"vega/{attachment.name}"] = attachment
@@ -756,6 +757,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
             existing = known and goal_rows(match, known[3], known[4])
             reason = archive_sides.replay_hold(match, before, loader, edition_id,
                                                [[_pg_text(v) for v in g] for g in existing or []])
+        if not reason and known and key.startswith("g:") and key not in historical:
+            reason = archive_knockouts.replay_hold(key, known[0], known[2], before, row)
         if reason:
             entry = {"key": key, "class": "held", "held": reason}
             if known is not None:
@@ -792,6 +795,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         goals_changed = known is None or goals_stored.get(known[0], []) != goals_text
         if known is not None:
             problem = _hold(before["row"], values, goals_stored.get(known[0], []), goals_text, before["events"], goals_changed)
+            if not problem and goals_changed and key in archive_knockouts._book():
+                problem = "reviewed_goals"
             # Use the incoming evidence, not the value carried over above.
             if (not problem and goals_changed and row["home_score_90"] is None
                     and before["row"]["home_score_90"] is not None and key in archive_regulation.reviewed()):

@@ -99,6 +99,19 @@ class RestoreScores(OptaFilesCase):
         self.command("--dry-run", status="model_unavailable")
         self.assertEqual(x("SELECT count(*) FROM agg.shot_xg").fetchone()[0], 1)
 
+    def test_a_missing_model_lock_or_match_read_grant_is_reported_before_publication(self):
+        self.seed()
+        preview = self.command("--dry-run")
+        before = self.data()
+        for grant in ("UPDATE ON agg.xg_models", "SELECT ON core.matches", "UPDATE ON ops.resource_versions"):
+            with self.subTest(grant=grant):
+                self.db.execute(f"REVOKE {grant} FROM vega_calc")
+                try:
+                    self.command("--at-most","2","--plan-sha256",preview["plan"], status="calculation_access_required")
+                    self.assertEqual(self.data(),before)
+                finally:
+                    self.db.execute(f"GRANT {grant} TO vega_calc")
+
     def test_candidate_probe_stays_on_requested_keys_without_spill(self):
         fixtures, _ = self.seed()
         from vega.panna import shootout_xg

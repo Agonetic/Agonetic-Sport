@@ -96,7 +96,15 @@ def guard(conn, provider, before, rows):
     ).fetchall())
     for key, new in rows:
         old = before.get(key)
-        if not old or old["status"] != "finished":
+        if not old:
+            continue
+        # A feed can swap just the two display names and leave the native
+        # identifiers intact. An ordinary spelling correction is still fine.
+        names = tuple((old[f"{s}_team_name"] or "").strip().casefold() for s in ("home", "away"))
+        if (all(names) and names[0] != names[1]
+                and names == tuple((new[s] or "").strip().casefold() for s in ("away", "home"))):
+            raise SourceError("PERIODS_CONFLICT", f"{key}: home and away names reversed")
+        if old["status"] != "finished":
             continue
         # Preserve the exact route's side identity. An alias already merged by the identity
         # workflow can keep its published canonical id when it agrees with the provider binding.

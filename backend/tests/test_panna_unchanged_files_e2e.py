@@ -545,6 +545,134 @@ class UnchangedFilesTest(OptaFilesCase):
                 self.key("player", k, self.player[k])
         return [(match, H, k, True, n if starters == 11 else None, 90) for n, k in enumerate(keys, start=1)]
 
+    def _contradictory_lineup(self):
+        from test_panna_halves_e2e import figures_file, lineups_file
+
+        players = self.eleven("m1", 11) + [("m1", H, "h1", False, 4, 20)]
+        lineup = lineups_file(self.dir / "lineup.parquet", players)
+        table = pq.read_table(lineup).append_column("sub_on_minute", pa.array([60] * 4 + [None] * 7 + [70]))
+        pq.write_table(table, lineup)
+        stats = figures_file(self.dir / "stats.parquet", [(m, t, p, 0, 0) for m, t, p, *_ in players])
+        pq.write_table(pq.read_table(stats).append_column("gameStarted", pa.array([1] * 11 + [0])), stats)
+        return lineup, stats
+
+    def _assert_starters(self, *keys):
+        self.assertEqual(self.db.execute(
+            """WITH expected AS (SELECT unnest(%s::integer[]) AS player_id),
+                    actual AS (SELECT player_id FROM core.lineup_players
+                               WHERE season_id=2026 AND match_id=%s AND team_id=%s AND is_starter)
+               (TABLE expected EXCEPT ALL TABLE actual) UNION ALL (TABLE actual EXCEPT ALL TABLE expected)""",
+            ([self.player[k] for k in keys], self.m1, self.team[H])).fetchall(), [])
+
+    def test_only_a_complete_stats_eleven_confirms_the_disputed_starts_in_either_order(self):
+        from vega.panna import ingest
+        lineup, stats = self._contradictory_lineup()
+        xi = [f"x{n}" for n in range(1, 12)]
+        for stats_first in (True, False):
+            with self.subTest(stats_first=stats_first), self.db.transaction(force_rollback=True), mock.patch.object(ingest, "BATCH_SIZE", 6):
+                if stats_first:
+                    ingest.load_player_stats(self.db, stats, {}, set())
+                ingest.load_lineups(self.db, lineup, {}, set())
+                if not stats_first:
+                    self.assertEqual(self.db.execute(
+                        "SELECT count(is_starter) FROM core.lineup_players WHERE season_id=2026 AND match_id=%s",
+                        (self.m1,)).fetchone(), (12,))
+                    self._assert_starters(*xi[4:])
+                    ingest.load_player_stats(self.db, stats, {}, set())
+                self._assert_starters(*xi)
+                before = self.rows(self.m1), self.published()
+                self.assertEqual(ingest.load_lineups(self.db, lineup, {}, set()), (12, 0))
+                self.assertEqual(ingest.load_player_stats(self.db, stats, {}, set()), (12, 0))
+                self.assertEqual((self.rows(self.m1), self.published()), before)
+
+    def test_changed_evidence_withdraws_only_the_disputed_starts(self):
+        from vega.panna import ingest
+        lineup, stats = self._contradictory_lineup()
+        xi = [f"x{n}" for n in range(1, 12)]
+        table = pq.read_table(lineup)
+        figures = pq.read_table(stats)
+        for column, index, value in (("gameStarted", 0, 0), ("gameStarted", 11, 1),
+                                     ("position", 0, "Substitute"), ("is_starter", 0, False),
+                                     ("formation_place", 0, 2)):
+            with self.subTest(correction=column, index=index), self.db.transaction(force_rollback=True):
+                ingest.load_lineups(self.db, lineup, {}, set())
+                ingest.load_player_stats(self.db, stats, {}, set())
+                self._assert_starters(*xi)
+                rows, reader = (figures, ingest.load_player_stats) if column == "gameStarted" else (table, ingest.load_lineups)
+                data = rows.to_pylist()
+                data[index][column] = value
+                path = self.dir / "correction.parquet"
+                pq.write_table(pa.Table.from_pylist(data, schema=rows.schema), path)
+                self.db.execute("DELETE FROM ops.dirty_scopes")
+                before = self.published()
+                reader(self.db, path, {}, set())
+                self._assert_starters(*xi[4:])
+                self.assert_published(before, self.m1)
+                stable = self.rows(self.m1), self.published()
+                self.assertEqual(reader(self.db, path, {}, set()), (12, 0))
+                self.assertEqual((self.rows(self.m1), self.published()), stable)
+
+    def test_a_split_sheet_does_not_promote_a_reserve_to_fill_a_slot(self):
+        from test_panna_halves_e2e import lineups_file
+        from vega.panna import ingest
+        players = self.eleven("m1", 11) + [("m1", H, key, True, None, 45) for key in ("h1", "h2")]
+        lineup = lineups_file(self.dir / "lineup.parquet", players)
+        table = pq.read_table(lineup)
+        rows = table.to_pylist()
+        rows[10]["is_starter"] = False  # A reserve still listed as a defender in slot 11.
+        pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), lineup)
+        with mock.patch.object(ingest, "BATCH_SIZE", 6):
+            ingest.load_lineups(self.db, lineup, {}, set())
+            self._assert_starters(*(f"x{n}" for n in range(1, 11)), "h1", "h2")
+            before = self.rows(self.m1), self.published()
+            self.assertEqual(ingest.load_lineups(self.db, lineup, {}, set()), (13, 0))
+            self.assertEqual((self.rows(self.m1), self.published()), before)
+
+    def test_an_unchanged_dispute_needs_current_unheld_players(self):
+        from vega.panna import ingest
+        lineup, stats = self._contradictory_lineup()
+        xi = [f"x{n}" for n in range(1, 12)]
+        ingest.load_lineups(self.db, lineup, {}, set())
+        ingest.load_player_stats(self.db, stats, {}, set())
+        self._assert_starters(*xi)
+        for query in (
+            "UPDATE core.provider_ids SET is_current=false WHERE entity_type='player' AND provider='opta' AND entity_id=%s",
+            """INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at)
+               VALUES ('player','opta','x11',%s,'club_name_birth',now())""",
+        ):
+            with self.subTest(query=query), self.db.transaction(force_rollback=True):
+                self.db.execute(query, (self.player["x11"],))
+                self.db.execute("DELETE FROM ops.dirty_scopes")
+                before = self.published()
+                ingest.load_lineups(self.db, lineup, {}, set())
+                self._assert_starters(*xi[4:])
+                self.assert_published(before, self.m1)
+
+    def test_disputed_starts_stay_local_to_the_opta_sheet_without_spills(self):
+        from vega.panna import ingest
+        lineup, stats = self._contradictory_lineup()
+        self.db.execute("SET ROLE vega_collect")
+        self.addCleanup(self.db.execute, "RESET ROLE")
+        ingest.load_lineups(self.db, lineup, {}, set())
+        ingest.load_player_stats(self.db, stats, {}, set())
+        self._assert_starters(*(f"x{n}" for n in range(1, 12)))
+        self.db.execute("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'lineups','pitchapi')", (self.m2,))
+        for mid in (self.m1, self.m2):
+            plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + ingest._DISPUTED_STARTERS,
+                                   {"sid": 2026, "mids": [mid], "held_teams": [], "held_players": []}).fetchone()[0][0]["Plan"]
+            self.assertEqual(plan["Actual Rows"], 0)
+            stack, tables = [plan], set()
+            while stack:
+                node = stack.pop()
+                self.assertEqual(node["Temp Written Blocks"], 0)
+                table = node.get("Relation Name", "")
+                if node["Actual Loops"] and table.startswith(("lineup_players_", "opta_lineup_details_", "opta_player_match_extra_")):
+                    self.assertTrue(table.endswith("s2026"), table)
+                    self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 22, table)
+                    tables.add(table)
+                stack.extend(node.get("Plans", []))
+            self.assertEqual("opta_lineup_details_s2026" in tables, mid == self.m1)
+
     def test_only_the_match_whose_starters_changed_is_published(self):
         from test_panna_halves_e2e import events_file, lineups_file
         from vega.panna import ingest

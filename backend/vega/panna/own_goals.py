@@ -166,7 +166,7 @@ def repair_opta_own_goals(conn, *, dry_run: bool = False, chunk_size: int = 500)
                     for proof in ("shots", "figures", "score", "reviewed_own_goal"):
                         found[f"by_{proof}"] = sum(match.proof == proof for match in changed.values())
                     found.update(matches=len(changed), own_goals=sum(
-                        new.own and not old.own for match in changed.values() for old, new in match.changes if new.kind == "goal"))
+                        1 for match in changed.values() for old, new in match.changes if new.kind == "goal" and new.own and not old.own))
                     if changed and not dry_run:
                         _bump_matches_tx(conn, set(changed), calculate=set(changed), players={
                             p for match in changed.values() for old, _new in match.changes for p in (old.player, old.related) if p is not None})

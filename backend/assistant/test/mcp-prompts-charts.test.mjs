@@ -1,5 +1,5 @@
 // What the MCP server gives beside its tools: questions ready to pick, and a read's chart drawn in the conversation (MCP
-// Apps, the 2026-01-26 specification). Failure modes: FAILURE_MODES.md, section 5 (M25 to M33). The chart itself, in a
+// Apps, the 2026-01-26 specification). Failure modes: FAILURE_MODES.md, section 5 (M25 to M34). The chart itself, in a
 // browser and in the host's own bridge: tests/e2e/accounts/plugin.e2e.mjs.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -126,6 +126,19 @@ test("M33 the server says that it draws, and its list names the page of the char
   const { tools } = await client.listTools();
   for (const { _meta } of tools.filter((tool) => tool._meta?.ui)) assert.equal(_meta.ui.resourceUri, resources[0].uri);
   assert.equal(store.calls.reduce((n, c) => n + c.calls, 0), 0, "nothing counted");
+});
+
+test("M34 the server carries our logo, in the form Claude reads", async () => {
+  const { client } = await setup();
+  const { icons, ...card } = client.getServerVersion();
+  assert.equal(icons.length, 1);
+  const [, png] = /^data:image\/png;base64,([A-Za-z0-9+/]+=*)$/.exec(icons[0].src);
+  const bytes = Buffer.from(png, "base64");
+  assert.deepEqual([bytes.toString("latin1", 1, 4), bytes.readUInt32BE(16), bytes.readUInt32BE(20)], ["PNG", 128, 128]);
+  assert.deepEqual([icons[0].mimeType, icons[0].sizes], ["image/png", ["128x128"]]);
+  assert.ok(bytes.length < 10_000);
+  // Past about 16,000 characters Claude drops the whole card, name included.
+  assert.ok(JSON.stringify({ ...card, icons }).length < 8_000);
 });
 
 test("M30 every statistic a chart can hold has its name in the 8 languages", () => {

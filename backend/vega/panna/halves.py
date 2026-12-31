@@ -209,7 +209,7 @@ def _kicks(rows: list[Row]) -> set[int]:
 def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None = None, last: int | None = None,
                  *, keys=None, raw=None, previous=None, game_goals=None, takers=None) -> list[str | None]:
     """The periods of all the shots of a match. `goals`: {(player, minute): half} of its goal events; `last`: their last minute."""
-    clocks = raw.kick_clocks(rows, keys, takers, facts) if raw and keys else {}
+    clocks = raw.kick_clocks(rows, keys, takers, facts, previous=previous) if raw and keys else {}
     timed = rows
     if clocks and previous is not None:
         # A previous import may not have stored the seconds. Consult only
@@ -291,18 +291,23 @@ class RawHalves:
         self.shots[key] = None
         self.unlinked_kicks.pop(key, None)
 
-    def kick_clocks(self, rows, keys, takers, facts):
+    def kick_clocks(self, rows, keys, takers, facts, *, previous=None):
         """Only for verifying the whole decision. Never fill a local actor."""
         if (not self.unlinked_kicks or not takers or not facts.shoot_out or None in facts.penalties
                 or facts.penalties[0] == facts.penalties[1] or len(rows) != len(keys)
                 or len(set(keys)) != len(keys) or len(self.kick_keys) != len(set(self.kick_keys))):
             return {}
         clocks = {}
-        for key, row in zip(keys, rows):
+        for i, (key, row) in enumerate(zip(keys, rows)):
             if key not in self.unlinked_kicks:
                 continue
             team, actor, minute, second, x, y, kind = self.unlinked_kicks[key]
-            if (not actor or takers.get(key) != actor or team is None or team != row.team
+            # A legacy, entirely unlinked shot may keep a confirmed period,
+            # never acquire one from the sole unresolved action. A conflicting
+            # key is not missing evidence. The entire series must still agree.
+            retain = (previous is not None and previous[i] == "penalties" and row.player is None
+                      and key in takers and takers[key] is None)
+            if (not actor or (not retain and takers.get(key) != actor) or team is None or team != row.team
                     or row.goal != (kind == 16) or row.outcome != shot_outcome(False, kind) or row.own or not row.penalty
                     or minute is None or minute < 90 or row.minute != minute or second is None
                     or not 0 <= second < 60 or row.second not in (None, second)):
@@ -934,8 +939,9 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
                        own=bool(own), outcome=outcome, x=x, y=y)
             if key in raw.unlinked_kicks:
                 actor = raw.unlinked_kicks[key][1]
-                if ((player is None and label == actor)
-                        or (player is not None and label in (None, actor) and (actor, player) in linked)):
+                if player is None:
+                    takers[key] = label
+                elif label in (None, actor) and (actor, player) in linked:
                     takers[key] = actor
             period = None
             if key is not None and keys[key] == 1:

@@ -323,7 +323,7 @@ test("C8: Vercel keeps the clone's history for the command", () => {
   assert.ok(lines.includes("docs/") && lines.includes("tests/"));
 });
 
-test("C9: Vercel builds main, and another branch only when its name asks for a preview", () => {
+test("C9: Vercel builds main and beta, and another branch only when its name asks for a preview", () => {
   // As Vercel reads the patterns: a branch that none matches is built, and so is one that several match when one of them says true.
   const built = (branch) => {
     const rules = Object.entries(deploymentEnabled).filter(([pattern]) =>
@@ -331,12 +331,19 @@ test("C9: Vercel builds main, and another branch only when its name asks for a p
     );
     return rules.length === 0 || rules.some(([, enabled]) => enabled);
   };
-  for (const branch of ["main", "preview/offers", "preview/claude/offers"])
+  for (const branch of [
+    "main",
+    "beta",
+    "preview/offers",
+    "preview/claude/offers",
+  ])
     assert.equal(built(branch), true, branch);
   for (const branch of [
     "claude/offers",
     "codex/offers",
     "claude/preview/offers",
+    "claude/beta",
+    "beta/offers",
     "dependabot/npm_and_yarn/dashboard/next-16",
     "feat/main",
     "offers",

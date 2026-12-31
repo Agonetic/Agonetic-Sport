@@ -19,6 +19,15 @@ Suites of the three parts, a production build of the site with both on, fifty qu
 ## Next
 `backend/assistant/DEPLOYMENT.md` then `plugins/README.md`: the Anthropic key and its cap, PitchAPI's written agreement before the MCP server opens, Neon's OAuth server, the stores.
 
+# A private beta of the site (31 December 2026, `claude/beta-privee`)
+
+- Question (owner): the public version on app.agonetic.com, and a beta where the code of future versions goes, for us alone. Fixes and speed go straight to the public site and the beta follows; a new design, the assistant or the MCP go to the beta first.
+- Done: the branch `beta`, built by Vercel and shown on beta.agonetic.com. `beta.yml` merges `main` into it each hour. How to put work there: AGENTS.md, « The beta ».
+- Access: Vercel's own protection covers a domain tied to a branch. Without its cookie every address answers a redirect to its sign-in: pages, texts, images and API (read in a browser, cookies left out). A read-only seat of the team is enough to enter.
+- Payments: the proposal said « test mode ». They are refused instead: Stripe's key lives in the account API on AWS, which the beta shares with the public site, so a purchase there would have charged a real card.
+- Vercel, branch `beta` only: `VEGA_PAYWALL=on` (the locks of the public site), `VERCEL_PREVIEW_FEEDBACK_ENABLED=0` (no toolbar). Neon Auth trusts the new address. The feedback button is hidden there: its mail settings are production's alone.
+- Trap: `beta` points at a commit Vercel has never seen, always a merge commit. The same commit on two branches is built for the first alone.
+
 # A player's page in one light answer (30 December 2026, `claude/player-pages`)
 
 - Question (owner, 29 and 30 Dec): every page in 2 to 3 s at most, whatever the crowd; then test live matches, clubs and players. A simulation said that live matches and clubs hold, and that more than one player's page in two would miss a block.

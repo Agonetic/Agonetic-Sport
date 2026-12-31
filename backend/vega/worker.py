@@ -112,6 +112,11 @@ def _seconds_until_utc_midnight(now):
     return max(60.0, (next_midnight - utc_now).total_seconds())
 
 
+def _quota_delay(retry_after, now):
+    delay = retry_after if retry_after and retry_after > 0 else _seconds_until_utc_midnight(now)
+    return min(86400.0, max(60.0, float(delay)))
+
+
 # A season whose matches changed after its last daily models waits this long before the
 # models run again (a backfill writes a season's matches for hours; raised to 6h in GH #340
 # PERF-WRK-1 to eliminate hourly full-history recomputes on db.t4g.medium).
@@ -787,6 +792,9 @@ class Worker:
                 try:
                     endpoint = "/matches/" + self._provider_key("match", job["entity_id"]) + DETAIL_ENDPOINTS[job["family"]][0]
                     wait = self.client._pacer.acquire(interval)
+                    if wait > AHEAD_WAIT:
+                        self._held.append((job, None))  # run it serially when the shared bucket permits
+                        break
                     answer = self.client.ahead(endpoint, wait=wait, halted=self._halted)
                 except Exception:  # whatever it is, the job runs alone, and meets its error there
                     answer = None
@@ -880,10 +888,33 @@ class Worker:
             self._settling = False
         return done
 
+    def _read_refusal(self, job, answer):
+        # A completed 429 applies to the provider, even if the match key
+        # changed or the lease expired. Consume that attempt without a new call.
+        if answer is not None and answer.outcome and answer.outcome[0] == 429 and answer.sent():
+            self._answer = answer
+            self.fetch(job["family"], answer.endpoint, job=job)
+
+    def _discard_held(self, job, answer):
+        try:
+            self._read_refusal(job, answer)
+        except PitchError as error:
+            now = self.clock()
+            if error.code == "DAILY_QUOTA_EXCEEDED":
+                delay = _quota_delay(error.retry_after, now)
+            else:
+                self._refused_ahead()
+                delay = error.retry_after or MAX_RETRY_AFTER
+            self._pause_provider(now + timedelta(seconds=delay))
+        except psycopg.Error:
+            # The session may already be closing after a connection loss.
+            self._pause_provider(self.clock() + timedelta(seconds=MAX_RETRY_AFTER))
+        self._release(job, provider_retry_at=self._provider_paused_until, keep_order=True)
+
     def release_held(self):
         """Give back what was read ahead and not run: the process stops."""
         while self._held:
-            self._release(self._held.popleft()[0])
+            self._discard_held(*self._held.popleft())
 
     def claim_next(self):
         self._answer = None
@@ -895,7 +926,7 @@ class Worker:
             if ready and self._renew(job, LEASE_SECONDS):
                 self._answer = answer
                 return job
-            self._release(job)
+            self._discard_held(job, answer)
             looked = False
         now = self.clock()
         if self._settling:
@@ -934,6 +965,7 @@ class Worker:
         reason = None
         retry_after = None
         try:
+            self._read_refusal(job, ahead)
             handler(job)
             code = "ok"
         except LeaseLost:
@@ -987,8 +1019,7 @@ class Worker:
         if code in ("DAILY_QUOTA_EXCEEDED", "SUBSCRIPTION_SUSPENDED"):
             now = self.clock()
             if code == "DAILY_QUOTA_EXCEEDED":
-                raw_delay = retry_after if (retry_after is not None and retry_after > 0) else _seconds_until_utc_midnight(now)
-                delay = min(86400.0, max(60.0, float(raw_delay)))
+                delay = _quota_delay(retry_after, now)
                 outcome_label = "deferred"
             else:
                 delay = 900.0
@@ -2003,48 +2034,25 @@ class Worker:
             edition, family=family
         )
         today = now.date()
-        # PN-48: Always prefer the current PitchAPI key over a historical alias when multiple rows in a calendar
-        # resolve to the same canonical mid; if only an alias row appears for an unwatched match, initialize the
-        # watch from the canonical core.matches row rather than the stale alias payload.
-        row_keys = [row["id"] for row in rows if row.get("id") is not None]
-        is_current_by_key = (
-            dict(
-                self.conn.execute(
-                    "SELECT provider_key, is_current FROM core.provider_ids WHERE entity_type='match' AND provider='pitchapi' AND provider_key = ANY(%s)",
-                    (row_keys,),
-                ).fetchall()
-            )
-            if row_keys
-            else {}
+        # Calendar entries may be incomplete, rejected as stale, or include
+        # several aliases. Only a current key can move an existing watch.
+        matches = self.conn.execute(
+            """SELECT m.id, m.kickoff_at, m.status::text, w.match_id IS NOT NULL
+               FROM core.matches m LEFT JOIN ops.match_watch w ON w.match_id=m.id
+               WHERE m.id=ANY(%s) AND (w.match_id IS NULL OR EXISTS (
+                 SELECT 1 FROM core.provider_ids p
+                 WHERE p.entity_type='match' AND p.provider='pitchapi' AND p.is_current
+                   AND p.entity_id=m.id AND p.provider_key=ANY(%s)))
+               ORDER BY m.id""",
+            ([mid for mid in ids if mid is not None], [row["id"] for row in rows if row.get("id") is not None]),
         )
-        ordered = sorted(
-            [(0 if is_current_by_key.get(row.get("id"), True) else 1, idx, mid, row) for idx, (mid, row) in enumerate(zip(ids, rows))],
-            key=lambda x: (x[0], x[1]),
-        )
-        seen_mids = set()
-        for is_alias, _idx, mid, row in ordered:
-            if mid is None or mid in seen_mids:
-                continue
-            existing_watch = self.conn.execute("SELECT 1 FROM ops.match_watch WHERE match_id=%s", (mid,)).fetchone()
-            if is_alias and existing_watch is not None:
-                continue
-            seen_mids.add(mid)
-            if is_alias:
-                canon = self.conn.execute(
-                    "SELECT kickoff_at, status::text FROM core.matches WHERE id=%s",
-                    (mid,),
-                ).fetchone()
-                kickoff = canon[0] if canon is not None else row.get("kickoff_at")
-                status = canon[1] if canon is not None else row.get("status")
-            else:
-                kickoff = row.get("kickoff_at")
-                status = row.get("status")
+        for mid, kickoff, status, watched in matches:
             # Watches come from the J-1..J+7 date calendar. A season calendar only moves
             # an existing watch or opens one in that window; history is the backfill's job.
             if not (
                 family == "calendar"
                 or (kickoff is not None and -1 <= (kickoff.date() - today).days <= 7)
-                or existing_watch is not None
+                or watched
             ):
                 continue
             planner.observe(
@@ -2639,10 +2647,19 @@ def daily_work_due(conn, calc_conn, now, *, check_sources=True, schedule_windows
             reasons.append("projections")
 
     if in_global:
-        if not blocked("stale rankings") and any(
-            not blocked(f"ranking {season}") for season in (power.stale_rankings(calc_conn) or [])[:STALE_RANKINGS]
-        ):
-            reasons.append("stale_rankings")
+        if not blocked("stale rankings"):
+            stale = power.stale_rankings(calc_conn) or []
+            # The daily pass filters paused award-only upgrades before applying its season limit.
+            paused = {s for s in stale if blocked(f"award upgrade {s}")}
+            if paused and not blocked("award upgrade"):
+                from . import award
+
+                paused.intersection_update(award.upgradeable(calc_conn))
+                if paused and not blocked("stale non-award rankings"):
+                    paused.difference_update(power.stale_rankings(calc_conn, include_award=False))
+                stale = [s for s in stale if s not in paused]
+            if any(not blocked(f"ranking {season}") for season in stale[:STALE_RANKINGS]):
+                reasons.append("stale_rankings")
 
         if check_sources and not blocked("sources"):
             from . import sources
@@ -3232,6 +3249,8 @@ def main(argv=None):
         or args.calc_work == "only" or args.transfermarkt == "only" or not 1000 <= args.weekly_from <= 2999
     ):
         parser.error("--weekly-from requires the long-running worker and a four-digit season")
+    if args.transfermarkt == "only" and (args.side_work in ("process", "ecs") or args.calc_work == "process"):
+        parser.error("--transfermarkt only cannot supervise other processes")
     if args.transfermarkt != "off" and (args.lanes == "backfill" or args.until_idle or args.max_jobs is not None or args.report or args.side_work in ("only", "once", "media") or args.calc_work == "only"):
         parser.error("--transfermarkt process/only is for the long-running worker")
     if args.side_work in ("process", "only", "ecs", "media") and (args.lanes == "backfill" or args.until_idle or args.max_jobs is not None or args.report or args.calc_work == "only"):
@@ -3439,6 +3458,7 @@ def main(argv=None):
             worker.reader_process = reader
             worker.weekly_process = weekly
             worker.startup = starting
+            worker.results = results  # one report for the entire run, including earlier database sessions
             left = None if args.max_jobs is None else args.max_jobs - state["done"]
             worker.run(max_jobs=left, until_idle=args.until_idle, stop=lambda: bool(stopping))
             if args.report:
@@ -3451,7 +3471,6 @@ def main(argv=None):
             if client is not None:
                 client._pacer = None
             if worker is not None:
-                results.update(worker.results)
                 state["done"] += worker.done
             for conn in conns:
                 try:

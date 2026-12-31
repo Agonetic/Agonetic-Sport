@@ -396,10 +396,10 @@ def observe(conn, match_id, *, kickoff_at, status, now):
     """Calendar sighting of a match: create or move its watch. Caller owns the transaction."""
     instant = _aware(now)
     row = conn.execute(
-        "SELECT state, kickoff_at FROM ops.match_watch WHERE match_id=%s FOR UPDATE",
+        "SELECT state, kickoff_at, last_status FROM ops.match_watch WHERE match_id=%s FOR UPDATE",
         (match_id,),
     ).fetchone()
-    state, previous = row if row else (None, None)
+    state, previous, last_status = row if row else (None, None, None)
     if state in ("final", "corrected"):
         return state
     if status == "finished":
@@ -411,8 +411,8 @@ def observe(conn, match_id, *, kickoff_at, status, now):
             "UPDATE ops.fetch_jobs SET state='done', updated_at=%s WHERE family='summary' AND entity_type='match' AND entity_id=%s AND state='pending'",
             (instant, match_id),
         )
-    elif state is not None and previous == kickoff_at:
-        # Nothing moved: the watch stays as the score lane left it.
+    elif state is not None and previous == kickoff_at and not (state == "stopped" and last_status in TERMINAL):
+        # A reinstatement reopens the watch even at the same time. A permanent failure stays stopped.
         return state
     elif kickoff_at is None:
         new_state, next_at = "scheduled", None

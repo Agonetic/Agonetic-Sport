@@ -661,7 +661,7 @@ class PitchClient:
                     return out if wall_clock is not None else out[:3]
                 raise
             if len(raw) > self._max_response_bytes:
-                raise PitchError("RESPONSE_TOO_LARGE", received_at=headers_received_at)
+                raise PitchError("RESPONSE_TOO_LARGE", resp.status, received_at=headers_received_at)
             fully_read = True
             out = (resp.status, resp.headers, raw, headers_received_at)
             return out if wall_clock is not None else out[:3]
@@ -836,6 +836,10 @@ class PitchClient:
                     status, headers, raw, headers_received_at, body_at = ahead.outcome
                 else:
                     status, headers, raw, headers_received_at, body_at = self._attempt(url, req_timeout, _wall)
+            except PitchError as error:
+                if error.code == "RESPONSE_TOO_LARGE":
+                    emit(error.status, error.code)
+                raise
             except (URLError, OSError, TimeoutError):
                 emit(None, "TRANSPORT_ERROR")
                 if attempt < retries:

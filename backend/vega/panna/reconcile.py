@@ -4885,6 +4885,42 @@ def _load_player_fks(conn) -> list[tuple[str, str, str]]:
     ]
 
 
+def _find_player_appearance_conflicts(conn, pairs):
+    """PD-4: never join opponents, or players with minutes in different matches on one day."""
+    ids = sorted({player for pair in pairs for player in pair})
+    if not ids:
+        return set()
+    # A conflict in an older edition still rules the pair out.
+    seasons = [sid for (sid,) in conn.execute("SELECT DISTINCT season_id FROM core.competition_seasons")]
+    rows = conn.execute(
+        """SELECT a.player_id, m.match_date, m.id, a.team_id, a.minutes_played
+           FROM (
+             SELECT player_id, season_id, match_id, team_id, minutes_played FROM core.player_match_stats
+             WHERE season_id = ANY(%(seasons)s) AND player_id = ANY(%(ids)s)
+             UNION ALL
+             SELECT d.player_id, d.season_id, d.match_id, d.team_id, d.minutes_played
+             FROM core.opta_lineup_details d JOIN core.matches game
+               ON game.id = d.match_id AND game.season_id = d.season_id AND game.source = 'opta'
+             WHERE d.season_id = ANY(%(seasons)s) AND d.player_id = ANY(%(ids)s)
+             UNION ALL
+             SELECT player_id, season_id, match_id, team_id, NULL FROM core.lineup_players
+             WHERE season_id = ANY(%(seasons)s) AND player_id = ANY(%(ids)s)
+           ) a JOIN core.matches m ON m.id = a.match_id AND m.season_id = a.season_id""",
+        {"ids": ids, "seasons": seasons},
+    )
+    sides, played = defaultdict(lambda: defaultdict(set)), defaultdict(lambda: defaultdict(set))
+    for player, day, match, team, minutes in rows:
+        if team is not None:
+            sides[player][match].add(team)
+        if day is not None and minutes and minutes > 0:
+            played[player][day].add(match)
+    return {
+        (a, b) for a, b in pairs
+        if any(len(sides[a][m] | sides[b][m]) > 1 for m in sides[a].keys() & sides[b].keys())
+        or any(len(played[a][d] | played[b][d]) > 1 for d in played[a].keys() & played[b].keys())
+    }
+
+
 def _find_opta_colisted_pairs(conn, cand_pairs: set[tuple[int, int]]) -> set[tuple[int, int]]:
     """Return the subset of (a, b) player-ID pairs that EVER co-appeared in core.opta_lineup_details on the same match.
 
@@ -4951,7 +4987,7 @@ def pending_player_cleanup(conn):
 
 
 @guarded_repair
-def repair_duplicate_players(conn, *, calc_conn=None, dry_run: bool = False, only: dict[int, int] | None = None) -> dict:
+def repair_duplicate_players(conn, *, calc_conn=None, dry_run: bool = False, only: dict[int, int] | None = None, nightly: bool = False) -> dict:
     """Detect and repair hijacked (Step 2.4) and duplicate Opta-only core.players rows into canonical PitchAPI players (PN-37/PN-40/PN-47).
 
     `only` {record to leave: record to keep}: the pairs a person has checked, or that the night proves (player_doubles). Nothing else that the search finds is written."""
@@ -4963,7 +4999,7 @@ def repair_duplicate_players(conn, *, calc_conn=None, dry_run: bool = False, onl
         if not got_lock:
             return {"status": "locked", "dry_run": False, "pairs_found": 0, "players_merged": 0}
     try:
-        return _repair_duplicate_players_impl(conn, calc_conn=calc_conn, dry_run=dry_run, only=only)
+        return _repair_duplicate_players_impl(conn, calc_conn=calc_conn, dry_run=dry_run, only=only, nightly=nightly)
     finally:
         if got_lock:
             try:
@@ -4972,7 +5008,7 @@ def repair_duplicate_players(conn, *, calc_conn=None, dry_run: bool = False, onl
                 pass
 
 
-def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = False, only: dict[int, int] | None = None) -> dict:
+def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = False, only: dict[int, int] | None = None, nightly: bool = False) -> dict:
     # Hard same-provider co-listing veto: players who EVER co-appear in core.opta_lineup_details on the same match
     # are distinct people (e.g. brothers/teammates Abdulelah #8 vs Abdulmalik Al Khaibari #33) and must NEVER merge!
     # Step 1: Identify Opta-only players sharing (match_id, team_id) appearances with unlinked PitchAPI players.
@@ -5524,6 +5560,8 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
         reclaim_dups.add(dup_pid)
         by_reclaim += 1
 
+    for dp, cp in _find_player_appearance_conflicts(conn, set(merge_map.items())):
+        del merge_map[dp]
     not_found: list[list[int]] = []
     if only is not None:
         # A record that holds two persons is no plain pair: it is reported as not found, never joined here.
@@ -6070,6 +6108,17 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                     ).fetchall()
                 }
                 live_pairs = [(dp, cp) for dp, cp in pairs if dp in active_pids and cp in active_pids]
+                if nightly and live_pairs:
+                    # Selection preceded the sync lock. Hold the evidence rows until the redirect commits.
+                    from .player_doubles import find_player_doubles
+
+                    for relation in ("lineup_players", "player_match_stats", "opta_lineup_details"):
+                        cur.execute(sql.SQL("""SELECT 1 FROM core.{} WHERE player_id = ANY(%s)
+                                               ORDER BY season_id, match_id, player_id FOR UPDATE""").format(
+                            sql.Identifier(relation)
+                        ), (all_pair_pids,))
+                    current, _ = find_player_doubles(conn)
+                    live_pairs = [(dp, cp) for dp, cp in live_pairs if current.get(dp) == cp]
                 if only is not None:
                     lost = set(pairs) - set(live_pairs)
                     summary["not_found"].extend([dp, cp] for dp, cp in sorted(lost))

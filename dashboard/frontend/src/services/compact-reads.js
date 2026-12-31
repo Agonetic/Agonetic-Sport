@@ -465,14 +465,19 @@ async function readSelectionPages(
         Array.from({ length: count }, (_, index) => load(first + index)),
       );
       signal?.throwIfAborted();
-      for (const item of settled)
-        if (
-          item.status === "rejected" &&
-          (width === 1 ||
-            item.reason?.throttled ||
-            ![502, 503, 504].includes(item.reason?.status))
-        )
-          throw item.reason;
+      // Check the whole batch before restarting it. A conflict on one
+      // page must not mask a refusal or rate limit on another.
+      let restart;
+      for (const item of settled) {
+        if (item.status !== "rejected") continue;
+        const error = item.reason;
+        if (error?.throttled) throw error;
+        if (error?.status === 409 || error instanceof StaleProfiles)
+          restart ??= error;
+        else if (width === 1 || ![502, 503, 504].includes(error?.status))
+          throw error;
+      }
+      if (restart) throw restart;
       for (let index = 0; index < settled.length; index++) {
         signal?.throwIfAborted();
         const item = settled[index];

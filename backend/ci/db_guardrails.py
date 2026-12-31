@@ -1514,8 +1514,6 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
     "backend/vega/panna/identity_cli.py": {"W3": ("faee1561f25d671d",)},  # list_identity_reviews
     "backend/vega/panna/ingest.py": {
         "W3": (
-            "94881a97a7106fd5", "0eddafcdb259f1e7",  # repair_shot_coords
-            "04fb96e613cacc52",  # repair_shot_situations
             "0295f840098f85b8",  # load_player_stats
             "aee258e551173b90",  # load_xmetrics
             "ca24fd3d93f2c545",  # _match_player_index

@@ -51,11 +51,11 @@ def _reused_ids(values):
     return {entry for entry, count in counts.items() if count > 1}
 
 
-def previous(conn, table, pairs, *, lock=True):
-    """Joined matches, including later links with a verified weekly observation."""
-    if table not in _FIELDS or not pairs:
-        return {}
-    joined = {mid for mid, in conn.execute(
+def joined_matches(conn, table, mids):
+    """Only matches where multiple providers can contribute this family."""
+    if not mids:
+        return set()
+    return {mid for mid, in conn.execute(
         """SELECT DISTINCT p.entity_id FROM core.provider_ids p
            WHERE p.entity_type='match' AND p.provider='opta' AND p.is_current AND p.entity_id=ANY(%s)
              AND EXISTS (SELECT 1 FROM core.provider_ids k WHERE k.entity_type='match'
@@ -64,7 +64,14 @@ def previous(conn, table, pairs, *, lock=True):
                               OR EXISTS (SELECT 1 FROM ops.match_observations o WHERE o.match_id=p.entity_id
                                   AND o.provider='pitchapi' AND o.provider_key=k.provider_key
                                   AND o.family=%s AND o.good_at IS NOT NULL)))""",
-        (sorted({mid for _, mid in pairs}), "shots" if table=="shots" else "events")).fetchall()}
+        (sorted(mids), "shots" if table == "shots" else "events")).fetchall()}
+
+
+def previous(conn, table, pairs, *, lock=True):
+    """Joined matches, including later links with a verified weekly observation."""
+    if table not in _FIELDS or not pairs:
+        return {}
+    joined = joined_matches(conn, table, {mid for _, mid in pairs})
     by_season = defaultdict(list)
     for sid, mid in pairs:
         if mid in joined:

@@ -2217,6 +2217,201 @@ def _merge_shot_repairs(items, repeated):
     return values, sorted(conflicts)
 
 
+_KEYED_SHOT_MATCHES = """
+    SELECT m.id FROM unnest(%s::integer[]) AS m(id)
+    CROSS JOIN LATERAL (
+        SELECT 1 FROM core.shots s
+        WHERE s.season_id=%s::smallint AND s.match_id=m.id AND s.provider_shot_key ~ '^[0-9]+$'
+        LIMIT 1
+    ) AS found"""
+
+_SHOT_SENTINELS = """
+    SELECT season_id, match_id, provider_shot_key
+    FROM core.shots
+    WHERE season_id=ANY(%s::smallint[]) AND provider_shot_key ~ '^[0-9]+$'
+      AND ((x=0 AND y=0) OR (goal_crossed_y=0 AND goal_crossed_z=0))"""
+
+
+def _clear_shot_sentinels(conn, pairs):
+    by_season = defaultdict(set)
+    for sid, mid in pairs:
+        by_season[sid].add(mid)
+    changed = []
+    for sid, mids in sorted(by_season.items()):
+        changed.extend(conn.execute(
+            """UPDATE core.shots
+               SET x = CASE WHEN x=0 AND y=0 THEN NULL ELSE x END,
+                   y = CASE WHEN x=0 AND y=0 THEN NULL ELSE y END,
+                   goal_crossed_y = CASE WHEN goal_crossed_y=0 AND goal_crossed_z=0 THEN NULL ELSE goal_crossed_y END,
+                   goal_crossed_z = CASE WHEN goal_crossed_y=0 AND goal_crossed_z=0 THEN NULL ELSE goal_crossed_z END,
+                   updated_at = now()
+               WHERE season_id=%s AND match_id=ANY(%s) AND provider_shot_key ~ '^[0-9]+$'
+                 AND ((x=0 AND y=0) OR (goal_crossed_y=0 AND goal_crossed_z=0))
+               RETURNING season_id, match_id""", (sid, sorted(mids)),
+        ).fetchall())
+    return changed
+
+
+def _shot_repair_chunks(conn, path, summary, chunk_size, *, coords):
+    """Keep all active and retired observations of one match in the same repair."""
+    match_map, retired_keys = _opta_match_map_with_status(conn)
+    by_season = defaultdict(set)
+    for mid, sid in match_map.values():
+        by_season[sid].add(mid)
+    keyed = {mid for sid, mids in by_season.items()
+             for mid, in conn.execute(_KEYED_SHOT_MATCHES, (sorted(mids), sid))}
+    current = {mid for key, (mid, _) in match_map.items() if key not in retired_keys}
+    pf = pq.ParquetFile(path)
+    schema = set(pf.schema_arrow.names)
+    axes = ("x", "y", "goalmouth_y", "goalmouth_z")
+    required = {"match_id", "event_id", *(axes if coords else ("situation",))}
+    if missing := sorted(required - schema):
+        raise ValueError(f"MISSING_REQUIRED_COLUMNS: opta_shot_events missing {missing}")
+    # Narrow historical files can repair their own fields, but a key alone
+    # cannot prove that the linked provider measured the same attempt.
+    joined = set()
+    if {"team_id", "player_id", "minute"} <= schema and {"type_id", "is_goal"} & schema:
+        joined = joined_details.joined_matches(conn, "shots", keyed & current)
+    if joined:
+        teams = _opta_team_map(conn)
+        players = _opta_player_map(conn)
+        required |= schema & {"team_id", "player_id", "minute", "second", "is_goal", "is_own_goal",
+                              "type_id", "situation", *axes}
+    pending = defaultdict(dict)
+    observations = defaultdict(list)
+    for batch in pf.iter_batches(batch_size=BATCH_SIZE, columns=sorted(required)):
+        cols = batch.to_pydict()
+        for i, raw_match in enumerate(cols["match_id"]):
+            omid = safe_str(raw_match)
+            if not omid or omid not in match_map:
+                continue
+            mid, sid = match_map[omid]
+            retired = omid in retired_keys
+            if mid not in keyed or (retired and mid in current):
+                continue
+            key = _norm_shot_event_id(cols["event_id"][i])
+            retain = mid in joined and not retired
+            if not retain and (not key or not key.isdigit()):
+                continue
+            if coords or retain:
+                raw = tuple(safe_real(cols[c][i]) if c in cols else None for c in axes)
+                point = normalize_opta_shot_coords(*raw)
+            if not coords or retain:
+                situation = safe_str(cols["situation"][i]) if "situation" in cols else None
+                mapped = _map_situation(situation)
+            if retain:
+                outcome = _map_shot_outcome(
+                    bool("is_goal" in cols and cols["is_goal"][i]),
+                    safe_smallint(cols["type_id"][i]) if "type_id" in cols else None,
+                )
+                shot = Row("shot", safe_smallint(cols["minute"][i]),
+                           safe_smallint(cols["second"][i]) if "second" in cols else None,
+                           teams.get(safe_str(cols["team_id"][i]) or ""),
+                           players.get(safe_str(cols["player_id"][i]) or ""),
+                           penalty=mapped == "penalty", goal=outcome == "goal",
+                           own=bool("is_own_goal" in cols and cols["is_own_goal"][i]),
+                           outcome=outcome, x=point[0], y=point[1])
+                # Count even attempts without a usable id when checking uniqueness.
+                observations[sid, mid, omid].append((key, shot, point, raw, situation))
+            if key and key.isdigit():
+                values = pending[sid, mid].setdefault((omid, retired), {})
+                value = point if coords else (mapped,)
+                values[key] = value if key not in values else _REPEATED_SHOT
+
+    ordered = sorted(pending, key=lambda pair: (pair[1], pair[0]))
+    summary["matches_scanned"] = len(ordered)
+    step = max(1, int(chunk_size))
+    for start in range(0, len(ordered), step):
+        # The chunk remains intact through every transaction retry.
+        chunk = {pair: pending.pop(pair) for pair in ordered[start:start + step]}
+        evidence = {(*pair, key): observations.pop((*pair, key)) for pair, sources in chunk.items()
+                    for key, _ in sources if (*pair, key) in observations}
+        yield start, chunk, evidence
+
+
+def _keep_repair_details(conn, active, targets, *, coords, lock):
+    """Supplement only missing measurements of the same uniquely identified numeric shot."""
+    pairs = {(sid, mid) for sid, mid, _ in active}
+    known = joined_details.previous(conn, "shots", pairs, lock=lock)
+    if not known:
+        return
+    incoming = {mid: [(key, shot) for key, shot, *_ in shots] for (_, mid, _), shots in active.items()}
+    kept = KeptHalves(conn, pairs, "shots", incoming_shots=incoming)
+    book = reviewed_results.reports()
+    kept.fixed_duration = reviewed_results.applied(conn, [m for _, m, o in active if o in book])
+    rows = []
+    missing = []
+    for (sid, mid, _), shots in active.items():
+        told = {} if mid in kept.attested else order_halves(
+            [(key, shot.minute, shot.second) for key, shot in incoming[mid]]
+        )
+        for (key, shot, point, raw, situation), half in zip(shots, kept.shots(mid, incoming[mid])):
+            row = dict(match_id=mid, provider_shot_key=key, minute=shot.minute, second=shot.second,
+                       period=half or told.get(key), team_id=shot.team, player_id=shot.player, outcome=shot.outcome,
+                       is_own_goal=shot.own, x=shot.x, y=shot.y, goal_crossed_y=point[2], goal_crossed_z=point[3])
+            rows.append(row)
+            if key in targets[sid, mid]:
+                missing.append((targets[sid, mid], key, row, raw, situation))
+
+    def rejected(row, old):
+        return old["provider_shot_key"] != row["provider_shot_key"] or kept.rejects_joined_shot(row, old)
+
+    joined_details.enrich(conn, "shots", known, rows, rejects_joined_shot=rejected)
+    for values, key, row, raw, situation in missing:
+        if coords:
+            # Explicit (0,0) sentinels and invalid coordinates are corrections.
+            xy, goal = values[key][:2], values[key][2:]
+            if raw[:2] == xy == (None, None):
+                xy = row["x"], row["y"]
+            goal = tuple(row[c] if v is None and old is None else old for c, v, old in zip(
+                ("goal_crossed_y", "goal_crossed_z"), raw[2:], goal
+            ))
+            if xy == (0, 0):
+                xy = (None, None)
+            if goal == (0, 0):
+                goal = (None, None)
+            values[key] = xy + goal
+        elif not situation and "situation" in row:
+            values[key] = (row["situation"],)
+
+
+def _shot_repair_targets(conn, chunk, evidence, *, coords, lock):
+    """Resolve current keys first. Retired keys must all agree on each measurement."""
+    if lock:
+        mids = sorted({mid for _, mid in chunk})
+        conn.execute("SELECT id FROM core.matches WHERE id=ANY(%s) ORDER BY id FOR NO KEY UPDATE", (mids,))
+        live = set(conn.execute(
+            """SELECT entity_id, provider_key, NOT is_current FROM core.provider_ids p
+               WHERE entity_type='match' AND provider='opta' AND entity_id=ANY(%s)
+                 AND (is_current OR NOT EXISTS (
+                     SELECT 1 FROM core.provider_ids c
+                     WHERE c.entity_type='match' AND c.provider='opta' AND c.entity_id=p.entity_id AND c.is_current
+                 ))""", (mids,),
+        ).fetchall())
+    repeated = _stored_shot_duplicates(conn, chunk)
+    targets = {}
+    active = {}
+    for (sid, mid), sources in chunk.items():
+        items = []
+        for (omid, retired), keyed in sorted(sources.items()):
+            if lock and (mid, omid, retired) not in live:
+                continue
+            items.append((omid, retired, keyed))
+            if (sid, mid, omid) in evidence:
+                active[sid, mid, omid] = evidence[sid, mid, omid]
+        targets[sid, mid], conflicts = _merge_shot_repairs(items, repeated[sid, mid])
+        if lock and conflicts:
+            kind = "coord" if coords else "situation"
+            record_review(
+                conn, "match", "opta", f"retired_shot_{kind}_conflict:{mid}", f"match:{mid}",
+                [mid], f"CONFLICTING_RETIRED_SHOT_{kind.upper()}",
+                context=f"season={sid};event_ids={','.join(sorted(conflicts)[:10])}"[:500],
+            )
+    if active:
+        _keep_repair_details(conn, active, targets, coords=coords, lock=lock)
+    return [(sid, mid, key, *value) for (sid, mid), keyed in targets.items() for key, value in keyed.items()]
+
+
 def repair_shot_coords(
     conn,
     opta_shot_events_path: Path | None = None,
@@ -2261,89 +2456,17 @@ def repair_shot_coords(
             if mat[1]:
                 temp_path = mat[0]
 
-        match_map, retired_match_keys = _opta_match_map_with_status(conn)
-        # P2-4 + P0-5: Restrict in-memory coordinate map to Opta matches that actually hold Opta-keyed shots in DB,
-        # and strictly separate current vs retired-only Opta match keys (verifying is_current under lock!).
-        mids_with_opta_shots = {
-            int(r[0])
-            for r in conn.execute(
-                "SELECT DISTINCT match_id FROM core.shots WHERE provider_shot_key ~ '^[0-9]+$'"
-            ).fetchall()
-        }
-        mids_with_current_key = {vmid for k, (vmid, _sid) in match_map.items() if k not in retired_match_keys}
-
-        pf = pq.ParquetFile(Path(opta_shot_events_path))
-        schema_names = set(pf.schema_arrow.names)
-        req_cols = {"match_id", "event_id", "x", "y", "goalmouth_y", "goalmouth_z"}
-        missing_cols = sorted(req_cols - schema_names)
-        if missing_cols:
-            raise ValueError(f"MISSING_REQUIRED_COLUMNS: opta_shot_events missing {missing_cols}")
-        want_cols = ["match_id", "event_id", "x", "y", "goalmouth_y", "goalmouth_z"]
-
-        coords_by_smo = defaultdict(dict)
-        for batch in pf.iter_batches(batch_size=BATCH_SIZE, columns=want_cols):
-            cols = batch.to_pydict()
-            n = batch.num_rows
-            for i in range(n):
-                omid = safe_str(cols["match_id"][i])
-                if not omid or omid not in match_map:
-                    continue
-                vmid, sid = match_map[omid]
-                if int(vmid) not in mids_with_opta_shots:
-                    continue
-                is_ret = omid in retired_match_keys
-                if is_ret and vmid in mids_with_current_key:
-                    # Retired duplicate key MUST NEVER collide with a match that has a current Opta key!
-                    continue
-                ev_id = _norm_shot_event_id(cols["event_id"][i])
-                if not ev_id or not ev_id.isdigit():
-                    continue
-                raw_x = safe_real(cols["x"][i])
-                raw_y = safe_real(cols["y"][i])
-                raw_gy = safe_real(cols["goalmouth_y"][i])
-                raw_gz = safe_real(cols["goalmouth_z"][i])
-                norm_c = normalize_opta_shot_coords(raw_x, raw_y, raw_gy, raw_gz)
-                events = coords_by_smo[int(sid), int(vmid), omid, is_ret]
-                events[ev_id] = norm_c if ev_id not in events else _REPEATED_SHOT
-
-        # R2-P1-3b: Group ALL Opta keys for each (season_id, match_id) together so multi-retired-key matches are
-        # ALWAYS evaluated atomically in the same chunk (quarantining conflicting retired coords instead of overwriting)!
-        entries_by_sm: dict[tuple[int, int], list[tuple[str, bool]]] = defaultdict(list)
-        for sid_k, vmid_k, omid_k, is_ret_k in sorted(coords_by_smo.keys(), key=lambda x: (x[1], x[0], x[3], x[2])):
-            entries_by_sm[(sid_k, vmid_k)].append((omid_k, is_ret_k))
-        ordered_sms = sorted(entries_by_sm.keys(), key=lambda x: (x[1], x[0]))
-        summary["matches_scanned"] = len(ordered_sms)
         dry_counted_keys: set[tuple[int, int, str]] = set()
         dry_updated_sms: set[tuple[int, int]] = set()
-
-        for start in range(0, len(ordered_sms), max(1, int(chunk_size))):
-            chunk_sms = ordered_sms[start:start + max(1, int(chunk_size))]
-            chunk_mids = sorted({m for _s, m in chunk_sms})
-            chunk_entries = [(s, m, o, r) for s, m in chunk_sms for o, r in entries_by_sm[(s, m)]]
-
+        for start, chunk, evidence in _shot_repair_chunks(
+            conn, opta_shot_events_path, summary, chunk_size, coords=True,
+        ):
             if dry_run:
-                repeated = _stored_shot_duplicates(conn, chunk_sms)
-                u_sids: list[int] = []
-                u_mids: list[int] = []
-                u_keys: list[str] = []
-                u_x: list[float | None] = []
-                u_y: list[float | None] = []
-                u_gy: list[float | None] = []
-                u_gz: list[float | None] = []
-                for sid, vmid in chunk_sms:
-                    sm_items = [(o, r, coords_by_smo.pop((sid, vmid, o, r), {})) for o, r in entries_by_sm[(sid, vmid)]]
-                    safe_map, _confs = _merge_shot_repairs(sm_items, repeated[sid, vmid])
-                    for ev_id, (nx, ny, ngy, ngz) in safe_map.items():
-                        u_sids.append(sid)
-                        u_mids.append(vmid)
-                        u_keys.append(ev_id)
-                        u_x.append(nx)
-                        u_y.append(ny)
-                        u_gy.append(ngy)
-                        u_gz.append(ngz)
-                        dry_counted_keys.add((sid, vmid, ev_id))
-                if not u_keys:
+                targets = _shot_repair_targets(conn, chunk, evidence, coords=True, lock=False)
+                if not targets:
                     continue
+                dry_counted_keys.update(row[:3] for row in targets)
+                u_sids, u_mids, u_keys, u_x, u_y, u_gy, u_gz = map(list, zip(*targets))
                 diff_rows = conn.execute(
                     """SELECT s.season_id, s.match_id, count(*)::int
                        FROM core.shots s
@@ -2362,78 +2485,11 @@ def repair_shot_coords(
                 summary["rows_updated"] += sum(int(r[2]) for r in diff_rows)
                 continue
 
-            def _apply_coord_chunk(c_sms=chunk_sms, c_mids=chunk_mids, c_entries=chunk_entries):
-                conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE", (c_mids,))
-                repeated = _stored_shot_duplicates(conn, c_sms)
-                cur_pairs = sorted({(o, m) for _s, m, o, r in c_entries if not r})
-                live_cur_pairs: set[tuple[str, int]] = set()
-                if cur_pairs:
-                    live_cur_pairs = {
-                        (r[0], int(r[1]))
-                        for r in conn.execute(
-                            """SELECT u.omid, u.vmid
-                               FROM unnest(%s::text[], %s::integer[]) AS u(omid, vmid)
-                               WHERE EXISTS (
-                                 SELECT 1 FROM core.provider_ids pi
-                                 WHERE pi.entity_type = 'match' AND pi.provider = 'opta'
-                                   AND pi.provider_key = u.omid AND pi.entity_id = u.vmid AND pi.is_current
-                               )""",
-                            ([o for o, _m in cur_pairs], [m for _o, m in cur_pairs]),
-                        ).fetchall()
-                    }
-                ret_pairs = sorted({(o, m) for _s, m, o, r in c_entries if r})
-                live_ret_pairs: set[tuple[str, int]] = set()
-                if ret_pairs:
-                    live_ret_pairs = {
-                        (r[0], int(r[1]))
-                        for r in conn.execute(
-                            """SELECT u.omid, u.vmid
-                               FROM unnest(%s::text[], %s::integer[]) AS u(omid, vmid)
-                               WHERE EXISTS (
-                                 SELECT 1 FROM core.provider_ids pi
-                                 WHERE pi.entity_type = 'match' AND pi.provider = 'opta'
-                                   AND pi.provider_key = u.omid AND pi.entity_id = u.vmid AND NOT pi.is_current
-                               ) AND NOT EXISTS (
-                                 SELECT 1 FROM core.provider_ids pc
-                                 WHERE pc.entity_type = 'match' AND pc.provider = 'opta'
-                                   AND pc.entity_id = u.vmid AND pc.is_current
-                               )""",
-                            ([o for o, _m in ret_pairs], [m for _o, m in ret_pairs]),
-                        ).fetchall()
-                    }
-
-                u_sids, u_mids, u_keys, u_x, u_y, u_gy, u_gz = [], [], [], [], [], [], []
-                verified_mids: set[int] = set()
-                for sid, vmid in c_sms:
-                    live_sm_items = []
-                    for omid, is_ret in entries_by_sm[(sid, vmid)]:
-                        # PN-85: Never pop before tx commits so deadlock retries keep full chunk data!
-                        ev_map = coords_by_smo.get((sid, vmid, omid, is_ret), {})
-                        if (not is_ret and (omid, vmid) in live_cur_pairs) or (is_ret and (omid, vmid) in live_ret_pairs):
-                            live_sm_items.append((omid, is_ret, ev_map))
-                    if not live_sm_items:
-                        continue
-                    safe_map, conf_evs = _merge_shot_repairs(live_sm_items, repeated[sid, vmid])
-                    if conf_evs:
-                        record_review(
-                            conn, "match", "opta", f"retired_shot_coord_conflict:{vmid}", f"match:{vmid}",
-                            [vmid], "CONFLICTING_RETIRED_SHOT_COORD",
-                            context=f"season={sid};event_ids={','.join(conf_evs[:10])}"[:500],
-                        )
-                    if not safe_map:
-                        continue
-                    verified_mids.add(vmid)
-                    for ev_id, (nx, ny, ngy, ngz) in safe_map.items():
-                        u_sids.append(sid)
-                        u_mids.append(vmid)
-                        u_keys.append(ev_id)
-                        u_x.append(nx)
-                        u_y.append(ny)
-                        u_gy.append(ngy)
-                        u_gz.append(ngz)
-                if not u_keys:
+            def _apply_coord_chunk():
+                targets = _shot_repair_targets(conn, chunk, evidence, coords=True, lock=True)
+                if not targets:
                     return 0, 0, 0
-
+                u_sids, u_mids, u_keys, u_x, u_y, u_gy, u_gz = map(list, zip(*targets))
                 changed_sms = conn.execute(
                     """UPDATE core.shots s
                        SET x = v.nx,
@@ -2453,19 +2509,7 @@ def repair_shot_coords(
                     (u_sids, u_mids, u_keys, u_x, u_y, u_gy, u_gz),
                 ).fetchall()
                 # Also null any remaining Opta (0,0) pitch OR goalmouth sentinels on verified matches!
-                zero_sms = conn.execute(
-                    """UPDATE core.shots
-                       SET x = CASE WHEN x = 0 AND y = 0 THEN NULL ELSE x END,
-                           y = CASE WHEN x = 0 AND y = 0 THEN NULL ELSE y END,
-                           goal_crossed_y = CASE WHEN goal_crossed_y = 0 AND goal_crossed_z = 0 THEN NULL ELSE goal_crossed_y END,
-                           goal_crossed_z = CASE WHEN goal_crossed_y = 0 AND goal_crossed_z = 0 THEN NULL ELSE goal_crossed_z END,
-                           updated_at = now()
-                       WHERE match_id = ANY(%s)
-                         AND provider_shot_key ~ '^[0-9]+$'
-                         AND ((x = 0 AND y = 0) OR (goal_crossed_y = 0 AND goal_crossed_z = 0))
-                       RETURNING season_id, match_id""",
-                    (sorted(verified_mids),),
-                ).fetchall()
+                zero_sms = _clear_shot_sentinels(conn, zip(u_sids, u_mids))
                 touched_sm = sorted({(int(s), int(m)) for s, m in (*changed_sms, *zero_sms)})
                 if touched_sm:
                     _bump_shots_invalidation_tx(conn, touched_sm, asset_prefix="repair_shot_coords")
@@ -2474,22 +2518,17 @@ def repair_shot_coords(
             c_rows, c_zeros, c_matches = _run_tx_with_retry(
                 conn, _apply_coord_chunk, label=f"repair_shot_coords:{start}",
             )
-            for sid, vmid in chunk_sms:
-                for omid, is_ret in entries_by_sm[(sid, vmid)]:
-                    coords_by_smo.pop((sid, vmid, omid, is_ret), None)
             if c_matches:
                 summary["rows_updated"] += c_rows
                 summary["sentinel_zeros_nulled"] += c_zeros
                 summary["matches_updated"] += c_matches
 
-        # Final sweep for any Opta-keyed (0,0) pitch OR goalmouth sentinel shots absent from opta_shot_events.parquet
-        orphan_zero_rows = conn.execute(
-            """SELECT season_id, match_id, provider_shot_key
-               FROM core.shots
-               WHERE provider_shot_key ~ '^[0-9]+$'
-                 AND ((x = 0 AND y = 0) OR (goal_crossed_y = 0 AND goal_crossed_z = 0))
-               ORDER BY match_id, season_id"""
-        ).fetchall()
+        # Sweep shots absent from the file once per partition. The seasons
+        # through 2020 share the archive in core.ensure_season_partitions.
+        partitions = conn.execute("SELECT array_agg(id) FROM core.seasons GROUP BY greatest(id, 2020)").fetchall()
+        orphan_zero_rows = [
+            row for seasons, in partitions for row in conn.execute(_SHOT_SENTINELS, (seasons,))
+        ]
         if orphan_zero_rows:
             if dry_run:
                 # P2-4 + R2-P2-2a: Exclude rows already counted in Parquet pass AND count orphan-zero matches!
@@ -2499,25 +2538,13 @@ def repair_shot_coords(
                 summary["rows_updated"] += len(rem_zeros)
                 summary["matches_updated"] += len(rem_zero_sms)
             else:
-                orphan_zero_mids = sorted({int(r[1]) for r in orphan_zero_rows})
-                for start in range(0, len(orphan_zero_mids), max(1, int(chunk_size))):
-                    zmids = orphan_zero_mids[start:start + max(1, int(chunk_size))]
-
-                    def _apply_zero_chunk(zmids_=zmids):
-                        conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE", (zmids_,))
-                        z_sms = conn.execute(
-                            """UPDATE core.shots
-                               SET x = CASE WHEN x = 0 AND y = 0 THEN NULL ELSE x END,
-                                   y = CASE WHEN x = 0 AND y = 0 THEN NULL ELSE y END,
-                                   goal_crossed_y = CASE WHEN goal_crossed_y = 0 AND goal_crossed_z = 0 THEN NULL ELSE goal_crossed_y END,
-                                   goal_crossed_z = CASE WHEN goal_crossed_y = 0 AND goal_crossed_z = 0 THEN NULL ELSE goal_crossed_z END,
-                                   updated_at = now()
-                               WHERE match_id = ANY(%s)
-                                 AND provider_shot_key ~ '^[0-9]+$'
-                                 AND ((x = 0 AND y = 0) OR (goal_crossed_y = 0 AND goal_crossed_z = 0))
-                               RETURNING season_id, match_id""",
-                            (zmids_,),
-                        ).fetchall()
+                orphan_matches = sorted({(sid, mid) for sid, mid, _ in orphan_zero_rows})
+                step = max(1, int(chunk_size))
+                for start in range(0, len(orphan_matches), step):
+                    def _apply_zero_chunk(pairs=orphan_matches[start:start + step]):
+                        conn.execute("SELECT id FROM core.matches WHERE id=ANY(%s) ORDER BY id FOR NO KEY UPDATE",
+                                     (sorted(mid for _, mid in pairs),))
+                        z_sms = _clear_shot_sentinels(conn, pairs)
                         touched_z = sorted({(int(s), int(m)) for s, m in z_sms})
                         if touched_z:
                             _bump_shots_invalidation_tx(conn, touched_z, asset_prefix="repair_shot_zeros")
@@ -2588,72 +2615,14 @@ def repair_shot_situations(
             if mat[1]:
                 temp_path = mat[0]
 
-        match_map, retired_match_keys = _opta_match_map_with_status(conn)
-        mids_with_opta_shots = {
-            int(r[0])
-            for r in conn.execute(
-                "SELECT DISTINCT match_id FROM core.shots WHERE provider_shot_key ~ '^[0-9]+$'"
-            ).fetchall()
-        }
-        mids_with_current_key = {vmid for k, (vmid, _sid) in match_map.items() if k not in retired_match_keys}
-
-        pf = pq.ParquetFile(Path(opta_shot_events_path))
-        schema_names = set(pf.schema_arrow.names)
-        req_cols = {"match_id", "event_id", "situation"}
-        missing_cols = sorted(req_cols - schema_names)
-        if missing_cols:
-            raise ValueError(f"MISSING_REQUIRED_COLUMNS: opta_shot_events missing {missing_cols}")
-        want_cols = ["match_id", "event_id", "situation"]
-
-        sits_by_smo = defaultdict(dict)
-        for batch in pf.iter_batches(batch_size=BATCH_SIZE, columns=want_cols):
-            cols = batch.to_pydict()
-            n = batch.num_rows
-            for i in range(n):
-                omid = safe_str(cols["match_id"][i])
-                if not omid or omid not in match_map:
-                    continue
-                vmid, sid = match_map[omid]
-                if int(vmid) not in mids_with_opta_shots:
-                    continue
-                is_ret = omid in retired_match_keys
-                if is_ret and vmid in mids_with_current_key:
-                    continue
-                ev_id = _norm_shot_event_id(cols["event_id"][i])
-                if not ev_id or not ev_id.isdigit():
-                    continue
-                exp_sit = _map_situation(safe_str(cols["situation"][i]))
-                events = sits_by_smo[int(sid), int(vmid), omid, is_ret]
-                events[ev_id] = exp_sit if ev_id not in events else _REPEATED_SHOT
-
-        entries_by_sm: dict[tuple[int, int], list[tuple[str, bool]]] = defaultdict(list)
-        for sid_k, vmid_k, omid_k, is_ret_k in sorted(sits_by_smo.keys(), key=lambda x: (x[1], x[0], x[3], x[2])):
-            entries_by_sm[(sid_k, vmid_k)].append((omid_k, is_ret_k))
-        ordered_sms = sorted(entries_by_sm.keys(), key=lambda x: (x[1], x[0]))
-        summary["matches_scanned"] = len(ordered_sms)
-
-        step = max(1, int(chunk_size))
-        for start in range(0, len(ordered_sms), step):
-            chunk_sms = ordered_sms[start:start + step]
-            chunk_mids = sorted({m for _s, m in chunk_sms})
-            chunk_entries = [(s, m, o, r) for s, m in chunk_sms for o, r in entries_by_sm[(s, m)]]
-
+        for start, chunk, evidence in _shot_repair_chunks(
+            conn, opta_shot_events_path, summary, chunk_size, coords=False,
+        ):
             if dry_run:
-                repeated = _stored_shot_duplicates(conn, chunk_sms)
-                u_sids: list[int] = []
-                u_mids: list[int] = []
-                u_keys: list[str] = []
-                u_sits: list[str | None] = []
-                for sid, vmid in chunk_sms:
-                    sm_items = [(o, r, sits_by_smo.pop((sid, vmid, o, r), {})) for o, r in entries_by_sm[(sid, vmid)]]
-                    safe_map, _confs = _merge_shot_repairs(sm_items, repeated[sid, vmid])
-                    for ev_id, exp_sit in safe_map.items():
-                        u_sids.append(sid)
-                        u_mids.append(vmid)
-                        u_keys.append(ev_id)
-                        u_sits.append(exp_sit)
-                if not u_keys:
+                targets = _shot_repair_targets(conn, chunk, evidence, coords=False, lock=False)
+                if not targets:
                     continue
+                u_sids, u_mids, u_keys, u_sits = map(list, zip(*targets))
                 diff_rows = conn.execute(
                     """SELECT s.season_id, s.match_id, count(*)::int
                        FROM core.shots s
@@ -2669,75 +2638,11 @@ def repair_shot_situations(
                 summary["rows_updated"] += sum(int(r[2]) for r in diff_rows)
                 continue
 
-            def _apply_sit_chunk(c_sms=chunk_sms, c_mids=chunk_mids, c_entries=chunk_entries):
-                conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE", (c_mids,))
-                repeated = _stored_shot_duplicates(conn, c_sms)
-                cur_pairs = sorted({(o, m) for _s, m, o, r in c_entries if not r})
-                live_cur_pairs: set[tuple[str, int]] = set()
-                if cur_pairs:
-                    live_cur_pairs = {
-                        (r[0], int(r[1]))
-                        for r in conn.execute(
-                            """SELECT u.omid, u.vmid
-                               FROM unnest(%s::text[], %s::integer[]) AS u(omid, vmid)
-                               WHERE EXISTS (
-                                 SELECT 1 FROM core.provider_ids pi
-                                 WHERE pi.entity_type = 'match' AND pi.provider = 'opta'
-                                   AND pi.provider_key = u.omid AND pi.entity_id = u.vmid AND pi.is_current
-                               )""",
-                            ([o for o, _m in cur_pairs], [m for _o, m in cur_pairs]),
-                        ).fetchall()
-                    }
-                ret_pairs = sorted({(o, m) for _s, m, o, r in c_entries if r})
-                live_ret_pairs: set[tuple[str, int]] = set()
-                if ret_pairs:
-                    live_ret_pairs = {
-                        (r[0], int(r[1]))
-                        for r in conn.execute(
-                            """SELECT u.omid, u.vmid
-                               FROM unnest(%s::text[], %s::integer[]) AS u(omid, vmid)
-                               WHERE EXISTS (
-                                 SELECT 1 FROM core.provider_ids pi
-                                 WHERE pi.entity_type = 'match' AND pi.provider = 'opta'
-                                   AND pi.provider_key = u.omid AND pi.entity_id = u.vmid AND NOT pi.is_current
-                               ) AND NOT EXISTS (
-                                 SELECT 1 FROM core.provider_ids pc
-                                 WHERE pc.entity_type = 'match' AND pc.provider = 'opta'
-                                   AND pc.entity_id = u.vmid AND pc.is_current
-                               )""",
-                            ([o for o, _m in ret_pairs], [m for _o, m in ret_pairs]),
-                        ).fetchall()
-                    }
-
-                u_sids: list[int] = []
-                u_mids: list[int] = []
-                u_keys: list[str] = []
-                u_sits: list[str | None] = []
-                for sid, vmid in c_sms:
-                    live_sm_items = []
-                    for omid, is_ret in entries_by_sm[(sid, vmid)]:
-                        ev_map = sits_by_smo.get((sid, vmid, omid, is_ret), {})
-                        if (not is_ret and (omid, vmid) in live_cur_pairs) or (is_ret and (omid, vmid) in live_ret_pairs):
-                            live_sm_items.append((omid, is_ret, ev_map))
-                    if not live_sm_items:
-                        continue
-                    safe_map, conf_evs = _merge_shot_repairs(live_sm_items, repeated[sid, vmid])
-                    if conf_evs:
-                        record_review(
-                            conn, "match", "opta", f"retired_shot_situation_conflict:{vmid}", f"match:{vmid}",
-                            [vmid], "CONFLICTING_RETIRED_SHOT_SITUATION",
-                            context=f"season={sid};event_ids={','.join(conf_evs[:10])}"[:500],
-                        )
-                    if not safe_map:
-                        continue
-                    for ev_id, exp_sit in safe_map.items():
-                        u_sids.append(sid)
-                        u_mids.append(vmid)
-                        u_keys.append(ev_id)
-                        u_sits.append(exp_sit)
-                if not u_keys:
+            def _apply_sit_chunk():
+                targets = _shot_repair_targets(conn, chunk, evidence, coords=False, lock=True)
+                if not targets:
                     return 0, 0
-
+                u_sids, u_mids, u_keys, u_sits = map(list, zip(*targets))
                 changed_sms = conn.execute(
                     """UPDATE core.shots s
                        SET situation = v.exp_sit::core.shot_situation,
@@ -2760,9 +2665,6 @@ def repair_shot_situations(
             c_rows, c_matches = _run_tx_with_retry(
                 conn, _apply_sit_chunk, label=f"repair_shot_situations:{start}",
             )
-            for sid, vmid in chunk_sms:
-                for omid, is_ret in entries_by_sm[(sid, vmid)]:
-                    sits_by_smo.pop((sid, vmid, omid, is_ret), None)
             if c_matches:
                 summary["rows_updated"] += c_rows
                 summary["matches_updated"] += c_matches

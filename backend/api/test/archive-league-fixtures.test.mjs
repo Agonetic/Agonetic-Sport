@@ -169,3 +169,68 @@ test("a score correction suspends the link and a new native game cannot appear t
   assert.deepEqual((await get(season)).body.data.matches.map(r => r.id).sort(), ["m_v0094103", "m_v0094104"]);
   assert.equal((await get(item)).response.status, 404);
 });
+
+test("a reviewed league result shows the score-only notice without settling pending collection", { skip }, async () => {
+  const match = "/api/matches/m_v0094103";
+  const path = match + "/summary";
+  const notice = async () => (await get(path)).body.data.match.coverage.notice;
+  seed(`
+    x("INSERT INTO core.match_coverage(season_id, match_id) VALUES (2025,94103)")`);
+  const ordinary = await get(path);
+  assert.equal(ordinary.body.data.match.coverage.notice, undefined, "pending is not absent");
+  seed(`
+    x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+         VALUES ('match','vega','league-sheet:https://example.org/report/1',94103)""")`);
+  const reviewed = await get(path);
+  assert.equal(reviewed.body.data.match.coverage.notice, "result");
+  assert.equal(reviewed.body.data.state, "pending", "do not close the door on later statistics");
+  assert.equal((await get(path, { "if-none-match": ordinary.response.headers.get("etag") })).response.status, 200);
+  assert.equal((await get(path, { "if-none-match": reviewed.response.headers.get("etag") })).response.status, 304);
+  const parts = (await get(match + "/page")).body.data.parts;
+  assert.equal(parts[path].body.data.match.coverage.notice, "result");
+  assert.deepEqual(parts[path].body.data.match.shots, []);
+  seed(`
+    x("UPDATE core.match_coverage SET events='error' WHERE season_id=2025 AND match_id=94103")`);
+  assert.equal(await notice(), undefined, "a collection error never proves absence");
+  seed(`
+    x("UPDATE core.match_coverage SET events='pending' WHERE season_id=2025 AND match_id=94103")
+    x("INSERT INTO core.match_events(season_id, match_id, seq, event_type, minute, team_id) VALUES (2025,94103,1,'goal',54,1)")`);
+  assert.notEqual(await notice(), "result", "a goal arrived before coverage caught up");
+  seed(`
+    x("UPDATE core.match_coverage SET events='ok' WHERE season_id=2025 AND match_id=94103")`);
+  assert.equal(await notice(), "partial");
+  seed(`
+    x("DELETE FROM core.match_events WHERE season_id=2025 AND match_id=94103")
+    x("DELETE FROM core.match_coverage WHERE season_id=2025 AND match_id=94103")`);
+  assert.equal(await notice(), "result", "an existing empty booking can have no coverage row");
+  seed(`
+    x("UPDATE core.matches SET source='opta' WHERE season_id=2025 AND id=94103")`);
+  assert.equal(await notice(), undefined, "a native takeover wins even when the report remains linked");
+  seed(`
+    x("UPDATE core.matches SET source='vega' WHERE season_id=2025 AND id=94103")
+    x("UPDATE core.provider_ids SET is_current=false WHERE entity_type='match' AND entity_id=94103 AND provider='vega'")`);
+  assert.equal(await notice(), undefined);
+});
+
+test("looking for a score sheet stays on one match of one season", { skip }, async () => {
+  seed(`
+    x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,match_date,home_team_id,away_team_id,home_score,away_score)
+         VALUES (94105,9102,2025,'vega','finished','2025-08-21',1,2,1,1)""")
+    x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+         VALUES ('match','vega','league-sheet:https://example.org/report/2',94105)""")`);
+  const [row] = await context.reader.read(
+    "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT 1 FROM api.league_score_sheets WHERE season_id=$1::smallint AND match_id=$2 LIMIT 1",
+    [2025,94105],
+  );
+  const inspect = n => {
+    assert.equal(n["Temp Written Blocks"], 0);
+    const name = n["Relation Name"];
+    if (name && n["Actual Loops"]) {
+      if (/_\d{4}$/.test(name)) assert.ok(name.endsWith("_2025"), name);
+      assert.ok(n["Actual Rows"] * n["Actual Loops"] <= 4, name);
+    }
+    n.Plans?.forEach(inspect);
+  };
+  assert.equal(row["QUERY PLAN"][0].Plan["Actual Rows"], 1);
+  inspect(row["QUERY PLAN"][0].Plan);
+});

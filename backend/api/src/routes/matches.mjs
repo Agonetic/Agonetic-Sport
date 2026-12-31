@@ -489,8 +489,13 @@ const SUMMARY_STATS = [
   ["corners", "corners", null, "integer"],
 ];
 
+// Only bare, reviewed results can gain a notice while their statistics are
+// pending. Use the same evidence for the body, HEAD and conditional reads.
+const scoreSheet = `(SELECT true FROM api.league_score_sheets s
+  WHERE s.season_id=f.season_id AND s.match_id=f.match_id LIMIT 1)`;
+
 const summarySql = `WITH f AS MATERIALIZED (SELECT * FROM api.match_detail_fixtures WHERE match_id=api.internal_id('match',$1))
-SELECT g.version||':'||f.revision AS version,row_to_json(f) AS fixture,
+SELECT g.version||':'||f.revision AS version,row_to_json(f) AS fixture, ${scoreSheet} AS sheet_only,
  (SELECT json_agg(s ORDER BY s.side DESC) FROM api.match_sides s WHERE s.season_id=f.season_id AND s.match_id=f.match_id) sides,
  (SELECT coalesce(json_agg(json_build_object('id',x.id,
    'team_id',CASE WHEN x.team_id=f.home_internal_id THEN f.home_team_id WHEN x.team_id=f.away_internal_id THEN f.away_team_id ELSE x.team_public_id END,
@@ -614,15 +619,17 @@ export function summaryMatch(r) {
 }
 
 // Representation suffix for summary ETag invalidation across schema/label fixes (GH #417 Astra #9).
-const SUMMARY_TAG_VER = "s4";
+const SUMMARY_TAG_VER = "s5";
 // Coverage is evaluated before the visitor's plan is applied. Missing history
 // between two clubs is normal. A failed read is never evidence of absence.
 const statistics = ["lineups","team_stats","player_stats","events","shots","player_halves","advanced","advanced_players","network","heatmaps","momentum"];
 function notice(r, now) {
   const f = r.fixture, c = r.families;
-  if (f.status !== "finished" || !c || f.score_home == null || f.score_away == null) return;
-  const states = statistics.map(k => c[k] === "ok" && r.gaps?.empty_families.includes(k) ? "unavailable" : c[k]);
+  if (f.status !== "finished" || f.score_home == null || f.score_away == null) return;
   const age = now - Date.parse(f.kickoff_at ?? f.day);
+  if (r.sheet_only && age >= 16 * 3600e3 && !r.has_passes && !r.state?.detail_collected) return "result";
+  if (!c) return;
+  const states = statistics.map(k => c[k] === "ok" && r.gaps?.empty_families.includes(k) ? "unavailable" : c[k]);
   const recent = age >= 0 && age < 16 * 3600e3;
   if (recent && (r.gaps?.partial || states.some(s => s !== "ok"))) return "updating";
   if (states.includes("error")) return;
@@ -635,13 +642,14 @@ function notice(r, now) {
     return "partial";
 }
 const summaryTag = (row, now) => row.version + ":" + SUMMARY_TAG_VER + ":" +
-  Number(!!row.detail_collected) + ":" + Number(!!row.events_ok) + ":" +
+  Number(!!row.sheet_only) + ":" + Number(!!row.detail_collected) + ":" + Number(!!row.events_ok) + ":" +
   Number(row.status === "finished" && now - Date.parse(row.kickoff_at ?? row.day) < 16 * 3600e3);
 
 export async function summary(req, mid, read, clock = Date.now) {
   if (req.method === "HEAD" || req.headers.has("if-none-match")) {
     const [m] = await read(
-      `SELECT g.version||':'||f.revision AS version,d.detail_collected,d.events_ok,d.team_stats_ok,f.status,f.kickoff_at,f.day
+      `SELECT g.version||':'||f.revision AS version,
+        ${scoreSheet} AS sheet_only,d.detail_collected,d.events_ok,d.team_stats_ok,f.status,f.kickoff_at,f.day
        FROM (${publication}) g,api.match_detail_fixtures f
        LEFT JOIN api.match_detail_state d ON d.season_id=f.season_id AND d.match_id=f.match_id
        WHERE f.match_id=api.internal_id('match',$1)`,
@@ -664,7 +672,7 @@ export async function summary(req, mid, read, clock = Date.now) {
   match.leadingPlayers = (r.leaders || []).map(camelRow);
   const ttl = summaryTtl(r.fixture, r.state, clock());
   return send(req, { data: { version: 1, state, match } }, 200, {
-    etag: tag(req, summaryTag({ ...r.fixture, ...r.state, version: r.version }, clock())),
+    etag: tag(req, summaryTag({ ...r.fixture, ...r.state, sheet_only: r.sheet_only, version: r.version }, clock())),
     maxBytes: 256 * 1024,
     ttl,
   });

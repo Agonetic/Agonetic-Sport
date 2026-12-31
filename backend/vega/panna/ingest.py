@@ -4822,6 +4822,85 @@ def _external_match_map(conn, provider: str) -> dict[str, tuple[int, int, int | 
     }
 
 
+def _write_external_shots(conn, provider, mmap, by_match, details):
+    """Replace the current feed's shots without erasing a retired match key's rows."""
+    table = provider + "_shots"
+    columns = ["season_id", "match_id", "shot_no", "team_id", "player_id", *details]
+    keys = {(sid, mid): key for key, (mid, sid, _, _) in mmap.items()}
+    items = sorted(by_match.items())
+    written = 0
+    for start in range(0, len(items), 1000):
+        chunk = items[start:start + 1000]
+        with conn.transaction():
+            # A merge may commit while we wait for the fixture. Read its
+            # redirect and key ownership in a fresh snapshot after locking.
+            mids = [mid for (_, mid), _ in chunk]
+            locked = set(conn.execute(
+                "SELECT season_id, id FROM core.matches WHERE id=ANY(%s) ORDER BY id FOR NO KEY UPDATE", (mids,)))
+            live = {mid: (key, mixed) for mid, key, mixed in conn.execute(
+                """SELECT p.entity_id, p.provider_key,
+                          EXISTS (SELECT 1 FROM core.match_redirects r WHERE r.match_id=p.entity_id)
+                          AND EXISTS (SELECT 1 FROM core.provider_ids q
+                                      WHERE q.entity_type='match' AND q.provider=p.provider
+                                        AND q.entity_id=p.entity_id AND NOT q.is_current)
+                   FROM core.provider_ids p WHERE p.entity_type='match' AND p.provider=%s
+                     AND p.entity_id=ANY(%s) AND p.is_current""",
+                (provider, mids),
+            )}
+            whole, rows = [], []
+            for pair, shots in chunk:
+                sid, mid = pair
+                key, mixed = live.get(mid, (None, False))
+                if pair not in locked or key != keys[pair]:
+                    continue
+                reserved, old_numbers = set(), {}
+                if not mixed:
+                    whole.append(pair)
+                elif provider == "fbref":
+                    conn.execute(
+                        "DELETE FROM core.fbref_shots WHERE season_id=%s AND match_id=%s AND fbref_match_key=%s",
+                        (sid, mid, key),
+                    )
+                    reserved = {n for n, in conn.execute(
+                        "SELECT shot_no FROM core.fbref_shots WHERE season_id=%s AND match_id=%s", pair)}
+                else:
+                    # Understat stores each shot's ID, not its parent file key.
+                    # Without distinct IDs we cannot tell which shots to replace.
+                    old = conn.execute(
+                        "SELECT shot_no, understat_shot_id FROM core.understat_shots WHERE season_id=%s AND match_id=%s",
+                        pair,
+                    ).fetchall()
+                    old_numbers = {k: n for n, k in old if k}
+                    incoming = {s[2] for s in shots if s[2]}
+                    if old and (len(old_numbers) != len(old) or len(incoming) != len(shots)):
+                        conn.execute(
+                            """INSERT INTO ops.match_observations(match_id, provider, family, provider_key, checked_at, outcome)
+                               VALUES (%s, 'understat', 'shots', %s, now(), 'conflict')
+                               ON CONFLICT(match_id, provider, family) DO UPDATE SET
+                                 provider_key=excluded.provider_key, checked_at=excluded.checked_at, outcome=excluded.outcome""",
+                            (mid, key),
+                        )
+                        continue
+                    conn.execute(
+                        """UPDATE ops.match_observations SET checked_at=now(), good_at=now(), outcome='ok'
+                           WHERE match_id=%s AND provider='understat' AND family='shots'
+                             AND provider_key=%s AND outcome='conflict'""",
+                        (mid, key),
+                    )
+                    reserved = set(old_numbers.values())
+                available = (n for n in range(1, 32768) if n not in reserved)
+                for shot in shots:
+                    number = old_numbers.get(shot[2])
+                    if number is None:
+                        number = next(available, None)
+                    if number is None:
+                        break
+                    rows.append((sid, mid, number, *shot))
+            _bulk_delete_by_season_match(conn, table, whole)
+            written += _copy_upsert(conn, table, columns, rows, columns[:3])
+    return written
+
+
 def load_fbref_asset(conn, asset_name: str, path: Path, *, reep_index=None) -> tuple[int, int]:
     pf = pq.ParquetFile(path)
     total_rows = 0
@@ -5005,25 +5084,11 @@ def load_fbref_asset(conn, asset_name: str, path: Path, *, reep_index=None) -> t
                     safe_str(cols["player_3"][i]) if "player_3" in cols else None,
                     safe_str(cols["event_2"][i]) if "event_2" in cols else None,
                 ))
-        items = list(by_match.items())
-        for chunk_start in range(0, len(items), 1000):
-            chunk = items[chunk_start:chunk_start + 1000]
-            rows = []
-            with conn.transaction():
-                _bulk_delete_by_season_match(conn, "fbref_shots", [k for k, _ in chunk])
-                for (sid, vmid), shots in chunk:
-                    for no, s in enumerate(shots, start=1):
-                        if no > 32767:
-                            break
-                        rows.append((sid, vmid, no, *s))
-                written += _copy_upsert(
-                    conn, "fbref_shots",
-                    ["season_id", "match_id", "shot_no", "team_id", "player_id", "fbref_match_key",
-                     "minute", "xg", "psxg", "outcome", "distance", "body_part", "notes",
-                     "sca1_player_name", "sca1_event", "sca2_player_name", "sca2_event"],
-                    rows,
-                    ["season_id", "match_id", "shot_no"],
-                )
+        written = _write_external_shots(
+            conn, "fbref", mmap, by_match,
+            ["fbref_match_key", "minute", "xg", "psxg", "outcome", "distance", "body_part", "notes",
+             "sca1_player_name", "sca1_event", "sca2_player_name", "sca2_event"],
+        )
         return total_rows, written
 
     # FBref player-match tables merged into core.fbref_player_match_stats
@@ -5425,24 +5490,11 @@ def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) 
                     safe_str(cols["last_action"][i]) if "last_action" in cols else None,
                     safe_str(cols["player_assisted"][i]) if "player_assisted" in cols else None,
                 ))
-        items = list(by_match.items())
-        for chunk_start in range(0, len(items), 1000):
-            chunk = items[chunk_start:chunk_start + 1000]
-            rows = []
-            with conn.transaction():
-                _bulk_delete_by_season_match(conn, "understat_shots", [k for k, _ in chunk])
-                for (sid, vmid), shots in chunk:
-                    for no, s in enumerate(shots, start=1):
-                        if no > 32767:
-                            break
-                        rows.append((sid, vmid, no, *s))
-                written += _copy_upsert(
-                    conn, "understat_shots",
-                    ["season_id", "match_id", "shot_no", "team_id", "player_id", "understat_shot_id",
-                     "minute", "x", "y", "xg", "result", "situation", "shot_type", "last_action", "assist_player_name"],
-                    rows,
-                    ["season_id", "match_id", "shot_no"],
-                )
+        written = _write_external_shots(
+            conn, "understat", mmap, by_match,
+            ["understat_shot_id", "minute", "x", "y", "xg", "result", "situation", "shot_type",
+             "last_action", "assist_player_name"],
+        )
         return total_rows, written
 
     return 0, 0

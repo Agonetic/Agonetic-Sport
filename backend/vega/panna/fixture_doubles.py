@@ -41,7 +41,7 @@ class _Row:
         self.unplayed = self.status in UNPLAYED and rec[10] is None and all(rec[i] is None for pair in _SCORES for i in pair)
         self.empty = self.ours and not self.opta and self.unplayed
 
-    def valid_result(self, other=None):
+    def valid_result(self, other=None, *, allow_missing_leg=False):
         """Check the row alone for a moved date, or both feeds' combined result."""
         if other is None:
             other = self
@@ -55,7 +55,7 @@ class _Row:
         # unplayed with evidence of play cannot safely supply a score phase.
         if any(row.status in UNPLAYED and not row.unplayed for row in (self, other)):
             return False
-        if self.rec[13] != other.rec[13]:
+        if self.rec[13] != other.rec[13] and not (allow_missing_leg and None in (self.rec[13], other.rec[13])):
             return False
         if self.round is not None and other.round is not None and self.round != other.round:
             return False
@@ -257,7 +257,6 @@ def _merge(conn, calc, pairs):
     planned = [(gone.id, stays.id, gone.rec[1], rule, gone.rec, stays.rec) for rule, gone, stays in pairs]
     played = [p for p in planned if p[3] == TWO_SOURCES]
     # The forecast published before a match that was played goes with it. One made for a date that never came does not.
-    _, logs, elevens = _copy_loser_forecasts_prelock(calc, [p[:3] for p in played], core_conn=conn)
     halves = {i for (i,) in conn.execute("SELECT match_id FROM core.match_score_selections WHERE score_phase = 'half_time' AND match_id = ANY(%s)",
                                          ([i for p in planned for i in p[:2]],)).fetchall()}
     original = {gone.id: getattr(gone, "details", None) for _, gone, _ in pairs}
@@ -267,11 +266,12 @@ def _merge(conn, calc, pairs):
                 for (rule, gone, stays), doubt in _candidates(conn, pairs[0][1].edition) if not doubt}
 
     touched, summary = set(), {"agg_rows_deleted": 0}
+    _, logs, elevens = _copy_loser_forecasts_prelock(calc, [p[:3] for p in played], core_conn=conn)
     try:
         _execute_match_merges(conn, calc, planned, halves, touched, set(), set(), summary,
                               allow_loser_forecasts=True, recheck_league=recheck)
     finally:
-        _rollback_unmerged_copied_forecasts(calc, logs, elevens, touched, core_conn=conn)
+        _rollback_unmerged_copied_forecasts(calc, logs, elevens, core_conn=conn)
     left = {i for (i,) in conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s)", ([p[0] for p in planned],)).fetchall()}
     for gone, stays, season, *_ in played:
         if gone in left:

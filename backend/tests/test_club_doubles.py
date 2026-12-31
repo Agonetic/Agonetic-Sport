@@ -838,6 +838,48 @@ class CheckedTeams(Base):
                   VALUES (%s,%s,1,7,5,0,2,6,2,15)""", edition or self.league_id, unseen)
         return unseen
 
+    def test_an_earlier_fixture_merge_refreshes_minutes_without_replacing_an_incomplete_table(self):
+        source = self.league("Previous Championship", 2021)
+        home, away, unseen = self.club("One"), self.club("Two"), self.club("Missing")
+        player = self.one("INSERT INTO core.players(name) VALUES ('Ninety') RETURNING id")
+        games = [self.match(source, home, away, DAY.replace(year=2021), (2, 1), provider)
+                 for provider in ("pitchapi", "opta")]
+        for game in games:
+            self.x("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played,touches)
+                      VALUES (2021,%s,%s,%s,90,20)""", game, home, player)
+        self.x("UPDATE core.matches SET first_finished_at=match_date WHERE competition_season_id=%s", source)
+        self.dirty(source)
+        self.table(source)
+        minutes = "SELECT minutes FROM agg.player_season_stats WHERE competition_season_id=%s AND player_id=%s"
+        self.assertEqual(self.one(minutes, source, player), 180)
+        self.x("""INSERT INTO agg.standings(competition_season_id,team_id,played,points)
+                  VALUES (%s,%s,7,7)""", source, unseen)
+        version = "SELECT version FROM ops.resource_versions WHERE resource_kind='competition_season' AND resource_id=%s"
+        before = self.one(version, source) or 0
+        self.assertEqual(self.repair()["matches_merged"], 1)
+        self.assertEqual(self.repair()["matches_merged"], 0)
+        self.assertEqual(self.table(source)[unseen], (7, 7))
+        self.assertEqual(self.one(minutes, source, player), 90)
+        self.assertEqual(self.one("""SELECT matches FROM agg.team_season_stats
+                                    WHERE competition_season_id=%s AND team_id=%s""", source, home), 1)
+        self.assertGreater(self.one(version, source) or 0, before)
+
+    def test_an_earlier_complete_league_counts_a_duplicate_win_once_on_recovery(self):
+        from vega.panna import reconcile
+
+        league = self.league("Old Division", 2021)
+        home, away = self.club("One"), self.club("Two")
+        for provider in ("pitchapi", "opta"):
+            self.match(league, home, away, DAY.replace(year=2021), (2, 1), provider)
+        self.x("UPDATE core.matches SET first_finished_at=match_date WHERE competition_season_id=%s", league)
+        self.dirty(league)
+        self.assertEqual(self.table(league)[home], (2, 6))
+        with patch.object(reconcile, "_drain_fixture_agg_pending", return_value=0):
+            self.assertEqual(self.repair()["matches_merged"], 1)
+        self.assertEqual(self.table(league)[home], (1, 3))
+        self.assertEqual(self.repair()["matches_merged"], 0)
+        self.assertEqual(self.table(league)[home], (1, 3))
+
     def test_partial_table_survives_a_fixture_merge_and_its_recovery(self):
         from vega.panna import reconcile
 

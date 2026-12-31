@@ -2230,7 +2230,7 @@ def _copy_loser_forecasts_prelock(
     pairs: list[tuple[int, int, int]],
     *,
     core_conn=None,
-) -> tuple[dict[str, int], list[tuple[int, int]], list[tuple[int, int]]]:
+) -> tuple[dict[str, int], list[tuple[int, int, int]], list[tuple[int, int, int]]]:
     """Non-destructively copy retained loser forecast rows onto keepers on `agg_target` BEFORE `conn` acquires
     `FOR UPDATE` on `core.matches` (PN-109 / PN-110).
 
@@ -2244,8 +2244,8 @@ def _copy_loser_forecasts_prelock(
         "lineup_forecasts_copied": 0,
         "lineup_forecasts_already_on_keeper": 0,
     }
-    copied_flog: list[tuple[int, int]] = []
-    copied_lf: list[tuple[int, int]] = []
+    copied_flog: list[tuple[int, int, int]] = []
+    copied_lf: list[tuple[int, int, int]] = []
     if not pairs or agg_target is None:
         return stats, copied_flog, copied_lf
     cols_by_table: dict[str, list[str]] = {}
@@ -2295,7 +2295,7 @@ def _copy_loser_forecasts_prelock(
                 ).rowcount or 0
                 if rc > 0:
                     stats[f"{stat_prefix}_copied"] += rc
-                    copied_list.append((sid, c_mid))
+                    copied_list.append((sid, d_mid, c_mid))
                 else:
                     stats[f"{stat_prefix}_already_on_keeper"] += 1
     if (
@@ -2309,16 +2309,24 @@ def _copy_loser_forecasts_prelock(
 
 def _rollback_unmerged_copied_forecasts(
     agg_target,
-    copied_flog: list[tuple[int, int]],
-    copied_lf: list[tuple[int, int]],
-    merged_keepers: set[int],
+    copied_flog: list[tuple[int, int, int]],
+    copied_lf: list[tuple[int, int, int]],
     *,
-    core_conn=None,
+    core_conn,
 ) -> None:
-    """Compensating-delete ONLY forecast copies newly inserted by `_copy_loser_forecasts_prelock` for unmerged keepers."""
-    unmerged_flog = [(s, c) for s, c in copied_flog if c not in merged_keepers]
-    unmerged_lf = [(s, c) for s, c in copied_lf if c not in merged_keepers]
-    if not (unmerged_flog or unmerged_lf) or agg_target is None:
+    """Keep a new forecast only when the corresponding match redirect survived the transaction."""
+    if not (copied_flog or copied_lf) or agg_target is None:
+        return
+    # Touched rows can roll back. Conversely, the calculator can fail after the
+    # collector has committed and the original forecasts have already cascaded.
+    sources = sorted({d for _, d, _ in copied_flog + copied_lf})
+    redirects = dict(core_conn.execute(
+        "SELECT old_match_id, match_id FROM core.match_redirects WHERE old_match_id = ANY(%s)",
+        (sources,),
+    ))
+    unmerged_flog = [(s, c) for s, d, c in copied_flog if redirects.get(d) != c]
+    unmerged_lf = [(s, c) for s, d, c in copied_lf if redirects.get(d) != c]
+    if not (unmerged_flog or unmerged_lf):
         return
     with agg_target.transaction():
         for sid, c_mid in unmerged_flog:
@@ -2695,15 +2703,6 @@ def repair_match_pairs(
             plan["status"] = "incomplete"
             return plan
 
-        copied_flog: list[tuple[int, int]] = []
-        copied_lf: list[tuple[int, int]] = []
-        if allow_loser_forecasts and merge_pairs:
-            fc_stats, copied_flog, copied_lf = _copy_loser_forecasts_prelock(
-                agg_target,
-                [(d, c, s) for d, c, s, *_ in merge_pairs],
-                core_conn=conn,
-            )
-            plan["forecasts_reconciled"] = fc_stats
         governed_ht_mids = {
             int(r[0])
             for r in conn.execute(
@@ -2711,6 +2710,15 @@ def repair_match_pairs(
                 (all_mids,),
             ).fetchall()
         }
+        copied_flog: list[tuple[int, int, int]] = []
+        copied_lf: list[tuple[int, int, int]] = []
+        if allow_loser_forecasts and merge_pairs:
+            fc_stats, copied_flog, copied_lf = _copy_loser_forecasts_prelock(
+                agg_target,
+                [(d, c, s) for d, c, s, *_ in merge_pairs],
+                core_conn=conn,
+            )
+            plan["forecasts_reconciled"] = fc_stats
         touched_matches: set[int] = set()
         touched_editions: set[int] = set()
         touched_teams: set[int] = set()
@@ -2728,11 +2736,8 @@ def repair_match_pairs(
                 allow_loser_forecasts=allow_loser_forecasts,
                 require_opta_to_pitchapi=not allow_same_provider,
             )
-        except BaseException:
-            _rollback_unmerged_copied_forecasts(agg_target, copied_flog, copied_lf, set(), core_conn=conn)
-            raise
-        if copied_flog or copied_lf:
-            _rollback_unmerged_copied_forecasts(agg_target, copied_flog, copied_lf, touched_matches, core_conn=conn)
+        finally:
+            _rollback_unmerged_copied_forecasts(agg_target, copied_flog, copied_lf, core_conn=conn)
         plan["matches_merged"] = int(merged_count)
         plan["already_redirected"] = len(already_redirected_pairs)
         plan["agg_rows_deleted"] = int(drain_summary.get("agg_rows_deleted", 0))
@@ -3105,8 +3110,8 @@ def rotate_team_key(
             return plan
 
         # Non-destructively copy retained loser forecasts onto keepers BEFORE core locks!
-        copied_flog_rot: list[tuple[int, int]] = []
-        copied_lf_rot: list[tuple[int, int]] = []
+        copied_flog_rot: list[tuple[int, int, int]] = []
+        copied_lf_rot: list[tuple[int, int, int]] = []
         if allow_loser_forecasts and overlap_specs:
             fc_stats, copied_flog_rot, copied_lf_rot = _copy_loser_forecasts_prelock(
                 agg_target,
@@ -3371,7 +3376,7 @@ def rotate_team_key(
                         (d_id, c_id, json.dumps([p[:3] for p in overlap_specs]), sorted(touched_editions)),
                     )
         except BaseException:
-            _rollback_unmerged_copied_forecasts(agg_target, copied_flog_rot, copied_lf_rot, set(), core_conn=conn)
+            _rollback_unmerged_copied_forecasts(agg_target, copied_flog_rot, copied_lf_rot, core_conn=conn)
             raise
 
         plan["overlapping_fixtures_merged"] = int(merged_ov)

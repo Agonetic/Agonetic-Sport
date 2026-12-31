@@ -2350,6 +2350,17 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                 self.assertEqual(after_dry["teams_found"], 0, after_dry)
                 self.assertEqual(after_dry["matches_found"], 0, after_dry)
 
+                # The two provider shirts still corroborate the pending player link.
+                # Neither statistics nor minutes are counted twice in the meantime.
+                self.assertEqual(collect_conn.execute(
+                    "SELECT player_id, minutes_played, goals FROM core.player_match_stats WHERE season_id=2025 AND match_id=%s",
+                    (m_wol_ars_pa,),
+                ).fetchall(), [(p_cunha_pa, 90, 1)])
+                self.assertEqual({row[0] for row in collect_conn.execute(
+                    "SELECT player_id FROM core.lineup_players WHERE season_id=2025 AND match_id=%s",
+                    (m_wol_ars_pa,),
+                )}, {p_cunha_op, p_cunha_pa})
+
                 # Now run repair_duplicate_players -> unlocks & merges Matheus Cunha cleanly!
                 p_real = repair_duplicate_players(collect_conn, calc_conn=calc_conn, dry_run=False)
                 self.assertEqual(p_real["merged"], 1, p_real)
@@ -3097,6 +3108,15 @@ class PannaDataNativeE2ETest(unittest.TestCase):
 
         self.db.execute("SET ROLE vega_collect")
         try:
+            for home, away in (("home_score_90", "away_score_90"), ("home_score_et", "away_score_et"),
+                               ("home_penalty_score", "away_penalty_score")):
+                with self.subTest(phase=home), self.db.transaction(force_rollback=True):
+                    self.db.execute(f"UPDATE core.matches SET {home}=4, {away}=3 WHERE id=%s", (m_twente_pa,))
+                    linked, _ = reconcile_matches(self.db, opta_fixtures, comp_map, team_map, {2026})
+                    self.assertNotEqual(linked.get("op_ned_m_0_1", (None,))[0], m_twente_pa)
+                    row = self.db.execute(f"SELECT match_date,{home},{away} FROM core.matches WHERE id=%s",
+                                          (m_twente_pa,)).fetchone()
+                    self.assertEqual(row, (date(2026, 12, 12), 4, 3))
             with self.db.transaction():
                 linked_ned, _ = reconcile_matches(self.db, opta_fixtures + opta_split, comp_map, team_map, {2026})
             # Regular Eredivisie 56-day reschedule MUST link (30 matches total, NOT 31!) and adopt Opta's 2027-02-06 date!

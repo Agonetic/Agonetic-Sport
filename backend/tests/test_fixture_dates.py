@@ -240,6 +240,17 @@ class CupDates(Base):
         self.assertEqual((result["matches_found"], result["matches_merged"]), (1, 0))
         self.assertEqual(self.ids(self.ed), {other, same, duplicate})
 
+    def test_a_known_different_leg_blocks_the_shift_even_with_the_same_score(self):
+        self.cup()
+        moved = self.played("pitchapi", (1, 1), -7)
+        shifted = self.played("opta", (1, 1))
+        self.x("UPDATE core.matches SET leg=2 WHERE id=%s", shifted)
+        before = [self.snapshot(mid) for mid in (moved, shifted)]
+        for preview in (True, False):
+            result = repair_duplicate_entities(self.db, dry_run=preview)
+            self.assertEqual(result["sample_matches"], [])
+            self.assertEqual([self.snapshot(mid) for mid in (moved, shifted)], before)
+
     def test_repair_reserves_both_ends_even_without_lineup_proof(self):
         self.cup()
         clubs = self.clubs

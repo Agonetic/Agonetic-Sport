@@ -2427,7 +2427,7 @@ def reconcile_matches(
         if is_cur and ed_id and chtid and catid and pkey not in opta_keys_by_ed[ed_id]:
             opta_keys_by_ed[ed_id][pkey] = (
                 pkey, sid, chtid, catid, mday, status, hs, as_,
-                bool(fin_at is not None or hs_ht is not None or as_ht is not None),
+                any(v is not None for v in (fin_at, hs_ht, as_ht, h90, a90, het, aet, hpen, apen)),
             )
     opta_linked_mids: set[int] = {mid for pkey, (mid, _) in linked.items() if pkey not in alias_opta_keys}
     if coverage is not None:
@@ -2470,7 +2470,7 @@ def reconcile_matches(
             if mid in pitch_mids and ed_id:
                 pitch_rows_by_ed[ed_id].append((
                     mid, sid, chtid, catid, mday, status, hs, as_,
-                    bool(fin_at is not None or hs_ht is not None or as_ht is not None),
+                    any(v is not None for v in (fin_at, hs_ht, as_ht, h90, a90, het, aet, hpen, apen)),
                 ))
         if mid not in existing_rows:
             existing_rows[mid] = (
@@ -6215,9 +6215,10 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                            FROM pg_temp._panna_merge_map m
                            WHERE p.entity_type = 'player' AND p.entity_id = m.dup_pid"""
                     )
+                    rebound = cur.rowcount
                     for dp_r, cp_r in live_pairs:
                         _rebind_reep_links_safe(cur, "player", int(dp_r), int(cp_r), reason="player_merged")
-                    _rlog("step5a_provider_ids", rebound=cur.rowcount or 0, seconds=round(time.monotonic() - t_sub, 1))
+                    _rlog("step5a_provider_ids", rebound=rebound, seconds=round(time.monotonic() - t_sub, 1))
 
                     # 5b. core.entity_names: keep distinct duplicate spellings as aliases on canon_pid
                     t_sub = time.monotonic()
@@ -7900,7 +7901,69 @@ def _league_excess_goals(goals, teams, final, half, normal, penalties):
     return False
 
 
-def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None, team_id_remap=None):
+def _compare_opta_credits(cur, sid, loser, keeper, left, right, opposite):
+    """Compare the same Opta goal before and after the own-goal correction (PN-146).
+
+    Only the comparison changes. The merge seats the events again once
+    the shots and figures are on the surviving fixture.
+    """
+    decisions = seat_events(cur, sid, [loser, keeper], appended=False, dry_run=True)
+    if len(decisions) != 2:  # Both event families must belong to Opta.
+        return left, right
+
+    def credit(rows, other, decision):
+        if decision.proof not in ("shots", "figures") or any(
+            (old.team, old.own) != (new.team, new.own) for old, new in decision.changes
+        ):
+            return rows
+        confirmed = {(r[0], r[4], r[3]) for r in other
+                     if r[5] and r[6] == "goal" and r[2] != "penalties" and None not in (r[0], r[3], r[4])}
+        counts = Counter((r[0], r[4]) for r in rows if r[6] == "goal")
+        result = []
+        for r in rows:
+            minute, _, period, team, player, own, kind = r[:7]
+            if (kind == "goal" and not own and period != "penalties" and counts[minute, player] == 1
+                    and (minute, player, opposite.get(team)) in confirmed):
+                r = (*r[:3], opposite[team], player, True, *r[6:])
+            result.append(r)
+        return result
+
+    return credit(left, right, decisions[keeper]), credit(right, left, decisions[loser])
+
+
+def _pending_lineup_votes(cur, sid, loser, keeper, aliases):
+    """The calendar repair precedes the player repair, which needs both lineup identities.
+
+    Keep the Opta voter only where its own measurements still need that identity.
+    Nothing here authorises a player merge.
+    """
+    pairs = cur.execute(
+        """SELECT a.old_id, a.kept_id
+           FROM unnest(%s::integer[], %s::integer[]) a(old_id, kept_id)
+           JOIN core.players d ON d.id=a.old_id AND d.merged_into IS NULL
+           JOIN core.players c ON c.id=a.kept_id AND c.merged_into IS NULL
+           JOIN core.opta_player_xmetrics x ON x.player_id=d.id AND x.season_id=%s AND x.match_id=%s
+           WHERE d.name=c.name AND (d.birth_date IS NULL OR c.birth_date IS NULL OR abs(d.birth_date-c.birth_date)<=1)
+             AND NOT EXISTS (SELECT 1 FROM core.opta_player_xmetrics y
+                             WHERE y.season_id=x.season_id AND y.match_id IN (x.match_id, %s)
+                               AND y.player_id IN (d.id, c.id) AND (y.match_id<>x.match_id OR y.player_id<>d.id))
+           FOR UPDATE OF d, c, x""",
+        (list(aliases), list(aliases.values()), sid, loser, keeper),
+    ).fetchall()
+    if not pairs:
+        return set()
+    providers = defaultdict(set)
+    for player, provider in cur.execute(
+        """SELECT entity_id, provider FROM core.provider_ids WHERE entity_type='player'
+           AND provider IN ('opta','pitchapi') AND is_current AND entity_id=ANY(%s) FOR UPDATE""",
+        ([player for pair in pairs for player in pair],),
+    ).fetchall():
+        providers[player].add(provider)
+    return {old for old, kept in pairs if providers[old] == {"opta"} and providers[kept] == {"pitchapi"}}
+
+
+def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None, team_id_remap=None,
+                              allow_missing_leg=False, retain_player_votes=False):
     """LD-2 / CD-5. Inspect both feeds against the combined score. Only
     align corroborated aliases and one-to-one observations. A populated
     family never authorises dropping the other feed's unrelated keys."""
@@ -7908,7 +7971,7 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
     remap = team_id_remap or {}
     teams = tuple(remap.get(t, t) for t in retained[4:6])
     from .fixture_doubles import _Row
-    if not _Row(departing, (), {}).valid_result(_Row(retained, (), {})):
+    if not _Row(departing, (), {}).valid_result(_Row(retained, (), {}), allow_missing_leg=allow_missing_leg):
         return "result"
     # Two sources may cover different families. Check even a family absent
     # from its peer against the fixture, including the final score. A player
@@ -7928,7 +7991,7 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
         return team is not None and team not in teams
 
     def disputed_side(player, team):
-        return team is not None and (wrong_side(team) or sides.setdefault(player, team) != team)
+        return team is not None and (wrong_side(team) or (player is not None and sides.setdefault(player, team) != team))
 
     def rows(table, columns):
         query = sql.SQL("SELECT match_id, {} FROM core.{} WHERE season_id = %s AND match_id IN (%s, %s)").format(
@@ -7967,6 +8030,18 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
                     return "lineup_players"
                 aliases[player] = choices[0]
 
+    pending = _pending_lineup_votes(cur, sid, loser, keeper, aliases) if aliases and retain_player_votes else set()
+    starters = [
+        {(player if player in pending else aliases.get(player, player), team) for player, team, _, starts in lineup if starts and team is not None}
+        for lineup in (left, right)
+    ]
+    if any(n > 11 for n in Counter(team for _, team in starters[0] | starters[1]).values()):
+        return "lineup_players"
+    if len(unplayed) == 1:
+        predicted, reported = starters if unplayed[0][1] == loser else reversed(starters)
+        if predicted - reported:
+            return "lineup_players"
+
     for table, keys, _family, beside in _KEYED_MATCH_TABLES:
         if beside:
             # There is no FK for provider detail. A conflicting row left on
@@ -7979,7 +8054,10 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
             for mid, facts in cur.execute(query, (list(_NON_FACTUAL_META_COLS) + ["match_id"], sid, loser, keeper)).fetchall():
                 if "team_id" in facts:
                     facts["team_id"] = remap.get(facts["team_id"], facts["team_id"])
-                if wrong_side(facts.get("team_id")) or facts.get("player_id") in aliases:
+                player = facts.get("player_id")
+                if disputed_side(player, facts.get("team_id")):
+                    return table
+                if player in aliases and not (table == "opta_player_xmetrics" and player in pending and mid == loser):
                     return table
                 details[mid][tuple(facts[k] for k in keys)] = facts
             if any(details[loser][k] != details[keeper][k] for k in details[loser].keys() & details[keeper].keys()):
@@ -7987,22 +8065,34 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
             continue
         if not keys or table == "lineup_players":
             continue
+        player_keys = [i for i, key in enumerate(keys) if key.endswith("player_id")]
         figures = table in ("player_match_stats", "player_match_half_stats")
         if figures:
             if table == "player_match_stats":
                 keys = (*keys, "minutes_played")
             keys = (*keys, "team_id", "goals", "own_goals")
-        elif any(k.endswith("player_id") for k in keys):
+        elif player_keys:
             keys = (*keys, "team_id")
         left, right = rows(table, keys)
-        if "team_id" in keys and any(wrong_side(r[keys.index("team_id")]) for r in left + right):
-            return table
         if table == "player_match_stats":
+            # Only the departing feed changes IDs. A retained row under that
+            # same ID would become a second full appearance for one shirt.
+            if any(row[0] in aliases for row in right):
+                return table
             left = [(aliases.get(p, p), *rest) for p, *rest in left]
             if len({r[0] for r in left}) != len(left):
                 return table
-        elif aliases and any(r[i] in aliases for r in left + right for i, key in enumerate(keys) if key.endswith("player_id")):
+        elif aliases and any(r[i] in aliases for r in left + right for i in player_keys):
             return table
+        # A player can have minutes in one feed and only advanced figures
+        # in the other. Compare sides before coalescing any overlapping rows.
+        if "team_id" in keys:
+            side = keys.index("team_id")
+            if player_keys:
+                if any(disputed_side(r[i], r[side]) for r in left + right for i in player_keys):
+                    return table
+            elif any(wrong_side(r[side]) for r in left + right):
+                return table
         if figures:
             # Count each player / period exactly once in the union.
             union = {}
@@ -8012,7 +8102,7 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
                 union[key] = tuple(a if a is not None else b for a, b in zip(prior, row))
             goals = Counter()
             for player, part, team, scored, own in union.values():
-                if disputed_side(player, team) or (team is None and (scored or own)):
+                if team is None and (scored or own):
                     return table
                 period = part if table == "player_match_half_stats" else "all"
                 if scored:
@@ -8038,13 +8128,16 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
                         return table
         if plan is not None:
             plan["shirts"] = aliases
+            plan["pending_votes"] = pending
 
     # One action feed moves wholesale. Combining two different sets can
     # count a corrected event twice, even if its provider id did not change.
     left, right = rows("match_actions", ("player_id", "event_id", "type_code", "period_code", "minute", "second",
                                         "team_id", "x", "y", "end_x", "end_y", "outcome_code", "qualifiers",
                                         "source_team_key", "source_player_key"))
-    if any(r[0] in aliases or wrong_side(r[6]) for r in left + right) or (left and right and Counter(left) != Counter(right)):
+    if any(r[0] in aliases and (r[0] not in pending or right or disputed_side(r[0], r[6])) for r in left):
+        return "match_actions"
+    if any(r[0] in aliases for r in right) or any(wrong_side(r[6]) for r in left + right) or (left and right and Counter(left) != Counter(right)):
         return "match_actions"
 
     for table, fields in (
@@ -8052,13 +8145,15 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
                           "player_name", "source_minute", "score_disagreement")),
         ("shots", ("outcome", "keeper_id", "situation", "body_part", "is_blocked", "is_on_target",
                    "xg", "xgot", "goal_crossed_y", "goal_crossed_z", "is_inside_box", "blocked_x", "blocked_y",
-                   "is_saved_off_line", "x", "y")),
+                   "is_saved_off_line", "x", "y", "second")),
     ):
         columns = ("minute", "minute_added", "period", "team_id", "player_id", "is_own_goal", *fields)
         columns += ("provider_shot_key", "shot_no") if table == "shots" else ("seq",)
         left, right = rows(table, columns)
         if aliases and any(r[4] in aliases or r[7] in aliases for r in left + right):
             return table
+        if table == "match_events" and left and right and any(r[5] for r in left + right):
+            left, right = _compare_opta_credits(cur, sid, loser, keeper, left, right, opposite)
         pairs = _timeline_pairs(left, right, columns)
         if pairs is None:
             return table
@@ -8071,7 +8166,7 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
             old = kept.get(new[-1], new)
             merged.append(tuple(x if x is not None else y for x, y in zip(new, old)))
         goals = Counter()
-        for _, _, period, team, _, own, outcome, *detail in merged:
+        for _, _, period, team, player, own, outcome, *detail in merged:
             if wrong_side(team):
                 return table
             if table == "match_events" and period != "penalties":
@@ -8087,7 +8182,7 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
             # Events credit the beneficiary. Own-goal shots can name
             # the defender's side instead. Do not infer a goal from them.
             if outcome == "goal" and not (table == "shots" and own):
-                if team is None:
+                if team is None or (not own and disputed_side(player, team)):
                     return table
                 goals[team, period] += 1
         if _league_excess_goals(goals, teams, final, half, normal, penalties):
@@ -8165,24 +8260,38 @@ def _timeline_pairs(left, right, columns):
                 used.add(choices[0][-1])
                 shared.append((old, choices[0]))
     if unmatched_a:
+        if "provider_shot_key" in columns:
+            # Alignment removes the exact copy before the general shot merge.
+            # Do not let another attempt reuse the same retained observation.
+            key = columns.index("provider_shot_key")
+            for old in unmatched_a:
+                for paired, kept in shared:
+                    combined = tuple(a if a is not None else b for a, b in zip(kept, paired))
+                    if (combined[key] is None or old[key] in (None, combined[key])) and compatible(old, combined):
+                        return None
         for new_id, item in unmatched_b.items():
             if new_id not in used and any(not item[2] or not old[2] or item[2] == old[2] for old in unmatched_a):
                 return None
     return shared
 
 
-def _align_match_details(cur, sid, loser, keeper, plan):
+def _align_match_details(cur, sid, loser, keeper, plan, moved_families):
     """Fill only null measurements on proven matches, then remove only
     those observations. Unmatched periods and all remaining keyed rows
     go through the ordinary lossless merge."""
     shirts = plan.get("shirts")
     if shirts:
         for table in ("lineup_players", "player_match_stats"):
+            remap = shirts if table == "player_match_stats" else {
+                old: kept for old, kept in shirts.items() if old not in plan["pending_votes"]
+            }
+            if not remap:
+                continue
             cur.execute(sql.SQL("""
                 UPDATE core.{t} d SET player_id=pair.kept_id
                 FROM unnest(%s::integer[], %s::integer[]) pair(old_id, kept_id)
                 WHERE d.season_id=%s AND d.match_id=%s AND d.player_id=pair.old_id""").format(t=sql.Identifier(table)),
-                (list(shirts), list(shirts.values()), sid, loser))
+                (list(remap), list(remap.values()), sid, loser))
     for table in ("match_events", "shots"):
         if table not in plan:
             continue
@@ -8200,6 +8309,8 @@ def _align_match_details(cur, sid, loser, keeper, plan):
                 fill=sql.SQL(", ").join(sql.SQL("{f}=coalesce(c.{f},d.{f})").format(f=f) for f in updates),
                 missing=sql.SQL(" OR ").join(sql.SQL("(c.{f} IS NULL AND d.{f} IS NOT NULL)").format(f=f) for f in updates)),
                 ([a[-1] for a, _ in pairs], [b[-1] for _, b in pairs], sid, loser, sid, keeper))
+            if cur.rowcount:
+                moved_families.add("shots" if table == "shots" else "events")
         cur.execute(sql.SQL("DELETE FROM core.{} WHERE season_id=%s AND match_id=%s AND {}=ANY(%s)").format(
             sql.Identifier(table), numbered), (sid, loser, [a[-1] for a, _ in pairs]))
 
@@ -8309,12 +8420,17 @@ def _merge_missing_requests(cur, sid, loser, keeper):
         cur.execute("DELETE FROM ops.missing_match_data WHERE match_id=ANY(%s) AND family=ANY(%s::ops.fetch_family[])",
                     ([keeper, loser], filled))
     if any(mid == loser and family not in filled for mid, family in missing):
-        # A surviving request keeps its own attempt count and due date.
+        # A transport error delegates the retry date to its job. A pending
+        # job on the retired ID is deleted below. Keep its due date here.
         cur.execute(
             """INSERT INTO ops.missing_match_data
                  (match_id, family, reason, requests, first_missing_at, last_request_at, next_request_at)
-               SELECT %s, family, reason, requests, first_missing_at, last_request_at, next_request_at
-               FROM ops.missing_match_data WHERE match_id=%s ON CONFLICT (match_id, family) DO NOTHING""",
+               SELECT %s, d.family, d.reason, d.requests, d.first_missing_at, d.last_request_at,
+                      coalesce(d.next_request_at, (
+                          SELECT min(j.run_after) FROM ops.fetch_jobs j
+                          WHERE d.reason='error' AND j.lane='details' AND j.state='pending'
+                            AND j.entity_type='match' AND j.entity_id=d.match_id AND j.family=d.family))
+               FROM ops.missing_match_data d WHERE d.match_id=%s ON CONFLICT (match_id, family) DO NOTHING""",
             (keeper, loser),
         )
 
@@ -8339,6 +8455,58 @@ def _occupied_fixture_days(cur, pairs):
            ) collision ON true WHERE m.id=ANY(%s)""",
         (shifted,),
     )}
+
+
+def _matching_fixture_reports(reports):
+    """Two departing records can disagree even when each fills a blank in the survivor."""
+    from itertools import combinations
+
+    rounds, legs, scores = zip(*reports, strict=True)
+    return (len(set(rounds) - {None}) <= 1 and len(set(legs) - {None}) <= 1
+            and all(combine(left, right) for left, right in combinations(scores, 2)))
+
+
+def _disputed_pitch_groups(pairs, matches, pitch, opta):
+    groups = defaultdict(set)
+    for departing, kept, _, rule, *_ in pairs:
+        if rule in ("pitch_same_day", "pitch_close_2d", "pitch_same_day_result", "pitch_postponed_replacement"):
+            groups[kept].update((departing, kept))
+    disputed = set()
+    for kept, group in groups.items():
+        owners = group & opta
+        if len(owners) > 1 or not owners.issubset(pitch) or any(mid not in matches for mid in group):
+            disputed.add(kept)
+        elif len(group) > 2:
+            locked = (matches[mid] for mid in group)
+            if not _matching_fixture_reports((row[11], row[12], row[7:11] + row[13:19]) for row in locked):
+                disputed.add(kept)
+    return disputed
+
+
+def _past_fixture_rebuilds(conn, calc, pairs, locked):
+    """Check coverage while both games still explain the published counts.
+
+    A complete table can lose the second copy of a result. In an incomplete
+    edition update only the players on those sheets and their club totals.
+    """
+    games = defaultdict(dict)
+    for old, kept, season, *_ in pairs:
+        if season < 2025 and locked[old][4] in ("finished", "awarded"):
+            games[season].update((mid, locked[mid][1]) for mid in (old, kept))
+    editions = {ed for matches in games.values() for ed in matches.values()}
+    rebuild = set(filter_safe_rebuild_editions(conn, editions, agg_conn=calc))
+    players = set()
+    for season, matches in games.items():
+        mids = sorted(mid for mid, ed in matches.items() if ed not in rebuild)
+        if mids:
+            players.update((matches[mid], pid, team) for mid, pid, team in conn.execute(
+                """SELECT match_id, player_id, team_id FROM core.player_match_stats
+                   WHERE season_id=%s AND match_id=ANY(%s)
+                   UNION ALL
+                   SELECT match_id, player_id, team_id FROM core.lineup_players
+                   WHERE season_id=%s AND match_id=ANY(%s)""", (season, mids, season, mids),
+            ))
+    return editions, rebuild, players
 
 
 def _execute_match_merges(
@@ -8639,6 +8807,7 @@ def _execute_match_merges(
             # Both parents can be unchanged even though a new third match,
             # a return leg or a calendar gap invalidates the proposed pair.
             league_pairs = recheck_league() if recheck_league else {}
+            disputed_pitch = _disputed_pitch_groups(match_merge_pairs, live_matches, pitch, opta)
             occupied = _occupied_fixture_days(cur, match_merge_pairs)
             details_by_loser = {}
             # Re-check played facts under FOR UPDATE lock for ghost, postponed replacement, & 2B rules!
@@ -8671,7 +8840,8 @@ def _execute_match_merges(
             })
             for d_mid, c_mid, sid, rule, d_rec, c_rec in match_merge_pairs:
                 if (
-                    d_mid in occupied or c_mid in occupied
+                    c_mid in disputed_pitch
+                    or d_mid in occupied or c_mid in occupied
                     or d_mid not in live_matches
                     or c_mid not in live_matches
                     or d_mid in locked_score_sel_dups
@@ -8727,8 +8897,19 @@ def _execute_match_merges(
                             continue
                     elif d_mid not in pitch_only or (rule == "moved_known_once" and c_mid not in opta):
                         continue
-                    if any((row[4], row[11], row[12], *row[7:11], *row[13:19], row[19], row[3]) !=
-                           (rec[8], rec[9], rec[13], *rec[6:8], *rec[11:13], *rec[14:20], rec[10], rec[20])
+                # A fixture ID or a date proves no more about individual goals
+                # than the nightly pairing. Compare both reports before moving events.
+                if rule == "one_match_two_sources" or (
+                    rule in {"date_2d", "score_14d", "explicit_match_pair", "regular_edition_tier5"}
+                    and d_st in ("finished", "awarded") and c_st in ("finished", "awarded")
+                ):
+                    details_by_loser[d_mid] = {}
+                if (rule in league_rules and recheck_league is not None) or d_mid in details_by_loser:
+                    # The league planner includes kick-off. The calendar projection
+                    # keeps it separately and matches on the date checked above.
+                    if any((row[4], row[11], row[12], *row[7:11], *row[13:19], row[19]) !=
+                           (rec[8], rec[9], rec[13], *rec[6:8], *rec[11:13], *rec[14:20], rec[10])
+                           or (rule in league_rules and recheck_league is not None and row[3] != rec[20])
                            for row, rec in ((live_matches[d_mid], d_rec), (live_matches[c_mid], c_rec))):
                         continue
                 # Re-verify ALL score phases (FT, HT, 90, ET, penalties), round_id, and leg consistency under lock!
@@ -8950,14 +9131,29 @@ def _execute_match_merges(
                     }
                 for item in verified_pairs:
                     d_mid, c_mid, sid, rule, d_rec, c_rec = item
-                    if rule == "one_match_two_sources":
-                        details_by_loser[d_mid] = {}
-                        if _league_coverage_conflict(cur, d_rec, c_rec, lock=True, plan=details_by_loser[d_mid]):
+                    if d_mid in details_by_loser:
+                        # Calendar repairs already reserve both cup legs. One feed
+                        # can omit the leg when the other uniquely identifies it.
+                        if _league_coverage_conflict(
+                            cur, d_rec, c_rec, lock=True, plan=details_by_loser[d_mid],
+                            allow_missing_leg=rule in {"date_2d", "score_14d"},
+                            retain_player_votes=rule == "date_2d" and d_mid in opta_only and c_mid in pitch_only,
+                        ):
                             continue
-                        if recheck_league and league_pairs.get((rule, d_mid, c_mid)) != details_by_loser[d_mid]:
+                        if rule == "one_match_two_sources" and recheck_league and league_pairs.get((rule, d_mid, c_mid)) != details_by_loser[d_mid]:
                             continue
                         if _league_shot_annotations(agg_target, sid, d_mid) or _different_forecasts(agg_target, sid, d_mid, c_mid):
                             continue
+                    elif "shot_trajectories" in agg_existing_tables and agg_target.execute(
+                        """SELECT 1 FROM agg.shot_trajectories WHERE season_id=%s AND match_id=%s
+                           AND (source <> 'opta_qualifiers' OR swerve_signed_m IS NOT NULL) LIMIT 1""",
+                        (sid, d_mid),
+                    ).fetchone():
+                        # Same-provider merges can renumber a shot. The independent
+                        # video measurement cannot be rebuilt from the surviving feed.
+                        if rule == "pitch_rescheduled_ghost" and c_rec[2] is not None:
+                            aborted_2a_editions.add(c_rec[2])
+                        continue
                     if d_mid in forecast_mids and rule not in _DATE_ONLY_RULES and not (allow_loser_forecasts and c_mid in forecast_mids):
                         reason = "DUAL_PUBLISHED_FORECAST_LOG" if c_mid in forecast_mids else "LOSER_RETAINED_FORECAST_LOG"
                         record_review(
@@ -9244,8 +9440,10 @@ def _execute_match_merges(
                         )
                     ]
 
+            local_touched_eds, past_rebuild, past_players = _past_fixture_rebuilds(
+                conn, agg_target, final_pairs, live_matches,
+            )
             local_touched_mids: set[int] = set()
-            local_touched_eds: set[int] = set()
             local_touched_teams: set[int] = set()
 
             for d_mid, c_mid, sid, rule, d_rec, c_rec in final_pairs:
@@ -9278,8 +9476,9 @@ def _execute_match_merges(
                 )
                 promote_loser_pitch_key = bool(rule.startswith("pitch_") and not is_ghost_rule and is_live_progression and d_mid in pitch)
                 eff_adopt_opta = bool(adopt_opta_date and (d_mid in opta_only))
-                if rule == "one_match_two_sources":
-                    _align_match_details(cur, sid, d_mid, c_mid, details_by_loser[d_mid])
+                moved_families: set[str] = set()
+                if d_mid in details_by_loser:
+                    _align_match_details(cur, sid, d_mid, c_mid, details_by_loser[d_mid], moved_families)
                 if is_ghost_rule:
                     if rule in _PREPARED_GHOST_RULES:
                         # Discard obsolete pre-match forecast lineups & h2h on the retired ghost loser
@@ -9391,7 +9590,6 @@ def _execute_match_merges(
                 # 6. All keyed per-team, per-player, per-period, per-edge, and match tables (Astra R4 P0-7/P0-8 + R5 P0-5/P1-5):
                 #    merge row-by-row by actual PK, coalescing compatible NULLs (including Opta xMetrics on player_match_stats
                 #    and team_match_stats) and retaining conflicting non-FK external/Opta payloads + external match keys!
-                moved_families: set[str] = set()
                 if summary_moved:
                     moved_families.add("summary")
                 for tbl, pk_cols, fam, preserve_conflicts in keyed_match_tables:
@@ -9765,11 +9963,11 @@ def _execute_match_merges(
                 else:
                     # Pass A (Astra R5 P0-6): Same non-NULL provider_shot_key -> coalesce ALL compatible NULL factual
                     # fields onto c ONLY when ALL non-NULL factual fields agree AND the key pair is strictly 1-to-1!
-                    upd_sh0 = cur.execute(
+                    shot_changes = cur.execute(
                         """WITH same_key_pairs AS (
                              SELECT c.shot_no AS c_sn, d.shot_no AS d_sn,
                                     d.minute, d.minute_added, d.team_id, d.player_id, d.x, d.y, d.outcome,
-                                    d.period, d.keeper_id, d.xg, d.xgot, d.is_on_target,
+                                    d.period, d.second, d.keeper_id, d.xg, d.xgot, d.is_on_target,
                                     d.goal_crossed_y, d.goal_crossed_z, d.is_inside_box, d.situation, d.body_part,
                                     d.is_blocked, d.blocked_x, d.blocked_y, d.is_own_goal, d.is_saved_off_line,
                                     count(*) OVER (PARTITION BY c.shot_no) AS c_deg,
@@ -9788,6 +9986,7 @@ def _execute_match_merges(
                               AND (c.y IS NULL OR d.y IS NULL OR c.y = d.y)
                               AND (c.outcome IS NULL OR d.outcome IS NULL OR c.outcome = d.outcome)
                               AND (c.period IS NULL OR d.period IS NULL OR c.period = d.period)
+                              AND (c.second IS NULL OR d.second IS NULL OR c.second = d.second)
                               AND (c.keeper_id IS NULL OR d.keeper_id IS NULL OR c.keeper_id = d.keeper_id)
                               AND (c.xg IS NULL OR d.xg IS NULL OR c.xg = d.xg)
                               AND (c.xgot IS NULL OR d.xgot IS NULL OR c.xgot = d.xgot)
@@ -9815,6 +10014,7 @@ def _execute_match_merges(
                                y = coalesce(c.y, m.y),
                                outcome = coalesce(c.outcome, m.outcome),
                                period = coalesce(c.period, m.period),
+                               second = coalesce(c.second, m.second),
                                keeper_id = coalesce(c.keeper_id, m.keeper_id),
                                xg = coalesce(c.xg, m.xg),
                                xgot = coalesce(c.xgot, m.xgot),
@@ -9833,12 +10033,12 @@ def _execute_match_merges(
                            FROM matched_key m
                            WHERE c.season_id = %s AND c.match_id = %s AND c.shot_no = m.c_sn""",
                         (sid, c_mid, sid, d_mid, sid, c_mid),
-                    )
+                    ).rowcount
                     # Pass B1: Keyed loser -> unkeyed keeper (unambiguous 1-to-1)
-                    upd_sh1 = cur.execute(
+                    shot_changes += cur.execute(
                         """WITH c_unkeyed AS (
                              SELECT c.shot_no, c.minute, c.minute_added, c.team_id, c.player_id, c.x, c.y, c.outcome,
-                                    c.period, c.keeper_id, c.xg, c.xgot, c.is_on_target,
+                                    c.period, c.second, c.keeper_id, c.xg, c.xgot, c.is_on_target,
                                     c.goal_crossed_y, c.goal_crossed_z, c.is_inside_box, c.situation, c.body_part,
                                     c.is_blocked, c.blocked_x, c.blocked_y, c.is_own_goal, c.is_saved_off_line
                              FROM core.shots c
@@ -9856,7 +10056,7 @@ def _execute_match_merges(
                                )
                            ),
                            d_keyed AS (
-                             SELECT d.shot_no, d.provider_shot_key, d.period, d.keeper_id, d.xg, d.xgot, d.is_on_target,
+                             SELECT d.shot_no, d.provider_shot_key, d.period, d.second, d.keeper_id, d.xg, d.xgot, d.is_on_target,
                                     d.goal_crossed_y, d.goal_crossed_z, d.is_inside_box, d.situation, d.body_part,
                                     d.is_blocked, d.blocked_x, d.blocked_y, d.is_own_goal, d.is_saved_off_line,
                                     d.minute, d.minute_added, d.team_id, d.player_id, d.x, d.y, d.outcome
@@ -9891,6 +10091,7 @@ def _execute_match_merges(
                               AND cu.y IS NOT DISTINCT FROM dk.y
                               AND cu.outcome IS NOT DISTINCT FROM dk.outcome
                               AND (cu.period IS NULL OR dk.period IS NULL OR cu.period = dk.period)
+                              AND (cu.second IS NULL OR dk.second IS NULL OR cu.second = dk.second)
                               AND (cu.keeper_id IS NULL OR dk.keeper_id IS NULL OR cu.keeper_id = dk.keeper_id)
                               AND (cu.xg IS NULL OR dk.xg IS NULL OR cu.xg = dk.xg)
                               AND (cu.xgot IS NULL OR dk.xgot IS NULL OR cu.xgot = dk.xgot)
@@ -9909,6 +10110,7 @@ def _execute_match_merges(
                            UPDATE core.shots c
                            SET provider_shot_key = m.provider_shot_key,
                                period = coalesce(c.period, m.period),
+                               second = coalesce(c.second, m.second),
                                keeper_id = coalesce(c.keeper_id, m.keeper_id),
                                xg = coalesce(c.xg, m.xg),
                                xgot = coalesce(c.xgot, m.xgot),
@@ -9927,12 +10129,12 @@ def _execute_match_merges(
                            FROM matched_1to1 m
                            WHERE c.season_id = %s AND c.match_id = %s AND c.shot_no = m.c_sn""",
                         (sid, c_mid, sid, c_mid, sid, d_mid, sid, c_mid, sid, d_mid, sid, c_mid),
-                    )
+                    ).rowcount
                     # Pass B2 (Astra R4 P0-9): Unkeyed loser -> ANY unique keeper (keyed OR unkeyed), unambiguous 1-to-1
-                    upd_sh1b = cur.execute(
+                    shot_changes += cur.execute(
                         """WITH c_unique AS (
                              SELECT c.shot_no, c.minute, c.minute_added, c.team_id, c.player_id, c.x, c.y, c.outcome,
-                                    c.period, c.keeper_id, c.xg, c.xgot, c.is_on_target,
+                                    c.period, c.second, c.keeper_id, c.xg, c.xgot, c.is_on_target,
                                     c.goal_crossed_y, c.goal_crossed_z, c.is_inside_box, c.situation, c.body_part,
                                     c.is_blocked, c.blocked_x, c.blocked_y, c.is_own_goal, c.is_saved_off_line
                              FROM core.shots c
@@ -9961,6 +10163,7 @@ def _execute_match_merges(
                                    AND (c.y IS NULL OR dk.y IS NULL OR c.y = dk.y)
                                    AND (c.outcome IS NULL OR dk.outcome IS NULL OR c.outcome = dk.outcome)
                                    AND (c.period IS NULL OR dk.period IS NULL OR c.period = dk.period)
+                                   AND (c.second IS NULL OR dk.second IS NULL OR c.second = dk.second)
                                    AND (c.keeper_id IS NULL OR dk.keeper_id IS NULL OR c.keeper_id = dk.keeper_id)
                                    AND (c.xg IS NULL OR dk.xg IS NULL OR c.xg = dk.xg)
                                    AND (c.xgot IS NULL OR dk.xgot IS NULL OR c.xgot = dk.xgot)
@@ -9978,7 +10181,7 @@ def _execute_match_merges(
                                )
                            ),
                            d_unkeyed AS (
-                             SELECT d.shot_no, d.period, d.keeper_id, d.xg, d.xgot, d.is_on_target,
+                             SELECT d.shot_no, d.period, d.second, d.keeper_id, d.xg, d.xgot, d.is_on_target,
                                     d.goal_crossed_y, d.goal_crossed_z, d.is_inside_box, d.situation, d.body_part,
                                     d.is_blocked, d.blocked_x, d.blocked_y, d.is_own_goal, d.is_saved_off_line,
                                     d.minute, d.minute_added, d.team_id, d.player_id, d.x, d.y, d.outcome
@@ -10008,6 +10211,7 @@ def _execute_match_merges(
                               AND cu.y IS NOT DISTINCT FROM du.y
                               AND cu.outcome IS NOT DISTINCT FROM du.outcome
                               AND (cu.period IS NULL OR du.period IS NULL OR cu.period = du.period)
+                              AND (cu.second IS NULL OR du.second IS NULL OR cu.second = du.second)
                               AND (cu.keeper_id IS NULL OR du.keeper_id IS NULL OR cu.keeper_id = du.keeper_id)
                               AND (cu.xg IS NULL OR du.xg IS NULL OR cu.xg = du.xg)
                               AND (cu.xgot IS NULL OR du.xgot IS NULL OR cu.xgot = du.xgot)
@@ -10025,6 +10229,7 @@ def _execute_match_merges(
                            )
                            UPDATE core.shots c
                            SET period = coalesce(c.period, m.period),
+                               second = coalesce(c.second, m.second),
                                keeper_id = coalesce(c.keeper_id, m.keeper_id),
                                xg = coalesce(c.xg, m.xg),
                                xgot = coalesce(c.xgot, m.xgot),
@@ -10043,11 +10248,11 @@ def _execute_match_merges(
                            FROM matched_rev m
                            WHERE c.season_id = %s AND c.match_id = %s AND c.shot_no = m.c_sn""",
                         (sid, c_mid, sid, c_mid, sid, d_mid, sid, d_mid, sid, d_mid, sid, c_mid),
-                    )
+                    ).rowcount
                     # Pass C (Astra R5 P0-6): Unified 1-to-1 counterpart reservation across keyed & unkeyed rows.
                     # Every keeper row can satisfy AT MOST ONE loser row; conflicting same-key payloads AND ambiguous
                     # 2-to-1 unkeyed partial matches are ALWAYS preserved on c_mid!
-                    upd_sh2 = cur.execute(
+                    shot_changes += cur.execute(
                         """WITH base AS (
                              SELECT coalesce(max(shot_no), 0) AS max_sn
                              FROM core.shots
@@ -10056,7 +10261,7 @@ def _execute_match_merges(
                            c_rows AS (
                              SELECT shot_no, provider_shot_key,
                                     minute, minute_added, team_id, player_id, x, y, outcome,
-                                    period, keeper_id, xg, xgot, is_on_target,
+                                    period, second, keeper_id, xg, xgot, is_on_target,
                                     goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
                                     is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
                              FROM core.shots
@@ -10065,7 +10270,7 @@ def _execute_match_merges(
                            d_rows AS (
                              SELECT shot_no, provider_shot_key,
                                     minute, minute_added, team_id, player_id, x, y, outcome,
-                                    period, keeper_id, xg, xgot, is_on_target,
+                                    period, second, keeper_id, xg, xgot, is_on_target,
                                     goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
                                     is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
                              FROM core.shots
@@ -10075,7 +10280,7 @@ def _execute_match_merges(
                              SELECT *, row_number() OVER (
                                PARTITION BY provider_shot_key,
                                             minute, minute_added, team_id, player_id, x, y, outcome,
-                                            period, keeper_id, xg, xgot, is_on_target,
+                                            period, second, keeper_id, xg, xgot, is_on_target,
                                             goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
                                             is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
                                ORDER BY shot_no
@@ -10087,7 +10292,7 @@ def _execute_match_merges(
                              SELECT *, row_number() OVER (
                                PARTITION BY provider_shot_key,
                                             minute, minute_added, team_id, player_id, x, y, outcome,
-                                            period, keeper_id, xg, xgot, is_on_target,
+                                            period, second, keeper_id, xg, xgot, is_on_target,
                                             goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
                                             is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
                                ORDER BY shot_no
@@ -10108,6 +10313,7 @@ def _execute_match_merges(
                               AND c.y IS NOT DISTINCT FROM d.y
                               AND c.outcome IS NOT DISTINCT FROM d.outcome
                               AND c.period IS NOT DISTINCT FROM d.period
+                              AND c.second IS NOT DISTINCT FROM d.second
                               AND c.keeper_id IS NOT DISTINCT FROM d.keeper_id
                               AND c.xg IS NOT DISTINCT FROM d.xg
                               AND c.xgot IS NOT DISTINCT FROM d.xgot
@@ -10140,6 +10346,7 @@ def _execute_match_merges(
                               AND (d.y IS NULL OR c.y = d.y)
                               AND (d.outcome IS NULL OR c.outcome = d.outcome)
                               AND (d.period IS NULL OR c.period = d.period)
+                              AND (d.second IS NULL OR c.second = d.second)
                               AND (d.keeper_id IS NULL OR c.keeper_id = d.keeper_id)
                               AND (d.xg IS NULL OR c.xg = d.xg)
                               AND (d.xgot IS NULL OR c.xgot = d.xgot)
@@ -10168,7 +10375,7 @@ def _execute_match_merges(
                            c_u_rn AS (
                              SELECT *, row_number() OVER (
                                PARTITION BY minute, minute_added, team_id, player_id, x, y, outcome,
-                                            period, keeper_id, xg, xgot, is_on_target,
+                                            period, second, keeper_id, xg, xgot, is_on_target,
                                             goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
                                             is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
                                ORDER BY shot_no
@@ -10179,7 +10386,7 @@ def _execute_match_merges(
                            d_u_rn AS (
                              SELECT *, row_number() OVER (
                                PARTITION BY minute, minute_added, team_id, player_id, x, y, outcome,
-                                            period, keeper_id, xg, xgot, is_on_target,
+                                            period, second, keeper_id, xg, xgot, is_on_target,
                                             goal_crossed_y, goal_crossed_z, is_inside_box, situation, body_part,
                                             is_blocked, blocked_x, blocked_y, is_own_goal, is_saved_off_line
                                ORDER BY shot_no
@@ -10199,6 +10406,7 @@ def _execute_match_merges(
                               AND c.y IS NOT DISTINCT FROM d.y
                               AND c.outcome IS NOT DISTINCT FROM d.outcome
                               AND c.period IS NOT DISTINCT FROM d.period
+                              AND c.second IS NOT DISTINCT FROM d.second
                               AND c.keeper_id IS NOT DISTINCT FROM d.keeper_id
                               AND c.xg IS NOT DISTINCT FROM d.xg
                               AND c.xgot IS NOT DISTINCT FROM d.xgot
@@ -10235,6 +10443,7 @@ def _execute_match_merges(
                               AND c.y IS NOT DISTINCT FROM d.y
                               AND c.outcome IS NOT DISTINCT FROM d.outcome
                               AND (d.period IS NULL OR c.period = d.period)
+                              AND (d.second IS NULL OR c.second = d.second)
                               AND (d.keeper_id IS NULL OR c.keeper_id = d.keeper_id)
                               AND (d.xg IS NULL OR c.xg = d.xg)
                               AND (d.xgot IS NULL OR c.xgot = d.xgot)
@@ -10289,8 +10498,8 @@ def _execute_match_merges(
                            FROM to_move tm
                            WHERE d.season_id = %s AND d.match_id = %s AND d.shot_no = tm.old_sn AND tm.new_sn IS NOT NULL""",
                         (sid, c_mid, sid, c_mid, sid, d_mid, c_mid, sid, d_mid),
-                    )
-                    if (upd_sh0.rowcount or 0) + (upd_sh1.rowcount or 0) + (upd_sh1b.rowcount or 0) + (upd_sh2.rowcount or 0) > 0:
+                    ).rowcount
+                    if shot_changes:
                         moved_families.add("shots")
 
                 # 8d. core.understat_shots: bidirectional 1-to-1 carry & distinct/conflicting shot preservation
@@ -10972,9 +11181,12 @@ def _execute_match_merges(
                     eds=sorted(local_touched_eds),
                     first_z_canon_wins_pairs=committed_canon_wins,
                 )
-                _mark_entities_changed(
-                    conn, local_touched_eds, local_touched_teams, local_touched_mids,
-                    rebuild=filter_safe_rebuild_editions(conn, local_touched_eds, agg_conn=agg_target),
+                from .ownership import _bump_invalidation_tx
+
+                rebuild = past_rebuild.union(filter_safe_rebuild_editions(conn, local_touched_eds, agg_conn=agg_target))
+                _bump_invalidation_tx(
+                    cur, eds=local_touched_eds, teams=local_touched_teams, mids=local_touched_mids,
+                    dirty_eds=rebuild, player_scopes=past_players,
                 )
 
     # Step C (agg_target): idempotently drain durable _fixture_agg_pending journals (moving first_z grades,
@@ -12436,6 +12648,23 @@ def _repair_duplicate_entities_impl(
     v_team_map = {d: c for d, (c, _m, _r, _o) in team_merge_map.items()} if dry_run else {}
 
     team_name_lookup = dict(conn.execute("SELECT id, name FROM core.teams").fetchall())
+
+    def match_samples(pairs, *, opta_only=False):
+        samples = []
+        for duplicate, kept, season, rule, old, current in pairs[:40]:
+            item = {
+                "dup_mid": duplicate, "canon_mid": kept, "season_id": season, "rule": rule,
+                "dup_date": str(old[3]), "canon_date": str(current[3]),
+                "home_team": team_name_lookup.get(current[4]), "away_team": team_name_lookup.get(current[5]),
+            }
+            if not opta_only:
+                item.update(dup_score=list(old[6:8]), canon_score=list(current[6:8]))
+            item.update(dup_status=old[8], canon_status=current[8])
+            if opta_only:
+                item["canon_score"] = list(current[6:8])
+            samples.append(item)
+        return samples
+
     governed_ht_mids = {
         r[0] for r in conn.execute("SELECT match_id FROM core.match_score_selections WHERE score_phase = 'half_time'")
     }
@@ -12585,19 +12814,7 @@ def _repair_duplicate_entities_impl(
                 # Reject date chains spanning > 2 days
                 if (max(r[3] for r in comp_recs) - min(r[3] for r in comp_recs)).days > 2:
                     continue
-            # Astra P0 #2 & legs_and_halves: component-wide veto on ANY contradictory score phase, round_id, or leg!
-            conflict_score = False
-            for a_i in range(len(comp_recs)):
-                for b_i in range(a_i + 1, len(comp_recs)):
-                    if not _score_phases_compatible(comp_recs[a_i], comp_recs[b_i]):
-                        conflict_score = True
-                        break
-                if conflict_score:
-                    break
-            if conflict_score:
-                continue
-            known_rounds = {r[9] for r in comp_recs if r[9] is not None}
-            if len(known_rounds) > 1:
+            if not _matching_fixture_reports((r[9], r[13], r[6:8] + r[11:13] + r[14:20]) for r in comp_recs):
                 continue
             rule_name = sorted(comp_rules)[0]
             raw_s3a_components.append((rule_name, comp_recs))
@@ -12679,8 +12896,6 @@ def _repair_duplicate_entities_impl(
         )
         for loser in comp_recs:
             if loser[0] == winner[0]:
-                continue
-            if loser[0] in protected_mids:
                 continue
             pitch_dup_pairs.append((loser[0], winner[0], winner[1], rule_name, loser, winner))
             stage3a_dup_mids.add(loser[0])
@@ -12790,21 +13005,7 @@ def _repair_duplicate_entities_impl(
                 stage3a_dup_mids.add(g[0])
 
     summary["pitch_dup_matches_found"] = len(pitch_dup_pairs)
-    for d_mid, c_mid, sid, rule, d_rec, c_rec in pitch_dup_pairs[:40]:
-        summary["sample_pitch_dup_matches"].append({
-            "dup_mid": d_mid,
-            "canon_mid": c_mid,
-            "season_id": sid,
-            "rule": rule,
-            "dup_date": str(d_rec[3]),
-            "canon_date": str(c_rec[3]),
-            "home_team": team_name_lookup.get(c_rec[4]),
-            "away_team": team_name_lookup.get(c_rec[5]),
-            "dup_score": [d_rec[6], d_rec[7]],
-            "canon_score": [c_rec[6], c_rec[7]],
-            "dup_status": d_rec[8],
-            "canon_status": c_rec[8],
-        })
+    summary["sample_pitch_dup_matches"] = match_samples(pitch_dup_pairs)
 
     if not dry_run and by_ed_2a:
         t_s3a2 = time.monotonic()
@@ -12826,21 +13027,7 @@ def _repair_duplicate_entities_impl(
     )
     used_dup_mids = {row[0] for row in match_merge_pairs}
     summary["matches_found"] = len(match_merge_pairs)
-    for d_mid, c_mid, sid, rule, d_rec, c_rec in match_merge_pairs[:40]:
-        summary["sample_matches"].append({
-            "dup_mid": d_mid,
-            "canon_mid": c_mid,
-            "season_id": sid,
-            "rule": rule,
-            "dup_date": str(d_rec[3]),
-            "canon_date": str(c_rec[3]),
-            "home_team": team_name_lookup.get(c_rec[4]),
-            "away_team": team_name_lookup.get(c_rec[5]),
-            "dup_score": [d_rec[6], d_rec[7]],
-            "canon_score": [c_rec[6], c_rec[7]],
-            "dup_status": d_rec[8],
-            "canon_status": c_rec[8],
-        })
+    summary["sample_matches"] = match_samples(match_merge_pairs)
 
     if not dry_run and match_merge_pairs:
         def recheck_cross_provider():
@@ -12968,12 +13155,11 @@ def _repair_duplicate_entities_impl(
         def _is_opta_finished(r):
             return r[8] == "finished" and r[6] is not None and r[7] is not None
 
-        ghost, keeper = (None, None)
         if _is_opta_ghost(r0) and _is_opta_finished(r1):
             ghost, keeper = r0, r1
         elif _is_opta_ghost(r1) and _is_opta_finished(r0):
             ghost, keeper = r1, r0
-        if ghost is None or keeper is None:
+        else:
             continue
         g_okey = opta_key_by_mid.get(ghost[0])
         if g_okey:
@@ -13039,20 +13225,7 @@ def _repair_duplicate_entities_impl(
             opta_vs_opta_pairs.append((ghost[0], keeper[0], keeper[1], "opta_vs_opta_superseded_ghost", ghost, keeper))
 
     summary["opta_vs_opta_matches_found"] = len(opta_vs_opta_pairs)
-    for d_mid, c_mid, sid, rule, d_rec, c_rec in opta_vs_opta_pairs[:40]:
-        summary["sample_opta_vs_opta_matches"].append({
-            "dup_mid": d_mid,
-            "canon_mid": c_mid,
-            "season_id": sid,
-            "rule": rule,
-            "dup_date": str(d_rec[3]),
-            "canon_date": str(c_rec[3]),
-            "home_team": team_name_lookup.get(c_rec[4]),
-            "away_team": team_name_lookup.get(c_rec[5]),
-            "dup_status": d_rec[8],
-            "canon_status": c_rec[8],
-            "canon_score": [c_rec[6], c_rec[7]],
-        })
+    summary["sample_opta_vs_opta_matches"] = match_samples(opta_vs_opta_pairs, opta_only=True)
     stage3c_dup_mids: set[int] = {d for d, *_ in opta_vs_opta_pairs} if dry_run else set()
     if not dry_run and opta_vs_opta_pairs:
         t_s3c = time.monotonic()

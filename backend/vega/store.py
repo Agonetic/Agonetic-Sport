@@ -2617,6 +2617,43 @@ class Store:
             (*map(list, zip(*renamed)), sid, mid))
         return True
 
+    def _partial_after_merge(self, sid, mid, family, batch, last_success):
+        """A current key alone cannot withdraw the other feed's observations."""
+        if family not in ("lineups", "player_stats", "events", "shots") or "match_redirects" not in self.columns:
+            return False
+        score = self.conn.execute(
+            """SELECT m.home_score + m.away_score, max(r.merged_at)
+               FROM core.matches m
+               JOIN core.provider_ids p ON p.entity_type='match' AND p.provider='opta'
+                    AND p.entity_id=m.id AND p.is_current
+               JOIN core.match_redirects r ON r.match_id=m.id
+               WHERE m.id=%s GROUP BY m.id""",
+            (mid,),
+        ).fetchone()
+        if not score:
+            return False
+        # A complete response after the latest merge restores the provider's
+        # ability to withdraw entries. The published score still governs goals.
+        verified = last_success is not None and last_success > score[1]
+        for table in FAMILY_TABLES[family]:
+            incoming = batch.rows.get("core." + table, ())
+            kind = {"match_events": "event_type", "shots": "outcome"}.get(table)
+            goals = sql.SQL("count(*) FILTER (WHERE {}='goal' AND period IS DISTINCT FROM 'penalties')").format(
+                sql.Identifier(kind)
+            ) if kind else sql.SQL("0")
+            count, scored = self.conn.execute(
+                sql.SQL("SELECT count(*), {} FROM core.{} WHERE season_id=%s AND match_id=%s").format(
+                    goals, sql.Identifier(table)),
+                (sid, mid),
+            ).fetchone()
+            if len(incoming) < count and not verified:
+                return True
+            if kind and scored:
+                supplied = sum(r.get(kind) == "goal" and r.get("period") != "penalties" for r in incoming)
+                if supplied < scored and supplied != score[0]:
+                    return True
+        return False
+
     def save_family(self, mid, family, batch, *, lease=None, provider_key=None):
         if family not in FAMILY_TABLES or batch.coverage not in ("ok", "unavailable"):
             raise StoreError("INVALID_FAMILY")
@@ -2706,7 +2743,7 @@ class Store:
             self._unknown(family, batch)
             fingerprint = digest(batch)
             prior = self.conn.execute(
-                "SELECT fingerprint,status FROM ops.family_state WHERE match_id=%s AND family=%s",
+                "SELECT fingerprint,status,last_success_at FROM ops.family_state WHERE match_id=%s AND family=%s",
                 (mid, family),
             ).fetchone()
             prior_prov = None
@@ -2716,6 +2753,10 @@ class Store:
                     (mid, family),
                 ).fetchone()
                 prior_prov = prov_row[0] if prov_row else None
+            if status in ("finished", "awarded"):
+                success = prior[2] if prior_prov == "pitchapi" and prior and prior[0] is not None else None
+                if self._partial_after_merge(sid, mid, family, batch, success):
+                    raise StoreError("PARTIAL_AFTER_MERGE")
             # PN-83 / P1-11 + P0-9: Force rewrite on PitchAPI rollback after an Opta takeover (`prior_prov == 'opta'`
             # or NULL fingerprint cleared by `_mark_family_opta`), while keeping unchanged pre-Panna NULL-provenance
             # replays non-destructive (`changed = False`, protecting `protect_attested_archive_goals`!).

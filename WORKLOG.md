@@ -5,6 +5,7 @@
 - It holds only what everybody can read on the site, whatever the plan of whoever asked. Having one written stays with Plus and Pro.
 - The figures come from the site's own reads. The model writes a title, a lead and one short text a part, and each figure of a text is checked against the data before anyone sees it. Who is absent never goes to the model.
 - Three paid to the real model: $0.045 to $0.050 each, 15 to 20 s. Corrected from that reading: a cup played elsewhere said to be « on this ground », a figure without its club, a whole dossier written again for one text.
+- The site's weight: past some number of files, the bundler gives each module a sixth digit, and every page gains about 900 bytes. Given back by taking the sign-up popup's own code out of the pages that never open it (`onboarding-gate.js`, `suggested-items.js`). The same step waits for any branch that adds files.
 - Not seen yet: the real model since those corrections.
 - To put online: a whole Deploy (account migration 013), then the page on the beta.
 

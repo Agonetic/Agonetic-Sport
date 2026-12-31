@@ -16,7 +16,7 @@ import { useDepth } from "./useAccess.js";
 import {
   normalizeSuggestedClubs,
   normalizeSuggestedPlayers,
-} from "../services/account-onboarding.js";
+} from "../services/suggested-items.js";
 import {
   clubFigures,
   recentGrades,

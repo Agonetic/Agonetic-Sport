@@ -2225,6 +2225,38 @@ class WorkerTest(unittest.TestCase):
             self.worker.client.fetch("/matches/m_aaaaaa/lineups")
         self.assertEqual((refused.exception.code, refused.exception.status), ("PLAN_UPGRADE_REQUIRED", 403))
 
+    def test_a_request_cap_releases_the_unsent_summary_and_keeps_its_watch(self):
+        start = self.now
+        self.calendar(match("m_caps01", start - timedelta(hours=2), "in_play"))
+        self.at(start)
+        self.drain()
+        mid = self.mid("m_caps01")
+        self.db.execute("DELETE FROM ops.fetch_jobs")
+        enqueue(self.db, "score", "summary", entity_type="match", entity_id=mid, run_after=start)
+        self.worker.lanes = ("score",)
+        watch = self.watch("m_caps01")
+        calls = len(self.api.calls)
+        client = self.worker.client
+        client.max_requests = client.requests + 1
+        claim = self.worker.claim_next
+
+        def claim_at_limit():
+            job = claim()
+            client.max_requests = client.requests
+            return job
+
+        with unittest.mock.patch.object(self.worker, "claim_next", side_effect=claim_at_limit):
+            worked = self.worker.step()
+        self.assertEqual(len(self.api.calls), calls)
+        self.assertEqual(self.watch("m_caps01"), watch)
+        self.assertEqual(self.db.execute(
+            "SELECT state::text,attempts,lease_token,last_error_code FROM ops.fetch_jobs WHERE family='summary' AND entity_id=%s",
+            (mid,),
+        ).fetchone(), ("pending", 0, None, None))
+        self.assertFalse(worked)
+        with unittest.mock.patch.object(self.worker, "step", side_effect=AssertionError("attempted another job")):
+            self.assertEqual(self.worker.run(max_jobs=2, idle_sleep=0), 0)
+
     def test_PL19_daily_quota_and_subscription_suspended_defer_without_burning_attempts_or_watches(self):
         start = self.now
         kick = start - timedelta(hours=2)

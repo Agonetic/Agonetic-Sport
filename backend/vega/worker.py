@@ -961,11 +961,10 @@ class Worker:
             due = self.clock() + timedelta(seconds=retry_after) if retry_after and code != "RATE_LIMIT_EXCEEDED" else None
             self._release(job, run_after=due)
             return True
-        if code == "STOPPED":
-            try:
-                release(self.conn, job["id"], job["lease_token"], now=self.clock())
-            except psycopg.Error:
-                pass
+        if code in ("STOPPED", "REQUEST_BUDGET_EXHAUSTED"):
+            # A local limit can be reached between calls in the same job. The unsent
+            # request says nothing about the fixture and must not consume an attempt.
+            self._release(job)
             emit_metric(
                 f"job_{family}",
                 (time.monotonic() - started) * 1000,
@@ -1730,9 +1729,14 @@ class Worker:
             return Counter()
 
     def run(self, *, max_jobs=None, until_idle=False, plan_every=60, slow_plan_every=900, calc_every=30, media_every=300, webhook_every=5, idle_sleep=5, stop=None):
-        stop = stop or (lambda: False)
+        requested_stop = stop or (lambda: False)
+
+        def stop():
+            limit = getattr(self.client, "max_requests", None)
+            return requested_stop() or (limit is not None and self.client.requests >= limit)
+
         done = 0
-        if self.backfill is not None:
+        if self.backfill is not None and not stop():
             self.backfill_references()
         last_plan = last_slow_plan = last_calc = last_media = last_webhooks = float("-inf")
         since_plan = 0  # jobs done since the last planning round
@@ -1839,6 +1843,8 @@ class Worker:
             if max_jobs is not None and done >= max_jobs:
                 break
             if not worked:
+                if stop():
+                    break
                 if until_idle:
                     # Jobs just done can give the planner work (a calendar, then its matches'
                     # families): plan once more, and stop only after a round that adds none.

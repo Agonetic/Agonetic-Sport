@@ -9,7 +9,12 @@ import { archiveSeason } from "../services/home-insights.js";
 import { API_ORIGIN } from "../api-origin.js";
 import { edgeKeyHeaders } from "./api-edge-key.js";
 import { runWithDeadline } from "./bootstrap-deadline.js";
-import { KEPT_GRACE_MS, pageReader, pageReads } from "./page-read.js";
+import {
+  KEPT_GRACE_MS,
+  pageReader,
+  pageReads,
+  responseTime,
+} from "./page-read.js";
 import { officialTable, pointsTaken } from "./points-taken.js";
 import { currentSeason } from "./report-data.js";
 import {
@@ -51,6 +56,7 @@ function seedPlaces(result, featured, table, at) {
     "home-competition-table:/api/standings?" +
     new URLSearchParams({ competition, season });
   result.resources[key] = { tables };
+  result.resourceTimes = { ...result.resourceTimes, [key]: at };
   result.resourceUntil = { ...result.resourceUntil, [key]: at + 60_000 };
 }
 
@@ -73,15 +79,31 @@ async function takenByLeague(
     leagues.map(async (id) => {
       const showPlaces =
         id === featured?.leagueId && season === featured?.season;
+      let stamp = at;
       const table = officialTable(fetchJson, id, season, {
         current,
         revalidate: showPlaces ? 60 : TABLES_READ_S,
+        // Let a quick renewal beat a stale fallback without holding the page
+        // for the full table request. Leave the other leagues on the fast path.
+        waitMs: showPlaces ? Math.max(0, Math.min(30, ms)) : undefined,
+        onHeaders: showPlaces
+          ? (headers, fetchedAt = at) => {
+              stamp = responseTime(headers, fetchedAt, at);
+            }
+          : undefined,
       });
       let fresh;
-      const taken = await pointsTaken(table, ms, (body) => {
-        fresh = body;
-      });
-      if (showPlaces && fresh && taken) seedPlaces(result, featured, fresh, at);
+      const taken = await pointsTaken(
+        table,
+        ms,
+        showPlaces
+          ? (body) => {
+              fresh = body;
+            }
+          : undefined,
+      );
+      if (showPlaces && fresh && taken && at - stamp < 60_000)
+        seedPlaces(result, featured, fresh, stamp);
       return [id, taken && Object.fromEntries(taken)];
     }),
   );

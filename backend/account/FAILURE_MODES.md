@@ -473,6 +473,7 @@ week, counted in what the model costs). The quotas are `dashboard/shared/assista
 | Q7 | Questions made to fail, one after the other, spend our money for free. | Those that cost something are given back five times a day at most. |
 | Q5 | A lost reply is sent again, or one account closes another's question. | One receipt a question: only its own account closes it, and only the first result counts. |
 | Q6 | One account reads another's count. | The account is the session's, never a field of the request. The answer is a share, never an amount. |
+| Q9 | The question carries the account's thousands of favourites, or a list that the site would not write stops it. | Five clubs, three national teams and ten players at most, each checked; what does not read is left out. |
 | P1 | A key leaks from the base, the list, the export or a log. | Only its SHA-256 is held, and it is never given out. The text is shown once. |
 | P2 | Keys made by the hundred, or with a name that hides something. | Every account may make one, five at most, a visible name. |
 | P3 | A revoked key still opens; a key revoked by somebody else. | It stops at the next call; only its own account revokes it. |

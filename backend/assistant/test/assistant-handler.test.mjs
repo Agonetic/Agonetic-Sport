@@ -55,7 +55,7 @@ async function stage({ turns = [say("Deux buts.")], store: answers = {}, env = {
       fetch: async (url, init) => {
         reads.push({ url: new URL(url), pass: init.headers["x-vega-pass"] });
         const path = new URL(url).pathname;
-        return Response.json(path === "/api/dashboard/manifest" ? MANIFEST : path === "/api/search" ? { players: [{ id: "p_aaaab1", name: "Élie Durand", meta: "Olympique Été" }], clubs: [] } : { data: { nations: [] } });
+        return Response.json(path === "/api/dashboard/manifest" ? MANIFEST : path === "/api/search" ? { players: [{ id: "p_aaaab1", name: "Élie Durand", meta: "Olympique Été" }], clubs: [] } : path === "/api/read/clubs" ? { data: { clubs: [] } } : { data: { nations: [] } });
       },
       anthropic: { baseURL: model.url, maxRetries: 0 },
       log: (line) => logs.push(JSON.parse(line)),
@@ -95,7 +95,7 @@ test("a question: taken, read with the reader's own pass, answered, closed (U1, 
   assert.match(out.headers["content-type"], /^text\/event-stream/);
   assert.match(out.headers["cache-control"], /no-store.*no-transform/);
   assert.ok(out.raw.startsWith(": "), "bytes at once");
-  assert.deepEqual(out.events[0], ["step", { tool: "rechercher", subject: "Durand" }]);
+  assert.deepEqual(out.events.slice(0, 2), [["step", { id: 1, tool: "rechercher", subject: "Durand" }], ["read", { id: 1, ok: true, found: [{ name: "Élie Durand", page: "/joueurs/?id=p_aaaab1" }] }]]);
   assert.equal(out.text, "Deux buts.");
   assert.deepEqual(out.last, ["done", { used: 13, resetsOn: "2026-11-23", stop: "end" }]);
   assert.deepEqual(s.commands.map(([command]) => command), ["askQuestion", "closeQuestion"]);
@@ -260,7 +260,7 @@ test("a conversation named by the page: the turn is kept as it was shown, once t
   assert.deepEqual(s.commands.map(([command]) => command), ["askQuestion", "closeQuestion", "keepTurn", "askQuestion", "closeQuestion", "keepTurn"]);
   const shared = { accountId: "acc-1", conversationId: CONVERSATION, turnId: "4350855c-dced-47a2-8980-99a5edb7e499", stop: "end", charts: [] };
   assert.deepEqual(kept(s), [
-    { ...shared, isFirst: true, question: "Combien de buts ?", answer: "Deux buts.", steps: [{ tool: "rechercher", subject: "Durand" }] },
+    { ...shared, isFirst: true, question: "Combien de buts ?", answer: "Deux buts.", steps: [{ id: 1, tool: "rechercher", subject: "Durand", ok: true, found: [{ name: "Élie Durand", page: "/joueurs/?id=p_aaaab1" }] }] },
     { ...shared, isFirst: false, question: QUESTION.question, answer: "Trois.", steps: [] },
   ]);
   assert.doesNotMatch(JSON.stringify(s.logs), new RegExp(`${CONVERSATION}|buts|Durand`));
@@ -269,6 +269,22 @@ test("a conversation named by the page: the turn is kept as it was shown, once t
   t.after(other.close);
   assert.equal("kept" in (await run(other)).last[1], false);
   assert.deepEqual(kept(other), []);
+});
+
+test("the reader's favourites reach the model and the links, and neither the log nor the kept turn's steps (L22, W7)", async (t) => {
+  const favorites = [{ kind: "clubs", id: "t_41iFW3", name: "Paris Saint-Germain FC" }, { kind: "nations", id: "t_2ysHaw", name: "France" }, { kind: "players", id: "p_217YMB", name: "Kylian Mbappé" }];
+  const s = await stage({
+    turns: [say("Le PSG joue samedi, [la France](/nations/?id=t_2ysHaw) en mars.\n<suites>\nEt Mbappé ?\n</suites>")],
+    store: { askQuestion: () => ({ ok: true, value: { attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", level: 2, day: "2026-11-17", used: 16, resetsOn: "2026-11-23", favorites } }) },
+  });
+  t.after(s.close);
+  const out = await run(s, { ...QUESTION, question: "Mon équipe joue quand ?", conversation: CONVERSATION });
+  assert.match(s.model.requests[0].body.system[1].text, /clubs : Paris Saint-Germain FC \(t_41iFW3\) ; sélections : France \(t_2ysHaw\) ; joueurs : Kylian Mbappé/);
+  assert.equal(out.text.trimEnd(), "Le [PSG](/clubs/?id=t_41iFW3) joue samedi, [la France](/nations/?id=t_2ysHaw) en mars.");
+  assert.deepEqual(out.events.slice(-2).map(([name]) => name), ["next", "done"]);
+  assert.deepEqual(out.events.at(-2)[1], { questions: ["Et Mbappé ?"] });
+  assert.doesNotMatch(kept(s)[0].answer, /suites|Mbappé/);
+  assert.doesNotMatch(JSON.stringify(s.logs), /PSG|Paris|Mbapp|France|t_41iFW3/);
 });
 
 test("the turn cannot be kept: the answer ends all the same, and says so (H2)", async (t) => {

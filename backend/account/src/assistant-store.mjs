@@ -41,6 +41,23 @@ const CALLS_SQL = `SELECT account.level_of($1) AS level,
   FROM account.mcp_usage WHERE account_id = $1 AND hour >= date_trunc('month', now(), 'UTC')`;
 const KEYS_SQL = "SELECT key_id, name, created_at, last_used_on::text AS last_used_on FROM account.mcp_keys WHERE account_id = $1 ORDER BY created_at, key_id";
 
+/** The favourites a question carries, by kind: identifier's letter and how many. The site keeps thousands (FAILURE_MODES.md, section 18). */
+const FAVORITES = { clubs: ["t", 5], nations: ["t", 3], players: ["p", 10] };
+const FAVORITE_NAME_MAX = 60;
+/** The site's lists of favourites as { kind, id, name }, each once, in their order; the site owns their shape, so what does not read is left out. */
+export function favoritesOf(lists) {
+  const kept = new Map(Object.keys(FAVORITES).map((kind) => [kind, new Map()]));
+  for (const list of Array.isArray(lists) ? lists : [])
+    for (const entry of Array.isArray(list?.entries) ? list.entries : []) {
+      const [letter, most] = (Object.hasOwn(FAVORITES, entry?.kind) && FAVORITES[entry.kind]) || [];
+      if (!letter || typeof entry.id !== "string" || !/^[a-z]_[A-Za-z0-9]{6,8}$/.test(entry.id) || entry.id[0] !== letter) continue;
+      const name = typeof entry.name === "string" ? [...entry.name.replace(/[\p{C}\s]+/gu, " ").trim()].slice(0, FAVORITE_NAME_MAX).join("") : "";
+      const held = kept.get(entry.kind);
+      if (name && held.size < most && !held.has(entry.id)) held.set(entry.id, name);
+    }
+  return [...kept].flatMap(([kind, held]) => [...held].map(([id, name]) => ({ kind, id, name })));
+}
+
 /** What is left of each limit of a plan. */
 const leftOf = (plan, used) => Object.fromEntries(Object.entries(plan ?? {}).map(([limit, most]) => [limit, Math.max(0, most - used[limit])]));
 /** The share of a plan's week that is used, 0 to 100: under 100 while a question may still be asked. Null without a plan. */
@@ -88,7 +105,7 @@ export function assistantCommands({ transaction, withRetry, refuse, Refusal }) {
         const { level, plan, cost, resetsOn } = await weekOf(client, id);
         return { level, used: shareOf(plan, cost), resetsOn };
       }, { write: false }),
-    /** One question opened, before the model is called, while the week is not used up: the last one may go over it. */
+    /** One question opened, before the model is called, while the week is not used up: the last one may go over it. With the reader's favourites, which « mon équipe » means. */
     askQuestion: (id) =>
       transaction(id, async (client) => {
         const { level, plan, cost, today, resetsOn } = await weekOf(client, id);
@@ -99,7 +116,8 @@ export function assistantCommands({ transaction, withRetry, refuse, Refusal }) {
           [id, today],
         );
         const { rows } = await client.query("INSERT INTO account.assistant_attempts (account_id, day) VALUES ($1, $2) RETURNING attempt_id", [id, today]);
-        return { level, attemptId: rows[0].attempt_id, day: today, used: shareOf(plan, cost + QUESTION_HELD), resetsOn };
+        const { rows: [saved] } = await client.query("SELECT document->'lists' AS lists FROM account.preferences WHERE account_id = $1", [id]);
+        return { level, attemptId: rows[0].attempt_id, day: today, used: shareOf(plan, cost + QUESTION_HELD), resetsOn, favorites: favoritesOf(saved?.lists) };
       }, { write: true }),
     /** The end of a question: its cost counted, or given back when asked, within REFUNDS_PER_DAY if it cost anything. */
     closeQuestion: (id, { attemptId, isRefunded, usage, cost }) =>

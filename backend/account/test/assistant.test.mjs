@@ -211,6 +211,24 @@ test("P6: an account that leaves its plan keeps its keys, at the level and the l
   assert.equal((await ask("GET", "/account/keys", id)).body.keys.length, 1);
 });
 
+test("Q9: a question carries the account's favourites, a few of each kind, and a list the site would not write stops nothing", { skip }, async () => {
+  const id = await at("q9", 2);
+  const ask = async (lists) => {
+    await db.query("INSERT INTO account.preferences (account_id, document) VALUES ($1, $2) ON CONFLICT (account_id) DO UPDATE SET document = EXCLUDED.document", [id, { v: 1, ...(lists !== undefined && { lists }) }]);
+    return (await store.call("askQuestion", { accountId: id })).favorites;
+  };
+  assert.deepEqual((await store.call("askQuestion", { accountId: id })).favorites, [], "never saved");
+  const club = (n) => ({ id: `t_club${n}a`, kind: "clubs", name: `Club ${n}` });
+  assert.deepEqual(
+    await ask([
+      { id: "main", entries: [{ id: "p_217YMB", kind: "players", name: " Kylian\n Mbappé ", scope: {} }, { id: "m_1zb4HL", kind: "matches", name: "Lens" }, club(1), club(1)] },
+      { id: "b", entries: [...[2, 3, 4, 5, 6].map(club), { id: "t_2ysHaw", kind: "nations", name: "France" }] },
+    ]),
+    [...[1, 2, 3, 4, 5].map((n) => ({ kind: "clubs", id: `t_club${n}a`, name: `Club ${n}` })), { kind: "nations", id: "t_2ysHaw", name: "France" }, { kind: "players", id: "p_217YMB", name: "Kylian Mbappé" }],
+  );
+  for (const odd of [undefined, null, "x", {}, [null, 3, { entries: "x" }, { entries: [null, 1, { kind: "constructor", id: "p_217YMB", name: "x" }, { kind: "players", id: "t_217YMB", name: "x" }, { kind: "players", id: "p_217YMB", name: 4 }, { kind: "clubs", id: "t_41iFW3); x", name: "x" }] }]]) assert.deepEqual(await ask(odd), []);
+});
+
 test("P9: somebody who signed up from a plugin is counted at the first call; asking only writes nothing", { skip }, async () => {
   assert.equal((await store.call("useMcp", { accountId: "p9", calls: 0 })).level, 1);
   assert.equal((await db.query("SELECT 1 FROM account.accounts WHERE account_id = 'p9'")).rowCount, 0);

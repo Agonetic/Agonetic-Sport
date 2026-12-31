@@ -1469,9 +1469,19 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         self._false_dob_repair(protected=True)
 
     def test_false_dob_repair_defers_two_claimants_to_the_same_unstamped_match(self):
-        self._false_dob_repair(protected=False, rival=True)
+        self._false_dob_repair(protected=False, evidence="rival")
 
-    def _false_dob_repair(self, *, protected, rival=False):
+    def test_birthdate_split_requires_agreement_on_the_player_and_coappearances(self):
+        for case in ("missing team", "wrong first", "wrong last", "equal"):
+            with self.subTest(case=case):
+                self._false_dob_repair(protected=False, evidence=case)
+
+    def test_birthdate_split_rechecks_the_players_and_team_after_a_correction(self):
+        for case in ("birthday", "name", "current key", "alias", "team", "provider"):
+            with self.subTest(case=case):
+                self._false_dob_repair(protected=False, correction=case)
+
+    def _false_dob_repair(self, *, protected, evidence=None, correction=None):
         if pa is None or pq is None:
             self.skipTest("pyarrow required for repair-false-dob-merges parquet fixture")
         # A sealed baseline and its approval history deliberately survive ordinary resets.
@@ -1649,8 +1659,10 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
 
             collect_dsn = make_conninfo(DSN, options="-c role=vega_collect")
             calc_dsn = make_conninfo(DSN, options="-c role=vega_calc")
-            if rival:
+            claimants = [p_adama]
+            if evidence == "rival":
                 bello = _mk_player("Bello Ba", date(1994, 6, 8), None, merged_into=p_abdoullah)
+                claimants.append(bello)
                 lineup = pq.read_table(lu_path).to_pylist()
                 adama = next(row for row in lineup if row["match_id"] == "om_mtn" and row["player_id"] == "op_adama")
                 lineup.append(dict(adama, player_id="op_bello", player_name="Bello Ba", shirt_number=12.0))
@@ -1658,17 +1670,63 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
                 bios = pq.read_table(pl_path).to_pylist()
                 bios.append(dict(bios[1], player_id="op_bello", player_name="Bello Ba", first_name="Bello", dob="1994-06-08"))
                 pq.write_table(pa.Table.from_pylist(bios), pl_path)
+            elif evidence == "missing team":
+                lineup = pq.read_table(lu_path).to_pylist()
+                lineup.append(dict(lineup[0], match_id="om_mtn", team_id=None))
+                pq.write_table(pa.Table.from_pylist(lineup), lu_path)
+            elif evidence:
+                bios = pq.read_table(pl_path).to_pylist()
+                duplicate = dict(bios[1], dob="1993-08-27" if evidence == "equal" else "2003-07-31")
+                bios.insert(0 if evidence == "wrong first" else len(bios), duplicate)
+                pq.write_table(pa.Table.from_pylist(bios), pl_path)
+
+            if correction or (evidence and evidence != "equal"):
+                tables = ("lineup_players", "opta_lineup_details", "player_match_stats", "match_events", "shots", "match_actions")
                 with psycopg.connect(collect_dsn, autocommit=True) as db, psycopg.connect(calc_dsn, autocommit=True) as calc:
-                    for preview in (True, False):
-                        result = repair_false_dob_merges(db, opta_lineups_path=lu_path, opta_players_path=pl_path,
-                                                         calc_conn=calc, dry_run=preview)
-                        self.assertEqual((result["status"], result["pairs_unmerged"], result["matches_moved"]), ("ok", 0, 0))
-                        self.assertEqual(db.execute("SELECT merged_into FROM core.players WHERE id=ANY(%s)",
-                                                    ([p_adama, bello],)).fetchall(), [(p_abdoullah,), (p_abdoullah,)])
-                        self.assertEqual(db.execute("""SELECT player_id,source_player_key FROM core.match_actions
-                                   WHERE season_id=%s AND match_id=%s""", (sid, m_mtn)).fetchall(), [(p_abdoullah, "op_adama")])
-                        self.assertEqual(db.execute("""SELECT player_id,goals FROM core.player_match_stats
-                                   WHERE season_id=%s AND match_id=%s""", (sid, m_mtn)).fetchall(), [(p_abdoullah, 1)])
+                    paths = dict(opta_lineups_path=lu_path, opta_players_path=pl_path, calc_conn=calc)
+                    preview = repair_false_dob_merges(db, **paths, dry_run=True)
+                    self.assertEqual(preview["matches_moved"], 1 if correction else 0)
+                    transaction = type(db).transaction
+                    corrected = []
+
+                    def before_lock(connection, *args, **kwargs):
+                        if connection is db and correction and not corrected:
+                            x = self.db.execute
+                            if correction == "birthday":
+                                x("UPDATE core.players SET birth_date='1993-08-27' WHERE id=%s", (p_abdoullah,))
+                            elif correction == "name":
+                                x("UPDATE core.players SET name='Another Person' WHERE id=%s", (p_adama,))
+                            elif correction == "provider":
+                                x("UPDATE core.matches SET source='pitchapi' WHERE id=%s", (m_mtn,))
+                            elif correction == "team":
+                                for table in tables:
+                                    x(f"UPDATE core.{table} SET team_id=%s WHERE season_id=%s AND match_id=%s",
+                                      (t_opp, sid, m_mtn))
+                            else:
+                                current = correction == "current key"
+                                if current:
+                                    x("""UPDATE core.provider_ids SET is_current=false
+                                         WHERE entity_type='player' AND provider='opta' AND entity_id=%s""", (p_abdoullah,))
+                                x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                                     VALUES ('player','opta','op_a_om_mtn',%s,%s)""", (p_abdoullah, current))
+                            corrected.append(correction)
+                        return transaction(connection, *args, **kwargs)
+
+                    with patch.object(type(db), "transaction", before_lock):
+                        result = repair_false_dob_merges(db, **paths)
+                    self.assertEqual(corrected, [correction] if correction else [])
+                    self.assertEqual((result["status"], result["pairs_unmerged"], result["matches_moved"]), ("ok", 0, 0))
+                    self.assertEqual(db.execute("SELECT merged_into FROM core.players WHERE id=ANY(%s)",
+                                                (claimants,)).fetchall(), [(p_abdoullah,)] * len(claimants))
+                    for table in tables:
+                        self.assertEqual(db.execute(f"SELECT player_id FROM core.{table} WHERE season_id=%s AND match_id=%s",
+                                                    (sid, m_mtn)).fetchall(), [(p_abdoullah,)], table)
+                    self.assertEqual(db.execute("""SELECT source_player_key FROM core.match_actions
+                                   WHERE season_id=%s AND match_id=%s""", (sid, m_mtn)).fetchall(), [("op_adama",)])
+                    self.assertEqual(db.execute("""SELECT minutes_played,goals FROM core.player_match_stats
+                                   WHERE season_id=%s AND match_id=%s""", (sid, m_mtn)).fetchall(), [(80, 1)])
+                    self.assertEqual(calc.execute("""SELECT player_id,first_z FROM agg.player_match_grades
+                                     WHERE season_id=%s AND match_id=%s""", (sid, m_mtn)).fetchall(), [(p_abdoullah, 0.5)])
                 return
             if protected:
                 from vega.panna.identity_guard import baseline_report, require_preserved

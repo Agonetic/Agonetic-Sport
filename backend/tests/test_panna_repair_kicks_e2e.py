@@ -489,6 +489,44 @@ class RepairKicks(OptaFilesCase):
                 self.assertEqual(self.command("--dry-run")["shots"], 0)
             self.db.execute("DELETE FROM core.match_actions WHERE season_id=2026 AND match_id=%s", (mid,))
 
+    def test_only_a_sealed_club_can_keep_its_decision_when_another_key_mentions_it(self):
+        mid = conversion_match(self, "cup-a")
+        self.replace(conversions("cup-a")[2])
+        x = self.db.execute
+        x("""UPDATE core.shots SET period='second_half'
+             WHERE season_id=2026 AND match_id=%s AND minute>=121""", (mid,))
+        tid = self.team[H]
+        x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,candidate_entity_ids)
+             VALUES ('team','uefa','unrelated','N','AMBIGUOUS',ARRAY[%s]::int[])""", (tid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        seal = """INSERT INTO ops.identity_baseline_keys(entity_type,provider,provider_key,entity_id,is_current,withheld,redirected)
+                  VALUES ('team','opta',%s,%s,%s,true,%s)"""
+        for owner, current, redirected in ((self.team[A], True, False), (tid, False, False), (tid, True, True)):
+            x(seal, (H, owner, current, redirected))
+            self.assertEqual(self.command("--dry-run")["shots"], 0)
+            x("DELETE FROM ops.identity_baseline_keys WHERE entity_type='team' AND provider_key=%s", (H,))
+        x(seal, (H, tid, True, False))
+        x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+             VALUES ('team','uefa','unrelated',%s,false)""", (tid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        x("DELETE FROM core.provider_ids WHERE provider='uefa' AND provider_key='unrelated'")
+        x("UPDATE ops.identity_review SET resolved_entity_id=%s WHERE provider_key='unrelated'", (tid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        x("UPDATE ops.identity_review SET resolved_entity_id=NULL WHERE provider_key='unrelated'")
+        x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,candidate_entity_ids)
+             VALUES ('team','opta',%s,'N','AMBIGUOUS',ARRAY[%s]::int[])""", (H, tid))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        x("DELETE FROM ops.identity_review WHERE provider='opta' AND provider_key=%s", (H,))
+        unchanged = self.unchanged_fields(mid)
+        review = "SELECT * FROM ops.identity_review WHERE provider_key='unrelated'"
+        identities = x(review).fetchall()
+        plan = self.command("--dry-run")
+        self.assertEqual((plan["matches"], plan["shots"], plan["periods"]), (1, 7, {"penalties": 7}))
+        self.assertEqual(self.apply(plan, limit=7)["updated"], 7)
+        self.assertEqual(self.unchanged_fields(mid), unchanged)
+        self.assertEqual(x(review).fetchall(), identities)
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+
     def test_only_confirmed_clubs_and_goal_credits_can_separate_overlapping_attempts(self):
         self.seed()
         for kind, key, owner in (("team", H, self.team[H]), ("player", "a3", self.player["a3"])):

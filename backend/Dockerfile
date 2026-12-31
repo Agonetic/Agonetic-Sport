@@ -62,9 +62,15 @@ COPY dashboard/frontend/src/services/openfootball-france-cup.js dashboard/fronte
      dashboard/frontend/src/services/cup-archives.js dashboard/frontend/src/services/openligadb.js \
      dashboard/frontend/src/services/competition-selector.js dashboard/frontend/src/services/nations-results.js dashboard/frontend/src/services/
 COPY dashboard/shared/competition-scope.js dashboard/shared/
+COPY dashboard/frontend/src/i18n/region-names.js dashboard/frontend/src/i18n/config.js dashboard/frontend/src/i18n/
 # The bridge, the coach portraits reader and the cup projections.
 COPY backend/sources backend/sources
 # Database URLs use sslmode=verify-full&sslrootcert=/app/rds-ca.pem
 COPY backend/certs/rds-us-east-2.pem rds-ca.pem
 USER 10001
+# Verify the worker can load each cup reader from the installed files alone.
+# Empty batches exercise the real bridge without fetching provider data.
+RUN for reader in open-cups openligadb nations-results; do \
+      node "$VEGA_SOURCE_BRIDGE" projections "$reader" '[]' || exit 1; \
+    done
 ENTRYPOINT ["python", "-m", "vega.worker"]

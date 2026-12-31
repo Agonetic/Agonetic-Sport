@@ -9042,6 +9042,16 @@ def _execute_match_merges(
                             continue
                         if _league_shot_annotations(agg_target, sid, d_mid) or _different_forecasts(agg_target, sid, d_mid, c_mid):
                             continue
+                    elif "shot_trajectories" in agg_existing_tables and agg_target.execute(
+                        """SELECT 1 FROM agg.shot_trajectories WHERE season_id=%s AND match_id=%s
+                           AND (source <> 'opta_qualifiers' OR swerve_signed_m IS NOT NULL) LIMIT 1""",
+                        (sid, d_mid),
+                    ).fetchone():
+                        # Same-provider merges can renumber a shot. The independent
+                        # video measurement cannot be rebuilt from the surviving feed.
+                        if rule == "pitch_rescheduled_ghost" and c_rec[2] is not None:
+                            aborted_2a_editions.add(c_rec[2])
+                        continue
                     if d_mid in forecast_mids and rule not in _DATE_ONLY_RULES and not (allow_loser_forecasts and c_mid in forecast_mids):
                         reason = "DUAL_PUBLISHED_FORECAST_LOG" if c_mid in forecast_mids else "LOSER_RETAINED_FORECAST_LOG"
                         record_review(

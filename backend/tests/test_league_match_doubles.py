@@ -605,6 +605,53 @@ class TwoSources(Base):
                 self.x("UPDATE core.shots SET xgot=0.5,minute_added=7 WHERE season_id=%s AND match_id=%s AND player_id=%s",
                        SEASON,match,player)
 
+    def test_partial_pitch_replay_keeps_the_lineups_figures_and_goals_joined_from_opta(self):
+        from vega.normalize import NormalizedFamily
+        from vega.store import Store, StoreError
+        ours, theirs = self.final()
+        players = self.players("A", "B", "C", "D")
+        self.told(ours, players[:1], 12)
+        self.told(theirs, players, 11)
+        for family in ("lineups", "player_stats", "events", "shots"):
+            self.x("""INSERT INTO ops.family_provenance(match_id, family, provider) VALUES (%s,%s,'opta')""", theirs, family)
+        self.x("""INSERT INTO ops.family_provenance(match_id, family, provider)
+                  VALUES (%s,'player_stats','pitchapi'), (%s,'shots','pitchapi')""", ours, ours)
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertEqual(self.settle()["merged"], 0)
+        self.assertGone(theirs, ours)
+        separate = self.match(self.edition, self.home, self.away, date(SEASON, 10, 4), score=(2, 1), by="both")
+        self.told(separate, players, 11)
+        teams = [self.one("SELECT provider_key FROM core.provider_ids WHERE entity_type='team' AND provider='pitchapi' AND entity_id=%s", t)
+                 for t in (self.home, self.away)]
+        rows = [dict(team_id=teams[i % 2], player_id=self.key("player", "pitchapi", p)) for i, p in enumerate(players)]
+        self.x("SET ROLE vega_collect")
+        self.addCleanup(self.x, "RESET ROLE")
+        store = Store(self.db)
+        for family, table, full in (
+            ("lineups", "lineup_players", [dict(r, is_starter=True, shirt_number=i + 10) for i, r in enumerate(rows)]),
+            ("player_stats", "player_match_stats", [dict(r, minutes_played=80, goals=int(i < 3)) for i, r in enumerate(rows)]),
+            ("events", "match_events", [dict(r, seq=i, event_type="goal", minute=15 + i * 10) for i, r in enumerate(rows[:3])]),
+            ("shots", "shots", [dict(r, shot_no=i, provider_shot_key=f"s_{1000+i}", outcome="goal", minute=15 + i * 10)
+                                for i, r in enumerate(rows[:3])]),
+        ):
+            with self.subTest(family):
+                self.assertEqual(self.count(table, ours), len(full))
+                partial = NormalizedFamily(rows={"core." + table: full[:1]})
+                with self.assertRaisesRegex(StoreError, "PARTIAL_AFTER_MERGE"):
+                    store.save_family(ours, family, partial)
+                if family in ("events", "shots"):
+                    revised = dict(event_type="yellow_card") if family == "events" else dict(outcome="saved")
+                    lost_goal = NormalizedFamily(rows={"core." + table: [*full[:-1], full[-1] | revised]})
+                    with self.assertRaisesRegex(StoreError, "PARTIAL_AFTER_MERGE"):
+                        store.save_family(ours, family, lost_goal)
+                self.assertEqual(self.count(table, ours), len(full))
+                correction = NormalizedFamily(rows={"core." + table: full})
+                self.assertTrue(store.save_family(ours, family, correction))
+                self.assertFalse(store.save_family(ours, family, correction))
+                self.assertEqual(self.count(table, ours), len(full))
+                self.assertTrue(store.save_family(separate, family, partial))
+                self.assertEqual(self.count(table, separate), 1)
+
     def test_pitch_refresh_keeps_the_other_sources_extra_measurements(self):
         from vega.normalize import NormalizedFamily
         from vega.store import Store
@@ -1135,6 +1182,24 @@ class TwoSources(Base):
         with patch.object(fixture_doubles, "_merge", change_before_lock):
             self.assertEqual(self.settle()["merged"], 0)
         self.assertEqual(self.ids(self.edition), {ours, theirs})
+
+    def test_pitch_duplicates_do_not_orphan_a_video_measurement_when_the_shot_moves(self):
+        day = date(SEASON, 12, 3)
+        ours, other = [self.match(self.edition, self.home, self.away, day) for _ in range(2)]
+        for match, minute in ((ours, 21), (other, 47)):
+            self.x("""INSERT INTO core.shots(season_id, match_id, shot_no, team_id, outcome, minute)
+                      VALUES (%s, %s, 1, %s, 'saved', %s)""", SEASON, match, self.home, minute)
+        self.x("""INSERT INTO agg.shot_trajectories(season_id, match_id, shot_no, curve_label, swerve_signed_m, source)
+                  VALUES (%s, %s, 1, 'swerve_left', -1.6, 'video_tracking')""", SEASON, other)
+        self._manual_pair(ours, other)
+        self.assertEqual(self.ids(self.edition), {ours, other})
+        self.assertEqual(self.x("""SELECT curve_label, swerve_signed_m FROM api.match_shots
+                                   WHERE season_id=%s AND match_id=%s AND shot_no=1""",
+                                SEASON, other).fetchall(), [("swerve_left", -1.6)])
+        self.x("DELETE FROM agg.shot_trajectories WHERE season_id=%s AND match_id=%s", SEASON, other)
+        self._manual_pair(ours, other)
+        self.assertGone(other, ours)
+        self.assertEqual(self.count("shots", ours), 2)
 
     def test_only_one_copy_has_post_shot_measurements(self):
         ours, theirs = self.final()

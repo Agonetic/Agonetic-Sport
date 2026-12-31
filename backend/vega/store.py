@@ -2611,6 +2611,38 @@ class Store:
             (*map(list, zip(*renamed)), sid, mid))
         return True
 
+    def _partial_after_merge(self, sid, mid, family, batch):
+        """A current key alone cannot withdraw the other feed's observations."""
+        if family not in ("lineups", "player_stats", "events", "shots") or "match_redirects" not in self.columns:
+            return False
+        score = self.conn.execute(
+            """SELECT m.home_score + m.away_score
+               FROM core.matches m
+               JOIN core.provider_ids p ON p.entity_type='match' AND p.provider='opta'
+                    AND p.entity_id=m.id AND p.is_current
+               WHERE m.id=%s AND EXISTS (SELECT 1 FROM core.match_redirects r WHERE r.match_id=m.id)""",
+            (mid,),
+        ).fetchone()
+        if not score:
+            return False
+        for table in FAMILY_TABLES[family]:
+            incoming = batch.rows.get("core." + table, ())
+            kind = {"match_events": "event_type", "shots": "outcome"}.get(table)
+            goals = sql.SQL("count(*) FILTER (WHERE {}='goal' AND period IS DISTINCT FROM 'penalties')").format(
+                sql.Identifier(kind)
+            ) if kind else sql.SQL("0")
+            count, scored = self.conn.execute(
+                sql.SQL("SELECT count(*), {} FROM core.{} WHERE season_id=%s AND match_id=%s").format(
+                    goals, sql.Identifier(table)),
+                (sid, mid),
+            ).fetchone()
+            if len(incoming) < count:
+                return True
+            if kind and scored and scored == score[0]:
+                if sum(r.get(kind) == "goal" and r.get("period") != "penalties" for r in incoming) < scored:
+                    return True
+        return False
+
     def save_family(self, mid, family, batch, *, lease=None, provider_key=None):
         if family not in FAMILY_TABLES or batch.coverage not in ("ok", "unavailable"):
             raise StoreError("INVALID_FAMILY")
@@ -2725,6 +2757,8 @@ class Store:
                 self.conn.execute("UPDATE core.matches SET revision=revision+1,updated_at=now() WHERE id=%s", (mid,))
                 self._bump("match", mid)
             elif changed:
+                if status in ("finished", "awarded") and self._partial_after_merge(sid, mid, family, batch):
+                    raise StoreError("PARTIAL_AFTER_MERGE")
                 scopes = self._scopes(mid, tables, season_id=sid) | {(None, home), (None, away)}
                 details = joined_details.previous(self.conn, tables[0], [(sid, mid)]) if len(tables) == 1 else {}
                 for table in reversed(tables):

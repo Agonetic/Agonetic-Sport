@@ -1,22 +1,96 @@
-#!/usr/bin/env bash
-# After a merge: deletes the merged branch (GitHub, local, worktree) and says whether the change is live. Usage: scripts/agent/after-merge <PR>
-set -uo pipefail
-n=${1:?pull request number}
-read -r merged branch sha < <(gh api "repos/{owner}/{repo}/pulls/$n" --jq '"\(.merged) \(.head.ref) \(.head.sha)"')
-[ "$merged" = true ] || { echo "PR #$n is not merged: nothing deleted."; exit 1; }
-git fetch -q --prune origin
-files=$(git diff --name-only "$(git merge-base "$sha" "origin/main^" 2>/dev/null || echo origin/main^)" "$sha" 2>/dev/null)
-if [ "$(git ls-remote origin "refs/heads/$branch" | cut -f1)" = "$sha" ]; then
-  git push -q origin --delete "$branch" && echo "Deleted $branch on GitHub." || echo "GitHub refused to delete $branch from this session: tell the owner it is still there."
-elif git ls-remote --exit-code -q origin "refs/heads/$branch" >/dev/null; then echo "Kept $branch: it has commits that are not in the merge."
-fi
-tree=$(git worktree list --porcelain | awk -v b="branch refs/heads/$branch" '/^worktree /{w=substr($0,10)} $0==b{print w}')
-if [ -n "$tree" ] && [ -n "$(git -C "$tree" status --porcelain)" ]; then echo "Kept the local branch: uncommitted changes in $tree."
-elif git show-ref -q "refs/heads/$branch"; then
-  if [ "$tree" = "$(git rev-parse --show-toplevel)" ]; then git switch -q main 2>/dev/null && git merge -q --ff-only origin/main || git switch -q --detach origin/main; elif [ -n "$tree" ]; then git worktree remove "$tree"; fi
-  git branch -q -D "$branch" && echo "Deleted the local branch $branch."
-fi
-served=$(grep -E '^(backend|infra)/' <<<"$files" | grep -vE '^backend/(ci|tests|[a-z]+/test)/|\.md$')   # CI's own code, tests and notes run nowhere
-if [ -n "$served" ]; then echo "NOT LIVE YET: this PR changes the backend ($(head -3 <<<"$served" | paste -sd' ' -)). It needs a Deploy, which the owner must ask for. Say so."
-elif grep -q '^dashboard/' <<<"$files"; then echo "Site only: Vercel publishes main by itself in a few minutes."
-else echo "Nothing to put live: no file of the site or of the backend's running code changed."; fi
+#!/usr/bin/env python3
+"""Clean up the exact merged tip and report what still needs deploying. Usage: scripts/agent/after-merge <PR>"""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "infra/aws"))
+from deploy_components import classify_path, worker_patterns  # noqa: E402
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).rstrip("\n")
+
+
+def cleanup(pr):
+    head, base = pr["head"], pr["base"]
+    branch, sha = head["ref"], head["sha"]
+    if (head.get("repo") or {}).get("id") != base["repo"]["id"] or branch in ("main", base["ref"]):
+        print("Kept branches. The PR came from another repository or a protected branch.")
+        return
+    if git("remote", "get-url", "--push", "--all", "origin") != git("remote", "get-url", "origin"):
+        print("Kept branches because origin has a separate push destination.")
+        return
+    ref = f"refs/heads/{branch}"
+    git("check-ref-format", ref)
+    git("fetch", "-q", "origin", "main")
+    remote = git("ls-remote", "origin", ref)
+    if remote:
+        if remote.split()[0] != sha:
+            print(f"Kept {branch} on GitHub because its tip changed.")
+        elif subprocess.run(["git", "push", "-q", f"--force-with-lease={ref}:{sha}", "origin", f":{ref}"]).returncode:
+            print(f"GitHub refused to delete {branch}.")
+        else:
+            print(f"Deleted {branch} on GitHub.")
+    if subprocess.run(["git", "show-ref", "--verify", "--quiet", ref]).returncode:
+        return
+    if git("rev-parse", "--verify", ref) != sha:
+        print(f"Kept the local branch {branch} because its tip changed.")
+        return
+    tree = git("for-each-ref", "--format=%(worktreepath)", ref)
+    if tree:
+        if (git("-C", tree, "status", "--porcelain") or git("-C", tree, "symbolic-ref", "HEAD") != ref
+                or git("-C", tree, "rev-parse", "HEAD") != sha):
+            print(f"Kept the local branch because work changed in {tree}.")
+            return
+        if tree == git("rev-parse", "--show-toplevel"):
+            try:
+                git("switch", "-q", "main")
+                git("merge", "-q", "--ff-only", "origin/main")
+            except subprocess.CalledProcessError:
+                git("switch", "-q", "--detach", "origin/main")
+        else:
+            git("worktree", "remove", tree)
+    # Check the expected tip again in the ref transaction, including squash merges.
+    git("update-ref", "-d", ref, sha)
+    print(f"Deleted the local branch {branch}.")
+
+
+def report(url, count):
+    # The PR records the original delta even after later merges and branch deletion.
+    files = []
+    for start in range(0, count, 100):
+        files.extend(json.loads(subprocess.check_output(
+            ["gh", "api", f"{url}/files?per_page=100&page={start // 100 + 1}"])))
+    if len(files) != count:
+        raise ValueError(f"received {len(files)} of {count} changed files")
+    paths = {f[key] for f in files for key in ("filename", "previous_filename") if f.get(key)}
+    patterns = worker_patterns(ROOT)
+    served = sorted(p for p in paths if (p.startswith(("backend/", "infra/", "dashboard/")) or p == ".github/workflows/deploy.yml")
+                    and not p.startswith("backend/account/test/") and not p.endswith(".md")
+                    and classify_path(p, patterns))
+    if served:
+        print(f"NOT LIVE YET: this PR changes the backend ({', '.join(served[:3])}). It needs a Deploy, which the owner must ask for.")
+    elif any(p.startswith("dashboard/") for p in paths):
+        print("Site only: Vercel publishes main by itself in a few minutes.")
+    else:
+        print("Nothing to put live: no file of the site or of the backend's running code changed.")
+
+
+if __name__ == "__main__":
+    # Resolve the pull request from this checkout even in a shell configured for a second repository.
+    os.environ.pop("GH_REPO", None)
+    number = int(sys.argv[1])
+    endpoint = "repos/{owner}/{repo}/pulls/" + str(number)
+    pull = json.loads(subprocess.check_output(["gh", "api", endpoint]))
+    if not pull["merged"]:
+        sys.exit(f"PR #{number} is not merged: nothing deleted.")
+    try:
+        report(endpoint, pull["changed_files"])
+    except (ValueError, KeyError, subprocess.CalledProcessError) as error:
+        print(f"Deployment status unknown. Could not verify the merged files ({error}).")
+    cleanup(pull)

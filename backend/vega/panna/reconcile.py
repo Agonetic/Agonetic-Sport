@@ -1778,18 +1778,13 @@ def _is_recognized_unplayed_raw(raw: str | None) -> bool:
     return (raw or "").strip().lower() in _RECOGNIZED_UNPLAYED_RAW_STATUSES
 
 
-_PLAYOFF_ROUND_RE = re.compile(
-    r"\b(play[\s-]?off|championship\s+group|relegation\s+group|promotion|knockout|quarter[\s-]?final|semi[\s-]?final|final|1/16|1/8|1/4|1/2|round\s+of\s+\d+|group\s+[a-z0-9]|apertura|clausura|torneo|liguilla)\b",
-    re.IGNORECASE,
+_NON_REGULAR_ROUND = (
+    r"play[\s-]?offs?|championship\s+group|relegation\s+group|promotion|knockout|quarter[\s-]?finals?|"
+    r"semi[\s-]?finals?|finals?|1/16|1/8|1/4|1/2|round\s+of\s+\d+|group\s+[a-z0-9]|liguilla"
 )
-
-# PN-67: Dedicated same-day regular-round knockout guard for Stage 3a-1 (excludes apertura|clausura|torneo
-# so Liga Profesional regular-season duplicates 'Clausura - Round 9' vs '9' merge cleanly, while preserving
-# _PLAYOFF_ROUND_RE for Tier 5 & Stage 3a-2 Saudi!).
-_SAME_DAY_KNOCKOUT_ROUND_RE = re.compile(
-    r"\b(play[\s-]?offs?|championship\s+group|relegation\s+group|promotion|knockout|quarter[\s-]?finals?|semi[\s-]?finals?|finals?|1/16|1/8|1/4|1/2|round\s+of\s+\d+|group\s+[a-z0-9]|leg\s*[12]|liguilla)\b",
-    re.IGNORECASE,
-)
+# A split-season round can describe a single played match, but cannot prove a regular calendar.
+_PLAYOFF_ROUND_RE = re.compile(rf"\b({_NON_REGULAR_ROUND}|apertura|clausura|torneo)\b", re.IGNORECASE)
+_SAME_DAY_KNOCKOUT_ROUND_RE = re.compile(rf"\b({_NON_REGULAR_ROUND}|leg\s*[12])\b", re.IGNORECASE)
 
 _AET_KNOCKOUT_STAGES = frozenset({"playoff", "knockout", "final"})
 _AET_SHARED_CROSS_PROVIDER_TABLES = frozenset({
@@ -1947,21 +1942,18 @@ def _lineup_players_match_aet(
                 used_b.add(idx_b)
             else:
                 rem_a.append((a_pid, a_sh, a_name))
-        if rem_a:
-            for _a_pid, a_sh, a_name in rem_a:
-                if not a_sh or a_sh <= 0 or not a_name:
+        for _a_pid, a_sh, a_name in rem_a:
+            if not a_sh or a_sh <= 0 or not a_name:
+                continue
+            for idx_b, (_b_pid, b_sh, b_name) in enumerate(b_side):
+                if idx_b in used_b or b_sh != a_sh or not b_name:
                     continue
-                for idx_b, (_b_pid, b_sh, b_name) in enumerate(b_side):
-                    if idx_b in used_b or b_sh != a_sh or not b_name:
-                        continue
-                    if _player_names_compatible(a_name, b_name, same_shirt=True, allow_skeleton=True):
-                        matched += 1
-                        used_b.add(idx_b)
-                        break
+                if _player_names_compatible(a_name, b_name, same_shirt=True, allow_skeleton=True):
+                    matched += 1
+                    used_b.add(idx_b)
+                    break
         side_counts.append(matched)
-    if ht_parity:
-        return side_counts[0] >= 3 and side_counts[1] >= 3 and (side_counts[0] + side_counts[1]) >= 6
-    return side_counts[0] >= 5 and side_counts[1] >= 5
+    return min(side_counts) >= (3 if ht_parity else 5)
 
 
 def _find_played_fact_mids(
@@ -2054,6 +2046,20 @@ def _complete_home_and_away(pairs):
     return len(clubs) >= 6 and len(seen) == len(clubs) * (len(clubs) - 1)
 
 
+def _friendly_editions(conn, editions):
+    if not editions:
+        return set()
+    return {ed for ed, in conn.execute(
+        """SELECT cs.id FROM core.competition_seasons cs JOIN core.competitions c ON c.id=cs.competition_id
+           WHERE cs.id=ANY(%s) AND (
+             c.name ~* 'friendl(y|ies)' OR EXISTS (
+               SELECT 1 FROM core.provider_ids p WHERE p.entity_type='competition' AND p.provider='opta'
+                 AND p.provider_key='Intl_Friendlies' AND p.is_current AND p.entity_id=c.id
+             )
+           )""", (sorted(editions),),
+    )}
+
+
 def _find_playoff_editions(conn, ed_ids: list[int]) -> set[int]:
     """Evaluate non-regular stage & playoff/knockout/split round guards in Python (avoids PostgreSQL POSIX regex \\b trap!)."""
     if not ed_ids:
@@ -2066,6 +2072,17 @@ def _find_playoff_editions(conn, ed_ids: list[int]) -> set[int]:
         if (stage is not None and stage != "regular") or _PLAYOFF_ROUND_RE.search(rname or ""):
             out.add(ed_id)
     return out
+
+
+def _reschedule_metadata(conn, editions):
+    playoffs = _find_playoff_editions(conn, editions)
+    return {
+        ed: (kind, name, ed in playoffs)
+        for ed, kind, name in conn.execute(
+            """SELECT cs.id, c.kind::text, c.name FROM core.competition_seasons cs
+               JOIN core.competitions c ON c.id=cs.competition_id WHERE cs.id=ANY(%s)""", (editions,),
+        )
+    }
 
 
 def _find_regular_edition_reschedules(
@@ -2090,7 +2107,7 @@ def _find_regular_edition_reschedules(
 
         p_rows = pitch_rows_by_ed[ed_id]
         o_rows = opta_rows_by_ed[ed_id]
-        if not p_rows or not o_rows:
+        if any(row[4] is None for rows in (p_rows, o_rows) for row in rows):
             continue
 
         unlinked_p = [r for r in p_rows if r[0] not in linked_pitch_mids]
@@ -2138,14 +2155,7 @@ def _find_regular_edition_reschedules(
                 valid_ed = False
                 break
             pr, orow = plist[0], olist[0]
-            # Strictly unplayed/postponed, NULL scores, zero played facts on BOTH sides!
-            if pr[5] not in unplayed or orow[5] not in unplayed:
-                valid_ed = False
-                break
-            if pr[6] is not None or pr[7] is not None or orow[6] is not None or orow[7] is not None:
-                valid_ed = False
-                break
-            if pr[8] or orow[8]:
+            if any(row[5] not in unplayed or row[6] is not None or row[7] is not None or row[8] for row in (pr, orow)):
                 valid_ed = False
                 break
             ed_pairs.append((orow[0], pr[0], pr[1], ed_id))
@@ -2709,16 +2719,7 @@ def reconcile_matches(
     })
     if tier5_cand_eds:
         # Pre-filter to structurally regular editions BEFORE querying DB fact tables!
-        ed_meta: dict[int, tuple[str | None, str | None, bool]] = {}
-        playoff_eds = _find_playoff_editions(conn, tier5_cand_eds)
-        for ed_id, ckind, cname in conn.execute(
-            """SELECT cs.id, c.kind::text, c.name
-               FROM core.competition_seasons cs
-               JOIN core.competitions c ON c.id = cs.competition_id
-               WHERE cs.id = ANY(%s)""",
-            (tier5_cand_eds,),
-        ):
-            ed_meta[ed_id] = (ckind, cname, ed_id in playoff_eds)
+        ed_meta = _reschedule_metadata(conn, tier5_cand_eds)
 
         t5_opta_by_ed: dict[int, list[tuple]] = {}
         for ed_id in tier5_cand_eds:
@@ -8432,6 +8433,9 @@ def _execute_match_merges(
             expected_2a_by_ed: dict[int, int] = Counter(
                 c_rec[2] for _d, _c, _s, rule, _dr, c_rec in match_merge_pairs if rule == "pitch_rescheduled_ghost" and c_rec[2] is not None
             )
+            friendlies = _friendly_editions(cur, {
+                rec[2] for _, _, _, rule, _, rec in match_merge_pairs if rule == "opta_vs_opta_superseded_ghost"
+            })
             for d_mid, c_mid, sid, rule, d_rec, c_rec in match_merge_pairs:
                 if (
                     d_mid not in live_matches
@@ -8477,9 +8481,9 @@ def _execute_match_merges(
                     if rule == "pitch_rescheduled_ghost" and c_ed is not None:
                         aborted_2a_editions.add(c_ed)
                     continue
+                if recheck_league is not None and (rule, d_mid, c_mid) not in league_pairs:
+                    continue
                 if rule in league_rules and recheck_league is not None:
-                    if (rule, d_mid, c_mid) not in league_pairs:
-                        continue
                     # Reuse the validated plan only if every input to the
                     # decision still agrees under the parent locks.
                     if (d_ed, d_ht, d_at) != (c_ed, c_ht, c_at) or c_mid not in pitch:
@@ -8613,6 +8617,8 @@ def _execute_match_merges(
                             if not is_withdrawn_only:
                                 continue
                         if not is_withdrawn_only:
+                            if c_ed in friendlies:
+                                continue
                             now_utc_lk = datetime.now(timezone.utc)
                             if d_day is None or (now_utc_lk.date() - d_day).days < 7:
                                 continue
@@ -8901,6 +8907,15 @@ def _execute_match_merges(
                         if item[0] in deferred_sibling_mids and item[3] == "pitch_rescheduled_ghost" and item[5][2] is not None:
                             aborted_2a_editions.add(item[5][2])
                     final_pairs = [item for item in final_pairs if item[0] not in deferred_sibling_mids]
+
+            # A long reschedule is proved by the whole calendar. One
+            # blocked pair removes that proof for the other dates too.
+            def long_dates(pairs):
+                return Counter(rec[2] for _, _, _, rule, _, rec in pairs if rule == "regular_edition_tier5")
+
+            blocked = long_dates(match_merge_pairs) - long_dates(final_pairs)
+            if blocked:
+                final_pairs = [pair for pair in final_pairs if pair[3] != "regular_edition_tier5" or pair[5][2] not in blocked]
 
             # PN-54 / PN-56i 2A all-or-nothing per edition under fixture_ed lock: if ANY ghost in an edition was blocked,
             # OR the LIVE core.matches multiset of ed_2a minus ghost_mids_2a breaks exact T*(T-1) bijection (e.g. a
@@ -10861,6 +10876,200 @@ def _rebuildable_overlap(conn, calc, departing, retained):
     return True
 
 
+def _cross_provider_pairs(conn, pitch_mids_now, opta_mids_now, all_m_rows, protected_mids,
+                          round_meta, ed_league_meta, incomplete, stage3a_dup_mids=()):
+    """Prove each Opta and PitchAPI pairing in both directions from the same calendar."""
+    from .identity_cli import _has_any_score_phase, _score_phases_compatible
+
+    unplayed_statuses = {"not_started", "postponed"}
+    pitch_unlinked_by_teams: dict[tuple[int, int, int], list[tuple]] = defaultdict(list)
+    opta_only_matches: list[tuple] = []
+    by_mid_rec: dict[int, tuple] = {}
+    pitch_all_by_ed: dict[int, list[tuple]] = defaultdict(list)
+    opta_all_by_ed: dict[int, list[tuple]] = defaultdict(list)
+    dual_linked_mids: set[int] = set()
+
+    for rec in all_m_rows:
+        mid, sid, p_ed, mday, p_h, p_a, hs, as_, st, _rid, fin_at = rec[:11]
+        if mid in stage3a_dup_mids:
+            continue
+        by_mid_rec[mid] = rec
+        is_p = mid in pitch_mids_now
+        is_o = mid in opta_mids_now
+        calendar_row = (mid, sid, p_h, p_a, mday, st, hs, as_, fin_at is not None or _has_any_score_phase(rec))
+        if is_p and p_ed is not None:
+            pitch_all_by_ed[p_ed].append(calendar_row)
+        if is_o and p_ed is not None:
+            opta_all_by_ed[p_ed].append(calendar_row)
+        if is_p and is_o:
+            dual_linked_mids.add(mid)
+        elif is_p and not is_o:
+            pitch_unlinked_by_teams[(sid, p_h, p_a)].append(rec)
+        elif is_o and not is_p:
+            opta_only_matches.append(rec)
+
+    match_merge_pairs: list[tuple[int, int, int, str, tuple, tuple]] = []
+    used_dup_mids: set[int] = set()
+    used_canon_mids: set[int] = set()
+    quarantined_s3b_dups: set[int] = set()
+
+    def accept_nearest(per_dup_pass, pass_rule):
+        # A tie in one direction remains evidence against the reverse match.
+        left_ambig_pass: set[int] = set()
+        by_canon_pass: dict[int, list[tuple[int, int, int, tuple, tuple]]] = defaultdict(list)
+        for d_mid, cands in per_dup_pass.items():
+            cands.sort(key=lambda x: (x[0], x[1]))
+            min_dd = cands[0][0]
+            for dd, c_mid, d_sid, d_rec, c_rec in cands:
+                if dd == min_dd:
+                    by_canon_pass[c_mid].append((dd, d_mid, d_sid, d_rec, c_rec))
+            if len(cands) > 1 and cands[0][0] == cands[1][0]:
+                left_ambig_pass.add(d_mid)
+                quarantined_s3b_dups.add(d_mid)
+
+        for c_mid, ops in sorted(by_canon_pass.items()):
+            ops.sort(key=lambda x: (x[0], x[1]))
+            if len(ops) > 1 and ops[0][0] == ops[1][0]:
+                # Equidistant collision: skip ALL tied Opta matches targeting c_mid!
+                for _dd, d_mid, _sid, _dr, _cr in ops:
+                    quarantined_s3b_dups.add(d_mid)
+                continue
+            _dd, d_mid, sid, d_rec, c_rec = ops[0]
+            if d_mid in left_ambig_pass or d_mid in used_dup_mids or c_mid in used_canon_mids:
+                continue
+            used_dup_mids.add(d_mid)
+            used_canon_mids.add(c_mid)
+            match_merge_pairs.append((d_mid, c_mid, sid, pass_rule, d_rec, c_rec))
+
+    for pass_tier, pass_rule in ((1, "date_2d"), (2, "score_14d"), (3, "unplayed_21d")):
+        per_dup_pass: dict[int, list[tuple[int, int, int, tuple, tuple]]] = defaultdict(list)
+        for dup_rec in opta_only_matches:
+            d_mid, d_sid, d_ed, d_day, d_h, d_a, d_hs, d_as, d_st, _drid, _dfin, _dhht, _daht, _dleg = dup_rec[:14]
+            if d_mid in used_dup_mids or d_mid in protected_mids or d_mid in quarantined_s3b_dups or d_ed is None:
+                continue
+            for c_rec in pitch_unlinked_by_teams.get((d_sid, d_h, d_a), ()):
+                c_mid, _c_sid, c_ed, c_day, _c_h, _c_a, c_hs, c_as, c_st, _crid, _cfin, _chht, _caht, _cleg = c_rec[:14]
+                if c_mid in used_canon_mids or d_ed != c_ed:
+                    continue
+                if not _score_phases_compatible(dup_rec, c_rec):
+                    continue
+                dd = abs((d_day - c_day).days)
+                if pass_tier == 1:
+                    ok = dd <= 2
+                elif pass_tier == 2:
+                    ok = dd <= 14 and d_hs is not None and d_as is not None and (d_hs, d_as) == (c_hs, c_as)
+                else:
+                    ok = dd <= 21 and d_st in unplayed_statuses and c_st in unplayed_statuses
+                if ok:
+                    per_dup_pass[d_mid].append((dd, c_mid, d_sid, dup_rec, c_rec))
+
+        accept_nearest(per_dup_pass, pass_rule)
+
+    # Stage 3b Pass 4 (PN-67): Knockout AET same-day score mismatch (Opta 90-min vs PitchAPI 120-min post-ET),
+    # strictly corroborated by lineup overlap across BOTH teams + two-directional uniqueness!
+    aet_struct_cands: list[tuple[tuple, tuple]] = []
+    aet_probe_sid_mids: set[tuple[int, int]] = set()
+    for dup_rec in opta_only_matches:
+        (
+            d_mid, d_sid, d_ed, d_day, d_h, d_a, d_hs, d_as, d_st, _drid, _dfin,
+            d_hht, d_aht, d_leg, d_h90, d_a90, d_het, d_aet, d_hpen, d_apen,
+        ) = dup_rec
+        if d_mid in used_dup_mids or d_mid in protected_mids or d_mid in quarantined_s3b_dups or d_ed is None:
+            continue
+        if d_st != "finished" or d_hs is None or d_as is None:
+            continue
+        c_comp_meta = ed_league_meta.get(d_ed, (None, None))
+        for c_rec in pitch_unlinked_by_teams.get((d_sid, d_h, d_a), ()):
+            (
+                c_mid, _c_sid, c_ed, c_day, _c_h, _c_a, c_hs, c_as, c_st, c_rid, _cfin,
+                c_hht, c_aht, c_leg, c_h90, c_a90, c_het, c_aet, c_hpen, c_apen,
+            ) = c_rec
+            if c_mid in used_canon_mids or d_ed != c_ed or d_day != c_day or c_st != "finished":
+                continue
+            if d_leg is not None and c_leg is not None and d_leg != c_leg:
+                continue
+            r_meta_c = round_meta.get(c_rid, (None, None)) if c_rid is not None else (None, None)
+            if not _is_aet_knockout_eligible(r_meta_c[0], r_meta_c[1], c_comp_meta[0], c_comp_meta[1]):
+                continue
+            if not _aet_scores_compatible(
+                c_hs, c_as, d_hs, d_as,
+                pa_hht=c_hht, pa_aht=c_aht, opta_hht=d_hht, opta_aht=d_aht,
+                pa_h90=c_h90, pa_a90=c_a90, opta_h90=d_h90, opta_a90=d_a90,
+                pa_het=c_het, pa_aet=c_aet, opta_het=d_het, opta_aet=d_aet,
+                pa_hpen=c_hpen, pa_apen=c_apen, opta_hpen=d_hpen, opta_apen=d_apen,
+            ):
+                continue
+            aet_struct_cands.append((dup_rec, c_rec))
+            aet_probe_sid_mids.add((d_sid, d_mid))
+            aet_probe_sid_mids.add((c_rec[1], c_mid))
+
+    if aet_struct_cands:
+        aet_lu_by_mid: dict[int, list[tuple[int, int, int | None, str | None]]] = defaultdict(list)
+        probe_sorted = sorted(aet_probe_sid_mids)
+        for mid_lu, tid_lu, pid_lu, sh_lu, pname_lu in conn.execute(
+            """SELECT lp.match_id, lp.team_id, lp.player_id, lp.shirt_number, p.name
+               FROM unnest(%s::smallint[], %s::integer[]) AS u(sid, mid)
+               JOIN core.lineup_players lp ON lp.season_id = u.sid AND lp.match_id = u.mid
+               JOIN core.players p ON p.id = lp.player_id
+               WHERE lp.team_id IS NOT NULL""",
+            ([int(s) for s, _m in probe_sorted], [int(m) for _s, m in probe_sorted]),
+        ).fetchall():
+            aet_lu_by_mid[int(mid_lu)].append((int(tid_lu), int(pid_lu), sh_lu, pname_lu))
+        per_dup_aet: dict[int, list[tuple[int, int, int, tuple, tuple]]] = defaultdict(list)
+        for dup_rec, c_rec in aet_struct_cands:
+            d_mid, d_sid = dup_rec[0], dup_rec[1]
+            c_mid, c_h, c_a = c_rec[0], c_rec[4], c_rec[5]
+            ht_par = (
+                c_rec[11] is not None and c_rec[12] is not None
+                and dup_rec[11] is not None and dup_rec[12] is not None
+                and (c_rec[11], c_rec[12]) == (dup_rec[11], dup_rec[12])
+            )
+            if _lineup_players_match_aet(aet_lu_by_mid.get(d_mid, []), aet_lu_by_mid.get(c_mid, []), c_h, c_a, ht_parity=ht_par):
+                per_dup_aet[d_mid].append((0, c_mid, d_sid, dup_rec, c_rec))
+        accept_nearest(per_dup_aet, "knockout_aet_same_day")
+
+    # Tier 5 (PN-49): Data-driven edition regularity sweep for remaining unlinked unplayed long-range reschedules (> 21d)
+    blocked = incomplete | {r[2] for r in opta_only_matches if r[0] in protected_mids or r[0] in quarantined_s3b_dups}
+    tier5_cand_eds = sorted({
+        r[2] for r in opta_only_matches
+        if r[2] in pitch_all_by_ed and r[2] not in blocked and r[0] not in used_dup_mids and r[8] in unplayed_statuses
+    })
+    if tier5_cand_eds:
+        ed_meta = _reschedule_metadata(conn, tier5_cand_eds)
+
+        linked_p_set = dual_linked_mids | used_canon_mids
+        linked_o_set = dual_linked_mids | used_dup_mids
+
+        # Pre-filter by edition regularity BEFORE running partition-pruned fact probes (Astra P1 #13!)
+        prelim_t5 = _find_regular_edition_reschedules(
+            ed_meta, pitch_all_by_ed, opta_all_by_ed, linked_p_set, linked_o_set,
+        )
+        prelim_eds = sorted({ed_id for _dm, _cm, _sid, ed_id in prelim_t5})
+        if prelim_eds:
+            unlinked_sid_mids = sorted(
+                {(r[1], r[0]) for ed_id in prelim_eds for r in pitch_all_by_ed[ed_id] if r[0] not in linked_p_set}
+                | {(r[1], r[0]) for ed_id in prelim_eds for r in opta_all_by_ed[ed_id] if r[0] not in linked_o_set}
+            )
+            played_fact_mids = _find_played_fact_mids(conn, unlinked_sid_mids)
+
+            def with_facts(by_edition):
+                return {
+                    ed: [(*r[:8], r[8] or r[0] in played_fact_mids) for r in by_edition[ed]]
+                    for ed in prelim_eds
+                }
+
+            for d_mid, c_mid, sid, _ed_id in _find_regular_edition_reschedules(
+                ed_meta, with_facts(pitch_all_by_ed), with_facts(opta_all_by_ed), linked_p_set, linked_o_set,
+            ):
+                if d_mid in protected_mids or d_mid in used_dup_mids or c_mid in used_canon_mids:
+                    continue
+                used_dup_mids.add(d_mid)
+                used_canon_mids.add(c_mid)
+                match_merge_pairs.append((d_mid, c_mid, sid, "regular_edition_tier5", by_mid_rec[d_mid], by_mid_rec[c_mid]))
+
+    return match_merge_pairs
+
+
 def _repair_duplicate_entities_impl(
     conn,
     *,
@@ -11906,22 +12115,9 @@ def _repair_duplicate_entities_impl(
     def _empty_date(row):
         return row[10] is None and not _has_any_score_phase(row)
 
-    def _load_match_snapshot():
-        p_mids = {
-            r[0]
-            for r in conn.execute(
-                "SELECT entity_id FROM core.provider_ids WHERE entity_type='match' AND provider='pitchapi' AND is_current"
-            )
-        }
-        o_mids = {
-            r[0]
-            for r in conn.execute(
-                "SELECT entity_id FROM core.provider_ids WHERE entity_type='match' AND provider='opta' AND is_current"
-            )
-        }
+    def _load_match_snapshot(editions=None):
         # PN-55: strictly exclude archive/cup_key editions and open_matchday/archive source rows!
-        rows = conn.execute(
-            """SELECT m.id, m.season_id, m.competition_season_id, m.match_date, m.home_team_id, m.away_team_id,
+        query = """SELECT m.id, m.season_id, m.competition_season_id, m.match_date, m.home_team_id, m.away_team_id,
                       m.home_score, m.away_score, m.status::text, m.round_id, m.first_finished_at,
                       m.home_score_ht, m.away_score_ht, m.leg,
                       m.home_score_90, m.away_score_90, m.home_score_et, m.away_score_et,
@@ -11929,11 +12125,20 @@ def _repair_duplicate_entities_impl(
                FROM core.matches m
                JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
                WHERE m.season_id >= 2021
-                 AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL AND m.match_date IS NOT NULL
                  AND cs.archive_key IS NULL AND cs.cup_key IS NULL
-                 AND m.source::text NOT IN ('open_matchday', 'archive')
-               ORDER BY m.id"""
-        ).fetchall()
+                 AND m.source::text NOT IN ('open_matchday', 'archive')"""
+        params = ()
+        providers = """SELECT entity_id, provider::text FROM core.provider_ids
+                       WHERE entity_type='match' AND provider IN ('pitchapi','opta') AND is_current"""
+        if editions:
+            query += " AND m.season_id=ANY(%s::smallint[]) AND m.competition_season_id=ANY(%s)"
+            params = (sorted(set(editions.values())), sorted(editions))
+            providers += " AND entity_id=ANY(%s)"
+        rows = conn.execute(query + " ORDER BY m.id", params).fetchall()
+        p_mids, o_mids = set(), set()
+        for mid, provider in conn.execute(providers, ([row[0] for row in rows],) if editions else ()):
+            (p_mids if provider == "pitchapi" else o_mids).add(mid)
+        incomplete = {virtual_cs_map.get(r[2], r[2]) for r in rows if None in r[3:6]}
         projected = [
             (
                 mid, sid, virtual_cs_map.get(ed_id, ed_id), mday, v_team_map.get(htid, htid), v_team_map.get(atid, atid),
@@ -11942,12 +12147,12 @@ def _repair_duplicate_entities_impl(
             for (
                 mid, sid, ed_id, mday, htid, atid, hs, as_, st, rid, fin_at,
                 hs_ht, as_ht, leg, hs_90, as_90, hs_et, as_et, h_pen, a_pen, _ko,
-            ) in rows
+            ) in rows if None not in (mday, htid, atid)
         ]
         ko_map = {r[0]: r[20] for r in rows}
-        return p_mids, o_mids, projected, ko_map
+        return p_mids, o_mids, projected, ko_map, incomplete
 
-    pitch_mids_now, opta_mids_now, all_m_rows, match_kickoff_map = _load_match_snapshot()
+    pitch_mids_now, opta_mids_now, all_m_rows, match_kickoff_map, incomplete = _load_match_snapshot()
 
     # Group non-(Opta-only) matches by (ed_id, sid, home, away) — skip NULL editions! (Fable P0 #1)
     s3a_groups: dict[tuple[int, int, int, int], list[tuple]] = defaultdict(list)
@@ -12159,7 +12364,7 @@ def _repair_duplicate_entities_impl(
             adopt_opta_date=False,
         )
         _rlog("stage3a1_pitch_dup_matches_done", merged=summary["pitch_dup_matches_merged"], seconds=round(time.monotonic() - t_s3a1, 1))
-        pitch_mids_now, opta_mids_now, all_m_rows, match_kickoff_map = _load_match_snapshot()
+        pitch_mids_now, opta_mids_now, all_m_rows, match_kickoff_map, incomplete = _load_match_snapshot()
         stage3a_dup_mids = set()
 
     # Stage 3a-2 (PN-54 2A Saudi Pro League): edition-level strict bijection T*(T-1) sweep over the complete
@@ -12280,230 +12485,15 @@ def _repair_duplicate_entities_impl(
                 adopt_opta_date=False,
             )
         _rlog("stage3a2_saudi_bijection_done", merged=summary["pitch_dup_matches_merged"], seconds=round(time.monotonic() - t_s3a2, 1))
-        pitch_mids_now, opta_mids_now, all_m_rows, match_kickoff_map = _load_match_snapshot()
+        pitch_mids_now, opta_mids_now, all_m_rows, match_kickoff_map, incomplete = _load_match_snapshot()
         stage3a_dup_mids = set()
 
     # STAGE 3b: OPTA-VS-PITCHAPI DUPLICATE MATCHES + TIER 5 REGULARITY SWEEP (PN-45/PN-49)
-    pitch_unlinked_by_teams: dict[tuple[int, int, int], list[tuple]] = defaultdict(list)
-    opta_only_matches: list[tuple] = []
-    all_by_teams: dict[tuple[int, int, int], list[tuple]] = defaultdict(list)
-    by_mid_rec: dict[int, tuple] = {}
-    pitch_all_by_ed: dict[int, list[tuple]] = defaultdict(list)
-    opta_all_by_ed: dict[int, list[tuple]] = defaultdict(list)
-    dual_linked_mids: set[int] = set()
-
-    for rec in all_m_rows:
-        (
-            mid, sid, p_ed, mday, p_h, p_a, hs, as_, st, _rid, fin_at,
-            hs_ht, as_ht, _leg, _h90, _a90, _het, _aet, _hpen, _apen,
-        ) = rec
-        if mid in stage3a_dup_mids:
-            continue
-        by_mid_rec[mid] = rec
-        all_by_teams[(sid, p_h, p_a)].append(rec)
-        is_p = mid in pitch_mids_now
-        is_o = mid in opta_mids_now
-        has_played_sig = not _empty_date(rec)
-        if is_p and p_ed is not None:
-            pitch_all_by_ed[p_ed].append((mid, sid, p_h, p_a, mday, st, hs, as_, has_played_sig))
-        if is_o and p_ed is not None:
-            opta_all_by_ed[p_ed].append((mid, sid, p_h, p_a, mday, st, hs, as_, has_played_sig))
-        if is_p and is_o:
-            dual_linked_mids.add(mid)
-        elif is_p and not is_o:
-            pitch_unlinked_by_teams[(sid, p_h, p_a)].append(rec)
-        elif is_o and not is_p:
-            opta_only_matches.append(rec)
-
-    # Strict same-edition matching with FULL TWO-DIRECTIONAL ambiguity check (Astra P1 incomplete_reverse_repair):
-    # record ALL minimum-distance edges at BOTH ends BEFORE discarding left-ambiguous Opta matches!
-    match_merge_pairs: list[tuple[int, int, int, str, tuple, tuple]] = []
-    used_dup_mids: set[int] = set()
-    used_canon_mids: set[int] = set()
-    quarantined_s3b_dups: set[int] = set()
-
-    for pass_tier, pass_rule in ((1, "date_2d"), (2, "score_14d"), (3, "unplayed_21d")):
-        per_dup_pass: dict[int, list[tuple[int, int, int, tuple, tuple]]] = defaultdict(list)
-        for dup_rec in opta_only_matches:
-            d_mid, d_sid, d_ed, d_day, d_h, d_a, d_hs, d_as, d_st, _drid, _dfin, _dhht, _daht, _dleg = dup_rec[:14]
-            if d_mid in used_dup_mids or d_mid in protected_mids or d_mid in quarantined_s3b_dups or d_ed is None:
-                continue
-            for c_rec in pitch_unlinked_by_teams.get((d_sid, d_h, d_a), ()):
-                c_mid, _c_sid, c_ed, c_day, _c_h, _c_a, c_hs, c_as, c_st, _crid, _cfin, _chht, _caht, _cleg = c_rec[:14]
-                if c_mid in used_canon_mids or d_ed != c_ed:
-                    continue
-                if not _score_phases_compatible(dup_rec, c_rec):
-                    continue
-                dd = abs((d_day - c_day).days)
-                if pass_tier == 1:
-                    ok = dd <= 2
-                elif pass_tier == 2:
-                    ok = dd <= 14 and d_hs is not None and d_as is not None and (d_hs, d_as) == (c_hs, c_as)
-                else:
-                    ok = dd <= 21 and d_st in unplayed_statuses and c_st in unplayed_statuses
-                if ok:
-                    per_dup_pass[d_mid].append((dd, c_mid, d_sid, dup_rec, c_rec))
-
-        # Direction 1 & Direction 2: populate by_canon_pass with ALL min-dd edges BEFORE rejecting left-ambiguous dups!
-        left_ambig_pass: set[int] = set()
-        by_canon_pass: dict[int, list[tuple[int, int, int, tuple, tuple]]] = defaultdict(list)
-        for d_mid, cands in per_dup_pass.items():
-            cands.sort(key=lambda x: (x[0], x[1]))
-            min_dd = cands[0][0]
-            for dd, c_mid, d_sid, d_rec, c_rec in cands:
-                if dd == min_dd:
-                    by_canon_pass[c_mid].append((dd, d_mid, d_sid, d_rec, c_rec))
-            if len(cands) > 1 and cands[0][0] == cands[1][0]:
-                left_ambig_pass.add(d_mid)
-                quarantined_s3b_dups.add(d_mid)
-
-        for c_mid, ops in sorted(by_canon_pass.items()):
-            ops.sort(key=lambda x: (x[0], x[1]))
-            if len(ops) > 1 and ops[0][0] == ops[1][0]:
-                # Equidistant collision: skip ALL tied Opta matches targeting c_mid!
-                for _dd, d_mid, _sid, _dr, _cr in ops:
-                    quarantined_s3b_dups.add(d_mid)
-                continue
-            _dd, d_mid, sid, d_rec, c_rec = ops[0]
-            if d_mid in left_ambig_pass or d_mid in used_dup_mids or c_mid in used_canon_mids:
-                continue
-            used_dup_mids.add(d_mid)
-            used_canon_mids.add(c_mid)
-            match_merge_pairs.append((d_mid, c_mid, sid, pass_rule, d_rec, c_rec))
-
-    # Stage 3b Pass 4 (PN-67): Knockout AET same-day score mismatch (Opta 90-min vs PitchAPI 120-min post-ET),
-    # strictly corroborated by lineup overlap across BOTH teams + two-directional uniqueness!
-    aet_struct_cands: list[tuple[tuple, tuple]] = []
-    aet_probe_sid_mids: set[tuple[int, int]] = set()
-    for dup_rec in opta_only_matches:
-        (
-            d_mid, d_sid, d_ed, d_day, d_h, d_a, d_hs, d_as, d_st, _drid, _dfin,
-            d_hht, d_aht, d_leg, d_h90, d_a90, d_het, d_aet, d_hpen, d_apen,
-        ) = dup_rec
-        if d_mid in used_dup_mids or d_mid in protected_mids or d_mid in quarantined_s3b_dups or d_ed is None:
-            continue
-        if d_st != "finished" or d_hs is None or d_as is None:
-            continue
-        c_comp_meta = ed_league_meta.get(d_ed, (None, None))
-        for c_rec in pitch_unlinked_by_teams.get((d_sid, d_h, d_a), ()):
-            (
-                c_mid, _c_sid, c_ed, c_day, _c_h, _c_a, c_hs, c_as, c_st, c_rid, _cfin,
-                c_hht, c_aht, c_leg, c_h90, c_a90, c_het, c_aet, c_hpen, c_apen,
-            ) = c_rec
-            if c_mid in used_canon_mids or d_ed != c_ed or d_day != c_day or c_st != "finished":
-                continue
-            if d_leg is not None and c_leg is not None and d_leg != c_leg:
-                continue
-            r_meta_c = round_meta.get(c_rid, (None, None)) if c_rid is not None else (None, None)
-            if not _is_aet_knockout_eligible(r_meta_c[0], r_meta_c[1], c_comp_meta[0], c_comp_meta[1]):
-                continue
-            if not _aet_scores_compatible(
-                c_hs, c_as, d_hs, d_as,
-                pa_hht=c_hht, pa_aht=c_aht, opta_hht=d_hht, opta_aht=d_aht,
-                pa_h90=c_h90, pa_a90=c_a90, opta_h90=d_h90, opta_a90=d_a90,
-                pa_het=c_het, pa_aet=c_aet, opta_het=d_het, opta_aet=d_aet,
-                pa_hpen=c_hpen, pa_apen=c_apen, opta_hpen=d_hpen, opta_apen=d_apen,
-            ):
-                continue
-            aet_struct_cands.append((dup_rec, c_rec))
-            aet_probe_sid_mids.add((d_sid, d_mid))
-            aet_probe_sid_mids.add((c_rec[1], c_mid))
-
-    if aet_struct_cands:
-        aet_lu_by_mid: dict[int, list[tuple[int, int, int | None, str | None]]] = defaultdict(list)
-        probe_sorted = sorted(aet_probe_sid_mids)
-        for mid_lu, tid_lu, pid_lu, sh_lu, pname_lu in conn.execute(
-            """SELECT lp.match_id, lp.team_id, lp.player_id, lp.shirt_number, p.name
-               FROM unnest(%s::smallint[], %s::integer[]) AS u(sid, mid)
-               JOIN core.lineup_players lp ON lp.season_id = u.sid AND lp.match_id = u.mid
-               JOIN core.players p ON p.id = lp.player_id
-               WHERE lp.team_id IS NOT NULL""",
-            ([int(s) for s, _m in probe_sorted], [int(m) for _s, m in probe_sorted]),
-        ).fetchall():
-            aet_lu_by_mid[int(mid_lu)].append((int(tid_lu), int(pid_lu), sh_lu, pname_lu))
-        per_dup_aet: dict[int, list[tuple[int, int, int, tuple, tuple]]] = defaultdict(list)
-        for dup_rec, c_rec in aet_struct_cands:
-            d_mid, d_sid = dup_rec[0], dup_rec[1]
-            c_mid, c_h, c_a = c_rec[0], c_rec[4], c_rec[5]
-            ht_par = (
-                c_rec[11] is not None and c_rec[12] is not None
-                and dup_rec[11] is not None and dup_rec[12] is not None
-                and (c_rec[11], c_rec[12]) == (dup_rec[11], dup_rec[12])
-            )
-            if _lineup_players_match_aet(aet_lu_by_mid.get(d_mid, []), aet_lu_by_mid.get(c_mid, []), c_h, c_a, ht_parity=ht_par):
-                per_dup_aet[d_mid].append((0, c_mid, d_sid, dup_rec, c_rec))
-        left_ambig_aet: set[int] = set()
-        by_canon_aet: dict[int, list[tuple[int, int, int, tuple, tuple]]] = defaultdict(list)
-        for d_mid, cands in per_dup_aet.items():
-            cands.sort(key=lambda x: (x[0], x[1]))
-            for dd, c_mid, d_sid, d_rec, c_rec in cands:
-                by_canon_aet[c_mid].append((dd, d_mid, d_sid, d_rec, c_rec))
-            if len(cands) > 1:
-                left_ambig_aet.add(d_mid)
-                quarantined_s3b_dups.add(d_mid)
-        for c_mid, ops in sorted(by_canon_aet.items()):
-            ops.sort(key=lambda x: (x[0], x[1]))
-            if len(ops) > 1:
-                for _dd, d_mid, _sid, _dr, _cr in ops:
-                    quarantined_s3b_dups.add(d_mid)
-                continue
-            _dd, d_mid, sid, d_rec, c_rec = ops[0]
-            if d_mid in left_ambig_aet or d_mid in used_dup_mids or c_mid in used_canon_mids:
-                continue
-            used_dup_mids.add(d_mid)
-            used_canon_mids.add(c_mid)
-            match_merge_pairs.append((d_mid, c_mid, sid, "knockout_aet_same_day", d_rec, c_rec))
-
-    # Tier 5 (PN-49): Data-driven edition regularity sweep for remaining unlinked unplayed long-range reschedules (> 21d)
-    tier5_cand_eds = sorted({
-        r[2]
-        for r in opta_only_matches
-        if r[2] is not None and r[0] not in used_dup_mids and r[0] not in protected_mids and r[0] not in quarantined_s3b_dups
-        and r[8] in unplayed_statuses and r[2] in pitch_all_by_ed
-    })
-    if tier5_cand_eds:
-        ed_meta: dict[int, tuple[str | None, str | None, bool]] = {}
-        # Astra P1 #12 & Fable P1 #6: Python regex evaluation (avoids Postgres \b backspace trap!)
-        playoff_eds = _find_playoff_editions(conn, tier5_cand_eds)
-        for ed_id, ckind, cname in conn.execute(
-            """SELECT cs.id, c.kind::text, c.name
-               FROM core.competition_seasons cs
-               JOIN core.competitions c ON c.id = cs.competition_id
-               WHERE cs.id = ANY(%s)""",
-            (tier5_cand_eds,),
-        ):
-            ed_meta[ed_id] = (ckind, cname, ed_id in playoff_eds)
-
-        linked_p_set = dual_linked_mids | used_canon_mids
-        linked_o_set = dual_linked_mids | used_dup_mids
-
-        # Pre-filter by edition regularity BEFORE running partition-pruned fact probes (Astra P1 #13!)
-        prelim_t5 = _find_regular_edition_reschedules(
-            ed_meta, pitch_all_by_ed, opta_all_by_ed, linked_p_set, linked_o_set,
-        )
-        prelim_eds = sorted({ed_id for _dm, _cm, _sid, ed_id in prelim_t5})
-        if prelim_eds:
-            unlinked_sid_mids = sorted(
-                {(r[1], r[0]) for ed_id in prelim_eds for r in pitch_all_by_ed[ed_id] if r[0] not in linked_p_set}
-                | {(r[1], r[0]) for ed_id in prelim_eds for r in opta_all_by_ed[ed_id] if r[0] not in linked_o_set}
-            )
-            played_fact_mids = _find_played_fact_mids(conn, unlinked_sid_mids)
-
-            def with_facts(by_edition):
-                return {
-                    ed: [(*r[:8], r[8] or r[0] in played_fact_mids) for r in by_edition[ed]]
-                    for ed in prelim_eds
-                }
-
-            for d_mid, c_mid, sid, _ed_id in _find_regular_edition_reschedules(
-                ed_meta, with_facts(pitch_all_by_ed), with_facts(opta_all_by_ed), linked_p_set, linked_o_set,
-            ):
-                if d_mid in protected_mids or d_mid in used_dup_mids or c_mid in used_canon_mids:
-                    continue
-                used_dup_mids.add(d_mid)
-                used_canon_mids.add(c_mid)
-                match_merge_pairs.append((d_mid, c_mid, sid, "regular_edition_tier5", by_mid_rec[d_mid], by_mid_rec[c_mid]))
-
+    match_merge_pairs = _cross_provider_pairs(
+        conn, pitch_mids_now, opta_mids_now, all_m_rows, protected_mids,
+        round_meta, ed_league_meta, incomplete, stage3a_dup_mids,
+    )
+    used_dup_mids = {row[0] for row in match_merge_pairs}
     summary["matches_found"] = len(match_merge_pairs)
     for d_mid, c_mid, sid, rule, d_rec, c_rec in match_merge_pairs[:40]:
         summary["sample_matches"].append({
@@ -12522,14 +12512,35 @@ def _repair_duplicate_entities_impl(
         })
 
     if not dry_run and match_merge_pairs:
+        def recheck_cross_provider():
+            # A new equally close fixture can make either side ambiguous,
+            # even if neither of the two proposed rows has changed.
+            scope = {row[4][2]: row[2] for row in match_merge_pairs}
+            pitch, opta, live, _, missing = _load_match_snapshot(scope)
+            rounds = {rid: (stage, name) for rid, stage, name in conn.execute(
+                "SELECT id, stage::text, name FROM core.rounds WHERE competition_season_id=ANY(%s)", (sorted(scope),),
+            )}
+            competitions = {ed: (kind, name) for ed, kind, name in conn.execute(
+                """SELECT cs.id, c.kind::text, c.name FROM core.competition_seasons cs
+                   JOIN core.competitions c ON c.id=cs.competition_id WHERE cs.id=ANY(%s)""", (sorted(scope),),
+            )}
+            protected = set(_OMD_PROTECTED_IDS) | {mid for mid, in conn.execute(
+                """SELECT match_id FROM core.team_side_corrections WHERE match_id=ANY(%(mids)s)
+                   UNION ALL SELECT match_id FROM core.archive_match_attestations WHERE match_id=ANY(%(mids)s)
+                   UNION ALL SELECT match_id FROM core.match_score_selections WHERE match_id=ANY(%(mids)s)""",
+                {"mids": [r[0] for r in live]},
+            )}
+            current = _cross_provider_pairs(conn, pitch, opta, live, protected, rounds, competitions, missing)
+            return {(rule, dup, kept): None for dup, kept, _, rule, _, _ in current}
+
         t_s = time.monotonic()
         summary["matches_merged"] = _execute_match_merges(
             conn, agg_target, match_merge_pairs, governed_ht_mids,
             touched_matches, touched_editions, touched_teams, summary,
-            adopt_opta_date=True,
+            adopt_opta_date=True, require_opta_to_pitchapi=True, recheck_league=recheck_cross_provider,
         )
         _rlog("stage3b_matches_done", merged=summary["matches_merged"], seconds=round(time.monotonic() - t_s, 1))
-        pitch_mids_now, opta_mids_now, all_m_rows, match_kickoff_map = _load_match_snapshot()
+        pitch_mids_now, opta_mids_now, all_m_rows, match_kickoff_map, incomplete = _load_match_snapshot()
         used_dup_mids = set()
 
     # STAGE 3c: OPTA-VS-OPTA SUPERSEDED GHOST MATCHES (PN-54 / PN-56i / PN-68: Magyar Kupa / FA Cup / Slovenian Cup)
@@ -12605,6 +12616,7 @@ def _repair_duplicate_entities_impl(
             s3c_groups[(rec[2], rec[1], rec[4], rec[5])].append(rec)
 
     struct_s3c_cands: list[tuple[int, tuple, tuple, bool]] = []
+    friendlies = _friendly_editions(conn, {key[0] for key, rows in s3c_groups.items() if len(rows) == 2})
     ed_ghost_keys: dict[int, set[str]] = defaultdict(set)
     for (ed_id, _sid, _ht, _at), grp in sorted(s3c_groups.items()):
         if len(grp) != 2:
@@ -12614,9 +12626,6 @@ def _repair_duplicate_entities_impl(
             continue
         if not _score_phases_compatible(r0, r1):
             continue
-        cmeta = ed_league_meta.get(ed_id)
-        comp_name = (cmeta[1] if cmeta else "") or ""
-        is_friendly = "friendly" in comp_name.lower() or "friendlies" in comp_name.lower()
 
         def _is_opta_ghost(r):
             return (
@@ -12638,7 +12647,7 @@ def _repair_duplicate_entities_impl(
         g_okey = opta_key_by_mid.get(ghost[0])
         if g_okey:
             ed_ghost_keys[ed_id].add(g_okey)
-        struct_s3c_cands.append((ed_id, ghost, keeper, is_friendly))
+        struct_s3c_cands.append((ed_id, ghost, keeper, ed_id in friendlies))
 
     # Certify edition coverage ONLY when opta_fixtures_path covers ALL non-ghost DB Opta matches of ed_id
     # (and at least max(2, len(db_opta_keys_ed) - len(ed_ghost_keys)) when len(db_opta_keys_ed) >= 2).
@@ -12724,7 +12733,7 @@ def _repair_duplicate_entities_impl(
             opta_3c_withdrawn_mids=opta_3c_withdrawn_mids,
         )
         _rlog("stage3c_opta_vs_opta_done", merged=summary["opta_vs_opta_matches_merged"], seconds=round(time.monotonic() - t_s3c, 1))
-        pitch_mids_now, opta_mids_now, all_m_rows, match_kickoff_map = _load_match_snapshot()
+        pitch_mids_now, opta_mids_now, all_m_rows, match_kickoff_map, incomplete = _load_match_snapshot()
 
     # Audit any remaining close pairs (same season/home/away within ±2d) NOT covered by Stage 3a, 3b, or 3c (PN-68)
     excluded_close_mids = stage3a_dup_mids | used_dup_mids | stage3c_dup_mids

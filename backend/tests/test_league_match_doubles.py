@@ -1234,6 +1234,135 @@ class MatchRepairs(Base):
         self.assertFalse(self.one("""SELECT 1 FROM core.provider_ids WHERE entity_type='match' AND provider='opta'
                                      AND entity_id=%s AND is_current""", played[1]))
 
+    def long_reschedule(self, label):
+        edition, teams = self.league(label, kind="league")
+        day = date(SEASON, 9, 1)
+        changes = []
+        for home in teams:
+            for away in teams:
+                if home == away:
+                    continue
+                if len(changes) < 2:
+                    pitch = self.match(edition, home, away, day, "postponed")
+                    opta = self.match(edition, home, away, day + timedelta(days=56), "not_started", by="opta")
+                    changes.append((opta, pitch))
+                else:
+                    self.match(edition, home, away, day, by="both")
+        return edition, teams, changes
+
+    def before_merging(self, change):
+        from vega.panna import reconcile
+
+        merge = reconcile._execute_match_merges
+
+        def apply(*args, **kwargs):
+            with psycopg.connect(DSN, autocommit=True) as other, patch.object(self, "db", other):
+                other.execute("SET ROLE vega_collect")
+                other.execute("SET lock_timeout='2s'")
+                change()
+            return merge(*args, **kwargs)
+
+        with patch.object(reconcile, "_execute_match_merges", apply):
+            return self.repair()
+
+    def test_long_reschedule_checks_every_row_and_all_playoff_labels(self):
+        editions = []
+        for label in ("Play Offs", "Play-Offs", "Finals", "Apertura", None):
+            edition, teams, _ = self.long_reschedule(label or "Undated fixture")
+            if label:
+                self.round(edition, label)
+            else:
+                self.match(edition, *teams[:2], None, "not_started")
+            editions.append(edition)
+        control, _, changes = self.long_reschedule("Regular season")
+        before = {ed: self.ids(ed) for ed in editions}
+        with self.subTest(stage="preview"):
+            self.assertEqual(self.repair(dry_run=True)["matches_found"], 2)
+        self.assertEqual(self.repair()["matches_merged"], 2)
+        self.assertEqual({ed: self.ids(ed) for ed in editions}, before)
+        self.assertEqual(len(self.ids(control)), 30)
+        for old, kept in changes:
+            self.assertGone(old, kept)
+
+    def test_the_whole_schedule_must_still_be_regular_and_unplayed(self):
+        extra, clubs, _ = self.long_reschedule("Extra date")
+        scored, _, with_score = self.long_reschedule("First half")
+        ended, _, with_result = self.long_reschedule("Late result")
+        unchanged, _, ok = self.long_reschedule("Regular")
+
+        def change():
+            self.match(extra, *clubs[:2], date(SEASON, 12, 8), "not_started")
+            self.x("UPDATE core.matches SET home_score_ht=1,away_score_ht=0 WHERE id=%s", with_score[0][0])
+            self.x("""UPDATE core.matches SET status='finished',home_score=1,away_score=0,first_finished_at=now()
+                      WHERE id=%s""", with_result[1][1])
+
+        result = self.before_merging(change)
+        self.assertEqual((result["matches_found"], result["matches_merged"]), (8, 2))
+        self.assertEqual([len(self.ids(ed)) for ed in (extra, scored, ended, unchanged)], [33, 32, 32, 30])
+        for old, kept in ok:
+            self.assertGone(old, kept)
+
+    def test_a_late_equidistant_match_holds_a_pair_in_either_direction(self):
+        edition, teams = self.league()
+        day = date(SEASON, 9, 1)
+        pairs = []
+        for away in teams[1:4]:
+            kept = self.match(edition, teams[0], away, day)
+            old = self.match(edition, teams[0], away, day + timedelta(days=1), by="opta")
+            pairs.append((old, kept))
+
+        def change():
+            self.match(edition, teams[0], teams[1], day + timedelta(days=2), round="Second date")
+            self.match(edition, teams[0], teams[2], day - timedelta(days=1), by="opta")
+
+        done = self.before_merging(change)
+        self.assertEqual((done["matches_found"], done["matches_merged"]), (3, 1))
+        self.assertGone(*pairs[-1])
+        self.assertEqual(len(self.ids(edition)), 7)
+
+    def test_extra_time_still_needs_both_lineups_and_a_unique_opposite_record(self):
+        day = date(SEASON, 10, 4)
+        edition, teams = self.league("National Cup", kind="cup")
+        home = teams[0]
+        for away, sides, copies in ((teams[1], (3, 2), 1), (teams[2], (3, 3), 2), (teams[3], (3, 3), 1)):
+            kept = self.match(edition, home, away, day, score=(2, 1), ht=(1, 0))
+            old = [self.match(edition, home, away, day, score=(1, 1), by="opta", ht=(1, 0)) for _ in range(copies)]
+            for team, count in zip((home, away), sides):
+                for shirt in range(1, count + 1):
+                    player = self.one("INSERT INTO core.players(name) VALUES (%s) RETURNING id", f"Player {team} {shirt}")
+                    for match in [kept, *old]:
+                        self.x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number)
+                                  VALUES (%s,%s,%s,%s,true,%s)""", SEASON, match, team, player, shirt)
+        done = self.repair()
+        self.assertEqual([pair["rule"] for pair in done["sample_matches"]], ["knockout_aet_same_day"])
+        self.assertEqual(done["matches_merged"], 1)
+        self.assertGone(old[0], kept)
+        self.assertEqual(self.x("SELECT home_score,away_score FROM core.matches WHERE id=%s", kept).fetchone(), (2, 1))
+
+    def test_the_age_rule_respects_the_friendly_code_and_a_late_name_correction(self):
+        from datetime import datetime, timezone
+
+        day = datetime.now(timezone.utc).date() - timedelta(days=8)
+        editions, pairs = [], []
+        for label in ("Matchs amicaux", "International matches", "League"):
+            ed, (home, away, *_) = self.league(label)
+            old = self.match(ed, home, away, day, "postponed", by="opta")
+            played = self.match(ed, home, away, day, by="opta")
+            editions.append(ed)
+            pairs.append((old, played))
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  SELECT 'competition','opta','Intl_Friendlies',competition_id FROM core.competition_seasons
+                  WHERE id=%s""", editions[0])
+
+        def correction():
+            self.x("""UPDATE core.competitions SET name='International Friendlies'
+                      WHERE id=(SELECT competition_id FROM core.competition_seasons WHERE id=%s)""", editions[1])
+
+        done = self.before_merging(correction)
+        self.assertEqual((done["opta_vs_opta_matches_found"], done["opta_vs_opta_matches_merged"]), (2, 1))
+        self.assertEqual([len(self.ids(ed)) for ed in editions], [2, 2, 1])
+        self.assertGone(*pairs[-1])
+
     def test_short_withdrawal_window_still_requires_the_remaining_opta_calendar(self):
         from datetime import datetime, timezone
         from tempfile import TemporaryDirectory

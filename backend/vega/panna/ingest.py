@@ -2,6 +2,7 @@
 
 from array import array
 from collections import Counter, defaultdict
+from contextlib import contextmanager, ExitStack
 from datetime import timedelta
 from functools import wraps
 import json
@@ -41,7 +42,7 @@ from .catalog import (
 )
 from . import reviewed_own_goals, reviewed_replays, reviewed_results
 from .extra_time import settle_extra_time
-from .halves import ACTIONS, KeptHalves, Row, credit_own_goals, facts_of, order_halves
+from .halves import ACTIONS, KeptHalves, Row, _without_raw, credit_own_goals, facts_of, order_halves
 from .shot_evidence import goal_action, prior_credits, same_credit, shot_outcome as _map_shot_outcome, taker_label
 from .reconcile import (
     FixtureCoverage,
@@ -236,9 +237,6 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
 
     `cols` begins with season_id, match_id and the number of the row in the match. Returns the rows written and the
     matches changed. Every column but `updated_at` is compared, those that `rows` do not give (NULL) included."""
-    rows = list({r[:3]: r for r in rows}.values())  # the last of two rows of one number, as an upsert keeps
-    if not rows:
-        return 0, set()
     cols, rows = joined_details.supplement(conn, target_table, cols, rows, rejects_joined_shot=rejects_joined_shot)
     if target_table == "shots" and "is_blocked" in cols:
         # A missing flag can be filled from the joined feed before applying
@@ -582,8 +580,6 @@ def _mark_present_in_partitioned_table(
     ).format(tbl=sql.Identifier(table))
     for sid, mids in unseen_by_sid.items():
         mid_list = sorted(mids)
-        if not mid_list:
-            continue
         present = {int(r[0]) for r in conn.execute(q, (mid_list, int(sid))).fetchall()}
         for mid in mid_list:
             checked_present[mid] = mid in present
@@ -1682,8 +1678,6 @@ _SHOTS_AGG_PENDING_TAG = "_shots_agg_pending"
 
 def _record_shots_agg_pending_tx(cur, asset_name: str, sid_mids: list[tuple[int, int]]) -> None:
     clean = sorted({(int(s), int(m)) for s, m in sid_mids})
-    if not clean:
-        return
     payload = json.dumps({"sid_mids": [[s, m] for s, m in clean]}, separators=(",", ":"))
     cur.execute(
         """INSERT INTO ops.panna_sync_state(release_tag, asset_name, status, checkpoint, updated_at)
@@ -1868,8 +1862,6 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200) -> 
 
 def _bump_shots_invalidation_tx(conn, touched_sid_mids: list[tuple[int, int]], *, asset_prefix: str = "shots") -> None:
     """Bump core.matches.revision, queue ops.dirty_scopes (before ops.resource_versions!), and journal agg.shot_xg purge (PN-80)."""
-    if not touched_sid_mids:
-        return
     mids = {int(m) for _s, m in touched_sid_mids}
     _bump_matches_tx(conn, mids, calculate=mids)
     _journal_shots_agg_tx(conn, touched_sid_mids, asset_prefix=asset_prefix)
@@ -2412,6 +2404,28 @@ def _shot_repair_targets(conn, chunk, evidence, *, coords, lock):
     return [(sid, mid, key, *value) for (sid, mid), keyed in targets.items() for key, value in keyed.items()]
 
 
+@contextmanager
+def _shot_repair_file(path, scratch_dir, prefix):
+    if path is not None:
+        yield path
+        return
+    from .catalog import classify_asset, discover_github_assets
+    from .sync import _materialize_ephemeral
+
+    token = os.environ.get("GITHUB_TOKEN")
+    assets = discover_github_assets(token=token, releases=("opta-latest",))
+    target = next((a for a in assets if classify_asset(a["release_tag"], a["name"]) == "opta_shot_events"), None)
+    if target is None:
+        raise RuntimeError("MISSING_PANNADATA_ASSET: opta_shot_events")
+    with ExitStack() as cleanup:
+        if scratch_dir is None:
+            scratch_dir = cleanup.enter_context(tempfile.TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True))
+        path, temporary, _, _ = _materialize_ephemeral(target, Path(scratch_dir), token=token)
+        if temporary:
+            cleanup.callback(path.unlink, missing_ok=True)
+        yield path
+
+
 def repair_shot_coords(
     conn,
     opta_shot_events_path: Path | None = None,
@@ -2427,8 +2441,6 @@ def repair_shot_coords(
     105x68m transform via `normalize_opta_shot_coords`, and updates ONLY Opta-keyed (`^[0-9]+$`) rows
     where stored values `IS DISTINCT FROM` target values — guaranteeing 0 double-scaling across retries!
     """
-    from .catalog import classify_asset, discover_github_assets
-    from .sync import _materialize_ephemeral
 
     summary = {
         "status": "ok",
@@ -2439,27 +2451,11 @@ def repair_shot_coords(
         "sentinel_zeros_nulled": 0,
         "agg_shot_xg_purged": 0,
     }
-    temp_path: Path | None = None
-    ephemeral_scratch: Path | None = None
-    try:
-        if opta_shot_events_path is None:
-            scratch = Path(scratch_dir) if scratch_dir else Path(tempfile.mkdtemp(prefix="vega-panna-shots-"))
-            if scratch_dir is None:
-                ephemeral_scratch = scratch
-            token = os.environ.get("GITHUB_TOKEN")
-            assets = discover_github_assets(token=token, releases=("opta-latest",))
-            target = next((a for a in assets if classify_asset(a["release_tag"], a["name"]) == "opta_shot_events"), None)
-            if target is None:
-                raise RuntimeError("MISSING_PANNADATA_ASSET: opta_shot_events")
-            mat = _materialize_ephemeral(target, scratch, token=token)
-            opta_shot_events_path = mat[0]
-            if mat[1]:
-                temp_path = mat[0]
-
+    with _shot_repair_file(opta_shot_events_path, scratch_dir, "vega-panna-shots-") as path:
         dry_counted_keys: set[tuple[int, int, str]] = set()
         dry_updated_sms: set[tuple[int, int]] = set()
         for start, chunk, evidence in _shot_repair_chunks(
-            conn, opta_shot_events_path, summary, chunk_size, coords=True,
+            conn, path, summary, chunk_size, coords=True,
         ):
             if dry_run:
                 targets = _shot_repair_targets(conn, chunk, evidence, coords=True, lock=False)
@@ -2561,13 +2557,6 @@ def repair_shot_coords(
         if not dry_run:
             summary["agg_shot_xg_purged"] = _drain_shots_agg_pending(conn, calc_conn=calc_conn)
         return summary
-    finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
-        if ephemeral_scratch is not None:
-            import shutil
-
-            shutil.rmtree(ephemeral_scratch, ignore_errors=True)
 
 
 def repair_shot_situations(
@@ -2587,8 +2576,6 @@ def repair_shot_situations(
     bumps `core.matches.revision` + queues `ops.dirty_scopes` + invalidates stale `agg.shot_xg` via
     `_drain_shots_agg_pending`. 100% idempotent (2nd run reports 0 updates).
     """
-    from .catalog import classify_asset, discover_github_assets
-    from .sync import _materialize_ephemeral
 
     summary = {
         "status": "ok",
@@ -2598,25 +2585,9 @@ def repair_shot_situations(
         "rows_updated": 0,
         "agg_shot_xg_purged": 0,
     }
-    temp_path: Path | None = None
-    ephemeral_scratch: Path | None = None
-    try:
-        if opta_shot_events_path is None:
-            scratch = Path(scratch_dir) if scratch_dir else Path(tempfile.mkdtemp(prefix="vega-panna-shot-sit-"))
-            if scratch_dir is None:
-                ephemeral_scratch = scratch
-            token = os.environ.get("GITHUB_TOKEN")
-            assets = discover_github_assets(token=token, releases=("opta-latest",))
-            target = next((a for a in assets if classify_asset(a["release_tag"], a["name"]) == "opta_shot_events"), None)
-            if target is None:
-                raise RuntimeError("MISSING_PANNADATA_ASSET: opta_shot_events")
-            mat = _materialize_ephemeral(target, scratch, token=token)
-            opta_shot_events_path = mat[0]
-            if mat[1]:
-                temp_path = mat[0]
-
+    with _shot_repair_file(opta_shot_events_path, scratch_dir, "vega-panna-shot-sit-") as path:
         for start, chunk, evidence in _shot_repair_chunks(
-            conn, opta_shot_events_path, summary, chunk_size, coords=False,
+            conn, path, summary, chunk_size, coords=False,
         ):
             if dry_run:
                 targets = _shot_repair_targets(conn, chunk, evidence, coords=False, lock=False)
@@ -2672,13 +2643,6 @@ def repair_shot_situations(
         if not dry_run:
             summary["agg_shot_xg_purged"] = _drain_shots_agg_pending(conn, calc_conn=calc_conn)
         return summary
-    finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
-        if ephemeral_scratch is not None:
-            import shutil
-
-            shutil.rmtree(ephemeral_scratch, ignore_errors=True)
 
 
 def load_shot_aggregates(
@@ -3870,12 +3834,8 @@ def _copy_actions(conn, table: str, rows: list[tuple]) -> None:
 
 def _same_actions(conn, rows: list[tuple], pairs: set[tuple[int, int]]) -> set[tuple[int, int]]:
     """Of the matches `pairs` of (season, match), those whose actions among `rows` are all stored as they are."""
-    by_sid: dict[int, set[int]] = defaultdict(set)
-    for sid, mid in pairs:
-        by_sid[sid].add(mid)
-    stored: dict[int, bool] = {}
-    _mark_present_in_partitioned_table(conn, "match_actions", by_sid, stored)
-    known = {(sid, mid) for sid, mid in pairs if stored.get(mid)}
+    missing = _without_raw(conn, pairs)
+    known = {pair for pair in pairs if pair[1] not in missing}
     if not known:
         return set()
     conn.execute("DROP TABLE IF EXISTS pg_temp._panna_actions")
@@ -5676,15 +5636,17 @@ def repair_opta_events(
             by_match.clear()
         return summary
     finally:
-        for p in temp_cleanup:
-            p.unlink(missing_ok=True)
-        if ephemeral_scratch is not None:
-            shutil.rmtree(ephemeral_scratch, ignore_errors=True)
-        if got_lock and not getattr(conn, "closed", False):
-            try:
-                conn.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
-            except Exception:
-                pass
+        try:
+            for p in temp_cleanup:
+                p.unlink(missing_ok=True)
+            if ephemeral_scratch is not None:
+                shutil.rmtree(ephemeral_scratch, ignore_errors=True)
+        finally:
+            if got_lock and not getattr(conn, "closed", False):
+                try:
+                    conn.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
+                except Exception:
+                    pass
 
 
 def pin_opta_calendar(conn, fixtures, *, asset_sha256, published, competitions=None):

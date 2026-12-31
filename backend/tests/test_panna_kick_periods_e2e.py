@@ -127,6 +127,18 @@ class KickPeriods(OptaFilesCase):
         self.assertEqual(self.phases(mid), {1: "second_half", 2: "second_half",
                                             **dict.fromkeys(range(101, 108), "penalties")})
 
+    def test_a_chronological_replay_cannot_turn_a_kick_into_the_rebound_of_a_later_goal(self):
+        mid = self.match("sorted", score=(1, 1), home_penalty_score=4, away_penalty_score=1)
+        attempts = [("sorted", 1, 68, 0, H, "h4", GOAL),
+                    ("sorted", 2, 93, 17, A, "a2", GOAL), *series("sorted")]
+        self.sync(events=[("sorted", "goal", 68, 0, H, "h4", None), ("sorted", "goal", 93, 17, A, "a2", None)],
+                  shots=attempts)
+        self.db.execute("""UPDATE core.shots SET period='second_half'
+            WHERE season_id=2026 AND match_id=%s AND provider_shot_key='104'""", (mid,))
+        self.sync(raw=[("sorted", 99, CARD, 2, 82, 0, H, "h1")])
+        self.assertEqual(self.phases(mid), {1: "second_half", 2: "second_half",
+                                            **dict.fromkeys(range(101, 108), "penalties")})
+
     def test_a_save_in_the_first_extra_period_is_not_a_seventh_kick_when_score_et_is_missing(self):
         mid = self.match("cup", score=(0, 0), home_penalty_score=3, away_penalty_score=0)
         shots = [("cup", 80, 104, 49, H, "h1", SAVED, "Penalty")]

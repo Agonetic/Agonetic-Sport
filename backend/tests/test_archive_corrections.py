@@ -420,14 +420,15 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
     def decision_command(self, *args, **kw):
         return self.regulation_command(*args, mode="repair-archive-decisions", **kw)
 
-    def historical_sheet(self, year, matches):
+    def historical_sheet(self, year, matches, *, allow_refusal=False):
         competitions = {m["competitionId"]: dict(id=m["competitionId"], name=m["competition"],
                                                   country=m["country"]) for m in matches}
         with self.db.transaction():
             result = archives._season(self.db, f"{year}/{year+1}",
                                       {"matches": matches, "competitions": list(competitions.values())},
                                       archives.provider_of, {}, {}, write=True)
-            self.assertFalse(result["refused"], result["refused"])
+            if not allow_refusal:
+                self.assertFalse(result["refused"], result["refused"])
         return result
 
     def cup_result(self, year, index, day, home, away, score, kicks, stage="1"):
@@ -616,6 +617,15 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
         snapshot = self.state(), self.published()
         self.historical_sheet(1992, raw)
         self.assertEqual((self.state(), self.published()), snapshot)
+        # If the corrected record is held, its neighbours still cannot return
+        # to their former slots. A partial replay would duplicate one position.
+        bad = self.cup_result(1992, 67, "1992-12-15", "Salisbury City", "Marlow", [2, 2], [4, 3])
+        for incoming in ([others[0], bad, *others[1:]], [others[0], old, others[2], others[1], *others[3:]]):
+            with self.subTest(keys=[m["key"] for m in incoming]):
+                response = self.historical_sheet(1992, incoming, allow_refusal=True)
+                self.assertEqual([x[2] for x in order()], list(range(6)))
+                self.assertEqual((self.state(), self.published()), snapshot)
+                self.assertIsNotNone(response["refused"])
 
     def test_regulation_backfill_is_approved_atomic_and_visible_to_readers(self):
         source, season, key = self.return_leg_source(), "1997/1998", "r:europe/1997-98/champs:52"

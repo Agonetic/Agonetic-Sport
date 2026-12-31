@@ -130,11 +130,16 @@ export default function TabBar({ href }) {
     const glass = lens.current;
     const current = nav?.querySelector(".tabbar-item[aria-current='page']");
     if (!nav || !glass || !current || nav.classList.contains("is-mini")) return;
-    glass.style.width = `${current.offsetWidth}px`;
-    glass.style.transform = `translateX(${current.offsetLeft}px)`;
+    const width = current.offsetWidth;
+    const left = current.offsetLeft;
+    glass.style.width = `${width}px`;
+    glass.style.transform = `translateX(${left}px)`;
     if (squish && !reducedMotion()) {
-      glass.classList.remove("is-squishing");
-      void glass.offsetWidth;
+      // Only a repeat has an animation to restart.
+      if (glass.classList.contains("is-squishing")) {
+        glass.classList.remove("is-squishing");
+        void glass.offsetWidth;
+      }
       glass.classList.add("is-squishing");
     }
   }, []);

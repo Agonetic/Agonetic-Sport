@@ -219,9 +219,10 @@ function useCondensed(header, path) {
       const anchorSelector = heading?.dataset.phoneAnchor;
       const anchor =
         (anchorSelector && document.querySelector(anchorSelector)) || heading;
-      const bottom = header.current?.getBoundingClientRect().bottom || 0;
       const under =
-        Boolean(anchor) && anchor.getBoundingClientRect().bottom <= bottom;
+        Boolean(anchor) &&
+        anchor.getBoundingClientRect().bottom <=
+          (header.current?.getBoundingClientRect().bottom || 0);
       // A page may name itself differently on a phone (data-phone-title: the calendar is « Matchs » there).
       const title = under
         ? (heading.dataset.phoneTitle || heading.textContent)

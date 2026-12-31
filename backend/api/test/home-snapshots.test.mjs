@@ -496,6 +496,7 @@ test("ES-C3 a parseable summary still needs the requested season, matching publi
     { clubs: [{ ...data.clubs[0], european: {} }] },
     { leagues: [null] }, { leagues: [] }, { uefa: [null] }, { women: [null] },
     { clubs: [{ ...data.clubs[0], id: null }] },
+    ...[null, undefined, "", 42].map((name) => ({ clubs: [{ ...data.clubs[0], name }] })),
     { clubs: [{ ...data.clubs[0], leagueId: "unknown" }] },
     { clubs: [{ ...data.clubs[0], domestic: { played: -1 } }] },
     ...[{ matchIds: [] }, { ...data.clubs[0].european, played: -1 },

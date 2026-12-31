@@ -69,6 +69,87 @@ test("the archive goal belongs to the displayed club even with an older spelling
   assert.deepEqual(detail, { home_internal_id: 3, home_team_id: "t_aaaaa1", home_raw_team_id: "t_aaaaa3" });
 });
 
+test("a confirmed result can show its entire named goal list without inventing full coverage", { skip }, async () => {
+  const match = "/api/matches/m_v0094101";
+  const events = match + "/events";
+  const isolated = await get("/api/matches/m_v0094102/events");
+  assert.equal(isolated.response.status, 404);
+  try {
+    seed(`
+    x("DELETE FROM core.match_coverage WHERE season_id=2025 AND match_id=94101")
+    x("""UPDATE core.match_events SET seq=0,player_name='Earlier name',player_id=NULL,source_minute='21',
+         score_home=1,score_away=0,period=NULL WHERE season_id=2025 AND match_id=94101""")
+    x("""INSERT INTO core.match_events(season_id,match_id,seq,event_type,minute,team_id,source_minute,
+          player_name,score_home,score_away) VALUES (2025,94101,1,'goal',54,2,'54','Visitor',1,1),
+          (2025,94101,2,'goal',88,3,'88','Earlier name',2,1)""")`);
+    const publicGame = await get(events);
+    assert.equal(publicGame.response.status, 200);
+    const expected = publicGame.body.data;
+    assert.deepEqual(expected.events.map(e => [e.team_id, e.minute, e.player]), [
+      ["t_aaaaa1", 21, { name: "Earlier name" }], ["t_aaaaa2", 54, { name: "Visitor" }],
+      ["t_aaaaa1", 88, { name: "Earlier name" }],
+    ]);
+    const summary = (await get(item)).body.data;
+    assert.equal(summary.state, "ready");
+    assert.equal(summary.match.coverage.notice, "partial");
+    assert.equal(summary.match.coverage.events, false, "goals alone do not prove zero cards");
+    assert.equal((await get(match + "/lineups")).response.status, 404);
+    const batch = await get("/api/matches/events?ids=m_v0094101,m_v0094102");
+    assert.equal(batch.response.status, 200);
+    assert.equal(batch.body.data.m_v0094102.error.code, "RESOURCE_NOT_FOUND");
+    assert.deepEqual(batch.body.data.m_v0094101.data, expected);
+    const page = (await get(match + "/page")).body.data.parts;
+    assert.equal(page[item].body.data.match.coverage.notice, "partial");
+    assert.deepEqual(page[events].body.data, expected);
+    const getClub = async () => {
+      const result = await get("/api/read/club?season=2025/2026&leagues=all&team=t_aaaaa1&include=shots");
+      assert.equal(result.response.status, 200);
+      return result.body.data.matches.find(m => m.id === "m_v0094101");
+    };
+    const clubMatch = await getClub();
+    assert.ok(clubMatch);
+    assert.deepEqual(clubMatch.goals.map(g => g.teamId), ["t_aaaaa1","t_aaaaa2","t_aaaaa1"]);
+    for (const [field, wrong, value] of [
+      ["score_disagreement", "true", "NULL"], ["score_away", "2", "1"],
+      ["team_id", "3", "2"], ["minute", "NULL", "54"], ["player_name", "NULL", "'Visitor'"],
+    ]) {
+      seed(`    x("UPDATE core.match_events SET ${field}=${wrong} WHERE season_id=2025 AND match_id=94101 AND seq=1")`);
+      assert.equal((await get(events)).response.status, 404, field);
+      assert.equal((await get(item)).body.data.state, "pending", field);
+      seed(`    x("UPDATE core.match_events SET ${field}=${value} WHERE season_id=2025 AND match_id=94101 AND seq=1")`);
+    }
+    seed("    x(\"INSERT INTO core.match_coverage(season_id,match_id,events) VALUES (2025,94101,'unavailable')\")");
+    assert.equal((await get(events)).response.status, 404);
+  } finally {
+    seed(`
+    x("DELETE FROM core.match_events WHERE season_id=2025 AND match_id=94101")
+    x("INSERT INTO core.match_events(season_id, match_id, seq, event_type, minute, period, team_id) VALUES (2025,94101,1,'goal',21,'first_half',3)")
+    x("""INSERT INTO core.match_coverage(season_id,match_id,events) VALUES (2025,94101,'ok')
+         ON CONFLICT (season_id,match_id) DO UPDATE SET events='ok'""")`);
+  }
+});
+
+test("summary and scorer changes invalidate the old validators at the same match revision", { skip }, async () => {
+  const events = "/api/matches/m_v0094101/events";
+  const previous = await get(item);
+  const old = await get(events);
+  try {
+    seed(`    x("DELETE FROM core.match_coverage WHERE season_id=2025 AND match_id=94101")
+    x("UPDATE core.match_events SET minute=22 WHERE season_id=2025 AND match_id=94101")`);
+    const changed = await get(item, { "if-none-match": previous.response.headers.get("etag") });
+    seed("    x(\"INSERT INTO core.match_coverage(season_id,match_id,events) VALUES (2025,94101,'ok')\")");
+    const updated = await get(events, { "if-none-match": old.response.headers.get("etag") });
+    assert.equal(updated.response.status, 200);
+    assert.equal(changed.response.status, 200);
+    assert.equal(changed.body.data.state, "pending");
+    assert.equal(updated.body.data.events[0].minute, 22);
+    assert.equal((await get(events, { "if-none-match": updated.response.headers.get("etag") })).response.status, 304);
+  } finally {
+    seed(`    x("UPDATE core.match_events SET minute=21 WHERE season_id=2025 AND match_id=94101")
+    x("INSERT INTO core.match_coverage(season_id,match_id,events) VALUES (2025,94101,'ok') ON CONFLICT DO NOTHING")`);
+  }
+});
+
 test("dates under review and penalty scores suspend a result", { skip }, async () => {
   for (const [field, value, restore] of [["date_unverified", "true", "false"], ["home_penalty_score", "1", "NULL"], ["away_penalty_score", "2", "NULL"]]) {
     seed(`    x("UPDATE core.matches SET ${field}=${value} WHERE id=94101")`);

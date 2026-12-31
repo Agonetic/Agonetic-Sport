@@ -468,7 +468,13 @@ export function createMatchDetailRoute(read, { versioned = createDataVersions(re
     if (suffix && f[FAMILY[suffix]] !== "ok") uncollected(f, clock());
     const url = new URL(req.url);
     // Its own tag for a body that changed at the same revision: no 304 for the former one.
-    const tagPrefix = { "/stats": "match-stats-v2", "/events": "match-events-v2" }[suffix] ?? "match-v1";
+    if (suffix === "/events") {
+      // A late scorer or a correction can arrive at the same fixture revision.
+      const serialized = JSON.stringify({ data: await body(read, f, suffix, params) });
+      return send(req, null, 200, { serialized, etag: `W/"match-events-v3-${createHash("sha256").update(serialized).digest("hex")}"`,
+        ttl: finishedMatchTtl(f.status, f.kickoff_at, f.day, clock()), maxBytes: 2 * 1024 * 1024 });
+    }
+    const tagPrefix = suffix === "/stats" ? "match-stats-v2" : "match-v1";
     const etag = `W/"${tagPrefix}-${createHash("sha256").update(`${url.pathname}|${params.get("frame") ?? ""}|${f.revision}`).digest("hex")}"`;
     const ttl = finishedMatchTtl(f.status, f.kickoff_at, f.day, clock());
     if (suffix === "/territory") {

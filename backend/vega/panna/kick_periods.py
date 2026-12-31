@@ -16,7 +16,7 @@ from .native_identity import _identity_holds
 from .ownership import _scan_opta_shots_for_omids
 from .reviewed_own_goals import confirmed_owners
 from .shoot_outs import confirmed_conversions, confirmed_periods, conversion_owners
-from .shot_names import _asset, _same_position
+from .shot_names import _asset, _same_block_marker, _same_position
 
 SHOTS_SQL = """SELECT match_id, shot_no, provider_shot_key, team_id, player_id, reported_player_key, minute,
                       second, period::text, situation::text, outcome::text, x, y, is_blocked, is_own_goal
@@ -61,7 +61,7 @@ def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta
         if (team not in (facts.home, facts.away) or teams.get(club) != team or ("team", club, team) not in links
                 or confirmed.get(("team", club)) != team
                 or (clock, result, how) != (minute, outcome, situation) or None in (clock, result)
-                or second is not None and second != sec or bool(og) != own or bool(saved) != blocked
+                or second is not None and second != sec or bool(og) != own or not _same_block_marker(saved, blocked)
                 or not _same_position(sx, x) or not _same_position(sy, y)
                 or label is not None and label != actor
                 or player is not None and ("player", actor, player) not in links):

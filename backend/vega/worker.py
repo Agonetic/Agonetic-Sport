@@ -2396,6 +2396,9 @@ def rounds_due(calc_conn, now, *, blocked=None, schedule_windows=False):
             continue
         runs = rounds.ranked_at(calc_conn, season)
         known = rounds.known_rounds(calc_conn, season, allowed)
+        if rounds.vacated_open_rounds(known, by_edition):
+            due.append(season)
+            continue
         closed_keys = {ek for ek, row in known.items() if row[0] != "open"}
         pending_by_round = rounds.pending_round_matches(raw_rows, by_edition, closed_keys=closed_keys)
         known_matches = {

@@ -910,10 +910,14 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                     "SELECT entity_id FROM core.provider_ids WHERE entity_type='match' AND provider='opta' AND provider_key='opta_m_self'"
                 ).fetchone()
             )
-            self.assertTrue(
+            # A club id can also be the id of an unrelated, correctly linked match.
+            # Quarantine the malformed fixture key without blocking that match's shots.
+            self.assertEqual(
                 self.db.execute(
-                    "SELECT 1 FROM ops.identity_review WHERE entity_type='match' AND provider='opta' AND provider_key='opta_m_self' AND status='pending'"
-                ).fetchone()
+                    """SELECT reason, candidate_entity_ids FROM ops.identity_review
+                       WHERE entity_type='match' AND provider='opta' AND provider_key='opta_m_self' AND status='pending'"""
+                ).fetchone(),
+                ("SELF_MATCH", []),
             )
 
             # --- PN-20: Windowing (2020-2021 & Euro 2020 excluded; AFCON 2021 included) ---

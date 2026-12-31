@@ -35,6 +35,11 @@ test("B1 shouldShowOnboarding opens only for signed-in non-onboarded accounts wi
     shouldShowOnboarding({ pathname: "/clubs", status: "signed-in", isOnboarded: false, syncOn: true }),
     true,
   );
+  // A dossier is opened from a link someone sent: nothing comes over it.
+  assert.equal(
+    shouldShowOnboarding({ pathname: "/dossiers/0a1b2c3d-0000-4000-8000-000000000001", status: "signed-in", isOnboarded: false, syncOn: true }),
+    false,
+  );
   // Signed-out, unknown, off, sync off, already onboarded, or unknown isOnboarded (null/undefined): never opens.
   for (const caseArgs of [
     { pathname: "/", status: "signed-out", isOnboarded: false, syncOn: true },

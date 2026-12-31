@@ -1,6 +1,6 @@
 "use client";
 // /agon: the question, what the assistant reads, then its answer as it is written. The texts come from the server
-// (i18n/assistant-server.js); the account keeps each conversation, lists them beside this one
+// (i18n/assistant-server.js); the account keeps each conversation and each alert, lists them beside this one
 // (AssistantConversations.jsx) and gives each its address, /agon/<its name>.
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -16,6 +16,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { signInHref } from "../services/account-links.js";
 import { accountApi, refreshSession } from "../services/account-state.js";
 import { questionAbout, withoutQuestion } from "../services/assistant-about.js";
+import { isComparison } from "../services/assistant-chart.js";
 import {
   askAssistant,
   heldConversation,
@@ -32,6 +33,7 @@ import { stepsAfter } from "../services/assistant-steps.js";
 import { PLANS_PATH, paywallMode } from "../services/plan-access.js";
 import AssistantAnswer from "./AssistantAnswer.jsx";
 import AssistantChart from "./AssistantChart.jsx";
+import AssistantComparison from "./AssistantComparison.jsx";
 import {
   Conversations,
   ConversationsPanel,
@@ -47,6 +49,10 @@ const WEEK_LOW = 90;
 const call = (...request) => accountApi().call(...request);
 /** The account's week ({ level, used, resetsOn }: a share in %, a Monday), or null when that could not be read. */
 const fetchAssistant = () => call("GET", "/assistant").catch(() => null);
+const fetchAlerts = () => call("GET", "/alerts").catch(() => null);
+/** The tools that change the account's alerts, or may (backend/assistant/src/tools/alerts.mjs). */
+const isAlerts = ({ tool }) =>
+  tool === "creer_alerte" || tool === "mes_alertes";
 /** Goes to an address of the assistant without leaving the page; the season the visitor browses stays. */
 const goTo = (path, how = "pushState") => {
   const to = path + withoutQuestion(location.search);
@@ -141,9 +147,12 @@ function Turn({ turn, copy, onRetry, onAsk, last }) {
         isWaiting={Boolean(running && !answer && !charts)}
         seconds={turn.seconds}
       />
-      {charts?.map((chart, index) => (
-        <AssistantChart key={index} chart={chart} copy={copy.chart} />
-      ))}
+      {charts?.map((chart, index) => {
+        const Chart = isComparison(chart)
+          ? AssistantComparison
+          : AssistantChart;
+        return <Chart key={index} chart={chart} copy={copy.chart} />;
+      })}
       {running && !answer && charts && (
         <p className={s.step}>
           <DotLoader>{copy.thinking}</DotLoader>
@@ -188,6 +197,8 @@ export default function AssistantChat({ copy, isPast }) {
   // The name of the conversation on the page, and the account's others, the last one used first.
   const [id, setId] = useState(null);
   const [list, setList] = useState([]);
+  // What Agon watches for the account ({ max, alerts }), null until read.
+  const [watched, setWatched] = useState(null);
   const [isListOpen, setIsListOpen] = useState(false);
   const [hasFailed, setHasFailed] = useState(false);
   // A past conversation on its way: "wait", then "failed" if it did not come. `isMissing`: the account has it no more.
@@ -231,9 +242,11 @@ export default function AssistantChat({ copy, isPast }) {
       ({ conversations }) => isHere && setList(conversations),
       () => {},
     );
+    fetchAlerts().then((held) => isHere && held && setWatched(held));
     return () => {
       isHere = false;
       setList([]);
+      setWatched(null);
     };
   }, [accountId]);
   // The address says which conversation is on the page, however it came: a link, the list, the browser's own buttons.
@@ -301,6 +314,7 @@ export default function AssistantChat({ copy, isPast }) {
     // The words come faster than the page is drawn: one drawing a frame.
     let written = "",
       frame = 0,
+      hasAlerts = false,
       seconds;
     const began = Date.now();
     /** The answer is there: how long it was waited for. */
@@ -322,6 +336,7 @@ export default function AssistantChat({ copy, isPast }) {
         {
           signal: controller.signal,
           on(event, data) {
+            if (event === "step") hasAlerts ||= isAlerts(data);
             if (event === "step" || event === "read")
               change(name, ({ steps }) => ({
                 steps: stepsAfter(steps, event, data),
@@ -382,6 +397,7 @@ export default function AssistantChat({ copy, isPast }) {
         });
     } finally {
       running.current = null;
+      if (hasAlerts) fetchAlerts().then((held) => held && setWatched(held));
     }
   }
 
@@ -447,6 +463,21 @@ export default function AssistantChat({ copy, isPast }) {
     }
   }
 
+  async function stopAlert(name) {
+    const before = watched;
+    setHasFailed(false);
+    setWatched({
+      ...before,
+      alerts: before.alerts.filter((one) => one.id !== name),
+    });
+    try {
+      await call("POST", "/alerts/delete", { body: { id: name } });
+    } catch {
+      setWatched(before);
+      setHasFailed(true);
+    }
+  }
+
   const say = (key, values) => translate(copy, key, values, lang);
   const { level, used, resetsOn } = quota ?? {};
   const spent = used >= 100;
@@ -463,17 +494,19 @@ export default function AssistantChat({ copy, isPast }) {
       minute: "2-digit",
     }).format(new Date(`${resetsOn}T00:00:00Z`));
   const isEmpty = turns.length === 0 && !opening;
-  const hasList = list.length > 0;
+  const hasList = list.length > 0 || watched?.alerts.length > 0;
   const past = (
     <Conversations
       copy={copy}
       list={list}
+      watched={watched}
       current={id}
       isBusy={isRunning}
       hasFailed={hasFailed}
       onFresh={() => begin()}
       onOpen={(name) => goTo(conversationPath(name))}
       onDelete={remove}
+      onStop={stopAlert}
     />
   );
 

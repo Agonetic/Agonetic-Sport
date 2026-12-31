@@ -9,7 +9,9 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import {
   ROWS_SHOWN,
   digitsOf,
+  highestOf,
   linesOf,
+  shiftOf,
   measuresOf,
   minutesOf,
 } from "../services/assistant-chart.js";
@@ -64,6 +66,8 @@ export default memo(function AssistantChart({ chart, copy }) {
       dateStyle: "long",
       timeZone: "UTC",
     }).format(new Date(date));
+  /** A figure, « before → after » where what was asked changes it. */
+  const figureOf = (one, row) => shiftOf(one, row, (value) => text(one, value));
   /** The figures of a line that its bar does not say. */
   const othersOf = (row) =>
     [
@@ -75,12 +79,13 @@ export default memo(function AssistantChart({ chart, copy }) {
         .filter((one) => one !== measure)
         .map(
           (one) =>
-            `${isOneStat ? baseOf(one) : labelOf(one)} : ${text(one, one.valueOf(row))}`,
+            `${isOneStat ? baseOf(one) : labelOf(one)} : ${figureOf(one, row)}`,
         ),
     ].filter(Boolean);
 
   const lines = linesOf(rows, measure, minutes);
-  const highest = lines[0]?.value || 1;
+  const highest = highestOf(lines);
+  const isShift = rows.some((row) => row.before);
   // What the bars are, whole; on the page the buttons already say what they let choose.
   const ranking = [
     labelOf(measure),
@@ -92,6 +97,7 @@ export default memo(function AssistantChart({ chart, copy }) {
       ? ranking
       : ranking.slice(0, 1);
   const limits = [
+    isShift && copy.shift,
     chart.round && copy.rounds[chart.round],
     chart.from && say("since", { date: day(chart.from) }),
     chart.to && say("until", { date: day(chart.to) }),
@@ -109,11 +115,12 @@ export default memo(function AssistantChart({ chart, copy }) {
         {
           title: joined(ranking),
           under: joined([...scope, ...limits, minutes > 0 && played]),
-          lines: lines.slice(0, shown).map(({ row, value }) => ({
-            name: row.name,
-            team: row.team,
-            value: text(measure, value),
-            share: value / highest,
+          lines: lines.slice(0, shown).map((line) => ({
+            name: line.row.name,
+            team: line.row.team,
+            value: figureOf(measure, line.row),
+            share: line.value / highest,
+            was: line.was / highest,
           })),
         },
         figure.current,
@@ -183,7 +190,8 @@ export default memo(function AssistantChart({ chart, copy }) {
         </div>
       )}
       <ol ref={list} data-open={open !== null || undefined}>
-        {lines.slice(0, shown).map(({ row, value }) => {
+        {lines.slice(0, shown).map((line) => {
+          const { row, value, was } = line;
           const id = rows.indexOf(row);
           const others = othersOf(row);
           return (
@@ -216,8 +224,12 @@ export default memo(function AssistantChart({ chart, copy }) {
                 )}
                 {row.team && <small>{row.team}</small>}
               </span>
-              <span className={s.bar} style={{ "--share": value / highest }}>
-                <b>{text(measure, value)}</b>
+              <span
+                className={s.bar}
+                data-was={Number.isFinite(was) || undefined}
+                style={{ "--share": value / highest, "--was": was / highest }}
+              >
+                <b>{figureOf(measure, row)}</b>
               </span>
               {others.length > 0 && (
                 <span className="sr-only">{others.join(", ")}</span>

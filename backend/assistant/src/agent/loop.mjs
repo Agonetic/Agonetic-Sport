@@ -4,7 +4,7 @@
  * precedes it is refused by the API. Failure modes: FAILURE_MODES.md, section 3.
  */
 import Anthropic from "@anthropic-ai/sdk";
-import { AGENT_TOOLS } from "../tools/index.mjs";
+import { AGENT_TOOLS } from "./tools.mjs";
 import { METRICS } from "../tools/players.mjs";
 import { costOf } from "./cost.mjs";
 import { createLinks } from "./links.mjs";
@@ -32,7 +32,7 @@ const LAST_WORD = "Tu as assez lu pour cette question. Réponds maintenant avec 
 
 /** What a tool call is about, in a name the reader knows, or null; `names`: those of the identifiers already read (names.mjs). */
 export function subjectOf(input, names) {
-  const asked = input.texte ?? input.joueur ?? input.club ?? input.match ?? input.selection ?? input.competition ?? input.competitions?.[0];
+  const asked = input.texte ?? input.joueur ?? input.a_la_place_de ?? input.club ?? input.match ?? input.selection ?? input.hypotheses?.[0]?.club ?? input.competition ?? input.competitions?.[0];
   if (typeof asked !== "string") return null;
   return (ID.test(asked) ? (names.get(asked) ?? null) : asked)?.slice(0, 60) ?? null;
 }

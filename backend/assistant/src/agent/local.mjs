@@ -22,16 +22,28 @@ const [clubId, clubName] = process.env.LOCAL_CLUB?.split("=") ?? [];
 const favorites = clubName ? [{ kind: "clubs", id: clubId, name: clubName }] : [];
 const isFake = process.argv.includes("--fake");
 
-/** The store's commands, counted in memory: a restart empties the week. */
+/** The store's commands, counted in memory: a restart empties the week, and the dossiers with it. */
 function memoryStore() {
   const plan = ASSISTANT_PLANS[level];
+  const dossiers = new Map();
+  const matter = ({ matchId, lang, madeFrom }) => [matchId, lang, madeFrom].join();
   let spent = 0;
   const now = new Date();
   const day = now.toISOString().slice(0, 10);
   const resetsOn = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 7 - ((now.getUTCDay() + 6) % 7))).toISOString().slice(0, 10);
   const share = (cost) => Math.min(100, Math.floor((100 * cost) / plan.week));
   return {
-    async call(command, { isRefunded, cost }) {
+    async call(command, { isRefunded, cost, ...given }) {
+      if (command === "findDossier") return [...dossiers.values()].find((d) => d.matter === matter(given)) ?? { id: null, content: null };
+      if (command === "keepDossier") {
+        dossiers.set(given.dossierId, { id: given.dossierId, match: given.matchId, lang: given.lang, madeAt: new Date().toISOString(), content: given.content, matter: matter(given) });
+        return { id: given.dossierId };
+      }
+      if (command === "openDossier") {
+        if (!dossiers.has(given.dossierId)) throw new StoreRefusal("DOSSIER_GONE", "no such dossier");
+        const { matter: _, ...dossier } = dossiers.get(given.dossierId);
+        return dossier;
+      }
       if (command === "closeQuestion") {
         if (!isRefunded) spent += cost;
         return { closed: true, refunded: isRefunded, used: share(spent) };

@@ -3,7 +3,8 @@
  * vega_account, one connection per copy of the function). It takes typed commands and nothing
  * else, and answers `{ ok: true, value }` or `{ ok: false, code, message }`; an unexpected
  * failure is thrown (the Lambda runtime reports it as a function error). Failure modes:
- * FAILURE_MODES.md, section 7 (D1 to D14), S16, S17 and section 9; the assistant's and the MCP server's, sections 18 and 19.
+ * FAILURE_MODES.md, section 7 (D1 to D14), S16, S17 and section 9; the assistant's and the MCP server's, sections 18 to 21;
+ * the alerts', section 22.
  *
  * Commands: COMMANDS below. Every write of one account
  * runs under a transaction lock on that account, so two writes never mix. The preferences are one
@@ -13,6 +14,8 @@ import pg from "pg";
 import { checkContract, ContractError } from "./contract.mjs";
 import { ASSISTANT_COMMANDS, assistantCommands, assistantExportOf } from "./assistant-store.mjs";
 import { CONVERSATION_COMMANDS, conversationCommands, conversationsExportOf } from "./conversation-store.mjs";
+import { ALERT_COMMANDS, alertCommands, alertsExportOf } from "./alert-store.mjs";
+import { DOSSIER_COMMANDS, dossierCommands } from "./dossier-store.mjs";
 import { MATCH_ID } from "./pass.mjs";
 
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -60,6 +63,8 @@ const COMMANDS = {
   recordSubscription: { required: ["customerId", "subscription"], optional: [] },
   ...ASSISTANT_COMMANDS,
   ...CONVERSATION_COMMANDS,
+  ...ALERT_COMMANDS,
+  ...DOSSIER_COMMANDS,
 };
 
 class Refusal extends Error {
@@ -152,6 +157,7 @@ async function exportOf(client, id) {
     ...(weekly && { weeklyMatch: { match: weekly.match_id, openedAt: iso(weekly.opened_at) } }),
     ...(await assistantExportOf(client, id)),
     conversations: await conversationsExportOf(client, id),
+    alerts: await alertsExportOf(client, id),
     stripe: {
       customer: customer ? { customerId: customer.customer_id, createdAt: iso(customer.created_at) } : null,
       ...(withdrawals.length && { withdrawals: withdrawals.map((w) => ({
@@ -308,6 +314,8 @@ export function createStore({ pool, hooks = {}, limits = null }) {
   const run = {
     ...assistantCommands({ transaction, withRetry, refuse, Refusal }),
     ...conversationCommands({ transaction, Refusal, ...(limits && { limits }) }),
+    ...alertCommands({ transaction, withRetry, Refusal }),
+    ...dossierCommands({ withRetry, refuse }),
     // Post-lock single-statement upsert + daily last_seen_on update + erasure/level check inside transaction()
     // (PERF-ACC-2: 8 -> 4 SQL round-trips, BEGIN-only retry, fresh post-lock READ COMMITTED snapshot).
     session: (id) =>

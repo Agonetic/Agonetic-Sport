@@ -49,7 +49,11 @@ export function eventsOf(buffer) {
 export async function askAssistant(body, { signal, on, fetch: ask = fetch }) {
   const response = await ask("/api/assistant", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      // The hours of the answer are this reader's own.
+      "x-vega-zone": Intl.DateTimeFormat().resolvedOptions().timeZone ?? "",
+    },
     body: JSON.stringify(body),
     cache: "no-store",
     credentials: "same-origin",

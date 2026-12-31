@@ -156,12 +156,16 @@ test("M1 the proxy leaves the MCP server's addresses alone, and only while it is
   assert.equal(conversationAt(conversationPath(id)), id);
   for (const at of ["/agon/e", "/agon/x", `/agon/${id}/x`, `/agon/${id.toUpperCase()}`, "/assistant"]) assert.equal(ask(at).to, "/loc/de/not-found-page", at);
   assert.equal(ask("/loc/fr/agon/e").redirect, "https://app.agonetic.com/agon");
+  // A match dossier (tests/dossier-page.test.mjs, P1).
+  for (const at of [`/dossiers/${id}`, `/dossiers/${id}/`]) assert.equal(ask(at).to, `/loc/de/dossiers/${id}`, at);
+  for (const at of ["/dossiers", "/dossiers/x", `/dossiers/${id}/x`]) assert.equal(ask(at).to, "/loc/de/not-found-page", at);
+  assert.equal(ask(`/loc/fr/dossiers/${id}`).redirect, `https://app.agonetic.com/dossiers/${id}`);
   for (const at of ["/", "/agon", `/clubs/${id}`, undefined, null]) assert.equal(conversationAt(at), null);
   assert.equal(ask("/joueurs/matchs?id=p_ABC123&season=2034%2F2035").to, "/loc/de/joueurs/matchs/e/p_ABC123~2034-2035");
 });
 
 test("L1 the texts, in every language", async () => {
-  const { TOOLS } = await import("../backend/assistant/src/tools/index.mjs").catch((error) => {
+  const { AGENT_TOOLS } = await import("../backend/assistant/src/agent/tools.mjs").catch((error) => {
     if (error.code === "ERR_MODULE_NOT_FOUND") return {};
     throw error;
   });
@@ -177,7 +181,7 @@ test("L1 the texts, in every language", async () => {
       }
     }
   }
-  if (TOOLS) assert.deepEqual(Object.keys(assistantCopy("fr").tools).sort(), Object.keys(TOOLS).sort());
+  if (AGENT_TOOLS) assert.deepEqual(Object.keys(assistantCopy("fr").tools).sort(), Object.keys(AGENT_TOOLS).sort());
 });
 
 test("L2 the keys' texts, in every language", () => {

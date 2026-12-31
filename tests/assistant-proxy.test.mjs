@@ -96,6 +96,11 @@ test("R4 the session: none, unreachable, and the JWT that only goes up", async (
   assert.equal(response.status, 200);
   assert.equal(calls[0].url, `${UPSTREAM}/assistant/ask`);
   assert.equal(calls[0].headers["x-vega-session"], JWT);
+  for (const [zone, sent] of [["Europe/Paris", "Europe/Paris"], ["America/Port-au-Prince", "America/Port-au-Prince"], ["Paris) autre", undefined], ["", undefined], ["a".repeat(65), undefined]]) {
+    const { deps: own, calls: asked } = setup();
+    await handleAssistantRequest(post({ headers: { ...OWN, "x-vega-zone": zone } }), own);
+    assert.equal(asked[0].headers["x-vega-zone"], sent, zone);
+  }
   assert.equal(calls[0].body, BODY);
   assert.equal(calls[0].redirect, "error");
   for (const name of ["cookie", "origin", "authorization"]) assert.equal(calls[0].headers[name], undefined, name);

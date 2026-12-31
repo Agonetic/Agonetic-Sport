@@ -1,10 +1,32 @@
-# Agon is closed in Russia, for good (31 December 2026, `claude/agon-russie`)
+# The site opens in Russia (31 December 2026, `claude/relais-russie`, on the beta first)
 
-- hugo: « je ne pense pas que l'on puisse fournir de l'IA pour la Russie », then « même quand Agon sera live, il ne sera pas dispo en Russie ». Anthropic does not serve its models to a person who is there (https://www.anthropic.com/legal/supported-regions).
-- `/agon` and a past conversation say so, in the reader's language; every link to them is hidden before the page is drawn; `/offres` seen from Russia has no line of Agon nor of the plugins. The question itself is refused by the site's server (`/api/assistant`, 451 `COUNTRY_CLOSED`) before the session is read: a tab left open when a VPN goes off gets there.
-- The function on AWS is unchanged, so no Deploy: only the site's server holds the session's token, so nobody reaches it another way from a browser.
-- The list is `ASSISTANT_CLOSED` (`dashboard/shared/assistant-plans.js`), Russia alone. The plugins stay open: the model is the reader's own, and their requests come from its maker's servers, without the reader's country.
-- hugo is in Moscow: without a VPN he no longer sees Agon on the beta either.
+- Hugo, from Moscow: « le site principal n'est pas fonctionnel en Russie genre il load pas »; with a VPN it works. Vercel and its firewall refuse nobody: the network there freezes each connection to many foreign hosts after about 16 KB. Measured beside the VPN on one provider (MGTS): five of Vercel's six addresses and the API's distribution freeze, `76.76.21.21` serves everything.
+- Two halves. The site's address is a DNS record (`beta` → `76.76.21.21`, that name alone). The API's reads and image copies come through the site for a visitor of `RELAY_COUNTRIES`, by a cookie and a script of the head; nothing changes for the others.
+- Vercel keeps what it relays, by default for a project of this age: a paid answer would have been served to everyone. `/relay/api` and `/relay/live` are never kept there; the distribution still checks each pass.
+- Not covered: the live score's socket (AppSync). The score is read again every 30 s. Other Russian providers and 4G are not measured, and some are said to cut `76.76.21.21` too.
+
+# Agon finds a player, and explains a club (31 December 2026, `claude/agent-ia-et-mcp`)
+
+- Question (owner): « permettre à Agon de faire des trucs sympas et poussés », then « lance les 5 points alors ». These are the first and the fourth.
+- A player to find: several statistics at once, each placed among the players of the same position, with an age, a position, a club or a player to replace; who looks like him; a comparison of two to six. The page draws every criterion with its bar.
+- Why a club concedes, scores or wins less: its figures against its championship and its season before, the gap in goals shared out among its causes, when and how the goals come, the matches that weigh most. The instructions ask for the fact first, then the cause that weighs most, then what the figures do not say.
+- Rennes, on the real figures: 2.14 goals conceded a match for 1.46 on average, as many shots as the others, chances a little better, and above all keepers who stop less than expected.
+- Found on the way: a list of more than a hundred rows failed when the data moved on between two pages, for up to a minute. It starts over now.
+- Match hours are the reader's own, no longer UTC.
+- Both open with Plus. Not seen yet: the real model with these tools, and what they cost a reader.
+- To put online: the common Deploy with the four other threads, then the page on the beta.
+
+# Agon goes further, the server half (31 December 2026, `claude/agon-serveur-5-points`)
+
+- Question (owner): « permettre à Agon de faire des trucs sympas et poussés », then « lance les 5 points alors ». The pages stay on `claude/agent-ia-et-mcp` (#654), shown on the private beta alone.
+- Find a player: a new read of the API (`/api/read/players/scout`), several statistics at once, each placed among the players of the same position. Reserved to Plus, like the figures it reads. Who looks like him, and a comparison of two to six.
+- Why a club concedes, scores or wins less: its figures against its championship and its season before, the gap in goals shared out among its causes.
+- « Et si… ? »: the end of a season played again 10,000 times with the results asked, and a transfer by the site's own two reads. Nothing new in the base.
+- A match prepared: a page under a drawn address, open to whoever has it. It holds only what everybody reads for free; having one written asks for Plus. $0.045 to $0.050 each. Account migration 013.
+- Alerts: « préviens-moi quand… », looked at every hour, 5 in Plus and 20 in Pro, three e-mails a day at most. The reader's address is kept enciphered while one alert lives. Account migration 014, a new hourly rule on AWS.
+- Also: match hours in the reader's time zone; a long list starts over when the data moves on between two pages, where it failed for up to a minute; a birth date taken from the linked profile when ours is missing (migration 341, a view).
+- Agon's own tools are in a file the MCP server never loads: its package had gone past its limit.
+- To put online: a whole Deploy, then the pages on the beta. Nothing changes on the public site.
 
 # Our logo in Claude and ChatGPT (31 December 2026, `claude/logo-plugins`)
 
@@ -13,6 +35,36 @@
 - What the server can give, it gives now: its logo, written in its own card, which Claude shows on our chart in the side panel and in full screen. It is the small drawing of the favicon, readable at 24 pixels.
 - ChatGPT takes a picture in the form that adds a server by hand (PNG, 10 KB at most), and the listing's logo from its store.
 - Not seen yet in either application. To put online: a Deploy.
+
+# Agon answers « et si… ? » (31 December 2026, `claude/agon-et-si`)
+
+- Question (owner): five ideas for Agon, « lance les 5 points alors ». This is the third: « Et si Marseille gagne ses 3 prochains matchs ? », « Et si Mbappé signait à Arsenal ? », answered by our own models.
+- A season: the results asked are imposed, the rest is played again 10,000 times, and each club has its points, its rank and its chances before and after, with the chance that all of it happens. A transfer: what the site's « S'il signe là » and its swap already give, then the season of the club he joins and of the one he leaves; without a club, his own club without him.
+- « Before » is always the figure of the site's page. Our replay was compared with it on 32 competitions: half a point apart at most in every simple league. Liga MX, two tournaments a year, is refused.
+- The base: seven to ten reads the site already makes and keeps, no new statement, no migration, no change of the read API. The computation takes less than half a second here.
+- The chart says « before → after », a line marks what it was, and what is lost stays pale. The same in the shared image and in Claude or ChatGPT.
+- Chances of each place are in Plus, transfers in Pro, as on the site; a free account in Claude or ChatGPT gets points and rank.
+- Not seen yet: the real model with these two tools (five questions added to the trial series), what they cost a reader, and a transfer on the real figures, which needs a Pro account.
+- To put online: with the other three points, one Deploy, then the page on the beta.
+
+# Agon is closed in Russia, for good (31 December 2026, `claude/agon-russie`)
+
+- hugo: « je ne pense pas que l'on puisse fournir de l'IA pour la Russie », then « même quand Agon sera live, il ne sera pas dispo en Russie ». Anthropic does not serve its models to a person who is there (https://www.anthropic.com/legal/supported-regions).
+- `/agon` and a past conversation say so, in the reader's language; every link to them is hidden before the page is drawn; `/offres` seen from Russia has no line of Agon nor of the plugins. The question itself is refused by the site's server (`/api/assistant`, 451 `COUNTRY_CLOSED`) before the session is read: a tab left open when a VPN goes off gets there.
+- The function on AWS is unchanged, so no Deploy: only the site's server holds the session's token, so nobody reaches it another way from a browser.
+- The list is `ASSISTANT_CLOSED` (`dashboard/shared/assistant-plans.js`), Russia alone. The plugins stay open: the model is the reader's own, and their requests come from its maker's servers, without the reader's country.
+- hugo is in Moscow: without a VPN he no longer sees Agon on the beta either.
+
+# Agon prepares a match: a page to share (31 December 2026, `claude/dossiers-match`)
+
+- Question (owner): five ideas to make Agon do more, « lance les 5 points ». This is the second: « Prépare-moi Brest – Marseille » gives a real page to share, with the form, the absent, the key players, the shots on the pitch and the forecast.
+- `/dossiers/<id>`: an address drawn at random, open to whoever has it, kept out of search engines. Its figures and texts never change; who is absent and the final score are read at each visit.
+- It holds only what everybody can read on the site, whatever the plan of whoever asked. Having one written stays with Plus and Pro.
+- The figures come from the site's own reads. The model writes a title, a lead and one short text a part, and each figure of a text is checked against the data before anyone sees it. Who is absent never goes to the model.
+- Three paid to the real model: $0.045 to $0.050 each, 15 to 20 s. Corrected from that reading: a cup played elsewhere said to be « on this ground », a figure without its club, a whole dossier written again for one text.
+- The site's weight: past some number of files, the bundler gives each module a sixth digit, and every page gains about 900 bytes. Given back by taking the sign-up popup's own code out of the pages that never open it (`onboarding-gate.js`, `suggested-items.js`). The same step waits for any branch that adds files.
+- Not seen yet: the real model since those corrections.
+- To put online: a whole Deploy (account migration 013), then the page on the beta.
 
 # The plugin's first real try: Claude drew its own chart (31 December 2026, `claude/graphique-annonce`)
 
@@ -578,10 +630,3 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - hugo: « les prix doivent être en rouble », then « met en rouble, on va trouver une solution ». Plus 599 ₽ a month, 5 990 ₽ a year; Pro 1 790 ₽ and 17 900 ₽: the euro's prices at the Bank of Russia's rate of the day (88.50), rounded. They live in `src/services/visitor-offer.js`, shown and never charged: nothing changed in Stripe.
 - Nothing is sold there: Stripe says a card issued in Russia will not pass and does not take Mir, and the Union forbids its companies to connect to Mir or SBP since 25 January 2026 (Regulation 833/2014, article 5ac). The buttons say « Pas encore en vente », the trial and the terms of a sale leave; a free account and an own subscription stay.
 - The pages are one file for every country: the proxy sends Russia to a page of its own for `/offres`, and a session cookie (`vega.country`) tells the browser for the price on a lock. The terms of sale keep their euros as long as nothing is sold in roubles.
-
-# The site opens in Russia (31 December 2026, `claude/relais-russie`, on the beta first)
-
-- Hugo, from Moscow: « le site principal n'est pas fonctionnel en Russie genre il load pas »; with a VPN it works. Vercel and its firewall refuse nobody: the network there freezes each connection to many foreign hosts after about 16 KB. Measured beside the VPN on one provider (MGTS): five of Vercel's six addresses and the API's distribution freeze, `76.76.21.21` serves everything.
-- Two halves. The site's address is a DNS record (`beta` → `76.76.21.21`, that name alone). The API's reads and image copies come through the site for a visitor of `RELAY_COUNTRIES`, by a cookie and a script of the head; nothing changes for the others.
-- Vercel keeps what it relays, by default for a project of this age: a paid answer would have been served to everyone. `/relay/api` and `/relay/live` are never kept there; the distribution still checks each pass.
-- Not covered: the live score's socket (AppSync). The score is read again every 30 s. Other Russian providers and 4G are not measured, and some are said to cut `76.76.21.21` too.

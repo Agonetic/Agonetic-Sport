@@ -29,7 +29,7 @@ async function player(t) {
   let time = 0, cache, notes;
   const load = tree({
     "hooks/FootballContext.jsx": { useFootballData: () => ({ manifest }) },
-    "services/account-onboarding.js": {},
+    "services/suggested-items.js": {},
     "services/global-search-client.js": {},
     "data-url.js": { apiUrl: (path) => path },
     "services/resource-cache.js": {

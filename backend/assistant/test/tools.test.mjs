@@ -1,4 +1,4 @@
-// The twelve tools on invented answers (fixtures/api.mjs): what they give, what they refuse, what they never give.
+// The tools on invented answers (fixtures/api.mjs): what they give, what they refuse, what they never give.
 // Failure modes: FAILURE_MODES.md, sections 1 (A) and 6 (E). The same tools on the real handler: tools-contract.test.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -9,7 +9,8 @@ import { eventsBody, lineupsBody, probableLineupsBody } from "../../api/src/matc
 import { createKeyring, verifyPass } from "../../account/src/pass.mjs";
 import { createApi, ReadRefusal } from "../src/tools/api.mjs";
 import { z } from "zod";
-import { AGENT_TOOLS, inputSchemaOf, OWN_TOOLS, runTool, TOOLS } from "../src/tools/index.mjs";
+import { AGENT_TOOLS, OWN_TOOLS } from "../src/agent/tools.mjs";
+import { inputSchemaOf, runTool, TOOLS } from "../src/tools/index.mjs";
 import { competitionOf, createCatalogue, nationOf, seasonOf, ToolRefusal } from "../src/tools/scope.mjs";
 import { ANSWERS, CALLS, fakeApi, FORBIDDEN, json } from "./fixtures/api.mjs";
 
@@ -27,7 +28,7 @@ const run = async (name, input, options) => runTool(name, input, setup(options).
 const lengths = (value) => (value === null || typeof value !== "object" ? [] : [...(Array.isArray(value) ? [value.length] : []), ...Object.values(value).flatMap(lengths)]);
 
 test("every tool answers, in twenty rows and a few kilobytes at most", async () => {
-  assert.equal(Object.keys(TOOLS).length, 12);
+  assert.equal(Object.keys(TOOLS).length, 18);
   assert.deepEqual([...new Set(CALLS.map(([name]) => name))].sort(), Object.keys(TOOLS).sort());
   for (const [name, input] of CALLS) {
     const { ok, value } = await run(name, input);
@@ -457,7 +458,7 @@ test("unsupported filters return an explanation before reading any list", async 
 
 test("the reader lands in the requested season from every historical link even after the answer streams", async () => {
   for (const [name, input] of [...CALLS, ["rechercher", { texte: "France" }], ["rechercher", { texte: "Ligue 1" }]]) {
-    if (["match", "prevision_match", "calendrier"].includes(name)) continue;
+    if (["match", "prevision_match", "calendrier", "simuler_saison", "simuler_transfert"].includes(name)) continue;
     const { ok, value } = await run(name, { ...input, saison: "2025/26" });
     assert.ok(ok, JSON.stringify(value));
     const links = createLinks();
@@ -512,6 +513,30 @@ test("a season pins the publication and cannot silently omit, repeat or mix page
     const result = await run("fiche_club", { club: "t_aaaaa1" }, { instead });
     if (bad) assert.equal(result.ok, false, bad);
     else assert.equal(result.value.competitions[0].bilan.joues, 101);
+  }
+});
+
+test("a list whose first page the edge kept from an older publication is read again from the start, twice at most", async () => {
+  const match = ANSWERS["/api/matches/m_aaaaa1"].data, rows = Array.from({ length: 101 }, (_, i) => ({ ...match, id: "m_" + String(i).padStart(6, "0") }));
+  for (const stale of [1, 2, 3]) {
+    // The edge holds the first page of `stale` sizes under publication 42; the base is at 43.
+    const kept = new Set(Array.from({ length: stale }, (_, i) => 100 - i)), asked = [];
+    const instead = (url) => {
+      const q = url.searchParams, limit = Number(q.get("limit")), pin = q.get("generation") ?? q.get("cursor")?.split(".")[0];
+      if (!["/api/read/club", "/api/fixtures"].includes(url.pathname)) return;
+      asked.push(limit);
+      if (pin && pin !== "43") return json({ error: { code: "PUBLICATION_CHANGED" } }, 409);
+      const generation = pin ?? (kept.has(limit) ? "42" : "43"), page = Number(q.get("page") ?? q.get("cursor")?.split(".")[1] ?? 1);
+      const part = rows.slice((page - 1) * limit, page * limit), isLast = page * limit >= rows.length;
+      if (url.pathname === "/api/fixtures") return json({ data: { matches: part }, pagination: { generation, nextCursor: isLast ? null : `${generation}.${page + 1}` } });
+      return json({ data: { ...ANSWERS["/api/read/club"](q).data, fixtures: part }, meta: { generation }, pagination: { page, pages: Math.ceil(101 / limit), limit, total: 101 } });
+    };
+    const club = await run("fiche_club", { club: "t_aaaaa1" }, { instead });
+    assert.equal(club.ok, stale < 3, `club ${stale}`);
+    if (club.ok) assert.equal(club.value.competitions[0].bilan.joues, 101);
+    // A pinned page refused once is never asked again as it was.
+    assert.equal(asked.length, 2 * Math.min(stale + 1, 3), `${asked}`);
+    assert.equal((await run("calendrier", { club: "t_aaaaa1", adversaire: "t_aaaaa2", statut: "joues" }, { instead })).ok, stale < 3, `fixtures ${stale}`);
   }
 });
 

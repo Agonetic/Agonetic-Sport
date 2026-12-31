@@ -45,3 +45,11 @@ export const usedNow = (conversations, id, question, now = new Date()) => [
   },
   ...conversations.filter((one) => one.id !== id),
 ];
+
+/** What an alert has to say (backend/account/src/alert-store.mjs): the day and the names it found last. */
+export const newsOf = ({ last, isPaused }, { quiet, paused }, locale) =>
+  isPaused
+    ? paused
+    : last
+      ? `${new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" }).format(new Date(last.at))} · ${last.names.join(", ")}`
+      : quiet;

@@ -1,0 +1,284 @@
+// The alerts an account keeps (sql/014, src/alert-store.mjs), through the real store on a local PostgreSQL. Failure modes:
+// FAILURE_MODES.md, section 22.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { MAILS_A_DAY, MAILS_A_DAY_IN_ALL } from "../src/alert-store.mjs";
+import { isRule } from "../src/alert-rules.mjs";
+import { createAddressSeal } from "../src/alert-address.mjs";
+import { createAlertRun } from "../src/alert-run.mjs";
+import { createFront } from "../src/front.mjs";
+import { createSessionVerifier } from "../src/session.mjs";
+import { createKeyring } from "../src/pass.mjs";
+import { createStore, createPool } from "../src/store.mjs";
+import { createStoreClient, localInvoker, StoreRefusal } from "../src/store-client.mjs";
+import { ALERT_PLANS } from "../../../dashboard/shared/assistant-plans.js";
+import { AUTH_URL, DSN, event, freshBase, jwksServer, makeKey, NOW, rowsOf, SITE, skipDb as skip, token } from "./support.mjs";
+
+const LIGUE_2 = [{ id: "l_0275VP", name: "Ligue 2" }];
+const RISE = { kind: "rise", leagues: LIGUE_2, ageMax: 22 };
+const SEALED = "p1.aaaa.bbbb.cccc";
+const find = (n, more = {}) => ({ mark: `p_aaaaa${n}:2026/2027`, detail: { id: `p_aaaaa${n}`, name: `Joueur ${n}`, last: 57.9, ...more } });
+
+let db, pool, store;
+before(async () => {
+  if (skip) return;
+  db = await freshBase();
+  pool = createPool(DSN, { role: "vega_account", max: 4 });
+  store = createStoreClient(localInvoker(createStore({ pool }).handle));
+});
+after(async () => {
+  await pool?.end();
+  await db?.end();
+});
+const refusal = (promise, code) => assert.rejects(promise, (error) => error instanceof StoreRefusal && error.code === code);
+/** An account with a plan. */
+async function person(id, level = 3) {
+  await store.call("session", { accountId: id });
+  if (level > 1) await db.query("INSERT INTO account.grants (account_id, level, reason) VALUES ($1, $2, 'test') ON CONFLICT (account_id) DO UPDATE SET level = excluded.level", [id, level]);
+  return id;
+}
+const make = (accountId, more = {}) => store.call("createAlert", { accountId, title: "Un jeune explose en Ligue 2", rule: RISE, sealed: SEALED, lang: "fr", known: [], ...more });
+const owedTo = async (accountId) => (await store.call("owedAlerts", {})).mails.find((mail) => mail.accountId === accountId) ?? null;
+const forget = () => db.query("DELETE FROM account.accounts");
+
+test("a rule holds the fields of its kind and nothing else", () => {
+  const player = { id: "p_aaaaa1", name: "Élie Durand" };
+  for (const rule of [RISE, { kind: "starter", leagues: LIGUE_2, line: "A" }, { kind: "stat", stat: "goals", min: 10 }, { kind: "stat", stat: "xg", min: 7.5, leagues: LIGUE_2, ageMin: 18, ageMax: 21, minutes: 450 }, { kind: "player", player, on: "goal" }]) assert.ok(isRule(rule), JSON.stringify(rule));
+  for (const rule of [
+    null, [], {}, { kind: "toString" }, { kind: "rise" }, { ...RISE, leagues: [] }, { ...RISE, leagues: [LIGUE_2[0], LIGUE_2[0]] }, { ...RISE, leagues: [{ id: "l_0275VP" }] }, { ...RISE, leagues: [{ id: "all", name: "Toutes" }] },
+    { ...RISE, ageMax: 22.5 }, { ...RISE, ageMax: 5 }, { ...RISE, ageMin: 23 }, { ...RISE, line: "BU" }, { ...RISE, extra: 1 }, { kind: "stat", stat: "goals" }, { kind: "stat", stat: "value", min: 1 }, { kind: "stat", stat: "goals", min: 0 }, { kind: "stat", stat: "goals", min: "10" },
+    { kind: "player", player, on: "card" }, { kind: "player", player: { ...player, name: "a\u0000b" }, on: "goal" }, { kind: "player", player: { id: "t_aaaaa1", name: "Club" }, on: "goal" },
+  ]) assert.equal(isRule(rule), false, JSON.stringify(rule));
+});
+
+test("L1: the address is read by who holds the pass key and for its own account alone", () => {
+  const ring = (current, keys) => createKeyring({ current, keys });
+  const key = (n) => Buffer.alloc(32, n);
+  const seal = createAddressSeal(ring("p1", { p1: key(9) }));
+  const sealed = seal.seal("acc-1", "person@example.com");
+  assert.doesNotMatch(sealed, /person|example/);
+  assert.notEqual(sealed, seal.seal("acc-1", "person@example.com"));
+  assert.equal(seal.open("acc-1", sealed), "person@example.com");
+  // Another account's row, another key, a changed character: nothing, never an error.
+  assert.equal(seal.open("acc-2", sealed), null);
+  assert.equal(createAddressSeal(ring("p1", { p1: key(8) })).open("acc-1", sealed), null);
+  assert.equal(seal.open("acc-1", `${sealed.slice(0, -2)}AA`), null);
+  for (const bad of ["", "p1", "p2.a.b.c", null]) assert.equal(seal.open("acc-1", bad), null);
+  // The key of the pass changed: the former one still opens while it is listed.
+  assert.equal(createAddressSeal(ring("p2", { p1: key(9), p2: key(7) })).open("acc-1", sealed), "person@example.com");
+});
+
+test("an alert is made, listed with what it found, and deleted; its address goes with the last one", { skip }, async () => {
+  const id = await person("a0");
+  assert.deepEqual(await store.call("listAlerts", { accountId: id }), { level: 3, max: ALERT_PLANS[3], alerts: [] });
+  const { alert, isNew, left } = await make(id, { known: [find(1)] });
+  assert.deepEqual([alert.title, alert.found, isNew, left], ["Un jeune explose en Ligue 2", 0, true, ALERT_PLANS[3] - 1]);
+  await store.call("recordFinds", { accountId: id, alertId: alert.id, finds: [find(1), find(2)] });
+  const [held] = (await store.call("listAlerts", { accountId: id })).alerts;
+  assert.deepEqual([held.found, held.last.names], [1, ["Joueur 2"]]);
+  // Asked twice, there is one alert, and what it found stays.
+  const again = await make(id, { title: "Autre titre" });
+  assert.deepEqual([again.isNew, again.alert], [false, held]);
+  const other = (await make(id, { rule: { ...RISE, ageMax: 21 } })).alert;
+  assert.deepEqual(await store.call("deleteAlert", { accountId: id, alertId: alert.id }), { deleted: true });
+  assert.equal((await rowsOf(db, id)).alert_targets, 1);
+  assert.deepEqual(await store.call("deleteAlert", { accountId: id, alertId: alert.id }), { deleted: false });
+  await store.call("deleteAlert", { accountId: id, alertId: other.id });
+  const { alert_targets, alerts, alert_finds } = await rowsOf(db, id);
+  assert.deepEqual([alert_targets, alerts, alert_finds], [0, 0, 0]);
+});
+
+test("L2: no plan, no alert; a plan has so many", { skip }, async () => {
+  await refusal(make(await person("a2-free", 1)), "LEVEL_REQUIRED");
+  assert.equal((await rowsOf(db, "a2-free")).alert_targets, 0);
+  const id = await person("a2", 2);
+  for (let n = 0; n < ALERT_PLANS[2]; n += 1) await make(id, { rule: { ...RISE, ageMax: 20 + n } });
+  await refusal(make(id, { rule: { ...RISE, ageMax: 40 } }), "ALERTS_LIMIT");
+  // The one it holds already is still found.
+  assert.equal((await make(id, { rule: { ...RISE, ageMax: 20 } })).isNew, false);
+});
+
+test("L3: another account's alert is one that never was", { skip }, async () => {
+  const mine = await person("a3"), other = await person("a3-other");
+  const { alert } = await make(mine);
+  assert.deepEqual(await store.call("deleteAlert", { accountId: other, alertId: alert.id }), { deleted: false });
+  assert.deepEqual(await store.call("recordFinds", { accountId: other, alertId: alert.id, finds: [find(1)] }), { added: 0 });
+  assert.deepEqual((await store.call("listAlerts", { accountId: other })).alerts, []);
+});
+
+test("L4: a find is owed until it was sent, once; what was true at first is never sent", { skip }, async () => {
+  await forget();
+  const id = await person("a4");
+  const { alert } = await make(id, { known: [find(1)] });
+  assert.equal(await owedTo(id), null);
+  assert.deepEqual(await store.call("recordFinds", { accountId: id, alertId: alert.id, finds: [find(1), find(2)] }), { added: 1 });
+  assert.deepEqual(await owedTo(id), { accountId: id, sealed: SEALED, lang: "fr", finds: [{ alertId: alert.id, title: "Un jeune explose en Ligue 2", kind: "rise", ...find(2) }] });
+  // The same player found again an hour later, then again after the e-mail: nothing new.
+  assert.deepEqual(await store.call("recordFinds", { accountId: id, alertId: alert.id, finds: [find(2, { last: 60 })] }), { added: 0 });
+  assert.deepEqual(await store.call("markMailed", { accountId: id, finds: [{ alertId: alert.id, mark: find(2).mark }] }), { marked: 1 });
+  assert.deepEqual(await store.call("markMailed", { accountId: id, finds: [{ alertId: alert.id, mark: find(2).mark }] }), { marked: 0 });
+  await store.call("recordFinds", { accountId: id, alertId: alert.id, finds: [find(2)] });
+  assert.equal(await owedTo(id), null);
+});
+
+test("L5: so many e-mails a day for one account, so many for all; the rest waits, none is lost", { skip }, async () => {
+  await forget();
+  const id = await person("a5");
+  const { alert } = await make(id);
+  for (let n = 1; n <= MAILS_A_DAY + 1; n += 1) {
+    await store.call("recordFinds", { accountId: id, alertId: alert.id, finds: [find(n)] });
+    const owed = await owedTo(id);
+    if (n > MAILS_A_DAY) {
+      assert.equal(owed, null);
+      assert.equal((await store.call("owedAlerts", {})).held, 1);
+    } else await store.call("markMailed", { accountId: id, finds: owed.finds.map(({ alertId, mark }) => ({ alertId, mark })) });
+  }
+  await db.query("UPDATE account.alert_finds SET mailed_at = mailed_at - interval '25 hours' WHERE mailed_at IS NOT NULL");
+  assert.equal((await owedTo(id)).finds.length, 1);
+  // Everybody's: the one that waits the longest goes first.
+  for (let n = 0; n < MAILS_A_DAY_IN_ALL + 2; n += 1) {
+    const one = await person(`a5-${n}`);
+    const made = await make(one);
+    await store.call("recordFinds", { accountId: one, alertId: made.alert.id, finds: [find(1)] });
+  }
+  const { mails, held } = await store.call("owedAlerts", {});
+  assert.deepEqual([mails.length, held, mails[0].accountId, mails[1].accountId], [MAILS_A_DAY_IN_ALL, 3, id, "a5-0"]);
+});
+
+test("L6: a plan that ends puts its alerts to sleep; one that comes back wakes them", { skip }, async () => {
+  await forget();
+  const id = await person("a6", 2);
+  const { alert } = await make(id);
+  await store.call("recordFinds", { accountId: id, alertId: alert.id, finds: [find(1)] });
+  const due = async () => (await store.call("dueAlerts", {})).map(({ accountId, alertId, level, rule }) => [accountId, alertId, level, rule]);
+  assert.deepEqual(await due(), [[id, alert.id, 2, RISE]]);
+  await db.query("DELETE FROM account.grants WHERE account_id = $1", [id]);
+  assert.deepEqual([await due(), await owedTo(id)], [[], null]);
+  // Still listed, and still deletable.
+  assert.deepEqual([(await store.call("listAlerts", { accountId: id })).alerts.length, (await store.call("listAlerts", { accountId: id })).max], [1, 0]);
+  await person(id, 2);
+  assert.equal((await due()).length, 1);
+  assert.equal((await owedTo(id)).finds.length, 1);
+});
+
+test("the alerts left alone the longest are checked first", { skip }, async () => {
+  await forget();
+  const id = await person("a7");
+  const [one, two] = [(await make(id)).alert.id, (await make(id, { rule: { ...RISE, ageMax: 20 } })).alert.id];
+  await store.call("recordFinds", { accountId: id, alertId: one, finds: [] });
+  assert.deepEqual((await store.call("dueAlerts", {})).map(({ alertId }) => alertId), [two, one]);
+  await store.call("recordFinds", { accountId: id, alertId: two, finds: [] });
+  assert.deepEqual((await store.call("dueAlerts", {})).map(({ alertId }) => alertId), [one, two]);
+});
+
+test("L7: exported with the account and erased with it; a command with a wrong value writes nothing", { skip }, async () => {
+  const id = await person("a8");
+  const { alert } = await make(id, { known: [find(1)] });
+  await store.call("recordFinds", { accountId: id, alertId: alert.id, finds: [find(2)] });
+  const { alerts } = await store.call("export", { accountId: id });
+  assert.deepEqual([alerts.sealed, alerts.language, alerts.list.length, alerts.list[0].watches], [SEALED, "fr", 1, RISE]);
+  assert.deepEqual(alerts.list[0].finds.map(({ name, wasAlreadyTrue = false, mailedAt }) => [name, wasAlreadyTrue, mailedAt]), [["Joueur 1", true, undefined], ["Joueur 2", false, null]]);
+  for (const bad of [{ title: "" }, { title: "x".repeat(121) }, { rule: { kind: "rise" } }, { sealed: "person@example.com" }, { lang: "xx" }, { known: [{ mark: "x", detail: {} }] }, { known: [{ mark: find(1).mark, detail: [] }] }]) await refusal(make(id, bad), "INVALID_COMMAND");
+  await store.call("erase", { accountId: id });
+  const { alert_targets, alerts: left, alert_finds } = await rowsOf(db, id);
+  assert.deepEqual([alert_targets, left, alert_finds], [0, 0, 0]);
+  await refusal(make(id), "ACCOUNT_ERASED");
+});
+
+// The hourly check and the site's routes, on the real store; the read API and the sender are stand-ins.
+const KEYRING = createKeyring({ current: "p1", keys: { p1: Buffer.alloc(32, 9) } });
+const SEAL = createAddressSeal(KEYRING);
+function outside({ up = [], isDown = false } = {}) {
+  const at = { up, isDown, reads: [], mails: [], refuses: false, logs: [], ms: Date.parse("2026-12-31T12:00:00Z") };
+  const answers = (path) => {
+    if (path === "/api/dashboard/manifest") return { defaultSeason: "2026/2027", seasons: [{ id: "2026/2027", chunks: [{ leagueId: "l_0275VP", meta: { startDate: "2026-08-08" } }] }], competitions: [] };
+    if (path === "/api/player-form") return { data: { up: at.up } };
+    return { data: { birth_date: "2006-01-01" } };
+  };
+  at.run = createAlertRun({
+    store, origin: "https://read.example.com", keyring: KEYRING, seal: SEAL, site: "https://app.agonetic.com", now: () => at.ms, log: (line) => at.logs.push(line),
+    fetch: async (url) => {
+      at.reads.push(url.pathname);
+      return at.isDown ? new Response("{}", { status: 503 }) : Response.json(answers(url.pathname));
+    },
+    mailer: { contact: "hello@agonetic.com", deliver: async (to, mail, key) => (at.mails.push({ to, subject: mail.subject, key }), { ok: !at.refuses }) },
+  });
+  return at;
+}
+const riser = (n) => ({ id: `p_aaaaa${n}`, name: `Joueur ${n}`, team: { name: "Club" }, position: "Avant-centre", grade_before: 48, grade_last: 58, delta: 10 });
+
+test("L13: an hour finds, writes once and sends once; one e-mail holds all of an account's alerts", { skip }, async () => {
+  await forget();
+  const [one, two] = [await person("r1"), await person("r2")];
+  const sealed = (id) => SEAL.seal(id, `${id}@example.com`);
+  await make(one, { sealed: sealed(one), known: [find(1)] });
+  await make(one, { sealed: sealed(one), title: "Autre", rule: { ...RISE, ageMax: 21 }, known: [find(1)] });
+  await make(two, { sealed: sealed(two), known: [find(1)] });
+  const at = outside({ up: [riser(1)] });
+  assert.deepEqual(await at.run(), { due: 3, checked: 3, failed: 0, found: 0, mailed: 0, unsent: 0, unreadable: 0, held: 0 });
+  // Everybody's alerts on a competition cost one read of it.
+  assert.equal(at.reads.filter((path) => path === "/api/player-form").length, 1);
+  at.up = [riser(1), riser(2)];
+  assert.deepEqual(await at.run(), { due: 3, checked: 3, failed: 0, found: 3, mailed: 2, unsent: 0, unreadable: 0, held: 0 });
+  assert.deepEqual(at.mails.map(({ to, subject }) => [to, subject]).sort(), [["r1@example.com", "Alerte Agon : Joueur 2"], ["r2@example.com", "Alerte Agon : Joueur 2"]]);
+  assert.equal((await at.run()).mailed, 0);
+  assert.equal(at.mails.length, 2);
+  assert.doesNotMatch(at.logs.join("\n"), /example|Joueur|r1|Ligue|p_/);
+});
+
+test("L14: the sender refuses: owed still, and the same e-mail an hour later; an address that does not open is counted and left", { skip }, async () => {
+  await forget();
+  const id = await person("r3"), lost = await person("r4");
+  await make(id, { sealed: SEAL.seal(id, "r3@example.com") });
+  await make(lost);
+  const at = outside({ up: [riser(1)] });
+  at.refuses = true;
+  const { mailed, unsent, unreadable } = await at.run();
+  assert.deepEqual([mailed, unsent, unreadable], [0, 1, 1]);
+  at.refuses = false;
+  assert.equal((await at.run()).mailed, 1);
+  assert.equal(at.mails[0].key, at.mails[1].key);
+});
+
+test("L15: the read API is down: nothing found, nothing sent, nothing lost, and the queue still turns", { skip }, async () => {
+  await forget();
+  const id = await person("r5");
+  await make(id, { sealed: SEAL.seal(id, "r5@example.com") });
+  const at = outside({ up: [riser(1)], isDown: true });
+  assert.deepEqual(await at.run(), { due: 1, checked: 0, failed: 1, found: 0, mailed: 0, unsent: 0, unreadable: 0, held: 0 });
+  at.isDown = false;
+  assert.equal((await at.run()).mailed, 1);
+});
+
+test("the site lists and deletes an account's alerts, by its session alone; its export holds the address, in clear", { skip }, async () => {
+  await forget();
+  const key = makeKey("neon-key-1"), logs = [];
+  const front = createFront({ verifier: createSessionVerifier({ authUrl: AUTH_URL, fetchJwks: jwksServer(() => [key]).fetch, clock: () => NOW }), origins: [SITE], keyring: KEYRING, store, clock: () => NOW, log: (line) => logs.push(line) });
+  const ask = async (method, path, sub, body, email = "new@example.com") => {
+    const out = await front(event(method, path, { headers: { Origin: SITE, "X-Vega-Session": token(key, { sub, email }), ...(body && { "Content-Type": "application/json" }) }, body: body && JSON.stringify(body) }));
+    return { status: out.statusCode, body: JSON.parse(out.body) };
+  };
+  const id = await person("s1"), other = await person("s2");
+  const { alert } = await make(id, { sealed: SEAL.seal(id, "old@example.com") });
+  assert.deepEqual((await ask("GET", "/account/alerts", other)).body.alerts, []);
+  assert.equal((await rowsOf(db, other)).alert_targets, 0);
+  // Listed, the alerts go to the address of today's session.
+  assert.deepEqual((await ask("GET", "/account/alerts", id)).body, { level: 3, max: ALERT_PLANS[3], alerts: [alert] });
+  const { body } = await ask("GET", "/account/export", id);
+  assert.deepEqual([body.alerts.address, body.alerts.sealed, body.alerts.list.length], ["new@example.com", undefined, 1]);
+  assert.deepEqual((await ask("GET", "/account/export", other)).body.alerts, { list: [] });
+  assert.equal((await ask("POST", "/account/alerts/delete", id, { id: "x" })).status, 400);
+  assert.deepEqual((await ask("POST", "/account/alerts/delete", other, { id: alert.id })).body, { deleted: false });
+  assert.deepEqual((await ask("POST", "/account/alerts/delete", id, { id: alert.id })).body, { deleted: true });
+  assert.equal((await ask("GET", "/account/alerts", id)).body.alerts.length, 0);
+  assert.doesNotMatch(logs.join("\n"), new RegExp(`${alert.id}|example|Ligue`));
+});
+
+test("L16: only AWS starts the check, and each of its rules starts its own work", async () => {
+  const ran = [];
+  const front = createFront({ verifier: { verify: async () => ({ ok: false, reason: "missing" }) }, origins: [SITE], keyring: KEYRING, store: { call: async () => null }, billing: { daily: async () => ran.push("daily") }, runAlerts: async () => ran.push("alerts") });
+  await front({ source: "aws.events", run: "alerts" });
+  await front({ source: "aws.events" });
+  await front({ ...event("POST", "/account/alerts"), source: "aws.events", run: "alerts" });
+  assert.deepEqual(ran, ["alerts", "daily"]);
+});

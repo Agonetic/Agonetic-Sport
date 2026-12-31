@@ -526,3 +526,50 @@ own list, written when the person accepts on `/autoriser`, and the MCP server re
 What stays at Neon after « Déconnecter »: the application's own right to renew its token, which opens nothing here. The site
 also erases Neon's agreement, so that an application that comes back asks again (`forgetOthers`,
 `dashboard/frontend/src/services/authorize.js`).
+
+## 21. The match dossiers (`src/dossier-store.mjs`, `sql/013_match_dossiers.sql`, `test/dossiers.test.mjs`)
+
+Written on 31 December 2026: Agon writes the dossier of a match to come, and its page is shared by its link (the owner's
+request). It is the one thing of this schema that anyone may read: it belongs to nobody.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| D1 | A shared dossier says who asked for it, or what they typed. | Neither is ever sent to the store: the row holds a match, a language, a hash of the figures and the page's content. An erased account leaves nothing here to erase. |
+| D2 | Somebody finds the dossiers one after the other. | The link is a random UUID, and no command lists them. |
+| D3 | A lost reply is sent again: two dossiers, or a shared one that changes under its readers. | The identifier is the assistant's own: the first row stays, never replaced. |
+| D4 | The same match is written, and paid, for each person who asks. | The same match, language and figures within 24 hours give the dossier already there. |
+| D5 | A malformed command, an account's name slipped in, half of an emoji, a NUL, a content without end. | Refused before any statement; 80,000 characters at most. |
+| D6 | A link that never was. | `DOSSIER_GONE`, the same for every one. |
+| D7 | The base grows without end. | Each new one costs its reader's week of AI (about 15 KB kept for 2 cents spent): the quota bounds it. |
+
+## 22. The alerts a person asks Agon for (`src/alert-*.mjs`, `sql/014_alerts.sql`, `test/alerts.test.mjs`, `test/alert-watch.test.mjs`)
+
+Written on 31 December 2026: « préviens-moi quand un jeune explose en Ligue 2 » (the owner's request). Agon makes the alert in
+the conversation; every hour the account API reads the public data with a pass at the account's own level, and writes to the
+person when somebody new meets the condition. No model reads or writes anything here: an alert costs nothing of the week.
+The rules it can hold are `src/alert-rules.mjs`; the numbers that say « explose » and « s'impose » are `RISE` and `STARTER`.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| L1 | The base leaks, and with it the addresses the alerts write to. | The address is sealed with the pass key, which the base never sees, and for its account alone: moved to another row, it does not open. It goes with the last alert. |
+| L2 | A free account, or one with too many, makes one more. | Refused with the plan that opens it, or with the most it may hold (5, 20, 50). The same alert asked twice is there once. |
+| L3 | Somebody reads or stops another account's alert. | The account is the session's, and every statement carries it: the same answer as for one that never was. |
+| L4 | The same news twice, or everybody who was there already on the first day. | A find is written once a player and season, or once a match. Those true when the alert is made are kept as known and never sent. |
+| L5 | A busy evening spends the hundred e-mails a day that the sign-in codes share. | One e-mail an account an hour, three a day, thirty for all. The rest waits for the next day; none is lost. |
+| L6 | The plan ends, and the e-mails go on; it comes back, and the alerts are gone. | They sleep, listed and erasable, and wake with the plan. |
+| L7 | They stay after the account, or are missing from its export. | They go with it; the export holds them, and the address they write to. |
+| L8 | A player back from an injury, or good for years, « explodes ». | High enough now, and higher by enough than before, on real minutes. |
+| L9 | A player of unknown age passes for a youngster. | Never. The person is told how many could not be judged. |
+| L10 | A league that follows the calendar year is read in the wrong season. | Each is read in the season it is in. |
+| L11 | An e-mail about a match whose figures are not there, or of a month ago. | Finished, its figures arrived, ten days old at most. |
+| L12 | A language lacks a line, or calls a statistic otherwise than the site. | A test compares the eight languages with the site's own words. |
+| L13 | An account with five alerts gets five e-mails; a check cut in the middle sends twice. | One e-mail holds all that is owed. It is marked once the sender took it, and its key is its content: sent again, the sender drops it. |
+| L14 | The sender is down or refuses. | Still owed, the same e-mail an hour later. An address no key opens any more is counted, left, and written again at the person's next visit. |
+| L15 | The read API is down, slow, or half answers. | An alert half read finds nothing and keeps its turn: nobody is said found or gone on a failure. The check stops by itself before its function does. |
+| L16 | Anybody starts the check from the web, or one schedule starts the work of the other. | Only the event of its own AWS rule starts it. |
+| L17 | The check breaks for days in silence. | It says so in one line that the « left undone » alarm counts. The line holds counts, never an address, an account or a title. |
+| L18 | Agon is closed where the reader is (Russia), or their plan ended, and the e-mails cannot be stopped. | The alerts are listed and deleted in « Mon compte », Assistants IA, where the e-mails lead, whatever the country and the plan. |
+
+**What it does not do.** It knows no transfer, injury, club or coming match. A condition is looked at every hour, so a
+player who meets it and loses it within the hour is not seen. The link « Gérer mes alertes » (`ALERTS_PAGE`,
+`src/alert-mails.mjs`) opens the private beta until Agon is public (`backend/assistant/DEPLOYMENT.md`).

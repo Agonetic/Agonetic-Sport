@@ -15,7 +15,7 @@ const DSN = process.env.VEGA_V2_ACCOUNT_TEST_DSN;
 const skip = !DSN && "requires VEGA_V2_ACCOUNT_TEST_DSN (local vega_v2_account_test)";
 // Every file of sql/, in order: what a deployment applies (001 the tables, 002 the account API's additions).
 const MIGRATION = migrations().map((m) => m.sql).join("\n");
-const TABLES = ["accounts", "preferences", "stripe_customers", "subscriptions", "stripe_events", "erasures", "grants", "withdrawals", "weekly_matches", "assistant_attempts", "assistant_usage", "assistant_conversations", "assistant_turns", "mcp_apps", "mcp_keys", "mcp_usage"];
+const TABLES = ["accounts", "preferences", "stripe_customers", "subscriptions", "stripe_events", "erasures", "grants", "withdrawals", "weekly_matches", "assistant_attempts", "assistant_usage", "assistant_conversations", "assistant_turns", "alert_targets", "alerts", "alert_finds", "mcp_apps", "mcp_keys", "mcp_usage", "match_dossiers"];
 const OTHERS = ["vega_read", "vega_collect", "vega_calc"];
 let db;
 
@@ -105,11 +105,11 @@ test("S3: deleting an account erases every row that names it", { skip }, async (
   for (const table of ["preferences", "stripe_customers", "subscriptions"])
     assert.equal(await one(`SELECT count(*)::int FROM account.${table} WHERE account_id = $1`, [id]), 0, table);
   assert.equal(await one("SELECT count(*)::int FROM account.preferences WHERE account_id = $1", [other]), 1); // the other account's stays
-  // Every table except anonymous daily totals, handled events and erasures (S16) hangs from an account.
+  // Every table except handled events, erasures (S16) and match dossiers, which name nobody (section 21, D1), hangs from an account.
   const hanging = await rows(
     "SELECT c.relname FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid WHERE k.contype = 'f' AND k.confdeltype = 'c' AND c.relnamespace = 'account'::regnamespace",
   );
-  assert.deepEqual([...new Set(hanging.map((r) => r.relname))].sort(), TABLES.filter((t) => !["accounts", "stripe_events", "erasures"].includes(t)).sort());
+  assert.deepEqual([...new Set(hanging.map((r) => r.relname))].sort(), TABLES.filter((t) => !["accounts", "stripe_events", "erasures", "match_dossiers"].includes(t)).sort());
 });
 
 test("S4: a subscription's level is 2 or 3, its status one Stripe knows", { skip }, async () => {
@@ -167,7 +167,7 @@ test("S7: a Stripe customer belongs to one account, an account has one customer"
   await refused("INSERT INTO account.stripe_customers (account_id, customer_id) VALUES ($1, 'sub_wrong')", [b], CHECK);
 });
 
-test("S11 (withdrawn), S17, V7: JSON for the preference document and for what an answer showed; every other column typed and checked", { skip }, async () => {
+test("S11 (withdrawn), S17, V7: JSON for the preference document, for what an answer showed, for an alert and for a dossier; every other column typed and checked", { skip }, async () => {
   const columns = await rows(
     `SELECT c.table_name, c.column_name, c.data_type,
             EXISTS (SELECT 1 FROM pg_constraint k JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = ANY (k.conkey)
@@ -177,7 +177,7 @@ test("S11 (withdrawn), S17, V7: JSON for the preference document and for what an
   assert.ok(columns.length > 20);
   for (const column of columns) {
     const where = `${column.table_name}.${column.column_name}`;
-    if (["preferences.document", "assistant_turns.steps", "assistant_turns.charts"].includes(where)) assert.equal(column.data_type, "jsonb");
+    if (["preferences.document", "assistant_turns.steps", "assistant_turns.charts", "alerts.rule", "alert_finds.detail", "match_dossiers.content"].includes(where)) assert.equal(column.data_type, "jsonb");
     else assert.ok(!["json", "jsonb", "ARRAY", "bytea", "USER-DEFINED"].includes(column.data_type), `${where}: ${column.data_type}`);
     if (["text", "jsonb"].includes(column.data_type)) assert.ok(column.constrained, `${where}: without a check`);
     // Identity stays at Neon: no column for an e-mail, a person's name, a phone, an address or a password.

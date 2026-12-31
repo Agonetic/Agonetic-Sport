@@ -57,3 +57,10 @@ export const APP_NAME_MAX = 80;
 /** The longest name of a key, and the longest question, in characters. */
 export const KEY_NAME_MAX = 40;
 export const QUESTION_MAX = 1000;
+
+/**
+ * The alerts an account may keep at a time (« préviens-moi quand… »): Agon makes them, so they come with its plans. A check
+ * costs no question; an e-mail takes one of the 100 our sender gives in a day (backend/account/src/alert-store.mjs).
+ */
+export const ALERT_PLANS = { 2: 5, 3: 20, 4: 50 };
+export const ALERT_TITLE_MAX = 120;

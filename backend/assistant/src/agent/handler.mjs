@@ -3,24 +3,32 @@
  * question is opened on the account's week before anything is spent, the answer is streamed, and the question is
  * closed at its cost whatever happened, given back when nothing was answered. What was answered is kept in the
  * account's own conversations when the page names one. No question, no answer and no account in any log.
+ * Beside it, GET /assistant/dossiers/<id>: a match dossier, for anyone who has its link (section 10).
  * Failure modes: FAILURE_MODES.md, sections 2, 4 and 8.
  */
 import Anthropic from "@anthropic-ai/sdk";
 import { QUESTION_HELD, QUESTION_MAX } from "../../../../dashboard/shared/assistant-plans.js";
+import { dossierAt } from "../../../../dashboard/shared/dossiers.js";
 import { isConversationId } from "../../../account/src/conversation-store.mjs";
+import { createAddressSeal } from "../../../account/src/alert-address.mjs";
 import { keyringOf } from "../../../account/src/front.mjs";
 import { createSessionVerifier } from "../../../account/src/session.mjs";
 import { createStoreClient, lambdaInvoker, StoreRefusal, StoreUnavailable } from "../../../account/src/store-client.mjs";
+import { DOSSIERS_WRITTEN } from "../dossier/tool.mjs";
 import { createApi } from "../tools/api.mjs";
-import { AGENT_TOOLS, runTool } from "../tools/index.mjs";
-import { createCatalogue } from "../tools/scope.mjs";
+import { runTool } from "../tools/index.mjs";
+import { AGENT_TOOLS } from "./tools.mjs";
+import { createCatalogue, ToolRefusal } from "../tools/scope.mjs";
 import { pages } from "../tools/shape.mjs";
 import { costOf, PRICES } from "./cost.mjs";
 import { answerQuestion, LIMITS } from "./loop.mjs";
 import { createNames } from "./names.mjs";
 import { LANGS, systemOf } from "./prompt.mjs";
+import { clockIn, inZone, zoneOf } from "./zone.mjs";
 
 export const PATH = "/assistant/ask";
+/** Where the site reads a match dossier for whoever has its link: BASE + its address on the site. */
+export const BASE = "/assistant";
 /** Chosen on the fifty questions of eval/: as right as Opus 5.6 there, for half its price (README.md). */
 export const DEFAULT_MODEL = "claude-sonnet-5-6";
 export const DEFAULT_EFFORT = "low";
@@ -40,6 +48,7 @@ const CODES = {
   UNSUPPORTED_MEDIA_TYPE: [415, false, "Corps JSON attendu."],
   BODY_TOO_LARGE: [413, false, "Corps trop volumineux."],
   INVALID_JSON: [400, false, "JSON invalide."],
+  DOSSIER_GONE: [404, false, "Ce dossier n'existe pas."],
   SESSION_REQUIRED: [401, false, "Session requise."],
   SESSION_EXPIRED: [401, true, "Session expirée."],
   SESSION_INVALID: [401, false, "Session invalide."],
@@ -95,10 +104,10 @@ export const messagesOf = ({ question, history }) => [
 
 /**
  * `verifier`: createSessionVerifier; `store`: createStoreClient; `api`: createApi; `client`: the Anthropic client;
- * `clock`: whole seconds; `limits`: the loop's, for tests. Gives `serve({ method, path, headers, body }, { signal })`,
+ * `seal`: createAddressSeal, for the alerts, or null: Agon then says that it has none; `clock`: whole seconds; `limits`: the loop's, for tests. Gives `serve({ method, path, headers, body }, { signal })`,
  * with lower-case header names and the body's bytes: { status, headers, body } or { status, headers, stream(write) }.
  */
-export function createAssistant({ verifier, store, api, client, model = DEFAULT_MODEL, effort = DEFAULT_EFFORT, catalogue = createCatalogue(), clock = () => Math.floor(Date.now() / 1000), log = () => {}, limits, keepAliveMs = KEEP_ALIVE_MS }) {
+export function createAssistant({ verifier, store, api, client, model = DEFAULT_MODEL, effort = DEFAULT_EFFORT, catalogue = createCatalogue(), seal = null, clock = () => Math.floor(Date.now() / 1000), log = () => {}, limits, keepAliveMs = KEEP_ALIVE_MS }) {
   /** The question closed: { closed, refunded, used } as the base says it. Sent twice at most, since a lost one keeps what was to be given back. */
   async function close(accountId, asked, { isRefunded, usage, cost }) {
     const counted = { input: usage.input + usage.written, cached: usage.cached, output: usage.output };
@@ -130,7 +139,29 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
     return false;
   }
 
-  async function respond({ accountId, asked, question, signal, note, started }, write) {
+  /** The alerts of this reader alone, as the tools take them (tools/alerts.mjs): sent to the address of their session, and to no other. */
+  function alertsOf(accountId, email, lang) {
+    if (!seal) return null;
+    const call = async (command, fields = {}) => {
+      try {
+        return await store.call(command, { accountId, ...fields });
+      } catch (error) {
+        if (error instanceof StoreUnavailable) throw new ToolRefusal("Alertes momentanément indisponibles : rien n'a changé, réessayer dans un instant.");
+        if (error instanceof StoreRefusal && error.code === "ALERTS_LIMIT") throw new ToolRefusal(`Le lecteur a déjà ${error.details.max} alertes, le maximum de son offre : lui proposer d'en arrêter une.`);
+        throw error;
+      }
+    };
+    return {
+      list: () => call("listAlerts"),
+      stop: async (alertId) => (await call("deleteAlert", { alertId })).deleted,
+      create({ title, rule, known }) {
+        if (!email) throw new ToolRefusal("L'adresse e-mail de son compte n'est pas confirmée : aucune alerte ne peut partir.");
+        return call("createAlert", { title, rule, known, lang, sealed: seal.seal(accountId, email) });
+      },
+    };
+  }
+
+  async function respond({ accountId, email, zone, asked, question, signal, note, started }, write) {
     const send = (event, data) => write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     // What the reader was shown, as the page puts it together.
     const shown = { answer: "", steps: [], charts: [] };
@@ -153,18 +184,26 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
       const names = createNames();
       const favorites = asked.favorites ?? [];
       names.learn(favorites.map(({ kind, id, name }) => ({ id, nom: name, ...(kind === "nations" && { page: pages.nation(id) }) })));
-      const read = api.reader({ accountId, level: asked.level, signal: signal ? AbortSignal.any([signal, deadline]) : deadline, onBody: names.hear });
-      const today = new Date(clock() * 1000).toISOString().slice(0, 10);
+      const over = signal ? AbortSignal.any([signal, deadline]) : deadline;
+      const read = api.reader({ accountId, level: asked.level, signal: over, onBody: names.hear });
+      const now = clock() * 1000;
+      const today = new Date(now).toISOString().slice(0, 10);
       // The current season helps, and its absence stops nothing.
       const season = (await catalogue(read).catch(() => null))?.defaultSeason ?? null;
-      const context = { read, catalogue, today, redistributes: false };
+      const context = {
+        read, catalogue, today, redistributes: false, alerts: alertsOf(accountId, email, question.lang),
+        writer: { client, model, effort, store, lang: question.lang, signal: over, left: DOSSIERS_WRITTEN },
+      };
       outcome = await answerQuestion({
         client,
         model,
         effort,
-        system: systemOf({ today, season, lang: question.lang, level: asked.level, favorites }),
+        system: systemOf({ today, clock: zone && { ...clockIn(zone, now), zone }, season, lang: question.lang, level: asked.level, favorites }),
         messages: messagesOf(question),
-        run: (name, input, options) => runTool(name, input, context, { ...options, tools: AGENT_TOOLS }),
+        run: async (name, input, options) => {
+          const given = await runTool(name, input, context, { ...options, tools: AGENT_TOOLS });
+          return zone ? { ...given, value: inZone(given.value, zone) } : given;
+        },
         emit: show,
         names,
         signal,
@@ -194,8 +233,26 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
     log(JSON.stringify({ ...note, status: 200, ms: Date.now() - started, ...(first !== null && { first }), stop, ...(fault && { fault }), ...(reason && { reason }), ...(faults && { faults }), ...(cutLinks && { cutLinks }), ...(!isClosed && { closed: false }), ...(isKept === false && { kept: false }), level: asked.level, turns, tools, tokens: usage, cost, models }));
   }
 
+  /** A match dossier for whoever has its link: no session, no plan, nothing of who asked for it. It never changes. */
+  async function open(dossierId, method) {
+    if (method !== "GET") return failure("METHOD_NOT_ALLOWED", { headers: { allow: "GET" } });
+    try {
+      const dossier = await store.call("openDossier", { dossierId });
+      return { status: 200, headers: { ...BASE_HEADERS, "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=86400, immutable" }, body: JSON.stringify({ ok: true, data: dossier }) };
+    } catch (error) {
+      if (error instanceof StoreRefusal && error.code === "DOSSIER_GONE") return failure("DOSSIER_GONE");
+      if (error instanceof StoreUnavailable) return failure("STORE_UNAVAILABLE", { headers: { "retry-after": "5" } });
+      throw error;
+    }
+  }
+
   async function decide({ method, path, headers, body }, signal, note, started) {
     if (typeof method !== "string" || typeof path !== "string") return failure("INVALID_REQUEST");
+    const dossierId = path.startsWith(BASE) ? dossierAt(path.slice(BASE.length)) : null;
+    if (dossierId) {
+      note.route = "/assistant/dossiers";
+      return open(dossierId, method);
+    }
     if (path !== PATH) return failure("NOT_FOUND");
     note.route = PATH;
     if (method !== "POST") return failure("METHOD_NOT_ALLOWED", { headers: { allow: "POST" } });
@@ -207,7 +264,7 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
       note.reason = session.reason;
       return failure(SESSION_CODES[session.reason] ?? "SESSION_INVALID");
     }
-    const { accountId } = session;
+    const { accountId, email } = session;
     let value;
     try {
       value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
@@ -233,7 +290,7 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
       note.scope = scope;
       return failure("QUOTA_REACHED", { details: { scope, level, resetsOn } });
     }
-    return { status: 200, headers: STREAM_HEADERS, stream: (write) => respond({ accountId, asked, question, signal, note, started }, write) };
+    return { status: 200, headers: STREAM_HEADERS, stream: (write) => respond({ accountId, email, zone: zoneOf(headers["x-vega-zone"]), asked, question, signal, note, started }, write) };
   }
 
   return async function serve(request, { signal = null } = {}) {
@@ -294,5 +351,5 @@ export function createAssistantFromEnv(env, deps = {}) {
     log(JSON.stringify({ configuration: "incomplete", problems }));
     return async () => failure("NOT_CONFIGURED");
   }
-  return createAssistant({ verifier, store: createStoreClient(invoke), api, client, model, effort, ...timed, log, ...(deps.limits && { limits: deps.limits }) });
+  return createAssistant({ verifier, store: createStoreClient(invoke), api, client, model, effort, seal: createAddressSeal(keyring), ...timed, log, ...(deps.limits && { limits: deps.limits }) });
 }

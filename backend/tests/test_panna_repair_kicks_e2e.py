@@ -789,6 +789,26 @@ class RepairKicks(OptaFilesCase):
         self.sync(shots=self.file)
         self.assertEqual([self.shots(mid)[k][1] for k in (104,107)], ["second_half"]*2)
 
+    def test_conflict_and_missing_seconds_together_preserve_the_whole_published_shot_sheet(self):
+        mid = self.held_equaliser()
+        self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.publish_scores()
+        self.assertEqual(self.apply(self.command("--dry-run"))["updated"], 2)
+        self.sync(shots=self.file)
+        self.assertEqual(self.shots(mid)[104][1], "penalties")
+        self.db.execute("UPDATE core.match_actions SET source_team_key='other' WHERE event_id=104")
+        original = self.state()
+        for lose_all in (False, True):
+            with self.subTest(lose_all=lose_all):
+                self.sync(shots=[(*r[:3], None, *r[4:]) if lose_all or r[1] == 104 else r for r in self.file[::-1]])
+                self.assertEqual(self.state(), original)
+        # A later consistent file is still processed.
+        self.db.execute("UPDATE core.match_actions SET source_team_key=NULL WHERE event_id=104")
+        self.sync(shots=[(*r[:3], None, *r[4:]) for r in self.file])
+        self.assertEqual(self.shots(mid)[104][1], "penalties")
+        self.assertEqual(self.db.execute("SELECT COUNT(second) FROM core.shots WHERE season_id=2026 AND match_id=%s",
+                                         (mid,)).fetchone()[0], 0)
+
     def test_ordinary_shots_by_the_same_disputed_taker_keep_their_verified_credit_and_half(self):
         mid = self.match("clock", score=(0, 0), days=2)
         rows = [("clock", 701, 45, 28, A, "a3", SAVED), ("clock", 702, 66, 4, A, "a3", SAVED)]

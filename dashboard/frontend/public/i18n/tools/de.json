@@ -520,5 +520,7 @@
   "lock.matchModels": "Unsere Prognosen vor dem Spiel im Vergleich zum Verlauf",
   "lock.free": "{count} Tabs kostenlos",
   "lock.preStyle": "Vor dem Spiel: wo jedes Team angreift, und was das andere zulässt",
-  "mcp.add": "So fügen Sie es hinzu"
+  "mcp.add": "So fügen Sie es hinzu",
+  "mcp.disconnect": "Trennen",
+  "mcp.leaves": "Die App verliert sofort den Zugriff."
 }

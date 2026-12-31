@@ -36,8 +36,8 @@
         "privacyPolicyURL": "https://app.agonetic.com/confidentialite",
         "termsOfServiceURL": "https://app.agonetic.com/conditions-utilisation",
         "defaultPrompt": [
+          "Get me ready for tonight's match",
           "Who has scored the most in Ligue 1 this season?",
-          "When is Arsenal playing next, and how have both teams been doing?",
           "Compare Ousmane Dembélé and Bukayo Saka this season"
         ],
         "brandColor": "#121517",

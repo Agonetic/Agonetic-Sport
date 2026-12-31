@@ -255,13 +255,15 @@ def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None 
 class RawHalves:
     """The periods of one match's raw shots, goals, cards and substitutions."""
 
-    __slots__ = ("shots", "actions", "actors", "extra", "kick_keys", "unlinked_kicks", "linked_kick_sources", "unlinked_clocks")
+    __slots__ = ("shots", "actions", "actors", "extra", "kick_keys", "unlinked_kicks", "linked_kick_sources",
+                 "kick_clubs", "unlinked_clocks")
 
     def __init__(self, whole: bool = True):
         self.shots: dict[str, tuple | None] = {}
         self.kick_keys: list[str | None] = []
         self.unlinked_kicks: dict[str, tuple] = {}
         self.linked_kick_sources: dict[str, str] = {}
+        self.kick_clubs: dict[str, str] = {}
         self.unlinked_clocks: dict[str, clocks.Clock] = {}
         self.actions: dict[tuple, set[int | None]] = defaultdict(set)
         self.actors: set[tuple] = set()
@@ -280,6 +282,8 @@ class RawHalves:
             # Keep even a missing or repeated key. The shot map alone loses
             # the evidence that a kick is missing from the provider's file.
             self.kick_keys.append(str(event_id) if event_id is not None else None)
+            if source_team and event_id is not None:
+                self.kick_clubs[str(event_id)] = source_team
         if event_id is not None:
             # Only one raw action can attest a shot. File order must never resolve a collision.
             key = str(event_id)
@@ -312,6 +316,7 @@ class RawHalves:
         self.shots[key] = None
         self.unlinked_kicks.pop(key, None)
         self.linked_kick_sources.pop(key, None)
+        self.kick_clubs.pop(key, None)
         self.unlinked_clocks.pop(key, None)
 
     def matching_kick_clock(self, key, row, taker, *, retain=False):

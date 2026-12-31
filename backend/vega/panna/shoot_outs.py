@@ -153,16 +153,26 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None):
         return None
     order.sort(key=lambda i: (rows[i].minute, rows[i].second))
     score = _legal_order(rows, order, facts.home)
-    # After the clock reset, a saved penalty from play can appear even
-    # later than the deciding kick. Require the complete provider suffix
-    # or the same in-play period on a later replay of the action file.
+    if score is None and previous is not None and facts.shoot_out:
+        # A chronological replay can lack yesterday's labels. A save
+        # followed by a rebound is not enough on its own: a kick at a
+        # reset clock could also precede the goal. Require the complete
+        # decision to be impossible with it, and exact without it.
+        saves = rebound_periods(rows, goals, keys, raw)
+        remaining = [i for i in order if i not in saves]
+        if len(remaining) < len(order) and _legal_order(rows, remaining, facts.home) == facts.penalties:
+            periods.update(saves)
+            order, score = remaining, facts.penalties
+    # After the clock reset, a miss from play can appear later than the
+    # deciding kick. Check the original file order, or on a sorted replay
+    # require the earlier in-play period or the published decision.
     if score is None and len(order) > 6:
         last = order[-1]
         played = "extra_time" if facts.extra or rows[order[0]].minute >= 120 else "second_half"
         shorter = _legal_order(rows, order[:-1], facts.home)
         if (last not in certain and not rows[last].goal
                 and (previous is None and order[:-1] == list(range(len(rows) - len(order) + 1, len(rows)))
-                     or previous is not None and previous[last] == played)
+                     or previous is not None and (previous[last] == played or facts.shoot_out))
                 and shorter is not None and (not facts.shoot_out or shorter == facts.penalties)):
             periods[order.pop()] = played
             score = shorter
@@ -176,7 +186,9 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None):
         known = previous[first] if previous is not None else rows[first].period
         # A previous miss may have happened in extra time even before
         # that score is published. Let the clock rule settle it in play.
-        if known is not None or rows[first].minute < 120 <= rows[order[1]].minute:
+        if 102 < rows[first].minute < AFTER_EXTRA_TIME and rows[order[1]].minute >= 120:
+            periods[order.pop(0)] = "extra_time"
+        elif known is not None or rows[first].minute < 120 <= rows[order[1]].minute:
             periods[order.pop(0)] = known
     periods.update(dict.fromkeys(order, "penalties"))
     played = [r for i, r in enumerate(rows) if r.goal and periods.get(i) != "penalties"]

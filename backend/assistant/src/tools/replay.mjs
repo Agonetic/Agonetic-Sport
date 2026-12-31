@@ -82,8 +82,8 @@ function rank(table, places) {
 
 /**
  * `start`: seasonStart's. `results`: Map(a coming match's id → "home" | "draw" | "away"). `levels`: Map(club id → the Elo
- * it gains from now on). Gives { before, after }, each a Map(club id → { points, places }), `places` being the share of
- * the replays that end at each place, the first one first.
+ * it gains from now on). Before and after each map club id → { points, places }, `places` being the share of
+ * the replays that end at each place, the first one first. Bounds are the attainable points after imposed results.
  */
 export function replaySeason(start, { results = new Map(), levels = new Map(), runs = RUNS, seed = SEED } = {}) {
   const { index, points, margin, scored, played, left, coming } = start;
@@ -94,6 +94,15 @@ export function replaySeason(start, { results = new Map(), levels = new Map(), r
   const gained = new Float64Array(n);
   for (const [id, elo] of levels) if (index.has(id)) gained[index.get(id)] = (elo * LEVEL_SLOPE) / 400;
   const games = coming.map((game) => ({ ...game, result: results.get(game.match.id), gain: Math.exp(gained[game.h] - gained[game.a]) }));
+  const earned = points.slice(), open = left.slice();
+  for (const { h, a, result } of games) {
+    if (!result) continue;
+    earned[h] += result === "home" ? 3 : result === "draw" ? 1 : 0;
+    earned[a] += result === "away" ? 3 : result === "draw" ? 1 : 0;
+    open[h]--;
+    open[a]--;
+  }
+  const bounds = new Map([...index].map(([id, i]) => [id, [earned[i], earned[i] + 3 * open[i]]]));
   const count = () => ({ points: new Float64Array(n), places: Array.from({ length: n }, () => new Float64Array(n)) });
   const before = count(),
     after = count();
@@ -123,7 +132,7 @@ export function replaySeason(start, { results = new Map(), levels = new Map(), r
     }
   }
   const mean = ({ points: total, places }) => new Map([...index].map(([id, i]) => [id, { points: total[i] / runs, places: Array.from(places[i], (hits) => hits / runs) }]));
-  return { before: mean(before), after: mean(after) };
+  return { before: mean(before), after: mean(after), bounds };
 }
 
 export { seasonStart };

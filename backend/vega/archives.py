@@ -42,7 +42,7 @@ from . import scope
 from .store import Store
 
 from . import archive_attestations, archive_regulation
-from .panna import archive_beneficiaries, archive_cup_ties, archive_decision_proof, archive_goal_pairs, archive_knockouts, archive_sides, archive_stages
+from .panna import archive_beneficiaries, archive_cup_finals, archive_cup_ties, archive_decision_proof, archive_goal_pairs, archive_knockouts, archive_sides, archive_stages
 
 LAST_ARCHIVE_SEASON = 2020
 # After LAST_ARCHIVE_SEASON, each archive competition names the PitchAPI competition that
@@ -101,6 +101,8 @@ def code_manifest():
                  HERE / "panna/archive_sides.py", archive_sides.BOOK,
                  HERE / "panna/archive_beneficiaries.py", archive_beneficiaries.BOOK,
                  HERE / "panna/archive_cup_ties.py", archive_cup_ties.BOOK,
+                 HERE / "panna/archive_cup_finals.py", archive_cup_finals.BOOK,
+                 HERE / "panna/archive_club_proof.py",
                  HERE / "panna/archive_knockouts.py", archive_knockouts.BOOK,
                  HERE / "panna/archive_goal_pairs.py", archive_goal_pairs.BOOK,
                  HERE / "panna/archive_stages.py", archive_stages.BOOK, HERE / "panna/archive_stage_proof.py",
@@ -756,12 +758,13 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                 if event[0] == "goal":
                     goals_stored[match_id].append(tuple(event[EVENT_COLUMNS.index(c)] for c in GOAL_COLUMNS))
         known = stored.get(key)
+        cup_final = known and archive_cup_finals.book()["sheets"].get(key)
         stage = known and archive_stages.book()["sheets"].get(key)
         round_id = None
         if match.get("round") and key not in paired_goals:
             round_id = rounds.get((edition_id, match["round"]))
             if round_id is None:
-                if write and not stage:
+                if write and not stage and not cup_final:
                     round_id = rounds[(edition_id, match["round"])] = conn.execute(
                         """INSERT INTO core.rounds(competition_season_id, name) VALUES (%s,%s)
                            ON CONFLICT (competition_season_id, name) DO UPDATE SET name=EXCLUDED.name RETURNING id""",
@@ -815,6 +818,16 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                                           incoming, match.get("country")):
                 continue
             reason = "reviewed_stages"
+        if not reason and cup_final:
+            # Compare before binding a club. A replay may supply the old
+            # regulation total even after publication of the result.
+            values = candidate_values(match, row, edition_id, start, round_id, known[3], known[4],
+                                      before["row"]["archive_position"], provider_of)
+            incoming = [[_pg_text(v) for v in g] for g in goal_rows(match, known[3], known[4])]
+            if archive_cup_finals.same_replay(cup_final, known, before, {k: _pg_text(v) for k, v in values.items()},
+                                              incoming, match.get("country")):
+                continue
+            reason = "reviewed_cup_final"
         if reason:
             entry = {"key": key, "class": "held", "held": reason}
             if known is not None:

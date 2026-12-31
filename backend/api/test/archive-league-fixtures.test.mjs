@@ -189,6 +189,17 @@ test("a reviewed league result shows the score-only notice without settling pend
   const parts = (await get(match + "/page")).body.data.parts;
   assert.equal(parts[path].body.data.match.coverage.notice, "result");
   assert.deepEqual(parts[path].body.data.match.shots, []);
+  assert.equal(reviewed.body.data.match.halfTime, undefined);
+  seed("    x('UPDATE core.matches SET home_score_ht=0, away_score_ht=1, revision=revision+1 WHERE id=94103')");
+  const interval = await get(path, { "if-none-match": reviewed.response.headers.get("etag") });
+  assert.equal(interval.response.status, 200);
+  assert.deepEqual(interval.body.data.match.halfTime, [0,1]);
+  assert.equal(interval.body.data.match.coverage.notice, "result");
+  assert.deepEqual((await get(match + "/page")).body.data.parts[path].body.data.match.halfTime, [0,1]);
+  seed("    x('UPDATE core.matches SET home_score_ht=0, away_score_ht=0, revision=revision+1 WHERE id=94103')");
+  assert.deepEqual((await get(path)).body.data.match.halfTime, [0,0]);
+  seed("    x('UPDATE core.matches SET home_score_ht=NULL, away_score_ht=NULL, revision=revision+1 WHERE id=94103')");
+
   seed(`
     x("UPDATE core.match_coverage SET events='error' WHERE season_id=2025 AND match_id=94103")`);
   assert.equal(await notice(), undefined, "a collection error never proves absence");
@@ -251,7 +262,7 @@ test("looking for a score sheet stays on one match of one season", { skip }, asy
     x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
          VALUES ('match','vega','league-sheet:https://example.org/report/2',94105)""")`);
   const [row] = await context.reader.read(
-    "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT 1 FROM api.league_score_sheets WHERE season_id=$1::smallint AND match_id=$2 LIMIT 1",
+    "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT * FROM api.league_sheet_scores WHERE season_id=$1::smallint AND match_id=$2 LIMIT 1",
     [2025,94105],
   );
   const inspect = n => {

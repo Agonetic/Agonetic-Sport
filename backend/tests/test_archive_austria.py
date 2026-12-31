@@ -145,6 +145,41 @@ def seed(conn):
 
 
 @unittest.skipUnless(DSN, "local archive test database required")
+class FreshImport(unittest.TestCase):
+    def test_new_installation_replays_its_own_ids_and_rejects_a_retired_key(self):
+        if not is_disposable_local_dsn(DSN, exact=("vega_v2_archive_corrections_test",)):
+            self.fail("disposable database required")
+        db = fresh(DSN)
+        self.addCleanup(db.close)
+        data = read_edition(*files())
+        data["competitions"] = [c for c in data["competitions"] if c["id"] in (GERMAN, AUSTRIA)]
+        data["matches"] = [m for m in data["matches"] if m["key"] == ORIGIN or m["key"].startswith(AUSTRIA + ":")]
+        with db.transaction():
+            db.execute("SET LOCAL ROLE vega_collect")
+            for drift in ("duplicate edition", "order", "unverified owner"):
+                with self.subTest(drift=drift), db.transaction(force_rollback=True):
+                    changed = deepcopy(data)
+                    if drift == "duplicate edition":
+                        changed["competitions"].append(dict(id=AUSTRIA, country="Allemagne", name="Other"))
+                    elif drift == "order":
+                        changed["matches"].reverse()
+                    else:
+                        team = archives.Loader(db).team("Schwarz-Weiß Bregenz", "Autriche")
+                        db.execute("UPDATE core.provider_ids SET is_current=false WHERE entity_type='team' AND entity_id=%s", (team,))
+                    outcome = archives._season(db, LABEL, changed, archives.provider_of, {}, {}, write=True)
+                    self.assertTrue(outcome["refused"])
+                    self.assertEqual(db.execute("SELECT count(*) FROM core.matches").fetchone(), (0,))
+            for step in (1, 2):
+                result = archives._season(db, LABEL, data, archives.provider_of, {}, {}, write=True)
+                self.assertFalse(result["refused"], (step, result["refused"]))
+                self.assertEqual(len(result["matches"]), 164 if step == 1 else 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM core.match_events WHERE season_id=2003").fetchone(), (481,))
+            db.execute("UPDATE core.provider_ids SET is_current=false WHERE provider_key='archive:autriche:schwarz wei bregenz'")
+            result = archives._season(db, LABEL, data, archives.provider_of, {}, {}, write=True)
+            self.assertTrue(result["refused"])
+
+
+@unittest.skipUnless(DSN, "local archive test database required")
 class Repair(unittest.TestCase):
     def setUp(self):
         if not is_disposable_local_dsn(DSN, exact=("vega_v2_archive_corrections_test",)):
@@ -239,8 +274,8 @@ class Repair(unittest.TestCase):
         self.command("--at-most", "170", "--plan-sha256", approved["plan_sha256"])
         data = read_edition(*files())
         before = self.snapshot()
-        for defect in ("missing", "foreign", "scorer", "renumbered"):
-            with self.subTest(defect=defect), self.db.transaction():
+        for defect in ("missing", "foreign", "scorer", "renumbered", "duplicate edition", "order"):
+            with self.subTest(defect=defect), self.db.transaction(force_rollback=True):
                 candidate = deepcopy(data)
                 wanted = next(m for m in candidate["matches"] if m["key"] == MISSING)
                 if defect == "missing":
@@ -251,8 +286,14 @@ class Repair(unittest.TestCase):
                     wanted["goals"][0]["player"] = "Changed"
                 if defect == "renumbered":
                     wanted["key"] += "0"
+                if defect == "duplicate edition":
+                    candidate["competitions"].append(dict(id=AUSTRIA, country="Allemagne", name="Other"))
+                if defect == "order":
+                    candidate["matches"].remove(wanted)
+                    candidate["matches"].insert(0, wanted)
                 outcome = archives._season(self.db, LABEL, candidate, archives.provider_of, {}, {}, write=True)
                 self.assertTrue(outcome["refused"])
+                self.assertEqual(before, self.snapshot())
         self.assertEqual(before, self.snapshot())
 
 

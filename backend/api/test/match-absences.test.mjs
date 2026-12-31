@@ -2,6 +2,7 @@
 // (FAILURE_MODES.md § 79, cases 79a–79h), read from api.match_absence_players and api.match_absences (181).
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { quarantinePlayerLink } from "./transfermarkt-fixture.mjs";
 import pg from "pg";
 import { get, skip } from "./context.mjs";
 
@@ -165,4 +166,27 @@ test("79g: a club without its season's squad has the season before's", { skip },
   assert.equal(body.data.on, "2025-09-01");
   assert.deepEqual(body.data.away, { team: ids.t2, asOf: null, squad: { players: 1, read: 0 }, absences: [] });
   assert.equal(body.data.home.team, ids.t1);
+});
+
+test("a same-day loan return followed by a transfer puts the injured player at his final club", { skip }, async () => {
+  await owner.query(`INSERT INTO core.provider_squads(provider, club_key, season_year, player_key, read_on)
+                     VALUES ('transfermarkt', '584', 2024, '9105', current_date), ('transfermarkt', '584', 2024, '9107', current_date)`);
+  await owner.query(`INSERT INTO core.player_transfers(player_id, transfer_date, from_team_id, to_team_id, kind, source, as_of, source_key, pending, absent_since)
+                     VALUES (107, '2025-09-01', 2, 1, 'loan_return', 'transfermarkt', current_date, '99', false, null),
+                            (107, '2025-09-01', 1, 2, 'transfer', 'transfermarkt', current_date, '100', false, null),
+                            (105, '2025-09-01', 1, 2, 'transfer', 'transfermarkt', current_date, '100', false, null),
+                            (105, '2025-09-01', 2, 1, 'loan_return', 'transfermarkt', current_date, '99', false, null),
+                            (105, '2025-09-01', 2, 1, 'loan', 'transfermarkt', current_date, '101', true, null),
+                            (105, '2025-09-01', 2, 1, 'loan', 'transfermarkt', current_date, '102', false, current_date)`);
+  const path = `/api/matches/${ids.m1}/absences`;
+  const { body, response } = await get(path);
+  const absent = (side, id) => side.absences.some((a) => a.player.id === id);
+  for (const id of [ids.p105, ids.p107])
+    assert.deepEqual([absent(body.data.home, id), absent(body.data.away, id)], [false, true]);
+
+  await quarantinePlayerLink(owner, 105, "retired");
+  const changed = await get(path, { "if-none-match": response.headers.get("etag") });
+  assert.equal(changed.response.status, 200);
+  assert.equal(absent(changed.body.data.away, ids.p105), false);
+  assert.equal(absent(changed.body.data.away, ids.p107), true);
 });

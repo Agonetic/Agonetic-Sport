@@ -121,6 +121,33 @@ class ReplacementPerformanceMigrationTest(unittest.TestCase):
             self.assertEqual(x("""SELECT xmin::text,* FROM core.player_market_values
                                   WHERE player_id IN (1,2) ORDER BY player_id,valued_at""").fetchall(), before)
 
+    def test_retired_quarantine_changes_linked_facts_and_their_versions_only(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.teams(id, name) VALUES (7101, 'Current Club')")
+            x("""INSERT INTO core.player_contracts(player_id,team_id,start_date,end_date,source,as_of)
+                 VALUES (3,7101,current_date-300,current_date+300,'transfermarkt',current_date)""")
+            def facts():
+                return x("""SELECT p.contract_until IS NOT NULL, p.market_value_eur IS NOT NULL,
+                                   f.age IS NOT NULL, f.value_eur IS NOT NULL, a.age IS NOT NULL
+                            FROM api.player_profiles p
+                            JOIN api.player_replacement_facts f ON f.player_key=p.player_id
+                            JOIN api.player_replacement_ages a USING (season_id, player_key)
+                            WHERE p.player_id=3 AND f.season_id=2026""").fetchone()
+            version = "SELECT api.data_version(ARRAY['api.player_replacement_ages','api.player_replacement_facts'], NULL)"
+            before = x(version).fetchone()[0]
+            self.assertIsNotNone(before)
+            self.assertEqual(facts(), (True,) * 5)
+            x("""INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+                     release_sha256,direction,anchor_tier,anchor_provider,anchor_key,status)
+                 VALUES ('player','transfermarkt','old-key',3,'r1','v1',repeat('a',64),'forward','tier0a','pitchapi','p_aaaab3','quarantined')""")
+            x("SET LOCAL ROLE vega_read")
+            self.assertNotEqual(x(version).fetchone()[0], before)
+            self.assertEqual(facts(), (False,) * 5)
+            x("RESET ROLE")
+            x("UPDATE ops.reep_links SET status='superseded' WHERE target_provider='transfermarkt' AND target_key='old-key'")
+            self.assertEqual(facts(), (True,) * 5)
+
     def test_undisputed_values_except_all_and_bounded_read_plan(self):
         x = self.db.execute
         for scope in ("", "AND v.player_id=2"):

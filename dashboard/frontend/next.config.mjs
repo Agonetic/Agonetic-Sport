@@ -201,10 +201,21 @@ const config = {
   // own their freshness; this does not enable new route prefetch requests.
   experimental: {
     staleTimes: { dynamic: 240 },
-    // Limit copies of shared modules across lazy views. With the default merge cap, the match
-    // and scouting pages push the site past the JS budget. This cap saves 18 KB compressed
-    // for two extra files on matches. Lowering the minimum alone costs four extra files there.
-    turbopackChunking: { minChunkSize: 7_000, maxMergeChunkSize: 6_100 },
+    // Share more styles across routes while weighting small entries enough to keep
+    // the match tabs off the home page (home-delivery.e2e.mjs).
+    cssChunking: {
+      type: "graph",
+      requestCost: 600_000,
+      weightDistribution: 1,
+    },
+    // Balance entry requests and shared chunks against the site-wide gzip
+    // budget. Check both the home page and lazy match and scouting panels.
+    turbopackChunking: {
+      firstPageLoadPriority: 0.1,
+      requestCost: 12_000,
+      minChunkSize: 7_000,
+      maxMergeChunkSize: 5_500,
+    },
   },
   devIndicators: false,
   // Each icon from its own file. By the package's index, every icon used counts for four modules instead of two, and

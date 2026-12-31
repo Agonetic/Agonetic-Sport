@@ -33,8 +33,9 @@ class Replays:
         # A newly attached Opta key cannot reproduce the printed name, added time
         # or running score of a league report. Apply this to regular and repair reads.
         sources = conn.execute(
-            """SELECT id,archive_key IS NOT NULL,source='vega' FROM core.matches
-               WHERE id=ANY(%s) AND (archive_key IS NOT NULL OR source='vega')""", (sorted(picked),)).fetchall()
+            """SELECT id,archive_key IS NOT NULL,source IN ('vega','open_matchday') FROM core.matches
+               WHERE id=ANY(%s) AND (archive_key IS NOT NULL OR source IN ('vega','open_matchday'))""",
+            (sorted(picked),)).fetchall()
         archives = {mid for mid, archive, _ in sources if archive}
         reports = published_goal_keys(conn, [mid for mid, _, own in sources if own])
         mids = sorted(applied | signed | archives)

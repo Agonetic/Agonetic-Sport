@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import { outcomeOf, outlook } from "../../../dashboard/frontend/src/services/analysis-models.js";
 import { generator } from "../../../dashboard/frontend/src/services/analysis-models.js";
 import { replaySeason, RUNS, scoreGiven } from "../src/tools/replay.mjs";
-import { moved } from "../src/tools/scenarios.mjs";
-import { CLUBS, MATCHES, startOf } from "./fixtures/season.mjs";
+import { compare, moved } from "../src/tools/scenarios.mjs";
+import { CLUBS, LEAGUE, MATCHES, PROJECTION, projectionOf, startOf, withResults } from "./fixtures/season.mjs";
 
 const start = startOf();
 const near = (a, b, gap, what) => assert.ok(Math.abs(a - b) <= gap, `${what}: ${a} is not ${b} within ${gap}`);
@@ -95,4 +95,64 @@ test("X4: a published chance moves with the replays, and never leaves 0 to 100 %
   assert.ok(moved(0.002, 0.004, 0.001) > 0 && moved(0.002, 0.004, 0.001) < 0.002);
   assert.ok(moved(0, 0.001, 0.02) > 0 && moved(0, 0.001, 0.02) < 0.02);
   assert.ok(moved(1, 0.999, 0.9) < 1);
+});
+
+// The tool rounds and omits tiny chances and clubs. Check the full field before either happens.
+test("X4: unchanged title odds stay published even when the lower places move", () => {
+  const rows = withResults(6), projection = projectionOf(rows, 0, 2), current = startOf(rows);
+  const replay = replaySeason(current, { results: new Map([[rows[22].id, "home"]]) });
+  const goals = { champion: [0], second: [1], podium: [0, 1, 2], bottom: [3, 4, 5] };
+  const { clubs } = compare({ start: current, chosen: LEAGUE, projection, goals }, replay);
+  for (const { id, chances } of clubs) {
+    assert.equal(replay.before.get(id).places[0], replay.after.get(id).places[0]);
+    assert.deepEqual(chances.champion, Array(2).fill(projection.teams.find((t) => t.id === id).places[0]));
+    near(chances.podium[1] + chances.bottom[1], 1, 1e-9, id);
+  }
+  for (const [name, places] of Object.entries(goals)) near(clubs.reduce((s, c) => s + c.chances[name][1], 0), places.length, 1e-9, name);
+});
+
+test("X4: one champion and exactly the available places, even after moving published odds", () => {
+  const bonn = CLUBS[1].id;
+  const goals = { champion: [0], podium: [0, 1, 2], quatre_premiers: [0, 1, 2, 3], trois_derniers: [3, 4, 5] };
+  const season = { start, chosen: LEAGUE, projection: PROJECTION, goals };
+  for (const change of [{ results: wins(bonn, comingOf(bonn)) }, { levels: new Map([[bonn, 45]]) }]) {
+    const replay = replaySeason(start, change);
+    const { clubs } = compare(season, replay);
+    for (const [name, places] of Object.entries(goals)) {
+      near(clubs.reduce((s, c) => s + c.chances[name][1], 0), places.length, 1e-9, name);
+      for (const c of clubs) {
+        const [before, after] = c.chances[name];
+        const total = (p) => places.reduce((s, i) => s + p[i], 0);
+        const seen = total(replay.after.get(c.id).places);
+        near(before, total(PROJECTION.teams.find((t) => t.id === c.id).places), 1e-12, c.name);
+        assert.ok(after >= 0 && after <= 1);
+        if (seen === 0 || seen === 1) assert.equal(after, seen);
+      }
+    }
+    for (const { chances: c } of clubs) {
+      assert.ok(c.champion[1] <= c.podium[1] && c.podium[1] <= c.quatre_premiers[1]);
+      near(c.podium[1] + c.trois_derniers[1], 1, 1e-9, "top and bottom three");
+    }
+  }
+});
+
+test("X4: a league phase has exactly one outcome per club, including all clubs outside the chart", () => {
+  const goals = { huit_premiers: [0, 1], barrages: [2, 3], elimination: [4, 5] };
+  const teams = PROJECTION.teams.map((t) => ({
+    ...t, stages: { top8: t.places[0] + t.places[1], playoff: t.places[2] + t.places[3], out: t.places[4] + t.places[5] },
+  }));
+  const season = { start, chosen: LEAGUE, projection: { teams }, goals, isPhase: true };
+  const { clubs } = compare(season, replaySeason(start, { results: wins(FULDA, comingOf(FULDA)) }));
+  for (const c of clubs) near(Object.values(c.chances).reduce((s, p) => s + p[1], 0), 1, 1e-9, c.name);
+  for (const name of Object.keys(goals)) near(clubs.reduce((s, c) => s + c.chances[name][1], 0), 2, 1e-9, name);
+});
+
+test("equal points and exactly equal mean places share a rank in both replays", () => {
+  const ids = CLUBS.slice(0, 2).map((t) => t.id);
+  const teams = PROJECTION.teams.filter((t) => ids.includes(t.id)).map((t) => ({ ...t, projectedPoints: 20 }));
+  const table = new Map(teams.map((t) => [t.id, { points: 20, places: [0.5, 0.5] }]));
+  const bounds = new Map(ids.map((id) => [id, [20, 20]]));
+  const tied = { index: new Map(ids.map((id, i) => [id, i])), points: [20, 20], played: [5, 5] };
+  const { clubs } = compare({ start: tied, projection: { teams }, missing: true }, { before: table, after: table, bounds });
+  assert.deepEqual(clubs.map((c) => c.rank), [[1, 1], [1, 1]]);
 });

@@ -124,6 +124,7 @@ test("MK-C3 a page is served while its match has not changed, and its shape is t
     "UPDATE agg.match_pages SET form='1' WHERE match_id=$1",
     "UPDATE agg.match_pages SET form='2' WHERE match_id=$1", // line-ups previously followed the provider's home flag
     "UPDATE agg.match_pages SET form='3' WHERE match_id=$1", // shoot-outs and long stoppages previously extended the curve to 120
+    "UPDATE agg.match_pages SET form='4' WHERE match_id=$1", // stale duplicate scorers and missing curves
   ]) {
     await renewed();
     await sql(change, [match.ident]);
@@ -195,7 +196,7 @@ test("MK-C6 a page of another shape has another form", { skip }, async () => {
     for (const [address, part] of Object.entries(parts)) for (const name of shape(part)) names.add(address.replaceAll(match.id, "m") + name);
   }
   const digest = createHash("sha256").update([...names].sort().join("\n")).digest("hex").slice(0, 16);
-  assert.deepEqual([MATCH_PAGE_FORM, digest], ["4", "9d12cbbfa5c4f3c0"], "the answer's shape moved: raise MATCH_PAGE_FORM (match-page.mjs) and write both here");
+  assert.deepEqual([MATCH_PAGE_FORM, digest], ["5", "9d12cbbfa5c4f3c0"], "the answer's shape moved: raise MATCH_PAGE_FORM (match-page.mjs) and write both here");
 });
 
 test("MK-D1 a match is due without a page, then when its revision, its version or its shape moves, or with age", { skip }, async () => {

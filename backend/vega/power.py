@@ -2514,11 +2514,11 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     # 3. Write, in one transaction: the season's ranking changes at once or not at all.
     with conn.transaction():
         run = _start(conn, "players", season, started_at=started)
+        linked_ids = sorted(league for league, (on_scale, _, _) in leagues.items() if on_scale)
         conn.execute(
             """UPDATE agg.power_runs SET eligibility_minutes=%s, eligibility_share=%s,
-                 year_start=%s, year_end=%s, linked_leagues=%s WHERE id=%s""",
-            (threshold, ELIGIBILITY_SHARE, start, end - timedelta(days=1),
-             sum(1 for on_scale, *_ in leagues.values() if on_scale), run),
+                 year_start=%s, year_end=%s, linked_leagues=%s, linked_league_ids=%s WHERE id=%s""",
+            (threshold, ELIGIBILITY_SHARE, start, end - timedelta(days=1), len(linked_ids), linked_ids, run),
         )
         conn.execute("DELETE FROM agg.player_power WHERE season_id=%s", (season,))
         conn.execute("DELETE FROM agg.player_power_matches WHERE season_id=%s", (season,))

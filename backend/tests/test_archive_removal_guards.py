@@ -114,6 +114,15 @@ class GuardTest(unittest.TestCase):
         self.assertIn(("match", self.copy), removed)
         self.assertIn(("edition", self.edition), removed)
 
+    def test_scoring_report_cannot_be_attached_after_archive_removal(self):
+        self.assertEqual(self.apply(self.plan()), "applied")
+        writer = self.other()
+        with writer.transaction(force_rollback=True):
+            with self.assertRaises(psycopg.errors.ForeignKeyViolation):
+                writer.execute("""INSERT INTO core.match_goal_reports(season_id, match_id, source_url, adjustments, proof)
+                                  VALUES (2027, %s, 'https://example.org/report', '{"1":{"name":"Scorer"}}', %s)""",
+                               (self.copy, bytes(32)))
+
     def test_weekly_readers_cannot_restore_a_removed_archive_key(self):
         self.assertEqual(self.apply(self.plan()), "applied")
         # Give each writer valid parents. Only the deleted match may prevent these writes.

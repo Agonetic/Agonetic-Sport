@@ -236,11 +236,11 @@ export default function TitleRace({ tables, competitions, initial }) {
         scrollWidth - clientWidth - scrollLeft > 1,
       );
     };
+    // Its first call comes with the next layout, before the paint.
     const observer = new ResizeObserver(updateEdges);
     observer.observe(scroller);
     for (const button of scroller.children) observer.observe(button);
     scroller.addEventListener("scroll", updateEdges, { passive: true });
-    updateEdges();
     return () => {
       observer.disconnect();
       scroller.removeEventListener("scroll", updateEdges);
@@ -282,13 +282,17 @@ export default function TitleRace({ tables, competitions, initial }) {
             <div className="home-tabs-scroll" ref={tabsScroll}>
               {tables.map((tbl) => {
                 const c = competitions.get(tbl.leagueId);
+                const name = c?.name || tbl.leagueId;
+                const short = shortCompetition(tbl.leagueId, name);
                 return (
                   <button
                     key={tbl.leagueId}
                     type="button"
                     data-league={shortCompetition(tbl.leagueId)}
                     aria-pressed={tbl.leagueId === table.leagueId}
-                    aria-label={c?.name || tbl.leagueId}
+                    aria-label={
+                      short && short !== name ? `${name} ${short}` : name
+                    }
                     title={c?.name || tbl.leagueId}
                     onClick={() => {
                       setLeague(tbl.leagueId);
@@ -304,9 +308,7 @@ export default function TitleRace({ tables, competitions, initial }) {
                     {(tbl.leagueId === table.leagueId || tables.length < 4) && (
                       <span>{c?.name || tbl.leagueId}</span>
                     )}
-                    <small>
-                      {shortCompetition(tbl.leagueId, c?.name || tbl.leagueId)}
-                    </small>
+                    <small>{short}</small>
                   </button>
                 );
               })}
@@ -454,7 +456,8 @@ const styles = /* CSS */ `
   color: var(--muted);
   font-size: var(--text-xs);
 }
-.home-race .is-dim {
+.home-race g.is-dim,
+.home-race-row.is-dim > i {
   opacity: 0.3;
 }
 .home-race path {
@@ -615,10 +618,10 @@ const styles = /* CSS */ `
     font-style: normal;
   }
   .home-race-row .home-form i.home-form-W {
-    color: var(--home-win);
+    color: light-dark(#105c3c, #58d4a0);
   }
   .home-race-row .home-form i.home-form-L {
-    color: light-dark(#a33737, #ef9292);
+    color: light-dark(#9e3434, #ef9292);
   }
 }
 @container (max-width:740px) {

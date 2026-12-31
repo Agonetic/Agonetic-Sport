@@ -226,6 +226,16 @@ class WebhookConsumerTests(unittest.TestCase):
 
 
 class WebhookManagementCliTests(unittest.TestCase):
+    def test_api_error_closes_the_response_even_when_its_body_is_invalid(self):
+        api = webhooks.WebhookApiClient("pk_test_abc123")
+        for data, reason in ((b'{"error":{"code":"BUSY"}}', "BUSY"), (b"unavailable", "Unavailable")):
+            response = io.BytesIO(data)
+            error = webhooks.HTTPError("https://example.test/", 503, "Unavailable", {}, response)
+            with self.subTest(reason=reason), patch.object(webhooks._OPENER, "open", side_effect=error):
+                with self.assertRaisesRegex(webhooks.WebhookApiError, f"HTTP 503: {reason}"):
+                    api.list()
+                self.assertTrue(response.closed)
+
     def test_client_validation_and_secret_redaction(self):
         with self.assertRaises(ValueError):
             webhooks.WebhookApiClient("not_a_key")

@@ -78,10 +78,11 @@ _GEOMETRY = """
                     power({length} - s.x, 2) + power({half} - s.y, 2) - {post})) AS th
 """.format(length=PITCH_LENGTH, half=PITCH_WIDTH / 2, goal=GOAL_WIDTH, post=(GOAL_WIDTH / 2) ** 2)
 
+TRAINING_SHOTS = f"{_SHOTS} AND s.situation IS DISTINCT FROM 'penalty'"
 BINS = f"""
 SELECT z.situation, z.body, avg(z.d)::float8, avg(z.th)::float8, count(*)::integer, (count(*) FILTER (WHERE z.goal))::integer
 FROM (SELECT coalesce(s.situation::text, 'regular_play') AS situation, coalesce(s.body_part::text, 'right_foot') AS body,
-        s.outcome = 'goal' AS goal, {_GEOMETRY} {_SHOTS} AND s.situation IS DISTINCT FROM 'penalty') z
+        s.outcome = 'goal' AS goal, {_GEOMETRY} {TRAINING_SHOTS}) z
 GROUP BY z.situation, z.body, round(z.d::numeric), round((z.th * 20)::numeric)
 """
 PENALTIES = f"SELECT count(*)::integer, (count(*) FILTER (WHERE s.outcome = 'goal'))::integer {_SHOTS} AND s.situation = 'penalty'"
@@ -372,7 +373,7 @@ def refresh(conn, season):
     one (60 s), and a fit takes longer than that on the worker."""
     model = _latest(conn)
     if model is not None:
-        held = conn.execute(f"SELECT count(*) {_SHOTS} AND s.situation IS DISTINCT FROM 'penalty'").fetchone()[0]
+        held = conn.execute(f"SELECT count(*) {TRAINING_SHOTS}").fetchone()[0]
         if held > model[1] * REFIT_GROWTH:
             model = None
     fitted = None

@@ -140,7 +140,7 @@ test("D8: refused, cut, broken or without a title: no dossier, and what it cost 
 });
 
 /** The tool with a store in memory. */
-async function prepare(input, { turns = [said(GOOD), said(GOOD)], fail = 0, left = DOSSIERS_WRITTEN, rows = new Map(), over } = {}) {
+async function prepare(input, { turns = [said(GOOD), said(GOOD)], fail = 0, left = DOSSIERS_WRITTEN, rows = new Map(), over, manifest = {} } = {}) {
   const model = await startModel((_, i) => turns[i]);
   const calls = [];
   const spent = [];
@@ -154,13 +154,40 @@ async function prepare(input, { turns = [said(GOOD), said(GOOD)], fail = 0, left
     },
   };
   const { read } = readerOf(missing, over);
-  const context = { read, catalogue: async () => ({}), today: "2026-12-10", redistributes: false, writer: { client: new Anthropic({ apiKey: "test", baseURL: model.url, maxRetries: 0 }), model: "claude-sonnet-5-6", effort: "low", store, lang: "fr", signal: null, left } };
+  const context = { read, catalogue: async () => manifest, today: "2026-12-10", redistributes: false, writer: { client: new Anthropic({ apiKey: "test", baseURL: model.url, maxRetries: 0 }), model: "claude-sonnet-5-6", effort: "low", store, lang: "fr", signal: null, left } };
   try {
     return { ...(await runTool("dossier_match", input, context, { tools: AGENT_TOOLS, spend: (usage) => spent.push(usage) })), calls, rows, spent, writer: context.writer };
   } finally {
     await model.close();
   }
 }
+
+test("D4: the clubs use the sporting season while the dossier and standings keep the match's own edition", async (t) => {
+  for (const [native, label, name] of [
+    ["2026", "2026/2027", "MLS"],
+    ["2027", "2027/2028", "MLS Sprint Season"],
+    ["2027-2028", "2027/2028", "MLS"],
+    ["2026", "2025/2026", "World Cup"],
+  ]) await t.test(`${name} ${native}`, async () => {
+    const answers = answersOf(), path = `/api/matches/${MATCH}`;
+    const league = { id: "l_test01", name };
+    const manifest = {
+      defaultSeason: "2025/2026",
+      seasons: [{ id: label, chunks: [{ leagueId: league.id, meta: { startDate: `${native.slice(0, 4)}-03-01` } }] }],
+      competitions: [{ ...league, seasons: [native] }],
+    };
+    const over = {
+      [path]: { data: { ...answers[path].data, league, season: native } },
+      "/api/standings": { ...answers["/api/standings"], season: native },
+      "/api/read/club": (q) => q.season === label ? answers["/api/read/club"](q) : { data: { matches: [] } },
+    };
+    const { ok, value, rows } = await prepare({ match: MATCH }, { over, manifest });
+    assert.ok(ok, JSON.stringify(value));
+    const { match, sides } = rows.values().next().value.content;
+    assert.equal(match.season, native);
+    assert.deepEqual([sides.home.form.length, sides.away.form.length, sides.home.table.points], [6, 6, 21]);
+  });
+});
 
 test("D9: a dossier is kept and its link given; the same figures again are read, for nothing", async () => {
   const first = await prepare({ match: MATCH });

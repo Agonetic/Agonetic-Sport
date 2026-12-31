@@ -6,6 +6,7 @@ Specifications: docs/calculs/08-modeles-agonetic/01-score-agonetic.md and 02-bal
 
 from __future__ import annotations
 
+from functools import lru_cache
 from math import sqrt, tanh
 import re
 
@@ -60,7 +61,7 @@ AWARD_STAKES: dict[str, dict[str, float]] = {
     "national_cup":         {"semi_final": 1.05, "final": 1.15},
 }
 
-_QUAL_RE = re.compile(r"qualif|prelim|group|league\s+phase|3rd\s+place|third\s+place|petite\s+finale", re.I)
+_QUAL_RE = re.compile(r"qualif|prelim|group|league\s+phase|(?:3rd|third)\s+place|petite\s+finale", re.I)
 _FINAL_RE = re.compile(r"(?:^|[^a-z])final(?:e)?(?:$|[^a-z])", re.I)
 _SEMI_RE = re.compile(r"semi|demi|1/2", re.I)
 _QUARTER_RE = re.compile(r"quarter|quart|1/4", re.I)
@@ -73,7 +74,7 @@ def stake_round_key(stage: str | None, round_name: str | None) -> str | None:
     while strictly excluding preliminary qualifying rounds and 3rd-place matches (01 §2.B, 02 §2.A)."""
     st = (stage or "").strip().lower()
     nm = (round_name or "").strip()
-    if st in ("qualifying", "group", "regular") or (nm and _QUAL_RE.search(nm)):
+    if st in ("qualifying", "group", "regular") or _QUAL_RE.search(re.sub(r"[_\u2010-\u2015-]", " ", nm)):
         return None
     if st in ("final", "semi_final", "quarter_final", "round_of_16", "round_of_32"):
         return st
@@ -150,6 +151,27 @@ def club_prior_v11(
 # ---------------------------------------------------------------------------
 
 
+@lru_cache(maxsize=32)
+def _projected_variance(weights, rows):
+    """A positive projection alone can hide a negative eigenvalue in another direction."""
+    sigma = np.asarray(rows, dtype=float)
+    if not np.isfinite(sigma).all() or not np.array_equal(sigma, sigma.T):
+        return 0.0
+    eigenvalues = np.linalg.eigvalsh(sigma)
+    if eigenvalues[0] < -1e-12 * abs(eigenvalues[-1]):
+        return 0.0
+    w = np.asarray(weights, dtype=float)
+    return float(w @ sigma @ w)
+
+
+def projected_variance(weights, cov_matrix):
+    """Cache the projection by the role's frozen prices and matrix, shared by every player."""
+    sigma = np.asarray(cov_matrix, dtype=float)
+    if sigma.shape != (len(weights), len(weights)):
+        return 0.0
+    return _projected_variance(tuple(weights), tuple(map(tuple, sigma)))
+
+
 def covariance_normalized_blend(
     block_z,
     weights,
@@ -167,10 +189,8 @@ def covariance_normalized_blend(
     num = float(np.dot(w, z))
     denom_sq = float(np.dot(w, w))
     if cov_matrix is not None:
-        sigma = np.asarray(cov_matrix, dtype=float)
-        if sigma.shape == (w.size, w.size):
-            quad = float(w @ sigma @ w)
-            if quad > 1e-12:
-                denom_sq = quad
+        quad = projected_variance(w, cov_matrix)
+        if quad > 1e-12:
+            denom_sq = quad
     return num / sqrt(max(1e-12, denom_sq))
 

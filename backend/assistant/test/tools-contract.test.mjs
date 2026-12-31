@@ -234,6 +234,10 @@ test("a player's finished season, international appearances, transfer and long c
     assert.deepEqual([profile.club, profile.selection], ["Olympique Été", "France"]);
     assert.deepEqual(profile.par_equipe.map((r) => [r.equipe, r.buts]).sort(), [["France", 2], ["Olympique Été", 2]]);
   });
+  await t.test("a transfer after international duty still starts from the player's club", async () => {
+    const transfer = await compareTools("simuler_transfert", { joueur, club: "t_aaaaa2" });
+    assert.equal(transfer.joueur.club, domestic.club);
+  });
   await t.test("a club ranking counts only appearances for that club", async () => {
     for (const competitions of [undefined, ["Ligue 1"]]) {
       const row = await rank(club, competitions);

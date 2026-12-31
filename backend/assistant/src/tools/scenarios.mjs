@@ -11,7 +11,7 @@ import { club as clubName, competition } from "./inputs.mjs";
 import { optional } from "./players.mjs";
 import { actorSeason, byKickoff, fixtures } from "./population.mjs";
 import { replaySeason, RUNS, seasonStart } from "./replay.mjs";
-import { competitionOf, editionOf, seasonOf, ToolRefusal } from "./scope.mjs";
+import { clubSeasonOf, competitionOf, editionOf, seasonOf, ToolRefusal } from "./scope.mjs";
 import { clubOf, doubtOf } from "./search.mjs";
 import { clean, pages, percent, reservedNote, round } from "./shape.mjs";
 
@@ -19,6 +19,8 @@ import { clean, pages, percent, reservedNote, round } from "./shape.mjs";
 const CLUBS_SHOWN = 8;
 /** The matches it lists one by one; the others are counted. */
 const MATCHES_SHOWN = 10;
+/** The value of `prochains` that asks for all remaining matches. */
+const ALL_REMAINING = 60;
 /** Points a club, on average, between our replay and the published projection. Past it the two do not count the same season. */
 const GAP_MAX = 1;
 const PROJECTION = "/api/forecasts/season";
@@ -33,7 +35,7 @@ const mean = (values) => values.reduce((a, b) => a + b, 0) / values.length;
 const replayed = (m) => ({
   id: m.id,
   date: m.date,
-  status: m.status === "awarded" && Number.isFinite(m.score_home) ? "finished" : m.status,
+  status: m.status === "awarded" && Number.isFinite(m.score_home) && Number.isFinite(m.score_away) ? "finished" : m.status,
   rates: m.rates,
   round: m.round_name ? { name: m.round_name, playoff: m.has_playoff } : null,
   home: { id: m.home_team?.id, score: m.score_home },
@@ -50,10 +52,18 @@ const pairOf = (m) => `${m.home.id} ${m.away.id}`;
  */
 function seasonOfMatches(rows, isPhase) {
   const all = rows.filter((m) => !m.has_playoff).map(replayed);
-  const matches = isPhase ? leaguePhaseMatches(all) : all;
-  const isUnsettled = (m) => ["postponed", "suspended"].includes(m.status);
-  const listed = new Set(matches.filter((m) => m.status !== "canceled" && !isUnsettled(m)).map(pairOf));
-  const kept = matches.filter((m) => !(isUnsettled(m) && listed.has(pairOf(m))));
+  // Two scheduled meetings can be real. Only unsettled copies yield to another row of the same home/away pairing.
+  const isUnsettled = (m) => ["postponed", "suspended", "in_play", "awarded"].includes(m.status) ||
+    (m.status === "finished" && !(Number.isFinite(m.home.score) && Number.isFinite(m.away.score)));
+  const listed = new Set(all.filter((m) => !isUnsettled(m) && ["finished", "not_started"].includes(m.status)).map(pairOf));
+  const matches = all.filter((m) => {
+    if (!isUnsettled(m)) return true;
+    const pair = pairOf(m);
+    if (listed.has(pair)) return false;
+    listed.add(pair);
+    return true;
+  });
+  const kept = isPhase ? leaguePhaseMatches(matches) : matches;
   const known = kept.filter((m) => !isOver(m) && m.rates?.home > 0 && m.rates?.away > 0);
   const level = (side, of) => {
     const own = known.filter(of).map((m) => Math.log(m.rates[side]));
@@ -65,7 +75,7 @@ function seasonOfMatches(rows, isPhase) {
 
 /** The league the club plays: the one that holds most of what it has left. */
 export async function leagueOf(club, known, read) {
-  const { label } = seasonOf(known);
+  const { label } = clubSeasonOf(known, club);
   const data = await actorSeason(read, "club", { team: club, season: label });
   const left = (c) => data.fixtures.filter((f) => f.league.id === c.id && f.status === "not_started").length;
   const [league] = data.competitions.filter((c) => !isInternational(c) && left(c)).sort((a, b) => left(b) - left(a));
@@ -94,15 +104,86 @@ const logit = (p) => Math.log(p / (1 - p));
  * What no replay does stays at nothing, and what they all do, sure.
  */
 export function moved(published, before, after) {
-  if (before === after || after === 0 || after === 1) return after === before ? published : after;
+  if (after === 0 || after === 1) return after;
+  if (before === after) return published;
   const least = 0.5 / RUNS;
   const inside = (p) => Math.min(1 - least, Math.max(least, p));
   return 1 / (1 + Math.exp(-(logit(inside(published)) + logit(inside(after)) - logit(inside(before)))));
 }
 
+/**
+ * Fit one place per club and one club per place (or the number of places in a European stage).
+ * Share each small discrepancy across the finishes that moved. Alternating row and column corrections
+ * also work when only a tiny share links two groups of clubs. Keep impossible and certain finishes fixed.
+ */
+function balance(adjusted, sizes, was, asked) {
+  const unchanged = sizes.map((_, j) => was.every((row, i) => row[j] === asked[i][j]));
+  // If rounding makes the fixed entries incompatible, release individual entries before whole races.
+  for (const keep of [(i, j) => was[i][j] === asked[i][j], (_, j) => unchanged[j], () => false]) {
+    const rows = adjusted.map((row, i) => row.map((p, j) => ({ p, fixed: asked[i][j] === 0 || asked[i][j] === 1 || keep(i, j) })));
+    const columns = sizes.map((_, j) => rows.map((row) => row[j]));
+    const lines = [...rows, ...columns];
+    const totals = [...rows.map(() => 1), ...sizes];
+    for (let pass = 0; pass < 1024; pass++) {
+      let done = true;
+      for (const [k, line] of lines.entries()) {
+        const difference = totals[k] - line.reduce((sum, cell) => sum + cell.p, 0);
+        if (Math.abs(difference) < 1e-13) continue;
+        done = false;
+        const free = line.filter((cell) => !cell.fixed && (difference > 0 || cell.p > 0));
+        for (const cell of free) cell.p = Math.max(0, cell.p + difference / free.length);
+      }
+      if (done) return rows.map((row) => row.map((cell) => cell.p));
+    }
+  }
+  return asked;
+}
+
+/** Fit disjoint places first, then add them for overlapping outcomes such as champion and podium. */
+function chancesOf(teams, goals, isPhase, isLate, before, after) {
+  const stage = { huit_premiers: "top8", barrages: "playoff", elimination: "out" };
+  const names = Object.keys(goals);
+  const columns = isPhase ? Object.values(goals) : teams.map((_, i) => [i]);
+  const over = (row, places) => {
+    const share = places.reduce((sum, i) => sum + row[i], 0);
+    return share >= 1 - 1e-12 ? 1 : share;
+  };
+  const shares = (table) => teams.map((t) => columns.map((places) => over(table.get(t.id).places, places)));
+  const was = shares(before), asked = shares(after);
+  const published = teams.map((t, i) => columns.map((_, j) => {
+    const p = isPhase ? t.stages?.[stage[names[j]]] : t.places?.[j];
+    return isLate || !Number.isFinite(p) ? was[i][j] : p;
+  }));
+  const adjusted = published.map((row, i) => row.map((p, j) => moved(p, was[i][j], asked[i][j])));
+  const fitted = isLate ? asked : balance(adjusted, columns.map((places) => places.length), was, asked);
+  return teams.map((_, i) => Object.fromEntries(names.map((name, j) => {
+    const places = isPhase ? [j] : goals[name];
+    return [name, [over(published[i], places), over(fitted[i], places)]];
+  })));
+}
+
+/** The next few forecasts are a lower bound, including any playoff forecasts outside this replay. */
+function completeCalendar(teams, start, rows, matches) {
+  const included = new Set(matches.map((m) => m.id));
+  const outside = new Map();
+  for (const m of rows) {
+    if (included.has(m.id) || m.status !== "not_started" || !(m.forecast || m.rates)) continue;
+    for (const id of [m.home_team?.id, m.away_team?.id]) outside.set(id, (outside.get(id) ?? 0) + 1);
+  }
+  return teams.every((t) => {
+    const i = start.index.get(t.id);
+    if (start.played[i] < t.played) return false;
+    // A result in since publication moves from left to played without changing their sum.
+    return start.played[i] + start.left[i] + (outside.get(t.id) ?? 0) >= t.played + (t.next?.matches ?? 0);
+  });
+}
+
 /** Everything a scenario needs of a season: its matches, its table, the published projection. */
-export async function seasonToReplay(chosen, known, read) {
-  const wanted = seasonOf(known, undefined, chosen);
+export async function seasonToReplay(chosen, known, read, club, today) {
+  // A calendar-year club can already play the new league while still in last summer's European cup.
+  const own = clubSeasonOf(known, club);
+  const started = known.seasons.find((s) => s.id === own.label)?.chunks?.some((c) => c.leagueId === chosen.id && c.meta?.startDate <= today);
+  const wanted = own.label === known.defaultSeason || started || chosen.seasons.includes(own.year) ? own : seasonOf(known, undefined, chosen);
   const edition = editionOf(chosen, wanted);
   const missing = read.missing(PROJECTION);
   const [projection, rows, standings] = await Promise.all([
@@ -112,11 +193,17 @@ export async function seasonToReplay(chosen, known, read) {
   ]);
   if (!projection?.teams?.length) throw new ToolRefusal(`Agonetic ne projette pas la fin de ${chosen.name} : seulement les championnats et la phase de ligue des coupes d'Europe.`);
   const isPhase = projection.format === "league-phase";
-  const start = seasonStart(seasonOfMatches(rows, isPhase));
-  if (start && !start.coming.length) throw new ToolRefusal(isPhase ? "La phase de ligue est finie : les tours à élimination directe ne se rejouent pas ici." : `${chosen.name} : plus de match à jouer cette saison.`);
+  const matches = seasonOfMatches(rows, isPhase);
+  const start = seasonStart(matches);
   if (!start || projection.teams.some((t) => !start.index.has(t.id))) throw new ToolRefusal(`La saison de ${chosen.name} ne peut pas être rejouée ici : son calendrier est incomplet.`);
+  if (!start.coming.length) throw new ToolRefusal(isPhase ? "La phase de ligue est finie : les tours à élimination directe ne se rejouent pas ici." : `${chosen.name} : plus de match à jouer cette saison.`);
   for (const [id, points] of deductionsOf(standings)) if (start.index.has(id)) start.points[start.index.get(id)] -= points;
-  return { chosen, label: wanted.label, projection, missing, isPhase, start, goals: goalsOf(chosen.id, projection.teams.length, isPhase) };
+  // An unmeasured transfer can still report a signing estimate without playing the season again.
+  const replay = (change) => {
+    if (!completeCalendar(projection.teams, start, rows, matches)) throw new ToolRefusal(`La saison de ${chosen.name} ne peut pas être rejouée ici : son calendrier est incomplet.`);
+    return replaySeason(start, change);
+  };
+  return { chosen, label: wanted.label, projection, missing, isPhase, start, replay, goals: goalsOf(chosen.id, projection.teams.length, isPhase) };
 }
 
 /**
@@ -124,34 +211,37 @@ export async function seasonToReplay(chosen, known, read) {
  * chances: { name: [before, after] } }]. Before is the published projection. When a result came in since it was made,
  * before is our own replay of today's table, and `isLate` says so.
  */
-export function compare({ projection, start, goals, isPhase, missing, chosen }, { before, after }) {
+export function compare({ projection, start, goals, isPhase, missing, chosen }, { before, after, bounds }) {
   const { teams } = projection;
+  if (teams.length !== start.index.size || new Set(teams.map((t) => t.id)).size !== start.index.size)
+    throw new ToolRefusal(`La saison de ${chosen.name} ne peut pas être rejouée ici : la projection et le calendrier ne comptent pas les mêmes clubs.`);
   const gap = mean(teams.map((t) => Math.abs(before.get(t.id).points - t.projectedPoints)));
   if (!(gap <= GAP_MAX)) throw new ToolRefusal(`La saison de ${chosen.name} ne peut pas être rejouée ici : son format n'est pas celui d'un championnat simple.`);
-  const isLate = teams.some((t) => t.played !== start.played[start.index.get(t.id)]);
-  const over = (places, wanted) => wanted.reduce((total, place) => total + (places?.[place] ?? 0), 0);
-  const stage = { huit_premiers: "top8", barrages: "playoff", elimination: "out" };
-  const clubs = teams.map((t) => {
+  const isLate = teams.some((t) => {
+    const i = start.index.get(t.id);
+    return t.played !== start.played[i] || (Number.isFinite(t.points) && t.points !== start.points[i]);
+  });
+  const chances = missing ? null : chancesOf(teams, goals, isPhase, isLate, before, after);
+  const clubs = teams.map((t, i) => {
     const [own, asked] = [before.get(t.id), after.get(t.id)];
-    const chance = ([name, places]) => {
-      const [was, is] = [over(own.places, places), over(asked.places, places)];
-      const published = isPhase ? t.stages?.[stage[name]] : t.places && over(t.places, places);
-      return [name, isLate || !Number.isFinite(published) ? [was, is] : [published, moved(published, was, is)]];
-    };
     const first = isLate ? own.points : t.projectedPoints;
+    const [earned, maximum] = bounds.get(t.id);
     return {
       id: t.id,
       name: t.name,
       points: start.points[start.index.get(t.id)],
-      projected: [first, first + asked.points - own.points],
-      chances: missing ? {} : Object.fromEntries(Object.entries(goals).map(chance)),
+      earned,
+      projected: [first, Math.max(earned, Math.min(maximum, first + (asked.points - own.points)))],
+      chances: chances?.[i] ?? {},
     };
   });
-  const rankIn = (i) => {
-    const order = clubs.toSorted((a, b) => b.projected[i] - a.projected[i]);
-    return (club) => order.indexOf(club) + 1;
+  const rankIn = (i, replay) => {
+    // Tied on points, use the replays' mean finishing place, which knows goal difference. Equal means share a rank.
+    const places = new Map(clubs.map(({ id }) => [id, Math.round(RUNS * replay.get(id).places.reduce((sum, p, j) => sum + p * (j + 1), 0))]));
+    return (club) => 1 + clubs.filter((other) => other.projected[i] > club.projected[i] ||
+      (other.projected[i] === club.projected[i] && places.get(other.id) < places.get(club.id))).length;
   };
-  const [was, is] = [rankIn(0), rankIn(1)];
+  const [was, is] = [rankIn(0, before), rankIn(1, after)];
   return { isLate, clubs: clubs.map((club) => ({ ...club, rank: [was(club), is(club)] })) };
 }
 
@@ -179,7 +269,7 @@ export const lineOf = (c, isNamed) =>
     chances_pourcent: Object.fromEntries(Object.entries(c.chances).filter(([, pair]) => pair.some((p) => p >= (isNamed ? 0.0005 : 0.005))).map(([name, pair]) => [name, shift(pair.map(percent))])),
   });
 
-/** The coming matches each wish stands for: Map(match id → { game, side, wish }). */
+/** The coming matches each wish stands for: Map(match id → { game, side, clubs }). */
 function matchesOf(wishes, coming, nameOf) {
   const imposed = new Map();
   for (const wish of wishes) {
@@ -187,15 +277,21 @@ function matchesOf(wishes, coming, nameOf) {
     const own = coming.filter(({ match: m }) => [m.home.id, m.away.id].includes(club) && (!against || [m.home.id, m.away.id].includes(against)));
     if (!own.length) throw new ToolRefusal(against ? `Plus de match à jouer entre ${nameOf(club)} et ${nameOf(against)} dans cette compétition.` : `Plus de match à jouer pour ${nameOf(club)} dans cette compétition.`);
     // « Deux victoires puis un nul » : a second wish for the same club goes on from the first.
-    const free = own.filter(({ match }) => imposed.get(match.id)?.club !== club);
+    const free = own.filter(({ match }) => !imposed.get(match.id)?.clubs.has(club));
     if (!free.length) throw new ToolRefusal(`Tous les matchs restants de ${nameOf(club)} ont déjà un résultat imposé.`);
-    for (const game of free.slice(0, prochains)) {
+    if (prochains !== ALL_REMAINING && prochains > free.length) {
+      const opponent = against ? ` contre ${nameOf(against)}` : "";
+      throw new ToolRefusal(`Il reste ${free.length} match${free.length > 1 ? "s" : ""} pour ${nameOf(club)}${opponent}. Cette hypothèse en demande ${prochains}.`);
+    }
+    for (const game of prochains === ALL_REMAINING ? free : free.slice(0, prochains)) {
       const isHome = game.match.home.id === club;
       const side = wish.result === "draw" ? "draw" : (wish.result === "win") === isHome ? "home" : "away";
       const other = imposed.get(game.match.id);
       if (other && other.side !== side)
         throw new ToolRefusal(`Deux hypothèses se contredisent : ${nameOf(game.match.home.id)} – ${nameOf(game.match.away.id)} (${game.match.date}) ne peut pas avoir deux résultats.`);
-      if (!other) imposed.set(game.match.id, { game, side, club });
+      // The same result named from both sides advances both clubs' next wishes.
+      if (other) other.clubs.add(club);
+      else imposed.set(game.match.id, { game, side, clubs: new Set([club]) });
     }
   }
   return imposed;
@@ -212,7 +308,7 @@ export const simuler_saison = {
         z.strictObject({
           club: clubName,
           resultat: z.enum(["victoire", "nul", "defaite"]).describe("Résultat de ce club"),
-          prochains: z.int().min(1).max(60).optional().describe("Combien de ses prochains matchs finissent ainsi : 1 sans précision, 60 pour tous ceux qui restent"),
+          prochains: z.int().min(1).max(ALL_REMAINING).optional().describe(`Combien de ses prochains matchs finissent ainsi : 1 sans précision, ${ALL_REMAINING} pour tous ceux qui restent`),
           adversaire: clubName.optional().describe("Pour un match précis : son adversaire"),
         }),
       )
@@ -221,12 +317,13 @@ export const simuler_saison = {
       .describe("Pour un même club, elles se suivent : 2 victoires puis 1 nul"),
     competition: competition.optional().describe("Sans elle, le championnat du premier club"),
   }),
-  async run({ hypotheses, competition: text }, { read, catalogue, draw }) {
+  async run({ hypotheses, competition: text }, { read, catalogue, draw, today }) {
     const known = await catalogue(read);
     const names = [...new Set(hypotheses.flatMap((h) => [h.club, h.adversaire]).filter(Boolean))];
     const meant = new Map(await Promise.all(names.map(async (name) => [name, await clubOf(name, undefined, { read, catalogue })])));
     const idOf = (name) => meant.get(name)?.id;
-    const season = await seasonToReplay(text ? competitionOf(known, text) : await leagueOf(idOf(names[0]), known, read), known, read);
+    const first = idOf(names[0]);
+    const season = await seasonToReplay(text ? competitionOf(known, text) : await leagueOf(first, known, read), known, read, first, today);
     const { chosen, label, projection, missing, start } = season;
     const nameOf = (id) => projection.teams.find((t) => t.id === id)?.name;
     const stranger = names.find((name) => !nameOf(idOf(name)));
@@ -234,13 +331,11 @@ export const simuler_saison = {
     const coming = start.coming.toSorted((a, b) => byKickoff("asc")(a.match.row, b.match.row));
     const wishes = hypotheses.map((h) => ({ club: idOf(h.club), against: idOf(h.adversaire), prochains: h.prochains, result: RESULTS[h.resultat] }));
     const imposed = matchesOf(wishes, coming, nameOf);
-    const result = compare(season, replaySeason(start, { results: new Map([...imposed].map(([id, { side }]) => [id, side])) }));
+    const result = compare(season, season.replay({ results: new Map([...imposed].map(([id, { side }]) => [id, side])) }));
     const named = [...new Set(wishes.map((w) => w.club))];
     const shown = clubsOf(result, named);
     const matches = [...imposed.values()].sort((a, b) => coming.indexOf(a.game) - coming.indexOf(b.game));
     const forecasts = matches.map(({ game, side }) => game.match.row.forecast?.[side]);
-    const gained = (club) =>
-      matches.reduce((total, { game: { match: m }, side }) => total + (![m.home.id, m.away.id].includes(club) ? 0 : side === "draw" ? 1 : (side === "home") === (m.home.id === club) ? 3 : 0), 0);
     draw?.(chartOfShift(season, result, named));
     return clean({
       competition: chosen.name,
@@ -256,11 +351,11 @@ export const simuler_saison = {
         }),
       ),
       chance_que_tout_arrive_pourcent: forecasts.every(Number.isFinite) ? likelihood(forecasts.reduce((a, b) => a * b, 1)) : null,
-      clubs: shown.map((c) => clean({ ...lineOf(c, named.includes(c.id)), points_apres_ces_matchs: named.includes(c.id) ? c.points + gained(c.id) : null })),
+      clubs: shown.map((c) => clean({ ...lineOf(c, named.includes(c.id)), points_apres_ces_matchs: named.includes(c.id) ? c.earned : null })),
       clubs_total: projection.teams.length,
       homonymes: [...meant.values()].flatMap((m) => doubtOf(m).homonymes),
       nom_approchant: [...meant.values()].map((m) => doubtOf(m).nom_approchant).find(Boolean),
-      remarque: result.isLate ? "Des résultats sont tombés depuis la dernière projection publiée : « avant » est recalculé avec eux." : null,
+      remarque: result.isLate ? "Le classement a changé depuis la dernière projection publiée. Le point de départ est recalculé avec le classement actuel." : null,
       reserve: reservedNote("Chances de titre, de podium, de montée ou de relégation", missing),
       page: pages.competition(chosen.id, label),
     });

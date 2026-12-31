@@ -195,7 +195,7 @@ html[data-theme="light"] {
     max-height: 0;
     opacity: 0;
   }
-  /* The lens: a drop of glass under the current tab. */
+  /* Size the lens to the selected link once. Transform and scale carry the motion. */
   .tabbar-lens {
     position: absolute;
     top: 4px;
@@ -208,7 +208,6 @@ html[data-theme="light"] {
     pointer-events: none;
     transition:
       transform 0.5s cubic-bezier(0.3, 1.3, 0.45, 1),
-      width 0.5s cubic-bezier(0.3, 1.3, 0.45, 1),
       scale 0.24s cubic-bezier(0.3, 1.4, 0.5, 1),
       opacity 0.2s,
       background-color 0.2s,

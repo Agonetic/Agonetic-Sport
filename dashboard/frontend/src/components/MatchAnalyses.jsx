@@ -65,6 +65,7 @@ import {
   localizeMatchStatLabel,
 } from "../i18n/details-client.js";
 import s from "./MatchTabs.module.css";
+import tip from "./HoverCard.module.css";
 import o from "./MatchPlayerOpen.module.css";
 
 const loadViews = () => import("./MatchAnalysisViews.jsx");
@@ -179,27 +180,27 @@ function Values({ match, top, images, onPlayer }) {
             home = p.team_id === match.home.id;
           const detail = (
             <>
-              <p className={s.bubbleHead}>{p.player.name}</p>
-              <div className={s.bubbleLine}>
+              <p className={tip.bubbleHead}>{p.player.name}</p>
+              <div className={tip.bubbleLine}>
                 <span>{td("match.inAttack")}</span>
                 <b>{number(v.vaep_offensive, 2)}</b>
               </div>
-              <div className={s.bubbleLine}>
+              <div className={tip.bubbleLine}>
                 <span>{td("match.inDefence")}</span>
                 <b>{number(v.vaep_defensive, 2)}</b>
               </div>
-              <div className={s.bubbleLine}>
+              <div className={tip.bubbleLine}>
                 <span>{td("match.actionsLabel")}</span>
                 <b>{number(p.actions)}</b>
               </div>
               {p.creation?.sca != null && (
-                <div className={s.bubbleLine}>
+                <div className={tip.bubbleLine}>
                   <span>{td("match.scaLabel")}</span>
                   <b>{number(p.creation.sca)}</b>
                 </div>
               )}
               {p.passing?.progressive_passes != null && (
-                <div className={s.bubbleLine}>
+                <div className={tip.bubbleLine}>
                   <span>{td("match.progPassesLabel")}</span>
                   <b>{number(p.passing.progressive_passes)}</b>
                 </div>
@@ -394,12 +395,12 @@ function Zone({ map, side }) {
         bubble.show(
           event.currentTarget,
           <>
-            <p className={s.bubbleHead}>
+            <p className={tip.bubbleHead}>
               {td("match.pctActions", {
                 pct: number((100 * value) / total, 1),
               })}
             </p>
-            <p className={s.bubbleNote}>
+            <p className={tip.bubbleNote}>
               {td(pluralKey("match.actionsInZone", value), {
                 count: number(value),
               })}

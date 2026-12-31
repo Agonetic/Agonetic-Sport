@@ -106,17 +106,17 @@ test("a native score change updates a held page and detail even without an archi
   assert.equal(head.headers.get("etag"), etag);
   const detail = await query(url + "&match=g:one");
   try {
-    await write("UPDATE core.matches SET home_penalty_score=6 WHERE id=96504");
+    await write("UPDATE core.matches SET away_penalty_score=3 WHERE id=96504");
     const fresh = await get(cup, condition);
     assert.equal(fresh.response.status, 200);
     assert.notEqual(fresh.body.meta.version, old);
-    assert.deepEqual(fresh.body.data.matches.find((m) => m.key===a).penalties, [6,4]);
+    assert.deepEqual(fresh.body.data.matches.find((m) => m.key===a).penalties, [5,3]);
     assert.equal((await get(pinned)).response.status, 409);
     assert.equal((await get(url + "&match=g:one&version=" + detail.meta.version)).response.status, 409);
     for (const path of [cup, url + "&match=g:one"]) {
       let n = 0;
       const serve = createHandler({ read: async (...args) => {
-        if (++n===2) await write("UPDATE core.matches SET home_penalty_score=11-home_penalty_score WHERE id=96504");
+        if (++n===2) await write("UPDATE core.matches SET away_penalty_score=7-away_penalty_score WHERE id=96504");
         return context.reader.read(...args);
       } });
       assert.equal((await serve(new Request(href(path)))).status, 409);
@@ -125,7 +125,7 @@ test("a native score change updates a held page and detail even without an archi
     await write("UPDATE core.teams SET name='Replacement' WHERE id=9653");
     assert.notEqual((await query(cup)).meta.version, fresh.body.meta.version);
   } finally {
-    await write("UPDATE core.teams SET name='Chamalières' WHERE id=9653; UPDATE core.matches SET home_penalty_score=5 WHERE id=96504");
+    await write("UPDATE core.teams SET name='Chamalières' WHERE id=9653; UPDATE core.matches SET away_penalty_score=4 WHERE id=96504");
   }
   assert.equal((await query(cup)).meta.version, old);
 });
@@ -176,6 +176,47 @@ test("each piece of conflicting or missing evidence withdraws only the unsupport
       "DELETE FROM core.matches WHERE id=96509");
   }
   assert.equal((await query(cup)).meta.version, clean.meta.version);
+});
+
+for (const [label, change, restore] of [
+  ["disputed key on another provider", `
+    INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('team','pitchapi','t_sample',9653);
+    INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at)
+    VALUES('team','pitchapi','t_sample',9664,'alias',now())`,
+   "DELETE FROM ops.provider_links WHERE provider_key='t_sample'; DELETE FROM core.provider_ids WHERE provider_key='t_sample'"],
+  ["retired key claimed by another club", `
+    INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current) VALUES('team','opta','lost',9653,false);
+    INSERT INTO ops.provider_link_conflicts(entity_type,provider,provider_key,entity_id,reason) VALUES ('team','opta','lost',9664,'alias')`,
+   "DELETE FROM ops.provider_link_conflicts WHERE provider_key='lost'; DELETE FROM core.provider_ids WHERE provider_key='lost'"],
+  ...[["Chamalières", "Squad 9654"],["Squad 9654","Chamalières"]].map(([home,away]) => [
+    "identical fixture labels despite a conflicting tally and distinct club ids, " + home, `
+     INSERT INTO core.matches(id,competition_season_id,season_id,source,status,match_date,home_team_id,away_team_id,home_team_name,away_team_name,
+       home_score,away_score,home_penalty_score,away_penalty_score)
+     VALUES (96509,9651,${year},'vega','finished','${year}-08-11',9663,9664,'${home}','${away}',0,0,4,3)`,
+    "DELETE FROM core.matches WHERE id=96509",
+  ]),
+]) {
+  test("hide an unsupported decision on a " + label, { skip }, async () => {
+    const old = await query(cup);
+    await write(change);
+    try {
+      assert.deepEqual(list(await query(cup)), ["g:one", b, "g:three", c]);
+      assert.equal((await get(cup + "&version=" + old.meta.version)).response.status, 409);
+    } finally { await write(restore); }
+  });
+}
+
+test("accept only a reachable tally, even when two distinct verified fixtures have opposite totals", { skip }, async () => {
+  try {
+    const failures = [];
+    for (const [home,away,valid] of [[5,2,false],[6,4,false],[1,12,false],[0,4,false],[0,3,true],[4,1,true],
+                                      [4,5,true],[4,2,true],[5,4,true],[6,5,true],[13,12,true]]) {
+      await write("UPDATE core.matches SET home_penalty_score=$1,away_penalty_score=$2 WHERE id=96505", [home,away]);
+      const actual = list(await query(cup));
+      if (actual.includes(b)!==valid || !actual.includes(a)) failures.push([home,away]);
+    }
+    assert.deepEqual(failures, []);
+  } finally { await write("UPDATE core.matches SET home_penalty_score=4,away_penalty_score=2 WHERE id=96505"); }
 });
 
 test("query plans on a populated season prune partitions and keep previous rows byte-for-byte", { skip }, async () => {

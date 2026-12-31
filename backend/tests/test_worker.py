@@ -195,7 +195,8 @@ class KeepRunningTest(unittest.TestCase):
     def test_a_stopping_task_does_not_reconnect(self):
         ended, waits, left = self.play([(0, True), (0, True), (0, False)], stop_after=3)
         self.assertFalse(ended)
-        self.assertEqual(len(left), 1)
+        self.assertEqual(waits, [])
+        self.assertEqual(left, [(0, True), (0, False)])
 
 
 class SideProcessTest(unittest.TestCase):
@@ -2748,6 +2749,28 @@ class WorkerTest(unittest.TestCase):
                 started.match_highlights()
                 self.assertEqual(len(polls), polled)
 
+    def test_a_slow_failed_ranking_probe_waits_a_full_hour_across_restarts(self):
+        from vega import worker as jobs
+
+        started = self.now
+        failure = started + timedelta(minutes=65)
+        def slow_check(conn, *, include_award):
+            self.now = failure
+            raise TypeError("internal failure")
+        with unittest.mock.patch("vega.power.stale_rankings", side_effect=slow_check) as check, \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(jobs._filter_deferred_award_stale(self.worker, started, [2025, 2026], {2026}), [2025])
+            self.assertIn("daily step=stale non-award rankings error=", log.getvalue())
+            self.assertEqual(self.worker._last_daily_errors, ["stale non-award rankings"])
+            self.now += timedelta(seconds=1)
+            retry = Worker(Store(self.db), None, clock=lambda: self.now)
+            self.assertEqual(jobs._filter_deferred_award_stale(retry, self.now, [2026], {2026}), [])
+            check.assert_called_once_with(self.db, include_award=False)
+        self.now = failure + RETRY_DAILY_AFTER
+        with unittest.mock.patch("vega.power.stale_rankings", return_value=[2026]):
+            self.assertEqual(jobs._filter_deferred_award_stale(retry, self.now, [2026], {2026}), [2026])
+        self.assertIsNone(self.db.execute("SELECT retry_at FROM ops.daily_steps WHERE step='stale non-award rankings'").fetchone()[0])
+
     def test_daily_progress_read_failures_never_look_like_empty_progress(self):
         from vega import worker as jobs
 
@@ -3053,6 +3076,36 @@ class WorkerTest(unittest.TestCase):
 
 class W11WorkerDispatchTest(unittest.TestCase):
     """Unit tests for W11 (#167 / VI-107): --side-work once/ecs/media/off, EcsDailyDispatcher, GC & CLI."""
+
+    def test_dispatch_skips_paused_readiness_checks_without_blocking_independent_work(self):
+        from unittest.mock import patch
+        from vega import worker as jobs
+
+        now = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+        blocked = now + timedelta(hours=1)
+        probes = {
+            "due": ("vega.worker.due_seasons", "due_seasons"),
+            "actions": ("vega.actions.pending", "actions"),
+            "usual lineups": ("vega.lineup.usuals_due", "usual_lineups"),
+            "elo due": ("vega.worker.elo_due", "elo"),
+            "stale rankings": ("vega.power.stale_rankings", "stale_rankings"),
+            "live seasons": ("vega.worker.rounds_due", "rounds"),
+            "projections due": ("vega.worker.projections_due", "projections"),
+        }
+        steps = {step: (now.date(), now, None) for step in (*jobs.DAILY_ONCE_STEPS, "award due")}
+        steps.update({probe: (None, None, blocked) for probe in probes})
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(jobs, "_read_daily_steps", return_value=steps))
+            calls = {name: stack.enter_context(patch(path, return_value=[2026])) for name, (path, _) in probes.items()}
+            conn = object()
+            self.assertEqual(jobs.daily_work_due(conn, conn, now, check_sources=False), [])
+            for probe, (_, reason) in probes.items():
+                with self.subTest(probe=probe):
+                    calls[probe].assert_not_called()
+                    steps[probe] = (None, None, now)
+                    self.assertEqual(jobs.daily_work_due(conn, conn, now, check_sources=False), [reason])
+                    calls[probe].assert_called_once()
+                    steps[probe] = (None, None, blocked)
 
     def test_W11_daily_work_due_matches_stale_rankings_slice_window(self):
         from unittest.mock import patch
@@ -3405,6 +3458,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
         events.clear()
         w2 = Worker(Store(DummyConn()), client, clock=lambda: datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc), source_get=None)
         w2.side_enabled = False
+        w2.media_io = ("downloader", "writer")
         loops2 = [0]
 
         def stop_after_one_2():
@@ -3415,7 +3469,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
              patch.object(w2, "lineup_forecasts"), \
              patch.object(w2, "match_grades"), \
              patch.object(w2, "daily", side_effect=lambda **kw: events.append("daily")), \
-             patch.object(w2, "mirror"), \
+             patch.object(w2, "mirror", side_effect=lambda: events.append("mirror")), \
              patch.object(w2, "publish"), \
              patch.object(w2, "step", return_value=0), \
              patch.object(w2, "calculate"):
@@ -3489,6 +3543,16 @@ class W11WorkerDispatchTest(unittest.TestCase):
         self.assertEqual(len(captured_workers), 1)
         self.assertIsNone(captured_workers[0].media_io, "collector must not hold media_io in --side-work ecs mode")
         self.assertIsNotNone(captured_workers[0].media_process, "collector must supervise media SideProcess")
+
+        with patch.dict(os.environ, env_ecs, clear=True), \
+             patch.object(worker_mod, "connect", side_effect=lambda d: FakeConn()), \
+             patch.object(worker_mod.media, "downloader") as downloader, \
+             patch.object(worker_mod.media, "s3_writer") as writer, \
+             patch.object(worker_mod.Worker, "run", fake_run):
+            self.assertEqual(worker_mod.main(["--side-work", "off"]), 0)
+        self.assertIsNone(captured_workers[-1].media_io)
+        downloader.assert_not_called()
+        writer.assert_not_called()
 
         # 2. --side-work media requires NO PITCHAPI_API_KEY, opens ONLY collect conn (0 calc conns),
         #    sets prefer_as_oom_victim(), attaches media_io, and runs media_loop().

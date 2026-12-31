@@ -369,10 +369,7 @@ def _filter_deferred_award_stale(worker, now, stale, deferred):
     from . import power
 
     def _non_award():
-        try:
-            return set(power.stale_rankings(worker.calc_conn, include_award=False))
-        except TypeError:
-            return set()
+        return set(power.stale_rankings(worker.calc_conn, include_award=False))
 
     ok, non_award_stale = worker._daily_step(("stale non-award rankings",), now, _non_award, persist_success=False)
     keep = non_award_stale if ok else set()
@@ -1242,7 +1239,7 @@ class Worker:
         try:
             result = call()
         except Exception as error:
-            retry_at = now + RETRY_DAILY_AFTER
+            retry_at = self.clock() + RETRY_DAILY_AFTER
             self._retry_at[step] = retry_at
             self._persisted_retry_at[name] = retry_at
             self._persist_daily_step(name, retry_at=retry_at)
@@ -1823,7 +1820,8 @@ class Worker:
                 # start left the backfill 25 s a minute to fetch, 10 November 2026).
                 last_plan = time.monotonic()
             if (
-                self.backfill is None
+                self.side_enabled
+                and self.backfill is None
                 and self.side_process is None
                 and self.media_process is None
                 and self.daily_dispatcher is None
@@ -2602,34 +2600,39 @@ def daily_work_due(conn, calc_conn, now, *, check_sources=True, schedule_windows
             if not due_awards or any(not blocked(f"award {season}") for season in due_awards):
                 reasons.append("award due")
 
-        due = due_seasons(calc_conn, now)
-        if not blocked("elo") and any(not blocked(f"season {season}") for season in due):
+        if not blocked("due") and not blocked("elo") and any(
+            not blocked(f"season {season}") for season in due_seasons(calc_conn, now)
+        ):
             reasons.append("due_seasons")
 
         from . import actions, lineup, power
 
-        if any(not blocked(f"actions {season}") for season in actions.pending(calc_conn)):
+        if not blocked("actions") and any(not blocked(f"actions {season}") for season in actions.pending(calc_conn)):
             reasons.append("actions")
 
-        if any(not blocked(f"usual lineups {year}") for year in lineup.usuals_due(calc_conn, today)):
+        if not blocked("usual lineups") and any(
+            not blocked(f"usual lineups {year}") for year in lineup.usuals_due(calc_conn, today)
+        ):
             reasons.append("usual_lineups")
 
-        if not blocked("elo") and elo_due(calc_conn):
+        if not blocked("elo due") and not blocked("elo") and elo_due(calc_conn):
             reasons.append("elo")
 
     if schedule_windows:
-        if active_regions and rounds_due(calc_conn, now, blocked=blocked, schedule_windows=True):
+        if active_regions and not blocked("live seasons") and rounds_due(calc_conn, now, blocked=blocked, schedule_windows=True):
             reasons.append("rounds")
-        if active_regions and projections_due_by_edition(calc_conn, blocked=blocked, active_regions=active_regions):
+        if active_regions and not blocked("projections due") and projections_due_by_edition(calc_conn, blocked=blocked, active_regions=active_regions):
             reasons.append("projections")
     else:
-        if rounds_due(calc_conn, now, blocked=blocked):
+        if not blocked("live seasons") and rounds_due(calc_conn, now, blocked=blocked):
             reasons.append("rounds")
-        if projections_due(calc_conn, blocked=blocked):
+        if not blocked("projections due") and projections_due(calc_conn, blocked=blocked):
             reasons.append("projections")
 
     if in_global:
-        if any(not blocked(f"ranking {season}") for season in (power.stale_rankings(calc_conn) or [])[:STALE_RANKINGS]):
+        if not blocked("stale rankings") and any(
+            not blocked(f"ranking {season}") for season in (power.stale_rankings(calc_conn) or [])[:STALE_RANKINGS]
+        ):
             reasons.append("stale_rankings")
 
         if check_sources and not blocked("sources"):
@@ -2995,6 +2998,8 @@ def keep_running(session, *, stop, sleep=time.sleep, clock=time.monotonic):
             until = now + wait
             while clock() < until and not stop():
                 sleep(1)
+            if stop():
+                return False
             wait = min(wait * 2, RECONNECT_WAIT[1])
 
 
@@ -3385,7 +3390,7 @@ def main(argv=None):
                 ),
                 ahead_interval=args.ahead_interval,
             )
-            if bucket and args.lanes != "backfill" and side is None and args.calc_work != "only" and args.side_work not in ("once", "ecs"):
+            if bucket and args.lanes != "backfill" and side is None and args.calc_work != "only" and args.side_work in ("inline", "only", "media"):
                 worker.media_io = (media.downloader(), media.s3_writer(bucket))
             if media_only:
                 media_loop(worker, stop=lambda: bool(stopping))

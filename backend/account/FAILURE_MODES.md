@@ -473,6 +473,7 @@ week, counted in what the model costs). The quotas are `dashboard/shared/assista
 | Q7 | Questions made to fail, one after the other, spend our money for free. | Those that cost something are given back five times a day at most. |
 | Q5 | A lost reply is sent again, or one account closes another's question. | One receipt a question: only its own account closes it, and only the first result counts. |
 | Q6 | One account reads another's count. | The account is the session's, never a field of the request. The answer is a share, never an amount. |
+| Q9 | The question carries the account's thousands of favourites, or a list that the site would not write stops it. | Five clubs, three national teams and ten players at most, each checked; what does not read is left out. |
 | P1 | A key leaks from the base, the list, the export or a log. | Only its SHA-256 is held, and it is never given out. The text is shown once. |
 | P2 | Keys made by the hundred, or with a name that hides something. | Every account may make one, five at most, a visible name. |
 | P3 | A revoked key still opens; a key revoked by somebody else. | It stops at the next call; only its own account revokes it. |
@@ -481,7 +482,6 @@ week, counted in what the model costs). The quotas are `dashboard/shared/assista
 | P6 | The plan ends. | The keys stay, at the level and the limits the account has now. |
 | P7 | The account is deleted. | Counts and keys go with it. |
 | P8 | A malformed command. | Refused before any statement. |
-| P9 | Somebody signed up from a plugin and never opened the site: no row here. | Made at the first call that counts; asking what is left writes nothing. |
 
 A reservation and its daily counters commit together. The account's own receipt (`sql/008`) holds the day and the
 outcome, with no question or answer text. A lost settlement reply can be retried with that receipt without
@@ -505,3 +505,24 @@ opens and deletes. The question's receipt (`sql/008`) names the turn and still h
 | V7 | A malformed command, half of an emoji, a NUL the base refuses. | Refused before any statement. |
 | V8 | A title of a thousand characters or of several lines. | The first question on one line, 80 characters, cut between two. |
 | V9 | A log keeps a title, a question or a conversation's name. | Never: the route and the status, as everywhere. |
+
+## 20. The applications an account let in (`src/apps.mjs`, `sql/012_connected_applications.sql`, `test/apps.test.mjs`)
+
+Written on 31 December 2026: a person sees which AI reads with their account, and ends it (the owner's request). Neon Auth's
+OAuth server cannot do it: its agreement erased, it goes on renewing the application's tokens. So the account holds its
+own list, written when the person accepts on `/autoriser`, and the MCP server refuses a token whose application is not in it.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| A1 | A token made by the sign-in server opens the data although its person never accepted here. | Refused (`APP_UNKNOWN`) until the application is in the list. |
+| A2 | Disconnected, an application goes on reading with the token it holds, or with one it renews. | Refused at its next request, whatever the token, until the person accepts it again. The keys and the other applications go on. |
+| A3 | Somebody disconnects another account's application. | The account is the session's, never a field of the request. |
+| A4 | The list does not say which is which. | Its name, the site it sends back to (none for an application of the device), the day it was let in, the last day used. Accepted twice, it is there once. |
+| A5 | Applications by the thousand. | 30 an account, and the person is told before anything is agreed to. |
+| A6 | A name that hides something, a field too long, missing or unknown. | Refused before any statement. |
+| A7 | The account is deleted, or exported. | They go with it; the export holds them; a deleted account lets nothing in. |
+| A8 | A log keeps an application, its site or an account. | Never. |
+
+What stays at Neon after « Déconnecter »: the application's own right to renew its token, which opens nothing here. The site
+also erases Neon's agreement, so that an application that comes back asks again (`forgetOthers`,
+`dashboard/frontend/src/services/authorize.js`).

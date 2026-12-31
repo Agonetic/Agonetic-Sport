@@ -12,7 +12,7 @@ import { lambdaHandler } from "../src/mcp/lambda.mjs";
 import { createMcp, createMcpFromEnv, MAX_BATCH, MAX_BODY } from "../src/mcp/server.mjs";
 import { createTokenVerifier } from "../src/mcp/tokens.mjs";
 import { CALLS, fakeApi, FORBIDDEN, json } from "./fixtures/api.mjs";
-import { ADDRESS, fakeStore, ISSUER, issuerKey, listen, NOW, SITE } from "./mcp-support.mjs";
+import { ADDRESS, APP, fakeStore, ISSUER, issuerKey, listen, NOW, SITE } from "./mcp-support.mjs";
 
 const keyring = createKeyring({ current: "p1", keys: { p1: Buffer.alloc(32, 7) } });
 const KEY = createKey().text;
@@ -189,8 +189,21 @@ test("M9 an issuer set: its metadata, its tokens, and the keys still", async () 
   assert.equal(unknown.headers.get("www-authenticate"), `Bearer realm="Agonetic Sport", resource_metadata="${SITE}/.well-known/oauth-protected-resource/mcp"`);
   const client = await connect("auto", key.token());
   assert.ok(!(await client.callTool({ name: "ballon_or", arguments: {} })).isError);
-  assert.ok(store.calls.every((c) => c.command === "useMcp" && c.accountId === "acc-oauth"));
+  assert.ok(store.calls.every((c) => c.command === "useMcp" && c.accountId === "acc-oauth" && c.clientId === APP));
   assert.equal((await post(call(1))).status, 200);
+});
+
+test("M24 a good token of an application the account did not let in, or took out: 401, and the client is sent to sign in again", async () => {
+  const key = issuerKey();
+  const { post, store, logs } = await setup({ tokens: oauth(key) });
+  const out = await post(call(1), { authorization: `Bearer ${key.token({ client_id: "https://other.test/client.json" })}` });
+  assert.equal(out.status, 401);
+  assert.match(out.headers.get("www-authenticate"), /^Bearer error="invalid_token", resource_metadata=/);
+  assert.equal(store.calls.at(-1).clientId, "https://other.test/client.json");
+  assert.equal(logs.at(-1).reason, "APP_UNKNOWN");
+  // The same name under the older claim, and nothing in its place.
+  assert.equal((await post(call(1), { authorization: `Bearer ${key.token({ client_id: null, azp: APP })}` })).status, 200);
+  assert.equal((await post(call(1), { authorization: `Bearer ${key.token({ client_id: "https://other.test/client.json", azp: APP })}` })).status, 401);
 });
 
 test("M10 a token made for another, by another, or past: 401", async () => {
@@ -208,6 +221,9 @@ test("M10 a token made for another, by another, or past: 401", async () => {
     "without end": key.token({ exp: null }),
     "no account": key.token({ sub: null }),
     "an odd account": key.token({ sub: "a b" }),
+    "no application": key.token({ client_id: null }),
+    "an odd application": key.token({ client_id: ["a"] }),
+    "an application without end": key.token({ client_id: "a".repeat(501) }),
     "another key under the same name": other.token(),
     "a key unknown": issuerKey("k2").token(),
     "no signature": key.token({}, { alg: "none" }),

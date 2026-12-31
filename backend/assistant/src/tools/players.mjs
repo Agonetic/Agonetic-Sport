@@ -7,8 +7,9 @@ import { actorSeason } from "./population.mjs";
 import { ReadRefusal } from "./api.mjs";
 import { clubSeasonOf, competitionOf, seasonOf, ToolRefusal } from "./scope.mjs";
 import { clean, pages, reservedNote, round, sum } from "./shape.mjs";
-import { competition, day, limit, page, playerId, round as knockout, season } from "./inputs.mjs";
+import { club as clubName, competition, day, limit, page, player, round as knockout, season } from "./inputs.mjs";
 import { roundStart } from "./rounds.mjs";
+import { clubOf, doubtOf, playerOf } from "./search.mjs";
 
 /** An answer that may not exist (a player without a level, a match without grades): null. */
 export const optional = (promise) =>
@@ -55,9 +56,11 @@ export const fiche_joueur = {
   title: "Fiche d'un joueur",
   description:
     "Identité d'un joueur, ses chiffres de la saison au total et par compétition (buts, passes décisives, xG, minutes, note Agonetic sur 100), ses cinq derniers matchs et son Score Agonetic avec ses rangs.",
-  input: z.strictObject({ joueur: playerId, saison: season }),
-  async run({ joueur, saison }, { read, catalogue, today }) {
+  input: z.strictObject({ joueur: player, club: clubName.optional().describe("Son club, si la question le dit : départage les homonymes"), saison: season }),
+  async run({ joueur: named, club, saison }, { read, catalogue, today }) {
     const known = await catalogue(read);
+    const meant = await playerOf(named, saison, { read, catalogue }, club);
+    const joueur = meant.id;
     let { label } = seasonOf(known, saison);
     const missing = read.missing("/api/read/player");
     const seasonData = (season) => optional(actorSeason(read, "player", { player: joueur, season, detail: "full", depth: missing ? null : "full" }));
@@ -100,6 +103,7 @@ export const fiche_joueur = {
     return clean({
       id: p.id,
       nom: p.name,
+      ...doubtOf(meant),
       saison: label,
       club: latest.find((a) => !a.teamIsNational)?.team,
       selection: latest.find((a) => a.teamIsNational)?.team,
@@ -153,6 +157,12 @@ const isPublic = (key) => isCoreStat(key) || key === "grade" || key === "finishi
 const BASES = { total: "total", par_match: "perMatch", par_90: "per90" };
 const LINES = { gardien: "G", defenseur: "D", milieu: "M", attaquant: "A" };
 
+/** The most players named beside a list as level with its last line. */
+const EQUALS_MAX = 10;
+/** Those left out of a list with the figure of its last line: « quatre joueurs à 6 buts » were six. */
+const equalsOf = (rest) =>
+  !rest.length ? null : rest.length > EQUALS_MAX ? { nombre: `plus de ${EQUALS_MAX}` } : { nombre: rest.length, joueurs: rest.map((r) => (r.team ? `${r.name} (${r.team})` : r.name)) };
+
 export const meilleurs_joueurs = {
   title: "Meilleurs joueurs sur une statistique",
   isDrawable: true,
@@ -163,7 +173,7 @@ export const meilleurs_joueurs = {
     competitions: z.array(competition).min(1).max(8).optional().describe("Sans elles, toutes les compétitions suivies"),
     saison: season,
     poste: z.enum(Object.keys(LINES)).optional(),
-    club: z.string().regex(/^t_(?:[A-Za-z0-9]{6}|v\d{7})$/).optional().describe("Identifiant d'un club (t_…)"),
+    club: clubName.optional(),
     base: z.enum(Object.keys(BASES)).optional().describe("total par défaut"),
     minutes_minimum: z.int().min(0).max(6000).optional().describe("Au total sur les matchs retenus"),
     a_partir_du_tour: knockout.optional().describe("Les seuls matchs d'une coupe à partir de ce tour, avec une seule compétition ; sans saison, la dernière où il a été joué"),
@@ -173,18 +183,21 @@ export const meilleurs_joueurs = {
     limite: limit,
     page,
   }),
-  async run({ statistique, competitions = [], saison, poste, club, base = "total", minutes_minimum = 0, ordre = "decroissant", limite = 10, page: number = 1, a_partir_du_tour: tour, du, au }, { read, catalogue, draw }) {
+  async run({ statistique, competitions = [], saison, poste, club: named, base = "total", minutes_minimum = 0, ordre = "decroissant", limite = 10, page: number = 1, a_partir_du_tour: tour, du, au }, { read, catalogue, draw }) {
     const known = await catalogue(read);
     const chosen = competitions.map((text) => competitionOf(known, text));
+    const meant = named ? await clubOf(named, saison, { read, catalogue }) : null;
+    const club = meant?.id;
     let { label } = clubSeasonOf(known, club, saison, chosen.length === 1 ? chosen[0] : null);
     const leagues = chosen.length ? chosen.map((c) => c.id).sort().join(",") : "all";
     const names = chosen.map((c) => c.name);
+    const competitionPage = () => (chosen.length === 1 ? pages.competition(chosen[0].id, saison || label !== known.defaultSeason ? label : null) : null);
     if (statistique === "forme") {
       if (poste || club || tour || du || au || number !== 1 || minutes_minimum !== 0 || ordre !== "decroissant" || base !== "total")
         throw new ToolRefusal("La forme accepte la saison, les compétitions et la limite. Elle ne propose ni page suivante ni autre filtre.");
       const { data } = await read("/api/player-form", { season: label, leagues, limit: limite });
       const line = (r) => clean({ id: r.id, nom: r.name, club: r.team?.name, poste: r.position, note_5_derniers: r.grade_last, note_5_precedents: r.grade_before, ecart: r.delta, page: pages.player(r.id, saison || label !== known.defaultSeason ? label : null) });
-      return clean({ saison: label, competitions: names, note_au: data.as_of, en_hausse: data.up.slice(0, limite).map(line), en_baisse: data.down.slice(0, limite).map(line) });
+      return clean({ saison: label, competitions: names, note_au: data.as_of, en_hausse: data.up.slice(0, limite).map(line), en_baisse: data.down.slice(0, limite).map(line), page: competitionPage() });
     }
     let started = null;
     if (tour) {
@@ -214,8 +227,12 @@ export const meilleurs_joueurs = {
       to: au,
       depth: isPublic(key) && !from && !au ? null : "full",
       page: number,
-      limit: isDrawn ? CHART_ROWS : limite,
+      // A few more than asked: a list cut among equals must say so.
+      limit: isDrawn ? CHART_ROWS : limite + (number === 1 ? EQUALS_MAX + 1 : 0),
     });
+    const valueOf = (r) => round(r[key], 2);
+    const lines = data.players.slice(0, limite);
+    const rankOf = (r, i) => (number - 1) * limite + (number === 1 ? lines.findIndex((one) => valueOf(one) === valueOf(r)) : i) + 1;
     const pageOf = (r) => pages.player(r.id, saison || label !== known.defaultSeason ? label : null);
     if (isDrawn)
       draw({
@@ -231,6 +248,7 @@ export const meilleurs_joueurs = {
     return clean({
       saison: label,
       competitions: names,
+      club: meant && clean({ id: club, ...doubtOf(meant) }),
       a_partir_du_tour: tour,
       du: from,
       au,
@@ -238,10 +256,12 @@ export const meilleurs_joueurs = {
       base: ["precision_passes", "note_agonetic"].includes(statistique) ? null : base,
       minutes_minimum: minutes_minimum || null,
       joueurs_retenus: pagination?.total,
-      joueurs: data.players.slice(0, limite).map((r, i) =>
-        clean({ rang: (number - 1) * limite + i + 1, id: r.id, nom: r.name, club: r.team, poste: r.position, [statistique]: round(r[key], 2), matchs: r.matches, minutes: r.profile?.minutes, page: pageOf(r) }),
+      joueurs: lines.map((r, i) =>
+        clean({ rang: rankOf(r, i), id: r.id, nom: r.name, club: r.team, poste: r.position, [statistique]: valueOf(r), matchs: r.matches, minutes: r.profile?.minutes, page: pageOf(r) }),
       ),
-      remarque: started?.early ? `${started.early} match(s) du tour précédent, joués le premier jour de celui-ci ou après, sont comptés aussi.` : null,
+      a_egalite_avec_la_derniere_ligne: number === 1 && lines.length === limite ? equalsOf(data.players.slice(limite).filter((r) => valueOf(r) === valueOf(lines.at(-1)))) : null,
+      remarque: [started?.instead, started?.early && `${started.early} match(s) du tour précédent, joués le premier jour de celui-ci ou après, sont comptés aussi.`].filter(Boolean).join(" "),
+      page: competitionPage(),
     });
   },
 };

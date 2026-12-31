@@ -1,18 +1,18 @@
 /**
  * The store's commands for the assistant and the MCP server (sql/006, 008 and 010): how much of its week an account has used, its
- * personal keys, its calls. The quotas are dashboard/shared/assistant-plans.js; this file is the only one that counts.
+ * personal keys, its calls. The applications it let in are apps.mjs. The quotas are dashboard/shared/assistant-plans.js; this file is the only one that counts.
  * Counting and allowing are one transaction under the account's lock, so two questions sent together never both take
  * what is left. Failure modes: FAILURE_MODES.md, section 18.
  */
 import { timingSafeEqual } from "node:crypto";
+import { APP_COMMANDS, appCommands, appsOf, isClientId, isName } from "./apps.mjs";
 import { ASSISTANT_LEVEL, ASSISTANT_PLANS, KEY_NAME_MAX, MCP_KEYS_MAX, MCP_LEVEL, MCP_PLANS, QUESTION_HELD, REFUNDS_PER_DAY } from "../../../dashboard/shared/assistant-plans.js";
 
 const KEY_ID = /^[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const ATTEMPT = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const count = (value, most = 1e9) => Number.isSafeInteger(value) && value >= 0 && value <= most;
-/** A name as a person types one: no control character, 40 characters at most. */
-export const isKeyName = (value) => typeof value === "string" && value === value.trim() && value.length >= 1 && [...value].length <= KEY_NAME_MAX && !/\p{C}/u.test(value);
+export const isKeyName = (value) => isName(value, KEY_NAME_MAX);
 
 /** Each command's fields and the check of their values. `keyed`: the account is the key's, not the caller's word. */
 export const ASSISTANT_COMMANDS = {
@@ -26,7 +26,8 @@ export const ASSISTANT_COMMANDS = {
   listMcpKeys: { required: [], optional: [] },
   createMcpKey: { required: ["keyId", "secretHash", "name"], optional: [], isValid: (c) => KEY_ID.test(c.keyId) && HASH.test(c.secretHash) && isKeyName(c.name) },
   revokeMcpKey: { required: ["keyId"], optional: [], isValid: (c) => KEY_ID.test(c.keyId) },
-  useMcp: { required: ["calls"], optional: [], isValid: (c) => count(c.calls, 100) },
+  ...APP_COMMANDS,
+  useMcp: { required: ["clientId", "calls"], optional: [], isValid: (c) => isClientId(c.clientId) && count(c.calls, 100) },
   useMcpKey: { required: ["keyId", "secretHash", "calls"], optional: [], keyed: true, isValid: (c) => KEY_ID.test(c.keyId) && HASH.test(c.secretHash) && count(c.calls, 100) },
 };
 
@@ -40,6 +41,23 @@ const CALLS_SQL = `SELECT account.level_of($1) AS level,
   coalesce(sum(calls), 0)::int AS month
   FROM account.mcp_usage WHERE account_id = $1 AND hour >= date_trunc('month', now(), 'UTC')`;
 const KEYS_SQL = "SELECT key_id, name, created_at, last_used_on::text AS last_used_on FROM account.mcp_keys WHERE account_id = $1 ORDER BY created_at, key_id";
+
+/** The favourites a question carries, by kind: identifier's letter and how many. The site keeps thousands (FAILURE_MODES.md, section 18). */
+const FAVORITES = { clubs: ["t", 5], nations: ["t", 3], players: ["p", 10] };
+const FAVORITE_NAME_MAX = 60;
+/** The site's lists of favourites as { kind, id, name }, each once, in their order; the site owns their shape, so what does not read is left out. */
+export function favoritesOf(lists) {
+  const kept = new Map(Object.keys(FAVORITES).map((kind) => [kind, new Map()]));
+  for (const list of Array.isArray(lists) ? lists : [])
+    for (const entry of Array.isArray(list?.entries) ? list.entries : []) {
+      const [letter, most] = (Object.hasOwn(FAVORITES, entry?.kind) && FAVORITES[entry.kind]) || [];
+      if (!letter || typeof entry.id !== "string" || !/^[a-z]_[A-Za-z0-9]{6,8}$/.test(entry.id) || entry.id[0] !== letter) continue;
+      const name = typeof entry.name === "string" ? [...entry.name.replace(/[\p{C}\s]+/gu, " ").trim()].slice(0, FAVORITE_NAME_MAX).join("") : "";
+      const held = kept.get(entry.kind);
+      if (name && held.size < most && !held.has(entry.id)) held.set(entry.id, name);
+    }
+  return [...kept].flatMap(([kind, held]) => [...held].map(([id, name]) => ({ kind, id, name })));
+}
 
 /** What is left of each limit of a plan. */
 const leftOf = (plan, used) => Object.fromEntries(Object.entries(plan ?? {}).map(([limit, most]) => [limit, Math.max(0, most - used[limit])]));
@@ -64,20 +82,21 @@ export function assistantCommands({ transaction, withRetry, refuse, Refusal }) {
     return { level, plan, left: leftOf(plan, used) };
   }
 
-  /** `calls` tool calls counted for a verified account, or refused; 0 only asks whether its plan opens the server. */
-  const use = (id, calls, keyId = null) =>
+  /** `calls` tool calls counted for a verified account, by a key or an application of its own, or refused; 0 only asks whether they open the server. */
+  const use = (id, calls, { keyId = null, clientId = null }) =>
     transaction(id, async (client) => {
+      if (clientId && !(await client.query("SELECT 1 FROM account.mcp_apps WHERE account_id = $1 AND client_id = $2", [id, clientId])).rowCount) throw new Refusal("APP_UNKNOWN", "the account did not let this application in");
       const { level, plan, left } = await callsOf(client, id);
       if (!plan) throw new Refusal("LEVEL_REQUIRED", "the plan does not open the MCP server", { minimumLevel: MCP_LEVEL });
       const scope = Object.keys(plan).find((limit) => left[limit] < calls);
       if (scope) throw new Refusal("QUOTA_REACHED", "no call left", { scope, limit: plan[scope] });
       if (calls) {
-        await ensure(client, id);
         await client.query(
           "INSERT INTO account.mcp_usage AS u (account_id, hour, calls) VALUES ($1, date_trunc('hour', now(), 'UTC'), $2) ON CONFLICT (account_id, hour) DO UPDATE SET calls = u.calls + EXCLUDED.calls",
           [id, calls],
         );
         if (keyId) await client.query(`UPDATE account.mcp_keys SET last_used_on = ${TODAY} WHERE key_id = $1 AND last_used_on IS DISTINCT FROM ${TODAY}`, [keyId]);
+        if (clientId) await client.query(`UPDATE account.mcp_apps SET last_used_on = ${TODAY} WHERE account_id = $1 AND client_id = $2 AND last_used_on IS DISTINCT FROM ${TODAY}`, [id, clientId]);
       }
       return { accountId: id, level, left: Object.fromEntries(Object.entries(left).map(([limit, n]) => [limit, n - calls])) };
     }, { write: true });
@@ -88,7 +107,7 @@ export function assistantCommands({ transaction, withRetry, refuse, Refusal }) {
         const { level, plan, cost, resetsOn } = await weekOf(client, id);
         return { level, used: shareOf(plan, cost), resetsOn };
       }, { write: false }),
-    /** One question opened, before the model is called, while the week is not used up: the last one may go over it. */
+    /** One question opened, before the model is called, while the week is not used up: the last one may go over it. With the reader's favourites, which « mon équipe » means. */
     askQuestion: (id) =>
       transaction(id, async (client) => {
         const { level, plan, cost, today, resetsOn } = await weekOf(client, id);
@@ -99,7 +118,8 @@ export function assistantCommands({ transaction, withRetry, refuse, Refusal }) {
           [id, today],
         );
         const { rows } = await client.query("INSERT INTO account.assistant_attempts (account_id, day) VALUES ($1, $2) RETURNING attempt_id", [id, today]);
-        return { level, attemptId: rows[0].attempt_id, day: today, used: shareOf(plan, cost + QUESTION_HELD), resetsOn };
+        const { rows: [saved] } = await client.query("SELECT document->'lists' AS lists FROM account.preferences WHERE account_id = $1", [id]);
+        return { level, attemptId: rows[0].attempt_id, day: today, used: shareOf(plan, cost + QUESTION_HELD), resetsOn, favorites: favoritesOf(saved?.lists) };
       }, { write: true }),
     /** The end of a question: its cost counted, or given back when asked, within REFUNDS_PER_DAY if it cost anything. */
     closeQuestion: (id, { attemptId, isRefunded, usage, cost }) =>
@@ -132,7 +152,7 @@ export function assistantCommands({ transaction, withRetry, refuse, Refusal }) {
     listMcpKeys: (id) =>
       transaction(id, async (client) => {
         const { level, plan, left } = await callsOf(client, id);
-        return { level, plan: plan ?? null, left, max: MCP_KEYS_MAX, keys: (await client.query(KEYS_SQL, [id])).rows.map(keyOf) };
+        return { level, plan: plan ?? null, left, max: MCP_KEYS_MAX, keys: (await client.query(KEYS_SQL, [id])).rows.map(keyOf), apps: await appsOf(client, id) };
       }, { write: false }),
     createMcpKey: (id, { keyId, secretHash, name }) =>
       transaction(id, async (client) => {
@@ -145,11 +165,12 @@ export function assistantCommands({ transaction, withRetry, refuse, Refusal }) {
       }, { write: true }),
     revokeMcpKey: (id, { keyId }) =>
       transaction(id, async (client) => ({ revoked: (await client.query("DELETE FROM account.mcp_keys WHERE account_id = $1 AND key_id = $2", [id, keyId])).rowCount === 1 }), { write: true }),
-    useMcp: (id, { calls }) => use(id, calls),
+    ...appCommands({ transaction, Refusal, ensure }),
+    useMcp: (id, { clientId, calls }) => use(id, calls, { clientId }),
     async useMcpKey(_, { keyId, secretHash, calls }) {
       const held = await withRetry(async (client) => (await client.query("SELECT account_id, secret_hash FROM account.mcp_keys WHERE key_id = $1", [keyId])).rows[0]);
       if (!held || !timingSafeEqual(Buffer.from(held.secret_hash, "hex"), Buffer.from(secretHash, "hex"))) return refuse("KEY_INVALID", "no such key");
-      return use(held.account_id, calls, keyId);
+      return use(held.account_id, calls, { keyId });
     },
   };
 }
@@ -161,6 +182,6 @@ export async function assistantExportOf(client, id) {
   const keys = (await client.query(KEYS_SQL, [id])).rows;
   return {
     assistant: { days: days.map((d) => ({ day: d.day, questions: d.questions, refunds: d.refunds, dollars: d.cost / 1e6, tokens: { input: d.input, cached: d.cached, output: d.output } })) },
-    mcp: { keys: keys.map(keyOf), hours: hours.map((h) => ({ hour: h.hour.toISOString(), calls: h.calls })) },
+    mcp: { keys: keys.map(keyOf), apps: await appsOf(client, id), hours: hours.map((h) => ({ hour: h.hour.toISOString(), calls: h.calls })) },
   };
 }

@@ -14,7 +14,7 @@ pass signed at the reader's level, so the gate that refuses a reserved read to a
 |---|---|
 | `src/tools` | The twelve tools, the API client, the names people use turned into identifiers |
 | `src/agent` | The model loop, the prompt, the HTTP handler of the assistant |
-| `src/mcp` | The MCP handler, its key and token checks |
+| `src/mcp` | The MCP handler, its key and token checks, the questions ready to pick (`prompts.mjs`), the charts (`charts.mjs`) |
 | `lambda` | The two entries |
 | `eval` | Fifty questions and their checks, to choose a model on facts |
 
@@ -37,7 +37,7 @@ each text is read up to 4,000 characters. `lang`: one of the site's eight. `conv
 gave to this conversation; without it nothing is kept.
 
 What is answered is then kept in the account (`backend/account/src/conversation-store.mjs`): the question, the answer, the
-reads named and the charts, as they were shown, a stopped answer up to where it stopped. A failure or a refusal is not. The
+reads with what they found and the charts, as they were shown, a stopped answer up to where it stopped. A failure or a refusal is not. The
 page lists, opens and deletes through the account API (`/account/conversations`).
 
 Refused before anything is spent: a JSON `{ "ok": false, "error": { "code", "message", "retry", … } }`, as the account API
@@ -47,12 +47,18 @@ Accepted: `200 text/event-stream`, one JSON object per event:
 
 | Event | Data | Meaning |
 |---|---|---|
-| `step` | `{ "tool", "subject" }` | A tool is being read; `subject`: the person, club, match or competition it is about, by name, or null |
+| `step` | `{ "id", "tool", "subject", "measure"? }` | A tool is being read; `subject`: the person, club, match or competition it is about, by name, or null; `measure`: the statistic ranked, under the read's own key |
+| `read` | `{ "id", "ok", "found"? }` | That step has ended; `found`: the first names it gave, `{ "name", "page" }`, four at most; `ok: false`: it gave nothing |
 | `text` | `{ "text" }` | A piece of the answer, in Markdown (paragraphs, lists, bold, tables, links to `/…` pages) |
 | `chart` | `{ "scope", "measures", "rows", … }` | The lines of a read, to draw above the answer (`src/tools/chart.mjs`): two at most, never taken back by `reset` |
 | `reset` | `{}` | Forget the text received so far: the answer starts again |
+| `next` | `{ "questions" }` | Two or three questions to go on with, at the end of a whole answer; not kept in the conversation |
 | `done` | `{ "used", "resetsOn", "stop", "kept" }` | The end. `kept`: whether it is in its conversation (absent when none was named). `used`: the share of the week used, 0 to 100; at 100 no question is taken. `stop`: `end`, `length` (cut short), `refused` (declined: no text; `refunded` is then there too) |
 | `error` | `{ "code", "message", "retry", "used", "resetsOn", "refunded" }` | The end, without an answer. `refunded`: whether the question was given back (`REFUNDS_PER_DAY`) |
+
+The names of players, clubs, matches and competitions that the tools gave come out as links to their pages, whether the model
+linked them or not (`src/agent/names.mjs`). The reader's favourites, which the account store hands over with the question,
+are told to the model as data, so « mon équipe » is answered at once.
 
 A comment line (`: …`) keeps the connection open. Nothing after `done` or `error`.
 
@@ -67,14 +73,32 @@ or two names, a bet. Any `X-Vega-Session` is one account of `LOCAL_LEVEL` (2). W
 
 ## Choosing the model
 
-`eval/run.mjs` puts fifty questions, eleven of them traps, to the latest Opus, Sonnet and Haiku: what passes, the cost, the wait. It
-says its price first and asks for `--yes`. The facts are read from Agonetic at that moment, by the same tools.
+`eval/run.mjs` puts sixty-two questions, traps and charts among them, to the latest Opus, Sonnet and Haiku: what passes, the cost, the
+wait. It says its price first and asks for `--yes`. The facts are read from Agonetic at that moment, by the same tools.
 
 The pass rate covers judged answers. A missing reference contributes to the separate unjudged count.
 Player totals must agree with the named player's statistic. Result lists require each team's score.
 These checks are conservative about unusual phrasing and tables, so read the saved answers as well.
 
-The figures below are historical. The evaluation on 25 December 2026 included a human review, used effort
+**31 December 2026**, Sonnet 5.6 alone, before and after the tools took names, as a free account (what a plan opens is not judged), three
+questions at once on each side. Each of the 62 answers after was read against its own reads: no wrong figure, player or club.
+
+| | Before | After |
+|---|---:|---:|
+| Passed | 51 of 58 | 53 of 58 |
+| 1,000 questions | $9.44 | $8.36 |
+| Turns with the model, mean | 2.5 | 2.0 |
+| Whole answer, median | 20.4 s | 18.6 s |
+
+The waits of that table are not a reader's. On the beta the same day, a question with one read took 3 to 5 s whole, a comparison 15 to
+19 s (five answers). `--at-once 1` measures one reader alone, and the report counts the requests refused for the key's rate.
+
+Asked again that evening one at a time, the same 62: one false answer (four scorers with 6 goals, when they are six: the list was
+cut among equals, A21) and four awkward ones, corrected since and not asked again. First word or chart at 3.7 s (median), whole
+answer 3.8 s, the slowest tenth 5.9 s; $8.60 for 1,000. No request was refused for the key's rate: 18 s was the wait of three
+questions at once, for a reason not established.
+
+The figures below are older. The evaluation on 25 December 2026 included a human review, used effort
 `low` and ran three questions at once. The previous automated grader credited some missing references and
 unrelated numbers. These answers have not been rescored with the current checks.
 
@@ -101,6 +125,13 @@ The draft selected Sonnet 5.6 from that comparison. These figures alone cannot e
 
 A read the plan does not open says « hors de l'offre de ce compte », without the plan that would: a store refuses a
 plugin that recommends one. The site's assistant does name it.
+
+A token opens the server only for an application its account let in on `/autoriser`; « Déconnecter », in « Mon compte », ends
+it at the next request, whatever its token still says (`backend/account/FAILURE_MODES.md`, section 20).
+
+**The charts.** A ranking comes with the site's own chart, which Claude and ChatGPT show in the conversation (MCP Apps, the
+specification of 2026-01-26). Their page is `src/mcp/view/`, built from the site's chart and its words in the 8 languages into
+`src/mcp/chart-view.mjs`, which is committed. After a change of either: `node backend/assistant/src/mcp/view/build.mjs`.
 
 ## The settings
 

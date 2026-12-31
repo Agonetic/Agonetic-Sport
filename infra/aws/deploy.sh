@@ -470,8 +470,21 @@ if [ "$COMPONENTS" = all ]; then account_preflight; elif [ "$COMPONENTS" != auto
 ASSISTANT=off
 MCP=off
 AI_STACK=keep
+# The site whose pages a tool names, from the server's address ($1). The address is a path of the site (its relay of /mcp), or
+# the function's own, for the private beta: an application cannot pass the sign-in the beta's site stands behind, and the
+# pages are then the first site's. Empty for any other address.
+mcp_site() {
+  local sites origin
+  sites=$(ssm_value /vega/v2/site-origins)
+  origin=$(printf '%s' "$1" | cut -d/ -f1-3)
+  if [[ ",$sites," == *",$origin,"* ]]; then
+    printf '%s' "$origin"
+  elif [ "$1" = "$(output vega-v2-account-ai McpUrl)mcp" ]; then
+    printf '%s' "${sites%%,*}"
+  fi
+}
 ai_preflight() {
-  local LC_ALL=C assistant mcp problems=() p name pattern need secure value status address site
+  local LC_ALL=C assistant mcp problems=() p name pattern need secure value status address
   assistant=$(ssm_value /vega/v2/assistant-deploy)
   mcp=$(ssm_value /vega/v2/mcp-deploy)
   for p in "assistant $assistant" "mcp $mcp"; do
@@ -508,15 +521,13 @@ assistant /vega/v2/assistant-effort (low|medium|high|xhigh|max) optional String
 mcp /vega/v2/mcp-address https://[a-z0-9.-]+(/[A-Za-z0-9._~-]+)* required String
 mcp /vega/v2/mcp-issuer https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~-]+)* optional String
 PREREQUISITES
-    # The server's address is a path of the site (its relay of /mcp): its origin is where the pages it names live.
     if [ "$mcp" = on ]; then
       # A free account may use it: with the paywall off, the reserved reads it asks for would answer everyone.
       [ "$(ssm_value /vega/v2/paywall)" = on ] ||
         problems+=("/vega/v2/paywall is not on: the MCP server would hand the reserved figures to every account")
       address=$(ssm_value /vega/v2/mcp-address)
-      site=$(printf '%s' "$address" | cut -d/ -f1-3)
-      [ -z "$address" ] || [[ ",$(ssm_value /vega/v2/site-origins)," == *",$site,"* ]] ||
-        problems+=("/vega/v2/mcp-address: its origin is not one of the site's (SSM /vega/v2/site-origins)")
+      [ -z "$address" ] || [ -n "$(mcp_site "$address")" ] ||
+        problems+=("/vega/v2/mcp-address: neither a path of the site (SSM /vega/v2/site-origins) nor the function's own address, <McpUrl>mcp (backend/assistant/DEPLOYMENT.md)")
     fi
     # Absent, the stack is created at step 11a (nothing to close when both are off); present, CloudFormation must be able to update it.
     status=$(aws cloudformation describe-stacks --stack-name vega-v2-account-ai --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)
@@ -2665,7 +2676,7 @@ if [ "$COMPONENTS" = all ] && [ "$AI_STACK" = update ]; then
   if [ "$MCP" = on ]; then
     ai_package account-mcp
     mcp_address=$(ssm_value /vega/v2/mcp-address)
-    mcp_params=(McpOn=true McpReleaseKey="$AI_KEY" SiteOrigin="$(printf '%s' "$mcp_address" | cut -d/ -f1-3)" McpAddress="$mcp_address" \
+    mcp_params=(McpOn=true McpReleaseKey="$AI_KEY" SiteOrigin="$(mcp_site "$mcp_address")" McpAddress="$mcp_address" \
       McpIssuer="$(ssm_value /vega/v2/mcp-issuer)")
   fi
   if [ "$ASSISTANT" = on ] || [ "$MCP" = on ]; then

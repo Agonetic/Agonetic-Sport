@@ -12,7 +12,7 @@ import {
   median,
   cohortTraits,
   displayMetricPercentile,
-  rankMetric,
+  metricPercentile,
   peerRoleScore,
   roleAssessments,
   SCOUT_METRICS,
@@ -212,7 +212,7 @@ function Pending({ ready, children }) {
 }
 
 /** The season's six figures, for every competition or the one picked in the bar. */
-function SeasonKpis({ subject, season, mode }) {
+const SeasonKpis = React.memo(function SeasonKpis({ subject, season, mode }) {
   const { t, td, locale } = useI18n();
   const everyFigure = useAccess("playerStats") === "open";
   const rate = contributionRate(subject);
@@ -316,12 +316,12 @@ function SeasonKpis({ subject, season, mode }) {
       </div>
     </section>
   );
-}
+});
 
 // A radar or an average needs the direction of the rank, not a full
 // distribution summary for each player on each axis.
-const percentileOf = (player, key, cohorts) =>
-  displayMetricPercentile(key, rankMetric(player, key, cohorts).percentile);
+const percentileOf = (player, key, cohorts, values) =>
+  displayMetricPercentile(key, metricPercentile(player, key, cohorts, values));
 
 const averageScore = (values) =>
   values.length
@@ -335,7 +335,7 @@ function familyScore(target, cohorts, section) {
     count = 0;
   for (const key of section.keys) {
     if (!distributions?.[key]) continue;
-    const value = percentileOf(target, key, cohorts);
+    const value = percentileOf(target, key, cohorts, distributions[key]);
     if (value != null) {
       sum += value;
       count++;
@@ -627,7 +627,7 @@ function RecentForm({ profile, matches, onTab }) {
 }
 
 // The same selected appearance is highlighted in both the timeline and the log.
-function ProductionTimeline({
+const ProductionTimeline = React.memo(function ProductionTimeline({
   subject,
   matches,
   mode,
@@ -856,7 +856,7 @@ function ProductionTimeline({
       )}
     </section>
   );
-}
+});
 function gameHref(f, row) {
   const upcoming = !row.matchId;
   return f.href("/matchs/", {
@@ -1049,15 +1049,25 @@ export default function PlayerScoutOverview({
   }, [profile, cohorts, group]);
   // Until the peers are read, what the page brought of them (server/player-first.js).
   const shown = ready ? null : first;
-  const peers = shown?.peers ?? cohorts.groups.get(group)?.profiles.length ?? 0;
-  const pizza = (shown?.ranks || percentileRanks(profile, cohorts)).map(
-    (rank) => ({
-      ...rank,
-      label: localizedLabel(rank.key, t, td),
-      decimals: SCOUT_METRICS[rank.key].unit ? 1 : 2,
-      unit: SCOUT_METRICS[rank.key].unit || "",
-    }),
-  );
+  // The tabs below the charts change independently of the player's sample.
+  const { peers, pizza } = useMemo(() => {
+    const peers =
+      shown?.peers ?? cohorts.groups.get(group)?.profiles.length ?? 0;
+    const items = (shown?.ranks || percentileRanks(profile, cohorts)).map(
+      (rank) => ({
+        ...rank,
+        label: localizedLabel(rank.key, t, td),
+        decimals: SCOUT_METRICS[rank.key].unit ? 1 : 2,
+        unit: SCOUT_METRICS[rank.key].unit || "",
+      }),
+    );
+    return {
+      peers,
+      pizza: (
+        <PercentilePizza items={items} cohort={peers} size={440} grow={1} />
+      ),
+    };
+  }, [shown, cohorts, group, profile, t, td]);
   // Each role index with the player's rank among the peers of his position.
   const roles = useMemo(() => {
     const own = roleAssessments(profile, cohorts);
@@ -1083,7 +1093,10 @@ export default function PlayerScoutOverview({
     termLabel: item.label,
     displayLabel: localizePlayerFamily(item.id, td, item.label),
   }));
-  const traits = cohortTraits(profile, cohorts);
+  const traits = useMemo(
+    () => cohortTraits(profile, cohorts),
+    [profile, cohorts],
+  );
   const tags = playerStyleTags(metrics, 6, td);
   const enoughMinutes = profile.minutes >= cohorts.minMinutes;
   const [detail, setDetail] = useState("performance");
@@ -1100,11 +1113,15 @@ export default function PlayerScoutOverview({
           ),
     [profile, competition],
   );
-  const active = subject.rows.some((r) => r.matchId === chosen)
-    ? chosen
-    : [...subject.rows].sort((a, b) =>
-        String(b.date).localeCompare(String(a.date)),
-      )[0]?.matchId;
+  const active = useMemo(
+    () =>
+      subject.rows.some((r) => r.matchId === chosen)
+        ? chosen
+        : [...subject.rows].sort((a, b) =>
+            String(b.date).localeCompare(String(a.date)),
+          )[0]?.matchId,
+    [subject, chosen],
+  );
   return (
     <div className={s.overview + " ps-overview"}>
       <SeasonKpis subject={subject} season={season} mode={mode} />
@@ -1150,12 +1167,7 @@ export default function PlayerScoutOverview({
           <Pending ready={ready || shown || !enoughMinutes}>
             {enoughMinutes ? (
               <>
-                <PercentilePizza
-                  items={pizza}
-                  cohort={peers}
-                  size={440}
-                  grow={1}
-                />
+                {pizza}
                 <ToneLegend />
                 <div className="ps-cohort">
                   {td("player.overview.statProfileSub", {

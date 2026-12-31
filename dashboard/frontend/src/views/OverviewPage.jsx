@@ -56,6 +56,10 @@ import {
 } from "../components/HomeMatchday.jsx";
 import { AlsoShone, PlayerOfTheWeek } from "../components/HomePlayers.jsx";
 import { BallonDorTeaser, NextMatches } from "../components/HomeSeason.jsx";
+// Drawn in the document of every home, so their code comes with it: loaded apart, it arrived after a first update of
+// the page, and React blanked the served cards to draw them again.
+import SeasonTables from "../components/HomeSeasonTables.jsx";
+import TitleRace from "../components/HomeTitleRace.jsx";
 import { useBallonDorRanking } from "../services/ballon-dor.js";
 import { competitionIndex } from "../services/competition-identity.js";
 import { europeFocusIds } from "../../../shared/competition-scope.js";
@@ -65,8 +69,6 @@ import {
   weekPeriodLabel,
 } from "../services/home-insights.js";
 
-const SeasonTables = lazy(() => import("../components/HomeSeasonTables.jsx"));
-const TitleRace = lazy(() => import("../components/HomeTitleRace.jsx"));
 const YourPlayers = lazy(() => import("../components/HomeYourPlayers.jsx"));
 const BallonDorRace = lazy(() => import("../components/HomeAwardRace.jsx"));
 

@@ -723,6 +723,130 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             self.assertNotEqual(rc, 0)
             self.assertIn("--dry-run", err)
 
+    def test_bulk_review_respects_operator_changes_disputes_and_key_owners(self):
+        from vega.panna.identity_cli import manage_entity_alias, resolve_identity_review
+        from vega.panna.reconcile import record_review, resolve_pending_team_reviews
+
+        self._reset()
+        x = self.db.execute
+        x("SET ROLE vega_collect")
+        self.addCleanup(x, "RESET ROLE")
+        candidates = {}
+        for key in ("ignore", "dispute", "refresh", "current", "retired", "raced", "valid"):
+            candidates[key] = x("INSERT INTO core.teams(name) VALUES (%s) RETURNING id", (key,)).fetchone()[0]
+            record_review(self.db, "team", "opta", key, key, [candidates[key]],
+                          "AMBIGUOUS_TEAM_CANDIDATES", "comps=EPL; country=ENG")
+        owner, winner = [r[0] for r in x("INSERT INTO core.teams(name) VALUES ('Owner'), ('Winner') RETURNING id")]
+        manage_entity_alias(self.db, entity_type="team", target_id=owner,
+                            set_provider_ids=["opta:current"], add_old_ids=["opta:retired"])
+
+        execute = type(self.db).execute
+        with psycopg.connect(DSN, autocommit=True) as operator:
+            operator.execute("SET ROLE vega_collect")
+            operator.execute("SET statement_timeout = '2s'")
+
+            def interleave(conn, query, params=None, **kw):
+                if conn is self.db and "SELECT DISTINCT tid" in str(query):
+                    resolve_identity_review(operator, entity_type="team", provider="opta", provider_key="ignore",
+                                            action="ignore", resolved_by="operator")
+                    record_review(operator, "team", "opta", "dispute", "dispute", [candidates["dispute"]],
+                                  "REEP_ANCHOR_DISAGREEMENT", "comps=EPL; country=ENG")
+                    record_review(operator, "team", "opta", "refresh", "New club", [winner],
+                                  "AMBIGUOUS_TEAM_CANDIDATES", "comps=League_Two; country=ENG")
+                if conn is self.db and "INSERT INTO core.provider_ids" in str(query) and "raced" in params:
+                    manage_entity_alias(operator, entity_type="team", target_id=winner,
+                                        set_provider_ids=["opta:raced"])
+                return execute(conn, query, params, **kw)
+
+            with patch.object(type(self.db), "execute", interleave):
+                summary = resolve_pending_team_reviews(self.db)
+        states = {key: (status, target, by) for key, status, target, by in x(
+            "SELECT provider_key, status, resolved_entity_id, resolved_by FROM ops.identity_review"
+        )}
+        for key in ("current", "retired", "dispute", "refresh", "raced"):
+            with self.subTest(key=key):
+                self.assertEqual(states[key], ("pending", None, None))
+        self.assertEqual(states["ignore"], ("ignored", None, "operator"))
+        self.assertEqual(states["valid"][:2], ("linked", candidates["valid"]))
+        self.assertEqual((summary["linked"], summary["applied"], summary["ignored"]), (1, 1, 0))
+        self.assertEqual([d["entity_id"] for d in summary["decisions"]], [candidates["valid"]])
+        self.assertCountEqual(
+            x("SELECT provider_key, entity_id, is_current FROM core.provider_ids WHERE provider='opta'").fetchall(),
+            [("current", owner, True), ("retired", owner, False), ("raced", winner, True),
+             ("valid", candidates["valid"], True)],
+        )
+
+    def test_lost_review_insert_rolls_back_creation_and_counts_nothing(self):
+        from vega.panna.identity_cli import manage_entity_alias
+        from vega.panna.reconcile import apply_resolved_reviews
+
+        self._reset()
+        x = self.db.execute
+        x("SET ROLE vega_collect")
+        self.addCleanup(x, "RESET ROLE")
+        winner = x("INSERT INTO core.teams(name) VALUES ('Owner') RETURNING id").fetchone()[0]
+        x("""INSERT INTO ops.identity_review(entity_type, provider, provider_key, provider_name, reason, status)
+             VALUES ('team', 'opta', 'raced', 'Duplicate', 'NO_MATCH', 'created')""")
+        execute = type(self.db).execute
+        with psycopg.connect(DSN, autocommit=True) as operator:
+            operator.execute("SET ROLE vega_collect")
+            operator.execute("SET statement_timeout = '2s'")
+
+            def interleave(conn, query, params=None, **kw):
+                if conn is self.db and "INSERT INTO core.provider_ids" in str(query):
+                    manage_entity_alias(operator, entity_type="team", target_id=winner,
+                                        set_provider_ids=["opta:raced"])
+                return execute(conn, query, params, **kw)
+
+            with patch.object(type(self.db), "execute", interleave):
+                applied = apply_resolved_reviews(self.db)
+        self.assertEqual(applied, 0)
+        self.assertEqual(x("SELECT id FROM core.teams").fetchall(), [(winner,)])
+        self.assertEqual(x("SELECT entity_id FROM core.provider_ids WHERE provider_key='raced'").fetchall(), [(winner,)])
+        self.assertEqual(x("SELECT resolved_entity_id FROM ops.identity_review").fetchall(), [(None,)])
+        self.assertEqual(apply_resolved_reviews(self.db), 0)
+
+    def test_manual_links_issue_native_player_alias_only_for_an_active_target(self):
+        from vega.panna.reconcile import apply_resolved_reviews
+
+        self._reset()
+        x = self.db.execute
+        x("SET ROLE vega_collect")
+        self.addCleanup(x, "RESET ROLE")
+        x("""INSERT INTO core.players(id,name) VALUES
+             (41,'Native'),(42,'Old'),(43,'Root'),(44,'Cycle A'),(45,'Cycle B')""")
+        x("UPDATE core.players SET merged_into=CASE id WHEN 42 THEN 43 WHEN 44 THEN 45 ELSE 44 END WHERE id IN (42,44,45)")
+        x("""INSERT INTO ops.identity_review(entity_type, provider, provider_key, provider_name, reason, status, resolved_entity_id)
+             SELECT 'player', 'pitchapi', 'key'||id, name, 'MATCH', 'linked', id
+             FROM core.players WHERE id IN (41,42,44)""")
+        self.assertEqual(apply_resolved_reviews(self.db, "pitchapi"), 2)
+        self.assertEqual(x("SELECT player_id FROM core.player_native_aliases").fetchall(), [(41,)])
+        self.assertEqual(x("SELECT provider_key,entity_id FROM core.provider_ids ORDER BY 1").fetchall(),
+                         [("key41",41), ("key42",43)])
+        self.assertEqual(apply_resolved_reviews(self.db, "pitchapi"), 0)
+
+    def test_bulk_review_links_senior_clubs_with_reserve_like_names(self):
+        from vega.panna.reconcile import record_review, resolve_pending_team_reviews
+
+        self._reset()
+        x = self.db.execute
+        x("SET ROLE vega_collect")
+        self.addCleanup(x, "RESET ROLE")
+        targets = {}
+        for key, name, country, league in (("wil", "Willem II", "NED", "Eredivisie"),
+                                           ("bor", "B. Mönchengladbach", "GER", "Bundesliga")):
+            ids = [r[0] for r in x("INSERT INTO core.teams(name, country_code) VALUES (%s,%s),(%s,%s) RETURNING id",
+                                   (name, country, name, country))]
+            targets[key] = ids[1]
+            x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                 VALUES ('team','pitchapi',%s,%s)""", (key, ids[1]))
+            record_review(self.db, "team", "opta", key, name, ids, "AMBIGUOUS_TEAM_CANDIDATES",
+                          f"comps={league}; country={country}")
+        summary = resolve_pending_team_reviews(self.db)
+        self.assertEqual((summary["linked"], summary["created"]), (2, 0))
+        self.assertEqual(dict(x("SELECT provider_key, entity_id FROM core.provider_ids WHERE provider='opta'")), targets)
+        self.assertEqual(x("SELECT count(*) FROM core.teams").fetchone()[0], 4)
+
     def test_pn106_rule_based_resolve_pending_team_reviews_without_hardcoded_keys(self):
         self._reset()
         from vega.panna.reconcile import resolve_pending_team_reviews

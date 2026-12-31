@@ -103,3 +103,38 @@ for (const status of ["in_play", "finished"]) {
     assert.ok(!accessible.includes("%"), accessible);
   });
 }
+
+test("the strip follows a later rotation until the visitor scrolls it", async (t) => {
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 900 },
+  });
+  t.after(() => page.close());
+  await page.goto(home, { waitUntil: "networkidle" });
+  await page.locator(".home-ticker[data-watch]").waitFor();
+  const resize = async (width) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)),
+        ),
+    );
+  };
+  await resize(390);
+  const strip = page.locator(".home-ticker");
+  const fits = await strip.evaluate((nav) => {
+    const card = nav
+      .querySelector("[data-ticker-anchor]")
+      .getBoundingClientRect();
+    const bounds = nav.getBoundingClientRect();
+    return card.left >= bounds.left - 1 && card.right <= bounds.right + 1;
+  });
+  assert.equal(fits, true, "the upcoming match is still fully visible");
+  await strip.evaluate((nav) => nav.scrollTo({ left: 0, behavior: "instant" }));
+  await resize(600);
+  assert.equal(
+    await strip.evaluate((nav) => nav.scrollLeft),
+    0,
+    "the visitor owns the position after a scroll",
+  );
+});

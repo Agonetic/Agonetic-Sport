@@ -1,3 +1,14 @@
+# Agon: its name, its address, its reasoning shown, and what comes next (31 December 2026, `claude/agent-ia-et-mcp`)
+
+- Question (owner): the assistant takes a name, « Agon »; it knows the favourite clubs and players; two or three questions to go on with; the names it writes open their pages; its reasoning shown as at Claude or ChatGPT, tools included; the address follows the name.
+- `/agon` is a new conversation, `/agon/<name>` a past one, for its account alone. `/assistant` leads there. The tab no longer reopens the last conversation by itself: its address does, and the list.
+- While it works: each read as it is done, with the names it found. Once the answer is there, one line (« Calendrier · Pronostic du match · 4 s »), opened by a click. What it reads, not its thoughts: the model does not give them.
+- Names: linked by the server from what the tools gave, the first time each is written; nothing when a name means two pages. The model's own links stay.
+- Favourites: the account hands over five clubs, three national teams and ten players at most with the question. The privacy page says that their names go to Anthropic.
+- The 62 questions asked again one at a time: one false (a list cut among equals), four awkward, corrected in the tools and the rules. One reader waits 3.8 s (median).
+- Not seen yet: the real model with the favourites, the questions to go on with and the new rules.
+- To put online: a whole Deploy, then the page on the beta. The page works before it, without the steps' names nor the questions.
+
 # Ask the assistant from a match or a player, share a chart, and fewer turns before an answer (31 December 2026, `claude/agent-ia-et-mcp`)
 
 - Question (owner): of five ideas for the assistant, the third, fourth and fifth: are its figures right with charts too, can it answer sooner, and can it be asked from a match or a player, with a chart shared as an image.

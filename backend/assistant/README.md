@@ -93,6 +93,11 @@ questions at once on each side. Each of the 62 answers after was read against it
 The waits of that table are not a reader's. On the beta the same day, a question with one read took 3 to 5 s whole, a comparison 15 to
 19 s (five answers). `--at-once 1` measures one reader alone, and the report counts the requests refused for the key's rate.
 
+Asked again that evening one at a time, the same 62: one false answer (four scorers with 6 goals, when they are six: the list was
+cut among equals, A21) and four awkward ones, corrected since and not asked again. First word or chart at 3.7 s (median), whole
+answer 3.8 s, the slowest tenth 5.9 s; $8.60 for 1,000. No request was refused for the key's rate: 18 s was the wait of three
+questions at once, for a reason not established.
+
 The figures below are older. The evaluation on 25 December 2026 included a human review, used effort
 `low` and ran three questions at once. The previous automated grader credited some missing references and
 unrelated numbers. These answers have not been rescored with the current checks.

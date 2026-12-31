@@ -1,4 +1,4 @@
-/* The assistant (/assistant): one column, the question as a title, its answer as a text. No frame: the field is a fill,
+/* The assistant (/agon): one column, the question as a title, its answer as a text. No frame: the field is a fill,
    the buttons are pills. */
 /* Beside it on a wide screen, the past conversations (AssistantConversations.module.css). */
 .shell {
@@ -147,11 +147,19 @@
   text-wrap: balance;
   white-space: pre-line;
 }
+.opening {
+  display: grid;
+  flex: 1;
+  place-items: center;
+}
+.opening > span {
+  --dot: 5px;
+  --gap: 4px;
+}
 .step {
-  --dot: 3px;
-  --gap: 2px;
-  min-height: 23px; /* the waiting sign's: the answer does not move when it goes */
-  margin-top: 12px;
+  --dot: 2px;
+  --gap: 1.5px;
+  margin-top: 16px;
   color: var(--muted);
   font-size: 13px;
   line-height: 1.5;
@@ -381,7 +389,8 @@
 .page:not([data-empty]) .closed {
   padding-top: 14px;
 }
-.closed + .examples {
+.closed + .examples,
+.turn .examples {
   padding-top: 28px;
 }
 .closed p {

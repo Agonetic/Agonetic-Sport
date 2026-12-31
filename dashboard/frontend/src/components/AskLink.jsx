@@ -1,4 +1,4 @@
-/* « Demander à l'IA » on a player's or a match's page: the assistant, its question already written. What the question is
+/* « Demander à Agon » on a player's or a match's page: the assistant, its question already written. What the question is
  * about goes in the address, and the assistant's page writes it in the reader's language (services/assistant-about.js),
  * so these pages carry no text of it. Nothing while the assistant is off. */
 import Link from "next/link";
@@ -15,7 +15,7 @@ export default function AskLink({ about, compact = false }) {
     <Link
       prefetch={false}
       className={compact ? "icon-button" : "button button-secondary"}
-      href={`/assistant?${new URLSearchParams(known)}`}
+      href={`/agon?${new URLSearchParams(known)}`}
       aria-label={compact ? t("nav.ask") : undefined}
       title={compact ? t("nav.ask") : undefined}
     >

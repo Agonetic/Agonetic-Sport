@@ -21,8 +21,11 @@ const CLUB_ID = /^t_[A-Za-z0-9]+$/;
 const PLAYER_ID = /^p_[A-Za-z0-9]+$/;
 const IMAGE_URL = /^https:\/\//;
 
+/** A past conversation's address, /agon/<its name>, is the assistant's page. */
 const barePath = (pathname) =>
-  typeof pathname === "string" ? pathname.replace(/\/+$/, "") || "/" : "/";
+  typeof pathname === "string"
+    ? pathname.replace(/^\/agon\/.*/, "/agon").replace(/\/+$/, "") || "/"
+    : "/";
 
 const safeImage = (value) =>
   typeof value === "string" && IMAGE_URL.test(value) ? value : "";

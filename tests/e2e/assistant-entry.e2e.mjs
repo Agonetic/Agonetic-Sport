@@ -52,7 +52,8 @@ try {
     const account = accountStandIn();
     account.state.session = true;
     const asked = [];
-    let past = [PAST];
+    let past = [PAST],
+      kept;
     const scripts = Promise.withResolvers();
     await page.addInitScript(() => {
       localStorage.setItem("vega.account.hint.v1", "1");
@@ -83,11 +84,55 @@ try {
               },
             },
           });
+        kept = conversation;
         return route.fulfill({
           contentType: "text/event-stream",
-          body:
-            `event: chart\ndata: ${JSON.stringify(CHART)}\n\n` +
-            'event: text\ndata: {"text":"Réponse simulée"}\n\nevent: done\ndata: {"stop":"end","used":7,"resetsOn":"2027-01-04","kept":true}\n\n',
+          body: [
+            [
+              "step",
+              {
+                id: 1,
+                tool: "meilleurs_joueurs",
+                subject: "Champions League",
+                measure: "goals",
+              },
+            ],
+            ["step", { id: 2, tool: "fiche_joueur", subject: "Joueur 1" }],
+            [
+              "read",
+              {
+                id: 2,
+                ok: true,
+                found: [{ name: "Joueur 1", page: "/joueurs/?id=p_000000" }],
+              },
+            ],
+            [
+              "read",
+              {
+                id: 1,
+                ok: true,
+                found: [
+                  { name: "Joueur 2", page: "/joueurs/?id=p_000001" },
+                  { name: "Ailleurs", page: "https://evil.example/" },
+                ],
+              },
+            ],
+            ["chart", CHART],
+            ["text", { text: "Réponse simulée" }],
+            [
+              "next",
+              { questions: ["Et en Ligue 1 ?", "Et la saison dernière ?"] },
+            ],
+            [
+              "done",
+              { stop: "end", used: 7, resetsOn: "2027-01-04", kept: true },
+            ],
+          ]
+            .map(
+              ([name, data]) =>
+                `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`,
+            )
+            .join(""),
         });
       }
       const own = {
@@ -97,26 +142,35 @@ try {
           resetsOn: "2027-01-04",
         }),
         "/api/account/conversations": () => ({ conversations: past }),
-        "/api/account/conversations/open": ({ id }) => ({
-          ...past.find((one) => one.id === id),
-          turns: [
-            { question: PAST.title, answer: "Paris.", stop: "end", steps: [] },
-          ],
-        }),
+        // The one just asked, a past one, or nobody's: the account does not say which.
+        "/api/account/conversations/open": ({ id }) =>
+          [kept, ...past.map((one) => one.id)].includes(id) && {
+            id,
+            turns: [
+              {
+                question: PAST.title,
+                answer: "Paris.",
+                stop: "end",
+                // As a turn was kept before the reads said what they found.
+                steps: [{ tool: "calendrier", subject: "PSG" }],
+              },
+            ],
+          },
         "/api/account/conversations/delete": ({ id }) => {
           past = past.filter((one) => one.id !== id);
           return { deleted: true };
         },
       }[url.pathname];
+      const answer = own?.(request.postDataJSON());
       const reply = own
-        ? [200, own(request.postDataJSON())]
+        ? [answer ? 200 : 404, answer || { ok: false, error: {} }]
         : account.answer(request.method(), url.pathname, null);
       if (reply) return route.fulfill({ status: reply[0], json: reply[1] });
       return route.continue();
     });
 
     const response = await page.goto(
-      origin + "/assistant?q=" + encodeURIComponent(example),
+      origin + "/agon?new&q=" + encodeURIComponent(example),
       { waitUntil: "commit" },
     );
     assert.equal(response.status(), 200);
@@ -135,6 +189,30 @@ try {
     assert.deepEqual(asked, []);
     await page.locator("main form button[type=submit]").click();
     await page.getByText("Réponse simulée").waitFor();
+    // Kept, it has its own address, and the question left it. What was read is one line, opened by a click: each read
+    // with its page and what it found, a page of another site left out.
+    assert.equal(new URL(page.url()).pathname, `/agon/${kept}`);
+    assert.equal(new URL(page.url()).search, "");
+    const press = (button) => (isPhone ? button.tap() : button.click());
+    const line = page.getByRole("button", { name: /^Meilleurs joueurs · / });
+    const reads = page.locator("main article > ol");
+    assert.match(await line.innerText(), /· Fiche du joueur · 1\s?s$/);
+    assert.equal(await reads.count(), 0);
+    await press(line);
+    assert.deepEqual(await reads.locator("a").allInnerTexts(), [
+      "Joueur 2",
+      "Joueur 1",
+    ]);
+    assert.match(await reads.innerText(), /Champions League · Buts/);
+    await press(line);
+    assert.equal(await reads.count(), 0);
+    assert.deepEqual(
+      await page
+        .getByRole("list", { name: "Pour continuer" })
+        .getByRole("button")
+        .allInnerTexts(),
+      ["Et en Ligue 1 ?", "Et la saison dernière ?"],
+    );
     // The week: a ring alone, its figures over the field for a mouse, the keyboard or a finger.
     const week = page.locator("main form button[type=button]");
     const figures = page.getByRole("tooltip");
@@ -170,9 +248,9 @@ try {
     await chart.getByRole("slider").fill("200");
     assert.equal((await names())[0], "Joueur 9");
     assert.equal((await names()).length, 9);
-    const line = chart.locator("li").first();
-    if (isPhone) await line.locator("b").tap();
-    else await line.hover();
+    const first = chart.locator("li").first();
+    if (isPhone) await first.locator("b").tap();
+    else await first.hover();
     // Hidden from screen readers, which find these figures on every line.
     const said = chart.locator("[role=tooltip]");
     assert.match(await said.innerText(), /3 matchs · 200 minutes · Total : 22/);
@@ -206,7 +284,6 @@ try {
     assert.deepEqual(asked, [expected]);
     // The past conversations: beside the page on a computer, in a panel on a phone. The new one went first by itself;
     // the account's list, read again by the reload, does not have it in this stand-in.
-    const press = (button) => (isPhone ? button.tap() : button.click());
     const list = isPhone ? page.locator("dialog") : page.locator("main nav");
     const show = async () => {
       if (isPhone)
@@ -219,6 +296,15 @@ try {
     await page.getByText("Paris.").waitFor();
     assert.equal(await page.getByText("Réponse simulée").count(), 0);
     if (isPhone) assert.equal(await list.count(), 0, "closed once chosen");
+    // At its own address, whatever tab opens it; the browser's own buttons go from one to the other.
+    assert.equal(new URL(page.url()).pathname, `/agon/${PAST.id}`);
+    await page.getByRole("button", { name: "Calendrier, PSG" }).waitFor();
+    await page.goBack();
+    await page.waitForURL(`**/agon/${kept}`);
+    await page.goForward();
+    await page.waitForURL(`**/agon/${PAST.id}`);
+    await page.getByText("Paris.").waitFor();
+    await page.evaluate(() => sessionStorage.clear());
     await page.reload();
     await page.getByText("Paris.").waitFor();
     // Deleted in two steps; the one on the page leaves it too.
@@ -233,6 +319,7 @@ try {
     await press(list.getByRole("button", { name: "Supprimer", exact: true }));
     await page.getByText("Paris.").waitFor({ state: "detached" });
     assert.equal(past.length, 0);
+    assert.equal(new URL(page.url()).pathname, "/agon");
     assert.equal(await list.count(), 0, "no list without a conversation");
     // The week used up in another tab: said with its day, and the conversation stays.
     await field.fill("Encore une");
@@ -240,10 +327,16 @@ try {
     await page.getByText("Votre limite de la semaine est atteinte").waitFor();
     assert.match(await page.locator("main").innerText(), /4 janvier/);
     assert.equal(await field.count(), 0);
+    // An address that is nobody's, or another account's: said, on a new conversation. The first address still leads here.
+    await page.goto(`${origin}/agon/${PAST.id}`);
+    await page.getByText("Cette conversation n’existe plus.").waitFor();
+    assert.equal(new URL(page.url()).pathname, "/agon");
+    await page.goto(`${origin}/assistant?season=2026%2F2027`);
+    assert.equal(page.url().slice(origin.length), "/agon?season=2026%2F2027");
     // From a match's page: its question is written, not asked, and begins its own conversation. Asked, it leaves the
     // address, where the site's season stays.
     await page.goto(
-      `${origin}/assistant?home=FC+Test&away=AS+Essai&date=2026-08-16&season=2026%2F2027`,
+      `${origin}/agon?home=FC+Test&away=AS+Essai&date=2026-08-16&season=2026%2F2027`,
     );
     await page.waitForFunction(
       () => document.querySelector("main textarea")?.value,

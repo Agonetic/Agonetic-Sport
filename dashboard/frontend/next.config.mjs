@@ -1,7 +1,11 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { securityHeaders } from "./security-headers.mjs";
-import { buildFlags, paywallProblem } from "./src/services/account-switch.js";
+import {
+  accountFeatures,
+  buildFlags,
+  paywallProblem,
+} from "./src/services/account-switch.js";
 import { feedbackConfigured } from "./src/server/feedback.js";
 import { textsVersion } from "./src/server/texts-version.js";
 const directory = path.dirname(fileURLToPath(import.meta.url));
@@ -30,6 +34,10 @@ const config = {
     const base = [
       { source: "/methode", destination: "/", permanent: false },
       { source: "/calendrier", destination: "/matchs", permanent: false },
+      // The assistant's first address, before its name.
+      ...(accountFeatures().assistant
+        ? [{ source: "/assistant", destination: "/agon", permanent: false }]
+        : []),
       {
         source: "/site.webmanifest",
         destination: "/manifest.webmanifest",

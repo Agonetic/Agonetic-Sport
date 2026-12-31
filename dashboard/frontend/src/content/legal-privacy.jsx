@@ -324,28 +324,32 @@ export const privacy = {
     },
     ...when(assistantOn() || mcpOn(), {
       id: "assistant",
-      title: "Avec l'assistant et les clés d'accès",
-      short: "Assistant",
+      title: "Avec Agon, l'assistant, et les clés d'accès",
+      short: "Agon",
       body: (
         <>
           {assistantOn() && (
             <>
               <p>
-                L'assistant est facultatif et demande un compte. Ses réponses
-                sont écrites par une intelligence artificielle, Claude, de
-                l'entreprise américaine Anthropic. Quand vous posez une
-                question, le site lui envoie votre question, les six derniers
-                échanges de la conversation au plus, la langue du site et les
-                données de football utiles à la réponse. Il ne lui envoie ni
-                votre nom, ni votre adresse e-mail, ni votre identifiant.
+                Agon, l'assistant du site, est facultatif et demande un compte.
+                Ses réponses sont écrites par une intelligence artificielle,
+                Claude, de l'entreprise américaine Anthropic. Quand vous posez
+                une question, le site lui envoie votre question, les six
+                derniers échanges de la conversation au plus, la langue du site,
+                les noms de vos clubs, sélections et joueurs favoris (cinq,
+                trois et dix au plus) et les données de football utiles à la
+                réponse. Il ne lui envoie ni votre nom, ni votre adresse e-mail,
+                ni votre identifiant.
               </p>
               <p>
-                Votre compte garde vos conversations avec l'assistant, pour que
-                vous puissiez les retrouver et les continuer : vos questions,
-                les réponses et leurs graphiques. Vous supprimez celles que vous
-                voulez à tout moment, avec ou sans offre payante. Il en garde
-                200 au plus, et moins si elles sont très longues ; au-delà,
-                celle que vous avez laissée le plus longtemps est effacée.
+                Votre compte garde vos conversations avec Agon, pour que vous
+                puissiez les retrouver et les continuer : vos questions, les
+                réponses, ce qu'il a consulté et leurs graphiques. Chacune a son
+                adresse, qui ne s'ouvre que dans votre compte. Vous supprimez
+                celles que vous voulez à tout moment, avec ou sans offre
+                payante. Il en garde 200 au plus, et moins si elles sont très
+                longues ; au-delà, celle que vous avez laissée le plus longtemps
+                est effacée.
               </p>
               <p>
                 Anthropic efface ce qu'elle reçoit sous 30 jours, sauf si la loi
@@ -356,12 +360,12 @@ export const privacy = {
             </>
           )}
           <LegalTable
-            caption="Données de l'assistant et des clés d'accès"
+            caption="Données d'Agon et des clés d'accès"
             columns={["Donnée", "Pourquoi", "Où", "Durée"]}
             nowrap={[2]}
             rows={[
               ...when(assistantOn(), [
-                "Conversations avec l'assistant : questions, réponses, graphiques et dates",
+                "Conversations avec Agon : questions, réponses, lectures, graphiques et dates",
                 "Vous permettre de les retrouver et de les continuer",
                 "AWS",
                 "Jusqu'à ce que vous les supprimiez, ou jusqu'à la suppression du compte",
@@ -477,7 +481,7 @@ export const privacy = {
               ],
               ...when(assistantOn(), [
                 "Anthropic",
-                "Réponses de l'assistant, si vous l'utilisez",
+                "Réponses d'Agon, l'assistant, si vous l'utilisez",
                 "États-Unis",
               ]),
               [
@@ -710,7 +714,7 @@ export const privacy = {
               ...when(assistantOn(), [
                 <code>vega.assistant</code>,
                 "Stockage de session",
-                "Conversation ouverte avec l'assistant",
+                "Conversation ouverte avec Agon",
                 "Déconnexion ou fermeture de l'onglet",
               ]),
               ...when(mcpOn(), [

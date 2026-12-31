@@ -13,6 +13,7 @@ import {
   decodeHomeState,
 } from "./src/services/home-bootstrap-preferences.js";
 import { MCP_PATHS, mcpOn } from "./src/services/account-switch.js";
+import { conversationAt } from "./src/services/assistant-path.js";
 import {
   playerMatchesQuery,
   playerMatchesSegment,
@@ -22,8 +23,8 @@ import { viewPage, viewQuery } from "./src/services/view-pages.js";
 const INTERNAL_PREFIX = "/loc";
 const PUBLIC_ROUTES = new Set([
   "/",
+  "/agon",
   "/archives",
-  "/assistant",
   "/autoriser",
   "/autoriser/connexion",
   "/classement-joueurs",
@@ -102,6 +103,7 @@ function resolveInternalTarget(
   searchParams,
   { lang, country, homeCookie, isRsc = false },
 ) {
+  if (conversationAt(cleanPath)) return `${INTERNAL_PREFIX}/${lang}/agon/e`;
   if (!PUBLIC_ROUTES.has(cleanPath)) {
     return `${INTERNAL_PREFIX}/${lang}/not-found-page`;
   }
@@ -223,6 +225,8 @@ export function proxy(request) {
       stripped = "/joueurs/matchs";
       for (const [name, value] of query || [])
         redirectUrl.searchParams.set(name, value);
+    } else if (stripped === "/agon/e") {
+      stripped = "/agon";
     } else if (/^\/(joueurs|clubs|matchs)\/(?:d|s)$/.test(stripped)) {
       stripped = stripped.slice(0, -2);
     } else if (/^\/(?:joueurs|clubs|matchs)\/v\/[^/]+$/.test(stripped)) {

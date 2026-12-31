@@ -1,7 +1,9 @@
 "use client";
-// /assistant: the question, then its answer as it is written. The texts come from the server (i18n/assistant-server.js);
-// the account keeps each conversation, and lists them beside this one (AssistantConversations.jsx).
+// /agon: the question, what the assistant reads, then its answer as it is written. The texts come from the server
+// (i18n/assistant-server.js); the account keeps each conversation, lists them beside this one
+// (AssistantConversations.jsx) and gives each its address, /agon/<its name>.
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import {
   ASSISTANT_LEVEL,
@@ -21,6 +23,12 @@ import {
   holdConversation,
 } from "../services/assistant-client.js";
 import { usedNow } from "../services/assistant-conversations.js";
+import {
+  ASSISTANT_PATH,
+  conversationAt,
+  conversationPath,
+} from "../services/assistant-path.js";
+import { stepsAfter } from "../services/assistant-steps.js";
 import { PLANS_PATH, paywallMode } from "../services/plan-access.js";
 import AssistantAnswer from "./AssistantAnswer.jsx";
 import AssistantChart from "./AssistantChart.jsx";
@@ -29,16 +37,21 @@ import {
   ConversationsPanel,
   Plus,
 } from "./AssistantConversations.jsx";
+import AssistantSteps from "./AssistantSteps.jsx";
 import DotLoader from "./DotLoader.jsx";
 import s from "./AssistantChat.module.css";
 
-const HERE = "/assistant";
 /** The share of the week from which its ring is red, in %. */
 const WEEK_LOW = 90;
 
 const call = (...request) => accountApi().call(...request);
 /** The account's week ({ level, used, resetsOn }: a share in %, a Monday), or null when that could not be read. */
 const fetchAssistant = () => call("GET", "/assistant").catch(() => null);
+/** Goes to an address of the assistant without leaving the page; the season the visitor browses stays. */
+const goTo = (path, how = "pushState") => {
+  const to = path + withoutQuestion(location.search);
+  if (to !== location.pathname + location.search) history[how](null, "", to);
+};
 
 function Arrow() {
   return (
@@ -115,27 +128,27 @@ function Week({ used, share, reset }) {
   );
 }
 
-function Turn({ turn, copy, onRetry, last }) {
+function Turn({ turn, copy, onRetry, onAsk, last }) {
   const { t } = useI18n();
-  const { running, answer, steps, stop, error } = turn;
-  const step = steps.at(-1);
-  const named = (one) =>
-    `${copy.tools[one.tool] ?? copy.thinking}${one.subject ? `, ${one.subject}` : ""}`;
-  // While it reads, the read under way; once it writes, what the answer was drawn from.
-  const read = answer || !running ? [...new Set(steps.map(named))] : [];
+  const { running, answer, steps, charts, stop, error, next } = turn;
   return (
     <article className={s.turn} data-last={last || undefined}>
       <h2>{turn.question}</h2>
-      {running && !answer ? (
-        <p className={s.step}>
-          <DotLoader>{step ? named(step) : copy.thinking}</DotLoader>
-        </p>
-      ) : (
-        read.length > 0 && <p className={s.step}>{read.join(" · ")}</p>
-      )}
-      {turn.charts?.map((chart, index) => (
+      <AssistantSteps
+        steps={steps}
+        copy={copy}
+        isRunning={running}
+        isWaiting={Boolean(running && !answer && !charts)}
+        seconds={turn.seconds}
+      />
+      {charts?.map((chart, index) => (
         <AssistantChart key={index} chart={chart} copy={copy.chart} />
       ))}
+      {running && !answer && charts && (
+        <p className={s.step}>
+          <DotLoader>{copy.thinking}</DotLoader>
+        </p>
+      )}
       <div className={s.answer} aria-live="polite" aria-busy={Boolean(running)}>
         <AssistantAnswer text={answer} isWriting={running} />
       </div>
@@ -151,12 +164,25 @@ function Turn({ turn, copy, onRetry, last }) {
       ) : (
         copy[stop] && <p className={s.note}>{copy[stop]}</p>
       )}
+      {onAsk && next && (
+        <ul className={s.examples} aria-label={copy.next}>
+          {next.map((question) => (
+            <li key={question}>
+              <button type="button" onClick={() => onAsk(question)}>
+                {question}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </article>
   );
 }
 
-export default function AssistantChat({ copy }) {
+/** `isPast`: the page of a past conversation's address, for the server, which does not know which one. */
+export default function AssistantChat({ copy, isPast }) {
   const { t, lang, locale } = useI18n();
+  const at = conversationAt(usePathname());
   const { status, user } = useAccount();
   const [turns, setTurns] = useState([]);
   // The name of the conversation on the page, and the account's others, the last one used first.
@@ -164,10 +190,14 @@ export default function AssistantChat({ copy }) {
   const [list, setList] = useState([]);
   const [isListOpen, setIsListOpen] = useState(false);
   const [hasFailed, setHasFailed] = useState(false);
-  const wanted = useRef(null);
+  // A past conversation on its way: "wait", then "failed" if it did not come. `isMissing`: the account has it no more.
+  const [opening, setOpening] = useState(isPast || at ? "wait" : null);
+  const [isMissing, setIsMissing] = useState(false);
+  // The conversation on the page or on its way: what comes late for another one is left out.
+  const shown = useRef(null);
   const [text, setText] = useState("");
   // Where the visitor comes back to after signing in: with the question a page wrote for them, if any.
-  const [here, setHere] = useState(HERE);
+  const [here, setHere] = useState(ASSISTANT_PATH);
   // The account's week, null until read. The assistant belongs to the paid plans: `isOffered`, somebody without one
   // reads which plans have it.
   const [quota, setQuota] = useState(null);
@@ -182,15 +212,12 @@ export default function AssistantChat({ copy }) {
       questionAbout(location.search, copy.about, { lang, locale }) ||
       new URLSearchParams(location.search).get("q");
     setText(field.current?.value || suggested?.slice(0, QUESTION_MAX) || "");
-    if (suggested) setHere(HERE + location.search);
-    refreshSession().then(({ status }) => {
-      // A question from another page begins its own conversation; the last one is in the list.
-      if (status !== "signed-in" || suggested) return;
-      const held = heldConversation();
-      setId(held.id);
-      setTurns(held.turns);
-    });
-    return () => running.current?.abort();
+    setHere(location.pathname + location.search);
+    refreshSession();
+    return () => {
+      shown.current = null;
+      running.current?.abort();
+    };
     // Once, at the opening: the address is the one the page was opened with.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -209,6 +236,14 @@ export default function AssistantChat({ copy }) {
       setList([]);
     };
   }, [accountId]);
+  // The address says which conversation is on the page, however it came: a link, the list, the browser's own buttons.
+  useEffect(() => {
+    if (status === "signed-out") setOpening(null);
+    if (!accountId || at === shown.current) return;
+    if (at) open(at);
+    else begin();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [at, accountId, status]);
   // The field grows with what is typed, to eight lines.
   useEffect(() => {
     const node = field.current;
@@ -227,13 +262,15 @@ export default function AssistantChat({ copy }) {
     else scrollTo(0, 0);
   }, [turns.length, id]);
 
-  const change = (patch) =>
+  const change = (name, patch) =>
+    shown.current === name &&
     setTurns((all) => {
       const last = all.at(-1);
       return [...all.slice(0, -1), { ...last, ...patch(last) }];
     });
   /** The end of a turn: what it became is kept for a reload. */
   const close = (name, patch) =>
+    shown.current === name &&
     setTurns((all) => {
       const next = [
         ...all.slice(0, -1),
@@ -248,21 +285,31 @@ export default function AssistantChat({ copy }) {
     if (!question || running.current) return;
     const controller = (running.current = new AbortController());
     const name = (before.length && id) || crypto.randomUUID();
-    const isInList = () => setList((all) => usedNow(all, name, question));
-    wanted.current = null;
+    /** In the account from now on: in the list, and at its own address. */
+    const keep = () => {
+      setList((all) => usedNow(all, name, question));
+      if (shown.current === name) goTo(conversationPath(name), "replaceState");
+    };
+    shown.current = name;
     setId(name);
+    setIsMissing(false);
     hasAsked.current = true;
     setText("");
     // Asked: a reload shows its answer, not the question again.
-    history.replaceState(null, "", HERE + withoutQuestion(location.search));
+    goTo(location.pathname, "replaceState");
     setTurns([...before, { question, answer: "", steps: [], running: true }]);
     // The words come faster than the page is drawn: one drawing a frame.
     let written = "",
-      frame = 0;
+      frame = 0,
+      seconds;
+    const began = Date.now();
+    /** The answer is there: how long it was waited for. */
+    const arrive = () =>
+      (seconds ??= Math.max(1, Math.round((Date.now() - began) / 1000)));
     const draw = () => {
       frame = 0;
       const answer = written;
-      change(() => ({ answer }));
+      change(name, () => ({ answer, seconds }));
     };
     try {
       const end = await askAssistant(
@@ -274,22 +321,32 @@ export default function AssistantChat({ copy }) {
         },
         {
           signal: controller.signal,
-          on(name, data) {
-            if (name === "step")
-              change((turn) => ({ steps: [...turn.steps, data] }));
-            else if (name === "chart")
-              change((turn) => ({ charts: [...(turn.charts ?? []), data] }));
-            else if (name === "text") written += data.text ?? "";
-            else if (name === "reset") written = "";
-            if (name === "text" || name === "reset")
+          on(event, data) {
+            if (event === "step" || event === "read")
+              change(name, ({ steps }) => ({
+                steps: stepsAfter(steps, event, data),
+              }));
+            else if (event === "chart") {
+              arrive();
+              change(name, ({ charts = [] }) => ({
+                charts: [...charts, data],
+                seconds,
+              }));
+            } else if (event === "next")
+              change(name, () => ({ next: data.questions }));
+            else if (event === "text" || event === "reset") {
+              written = event === "text" ? written + (data.text ?? "") : "";
+              arrive();
               frame ||= requestAnimationFrame(draw);
+            }
           },
         },
       );
       cancelAnimationFrame(frame);
-      if (end.data.kept) isInList();
+      if (end.data.kept) keep();
       close(name, {
         answer: written,
+        seconds,
         ...(end.name === "done"
           ? { stop: end.data.stop }
           : { error: end.data, answer: "", charts: undefined }),
@@ -300,7 +357,7 @@ export default function AssistantChat({ copy }) {
       cancelAnimationFrame(frame);
       if (controller.signal.aborted) {
         // Kept up to here, as a whole answer is.
-        if (written.trim()) isInList();
+        if (written.trim()) keep();
         close(name, { answer: written, stop: "stopped" });
         fetchAssistant().then((answer) => answer && setQuota(answer));
       } else if (
@@ -308,6 +365,7 @@ export default function AssistantChat({ copy }) {
         error.status === 401
       ) {
         // Not asked: the question goes back to its field.
+        if (shown.current === name && !before.length) shown.current = null;
         setTurns(before);
         setText(question);
         if (error.status === 401) refreshSession({ force: true });
@@ -324,33 +382,50 @@ export default function AssistantChat({ copy }) {
     }
   }
 
-  function begin() {
-    wanted.current = null;
+  /** A new conversation, at its own address. */
+  function begin(how) {
+    shown.current = null;
+    running.current?.abort();
     setIsListOpen(false);
+    setIsMissing(false);
+    setOpening(null);
     setId(null);
     setTurns([]);
-    holdConversation(null, []);
+    goTo(ASSISTANT_PATH, how);
     field.current?.focus();
   }
+  /** The past conversation of this address: what this tab has of it at once, then what the account has. */
   async function open(name) {
-    wanted.current = name;
-    setHasFailed(false);
+    shown.current = name;
+    running.current?.abort();
+    const { id, turns } = heldConversation();
+    const held = id === name ? turns : [];
+    const show = (turns) => {
+      setTurns(turns);
+      setOpening(turns.length ? null : "wait");
+    };
+    hasAsked.current = true;
+    setIsListOpen(false);
+    setIsMissing(false);
+    setId(name);
+    show(held);
     try {
-      const held = await call("POST", "/conversations/open", {
+      const kept = await call("POST", "/conversations/open", {
         body: { id: name },
       });
       // Another one was chosen meanwhile, or a question asked.
-      if (wanted.current !== name) return;
-      hasAsked.current = true;
-      setIsListOpen(false);
-      setId(name);
-      setTurns(held.turns);
-      holdConversation(name, held.turns);
+      if (shown.current !== name || running.current) return;
+      if (kept.turns.length <= held.length) return;
+      show(kept.turns);
+      holdConversation(name, kept.turns);
     } catch (error) {
-      // Deleted from another window.
-      if (error.status === 404)
+      if (shown.current !== name) return;
+      if (error.status === 404) {
+        // Deleted from another window, or another account's.
         setList((all) => all.filter((one) => one.id !== name));
-      else if (wanted.current === name) setHasFailed(true);
+        begin("replaceState");
+        setIsMissing(true);
+      } else if (!held.length) setOpening("failed");
     }
   }
   async function remove(name) {
@@ -359,7 +434,10 @@ export default function AssistantChat({ copy }) {
     setList(list.filter((one) => one.id !== name));
     try {
       await call("POST", "/conversations/delete", { body: { id: name } });
-      if (name === id) begin();
+      if (name === id) {
+        holdConversation(null, []);
+        begin("replaceState");
+      }
     } catch {
       setList(before);
       setHasFailed(true);
@@ -381,7 +459,7 @@ export default function AssistantChat({ copy }) {
       hour: "2-digit",
       minute: "2-digit",
     }).format(new Date(`${resetsOn}T00:00:00Z`));
-  const isEmpty = turns.length === 0;
+  const isEmpty = turns.length === 0 && !opening;
   const hasList = list.length > 0;
   const past = (
     <Conversations
@@ -390,8 +468,8 @@ export default function AssistantChat({ copy }) {
       current={id}
       isBusy={isRunning}
       hasFailed={hasFailed}
-      onFresh={begin}
-      onOpen={open}
+      onFresh={() => begin()}
+      onOpen={(name) => goTo(conversationPath(name))}
       onDelete={remove}
     />
   );
@@ -434,7 +512,7 @@ export default function AssistantChat({ copy }) {
                   className={`${s.pill} ${s.fresh}`}
                   aria-label={copy.fresh}
                   disabled={isRunning}
-                  onClick={begin}
+                  onClick={() => begin()}
                 >
                   <Plus />
                   <span>{copy.fresh}</span>
@@ -443,7 +521,30 @@ export default function AssistantChat({ copy }) {
             </div>
           )}
         </header>
-        {!isEmpty && (
+        {isMissing && (
+          <p className={s.note} role="alert">
+            {copy.missing}
+          </p>
+        )}
+        {opening && (
+          <div className={s.opening}>
+            {opening === "wait" ? (
+              <DotLoader orbit />
+            ) : (
+              <p className={s.note} role="alert">
+                {t("errors.loadFailed")}
+                <button
+                  type="button"
+                  className={s.pill}
+                  onClick={() => open(at)}
+                >
+                  {t("errors.retry")}
+                </button>
+              </p>
+            )}
+          </div>
+        )}
+        {turns.length > 0 && (
           <div className={s.thread} ref={thread}>
             {turns.map((turn, index) => (
               <Turn
@@ -456,12 +557,20 @@ export default function AssistantChat({ copy }) {
                     ? () => ask(turn.question, turns.slice(0, -1))
                     : null
                 }
+                onAsk={
+                  index === turns.length - 1 &&
+                  !isRunning &&
+                  !spent &&
+                  !isOffered
+                    ? ask
+                    : null
+                }
               />
             ))}
           </div>
         )}
         <p className="sr-only" role="status">
-          {!isEmpty && !isRunning && !turns.at(-1).error && copy.ready}
+          {turns.length > 0 && !isRunning && !turns.at(-1).error && copy.ready}
         </p>
         <div className={s.foot}>
           {isOffered ? (
@@ -525,7 +634,7 @@ export default function AssistantChat({ copy }) {
                   )
                     return;
                   event.preventDefault();
-                  if (!isRunning) ask(text);
+                  if (!isRunning && !opening) ask(text);
                 }}
               />
               {used >= 0 && (
@@ -543,7 +652,8 @@ export default function AssistantChat({ copy }) {
                 type="submit"
                 aria-label={isRunning ? copy.stop : copy.send}
                 disabled={
-                  !isRunning && (!text.trim() || status !== "signed-in")
+                  !isRunning &&
+                  (!text.trim() || status !== "signed-in" || Boolean(opening))
                 }
               >
                 {isRunning ? <i /> : <Arrow />}

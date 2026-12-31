@@ -5536,6 +5536,8 @@ def repair_opta_events(
                         w_cnt, changed = _replace_matches(
                             conn, "match_events", _EVENT_FIELDS, rows_to_ins, event_players=event_players,
                         )
+                        settle_extra_time(conn, {(s, m) for s, m in changed if m not in kept.own_reviews},
+                                          changed_out=changed)
                         _publish_matches_tx(conn, changed | marked, event_players=event_players)
                         return len(changed), w_cnt, skipped_live
                     return 0, 0, skipped_live

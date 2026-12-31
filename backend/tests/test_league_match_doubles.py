@@ -118,6 +118,36 @@ class Base(unittest.TestCase):
 
 
 class KnockoutTimes(Base):
+    def test_a_pitch_calendar_key_alone_is_not_an_independent_extra_time_result(self):
+        from vega.panna.reconcile import reconcile_matches
+
+        ed, (home, away) = self.league("Playoff Cup", 2, kind="cup")
+        competition = self.one("SELECT competition_id FROM core.competition_seasons WHERE id=%s", ed)
+        key = self.key("competition", "opta", competition)
+        h, a = self.key("team", "opta", home), self.key("team", "opta", away)
+        for n, (initial, correction, half, expected) in enumerate([
+            (None, (1, 1), (0, 0), (1, 1, None, None, None, None, 0, 0)),
+            ((2, 1), (1, 1), (0, 0), (2, 1, 1, 1, None, None, 0, 0)),
+            ((2, 2), (2, 2), (2, 0), (2, 2, 1, 1, 2, 2, None, None)),
+        ]):
+            day = date(SEASON, 3, 1) + timedelta(days=30 * n)
+            mid = self.match(ed, home, away, day, status="finished" if initial else "not_started", score=initial)
+            match = self.key("match", "opta", mid)
+            if initial == (2, 2):
+                self.x("UPDATE core.matches SET home_score_90=1,away_score_90=1,home_score_et=2,away_score_et=2 WHERE id=%s", mid)
+            fx = dict(match_id=match, competition=key, season_id=SEASON, season_raw=f"{SEASON}/{SEASON+1}",
+                      match_date=day, match_status="Played", home_team_id=h, away_team_id=a,
+                      home_team="A", away_team="B", attendance=None)
+            with self.subTest(initial=initial):
+                for score in ([(2, 1)] if initial is None else []) + [correction, correction]:
+                    body = dict(fx, home_score=score[0], away_score=score[1], home_score_ht=half[0], away_score_ht=half[1])
+                    with self.db.transaction():
+                        reconcile_matches(self.db, [body], {key: competition}, {h: home, a: away}, {SEASON})
+                    if score == correction:
+                        self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,
+                                                          away_score_et,home_score_ht,away_score_ht FROM core.matches WHERE id=%s""",
+                                                mid).fetchone(), expected)
+
     def test_equal_finals_do_not_justify_mixing_halves_of_different_scores(self):
         from vega.panna.reconcile import repair_duplicate_entities
 

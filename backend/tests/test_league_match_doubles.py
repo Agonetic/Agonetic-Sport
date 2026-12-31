@@ -267,6 +267,29 @@ class ReplacedTies(Base):
         wrong = self.match(ed, teams[0], teams[2], day, "canceled", by="opta")
         return ed, teams, day, wrong, played
 
+    def test_removing_an_unplayed_draw_keeps_the_partial_table_and_updates_its_versions(self):
+        from vega import calculator
+        from vega.panna.replaced_ties import settle_replaced_ties
+
+        edition, teams, _, _, played = self.draw()
+        unseen = teams[-1]
+        self.x("""INSERT INTO agg.standings(competition_season_id, team_id, played, points)
+                  VALUES (%s,%s,7,7)""", edition, unseen)
+        with psycopg.connect(DSN, autocommit=True) as calc:
+            calc.execute("SET ROLE vega_calc")
+            self.x("SET ROLE vega_collect")
+            try:
+                self.assertEqual(settle_replaced_ties(self.db)["removed"], 1)
+                self.assertEqual(settle_replaced_ties(self.db)["removed"], 0)
+                calculator.process_dirty(calc)
+            finally:
+                self.x("RESET ROLE")
+        self.assertEqual(self.ids(edition), {played})
+        self.assertEqual(self.x("""SELECT played, points FROM agg.standings
+                                   WHERE competition_season_id=%s AND team_id=%s""", edition, unseen).fetchall(), [(7, 7)])
+        changed = set(self.x("SELECT resource_kind::text,resource_id FROM ops.resource_versions"))
+        self.assertTrue({("home", 1), ("competition_season", edition), ("team", teams[0]), ("team", teams[2])} <= changed)
+
     def test_an_international_qualifier_is_not_a_replaced_domestic_draw(self):
         from vega.panna.replaced_ties import replaced, settle_replaced_ties
         ed, teams, day, wrong, played = self.draw()

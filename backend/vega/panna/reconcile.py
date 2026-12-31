@@ -8356,6 +8356,32 @@ def _disputed_pitch_groups(pairs, matches, pitch, opta):
     return disputed
 
 
+def _past_fixture_rebuilds(conn, calc, pairs, locked):
+    """Check coverage while both games still explain the published counts.
+
+    A complete table can lose the second copy of a result. In an incomplete
+    edition update only the players on those sheets and their club totals.
+    """
+    games = defaultdict(dict)
+    for old, kept, season, *_ in pairs:
+        if season < 2025 and locked[old][4] in ("finished", "awarded"):
+            games[season].update((mid, locked[mid][1]) for mid in (old, kept))
+    editions = {ed for matches in games.values() for ed in matches.values()}
+    rebuild = set(filter_safe_rebuild_editions(conn, editions, agg_conn=calc))
+    players = set()
+    for season, matches in games.items():
+        mids = sorted(mid for mid, ed in matches.items() if ed not in rebuild)
+        if mids:
+            players.update((matches[mid], pid, team) for mid, pid, team in conn.execute(
+                """SELECT match_id, player_id, team_id FROM core.player_match_stats
+                   WHERE season_id=%s AND match_id=ANY(%s)
+                   UNION ALL
+                   SELECT match_id, player_id, team_id FROM core.lineup_players
+                   WHERE season_id=%s AND match_id=ANY(%s)""", (season, mids, season, mids),
+            ))
+    return editions, rebuild, players
+
+
 def _execute_match_merges(
     conn,
     agg_target,
@@ -9271,8 +9297,10 @@ def _execute_match_merges(
                         )
                     ]
 
+            local_touched_eds, past_rebuild, past_players = _past_fixture_rebuilds(
+                conn, agg_target, final_pairs, live_matches,
+            )
             local_touched_mids: set[int] = set()
-            local_touched_eds: set[int] = set()
             local_touched_teams: set[int] = set()
 
             for d_mid, c_mid, sid, rule, d_rec, c_rec in final_pairs:
@@ -10999,9 +11027,12 @@ def _execute_match_merges(
                     eds=sorted(local_touched_eds),
                     first_z_canon_wins_pairs=committed_canon_wins,
                 )
-                _mark_entities_changed(
-                    conn, local_touched_eds, local_touched_teams, local_touched_mids,
-                    rebuild=filter_safe_rebuild_editions(conn, local_touched_eds, agg_conn=agg_target),
+                from .ownership import _bump_invalidation_tx
+
+                rebuild = past_rebuild.union(filter_safe_rebuild_editions(conn, local_touched_eds, agg_conn=agg_target))
+                _bump_invalidation_tx(
+                    cur, eds=local_touched_eds, teams=local_touched_teams, mids=local_touched_mids,
+                    dirty_eds=rebuild, player_scopes=past_players,
                 )
 
     # Step C (agg_target): idempotently drain durable _fixture_agg_pending journals (moving first_z grades,

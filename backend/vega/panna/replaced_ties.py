@@ -111,7 +111,11 @@ def settle_replaced_ties(conn, *, dry_run=False):
             conn.execute("DELETE FROM ops.family_provenance WHERE match_id = ANY(%s)", ([row[0] for row in gone],))
             conn.execute("DELETE FROM ops.match_observations WHERE provider='opta' AND family='summary' AND match_id=ANY(%s)",
                          (sorted(removed),))
-            _mark_entities_changed(conn, {row[1] for row in gone}, {club for row in gone for club in row[2:]}, set())
+            # No result changed. Replacing a draw must not rebuild a table
+            # whose other matches may be missing from the archive.
+            _mark_entities_changed(
+                conn, {row[1] for row in gone}, {club for row in gone for club in row[2:]}, set(), rebuild=set(),
+            )
             return done
     finally:
         if not dry_run:

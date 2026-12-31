@@ -42,7 +42,7 @@ import unicodedata
 from . import scope
 from .store import Store
 
-from . import archive_attestations
+from . import archive_attestations, archive_regulation
 
 LAST_ARCHIVE_SEASON = 2020
 # After LAST_ARCHIVE_SEASON, each archive competition names the PitchAPI competition that
@@ -97,6 +97,8 @@ def code_manifest():
     files = {"vega/archives.py": HERE / "archives.py", "vega/scope.py": HERE / "scope.py", "vega/store.py": HERE / "store.py",
              "archives/edition.mjs": EDITION, "archives/twins.mjs": TWINS}
     files.update({f"shared/{name}": shared / name for name in SHARED_FILES})
+    for path in (HERE / "archive_regulation.py", archive_regulation.BOOK):
+        files[f"vega/{path.resolve().relative_to(HERE)}"] = path
     for attachment in (HERE / "archive_attestations.py", archive_attestations.BUNDESLIGA_PATH, archive_attestations.SCOTLAND_PATH):
         files[f"vega/{attachment.name}"] = attachment
     builders = sorted(SCRIPTS.glob("*.py"))
@@ -305,6 +307,8 @@ def match_row(match):
         supplied = _pair(source.get("ft"))
         if supplied and list(score) == [row["home_score_et"], row["away_score_et"]] and all(a <= b for a, b in zip(supplied, score)):
             ft = supplied
+    if ft is None and row["home_score_et"] is not None and match.get("competitionId"):
+        ft = archive_regulation.regulation(match, row, provider_of(match))
     row.update(home_score=score[0], away_score=score[1], home_score_90=ft and ft[0], away_score_90=ft and ft[1])
     if notes_of(row) != expected:
         raise ArchiveError(f"notes of {match['key']} cannot be typed: {match.get('notes')}")

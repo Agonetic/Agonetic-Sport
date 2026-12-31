@@ -368,7 +368,7 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
                     self.events(), self.published())
         before, api = all_data(), self.api(season)
         preview = self.regulation_command("--dry-run")
-        self.assertEqual(preview["matches"], 1)
+        self.assertEqual(preview["matches"], 1, preview)
         token = preview["plan_sha256"]
         self.regulation_command(status="invalid_scope")
         self.regulation_command("--dry-run", "--at-most", "1", status="invalid_scope")
@@ -416,6 +416,7 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
                       date_unverified=NULL,decided_on_penalties=NULL,source='footballcsv',status='finished' WHERE id=%s""", (mid,))
         self.assertEqual(self.regulation_command("--dry-run")["matches"], 1)
         self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'summary','opta')", (mid,))
+        self.addCleanup(self.x, "DELETE FROM ops.family_provenance WHERE match_id=%s AND family='summary'", (mid,))
         self.assertEqual(self.regulation_command("--dry-run")["matches"], 0)
 
     def test_22k_an_appearance_ordinal_never_mints_a_team(self):

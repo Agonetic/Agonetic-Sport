@@ -4336,7 +4336,8 @@ def _retained_kick_clocks(cur, others, details, source, teams, raw):
         if raw and key in raw.shots and key not in raw.unlinked_kicks:
             # A matching linked player alone is insufficient to supply the
             # missing clock of a different shot at the same minute.
-            if not raw.shot(key, row._replace(second=second)):
+            if (not raw.shot(key, row._replace(second=second))
+                    or key in raw.linked_kick_sources and raw.linked_kick_sources[key] != taker):
                 return None
             ax, ay, tick = raw.shots[key][5:]
             sx, sy, _, _ = normalize_opta_shot_coords(ax, ay, None, None)

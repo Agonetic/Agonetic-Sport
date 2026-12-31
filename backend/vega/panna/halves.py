@@ -208,11 +208,14 @@ def _kicks(rows: list[Row]) -> set[int]:
 
 
 def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None = None, last: int | None = None,
-                 *, keys=None, raw=None, previous=None, game_goals=None, takers=None, guarded=None) -> list[str | None]:
+                 *, keys=None, raw=None, previous=None, game_goals=None, takers=None, guarded=None,
+                 clock_links=None) -> list[str | None]:
     """The periods of all the shots of a match. `goals`: {(player, minute): half} of its goal events; `last`: their last minute."""
     clocks = raw.kick_clocks(rows, keys, takers, facts, previous=previous) if raw and keys else {}
+    played = (raw.played_goal_clocks(rows, keys, takers, facts, game_goals, clock_links, previous=previous)
+              if raw and keys and game_goals else {})
     timed = rows
-    if clocks and previous is not None:
+    if (clocks or played) and previous is not None:
         # A previous import may not have stored the seconds. Consult only
         # a matching action, solely to order the decision. Never write a tick.
         timed = []
@@ -221,11 +224,13 @@ def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None 
             if tick is None and row.penalty:
                 if key in clocks:
                     tick = clocks[key]
+                elif key in played:
+                    tick = raw.unlinked_clocks[key].second
                 elif raw.shot(key, row) is not None:
                     tick = raw.shots[key][-1]
             timed.append(row._replace(second=tick))
-    phases = confirmed_periods(timed, facts, goals, keys, raw, previous=previous, clocks=clocks)
-    if phases is None and game_goals:
+    phases = confirmed_periods(timed, facts, goals, keys, raw, previous=previous, clocks=clocks, played_clocks=played)
+    if phases is None and game_goals and not played:
         phases = confirmed_conversions(rows, facts, game_goals, keys, raw, by_clock=previous is not None, clocks=clocks)
     # A partial player correction cannot decide an unresolved kick from
     # the number of unlinked players or the minute after the clock reset.
@@ -354,6 +359,33 @@ class RawHalves:
                 return {}
             clocks[key] = second
         return clocks if clocks.keys() == self.unlinked_kicks.keys() else {}
+
+    def played_goal_clocks(self, rows, keys, takers, facts, events, links, *, previous=None, clubs=None):
+        """Recognize an already credited late goal, without resolving the raw action's player."""
+        if (not self.unlinked_clocks or not self.kick_keys or not facts.shoot_out or not links or not takers
+                or len(rows) != len(keys) or len(set(keys)) != len(keys)):
+            return {}
+        found = {}
+        for i, (key, row) in enumerate(zip(keys, rows)):
+            c = self.unlinked_clocks.get(key)
+            if (not c or c.kind != 16 or c.player is not None or not c.actor or c.actor != takers.get(key)
+                    or c.team is None or c.team != row.team or row.own or row.minute is None or row.minute < 90
+                    or row.period not in ("second_half", "extra_time") or row.period == "extra_time" and not facts.extra
+                    or None in (row.x, row.y) or previous is not None and previous[i] != row.period):
+                continue
+            player = links.get(("player", c.actor))
+            if player is None or row.player not in (None, player):
+                continue
+            credits = [(phase, team) for p, minute, phase, team, own in events
+                       if not own and (p, minute) == (player, row.minute)]
+            if credits != [(row.period, row.team)]:
+                continue
+            phase = clocks.clock_period(c, row, links, (facts.home, facts.away), actor=c.actor,
+                                        club=clubs[i] if clubs else None,
+                                        previous=previous[i] if previous is not None else None)
+            if phase == row.period:
+                found[key] = phase
+        return found
 
     def event(self, event_type, team, player, related, minute) -> int | None:
         """The period code of an event, None when the raw file does not settle it (PN-125)."""
@@ -704,7 +736,7 @@ class KeptHalves:
                              for key, row in rows], self.facts.get(mid, Facts()),
                             self.goals.get(mid, {}), extra=extra, last=self.last.get(mid),
                             keys=[key for key, _ in rows], raw=raw, game_goals=self.game_goals.get(mid),
-                            takers=takers, guarded=guarded)
+                            takers=takers, guarded=guarded, clock_links=self.clock_links)
 
 
 class Event(NamedTuple):
@@ -1046,6 +1078,8 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
                     if clock := raw.unlinked_clock(key, shot):
                         period = clocks.clock_period(clock, shot, clock_links,
                                                      (facts[mid].home, facts[mid].away), actor=label, previous=old)
+                        if clock.actor and label in (None, clock.actor) and player is not None:
+                            takers[key] = clock.actor
                 elif old in ("first_half", "second_half") and minute is not None and 45 <= minute <= 57:
                     # The order of the shots can establish the half even if the raw file only adds a card.
                     period = old
@@ -1088,7 +1122,8 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
         played = [(e.player, e.minute, e.period, e.team, e.own) for e in stored
                   if e.kind == "goal" and e.period != "penalties"] if mid in independent else None
         phases = settle_shots(taken, facts[mid], goals, extra, keys=[s[1] for s in shots[mid]], raw=raw,
-                              previous=[s[4] for s in shots[mid]], game_goals=played, takers=takers)
+                              previous=[s[4] for s in shots[mid]], game_goals=played, takers=takers,
+                              clock_links=clock_links)
         for stored_shot, shot, period in zip(shots[mid], taken, phases):
             no, key, player, _minute, old, *_, name, review = stored_shot
             if reviewed_only and (not review or "penalties" in (old, period)):

@@ -100,7 +100,7 @@ def rebound_periods(rows, goals, keys, raw, previous=None):
     return found
 
 
-def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None, clocks=None):
+def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None, clocks=None, played_clocks=None):
     """Split late penalties only when both the played score and the whole decision agree.
 
     The provider's clock restarts at 90 or 120. An equaliser and a kick can even
@@ -132,7 +132,8 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None, clocks=No
             return None
         explicit = None
         if raw is not None and key in raw.shots:
-            explicit = "penalties" if clocks and key in clocks else raw.shot(key, row)
+            explicit = ("penalties" if clocks and key in clocks else
+                        played_clocks[key] if played_clocks and key in played_clocks else raw.shot(key, row))
             if explicit not in ("second_half", "extra_time", "penalties"):
                 return None  # conflicting ID, clock, taker or outcome
         actor = row.player, row.minute
@@ -197,7 +198,7 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None, clocks=No
             periods[order.pop(0)] = "extra_time"
         elif known is not None or rows[first].minute < 120 <= rows[order[1]].minute:
             periods[order.pop(0)] = known
-    if clocks and {keys[i] for i in order} != set(raw.kick_keys):
+    if (clocks or played_clocks) and {keys[i] for i in order} != set(raw.kick_keys):
         return None
     periods.update(dict.fromkeys(order, "penalties"))
     played = [r for i, r in enumerate(rows) if r.goal and periods.get(i) != "penalties"]

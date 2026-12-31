@@ -101,7 +101,7 @@ class SeasonResults(unittest.TestCase):
             )
         ]
 
-    def command(self, *args, status="ok"):
+    def command(self, *args, status="ok", mode="restore-season-results"):
         (self.base / "vega/sources/data/season_results.json").write_text(json.dumps([self.review]))
         env = dict(
             os.environ,
@@ -111,7 +111,7 @@ class SeasonResults(unittest.TestCase):
         if "--dry-run" in args:
             env["PGOPTIONS"] = "-c default_transaction_read_only=on"
         res = subprocess.run(
-            [sys.executable, "-m", "vega.panna", "--mode", "restore-season-results", "--season", str(self.year), *args],
+            [sys.executable, "-m", "vega.panna", "--mode", mode, "--season", str(self.year), *args],
             env=env,
             cwd=self.base,
             capture_output=True,
@@ -123,6 +123,80 @@ class SeasonResults(unittest.TestCase):
         result = json.loads(res.stdout)
         self.assertEqual(result["status"], status, result)
         return result
+
+    def test_publish_reviewed_goals_only_for_an_unchanged_result(self):
+        token = self.command("--dry-run")["plan_sha256"]
+        self.command("--at-most", "3", "--plan-sha256", token)
+        path = self.base / "vega/sources/data/league_goals.json"
+        report = self.review["results"][0][5]
+        goals = [[0, 9, 0, "Home", None], [1, 45, 2, "Defender", "og"],
+                 [1, 47, 0, "Away", "pen"], [0, 90, 1, "Home", None]]
+        sheet = dict(competition=self.review["competition"], year=self.year,
+                     source=f"https://www.rsssf.org/tablesi/ijs{self.year}.html",
+                     credit="Denis Polsinelli et RSSSF", sheets={report: goals})
+
+        def run(*args, **kw):
+            path.write_text(json.dumps([sheet]))
+            return self.command(*args, mode="restore-league-goals", **kw)
+
+        m, = self.x("SELECT id FROM core.matches WHERE home_score=2 AND away_score=2 AND source='vega'").fetchone()
+        self.x("INSERT INTO core.match_coverage(season_id,match_id) VALUES (%s,%s) ON CONFLICT DO NOTHING", (self.year,m))
+        run("--dry-run", status="conflict")
+        self.review["competition"] = sheet["competition"] = "Icelandic_Premier"
+        self.x("""UPDATE core.provider_ids SET provider_key='Icelandic_Premier'
+                  WHERE entity_type='competition' AND entity_id=%s AND provider='opta'""", (self.cid,))
+        self.x("INSERT INTO core.countries(code) VALUES ('ISL') ON CONFLICT DO NOTHING")
+        self.x("UPDATE core.competitions SET name='Besta deild',country_code='ISL' WHERE id=%s", (self.cid,))
+        self.x("UPDATE core.matches SET home_score_ht=0,away_score_ht=0 WHERE id=%s", (m,))
+        run("--dry-run", status="conflict")
+        self.x("UPDATE core.matches SET home_score_ht=1,away_score_ht=1 WHERE id=%s", (m,))
+        self.x("DELETE FROM core.match_coverage WHERE match_id=%s", (m,))
+        before = self.state()
+        proof = run("--dry-run")
+        self.assertEqual((proof["matches"], proof["goals"], proof["updated"]), (1, 4, 0))
+        accept = ("--at-most", "1", "--plan-sha256", proof["plan_sha256"])
+        run(status="invalid_scope")
+        for field, invalid in (("credit", ""), ("source", "https://example.org/1"), ("competition", "Allsvenskan")):
+            saved = sheet[field]
+            sheet[field] = invalid
+            run(*accept, status="conflict")
+            sheet[field] = saved
+        run("--at-most", "1", "--plan-sha256", "0" * 64, status="changed_plan")
+        for idx, value in ((0, 1), (1, 92), (2, 1), (3, ""), (4, "invalid")):
+            old = goals[0][idx]
+            goals[0][idx] = value
+            run(*accept, status="conflict")
+            goals[0][idx] = old
+        goals[0][3] = "Changed name"
+        run(*accept, status="changed_plan")
+        goals[0][3] = "Home"
+        self.assertEqual(self.state(), before)
+        self.x("UPDATE core.matches SET home_score=4 WHERE id=%s", (m,))
+        run(*accept, status="conflict")
+        self.x("UPDATE core.matches SET home_score=2 WHERE id=%s", (m,))
+        self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'events','opta')", (m,))
+        run(*accept, status="conflict")
+        self.x("DELETE FROM ops.family_provenance WHERE match_id=%s", (m,))
+        self.assertEqual(run(*accept)["updated"], 1)
+        a, b = self.clubs[:2]
+        rows = self.x("""SELECT team_id,player_name,player_id,minute,minute_added,period,score_home,score_away,
+                         is_own_goal,is_penalty FROM core.match_events WHERE season_id=%s AND match_id=%s ORDER BY seq""",
+                      (self.year,m)).fetchall()
+        self.assertEqual(rows, [
+            (b, "Home", None, 9, None, "first_half", 1, 0, False, False),
+            (a, "Defender", None, 45, 2, "first_half", 1, 1, True, False),
+            (a, "Away", None, 47, None, "second_half", 1, 2, False, True),
+            (b, "Home", None, 90, 1, "second_half", 2, 2, False, False),
+        ])
+        self.assertEqual(self.x("""SELECT c.events,c.lineups,c.team_stats,p.provider
+                       FROM core.match_coverage c JOIN ops.family_provenance p USING (match_id)
+                       WHERE match_id=%s AND p.family='events'""",(m,)).fetchone(), ("ok","pending","pending","vega"))
+        before = self.state()
+        self.assertEqual(run("--dry-run")["matches"], 0)
+        self.assertEqual(run(*accept)["updated"], 0)
+        self.assertEqual(self.state(), before)
+        self.x("UPDATE core.match_events SET player_name='Someone else' WHERE season_id=%s AND match_id=%s", (self.year,m))
+        run(*accept, status="conflict")
 
     def test_limit_snapshot_preserved_booking_award_shootout_and_no_op(self):
         before = self.state()

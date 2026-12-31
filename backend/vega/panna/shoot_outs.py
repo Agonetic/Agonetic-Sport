@@ -211,6 +211,10 @@ def conversion_owners(conn, mids, *, lock=False):
     return {mid for mid, in conn.execute(
         """SELECT m.id FROM core.matches m JOIN ops.family_provenance f ON f.match_id=m.id
            WHERE m.id=ANY(%s) AND m.source='opta' AND m.status='finished' AND m.computed_shootout IS NULL
+             AND m.home_score_90<=m.home_score AND m.away_score_90<=m.away_score
+             AND m.home_score-m.home_score_90=m.away_score-m.away_score_90
+             AND ((m.home_score_et,m.away_score_et)=(m.home_score,m.away_score)
+                  OR (m.home_score_et IS NULL AND m.away_score_et IS NULL AND m.home_score=m.home_score_90))
              AND f.family='events' AND f.provider='opta' ORDER BY m.id""" + (" FOR SHARE OF f" if lock else ""),
         (sorted(mids),))}
 
@@ -237,7 +241,8 @@ def confirmed_conversions(rows, facts, events, keys, raw):
         if row.team not in teams or row.own:
             return None
         if i < len(rows) - n:
-            if row.period == "penalties":
+            # A late miss could be an unmarked part of the decision.
+            if row.period == "penalties" or not row.goal and (row.minute is None or row.minute >= 90):
                 return None
             if row.goal:
                 played[row.team] += 1

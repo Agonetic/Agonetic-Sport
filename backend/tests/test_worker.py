@@ -1719,6 +1719,41 @@ class WorkerTest(unittest.TestCase):
         self.db.execute("UPDATE core.lineups SET confirmed = false WHERE match_id = %s AND side = 'away'", (key[1],))
         self.assertEqual(self.at(kick - timedelta(minutes=8)).get("lineups", 0), 1)
 
+    def _calendar_pass(self, row):
+        day = datetime.fromisoformat(row["date"]).date()
+        self.calendar(row, day=day)
+        enqueue(self.db, "score", "calendar", target_date=day, run_after=self.now, priority=95)
+        self.assertTrue(self.worker.step())
+
+    def test_partial_calendar_does_not_remove_the_confirmation_deadline(self):
+        key, kickoff = "m_aaaaaa", self.now + timedelta(hours=4)
+        timed = match(key, kickoff, "not_started")
+        self._calendar_pass(timed)
+        partial = {field: value for field, value in timed.items() if field != "time_utc"}
+        self._calendar_pass(partial)
+        self.assertEqual(self.db.execute("SELECT kickoff_at FROM core.matches WHERE id=%s", (self.mid(key),)).fetchone(),
+                         (kickoff,))
+        self.assertEqual(self.watch(key)[:2], ("scheduled", kickoff + timedelta(minutes=105)))
+        self.assertEqual(planner._scores(self.db, kickoff + timedelta(minutes=106)), 1)
+
+    def test_rejected_final_keeps_postponed_watch_until_reinstated_at_the_same_time(self):
+        key, kickoff = "m_aaaaaa", self.now + timedelta(days=2)
+        self._calendar_pass(match(key, kickoff, "postponed"))
+        self._calendar_pass(match(key, kickoff - timedelta(days=3), "finished", (1, 0)))
+        self.assertEqual(self.db.execute("SELECT status FROM core.matches WHERE id=%s", (self.mid(key),)).fetchone(),
+                         ("postponed",))
+        self.assertEqual(self.watch(key)[:2], ("stopped", None))
+        self.assertEqual(planner._scores(self.db, self.now), 0)
+
+    def test_reinstatement_restarts_only_a_watch_stopped_by_a_terminal_match_status(self):
+        key, kickoff = "m_aaaaaa", self.now + timedelta(hours=4)
+        for status in ("not_started", "postponed", "not_started"):
+            self._calendar_pass(match(key, kickoff, status))
+        self.assertEqual(self.watch(key)[:2], ("scheduled", kickoff + timedelta(minutes=105)))
+        planner.stop_watch(self.db, self.mid(key), now=self.now)
+        self._calendar_pass(match(key, kickoff, "not_started"))
+        self.assertEqual(self.watch(key)[:2], ("stopped", None))
+
     def test_rescheduled_and_never_final_watches(self):
         start = self.now
         e_kick = start - timedelta(hours=1)
@@ -3225,6 +3260,61 @@ class W11WorkerDispatchTest(unittest.TestCase):
             self.assertEqual(reasons({"award due": waiting}, [2025]), ([], False))
             self.assertEqual(reasons({"award due": elapsed}, [2025]), (["award due"], False))
 
+    def test_a_reconnected_report_counts_every_session_exactly_once(self):
+        from unittest.mock import patch, MagicMock
+        from vega import worker as jobs
+
+        def run(worker, *, max_jobs, **_):
+            worker.done = 2 if max_jobs == 3 else 1
+            worker.results[("summary", "ok")] += worker.done
+            if max_jobs == 3:
+                raise psycopg.OperationalError("lost")
+
+        def recover(session, **_):
+            with self.assertRaises(psycopg.OperationalError):
+                session()
+            session()
+            return True
+
+        env = {"V2_DATABASE_URL": "postgresql://test@localhost/vega_v2", "PITCHAPI_API_KEY": "pk_test_synthetic"}
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, env, clear=True), \
+                patch.object(jobs, "connect", return_value=MagicMock()), patch.object(jobs, "keep_running", recover), \
+                patch.object(Worker, "run", run), contextlib.redirect_stdout(io.StringIO()) as console:
+            path = Path(folder) / "report.md"
+            self.assertEqual(main(["--report", str(path), "--max-jobs", "3"]), 0)
+            report = path.read_text()
+        self.assertIn("Jobs run: 3", report)
+        self.assertIn("| summary | ok | 3 |", report)
+        self.assertIn("family=summary outcome=ok count=3", console.getvalue())
+
+    def test_dispatch_skips_only_the_paused_award_component_before_the_ranking_cutoff(self):
+        from unittest.mock import patch
+        from vega import worker as jobs
+
+        now = datetime(2026, 12, 1, 2, tzinfo=timezone.utc)
+        steps = {step: (now.date(), now, None) for step in (*jobs.DAILY_ONCE_STEPS, "award due")}
+        steps["award upgrade 2025"] = (None, None, now + RETRY_DAILY_AFTER)
+        stale, independent = [2025], []
+        def check(_, *, include_award=True):
+            return stale if include_award else independent
+
+        with patch.object(jobs, "_read_daily_steps", return_value=steps), patch.object(jobs, "STALE_RANKINGS", 1), \
+                patch.object(jobs, "due_seasons", return_value=[]), patch.object(jobs, "elo_due", return_value=False), \
+                patch.object(jobs, "rounds_due", return_value=[]), patch.object(jobs, "projections_due", return_value=[]), \
+                patch("vega.actions.pending", return_value=[]), patch("vega.lineup.usuals_due", return_value=[]), \
+                patch("vega.award.upgradeable", return_value=[2025]), patch("vega.power.stale_rankings", side_effect=check):
+            def reasons(when=now):
+                return jobs.daily_work_due(None, None, when, check_sources=False)
+            self.assertEqual(reasons(), [])
+            self.assertEqual(reasons(now + RETRY_DAILY_AFTER), ["stale_rankings"])
+            independent.append(2025)
+            self.assertEqual(reasons(), ["stale_rankings"])
+            independent.clear()
+            stale.append(2026)
+            self.assertEqual(reasons(), ["stale_rankings"])
+            steps["ranking 2026"] = (None, None, now + RETRY_DAILY_AFTER)
+            self.assertEqual(reasons(), [])
+
     def test_W11_cli_modes_and_env_validation(self):
         from unittest.mock import patch
         from vega import worker as worker_mod
@@ -3239,13 +3329,16 @@ class W11WorkerDispatchTest(unittest.TestCase):
             ["--side-work", "ecs", "--lanes", "backfill"],
             ["--side-work", "ecs", "--until-idle"],
             ["--side-work", "ecs", "--calc-work", "only"],
+            ["--side-work", "ecs", "--transfermarkt", "only"],
+            ["--side-work", "process", "--transfermarkt", "only"],
+            ["--calc-work", "process", "--transfermarkt", "only"],
             ["--side-work", "media", "--lanes", "backfill"],
             ["--side-work", "media", "--until-idle"],
             ["--side-work", "media", "--calc-work", "process"],
             ["--side-work", "media", "--calc-work", "only"],
             ["--side-work", "media", "--transfermarkt", "process"],
         ):
-            with self.subTest(argv=argv), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            with self.subTest(argv=argv), patch.dict(os.environ, {}, clear=True), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 worker_mod.main(argv)
 
         # --side-work ecs fails fast with exit 2 when required VEGA_DAILY_* env vars are absent.

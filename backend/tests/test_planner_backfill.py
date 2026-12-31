@@ -219,6 +219,37 @@ class Backfill(unittest.TestCase):
             self.assertEqual(self.x("SELECT * FROM ops.fetch_jobs ORDER BY id").fetchall(), before)
             self.assertGreater(sum(planner.plan_backfill(self.db, NOW).values()), 1)
 
+    def test_current_progress_excludes_an_edition_that_lost_its_last_result(self):
+        current = """SELECT sum(expected), sum(done + empty), sum(failed)
+                     FROM api.ops_collection_progress WHERE family <> 'league_matches'"""
+        previous = """SELECT xmin::text,* FROM ops.collection_progress
+                      WHERE competition_season_id=2 ORDER BY source,family"""
+        planner.plan_backfill(self.db, NOW, limit=0)
+        history = self.x(previous).fetchall()
+        def counts(games):
+            self.x("SET ROLE vega_read")
+            try:
+                self.assertEqual(self.x(current).fetchone(), (len(FAMILIES) * games, 2, 1))
+                self.assertEqual(self.x("""SELECT count(*) FROM api.ops_collection_progress
+                                           WHERE competition_season_id=2 AND family='league_matches'""").fetchone(), (2,))
+                plan = self.x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + current).fetchone()[0][0]["Plan"]
+                self.assertEqual(plan["Temp Written Blocks"], 0)
+            finally:
+                self.x("SET ROLE vega_collect")
+
+        counts(4)
+        for season, edition, status, games in ((2027, 1, "finished", 4), (2026, 2, "finished", 4),
+                                                (2026, 2, "canceled", 3)):
+            self.x("""UPDATE core.matches SET season_id=%s, competition_season_id=%s, status=%s
+                      WHERE id=4""", (season, edition, status))
+            planner.plan_backfill(self.db, NOW, limit=0)
+            if edition == 2 and status == "finished":
+                # A nonempty edition gets the current run's refresh timestamp.
+                history = self.x(previous).fetchall()
+            else:
+                self.assertEqual(self.x(previous).fetchall(), history)
+            counts(games)
+
     def test_invalid_local_match_rolls_back_and_corrected_edition_is_recounted(self):
         self.x("""INSERT INTO core.matches(id,season_id,competition_season_id,source,status)
                   VALUES (0,2027,1,'pitchapi','finished')""")

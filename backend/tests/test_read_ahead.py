@@ -738,6 +738,16 @@ class ReadAheadTest(unittest.TestCase):
         self.assertEqual(set(held), {0})
         self.assertEqual(self.worker.done, 12)
 
+    def test_take_only_shared_slots_inside_the_read_ahead_window(self):
+        for slots, sent in (([1.2], []), ([0.8, 1.3], [0.8])):
+            with self.subTest(slots=slots), self.db.transaction(force_rollback=True):
+                self.queue("summary", keys=self.keys[:2], lane="score")
+                with unittest.mock.patch.object(self.client._pacer, "acquire", side_effect=slots), \
+                        unittest.mock.patch.object(self.client, "ahead") as request:
+                    self.assertTrue(self.quiet(self.worker._read_ahead))
+                    self.worker.release_held()
+                    self.assertEqual([call.kwargs["wait"] for call in request.call_args_list], sent)
+
     def test_a_result_is_read_ahead_and_a_calendar_runs_alone(self):
         from vega.jobs import enqueue
 
@@ -751,6 +761,38 @@ class ReadAheadTest(unittest.TestCase):
         # The three results gave their matches' details, all read.
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches WHERE status = 'finished'").fetchone()[0], 3)
         self.assertEqual((len(self.asked()), self.states()), (4 + 3 * 12, {"done": 4 + 3 * 12}))
+
+    def test_a_refused_answer_survives_a_key_change_lost_lease_and_shutdown(self):
+        for reason in ("changed_key", "lost_lease", "released"):
+            with self.subTest(reason=reason), self.db.transaction(force_rollback=True):
+                key = self.keys[0]
+                self.queue("summary", keys=[key], lane="score")
+                sent = []
+
+                def refuse(req, timeout):
+                    sent.append((self.seconds, req.full_url.split("/")[-1]))
+                    if len(sent) == 1:
+                        return 429, {"Retry-After": "3600"}, b'{"error":{"code":"RATE_LIMIT_EXCEEDED"}}'
+                    return 404, {}, b'{"error":{"code":"RESOURCE_NOT_FOUND"}}'
+
+                start = self._controlled_worker(refuse)
+                self.client.retries = 0
+                self.assertTrue(self.quiet(self.worker._read_ahead))
+                self.assertTrue(self.worker._held[0][1].sent())
+                if reason == "changed_key":
+                    self.db.execute("UPDATE core.provider_ids SET provider_key='m_zzzzzz' WHERE provider_key=%s", (key,))
+                    self.quiet(self.worker.step)
+                elif reason == "lost_lease":
+                    self.db.execute("UPDATE ops.fetch_jobs SET lease_token=gen_random_uuid() WHERE family='summary'")
+                    self.quiet(self.worker.step)
+                else:
+                    self.quiet(self.worker.release_held)
+                self.assertEqual(sent, [(0, key)])
+                self.assertEqual(self.worker._provider_paused_until, start + timedelta(hours=1))
+                self.assertTrue(self.db.execute("""SELECT slowed_until > now() + interval '5 hours'
+                                                FROM ops.rate_bucket WHERE bucket='pitchapi-ahead'""").fetchone()[0])
+                self.assertEqual(self.db.execute("SELECT count(*) FROM ops.fetch_log WHERE family='summary'").fetchone()[0], 1)
+                self.assertFalse(self.quiet(self.worker.step))
 
     def test_a_match_whose_key_changed_meanwhile_is_asked_for_again(self):
         self.queue("events", "momentum", keys=self.keys[:1])

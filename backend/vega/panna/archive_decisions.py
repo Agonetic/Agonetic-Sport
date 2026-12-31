@@ -13,6 +13,8 @@ from .missing_shot_periods import _LOCK
 
 # No ownership transfers. The secondary check covers rows where a different
 # feed, a manual selection or a retired identity has since taken over.
+# Restrict matches before the team joins. Otherwise a merge join can read
+# the entire away-team index and only then filter it by reviewed match id.
 _CONTEXT = """
 SELECT m.id,cs.archive_country,r.name,m.archive_position,
        m.is_neutral IS NOT NULL OR m.note IS NOT NULL
@@ -25,12 +27,14 @@ SELECT m.id,cs.archive_country,r.name,m.archive_position,
        OR EXISTS (SELECT 1 FROM core.provider_ids p WHERE p.entity_type='match' AND p.entity_id=m.id
                   AND p.provider IN ('pitchapi','opta'))
        OR h.merged_into IS NOT NULL OR a.merged_into IS NOT NULL
-FROM core.matches m
+FROM (SELECT id,competition_season_id,season_id,home_team_id,away_team_id,round_id,archive_key,
+             archive_position,is_neutral,note
+      FROM core.matches WHERE id=ANY(%s::integer[]) OFFSET 0) m
 JOIN core.competition_seasons cs ON cs.id=m.competition_season_id AND cs.season_id=m.season_id
 JOIN core.teams h ON h.id=m.home_team_id
 JOIN core.teams a ON a.id=m.away_team_id
 LEFT JOIN core.rounds r ON r.id=m.round_id AND r.competition_season_id=m.competition_season_id
-WHERE m.id=ANY(%s::integer[]) ORDER BY m.id
+ORDER BY m.id
 """
 
 _EVENTS = """

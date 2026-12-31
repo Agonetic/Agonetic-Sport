@@ -68,6 +68,7 @@ const COPY = {
       analyser_club: "Analyse du club",
       creer_alerte: "Création de l’alerte",
       mes_alertes: "Vos alertes",
+      dossier_match: "Dossier du match",
     },
     chart: {
       minutes: "{count} minutes au moins",
@@ -210,6 +211,7 @@ const COPY = {
       analyser_club: "Club analysis",
       creer_alerte: "Creating the alert",
       mes_alertes: "Your alerts",
+      dossier_match: "Match dossier",
     },
     chart: {
       minutes: "At least {count} minutes",
@@ -349,6 +351,7 @@ const COPY = {
       analyser_club: "Análisis del club",
       creer_alerte: "Creación de la alerta",
       mes_alertes: "Tus alertas",
+      dossier_match: "Dosier del partido",
     },
     chart: {
       minutes: "Al menos {count} minutos",
@@ -491,6 +494,7 @@ const COPY = {
       analyser_club: "Analyse des Vereins",
       creer_alerte: "Alarm wird erstellt",
       mes_alertes: "Ihre Alarme",
+      dossier_match: "Dossier zum Spiel",
     },
     chart: {
       minutes: "Mindestens {count} Minuten",
@@ -634,6 +638,7 @@ const COPY = {
       analyser_club: "Analisi del club",
       creer_alerte: "Creazione dell’avviso",
       mes_alertes: "I tuoi avvisi",
+      dossier_match: "Dossier della partita",
     },
     chart: {
       minutes: "Almeno {count} minuti",
@@ -776,6 +781,7 @@ const COPY = {
       analyser_club: "Analyse van de club",
       creer_alerte: "Melding aanmaken",
       mes_alertes: "Je meldingen",
+      dossier_match: "Wedstrijddossier",
     },
     chart: {
       minutes: "Minstens {count} minuten",
@@ -918,6 +924,7 @@ const COPY = {
       analyser_club: "Análise do clube",
       creer_alerte: "Criação do alerta",
       mes_alertes: "Seus alertas",
+      dossier_match: "Dossiê do jogo",
     },
     chart: {
       minutes: "Pelo menos {count} minutos",
@@ -1060,6 +1067,7 @@ const COPY = {
       analyser_club: "Анализ клуба",
       creer_alerte: "Создание уведомления",
       mes_alertes: "Ваши уведомления",
+      dossier_match: "Досье матча",
     },
     chart: {
       minutes: "Не менее {count} мин",

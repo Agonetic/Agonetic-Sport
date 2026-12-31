@@ -569,3 +569,24 @@ for (const timing of ["before", "after"]) {
     }
   });
 }
+
+test("D12: a dossier opens for whoever has its link, without a session or a plan, and no log holds which", async () => {
+  const id = "4350855c-dced-47a2-8980-99a5edb7e499";
+  const dossier = { id, match: "m_0EOsXz", lang: "fr", madeAt: "2026-12-31T20:00:00.000Z", content: { version: 1 } };
+  const { serve, commands, logs, model, close } = await stage({ store: { openDossier: ({ dossierId }) => (dossierId === id ? { ok: true, value: dossier } : { ok: false, code: "DOSSIER_GONE", message: "no such dossier" }) } });
+  try {
+    const ask = (path, method = "GET") => serve({ method, path, headers: {}, body: Buffer.alloc(0) });
+    const found = await ask(`/assistant/dossiers/${id}`);
+    assert.deepEqual([found.status, JSON.parse(found.body)], [200, { ok: true, data: dossier }]);
+    assert.equal(found.headers["cache-control"], "public, max-age=86400, immutable");
+    const gone = await ask(`/assistant/dossiers/${id.replace("4", "5")}`);
+    assert.deepEqual([gone.status, JSON.parse(gone.body).error.code, gone.headers["cache-control"]], [404, "DOSSIER_GONE", "no-store"]);
+    assert.equal((await ask(`/assistant/dossiers/${id}`, "POST")).status, 405);
+    const asked = commands.length;
+    for (const path of ["/assistant/dossiers/", "/assistant/dossiers/one", `/dossiers/${id}`, `/assistant/dossiers/${id}/x`, `/assistant/dossiers/${id.toUpperCase()}`]) assert.equal((await ask(path)).status, 404, path);
+    assert.equal(commands.length, asked);
+    assert.deepEqual([commands.every(([name]) => name === "openDossier"), model.requests.length, JSON.stringify(logs).includes(id)], [true, 0, false]);
+  } finally {
+    await close();
+  }
+});

@@ -176,6 +176,7 @@ const WRITERS = {
   "components/PageFeedback.jsx": "form",
   "components/ShotZones.jsx": "mark",
   "components/CopyButton.jsx": "mark",
+  "components/DossierLive.jsx": "mark",
   "components/WikiExplorer.jsx": "mark",
 };
 test("EI-8 every file that pays, signs out, sends, copies or leaves the site is known, and closed to early taps", () => {

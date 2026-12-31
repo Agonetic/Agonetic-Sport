@@ -3,15 +3,18 @@
  * question is opened on the account's week before anything is spent, the answer is streamed, and the question is
  * closed at its cost whatever happened, given back when nothing was answered. What was answered is kept in the
  * account's own conversations when the page names one. No question, no answer and no account in any log.
+ * Beside it, GET /assistant/dossiers/<id>: a match dossier, for anyone who has its link (section 10).
  * Failure modes: FAILURE_MODES.md, sections 2, 4 and 8.
  */
 import Anthropic from "@anthropic-ai/sdk";
 import { QUESTION_HELD, QUESTION_MAX } from "../../../../dashboard/shared/assistant-plans.js";
+import { dossierAt } from "../../../../dashboard/shared/dossiers.js";
 import { isConversationId } from "../../../account/src/conversation-store.mjs";
 import { createAddressSeal } from "../../../account/src/alert-address.mjs";
 import { keyringOf } from "../../../account/src/front.mjs";
 import { createSessionVerifier } from "../../../account/src/session.mjs";
 import { createStoreClient, lambdaInvoker, StoreRefusal, StoreUnavailable } from "../../../account/src/store-client.mjs";
+import { DOSSIERS_WRITTEN } from "../dossier/tool.mjs";
 import { createApi } from "../tools/api.mjs";
 import { AGENT_TOOLS, runTool } from "../tools/index.mjs";
 import { createCatalogue, ToolRefusal } from "../tools/scope.mjs";
@@ -22,6 +25,8 @@ import { createNames } from "./names.mjs";
 import { LANGS, systemOf } from "./prompt.mjs";
 
 export const PATH = "/assistant/ask";
+/** Where the site reads a match dossier for whoever has its link: BASE + its address on the site. */
+export const BASE = "/assistant";
 /** Chosen on the fifty questions of eval/: as right as Opus 5.6 there, for half its price (README.md). */
 export const DEFAULT_MODEL = "claude-sonnet-5-6";
 export const DEFAULT_EFFORT = "low";
@@ -41,6 +46,7 @@ const CODES = {
   UNSUPPORTED_MEDIA_TYPE: [415, false, "Corps JSON attendu."],
   BODY_TOO_LARGE: [413, false, "Corps trop volumineux."],
   INVALID_JSON: [400, false, "JSON invalide."],
+  DOSSIER_GONE: [404, false, "Ce dossier n'existe pas."],
   SESSION_REQUIRED: [401, false, "Session requise."],
   SESSION_EXPIRED: [401, true, "Session expirée."],
   SESSION_INVALID: [401, false, "Session invalide."],
@@ -176,11 +182,15 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
       const names = createNames();
       const favorites = asked.favorites ?? [];
       names.learn(favorites.map(({ kind, id, name }) => ({ id, nom: name, ...(kind === "nations" && { page: pages.nation(id) }) })));
-      const read = api.reader({ accountId, level: asked.level, signal: signal ? AbortSignal.any([signal, deadline]) : deadline, onBody: names.hear });
+      const over = signal ? AbortSignal.any([signal, deadline]) : deadline;
+      const read = api.reader({ accountId, level: asked.level, signal: over, onBody: names.hear });
       const today = new Date(clock() * 1000).toISOString().slice(0, 10);
       // The current season helps, and its absence stops nothing.
       const season = (await catalogue(read).catch(() => null))?.defaultSeason ?? null;
-      const context = { read, catalogue, today, redistributes: false, alerts: alertsOf(accountId, email, question.lang) };
+      const context = {
+        read, catalogue, today, redistributes: false, alerts: alertsOf(accountId, email, question.lang),
+        writer: { client, model, effort, store, lang: question.lang, signal: over, left: DOSSIERS_WRITTEN },
+      };
       outcome = await answerQuestion({
         client,
         model,
@@ -217,8 +227,26 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
     log(JSON.stringify({ ...note, status: 200, ms: Date.now() - started, ...(first !== null && { first }), stop, ...(fault && { fault }), ...(reason && { reason }), ...(faults && { faults }), ...(cutLinks && { cutLinks }), ...(!isClosed && { closed: false }), ...(isKept === false && { kept: false }), level: asked.level, turns, tools, tokens: usage, cost, models }));
   }
 
+  /** A match dossier for whoever has its link: no session, no plan, nothing of who asked for it. It never changes. */
+  async function open(dossierId, method) {
+    if (method !== "GET") return failure("METHOD_NOT_ALLOWED", { headers: { allow: "GET" } });
+    try {
+      const dossier = await store.call("openDossier", { dossierId });
+      return { status: 200, headers: { ...BASE_HEADERS, "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=86400, immutable" }, body: JSON.stringify({ ok: true, data: dossier }) };
+    } catch (error) {
+      if (error instanceof StoreRefusal && error.code === "DOSSIER_GONE") return failure("DOSSIER_GONE");
+      if (error instanceof StoreUnavailable) return failure("STORE_UNAVAILABLE", { headers: { "retry-after": "5" } });
+      throw error;
+    }
+  }
+
   async function decide({ method, path, headers, body }, signal, note, started) {
     if (typeof method !== "string" || typeof path !== "string") return failure("INVALID_REQUEST");
+    const dossierId = path.startsWith(BASE) ? dossierAt(path.slice(BASE.length)) : null;
+    if (dossierId) {
+      note.route = "/assistant/dossiers";
+      return open(dossierId, method);
+    }
     if (path !== PATH) return failure("NOT_FOUND");
     note.route = PATH;
     if (method !== "POST") return failure("METHOD_NOT_ALLOWED", { headers: { allow: "POST" } });

@@ -7,6 +7,7 @@
  * operators' routes, and any read in bulk.
  */
 import { z } from "zod";
+import { dossier_match } from "../dossier/tool.mjs";
 import { ReadRefusal } from "./api.mjs";
 import { chartOf } from "./chart.mjs";
 import { analyser_club } from "./investigation.mjs";
@@ -51,6 +52,7 @@ export const TOOLS = Object.freeze({
 export const OWN_TOOLS = Object.freeze({
   creer_alerte,
   mes_alertes,
+  dossier_match,
 });
 
 /** All that Agon has, in the order the model is given them. */
@@ -72,7 +74,7 @@ const REFUSALS = {
 
 /**
  * Runs one tool: `{ ok, value }`, `value` being what the model reads, a refusal included. Only a fault of our own
- * code or a cancelled question is thrown. `context`: { read, catalogue, today, redistributes, alerts } (`alerts`: the reader's own, for Agon alone). `isDrawn`: the lines are
+ * code or a cancelled question is thrown. `context`: { read, catalogue, today, redistributes }, and for Agon alone `alerts` (the reader's own) and `writer` (dossier/tool.mjs). `isDrawn`: the lines are
  * for the page too, as `chart` (chart.mjs), when the read can be drawn. `tools`: those the caller offers; Agon's own
  * are unknown to a caller that does not name them. `spend(usage)`: told of what a tool asked of the model itself, as
  * the API says it, for the question's cost; a tool that needs it is one of Agon's own.

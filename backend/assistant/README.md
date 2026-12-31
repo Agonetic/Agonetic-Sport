@@ -14,6 +14,7 @@ pass signed at the reader's level, so the gate that refuses a reserved read to a
 |---|---|
 | `src/tools` | The tools both doors share, the ones of the assistant alone (`OWN_TOOLS`: `alerts.mjs`, an alert made, listed, stopped), the API client, the names people use turned into identifiers |
 | `src/agent` | The model loop, the prompt, the HTTP handler of the assistant |
+| `src/dossier` | The match dossier: its figures, its words, the tool that makes it (Agon's alone) |
 | `src/mcp` | The MCP handler, its key and token checks, the questions ready to pick (`prompts.mjs`), the charts (`charts.mjs`) |
 | `lambda` | The two entries |
 | `eval` | Fifty questions and their checks, to choose a model on facts |
@@ -64,6 +65,16 @@ A comment line (`: …`) keeps the connection open. Nothing after `done` or `err
 
 The codes of `error`: `ASSISTANT_BUSY`, `ASSISTANT_TIMEOUT`, `ASSISTANT_NO_ANSWER` (`retry: true`), `ASSISTANT_UNAVAILABLE`
 (our key or our request: `retry: false`), `INTERNAL`. A question lasts 140 seconds at most, and twelve reads.
+
+## A match dossier
+
+`GET /assistant/dossiers/<id>`, no session: `{ "ok": true, "data": { "id", "match", "lang", "madeAt", "content" } }`, or `404 DOSSIER_GONE`.
+`content` is what the site's page `/dossiers/<id>` draws (`src/dossier/facts.mjs`) with its `words`. It never changes. The tool
+`dossier_match` writes it when a reader asks Agon to prepare a match, and the answer holds its link.
+
+Three asked to the real model on 31 December 2026: $0.045 to $0.050 each, 15 to 20 s, about five questions' worth. A week holds
+four of them in Plus and fourteen in Pro, if nothing else is asked. Two of the three had been written twice whole; since then,
+only the texts refused are (`eval/dossiers.mjs` measures it, and names what was refused).
 
 ## On this computer
 

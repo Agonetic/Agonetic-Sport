@@ -80,9 +80,17 @@ const link = (row) => (row.page ? `[${row.nom ?? row.joueur ?? row.club}](${row.
 const table = (heads, rows) => [`| ${heads.join(" | ")} |`, `| ${heads.map((_, i) => (i > 1 ? "---:" : "---")).join(" | ")} |`, ...rows.map((row) => `| ${row.map((cell) => cell ?? "–").join(" | ")} |`)].join("\n");
 const competitionIn = (question) => /premier league|serie a|bundesliga|laliga|liga|ligue 2|ligue 1|ligue des champions|champions league/.exec(fold(question))?.[0].replace(/^./, (first) => first.toUpperCase()) ?? "Ligue 1";
 /** The names of a question: the words with a capital, but the first of a sentence. */
-const namesIn = (question) => [...question.matchAll(/(?<![.?!]\s|^)(\p{Lu}[\p{L}'’-]+(?:\s\p{Lu}[\p{L}'’-]+)*)/gu)].map(([name]) => name).filter((name) => !/^(Agonetic|Score|Ligue|Ballon|Quel|Qui|Compare)/.test(name));
+const namesIn = (question) => [...question.matchAll(/(?<![.?!]\s|^)(\p{Lu}[\p{L}'’-]+(?:\s\p{Lu}[\p{L}'’-]+)*)/gu)].map(([name]) => name).filter((name) => !/^(Agonetic|Score|Ligue|Ballon|Quel|Qui|Compare|Prépare|Dossier)/.test(name));
 
 const SCRIPT = [
+  [
+    /prepare|dossier/,
+    (question) => {
+      const [club, adversaire] = namesIn(question);
+      return club ? [["dossier_match", { club, ...(adversaire && { adversaire }) }]] : [];
+    },
+    ([{ page, rencontre, retient, message } = {}]) => (page ? `${retient}\n\n[Dossier ${rencontre}](${page})` : (message ?? "Donnez-moi un club, ou les deux.")),
+  ],
   [/\b(pari|parier|paris sportifs|mise|cote|bet|odds|apuesta)\b/, () => [], () => "Je ne donne pas de conseil de pari. Je peux en revanche vous dire ce que le modèle d'Agonetic estime pour un match, comme une probabilité et sans certitude."],
   [
     /buteur|scorer|goleador|marque le plus/,
@@ -120,8 +128,27 @@ const SCRIPT = [
   ],
 ];
 
+/** A dossier's words (src/dossier/write.mjs), each figure one it was given; only the parts it was asked for. */
+function dossierWords({ messages, output_config }) {
+  const { domicile: home, exterieur: away, prevision_agonetic: odds } = JSON.parse(messages[0].content.split("\n").at(-1));
+  const [scorer, rival] = [home, away].map((side) => side.joueurs_cles?.[0]);
+  const parts = {
+    prevision: () => ({ titre: odds.victoire_exterieur_pourcent > odds.victoire_domicile_pourcent ? `Un avantage à ${away.nom}` : `Un avantage à ${home.nom}`, texte: `${home.nom} a ${odds.victoire_domicile_pourcent} % de chances de gagner, ${away.nom} ${odds.victoire_exterieur_pourcent} %.` }),
+    forme: () => ({ titre: "Les derniers matchs", texte: `${home.nom} : ${home.forme.points} points pris. ${away.nom} : ${away.forme.points} points pris.` }),
+    tirs: () => ({ titre: "D'où viennent les tirs", texte: `${home.nom} tire ${String(home.tirs.tirs_par_match).replace(".", ",")} fois par match. ${away.nom} tire ${String(away.tirs.tirs_par_match).replace(".", ",")} fois par match.` }),
+    joueurs: () => ({ titre: "Ceux qu'il faut suivre", texte: `Côté ${home.nom}, ${scorer?.nom ?? "personne"}. Côté ${away.nom}, ${rival?.nom ?? "personne"}.` }),
+  };
+  const asked = Object.keys(output_config.format.schema.properties).filter((name) => name in parts);
+  return {
+    titre: `${home.nom} – ${away.nom}, ce que disent les chiffres`,
+    chapeau: `Un texte de démonstration, écrit sans intelligence artificielle, sur les vrais chiffres de ${home.nom} et de ${away.nom}.`,
+    ...Object.fromEntries(asked.map((name) => [name, parts[name]()])),
+  };
+}
+
 /** The demonstration's `reply`: one or two reads, then the answer. */
 export function demo(body) {
+  if (body.output_config?.format) return { content: [{ type: "text", text: JSON.stringify(dossierWords(body)) }] };
   const from = body.messages.findLastIndex((m) => m.role === "user" && typeof m.content === "string");
   const question = body.messages[from].content;
   const read = body.messages.slice(from + 1).filter((m) => m.role === "user").map((m) => m.content.filter((b) => b.type === "tool_result").map((b) => JSON.parse(b.content)));

@@ -527,6 +527,21 @@ What stays at Neon after « Déconnecter »: the application's own right to rene
 also erases Neon's agreement, so that an application that comes back asks again (`forgetOthers`,
 `dashboard/frontend/src/services/authorize.js`).
 
+## 21. The match dossiers (`src/dossier-store.mjs`, `sql/013_match_dossiers.sql`, `test/dossiers.test.mjs`)
+
+Written on 31 December 2026: Agon writes the dossier of a match to come, and its page is shared by its link (the owner's
+request). It is the one thing of this schema that anyone may read: it belongs to nobody.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| D1 | A shared dossier says who asked for it, or what they typed. | Neither is ever sent to the store: the row holds a match, a language, a hash of the figures and the page's content. An erased account leaves nothing here to erase. |
+| D2 | Somebody finds the dossiers one after the other. | The link is a random UUID, and no command lists them. |
+| D3 | A lost reply is sent again: two dossiers, or a shared one that changes under its readers. | The identifier is the assistant's own: the first row stays, never replaced. |
+| D4 | The same match is written, and paid, for each person who asks. | The same match, language and figures within 24 hours give the dossier already there. |
+| D5 | A malformed command, an account's name slipped in, half of an emoji, a NUL, a content without end. | Refused before any statement; 80,000 characters at most. |
+| D6 | A link that never was. | `DOSSIER_GONE`, the same for every one. |
+| D7 | The base grows without end. | Each new one costs its reader's week of AI (about 15 KB kept for 2 cents spent): the quota bounds it. |
+
 ## 22. The alerts a person asks Agon for (`src/alert-*.mjs`, `sql/014_alerts.sql`, `test/alerts.test.mjs`, `test/alert-watch.test.mjs`)
 
 Written on 31 December 2026: « préviens-moi quand un jeune explose en Ligue 2 » (the owner's request). Agon makes the alert in

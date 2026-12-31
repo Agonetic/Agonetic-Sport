@@ -17,6 +17,7 @@ import { isAssistantClosed } from "./src/services/assistant-country.js";
 import {
   ASSISTANT_PATH,
   conversationAt,
+  dossierAt,
 } from "./src/services/assistant-path.js";
 import {
   playerMatchesQuery,
@@ -112,6 +113,7 @@ function resolveInternalTarget(
   if ((isPast || cleanPath === ASSISTANT_PATH) && isAssistantClosed(country))
     return `${INTERNAL_PREFIX}/${lang}/agon/closed`;
   if (isPast) return `${INTERNAL_PREFIX}/${lang}/agon/e`;
+  if (dossierAt(cleanPath)) return `${INTERNAL_PREFIX}/${lang}${cleanPath}`;
   if (!PUBLIC_ROUTES.has(cleanPath)) {
     return `${INTERNAL_PREFIX}/${lang}/not-found-page`;
   }

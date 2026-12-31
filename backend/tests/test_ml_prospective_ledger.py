@@ -300,12 +300,12 @@ class ProspectiveLedgerFixture(ReleaseFixture):
                 self.db, opportunity_id=opp["opportunity_id"], event_type=kind, system_id=system,
                 reason_code=reason, evidence_sha256=_sha(reason))
 
-    def settle(self, opp, goals=(2, 1)):
+    def settle(self, opp, goals=(2, 1), *, observed_at=None):
         with self.role("evaluator"):
             return ml_ledger.record_match_outcome(
                 self.db, season_id=2026, match_id=opp["match_id"], source="opta", status="finished",
                 home_goals_90=goals[0], away_goals_90=goals[1], regulation_complete=True,
-                observed_at=opp["ko"] + timedelta(hours=2))
+                observed_at=observed_at or opp["ko"] + timedelta(hours=2))
 
     def evaluate(self, horizon="T60", *, version="eval-v2-0..10+", as_of=None, batch_size=1):
         with self.role("evaluator"):
@@ -387,6 +387,29 @@ class GateDProspectiveLedgerE2ETest(ProspectiveLedgerFixture):
                 self.assertEqual(before, self.db.execute(probe, (mid,)).fetchall())
         self.assertEqual(self.db.execute("""SELECT count(*) FROM ml_shadow.forecast_opportunity_events
             JOIN ml_shadow.forecast_opportunities USING(opportunity_id) WHERE match_id=%s""", (mid,)).fetchone(), (1,))
+
+    def test_replaying_an_earlier_observation_does_not_reverse_a_correction(self):
+        opp = self.opportunity("J2")
+        for args in self.paired_inputs(opp):
+            self.issue(args)
+        first = self.settle(opp)
+        corrected = self.settle(opp, (1, 1))
+        self.assertEqual((first["outcome_revision"], corrected["outcome_revision"]), (1, 2))
+        expected = self.evaluate("J2")["paired"]
+        self.assertEqual(expected["jointly_evaluated"], 1)
+        probe = """SELECT outcome_id, xmin::text FROM ml_shadow.match_outcomes
+                   WHERE season_id=2026 AND match_id=%s ORDER BY outcome_revision"""
+        before = self.db.execute(probe, (opp["match_id"],)).fetchall()
+
+        self.assertEqual(self.settle(opp, (1, 1)), dict(corrected, inserted=False))
+        self.assertEqual(self.settle(opp), dict(first, inserted=False))
+        self.assertEqual(self.db.execute(probe, (opp["match_id"],)).fetchall(), before)
+        self.assertEqual(self.evaluate("J2")["paired"], expected)
+
+        reversal = self.settle(opp, observed_at=opp["ko"] + timedelta(hours=3))
+        self.assertTrue(reversal["inserted"])
+        self.assertEqual(reversal["outcome_revision"], 3)
+        self.assertNotEqual(self.evaluate("J2")["paired"]["ll_1x2"], expected["ll_1x2"])
 
     def test_evaluation_retry_rejects_divergent_score(self):
         opp = self.opportunity("J2")

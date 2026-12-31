@@ -1,5 +1,6 @@
 import { isNumber } from "../model.js";
-import { aggregateSeason } from "./season-player.js";
+import { withoutResult } from "./fixtures.js";
+import { aggregateSeason, finishedAppearances } from "./season-player.js";
 import { playerDateTest } from "./player-season-history.js";
 
 function day(value) {
@@ -28,9 +29,16 @@ function listed(lineup, playerId) {
     (lineup.starters?.includes(playerId) || lineup.subs?.includes(playerId))
   );
 }
-function classify(appearance, lineup, upcoming, playerId) {
+function classify(appearance, lineup, match, playerId) {
   if (isNumber(appearance?.minutes) && appearance.minutes > 0) return "played";
-  if (upcoming) return "upcoming";
+  if (withoutResult(match)) return "participation_unknown";
+  if (
+    ["not_started", "scheduled", "upcoming"].includes(
+      String(match.status || "").toLowerCase(),
+    ) ||
+    match.finished === false
+  )
+    return "upcoming";
   if (
     appearance?.minutes === 0 &&
     (appearance?.starter === false ||
@@ -155,16 +163,7 @@ export function playerCompetitionHistory(
   const rows = [...sources.values()]
     .map((entry) => {
       const match = entry.match;
-      const upcoming =
-        ["not_started", "scheduled", "upcoming"].includes(
-          String(match.status || "").toLowerCase(),
-        ) || match.finished === false;
-      const status = classify(
-        entry.appearance,
-        entry.lineup,
-        upcoming,
-        playerId,
-      );
+      const status = classify(entry.appearance, entry.lineup, match, playerId);
       return {
         ...entry,
         row: entry.appearance || null,
@@ -179,6 +178,23 @@ export function playerCompetitionHistory(
           String(a.match?.date || a.appearance?.date || ""),
         ) || String(a.match.id).localeCompare(String(b.match.id)),
     );
+  // Keep the full log. Both summaries use the season's own records and fixtures,
+  // falling back to team sheets, or to standalone profiles without status data.
+  const matches = (history || []).flatMap(({ data }) => data?.matches || []);
+  const fixtures = [
+    ...rows.map(({ match }) => match),
+    ...(history || []).flatMap(({ data }) => data?.fixtures || []),
+  ];
+  const appearances = rows.flatMap(({ appearance }) =>
+    appearance ? [appearance] : [],
+  );
+  const summary =
+    (history || []).some(({ data, profile }) => data && profile) ||
+    matches.some((m) => m.status) ||
+    fixtures.some((m) => m.status)
+      ? finishedAppearances({ matches, fixtures }, appearances)
+      : appearances;
+  const included = new Set(summary);
   const grouped = new Map();
   for (const item of rows) {
     const key = JSON.stringify([item.season, item.teamId]);
@@ -210,7 +226,7 @@ export function playerCompetitionHistory(
         first.appearance?.league || first.match.league?.name || "Compétition",
     };
     const groupProfile = aggregateSeason(
-      items.filter((item) => item.appearance).map((item) => item.appearance),
+      items.map((item) => item.appearance).filter((row) => included.has(row)),
       playerId,
     );
     const entry = {
@@ -235,9 +251,6 @@ export function playerCompetitionHistory(
     rows,
     sections,
     groups: sections.map((section) => section.group),
-    profile: aggregateSeason(
-      rows.filter((r) => r.appearance).map((r) => r.appearance),
-      playerId,
-    ),
+    profile: aggregateSeason(summary, playerId),
   };
 }

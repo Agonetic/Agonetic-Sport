@@ -705,6 +705,38 @@ class RepairKicks(OptaFilesCase):
         self.assertEqual(self.db.execute("""SELECT player_id FROM core.match_actions WHERE season_id=2026
            AND match_id=%s AND event_id=5""", (mid,)).fetchone(), (None,))
 
+    def test_a_held_match_cannot_gain_new_shot_periods_on_either_kind_of_replay(self):
+        mid = self.held_equaliser()
+        self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.db.execute("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,candidate_entity_ids)
+                           VALUES ('match','opta','decider','No name','AMBIGUOUS',ARRAY[%s]::int[])""", (mid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        prior = {k: v[1] for k, v in self.shots(mid).items()}
+        for mode in ("shots", "actions"):
+            with self.subTest(mode=mode):
+                if mode == "shots":
+                    self.sync(shots=self.file)
+                else:
+                    self.rebuild()
+                self.assertEqual({k: v[1] for k, v in self.shots(mid).items()}, prior)
+
+    def test_a_missing_second_alone_cannot_erase_an_existing_credit_or_assign_a_new_one(self):
+        mid = self.held_equaliser()
+        self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.db.execute("""UPDATE core.shots SET period='penalties'
+            WHERE season_id=2026 AND match_id=%s AND provider_shot_key IN ('104','107')""", (mid,))
+        self.publish_scores()
+        credit = """SELECT provider_shot_key,player_id FROM core.shots WHERE season_id=2026
+                    AND match_id=%s AND provider_shot_key IN ('5','106') ORDER BY provider_shot_key"""
+        before = self.db.execute(credit, (mid,)).fetchall()
+        self.assertEqual(before, [("106", self.player["a3"]), ("5", self.player["a3"])])
+        self.sync(shots=[(*r[:3], None, *r[4:]) if r[1] == 106 else r for r in self.file])
+        self.assertEqual(self.db.execute(credit, (mid,)).fetchall(), before)
+        self.db.execute("""UPDATE core.shots SET player_id=NULL, reported_player_key='a3' WHERE season_id=2026
+                           AND match_id=%s AND provider_shot_key='106'""", (mid,))
+        self.sync(shots=[(*r[:3], None, *r[4:]) for r in self.file[::-1]])
+        self.assertEqual(self.db.execute(credit, (mid,)).fetchall(), [("106", None), ("5", self.player["a3"])])
+
     def test_reordered_replay_of_conversion_only_files_keeps_the_independent_confirmation(self):
         for case in ("cup-a", "cup-b", "cup-c"):
             mid = conversion_match(self, case)

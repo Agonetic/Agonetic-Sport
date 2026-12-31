@@ -126,13 +126,15 @@ class KnockoutTimes(Base):
                   for team in teams for num in range(6)]
         good = []
         for day, (old_extra, new_extra) in enumerate([
-            (None, (2, 2)), ((1, 1), None), ((1, None), None), (None, (3, 3)),
+            (None, (2, 2)), ((1, 1), None), ((1, None), None), (None, (3, 3)), (None, None),
         ], 1):
             date_played = date(SEASON, 3, day)
             a = self.match(ed, *teams, date_played, score=(1, 1), by="opta", ht=(0, 0))
             b = self.match(ed, *teams, date_played, score=(2, 2), ht=(0, 0))
             if old_extra is None and new_extra == (2, 2):
                 good.append((a, b))
+            if old_extra is None and new_extra is None:
+                self.x("UPDATE core.matches SET home_penalty_score=4,away_penalty_score=3 WHERE id=%s", a)
             for mid, pair in [(a, old_extra), (b, new_extra)]:
                 if pair:
                     self.x("UPDATE core.matches SET home_score_et=%s, away_score_et=%s WHERE id=%s", *pair, mid)

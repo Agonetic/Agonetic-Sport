@@ -171,6 +171,19 @@ class StoreTest(unittest.TestCase):
                                      home_penalty_score,away_penalty_score FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
                          (1, 1, None, None, 1, 1, None, None))
 
+    def test_a_shootout_already_played_cannot_supply_a_new_baseline_either(self):
+        fixture = self._opta_calendar()
+        x = self.db.execute
+        mid = fixture("2026-03-19", (1, 1), key="m_001039")
+        x("UPDATE core.matches SET home_penalty_score=4,away_penalty_score=3 WHERE id=%s", (mid,))
+        for final in ((1, 1), (2, 2)):
+            with self.subTest(final=final), self.db.transaction(force_rollback=True):
+                request = dict(self._away_first("m_001039", "2026-03-19", final, score_penalty_home=4, score_penalty_away=3),
+                               home_team=self.a, away_team=self.b)
+                self.store.save_matches(self.normalize("summary", request), self.edition)
+                self.assertEqual(x("""SELECT home_score,away_score,home_score_90,away_score_90,home_penalty_score,away_penalty_score
+                                     FROM core.matches WHERE id=%s""", (mid,)).fetchone(), (1, 1, None, None, 4, 3))
+
     def test_a_compatible_shootout_never_imports_a_contradictory_period_alongside_it(self):
         fixture = self._opta_calendar()
         x = self.db.execute

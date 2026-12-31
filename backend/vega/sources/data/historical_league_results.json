@@ -1386,5 +1386,576 @@
       }
     ],
     "calendar": "49b658b5e979f0d7803e93cc4ed9b7d37c6555389647c139729084fc72fd29ad"
+  },
+  {
+    "league": "l_v0000345",
+    "opta": "WSL",
+    "season": "2025/2026",
+    "reference": "https://en.wikipedia.org/wiki/2025%E2%80%9326_Women%27s_Super_League",
+    "sheets": [
+      {
+        "decision": "finish",
+        "match": "ao64tei0ejhrks14qw3vpb8r8",
+        "previous": [
+          "2026-04-25",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "dcdnoyf6kzhj46iyfm7xq43fy",
+        "away": "36tr17foeaf9ejjmt2txuoy3y",
+        "kickoff": "2026-04-25T11:00:00Z",
+        "score": [
+          3,
+          2
+        ],
+        "halftime": [
+          1,
+          1
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/04/25/national/england/womens-super-league/2025-2026/brighton-w/vs/man-city-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "ap3kbbcj91481lrke6l2l3h1w",
+        "previous": [
+          "2026-04-26",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "mjejb0x57ms54j9ry6s8njwh",
+        "away": "cz26xwowfjp8ei14n9z2ac135",
+        "kickoff": "2026-04-26T13:00:00Z",
+        "score": [
+          0,
+          1
+        ],
+        "halftime": [
+          0,
+          1
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/04/26/national/england/womens-super-league/2025-2026/liverpool-w/vs/west-ham-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "aq15yobd6nh6u2t03ssgpl53o",
+        "previous": [
+          "2026-04-26",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "9ijyncrxsejz505dbadwr1dir",
+        "away": "axwnneoekq2f2yq6r1l704y96",
+        "kickoff": "2026-04-26T11:00:00Z",
+        "score": [
+          0,
+          0
+        ],
+        "halftime": [
+          0,
+          0
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/04/26/national/england/womens-super-league/2025-2026/tottenham-w/vs/manchester-utd-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "apkawhukkw1k7wmos4g2a8pp0",
+        "previous": [
+          "2026-04-26",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "blzubaa449m1wjt46fasgdvse",
+        "away": "28u3q82ip96ahymkup01vfxli",
+        "kickoff": "2026-04-26T11:00:00Z",
+        "score": [
+          5,
+          1
+        ],
+        "halftime": [
+          2,
+          1
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/04/26/national/england/womens-super-league/2025-2026/london-lion-w/vs/leicester-city-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "aomv25506uoaquwwwvgx5xces",
+        "previous": [
+          "2026-04-26",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "7kt37xy93vjy6wac8vq6fqz3g",
+        "away": "spi3g782q7m4evjxn1sv6cfa",
+        "kickoff": "2026-04-26T11:00:00Z",
+        "score": [
+          1,
+          4
+        ],
+        "halftime": [
+          1,
+          1
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/04/26/national/england/womens-super-league/2025-2026/everton-w/vs/chelsea-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "a6t18qakjhlamy73adq5iy8lw",
+        "previous": [
+          "2026-04-29",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "5rurqie3qt1qav9ir5mkqinn",
+        "away": "28u3q82ip96ahymkup01vfxli",
+        "kickoff": "2026-04-29T18:00:00Z",
+        "score": [
+          7,
+          0
+        ],
+        "halftime": [
+          4,
+          0
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/04/29/national/england/womens-super-league/2025-2026/arsenal-w/vs/leicester-city-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "asgwiv930httctxa2qken7uok",
+        "previous": [
+          "2026-05-02",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "axwnneoekq2f2yq6r1l704y96",
+        "away": "dcdnoyf6kzhj46iyfm7xq43fy",
+        "kickoff": "2026-05-02T11:00:00Z",
+        "score": [
+          1,
+          1
+        ],
+        "halftime": [
+          0,
+          1
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/05/02/national/england/womens-super-league/2025-2026/manchester-utd-w/vs/brighton-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "ari0levil66aits6oby5g7wus",
+        "previous": [
+          "2026-05-03",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "28u3q82ip96ahymkup01vfxli",
+        "away": "spi3g782q7m4evjxn1sv6cfa",
+        "kickoff": "2026-05-03T13:30:00Z",
+        "score": [
+          1,
+          3
+        ],
+        "halftime": [
+          1,
+          3
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/05/03/national/england/womens-super-league/2025-2026/leicester-city-w/vs/chelsea-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "asxez88mqif2rrt6jllrul4wk",
+        "previous": [
+          "2026-05-03",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "9ijyncrxsejz505dbadwr1dir",
+        "away": "blzubaa449m1wjt46fasgdvse",
+        "kickoff": "2026-05-03T11:00:00Z",
+        "score": [
+          2,
+          1
+        ],
+        "halftime": [
+          2,
+          0
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/05/03/national/england/womens-super-league/2025-2026/tottenham-w/vs/london-lion-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "as03osopa8ujt9qxit675ddec",
+        "previous": [
+          "2026-05-03",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "36tr17foeaf9ejjmt2txuoy3y",
+        "away": "mjejb0x57ms54j9ry6s8njwh",
+        "kickoff": "2026-05-03T11:00:00Z",
+        "score": [
+          1,
+          0
+        ],
+        "halftime": [
+          0,
+          0
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/05/03/national/england/womens-super-league/2025-2026/man-city-w/vs/liverpool-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "ar02k0kk7lb8rc5cpthbghclw",
+        "previous": [
+          "2026-05-04",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "8l30dsub3sutr6j3ruvk650xc",
+        "away": "cz26xwowfjp8ei14n9z2ac135",
+        "kickoff": "2026-05-04T12:00:00Z",
+        "score": [
+          0,
+          2
+        ],
+        "halftime": [
+          0,
+          0
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/05/04/national/england/womens-super-league/2025-2026/aston-villa-w/vs/west-ham-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "acy616d8fcwqln24zfwndtno4",
+        "previous": [
+          "2026-05-06",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "dcdnoyf6kzhj46iyfm7xq43fy",
+        "away": "5rurqie3qt1qav9ir5mkqinn",
+        "kickoff": "2026-05-06T18:45:00Z",
+        "score": [
+          1,
+          1
+        ],
+        "halftime": [
+          1,
+          0
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/05/06/national/england/womens-super-league/2025-2026/brighton-w/vs/arsenal-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "annl7igmju0yqxwbkvyb6z85w",
+        "previous": [
+          "2026-05-09",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "8l30dsub3sutr6j3ruvk650xc",
+        "away": "5rurqie3qt1qav9ir5mkqinn",
+        "kickoff": "2026-05-09T11:00:00Z",
+        "score": [
+          0,
+          3
+        ],
+        "halftime": [
+          0,
+          2
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/05/09/national/england/womens-super-league/2025-2026/aston-villa-w/vs/arsenal-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "aqhuqzpab6x8o56ulyyjtkpas",
+        "previous": [
+          "2026-05-13",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "5rurqie3qt1qav9ir5mkqinn",
+        "away": "7kt37xy93vjy6wac8vq6fqz3g",
+        "kickoff": "2026-05-13T18:00:00Z",
+        "score": [
+          1,
+          0
+        ],
+        "halftime": [
+          0,
+          0
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/05/13/national/england/womens-super-league/2025-2026/arsenal-w/vs/everton-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "avq8vd5uyegu2v7515vv1l7h0",
+        "previous": [
+          "2026-05-16",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "cz26xwowfjp8ei14n9z2ac135",
+        "away": "36tr17foeaf9ejjmt2txuoy3y",
+        "kickoff": "2026-05-16T12:00:00Z",
+        "score": [
+          1,
+          4
+        ],
+        "halftime": [
+          0,
+          1
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/05/16/national/england/womens-super-league/2025-2026/west-ham-w/vs/man-city-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "av9k0jqfk8jnwktu4k9u2kp3o",
+        "previous": [
+          "2026-05-16",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "blzubaa449m1wjt46fasgdvse",
+        "away": "8l30dsub3sutr6j3ruvk650xc",
+        "kickoff": "2026-05-16T12:00:00Z",
+        "score": [
+          2,
+          1
+        ],
+        "halftime": [
+          0,
+          1
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/05/16/national/england/womens-super-league/2025-2026/london-lion-w/vs/aston-villa-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "ausyzeg6cpmvprco6l6oizr4k",
+        "previous": [
+          "2026-05-16",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "mjejb0x57ms54j9ry6s8njwh",
+        "away": "5rurqie3qt1qav9ir5mkqinn",
+        "kickoff": "2026-05-16T12:00:00Z",
+        "score": [
+          1,
+          3
+        ],
+        "halftime": [
+          0,
+          3
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/05/16/national/england/womens-super-league/2025-2026/liverpool-w/vs/arsenal-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "atvub1xyfnhief2m7d0r1nbbo",
+        "previous": [
+          "2026-05-16",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "spi3g782q7m4evjxn1sv6cfa",
+        "away": "axwnneoekq2f2yq6r1l704y96",
+        "kickoff": "2026-05-16T12:00:00Z",
+        "score": [
+          1,
+          0
+        ],
+        "halftime": [
+          1,
+          0
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/05/16/national/england/womens-super-league/2025-2026/chelsea-w/vs/manchester-utd-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "atds9u8booa146b376lbzw650",
+        "previous": [
+          "2026-05-16",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "dcdnoyf6kzhj46iyfm7xq43fy",
+        "away": "9ijyncrxsejz505dbadwr1dir",
+        "kickoff": "2026-05-16T12:00:00Z",
+        "score": [
+          1,
+          2
+        ],
+        "halftime": [
+          0,
+          0
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/05/16/national/england/womens-super-league/2025-2026/brighton-w/vs/tottenham-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      },
+      {
+        "decision": "finish",
+        "match": "aucarob2zd39atsgroxjokahg",
+        "previous": [
+          "2026-05-16",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "7kt37xy93vjy6wac8vq6fqz3g",
+        "away": "28u3q82ip96ahymkup01vfxli",
+        "kickoff": "2026-05-16T12:00:00Z",
+        "score": [
+          1,
+          0
+        ],
+        "halftime": [
+          0,
+          0
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/05/16/national/england/womens-super-league/2025-2026/everton-w/vs/leicester-city-w",
+        "report": "https://superbru-cdn.superbru.com/tournaments/soccer/womens_super_league/2025-26"
+      }
+    ],
+    "calendar": "ee25160aacf6158e010493f5ae222c76b5c854b9316512451d7ac0f56a5b9ae8"
+  },
+  {
+    "league": "l_v0000294",
+    "opta": "Gibraltar_Premier",
+    "season": "2025/2026",
+    "reference": "https://www.rsssf.org/tablesg/gib2026.html",
+    "sheets": [
+      {
+        "decision": "finish",
+        "match": "22lscr569zvpzfp7rbl1f9bmc",
+        "previous": [
+          "2026-04-25",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "c6xkfm5pm0pd220olqc6x8hlj",
+        "away": "9666as1p7203uxnn9mh2qlvuz",
+        "kickoff": "2026-04-25T17:30:00Z",
+        "score": [
+          4,
+          1
+        ],
+        "halftime": [
+          2,
+          1
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/04/25/national/gibraltar/premier-division/2025-2026/championship-group/lincoln-gib/vs/lynx",
+        "report": "https://www.gibraltarfa.com/competitions/gibraltar-football-league-25-26-3082383"
+      },
+      {
+        "decision": "finish",
+        "match": "22dga4gc591ce7ahrkzf3e68k",
+        "previous": [
+          "2026-04-25",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "7t2zzbhrwclwbwfp5eu3dcd91",
+        "away": "d7ojjm1oshd56wrxx823vpg8f",
+        "kickoff": "2026-04-25T14:30:00Z",
+        "score": [
+          4,
+          1
+        ],
+        "halftime": [
+          1,
+          0
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/04/25/national/gibraltar/premier-division/2025-2026/championship-group/europa-fc/vs/mons-calpe",
+        "report": "https://www.gibraltarfa.com/competitions/gibraltar-football-league-25-26-3082383"
+      },
+      {
+        "decision": "finish",
+        "match": "22u1wc1x8v39e8t7rn6t8wd1w",
+        "previous": [
+          "2026-04-26",
+          "not_started",
+          null,
+          null
+        ],
+        "home": "117gebg7w7g65l2gfzcy1i575",
+        "away": "abjvcygsp6lwkejmmw07xyywa",
+        "kickoff": "2026-04-26T14:30:00Z",
+        "score": [
+          3,
+          3
+        ],
+        "halftime": [
+          1,
+          2
+        ],
+        "evidence": "https://www.futbol24.com/match/2026/04/26/national/gibraltar/premier-division/2025-2026/championship-group/st-josephs-gib/vs/lions-gib",
+        "report": "https://www.gibraltarfa.com/competitions/gibraltar-football-league-25-26-3082383"
+      }
+    ],
+    "calendar": "a95691034bfed5835d363d9b8630c014e14fdb749c9c501ebf70e0d0a1924233"
+  },
+  {
+    "league": "l_1TTHxD",
+    "season": "2024/2025",
+    "reference": "https://www.rsssf.org/tablesi/ijs2024.html",
+    "sheets": [
+      {
+        "decision": "add",
+        "home": "t_06Gscn",
+        "away": "t_42t8st",
+        "score": [
+          1,
+          3
+        ],
+        "halftime": [
+          1,
+          1
+        ],
+        "kickoff": "2024-09-29T17:00:00Z",
+        "evidence": "https://www.ksi.is/oll-mot/mot?banner-tab=matches-and-results&id=190129&playerId=9752&teamId=5386&toggle=results",
+        "report": "https://www.direttagoal.it/partita/fylkir-ka-akureyri/2024-09-29/"
+      }
+    ],
+    "calendar": "8d457ddfbda1481cffbb1ef222745dc0e9967c1dd81221b69e45e3ba588cbc31"
   }
 ]

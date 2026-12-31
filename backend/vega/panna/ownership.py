@@ -3739,6 +3739,7 @@ def _crossed_pair_kick(cur, sid, mid, rows, pair_pids):
         row = Row("shot", r[5], r[1], team, player, penalty=r[15] == "penalty", goal=r[14] == "goal",
                   own=r[18], outcome=r[14], x=r[7], y=r[8])
         if (not club or (club, minute, result, how) != (r[3], r[5], r[14], r[15])
+                or key in raw.kick_clubs and raw.kick_clubs[key] != club
                 or second not in (None, r[1]) or label not in (None, r[6])
                 or bool(own) != r[18] or not _same_block_marker(blocked, r[17])
                 or not _same_position(x, r[7]) or not _same_position(y, r[8])
@@ -4328,6 +4329,7 @@ def _retained_kick_clocks(cur, others, details, source, teams, raw):
         _, second, _, club, _, minute, taker, x, y, _, _, _, _, _, outcome, _, _, blocked, own, _ = shot
         label, saved = details[key]
         if (row.team is None or row.team != teams.get(club) or row.minute != minute or row.outcome != outcome
+                or raw and key in raw.kick_clubs and raw.kick_clubs[key] != club
                 or second is None or not 0 <= second < 60 or row.second not in (None, second)
                 or row.player is not None and (taker, row.player) not in links
                 or label is not None and label != taker or row.own != own or not _same_block_marker(saved, blocked)

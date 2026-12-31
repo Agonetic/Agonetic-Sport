@@ -1,6 +1,21 @@
 """Calendar sources may confirm a reviewed match. Nearby fixtures require a check."""
 
 from datetime import date, datetime
+from functools import cache
+import json
+from pathlib import Path
+
+
+@cache
+def _original_dates():
+    # A provider may reissue a match with a different key on the former day.
+    # A dated sheet covers those two dates, not the intervening return legs.
+    reviews = json.loads((Path(__file__).parent / "sources/data/historical_league_results.json").read_text())
+    return {
+        ("league-sheet:" + s["evidence"], date.fromisoformat(s["kickoff"][:10])): date.fromisoformat(s["previous"][0])
+        for r in reviews for s in r["sheets"]
+        if s["decision"] == "finish" and s["previous"][0] and s["previous"][0] != s["kickoff"][:10]
+    }
 
 
 class ReviewedMeetings:
@@ -8,9 +23,10 @@ class ReviewedMeetings:
         self.ids = set()
         self.by_pair = {}
         self._holds = None
-        for mid, ed, day, home, away, status, h, a in conn.execute(
+        self.previous = {}
+        for mid, ed, day, home, away, status, h, a, key in conn.execute(
             """SELECT m.id,m.competition_season_id,m.match_date,m.home_team_id,m.away_team_id,
-                      m.status::text,m.home_score,m.away_score
+                      m.status::text,m.home_score,m.away_score,p.provider_key
                FROM core.provider_ids p JOIN core.matches m ON m.id=p.entity_id
                WHERE p.entity_type='match' AND p.provider='vega' AND p.is_current
                  AND p.provider_key LIKE 'league-sheet:%%' AND m.source='vega'"""
@@ -18,6 +34,7 @@ class ReviewedMeetings:
             (edition,) if edition is not None else (),
         ):
             self.ids.add(mid)
+            self.previous[mid] = _original_dates().get((key, day))
             self.by_pair.setdefault((ed, frozenset((home, away))), []).append((mid, day, home, away, status, h, a))
 
     def permits(self, conn, provider, key, mid):
@@ -49,6 +66,7 @@ class ReviewedMeetings:
         close = []
         for mid, played, ht, at, _, hs, ag in games:
             if (not day or not played or abs((day - played).days) <= 2 or
+                    (day == self.previous.get(mid) and (home, away) == (ht, at)) or
                     (abs((day - played).days) <= 14 and (home, away, h, a) == (ht, at, hs, ag))):
                 close.append(mid)
         return None, close

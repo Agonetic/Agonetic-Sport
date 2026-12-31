@@ -8,6 +8,7 @@ from datetime import datetime
 from hashlib import sha256
 import json
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from psycopg.rows import dict_row
 
@@ -29,9 +30,12 @@ def require(condition, reason):
 
 def _edition(conn, review, lock):
     key = review["league"]
-    source = "opta" if key in OPTA_LEAGUES else "pitchapi"
+    # An Opta calendar can exist independently of the standings subscription.
+    # Require both its current provider key and the public league in the review.
+    calendar = review.get("opta")
+    source = "opta" if calendar or key in OPTA_LEAGUES else "pitchapi"
     rows = conn.execute("""
-        SELECT e.id, e.season_id, c.kind::text, c.name, c.country_code
+        SELECT e.id, e.season_id, c.kind::text, c.name, c.country_code, c.id
         FROM core.provider_ids p JOIN core.competitions c ON c.id=p.entity_id
         JOIN core.competition_seasons e ON e.competition_id=c.id
         JOIN core.seasons s ON s.id=e.season_id
@@ -50,8 +54,10 @@ def _edition(conn, review, lock):
           AND NOT EXISTS (SELECT 1 FROM ops.identity_blocked_entities b
                           WHERE b.entity_type='competition' AND b.entity_id=c.id)
         """ + (" FOR SHARE OF p,c,e" if lock else ""),
-        (source, OPTA_LEAGUES.get(key, key), review["season"])).fetchall()
-    require(len(rows) == 1 and _is_league(*rows[0][2:]), "edition")
+        (source, calendar or OPTA_LEAGUES.get(key, key), review["season"])).fetchall()
+    require(len(rows) == 1 and _is_league(*rows[0][2:5]), "edition")
+    if calendar:
+        require(key == f"l_v{rows[0][5]:07d}", "competition")
     return *rows[0][:2], source
 
 
@@ -123,7 +129,15 @@ def _previous(g, s, values, source):
     if s["decision"] == "finish":
         require(g["status"] in ("not_started", "postponed") and g["first_finished_at"] is None
                 and g["home_score"] is None and g["away_score"] is None, "played")
-        require(g["status"] == "postponed" or g["match_date"] == values["match_date"], "changed day")
+        if g["status"] != "postponed" and g["match_date"] != values["match_date"]:
+            # The original key, both sides and the old date have already matched.
+            # Only a date without a kickoff can be brought forward, and only
+            # with a separately sourced round report and a sealed calendar.
+            report = urlsplit(s.get("report", ""))
+            sheet = urlsplit(s["evidence"])
+            require(source == "opta" and g["kickoff_at"] is None and g["match_date"] is not None
+                    and values["match_date"] < g["match_date"] and report.scheme == "https"
+                    and report.hostname and sheet.hostname and report.hostname != sheet.hostname, "changed day")
         for field in ("kickoff_at", "home_score_ht", "away_score_ht"):
             require(g[field] is None or g[field] == values[field], "changed " + field)
 

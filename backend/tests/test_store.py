@@ -388,6 +388,43 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(x("SELECT candidate_entity_ids FROM ops.identity_review WHERE provider_key='m_001004'").fetchone(),
                          ([first],))
 
+    def test_a_pitch_only_match_keeps_its_phases_on_a_stale_or_incomplete_replay(self):
+        self._opta_calendar()
+        x = self.db.execute
+        def save(body, **parts):
+            batch = self.normalize("summary", body)
+            batch.rows["core.matches"][0].update(parts)
+            with self.db.transaction():
+                x("SET LOCAL ROLE vega_collect")
+                return self.store.save_matches(batch, self.edition)
+
+        for n, extra in enumerate(({}, {"home_score_90": 1, "away_score_90": 1, "home_score_et": 2, "away_score_et": 2})):
+            body = self._away_first(f"m_00305{n}", f"2026-03-{15+n:02d}", (n+1, n+1))
+            mid, = save(dict(body, score_penalty_home=4, score_penalty_away=3), **extra)
+            def read():
+                return x("""SELECT status::text,home_score,away_score,home_score_90,away_score_90,home_score_et,away_score_et,
+                                   home_penalty_score,away_penalty_score FROM core.matches WHERE id=%s""", (mid,)).fetchone()
+            before = read()
+            self.assertEqual(before[-2:], (4, 3))
+            for change in (dict(status="in_play", score_home=0, score_away=1), dict(score_home=1, score_away=2),
+                           dict(score_penalty_home=3, score_penalty_away=3), {}):
+                with self.subTest(extra=bool(extra), change=change), self.db.transaction(force_rollback=True):
+                    save(dict(body, **change), **dict.fromkeys(extra))
+                    self.assertEqual(read(), before)
+            save(dict(body, score_penalty_home=2, score_penalty_away=4))
+            self.assertEqual(read(), (*before[:-2], 2, 4))
+
+    def test_a_conflicting_half_time_alone_cannot_exceed_a_known_regulation_score(self):
+        fixture = self._opta_calendar()
+        mid = fixture("2026-03-19", (2, 2), key="m_001039")
+        x = self.db.execute
+        x("UPDATE core.matches SET home_score_90=1,away_score_90=1,home_score_et=2,away_score_et=2 WHERE id=%s", (mid,))
+        request = dict(self._away_first("m_001039", "2026-03-19", (2, 2)), home_team=self.a, away_team=self.b)
+        batch = self.normalize("summary", request)
+        batch.rows["core.matches"][0].update(home_score_ht=2,away_score_ht=0)
+        self.store.save_matches(batch, self.edition)
+        self.assertEqual(x("SELECT home_score_ht,away_score_ht FROM core.matches WHERE id=%s", (mid,)).fetchone(), (None, None))
+
     def test_a_partial_pitch_result_cannot_create_a_new_winner_or_shoot_out(self):
         self._opta_calendar()
         row = self._away_first("m_001010", "2026-01-10", (1, 1),

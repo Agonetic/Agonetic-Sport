@@ -719,7 +719,8 @@ def load_fixtures(
         by_edition[(fx["competition"], fx["season_id"])].append(fx)
     ed_keys = sorted(by_edition.keys(), key=lambda k: (k[0] or "", k[1]))
 
-    match_stats = {"matched_existing": 0, "created": 0, "skipped_quarantined_team": 0, "quarantined_match": 0, "updated": 0}
+    match_stats = {"matched_existing": 0, "unchanged": 0, "created": 0, "skipped_quarantined_team": 0, "quarantined_match": 0, "updated": 0}
+    current_matches = 0
     ed_chunk_size = 25
     for start in range(0, len(ed_keys), ed_chunk_size):
         chunk_fixtures: list[dict] = []
@@ -733,6 +734,8 @@ def load_fixtures(
                     "home_score", "away_score", "home_score_ht", "away_score_ht", "venue_id", "referee_id", "attendance")))
                 for fx in chunk_fixtures if fx["match_id"] in linked
             ))
+        # Each chunk sees the same registry. Never add its size across chunks.
+        current_matches = max(current_matches, chunk_stats.get("current_matches", 0))
         for k in match_stats:
             match_stats[k] += chunk_stats.get(k, 0)
 
@@ -742,7 +745,11 @@ def load_fixtures(
             pin_opta_calendar(conn, calendar, competitions=calendar_competitions, asset_sha256=verified_asset["sha256"],
                               published=verified_asset["updated_at"])
     written = match_stats["created"] + match_stats["updated"] + match_stats["matched_existing"]
-    return total_rows, written, {"eligible_fixtures": len(eligible), "teams": team_stats, "matches": match_stats}
+    # A full calendar cannot have fewer distinct fixtures than the matches
+    # currently linked to this provider. Do not let a fragment authorize retirements.
+    unique = len({fx["match_id"] for fx in eligible})
+    return total_rows, written, {"eligible_fixtures": len(eligible), "teams": team_stats, "matches": match_stats,
+                                 "calendar_covered": unique >= current_matches and bool(written or match_stats["unchanged"])}
 
 
 def read_players_bio_map(path: Path, *, native_identity: bool = False) -> tuple[int, list[dict], dict[str, dict]]:

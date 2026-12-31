@@ -2395,6 +2395,7 @@ def reconcile_matches(
                 bool(fin_at is not None or hs_ht is not None or as_ht is not None),
             )
     opta_linked_mids: set[int] = {mid for pkey, (mid, _) in linked.items() if pkey not in alias_opta_keys}
+    stats["current_matches"] = len(opta_linked_mids)
 
     pitch_mids: set[int] = {
         r[0]
@@ -3065,6 +3066,12 @@ def reconcile_matches(
             if counted or new_vals != cur[:10]:
                 updates[vega_mid] = (opta_mid, new_vals, final_h90, final_a90, final_round_id, counted, corrected, preserve_source)
             else:
+                # A confirmed, unchanged fixture proves calendar coverage even
+                # though it contributes no writes. Never count unrelated keys,
+                # retired aliases, excluded results or a different edition.
+                if (cur[10] == ed_id and linked[opta_mid][1] == sid
+                        and mday is not None and cur[1] == mday):
+                    stats["unchanged"] = stats.get("unchanged", 0) + 1
                 summary_metadata(vega_mid, cur, preserve_source)
             # PN-109 prevention: detect already-bound Opta-only match that converged onto a PitchAPI-only fixture
             if vega_mid not in pitch_mids and cur[10] is not None and new_day is not None:

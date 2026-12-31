@@ -64,6 +64,7 @@ _IDENTITY_PENDING = "complete:identity_pending"
 _NATIVE_SQUADS = "complete:native_squads=v1"
 _NATIVE_IDENTITY = "complete:native_identity=v1"
 _NATIVE_EVIDENCE = "complete:native_identity=v2:"
+_CALENDAR = ":calendar="
 _NATIVE_DEFERRED = {"opta_fixtures", "opta_lineups"}
 _NATIVE_PREREQUISITES = _IDENTITY_HANDLERS | {"opta_players", "squads"}
 _REQUIRED_ASSETS = {
@@ -456,6 +457,20 @@ def _asset_is_current(
     return False
 
 
+def _calendar_proven(checkpoint, processed, written):
+    """A team-only pass never establishes or erases a full calendar receipt."""
+    if not processed:
+        return False
+    stamp, separator, proof = (checkpoint or "").partition(_CALENDAR)
+    if separator:
+        return proof == "1"
+    # Before separate receipts, native rechecks counted linked teams in the
+    # same column as matches. Never trust that ambiguous value for cleanup.
+    if stamp == _NATIVE_IDENTITY or stamp.startswith(_NATIVE_EVIDENCE):
+        return False
+    return written > 0
+
+
 def _set_state(conn, asset: dict, status: str, *, rows_processed: int = 0, rows_written: int = 0, checkpoint: str | None = None, error_code: str | None = None, error_detail: str | None = None):
     with conn.transaction():
         conn.execute(
@@ -695,12 +710,16 @@ def run_sync(
                         current = False
             if native_reconcile and not dry_run:
                 prior = conn.execute(
-                    """SELECT checkpoint, asset_sha256 FROM ops.panna_sync_state
+                    """SELECT checkpoint, asset_sha256, rows_processed, rows_written FROM ops.panna_sync_state
                        WHERE release_tag=%s AND asset_name=%s AND status='ok'""", (tag, name)
                 ).fetchone()
-                old = (prior[0] or "") if prior else ""
+                old, marker, _ = ((prior[0] or "") if prior else "").partition(_CALENDAR)
                 deferred = old in (_IDENTITY_PENDING, "complete")
                 native_done = old == _NATIVE_IDENTITY or old.startswith(_NATIVE_EVIDENCE)
+                if current and handler == "opta_fixtures" and native_done and not marker:
+                    # Re-read the verified fixture file once to repair ambiguous
+                    # pre-upgrade receipts. The ordinary match guards still apply.
+                    current = False
                 waiting = native_done and _native_unbound(conn, handler)
                 if not current or deferred or waiting:
                     # Capture before reading the asset so evidence arriving
@@ -879,6 +898,11 @@ def run_sync(
                         ckpt = _NATIVE_SQUADS
                     elif native_reconcile:
                         ckpt = evidence_checkpoint
+                        if handler == "opta_fixtures":
+                            # identity_only here has already verified the exact prior digest.
+                            covered = (_calendar_proven(prior[0], prior[2], prior[3]) if identity_only
+                                       else info["calendar_covered"])
+                            ckpt += _CALENDAR + str(int(covered))
                     if handler == "opta_match_actions" and details[name]["partial_actions_held"]:
                         ckpt += action_publications.COUNT_CHECK
                     _set_state(conn, verified_asset, "ok", rows_processed=r_proc, rows_written=r_writ, checkpoint=ckpt)
@@ -968,11 +992,11 @@ def run_sync(
         calendar_ready = False
         if (sync_status == "ok" and not (only or dry_run or replay_squads)
                 and all((tag, name) in present for tag, names in _REQUIRED_ASSETS.items() for name in names)):
-            calendar_ready = conn.execute("""
-                SELECT EXISTS (SELECT 1 FROM ops.panna_sync_state
-                               WHERE release_tag='opta-latest' AND asset_name='opta_fixtures.parquet'
-                                 AND status='ok' AND rows_processed > 0 AND rows_written > 0)
-            """).fetchone()[0]
+            receipt = conn.execute("""
+                SELECT checkpoint, rows_processed, rows_written FROM ops.panna_sync_state
+                WHERE release_tag='opta-latest' AND asset_name='opta_fixtures.parquet' AND status='ok'
+            """).fetchone()
+            calendar_ready = bool(receipt and _calendar_proven(*receipt))
         summary = {
             "status": sync_status,
             "identity_source": identity_source,

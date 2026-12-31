@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from . import halves
 from .reviewed_own_goals import confirmed_owners
+from ..period_scores import consistent
 from ..sources.historical_league_results import _confirmed_clubs
 from ..store import Store
 
@@ -103,15 +104,15 @@ _LINKS = """
 _ANCHORS = """o.provider_key,m.id,m.season_id,m.match_date,h.provider_key,a.provider_key,
               cs.archive_key,cs.cup_key,m.archive_key,comp.provider_key"""
 _PUBLISHED = _LINKS + """ AND o.entity_id=ANY(%s) AND m.computed_shootout IS NULL
-                           AND m.status='finished' AND m.source='opta'"""
+                           AND m.status='finished' AND m.source='opta' AND m.date_unverified IS NOT TRUE"""
 _KEEP = "SELECT " + _ANCHORS + _PUBLISHED
 _APPLIED = "SELECT " + _ANCHORS + """,m.home_score,m.away_score,m.home_score_90,m.away_score_90,
     m.home_score_et,m.away_score_et,m.home_penalty_score,m.away_penalty_score""" + _PUBLISHED
 _LOOKUP = "SELECT " + _ANCHORS + """,cs.competition_id,m.competition_season_id,m.home_team_id,m.away_team_id,
-    m.status::text,m.source::text,m.revision,m.computed_shootout,
+    m.status::text,m.source::text,m.revision,m.computed_shootout,m.home_score_ht,m.away_score_ht,m.decided_on_penalties,
     m.home_score,m.away_score,m.home_score_90,m.away_score_90,m.home_score_et,m.away_score_et,
     m.home_penalty_score,m.away_penalty_score,
-    EXISTS (SELECT 1 FROM core.archive_match_attestations x WHERE x.match_id=m.id)
+    m.date_unverified IS TRUE OR EXISTS (SELECT 1 FROM core.archive_match_attestations x WHERE x.match_id=m.id)
       OR EXISTS (SELECT 1 FROM core.match_redirects x WHERE x.old_match_id=m.id)
       OR EXISTS (SELECT 1 FROM core.match_score_selections x WHERE x.match_id=m.id)
       OR EXISTS (SELECT 1 FROM core.team_side_corrections x WHERE x.match_id=m.id)
@@ -156,6 +157,8 @@ class Change(NamedTuple):
     away: int
     revision: int
     computed: list | None
+    half: tuple
+    decider: bool | None
     before: tuple
     sheet: dict
 
@@ -190,7 +193,8 @@ def _plan(conn, book, lock):
     for row in rows:
         key, mid, sid = row[:3]
         r = book[key]
-        comp, ed, h, a, status, source, rev, computed, *values, protected, shared = row[10:]
+        comp, ed, h, a, status, source, rev, computed, ht, at, decider, *values, protected, shared = row[10:]
+        final, regular, extra, penalties = r["result"]
         scores = tuple(zip(values[::2], values[1::2]))
         if counts[key] != 1 or not _same(r, row) or h == a:
             held[key] = "fixture"
@@ -201,12 +205,15 @@ def _plan(conn, book, lock):
               or any(owners.get(("team", p)) != t and (p, t) not in verified
                      for p, t in zip(r["clubs"], (h, a)))):
             held[key] = "identity"
-        elif scores not in (r["before"], r["result"]) or (computed is not None and tuple(computed) != scores[3]):
+        elif ((ht is None) != (at is None)
+              or not consistent((*final, ht, at, *regular, *extra, *penalties))
+              or (decider and penalties == _NONE)
+              or scores not in (r["before"], r["result"]) or (computed is not None and tuple(computed) != scores[3])):
             held[key] = "score"
         elif scores != r["result"] or computed is not None or not r.get("archive"):
             # A later file can replace only the list of goals. Recheck that list even if
             # the result is still right, without publishing an unchanged match.
-            changes.append(Change(key, mid, sid, ed, h, a, rev, computed, scores, r))
+            changes.append(Change(key, mid, sid, ed, h, a, rev, computed, (ht, at), decider, scores, r))
     return sorted(changes), held, len(book) - len(counts)
 
 

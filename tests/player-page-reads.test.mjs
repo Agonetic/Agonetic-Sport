@@ -11,6 +11,8 @@
 //  PP-7 The HTML of a season that is over does not ask for it.
 //  PP-8 The two reads that others tell, his club's calendar and his seasons with a national team, take their parts too, once, whoever
 //       asks first; one that has no part is asked at its own address.
+//  PP-9 A slow phone asks for the last blocks seconds after the answer has come, which no browser may keep (max-age=0): they take their
+//       parts all the same, for thirty seconds; later, each is asked at its own address.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { NATIONAL_COMPETITIONS, playerPageMore as apiMore, playerPageParts as apiParts } from "../backend/api/src/routes/player-page.mjs";
@@ -20,6 +22,7 @@ import { actorReadParams } from "../dashboard/frontend/src/services/actor-reads.
 import { readCompactPages } from "../dashboard/frontend/src/services/compact-reads.js";
 import { expectPlayerPage, playerPageMore, playerPageParts, playerPagePath } from "../dashboard/frontend/src/services/player-page-reads.js";
 import { prefetchPlayerPage } from "../dashboard/frontend/src/services/player-prefetch.js";
+import { fetchAhead } from "../dashboard/frontend/src/services/reads-ahead.js";
 import { isNationalTeamCompetition } from "../dashboard/frontend/src/services/player-team-seasons.js";
 import { cachedResource } from "../dashboard/frontend/src/services/resources.js";
 import { loadPlayerHistory } from "../dashboard/frontend/src/services/scouting-history.js";
@@ -192,5 +195,31 @@ test("PP-8 his club's calendar and his seasons with a national team take their p
       globalThis.fetch = real;
       delete globalThis.window;
     }
+  }
+});
+
+test("PP-9 the last blocks of a slow phone take their parts, for thirty seconds", async () => {
+  const id = "p_aaaa30", parts = playerPageParts(id, SEASON), page = playerPagePath(id, SEASON), now = Date.now;
+  let clock = NOW;
+  Date.now = () => clock;
+  try {
+    await browser(
+      id,
+      async (asked) => {
+        expectPlayerPage(MANIFEST, id, SEASON);
+        await fetchAhead(parts[0]);
+        for (const [later, part] of [[4_000, parts[1]], [29_000, parts[2]]]) {
+          clock = NOW + later;
+          assert.equal((await fetchAhead(part)).status, 200);
+        }
+        assert.deepEqual(asked, [page]);
+        clock = NOW + 31_000;
+        await fetchAhead(parts[3]);
+        assert.deepEqual(asked, [page, parts[3]]);
+      },
+      (held) => Response.json(whole(held), { headers: { "cache-control": "public, max-age=0, s-maxage=30, stale-while-revalidate=30", age: "12" } }),
+    );
+  } finally {
+    Date.now = now;
   }
 });

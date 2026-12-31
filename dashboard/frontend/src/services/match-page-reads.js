@@ -59,9 +59,9 @@ export function askMatchPage(url, timeout) {
   })
     .then(function (response) {
       if (!response.ok) return null;
-      var control = response.headers.get("cache-control") || "",
+      var control = response.headers.get("cache-control"),
         kept = /(?:^|,)\s*max-age\s*=\s*"?(\d+)/i.exec(control),
-        age = Math.max(0, +response.headers.get("age") || 0),
+        age = +response.headers.get("age") || 0,
         lifetime = /\bno-(?:store|cache)\b/i.test(control)
           ? 0
           : kept
@@ -70,7 +70,10 @@ export function askMatchPage(url, timeout) {
       return response.json().then(function (body) {
         return {
           parts: body.data.parts,
-          until: Date.now() + Math.max(0, lifetime - age) * 1000,
+          // A player's page (max-age=0): a slow phone asks for its last blocks seconds after it has come, in the same opening.
+          until:
+            Date.now() +
+            Math.max(/players/.test(url) ? 30 : 0, lifetime - age) * 1000,
         };
       });
     })

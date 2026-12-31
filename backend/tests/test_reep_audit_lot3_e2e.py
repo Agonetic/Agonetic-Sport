@@ -50,7 +50,8 @@ from template_base import fresh, is_disposable_local_dsn  # noqa: E402
 DSN = os.environ.get("VEGA_V2_PANNADATA_E2E_DSN") or os.environ.get("VEGA_V2_PANNA_TEST_DSN")
 
 
-def _write_reep_snapshot(base_dir: Path, *, entities: list[dict], bridges: list[dict], overlays: list[dict] | None = None):
+def _write_reep_snapshot(base_dir: Path, *, entities: list[dict], bridges: list[dict], overlays: list[dict] | None = None,
+                         bridge_hints: list[dict] | None = None):
     """Build a valid pinned Reep Parquet snapshot directory with manifest + SHA256."""
     base_dir.mkdir(parents=True, exist_ok=True)
     e_cols = {
@@ -87,7 +88,10 @@ def _write_reep_snapshot(base_dir: Path, *, entities: list[dict], bridges: list[
         "to_id": pa.array([], type=pa.string()),
     }
     pq.write_table(pa.table(e_cols), base_dir / "entities.parquet")
-    pq.write_table(pa.table(b_cols), base_dir / "bridges.parquet")
+    bridge_table = pa.table(b_cols)
+    if bridge_hints is not None:
+        bridge_table = bridge_table.add_column(2, "hint", pa.array(bridge_hints))
+    pq.write_table(bridge_table, base_dir / "bridges.parquet", row_group_size=1 if bridge_hints else None)
     pq.write_table(pa.table(o_cols), base_dir / "overlay_links.parquet")
     pq.write_table(pa.table(r_cols), base_dir / "redirects.parquet")
 
@@ -121,6 +125,44 @@ def _write_reep_snapshot(base_dir: Path, *, entities: list[dict], bridges: list[
 
 class Lot3StaticAndCacheTest(unittest.TestCase):
     """Non-DB contract checks for PN-101 (delta-cache) and PN-102 (12 FIFA/ISO-3 codes)."""
+
+    def test_nested_columns_cannot_hide_a_second_owner_from_bridge_pruning(self):
+        from vega.panna import reep
+
+        first, other = ("opta" + n.zfill(18) for n in ("701", "702"))
+        rows = [("a", "opta", first), ("b", "opta", other), ("a", "transfermarkt", "7001"),
+                ("b", "transfermarkt", "7002"), ("c", "transfermarkt", "7001")]
+        for candidates in (None, {"player": {"opta": {first, other}}}):
+            with self.subTest(targeted=bool(candidates)), tempfile.TemporaryDirectory() as td:
+                release = _write_reep_snapshot(
+                    Path(td), entities=[dict(reep_id=rid, entity_type="player") for rid in "abc"],
+                    bridges=[dict(reep_id=rid, provider=prov, external_id=key, entity_type="player")
+                             for rid, prov, key in rows],
+                    bridge_hints=[{"id": rid, "provider": provider if rid != "c" else "unused"}
+                                  for rid, provider, _ in rows],
+                )
+                index = reep.build_reep_index(release, candidate_keys=candidates, entity_types=("player",))
+                self.assertEqual(index.resolve_1to1("player", "opta", other, "transfermarkt"), ("b", "7002"))
+                self.assertIsNone(index.resolve_1to1("player", "opta", first, "transfermarkt"))
+
+    def test_long_redirect_chains_leave_short_suffixes_valid_in_either_order(self):
+        from vega.panna import reep
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            release = _write_reep_snapshot(root, entities=[dict(reep_id="40", entity_type="player")], bridges=[])
+            redirects = release.files["redirects.parquet"]
+            edges = [(str(i), str(i + 1)) for i in range(40)] + [("x", "y"), ("y", "x")]
+            results = []
+            for sequence in (edges, edges[::-1]):
+                pq.write_table(pa.table({"from_id": [s for s, _ in sequence], "to_id": [d for _, d in sequence]}), redirects)
+                valid, invalid, _ = reep._load_and_validate_redirects(redirects, release.files["entities.parquet"])
+                results.append((valid, invalid))
+            self.assertEqual(results[0], results[1])
+            valid, invalid = results[0]
+            self.assertEqual(valid["38"], ("40", "player"))
+            self.assertTrue({"0", "x", "y"} <= invalid)
+            self.assertFalse(invalid.intersection(valid))
 
     def test_pn102_twelve_missing_fifa_iso3_codes_and_uk_alignment(self):
         from vega.panna import ownership, reep

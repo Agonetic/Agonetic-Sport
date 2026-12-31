@@ -299,8 +299,9 @@ def record_review(
     candidates: list[int],
     reason: str,
     context: str | None = None,
-):
-    conn.execute(
+) -> bool:
+    """Return whether an open review was inserted or refreshed."""
+    return conn.execute(
         """INSERT INTO ops.identity_review
              (entity_type, provider, provider_key, provider_name, context, candidate_entity_ids, reason, status, updated_at)
            VALUES (%s, %s, %s, %s, %s, %s, %s, 'pending', now())
@@ -312,7 +313,7 @@ def record_review(
                updated_at = now()
            WHERE ops.identity_review.status = 'pending'""",
         (entity_type, provider, provider_key, provider_name or provider_key, context, sorted(set(candidates)), reason),
-    )
+    ).rowcount > 0
 
 
 _TOP10_EURO_COUNTRIES = frozenset({"ENG", "ESP", "GER", "ITA", "FRA", "NED", "POR", "BEL", "TUR", "SCO"})
@@ -4474,6 +4475,7 @@ def reconcile_players_for_appearances(
                     lineup_verified=path_a_verified,
                     expected_forward=ForwardPlayerEvidence(
                         vega_players[prop.vega_pid][:2], {mid: stage0_games.get(mid, {}) for mid, _ in mt_obs_p},
+                        prop.market_profile,
                     ),
                 )
                 if claim.claimed:

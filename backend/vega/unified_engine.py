@@ -6,6 +6,7 @@ Specifications: docs/calculs/08-modeles-agonetic/01-score-agonetic.md and 02-bal
 
 from __future__ import annotations
 
+from functools import lru_cache
 from math import sqrt, tanh
 import re
 
@@ -150,6 +151,27 @@ def club_prior_v11(
 # ---------------------------------------------------------------------------
 
 
+@lru_cache(maxsize=32)
+def _projected_variance(weights, rows):
+    """A positive projection alone can hide a negative eigenvalue in another direction."""
+    sigma = np.asarray(rows, dtype=float)
+    if not np.isfinite(sigma).all() or not np.array_equal(sigma, sigma.T):
+        return 0.0
+    eigenvalues = np.linalg.eigvalsh(sigma)
+    if eigenvalues[0] < -1e-12 * abs(eigenvalues[-1]):
+        return 0.0
+    w = np.asarray(weights, dtype=float)
+    return float(w @ sigma @ w)
+
+
+def projected_variance(weights, cov_matrix):
+    """Cache the projection by the role's frozen prices and matrix, shared by every player."""
+    sigma = np.asarray(cov_matrix, dtype=float)
+    if sigma.shape != (len(weights), len(weights)):
+        return 0.0
+    return _projected_variance(tuple(weights), tuple(map(tuple, sigma)))
+
+
 def covariance_normalized_blend(
     block_z,
     weights,
@@ -167,10 +189,8 @@ def covariance_normalized_blend(
     num = float(np.dot(w, z))
     denom_sq = float(np.dot(w, w))
     if cov_matrix is not None:
-        sigma = np.asarray(cov_matrix, dtype=float)
-        if sigma.shape == (w.size, w.size):
-            quad = float(w @ sigma @ w)
-            if quad > 1e-12:
-                denom_sq = quad
+        quad = projected_variance(w, cov_matrix)
+        if quad > 1e-12:
+            denom_sq = quad
     return num / sqrt(max(1e-12, denom_sq))
 

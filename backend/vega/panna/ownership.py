@@ -10997,7 +10997,7 @@ def _replay_opta_match_facts_from_parquets(
         "replayed_shots_mids": set(),
         "simulated_actions_by_sm": {},        # (sid, mid) -> {vpid: [(type_code, op_pid), ...]}
         "simulated_unres_actions_by_sm": {},  # (sid, mid) -> [(type_code, op_pid), ...] where vpid is None
-        "simulated_events_by_sm": {},         # (sid, mid) -> [(ev_type, minute, vpid, vrel), ...]
+        "simulated_events_by_sm": {},         # (sid, mid) -> [(ev_type, minute, vpid, vrel, team), ...]
         "simulated_shots_by_sm": {},          # (sid, mid) -> set[vpid]
     }
     if not target_sm_omids:
@@ -11289,7 +11289,7 @@ def _replay_opta_match_facts_from_parquets(
                             continue
                         if dry_run and not _covers_stored_events(conn, sid_i, mid_i, raw_ev, opta_players):
                             continue
-                        sim_ev: list[tuple[str, int | None, int | None, int | None]] = []
+                        sim_ev = []
                         ins_ev: list[tuple] = []
                         new_ev_pids: set[int] = set()
                         for seq_i, (_mo, sec, otid, et, mn, _per, op_p, op_r, is_og, is_pen, _eid) in enumerate(raw_ev, 1):
@@ -11300,7 +11300,7 @@ def _replay_opta_match_facts_from_parquets(
                                 new_ev_pids.add(vpid)
                             if vrel is not None:
                                 new_ev_pids.add(vrel)
-                            sim_ev.append((et, mn, vpid, vrel))
+                            sim_ev.append((et, mn, vpid, vrel, vtid))
                             ins_ev.append((sid_i, mid_i, vtid, seq_i, et, mn, sec, vpid, vrel, is_og, is_pen))
                         if dry_run:
                             result["simulated_events_by_sm"][(sid_i, mid_i)] = sim_ev

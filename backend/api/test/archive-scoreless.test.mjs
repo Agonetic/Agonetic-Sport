@@ -203,13 +203,15 @@ test("query plans on a populated season prune partitions and keep previous rows 
       const root = report["QUERY PLAN"][0].Plan;
       assert.equal(root["Temp Written Blocks"], 0);
       assert.ok(root["Shared Read Blocks"] + root["Shared Hit Blocks"] < 160000);
+      const observed = new Set();
       const visit = (n) => {
-        if (n["Actual Loops"] > 0 && /^match_events_\d+$/.test(n["Relation Name"])) {
-          assert.equal(n["Relation Name"], "match_events_" + season);
-        }
+        if (n["Actual Loops"] > 0 && n["Relation Name"]?.startsWith("match_events_")) observed.add(n["Relation Name"]);
         n.Plans?.forEach(visit);
       };
       visit(root);
+      if (sql === statements[1].sql || observed.size) {
+        assert.deepEqual([...observed], [season === 2015 ? "match_events_archive" : "match_events_s" + season]);
+      }
     }
     const { sql, values } = statements[1];
     // Reuse the handler's actual WITH list up to the final result.

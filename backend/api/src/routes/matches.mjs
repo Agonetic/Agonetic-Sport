@@ -351,8 +351,12 @@ const tooHeavy = (req) => send(req, { error: { code: "PAGE_TOO_LARGE", message: 
 const NAV_FIXTURE_COLUMNS = `f.id,f.season,f.native_season,f.day,f.time_utc,f.status,f.round_name,f.has_playoff,
  f.home_team_id,f.home_name,f.home_image_url,f.away_team_id,f.away_name,f.away_image_url,
  f.score_home,f.score_away,f.score_penalty_home,f.score_penalty_away,
- CASE WHEN f.status='finished' THEN (SELECT s.xg::numeric::float8 FROM api.match_team_stat_rows s WHERE s.season_id=f.season_id AND s.match_id=f.match_id AND s.team_id=f.home_internal_id AND s.period='all') END AS xg_home,
- CASE WHEN f.status='finished' THEN (SELECT s.xg::numeric::float8 FROM api.match_team_stat_rows s WHERE s.season_id=f.season_id AND s.match_id=f.match_id AND s.team_id=f.away_internal_id AND s.period='all') END AS xg_away,
+ CASE WHEN f.status='finished' THEN (
+   SELECT ARRAY[max(s.xg::numeric::float8) FILTER (WHERE s.team_id=f.home_internal_id),
+                max(s.xg::numeric::float8) FILTER (WHERE s.team_id=f.away_internal_id)]
+   FROM api.match_team_stat_rows s
+   WHERE s.season_id=f.season_id AND s.match_id=f.match_id AND s.period='all'
+ ) END AS xg,
  ${outcomeColumn("f.season_id")},
  ${FORECAST_COLUMN}`;
 const NAV_SHAPE = "fixtures-season-nav-4";
@@ -363,8 +367,8 @@ function navFixture(row) {
   const active = row.status === "not_started" || row.status === "in_play" || row.status === "suspended";
   const forecast = active ? forecastOf(row.forecast) : null;
   const rates = active ? ratesOf(row.forecast) : null;
-  const xgHome = finiteNumber(row.xg_home);
-  const xgAway = finiteNumber(row.xg_away);
+  const xgHome = finiteNumber(row.xg?.[0]);
+  const xgAway = finiteNumber(row.xg?.[1]);
   return {
     id: row.id,
     season: row.native_season ?? row.season,
@@ -390,6 +394,23 @@ function navFixture(row) {
 // The season's fixtures, as /api/fixtures selects them for one league and season.
 const SEASON_SELECTION = `f.competition_season_id=ANY(ARRAY(SELECT e.competition_season_id FROM api.edition_keys e WHERE e.league_id=$1)) AND f.league_id=$1
  AND (f.season=$2 OR f.native_season=$2)`;
+const NAV_VERSION = `WITH nav_seasons AS MATERIALIZED (
+  SELECT DISTINCT ek.season_id FROM api.edition_keys ek WHERE ek.league_id=$1 AND (ek.season=$2 OR ek.native_label=$2)
+)
+SELECT coalesce(json_agg(json_build_array(e.competition_season_id,coalesce(v.version,0),e.retrieved_at,e.match_count,
+    e.finished_count,e.collected_count,e.team_count) ORDER BY e.competition_season_id),'[]'::json) AS editions,
+  json_build_array(
+    (SELECT json_build_array(count(*),max(fm.fitted_at)) FROM api.match_forecasts_meta fm
+     WHERE fm.season_id=ANY(ARRAY(SELECT season_id FROM nav_seasons))),
+    (SELECT json_build_array(count(*),max(l.computed_at)) FROM api.match_lineup_forecasts l
+     WHERE l.season_id=ANY(ARRAY(SELECT season_id FROM nav_seasons))),
+    (SELECT json_build_array(count(*),max(fl.computed_at)) FROM api.match_forecast_log_meta fl
+     WHERE fl.season_id=ANY(ARRAY(SELECT season_id FROM nav_seasons)))
+  ) AS forecast_ver
+ FROM api.editions e
+ LEFT JOIN api.versions v ON v.resource_kind='competition_season' AND v.resource_id=e.competition_season_id
+ WHERE e.league_id=$1 AND (e.season=$2 OR e.native_label=$2)`;
+
 export async function seasonFixtures(req, p, read, clock = Date.now) {
   validateParams(p, ["league", "season", "generation", "detail", "v"]);
   const league = p.get("league"),
@@ -401,46 +422,7 @@ export async function seasonFixtures(req, p, read, clock = Date.now) {
   const pinned = generationParam(p);
   if (detail !== "nav" && p.has("v")) reject(400, "Filtres invalides.");
   const isNav = detail === "nav";
-  // Edition-versioned 304 fast-path for detail=nav (GH #394 SP-5): matches the exact
-  // season OR native_label editions selected by SEASON_SELECTION in 1 statement.
-  let gate = null;
-  if (isNav && versionParam(p)) {
-    const [vRow] = await read(
-      `SELECT coalesce(json_agg(json_build_array(e.competition_season_id,coalesce(v.version,0),e.retrieved_at,e.match_count,
-          e.finished_count,e.collected_count,e.team_count) ORDER BY e.competition_season_id),'[]'::json) AS editions,
-        coalesce(sum(e.match_count),0)::int AS total_matches,
-        json_build_array(
-          (SELECT json_build_array(count(*),max(fm.fitted_at)) FROM api.match_forecasts_meta fm
-           WHERE fm.season_id=ANY(ARRAY(SELECT DISTINCT ek.season_id FROM api.edition_keys ek WHERE ek.league_id=$1 AND (ek.season=$2 OR ek.native_label=$2)))),
-          (SELECT json_build_array(count(*),max(l.computed_at)) FROM api.match_lineup_forecasts l
-           WHERE l.season_id=ANY(ARRAY(SELECT DISTINCT ek.season_id FROM api.edition_keys ek WHERE ek.league_id=$1 AND (ek.season=$2 OR ek.native_label=$2)))),
-          (SELECT json_build_array(count(*),max(fl.computed_at)) FROM api.match_forecast_log_meta fl
-           WHERE fl.season_id=ANY(ARRAY(SELECT DISTINCT ek.season_id FROM api.edition_keys ek WHERE ek.league_id=$1 AND (ek.season=$2 OR ek.native_label=$2))))
-        ) AS forecast_ver
-       FROM api.editions e
-       LEFT JOIN api.versions v ON v.resource_kind='competition_season' AND v.resource_id=e.competition_season_id
-       WHERE e.league_id=$1 AND (e.season=$2 OR e.native_label=$2)`,
-      [league, season],
-    );
-    const version = createHash("sha256")
-      .update(
-        JSON.stringify([
-          NAV_SHAPE,
-          league,
-          season,
-          vRow?.editions ?? [],
-          vRow?.forecast_ver ?? "",
-          Math.floor(clock() / 86_400_000),
-        ]),
-      )
-      .digest("hex")
-      .slice(0, 16);
-    gate = versionGate(req, p, version, { ttl: PAGE_TTL, stale: { revalidate: 300, error: 3600 } });
-    // HEAD never skips the 1,000-fixture / 4 MiB checks (GH129-l/o); conditional GET skips only when <= SEASON_FIXTURES_MAX.
-    if (gate.unchanged && req.method !== "HEAD" && Number(vRow?.total_matches || 0) <= SEASON_FIXTURES_MAX) {
-      return gate.unchanged;
-    }
-  }
+  const versioned = isNav && versionParam(p);
   // Pinned to a publication: another one is refused on its generation alone, before the season's statement is planned
   // and run (publication.mjs, currentGeneration), a HEAD and a conditional GET as the GET. The statement still compares
   // its own: a publication may come between the two.
@@ -457,9 +439,18 @@ export async function seasonFixtures(req, p, read, clock = Date.now) {
   const rows = `SELECT ${cols} FROM api.fixtures f
  WHERE ${SEASON_SELECTION}
  ORDER BY f.day ASC NULLS LAST,f.id ASC LIMIT ${SEASON_FIXTURES_MAX + 1}`;
-  const [r] = await read(`SELECT g.*,(SELECT coalesce(json_agg(r),'[]'::json) FROM (${rows}) r) AS rows FROM (${fixturePublication}) g`, [league, season], { plan: WRITTEN });
+  // A publication can change the fixtures or forecasts. Read their version and rows in the same snapshot.
+  const navigation = isNav ? `,(SELECT row_to_json(n) FROM (${NAV_VERSION}) n) AS navigation` : "";
+  const [r] = await read(`SELECT g.*,(SELECT coalesce(json_agg(r),'[]'::json) FROM (${rows}) r) AS rows${navigation} FROM (${fixturePublication}) g`, [league, season], { plan: WRITTEN });
   if (!r) reject(503, "Publication indisponible.");
   if (pinned !== null && r.version !== pinned) changed();
+  let gate;
+  if (versioned) {
+    const version = digest(JSON.stringify([
+      NAV_SHAPE, league, season, r.navigation.editions, r.navigation.forecast_ver, Math.floor(clock() / 86_400_000),
+    ])).slice(0, 16);
+    gate = versionGate(req, p, version, { ttl: PAGE_TTL, stale: { revalidate: 300, error: 3600 } });
+  }
   if (r.rows.length > SEASON_FIXTURES_MAX) tooLarge();
   const mapper = isNav ? navFixture : fixture;
   const answer = {
@@ -468,9 +459,10 @@ export async function seasonFixtures(req, p, read, clock = Date.now) {
   };
   // send() answers a HEAD or a validator it matches before it measures a body: measured here for them. A GET is
   // measured by send() itself, once.
-  if ((req.method === "HEAD" || req.headers.has("if-none-match")) && Buffer.byteLength(JSON.stringify(answer)) > SEASON_FIXTURES_MAX_BYTES)
-    return tooHeavy(req);
-  return send(req, answer, 200, {
+  const serialized = req.method === "HEAD" || req.headers.has("if-none-match") ? JSON.stringify(answer) : null;
+  if (serialized && Buffer.byteLength(serialized) > SEASON_FIXTURES_MAX_BYTES) return tooHeavy(req);
+  return gate?.unchanged ?? send(req, answer, 200, {
+    serialized,
     etag: gate ? gate.etag : fixtureEtag(req, r),
     ttl: PAGE_TTL,
     ...(gate && { stale: { revalidate: 300, error: 3600 } }),

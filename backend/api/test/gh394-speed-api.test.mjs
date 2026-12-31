@@ -161,11 +161,12 @@ test("SP-5: /api/fixtures/season?detail=nav returns compact nav payload and edit
   const full = await get("/api/fixtures/season?league=l_3FJFUl&season=2025/2026");
   const nav = await get("/api/fixtures/season?league=l_3FJFUl&season=2025/2026&detail=nav");
   assert.equal(nav.response.status, 200);
-  assert.equal(nav.body.data.matches.length, full.body.data.matches.length);
   assert.deepEqual(
     nav.body.data.matches.map((m) => [m.id, m.status, m.score_home, m.score_away, m.home_team.id, m.away_team.id]),
     full.body.data.matches.map((m) => [m.id, m.status, m.score_home, m.score_away, m.home_team.id, m.away_team.id]),
   );
+  const opener = nav.body.data.matches.find((m) => m.id === "m_aaaaa1");
+  assert.deepEqual([opener.xg_home, opener.xg_away], [0.75, 1]);
   assert.ok(JSON.stringify(nav.body).length < JSON.stringify(full.body).length, "detail=nav must be smaller than full");
   // The base's expected result on the played matches whose two xG are known, as the league's summary gives it.
   const summary = await get("/api/read/league?season=2025/2026&league=l_3FJFUl&detail=summary&limit=100");
@@ -187,30 +188,11 @@ test("SP-5: /api/fixtures/season?detail=nav returns compact nav payload and edit
     await owner.query("UPDATE ops.publication SET generation = generation - 1");
   }
   // HEAD on >1000 fixtures must return 413 just like GET (GH129-l/o)
-  const overRows = Array.from({ length: 1001 }, (_, i) => ({
-    id: `m_${String(i).padStart(6, "0")}`,
-    season: "2025/2026",
-    native_season: "2025/2026",
-    day: "2025-09-01",
-    time_utc: "2025-09-01T19:00:00Z",
-    status: "finished",
-    round_name: "1",
-    has_playoff: false,
-    home_team_id: "t_aaaaa1",
-    home_name: "A",
-    home_image_url: null,
-    away_team_id: "t_aaaaa2",
-    away_name: "B",
-    away_image_url: null,
-    score_home: 1,
-    score_away: 0,
-    score_penalty_home: null,
-    score_penalty_away: null,
-  }));
-  const mockRead = async (sql) =>
-    sql.includes("FROM api.editions e")
-      ? [{ editions: [[1, 1, null, 1001, 1001, 1001, 20]], total_matches: 1001 }]
-      : [{ version: "1", rows: overRows }];
+  const mockRead = async () => [{
+    version: "1",
+    navigation: { editions: [[1, 1, null, 1001, 1001, 1001, 20]], forecast_ver: "" },
+    rows: Array.from({ length: 1001 }, () => ({})),
+  }];
   const headParams = new URLSearchParams({ league: "l_3FJFUl", season: "2025/2026", detail: "nav" });
   await assert.rejects(
     () => seasonFixtures(new Request("https://api.test/api/fixtures/season?" + headParams, { method: "HEAD" }), headParams, mockRead),
@@ -299,4 +281,47 @@ test("SP-7: /api/read/players supports minTotalMinutes, teams filter, and versio
   const manifest = (await get("/api/dashboard/manifest")).body;
   assert.equal(manifest.capabilities.versionedReads.players, true);
   assert.equal(manifest.capabilities.playerCohortFilters, true);
+});
+
+test("a navigation response keeps the edition and forecast tag of its own snapshot", { skip }, async () => {
+  const path = "/api/fixtures/season?league=l_3FJFUl&season=2025/2026&detail=nav";
+  const first = await get(path);
+  const match = (answer) => answer.body.data.matches.find((row) => row.id === "m_aaaaa6");
+  assert.equal(match(first).status, "not_started");
+  const between = (url, publish) => {
+    let reads = 0;
+    const handle = createHandler({
+      mediaBase: "https://media.test/",
+      clock: () => context.now,
+      read: async (...args) => {
+        const rows = await context.reader.read(...args);
+        if (++reads === 1) await publish();
+        return rows;
+      },
+    });
+    return handle(new Request("https://api.test" + url, { headers: { "if-none-match": 'W/"unrelated"' } }));
+  };
+  const pinned = await between(`${path}&v=${first.body.meta.version}`, () => owner.query(`
+    UPDATE core.matches SET status='finished' WHERE id=api.internal_id('match','m_aaaaa6');
+    INSERT INTO ops.resource_versions(resource_kind, resource_id, version)
+      SELECT 'competition_season', competition_season_id, 1 FROM core.matches WHERE id=api.internal_id('match','m_aaaaa6')
+      ON CONFLICT (resource_kind, resource_id) DO UPDATE SET version=ops.resource_versions.version+1;
+    UPDATE ops.publication SET generation=generation+1`));
+  assert.equal(pinned.status, 200);
+  assert.deepEqual(await pinned.json(), first.body);
+  const stale = await get(`${path}&v=${first.body.meta.version}`);
+  assert.equal(stale.response.status, 409);
+  assert.equal(stale.response.headers.get("cache-control"), "no-store");
+  const changed = await get(path);
+  assert.equal(match(changed).status, "finished");
+  assert.notEqual(changed.body.meta.version, first.body.meta.version);
+
+  const refreshed = await between(path, () => owner.query(`
+    UPDATE agg.match_lineup_forecasts SET computed_at=computed_at+interval '1 hour'
+    WHERE match_id=api.internal_id('match','m_aaaaa6')`));
+  const latest = await get(path);
+  assert.notEqual(latest.body.meta.version, changed.body.meta.version);
+  assert.equal(refreshed.status, 200);
+  assert.equal(refreshed.headers.get("etag"), changed.response.headers.get("etag"));
+  assert.deepEqual(await refreshed.json(), changed.body);
 });

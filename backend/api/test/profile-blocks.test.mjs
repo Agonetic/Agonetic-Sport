@@ -200,14 +200,15 @@ test("the form and profile labels include both midfield positions", async () => 
 
 test("a disputed club link cannot rename the club on a player's reported contract", { skip }, async () => {
   const reportedClub = async () => (await get("/api/players/p_aaaab3")).body.data.observed_contract_team;
+  await owner.query("INSERT INTO core.teams(id, name) VALUES (77711, 'Club local')");
   await owner.query(`INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
-                     VALUES ('team', 'transfermarkt', '77711', 1), ('player', 'transfermarkt', '77712', 103)`);
+                     VALUES ('team', 'transfermarkt', '77711', 77711), ('player', 'transfermarkt', '77712', 103)`);
   await owner.query(`INSERT INTO core.provider_clubs(provider, provider_key, name, read_on)
                      VALUES ('transfermarkt', '77711', 'FC Ailleurs', current_date)`);
   await owner.query(`INSERT INTO core.provider_players(provider, provider_key, provider_club, contract_until, read_on)
                      VALUES ('transfermarkt', '77712', '77711', current_date + 300, current_date)`);
-  assert.equal(await reportedClub(), "Olympique Été");
+  assert.equal(await reportedClub(), "Club local");
   await owner.query(`INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule, quarantined_at, quarantine_reason)
-                     VALUES ('team', 'transfermarkt', '77711', 2, 'snapshot', now(), 'former owner')`);
+                     VALUES ('team', 'transfermarkt', '77711', 2, 'snapshot', now(), 'former_owner')`);
   assert.equal(await reportedClub(), "FC Ailleurs");
 });

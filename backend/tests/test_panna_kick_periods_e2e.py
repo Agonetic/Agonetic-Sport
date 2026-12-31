@@ -19,7 +19,63 @@ def series(owner, base=90):
     ]
 
 
+def conversions(case):
+    """Three source sequences with the on-field goals. Only successful kicks were reported."""
+    home, away, score, sequence = {
+        "cup-a": (67, 50, (3, 4), [
+            (2670660717, 121, A), (2670660737, 122, H), (2670660801, 123, A), (2670660815, 124, H),
+            (2670660837, 125, A), (2670660863, 126, H), (2670660921, 127, A)]),
+        "cup-b": (49, 4, (3, 4), [
+            (2581071083, 121, H), (2581071143, 122, A), (2581071245, 123, H), (2581071339, 124, A),
+            (2581071421, 125, H), (2581071503, 126, A), (2581071597, 128, A)]),
+        "cup-c": (73, 84, (4, 1), [
+            (2612012539, 121, H), (2612012651, 122, A), (2612012701, 123, H),
+            (2612012931, 125, H), (2612013017, 127, H)]),
+    }[case]
+    start = sequence[0][0]
+    played = [(case, start - 2, home, 0, H, "h1", GOAL),
+              (case, start - 1, away, 0, A, "a1", GOAL)]
+    shots = sorted(played, key=lambda a: a[2])
+    goals = [(case, "goal", minute, 0, team, actor, None) for _, _, minute, _, team, actor, _ in shots]
+    shots.extend((case, key, minute, 0, team, None, GOAL,
+                  "Penalty" if key in (2670660737, 2581071083, 2581071339) else "OpenPlay")
+                 for key, minute, team in sequence)
+    raw = [(case, key, GOAL, 5, minute, 0, team, None) for key, minute, team in sequence]
+    return score, goals, shots, raw
+
+
+def conversion_match(test, case, *, published=True):
+    score, goals, shots, raw = conversions(case)
+    extra = 1 if case == "cup-c" else None
+    h, a = score if published else (None, None)
+    mid = test.match(case, days=10, home_score_90=1, away_score_90=1, home_score_et=extra, away_score_et=extra,
+                     home_penalty_score=h, away_penalty_score=a)
+    test.sync(events=goals, shots=shots, raw=raw)
+    return mid
+
+
 class KickPeriods(OptaFilesCase):
+    def test_only_the_recorded_conversions_survive_an_action_and_a_shot_file_replay(self):
+        for case in ("cup-a", "cup-b", "cup-c"):
+            with self.subTest(case=case):
+                mid = conversion_match(self, case)
+                score, _, file, raw = conversions(case)
+                # The match was already published with the correct periods before the next refresh.
+                self.db.execute("""UPDATE core.shots SET period='penalties'
+                        WHERE season_id=2026 AND match_id=%s AND minute>=121""", (mid,))
+                expected = self.phases(mid)
+                self.assertEqual(len(expected), len(file))
+                self.assertEqual(sum(p == "penalties" for p in expected.values()), sum(score))
+                more_shots = [(case, file[0][1] - 3, 1, 0, H, "h2", SAVED), *file]
+                for kind, rows in [("raw", [*raw, (case, 99, CARD, 2, 70, 0, H, "h1")]), ("shots", more_shots)]:
+                    with self.subTest(asset=kind):
+                        self.db.execute("""UPDATE core.shots SET period='penalties'
+                            WHERE season_id=2026 AND match_id=%s AND minute>=121""", (mid,))
+                        self.sync(**{kind: rows})
+                        expected_periods = expected if kind == "raw" else {more_shots[0][1]: "first_half", **expected}
+                        self.assertEqual(self.phases(mid), expected_periods)
+                        self.assertEqual(self.score(mid), (1, 1, *score))
+
     def score(self, mid):
         return self.db.execute("""SELECT home_score,away_score,home_penalty_score,away_penalty_score
             FROM core.matches WHERE id=%s""", (mid,)).fetchone()

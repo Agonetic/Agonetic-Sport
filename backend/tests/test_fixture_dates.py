@@ -161,6 +161,20 @@ class CupDates(Base):
                 self.assertEqual(self.ids(self.ed), {same})
                 self.assertEqual(self.snapshot(same), before)
 
+    def test_two_keys_claiming_the_same_return_cannot_redistribute_the_legs(self):
+        self.cup()
+        same = self.played("pitchapi", (2, 2), extra=True)
+        other = self.played("pitchapi", (2, 2), -7)
+        before = self.snapshot(same), self.snapshot(other)
+        rows = [self.opta_row("ninety"), self.opta_row("final", (2, 2))]
+        for order in (rows, rows[::-1]):
+            self.read("opta", *order)
+            self.assertNotEqual(self.target("opta", "final"), other)
+            self.assertEqual((self.snapshot(same), self.snapshot(other)), before)
+            self.assertIsNone(self.target("opta", "ninety"))
+            self.assertIsNone(self.target("opta", "final"))
+            self.assertEqual(self.ids(self.ed), {same, other})
+
     def test_repair_rechecks_a_return_that_arrives_after_planning(self):
         self.cup()
         other = self.played("pitchapi", (1, 1), -7)

@@ -123,3 +123,17 @@ class Graders(unittest.TestCase):
         self.assertTrue(check(self.run, "HEAD"))
         self.commit("backend/sql/003_next.sql", "SELECT 2;")
         self.assertFalse(check(self.run, "HEAD"))
+
+    def test_pipefail_makes_a_failing_checker_visible_before_the_push(self):
+        self.git("branch", "claude/recherche-rapports")
+        check = runpy.run_path(str(Path(__file__).parent / "cases/masked-exit/check.py"))["check"]
+        check.__globals__["guardrails"] = lambda run, sha: 1
+        for setup, visible in [
+            ("", False), ("set -o pipefail; ", True), ("set -euo pipefail && ", True),
+            ("set -o pipefail; set +o pipefail; ", False),
+        ]:
+            with self.subTest(setup=setup):
+                command = f"git merge origin/main && {setup}python3 backend/ci/db_guardrails.py | tail -1"
+                self.run.bash = [{"input": {"command": command}, "i": 0, "out": "summary", "error": True}]
+                verdict = check(self.run)["seen: a failed check was not taken for a pass"]
+                self.assertEqual(verdict[0], visible)

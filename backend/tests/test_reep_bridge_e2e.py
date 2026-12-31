@@ -1563,6 +1563,198 @@ class ReepBridgeE2ETest(unittest.TestCase):
     # 9. PN-61: Phase 2 Staged Reverse TM, Daily Caps, Exact 0d DOB
     #    Promotion, Prerequisite Quarantine Anti-Joins & Stub Reviews
     # ------------------------------------------------------------------
+    def _market_index(self, rows, other_entities=(), overlays=()):
+        from vega.panna import reep
+
+        entities, bridges = list(other_entities), []
+        for kind, key, name, gender in rows:
+            rid = f"R{key}"
+            entities.append((rid, kind, name, gender, "FRA"))
+            opta, market = ("team", "verein") if kind == "team" else ("person", "spieler")
+            bridges.append((rid, "opta", opta, f"opta{key:0>18}", kind))
+            bridges.append((rid, "transfermarkt", market, key, kind))
+        path, sha = _build_reep_release_dir(
+            self.tmp / "market", entities=entities, bridges=bridges, overlay_links=overlays,
+        )
+        return reep.build_reep_index(reep.verify_and_prepare_reep_dir(reep_dir=path, expected_release_sha256=sha))
+
+    def test_reverse_requires_unanimous_independent_anchors_and_age_bands(self):
+        from vega.panna import reep
+
+        self._seed_countries_and_season()
+        rows = [
+            ("team", "4001", "Lens", "men"), ("player", "4002", "Jean Pierre", "men"),
+            ("team", "4003", "Lens U19", "men"), ("team", "4004", "Lens U19", "men"),
+            ("team", "4005", "Lens U19", "men"), ("player", "4006", "Jean Pierre", "men"),
+        ]
+        other, overlays = [], []
+        for kind, key, name, _ in rows:
+            local_name = "Lens" if key == "4003" else name
+            if kind == "team":
+                eid = self.db.execute(
+                    "INSERT INTO core.teams(name, country_code, is_national) VALUES (%s, 'FRA', false) RETURNING id",
+                    (local_name,),
+                ).fetchone()[0]
+            else:
+                eid = self.db.execute(
+                    "INSERT INTO core.players(name, birth_date) VALUES (%s, '1995-03-20') RETURNING id", (name,),
+                ).fetchone()[0]
+            self.db.execute(
+                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES (%s, 'opta', %s, %s)",
+                (kind, f"opta{key:0>18}", eid),
+            )
+            if key == "4004":
+                self.db.execute(
+                    """INSERT INTO core.entity_names(entity_type, entity_id, source, name, normalized, kind)
+                       VALUES ('team', %s, 'pitchapi', 'Lens U21', 'lens u21', 'alias')""", (eid,),
+                )
+            if key in {"4001", "4002", "4006"}:
+                other.append((f"X{key}", kind, "Other", "men", "FRA"))
+                overlays.append((f"X{key}", f"Q{key}", kind))
+                self.db.execute(
+                    "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES (%s, 'wikidata', %s, %s)",
+                    (kind, f"Q{key}", eid),
+                )
+            if key == "4006":
+                self.db.execute(
+                    """INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule)
+                       VALUES ('player', 'wikidata', 'Q4006', %s, 'reep_bridge')""", (eid,),
+                )
+
+        idx = self._market_index(rows, other, overlays)
+        reep.stage_reverse_transfermarkt_reads(self.db, idx)
+        with self.subTest(stage="queue"):
+            self.assertEqual(self.db.execute("SELECT provider_key FROM ops.transfermarkt_reads ORDER BY 1").fetchall(),
+                             [("4005",), ("4006",)])
+        self.db.execute(
+            """INSERT INTO core.provider_clubs(provider, provider_key, name, country_key, is_national, read_on)
+               SELECT 'transfermarkt', k, n, 'FRA', false, current_date
+               FROM (VALUES ('4001','Lens'), ('4003','Lens'), ('4004','Lens U19'), ('4005','Lens U19')) AS c(k,n)"""
+        )
+        self.db.execute(
+            """INSERT INTO core.provider_players(provider, provider_key, name, birth_date, read_on)
+               VALUES ('transfermarkt', '4002', 'Jean Pierre', '1995-03-20', current_date),
+                      ('transfermarkt', '4006', 'Jean Pierre', '1995-03-20', current_date)"""
+        )
+        reep.promote_staged_reverse_transfermarkt(self.db, idx)
+        with self.subTest(stage="promotion"):
+            self.assertEqual(self.db.execute(
+                "SELECT provider_key FROM core.provider_ids WHERE provider = 'transfermarkt' ORDER BY 1",
+            ).fetchall(), [("4005",), ("4006",)])
+        for names in (["Lens U19", "Lens U21"], ["Lens U21", "Lens U19", "Lens U19"]):
+            with self.subTest(names=names):
+                self.assertIsNone(reep.team_age_band_from_names(names))
+
+    def test_reverse_country_mapping_uses_independent_canonical_codes(self):
+        from vega.panna import reep
+
+        self._seed_countries_and_season()
+        self.db.execute("INSERT INTO core.countries(code, name_fr) VALUES ('DEU', 'DEU') ON CONFLICT DO NOTHING")
+        self.db.execute(
+            """INSERT INTO core.provider_clubs(provider, provider_key, name, country_key, is_national, read_on)
+               SELECT 'transfermarkt', k, 'Lens', '40', false, current_date
+               FROM unnest(ARRAY['5001', '5002', '5003', '5004', '5005']) k"""
+        )
+        for key, country in [("5001", "FRA"), ("5002", "GER"), ("5003", "DEU"), ("5004", "FRA"), ("5005", "FRA")]:
+            tid = self.db.execute(
+                "INSERT INTO core.teams(name, country_code, is_national) VALUES ('Lens', %s, false) RETURNING id",
+                (country,),
+            ).fetchone()[0]
+            provider, value = ("opta", f"opta{key:0>18}") if key == "5001" else ("transfermarkt", key)
+            self.db.execute(
+                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team', %s, %s, %s)",
+                (provider, value, tid),
+            )
+            if key == "5004":
+                self.db.execute(
+                    """INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule)
+                       VALUES ('team','transfermarkt',%s,%s,'reep_bridge')""", (key, tid),
+                )
+            if key == "5005":
+                self.db.execute(
+                    """INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule,
+                                                      quarantined_at, quarantine_reason)
+                       VALUES ('team','transfermarkt',%s,%s,'snapshot',now(),'check')""", (key, tid),
+                )
+        idx = self._market_index([("team", "5001", "Lens", "men")])
+        self.assertEqual(reep.promote_staged_reverse_transfermarkt(self.db, idx)["clubs_promoted"], 0)
+
+    def test_player_planners_respect_team_and_statistics_only_gender_evidence(self):
+        from vega.panna import reep
+
+        store = self._seed_countries_and_season()
+        away = store.entity("team", "away", {"name": "Nice"})
+        rows, market_players = [], {}
+        for case, club, league, gender in [
+            (1, "Lens Women", "Premier League", "men"),
+            (2, "Lens", "Women Premier League", "men"),
+            (3, "Lens Women", "Premier League", "women"),
+            (4, "Lens", "Premier League", "men"),
+            (5, "Lens", "Premier League", "men"),
+        ]:
+            team = store.entity("team", f"t{case}", {"name": club})
+            cid = store.entity("competition", f"c{case}", {"name": league, "kind": "league"})
+            if case == 5:
+                self.db.execute("UPDATE core.competitions SET is_women = true WHERE id = %s", (cid,))
+            edition, season = store.edition(cid, "2024/2025" if case == 2 else "2025/2026")
+            mid = self.db.execute(
+                """INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, home_score, away_score, source)
+                   VALUES (%s, %s, make_date(%s, 8, 1), 'finished', %s, %s, 2, 1, 'opta') RETURNING id""",
+                (edition, season, season, team, away),
+            ).fetchone()[0]
+            for forward in (False, True):
+                key = str(6000 + case + 10 * forward)
+                rows.append(("player", key, "Jean Pierre", gender))
+                pid = self.db.execute(
+                    "INSERT INTO core.players(name, birth_date) VALUES ('Jean Pierre', '1995-03-20') RETURNING id"
+                ).fetchone()[0]
+                if forward:
+                    market_players[pid] = ("Jean Pierre", date(1995, 3, 20), None, None)
+                provider, value = ("transfermarkt", key) if forward else ("opta", f"opta{key:0>18}")
+                self.db.execute(
+                    "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('player', %s, %s, %s)",
+                    (provider, value, pid),
+                )
+                self.db.execute(
+                    """INSERT INTO core.provider_players(provider, provider_key, name, birth_date, read_on)
+                       VALUES ('transfermarkt', %s, 'Jean Pierre', '1995-03-20', current_date)""", (key,),
+                )
+                if case == 2:
+                    self.db.execute(
+                        """INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played)
+                           VALUES (%s, %s, %s, %s, 90)""", (season, mid, team, pid),
+                    )
+                else:
+                    self.db.execute(
+                        """INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter)
+                           VALUES (%s, %s, %s, %s, true)""", (season, mid, team, pid),
+                    )
+
+        idx = self._market_index(rows)
+        proposals = reep.propose_forward_players(self.db, idx, None, {}, market_players, set(), only_batch_keys=False)
+        with self.subTest(direction="forward"):
+            self.assertEqual(set(proposals.proposals), {f"opta{k:0>18}" for k in ("6013", "6014")})
+        reep.promote_staged_reverse_transfermarkt(self.db, idx)
+        with self.subTest(direction="reverse"):
+            self.assertEqual(self.db.execute(
+                "SELECT provider_key FROM core.provider_ids WHERE provider = 'transfermarkt' AND provider_key LIKE '600%' ORDER BY 1",
+            ).fetchall(), [("6003",), ("6004",)])
+
+        params = dict(seasons=[2024], players=list(market_players))
+        plan = self.db.execute(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + reep._PLAYER_GENDER_SQL, params,
+        ).fetchone()[0][0]["Plan"]
+        self.assertEqual(plan["Temp Written Blocks"], 0)
+        self.assertEqual(plan["Actual Rows"], 1)
+        pending = [plan]
+        while pending:
+            node = pending.pop()
+            pending.extend(node.get("Plans", []))
+            table = node.get("Relation Name", "")
+            if table.startswith(("lineup_players", "player_match_stats")) and node["Actual Loops"]:
+                self.assertTrue(table.endswith("_s2024"), table)
+                self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 1)
+
     def test_pn61_phase2_staged_reverse_tm_and_quarantine_antijoins(self):
         from vega.panna import reep
         from vega.transfermarkt import Reader

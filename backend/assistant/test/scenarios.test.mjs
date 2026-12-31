@@ -7,7 +7,7 @@ import { createApi } from "../src/tools/api.mjs";
 import { runTool } from "../src/tools/index.mjs";
 import { createCatalogue } from "../src/tools/scope.mjs";
 import { fakeApi, json } from "./fixtures/api.mjs";
-import { CLUBS, MATCHES, PROJECTION } from "./fixtures/season.mjs";
+import { CLUBS, MATCHES, PROJECTION, projectionOf, SEASON_ANSWERS, withResults } from "./fixtures/season.mjs";
 
 const keyring = createKeyring({ current: "k1", keys: { k1: Buffer.alloc(32, 7) } });
 function setup({ level = 3, instead } = {}) {
@@ -20,6 +20,13 @@ const season = (hypotheses, options, rest) => run("simuler_saison", { hypotheses
 const win = (club, rest) => ({ club, resultat: "victoire", ...rest });
 const published = (id) => PROJECTION.teams.find((t) => t.id === id);
 const [AUE, BONN, , , EMDEN] = CLUBS.map((c) => c.id);
+const calendar = (rows, projection = PROJECTION) => ({
+  instead: (url) => {
+    if (url.pathname === "/api/fixtures") return json({ data: { matches: rows }, pagination: { nextCursor: null } });
+    if (url.pathname === "/api/forecasts/season") return json(projection);
+    return null;
+  },
+});
 
 test("a club's next matches won: which ones, how likely, and the season before and after", async () => {
   const { ok, value, chart } = await season([win("Bonn", { prochains: 3 })]);
@@ -40,6 +47,152 @@ test("a club's next matches won: which ones, how likely, and the season before a
   assert.deepEqual([chart.rows[0].name, chart.rows[0].before.at(-1), chart.rows[0].values.at(-1)], ["Bonn", bonn.points_projetes.avant, bonn.points_projetes.apres]);
 });
 
+test("X3: after every result is imposed, the answer and chart give exactly the points earned", async () => {
+  for (const [resultat, points] of [["victoire", 3], ["nul", 1], ["defaite", 0]]) {
+    const { ok, value, chart } = await season([{ club: "Bonn", resultat, prochains: 60 }]);
+    assert.ok(ok, JSON.stringify(value));
+    const [bonn] = value.clubs;
+    const final = bonn.points + points * value.matchs_imposes;
+    assert.equal(bonn.points_projetes.avant, published(BONN).projectedPoints);
+    assert.equal(bonn.points_apres_ces_matchs, final);
+    assert.equal(bonn.points_projetes.apres, final, resultat);
+    assert.equal(chart.rows[0].values.at(-1), final, resultat);
+  }
+});
+
+test("X3: an opponent whose results were all imposed has no points left to gain", async () => {
+  const { ok, value } = await season(CLUBS.filter((c) => c.id !== BONN).map((c) => win(c.name, { adversaire: "Bonn" })));
+  assert.ok(ok, JSON.stringify(value));
+  const bonn = value.clubs.find((c) => c.id === BONN);
+  assert.equal(bonn.points_projetes.apres, bonn.points);
+});
+
+test("X3: a published offset cannot add or remove points beyond the remaining fixtures", async () => {
+  for (const offset of [-3, 3]) {
+    const teams = PROJECTION.teams.map((t) => t.id === BONN ? { ...t, projectedPoints: t.projectedPoints + offset } : t);
+    const { value } = await season([win("Bonn", { prochains: 4 })], {
+      instead: (url) => url.pathname === "/api/forecasts/season" ? json({ ...PROJECTION, teams }) : null,
+    });
+    const [bonn] = value.clubs;
+    assert.equal(bonn.points_projetes.avant, published(BONN).projectedPoints + offset);
+    assert.ok(bonn.points_projetes.apres >= bonn.points + 12 && bonn.points_projetes.apres <= bonn.points + 15);
+  }
+});
+
+test("X4: one champion across the whole field, in the answer and the chart", async () => {
+  const { value, chart } = await season([win("Bonn", { prochains: 60 })]);
+  assert.equal(value.clubs.length, CLUBS.length);
+  assert.equal(chart.measures[0].key, "champion");
+  assert.equal(value.clubs.reduce((s, c) => s + (c.chances_pourcent.champion?.apres ?? 0), 0), 100);
+  assert.equal(chart.rows.reduce((s, c) => s + c.values[0], 0), 100);
+});
+
+test("X1: a narrow title race still reflects the published odds after the results are imposed", async () => {
+  const race = async (delta) => {
+    // Exchange equal shares of first and second place to keep both columns and both clubs at 100%.
+    const teams = PROJECTION.teams.map((team) => {
+      const shift = team.id === BONN ? delta : team.id === AUE ? -delta : 0;
+      const [first, second, ...rest] = team.places;
+      return { ...team, places: [first + shift, second - shift, ...rest] };
+    });
+    const { value } = await season([win("Bonn", { prochains: 60 })], {
+      instead: (url) => url.pathname === "/api/forecasts/season" ? json({ ...PROJECTION, teams }) : null,
+    });
+    return value.clubs[0].chances_pourcent.champion;
+  };
+  const low = await race(-0.02), high = await race(0.02);
+  assert.ok(low.avant < high.avant && low.apres < high.apres, JSON.stringify({ low, high }));
+});
+
+test("X7: no title race is published when the projection omits a club from the calendar", async () => {
+  const partial = { ...PROJECTION, teams: PROJECTION.teams.filter((team) => team.id !== EMDEN) };
+  const { ok, value } = await season([win("Bonn")], { instead: (url) => url.pathname === "/api/forecasts/season" ? json(partial) : null });
+  assert.equal(ok, false);
+  assert.match(value.erreur, /ne peut pas être rejouée/);
+});
+
+test("X7: a missing match or score cannot be presented as a more recent table", async (t) => {
+  const upcoming = MATCHES.find((m) => m.status === "not_started" && m.away_team.id === BONN);
+  const won = MATCHES.find((m) => m.home_team.id === BONN && m.score_home > m.score_away);
+  for (const [why, rows] of [
+    ["missing upcoming match", MATCHES.filter((m) => m !== upcoming)],
+    ["missing win", MATCHES.filter((m) => m !== won)],
+    ["missing score", MATCHES.map((m) => m === won ? { ...m, score_away: null } : m)],
+  ]) await t.test(why, async () => {
+    const { ok, value, chart } = await season([win("Bonn", { prochains: 60 })], calendar(rows));
+    assert.equal(ok, false, JSON.stringify(value.clubs?.[0]));
+    assert.match(value.erreur, /calendrier.*incomplet/);
+    assert.equal(chart, undefined);
+  });
+  const absence = await run("simuler_transfert", { joueur: "p_wtf1A0" }, calendar(MATCHES.filter((m) => m !== upcoming)));
+  assert.equal(absence.ok, false);
+  assert.match(absence.value.erreur, /calendrier.*incomplet/);
+});
+
+test("X7: another scheduled meeting is legitimate, and a playoff forecast is outside the replay", async () => {
+  const next = MATCHES.find((m) => m.status === "not_started" && m.away_team.id === BONN);
+  const repeated = [...MATCHES, { ...next, id: "m_repeat", date: "2027-01-03" }];
+  const all = await season([win("Bonn", { prochains: 60 })], calendar(repeated, projectionOf(repeated)));
+  assert.equal(all.value.matchs_imposes, 6);
+  const regular = MATCHES.filter((m) => m !== next);
+  const projection = projectionOf(regular);
+  // The API's next five matches can include a knockout game in the same edition.
+  for (const team of projection.teams) team.next.matches = 5;
+  const phase = await season([win("Bonn", { prochains: 60 })], calendar([...regular, { ...next, has_playoff: true }], projection));
+  assert.equal(phase.value.matchs_imposes, 4);
+});
+
+test("a last-day winner on goal difference ranks first on each plan", async () => {
+  const rows = withResults(12);
+  const schedule = calendar(rows, projectionOf(rows));
+  for (const level of [3, 1]) {
+    const { ok, value } = await season([win("Bonn")], { ...schedule, level });
+    assert.ok(ok, JSON.stringify(value));
+    const [bonn, aue] = [BONN, AUE].map((id) => value.clubs.find((c) => c.id === id));
+    assert.deepEqual([bonn.points_projetes.apres, aue.points_projetes.apres], [25, 25]);
+    if (level === 3) assert.deepEqual([bonn.chances_pourcent.champion.apres, aue.chances_pourcent.champion.apres], [100, 0]);
+    else assert.equal(bonn.chances_pourcent, undefined);
+    assert.deepEqual([bonn.rang_projete.apres, aue.rang_projete.apres], [1, 2]);
+  }
+});
+
+test("X4: a result outside the title race leaves that entire race at its published chances", async () => {
+  const rows = withResults(6), projection = projectionOf(rows, 0, 2);
+  for (const delta of [0, -0.02, 0.02]) {
+    const teams = projection.teams.map((team) => {
+      const shift = team.id === BONN ? delta : team.id === AUE ? -delta : 0;
+      const [first, second, ...rest] = team.places;
+      return { ...team, places: [first + shift, second - shift, ...rest] };
+    });
+    const { ok, value } = await season([win("Celle", { adversaire: "Emden" })], calendar(rows, { ...projection, teams }));
+    assert.ok(ok, JSON.stringify(value));
+    for (const c of value.clubs.filter((c) => [AUE, BONN].includes(c.id))) {
+      const title = c.chances_pourcent.champion;
+      assert.equal(title.apres, title.avant, c.club);
+    }
+  }
+});
+
+test("X8: a corrected score at the same match count invalidates the old projection", async () => {
+  const corrected = MATCHES.with(1, { ...MATCHES[1], score_home: 1 });
+  const { ok, value } = await season([win("Bonn")], calendar(corrected));
+  assert.ok(ok, JSON.stringify(value));
+  assert.equal(value.clubs[0].points, 8);
+  assert.ok(Math.abs(value.clubs[0].points_projetes.avant - 17.15) <= 0.051);
+  assert.match(value.remarque, /recalculé/);
+});
+
+test("X8: a deduction already in the published points is not a newer result", async () => {
+  const teams = PROJECTION.teams.map((team) => team.id === BONN ? { ...team, points: team.points - 2, projectedPoints: team.projectedPoints - 2 } : team);
+  const rows = [{ id: BONN, wins: 3, draws: 1, losses: 1, played: 5, points: 8, deducted: 2 }];
+  const { value } = await season([win("Bonn")], {
+    instead: (url) => url.pathname === "/api/standings" ? json({ source: "Vega", tables: [{ rows }] }) : calendar(MATCHES, { ...PROJECTION, teams }).instead(url),
+  });
+  assert.equal(value.clubs[0].points, 8);
+  assert.equal(value.clubs[0].points_projetes.avant, 17.3);
+  assert.equal(value.remarque, undefined);
+});
+
 test("X5: wishes for one club follow each other, and one match cannot end in two ways", async () => {
   const { value } = await season([win("Aue", { prochains: 2 }), { club: "Aue", resultat: "nul" }, { club: "Fulda", resultat: "defaite", adversaire: "Bonn" }]);
   assert.equal(value.matchs_imposes, 4);
@@ -54,6 +207,37 @@ test("X5: wishes for one club follow each other, and one match cannot end in two
   // « Tous ses matchs »: those left, no more.
   assert.equal((await season([win("Aue", { prochains: 60 })])).value.matchs_imposes, 5);
   assert.match((await season([win("Aue", { prochains: 60 }), win("Aue")])).value.erreur, /déjà un résultat/);
+});
+
+test("X5: three wins with only two matches left is refused, while two or all are played", async () => {
+  const first = { club: "Aue", resultat: "nul", prochains: 3 };
+  const { ok, value, chart } = await season([first, win("Aue", { prochains: 3 })]);
+  assert.equal(ok, false);
+  assert.match(value.erreur, /Aue/);
+  assert.match(value.erreur, /2 matchs/);
+  assert.equal(chart, undefined);
+  for (const prochains of [2, 60]) {
+    const replay = await season([first, win("Aue", { prochains })]);
+    assert.equal(replay.value.matchs_imposes, 5);
+    assert.equal(replay.value.matchs.filter((m) => m.impose === "victoire : Aue").length, 2);
+  }
+});
+
+test("X5: the count is limited to the named opponent", async () => {
+  const { ok, value } = await season([win("Aue", { adversaire: "Fulda", prochains: 2 })]);
+  assert.equal(ok, false);
+  assert.match(value.erreur, /1 match/);
+  assert.match(value.erreur, /Fulda/);
+});
+
+test("X5: once both clubs name their meeting, the next wish for either starts after it", async () => {
+  const meeting = [win("Aue", { adversaire: "Fulda" }), { club: "Fulda", resultat: "defaite", adversaire: "Aue" }];
+  for (const club of ["Aue", "Fulda"]) {
+    const { ok, value } = await season([...meeting, { club, resultat: "nul", prochains: 4 }]);
+    assert.ok(ok, JSON.stringify(value));
+    assert.equal(value.matchs_imposes, 5);
+    assert.equal(value.matchs.filter((m) => m.impose === "match nul").length, 4);
+  }
 });
 
 test("what cannot be replayed is refused in words", async () => {
@@ -93,6 +277,16 @@ test("X9: a match put off keeps its place in the season, once", async () => {
   assert.equal(again.value.matchs_imposes, 5);
 });
 
+test("X9: two unsettled copies of the same fixture impose one result", async () => {
+  const i = MATCHES.findIndex((m) => m.status === "not_started" && m.away_team.id === BONN);
+  const late = { ...MATCHES[i], status: "postponed" };
+  for (const status of ["postponed", "suspended", "in_play"]) {
+    const rows = [...MATCHES.with(i, late), { ...late, id: "m_copy01", status }];
+    const { ok, value } = await season([win("Bonn", { prochains: 60 })], calendar(rows));
+    assert.ok(ok, JSON.stringify(value));
+    assert.deepEqual([value.matchs_imposes, value.clubs[0].points_projetes.apres], [5, 25]);
+  }
+});
 test("X10: what the plan keeps back is neither asked for nor shown", async () => {
   const { context, asked } = setup({ level: 1 });
   const { value, chart } = await runTool("simuler_saison", { hypotheses: [win("Bonn", { prochains: 3 })] }, context, { isDrawn: true });
@@ -100,6 +294,77 @@ test("X10: what the plan keeps back is neither asked for nor shown", async () =>
   assert.match(value.reserve, /Plus/);
   assert.deepEqual(chart.measures.map((m) => m.key), ["projectedPoints"]);
   assert.equal(asked.some((a) => a.query.has("depth")), false);
+});
+
+// In March, the league has begun its calendar year. The European cup is still in the site's season.
+function march() {
+  const site = "2025/2026", own = "2026/2027", league = "l_bundes", cup = "l_europe";
+  const manifest = {
+    defaultSeason: site,
+    clubsAhead: { season: own, clubs: CLUBS.map((c) => c.id) },
+    seasons: [
+      { id: site, chunks: [{ leagueId: cup, meta: { startDate: "2025-08-03" } }] },
+      { id: own, chunks: [{ leagueId: league, meta: { startDate: "2026-03-01" } }, { leagueId: cup, meta: { startDate: "2026-08-01" } }] },
+    ],
+    competitions: [
+      { id: league, name: "Eliteserien", country: "NOR", seasons: ["2025", "2026"] },
+      { id: cup, name: "Champions League", country: "INT", seasons: [site, own] },
+    ],
+  };
+  const { context, asked } = setup({ instead: ({ pathname, searchParams: q }) => {
+    if (pathname === "/api/dashboard/manifest") return json(manifest);
+    if (pathname === "/api/read/club" && q.get("season") !== own) return json({ data: { fixtures: [], competitions: [] } });
+    if (pathname === "/api/read/player" && q.get("season") !== own) return json({ data: { fixtures: [], appearances: [] } });
+    if (pathname === "/api/forecasts/season") {
+      const expected = q.get("competition") === cup ? site : own;
+      return q.get("season") === expected ? json({ ...PROJECTION, season: expected }) : json({}, 404);
+    }
+    if (pathname === "/api/fixtures") return json({ data: { matches: q.get("seasons") === (q.get("league") === cup ? site : "2026") ? MATCHES : [] }, pagination: {} });
+  } });
+  context.today = "2026-03-20";
+  return { context, asked };
+}
+
+test("the league replay follows a club already playing next season, but its European cup stays put", async (t) => {
+  for (const competition of [undefined, "Eliteserien", "Champions League"]) await t.test(competition ?? "inferred league", async () => {
+    const { context } = march();
+    const { ok, value } = await runTool("simuler_saison", { hypotheses: [win(BONN, { prochains: 60 })], competition }, context);
+    assert.ok(ok, JSON.stringify(value));
+    assert.equal(value.saison, competition === "Champions League" ? "2025/2026" : "2026/2027");
+    assert.equal(value.matchs_imposes, 5);
+  });
+});
+
+test("a transfer and an absence follow the player's calendar-year season", async () => {
+  for (const club of [undefined, BONN]) {
+    const { context, asked } = march();
+    const { ok, value } = await runTool("simuler_transfert", { joueur: "p_wtf5A0", club }, context);
+    assert.ok(ok, JSON.stringify(value));
+    assert.equal(value.saison, "2026/2027");
+    assert.equal(value.joueur.club, "Emden");
+    for (const { path, query } of asked)
+      if (["/api/read/players", "/api/read/club", "/api/forecasts/swap", "/api/forecasts/season"].includes(path)) assert.equal(query.get("season"), value.saison, path);
+  }
+});
+
+test("a named replacement still reaches the swap when he falls beyond the first twenty", async () => {
+  for (const count of [16, 17, 57]) {
+    const { context, asked } = setup({ instead: ({ pathname, searchParams: q }) => {
+      if (pathname !== "/api/read/players" || q.get("playedFor") !== BONN) return null;
+      const { players } = SEASON_ANSWERS[pathname](q).data;
+      const extra = Array.from({ length: count }, (_, i) => ({ id: `p_extra${i}`, name: `Extra ${i}`, profile: { minutes: 800 } }));
+      const roster = [...players, ...extra].sort((a, b) => b.profile.minutes - a.profile.minutes);
+      const limit = Number(q.get("limit")), page = Number(q.get("page"));
+      return json({ data: { players: roster.slice((page - 1) * limit, page * limit) }, pagination: { page, limit, total: roster.length }, meta: { generation: "g1" } });
+    } });
+    const input = { joueur: "p_wtf5A0", club: BONN, a_la_place_de: "p_wtf2B0" };
+    const { ok, value } = await runTool("simuler_transfert", input, context);
+    assert.ok(ok, JSON.stringify(value));
+    assert.equal(value.a_la_place_de.id, input.a_la_place_de);
+    const lists = asked.filter((r) => r.query.has("candidates")).map((r) => r.query.get("candidates").split(","));
+    assert.ok(lists.some((ids) => ids.includes(input.a_la_place_de)));
+    assert.ok(lists.every((ids) => ids.length <= 20));
+  }
 });
 
 test("a transfer: his chance to start, whose place he takes, and the season with him", async () => {
@@ -119,6 +384,22 @@ test("a transfer: his chance to start, whose place he takes, and the season with
   assert.ok(emden.points_projetes.apres < emden.points_projetes.avant);
   assert.equal(chart.rows[0].name, "Aue");
   assert.ok(!/INTERDIT|37/.test(JSON.stringify([value.la_bas, value.joueur])), "his price stays out");
+});
+
+test("international appearances alone cannot supply a club for a transfer or an absence", async () => {
+  const { context, asked } = setup({
+    instead: (url) => {
+      if (url.pathname !== "/api/read/player") return null;
+      const { data } = SEASON_ANSWERS[url.pathname](url.searchParams);
+      return json({ data: { ...data, appearances: data.appearances.filter((a) => a.teamId === "t_german") } });
+    },
+  });
+  for (const club of [undefined, "Bonn"]) {
+    const { ok, value } = await runTool("simuler_transfert", { joueur: "p_wtf5A0", club }, context);
+    assert.equal(ok, false);
+    assert.match(value.erreur, /Aucun match de ce joueur avec un club/);
+  }
+  assert.equal(asked.some((a) => a.path === "/api/read/players"), false);
 });
 
 test("a player gone or injured: his club without him, and whom he can be compared with", async () => {

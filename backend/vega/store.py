@@ -1854,6 +1854,8 @@ class Store:
                 )
                 # Never join a new score to its opponent from an older report.
                 # A missing optional phase does not invalidate a complete final.
+                if row.get("status") == "awarded" and row.get("home_score") is None:
+                    continue
                 if row.get("status") in (None, "finished", "awarded") and (
                     (row.get("home_score") is None) != (row.get("away_score") is None)
                 ):
@@ -2114,6 +2116,11 @@ class Store:
                         except ValueError:
                             incoming_day = None
                     incoming_status = row.get("status")
+                    if (incoming_status == "finished" and live_status not in COUNTED_STATUSES
+                            and row.get("home_score") is None):
+                        # Do not freeze a provisional total as the final result.
+                        ids_out[orig_idx] = mid
+                        continue
                     # The reviewed sheet owns the fixture and its scores until that decision is retired.
                     # A later calendar may supply other details, but a completed stale result is still stale.
                     if current[4] == "vega" and live_status in ("finished", "awarded") and (decided := self.conn.execute(

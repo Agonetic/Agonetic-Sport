@@ -3013,13 +3013,19 @@ def reconcile_matches(
             final_as = cur[3] if preserve_aet_score else (eff_as if eff_as is not None else cur[3])
             final_h90 = (cur[15] if cur[15] is not None else eff_hs) if preserve_aet_score else cur[15]
             final_a90 = (cur[16] if cur[16] is not None else eff_as) if preserve_aet_score else cur[16]
+            final_half = (eff_hs_ht if eff_hs_ht is not None else cur[4],
+                          eff_as_ht if eff_as_ht is not None else cur[5])
             if vega_mid not in governed_ht_mids and eff_status == "finished":
                 limits = (final_h90 if final_h90 is not None else final_hs,
                           final_a90 if final_a90 is not None else final_as)
-                if ((eff_hs_ht is None) != (eff_as_ht is None)
-                        or any(half is not None and total is not None and half > total
-                               for half, total in zip((eff_hs_ht, eff_as_ht), limits))):
-                    eff_hs_ht, eff_as_ht = cur[4:6]
+                if None in (eff_hs_ht, eff_as_ht) or any(
+                        limit is not None and half > limit for half, limit in zip(final_half, limits)):
+                    # The prior half can survive an omission, but not a corrected
+                    # regulation score now below it. Never mix the two reports.
+                    final_half = cur[4:6]
+                    if any(half is not None and limit is not None and half > limit
+                           for half, limit in zip(final_half, limits)):
+                        final_half = (None, None)
             final_round_id = (
                 _qualifying_round_id(cur[10])
                 if (cur[14] is None and vega_mid not in pitch_mids and _is_uefa_summer_qualifying(cur[10], cur[11], new_day))
@@ -3030,8 +3036,7 @@ def reconcile_matches(
                 new_day,
                 final_hs,
                 final_as,
-                eff_hs_ht if eff_hs_ht is not None else cur[4],
-                eff_as_ht if eff_as_ht is not None else cur[5],
+                *final_half,
                 vid if vid is not None else cur[6],
                 rid if rid is not None else cur[7],
                 att if att is not None else cur[8],

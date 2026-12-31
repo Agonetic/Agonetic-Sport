@@ -1095,6 +1095,32 @@ class TwoSources(Base):
                 self.assertEqual(self.ids(ed), {ours} if expected else {ours, theirs})
                 self.assertNothing(ed)
 
+    def test_calendar_player_votes_cannot_override_a_conflict(self):
+        for conflict in ("other provider", "birthday", "measurement", "action", "none"):
+            with self.subTest(conflict):
+                self.edition, (self.home, self.away, *_) = self.league("Shirts " + conflict)
+                ours, theirs = self.final()
+                p, q = self.players("Ali Camara", "Ali Camara")
+                self.key("player", "pitchapi", p)
+                self.key("player", "opta", q)
+                self._starter(ours, self.home, p, 10)
+                self._starter(theirs, self.home, q, 10)
+                metric = """INSERT INTO core.opta_player_xmetrics(season_id, match_id, team_id, player_id, xg)
+                            VALUES (%s,%s,%s,%s,0.3)"""
+                self.x(metric, SEASON, theirs, self.home, q)
+                if conflict == "other provider":
+                    self.key("player", "opta", p)
+                elif conflict == "birthday":
+                    self.x("UPDATE core.players SET birth_date='2000-01-01' WHERE id=%s", p)
+                    self.x("UPDATE core.players SET birth_date='2002-01-01' WHERE id=%s", q)
+                elif conflict == "measurement":
+                    self.x(metric, SEASON, ours, self.home, p)
+                elif conflict == "action":
+                    self.x("""INSERT INTO core.match_actions(season_id, match_id, ordinal, event_id, team_id, player_id, type_code)
+                              VALUES (%s,%s,1,1001,%s,%s,1)""", SEASON, theirs, self.away, q)
+                self._manual_pair(ours, theirs)
+                self.assertEqual(self.ids(self.edition), {ours} if conflict == "none" else {ours, theirs})
+
     def test_shirt_alignment_cannot_duplicate_stats_already_under_one_identity(self):
         ours, theirs = self.final()
         p, q = self.players("Ali Camara", "Ali Camara")

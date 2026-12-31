@@ -7920,7 +7920,39 @@ def _compare_opta_credits(cur, sid, loser, keeper, left, right, opposite):
     return credit(left, right, decisions[keeper]), credit(right, left, decisions[loser])
 
 
-def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None, team_id_remap=None, allow_missing_leg=False):
+def _pending_lineup_votes(cur, sid, loser, keeper, aliases):
+    """The calendar repair precedes the player repair, which needs both lineup identities.
+
+    Keep the Opta voter only where its own measurements still need that identity.
+    Nothing here authorises a player merge.
+    """
+    pairs = cur.execute(
+        """SELECT a.old_id, a.kept_id
+           FROM unnest(%s::integer[], %s::integer[]) a(old_id, kept_id)
+           JOIN core.players d ON d.id=a.old_id AND d.merged_into IS NULL
+           JOIN core.players c ON c.id=a.kept_id AND c.merged_into IS NULL
+           JOIN core.opta_player_xmetrics x ON x.player_id=d.id AND x.season_id=%s AND x.match_id=%s
+           WHERE d.name=c.name AND (d.birth_date IS NULL OR c.birth_date IS NULL OR abs(d.birth_date-c.birth_date)<=1)
+             AND NOT EXISTS (SELECT 1 FROM core.opta_player_xmetrics y
+                             WHERE y.season_id=x.season_id AND y.match_id IN (x.match_id, %s)
+                               AND y.player_id IN (d.id, c.id) AND (y.match_id<>x.match_id OR y.player_id<>d.id))
+           FOR UPDATE OF d, c, x""",
+        (list(aliases), list(aliases.values()), sid, loser, keeper),
+    ).fetchall()
+    if not pairs:
+        return set()
+    providers = defaultdict(set)
+    for player, provider in cur.execute(
+        """SELECT entity_id, provider FROM core.provider_ids WHERE entity_type='player'
+           AND provider IN ('opta','pitchapi') AND is_current AND entity_id=ANY(%s) FOR UPDATE""",
+        ([player for pair in pairs for player in pair],),
+    ).fetchall():
+        providers[player].add(provider)
+    return {old for old, kept in pairs if providers[old] == {"opta"} and providers[kept] == {"pitchapi"}}
+
+
+def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None, team_id_remap=None,
+                              allow_missing_leg=False, retain_player_votes=False):
     """LD-2 / CD-5. Inspect both feeds against the combined score. Only
     align corroborated aliases and one-to-one observations. A populated
     family never authorises dropping the other feed's unrelated keys."""
@@ -7987,8 +8019,9 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
                     return "lineup_players"
                 aliases[player] = choices[0]
 
+    pending = _pending_lineup_votes(cur, sid, loser, keeper, aliases) if aliases and retain_player_votes else set()
     starters = [
-        {(aliases.get(player, player), team) for player, team, _, starts in lineup if starts and team is not None}
+        {(player if player in pending else aliases.get(player, player), team) for player, team, _, starts in lineup if starts and team is not None}
         for lineup in (left, right)
     ]
     if any(n > 11 for n in Counter(team for _, team in starters[0] | starters[1]).values()):
@@ -8010,7 +8043,10 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
             for mid, facts in cur.execute(query, (list(_NON_FACTUAL_META_COLS) + ["match_id"], sid, loser, keeper)).fetchall():
                 if "team_id" in facts:
                     facts["team_id"] = remap.get(facts["team_id"], facts["team_id"])
-                if disputed_side(facts.get("player_id"), facts.get("team_id")) or facts.get("player_id") in aliases:
+                player = facts.get("player_id")
+                if disputed_side(player, facts.get("team_id")):
+                    return table
+                if player in aliases and not (table == "opta_player_xmetrics" and player in pending and mid == loser):
                     return table
                 details[mid][tuple(facts[k] for k in keys)] = facts
             if any(details[loser][k] != details[keeper][k] for k in details[loser].keys() & details[keeper].keys()):
@@ -8081,13 +8117,16 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
                         return table
         if plan is not None:
             plan["shirts"] = aliases
+            plan["pending_votes"] = pending
 
     # One action feed moves wholesale. Combining two different sets can
     # count a corrected event twice, even if its provider id did not change.
     left, right = rows("match_actions", ("player_id", "event_id", "type_code", "period_code", "minute", "second",
                                         "team_id", "x", "y", "end_x", "end_y", "outcome_code", "qualifiers",
                                         "source_team_key", "source_player_key"))
-    if any(r[0] in aliases or wrong_side(r[6]) for r in left + right) or (left and right and Counter(left) != Counter(right)):
+    if any(r[0] in aliases and (r[0] not in pending or right or disputed_side(r[0], r[6])) for r in left):
+        return "match_actions"
+    if any(r[0] in aliases for r in right) or any(wrong_side(r[6]) for r in left + right) or (left and right and Counter(left) != Counter(right)):
         return "match_actions"
 
     for table, fields in (
@@ -8232,11 +8271,16 @@ def _align_match_details(cur, sid, loser, keeper, plan, moved_families):
     shirts = plan.get("shirts")
     if shirts:
         for table in ("lineup_players", "player_match_stats"):
+            remap = shirts if table == "player_match_stats" else {
+                old: kept for old, kept in shirts.items() if old not in plan["pending_votes"]
+            }
+            if not remap:
+                continue
             cur.execute(sql.SQL("""
                 UPDATE core.{t} d SET player_id=pair.kept_id
                 FROM unnest(%s::integer[], %s::integer[]) pair(old_id, kept_id)
                 WHERE d.season_id=%s AND d.match_id=%s AND d.player_id=pair.old_id""").format(t=sql.Identifier(table)),
-                (list(shirts), list(shirts.values()), sid, loser))
+                (list(remap), list(remap.values()), sid, loser))
     for table in ("match_events", "shots"):
         if table not in plan:
             continue
@@ -9082,6 +9126,7 @@ def _execute_match_merges(
                         if _league_coverage_conflict(
                             cur, d_rec, c_rec, lock=True, plan=details_by_loser[d_mid],
                             allow_missing_leg=rule in {"date_2d", "score_14d"},
+                            retain_player_votes=rule == "date_2d" and d_mid in opta_only and c_mid in pitch_only,
                         ):
                             continue
                         if rule == "one_match_two_sources" and recheck_league and league_pairs.get((rule, d_mid, c_mid)) != details_by_loser[d_mid]:

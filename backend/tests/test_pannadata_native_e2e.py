@@ -2350,6 +2350,17 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                 self.assertEqual(after_dry["teams_found"], 0, after_dry)
                 self.assertEqual(after_dry["matches_found"], 0, after_dry)
 
+                # The two provider shirts still corroborate the pending player link.
+                # Neither statistics nor minutes are counted twice in the meantime.
+                self.assertEqual(collect_conn.execute(
+                    "SELECT player_id, minutes_played, goals FROM core.player_match_stats WHERE season_id=2025 AND match_id=%s",
+                    (m_wol_ars_pa,),
+                ).fetchall(), [(p_cunha_pa, 90, 1)])
+                self.assertEqual({row[0] for row in collect_conn.execute(
+                    "SELECT player_id FROM core.lineup_players WHERE season_id=2025 AND match_id=%s",
+                    (m_wol_ars_pa,),
+                )}, {p_cunha_op, p_cunha_pa})
+
                 # Now run repair_duplicate_players -> unlocks & merges Matheus Cunha cleanly!
                 p_real = repair_duplicate_players(collect_conn, calc_conn=calc_conn, dry_run=False)
                 self.assertEqual(p_real["merged"], 1, p_real)

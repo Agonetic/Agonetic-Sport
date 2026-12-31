@@ -1,6 +1,6 @@
 # The assistant and the MCP server
 
-Two doors on the same twelve reading tools (`src/tools`):
+Two doors on the same reading tools (`src/tools`):
 
 - **the assistant** answers a question in the site. Our key, our model, our cost: Plus and above;
 - **the MCP server** gives the tools to the AI the reader already uses (Claude, ChatGPT, Google's applications: `plugins/`).
@@ -12,7 +12,7 @@ pass signed at the reader's level, so the gate that refuses a reserved read to a
 
 | Folder | What it holds |
 |---|---|
-| `src/tools` | The twelve tools, the API client, the names people use turned into identifiers |
+| `src/tools` | The tools, the API client, the names people use turned into identifiers |
 | `src/agent` | The model loop, the prompt, the HTTP handler of the assistant |
 | `src/mcp` | The MCP handler, its key and token checks, the questions ready to pick (`prompts.mjs`), the charts (`charts.mjs`) |
 | `lambda` | The two entries |

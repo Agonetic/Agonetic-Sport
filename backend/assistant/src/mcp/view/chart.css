@@ -31,7 +31,11 @@ a { color: inherit; text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: 3px; }
 small { margin-left: 8px; color: var(--soft); font-size: 12.5px; }
 .bar { display: flex; align-items: center; gap: 8px; }
-.bar::before { content: ""; flex: none; width: calc((100% - 56px) * var(--share)); height: 10px; border-radius: 0 4px 4px 0; background: var(--ink); }
+.bar::before { content: ""; flex: none; width: calc((100% - var(--figure, 56px)) * var(--share)); height: 10px; border-radius: 0 4px 4px 0; background: var(--ink); }
+.bar[data-was] { --figure: 132px; --end: max(var(--share), var(--was), 0.001); position: relative; height: 20px; }
+.bar[data-was]::before { width: calc((100% - var(--figure)) * var(--end)); background: linear-gradient(to right, var(--ink) calc(100% * var(--share) / var(--end)), var(--line) 0); }
+.bar[data-was] b { white-space: nowrap; }
+.bar[data-was]::after { content: ""; position: absolute; left: calc((100% - var(--figure)) * var(--was)); width: 2px; height: 20px; background: var(--ink); opacity: 0.55; }
 .bar b { font-weight: 600; font-variant-numeric: tabular-nums; }
 [data-open] li:not([data-on]) .bar::before { opacity: 0.3; }
 .more { position: absolute; z-index: 1; right: 0; bottom: calc(100% - 1px); opacity: 0; max-width: 100%; padding: 6px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); font-size: 13px; font-variant-numeric: tabular-nums; pointer-events: none; }

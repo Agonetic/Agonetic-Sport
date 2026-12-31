@@ -11,6 +11,8 @@ const WIDTH = 1080,
   ROW = 78,
   NAMES = 400,
   VALUES = 110,
+  /** Two figures, before and after. */
+  SHIFTS = 250,
   LOGO = { width: 170, height: 37 };
 
 /** `text` cut to `room`, with an ellipsis; `measure` gives a text's width. */
@@ -62,7 +64,7 @@ const pictureOf = (src) =>
     image.src = src;
   });
 
-/** `lines`: [{ name, team?, value, share }], the value as it is read and its share of the longest bar. */
+/** `lines`: [{ name, team?, value, share, was? }], the value as it is read, its share of the longest bar and the one it had before. */
 async function draw({ title, under, lines }, figure) {
   const colour = (node) => getComputedStyle(node).color;
   const ink = colour(figure.querySelector("strong"));
@@ -101,8 +103,9 @@ async function draw({ title, under, lines }, figure) {
   );
 
   const from = EDGE + NAMES + 24;
-  const longest = WIDTH - EDGE - VALUES - from;
-  lines.forEach(({ name, team, value, share }, i) => {
+  const isShift = lines.some(({ was }) => Number.isFinite(was));
+  const longest = WIDTH - EDGE - (isShift ? SHIFTS : VALUES) - from;
+  lines.forEach(({ name, team, value, share, was }, i) => {
     const middle = top + i * ROW + ROW / 2;
     const cut = (text, font) => fit(text, NAMES, widthIn(font));
     write(
@@ -113,17 +116,29 @@ async function draw({ title, under, lines }, figure) {
       ink,
     );
     if (team) write(cut(team, type(21)), EDGE, middle + 25, type(21), muted);
-    pen.fillStyle = ink;
-    pen.beginPath();
-    pen.roundRect(
-      from,
-      middle - 9,
-      Math.max(2, longest * share),
-      18,
-      [0, 6, 6, 0],
-    );
-    pen.fill();
-    write(value, from + longest * share + 14, middle + 10, type(28, 600), ink);
+    const bar = (part, alpha) => {
+      pen.globalAlpha = alpha;
+      pen.fillStyle = ink;
+      pen.beginPath();
+      pen.roundRect(
+        from,
+        middle - 9,
+        Math.max(2, longest * part),
+        18,
+        [0, 6, 6, 0],
+      );
+      pen.fill();
+      pen.globalAlpha = 1;
+    };
+    // What is lost stays, pale, up to the line of what it was before.
+    if (was > share) bar(was, 0.2);
+    bar(share, 1);
+    if (Number.isFinite(was)) {
+      pen.fillStyle = muted;
+      pen.fillRect(from + longest * was, middle - 18, 3, 36);
+    }
+    const end = from + longest * Math.max(share, was || 0) + 14;
+    write(value, end, middle + 10, type(28, 600), ink);
   });
 
   const foot = canvas.height - EDGE;

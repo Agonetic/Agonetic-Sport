@@ -7,7 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { ROWS_SHOWN, digitsOf, linesOf, measuresOf, minutesOf } from "../dashboard/frontend/src/services/assistant-chart.js";
+import { ROWS_SHOWN, digitsOf, highestOf, linesOf, measuresOf, minutesOf, shiftOf } from "../dashboard/frontend/src/services/assistant-chart.js";
 import { fileNameOf, fit, wrap } from "../dashboard/frontend/src/services/chart-image.js";
 import { assistantCopy } from "../dashboard/frontend/src/i18n/assistant-server.js";
 import { SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
@@ -79,4 +79,35 @@ test("G10 the shared picture's words", () => {
   assert.equal(fileNameOf("Buts", "Ligue 1 · 2026/2027 · à partir des quarts"), "agonetic-buts-ligue-1-2026-2027-a-partir-des-quarts.png");
   assert.match(fileNameOf("Голы", "x".repeat(20), "mots ".repeat(40)), /^agonetic-голы-x{20}(-mots)+\.png$/u);
   assert.ok(fileNameOf("mots ".repeat(40)).length <= 84);
+});
+
+test("X11 « et si »: the line of before is on the same scale as the bar, and any other chart has none", () => {
+  const shift = { measures: [{ key: "champion", unit: "percent" }, { key: "projectedPoints" }], isWhole: false, rows: [{ name: "Marseille", values: [4, 62.4], before: [1.5, 57.8] }, { name: "Paris", values: [80, 82.9], before: [91, 83.2] }] };
+  const [title, points] = measuresOf(shift);
+  const lines = linesOf(shift.rows, title);
+  assert.deepEqual(lines.map(({ row, value, was }) => [row.name, value, was]), [["Paris", 80, 91], ["Marseille", 4, 1.5]]);
+  // The favourite falls: the longest is what he had.
+  assert.equal(highestOf(lines), 91);
+  assert.equal(highestOf(linesOf(shift.rows, points)), 83.2);
+  assert.equal(highestOf(linesOf(SCORERS, measuresOf(goals(SCORERS))[0])), 6);
+  assert.equal(highestOf([]), 1);
+  // Two figures that read the same are one, and a whole figure after a decimal one keeps the decimal.
+  const read = (value) => value.toFixed(digitsOf(shift.rows, title));
+  assert.deepEqual(shift.rows.map((row) => shiftOf(title, row, read)), ["1.5 → 4.0", "91.0 → 80.0"]);
+  assert.equal(shiftOf(title, { values: [100], before: [99.96] }, read), "100.0");
+  assert.equal(shiftOf(measuresOf(goals(SCORERS))[0], SCORERS[0], String), String(SCORERS[0].values[0]));
+  assert.ok(linesOf(SCORERS, measuresOf(goals(SCORERS))[1]).every(({ was }) => was === undefined));
+});
+
+test("G9 the words of a scenario's chances", async () => {
+  const scenarios = await import("../backend/assistant/src/tools/scenarios.mjs").catch((error) => {
+    if (error.code === "ERR_MODULE_NOT_FOUND") return null;
+    throw error;
+  });
+  if (!scenarios) return;
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const { chart } = assistantCopy(lang);
+    assert.ok(chart.shift, lang);
+    for (const key of Object.values(scenarios.MEASURES)) assert.ok(chart.measures[key], `${lang} ${key}`);
+  }
 });

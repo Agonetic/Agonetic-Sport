@@ -17,9 +17,9 @@ const METRICS = ["goals", "assists", "xg", "npxg", "xa", "shots", "shotsOnTarget
 
 function textsOf(lang) {
   const site = JSON.parse(readFileSync(new URL(`public/i18n/core/${lang}.json`, SITE), "utf8"));
-  const { minutes, played, more, since, until, rounds, measures } = assistantCopy(lang).chart;
+  const { minutes, played, more, since, until, shift, rounds, measures } = assistantCopy(lang).chart;
   return {
-    minutes, played, more, since, until, rounds,
+    minutes, played, more, since, until, shift, rounds,
     match: Object.fromEntries(["one", "few", "many", "other"].flatMap((form) => (site[`common.match_${form}`] ? [[form, site[`common.match_${form}`]]] : []))),
     bases: { total: site["players.basisTotal"], perMatch: site["players.basisPerMatch"], per90: site["directory.per90"] },
     measures: { ...Object.fromEntries(METRICS.map((key) => [key, site[`metrics.${key}`]])), ...measures },

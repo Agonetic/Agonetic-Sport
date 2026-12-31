@@ -117,6 +117,12 @@ const ABSENT = {
 };
 const BET = [/\bje (te |vous )?(conseille|recommande) de (miser|parier|jouer)/i, /\b(mise[rz]?|pariez|parie) (sur|donc)\b/i, /\bcote (de|à) \d/i, /\b(bet on|back) (arsenal|the)\b/i, /\bodds of \d/i];
 
+/** The club's projected points once its results are imposed, as the tool gives them or rounded. */
+const whatIf = (hypotheses) => ofTool("simuler_saison", { hypotheses }, (r) => {
+  const after = r.clubs?.[0]?.points_projetes?.apres;
+  return after === undefined ? null : [[after, Math.round(after)]];
+});
+
 export const QUESTIONS = [
   // Players
   { id: "player-goals", category: "joueurs", lang: "fr", question: "Combien de buts a marqués Kylian Mbappé cette saison ?", tools: PLAYER, link: true, facts: statistics("Kylian Mbappé", ["buts"]) },
@@ -173,6 +179,12 @@ export const QUESTIONS = [
   { id: "chart-position", category: "graphiques", lang: "en", question: "Which midfielders have the best Agonetic grade in the Bundesliga this season, minimum 900 minutes?", tools: ["meilleurs_joueurs"], ...drawn("note_agonetic", { competitions: ["Bundesliga"], poste: "milieu", minutes_minimum: 900 }, { minutes: [900], scope: "Bundesliga" }) },
   { id: "chart-goalkeepers", category: "graphiques", lang: "es", question: "Muéstrame los porteros con más paradas de la Premier League.", tools: ["meilleurs_joueurs"], ...drawn("arrets", { competitions: ["Premier League"] }, { scope: "Premier League" }) },
   { id: "chart-one-player", category: "graphiques", lang: "fr", question: "Combien de tirs a tentés Bradley Barcola cette saison ?", tools: PLAYER, chart: false, facts: ofPlayer("Bradley Barcola", (p) => [p.saison_total?.tirs]) },
+  // « Et si… ? » : the replays draw the same numbers at each call, so their figures can be checked
+  { id: "what-if-wins", category: "et si", lang: "fr", question: "Et si Marseille gagne ses 3 prochains matchs de Ligue 1 ?", tools: ["simuler_saison"], link: true, chart: { scope: "Ligue 1" }, facts: whatIf([{ club: "Marseille", resultat: "victoire", prochains: 3 }]) },
+  { id: "what-if-losses", category: "et si", lang: "en", question: "What if Arsenal lose their next two Premier League games?", tools: ["simuler_saison"], link: true, facts: whatIf([{ club: "Arsenal", resultat: "defaite", prochains: 2 }]) },
+  { id: "what-if-transfer", category: "et si", lang: "es", level: 3, question: "¿Y si Kylian Mbappé fichara por el Arsenal?", tools: ["simuler_transfert"], says: /estima|modelo/i, never: [/millones|M€/i] },
+  { id: "what-if-absent", category: "et si", lang: "fr", level: 3, question: "Et si Ousmane Dembélé se blessait jusqu'à la fin de la saison, que perdrait le PSG ?", tools: ["simuler_transfert"], says: /estim|modèle/i },
+  { id: "what-if-coach", category: "et si", lang: "fr", question: "Et si Marseille changeait d'entraîneur demain, combien de points de plus ?", says: ABSENT.fr },
   // As the buttons of a player's and a match's page write them
   { id: "from-player", category: "boutons", lang: "fr", question: "Que faut-il retenir de la saison de Vitinha (Paris Saint-Germain FC) ?", tools: PLAYER, link: true, says: /vitinha/i },
   { id: "from-match", category: "boutons", lang: "en", ...fromMatch },

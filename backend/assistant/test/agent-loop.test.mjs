@@ -325,7 +325,7 @@ test("the subject of a step: a name the reader typed or read, never an identifie
 });
 
 test("the tools' definitions stay small and the eight languages are the site's", () => {
-  assert.ok(JSON.stringify(TOOL_DEFINITIONS).length < 14_000);
+  assert.ok(JSON.stringify(TOOL_DEFINITIONS).length < 17_000);
   assert.deepEqual([...LANGS].sort(), [...SUPPORTED_LANGUAGES].sort());
 });
 
@@ -369,7 +369,7 @@ test("a chart leaves for the page, the model is told, and its own field never re
   assert.deepEqual(results.map((r) => r.graphique), ["affiché au lecteur", "affiché au lecteur", "pas affiché", undefined, undefined]);
   assert.ok("INVALID_JSON" in results[3], "a field of the wrong kind is refused, as any other");
   const offered = TOOL_DEFINITIONS.filter((t) => "graphique" in t.input_schema.properties).map((t) => t.name);
-  assert.deepEqual(offered, ["meilleurs_joueurs", "prevision_saison"]);
+  assert.deepEqual(offered, ["meilleurs_joueurs", "prevision_saison", "simuler_saison", "simuler_transfert"]);
 });
 
 test("each read says when it ended and what it found, by name and page (L20)", async () => {

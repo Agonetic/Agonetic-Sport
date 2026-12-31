@@ -32,7 +32,7 @@ const LAST_WORD = "Tu as assez lu pour cette question. Réponds maintenant avec 
 
 /** What a tool call is about, in a name the reader knows, or null; `names`: those of the identifiers already read (names.mjs). */
 export function subjectOf(input, names) {
-  const asked = input.texte ?? input.joueur ?? input.club ?? input.match ?? input.selection ?? input.competition ?? input.competitions?.[0];
+  const asked = input.texte ?? input.joueur ?? input.club ?? input.match ?? input.selection ?? input.hypotheses?.[0]?.club ?? input.competition ?? input.competitions?.[0];
   if (typeof asked !== "string") return null;
   return (ID.test(asked) ? (names.get(asked) ?? null) : asked)?.slice(0, 60) ?? null;
 }

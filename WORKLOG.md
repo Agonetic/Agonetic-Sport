@@ -1,3 +1,14 @@
+# Agon answers « et si… ? » (31 December 2026, `claude/agon-et-si`)
+
+- Question (owner): five ideas for Agon, « lance les 5 points alors ». This is the third: « Et si Marseille gagne ses 3 prochains matchs ? », « Et si Mbappé signait à Arsenal ? », answered by our own models.
+- A season: the results asked are imposed, the rest is played again 10,000 times, and each club has its points, its rank and its chances before and after, with the chance that all of it happens. A transfer: what the site's « S'il signe là » and its swap already give, then the season of the club he joins and of the one he leaves; without a club, his own club without him.
+- « Before » is always the figure of the site's page. Our replay was compared with it on 32 competitions: half a point apart at most in every simple league. Liga MX, two tournaments a year, is refused.
+- The base: seven to ten reads the site already makes and keeps, no new statement, no migration, no change of the read API. The computation takes less than half a second here.
+- The chart says « before → after », a line marks what it was, and what is lost stays pale. The same in the shared image and in Claude or ChatGPT.
+- Chances of each place are in Plus, transfers in Pro, as on the site; a free account in Claude or ChatGPT gets points and rank.
+- Not seen yet: the real model with these two tools (five questions added to the trial series), what they cost a reader, and a transfer on the real figures, which needs a Pro account.
+- To put online: with the other three points, one Deploy, then the page on the beta.
+
 # The plugin's first real try: Claude drew its own chart (31 December 2026, `claude/graphique-annonce`)
 
 - Question (owner): the plugin is connected in Claude on the beta, check it. Sign-in and five calls went through, no error. « Montre-moi les meilleurs buteurs de Ligue 1 en graphique » gave the right figures in a chart drawn by Claude, not ours.

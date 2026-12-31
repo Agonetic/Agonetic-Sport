@@ -200,3 +200,23 @@ section 19. Tests: `test/assistant-handler.test.mjs`.
 | H3 | A failed or declined question fills the list with nothing. | Kept only when something was answered. Stopped by the reader, up to where it stopped. |
 | H4 | A page that knows nothing of conversations (published before this function, or a program). | Without a name, nothing is kept, and nothing else changes. |
 | H5 | The page is published before this function, whose older version refuses the new field. | The function goes first (`DEPLOYMENT.md`). |
+
+## 9. « Et si… ? »: a season replayed, a player elsewhere
+
+Written on 31 December 2026 with `simuler_saison` and `simuler_transfert`. Both compute in the function, from reads the site already
+makes: no new statement on the base. Tests: `test/replay.test.mjs`, `test/scenarios.test.mjs`, `test/tools-contract.test.mjs`,
+`tests/assistant-chart.test.mjs`.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| X1 | Our replay and the published projection give two different « before ». | « Before » is the published one, to the figure; « after » is that one moved by what the two replays, drawn alike, differ by. Checked on 31 December 2026 against 32 competitions: 0.5 point at most for a club in every simple league and league phase whose results were all counted. |
+| X2 | A result is imposed with a score that does not go with it, or always the same one. | The score is drawn among those that give the result, at their own rate, for the goal difference. |
+| X3 | What is imposed is worth more, or less, than the points it brings; the other clubs move by chance alone. | The same draws before and after: a club that nothing touches keeps its points. The imposed results teach the model nothing new about the club, as on the site. |
+| X4 | A chance above 100 % or under 0 %; a title given to a club that can no longer win it. | The published chance is moved in odds, which stay between the two; what no replay gives is 0, and under 0.1 % is said « moins de 0,1 ». |
+| X5 | Two wishes for one match; « its next three » when two are left; a club of another competition. | A wish takes the matches the ones before it left. A contradiction, or more matches than are left, is refused with the reason. |
+| X6 | A player's worth moves his club's results by more than the published swap says. | The level gained or lost is the swap's own, added to every match left, for the club he joins and for the one he leaves. |
+| X7 | The calendar and the projection do not count the same season: play-offs, points halved, two tournaments (Liga MX: 7 points apart). | More than one point apart on average, or other clubs: refused, and the answer says so. |
+| X8 | A result came in since the projection was computed. | « Before » is then our own replay, and the answer says that the site's page may differ until it is computed again. |
+| X9 | A postponed match has no published chances, or stands twice in the calendar. | Counted once, its chances estimated from the two clubs' other matches; the answer says how many. |
+| X10 | The plan keeps the chances of each place back (free), or the transfer itself (free, Plus). | Points and rank alone, and the model is told what is reserved; the transfer is refused before it is computed. |
+| X11 | A bar « after » shorter than « before » reads as a rise, or its figure covers the line. | One scale for both; what is lost stays pale up to the line of « before »; two figures that read the same are written once. |

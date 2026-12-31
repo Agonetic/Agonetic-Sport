@@ -31,7 +31,8 @@ const INSTRUCTIONS = [
   "Un joueur ou un club se donne par son nom complet ; un match, par son identifiant ou par ses clubs. rechercher sert quand un nom est ambigu.",
   "Chaque résultat donne l'adresse de sa page sur Agonetic Sport (page), qui est sa source.",
   "Les prévisions sont des estimations d'un modèle. Ne jamais en tirer un conseil de pari.",
-  "meilleurs_joueurs et prevision_saison montrent aussi un graphique à la personne, dans les applications qui savent l'afficher (Claude, ChatGPT) : dire ce qui ressort, sans recopier toute la liste ni redessiner le graphique.",
+  "simuler_saison et simuler_transfert répondent aux questions « et si » : dire ce qui change d'avant à après, et que c'est une estimation.",
+  "meilleurs_joueurs, prevision_saison et les deux simulations montrent aussi un graphique à la personne, dans les applications qui savent l'afficher (Claude, ChatGPT) : dire ce qui ressort, sans recopier toute la liste ni redessiner le graphique.",
   "Quand un outil ne trouve pas une donnée, le dire au lieu de la compléter de mémoire.",
   "Chaque compte reçoit ce que son offre ouvre. Quand un résultat dit une donnée hors de l'offre du compte, le dire sans l'estimer.",
 ].join("\n");

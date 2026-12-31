@@ -5,7 +5,7 @@ description: Answer football (soccer) questions with Agonetic Sport's data. Use 
 
 # Football data from Agonetic Sport
 
-The Agonetic Sport server has twelve read-only tools. Their names and their answers are in French; answer in the person's own language.
+The Agonetic Sport server has read-only tools. Their names and their answers are in French; answer in the person's own language.
 
 | The question | The tool |
 | --- | --- |
@@ -21,6 +21,8 @@ The Agonetic Sport server has twelve read-only tools. Their names and their answ
 | The chances of a match to come | `prevision_match` |
 | How a season may end | `prevision_saison` |
 | The Ballon d'Or race as Agonetic computes it | `ballon_or` |
+| What if a club wins or loses its next matches? | `simuler_saison` |
+| What if a player moved to another club, or was missing? | `simuler_transfert` |
 
 ## Working through a question
 
@@ -32,4 +34,4 @@ The Agonetic Sport server has twelve read-only tools. Their names and their answ
 
 - A field that is missing is not a zero. Say that Agonetic does not have it.
 - `reserve` or "hors de l'offre de ce compte" means that this account does not open the figure. Say so, and do not estimate it.
-- Projections and match chances are a model's estimates. Present them as such. They are not betting advice, and there are no odds here.
+- Projections and match chances are a model's estimates. Present them as such. They are not betting advice, and there are no odds here. A « what if » gives the season before and after: say what was assumed, and that it is an estimate.

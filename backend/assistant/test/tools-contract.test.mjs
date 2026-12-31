@@ -1,4 +1,4 @@
-// The twelve tools on the real read API: its handler (backend/api) on the seeded base of its own suite, behind the real
+// The tools on the real read API: its handler (backend/api) on the seeded base of its own suite, behind the real
 // gate and paywall table. What fixtures/api.mjs invents, this holds to what the API answers.
 //
 //   VEGA_V2_API_NODE_TEST_DSN=postgresql://<owner>@127.0.0.1:5432/vega_v2_api_node_test node --test test/tools-contract.test.mjs
@@ -59,6 +59,11 @@ const CALLS = [
   ["prevision_saison", { competition: "Ligue 1" }, (v) => v.clubs[0].points_projetes > 0],
   ["ballon_or", {}, (v) => v.lignes[0].note > 0],
 ];
+// « Et si… » (section 9): the seeded projection knows two clubs of the four, so the season is refused rather than replayed.
+const WHAT_IF = [
+  ["simuler_saison", { hypotheses: [{ club: "t_aaaaa2", resultat: "victoire" }] }],
+  ["simuler_transfert", { joueur: "p_aaaab1", club: "t_aaaaa2" }],
+];
 
 test("every tool reads the real API without a refused request", { skip }, async () => {
   for (const [name, input, holds] of CALLS) {
@@ -69,6 +74,24 @@ test("every tool reads the real API without a refused request", { skip }, async 
     assert.deepEqual(refused.filter((line) => !line.startsWith("404")), [], name);
     assert.ok(!/https?:|image|market|contract|odds|foot"/i.test(JSON.stringify(value)), `${name}: ${JSON.stringify(value)}`);
   }
+});
+
+test("« et si »: both simulations ask the real API only what it knows, and say what they cannot measure", { skip }, async () => {
+  const answers = { 1: [], 2: [], 3: [] };
+  for (const level of [1, 2, 3])
+    for (const [name, input] of WHAT_IF) {
+      const { refused, context: asked } = setup(level);
+      const { ok, value } = await runTool(name, input, asked);
+      answers[level].push(ok ? value : value.erreur);
+      assert.deepEqual(refused.filter((line) => !/^(404|403)/.test(line)), [], name);
+      assert.ok(!/https?:|image|market|contract|odds|foot"/i.test(JSON.stringify(value)), JSON.stringify(value));
+    }
+  for (const level of [1, 2, 3]) assert.match(answers[level][0], /^La saison de Ligue 1 ne peut pas être rejouée ici/);
+  assert.deepEqual([answers[1][1], answers[2][1]], Array(2).fill("Donnée réservée à l'offre Pro."));
+  const { joueur, club, son_club_sans_lui: left, remarque } = answers[3][1];
+  assert.deepEqual([joueur.id, club.id, left.remplace_par.id], ["p_aaaab1", "t_aaaaa2", "p_aaaab2"]);
+  assert.ok(left.ce_que_le_club_gagne.elo < 0);
+  assert.match(remarque, /non mesuré/);
 });
 
 test("every statistic, base and position the schema offers is one the API ranks", { skip }, async () => {

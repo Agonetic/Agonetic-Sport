@@ -1,4 +1,4 @@
-// The twelve tools on invented answers (fixtures/api.mjs): what they give, what they refuse, what they never give.
+// The tools on invented answers (fixtures/api.mjs): what they give, what they refuse, what they never give.
 // Failure modes: FAILURE_MODES.md, sections 1 (A) and 6 (E). The same tools on the real handler: tools-contract.test.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -27,7 +27,7 @@ const run = async (name, input, options) => runTool(name, input, setup(options).
 const lengths = (value) => (value === null || typeof value !== "object" ? [] : [...(Array.isArray(value) ? [value.length] : []), ...Object.values(value).flatMap(lengths)]);
 
 test("every tool answers, in twenty rows and a few kilobytes at most", async () => {
-  assert.equal(Object.keys(TOOLS).length, 12);
+  assert.equal(Object.keys(TOOLS).length, 14);
   assert.deepEqual([...new Set(CALLS.map(([name]) => name))].sort(), Object.keys(TOOLS).sort());
   for (const [name, input] of CALLS) {
     const { ok, value } = await run(name, input);
@@ -457,7 +457,7 @@ test("unsupported filters return an explanation before reading any list", async 
 
 test("the reader lands in the requested season from every historical link even after the answer streams", async () => {
   for (const [name, input] of [...CALLS, ["rechercher", { texte: "France" }], ["rechercher", { texte: "Ligue 1" }]]) {
-    if (["match", "prevision_match", "calendrier"].includes(name)) continue;
+    if (["match", "prevision_match", "calendrier", "simuler_saison", "simuler_transfert"].includes(name)) continue;
     const { ok, value } = await run(name, { ...input, saison: "2025/26" });
     assert.ok(ok, JSON.stringify(value));
     const links = createLinks();

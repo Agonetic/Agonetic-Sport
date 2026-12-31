@@ -236,11 +236,11 @@ export default function TitleRace({ tables, competitions, initial }) {
         scrollWidth - clientWidth - scrollLeft > 1,
       );
     };
+    // Its first call comes with the next layout, before the paint.
     const observer = new ResizeObserver(updateEdges);
     observer.observe(scroller);
     for (const button of scroller.children) observer.observe(button);
     scroller.addEventListener("scroll", updateEdges, { passive: true });
-    updateEdges();
     return () => {
       observer.disconnect();
       scroller.removeEventListener("scroll", updateEdges);
@@ -456,7 +456,8 @@ const styles = /* CSS */ `
   color: var(--muted);
   font-size: var(--text-xs);
 }
-.home-race .is-dim {
+.home-race g.is-dim,
+.home-race-row.is-dim > i {
   opacity: 0.3;
 }
 .home-race path {
@@ -617,7 +618,7 @@ const styles = /* CSS */ `
     font-style: normal;
   }
   .home-race-row .home-form i.home-form-W {
-    color: light-dark(#126340, #58d4a0);
+    color: light-dark(#105c3c, #58d4a0);
   }
   .home-race-row .home-form i.home-form-L {
     color: light-dark(#9e3434, #ef9292);

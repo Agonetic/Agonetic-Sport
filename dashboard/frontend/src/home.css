@@ -805,7 +805,7 @@ a.home-tick-team:hover span:not(.crest),
     flex: 1 1 100%;
   }
 }
-.home-tip-row.is-pending {
+.home-tip-row.is-pending > i {
   opacity: 0.72;
 }
 .home-tip-row small {

@@ -94,7 +94,7 @@ export function anchorTicker(nav) {
       left = start(ticks[at - k]);
       break;
     }
-  nav.scrollLeft = left;
+  if (nav.scrollLeft !== left) nav.scrollLeft = left;
   nav.__vegaTickerLeft = nav.scrollLeft;
   return left;
 }
@@ -171,6 +171,7 @@ export function HomeTicker({
     const nav = ref.current;
     if (!nav || !anchor || nav.__vegaTickerPending) return;
     if (Math.abs(nav.scrollLeft - (nav.__vegaTickerLeft ?? 0)) > 1) return;
+    // The screen can have rotated since the strip first appeared.
     anchorTicker(nav);
   }, [anchor]);
   // A phone browser may fetch lazy images several screens down a horizontal
@@ -400,15 +401,14 @@ function ComingTick({
         })
       : null,
     draw = odds ? `${t("filters.result.draw")} ${odds.draw} %` : "",
-    // Voice commands must match the text of the link, in display order.
-    visible = [compLabel, draw, tickLive.clock].filter(Boolean).join(" "),
+    matchName = t("home.viewMatchAria", { home: home.name, away: away.name }),
     liveLabel =
       live && tickLive.tone === "live" && tickLive.clock !== t("common.live")
         ? t("common.live")
         : "",
-    purpose =
-      oddsAriaLabel ||
-      t("home.viewMatchAria", { home: home.name, away: away.name });
+    purpose = [liveLabel, oddsAriaLabel || matchName]
+      .filter(Boolean)
+      .join(" · ");
   return (
     <div
       className="home-tick"
@@ -417,12 +417,7 @@ function ComingTick({
       data-live-tone={tickLive.tone || undefined}
       data-ticker-anchor={anchor ? "" : undefined}
     >
-      <Link
-        className="home-tick-top"
-        href={href}
-        prefetch={false}
-        aria-label={[visible, liveLabel, purpose].filter(Boolean).join(" · ")}
-      >
+      <Link className="home-tick-top" href={href} prefetch={false}>
         <span>{compLabel}</span>{" "}
         {odds && <small className="home-tick-draw">{draw}</small>}{" "}
         {/* The page is kept: opened later, the match has started or is over. */}
@@ -435,11 +430,13 @@ function ComingTick({
                 data-tone="live"
               >
                 <i className="home-tick-dot" aria-hidden="true" />
-                <span>{t("common.live")}</span>
+                <span>{t("common.live")}</span>{" "}
+                <span className="sr-only">{matchName}</span>
               </LiveFirstPlace>
             )}
             <LiveFirstPlace id={fixture.id} when="final provisional">
               {t("common.finished")}
+              <span className="sr-only"> {matchName}</span>
             </LiveFirstPlace>
           </>
         )}
@@ -452,7 +449,9 @@ function ComingTick({
           </span>
         ) : (
           <span>{tickLive.clock}</span>
-        )}
+        )}{" "}
+        {/* The early score hides the hour and this forecast together. */}
+        <span className="sr-only">{purpose}</span>
       </Link>
       {[home, away].map((team, i) => {
         const score = tickLive.scores ? tickLive.scores[i] : null,
@@ -1163,22 +1162,21 @@ function ClubPlace({ id, match, served, name }) {
         competition: leagueId || "",
         ...(season && { season: String(season) }),
       }),
-    { value } = useResource(
+    needsTable = Boolean(leagueId) && !own,
+    { value, loading } = useResource(
       "home-competition-table:" + url,
       () => json(url),
-      Boolean(leagueId) && !own,
+      needsTable,
     ),
     place = own
       ? served.rank
       : preferredOverallTables(value?.tables)
           .map((table) => table.rows?.find((row) => row.id === id)?.position)
           .find(Number.isFinite);
-  // If the document included a rank that expired during hydration, keep
-  // its line while the replacement loads. Never carry the old rank forward
-  // or make a different club or season pay for the empty space.
-  const [initial] = useState(() => (place == null ? null : { id, url }));
+  // The official table may be late or expired. Reserve the line only
+  // while this competition is loading, without showing a stale position.
   if (place == null) {
-    return value === undefined && initial?.id === id && initial?.url === url ? (
+    return needsTable && loading ? (
       <small aria-hidden="true">{"\u00a0"}</small>
     ) : null;
   }

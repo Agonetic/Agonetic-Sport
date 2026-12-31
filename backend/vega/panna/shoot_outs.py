@@ -114,6 +114,9 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None):
     late = [i for i, r in enumerate(rows) if r.penalty and r.minute is not None and r.minute >= 90]
     if len(late) < 6 or None in keys or len(set(keys)) != len(rows):
         return None
+    if raw is not None and (len(raw.kick_keys) != len(set(raw.kick_keys))
+                            or not set(raw.kick_keys).issubset(keys[i] for i in late)):
+        return None
     if any((r.goal and r.team not in teams) or (r.period == "penalties" and i not in late)
            or (r.penalty and r.minute is None) for i, r in enumerate(rows)):
         return None
@@ -129,7 +132,7 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None):
         explicit = None
         if raw is not None and key in raw.shots:
             explicit = raw.shot(key, row)
-            if explicit is None:
+            if explicit not in ("second_half", "extra_time", "penalties"):
                 return None  # conflicting ID, clock, taker or outcome
         actor = row.player, row.minute
         event = goals.get(actor) if row.goal and row.player is not None and actors[actor] == 1 else None

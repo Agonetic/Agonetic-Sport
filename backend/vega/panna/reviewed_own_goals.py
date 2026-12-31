@@ -87,8 +87,10 @@ class Review(NamedTuple):
         return placed
 
 
-def _owners(conn, keys):
+def confirmed_owners(conn, keys):
     """The actual current owner must be unmerged, undisputed and consistent with prior decisions."""
+    if not keys:
+        return {}
     return {(kind, key): ident for kind, key, ident in conn.execute(
         """SELECT k.entity_type::text,k.provider_key,k.entity_id
            FROM unnest(%s::core.entity_type[],%s::text[]) AS pick(entity_type,provider_key)
@@ -140,7 +142,7 @@ def load(conn, mids, facts, *, incoming=None):
         keys.update([("match", key), ("competition", r["competition"])])
         keys.update(("team", club) for club in r["clubs"])
         keys.update(("player", goal[1]) for goal in r["goals"])
-    owners = _owners(conn, keys)
+    owners = confirmed_owners(conn, keys)
     out = {}
     for key, mid, sid, day, cid, home, away, *rest in candidates:
         r, f = book[key], facts[mid]

@@ -227,10 +227,11 @@ def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None 
 class RawHalves:
     """The periods of one match's raw shots, goals, cards and substitutions."""
 
-    __slots__ = ("shots", "actions", "actors", "extra")
+    __slots__ = ("shots", "actions", "actors", "extra", "kick_keys")
 
     def __init__(self, whole: bool = True):
         self.shots: dict[str, tuple | None] = {}
+        self.kick_keys: list[str | None] = []
         self.actions: dict[tuple, set[int | None]] = defaultdict(set)
         self.actors: set[tuple] = set()
         self.extra = False if whole else None  # extra time played; unknown when the match has no raw action
@@ -243,6 +244,10 @@ class RawHalves:
             return
         if period_code in (3, 4):
             self.extra = True
+        if period_code == 5 and kind in ("shot", "goal"):
+            # Keep even a missing or repeated key. The shot map alone loses
+            # the evidence that a kick is missing from the provider's file.
+            self.kick_keys.append(str(event_id) if event_id is not None else None)
         if event_id is not None:
             # Only one raw action can attest a shot. File order must never resolve a collision.
             key = str(event_id)

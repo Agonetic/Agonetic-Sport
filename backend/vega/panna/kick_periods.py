@@ -11,10 +11,10 @@ import psycopg
 from .halves import Row, _by_season, _stored_actions, facts_of
 from .ingest import (_bump_matches_tx, _drain_shots_agg_pending, _journal_shots_agg_tx,
                      _lock_and_verify_current_opta_matches, _opta_team_map)
-from .missing_shot_periods import _LOCK, _OWNERS, _pending
+from .missing_shot_periods import _LOCK, _OWNERS, _can_refresh_shot_xg, _pending
 from .native_identity import _identity_holds
 from .ownership import _scan_opta_shots_for_omids
-from .reconcile import _can_delete_agg
+from .reviewed_own_goals import confirmed_owners
 from .shoot_outs import confirmed_periods
 from .shot_names import _asset, _same_position
 
@@ -49,9 +49,9 @@ def _owners(conn, scope, *, lock=False):
                 yield sid, mid, owner
 
 
-def _changes(facts, shots, events, source, raw, links, teams):
+def _changes(facts, shots, events, source, raw, links, teams, confirmed):
     """Match the entire file by key, then read the provider's order independently of shot_no."""
-    rows, keys = [], []
+    rows, keys, credits = [], [], {}
     stored = {s[1]: s for s in shots}
     if not shots or len(stored) != len(shots) or stored.keys() != {s[2] for s in source} or len(shots) != len(source):
         return []
@@ -59,6 +59,7 @@ def _changes(facts, shots, events, source, raw, links, teams):
         _, sec, key, club, _, minute, actor, x, y, _, _, _, _, _, outcome, situation, _, blocked, own, _ = attempt
         no, _, team, player, label, clock, second, period, how, result, sx, sy, saved, og = stored[key]
         if (team not in (facts.home, facts.away) or teams.get(club) != team or ("team", club, team) not in links
+                or confirmed.get(("team", club)) != team
                 or (clock, result, how) != (minute, outcome, situation) or None in (clock, result)
                 or second is not None and second != sec or bool(og) != own or bool(saved) != blocked
                 or not _same_position(sx, x) or not _same_position(sy, y)
@@ -67,16 +68,24 @@ def _changes(facts, shots, events, source, raw, links, teams):
             return []
         rows.append(Row("shot", minute, sec, team, player, period, how == "penalty", outcome == "goal", own, outcome, x, y))
         keys.append(key)
+        if player is not None and minute >= 90 and outcome == "goal" and not own:
+            credits.setdefault((player, minute), set()).add((team, actor))
     goals = {}
     for player, minute, phase, club, own in events:
         if player is not None and not own and club in (facts.home, facts.away):
             k = player, minute
+            if k in credits and (phase == "first_half" or phase == "extra_time" and not facts.extra
+                                 or any(team != club or confirmed.get(("player", actor)) != player
+                                        for team, actor in credits[k])):
+                return []
             goals[k] = None if k in goals else phase
     phases = confirmed_periods(rows, facts, goals, keys, raw)
     if not phases:
         return []
     kicks = [i for i in sorted(phases) if phases[i] == "penalties"]
     if len(kicks) < 6 or kicks != list(range(len(rows) - len(kicks), len(rows))):
+        return []
+    if any(phase == "extra_time" and not facts.extra for phase in phases.values()):
         return []
     # The independent file has to end with these very kicks in this order.
     if any((rows[i].minute, rows[i].second) >= (rows[j].minute, rows[j].second) for i, j in zip(kicks, kicks[1:])):
@@ -114,10 +123,14 @@ def _plan(conn, owners, files, *, lock=False):
                     """SELECT entity_type::text, provider_key, entity_id FROM core.provider_ids WHERE provider='opta'
                        AND entity_type=%s AND entity_id=ANY(%s) AND is_current ORDER BY entity_id, provider_key"""
                     + (" FOR SHARE" if lock else ""), (kind, entities)).fetchall())
+            needed = {("team", s[3]) for mid in batch for s in files[owners[sid, mid][0]] if s[3]}
+            needed.update(("player", s[6]) for mid in batch for s in files[owners[sid, mid][0]]
+                          if s[6] and s[5] is not None and s[5] >= 90 and s[14] == "goal")
+            confirmed = confirmed_owners(conn, needed)
             for mid in batch:
                 owner = owners[sid, mid]
                 actions = raw.get((sid, mid))
-                moves = _changes(facts[mid], shots[mid], events[mid], files[owner[0]], actions, links, teams)
+                moves = _changes(facts[mid], shots[mid], events[mid], files[owner[0]], actions, links, teams, confirmed)
                 if moves:
                     relevant = [(s[1], actions.shots[s[1]]) for s in shots[mid] if actions and s[1] in actions.shots]
                     proof = _digest([owner, facts[mid], shots[mid], events[mid], relevant])
@@ -189,7 +202,7 @@ def repair(conn, *, calc_conn=None, path=None, dry_run=False, at_most=None, plan
             return report
         if _pending(conn):
             return report | {"status": "pending_calculations"}
-        if not _can_delete_agg(calc_conn or conn):
+        if not _can_refresh_shot_xg(calc_conn or conn):
             return report | {"status": "calculation_access_required"}
         try:
             with conn.transaction():

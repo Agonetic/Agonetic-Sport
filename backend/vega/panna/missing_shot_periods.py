@@ -99,6 +99,17 @@ def _read(conn, scope, provider_key, counts, *, lock=False):
                     yield _Shot(sid, mid, owner, number, key, team, player, minute, outcome, x, y, second, action, period)
 
 
+def _can_refresh_shot_xg(target):
+    """Preflight what the post-commit drain reads, locks and invalidates."""
+    return _can_delete_agg(target) and bool(target.execute(
+        """SELECT has_table_privilege(current_user, to_regclass('agg.shot_xg'), 'SELECT')
+              AND has_table_privilege(current_user, to_regclass('agg.shot_xg'), 'UPDATE')
+              AND has_table_privilege(current_user, to_regclass('agg.shot_xg'), 'DELETE')
+              AND has_table_privilege(current_user, to_regclass('core.shots'), 'SELECT')
+              AND (to_regclass('agg.xg_models') IS NULL OR
+                   has_table_privilege(current_user, to_regclass('agg.xg_models'), 'SELECT'))""").fetchone()[0])
+
+
 def _pending(conn):
     return conn.execute(
         "SELECT EXISTS (SELECT 1 FROM ops.panna_sync_state WHERE release_tag = %s AND status = 'pending')",
@@ -167,7 +178,7 @@ def repair_missing_shot_periods(conn, *, provider_key=None, at_most=None, dry_ru
         # The shared drain processes its whole queue. Never take another import's pending work.
         if kicks and _pending(conn):
             return report | {"status": "pending_calculations"}
-        if kicks and not _can_delete_agg(calc_conn or conn):
+        if kicks and not _can_refresh_shot_xg(calc_conn or conn):
             return report | {"status": "calculation_access_required"}
         try:
             status = _run_tx_with_retry(conn, lambda: _apply(conn, planned, kicks), label="missing_shot_periods")

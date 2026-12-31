@@ -13,7 +13,7 @@ import psycopg
 from psycopg import sql
 
 from . import joined_details, ml_observations
-from .league_meetings import ReviewedMeetings, permits_event_refresh
+from .league_meetings import ReviewedMeetings, permits_event_refresh, published_goal_keys
 from .normalize import NormalizedFamily, number
 from .period_scores import SCORE_FIELDS, SCORE_PHASES, consistent
 from .seasons import LAST_ARCHIVE_SEASON, season_id, sporting_season
@@ -2243,10 +2243,13 @@ class Store:
                         continue
                     # The reviewed sheet owns the fixture and its scores until that decision is retired.
                     # A later calendar may supply other details, but a completed stale result is still stale.
-                    if current[4] == "vega" and live_status in ("finished", "awarded") and (decided := self.conn.execute(
+                    reviewed_matchday = (current[4] == "open_matchday" and self._has_provenance
+                                         and mid in published_goal_keys(self.conn, [mid]))
+                    if (current[4] == "vega" or reviewed_matchday) and live_status in ("finished", "awarded") and (decided := self.conn.execute(
                         """SELECT m.home_score,m.away_score,m.has_playoff FROM core.provider_ids p JOIN core.matches m ON m.id=p.entity_id
-                           WHERE p.entity_type='match' AND p.provider='vega' AND p.entity_id=%s
-                             AND p.is_current AND p.provider_key LIKE 'league-sheet:%%'""", (mid,)
+                           WHERE p.entity_type='match' AND p.provider=%s AND p.entity_id=%s
+                             AND p.is_current AND (p.provider='open_matchday' OR p.provider_key LIKE 'league-sheet:%%')""",
+                        (current[4], mid)
                     ).fetchone()):
                         if (incoming_status != live_status or (row.get("home_score"), row.get("away_score")) != decided[:2]
                                 or current[:4] != (competition_season_id, sid, row.get("home_team_id"), row.get("away_team_id"))
@@ -2795,7 +2798,7 @@ class Store:
                 # rows of an accepted answer: refused, the rows kept; the failure path makes the family due again
                 # (FAILURE_MODES.md §37, E02d). A first empty answer is written as before.
                 raise StoreError("EMPTY_AFTER_OBSERVATION")
-            review = (sid, mid) if source == "vega" and family == "events" else None
+            review = (sid, mid) if source in ("vega", "open_matchday") and family == "events" else None
             self.references(batch, reviewed_match=review)
             self._unknown(family, batch)
             fingerprint = digest(batch)

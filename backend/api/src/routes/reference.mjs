@@ -12,8 +12,8 @@
  */
 import { createHash } from "node:crypto";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
-import { playedInGroups, groupTables } from "../group-tables.mjs";
-import { SPLIT_LEAGUES, settled, splitTables } from "../split-tables.mjs";
+import { playedInGroups, groupTables, ongoingCalendar, checksRoster } from "../group-tables.mjs";
+import { SPLIT_LEAGUES, clubsOf, settled, splitTables } from "../split-tables.mjs";
 import { checkedGoals, historicalTable } from "../standings-history.mjs";
 
 const LEAGUE = /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/,
@@ -49,8 +49,9 @@ export async function standings(req, p, read) {
  * first, and the matches asked for by its two keys, as values: joined to it, the base built every match it holds to keep one
  * season's (docs/audits/2026-12-30/FAILURE_MODES_PAST_TABLES.md). */
 export async function seasonMatches(read, competition, season) {
-  // Only a ranking rebuilt from shared results needs to check the roster size.
-  const roster = competition === "l_214sqK" ? "e.has_archive_matches,e.team_count," : "";
+  // Registered clubs include those for which no fixture has been received yet.
+  const roster = competition === "l_214sqK" ? "e.has_archive_matches,e.team_count," :
+    checksRoster(competition) ? "e.team_count," : "";
   const played = await read(
     `WITH edition AS MATERIALIZED (
        SELECT e.season,e.native_label,e.league_name,e.competition_season_id,${roster}
@@ -143,7 +144,8 @@ export async function standingsBody(read, competition, season) {
   };
   const edition = rows[0].season;
   let calendar;
-  const fixtures = () => calendar ??= seasonMatches(read, competition, edition).then((s) => s.matches);
+  const loadCalendar = () => calendar ??= seasonMatches(read, competition, edition);
+  const fixtures = async () => (await loadCalendar()).matches;
   if (body.source !== SOURCE_NAMES.vega) {
     body.tables = await checkedGoals(body.tables, fixtures);
     if (!body.tables.length) missing();
@@ -151,9 +153,16 @@ export async function standingsBody(read, competition, season) {
   }
   if (rows[0].is_current) return body;
   if (playedInGroups(competition, edition)) {
-    const matches = await fixtures();
+    const { matches, label } = await loadCalendar();
     // Older archives can carry a table alone. No scored calendar is not a partial group.
     if (!matches.some(settled)) return body;
+    // A withdrawn club may only have canceled fixtures and no standing.
+    if (checksRoster(competition) && Number(label?.team_count) !== clubsOf(matches).size) {
+      for (const table of body.tables) table.incomplete = true;
+      return body;
+    }
+    if (rows[0].is_current === null && body.tables.length === 1 &&
+        ongoingCalendar(competition, edition, matches, body.tables[0].rows)) return body;
     const grouped = groupTables(competition, edition, matches, new Set(rows.map((r) => r.id)));
     if (grouped) return { ...body, format: "split", tables: grouped };
     // Ecuador formerly played two single round-robins without the present groups.

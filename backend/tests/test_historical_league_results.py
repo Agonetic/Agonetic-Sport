@@ -88,8 +88,9 @@ class LeagueSheets(unittest.TestCase):
         return [self.x(f"SELECT xmin::text,* FROM {t} ORDER BY 1,2").fetchall() for t in
                 ("core.matches", "core.provider_ids", "core.match_coverage", "ops.resource_versions", "ops.dirty_scopes")]
 
-    def command(self, *args, status="ok"):
-        (self.base / "vega/sources/data/historical_league_results.json").write_text(json.dumps([self.review]))
+    def command(self, *args, status="ok", published=False):
+        path = "vega/sources/data/historical_league_results.json"
+        (self.base / path).write_text((ROOT / path).read_text() if published else json.dumps([self.review]))
         env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
                    PYTHONPATH=os.pathsep.join((str(self.base), str(ROOT))))
         if "--dry-run" in args:
@@ -102,6 +103,60 @@ class LeagueSheets(unittest.TestCase):
         summary = json.loads(result.stdout)
         self.assertEqual(summary["status"], status, summary)
         return summary
+
+    def test_published_sheets_replay_the_last_rounds_without_replacing_existing_fixtures(self):
+        samples = json.loads((ROOT / "api/test/fixtures/last-rounds.json").read_text())
+        for s in samples:
+            if "missing" not in s:
+                continue
+            with self.subTest(league=s["league"]):
+                year = int(s["season"][:4])
+                Store(self.db).season(s["season"])
+                key = s.get("opta", s["league"])
+                provider = "opta" if "opta" in s else "pitchapi"
+                cid = int(s["league"][3:]) if provider == "opta" else 184
+                self.x("INSERT INTO core.competitions(id,name,kind) VALUES (%s,%s,'league')", (cid, key))
+                self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                          VALUES ('competition',%s,%s,%s)""", (provider, key, cid))
+                ed = self.x("""INSERT INTO core.competition_seasons(competition_id,season_id,is_current)
+                               VALUES (%s,%s,false) RETURNING id""", (cid, year)).fetchone()[0]
+                ids = []
+                for i, (public, name) in enumerate(s["clubs"]):
+                    tid = self.x("INSERT INTO core.teams(name) VALUES (%s) RETURNING id", (name,)).fetchone()[0]
+                    ids.append(tid)
+                    self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                              VALUES ('team',%s,%s,%s)""", (provider, s["keys"][i] if "keys" in s else public, tid))
+                    self.x("INSERT INTO core.team_seasons(team_id,competition_season_id) VALUES (%s,%s)", (tid, ed))
+                expected = {}
+                for i, (day, h, a, x, y, status) in enumerate(s["games"]):
+                    link = s["missing"].get(str(i), "")
+                    sides = (day, ids[h], ids[a])
+                    expected[sides] = [None, status, x, y]
+                    if link is None:
+                        continue
+                    if link:
+                        x, y, status = None, None, "not_started"
+                    mid = self.x("""INSERT INTO core.matches(competition_season_id,season_id,match_date,home_team_id,
+                                    away_team_id,status,home_score,away_score,source)
+                                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                                 (ed, year, *sides, status, x, y, provider)).fetchone()[0]
+                    expected[sides][0] = mid
+                    if link:
+                        self.link("match", link, mid)
+                scope = ("--provider-key", s["league"], "--season", str(year))
+                n = len(s["missing"])
+                self.assertEqual(self.command(*scope, "--dry-run", published=True)["matches"], n)
+                self.assertEqual(self.command(*scope, "--at-most", str(n), published=True)["updated"], n)
+                self.assertEqual(self.command(*scope, "--dry-run", published=True)["matches"], 0)
+                rows = self.x("""SELECT match_date::text,home_team_id,away_team_id,id,status,home_score,away_score
+                                 FROM core.matches WHERE competition_season_id=%s AND season_id=%s""", (ed, year)).fetchall()
+                self.assertEqual(len(rows), len(s["games"]))
+                for d, h, a, mid, status, x, y in rows:
+                    old, *score = expected.pop((d, h, a))
+                    self.assertEqual([status, x, y], score)
+                    if old is not None:
+                        self.assertEqual(mid, old)
+                self.assertFalse(expected)
 
     def test_complete_calendar_read_only_bound_apply_and_replay(self):
         before = self.state()

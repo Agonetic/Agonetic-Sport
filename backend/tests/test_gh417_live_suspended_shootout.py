@@ -7,9 +7,9 @@ from unittest.mock import patch
 from vega.live import handoff
 from vega.live.broadcast import MemoryPublisher
 from vega.live.ingestor import Ingestor
-from vega.live.model import Event, Fixture, LiveAdapter, Snapshot
+from vega.live.model import Event, Fixture, LiveAdapter, Snapshot, TeamStats
 from vega.live.pitchapi_adapter import normalize_live_snapshot
-from vega.live.store import MemoryStore
+from vega.live.store import EVENTS, MemoryStore
 
 
 def _dt(minute_offset=0):
@@ -318,6 +318,72 @@ class GH417LiveSuspendedShootoutTests(unittest.TestCase):
         clock.current = _dt(121)
         ing.step()
         self.assertEqual((store.get_state("m_gh417a")["home_penalty_score"], store.get_state("m_gh417a")["away_penalty_score"]), (0, 1))
+
+    def test_a_partial_shootout_cannot_reuse_a_match_goals_sequence(self):
+        for minute, event_type, taker in ((25, "goal", "Ana"), (120, "penalty_goal", "Ana"), (119, "goal", "Mia")):
+            with self.subTest(minute=minute, taker=taker):
+                period = "first_half" if minute == 25 else "extra_time"
+                home = Event("home", event_type, minute, "home", period=period, player_name="Ana")
+                away = Event("away", "goal", 66, "away", period="second_half", player_name="Eva")
+                kick = Event("kick", "penalty_goal", 120, "home", period="penalties", player_name=taker)
+                polls = [
+                    Snapshot(status="in_play", minute=120, period=phase, home_score=1, away_score=1,
+                             is_live=True, events=events, fetched_at=_dt(t))
+                    for t, phase, events in ((120, "extra_time", (home, away)), (121, "penalties", (kick,)),
+                                             (122, "penalties", (home, away, kick)))
+                ]
+                clock = _FakeClock(_dt(120))
+                ing, store, _pub = self._make_ingestor(_ScriptedAdapter(polls), clock)
+                ing.step()
+                original = {e["seq"]: e["period"] for e in store.events("m_gh417a")}
+                self.assertEqual(len(original), 2)
+                for t in (121, 122):
+                    clock.current = _dt(t)
+                    ing.step()
+                    active = {e["seq"]: e["period"] for e in store.events("m_gh417a") if not e.get("removed")}
+                    self.assertEqual(active, {**original, 3: "penalties"})
+                    self.assertEqual(store.get_state("m_gh417a")["home_penalty_score"], 1)
+
+    def test_a_withdrawn_red_stays_withdrawn_after_its_event_disappears(self):
+        yellow = Event("y", "yellow_card", 15, "away", period="first_half", player_name="Eva")
+        red = Event("r", "red_card", 19, "home", period="first_half", player_name="Ana")
+        replacement = Event("r2", "red_card", 24, "home", period="first_half", player_name="Lia")
+        stats = tuple(TeamStats(side=side, values={"red_cards": 1}) for side in ("home", "away"))
+        polls = [
+            Snapshot(status="in_play", minute=t, period="first_half", home_score=0, away_score=0, is_live=True,
+                     events=events, stats=stats, fetched_at=_dt(t))
+            for t, events in enumerate(((yellow, red), (yellow,), (yellow,), (yellow,), (yellow, replacement)), start=20)
+        ]
+        for change in ("rotation", "recovery", "expiry"):
+            with self.subTest(change=change):
+                clock = _FakeClock(_dt(20))
+                ing, store, pub = self._make_ingestor(_ScriptedAdapter(polls), clock)
+                match = "m_gh417a"
+                for t, count in ((20, 1), (21, 1), (22, 0)):
+                    clock.current = _dt(t)
+                    ing.step()
+                    self.assertEqual(store.get_state(match)["home_red_cards"], count)
+                state = store.get_state(match)
+                if change == "rotation":
+                    match = "m_gh417b"
+                    self.assertTrue(ing._migrate_rotated_partition(state, match, clock.current, None))
+                elif change == "recovery":
+                    state.update(staging=True, staging_generation=state.get("generation", 0) + 1)
+                    store.put_state(state)
+                    self.assertTrue(ing._self_heal_staging(state, clock.current))
+                else:
+                    removed, = (e for e in store.events(match) if e.get("removed"))
+                    del store.tables[EVENTS][match, removed["seq"]]
+                    ing._events_cache.clear()
+                pub.sent.clear()
+                for t, count in ((23, 0), (24, 1)):
+                    clock.current = _dt(t)
+                    ing.step()
+                    state = store.get_state(match)
+                    self.assertEqual((state["home_red_cards"], state["away_red_cards"]), (count, 1))
+                    scores = [m["state"]["home_red_cards"] for _, batch in pub.sent for m in batch if "state" in m]
+                    self.assertEqual(scores, [count] * (2 if change == "rotation" else 1))
+                    pub.sent.clear()
 
     def test_a_kick_corrected_from_scored_to_missed_leaves_the_shootout(self):
         def frame(minute, second_kick):

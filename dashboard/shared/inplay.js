@@ -146,6 +146,11 @@ export function outcome(
       else if (final === 0) draw += weight;
       else loss += weight;
     }
+  return chances(loss, draw, win);
+}
+
+// Convert the chain's loss/draw/win order to the displayed win/draw/loss.
+function chances(loss, draw, win) {
   const total = win + draw + loss;
   return total > 0
     ? [win / total, draw / total, loss / total]
@@ -191,7 +196,7 @@ const standing = (i) => 1 + Math.sign(i - CTMC_MAX_DIFF);
  * chances [loss, draw, win] of every goal difference. One pass answers every minute and every score; carried forwards,
  * each of them walked to the end again, once per length of stoppage time.
  */
-function ctmcTable(rateHome, rateAway, homeReds, awayReds, model, scoreCell) {
+function ctmcTable(rateHome, rateAway, homeReds, awayReds, model, singleScore) {
   const goalsHome = rateHome * (model.down ** homeReds * model.up ** awayReds);
   const goalsAway = rateAway * (model.down ** awayReds * model.up ** homeReds);
   const ahead = Number(model.ahead ?? 1);
@@ -199,7 +204,7 @@ function ctmcTable(rateHome, rateAway, homeReds, awayReds, model, scoreCell) {
   const rows = [];
   const row = [0, 1, 2].map(() => new Array(CTMC_SIZE).fill(0));
   let minute = CTMC_END;
-  return (from) => {
+  return (from, cell) => {
     while (minute > from) {
       // The share of matches whose stoppage time ends here stop on the score as it stands.
       const whistle = STOPPAGE_MIX.find(([stop]) => 90 + stop === minute);
@@ -227,14 +232,19 @@ function ctmcTable(rateHome, rateAway, homeReds, awayReds, model, scoreCell) {
             below = now;
           }
         }
-      // The calculation needs all differences. A live row only needs the
-      // three results for its observed difference once this minute is done.
-      rows[minute] =
-        scoreCell === undefined
-          ? row.map((cells) => cells.slice())
-          : row.map((cells) => cells[scoreCell]);
+      // Store consecutive loss, draw and win weights, starting from the
+      // last minute. A live table is keyed by the observed score as well
+      // as the dismissals, so each weight is a number, not a vector.
+      for (const cells of row)
+        rows.push(singleScore ? cells[cell] : cells.slice());
     }
-    return rows[from];
+    const start = 3 * (CTMC_END - 1 - from);
+    const loss = rows[start],
+      draw = rows[start + 1],
+      win = rows[start + 2];
+    return singleScore
+      ? chances(loss, draw, win)
+      : chances(loss[cell], draw[cell], win[cell]);
   };
 }
 
@@ -269,19 +279,11 @@ export function ctmcReader(
         homeReds,
         awayReds,
         model,
-        singleScore ? cell : undefined,
+        singleScore,
       );
       tables.set(key, table);
     }
-    const row = table(from);
-    const [loss, draw, win] = singleScore
-      ? row
-      : row.map((cells) => cells[cell]);
-    // Under 1 once part of the possible whistles are past.
-    const total = win + draw + loss;
-    return total > 0
-      ? [win / total, draw / total, loss / total]
-      : [1 / 3, 1 / 3, 1 / 3];
+    return table(from, cell);
   };
 }
 

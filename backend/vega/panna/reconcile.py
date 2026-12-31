@@ -12769,6 +12769,38 @@ def _rebind_reep_links_safe(cur, entity_type: str, loser_id: int, survivor_id: i
         fn(cur, entity_type, int(loser_id), int(survivor_id), reason=reason)
 
 
+def _retained_club(team, merged):
+    seen = set()
+    while team in merged:
+        if team in seen:
+            return None
+        seen.add(team)
+        team = merged[team]
+    return team
+
+
+def _club_roots(conn, ids=None, *, lock=False):
+    """Resolve a set of clubs, or discover all retired clubs. Omit cycles and missing roots."""
+    if ids is not None and not ids:
+        return {}
+    seeds = "SELECT id FROM core.teams WHERE merged_into IS NOT NULL" if ids is None else "SELECT unnest(%s::integer[])"
+    # Lock intermediate clubs too. A review can redirect any link to another
+    # survivor while the old and new survivors both remain active.
+    rows = dict(conn.execute(
+        f"""WITH RECURSIVE wanted(id) AS (
+             {seeds}
+             UNION
+             SELECT t.merged_into FROM core.teams t JOIN wanted w ON w.id=t.id
+             WHERE t.merged_into IS NOT NULL
+           )
+           SELECT t.id, t.merged_into FROM core.teams t JOIN wanted w ON w.id=t.id ORDER BY t.id"""
+        + (" FOR SHARE OF t" if lock else ""), () if ids is None else (sorted(ids),)
+    ))
+    links = {tid: dest for tid, dest in rows.items() if dest is not None}
+    requested = links if ids is None else ids
+    return {tid: root for tid in requested if (root := _retained_club(tid, links)) in rows}
+
+
 def _sweep_merged_team_mig188_refs(conn, *, dry_run: bool = False, chunk_size: int = 100) -> dict:
     """Self-healing PK-pruned sweep aligning merged `team_id` rows across all 9 FK-free Migration-188 tables (PN-73 / Residual #1).
 
@@ -12779,19 +12811,7 @@ def _sweep_merged_team_mig188_refs(conn, *, dry_run: bool = False, chunk_size: i
     from .catalog import UNINDEXED_MIG188_TEAM_TABLES
 
     summary = {"status": "ok", "dry_run": dry_run, "matches_scanned": 0, "rows_repointed": 0, "by_table": {}}
-    raw_merged = dict(conn.execute("SELECT id, merged_into FROM core.teams WHERE merged_into IS NOT NULL").fetchall())
-    if not raw_merged:
-        return summary
-
-    root_map: dict[int, int] = {}
-    for d_tid, c_tid in raw_merged.items():
-        cur_t = int(c_tid)
-        seen = {int(d_tid)}
-        while cur_t in raw_merged and cur_t not in seen:
-            seen.add(cur_t)
-            cur_t = int(raw_merged[cur_t])
-        if cur_t != int(d_tid):
-            root_map[int(d_tid)] = cur_t
+    root_map = _club_roots(conn)
     if not root_map:
         return summary
 
@@ -12851,209 +12871,87 @@ def _sweep_merged_team_mig188_refs(conn, *, dry_run: bool = False, chunk_size: i
 
     for i in range(0, len(all_mids), max(1, int(chunk_size))):
         chunk_mids = all_mids[i:i + max(1, int(chunk_size))]
-        if dry_run:
-            live_m = {
-                int(r[0]): (r[1], r[2])
-                for r in conn.execute(
-                    "SELECT id, home_team_id, away_team_id FROM core.matches WHERE id = ANY(%s)",
-                    (chunk_mids,),
-                ).fetchall()
-            }
+        with contextlib.nullcontext() if dry_run else conn.transaction():
+            live_m = {mid: (home, away) for mid, home, away in conn.execute(
+                "SELECT id, home_team_id, away_team_id FROM core.matches WHERE id=ANY(%s) ORDER BY id"
+                + ("" if dry_run else " FOR NO KEY UPDATE"), (chunk_mids,),
+            )}
+            clubs = {tid for mid in chunk_mids for _, _, tid in per_match_work[mid]}
+            roots = root_map if dry_run else _club_roots(conn, clubs, lock=True)
+            grouped = defaultdict(list)
             for mid in chunk_mids:
-                sides = live_m.get(mid)
-                if not sides:
-                    continue
-                for tbl, sid, dtid in per_match_work[mid]:
-                    surv = root_map.get(dtid)
-                    if surv is None or surv not in sides:
-                        continue
-                    cnt = conn.execute(
-                        sql.SQL(
-                            "SELECT count(*)::int FROM core.{t} WHERE season_id = %s AND match_id = %s AND team_id = %s"
-                        ).format(t=sql.Identifier(tbl)),
-                        (sid, mid, dtid),
+                for tbl, sid, tid in per_match_work[mid]:
+                    root = roots.get(tid)
+                    if root is not None and root != tid and root in live_m.get(mid, ()):
+                        grouped[tbl, sid, tid, root].append(mid)
+            for (tbl, sid, tid, root), mids in sorted(grouped.items()):
+                if dry_run:
+                    count = conn.execute(
+                        sql.SQL("SELECT count(*) FROM core.{} WHERE season_id=%s AND match_id=ANY(%s) AND team_id=%s")
+                        .format(sql.Identifier(tbl)), (sid, mids, tid),
                     ).fetchone()[0]
-                    if cnt > 0:
-                        summary["rows_repointed"] += int(cnt)
-                        summary["by_table"][tbl] = summary["by_table"].get(tbl, 0) + int(cnt)
-            continue
-
-        with conn.transaction():
-            live_m = {
-                int(r[0]): (r[1], r[2])
-                for r in conn.execute(
-                    "SELECT id, home_team_id, away_team_id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE",
-                    (chunk_mids,),
-                ).fetchall()
-            }
-            # Batch by (table, season_id, dup_tid, surv_tid) -> [match_ids] inside locked chunk
-            grouped_upd: dict[tuple[str, int, int, int], list[int]] = defaultdict(list)
-            for mid in chunk_mids:
-                sides = live_m.get(mid)
-                if not sides:
-                    continue
-                for tbl, sid, dtid in per_match_work[mid]:
-                    surv = root_map.get(dtid)
-                    if surv is None or surv not in sides:
-                        continue
-                    grouped_upd[(tbl, sid, dtid, surv)].append(mid)
-            for (tbl, sid, dtid, surv), mids in sorted(grouped_upd.items()):
-                res = conn.execute(
-                    sql.SQL(
-                        "UPDATE core.{t} SET team_id = %s WHERE season_id = %s AND match_id = ANY(%s) AND team_id = %s"
-                    ).format(t=sql.Identifier(tbl)),
-                    (surv, sid, sorted(set(mids)), dtid),
-                )
-                rc = int(res.rowcount or 0)
-                if rc > 0:
-                    summary["rows_repointed"] += rc
-                    summary["by_table"][tbl] = summary["by_table"].get(tbl, 0) + rc
+                else:
+                    count = conn.execute(
+                        sql.SQL("UPDATE core.{} SET team_id=%s WHERE season_id=%s AND match_id=ANY(%s) AND team_id=%s")
+                        .format(sql.Identifier(tbl)), (root, sid, mids, tid),
+                    ).rowcount
+                if count:
+                    summary["rows_repointed"] += count
+                    summary["by_table"][tbl] = summary["by_table"].get(tbl, 0) + count
     return summary
 
 
 def filter_safe_rebuild_editions(conn, eds, *, agg_conn=None) -> list[int]:
-    """Return ONLY `competition_season_id`s safe for full `calculator.refresh_competition_season` (R2-P0-2 / R4-P0-1 / R5-P1-1).
+    """Only queue editions where a full calculation can replace both published club histories."""
+    from .. import calculator
 
-    Enforces:
-    - `agg.standings` MUST be readable on `agg_conn` (or `conn`): callers lacking `agg` `USAGE`/`SELECT`
-      (e.g. `vega_collect` without `agg_conn`) fail closed (`[]`) rather than risking `STANDINGS_STALE_SQL` wipes.
-    - `season_id >= 2021 AND archive_key IS NULL`, with zero finished regular/group `core.matches` referencing a merged team.
-    - Every row in `agg.standings` resolves via cycle-safe `WITH RECURSIVE` to an active root team with at least
-      `greatest(1, coalesce(s.played, 1))` finished regular/group `core.matches` matching `(stage, group_name)` (or,
-      if `agg.standings` is currently empty for the edition, at least one finished regular/group match exists).
-    """
     ed_list = sorted({int(e) for e in (eds or ()) if e is not None})
     if not ed_list:
         return []
     agg_q = agg_conn if agg_conn is not None else conn
-    has_agg_schema = bool(
-        agg_q.execute(
-            "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'agg' AND has_schema_privilege(oid, 'USAGE'))"
-        ).fetchone()[0]
-    )
-    can_read_agg = bool(
-        has_agg_schema
-        and agg_q.execute(
-            "SELECT to_regclass('agg.standings') IS NOT NULL AND has_table_privilege('agg.standings', 'SELECT')"
-        ).fetchone()[0]
-    )
-    # R5-P1-1: Fail closed whenever agg.standings cannot be inspected!
-    if not can_read_agg:
+    if not agg_q.execute("SELECT has_schema_privilege(to_regnamespace('agg'), 'USAGE')").fetchone()[0]:
         return []
-    modern_eds = [
-        int(r[0])
-        for r in conn.execute(
-            """SELECT id FROM core.competition_seasons
-               WHERE id = ANY(%s) AND season_id >= 2021 AND archive_key IS NULL
-               ORDER BY season_id DESC, id""",
-            (ed_list,),
-        ).fetchall()
-    ]
-    if not modern_eds:
+    if not agg_q.execute(
+        """SELECT has_table_privilege(to_regclass('agg.standings'), 'SELECT')
+              AND has_table_privilege(to_regclass('agg.team_season_stats'), 'SELECT')"""
+    ).fetchone()[0]:
         return []
 
-    # R4-P0-1: Reject ANY edition that STILL has any finished regular/group match referencing a merged team
-    # (calculator.STANDINGS_SQL groups strictly by raw m.home_team_id/m.away_team_id, so rebuilding would
-    # split M + S and re-create a merged-team row!). Check on `conn` so uncommitted merges in `conn` are visible.
-    merged_match_eds = {
-        int(r[0])
-        for r in conn.execute(
-            """SELECT DISTINCT m.competition_season_id
-               FROM core.matches m
-               LEFT JOIN core.rounds r ON r.id = m.round_id
-               LEFT JOIN core.teams th ON th.id = m.home_team_id
-               LEFT JOIN core.teams ta ON ta.id = m.away_team_id
-               WHERE m.competition_season_id = ANY(%s)
-                 AND m.status = 'finished'
-                 AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
-                 AND coalesce(r.stage, 'regular') IN ('regular', 'group')
-                 AND (th.merged_into IS NOT NULL OR ta.merged_into IS NOT NULL)""",
-            (modern_eds,),
+    safe = []
+    for ed_id, season in conn.execute(
+        """SELECT id, season_id FROM core.competition_seasons
+           WHERE id=ANY(%s) AND season_id>=2021 AND archive_key IS NULL
+           ORDER BY season_id DESC, id""", (ed_list,),
+    ):
+        # The table counts scored awards and applies the calculator's round
+        # and playoff rules. Season statistics count only finished matches.
+        eligible = conn.execute(
+            calculator._TABLE + """
+            SELECT team_id, true, stage, group_name, played FROM totals
+            UNION ALL
+            SELECT side.team_id, false, NULL, NULL, count(*)
+            FROM core.matches m CROSS JOIN LATERAL (VALUES (m.home_team_id), (m.away_team_id)) side(team_id)
+            WHERE m.competition_season_id=%(cs)s AND m.season_id=%(sid)s AND m.status='finished'
+              AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL AND side.team_id IS NOT NULL
+            GROUP BY side.team_id""",
+            {"cs": ed_id, "sid": season, "playoffs": calculator.playoffs_in(conn, ed_id)},
         ).fetchall()
-    }
-    clean_eds = [e for e in modern_eds if e not in merged_match_eds]
-    if not clean_eds:
-        return []
-
-    def _standings_rows_uncovered(ed_id: int, st_rows: list[tuple]) -> bool:
-        # R4-P0-1: Resolve s.team_id recursively to its final active root (merged_into IS NULL, cycle-safe)
-        # and count strictly res.root_id IN (m.home_team_id, m.away_team_id) (zero M+S double-counting!).
-        tids = [int(r[0]) for r in st_rows]
-        stages = [r[1] for r in st_rows]
-        groups = [r[2] for r in st_rows]
-        playeds = [int(r[3]) if r[3] is not None else None for r in st_rows]
-        return bool(
-            conn.execute(
-                """WITH RECURSIVE
-                     st(team_id, stage, group_name, played) AS (
-                       SELECT * FROM unnest(%s::integer[], %s::text[], %s::text[], %s::integer[])
-                     ),
-                     st_roots AS (
-                       SELECT DISTINCT s.team_id AS orig_tid, s.team_id AS cur_tid, ARRAY[s.team_id] AS path
-                       FROM st s
-                       UNION ALL
-                       SELECT r.orig_tid, t.merged_into AS cur_tid, r.path || t.merged_into
-                       FROM st_roots r
-                       JOIN core.teams t ON t.id = r.cur_tid
-                       WHERE t.merged_into IS NOT NULL
-                         AND NOT (t.merged_into = ANY(r.path))
-                         AND array_length(r.path, 1) < 32
-                     ),
-                     resolved AS (
-                       SELECT r.orig_tid, r.cur_tid AS root_id
-                       FROM st_roots r
-                       JOIN core.teams t ON t.id = r.cur_tid
-                       WHERE t.merged_into IS NULL
-                     )
-                   SELECT EXISTS (
-                     SELECT 1
-                     FROM st s
-                     LEFT JOIN resolved res ON res.orig_tid = s.team_id
-                     WHERE res.root_id IS NULL
-                        OR (
-                          SELECT count(*)
-                          FROM core.matches m
-                          LEFT JOIN core.rounds r ON r.id = m.round_id
-                          WHERE m.competition_season_id = %s
-                            AND m.status = 'finished'
-                            AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
-                            AND coalesce(r.stage, 'regular') IN ('regular', 'group')
-                            AND (CASE WHEN r.stage = 'group' THEN 'group' END) IS NOT DISTINCT FROM s.stage
-                            AND m.group_name IS NOT DISTINCT FROM s.group_name
-                            AND res.root_id IN (m.home_team_id, m.away_team_id)
-                        ) < greatest(1, coalesce(s.played, 1))
-                   )""",
-                (tids, stages, groups, playeds, ed_id),
-            ).fetchone()[0]
-        )
-
-    safe: list[int] = []
-    for ed_id in clean_eds:
-        st_rows = agg_q.execute(
-            """SELECT team_id, stage::text, group_name::text, played::integer
-               FROM agg.standings
-               WHERE competition_season_id = %s""",
-            (ed_id,),
+        if not any(table for _, table, *_ in eligible):
+            continue
+        stored = agg_q.execute(
+            """SELECT team_id, true, stage, group_name, played FROM agg.standings WHERE competition_season_id=%s
+               UNION ALL
+               SELECT team_id, false, NULL, NULL, matches FROM agg.team_season_stats WHERE competition_season_id=%s""",
+            (ed_id, ed_id),
         ).fetchall()
-        if st_rows:
-            if not _standings_rows_uncovered(ed_id, st_rows):
-                safe.append(ed_id)
-        else:
-            has_fin = bool(
-                conn.execute(
-                    """SELECT EXISTS (
-                         SELECT 1 FROM core.matches m
-                         LEFT JOIN core.rounds r ON r.id = m.round_id
-                         WHERE m.competition_season_id = %s
-                           AND m.status = 'finished'
-                           AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
-                           AND coalesce(r.stage, 'regular') IN ('regular', 'group')
-                       )""",
-                    (ed_id,),
-                ).fetchone()[0]
-            )
-            if has_fin:
-                safe.append(ed_id)
+        # Read the same core transaction as the caller, even with split roles.
+        roots = _club_roots(conn, {row[0] for row in eligible + stored})
+        if any(roots.get(row[0]) != row[0] for row in eligible):
+            continue
+        coverage = {(tid, table, stage, group): count for tid, table, stage, group, count in eligible}
+        if all(coverage.get((roots.get(tid), table, stage, group), 0) >= max(1, count or 0)
+               for tid, table, stage, group, count in stored):
+            safe.append(ed_id)
     return safe
 
 
@@ -13103,29 +13001,14 @@ def purge_merged_team_agg(
         return summary
 
     # P0-8: Read committed merged teams on agg_target (NEVER trust uncommitted or active team_ids!).
-    raw_merged = {
-        int(r[0]): int(r[1])
-        for r in agg_target.execute("SELECT id, merged_into FROM core.teams WHERE merged_into IS NOT NULL").fetchall()
-    }
+    surv_by_merged = _club_roots(agg_target)
     if team_ids is not None:
-        target_tids = sorted({int(t) for t in team_ids if t is not None and int(t) in raw_merged})
-    else:
-        target_tids = sorted(raw_merged.keys())
+        selected = {int(t) for t in team_ids if t is not None}
+        surv_by_merged = {tid: root for tid, root in surv_by_merged.items() if tid in selected}
+    target_tids = sorted(surv_by_merged)
     summary["merged_teams_scanned"] = len(target_tids)
     if not target_tids:
         return summary
-
-    surv_by_merged: dict[int, int] = {}
-    for dtid in target_tids:
-        cur_t = raw_merged.get(dtid)
-        if cur_t is None:
-            continue
-        seen = {dtid}
-        while cur_t in raw_merged and cur_t not in seen:
-            seen.add(cur_t)
-            cur_t = raw_merged[cur_t]
-        if cur_t != dtid:
-            surv_by_merged[dtid] = cur_t
 
     existing_agg = {
         r[0]
@@ -13210,6 +13093,31 @@ def purge_merged_team_agg(
     agg_pks = _load_agg_table_pks(agg_target)
     all_ok = True
 
+    can_lock = conn.execute("SELECT has_table_privilege('core.teams', 'UPDATE')").fetchone()[0]
+
+    class ChangedClub(Exception):
+        pass
+
+    def write_chunk(tids, action, label):
+        expected = {tid: surv_by_merged[tid] for tid in tids}
+
+        def guarded():
+            if _club_roots(conn, tids, lock=can_lock) != expected:
+                raise ChangedClub
+            changed = action()
+            # A calculator-only CLI run has no core write privilege. Roll
+            # back the whole chunk if a correction arrived during its writes.
+            if not can_lock and _club_roots(conn, tids) != expected:
+                raise ChangedClub
+            return changed
+
+        try:
+            # Hold the collector's locks until the calculator commits.
+            with conn.transaction():
+                return _run_agg_tx_with_retry(agg_target, guarded, label=label)
+        except ChangedClub:
+            return False, None
+
     # P0-8: For <2021 / archive / partially-covered editions, rekey merged-team rows onto active root survivor
     # whenever the survivor does not already have a row in agg.standings / agg.team_season_stats!
     if rekey_only_eds and surv_by_merged:
@@ -13254,7 +13162,7 @@ def purge_merged_team_agg(
                         moved += int(r_up.rowcount or 0)
                     return moved
 
-                ok_rk, rk_cnt = _run_agg_tx_with_retry(agg_target, _do_rekey, label=f"merged_team_agg_rekey:{tbl_rk}")
+                ok_rk, rk_cnt = write_chunk([t for t, _ in pair_chunk], _do_rekey, f"merged_team_agg_rekey:{tbl_rk}")
                 if not ok_rk:
                     all_ok = False
                     break
@@ -13281,7 +13189,7 @@ def purge_merged_team_agg(
                     (tids_,),
                 )
 
-            ok, cnt = _run_agg_tx_with_retry(agg_target, _do_del, label=f"merged_team_agg:{tbl}")
+            ok, cnt = write_chunk(tid_chunk, _do_del, f"merged_team_agg:{tbl}")
             if not ok:
                 all_ok = False
                 break

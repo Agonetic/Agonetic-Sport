@@ -682,3 +682,36 @@ test("L14: a definite first refusal is still owed even after a day", { skip }, a
   assert.equal(at.mails[1].subject, "Alerte Agon : Joueur 1, Joueur 2");
   assert.doesNotMatch(at.logs.join(" "), /DeliveryUnconfirmed/);
 });
+
+test("L5: a send acknowledged by the previous store after migration counts once, even after deletion", { skip }, async () => {
+  await forget();
+  const id = await person("during-rollout"), alertId = await startAlert(id);
+  const old = [find(1), find(2)];
+  await store.call("recordFinds", { accountId: id, alertId, finds: old });
+  // The exact write of the prior store, which can run between account SQL and the account stack update.
+  const sent = await pool.query(
+    `UPDATE account.alert_finds f SET mailed_at = now() FROM jsonb_to_recordset($2::jsonb) AS s("alertId" uuid, mark text)
+     WHERE f.account_id = $1 AND f.alert_id = s."alertId" AND f.mark = s.mark AND f.mailed_at IS NULL`,
+    [id, JSON.stringify(old.map(({ mark }) => ({ alertId, mark })))],
+  );
+  assert.equal(sent.rowCount, 2);
+  await store.call("deleteAlert", { accountId: id, alertId });
+  await startAlert(id);
+  const at = outside({ up: [riser(3)] });
+  assert.equal((await at.run()).mailed, 0);
+  assert.equal((await rowsOf(db, id)).alert_deliveries, 1);
+  await later(1.1);
+  assert.equal((await at.run()).mailed, 1);
+  assert.equal((await rowsOf(db, id)).alert_deliveries, 2);
+  await later(1.1);
+  const { alerts: [next] } = await store.call("listAlerts", { accountId: id });
+  await store.call("recordFinds", { accountId: id, alertId: next.id, finds: [find(4), find(5)] });
+  const { finds } = await owedTo(id);
+  await store.call("markMailed", { accountId: id, finds: finds.map(({ alertId, mark }) => ({ alertId, mark })) });
+  assert.equal((await rowsOf(db, id)).alert_deliveries, 3);
+  await later(1.1);
+  at.up = [riser(6)];
+  assert.equal((await at.run()).mailed, 0);
+  await later(21);
+  assert.equal((await at.run()).mailed, 1);
+});

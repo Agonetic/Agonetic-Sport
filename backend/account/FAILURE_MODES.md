@@ -577,6 +577,7 @@ The rules it can hold are `src/alert-rules.mjs`; the numbers that say « explose
 | L24 | A title or a name with a tag in it, a very long name, a player without a photo. | Text, always. A long name is drawn smaller. Without a photo, the columns alone; without ten matches, the photo alone; without both, no picture. |
 | L25 | A person deletes an alert, changes address or loses their plan as the poster is drawn. | Check the recipient, plan and batch again just before dispatch. |
 | L26 | The sender may have accepted an e-mail and its key is about to expire. | Leave one full invocation before the 24-hour limit. If still unknown at expiry, stop retries, count unresolved deliveries in the alarm and flag the finds in the export without claiming a mailing date. A message that never left may then be missed. Keep a place for a day from the last possible attempt. |
+| L27 | The previous store records a send after the migration snapshot. | Count each newly acknowledged batch once, even if its alert is then deleted. The previous runner saved no key before sending. If its acknowledgement was lost, there is no record to distinguish an accepted e-mail from an unsent one across the upgrade. |
 
 **What it does not do.** It knows no transfer, injury, club or coming match. A condition is looked at every hour, so a
 player who meets it and loses it within the hour is not seen. The link « Gérer mes alertes » (`ALERTS_PAGE`,

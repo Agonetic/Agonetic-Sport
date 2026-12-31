@@ -245,14 +245,13 @@ export function alertCommands({ transaction, withRetry, Refusal }) {
           );
           return { marked: rowCount };
         }
-        // The previous front may still be running during the rollout.
+        // The previous front may still be running during the rollout. SQL 015 counts its acknowledgement.
         const { rowCount } = await client.query(
           `UPDATE account.alert_finds f SET mailed_at = now() FROM jsonb_to_recordset($2::jsonb) AS s("alertId" uuid, mark text)
            WHERE f.account_id = $1 AND f.alert_id = s."alertId" AND f.mark = s.mark AND f.mailed_at IS NULL
              AND NOT f.is_known AND NOT f.delivery_unconfirmed AND f.delivery_id IS NULL`,
           [id, JSON.stringify(finds)],
         );
-        if (rowCount) await client.query("INSERT INTO account.alert_deliveries (account_id) VALUES ($1)", [id]);
         return { marked: rowCount };
       }, { write: true }),
   };

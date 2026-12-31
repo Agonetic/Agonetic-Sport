@@ -20,3 +20,21 @@ CREATE INDEX alert_delivery_finds ON account.alert_finds (delivery_id) WHERE del
 -- Keep the remaining allowance on upgrade. All the finds in one e-mail were stamped in one transaction.
 INSERT INTO account.alert_deliveries (account_id, mailed_at)
 SELECT DISTINCT account_id, mailed_at FROM account.alert_finds WHERE mailed_at > now() - interval '24 hours';
+
+-- The previous store can still acknowledge a batch after this snapshot and before the account stack switches.
+-- It stamps all its finds with one transaction time under the account lock. A reserved send already has a receipt.
+CREATE FUNCTION account.record_legacy_alert_mail() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+  INSERT INTO account.alert_deliveries (account_id, mailed_at)
+  SELECT NEW.account_id, NEW.mailed_at
+  WHERE NOT EXISTS (
+    SELECT 1 FROM account.alert_deliveries WHERE account_id = NEW.account_id AND mailed_at = NEW.mailed_at
+  );
+  RETURN NULL;
+END;
+$$;
+REVOKE ALL ON FUNCTION account.record_legacy_alert_mail() FROM PUBLIC;
+CREATE TRIGGER record_legacy_alert_mail AFTER UPDATE OF mailed_at ON account.alert_finds
+FOR EACH ROW WHEN (OLD.delivery_id IS NULL AND OLD.mailed_at IS NULL AND NEW.mailed_at IS NOT NULL)
+EXECUTE FUNCTION account.record_legacy_alert_mail();

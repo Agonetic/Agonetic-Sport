@@ -178,3 +178,24 @@ test("too few results to show a change: the club prepares no season replays", (t
   assert.doesNotMatch(html, /id="evo-next"/);
   assert.equal(scenarios.mock.callCount(), 0);
 });
+
+test("club style labels use measured centiles, including zero", () => {
+  const { styleTags } = tree(stubs)("components/ClubScoutUI.jsx");
+  const tags = (value) => styleTags({
+    centiles: { possession: value, ppda: value, directness: value, finishing: value },
+  }, String);
+  for (const value of [null, undefined, NaN, -Infinity, Infinity])
+    assert.deepEqual(tags(value), []);
+  assert.deepEqual(tags(0), [
+    "club.tag.withoutBall",
+    "club.tag.lowBlock",
+    "club.tag.shortBuildup",
+    "club.tag.underperformingXg",
+  ]);
+  assert.deepEqual(tags(80), [
+    "club.tag.dominantPossession",
+    "club.tag.highPress",
+    "club.tag.directPlay",
+    "club.tag.overperformingXg",
+  ]);
+});

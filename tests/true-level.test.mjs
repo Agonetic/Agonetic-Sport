@@ -87,11 +87,11 @@ test("TL-10 totals and matches give the same belief", () => {
   const total = (key) => ({ sum: list.reduce((t, r) => t + r[key], 0), count: 12, minutes: 960 });
   const stats = Object.fromEntries(["shots", "passesAccurate", "passesAttempted", "duelsWon", "duelsLost"].map((k) => [k, total(k)]));
   for (const key of ["shots", "passAccuracy", "duelRate"]) {
-    const a = belief(key, "M", sampleOf(key, list)), b = belief(key, "M", sampleOfTotals(key, stats));
+    const a = belief(key, "M", sampleOf(key, list)), b = belief(key, "M", sampleOfTotals(key, { stats, matches: list.length }));
     near(a.value, b.value);
     near(a.sd, b.sd);
   }
-  assert.equal(sampleOfTotals("tackles", stats).exposure, 0);
+  assert.equal(sampleOfTotals("tackles", { stats }).exposure, 0);
 });
 
 test("TL-11 the matches needed to settle a comparison", () => {
@@ -111,4 +111,13 @@ test("TL-12 last season counts, at a discount, and never in the figure on show",
   near(both.value, merged.value);
   near(belief("goals", "O", sampleOf("goals", now), { sum: 0, exposure: 0 }).value, alone.value);
   near(path("goals", "O", now, sampleOf("goals", before)).at(-1).value, both.value);
+});
+
+test("duel rates ignore a win with unknown losses and passes cannot exceed attempts", () => {
+  for (const row of [{ duelsWon: 6, duelsLost: null }, { duelsWon: null, duelsLost: 2 }])
+    assert.equal(exposure("duelRate", row), 0);
+  assert.deepEqual(sampleOf("passAccuracy", [{ passesAccurate: 3, passesAttempted: 2 }]),
+    { sum: 0, exposure: 0, matches: 0 });
+  assert.deepEqual(sampleOf("duelRate", [{ duelsWon: 0, duelsLost: 2 }]),
+    { sum: 0, exposure: 2, matches: 1 });
 });

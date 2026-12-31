@@ -105,9 +105,7 @@ export default function DuelTruth({ samples }) {
     () =>
       roles.every((r) => LEVELS.goals[r])
         ? SHOWN.flatMap((key) => {
-            const [sa, sb] = samples.map((s) =>
-              sampleOfTotals(key, s.profile.stats),
-            );
+            const [sa, sb] = samples.map((s) => sampleOfTotals(key, s.profile));
             if (!sa.exposure || !sb.exposure) return [];
             const a = belief(key, roles[0], sa),
               b = belief(key, roles[1], sb),

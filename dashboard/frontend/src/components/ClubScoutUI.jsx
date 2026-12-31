@@ -877,20 +877,26 @@ function SpectrumRow({ axis, dossier, club, active, setActive }) {
 export function styleTags(club, td) {
   const c = club.centiles || {},
     tags = [];
-  if (c.possession >= 75) tags.push(td("club.tag.dominantPossession"));
-  else if (c.possession <= 25) tags.push(td("club.tag.withoutBall"));
-  if (c.fieldTilt >= 75) tags.push(td("club.tag.oppHalf"));
-  if (c.ppda >= 75) tags.push(td("club.tag.highPress"));
-  else if (c.ppda <= 25) tags.push(td("club.tag.lowBlock"));
-  if (c.directness >= 75) tags.push(td("club.tag.directPlay"));
-  else if (c.directness <= 25) tags.push(td("club.tag.shortBuildup"));
-  if (c.crosses >= 75) tags.push(td("club.tag.manyCrosses"));
-  if (c.setShare >= 75) tags.push(td("club.tag.setPieceThreat"));
-  if (c.xgPerShot >= 75) tags.push(td("club.tag.highShotQuality"));
-  if (c.xga >= 75) tags.push(td("club.tag.tightDefence"));
-  if (c.duels >= 75) tags.push(td("club.tag.duelWinner"));
-  if (c.finishing >= 80) tags.push(td("club.tag.overperformingXg"));
-  else if (c.finishing <= 20) tags.push(td("club.tag.underperformingXg"));
+  const tag = (value, high, low, threshold = 75) => {
+    if (!Number.isFinite(value)) return;
+    if (value >= threshold) tags.push(td(high));
+    else if (low && value <= 100 - threshold) tags.push(td(low));
+  };
+  tag(c.possession, "club.tag.dominantPossession", "club.tag.withoutBall");
+  tag(c.fieldTilt, "club.tag.oppHalf");
+  tag(c.ppda, "club.tag.highPress", "club.tag.lowBlock");
+  tag(c.directness, "club.tag.directPlay", "club.tag.shortBuildup");
+  tag(c.crosses, "club.tag.manyCrosses");
+  tag(c.setShare, "club.tag.setPieceThreat");
+  tag(c.xgPerShot, "club.tag.highShotQuality");
+  tag(c.xga, "club.tag.tightDefence");
+  tag(c.duels, "club.tag.duelWinner");
+  tag(
+    c.finishing,
+    "club.tag.overperformingXg",
+    "club.tag.underperformingXg",
+    80,
+  );
   return tags.slice(0, 6);
 }
 

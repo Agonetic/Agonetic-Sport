@@ -839,17 +839,16 @@ function compareLiveDocOrder(prev, next) {
  * - Strictly newer non-terminal documents (e.g. play resumed via ingestor `clear_provisional`)
  *   clear the withdrawn provisional finish so the page stops showing a stale final score.
  */
-export function resolveProvisionalFallbackDoc(retained, incoming) {
-  if (!incoming) return { data: retained ?? null, cleared: false };
-  const isTerminal =
-    incoming.status === "finished" || incoming.status === "abandoned";
-  if (!retained) return { data: isTerminal ? incoming : null, cleared: false };
-  const order = compareLiveDocOrder(retained, incoming);
-  if (isTerminal) {
-    return { data: order >= 0 ? incoming : retained, cleared: false };
+export function resolveProvisionalFallbackDoc(retained, ...updates) {
+  const terminal = (doc) =>
+    doc?.status === "finished" || doc?.status === "abandoned";
+  let latest = retained;
+  // A withdrawal in the cache still outranks an older finish in the follow-up read.
+  for (const doc of updates) {
+    if (!doc) continue;
+    const order = latest ? compareLiveDocOrder(latest, doc) : 1;
+    if (order > 0 || (order === 0 && terminal(doc))) latest = doc;
   }
-  if (order > 0) {
-    return { data: null, cleared: true };
-  }
-  return { data: retained, cleared: false };
+  const data = terminal(latest) ? latest : null;
+  return { data, cleared: Boolean(retained && !data) };
 }

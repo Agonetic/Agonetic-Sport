@@ -36,7 +36,7 @@ export function rate(players, keys, role) {
   return players
     .flatMap((player) => {
       const parts = keys.flatMap((key) => {
-        const sample = sampleOfTotals(key, player.stats);
+        const sample = sampleOfTotals(key, player);
         if (!sample.exposure) return [];
         const [average, spread] = LEVELS[key][role],
           b = belief(key, role, sample),

@@ -112,6 +112,8 @@ export function pack(players, role) {
           ? sum
           : [sum, minutes, count];
       }),
+      // Appended so readers of the earlier list keep their column indexes.
+      p.ratios,
     ]),
   };
 }
@@ -119,12 +121,14 @@ export function pack(players, role) {
 export function unpack(body) {
   if (!body?.players?.length) throw new Error("No players");
   return body.players.map(
-    ([id, name, imageUrl, team, minutes, matches, stats]) => ({
+    ([id, name, imageUrl, team, minutes, matches, stats, ratios]) => ({
       id,
       name,
       imageUrl,
       teams: team ? [team] : [],
       minutes,
+      matches,
+      ratios,
       stats: Object.fromEntries(
         body.keys.map((key, i) => {
           const [sum, play, count] = Array.isArray(stats[i])

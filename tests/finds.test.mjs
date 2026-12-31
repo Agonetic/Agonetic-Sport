@@ -32,3 +32,25 @@ test("FD-2 the cone of a whole profile narrows too, and is tighter than that of 
   assert.ok(cone(["shots", "shots"], "O", 900) < cone(["shots"], "O", 900));
   assert.ok(Number.isFinite(cone(["passAccuracy", "duelRate"], "M", 900)));
 });
+
+test("the list and the player's matches agree on paired successes after packing", async () => {
+  const { aggregateSeason } = await import("../dashboard/frontend/src/services/season-player.js");
+  const { pack, unpack } = await import("../dashboard/frontend/src/services/finds-list.js");
+  const id = "p_player";
+  const profile = aggregateSeason([
+    { playerId: id, matchId: "a", minutes: 90, passesAccurate: 40, passesAttempted: 50, duelsWon: 3, duelsLost: 2 },
+    { playerId: id, matchId: "b", minutes: 90, passesAccurate: 48, duelsWon: 6, duelsLost: null },
+  ], id);
+  const packed = pack([{ profile }], "M");
+  const keys = ["passAccuracy", "duelRate"];
+  for (const players of [[profile], unpack(JSON.parse(JSON.stringify(packed)))]) {
+    const [row] = rate(players, keys, "M");
+    assert.deepEqual(row.parts.map(({ shown }) => shown), [80, 60]);
+    for (const part of row.parts) assert.ok(part.believed <= 100);
+  }
+  // Old snapshots only carry the two totals. Equal partial counts can still name different games.
+  const legacy = { keys: ["passesAccurate", "passesAttempted"], players: [[id, "P", null, null, 180, 2, [[30, 90, 1], [50, 90, 1]]]] };
+  assert.deepEqual(rate(unpack(legacy), ["passAccuracy"], "M"), []);
+  legacy.players[0][6] = [30, 50];
+  assert.equal(rate(unpack(legacy), ["passAccuracy"], "M")[0].parts[0].shown, 60);
+});

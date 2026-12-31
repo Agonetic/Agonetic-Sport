@@ -159,6 +159,42 @@ class MatchReportsTest(OptaFilesCase):
     def provider(self, **kw):
         return Provider({"FR1:2026": [listed("4646290", self.DAY)]}, {"4646290": report("4646290", self.ACTIONS, **kw)})
 
+    def _quarantine_away(self):
+        self.db.execute("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,
+                           quarantined_at,quarantine_reason) VALUES('team','transfermarkt',%s,%s,'club',now(),'review')
+                           ON CONFLICT (entity_type,provider,provider_key) DO UPDATE SET
+                           quarantined_at=now(),quarantine_reason='review'""", (AWAY, self.team[A]))
+
+    def test_a_draw_cannot_confirm_a_report_after_one_of_the_two_clubs_is_quarantined(self):
+        mid = self.match("om", score=(0, 0))
+        cards = self.EVENTS[1:3]
+        self.sync(events=cards)
+        before = self.halves(mid)
+        self.assertEqual(before, [("yellow_card", 47, None)] * 2)
+        provider = Provider({"FR1:2026": [listed("4646290", self.DAY, score=(0, 0))]},
+                            {"4646290": report("4646290", self.ACTIONS[1:3], score=(0, 0))})
+        self.read(provider)
+        self.assertIn("4646290", provider.asked)
+        self.db.execute("UPDATE core.matches SET home_team_id=away_team_id,away_team_id=home_team_id WHERE id=%s", (mid,))
+        self._quarantine_away()
+        self.sync(events=[("other", "goal", 3, 0, H, "h1", None)])
+        self.assertEqual(self.halves(mid), before)
+
+    def test_a_single_crossed_key_cannot_supply_a_new_club_link(self):
+        old = self.match("older", score=(0, 0), days=35)
+        self.db.execute("""INSERT INTO ops.provider_games(game_key,competition_code,season_year,played_on,home_club,
+                          away_club,home_score,away_score,minutes,shoot_out,match_id)
+                          VALUES('889','FR1',2026,%s,%s,%s,0,0,90,false,%s)""", (TODAY-timedelta(days=35), AWAY, HOME, old))
+        self._quarantine_away()
+        other = self.db.execute("INSERT INTO core.teams(name) VALUES('Other') RETURNING id").fetchone()[0]
+        self.match("om", score=(1, 0), away_team_id=other)
+        self.sync(events=self.EVENTS)
+        provider = Provider()
+        with mock.patch.dict(mr.CODES, {"Ligue_1": ()}):
+            self.read(provider)
+        self.assertNotIn(f"{AWAY}:2026", provider.asked)
+        self.assertIn(f"{HOME}:2026", provider.asked)
+
     def test_a_reversed_report_stays_on_its_clubs_when_the_match_order_is_corrected(self):
         mid = self.match("om", score=(1, 0))
         self.sync(events=self.EVENTS)

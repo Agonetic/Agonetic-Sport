@@ -262,22 +262,28 @@ _CLUBS = """
     WHERE entity_type = 'team' AND provider = 'transfermarkt' AND is_current
       AND NOT EXISTS (SELECT 1 FROM ops.provider_links l WHERE l.entity_type = 'team' AND l.provider = 'transfermarkt'
                       AND l.provider_key = i.provider_key AND l.quarantined_at IS NOT NULL)"""
-_REVERSED = """
+_CROSS_LINKS = """
     LEFT JOIN clubs h ON h.team=m.home_team_id AND h.club=g.away_club
-    LEFT JOIN clubs a ON a.team=m.away_team_id AND a.club=g.home_club"""
+    LEFT JOIN clubs a ON a.team=m.away_team_id AND a.club=g.home_club
+    LEFT JOIN ops.provider_links qh ON qh.entity_type='team' AND qh.provider='transfermarkt'
+         AND qh.provider_key=g.home_club AND qh.quarantined_at IS NOT NULL
+    LEFT JOIN ops.provider_links qa ON qa.entity_type='team' AND qa.provider='transfermarkt'
+         AND qa.provider_key=g.away_club AND qa.quarantined_at IS NOT NULL"""
 
 
 def load(conn, sid: int, mids) -> dict[int, list[Action]]:
     """Read the reports in the order of the current fixtures, leaving raw actions intact."""
     out: dict[int, list[Action]] = defaultdict(list)
     for mid, *row in conn.execute(
-        f"""WITH clubs AS NOT MATERIALIZED ({_CLUBS}), flipped AS (
-              SELECT m.id FROM ops.provider_games g JOIN core.matches m ON m.id=g.match_id {_REVERSED}
-              WHERE m.season_id=%(sid)s AND m.id=ANY(%(mids)s) AND h.team<>a.team)
-            SELECT r.match_id, r.kind, CASE WHEN f.id IS NULL THEN r.home ELSE NOT r.home END,
+        f"""WITH clubs AS NOT MATERIALIZED ({_CLUBS}), sides AS (
+              SELECT m.id,h.team<>a.team AS flipped,
+                     (h.team IS NULL)<>(a.team IS NULL) OR qh.provider_key IS NOT NULL OR qa.provider_key IS NOT NULL AS unsure
+              FROM ops.provider_games g JOIN core.matches m ON m.id=g.match_id {_CROSS_LINKS}
+              WHERE m.season_id=%(sid)s AND m.id=ANY(%(mids)s))
+            SELECT r.match_id, r.kind, CASE WHEN f.flipped THEN NOT r.home ELSE r.home END,
                    r.minute, r.added, r.own_goal, r.scored, r.player_key
-            FROM ops.match_report_actions r LEFT JOIN flipped f ON f.id=r.match_id
-            WHERE r.season_id=%(sid)s AND r.match_id=ANY(%(mids)s) ORDER BY r.match_id, r.n""",
+            FROM ops.match_report_actions r LEFT JOIN sides f ON f.id=r.match_id
+            WHERE r.season_id=%(sid)s AND r.match_id=ANY(%(mids)s) AND f.unsure IS NOT TRUE ORDER BY r.match_id, r.n""",
         {"sid": sid, "mids": list(mids)}).fetchall():
         out[mid].append(Action(*row))
     return out
@@ -348,9 +354,9 @@ def _at_their_clubs(conn, wanted: dict[int, tuple[set[str], set[int]]]) -> set[s
         f"""WITH clubs AS ({_CLUBS}), known AS (
              SELECT team,club FROM clubs
              UNION
-             SELECT v.team,v.club FROM ops.provider_games g JOIN core.matches m ON m.id=g.match_id {_REVERSED}
+             SELECT v.team,v.club FROM ops.provider_games g JOIN core.matches m ON m.id=g.match_id {_CROSS_LINKS}
              CROSS JOIN LATERAL (VALUES (m.home_team_id,g.home_club), (m.away_team_id,g.away_club)) v(team,club)
-             WHERE (h.team<>a.team) IS NOT TRUE),
+             WHERE h.team IS NULL AND a.team IS NULL AND qh.provider_key IS NULL AND qa.provider_key IS NULL),
            one AS (SELECT team, min(club) AS club FROM known GROUP BY team HAVING count(DISTINCT club) = 1)
            SELECT m.id, m.match_date, h.club, a.club FROM core.matches m
            LEFT JOIN one h ON h.team = m.home_team_id LEFT JOIN one a ON a.team = m.away_team_id

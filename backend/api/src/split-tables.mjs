@@ -180,9 +180,9 @@ export function splitTables(league, matches, today, season) {
   if (!opening) return null;
   const closing = opening.groups.length && opening.rest.some(settled) ? championship(opening.rest, format.meetings, true) : null;
   if (opening.rest.some(settled) && opening.groups.length && !closing) return null;
-  // Once the season is over, both halves need a complete round-robin in
-  // each group. An incomplete current round remains useful while it is played.
-  if (today >= (year + 1) + "-07-01") {
+  // An archive can hold the intact opening round alone. Once games from
+  // the groups are present, complete each group of the finished season.
+  if (rounds.length > opening.first.length && today >= (year + 1) + "-07-01") {
     const complete = half => half && half.groups.length === 2 && half.first.every(settled) &&
       half.groups.every(ids => {
         const games = half.second.filter(m => ids.includes(m.home.id));

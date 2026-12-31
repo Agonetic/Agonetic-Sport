@@ -144,7 +144,9 @@ def _propose(row, sheet, goals):
 
 
 def _plan(conn, *, lock):
-    return archive_stage_proof.plan(conn, lock=lock, book=book(), proof=_PROOF, propose=_propose)
+    from . import archive_goal_order
+    return archive_stage_proof.plan(conn, lock=lock, book=book(), proof=_PROOF, propose=_propose,
+                                    check=archive_goal_order.stage_check, reordered=archive_goal_order.decisions())
 
 
 def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
@@ -157,6 +159,9 @@ def same_replay(sheet, known, before, candidate, goals, country, *, clubs=None):
     from .archive_sides import _alias
 
     mid, _, rev, home, away = known
+    if clubs is None and rev == sheet.revision + 2:
+        from .archive_goal_order import replay
+        sheet, goals = replay(sheet, before, goals, home, away)
     if (mid != sheet.mid or rev not in (sheet.revision, sheet.revision + 1)
             or not home or not away or home == away or len(goals) != len(sheet.lines)
             or goals != before["goals"] or len(goals) != len(before["events"])):

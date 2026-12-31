@@ -205,11 +205,14 @@ def _occupancy(read, eid, fixtures, clubs):
         SELECT m.id FROM unnest(%s::int[]) AS t(id) JOIN core.matches m ON
            m.home_team_id=t.id OR m.away_team_id=t.id ORDER BY m.id""", (old,))
     _require([r[0] for r in used] == ([] if eid else sorted(original * 2)), "legacy_team_usage")
+    destination = fixtures[_NEW]
+    names = [destination.home, destination.away]
     matches = read("""
         SELECT id,archive_key FROM core.matches WHERE season_id=2003
           AND (home_team_id=ANY(%s::int[]) OR away_team_id=ANY(%s::int[])
+               OR (match_date=%s AND (home_team_name=ANY(%s::text[]) OR away_team_name=ANY(%s::text[])))
                OR archive_key LIKE 'g:aut-bundesliga:%%' OR competition_season_id=%s)
-        ORDER BY id""", (active, active, eid))
+        ORDER BY id""", (active, active, destination.date, names, names, eid))
     targets = [m for m, k in matches if k == _NEW]
     _require(len(targets) == int(eid is not None), "destination")
     target = targets[0] if targets else None
@@ -221,6 +224,7 @@ def _occupancy(read, eid, fixtures, clubs):
 def _positions(read, target, anchor):
     # The complete native replay places the restored group between the last
     # Austrian match and the six Czech games. The following slot was vacant.
+    _require(anchor is not None, "neighbour_order")
     start = anchor if target else 6413
     window = read("""
         SELECT id,archive_key,archive_position,match_date::text,competition_season_id,revision,xmin::text

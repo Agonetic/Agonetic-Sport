@@ -100,6 +100,7 @@ def code_manifest():
     files.update({f"shared/{name}": shared / name for name in SHARED_FILES})
     for path in (HERE / "archive_regulation.py", archive_regulation.BOOK,
                  HERE / "panna/archive_austria.py", archive_austria.BOOK,
+                 HERE / "panna/archive_club_proof.py", HERE / "panna/catalog.py",
                  HERE / "panna/archive_sides.py", archive_sides.BOOK,
                  HERE / "panna/archive_beneficiaries.py", archive_beneficiaries.BOOK,
                  HERE / "panna/archive_cup_ties.py", archive_cup_ties.BOOK,

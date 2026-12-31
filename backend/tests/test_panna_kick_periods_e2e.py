@@ -76,3 +76,41 @@ class KickPeriods(OptaFilesCase):
         self.assertEqual(self.phases(mid)[104], "second_half")
         self.sync(shots=series("raw"))
         self.assertEqual(self.phases(mid)[104], "second_half")
+
+    def test_a_saved_penalty_can_be_later_on_the_clock_than_the_last_kick(self):
+        mid = self.match("cup", score=(1, 0), home_penalty_score=4, away_penalty_score=1)
+        attempts = [("cup", 80, 31, 5, H, "h1", GOAL),
+                    ("cup", 81, 97, 3, A, "a1", SAVED, "Penalty"), *series("cup")]
+        self.sync(shots=attempts)
+        expected = {80: "first_half", 81: "second_half", **dict.fromkeys(range(101, 108), "penalties")}
+        self.assertEqual(self.phases(mid), expected)
+        self.sync(raw=[("cup", 99, CARD, 2, 89, 15, H, "h4")])
+        self.assertEqual(self.phases(mid), expected)
+
+    def test_a_save_and_its_rebound_are_in_play_even_if_the_clock_overlaps_the_series(self):
+        mid = self.match("cup", score=(1, 1), home_penalty_score=4, away_penalty_score=1)
+        attempts = [("cup", 1, 68, 0, A, "a3", GOAL),
+                    ("cup", 2, 90, 32, H, "h1", SAVED, "Penalty"),
+                    ("cup", 3, 90, 34, H, "h1", GOAL), *series("cup")]
+        self.sync(events=[("cup", "goal", 68, 0, A, "a3", None), ("cup", "goal", 90, 34, H, "h1", None)],
+                  shots=attempts)
+        self.assertEqual(self.phases(mid), {1: "second_half", 2: "second_half", 3: "second_half",
+                                            **dict.fromkeys(range(101, 108), "penalties")})
+
+    def test_two_possible_starts_still_agree_on_the_sixth_kick(self):
+        mid = self.match("cup", score=(0, 0), home_penalty_score=3, away_penalty_score=1)
+        kinds = [MISS, GOAL, GOAL, SAVED, GOAL, SAVED, MISS, MISS, GOAL]
+        attempts = [("cup", i+51, 91+i, 8, (H, A)[i%2], ("h1", "a1")[i%2], kind, "Penalty")
+                    for i, kind in enumerate(kinds)]
+        self.sync(shots=attempts, raw=[("cup", 98, CARD, 2, 82, 0, A, "a1")])
+        self.db.execute("""UPDATE core.shots SET period='second_half'
+            WHERE season_id=2026 AND match_id=%s AND provider_shot_key IN ('51','56')""", (mid,))
+        self.sync(shots=attempts)
+        self.assertEqual(self.phases(mid), {51: "second_half", **dict.fromkeys(range(52, 60), "penalties")})
+        self.assertEqual(self.score(mid), (0, 0, 3, 1))
+
+    def test_a_penalty_before_the_end_of_extra_time_is_not_a_kick(self):
+        mid = self.match("cup", score=(0, 0), home_score_et=0, away_score_et=0,
+                         home_score_90=0, away_score_90=0, home_penalty_score=4, away_penalty_score=1)
+        self.sync(shots=[("cup", 70, 118, 22, A, "a3", MISS, "Penalty"), *series("cup", 120)])
+        self.assertEqual(self.phases(mid), {70: "extra_time", **dict.fromkeys(range(101, 108), "penalties")})

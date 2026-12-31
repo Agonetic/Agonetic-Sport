@@ -76,7 +76,6 @@ PRIORITY = {
     "missed": 2,  # this rule's alone: _missed counts its day by it
     "h2h": 1,
     "missing": 0,  # after every other detail
-    "reference": 0,
 }
 
 

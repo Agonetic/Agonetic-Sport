@@ -12,10 +12,9 @@ copies) runs in the loop by default, and in a process of its own in the deployed
 
 import argparse
 from collections import Counter, defaultdict, deque
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 import gc
-import inspect
 import json
 import os
 import signal
@@ -144,7 +143,18 @@ SIDE_MEDIA_EVERY = 300
 # DailyTask runs, exponential backoff for ECS dispatch errors, and once-per-UTC-day housekeeping step names.
 DAILY_LOCK_NAME = "vega_v2_daily_pass"
 DAILY_DISPATCH_BACKOFF = (60, 3600)
-DAILY_ONCE_STEPS = ("scope", "archive twins", "analyze", "fetch log purge", "archives", "lineups", "signings")
+_DAILY_DATES = {
+    "scope": "_scoped",
+    "archive twins": "_archive_twins",
+    "analyze": "_analyzed",
+    "fetch log purge": "_fetch_log_purged",
+    "archives": "_archives",
+    "lineups": "_lineups",
+    "signings": "_signings",
+    "award due": "_award",
+}
+# Award checks can still have outstanding years after their daily pass.
+DAILY_ONCE_STEPS = tuple(name for name in _DAILY_DATES if name != "award due")
 
 
 def emit_metric(step, ms, *, outcome="ok", lane=None, lag_seconds=None, jobs_done=None):
@@ -513,6 +523,11 @@ def switch_ahead(conn, on):
     )
 
 
+def _close_connection(conn):
+    with suppress(psycopg.Error):
+        conn.close()
+
+
 class Worker:
     _held = ()  # a worker made without __init__ holds nothing (run)
 
@@ -540,15 +555,9 @@ class Worker:
         self.results = Counter()
         self.done = 0  # jobs run since this worker started, across run() calls
         self._schedule_before = 2**31  # descending core.matches.id cursor for existing fixtures
-        self._analyzed = None  # UTC day of the last ops.analyze_partitioned()
-        self._fetch_log_purged = None  # UTC day of the last ops.purge_old_fetch_log() (#178)
-        self._archives = None  # UTC day of the last agg.refresh_archive_seasons()
-        self._scoped = None  # UTC day of the last scope.purge()
-        self._archive_twins = None  # UTC day of the last archives.merge_twins() (independent of scope)
-        self._award = None  # UTC day of the last award.due() (§60, 60x)
-        self._award_due = set()  # the years it listed that are still to read again
-        self._lineups = None  # UTC day of the last look at the line-up model (lineup.refresh)
-        self._signings = None  # UTC day of the last look at the players' chances elsewhere (signing.daily)
+        for attr in _DAILY_DATES.values():
+            setattr(self, attr, None)
+        self._award_due = set()  # years still to read again
         self._lineup_seen = {}  # matches whose line-ups gave no forecast: lineup.forecast_matches
         self._probable = None  # when our probable elevens were last computed (probable.refresh, §61)
         self._home_snapshots = None  # which home is kept ready next, and when (home_snapshots.Keeper)
@@ -614,27 +623,14 @@ class Worker:
         try:
             yield conn
         finally:
-            try:
-                conn.close()
-            except psycopg.Error:
-                pass
+            _close_connection(conn)
 
     def _load_daily_steps(self):
         """Hydrate persisted daily watermarks and failure backoffs from ops.daily_steps (#164)."""
         steps = _read_daily_steps(self.conn)
-        date_attrs = {
-            "scope": "_scoped",
-            "archive twins": "_archive_twins",
-            "analyze": "_analyzed",
-            "fetch log purge": "_fetch_log_purged",
-            "archives": "_archives",
-            "lineups": "_lineups",
-            "signings": "_signings",
-            "award due": "_award",
-        }
         for name, (last_on, last_at, retry_at) in steps.items():
-            if name in date_attrs and last_on is not None:
-                setattr(self, date_attrs[name], last_on)
+            if name in _DAILY_DATES and last_on is not None:
+                setattr(self, _DAILY_DATES[name], last_on)
             elif name == "probable lineups" and last_at is not None:
                 self._probable = last_at
             elif name == "match highlights" and last_at is not None:
@@ -869,10 +865,11 @@ class Worker:
         if self._provider_paused_until is None or until > self._provider_paused_until:
             self.client._provider_paused_until = until
 
-    def _release(self, job, *, provider_retry_at=None, keep_order=False):
+    def _release(self, job, *, now=None, provider_retry_at=None, keep_order=False, code=None):
         try:
-            return release(self.conn, job["id"], job["lease_token"], now=self.clock(),
-                           run_after=None if keep_order else provider_retry_at, provider_retry_at=provider_retry_at)
+            return release(self.conn, job["id"], job["lease_token"], now=now if now is not None else self.clock(),
+                           run_after=None if keep_order else provider_retry_at, provider_retry_at=provider_retry_at,
+                           code=code)
         except psycopg.Error:
             return None  # its lease ends by itself
 
@@ -952,6 +949,11 @@ class Worker:
         if job.get("run_after") is not None:
             lag_seconds = max(0.0, (self.clock() - job["run_after"]).total_seconds())
         family = job["family"]
+
+        def report(outcome, jobs_done):
+            emit_metric(f"job_{family}", (time.monotonic() - started) * 1000, outcome=outcome,
+                        lane=job.get("lane"), lag_seconds=lag_seconds, jobs_done=jobs_done)
+
         ahead, refused = self._answer, False
         handler = {
             "calendar": self.calendar,
@@ -1006,14 +1008,7 @@ class Worker:
             # A local limit can be reached between calls in the same job. The unsent
             # request says nothing about the fixture and must not consume an attempt.
             self._release(job)
-            emit_metric(
-                f"job_{family}",
-                (time.monotonic() - started) * 1000,
-                outcome="stopped",
-                lane=job.get("lane"),
-                lag_seconds=lag_seconds,
-                jobs_done=0,
-            )
+            report("stopped", jobs_done=0)
             return False
         if code in ("DAILY_QUOTA_EXCEEDED", "SUBSCRIPTION_SUSPENDED"):
             now = self.clock()
@@ -1025,18 +1020,7 @@ class Worker:
                 outcome_label = "billing_error"
             pause_until = now + timedelta(seconds=delay)
             self._pause_provider(pause_until)
-            try:
-                released = release(
-                    self.conn,
-                    job["id"],
-                    job["lease_token"],
-                    now=now,
-                    run_after=pause_until,
-                    provider_retry_at=pause_until,
-                    code=code,
-                )
-            except psycopg.Error:
-                released = None
+            released = self._release(job, now=now, provider_retry_at=pause_until, code=code)
             if released is True:
                 reported_outcome = outcome_label
                 release_status = "ok"
@@ -1050,27 +1034,13 @@ class Worker:
                 f"family={family} job={job['id']} provider_paused=true outcome={reported_outcome} release={release_status} error={code} retry_after={int(round(delay))}",
                 flush=True,
             )
-            emit_metric(
-                f"job_{family}",
-                (time.monotonic() - started) * 1000,
-                outcome=reported_outcome,
-                lane=job.get("lane"),
-                lag_seconds=lag_seconds,
-                jobs_done=0,
-            )
+            report(reported_outcome, jobs_done=0)
             return True
         if code not in ("ok", "LEASE_LOST"):
             deadline = self.clock() + timedelta(seconds=retry_after) if retry_after else None
             self.failed(job, code, provider_retry_at=deadline)
             print(f"family={family} job={job['id']} error={code}" + (f" reason={reason}" if reason else ""), flush=True)
-        emit_metric(
-            f"job_{family}",
-            (time.monotonic() - started) * 1000,
-            outcome="ok" if code == "ok" else "error",
-            lane=job.get("lane"),
-            lag_seconds=lag_seconds,
-            jobs_done=1,
-        )
+        report("ok" if code == "ok" else "error", jobs_done=1)
         return True
 
     def failed(self, job, code, *, provider_retry_at=None):
@@ -1641,7 +1611,6 @@ class Worker:
                     remaining = frozenset(stale_editions) - attempted_editions[season]
                     if not remaining:
                         continue
-                    attempted_editions[season].update(remaining)
                     self._daily_step(
                         ("projections", season), now, lambda s=season, eds=remaining: forecast.refresh(self.calc_conn, s, editions=eds)
                     )
@@ -1665,7 +1634,6 @@ class Worker:
                     return seasons
                 if season in attempted_projections:
                     continue
-                attempted_projections.add(season)
                 self._daily_step(("projections", season), now, lambda s=season: forecast.refresh(self.calc_conn, s))
         if not in_global:
             return seasons
@@ -1837,14 +1805,9 @@ class Worker:
                     else:
                         self.lineup_forecasts()
                         self.match_grades()
-                if self.weekly_process is not None:
-                    self.weekly_process.tick()
-                if self.reader_process is not None:
-                    self.reader_process.tick()
-                if self.calc_process is not None:
-                    self.calc_process.tick()
-                if self.media_process is not None:
-                    self.media_process.tick()
+                for process in (self.weekly_process, self.reader_process, self.calc_process, self.media_process):
+                    if process is not None:
+                        process.tick()
                 if self.side_process is not None:
                     self.side_process.tick()
                 elif self.daily_dispatcher is not None:
@@ -2331,14 +2294,6 @@ def _active_daily_backoffs(worker, now):
     return sorted(active)
 
 
-def _call_daily(worker, stop):
-    """Select the legacy no-argument contract before starting the job."""
-    daily = worker.daily
-    if not inspect.signature(daily).parameters:
-        return daily()
-    return daily(stop=stop)
-
-
 def run_daily_once(worker, *, stop=None, lock_held=False):
     """Execute one complete heavy daily pass guarded by a non-blocking PG advisory lock (#167 / W11)."""
     stop = stop or (lambda: False)
@@ -2349,7 +2304,7 @@ def run_daily_once(worker, *, stop=None, lock_held=False):
         print("daily once skipped=locked", flush=True)
         return "skipped_locked"
     try:
-        _call_daily(worker, stop)
+        worker.daily(stop=stop)
         failed_steps = list(worker._last_daily_errors)
         now = worker.clock()
         backoff_steps = _active_daily_backoffs(worker, now)
@@ -2646,6 +2601,10 @@ def daily_work_due(conn, calc_conn, now, *, check_sources=True, schedule_windows
     return reasons
 
 
+def _schedule_day(now, schedule_windows):
+    return (now.date(), schedule.window_signature(now)) if schedule_windows else now.date()
+
+
 class EcsDailyDispatcher:
     """Periodic lightweight ECS launcher for the on-demand heavy DailyTask (--side-work ecs, #167 / W11).
 
@@ -2711,27 +2670,18 @@ class EcsDailyDispatcher:
     def tick(self, worker, *, force=False):
         now_mono = self.clock()
         retrying = self._next_retry != float("-inf")
-        if not force:
-            if retrying:
-                if now_mono < self._next_retry:
-                    return "backoff"
-                elapsed = float("inf")
-            else:
-                elapsed = now_mono - self._last_check
-                if elapsed < self.daily_every:
-                    return "throttled"
-        else:
-            elapsed = float("inf")
+        if not force and retrying and now_mono < self._next_retry:
+            return "backoff"
+        ordinary = not force and not retrying
+        elapsed = now_mono - self._last_check
+        if ordinary and elapsed < self.daily_every:
+            return "throttled"
 
         cur_version = _db_version_token(worker.conn)
         now_utc = worker.clock()
-        if self.schedule_windows:
-            cur_day = (now_utc.date(), schedule.window_signature(now_utc))
-        else:
-            cur_day = now_utc.date()
+        cur_day = _schedule_day(now_utc, self.schedule_windows)
         if (
-            not force
-            and not retrying
+            ordinary
             and cur_version is not None
             and cur_version == self._last_version
             and cur_day == self._last_day
@@ -2886,10 +2836,7 @@ def side_loop(worker, *, stop, daily_every=SIDE_DAILY_EVERY, media_every=SIDE_ME
         if elapsed_daily >= daily_every:
             cur_version = _db_version_token(worker.conn)
             now_utc = worker.clock()
-            if worker.schedule_windows:
-                cur_day = (now_utc.date(), schedule.window_signature(now_utc))
-            else:
-                cur_day = now_utc.date()
+            cur_day = _schedule_day(now_utc, worker.schedule_windows)
             unchanged = (
                 cur_version is not None
                 and cur_version == last_version
@@ -2897,7 +2844,7 @@ def side_loop(worker, *, stop, daily_every=SIDE_DAILY_EVERY, media_every=SIDE_ME
                 and elapsed_daily < idle_max
             )
             if not unchanged:
-                _call_daily(worker, stop)
+                worker.daily(stop=stop)
                 last_daily = clock()  # counted from the end, as the planning round
                 last_version = cur_version
                 last_day = cur_day
@@ -3406,10 +3353,7 @@ def main(argv=None):
             if args.side_work == "only":
                 def _recycle_side_conns():
                     for old in list(conns):
-                        try:
-                            old.close()
-                        except psycopg.Error:
-                            pass
+                        _close_connection(old)
                     conns.clear()
                     conns.append(connect(dsn))
                     if calc_dsn:
@@ -3447,10 +3391,7 @@ def main(argv=None):
             if worker is not None:
                 state["done"] += worker.done
             for conn in conns:
-                try:
-                    conn.close()
-                except psycopg.Error:
-                    pass
+                _close_connection(conn)
 
     try:
         ended = keep_running(session, stop=lambda: bool(stopping))

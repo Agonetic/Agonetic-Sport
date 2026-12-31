@@ -319,7 +319,7 @@ class SideProcessTest(unittest.TestCase):
             return types.SimpleNamespace(closed=False, execute=lambda sql: types.SimpleNamespace(fetchone=lambda: (len(calls),)))
 
         worker = types.SimpleNamespace(conn=connection(), calc_conn=connection(), clock=lambda: datetime(2026, 12, 1, 12, tzinfo=timezone.utc), schedule_windows=False,
-                                       daily=lambda: calls.append("daily"), mirror=lambda: calls.append("mirror"))
+                                       daily=lambda *, stop: calls.append("daily"), mirror=lambda: calls.append("mirror"))
 
         def sleep(seconds):
             now[0] += seconds

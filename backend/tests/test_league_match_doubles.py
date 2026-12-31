@@ -135,6 +135,8 @@ class KnockoutTimes(Base):
             ((0, 0), (0, 0), "home_score_et", (1, 1)),
             ((0, 0), (0, 0), "away_penalty_score", (1, 1)),
             ((0, 0), (None, 0), None, (0, 0)),  # a genuine change to the known regulation result
+            ((1, 1), (None, 0), None, (0, 0)),
+            ((1, 1), (None, None), None, (0, 0)),
         ]):
             with self.subTest(prior=prior, received=received, missing=missing, score=score):
                 day = date(SEASON, 1, 10) + timedelta(days=31 * i)
@@ -155,6 +157,9 @@ class KnockoutTimes(Base):
                     with self.db.transaction():
                         reconcile_matches(self.db, [fx], {key: comp}, {h: home, a: away}, {SEASON})
                     self.assertEqual(self.x(query, mid).fetchone(), expected)
+                    if score == (0, 0) and prior == (1, 1):
+                        self.assertEqual(self.x("SELECT home_score_ht,away_score_ht FROM core.matches WHERE id=%s",
+                                                mid).fetchone(), (None, None))
 
     def test_a_pitch_calendar_key_alone_is_not_an_independent_extra_time_result(self):
         from vega.panna.reconcile import reconcile_matches

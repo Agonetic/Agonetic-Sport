@@ -446,6 +446,30 @@ class StoreTest(unittest.TestCase):
                                           FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
                                      (parts["home_score_90"], parts["away_score_90"], None, None))
 
+    def test_a_blank_final_cannot_freeze_the_live_score_before_a_real_decision(self):
+        fixture = self._opta_calendar()
+        x = self.db.execute
+        for i, (state, missing, status) in enumerate(
+                (s, m, t) for s in ("not_started", "in_play") for m in (False, True) for t in ("finished", "awarded")):
+            day, key = (date(2025, 6, 1) + timedelta(days=32 * i)).isoformat(), f"m_00708{i}"
+            start = (2, 1) if state == "in_play" else (None, None)
+            mid = fixture(day, start, status=state, key=key)
+            blank = dict(self._away_first(key, day, (None, None)), home_team=self.a, away_team=self.b, status=status)
+            if missing:
+                del blank["score_home"], blank["score_away"]
+            result = (1, 1, 3, 4) if status == "finished" else (3, 0, None, None)
+            complete = dict(blank, score_home=result[0], score_away=result[1],
+                            score_penalty_home=result[2], score_penalty_away=result[3])
+            with self.subTest(state=state, status=status, missing=missing):
+                for message in (blank, complete, complete):
+                    self.store.save_matches(self.normalize("summary", message), self.edition)
+                    expected = (state, *start, None, None) if message is blank else (status, *result)
+                    self.assertEqual(x("""SELECT status::text,home_score,away_score,home_penalty_score,away_penalty_score
+                                           FROM core.matches WHERE id=%s""", (mid,)).fetchone(), expected)
+        packet = self._away_first("m_007099", "2026-06-17", (None, None), status="awarded")
+        self.assertEqual(self.store.save_matches(self.normalize("summary", packet), self.edition), [None])
+        self.assertFalse(x("SELECT 1 FROM core.matches WHERE match_date='2026-06-17'").fetchall())
+
     def test_the_final_shootout_replaces_the_running_tally_on_a_joint_fixture(self):
         fixture = self._opta_calendar()
         x = self.db.execute

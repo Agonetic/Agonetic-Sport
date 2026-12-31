@@ -484,6 +484,38 @@ class StoreTest(unittest.TestCase):
                     self.assertEqual(x("""SELECT status::text,home_penalty_score,away_penalty_score
                                            FROM core.matches WHERE id=%s""", (mid,)).fetchone(), (status, *tally))
 
+    def test_cancellation_of_a_previous_kickoff_keeps_the_played_match_and_its_date(self):
+        fixture = self._opta_calendar()
+        for owner, key in (("pitchapi", "m_008311"), ("opta", "m_008312")):
+            with self.subTest(owner=owner), self.db.transaction(force_rollback=True):
+                body = self._away_first(key, "2026-05-14", (2, 1))
+                if owner == "pitchapi":
+                    mid, = self.store.save_matches(self.normalize("summary", body), self.edition)
+                else:
+                    mid = fixture(body["date"], (2, 1), key=key, reverse=True)
+
+                def held():
+                    return self.db.execute("SELECT m.xmin::text, m.* FROM core.matches m WHERE id=%s", (mid,)).fetchone()
+
+                before = held()
+                old = dict(body, date="2026-05-07", status="canceled", score_home=None, score_away=None)
+                for _ in range(2):
+                    linked, = self.store.save_matches(self.normalize("summary", old), self.edition)
+                    self.assertEqual(linked, mid)
+                    self.assertEqual(held(), before)
+
+    def test_pitch_can_cancel_a_fixture_on_its_actual_day(self):
+        self._opta_calendar()
+        for state, score in (("not_started", (None, None)), ("finished", (1, 0))):
+            with self.subTest(state=state), self.db.transaction(force_rollback=True):
+                body = self._away_first("m_008313", "2026-05-04", score, status=state)
+                mid, = self.store.save_matches(self.normalize("summary", body), self.edition)
+                void = dict(body, status="canceled", score_home=None, score_away=None)
+                linked, = self.store.save_matches(self.normalize("summary", void), self.edition)
+                self.assertEqual(linked, mid)
+                self.assertEqual(self.db.execute("SELECT status FROM core.matches WHERE id=%s", (mid,)).fetchone(),
+                                 ("canceled",))
+
     def test_a_late_live_packet_does_not_reopen_a_finished_pitch_result(self):
         self._opta_calendar()
         body = self._away_first("m_007059", "2026-05-04", (2, 1))

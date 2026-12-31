@@ -380,6 +380,34 @@ class ExtraTimeTest(CupFilesCase):
                               FROM core.matches m JOIN core.venues v ON m.venue_id=v.id JOIN core.referees r ON m.referee_id=r.id
                               WHERE m.id=%s""", (mid,)).fetchone(), (TODAY - timedelta(days=9), 2, 0, "Scheduled ground", "Scheduled referee", 15))
 
+    def test_cancelling_the_old_date_cannot_cancel_the_replayed_cup_match(self):
+        x = self.db.execute
+        played = self.match("played", score=(2, 1), home_score_90=1, away_score_90=1,
+                            home_score_et=2, away_score_et=1, attendance=3000)
+        decided = self.match("decision", score=(0, 3), days=12, status="awarded")
+        upcoming = self.match("future", days=-4, score=(None, None), status="not_started")
+
+        def held():
+            return x("SELECT m.xmin::text, m.* FROM core.matches m WHERE m.id=ANY(%s) ORDER BY m.id",
+                     ([played, decided],)).fetchall()
+
+        before = held()
+        for label in ("Canceled", "Cancelled", "Abandoned"):
+            with self.subTest(label=label):
+                self.sync(fixtures=[
+                    (*self.file_row("played", (0, 0), days=17), label, {"attendance": "25"}),
+                    (*self.file_row("decision", (None, None), days=19), label),
+                    (*self.file_row("future", (None, None), days=-4), "Cancelled"),
+                ])
+                self.assertEqual(x("SELECT status FROM core.matches WHERE id=%s", (upcoming,)).fetchone(), ("canceled",))
+                self.assertEqual(held(), before)
+
+    def test_a_correction_on_the_actual_match_date_still_applies(self):
+        mid = self.match("void", score=(1, 0), days=3)
+        self.sync(fixtures=[(*self.file_row("void", (None, None), days=3), "Abandoned")])
+        self.assertEqual(self.db.execute("SELECT status FROM core.matches WHERE id=%s", (mid,)).fetchone(),
+                         ("canceled",))
+
     def test_an_earlier_status_keeps_the_shootout_and_its_owner(self):
         # The final and 90-minute scores can even be identical. No stale change to the metadata
         # of a computed shootout or to a decision supplied by the other source is permitted.

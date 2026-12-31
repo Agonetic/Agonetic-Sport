@@ -2997,7 +2997,16 @@ def reconcile_matches(
                         preserve_aet_score = (cur_h90, cur_a90) == (eff_hs, eff_as)
                         corrected = not preserve_aet_score
                     elif not preserve_aet_score and (eff_hs, eff_as) != cur[2:4]:
-                        corrected = True
+                        # The strict test for joining two independent records
+                        # can fail on a partial half or penalty tally. That is
+                        # not a new regulation score on an already linked match.
+                        known = (cur_h90, cur_a90)
+                        if (vega_mid in pitch_mids and any(v is not None for v in cur[17:21])
+                                and None not in cur[2:4] and eff_hs <= cur[2] and eff_as <= cur[3]
+                                and all(v is None or v == given for v, given in zip(known, (eff_hs, eff_as)))):
+                            eff_hs, eff_as = cur[2:4]
+                        else:
+                            corrected = True
             if corrected:
                 cur = (*cur[:15], None, None, None, None, None, None)
             final_hs = cur[2] if preserve_aet_score else (eff_hs if eff_hs is not None else cur[2])

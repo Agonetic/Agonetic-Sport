@@ -146,3 +146,77 @@ class MissingRounds(unittest.TestCase):
         self.x("UPDATE core.matches SET home_score=9 WHERE source='vega'")
         self.rejected()
 
+
+    def closing(self, *, booked=False):
+        y = self.year
+        self.x("UPDATE core.competition_seasons SET is_current=false WHERE id=%s", (self.ed,))
+        self.x("UPDATE core.matches SET status='finished',home_score=0,away_score=0 WHERE status='not_started'")
+        self.x("UPDATE ops.provider_games SET played_on=played_on+10 WHERE game_key IN ('1','2')")
+        self.review["closing"] = True
+        games = [(11,"AB"), (12,"CD"), *enumerate(("AC","BD","AD","BC","CA","DB","BA"), 3)]
+        rows = [f"{date(y,7,n)} {h} {a} finished {(n-10 if n>10 else n)%3} 0" for n,(h,a) in games]
+        self.review["calendar"] = sha256("\n".join(sorted(rows)).encode()).hexdigest()
+        if booked:
+            self.review["fixtures"] = {}
+            for n,(h,a) in enumerate(("AB","CD"),1):
+                day = date(y,7,10 if n==1 else 14)
+                mid = self.x("""INSERT INTO core.matches(competition_season_id,season_id,source,status,
+                    match_date,home_team_id,away_team_id) VALUES (%s,%s,'opta','not_started',%s,%s,%s)
+                    RETURNING id""",(self.ed,y,day,self.ids[h],self.ids[a])).fetchone()[0]
+                self.link("match","m"+str(n),mid)
+                self.review["fixtures"][str(n)] = ["m"+str(n),day.isoformat()]
+
+    def test_calendar_year_league_with_reports_labelled_a_year_earlier(self):
+        self.closing()
+        self.x("UPDATE ops.provider_games SET season_year=season_year-1,competition_code='KAS1'")
+        self.x("UPDATE core.provider_ids SET provider_key='Kazakhstan_Premier' WHERE entity_type='competition'")
+        self.review.update(competition="Kazakhstan_Premier", code="KAS1")
+        self.rejected()
+        self.review["source_year"] = self.year-1
+        self.assertEqual(self.command("--dry-run")["matches"],2)
+        self.assertEqual(self.command("--at-most","2")["updated"],2)
+        before = self.state()
+        self.assertEqual(self.command("--at-most","2")["updated"],0)
+        self.assertEqual(before,self.state())
+
+    def test_rescheduled_closing_games_keep_both_original_ids_and_no_invented_kickoff(self):
+        self.closing(booked=True)
+        before = self.state()
+        self.assertEqual(self.command("--dry-run")["matches"],2)
+        self.command("--at-most","1",status="over_limit")
+        self.assertEqual(before,self.state())
+        self.assertEqual(self.command("--at-most","2")["updated"],2)
+        after = self.state()
+        self.assertEqual(len(after[0]),len(before[0]))
+        self.assertTrue(all(g in after[1] for g in before[1]))
+        self.assertEqual(self.x("""SELECT match_date,home_score,away_score,kickoff_at,home_score_ht
+                   FROM core.matches WHERE source='vega' ORDER BY match_date""").fetchall(),
+                   [(date(self.year,7,11),1,0,None,None), (date(self.year,7,12),2,0,None,None)])
+        self.assertEqual(self.command("--at-most","2")["updated"],0)
+        self.assertEqual(self.state(),after)
+
+    def test_closing_never_overwrites_a_known_time_foreign_key_or_live_season(self):
+        self.closing(booked=True)
+        self.x("UPDATE core.competition_seasons SET is_current=true WHERE id=%s", (self.ed,))
+        self.rejected()
+        self.x("UPDATE core.competition_seasons SET is_current=NULL WHERE id=%s", (self.ed,))
+        self.rejected()
+        self.x("UPDATE core.competition_seasons SET is_current=false WHERE id=%s", (self.ed,))
+        self.review["fixtures"]["1"][0] = "m2"
+        self.rejected()
+        self.review["fixtures"]["1"][0] = "m1"
+        self.x("UPDATE core.matches SET kickoff_at=match_date+interval '2 hours' WHERE status='not_started'")
+        self.rejected()
+        self.x("UPDATE core.matches SET kickoff_at=NULL WHERE status='not_started'")
+        self.assertEqual(self.command("--dry-run")["matches"],2)
+        self.x("UPDATE core.matches SET match_date=match_date+1 WHERE status='not_started'")
+        self.rejected()
+
+    def test_closing_requires_every_outstanding_game_and_no_repurposed_report(self):
+        self.closing(booked=True)
+        self.review["reports"].pop()
+        self.rejected()
+        self.review["reports"].append("2")
+        self.assertEqual(self.command("--dry-run")["matches"],2)
+        self.x("UPDATE ops.provider_games SET match_id=(SELECT min(id) FROM core.matches WHERE status='not_started') WHERE game_key='2'")
+        self.rejected()

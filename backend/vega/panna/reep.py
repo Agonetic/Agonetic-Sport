@@ -3394,46 +3394,45 @@ def record_reep_derived_link(
 def _player_gender_signal_from_db(conn, player_id: int) -> str | None:
     """Infer tri-state player gender ('men' | 'women' | None) from competitions & teams played in DB."""
     rows = conn.execute(
-        """SELECT DISTINCT c.name, t.name
+        """WITH seasons AS (SELECT DISTINCT season_id FROM core.competition_seasons)
+           SELECT DISTINCT c.name, t.name
            FROM (
-             SELECT season_id, match_id, team_id FROM core.lineup_players WHERE player_id = %s
-             UNION
-             SELECT season_id, match_id, team_id FROM core.player_match_stats WHERE player_id = %s
+             SELECT season_id, match_id, team_id FROM core.lineup_players
+             WHERE player_id = %s AND season_id = ANY(ARRAY(SELECT season_id FROM seasons))
+             UNION ALL
+             SELECT season_id, match_id, team_id FROM core.player_match_stats
+             WHERE player_id = %s AND season_id = ANY(ARRAY(SELECT season_id FROM seasons))
            ) u
            JOIN core.matches m ON m.id = u.match_id AND m.season_id = u.season_id
            JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
            JOIN core.competitions c ON c.id = cs.competition_id
-           LEFT JOIN core.teams t ON t.id = u.team_id
-           LIMIT 50""",
+           LEFT JOIN core.teams t ON t.id = u.team_id""",
         (player_id, player_id),
     ).fetchall()
-    if not rows:
-        return None
-    comps = {str(r[0]) for r in rows if r[0]}
-    tnames = [str(r[1]) for r in rows if r[1]]
-    return infer_gender_signal(tnames, comps)
+    return infer_gender_signal([team for _, team in rows if team], {comp for comp, _ in rows if comp})
 
 
 def _match_ids_gender_signal_from_db(conn, match_ids) -> str | None:
     """Infer tri-state gender ('men' | 'women' | None) from competitions & teams of attested match IDs."""
-    mids = [int(m) for m in (match_ids or ()) if m is not None][:50]
-    if not mids:
-        return None
-    rows = conn.execute(
-        """SELECT DISTINCT c.name, th.name, ta.name
-           FROM core.matches m
-           JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-           JOIN core.competitions c ON c.id = cs.competition_id
-           LEFT JOIN core.teams th ON th.id = m.home_team_id
-           LEFT JOIN core.teams ta ON ta.id = m.away_team_id
-           WHERE m.id = ANY(%s)""",
-        (mids,),
-    ).fetchall()
-    if not rows:
-        return None
-    comps = {str(r[0]) for r in rows if r[0]}
-    tnames = [str(n) for r in rows for n in (r[1], r[2]) if n]
-    return infer_gender_signal(tnames, comps)
+    from itertools import batched
+
+    signal = None
+    for mids in batched((int(m) for m in (match_ids or ()) if m is not None), 500):
+        rows = conn.execute(
+            """SELECT DISTINCT c.name, th.name, ta.name
+               FROM core.matches m
+               JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
+               JOIN core.competitions c ON c.id = cs.competition_id
+               LEFT JOIN core.teams th ON th.id = m.home_team_id
+               LEFT JOIN core.teams ta ON ta.id = m.away_team_id
+               WHERE m.id = ANY(%s)""",
+            (list(mids),),
+        ).fetchall()
+        found = infer_gender_signal([n for _, h, a in rows for n in (h, a) if n], {r[0] for r in rows if r[0]})
+        if found == "women":
+            return found
+        signal = found or signal
+    return signal
 
 
 def verify_reep_player_pair_guards(

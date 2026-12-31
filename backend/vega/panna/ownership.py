@@ -181,13 +181,13 @@ def _is_pitch_owned(mid: int, fam: str, fam_prov: dict[tuple[int, str], str], pi
     return mid in pitch_mids
 
 
-def _read_opta_players_verified(path: Path) -> dict[str, dict]:
+def _read_opta_players_verified(path: Path) -> dict[str, dict | None]:
     """Read opta_players.parquet completely, asserting row count matches metadata (rejects truncated files)."""
     pf = pq.ParquetFile(path)
     expected = pf.metadata.num_rows
     avail = set(pf.schema_arrow.names)
     want = [c for c in ("player_id", "player_name", "first_name", "last_name", "dob", "nationality", "height_cm", "height") if c in avail]
-    bio_by_okey: dict[str, dict] = {}
+    bio_by_okey: dict[str, dict | None] = {}
     read_rows = 0
     for batch in pf.iter_batches(batch_size=50_000, columns=want):
         cols = batch.to_pydict()
@@ -202,13 +202,22 @@ def _read_opta_players_verified(path: Path) -> dict[str, dict]:
             fname = safe_str(cols["first_name"][i]) if "first_name" in cols else None
             lname = safe_str(cols["last_name"][i]) if "last_name" in cols else None
             full_name = f"{fname} {lname}".strip() if (fname and lname) else pname
+            dob = parse_date(cols["dob"][i]) if "dob" in cols else None
+            if pid in bio_by_okey:
+                old = bio_by_okey[pid]
+                if old is None or (old["dob"] is not None and dob is None):
+                    continue
+                if old["dob"] is not None and old["dob"] != dob:
+                    # An ambiguous key is distinct from an absent biography.
+                    bio_by_okey[pid] = None
+                    continue
             bio_by_okey[pid] = {
                 "player_id": pid,
                 "player_name": pname,
                 "first_name": fname,
                 "last_name": lname,
                 "full_name": full_name,
-                "dob": parse_date(cols["dob"][i]) if "dob" in cols else None,
+                "dob": dob,
                 "country_code": normalize_country_code(cols["nationality"][i]) if "nationality" in cols else None,
                 "height_cm": safe_smallint(cols[h_col][i]) if h_col else None,
             }
@@ -745,11 +754,17 @@ def _sources_full_names_compatible(ra: dict, rb: dict, bio_a: dict | None = None
 def _best_canonical_name(rec: dict, bio: dict | None) -> str | None:
     """Select the cleanest canonical display name for a restored player from PitchAPI spelling, TM, or Opta bio."""
     pa_names = [n for n in (rec.get("pa_names") or []) if n]
+    witnesses = _bio_match_names(bio) if bio else []
+    if not witnesses and rec.get("tm_name"):
+        witnesses = [rec["tm_name"]]
+    supported = [name for name in pa_names if any(_names_match_strict(name, other) for other in witnesses)]
+    if supported:
+        pa_names = supported
     multi_pa = [n for n in pa_names if len(_name_tokens(n)) >= 2 and not _is_abbreviated_player_name(n)]
     if multi_pa:
-        return _strip_invisible_chars(max(multi_pa, key=len))
+        return _strip_invisible_chars(max(multi_pa, key=lambda n: (len(n), n)))
     if pa_names:
-        return _strip_invisible_chars(max(pa_names, key=len))
+        return _strip_invisible_chars(max(pa_names, key=lambda n: (len(n), n)))
     if rec.get("tm_name"):
         return _strip_invisible_chars(rec["tm_name"])
     if bio:
@@ -1798,13 +1813,21 @@ def _merge_match_fact_table_preserving_conflicts(
     return touched
 
 
-def _unique_top(cands: list[tuple[int, int]]) -> int | None:
-    if not cands:
-        return None
-    cands_s = sorted(cands, key=lambda x: (-x[0], x[1]))
-    if len(cands_s) > 1 and cands_s[0][0] == cands_s[1][0]:
-        return None
-    return cands_s[0][1]
+def _unique_shirt_partners(conn, candidates, anchors, provider, dry_run):
+    """Report equally supported partners on either side of a dual-key search."""
+    best = {}
+    prefix = "dual_pa_tie" if provider == "pitchapi" else "dual_opta_tie"
+    for pid, choices in sorted(candidates.items()):
+        top = max(score for score, _ in choices)
+        leaders = sorted({partner for score, partner in choices if score == top})
+        if len(leaders) == 1:
+            best[pid] = leaders[0]
+        elif not dry_run:
+            record_review(
+                conn, "player", provider, f"{prefix}:{pid}", anchors[pid]["name"] or str(pid),
+                [pid, *leaders], f"AMBIGUOUS_DUAL_{provider.upper()}",
+            )
+    return best
 
 
 def _live_shirt_scores(cur, single: dict, dual: dict, eligible) -> tuple[int, int, int]:
@@ -1841,6 +1864,7 @@ def _live_shirt_scores(cur, single: dict, dual: dict, eligible) -> tuple[int, in
     if not rivals:
         return selected
     anchors = _load_player_anchors(cur, sorted({other for _, other in rivals}))
+    competing = defaultdict(list)
     for pid, other in rivals:
         rival = anchors.get(other)
         if not rival or rival["merged_into"] is not None:
@@ -1852,7 +1876,13 @@ def _live_shirt_scores(cur, single: dict, dual: dict, eligible) -> tuple[int, in
             continue
         a, b = (single, rival) if pid == left else (rival, dual)
         if eligible(a, b, *scores[pid, other]):
-            return refused
+            competing[pid].append((scores[pid, other][0], other))
+    if competing:
+        for pid, choices in competing.items():
+            choices.append((selected[0], right if pid == left else left))
+        provider = "pitchapi" if single["current_pitch_key"] else "opta"
+        _unique_shirt_partners(cur, competing, {left: single, right: dual}, provider, False)
+        return refused
     return selected
 
 
@@ -1893,7 +1923,18 @@ def _collect_player_sid_mids(cur, pid: int) -> dict[int, list[int]]:
 
 def _defer_history_conflict(cur, dup_pid: int, canon_pid: int, *, dry_run: bool = False) -> bool:
     """Check colliding observations before moving player keys or facts."""
-    for table in reconcile_dated_history(cur, [(dup_pid, canon_pid)], lock=not dry_run).values():
+    # Each published list belongs to one source revision, including its seasons.
+    conflict = cur.execute(
+        """SELECT 1 FROM core.players d JOIN core.players c ON c.id=%s
+           WHERE d.id=%s AND d.honours_fetched_at IS NOT NULL AND c.honours_fetched_at IS NOT NULL
+             AND (d.honours_revision IS NULL OR d.honours_revision IS DISTINCT FROM c.honours_revision
+                  OR d.honours_source_url IS DISTINCT FROM c.honours_source_url)""",
+        (canon_pid, dup_pid),
+    ).fetchone()
+    table = "player_honour_titles" if conflict else reconcile_dated_history(
+        cur, [(dup_pid, canon_pid)], lock=not dry_run
+    ).get((dup_pid, canon_pid))
+    if table:
         if not dry_run:
             record_review(
                 cur, "player", "opta", f"history_conflict:{table}:{canon_pid}:{dup_pid}",
@@ -2435,6 +2476,27 @@ def _cleanup_wrong_homonym_tm_history_tx(
     #    Require BOTH transfermarkt source AND exact wrong-homonym source_player_id (never touch other sources or valid TM IDs!).
     tm_list = [str(k) for k in (tm_keys or ()) if k]
     if tm_list and cur.execute("SELECT to_regclass('core.player_fact_observations') IS NOT NULL").fetchone()[0]:
+        # Only a field attributed to the detached player should lose its provenance.
+        cur.execute(
+            """WITH detached AS (
+                 SELECT source_url FROM core.player_fact_observations
+                 WHERE player_id=%(player)s AND source='transfermarkt_snapshot' AND source_player_id=ANY(%(keys)s)
+               ), stale AS (
+                 SELECT id,
+                        birth_date_source_url IN (SELECT source_url FROM detached)
+                          OR substring(birth_date_source_url FROM %(pattern)s)=ANY(%(keys)s) AS born,
+                        preferred_foot_source_url IN (SELECT source_url FROM detached)
+                          OR substring(preferred_foot_source_url FROM %(pattern)s)=ANY(%(keys)s) AS foot
+                 FROM core.players WHERE id=%(player)s
+               )
+               UPDATE core.players p
+               SET birth_date_source_url=CASE WHEN s.born THEN NULL ELSE p.birth_date_source_url END,
+                   preferred_foot=CASE WHEN s.foot THEN NULL ELSE p.preferred_foot END,
+                   preferred_foot_source_url=CASE WHEN s.foot THEN NULL ELSE p.preferred_foot_source_url END,
+                   updated_at=now()
+               FROM stale s WHERE p.id=s.id AND (s.born OR s.foot)""",
+            {"keys": tm_list, "player": from_pid, "pattern": "^https://www[.]transfermarkt[.]com/[^/]+/profil/spieler/([0-9]+)$"},
+        )
         if can_move:
             cur.execute(
                 """DELETE FROM core.player_fact_observations f
@@ -5221,6 +5283,7 @@ def _repair_player_ownership_impl(
                 temp_cleanup.append(l_path)
 
         bio_by_okey = _read_opta_players_verified(Path(opta_players_path))
+        disputed_bios = {key for key, bio in bio_by_okey.items() if bio is None}
         _olog("bios_loaded", count=len(bio_by_okey), seconds=round(time.monotonic() - t0, 1))
 
         # Step 1: Discover active same-shirt player pairs (season >= 2021, shirt > 0, same_sh >= 2)
@@ -5368,7 +5431,7 @@ def _repair_player_ownership_impl(
             pm_kv_p: int,
         ) -> str | None:
             """Classify a Pass 1 hijack candidate into anchor_contradiction, pitch_overlap_tiebreak, or wrong_tm_homonym (PN-65 / PN-76)."""
-            if attested_kv_p < 3:
+            if attested_kv_p < 3 or k_h_p in disputed_bios or k_v_p in disputed_bios:
                 return None
             allow_mono_kv = (pm_kh_p == 0 and pm_kv_p >= 5)
             ckh = _anchor_bio_compat(c_rec_p, k_h_p, bio_by_okey)
@@ -6372,40 +6435,23 @@ def _repair_player_ownership_impl(
                                 if outcome is None and not plan["is_po_vs_po"] and _defer_history_conflict(cur, d_pid, c_pid):
                                     outcome = "skip"
                                 if outcome is None:
-                                    # 1. Re-verify locked adoption target (merged_into, no current opta key, AND live name/DOB/TM/PitchAPI or Reep anchors!)
+                                    # Recheck uniqueness as well as the chosen profile. Another
+                                    # candidate may now have a corroborating birth date.
                                     adopted_reep_meta: tuple[str, str] | None = None
-                                    if (adopt_cand_pid is not None and live.get(adopt_cand_pid) is None
-                                            and not any(pid == adopt_cand_pid for pid, _ in opposing)):
-                                        has_opta_now = cur.execute(
-                                            "SELECT EXISTS (SELECT 1 FROM core.provider_ids WHERE entity_type='player' AND provider='opta' AND entity_id=%s AND is_current)",
-                                            (adopt_cand_pid,),
-                                        ).fetchone()[0]
-                                        if not has_opta_now:
-                                            if bio_h.get("dob") is not None:
-                                                a_row = cur.execute(
-                                                    """SELECT p.name, p.birth_date, pp.name AS tm_name, pp.birth_date AS tm_dob,
-                                                              (SELECT array_agg(en.name) FROM core.entity_names en
-                                                               WHERE en.entity_type = 'player' AND en.entity_id = p.id AND en.source = 'pitchapi') AS pa_names
-                                                       FROM core.players p
-                                                       LEFT JOIN core.provider_ids pi_tm
-                                                         ON pi_tm.entity_type = 'player' AND pi_tm.entity_id = p.id AND pi_tm.provider = 'transfermarkt' AND pi_tm.is_current
-                                                       LEFT JOIN core.provider_players pp
-                                                         ON pp.provider = 'transfermarkt' AND pp.provider_key = pi_tm.provider_key
-                                                       WHERE p.id = %s AND p.merged_into IS NULL""",
-                                                    (adopt_cand_pid,),
-                                                ).fetchone()
-                                                if a_row and _adoption_profile_compatible(bio_h, a_row[0], a_row[1], a_row[2], a_row[3], a_row[4]):
-                                                    h_pid_tx = adopt_cand_pid
-                                                    adopted_tx = True
-                                            elif reep_index is not None and _adoption_reep_compatible(
-                                                cur, adopt_cand_pid, k_h, bio_h, reep_index,
-                                                opta_entity_id=c_pid, kh_mids=live_kh_att_mids,
-                                            ):
-                                                r_id_ad, tm_k_ad, _r_err_ad = reep_index.resolve_1to1_detailed("player", "opta", k_h, "transfermarkt")
-                                                h_pid_tx = adopt_cand_pid
-                                                adopted_tx = True
-                                                if r_id_ad and tm_k_ad:
-                                                    adopted_reep_meta = (str(r_id_ad), str(tm_k_ad))
+                                    if (
+                                        adopt_cand_pid is not None and live.get(adopt_cand_pid) is None
+                                        and not any(pid == adopt_cand_pid for pid, _ in opposing)
+                                        and _find_hijacker_adoption_candidate(
+                                            cur, bio_h, {c_pid, d_pid}, opta_entity_id=c_pid,
+                                            okey=k_h, reep_index=reep_index, kh_mids=live_kh_att_mids,
+                                        ) == adopt_cand_pid
+                                    ):
+                                        h_pid_tx = adopt_cand_pid
+                                        adopted_tx = True
+                                        if bio_h.get("dob") is None:
+                                            rid, tm_key, _ = reep_index.resolve_1to1_detailed("player", "opta", k_h, "transfermarkt")
+                                            if rid and tm_key:
+                                                adopted_reep_meta = (str(rid), str(tm_key))
                                     if not adopted_tx:
                                         h_pid_tx = _create_hijacker_row(cur, k_h, bio_h)
 
@@ -6514,27 +6560,6 @@ def _repair_player_ownership_impl(
                                             _cleanup_wrong_homonym_tm_history_tx(
                                                 cur, c_pid, h_pid_tx, tm_keys_detach, move_to_target=bool(tm_matches_h),
                                             )
-                                            # PN-103: Clear stale Transfermarkt birth_date_source_url & preferred_foot provenance on victim c_pid!
-                                            cur.execute(
-                                                """UPDATE core.players
-                                                   SET birth_date_source_url = CASE
-                                                         WHEN lower(coalesce(birth_date_source_url, '')) LIKE '%%transfermarkt%%' THEN NULL
-                                                         ELSE birth_date_source_url
-                                                       END,
-                                                       preferred_foot = CASE
-                                                         WHEN lower(coalesce(preferred_foot_source_url, '')) LIKE '%%transfermarkt%%' THEN NULL
-                                                         ELSE preferred_foot
-                                                       END,
-                                                       preferred_foot_source_url = CASE
-                                                         WHEN lower(coalesce(preferred_foot_source_url, '')) LIKE '%%transfermarkt%%' THEN NULL
-                                                         ELSE preferred_foot_source_url
-                                                       END,
-                                                       updated_at = now()
-                                                   WHERE id = %s
-                                                     AND (lower(coalesce(birth_date_source_url, '')) LIKE '%%transfermarkt%%'
-                                                          OR lower(coalesce(preferred_foot_source_url, '')) LIKE '%%transfermarkt%%')""",
-                                                (c_pid,),
-                                            )
                                             record_review(
                                                 cur, "player", "transfermarkt", f"wrong_homonym_tm:{c_pid}:{h_pid_tx}",
                                                 plan["c_name"] or str(c_pid), [c_pid, h_pid_tx], "WRONG_HOMONYM_TM_DETACHED",
@@ -6584,7 +6609,7 @@ def _repair_player_ownership_impl(
                                     if c_rec.get("tm_dob") and bio_v.get("dob") and c_rec["tm_dob"] == bio_v["dob"]:
                                         if c_rec["dob"] is None or abs((c_rec["dob"] - c_rec["tm_dob"]).days) > 1:
                                             cur.execute(
-                                                "UPDATE core.players SET birth_date = %s, updated_at = now() WHERE id = %s",
+                                                "UPDATE core.players SET birth_date = %s, birth_date_source_url = NULL, updated_at = now() WHERE id = %s",
                                                 (c_rec["tm_dob"], c_pid),
                                             )
 
@@ -6941,7 +6966,7 @@ def _repair_player_ownership_impl(
             if not r1 or not r2:
                 continue
             k1, k2 = r1.get("opta_key"), r2.get("opta_key")
-            if not k1 or not k2 or k1 == k2:
+            if not k1 or not k2 or k1 == k2 or k1 in disputed_bios or k2 in disputed_bios:
                 continue
             app1 = okey_apps.get(k1, {}).get((mid, tid))
             app2 = okey_apps.get(k2, {}).get((mid, tid))
@@ -7709,6 +7734,8 @@ def _repair_player_ownership_impl(
                 if _has_internal_anchor_conflict(ra) or not _profile_dates_agree(ra):
                     return False, False, []
                 po_okey = rb.get("opta_key") or ""
+                if po_okey in disputed_bios:
+                    return False, False, []
                 raw_bio_po = bio_by_okey.get(po_okey) if po_okey else None
                 same_reep_p3 = _pass3_same_reep(db, ra, rb)
 
@@ -7861,8 +7888,8 @@ def _repair_player_ownership_impl(
                 cands_for_p[p_pid].append((same_sh, po_pid))
                 cands_for_po[po_pid].append((same_sh, p_pid))
 
-            best_p = {p: _unique_top(cs) for p, cs in cands_for_p.items()}
-            best_po = {po: _unique_top(cs) for po, cs in cands_for_po.items()}
+            best_p = _unique_shirt_partners(conn, cands_for_p, c3_anchors, "pitchapi", dry_run)
+            best_po = _unique_shirt_partners(conn, cands_for_po, c3_anchors, "pitchapi", dry_run)
 
             dual_pitch_plans: list[dict] = []
             for (p_pid, po_pid), (same_sh, slot_eq, detach_tm_p3, _stale_pa_p3) in sorted(valid_c3.items(), key=lambda kv: (-kv[1][0], kv[0])):
@@ -7898,16 +7925,6 @@ def _repair_player_ownership_impl(
             summary["sample_dual_pitchapi"] = dual_pitch_plans[:30]
 
             if not dry_run:
-                # Record ambiguous ties for review!
-                for po_pid, cs in sorted(cands_for_po.items()):
-                    if best_po.get(po_pid) is None and len(cs) >= 2:
-                        top_sc = max(x[0] for x in cs)
-                        tied = sorted(x[1] for x in cs if x[0] == top_sc)
-                        record_review(
-                            conn, "player", "pitchapi", f"dual_pa_tie:{po_pid}",
-                            c3_anchors[po_pid]["name"] or str(po_pid),
-                            [po_pid, *tied], "AMBIGUOUS_DUAL_PITCHAPI",
-                        )
                 for plan in dual_pitch_plans:
                     p_pid = plan["p_pid"]
                     po_pid = plan["po_pid"]
@@ -8140,7 +8157,7 @@ def _repair_player_ownership_impl(
                 if not ro["opta_key"] or not rpo["opta_key"]:
                     return False
                 ko, kpo = ro["opta_key"], rpo["opta_key"]
-                if ko not in bio_by_okey or kpo not in bio_by_okey or ko not in watched_okeys or kpo not in watched_okeys:
+                if not bio_by_okey.get(ko) or not bio_by_okey.get(kpo) or ko not in watched_okeys or kpo not in watched_okeys:
                     return False
                 if not okey_apps.get(ko) or not okey_apps.get(kpo):
                     return False
@@ -8183,8 +8200,8 @@ def _repair_player_ownership_impl(
                 cands_for_o[o_pid].append((same_sh, po_pid))
                 cands_for_gpo[po_pid].append((same_sh, o_pid))
 
-            best_o = {o: _unique_top(cs) for o, cs in cands_for_o.items()}
-            best_gpo = {po: _unique_top(cs) for po, cs in cands_for_gpo.items()}
+            best_o = _unique_shirt_partners(conn, cands_for_o, g_anchors, "opta", dry_run)
+            best_gpo = _unique_shirt_partners(conn, cands_for_gpo, g_anchors, "opta", dry_run)
 
             g_plans = [
                 (o_pid, po_pid, g_anchors[o_pid]["opta_key"], g_anchors[po_pid]["opta_key"])
@@ -8417,6 +8434,8 @@ def _repair_player_ownership_impl(
                             purged_witness_dobs_by_pid[pid_i].add(parsed_d)
 
         def _eval_profile_row(pid, pname, pdob, tm_name, tm_dob, okey, pa_names, opta_names):
+            if okey in disputed_bios:
+                return None, None
             bio = bio_by_okey.get(okey) if okey else None
             bio_full = bio.get("full_name") if bio else None
             bio_disp = bio.get("player_name") if bio else None
@@ -8579,7 +8598,7 @@ def _repair_player_ownership_impl(
                                     old_d, _planned_new_d = dob_fix_map[pid]
                                     if lpdob == old_d:
                                         r_d = cur.execute(
-                                            "UPDATE core.players SET birth_date = %s, updated_at = now() WHERE id = %s AND merged_into IS NULL AND birth_date IS NOT DISTINCT FROM %s",
+                                            "UPDATE core.players SET birth_date = %s, birth_date_source_url = NULL, updated_at = now() WHERE id = %s AND merged_into IS NULL AND birth_date IS NOT DISTINCT FROM %s",
                                             (live_dfix[1], pid, old_d),
                                         )
                                         if (r_d.rowcount or 0) > 0:
@@ -10475,6 +10494,8 @@ def merge_reep_zero_fact_stubs(
             return False, None, None
         # Gate 3: strict name compatibility
         bio_o = bio_by_okey.get(okey)
+        if okey in bio_by_okey and bio_o is None:
+            return False, None, None
         o_names = [n for n in (ro["name"], *(ro["opta_enames"] or ()), *_bio_match_names(bio_o, allow_mononym_disp=True)) if n]
         s_names = [n for n in (rs["name"], rs["tm_name"], *(rs["pa_names"] or ())) if n]
         if not o_names or not s_names or not any(_names_match_strict(on, sn) for on in o_names for sn in s_names):
@@ -10598,7 +10619,7 @@ def merge_reep_zero_fact_stubs(
                                     raise _AbortStubMerge()
                                 if fill_dob is not None:
                                     cur.execute(
-                                        "UPDATE core.players SET birth_date = %s, updated_at = now() WHERE id = %s AND birth_date IS NULL",
+                                        "UPDATE core.players SET birth_date = %s, birth_date_source_url = NULL, updated_at = now() WHERE id = %s AND birth_date IS NULL",
                                         (fill_dob, stub_pid),
                                     )
                                 touched_mids = {int(m) for ms in (dup_by_s or {}).values() for m in ms}

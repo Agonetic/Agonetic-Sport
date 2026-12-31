@@ -3515,6 +3515,119 @@ class PannaDataNativeE2ETest(unittest.TestCase):
         finally:
             x("RESET ROLE")
 
+    def test_an_adopted_player_must_still_be_unique_at_the_locked_check(self):
+        from unittest.mock import patch
+        from vega.panna import ownership
+
+        with tempfile.TemporaryDirectory() as td:
+            pairs, home, players, lineups, _, _ = self._seed_dual_pitch_players(td)
+            mid, _ = self._joint_fixture()
+            x = self.db.execute
+            first, second = [r[0] for r in x("""INSERT INTO core.players(name,birth_date,country_code)
+                VALUES ('João Victor Cunha Borges','1998-07-17','BRA'),('João Victor Cunha Borges',NULL,'BRA') RETURNING id""")]
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+                 ('player','pitchapi','p_namesake',%s),('player','pitchapi','p_rival',%s)""", (first, second))
+            x("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,touches)
+                 VALUES (2025,%s,%s,%s,55)""", (mid, home, pairs[2][1]))
+            selected = []
+            find = ownership._find_hijacker_adoption_candidate
+
+            def choose(*args, **kwargs):
+                found = find(*args, **kwargs)
+                if not selected and found == first:
+                    with psycopg.connect(DSN) as operator:
+                        operator.execute("SET ROLE vega_collect")
+                        operator.execute("SET lock_timeout='2s'")
+                        operator.execute("UPDATE core.players SET birth_date='1998-07-17' WHERE id=%s", (second,))
+                    selected.append(found)
+                    self.assertIsNone(find(*args, **kwargs))
+                return found
+
+            with patch.object(ownership, "_find_hijacker_adoption_candidate", side_effect=choose):
+                owner = self._repair_joint_fixture(players, lineups)
+            self.assertEqual(selected, [first])
+            self.assertNotIn(owner, (first, second))
+            self.assertEqual(x("SELECT player_id,touches FROM core.player_match_stats WHERE match_id=%s", (mid,)).fetchall(),
+                             [(owner, 55)])
+
+    def test_wrong_transfermarkt_foot_removed_only_when_its_profile_is_detached(self):
+        from vega.panna.ownership import repair_player_ownership
+
+        for meetings, source in ((10, "transfermarkt"), (10, "club"), (9, "transfermarkt")):
+            with self.subTest(meetings=meetings, source=source), tempfile.TemporaryDirectory() as td:
+                pairs, _, players, lineups, _, _ = self._seed_dual_pitch_players(td, meetings=meetings)
+                p, po = pairs[0]
+                x = self.db.execute
+                url = "https://www.transfermarkt.com/-/profil/spieler/32120952" if source == "transfermarkt" else "https://club.example/player/32120952"
+                x("""INSERT INTO core.player_fact_observations(source, source_player_id, player_id, source_url, observed_on, preferred_foot)
+                     VALUES ('transfermarkt_snapshot','32120952',%s,'https://www.transfermarkt.com/-/profil/spieler/32120952',
+                             '2026-07-14','left')""", (po,))
+                x("""UPDATE core.players SET name='Daniel Souček', preferred_foot='left', preferred_foot_source_url=%s
+                     WHERE id=%s""", (url, po))
+                x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('player','wikidata','Q20719',%s)", (po,))
+                x("UPDATE core.provider_ids SET entity_id=%s WHERE provider='transfermarkt' AND provider_key='32120952'", (po,))
+                x("""UPDATE core.provider_players SET name='Mario Costa', birth_date='1970-03-04'
+                     WHERE provider='transfermarkt' AND provider_key='32120952'""")
+                result = repair_player_ownership(self.db, opta_players_path=players, opta_lineups_path=lineups)
+                self.assertEqual(result["pairs_skipped_on_error"], 0)
+                self.assertEqual(x("SELECT merged_into FROM core.players WHERE id=%s", (p,)).fetchone(),
+                                 (po if meetings == 10 else None,))
+                self.assertEqual(x("SELECT is_current FROM core.provider_ids WHERE provider='transfermarkt' AND provider_key='32120952'").fetchone(),
+                                 (meetings < 10,))
+                self.assertEqual(x("SELECT count(*) FROM core.player_fact_observations WHERE source_player_id='32120952'").fetchone(),
+                                 (int(meetings < 10),))
+                self.assertEqual(x("SELECT preferred_foot::text, preferred_foot_source_url FROM core.players WHERE id=%s", (po,)).fetchone(),
+                                 (None, None) if source == "transfermarkt" and meetings == 10 else ("left", url))
+
+    def test_equal_candidates_on_either_side_reach_one_review_in_both_dual_searches(self):
+        from vega.panna.ownership import repair_player_ownership
+
+        for provider in ("pitchapi", "opta"):
+            for extra_dual in (True, False):
+                with self.subTest(provider=provider, extra_dual=extra_dual), tempfile.TemporaryDirectory() as td:
+                    pairs, _, players, lineups, _, _ = self._seed_dual_pitch_players(td)
+                    p, po = pairs[0]
+                    x = self.db.execute
+                    rival = x("""INSERT INTO core.players(name,birth_date,country_code)
+                                 VALUES ('Daniel Souček','1998-07-18','CZE') RETURNING id""").fetchone()[0]
+                    x("UPDATE core.players SET birth_date='1998-07-18' WHERE id=ANY(%s)", (pairs[0],))
+                    x("""INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter,shirt_number)
+                         SELECT season_id,match_id,team_id,%s,is_starter,shirt_number FROM core.lineup_players
+                         WHERE season_id=2025 AND player_id=%s""", (rival, po if extra_dual else p))
+                    new_keys = {}
+                    if provider == "opta":
+                        x("DELETE FROM core.provider_ids WHERE provider_key='p_52sou1'")
+                        new_keys["op_52_other"] = p
+                    if extra_dual or provider == "pitchapi":
+                        x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                             VALUES ('player','pitchapi','p_rival',%s)""", (rival,))
+                    if extra_dual or provider == "opta":
+                        new_keys["op_52_rival"] = rival
+                    bios = pq.read_table(players).to_pydict()
+                    bios["dob"][0] = "1998-07-18"
+                    apps = pq.read_table(lineups).to_pydict()
+                    for offset, (key, owner) in enumerate(new_keys.items()):
+                        x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                             VALUES ('player','opta',%s,%s)""", (key, owner))
+                        for column in bios.values():
+                            column.append(column[0])
+                        bios["player_id"][-1] = key
+                        # Keep Opta-only candidates out of all dual-key fixtures.
+                        mid = "om_52_0" if offset and extra_dual else "om_52_sh0"
+                        idx = apps["match_id"].index(mid) + 3 + offset
+                        apps["player_id"][idx] = key
+                        apps["player_name"][idx] = "D. Souček"
+                    _write_parquet(Path(td), players.name, bios)
+                    _write_parquet(Path(td), lineups.name, apps)
+                    for dry in (True, False, False):
+                        repair_player_ownership(self.db, opta_players_path=players, opta_lineups_path=lineups, dry_run=dry)
+                        ids = sorted((p, po, rival))
+                        self.assertEqual(x("SELECT count(merged_into) FROM core.players WHERE id=ANY(%s)", (ids,)).fetchone(), (0,))
+                        self.assertEqual(x("""SELECT candidate_entity_ids FROM ops.identity_review
+                                              WHERE entity_type='player' AND provider=%s AND status='pending'
+                                                AND reason=%s""", (provider, f"AMBIGUOUS_DUAL_{provider.upper()}")).fetchall(),
+                                         [] if dry else [(ids,)])
+
     def test_undated_reep_adoption_checks_the_displaced_key_owner_at_selection_and_under_lock(self):
         from unittest.mock import patch
         from test_reep_audit_lot3_e2e import _write_reep_snapshot

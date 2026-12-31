@@ -243,3 +243,14 @@ class ArchiveKnockoutsTest(unittest.TestCase):
             result = archive_knockouts.repair(Inspect(), at_most=3, plan_sha256=plan["plan_sha256"])
             self.assertEqual(result["updated"], 3)
         self.assertEqual(event_scans, {"match_events_archive", "match_events_s2023"})
+
+    def test_an_old_unparsed_owner_cannot_claim_the_new_home_key(self):
+        # The obsolete whole-label entity now happens to have the exact same
+        # display name as the home club, and its alias was reassigned too.
+        self.x("INSERT INTO core.teams(id,name) VALUES (12956,'Real Sociedad')")
+        self.x("UPDATE core.provider_ids SET entity_id=12956 WHERE entity_id=609 AND provider='vega'")
+        before = self.snapshot()
+        preview = self.cli("--dry-run")
+        self.assertEqual(preview["matches"], 2)
+        self.assertEqual(preview["held"], {"identity": 1})
+        self.assertEqual(self.snapshot(), before)

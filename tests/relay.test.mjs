@@ -20,10 +20,6 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { readFile } from "node:fs/promises";
 import { compile } from "./support/render-component.mjs";
-import * as i18nConfig from "../dashboard/frontend/src/i18n/config.js";
-import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-preferences.js";
-import * as playerMatchesPage from "../dashboard/frontend/src/services/player-matches-page.js";
-import * as viewPages from "../dashboard/frontend/src/services/view-pages.js";
 import * as relay from "../dashboard/frontend/src/services/relay.js";
 import { API_ORIGIN } from "../dashboard/frontend/src/api-origin.js";
 
@@ -100,15 +96,18 @@ test("RL-3 every image copy takes the site's address", () => {
   assert.deepEqual([alone.src, inside.src, own.src, empty.own, ahead.own.href], ["/relay" + COPY, "/relay" + COPY, "/branding/agonetic/symbol-dark.svg", {}, "/relay" + COPY]);
 });
 
+/** The site's own modules a file imports, whatever the branch adds to it. */
+async function siteModules(file) {
+  const from = new URL(`../${file}`, import.meta.url);
+  const names = [...(await readFile(from, "utf8")).matchAll(/ from "(\.\/src\/[^"]+)";/g)].map((found) => found[1]);
+  return Object.fromEntries(await Promise.all(names.map(async (name) => [name, await import(new URL(name, from))])));
+}
+
 async function loadProxy() {
   const response = (extra) => { const set = []; return { ...extra, cookiesSet: set, cookies: { set: (name, value, options) => set.push({ name, value, options }) } }; };
   const { proxy, config } = await compile("../proxy.js", {
     "next/server": { NextResponse: { redirect: () => response({}), rewrite: () => response({}) } },
-    "./src/i18n/config.js": i18nConfig,
-    "./src/services/home-bootstrap-preferences.js": homePrefs,
-    "./src/services/player-matches-page.js": playerMatchesPage,
-    "./src/services/view-pages.js": viewPages,
-    "./src/services/relay.js": relay,
+    ...(await siteModules("dashboard/frontend/proxy.js")),
   });
   const visit = (country, { cookie, rsc, path = "/" } = {}) => {
     const nextUrl = new URL("https://app.agonetic.com" + path);

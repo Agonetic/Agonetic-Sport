@@ -33,6 +33,33 @@ CASES = (
 )
 
 
+# The original zero-clock lists are grouped by club. Each row gives the
+# original home scorers, away scorers, observed order and score at 90.
+ORDER = (
+    (516189, 1990, 2842, "leaguecup", 111, "1990-10-09", 3941, 516179, 383,
+     (5183, "Portsmouth", "Portsmouth FC", False), (5188, "Cardiff City", "Cardiff City FC", True),
+     ("Colin Clarke", "Colin Clarke", "Warren Neill"), ("Cohen Griffith",), (0, 3, 1, 2), (1, 1)),
+    (521222, 1991, 2861, "leaguecup", 96, "1991-10-09", 3859, 521186, 474,
+     (785, "Brighton & Hove Albion", "Brighton & Hove Albion FC", True), (711, "Brentford", "Brentford FC", False),
+     ("John Byrne", "John Byrne", "Robert Codner", "Raphael Meade"), ("Richard Cadette", "Dean Holdsworth"),
+     (0, 1, 2, 3, 4, 5), (4, 1)),
+    (525568, 1992, 2876, "leaguecup", 89, "1992-10-06", 2844, 525549, 381,
+     (5190, "Blackburn Rovers", "Blackburn Rovers FC", True), (935, "Huddersfield Town", "Huddersfield Town FC", True),
+     ("Alan Shearer", "Alan Shearer", "Roy Wegerle", "Mike Newell"), ("Gary Barnett", "Iwan Roberts", "Simon Ireland"),
+     (0, 2, 4, 5, 6, 1, 3), (3, 3)),
+    (529302, 1993, 2890, "leaguecup", 103, "1993-10-06", 2703, 529277, 406,
+     (5202, "Millwall", "Millwall FC", False), (5196, "Watford", "Watford FC", False),
+     ("Richard Huxford", "Bruce Murray", "Jamie Moralee", "Etienne Verveer"),
+     ("Gary Porter", "Lee Nogan", "Andy Hessenthaler"), (4, 5, 0, 1, 6, 2, 3), (3, 3)),
+    (529346, 1993, 2890, "leaguecup", 109, "1993-10-05", 2747, 529336, 392,
+     (948, "Peterborough United", "Peterborough United FC", True), (983, "Barnsley", "Barnsley FC", False),
+     ("Tony Philliskirk", "John McGlashan", "Darren Oliver"), ("Ian Bryson",), (0, 3, 1, 2), (1, 1)),
+    (532465, 1994, 2906, "facup", 115, "1995-01-18", 2131, None, None,
+     (5187, "Stoke City", "Stoke City FC", True), (5201, "Bristol City", "Bristol City FC", True),
+     ("Keith Scott",), ("Junior Bent", "Ian Baird", "Brian Tinnion"), (0, 1, 2, 3), (1, 1)),
+)
+
+
 def edition(key):
     return key.rsplit(":", 2)[0] if key.startswith("g:") else key[2:].rsplit(":", 1)[0]
 
@@ -65,10 +92,14 @@ class ArchiveStagesTest(unittest.TestCase):
                              archive_name,archive_country,archive_position)
                      VALUES (%s,%s,%s,%s,%s,'Cup',%s,0) ON CONFLICT DO NOTHING""",
                   (eid, eid, sid, f"{sid}/{sid+1}", edition(key), country))
-                rid = rnd and x("INSERT INTO core.rounds(competition_season_id,name) VALUES (%s,%s) RETURNING id",
+                rid = rnd and x("""INSERT INTO core.rounds(competition_season_id,name) VALUES (%s,%s)
+                                    ON CONFLICT(competition_season_id,name) DO UPDATE SET name=EXCLUDED.name RETURNING id""",
                                 (eid, rnd)).fetchone()[0]
                 for team, label, name, current in (home, away):
                     alias = f"archive:{archives.normalize(country)}:{archives.normalize(label)}"
+                    # Millwall also plays in the next season's FA Cup fixture.
+                    if x("SELECT name FROM core.teams WHERE id=%s", (team,)).fetchone() == (name,):
+                        continue
                     x("INSERT INTO core.teams(id,name) VALUES (%s,%s)", (team, name))
                     x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
                          VALUES ('team','vega',%s,%s,%s)""", (alias, team, current))
@@ -88,11 +119,11 @@ class ArchiveStagesTest(unittest.TestCase):
                       (sid, mid, seq, home[0] if h > last else away[0], str(minute), minute, player, h, a))
                     last = h
 
-    def cli(self, *args, status="ok"):
+    def cli(self, *args, status="ok", mode="repair-archive-stages"):
         options = "-c%20role%3Dvega_collect"
         if "--dry-run" in args:
             options += "%20-c%20default_transaction_read_only%3Don"
-        result = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-archive-stages", *args],
+        result = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", mode, *args],
                                 env=dict(os.environ, V2_DATABASE_URL=DSN + "?options=" + options),
                                 capture_output=True, timeout=40, text=True)
         self.assertNotIn(DSN, result.stdout + result.stderr)
@@ -106,9 +137,9 @@ class ArchiveStagesTest(unittest.TestCase):
                 for table in ("core.matches", "core.match_events", "core.teams", "core.provider_ids",
                               "core.rounds", "ops.archive_removals", "ops.resource_versions")]
 
-    def replay(self, sid, change=None):
+    def replay(self, sid, change=None, cases=CASES):
         rows = []
-        for mid, season, _, key, country, day, rnd, _, home, away, goals, _ in CASES:
+        for mid, season, _, key, country, day, rnd, _, home, away, goals, _ in cases:
             if sid != season:
                 continue
             events, last = [], 0
@@ -129,6 +160,75 @@ class ArchiveStagesTest(unittest.TestCase):
             result = archives._season(self.db, f"{sid}/{sid+1}", data, archives.provider_of, {}, {}, write=True)
         self.assertIsNone(result["refused"])
         return result
+
+    def seed_order(self):
+        cases = []
+        for mid, sid, eid, cup, n, day, pos, former, line, home, away, hs, vs, _, _ in ORDER:
+            goals = [(0, player, i+1, 0) for i, player in enumerate(hs)]
+            goals.extend((0, player, len(hs), i+1) for i, player in enumerate(vs))
+            key = f"r:engsoccerdata/{cup}/all/{sid}:{n}"
+            cases.append((mid, sid, eid, key, "Angleterre", day, "2" if former else "3", pos, home, away, goals, None))
+            if former:
+                self.x("""INSERT INTO ops.archive_removals(kind,id,season_id,archive_key)
+                          VALUES ('match',%s,%s,%s)""", (former, sid, f"g:eng-league-cup:{day}:{line}"))
+        self.seed(cases)
+        for mid, *_, former, line, home, away, hs, vs, order, regular in ORDER:
+            self.x("""UPDATE core.matches SET revision=%s,home_score_et=home_score,away_score_et=away_score
+                      WHERE id=%s""", (4 if former else 2, mid))
+        return cases
+
+    def order_cli(self, *args, **kwargs):
+        return self.cli(*args, mode="repair-archive-goal-order", **kwargs)
+
+    def test_confirmed_90_and_goal_order_publish_together_and_survive_replay(self):
+        cases = self.seed_order()
+        before = self.snapshot()
+        plan = self.order_cli("--dry-run")
+        self.assertEqual((plan["matches"], plan["known"], plan["held"]), (6, 0, {}))
+        self.order_cli("--at-most", "5", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
+        self.assertEqual(self.snapshot(), before)
+        ok = self.order_cli("--at-most", "6", "--plan-sha256", plan["plan_sha256"])
+        self.assertEqual(ok["updated"], 6)
+        after = self.snapshot()
+        self.assertEqual(after[2:-1], before[2:-1])
+        self.assertEqual(sorted(r[1]["resource_id"] for r in after[-1]), [1990, 1991, 1992, 1993, 1994])
+        with self.db.transaction():
+            self.x("SET LOCAL ROLE vega_read")
+            for mid, sid, *_, home, away, hs, vs, order, regular in ORDER:
+                result = self.x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,
+                                          away_score_et FROM api.archive_matches WHERE match_id=%s""", (mid,)).fetchone()
+                self.assertEqual(result, (len(hs), len(vs), *regular, len(hs), len(vs)))
+                rows = self.x("""SELECT seq,minute,team,player,score_home,score_away FROM api.archive_goals
+                                 WHERE season_id=%s AND match_id=%s ORDER BY seq""", (sid, mid)).fetchall()
+                expected, score = [], [0, 0]
+                for i, j in enumerate(order):
+                    side = int(j >= len(hs))
+                    score[side] += 1
+                    expected.append((i, "0", (home, away)[side][1], (hs + vs)[j], *score))
+                self.assertEqual(rows, expected)
+                self.assertEqual(rows[sum(regular)-1][-2:], regular)
+        for sid in sorted({c[1] for c in cases}):
+            self.assertFalse(self.replay(sid, cases=cases)["wrote"])
+        self.assertFalse(self.replay(1990, lambda m: m.update(team1="Unrelated", round="Wrong"), cases)["wrote"])
+        self.order_cli("--at-most", "6", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
+        repeat = self.order_cli("--dry-run")
+        self.assertEqual((repeat["matches"], repeat["known"]), (0, 6))
+        self.assertEqual(self.snapshot(), after)
+
+    def test_reviewed_order_requires_the_whole_original_sheet_and_both_owners(self):
+        self.seed_order()
+        plan = self.order_cli("--dry-run")
+        self.x("UPDATE core.match_events SET player_name='Changed' WHERE season_id=1990 AND match_id=516189 AND seq=0")
+        self.x("UPDATE core.matches SET home_score_90=2 WHERE id=521222")
+        self.x("UPDATE core.match_events SET minute=80 WHERE season_id=1992 AND match_id=525568 AND seq=1")
+        self.x("UPDATE core.teams SET name='Different' WHERE id=5202")
+        self.x("DELETE FROM ops.archive_removals WHERE id=529336")
+        self.x("UPDATE core.matches SET revision=revision+1 WHERE id=532465")
+        before = self.snapshot()
+        self.order_cli("--at-most", "6", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
+        held = self.order_cli("--dry-run")
+        self.assertEqual((held["matches"], sum(held["held"].values())), (0, 6))
+        self.assertEqual(self.snapshot(), before)
 
     def test_reload_drift_cannot_create_clubs_or_change_goals_even_before_the_command(self):
         old = self.snapshot()

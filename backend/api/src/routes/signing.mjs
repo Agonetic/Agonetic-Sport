@@ -48,12 +48,16 @@ const keyAndPrice = `SELECT r.player_key, r.team_key, r.market_value_eur, r.data
 // observations, then rank by the latest admissible price only. Bound the
 // work before deduplication and fall back inside the same snapshot.
 const observations = 8192, candidates = 2048;
+// This matches signing_price_range. A lower floor uses the exhaustive
+// branch, so the index cutoff never decides who qualifies for the ranking.
+const indexedFrom = 25_000_000;
 const possibleRows = `WITH floor_price AS MATERIALIZED (
     SELECT max(market_value_eur) AS price FROM api.signing_price_samples
     GROUP BY team_key ORDER BY price DESC NULLS LAST OFFSET ${IDEAS-1} LIMIT 1
   ), prices AS MATERIALIZED (
     SELECT v.player_id FROM api.player_market_values v
-    WHERE (SELECT price FROM floor_price)>0 AND v.value_eur >= (SELECT price FROM floor_price)
+    WHERE (SELECT price FROM floor_price) >= ${indexedFrom}::float8
+      AND v.value_eur >= ${indexedFrom}::float8 AND v.value_eur >= (SELECT price FROM floor_price)
     LIMIT ${observations+1}
   ), pool AS MATERIALIZED (
     SELECT DISTINCT player_id FROM prices LIMIT ${candidates+1}

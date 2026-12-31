@@ -775,6 +775,35 @@ class CheckedTeams(Base):
         self.assertEqual(result["agg_rows_deleted"], 1)
         self.assertEqual(self.repair()["agg_rows_deleted"], 0)
 
+    def test_a_later_identity_refusal_preserves_first_club_publication(self):
+        from vega.panna.identity_guard import baseline_report
+        from vega.panna import reconcile
+
+        game = self.match(self.league_id, self.extra, self.rival, DAY, (1, 0), "opta")
+        town = self.club("Town", "IRL", pitchapi="t_townfc", opta="8101")
+        other = self.club("City", "IRL", opta="8102")
+        competition = self.league("Division Two", 2025)
+        for day in (DAY, DAY + timedelta(days=7)):
+            self.match(competition, town, self.rival, day, (2, 1), "pitchapi")
+            self.match(competition, other, self.rival, day, (2, 1), "opta")
+        with self.roles() as calc:
+            baseline_report(self.db, create=True)
+            preview = reconcile.repair_duplicate_entities(self.db, calc_conn=calc, dry_run=True)
+            self.assertEqual(preview["teams_found"], 2)
+            self.assertEqual(preview["teams_hijacked_found"], 1)
+            for _ in range(2):
+                result = reconcile.repair_duplicate_entities(self.db, calc_conn=calc)
+                self.assertEqual(result["status"], "identity_approval_required")
+                self.assertEqual(self.one("SELECT home_team_id FROM core.matches WHERE id=%s", game), self.kept)
+                self.assertEqual(self.one("SELECT entity_id FROM core.provider_ids WHERE provider_key='8101'"), town)
+                self.assertIsNone(self.one("SELECT merged_into FROM core.teams WHERE id=%s", other))
+                self.assertEqual(self.x("""SELECT competition_season_id, revision FROM ops.dirty_scopes
+                                           WHERE scope_kind='competition_season'""").fetchall(), [(self.league_id, 1)])
+                changed = set(self.x("SELECT resource_kind::text, resource_id FROM ops.resource_versions").fetchall())
+                self.assertTrue({("home", 1), ("team", self.kept), ("match", game),
+                                 ("competition_season", self.league_id)} <= changed)
+                self.assertNotIn(("competition_season", competition), changed)
+
     def test_two_independent_pairs_reclaim_the_club_and_keep_the_detached_womens_side(self):
         self.schedule()
         self.match(self.league_id, self.rival, self.kept, DAY - timedelta(days=2), (2, 1), "pitchapi")

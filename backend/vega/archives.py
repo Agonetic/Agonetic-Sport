@@ -42,7 +42,7 @@ from . import scope
 from .store import Store
 
 from . import archive_attestations, archive_regulation
-from .panna import archive_decision_proof, archive_knockouts, archive_sides
+from .panna import archive_beneficiaries, archive_decision_proof, archive_knockouts, archive_sides
 
 LAST_ARCHIVE_SEASON = 2020
 # After LAST_ARCHIVE_SEASON, each archive competition names the PitchAPI competition that
@@ -99,6 +99,7 @@ def code_manifest():
     files.update({f"shared/{name}": shared / name for name in SHARED_FILES})
     for path in (HERE / "archive_regulation.py", archive_regulation.BOOK,
                  HERE / "panna/archive_sides.py", archive_sides.BOOK,
+                 HERE / "panna/archive_beneficiaries.py", archive_beneficiaries.BOOK,
                  HERE / "panna/archive_knockouts.py", archive_knockouts.BOOK,
                  HERE / "panna/archive_decision_proof.py", HERE / "panna/archive_decisions.py",
                  HERE / "panna/archive_regulation.py", archive_decision_proof.BOOK):
@@ -653,6 +654,14 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         if data.get(field):
             out[name] = data[field]
     try:
+        # A detached goal feed can reappear when a result file temporarily
+        # stops matching it. Fail before even creating its edition or sides.
+        feeds = sorted(k for k in selected if k.startswith("g:"))
+        if feeds and conn.execute(
+                """SELECT 1 FROM ops.archive_removals
+                   WHERE kind='match' AND season_id=%s AND plan_sha256 IS NULL
+                   AND archive_key=ANY(%s::text[]) LIMIT 1""", (start, feeds)).fetchone():
+            raise ArchiveError(f"{label}: a retired goal-only sheet reappeared")
         removed, held_rows, editions_out = loader.removals(label, competitions, matches, excluded, overlap,
                                                            {a["goal"]: a["result"] for a in data.get("absorbed") or []})
         if historic:
@@ -756,6 +765,17 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         before = None if known is None else {"row": dict(zip(columns, known[1])), "goals": [list(g) for g in goals_stored.get(known[0], [])],
                                               "events": events_stored.get(known[0], [])}
         reason = held_matches.get(key) or (QUARANTINE.get(key) or {}).get("reason") or (match.get("held") if known is not None else None)
+        if not reason and known and key in archive_beneficiaries.sheets():
+            # The original club spellings can point at *other* owners.
+            # Stop before Loader.side can create/rebind a team on a replay.
+            if (known[0] != archive_beneficiaries.sheets()[key].mid or None in known[3:5]
+                    or known[3] == known[4]
+                    or [before["row"][c] for c in ("home_team_name", "away_team_name", "match_date")]
+                    != [match.get("team1"), match.get("team2"), match.get("date")]
+                    or before["row"]["competition_season_id"] != str(edition_id)
+                    or [loader._key("team", archive_sides._alias(match.get("country"), match[field]))
+                        for field in ("team1", "team2")] != list(known[3:5])):
+                reason = "reviewed_goals"
         if not reason and key.startswith("g:") and key not in historical:
             existing = known and goal_rows(match, known[3], known[4])
             reason = archive_sides.replay_hold(match, before, loader, edition_id,
@@ -808,6 +828,9 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         goals_changed = known is None or goals_stored.get(known[0], []) != goals_text
         if known is not None:
             problem = _hold(before["row"], values, goals_stored.get(known[0], []), goals_text, before["events"], goals_changed)
+            if not problem and key in archive_beneficiaries.sheets() and (
+                    goals_changed or [home, away] != list(known[3:5])):
+                problem = "reviewed_goals"
             if not problem and goals_changed and key in archive_knockouts._book():
                 problem = "reviewed_goals"
             if not problem and key in archive_decision_proof.reviewed() and (kind == "changed" or goals_changed):
@@ -1040,6 +1063,51 @@ def download(url, target, client=None):
     return Path(target)
 
 
+def _twin_clubs_agree(conn, season, goal, result):
+    """A missing opponent used to send every goal to the surviving home club.
+
+    An incomplete list can still contain a reliable individual goal. Check
+    each known increment and require that both old sides can be translated.
+    """
+    for row in (goal, result):
+        if None in row[8:10] or row[8] == row[9]:
+            return False
+    rows = conn.execute("""SELECT id,archive_key,home_team_id,away_team_id,home_score,away_score
+                           FROM core.matches WHERE season_id=%s AND id=ANY(%s::int[]) ORDER BY id FOR UPDATE""",
+                        (season, [goal[0], result[0]])).fetchall()
+    if rows != sorted((r[0], r[1], r[8], r[9], r[6], r[7]) for r in (goal, result)):
+        return False
+    final = result[6:8]
+    if None in final:
+        return False
+    previous = (0, 0)
+    credited = [0, 0]
+    for mid, kind, team, h, a in conn.execute(
+            """SELECT match_id,event_type::text,team_id,score_home,score_away
+               FROM core.match_events WHERE season_id=%s AND match_id=ANY(%s::int[])
+               ORDER BY match_id,seq FOR UPDATE""", (season, [goal[0], result[0]])):
+        if mid == result[0] or kind != "goal" or team not in goal[8:10]:
+            return False
+        # score_disagreement is also set for a correctly attributed but
+        # incomplete list. Preserve it without inferring the missing goals.
+        index = 0 if team == goal[8] else 1
+        credited[index] += 1
+        if credited[index] > final[index]:
+            return False
+        if h is None or a is None:
+            previous = None
+            continue
+        if h > final[0] or a > final[1]:
+            return False
+        if previous is not None:
+            delta = h - previous[0], a - previous[1]
+            # Repeated scores can only be unambiguous in a one-sided game.
+            if min(delta) < 0 or (delta[index] == 0 and (any(delta) or min(final) > 0)):
+                return False
+        previous = h, a
+    return any(credited)
+
+
 def merge_twins(conn, held=None):
     """The archive matches stored twice (a goal-only match « g: » beside its result « r: »,
     which an earlier edition builder missed: shared/archive.js's goalTwins) become one: the
@@ -1105,6 +1173,8 @@ def merge_twins(conn, held=None):
                     reason = keep.get(goal[1]) or keep.get(result[1]) or (
                         "attested" if {goal[0], result[0]} & attested_ids or goal[1] in attested_keys else None) or (
                         "side_corrected" if {goal[0], result[0]} & corrected else None)
+                    if not reason and not _twin_clubs_agree(conn, season, goal, result):
+                        reason = "goal_sides"
                     if reason:
                         held.append({"season": label, "goal": goal[1], "result": result[1], "reason": reason})
                         print(f"archive twins held season={label} goal={goal[1]} result={result[1]} reason={reason}", flush=True)

@@ -332,7 +332,7 @@ def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
     return _repair(conn, _plan, 1000, dry_run=dry_run, at_most=at_most, plan_sha256=plan_sha256)
 
 
-def _repair(conn, plan, limit, *, dry_run, at_most, plan_sha256):
+def _repair(conn, plan, limit, *, dry_run, at_most, plan_sha256, apply=_apply):
     """One bounded writer for reviewed side and beneficiary changes."""
     import psycopg
     from .missing_shot_periods import _LOCK
@@ -361,7 +361,7 @@ def _repair(conn, plan, limit, *, dry_run, at_most, plan_sha256):
                 checked, _ = plan(conn, lock=False)
                 if checked["plan_sha256"] != plan_sha256:
                     return checked | {"status": "plan_changed", "dry_run": False, "updated": 0}
-                _apply(conn, changes)
+                apply(conn, changes)
             return report | {"updated": len(changes)}
     except psycopg.errors.LockNotAvailable:
         return {"status": "locked"}

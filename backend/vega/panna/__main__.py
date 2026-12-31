@@ -276,7 +276,7 @@ def main(argv=None) -> int:
             "repair-duplicate-players", "repair-player-ownership", "repair-entities",
             "repair-incompatible-merges", "unmerge-false-positives",
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
-            "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-league-results", "link-league-archives", "repair-shot-names",
+            "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-league-results", "link-league-archives", "recover-league-reports", "repair-shot-names",
             "settle-match-reports", "settle-namesakes",
             "repair-phase3-cleanup",
             "merge-reep-zero-fact-stubs", "purge-phantom-pms", "repair-stranded-pfo",
@@ -385,8 +385,11 @@ def main(argv=None) -> int:
             summary = repair(conn, dry_run=args.dry_run, at_most=args.at_most)
         print(json.dumps(summary))
         return 0 if summary["status"] == "ok" else 1
-    if args.mode == "repair-league-results":
-        from ..sources.historical_league_results import repair
+    if args.mode in ("repair-league-results", "recover-league-reports"):
+        if args.mode == "recover-league-reports":
+            from ..sources.league_reports import repair
+        else:
+            from ..sources.historical_league_results import repair
         allowed = {"--mode", "--database-url", "--season", "--provider-key", "--dry-run", "--at-most"}
         options = sys.argv[1:] if argv is None else argv
         if any(arg.startswith("--") and arg.partition("=")[0] not in allowed for arg in options):

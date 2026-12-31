@@ -1,0 +1,72 @@
+[
+  {
+    "league": "l_v0000324",
+    "year": 2023,
+    "competition": "Slovenian_Liga",
+    "code": "SL1",
+    "reference": "https://www.rsssf.org/tabless/slov2024.html",
+    "reports": [
+      "4090961",
+      "4090964",
+      "4090965",
+      "4090962",
+      "4090963",
+      "4091085",
+      "4141057",
+      "4091082",
+      "4091083",
+      "4091084"
+    ],
+    "calendar": "d2caacb859a84395fd0938063469c55df3d2ba4fa044b6ecd5d2db60af742dca"
+  },
+  {
+    "league": "l_v0000324",
+    "year": 2024,
+    "competition": "Slovenian_Liga",
+    "code": "SL1",
+    "reference": "https://www.rsssf.org/tabless/slov2025.html",
+    "reports": [
+      "4366206",
+      "4366204",
+      "4366205",
+      "4366202",
+      "4366203",
+      "4372311",
+      "4372312",
+      "4372310",
+      "4372309"
+    ],
+    "calendar": "c022ab88591231ec07550de721cd4928545f8855803f3ef0e601f2ba11e7d44b",
+    "date_evidence": "https://www.nzs.si/podrocja/novinarji/novice/zmaji-v-uvodni-preizkusnji-prvenstva-premagali-sinove-burje-250089"
+  },
+  {
+    "league": "l_v0000324",
+    "year": 2026,
+    "competition": "Slovenian_Liga",
+    "code": "SL1",
+    "reference": "https://www.nzs.si/klubi/moski/prva-liga-telemach/tekme?page=1%2C8&tab=past",
+    "reports": [
+      "4899237",
+      "4899239"
+    ],
+    "calendar": "807468084c42630cc461c499a86a1f29a4dd4d9b5c6e576d00435c8daf356a5e"
+  },
+  {
+    "league": "l_2xBPKk",
+    "year": 2023,
+    "competition": "Serbian_Super_Liga",
+    "code": "SER1",
+    "reference": "https://www.rsssf.org/tabless/serv2024.html",
+    "reports": [
+      "4134748",
+      "4134751",
+      "4134752",
+      "4135423",
+      "4134745",
+      "4134746",
+      "4134750",
+      "4134747"
+    ],
+    "calendar": "36eea8c04fa08131ae832a6457ce43861cbaa733c2e4a38a0257298f9add0f08"
+  }
+]

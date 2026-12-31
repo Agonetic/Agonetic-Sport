@@ -266,7 +266,8 @@ const POOL_PHASES = [
   { key: "finishing", keys: ["finishing", "keeper"] },
 ];
 
-function centile(values, value, better = 1) {
+/** Share of `values` under `value`, from 0 to 100, ties for a half; turned over where less is `better` (-1). */
+export function centile(values, value, better = 1) {
   if (value == null || values.length < 5) return null;
   let below = 0;
   let equal = 0;
@@ -316,7 +317,8 @@ function statsOf(match) {
   return sides;
 }
 
-function teamRows(matches, clubId, leagueId) {
+/** One row a finished match of a club: its score, and both sides' statistics by name (EUROPE_STATS). */
+export function teamRows(matches, clubId, leagueId) {
   return matches
     .filter(
       (m) =>

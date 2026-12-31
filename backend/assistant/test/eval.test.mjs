@@ -13,7 +13,7 @@ import { TOOLS } from "../src/tools/index.mjs";
 import { ANSWERS, fakeApi, json } from "./fixtures/api.mjs";
 import { startModel } from "./support-model.mjs";
 
-test("the questions: three languages, the twelve tools, every kind of trap, charts", () => {
+test("the questions: three languages, every tool, every kind of trap, charts", () => {
   assert.ok(QUESTIONS.length >= 60);
   assert.equal(new Set(QUESTIONS.map((q) => q.id)).size, QUESTIONS.length);
   assert.ok(QUESTIONS.filter((q) => q.chart).length >= 8 && QUESTIONS.some((q) => q.chart === false));

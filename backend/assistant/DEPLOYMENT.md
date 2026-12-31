@@ -74,6 +74,9 @@ curl -i -X POST -H 'content-type: application/json' --data '{}' <the address>ass
 **6. The site** (owner; Vercel, Production, server-side): `ASSISTANT_API_ORIGIN` = that address without its final slash,
 then a new deployment of the site. Without the variable, the page and its entries do not exist.
 
+The alerts' e-mails point to « Mon compte », Assistants IA: `ALERTS_PAGE` in `backend/account/src/alert-mails.mjs` holds the private
+beta's address, to change for `https://app.agonetic.com/compte#assistants` in the Deploy that opens Agon to the public.
+
 **On the private beta**, the same variable goes to the Preview environment, for the branch `beta` alone. So does
 `VEGA_MCP_ORIGIN`; Vercel's sign-in stops an application at beta.agonetic.com/mcp, so « Mon compte » and `/plugins` give
 there the function's own address, with the key in the Claude Code command.
@@ -214,4 +217,4 @@ on its own address and through the site's relay, and the MCP server 401 without 
 - The stream through the Function URL and the site's relay.
 - That a real client connects through the site's `/mcp`: Claude does at the function's own address (31 December 2026, a sign-in
   then five calls, the slowest 1.3 s). ChatGPT and Gemini: not tried.
-- Our chart inside Claude: at the first try it drew its own (FAILURE_MODES.md, M33).
+- Our logo on the chart in Claude (FAILURE_MODES.md, M34). The chart itself shows there since Deploy 411 (31 December 2026).

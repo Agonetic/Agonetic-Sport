@@ -1,6 +1,6 @@
 # The assistant and the MCP server
 
-Two doors on the same twelve reading tools (`src/tools`):
+Two doors on the same reading tools (`src/tools`):
 
 - **the assistant** answers a question in the site. Our key, our model, our cost: Plus and above;
 - **the MCP server** gives the tools to the AI the reader already uses (Claude, ChatGPT, Google's applications: `plugins/`).
@@ -12,11 +12,12 @@ pass signed at the reader's level, so the gate that refuses a reserved read to a
 
 | Folder | What it holds |
 |---|---|
-| `src/tools` | The twelve tools, the API client, the names people use turned into identifiers |
-| `src/agent` | The model loop, the prompt, the HTTP handler of the assistant |
+| `src/tools` | The tools both doors share, the alerts, which only the assistant has (`alerts.mjs`), the API client, the names people use turned into identifiers |
+| `src/agent` | The model loop, the prompt, the HTTP handler of the assistant, the tools it alone has (`OWN_TOOLS`, `tools.mjs`) |
+| `src/dossier` | The match dossier: its figures, its words, the tool that makes it (Agon's alone) |
 | `src/mcp` | The MCP handler, its key and token checks, the questions ready to pick (`prompts.mjs`), the charts (`charts.mjs`) |
 | `lambda` | The two entries |
-| `eval` | Fifty questions and their checks, to choose a model on facts |
+| `eval` | The questions and their checks, to choose a model or judge a change on facts |
 
 The quotas are `dashboard/shared/assistant-plans.js`; the store that counts them is `backend/account/src/assistant-store.mjs`.
 The assistant's is a week, from Monday (UTC), counted in what the model costs us (`src/agent/cost.mjs`), not in questions: a
@@ -26,7 +27,8 @@ What can go wrong: `FAILURE_MODES.md`. How to open either: `DEPLOYMENT.md`.
 ## The assistant's request
 
 `POST /assistant/ask`, header `X-Vega-Session` (the Neon session's JWT, added by the site's relay `/api/assistant`, never
-seen by the browser), JSON body:
+seen by the browser), and `X-Vega-Zone`, the reader's time zone as their browser names it (« Europe/Paris »), in which the
+hours of the matches are then given; JSON body:
 
 ```json
 { "question": "Qui marque le plus en Ligue 1 ?", "history": [{ "question": "…", "answer": "…" }], "lang": "fr", "conversation": "4350855c-dced-47a2-8980-99a5edb7e499" }
@@ -63,7 +65,17 @@ are told to the model as data, so « mon équipe » is answered at once.
 A comment line (`: …`) keeps the connection open. Nothing after `done` or `error`.
 
 The codes of `error`: `ASSISTANT_BUSY`, `ASSISTANT_TIMEOUT`, `ASSISTANT_NO_ANSWER` (`retry: true`), `ASSISTANT_UNAVAILABLE`
-(our key or our request: `retry: false`), `INTERNAL`. A question lasts 90 seconds at most, and six reads.
+(our key or our request: `retry: false`), `INTERNAL`. A question lasts 140 seconds at most, and twelve reads.
+
+## A match dossier
+
+`GET /assistant/dossiers/<id>`, no session: `{ "ok": true, "data": { "id", "match", "lang", "madeAt", "content" } }`, or `404 DOSSIER_GONE`.
+`content` is what the site's page `/dossiers/<id>` draws (`src/dossier/facts.mjs`) with its `words`. It never changes. The tool
+`dossier_match` writes it when a reader asks Agon to prepare a match, and the answer holds its link.
+
+Three asked to the real model on 31 December 2026: $0.045 to $0.050 each, 15 to 20 s, about five questions' worth. A week holds
+four of them in Plus and fourteen in Pro, if nothing else is asked. Two of the three had been written twice whole; since then,
+only the texts refused are (`eval/dossiers.mjs` measures it, and names what was refused).
 
 ## On this computer
 

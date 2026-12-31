@@ -85,7 +85,7 @@ function meetingsOf(rows, home) {
 
 const WHEN = { dernier: "finished", en_cours: "in_play", prochain: "not_started" };
 /** What names a match: its identifier, or a club with an opponent, a day, or which of its matches. */
-const whichMatch = {
+export const whichMatch = {
   match: matchId.optional(),
   club: clubName.optional().describe("Sans identifiant : un des deux clubs, par son nom"),
   adversaire: clubName.optional().describe("L'autre club, s'il est connu"),
@@ -101,7 +101,7 @@ const seasonsAround = (date) => {
 };
 
 /** The match asked, by identifier or by its clubs: { id, meant }. `usual`: which one is meant when nothing says so. */
-async function matchOf({ match: id, club: named, adversaire, date, quand }, { read, catalogue, today }, usual) {
+export async function matchOf({ match: id, club: named, adversaire, date, quand }, { read, catalogue, today }, usual) {
   if (id) return { id, meant: null };
   if (!named) throw new ToolRefusal("Donner l'identifiant du match, ou au moins un club.");
   const [own, other] = await Promise.all([named, adversaire].map((text) => (text ? clubOf(text, undefined, { read, catalogue }) : null)));

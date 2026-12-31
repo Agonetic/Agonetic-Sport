@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, sign as signEd25519 } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createAlertRun } from "../src/alert-run.mjs";
 import { createFrontFromEnv } from "../src/front.mjs";
 import { setUpStripe } from "../scripts/stripe-setup.mjs";
 import { createStripeStandIn, KEY, SECRET, sign } from "./stripe-stand-in.mjs";
@@ -271,4 +272,22 @@ test("G1, G2: the day's limit is told before it is reached, whichever e-mail rea
   s.broken.quota = 101;
   const refused = await s.act(() => s.code(), 422);
   assert.deepEqual([count(LOST, refused), count(FULL, refused)], [1, 1]);
+});
+
+test("L17: an hour of the alerts that broke counts, and an address no key opens; an hour that went well, or waits, does not", async () => {
+  const held = { dueAlerts: [], owedAlerts: { mails: [], held: 2 } }, lines = [];
+  const run = createAlertRun({
+    store: { call: async (command) => held[command] ?? assert.fail(command) }, origin: "https://read.example.com", keyring: { current: "k1", keys: new Map([["k1", Buffer.alloc(32, 7)]]) },
+    seal: { open: () => null }, mailer: { contact: "hello@app.example" }, site: SITE_URL, log: (line) => lines.push(line),
+  });
+  const told = async (work) => {
+    lines.length = 0;
+    await work();
+    return count(UNDONE, lines);
+  };
+  assert.equal(await told(run), 0);
+  held.owedAlerts = { mails: [{ accountId: "a", sealed: "x", lang: "fr", finds: [] }], held: 0 };
+  assert.equal(await told(run), 1);
+  held.dueAlerts = null;
+  assert.equal(await told(() => assert.rejects(run())), 1);
 });

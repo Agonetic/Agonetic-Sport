@@ -113,9 +113,10 @@ class ZonesTest(unittest.TestCase):
                 self.assertTrue({"site", "python", "panna", "deploy", "image"} <= zones, zones)
 
     def test_a2b_club_projection_inputs_run_the_same_model_suites_as_the_worker(self):
-        # The Panna competition tests also import vega.forecast at startup.
+        # The Panna competition tests also import vega.forecast at startup. The assistant replays a season with the site's
+        # own model (services/analysis-models.js), hence its suites and its package.
         projections = needed("dashboard/shared/club-projections.json")
-        self.assertEqual(projections, needed("backend/vega/forecast.py") | {"site", "deploy"})
+        self.assertEqual(projections, needed("backend/vega/forecast.py") | {"site", "deploy", "api", "package"})
 
     def test_a3_pure_ui_services_and_hooks_run_only_the_site(self):
         for path in ("dashboard/frontend/src/services/match-nav.js", "dashboard/frontend/src/services/home-upcoming.js",

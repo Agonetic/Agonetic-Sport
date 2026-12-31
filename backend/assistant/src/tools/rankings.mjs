@@ -5,7 +5,8 @@ import { competitionOf, editionOf, seasonOf, ToolRefusal } from "./scope.mjs";
 import { clean, pages, percent, reservedNote, round, ROWS_MAX } from "./shape.mjs";
 import { competition, edition, limit, page, season } from "./inputs.mjs";
 
-const POSITIONS = {
+/** The nine positions of the Score Agonetic as people say them -> the reads' own. */
+export const POSITIONS = {
   avant_centre: "centre_forward",
   milieu_offensif: "attacking_midfielder",
   ailier: "winger",

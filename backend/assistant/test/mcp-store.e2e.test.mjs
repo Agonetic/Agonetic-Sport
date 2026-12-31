@@ -13,6 +13,7 @@ import { MCP_PLANS } from "../../../dashboard/shared/assistant-plans.js";
 import { createKeyring } from "../../account/src/pass.mjs";
 import { createStoreClient, localInvoker } from "../../account/src/store-client.mjs";
 import { createApi } from "../src/tools/api.mjs";
+import { TOOLS } from "../src/tools/index.mjs";
 import { createMcp } from "../src/mcp/server.mjs";
 import { createTokenVerifier } from "../src/mcp/tokens.mjs";
 import { fakeApi, json } from "./fixtures/api.mjs";
@@ -72,7 +73,7 @@ test("M19 a key made in « Mon compte » opens the server, is counted, reaches i
   for (const mode of ["legacy", "auto"]) {
     const client = await connect(made.body.key, mode);
     const before_ = await counted();
-    assert.equal((await client.listTools()).tools.length, 12);
+    assert.equal((await client.listTools()).tools.length, Object.keys(TOOLS).length);
     assert.equal(await counted(), before_, "listing is free");
     const result = await client.callTool({ name: "classement", arguments: { competition: "Ligue 1" } });
     assert.ok(!result.isError);

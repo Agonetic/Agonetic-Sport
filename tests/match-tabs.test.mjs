@@ -165,3 +165,23 @@ test("a dismissal consumes only its own companion, even if a separate red was li
   const cancelled = {...second, cancelled: true};
   assert.deepEqual(playedMatch({events: [cancelled, red]}).events.filter((e) => !e.cancelled).map(e => e.player), ["p_a"]);
 });
+
+test("one dismissal retains the player named only on the companion card", async () => {
+  const { summarizeDiscipline, withoutCompanionReds } = await import("../dashboard/shared/player-discipline.js");
+  const { matchTimeline } = await import("../dashboard/frontend/src/services/match-gaps.js");
+  const { playedMatch } = await import("../dashboard/frontend/src/services/fantasy-analytics.js");
+  const at = { team_id: "t_h", minute: 70, period: "second_half" };
+  const second = Object.freeze({ ...at, event_type: "secondyellow" });
+  const red = Object.freeze({ ...at, event_type: "redcard", player: { id: "p_a", name: "A" } });
+  for (const events of [[second, red], [red, second]]) {
+    assert.deepEqual(cardsOf(events, match).map(({ kind, player }) => [kind, player.id]), [["second", "p_a"]]);
+    assert.deepEqual(matchTimeline(events, match).rows.map(({ playerId }) => playerId), ["p_a"]);
+    assert.deepEqual(playedMatch({events}).events.map(({ player }) => player), ["p_a"]);
+    const record = summarizeDiscipline("p_a", [{events}]);
+    assert.deepEqual([record.secondYellow, record.directRed], [1, 0]);
+  }
+  for (const other of [{ cancelled: true }, { minute_added: 1 }, { team_id: "t_a" }, { player: { id: "p_b" } }])
+    assert.equal(withoutCompanionReds([{ ...second, ...other }, red]).length, 2);
+  const twoReds = [red, { ...red, player: { id: "p_b" } }, second];
+  assert.deepEqual(withoutCompanionReds(twoReds), twoReds, "an ambiguous companion has no known owner");
+});

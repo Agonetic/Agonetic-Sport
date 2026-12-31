@@ -817,3 +817,55 @@ test("a page left open lets go of its past renders: a read's retry holds none of
     assert.ok(held <= 8, `${held} of ${past.length} renders are still held`);
   });
 });
+
+test("FW15 full-time rereads also replace successful short statistics in the client response cache", async () => {
+  const { FootballDataClient } = await import("../dashboard/frontend/src/services/football-client.js");
+  const matchResources = await import("../dashboard/frontend/src/services/match-resources.js");
+  const { compile } = await import("./support/render-component.mjs");
+  await withHook(async (f) => {
+    const manifest = { publicationVersion: "game" };
+    const client = new FootballDataClient({ data: { competitions: [] }, manifest });
+    let count = 0, visible;
+    client.fetcher = () => { throw Error("unexpected outside request"); };
+    client.endpointResponse = async (_, family) => {
+      assert.equal(family, "stats");
+      return { data: { rows: [2, 4, 7][count++] } };
+    };
+    const { default: useMatchSection } = await compile("hooks/useMatchSection.js", {
+      react: React,
+      "./FootballContext.jsx": { useFootball: () => ({ client, manifest, statusKnown: true }) },
+      "../services/resources.js": { useResource: f.useResource },
+      "../services/match-resources.js": matchResources,
+    });
+    function Statistics() {
+      visible = useMatchSection({ id: "m_final" }, "stats").data;
+      return null;
+    }
+    await f.mount(Statistics);
+    assert.deepEqual(visible, { rows: 2 });
+    const refresh = () => f.rereadResources((key) => key.includes("m_final"));
+    await f.act(refresh);
+    assert.deepEqual(visible, { rows: 4 });
+    f.advance(75_000);
+    await f.act(refresh);
+    assert.deepEqual([visible, count], [{ rows: 7 }, 3]);
+  });
+});
+
+for (const outcome of ["success", "failure", "left"])
+  test(`FW15 two invalidations during a pending read require at most one visible refresh (${outcome})`, () =>
+    withHook(async (f) => {
+      const first = Promise.withResolvers();
+      let asked = 0;
+      const loader = () => ++asked === 1 ? first.promise : { rows: 7 };
+      await f.render({ resourceKey: "statistics:m_a", loader });
+      const refresh = () => f.rereadResources((key) => key.includes("m_a"));
+      await f.act(refresh);
+      f.advance(75_000);
+      await f.act(refresh);
+      assert.equal(asked, 1);
+      if (outcome === "left") await f.unmount();
+      await f.act(() => outcome === "failure" ? first.reject(new Error("cut")) : first.resolve({ rows: 0 }));
+      assert.equal(asked, outcome === "left" ? 1 : 2);
+      if (outcome !== "left") assert.deepEqual(f.value.value, { rows: 7 });
+    }));

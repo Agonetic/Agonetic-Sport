@@ -261,12 +261,12 @@ function MatchStatistics({ match, review }) {
         match,
         matchReadSource(f.manifest, f.configured),
       ),
-      async ({ signal }) => {
+      async ({ signal, force }) => {
         const entry =
           (await f.client.ensureEndpoint(
             match,
             "stats",
-            Boolean(f.client.payloads.get(`${match.id}:stats`)?.error),
+            force || Boolean(f.client.payloads.get(`${match.id}:stats`)?.error),
             { signal },
           )) || f.client.payloads.get(`${match.id}:stats`);
         // Figures the match does not have are no failure: nothing to retry.
@@ -507,12 +507,12 @@ function SummaryShots({ match }) {
       match,
       matchReadSource(f.manifest, f.configured),
     ),
-    async ({ signal }) => {
+    async ({ signal, force }) => {
       const value =
         (await f.client.ensureEndpoint(
           match,
           "shots",
-          Boolean(f.client.payloads.get(`${match.id}:shots`)?.error),
+          force || Boolean(f.client.payloads.get(`${match.id}:shots`)?.error),
           { signal },
         )) || f.client.payloads.get(`${match.id}:shots`);
       if (value?.error) throw new Error(value.error);
@@ -754,9 +754,8 @@ export default function MatchDetail({ match: initialMatch }) {
           return;
         }
         settle();
-      } finally {
-        clearTimeout(capTimer);
       }
+      clearTimeout(capTimer);
     };
     runRead(1);
     return () => {

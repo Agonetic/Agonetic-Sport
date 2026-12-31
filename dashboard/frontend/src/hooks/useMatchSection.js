@@ -6,7 +6,7 @@
  * `read`: the same as { value, error, retry } for Missing (components/UI.jsx); there, a family that the match does not
  * have is no error.
  */
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { useFootball } from "./FootballContext.jsx";
 import { useResource } from "../services/resources.js";
 import {
@@ -24,8 +24,6 @@ export default function useMatchSection(
   { every = 0 } = {},
 ) {
   const f = useFootball();
-  // A timed read goes past the client's kept answer (and its kept error, a 404 before the line-ups exist).
-  const forced = useRef(false);
   const active = Boolean(enabled && match?.id && f.statusKnown && f.client);
   const resource = useResource(
     matchResourceKey(
@@ -36,39 +34,32 @@ export default function useMatchSection(
       matchReadSource(f.manifest, f.configured),
       0,
     ),
-    async ({ signal }) => {
-      // So does the page seen again after a read that failed: the client would answer its failure.
-      const force =
-        forced.current ||
+    async ({ signal, force }) => {
+      // A timed read, retry or final whistle must also bypass the client's kept answer.
+      const refresh =
+        force ||
         worthAnotherTry(f.client.payloads?.get(`${match.id}:${section}`));
-      forced.current = false;
       const entry =
-        (await f.client.ensureEndpoint(match, section, force, { signal })) ||
+        (await f.client.ensureEndpoint(match, section, refresh, { signal })) ||
         f.client.payloads.get(`${match.id}:${section}`);
       if (entry?.error) throw new Error(entry.error);
       return entry;
     },
     active,
   );
-  const { revalidate } = resource;
+  const { retry } = resource;
   useEffect(() => {
     if (!every || !active) return undefined;
     const timer = setInterval(() => {
       if (document.visibilityState === "hidden") return;
-      forced.current = true;
-      revalidate().catch(() => {});
+      void retry();
     }, every);
     return () => clearInterval(timer);
-  }, [every, active, revalidate]);
+  }, [every, active, retry]);
   const data = resource.value?.data ?? null;
-  const retry = () => {
-    forced.current = true;
-    return resource.retry();
-  };
   const code = f.client?.payloads?.get(`${match?.id}:${section}`)?.code;
   return {
     ...resource,
-    retry,
     data,
     read: {
       value: resource.loading ? undefined : data,

@@ -59,13 +59,18 @@ export function askMatchPage(url, timeout) {
   })
     .then(function (response) {
       if (!response.ok) return null;
-      var kept = /max-age=(\d+)/.exec(
-        response.headers.get("cache-control") || "",
-      );
+      var control = response.headers.get("cache-control") || "",
+        kept = /(?:^|,)\s*max-age\s*=\s*"?(\d+)/i.exec(control),
+        age = Math.max(0, +response.headers.get("age") || 0),
+        lifetime = /\bno-(?:store|cache)\b/i.test(control)
+          ? 0
+          : kept
+            ? +kept[1]
+            : 30;
       return response.json().then(function (body) {
         return {
           parts: body.data.parts,
-          until: Date.now() + Math.max(kept ? +kept[1] : 0, 30) * 1000,
+          until: Date.now() + Math.max(0, lifetime - age) * 1000,
         };
       });
     })

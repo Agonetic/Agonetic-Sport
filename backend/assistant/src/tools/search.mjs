@@ -53,7 +53,7 @@ export const rechercher = {
   async run({ texte, saison }, { read, catalogue }) {
     const known = await catalogue(read);
     const { label } = seasonOf(known, saison);
-    const [found, listed] = await Promise.all([read("/api/search", { q: texte, season: label }), read("/api/nations", { season: label }).catch(() => null)]);
+    const [found, listed] = await Promise.all([read("/api/search", { q: texte, season: label, team: "club" }), read("/api/nations", { season: label }).catch(() => null)]);
     const clubs = await clubsOf(texte, found, { read, label });
     const nation = nationOf(listed?.data?.nations ?? [], texte);
     const wanted = fold(texte);

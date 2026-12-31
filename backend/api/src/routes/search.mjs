@@ -1,6 +1,7 @@
 /**
  * GET /api/search — players and clubs of a season by name. With only=clubs the
- * same club results are returned without looking up players.
+ * same club results are returned without looking up players. With team=club (the assistant, backend/assistant)
+ * a player's team is his last club of the season, never his national team, and empty when he has none.
  *
  * A player is found by a name containing every term (the terms may also match his
  * team or league in the season), or by a curated alias equal to a term; a club by
@@ -38,8 +39,8 @@ export const WORD_SPLIT = /[\s\-'’.]+/;
 export const WORD_SEPARATORS =
   "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff-'’.";
 // v2: players ranked by relevance (an answer kept under v1 had the prefix order). v3: those stored as "J. Last" answer their full name. v4: « bodo » finds Bodø.
-const searchTag = (version, season, needle, clubsOnly) =>
-  `W/"search${clubsOnly ? "-clubs" : ""}-v5-${createHash("sha256").update(JSON.stringify([version, season, needle])).digest("hex")}"`;
+const searchTag = (version, season, needle, clubsOnly, clubTeam) =>
+  `W/"search${clubsOnly ? "-clubs" : clubTeam ? "-club-team" : ""}-v4-${createHash("sha256").update(JSON.stringify([version, season, needle])).digest("hex")}"`;
 
 // $1 needle, $2 season, $3 %needle%, $4 needle%, $5 %term% patterns, $6 terms, $7 the
 // season's id (bound, so only that season's partitions are planned and read), $8 the
@@ -91,7 +92,7 @@ const SEPARATOR = `[${WORD_SEPARATORS.replace("-", "")}-]`, LETTER = SEPARATOR.r
 const inWord = (term) => term.replace(/[\\^$*+?()[\]{}|]/g, "\\$&"), word = (forms) => `(^|${SEPARATOR})(${forms})($|${SEPARATOR})`;
 export const FEW_MATCHES = 400;
 const MAX_TERMS = 8, BITS = Array.from({ length: MAX_TERMS }, (_, i) => i);
-const playerCtes = (full) => {
+const playerCtes = (full, clubTeam) => {
   const judged = full ? "coalesce(f.name,k.search_key)" : "k.search_key";
   const guess = "f.player_id IS NOT NULL AND f.name IS NULL";
   const judgement = full
@@ -184,10 +185,9 @@ const playerCtes = (full) => {
 ), players AS (
  SELECT c.id,c.rank,c.tier,c.missed,c.coverage,c.prefixes,c.name,c.image_url,a.team,a.league_id,a.league,a.country
  FROM player_candidates c
- -- Candidates already belong to this season. Keep internationals with no club, with an empty club label.
- LEFT JOIN LATERAL (SELECT a.team,a.league_id,a.league,a.country FROM api.player_appearances a
-   WHERE a.player_id=c.player_id AND a.season_id=$7::smallint AND a.team_is_national IS NOT TRUE
-   ORDER BY (a.minutes>0) DESC NULLS LAST,a.date DESC NULLS LAST,a.kickoff_at DESC NULLS LAST,a.match_id DESC LIMIT 1) a ON true
+ ${clubTeam ? "LEFT" : "CROSS"} JOIN LATERAL (SELECT a.team,a.league_id,a.league,a.country FROM api.player_appearances a
+   WHERE a.player_id=c.player_id AND a.season_id=$7::smallint${clubTeam ? " AND a.team_is_national IS NOT TRUE" : ""}
+   ORDER BY ${clubTeam ? "(a.minutes>0) DESC NULLS LAST," : ""}a.date DESC NULLS LAST,a.kickoff_at DESC NULLS LAST,a.match_id DESC LIMIT 1) a${clubTeam ? " ON true" : ""}
 )`;
 };
 // Both searches rank and limit the same clubs. Only the player CTEs use parameters beyond $4.
@@ -214,6 +214,7 @@ SELECT g.generation::text AS version,
  coalesce((SELECT json_agg(t ORDER BY t.rank,t.name,t.id) FROM clubs t),'[]'::json) AS clubs
 FROM api.publication g`;
 const SEARCH = searchSql(playerCtes(false)), SEARCH_FULL_NAMES = searchSql(playerCtes(true)), SEARCH_CLUBS = searchSql();
+const CLUB_TEAM = searchSql(playerCtes(false, true)), CLUB_TEAM_FULL_NAMES = searchSql(playerCtes(true, true));
 
 function result(rows, kind) {
   return rows.slice(0, LIMITS[kind]).map((row) => ({
@@ -231,9 +232,10 @@ export function createSearchRoute(read) {
   return async (req, path, params) => {
     if (path !== "/api/search") return null;
     if (!["GET", "HEAD"].includes(req.method)) reject(405, "Méthode non autorisée.");
-    validateParams(params, ["q", "season", "only"]);
+    validateParams(params, ["q", "season", "only", "team"]);
     const clubsOnly = params.get("only") === "clubs";
-    if (params.has("only") && !clubsOnly) reject(400, "Recherche invalide.");
+    const clubTeam = params.get("team") === "club";
+    if ((params.has("only") && !clubsOnly) || (params.has("team") && (!clubTeam || clubsOnly))) reject(400, "Recherche invalide.");
     const raw = params.get("q") || "",
       season = params.get("season");
     if (raw.length > 100 || /[\u0000-\u001f\u007f]/.test(raw) || !/^\d{4}(?:\/\d{4})?$/.test(season || "")) reject(400, "Recherche invalide.");
@@ -254,14 +256,14 @@ export function createSearchRoute(read) {
       if (state?.version == null) reject(503, "Catalogue indisponible.");
       seasonId = state.season_id;
       if (req.method === "HEAD" || conditional) {
-        const etag = searchTag(state.version, season, needle, clubsOnly);
+        const etag = searchTag(state.version, season, needle, clubsOnly, clubTeam);
         if (req.method === "HEAD" || matchesEtag(conditional, etag)) return send(req, null, 200, { ...SEARCH_CACHE, etag });
       }
     }
     const escape = (value) => value.replace(/[\\%_]/g, "\\$&"), only = inWord(terms[0] ?? "");
     const base = [needle, season, `%${escape(needle)}%`, `${escape(needle)}%`];
     const full = clubsOnly ? [] : await namedPlayers(read, needle, seasonId);
-    const [row] = clubsOnly ? await read(SEARCH_CLUBS, base) : await read(full.length ? SEARCH_FULL_NAMES : SEARCH, [
+    const [row] = clubsOnly ? await read(SEARCH_CLUBS, base) : await read(clubTeam ? (full.length ? CLUB_TEAM_FULL_NAMES : CLUB_TEAM) : full.length ? SEARCH_FULL_NAMES : SEARCH, [
       ...base,
       terms.map((t) => `%${escape(t)}%`),
       terms,
@@ -286,6 +288,6 @@ export function createSearchRoute(read) {
       generation: row.version,
       season,
     };
-    return send(req, body, 200, { ...SEARCH_CACHE, etag: searchTag(row.version, season, needle, clubsOnly) });
+    return send(req, body, 200, { ...SEARCH_CACHE, etag: searchTag(row.version, season, needle, clubsOnly, clubTeam) });
   };
 }

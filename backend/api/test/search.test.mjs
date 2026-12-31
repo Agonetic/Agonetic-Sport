@@ -79,7 +79,7 @@ test("search: season membership, short queries, validation and 304", { skip }, a
   const first = await search("elie");
   const again = await get("/api/search?season=2025%2F2026&q=elie", { "if-none-match": first.response.headers.get("etag") });
   assert.equal(again.response.status, 304);
-  assert.match(first.response.headers.get("etag"), /^W\/"search-v5-/);
+  assert.match(first.response.headers.get("etag"), /^W\/"search-v4-/);
 });
 
 test("search ranks whole words of a name first, wherever they stand, then a fragment by the share of its word", { skip }, async () => {
@@ -179,6 +179,23 @@ test("a letter Unicode does not decompose is found typed plainly or as it is, wh
 test("search cuts a name into words at the characters that cut the terms", () => {
   const separators = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code)).filter((c) => WORD_SPLIT.test(c));
   assert.deepEqual([...WORD_SEPARATORS].sort(), separators.sort());
+});
+
+test("search: team=club names a player's last club, and the search without it keeps his last team", { skip }, async () => {
+  const path = "/api/search?season=2025%2F2026&q=kante", club = path + "&team=club", metas = (body) => body.players.map((p) => p.meta);
+  const before = await get(path);
+  assert.deepEqual(metas(before.body), ["Racing Club"]);
+  assert.deepEqual(metas((await get(club)).body), metas(before.body));
+  assert.notEqual((await get(club)).response.headers.get("etag"), before.response.headers.get("etag"));
+  // The club he played for that day becomes a national team: he has no other match in the season.
+  const { rows: [{ team_id: team }] } = await owner.query("SELECT team_id FROM core.lineup_players WHERE player_id=9011");
+  await owner.query("UPDATE core.teams SET is_national=true WHERE id=$1", [team]);
+  try {
+    const ask = counting();
+    assert.deepEqual(metas((await ask(path)).body), metas(before.body));
+    assert.deepEqual(metas((await ask(club)).body), [""]);
+  } finally { await owner.query("UPDATE core.teams SET is_national=false WHERE id=$1", [team]); }
+  for (const bad of [path + "&team=", path + "&team=national", club + "&only=clubs"]) assert.equal((await get(bad)).response.status, 400, bad);
 });
 
 test("search: only=clubs has its own validator, the same limits and no player work", { skip }, async () => {

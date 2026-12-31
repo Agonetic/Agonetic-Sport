@@ -175,3 +175,25 @@ class ArchiveRepeatedGoals(unittest.TestCase):
         self.assertEqual(self.x("SELECT count(*) FROM core.rounds").fetchone()[0], 0)
         self.assertIn(VEN, archives.twin_keep())
         self.assertNotIn(NORWICH, archives.twin_keep())
+
+    def test_equal_totals_do_not_restore_a_second_berget_or_hide_real_goals(self):
+        goals = [(3, "Mattias Moström", 1, 0, 781), (23, "Jo Inge Berget", 2, 0, 781),
+                 (84, "Tommy Høiland", 2, 1, 782), (85, "Anel Rashkaj", 2, 2, 782),
+                 (86, "Vegard Forren", 3, 2, 781)]
+        self.seed(994001, 2, 2012, 6101, MOLDE, "g:nor-eliteserien", "Norvège", "2012-10-07",
+                  (781, "Molde FK", "Molde FK", None), (782, "Sandnes Ulf", "Sandnes Ulf", None), (3, 2), 0, goals)
+        raw = goals[:2] + [goals[1]] + goals[2:]
+        edition = {"id": "g:nor-eliteserien", "name": "Test", "country": "Norvège"}
+        game = dict(key=MOLDE, competitionId=edition["id"], competition="Test", country="Norvège",
+                    date="2012-10-07", team1="Molde FK", team2="Sandnes Ulf", score=[3, 2], notes=[],
+                    goals=[dict(minute=str(t), player=n, side="home" if team == 781 else "away",
+                                score=[h + int(i >= 2), a], scoreDisagreement=True)
+                           for i, (t, n, h, a, team) in enumerate(raw)])
+        before = self.images()
+        with self.db.transaction():
+            self.x("SET LOCAL ROLE vega_collect")
+            archives._season(self.db, "2012/2013", {"matches": [game], "competitions": [edition]},
+                             archives.provider_of, {}, {}, write=True)
+        self.assertEqual(self.public(2012)[2], (5, 1, 0))
+        self.assertEqual(self.images(), before)
+        self.assertIn(MOLDE, archives.twin_keep())

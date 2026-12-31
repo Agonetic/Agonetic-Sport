@@ -338,6 +338,12 @@ def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
             if report["plan_sha256"] != plan_sha256 or len(changes) > at_most:
                 return report | {"status": "plan_changed"}
             if changes:
+                # The SELECTs above can wait for a later lock. Claims without
+                # a foreign key to the fixture may arrive during that wait.
+                # Read them again with a fresh snapshot after *all* row locks.
+                checked, _ = _plan(conn, lock=False)
+                if checked["plan_sha256"] != plan_sha256:
+                    return checked | {"status": "plan_changed", "dry_run": False, "updated": 0}
                 _apply(conn, changes)
             return report | {"updated": len(changes)}
     except psycopg.errors.LockNotAvailable:

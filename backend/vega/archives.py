@@ -42,6 +42,7 @@ from . import scope
 from .store import Store
 
 from . import archive_attestations, archive_regulation
+from .panna import archive_austria
 from .panna import archive_beneficiaries, archive_cup_finals, archive_cup_ties, archive_decision_proof, archive_goal_pairs, archive_knockouts, archive_sides, archive_stages
 
 LAST_ARCHIVE_SEASON = 2020
@@ -98,6 +99,7 @@ def code_manifest():
              "archives/edition.mjs": EDITION, "archives/twins.mjs": TWINS}
     files.update({f"shared/{name}": shared / name for name in SHARED_FILES})
     for path in (HERE / "archive_regulation.py", archive_regulation.BOOK,
+                 HERE / "panna/archive_austria.py", archive_austria.BOOK,
                  HERE / "panna/archive_sides.py", archive_sides.BOOK,
                  HERE / "panna/archive_beneficiaries.py", archive_beneficiaries.BOOK,
                  HERE / "panna/archive_cup_ties.py", archive_cup_ties.BOOK,
@@ -202,7 +204,11 @@ def build_sources(sources, work):
 
 
 def edition(results_file, goals_file, keep_file=None):
-    return json.loads(_run(["node", str(EDITION), str(results_file or "-"), str(goals_file or "-"), str(keep_file or "-")]))
+    data = json.loads(_run(["node", str(EDITION), str(results_file or "-"), str(goals_file or "-"), str(keep_file or "-")]))
+    try:
+        return archive_austria.project(data)
+    except archive_austria.Unverified as error:
+        raise ArchiveError(str(error)) from error
 
 
 normalize = archive_sides.normalize

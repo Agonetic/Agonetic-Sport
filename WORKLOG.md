@@ -1,3 +1,11 @@
+# Our logo in Claude and ChatGPT (31 December 2026, `claude/logo-plugins`)
+
+- Question (owner): « on met logo de agonetic » in place of the « M » beside the tool's name in Claude.
+- That place is not ours to fill: Claude asks Google's favicon service for the domain of the server's address (claude.com/docs names that service; its two last names are what the reports of others show). Read there: our logo for `agonetic.com`, nothing for AWS's domain, where the private beta's server lives. So it comes with our own address, at the opening.
+- What the server can give, it gives now: its logo, written in its own card, which Claude shows on our chart in the side panel and in full screen. It is the small drawing of the favicon, readable at 24 pixels.
+- ChatGPT takes a picture in the form that adds a server by hand (PNG, 10 KB at most), and the listing's logo from its store.
+- Not seen yet in either application. To put online: a Deploy.
+
 # The plugin's first real try: Claude drew its own chart (31 December 2026, `claude/graphique-annonce`)
 
 - Question (owner): the plugin is connected in Claude on the beta, check it. Sign-in and five calls went through, no error. « Montre-moi les meilleurs buteurs de Ligue 1 en graphique » gave the right figures in a chart drawn by Claude, not ours.

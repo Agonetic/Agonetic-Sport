@@ -132,7 +132,9 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
     const send = (event, data) => write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     // What the reader was shown, as the page puts it together.
     const shown = { answer: "", steps: [], charts: [] };
+    let first = null; // The wait before the first word or chart, for the log.
     const show = (event, data) => {
+      if (event === "text" || event === "chart") first ??= Date.now() - started;
       if (event === "text") shown.answer += data.text;
       else if (event === "reset") shown.answer = "";
       else if (event === "step") shown.steps.push(data);
@@ -182,7 +184,7 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
       if (fault === "INTERNAL") send("reset", {});
       send("error", faultOf(fault, { ...week, refunded }));
     } else if (stop !== "left") send("done", { ...week, stop, ...(isKept !== null && { kept: isKept }), ...(stop === "refused" && { refunded }) });
-    log(JSON.stringify({ ...note, status: 200, ms: Date.now() - started, stop, ...(fault && { fault }), ...(reason && { reason }), ...(faults && { faults }), ...(cutLinks && { cutLinks }), ...(!isClosed && { closed: false }), ...(isKept === false && { kept: false }), level: asked.level, turns, tools, tokens: usage, cost, models }));
+    log(JSON.stringify({ ...note, status: 200, ms: Date.now() - started, ...(first !== null && { first }), stop, ...(fault && { fault }), ...(reason && { reason }), ...(faults && { faults }), ...(cutLinks && { cutLinks }), ...(!isClosed && { closed: false }), ...(isKept === false && { kept: false }), level: asked.level, turns, tools, tokens: usage, cost, models }));
   }
 
   async function decide({ method, path, headers, body }, signal, note, started) {

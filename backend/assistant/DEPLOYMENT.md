@@ -177,7 +177,7 @@ Three limits, from the reader to the invoice:
 
 Two more alarms tell of five failures in 15 minutes (`…-assistant-errors`, `…-mcp-errors`). The MCP server calls no model.
 Each answer's log line gives its tokens, its model and its cost in millionths of a dollar (`src/agent/cost.mjs`); the Console's invoice
-has the last word.
+has the last word. It also gives the wait in milliseconds, `first` to the first word or chart and `ms` to the end.
 
 ## 5. To change something
 

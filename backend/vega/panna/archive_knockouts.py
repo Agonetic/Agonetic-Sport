@@ -148,6 +148,10 @@ class Patch(NamedTuple):
     key: str
     phases: tuple
 
+    @property
+    def revision(self):
+        return 2  # Immediately after the two-club repair.
+
 
 def _plan(conn, *, lock):
     book = _book()
@@ -203,20 +207,24 @@ class _PlanChanged(Exception):
 
 
 def _apply(conn, changes):
-    params = list(zip(*[(p.mid, p.season, p.key, *p.phases) for p in changes]))
+    params = list(zip(*[(p.mid, p.season, p.key, *p.phases, p.revision) for p in changes]))
     result = conn.execute("""
         UPDATE core.matches m SET home_score_90=v.h90,away_score_90=v.a90,home_score_et=v.het,away_score_et=v.aet,
                                   home_penalty_score=v.hp,away_penalty_score=v.ap,revision=m.revision+1,updated_at=now()
         FROM unnest(%s::integer[],%s::smallint[],%s::text[],%s::smallint[],%s::smallint[],%s::smallint[],
-                    %s::smallint[],%s::smallint[],%s::smallint[]) v(mid,sid,key,h90,a90,het,aet,hp,ap)
+                    %s::smallint[],%s::smallint[],%s::smallint[],%s::integer[]) v(mid,sid,key,h90,a90,het,aet,hp,ap,rev)
         WHERE m.id=ANY(%s::integer[]) AND m.id=v.mid AND m.season_id=v.sid AND m.archive_key=v.key
-          AND m.revision=2 AND m.home_score_90 IS NULL AND m.away_score_90 IS NULL
+          AND m.revision=v.rev AND m.home_score_90 IS NULL AND m.away_score_90 IS NULL
           AND m.home_score_et IS NULL AND m.away_score_et IS NULL
           AND m.home_penalty_score IS NULL AND m.away_penalty_score IS NULL
         RETURNING m.id,m.home_score_90,m.away_score_90,m.home_score_et,m.away_score_et,
                   m.home_penalty_score,m.away_penalty_score""", (*map(list, params), list(params[0])))
     if sorted(result.fetchall()) != [(p.mid, *p.phases) for p in changes]:
         raise _PlanChanged
+    _publish(conn, changes)
+
+
+def _publish(conn, changes):
     conn.execute("""
         INSERT INTO ops.resource_versions(resource_kind, resource_id)
         SELECT 'archive_season',sid FROM unnest(%s::int[]) AS t(sid) ORDER BY sid
@@ -225,11 +233,16 @@ def _apply(conn, changes):
 
 
 def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
+    return _repair(conn, _plan, len(_book()), dry_run=dry_run, at_most=at_most, plan_sha256=plan_sha256)
+
+
+def _repair(conn, plan, limit, *, dry_run, at_most, plan_sha256, apply=_apply):
+    """Bind the entire approval, then check every resulting sheet under the same locks."""
     import psycopg
     from .missing_shot_periods import _LOCK
 
     if (dry_run and (at_most is not None or plan_sha256 is not None)) or (not dry_run and (
-            type(at_most) is not int or not 1 <= at_most <= len(_book())
+            type(at_most) is not int or not 1 <= at_most <= limit
             or not re.fullmatch("[0-9a-f]{64}", plan_sha256 or ""))):
         return {"status": "invalid_scope"}
     try:
@@ -240,7 +253,7 @@ def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
             elif not conn.execute(f"""SELECT pg_try_advisory_xact_lock({_LOCK})
                                     AND pg_try_advisory_xact_lock(hashtext('vega.archives.apply'))""").fetchone()[0]:
                 return {"status": "locked"}
-            report, changes, known = _plan(conn, lock=not dry_run)
+            report, changes, known = plan(conn, lock=not dry_run)
             report.update(dry_run=dry_run, updated=0)
             if dry_run:
                 return report
@@ -248,10 +261,10 @@ def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
                 return report | {"status": "plan_changed"}
             if changes:
                 # A non-FK claim can arrive while a club or event lock is pending.
-                if _plan(conn, lock=False)[0]["plan_sha256"] != plan_sha256:
+                if plan(conn, lock=False)[0]["plan_sha256"] != plan_sha256:
                     raise _PlanChanged
-                _apply(conn, changes)
-                _, pending, confirmed = _plan(conn, lock=False)
+                apply(conn, changes)
+                _, pending, confirmed = plan(conn, lock=False)
                 if pending or confirmed != known | {p.mid for p in changes}:
                     raise _PlanChanged
             return report | {"updated": len(changes)}

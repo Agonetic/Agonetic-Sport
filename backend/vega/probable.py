@@ -1,8 +1,7 @@
 """Our probable eleven of each club before the provider's line-ups (« Composition probable »).
 
-Display only (FAILURE_MODES.md §61; hugo, 25 Nov 2026): the forecast, the line-up model (lineup.py), the rankings and
-core.lineups neither read nor receive anything of it. The match page shows it for a side the provider has sent no
-line-up for yet.
+The match page displays probable line-ups until a confirmed sheet arrives. Forecasts can use a
+complete probable eleven for the pre-kickoff adjustment. These predictions never populate core.lineups.
 
 The method, probable-v3 (§61.4), is the study v5.1's V51 (blesses-suspendus/onze-probable/v51/etude_onze_postes_v51.py:
 `predict_all`, its L75), judged there on its validation in the clubs of the five leagues (1 253 team-matches since 1 Aug
@@ -489,12 +488,14 @@ def _fitted(window, wts, main_role, removed, score, history, shares):
     if template is None:
         return None
     of = labels(template.formation, template.spots)
-    lab = [of.get(p) for _, p in slots]
+    # An unlabelled slot would admit any player, including a forward in goal.
+    # Let v2 place the selected eleven when we cannot enforce every line.
+    if any(p not in of for _, p in slots):
+        return None
+    lab = [of[p] for _, p in slots]
     line, counts, ok = _lines(apps, lines_of, main_role), fit_counts(window, wts), permitted(history, main_role, shares)
 
     def worth(p, lb, lam, prefer=None, k=None):
-        if lb is None:
-            return 0.0
         if (line.get(p, LINE.get(main_role(p), "?")) == "G") != (lb[0] == "G") or lb[0] not in ok(p):
             return OUT
         s = score.get(p, 0.0)
@@ -532,31 +533,30 @@ def predict(window, target, main_role, absent, gone, method=METHOD, history=None
     is named by whoever takes his slot; v2 elsewhere and wherever `_fitted` gives none."""
     wts = window_weights(method, window, target)
     removed = frozenset(absent) | frozenset(gone)
+    listed = sorted(((p, e) for p, e in absent.items() if p not in gone), key=lambda pe: _absent_order(*pe))
+    share = None if method == "probable-v1" else scores(window, wts)
     if method == "probable-v3" and target.five:
-        history, score = history or window, scores(window, wts)
-        got = _fitted(window, wts, main_role, removed, score, history, shares or role_shares(history, main_role))
+        history = history or window
+        got = _fitted(window, wts, main_role, removed, share, history, shares or role_shares(history, main_role))
         if got is not None:
             formation, slots, slot_of = got
             owner = [p for _, p in slots]
             placed = sorted((k, p) for p, k in slot_of.items())
-            starters = [(p, *slots[k][0], score[p], owner[k] if owner[k] in absent and owner[k] not in gone else None)
+            starters = [(p, *slots[k][0], share[p], owner[k] if owner[k] in absent and owner[k] not in gone else None)
                         for k, p in placed]
-            listed = [(p, e) for p, e in absent.items() if p not in gone]
-            return {"formation": formation, "starters": starters, "absent": sorted(listed, key=lambda pe: _absent_order(*pe))}
+            return {"formation": formation, "starters": starters, "absent": listed}
     if method == "probable-v1":
         xi, rep = guess(window, wts, main_role, removed)
         formation, spots = place(xi, rep, window, wts, main_role)
         count = Counter(p for e in window for p in e.starters)
         share = {p: count[p] / len(window) for p, _ in xi}
     else:
-        share = scores(window, wts)
         base = None if target.five else latest_eleven(window, main_role)
         xi, rep = guess(window, wts, main_role, removed, share, base)
         formation, spots = place(xi, rep, window, wts, main_role, latest=base is not None)
     named = {pick: r for r, _, pick in rep if pick is not None and r in absent and r not in gone}
     starters = [(p, pos, x, y, share[p], named.get(p)) for p, pos, x, y in spots]
-    listed = [(p, e) for p, e in absent.items() if p not in gone]
-    return {"formation": formation, "starters": starters, "absent": sorted(listed, key=lambda pe: _absent_order(*pe))}
+    return {"formation": formation, "starters": starters, "absent": listed}
 
 
 def _absent_order(player, e):
@@ -619,20 +619,20 @@ _CLUB_KEYS = """CROSS JOIN LATERAL (
 # Count each match once. Among complete sheets prefer the fixture's own key, else require a unique match.
 WINDOWS = f"""
 SELECT t.team_id, w.season_id, w.match_id, w.day, w.formation, cs.competition_id, w.opponent_id, {_KIND.format(cs="cs", c="c")},
-  coalesce(e.elo_before, {_LATEST_ELO.format(team="w.opponent_id", at="w.at")}), w.sheet_team
+  coalesce(e.elo_before, {_LATEST_ELO.format(team="w.opponent_id", at="w.at")}), w.source, w.sheet_team
 FROM unnest(%(teams)s::integer[]) AS t(team_id)
 {_CLUB_KEYS}
 CROSS JOIN LATERAL (
   SELECT c.*, xi.sheet_team, xi.formation FROM (
     SELECT m.season_id, m.id AS match_id, {_DAY} AS day, m.home_team_id AS fixture_team, m.competition_season_id AS edition,
-      m.away_team_id AS opponent_id, {_AT} AS at
+      m.away_team_id AS opponent_id, {_AT} AS at, m.source
     FROM core.matches m
     WHERE m.home_team_id = ANY(club.ids) AND (m.away_team_id = ANY(club.ids)) IS NOT TRUE
       AND m.season_id >= %(first)s AND m.status = 'finished'
       AND {_AT} < %(now)s AND {_AT} >= %(since)s
     UNION ALL
     SELECT m.season_id, m.id AS match_id, {_DAY} AS day, m.away_team_id AS fixture_team, m.competition_season_id AS edition,
-      m.home_team_id AS opponent_id, {_AT} AS at
+      m.home_team_id AS opponent_id, {_AT} AS at, m.source
     FROM core.matches m
     WHERE m.away_team_id = ANY(club.ids) AND (m.home_team_id = ANY(club.ids)) IS NOT TRUE
       AND m.season_id >= %(first)s AND m.status = 'finished'
@@ -790,31 +790,38 @@ WHERE i.entity_type = 'player' AND i.provider = 'transfermarkt' AND i.is_current
                   AND k.provider_key = i.provider_key AND k.quarantined_at IS NOT NULL)"""
 
 
-def _opta_fallback_spot(pos, x, y, opta_pos, opta_side, opta_sub, formation=None):
-    """Synthesize (position_id, pitch_x, pitch_y) for Opta-only starters whose PitchAPI coordinates are NULL.
-    Canonical position IDs align with panna/catalog.py (32=LB, 35=CB, 38=RB, 51=LWB, 59=RWB).
-    Explicit `opta_side` always takes precedence over coarse Opta position_id defaults."""
+def _opta_fallback_spot(pos, x, y, opta_pos, opta_side, opta_sub, formation=None, *, source=None):
+    """Fill missing axes. PitchAPI and Opta number defenders from opposite touchlines.
+    A player's explicit Opta details take precedence on mixed sheets."""
+    if x == 0 and y == 0:
+        x = y = None
     s_low = (opta_side or "").strip().lower()
     if pos is None:
         pos = opta_position_id(opta_pos, opta_side, opta_sub, formation)
     if (x is None or y is None) and pos is not None:
-        if pos == 11:
+        if pos in (0, 11):
             sx, sy = 0.10, 0.50
-        elif pos in (51, 59) or 30 <= pos <= 39:
+        elif pos in (1, 51, 59) or 30 <= pos <= 39:
             sx = 0.30
-            if "right" in s_low:
+            if s_low in ("left/centre", "centre/left"):
+                sy = 0.38
+            elif s_low in ("right/centre", "centre/right"):
+                sy = 0.63
+            elif "right" in s_low:
                 sy = 0.88
             elif "left" in s_low:
                 sy = 0.12
             elif "centre" in s_low or "center" in s_low:
                 sy = 0.50
+            elif source == "pitchapi" and not (opta_pos or opta_sub) and pos in (32, 34, 36, 38):
+                sy = {32: 0.88, 34: 0.63, 36: 0.38, 38: 0.13}[pos]
             elif pos in (38, 59):
                 sy = 0.88
             elif pos in (32, 51):
                 sy = 0.12
             else:
                 sy = 0.50
-        elif 60 <= pos <= 79:
+        elif pos == 2 or 60 <= pos <= 79:
             sx = 0.55
             sy = 0.80 if "right" in s_low else 0.20 if "left" in s_low else 0.50
         elif 80 <= pos <= 99:
@@ -856,17 +863,17 @@ def _windows(conn, teams, now, n=WINDOW, *, rows=None):
         for row in conn.execute(SHEETS_BY_SEASON, (match_ids, team_ids, season, season)).fetchall():
             sheets[(row[0], row[1])].append(row[2:])
     found = defaultdict(list)
-    for team, season, match, day, formation, competition, opponent, ctype, opp_elo, sheet_team in rows:
+    for team, season, match, day, formation, competition, opponent, ctype, opp_elo, source, sheet_team in rows:
         sheet = sheets[(match, sheet_team)]
         starters = tuple(p for p, starter, *_ in sheet if starter)
         resolved = {}
         for p, starter, pos, x, y, shirt, played, opta_pos, opta_side, opta_sub in sheet:
             if starter:
-                resolved[p] = _opta_fallback_spot(pos, x, y, opta_pos, opta_side, opta_sub, formation)
+                resolved[p] = _opta_fallback_spot(pos, x, y, opta_pos, opta_side, opta_sub, formation, source=source)
         top = max((sp[0] or 0 for sp in resolved.values()), default=0)
-        roles = {p: role_of(formation, sp[0], top) for p, sp in resolved.items()}
+        roles = {p: "goalkeeper" if sp[0] == 0 else role_of(formation, sp[0], top) for p, sp in resolved.items()}
         for p, starter, pos, x, y, shirt, played, opta_pos, opta_side, opta_sub in sheet:
-            if not starter and (opta_pos or "").strip().lower() == "goalkeeper":
+            if not starter and (pos in (0, 11) or (opta_pos or "").strip().lower() == "goalkeeper"):
                 roles.setdefault(p, "goalkeeper")
         came = frozenset(p for p, starter, _pos, _x, _y, _shirt, played, *_ in sheet if starter or played)
         roles.update({p: None for p in came if p not in roles})

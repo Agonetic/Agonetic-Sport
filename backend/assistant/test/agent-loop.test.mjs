@@ -29,9 +29,9 @@ async function play(turns, { run = async () => ({ ok: true, value: { trouve: 1 }
       effort: "low",
       system: systemOf(FACTS),
       messages: [{ role: "user", content: "Combien de buts pour Durand ?" }],
-      run: async (name, input) => {
+      run: async (name, input, options) => {
         ran.push([name, input]);
-        return run(name, input);
+        return run(name, input, options);
       },
       emit: (event, data) => {
         events.push([event, data]);
@@ -328,4 +328,22 @@ test("links: held only while they may be one, whatever the pieces; an earlier an
   links.push("[à reprendre");
   links.drop();
   assert.equal(links.push("ok"), "ok");
+});
+
+test("a chart leaves for the page, the model is told, and its own field never reaches the read (G3, G5)", async () => {
+  const chart = { scope: ["Ligue 1"], measures: [{ key: "goals" }], rows: [] };
+  const best = (id, input) => call(id, "meilleurs_joueurs", { statistique: "buts", ...input });
+  const options = [];
+  const { events, ran, requests, outcome } = await play([use(best("a", { graphique: true }), best("b", { graphique: true }), best("c", { graphique: true }), best("d", { graphique: "oui" }), best("e", { graphique: false })), say("Durand mène.")], {
+    run: async (_, __, given) => (options.push(given.isDrawn), { ok: true, value: { buts: 3 }, ...(given.isDrawn && { chart }) }),
+  });
+  assert.equal(outcome.stop, "end");
+  assert.deepEqual(events.filter(([event]) => event === "chart").map(([, data]) => data), [chart, chart], "two at most");
+  assert.deepEqual(options, [true, true, true, false, false]);
+  assert.ok(ran.filter((_, i) => i !== 3).every(([, input]) => !("graphique" in input)));
+  const results = requests[1].messages.at(-1).content.map((r) => JSON.parse(r.content));
+  assert.deepEqual(results.map((r) => r.graphique), ["affiché au lecteur", "affiché au lecteur", "pas affiché", undefined, undefined]);
+  assert.ok("INVALID_JSON" in results[3], "a field of the wrong kind is refused, as any other");
+  const offered = TOOL_DEFINITIONS.filter((t) => "graphique" in t.input_schema.properties).map((t) => t.name);
+  assert.deepEqual(offered, ["meilleurs_joueurs", "prevision_saison"]);
 });

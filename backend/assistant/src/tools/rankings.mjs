@@ -76,9 +76,10 @@ const STAGES = {
 
 export const prevision_saison = {
   title: "Projection d'une saison",
+  isDrawable: true,
   description: "Où le modèle d'Agonetic voit finir chaque club d'une compétition : points attendus, chances de titre, de podium et de dernières places, ou de passer chaque tour pour une coupe d'Europe. Ce sont des estimations, jamais un conseil de pari.",
   input: z.strictObject({ competition, saison: edition, limite: limit, page }),
-  async run({ competition: text, saison, limite = ROWS_MAX, page: number = 1 }, { read, catalogue }) {
+  async run({ competition: text, saison, limite = ROWS_MAX, page: number = 1 }, { read, catalogue, draw }) {
     const known = await catalogue(read);
     const chosen = competitionOf(known, text);
     const wanted = seasonOf(known, saison, chosen);
@@ -89,6 +90,17 @@ export const prevision_saison = {
     const cup = body.format === "league-phase" || body.teams.some((t) => t.stages?.win > 0);
     const share = (places, from, to) => percent((places ?? []).slice(from, to).reduce((a, b) => a + b, 0));
     const teams = [...body.teams].sort((a, b) => (cup ? (b.stages?.win ?? 0) - (a.stages?.win ?? 0) : 0) || (b.projectedPoints ?? 0) - (a.projectedPoints ?? 0));
+    if (!missing)
+      draw?.({
+        scope: [chosen.name, body.season],
+        isWhole: true,
+        measures: [...(cup ? ["win", "final", "sf"] : ["champion", "podium"]).map((key) => ({ key, unit: "percent" })), ...(cup ? [] : [{ key: "projectedPoints" }])],
+        rows: teams.map((t) => ({
+          name: t.name,
+          page: t.id && pages.club(t.id, saison && wanted.label),
+          values: cup ? ["win", "final", "sf"].map((key) => percent(t.stages?.[key] ?? 0)) : [share(t.places, 0, 1), share(t.places, 0, 3), round(t.projectedPoints, 1)],
+        })),
+      });
     return clean({
       competition: chosen.name,
       saison: body.season,

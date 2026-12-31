@@ -1,10 +1,10 @@
 // The assistant's request end to end (src/agent/handler.mjs, http.mjs, lambda/assistant-index.mjs): a real session, the
-// real SDK against a stand-in for the API, the real tools on a small read API. FAILURE_MODES.md, sections 2 and 4.
+// real SDK against a stand-in for the API, the real tools on a small read API. FAILURE_MODES.md, sections 2, 4 and 8.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { PassThrough } from "node:stream";
-import { ASSISTANT_PLANS, QUESTION_MAX } from "../../../dashboard/shared/assistant-plans.js";
+import { ASSISTANT_PLANS, QUESTION_HELD, QUESTION_MAX } from "../../../dashboard/shared/assistant-plans.js";
 import { AUTH_URL, DSN, event, freshBase, jwksServer, makeKey, NOW, skipDb, token } from "../../account/test/support.mjs";
 import { createPool, createStore } from "../../account/src/store.mjs";
 import { localInvoker } from "../../account/src/store-client.mjs";
@@ -24,6 +24,8 @@ const ENV = {
   VEGA_ANTHROPIC_API_KEY: "sk-ant-test-0123456789abcdef",
 };
 const MANIFEST = { defaultSeason: "2026/2027", seasons: [], competitions: [] };
+/** Two turns of the scripted model on Sonnet 5.6 (support-model.mjs), in millionths of a dollar: 80 tokens at 2, 600 at 2.5, 6,000 at 0.1, 240 at 10. */
+const COST = 4660;
 const say = (text) => ({ content: [{ type: "text", text }], stop_reason: "end_turn" });
 const SEARCH = { content: [{ type: "tool_use", id: "a", name: "rechercher", input: { texte: "Durand" } }], stop_reason: "tool_use" };
 const QUESTION = { question: "Combien de buts pour Durand le secret ?", history: [], lang: "fr" };
@@ -35,8 +37,9 @@ async function stage({ turns = [say("Deux buts.")], store: answers = {}, env = {
     reads = [],
     logs = [];
   const store = {
-    askQuestion: () => ({ ok: true, value: { attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", level: 2, day: "2026-11-17", left: { day: 9, month: 49 } } }),
-    closeQuestion: ({ isRefunded }) => ({ ok: true, value: { closed: true, refunded: isRefunded } }),
+    askQuestion: () => ({ ok: true, value: { attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", level: 2, day: "2026-11-17", used: 16, resetsOn: "2026-11-23" } }),
+    closeQuestion: ({ isRefunded }) => ({ ok: true, value: { closed: true, refunded: isRefunded, used: isRefunded ? 10 : 13 } }),
+    keepTurn: () => ({ ok: true, value: { kept: true } }),
     ...answers,
   };
   const serve = createAssistantFromEnv(
@@ -94,9 +97,9 @@ test("a question: taken, read with the reader's own pass, answered, closed (U1, 
   assert.ok(out.raw.startsWith(": "), "bytes at once");
   assert.deepEqual(out.events[0], ["step", { tool: "rechercher", subject: "Durand" }]);
   assert.equal(out.text, "Deux buts.");
-  assert.deepEqual(out.last, ["done", { left: { day: 9, month: 49 }, stop: "end" }]);
+  assert.deepEqual(out.last, ["done", { used: 13, resetsOn: "2026-11-23", stop: "end" }]);
   assert.deepEqual(s.commands.map(([command]) => command), ["askQuestion", "closeQuestion"]);
-  assert.deepEqual(closed(s), [{ accountId: "acc-1", attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", isRefunded: false, usage: { input: 680, cached: 6000, output: 240 } }]);
+  assert.deepEqual(closed(s), [{ accountId: "acc-1", attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", isRefunded: false, usage: { input: 680, cached: 6000, output: 240 }, cost: COST }]);
   const keyring = createKeyring({ current: "p1", keys: { p1: PASS_KEY } });
   for (const { url, pass } of s.reads) {
     assert.equal(url.origin, ENV.VEGA_READ_ORIGIN);
@@ -143,7 +146,7 @@ test("the request's form is checked before the session, the session before the q
 
 test("a body: one question, six earlier turns, one of the site's languages (W2)", () => {
   const turn = { question: "Et avant ?", answer: "Trois." };
-  assert.deepEqual(questionOf({ question: "  Qui ?  ", lang: "en" }), { question: "Qui ?", history: [], lang: "en" });
+  assert.deepEqual(questionOf({ question: "  Qui ?  ", lang: "en" }), { question: "Qui ?", history: [], lang: "en", conversation: null });
   for (const bad of [
     null,
     [],
@@ -157,6 +160,7 @@ test("a body: one question, six earlier turns, one of the site's languages (W2)"
     { question: "Qui ?", lang: "fr", history: Array(HISTORY_MAX + 1).fill(turn) },
     { question: "Qui ?", lang: "fr", history: [{ ...turn, role: "system" }] },
     { question: "Qui ?", lang: "fr", history: [{ question: "Et ?" }] },
+    { question: "Qui ?", lang: "fr", conversation: "la-mienne" },
   ])
     assert.equal(questionOf(bad), null, JSON.stringify(bad)?.slice(0, 80));
   assert.ok(questionOf({ question: "⚽".repeat(QUESTION_MAX), lang: "fr" }), "characters, not bytes");
@@ -170,13 +174,13 @@ test("a body: one question, six earlier turns, one of the site's languages (W2)"
 });
 
 test("no question left: said before anything is spent, with what the site shows (U2)", async (t) => {
-  const s = await stage({ store: { askQuestion: () => ({ ok: false, code: "QUOTA_REACHED", message: "no", scope: "day", limit: 10, level: 2, resetsOn: "2026-11-18" }) } });
+  const s = await stage({ store: { askQuestion: () => ({ ok: false, code: "QUOTA_REACHED", message: "no", scope: "week", level: 2, resetsOn: "2026-11-23" }) } });
   t.after(s.close);
   const out = await run(s);
   assert.equal(out.status, 429);
-  assert.deepEqual(out.error, { code: "QUOTA_REACHED", message: "Nombre de questions atteint.", retry: false, scope: "day", limit: 10, level: 2, resetsOn: "2026-11-18" });
+  assert.deepEqual(out.error, { code: "QUOTA_REACHED", message: "Limite de la semaine atteinte.", retry: false, scope: "week", level: 2, resetsOn: "2026-11-23" });
   assert.equal(s.model.requests.length, 0);
-  assert.equal(s.logs[0].scope, "day");
+  assert.equal(s.logs[0].scope, "week");
 });
 
 test("the base silent or the account erased: no answer, nothing spent (U3)", async (t) => {
@@ -194,17 +198,17 @@ test("a failure and a refusal give the question back, and say so (U4)", async (t
   const refused = await stage({ turns: [{ content: [{ type: "text", text: "Voi" }], stop_reason: "refusal" }] });
   t.after(() => Promise.all([busy.close(), refused.close()]));
   const failed = await run(busy);
-  assert.deepEqual(failed.last, ["error", { code: "ASSISTANT_BUSY", message: "L'assistant est très demandé. Réessayez dans un instant.", retry: true, left: { day: 10, month: 50 }, refunded: true }]);
+  assert.deepEqual(failed.last, ["error", { code: "ASSISTANT_BUSY", message: "L'assistant est très demandé. Réessayez dans un instant.", retry: true, used: 10, resetsOn: "2026-11-23", refunded: true }]);
   assert.equal(closed(busy)[0].isRefunded, true);
   assert.deepEqual([busy.logs[0].stop, busy.logs[0].fault, busy.logs[0].reason], ["failed", "ASSISTANT_BUSY", "529 overloaded_error"]);
   const declined = await run(refused);
-  assert.deepEqual(declined.events.slice(-2), [["reset", {}], ["done", { left: { day: 10, month: 50 }, stop: "refused", refunded: true }]]);
+  assert.deepEqual(declined.events.slice(-2), [["reset", {}], ["done", { used: 10, resetsOn: "2026-11-23", stop: "refused", refunded: true }]]);
   assert.equal(closed(refused)[0].isRefunded, true);
   // The base has given back enough today: it counts, and the reader is told.
-  const spent = await stage({ turns: [{ status: 529, type: "overloaded_error" }], store: { closeQuestion: () => ({ ok: true, value: { closed: true, refunded: false } }) } });
+  const spent = await stage({ turns: [{ status: 529, type: "overloaded_error" }], store: { closeQuestion: () => ({ ok: true, value: { closed: true, refunded: false, used: 13 } }) } });
   t.after(spent.close);
-  const { left, refunded } = (await run(spent)).last[1];
-  assert.deepEqual([left, refunded], [{ day: 9, month: 49 }, false]);
+  const { used, refunded } = (await run(spent)).last[1];
+  assert.deepEqual([used, refunded], [13, false]);
 });
 
 test("the question cannot be closed: tried twice, and never said given back when it is not (U5)", async (t) => {
@@ -213,7 +217,7 @@ test("the question cannot be closed: tried twice, and never said given back when
   t.after(s.close);
   const out = await run(s);
   assert.equal(tries, 2);
-  assert.deepEqual([out.last[1].left, out.last[1].refunded], [{ day: 9, month: 49 }, false]);
+  assert.deepEqual([out.last[1].used, out.last[1].refunded], [16, false]);
   assert.equal(s.logs[0].closed, false);
 });
 
@@ -229,6 +233,8 @@ test("a reader who leaves: the model is stopped; what was asked of it is counted
   });
   assert.ok(!/event: (done|error)/.test(raw));
   assert.equal(closed(s)[0].isRefunded, false);
+  // The API never told what the cut answer wrote: it counts as an ordinary one.
+  assert.equal(closed(s)[0].cost, QUESTION_HELD);
   assert.equal(s.logs[0].stop, "left");
   // Gone before anything was asked of the model: nothing was spent, nothing is kept.
   const early = await stage();
@@ -236,7 +242,66 @@ test("a reader who leaves: the model is stopped; what was asked of it is counted
   const before = new AbortController();
   before.abort();
   await run(early, QUESTION, { signal: before.signal });
-  assert.equal(closed(early)[0].isRefunded, true);
+  assert.deepEqual([closed(early)[0].isRefunded, closed(early)[0].cost], [true, 0]);
+});
+
+const CONVERSATION = "0b9b1e0a-7a55-4c57-9f0e-6f6f3c1d2e3f";
+const kept = ({ commands }) => commands.filter(([command]) => command === "keepTurn").map(([, fields]) => fields);
+
+test("a conversation named by the page: the turn is kept as it was shown, once the question is closed (H1, H4)", async (t) => {
+  const words = { content: [{ type: "text", text: "Je regarde…" }, ...SEARCH.content], stop_reason: "tool_use" };
+  const s = await stage({ turns: (_, i) => [words, say("Deux buts."), say("Trois.")][i] ?? say("trop") });
+  t.after(s.close);
+  const first = await run(s, { ...QUESTION, question: "Combien\u0000 de buts ?", conversation: CONVERSATION });
+  assert.ok(first.events.some(([name]) => name === "reset"));
+  assert.deepEqual(first.last, ["done", { used: 13, resetsOn: "2026-11-23", stop: "end", kept: true }]);
+  await run(s, { ...QUESTION, history: [{ question: "Combien ?", answer: "Deux buts." }], conversation: CONVERSATION });
+  assert.deepEqual(s.commands.map(([command]) => command), ["askQuestion", "closeQuestion", "keepTurn", "askQuestion", "closeQuestion", "keepTurn"]);
+  const shared = { accountId: "acc-1", conversationId: CONVERSATION, turnId: "4350855c-dced-47a2-8980-99a5edb7e499", stop: "end", charts: [] };
+  assert.deepEqual(kept(s), [
+    { ...shared, isFirst: true, question: "Combien de buts ?", answer: "Deux buts.", steps: [{ tool: "rechercher", subject: "Durand" }] },
+    { ...shared, isFirst: false, question: QUESTION.question, answer: "Trois.", steps: [] },
+  ]);
+  assert.doesNotMatch(JSON.stringify(s.logs), new RegExp(`${CONVERSATION}|buts|Durand`));
+  // Without a name, as an older page asks: nothing.
+  const other = await stage();
+  t.after(other.close);
+  assert.equal("kept" in (await run(other)).last[1], false);
+  assert.deepEqual(kept(other), []);
+});
+
+test("the turn cannot be kept: the answer ends all the same, and says so (H2)", async (t) => {
+  const down = await stage({ store: { keepTurn: () => { throw new Error("down"); } } });
+  const gone = await stage({ store: { keepTurn: () => ({ ok: true, value: { kept: false } }) } });
+  const refused = await stage({ store: { keepTurn: () => ({ ok: false, code: "INVALID_COMMAND", message: "no" }) } });
+  t.after(() => Promise.all([down.close(), gone.close(), refused.close()]));
+  for (const [s, tries] of [[down, 2], [gone, 1], [refused, 1]]) {
+    const out = await run(s, { ...QUESTION, conversation: CONVERSATION });
+    assert.deepEqual([out.text, out.last[0], out.last[1].stop, out.last[1].kept], ["Deux buts.", "done", "end", false]);
+    assert.equal(kept(s).length, tries);
+    assert.equal(s.logs[0].kept, false);
+  }
+});
+
+test("only what was answered is kept: nothing of a failure or a refusal, a stopped answer up to its stop (H3)", async (t) => {
+  for (const turn of [{ status: 529, type: "overloaded_error" }, { content: [{ type: "text", text: "Voi" }], stop_reason: "refusal" }]) {
+    const s = await stage({ turns: [turn] });
+    t.after(s.close);
+    const out = await run(s, { ...QUESTION, conversation: CONVERSATION });
+    assert.deepEqual([kept(s), "kept" in out.last[1]], [[], false]);
+  }
+  const s = await stage({ turns: [{ ...say("Une longue réponse, mot après mot, qui dure."), delayMs: 20 }] });
+  t.after(s.close);
+  const reader = new AbortController();
+  let seen = "";
+  const out = await s.serve(request({ ...QUESTION, conversation: CONVERSATION }), { signal: reader.signal });
+  await out.stream((text) => {
+    seen += text;
+    if (text.includes("event: text")) reader.abort();
+  });
+  const [turn] = kept(s);
+  assert.equal(turn.stop, "stopped");
+  assert.equal(turn.answer, parse(seen).filter(([name]) => name === "text").map(([, data]) => data.text).join(""));
 });
 
 for (const expiredAt of ["/api/dashboard/manifest", "/api/search"]) {
@@ -286,7 +351,7 @@ test("a long silence is filled, so nothing on the way closes the answer (W4)", a
   t.after(model.close);
   const serve = createAssistant({
     verifier: { verify: async () => ({ ok: true, accountId: "a" }) },
-    store: { call: async (command) => (command === "askQuestion" ? { level: 2, day: "2026-11-17", left: { day: 9, month: 49 } } : { closed: true }) },
+    store: { call: async (command) => (command === "askQuestion" ? { level: 2, day: "2026-11-17", used: 16, resetsOn: "2026-11-23" } : { closed: true, used: 13 }) },
     api: { reader: () => async () => MANIFEST },
     client: new Anthropic({ apiKey: "x", baseURL: model.url }),
     keepAliveMs: 25,
@@ -304,6 +369,7 @@ test("settings: each missing one closes the assistant, its name is logged, never
     ["VEGA_READ_ORIGIN", "http://example.com"],
     ["VEGA_ANTHROPIC_API_KEY", "secret with spaces inside it"],
     ["VEGA_ASSISTANT_MODEL", "gpt"],
+    ["VEGA_ASSISTANT_MODEL", "claude-of-no-known-price"],
     ["VEGA_ASSISTANT_EFFORT", "huge"],
   ]) {
     const lines = [];
@@ -410,16 +476,17 @@ test("with the real base: a free account refused, a question counted, a failed o
   assert.deepEqual([free.status, free.error.code, free.error.minimumLevel], [403, "LEVEL_REQUIRED", 2]);
   assert.equal(s.model.requests.length, 0);
   await subscribe(db);
-  const { day, month } = ASSISTANT_PLANS[2];
-  const left = (used) => ({ day: day - used, month: month - used });
-  assert.deepEqual((await run(s)).last, ["done", { left: left(1), stop: "end" }]);
-  assert.deepEqual((await run(s)).last[1].left, left(1));
-  assert.deepEqual((await run(s)).last[1].left, left(2));
-  const { rows } = await db.query("SELECT questions, cached_tokens::int AS cached FROM account.assistant_usage WHERE account_id = 'acc-1'");
-  assert.deepEqual(rows, [{ questions: 2, cached: 6000 }]);
-  await db.query("UPDATE account.assistant_usage SET questions = $1", [day]);
+  const { week } = ASSISTANT_PLANS[2];
+  const share = (cost) => Math.floor((100 * cost) / week);
+  const first = (await run(s)).last;
+  assert.deepEqual(first, ["done", { used: share(COST / 2), resetsOn: first[1].resetsOn, stop: "end" }]);
+  assert.equal((await run(s)).last[1].used, share(COST / 2));
+  assert.equal((await run(s)).last[1].used, share(COST));
+  const { rows } = await db.query("SELECT questions, cost::int AS cost, cached_tokens::int AS cached FROM account.assistant_usage WHERE account_id = 'acc-1'");
+  assert.deepEqual(rows, [{ questions: 2, cost: COST, cached: 6000 }]);
+  await db.query("UPDATE account.assistant_usage SET cost = $1", [week]);
   const over = await run(s);
-  assert.deepEqual([over.status, over.error.scope, over.error.level], [429, "day", 2]);
+  assert.deepEqual([over.status, over.error.scope, over.error.level], [429, "week", 2]);
 });
 
 for (const timing of ["before", "after"]) {
@@ -442,11 +509,10 @@ for (const timing of ["before", "after"]) {
     t.after(async () => { await s.close(); await pool.end(); await db.end(); });
     await subscribe(db);
     const answers = [await run(s), await run(s), await run(s)];
-    const { day } = ASSISTANT_PLANS[2];
-    assert.deepEqual(answers.map((answer) => answer.last[1].left.day), [day - 1, day - 1, day - 2]);
+    assert.deepEqual(answers.map((answer) => answer.last[1].used), [COST / 2, COST / 2, COST].map((cost) => Math.floor((100 * cost) / ASSISTANT_PLANS[2].week)));
     assert.ok(answers[1].last[1].refunded);
-    const { rows } = await db.query("SELECT questions, input_tokens::int AS i, cached_tokens::int AS c, output_tokens::int AS o FROM account.assistant_usage");
-    assert.deepEqual(rows, [{ questions: 2, i: 680, c: 6000, o: 240 }]);
+    const { rows } = await db.query("SELECT questions, cost::int AS cost, input_tokens::int AS i, cached_tokens::int AS c, output_tokens::int AS o FROM account.assistant_usage");
+    assert.deepEqual(rows, [{ questions: 2, cost: COST, i: 680, c: 6000, o: 240 }]);
     assert.equal(receipts.length, 6);
     assert.equal(new Set(receipts).size, answers.length);
     for (let i = 0; i < receipts.length; i += 2) {

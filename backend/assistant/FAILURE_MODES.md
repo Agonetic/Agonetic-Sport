@@ -37,12 +37,14 @@ section 18.
 
 | # | What can go wrong | Expected outcome |
 |---|---|---|
-| U1 | A question is answered without being counted, or read above the reader's plan. | It is taken from the quota before the model is called, and closed with its tokens. The reads carry the level the store gave. |
-| U2 | No question is left. | `429 QUOTA_REACHED` with the limit reached, the plan and the day it opens again. Nothing is spent. |
+| U1 | A question is answered without being counted, or read above the reader's plan. | It is opened on the account's week before the model is called, and closed at its cost. The reads carry the level the store gave. |
+| U2 | The week is used up. | `429 QUOTA_REACHED` with the plan and the Monday it opens again. Nothing is spent. |
 | U3 | The store does not answer, or the account was erased. | `503 STORE_UNAVAILABLE`, `410`: never an open door. |
-| U4 | Nothing was answered: the model's service failed, was too long, or declined. | The question is given back, and the reader sees it in `left`. Past five in a day that cost something, it counts, and `refunded: false` says so. |
-| U5 | The store fails while the question is closed. | Tried twice. `left` never says given back what was not, and the log says `closed: false`. |
+| U4 | Nothing was answered: the model's service failed, was too long, or declined. | The question is given back, and the reader sees it in `used`. Past five in a day that cost something, it counts, and `refunded: false` says so. |
+| U5 | The store fails while the question is closed. | Tried twice. `used` never says given back what was not, and the log says `closed: false`. |
 | U6 | The reader leaves midway. | The model is stopped. The question stays counted once the model was asked: asking and leaving would be free otherwise. Left before that, it is given back. |
+| U8 | The reader stops each answer just before its end: the API says what a turn wrote at its end alone. | A cut answer counts as an ordinary one at least (`QUESTION_HELD`). |
+| U9 | The model is changed for one whose price is not known here, and its questions count for nothing. | A model without a price in `src/agent/cost.mjs` closes the assistant, and the cold start says so. |
 | U7 | The current season cannot be read. | The model answers without being told it: its tools take the current one by themselves. |
 
 Not held by a test: Lambda does not tell a function that its reader left, so there U6 only stops at the end of the
@@ -140,3 +142,35 @@ Not held by a test: a Function URL is reported to rename `WWW-Authenticate` to `
 
 Open: PitchAPI's written agreement, for a paid display (the assistant) and above all for a copy handed to a third party
 (the MCP server). The server stays closed until then (`DEPLOYMENT.md`).
+
+## 7. The chart of an answer
+
+A tool that ranks can be asked for its lines « en graphique » (`graphique`, a field of the assistant alone). They go to the
+page as an event, from the read itself: the model sees a few of them, and types none again. `src/tools/chart.mjs`,
+`src/tools/rounds.mjs`; `test/tools.test.mjs`, `test/agent-loop.test.mjs`, `test/tools-contract.test.mjs`; on the page,
+`tests/assistant-chart.test.mjs` and `tests/e2e/assistant-entry.e2e.mjs`.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| G1 | « À partir des quarts » asked of a read that knows dates alone. | The first day of that round, taken from the matches played. A round begun the day the one before ends (a World Cup) counts a few matches too many, and the answer says how many. |
+| G2 | The round is still to come this season; the competition has none; two competitions are named. | Nobody named a season: the last one that reached it, and the answer names it. Otherwise a refusal, before any read of players. |
+| G3 | A chart nobody asked for, the same one five times, or one for a list that cannot be drawn (three lines at least, nothing under zero, the highest first). | None, two at most, none; the model is told whether it shows, so that it writes the list itself when it does not. |
+| G4 | The page is given more than the model read: a figure outside the plan, a photo, a provider's address. | The same read, under the same pass, and the same few fields. |
+| G5 | `graphique` reaches the MCP server, which has no page, or a tool's own input. | It is in the assistant's schema alone, and taken off before the read. |
+| G6 | The best by 90 minutes are ranked from the best totals of a longer list. | Offered only when the chart holds every player. |
+| G7 | Raising the minutes empties the chart. | The slider stops while three lines are left, ten when the list is longer than the chart. |
+| G8 | « 1 » above « 0,75 » and « 1,125 »; an order that changes from one drawing to the next. | One number of decimals for a measure; at the same figure, first the one who played the least. |
+| G9 | A measure or a round has no name in a language. | Checked for the 8. |
+
+## 8. The conversation kept in the account
+
+Written on 31 December 2026 with the list of past conversations. What the base does with a turn is `backend/account/FAILURE_MODES.md`,
+section 19. Tests: `test/assistant-handler.test.mjs`.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| H1 | What is found again is not what was shown: words taken back by `reset`, a chart or a read missing. | The turn is put together from the very events sent to the reader. |
+| H2 | The turn cannot be kept (the store fails, the conversation was deleted). | The answer ends as usual, with `kept: false`; tried twice under the question's receipt. |
+| H3 | A failed or declined question fills the list with nothing. | Kept only when something was answered. Stopped by the reader, up to where it stopped. |
+| H4 | A page that knows nothing of conversations (published before this function, or a program). | Without a name, nothing is kept, and nothing else changes. |
+| H5 | The page is published before this function, whose older version refuses the new field. | The function goes first (`DEPLOYMENT.md`). |

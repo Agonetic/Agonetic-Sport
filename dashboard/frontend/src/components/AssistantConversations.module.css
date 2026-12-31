@@ -1,0 +1,164 @@
+/* The assistant's past conversations: words on the page's own ground, one fill for the open one. */
+.list {
+  font-size: 14px;
+}
+.list :where(button),
+.panel header button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.list :where(button):disabled {
+  cursor: default;
+}
+.list button:focus-visible,
+.panel button:focus-visible {
+  outline: 2px solid var(--pill-focus);
+  outline-offset: -2px;
+}
+.list svg,
+.panel svg {
+  display: block;
+  width: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
+}
+.list .fresh {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+.list h2 {
+  margin: 22px 10px 6px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.list h2::first-letter {
+  text-transform: uppercase;
+}
+.list > p {
+  margin: 14px 10px 0;
+  color: var(--ink-strong);
+}
+.list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.list li {
+  position: relative;
+  display: flex;
+  min-height: 36px;
+  border-radius: 10px;
+}
+.list li > button:first-child {
+  flex: 1;
+  min-width: 0;
+  padding: 0 10px;
+  overflow: hidden;
+  color: var(--ink);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.list .fresh:enabled:hover,
+.list li:has(button:enabled:hover) {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+.list li:has([aria-current]) {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+.list li > [aria-current]:first-child {
+  color: var(--ink-strong);
+}
+.list .bin {
+  flex: none;
+  width: 34px;
+  padding: 0 8px;
+  color: var(--muted);
+}
+.list .bin:enabled:hover {
+  color: var(--ink-strong);
+}
+/* With a mouse the bin shows on its line alone, the others' words have its room; a finger always sees it. */
+@media (hover: hover) {
+  .list li:not(:hover, :focus-within) .bin {
+    width: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+}
+.list [data-leaving] {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+.list [data-leaving] > button {
+  flex: 1;
+  color: var(--ink);
+  text-align: center;
+}
+.list [data-leaving] > button:first-child {
+  color: var(--danger);
+  font-weight: 600;
+  text-align: center;
+}
+
+/* On a phone: from the left edge, over the page. No motion. */
+.panel {
+  width: min(330px, 88vw);
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--bg);
+  color: var(--ink);
+  overscroll-behavior: contain;
+}
+.panel::backdrop {
+  background: rgb(0 0 0 / 0.42);
+}
+.panel > div {
+  min-height: 100%;
+  padding: calc(env(safe-area-inset-top, 0px) + 10px) 8px
+    calc(env(safe-area-inset-bottom, 0px) + 20px);
+}
+.panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 44px;
+  margin-bottom: 6px;
+  padding-left: 10px;
+  color: var(--ink-strong);
+  font-size: 17px;
+}
+.panel header button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+}
+.panel .list {
+  font-size: 15.5px;
+}
+.panel .list :is(li, .fresh) {
+  min-height: 44px;
+}
+.panel .list .bin {
+  width: 44px;
+  padding: 0 13px;
+}

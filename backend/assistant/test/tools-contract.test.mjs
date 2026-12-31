@@ -227,3 +227,20 @@ test("a player's finished season, international appearances, transfer and long c
     assert.equal((await compareTools("fiche_joueur", { joueur })).club, last.club);
   });
 });
+
+test("the best players of a period are those of its matches alone, on the real API (G1)", { skip }, async () => {
+  const input = { statistique: "buts", competitions: ["ligue 1"] };
+  const all = await compareTools("meilleurs_joueurs", input);
+  const { data } = await (async () => ({ data: (await runTool("calendrier", { competition: "Ligue 1", statut: "joues" }, setup().context)).value.matchs }))();
+  const last = data[0].date;
+  const since = await compareTools("meilleurs_joueurs", { ...input, du: last });
+  const until = await compareTools("meilleurs_joueurs", { ...input, au: last });
+  const goals = (value) => (value.joueurs ?? []).reduce((total, p) => total + p.buts, 0);
+  assert.equal(since.du, last);
+  assert.ok(goals(since) < goals(all), JSON.stringify([since, all]));
+  assert.equal(goals(until), goals(all));
+  assert.ok((since.joueurs ?? []).every((p) => p.matchs === 1), "one match a player in one day");
+  // A period is the plans' own, as on the site.
+  const { value } = await runTool("meilleurs_joueurs", { ...input, du: last }, setup(1).context);
+  assert.deepEqual(value, { erreur: "Donnée réservée à l'offre Plus.", reserve: true });
+});

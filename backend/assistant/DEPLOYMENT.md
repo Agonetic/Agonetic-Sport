@@ -176,16 +176,21 @@ Three limits, from the reader to the invoice:
    or the month ends.
 
 Two more alarms tell of five failures in 15 minutes (`…-assistant-errors`, `…-mcp-errors`). The MCP server calls no model.
-Each answer's log line gives its tokens and its model; the Console gives the price.
+Each answer's log line gives its tokens, its model and its cost in millionths of a dollar (`src/agent/cost.mjs`); the Console's invoice
+has the last word.
 
 ## 5. To change something
 
 | What | Where | Then |
 |---|---|---|
-| The model | `put --type String --name /vega/v2/assistant-model --value claude-…`; absent, the code's `DEFAULT_MODEL` | Deploy `all` |
+| The model | `put --type String --name /vega/v2/assistant-model --value claude-…`; absent, the code's `DEFAULT_MODEL`. Its price first, in `src/agent/cost.mjs`: without one the assistant stays closed | Deploy `all` |
 | The effort | `/vega/v2/assistant-effort`: `low`, `medium`, `high`, `xhigh` or `max`; absent, `DEFAULT_EFFORT` | Deploy `all` |
 | The quotas | `dashboard/shared/assistant-plans.js`, by a commit | Deploy `all` (the store counts with them) and the site's publication (it shows them) |
 | The Anthropic key | A second key in the same workspace, then step 2 of the assistant | Deploy `all`, one question asked on the site, then delete the old key in the Console |
+
+**The function before the page.** The assistant refuses a question that carries a field it does not know. A page that sends
+one more (the conversation's name, since the history) goes online after the Deploy of the function that reads it, on the
+beta as on the public site; the function answers an older page as before.
 
 To go back to a default, delete the parameter: `aws ssm delete-parameter --profile agonetic --region us-east-2 --name <name>`.
 

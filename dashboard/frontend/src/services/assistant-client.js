@@ -1,14 +1,14 @@
 /**
  * The browser's side of the assistant: one question to /api/assistant and the events of its answer (the contract is
- * backend/assistant/README.md), and the conversation, kept in this tab alone. Tests: tests/assistant-page.test.mjs.
+ * backend/assistant/README.md), and the conversation on the page, held by this tab. Tests: tests/assistant-page.test.mjs.
  */
 import { CONVERSATION_KEY, forgetConversation } from "./account-hint.js";
 
 /** What the assistant is told again of the conversation, and the most of an old answer it needs. */
 export const TURNS_TOLD = 6;
 const ANSWER_TOLD = 4000;
-/** The turns this tab keeps. */
-const TURNS_KEPT = 20;
+/** The turns this tab keeps: a reload shows them at once. The whole conversation is in the account. */
+const TURNS_KEPT = 60;
 
 /** The last turns that have an answer, as the assistant reads them. */
 export const historyOf = (turns) =>
@@ -80,30 +80,22 @@ export async function askAssistant(body, { signal, on, fetch: ask = fetch }) {
   }
 }
 
-/** When a limit opens again: the next day or month, UTC. */
-export function resetOf(scope, now = new Date()) {
-  const [y, m, d] = [now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()];
-  return new Date(
-    scope === "month" ? Date.UTC(y, m + 1) : Date.UTC(y, m, d + 1),
-  );
-}
-/** The limit with nothing left, or null. A month that is over says more than a day that is. */
-export const spentOf = (left) =>
-  ["month", "day"].find((scope) => left?.[scope] === 0) ?? null;
-
-export function keptTurns() {
+/** The conversation this tab holds: { id, turns }, `id` being its name in the account. */
+export function heldConversation() {
   try {
-    const kept = JSON.parse(sessionStorage.getItem(CONVERSATION_KEY));
-    return Array.isArray(kept) ? kept : [];
-  } catch {
-    return [];
-  }
+    const { id, turns } = JSON.parse(sessionStorage.getItem(CONVERSATION_KEY));
+    if (typeof id === "string" && Array.isArray(turns)) return { id, turns };
+  } catch {}
+  return { id: null, turns: [] };
 }
-export function keepTurns(turns) {
+export function holdConversation(id, turns) {
   try {
     const done = turns.filter((turn) => !turn.running).slice(-TURNS_KEPT);
     if (done.length)
-      sessionStorage.setItem(CONVERSATION_KEY, JSON.stringify(done));
+      sessionStorage.setItem(
+        CONVERSATION_KEY,
+        JSON.stringify({ id, turns: done }),
+      );
     else forgetConversation();
   } catch {}
 }

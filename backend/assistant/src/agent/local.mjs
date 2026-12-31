@@ -5,11 +5,11 @@
  * Without it, VEGA_ANTHROPIC_API_KEY pays. VEGA_READ_ORIGIN: the read API (http://127.0.0.1:8765 by default).
  * PORT (8791), LOCAL_LEVEL (the plan of whoever asks, 2 by default), VEGA_ASSISTANT_MODEL, VEGA_ASSISTANT_EFFORT.
  *
- * Nobody is verified: any X-Vega-Session is one account of LOCAL_LEVEL, its quota counted in memory. Never deployed
+ * Nobody is verified: any X-Vega-Session is one account of LOCAL_LEVEL, its week counted in memory. Never deployed
  * (lambda/assistant-index.mjs is), and it listens to this computer alone.
  */
 import { createServer } from "node:http";
-import { ASSISTANT_LEVEL, ASSISTANT_PLANS } from "../../../../dashboard/shared/assistant-plans.js";
+import { ASSISTANT_LEVEL, ASSISTANT_PLANS, QUESTION_HELD } from "../../../../dashboard/shared/assistant-plans.js";
 import { StoreRefusal } from "../../../account/src/store-client.mjs";
 import { createLocalApi } from "./local-api.mjs";
 import { clientOf, createAssistant, PATH } from "./handler.mjs";
@@ -19,23 +19,25 @@ const level = Number(process.env.LOCAL_LEVEL ?? 2);
 const port = Number(process.env.PORT ?? 8791);
 const isFake = process.argv.includes("--fake");
 
-/** The store's two commands, counted in memory: a restart gives every question back. */
+/** The store's commands, counted in memory: a restart empties the week. */
 function memoryStore() {
   const plan = ASSISTANT_PLANS[level];
-  let used = 0;
-  const day = new Date().toISOString().slice(0, 10);
-  const leftOf = () => Object.fromEntries(Object.entries(plan).map(([limit, most]) => [limit, Math.max(0, most - used)]));
+  let spent = 0;
+  const now = new Date();
+  const day = now.toISOString().slice(0, 10);
+  const resetsOn = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 7 - ((now.getUTCDay() + 6) % 7))).toISOString().slice(0, 10);
+  const share = (cost) => Math.min(100, Math.floor((100 * cost) / plan.week));
   return {
-    async call(command, { isRefunded }) {
+    async call(command, { isRefunded, cost }) {
       if (command === "closeQuestion") {
-        if (isRefunded) used -= 1;
-        return { closed: true, refunded: isRefunded };
+        if (!isRefunded) spent += cost;
+        return { closed: true, refunded: isRefunded, used: share(spent) };
       }
+      // Nothing is kept here: the page has its own tab for that.
+      if (command === "keepTurn") return { kept: false };
       if (!plan) throw new StoreRefusal("LEVEL_REQUIRED", "the plan does not open the assistant", { minimumLevel: ASSISTANT_LEVEL });
-      const scope = Object.keys(plan).find((limit) => used >= plan[limit]);
-      if (scope) throw new StoreRefusal("QUOTA_REACHED", "no question left", { scope, limit: plan[scope], level, resetsOn: day });
-      used += 1;
-      return { level, day, left: leftOf() };
+      if (spent >= plan.week) throw new StoreRefusal("QUOTA_REACHED", "the week is used up", { scope: "week", level, resetsOn });
+      return { level, day, used: share(spent + QUESTION_HELD), resetsOn };
     },
   };
 }

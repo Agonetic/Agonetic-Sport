@@ -21,6 +21,9 @@ export const ACCOUNT_ROUTES = Object.freeze({
   preferences: ["GET", "PUT"],
   export: ["GET"],
   assistant: ["GET"],
+  conversations: ["GET"],
+  "conversations/open": ["POST"],
+  "conversations/delete": ["POST"],
   keys: ["GET", "POST"],
   "keys/revoke": ["POST"],
   "": ["DELETE"],
@@ -32,6 +35,8 @@ const WITH_BODY = new Set([
   "match",
   "keys",
   "keys/revoke",
+  "conversations/open",
+  "conversations/delete",
 ]);
 /** What asks Stripe several times over before it answers: giving up early would say « failed » of a deletion that goes on. */
 const isSlow = ({ method, path }) =>

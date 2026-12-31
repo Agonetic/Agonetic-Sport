@@ -1,0 +1,65 @@
+// The chart of an answer (/assistant): src/services/assistant-chart.js, over the lines of backend/assistant's chart.mjs.
+//  G6 a total is also ranked by 90 minutes only when the chart holds every player; otherwise it is said, never ranked.
+//  G7 raising the minutes never empties the chart, and never shows as « the best » lines that a part of a list cannot tell.
+//  G8 one number of decimals for a measure; the same order at the same figure, whatever the order the lines came in.
+//  G9 every measure and round the tools can send has its words, in every language.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { ROWS_SHOWN, digitsOf, linesOf, measuresOf, minutesOf } from "../dashboard/frontend/src/services/assistant-chart.js";
+import { assistantCopy } from "../dashboard/frontend/src/i18n/assistant-server.js";
+import { SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
+
+const line = (name, minutes, ...values) => ({ name, minutes, matches: 3, values });
+const goals = (rows, extra = {}) => ({ measures: [{ key: "goals", base: "total" }], isWhole: true, rows, ...extra });
+const SCORERS = [line("Durand", 422, 6), line("Kern", 360, 4), line("Diaz", 359, 3), line("Kova", 437, 3), line("Havel", 144, 2)];
+const names = (lines) => lines.map(({ row }) => row.name);
+
+test("G6 by 90 minutes, only over every player", () => {
+  const [total, per90] = measuresOf(goals(SCORERS));
+  assert.deepEqual([per90.base, per90.isRanked], ["per90", true]);
+  assert.equal(per90.valueOf(SCORERS[4]), 1.25);
+  assert.deepEqual(names(linesOf(SCORERS, per90)), ["Durand", "Havel", "Kern", "Diaz", "Kova"]);
+  assert.deepEqual(names(linesOf(SCORERS, total)), ["Durand", "Kern", "Diaz", "Kova", "Havel"]);
+  assert.equal(measuresOf(goals(SCORERS, { isWhole: false }))[1].isRanked, false);
+  // Not for a share, a figure already by 90 minutes, or a line whose minutes are unknown.
+  for (const chart of [goals([...SCORERS, { name: "X", values: [1] }]), { ...goals(SCORERS), measures: [{ key: "passAccuracy", unit: "percent" }] }, { ...goals(SCORERS), measures: [{ key: "goals", base: "per90" }] }])
+    assert.equal(measuresOf(chart).length, 1);
+});
+
+test("G7 the minutes a reader can ask for", () => {
+  assert.deepEqual(minutesOf(goals(SCORERS, { minutes: 34 })), { min: 34, max: 360, step: 1 });
+  assert.equal(linesOf(SCORERS, measuresOf(goals(SCORERS))[0], 360).length, 3);
+  const many = Array.from({ length: 100 }, (_, i) => line(`J${i}`, 3000 - i * 20, 40 - i / 4));
+  const range = minutesOf(goals(many, { isWhole: false }));
+  assert.equal(linesOf(many, measuresOf(goals(many))[0], range.max).length, ROWS_SHOWN);
+  assert.deepEqual([range.min, range.step, (range.max - range.min) % range.step], [0, 10, 0]);
+  // Nothing to choose: everybody played as much, or nobody's minutes are known (a projection).
+  assert.equal(minutesOf(goals([line("A", 90, 1), line("B", 90, 1), line("C", 90, 1)], { minutes: 90 })), null);
+  assert.equal(minutesOf(goals([{ values: [1] }, { values: [2] }, { values: [3] }])), null);
+});
+
+test("G8 the figures of a measure are written alike, and ties keep their order", () => {
+  const [total, per90] = measuresOf(goals(SCORERS));
+  assert.deepEqual([digitsOf(SCORERS, total), digitsOf(SCORERS, per90)], [0, 2]);
+  const share = { unit: "percent", valueOf: (row) => row.values[0] };
+  assert.equal(digitsOf([line("A", 1, 61.2), line("B", 1, 9), line("C", 1, null)], share), 1);
+  assert.deepEqual(names(linesOf([...SCORERS].reverse(), total)), names(linesOf(SCORERS, total)));
+  assert.deepEqual(names(linesOf([line("A", 1, null), line("B", 1, 2)], share)), ["B"]);
+});
+
+test("G9 the words of every measure and round", async () => {
+  const tools = await Promise.all([import("../backend/assistant/src/tools/players.mjs"), import("../backend/assistant/src/tools/inputs.mjs")]).catch((error) => {
+    if (error.code === "ERR_MODULE_NOT_FOUND") return null;
+    throw error;
+  });
+  if (!tools) return;
+  const [{ METRICS }, { round }] = tools;
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const { chart } = assistantCopy(lang);
+    const core = JSON.parse(fs.readFileSync(new URL(`../dashboard/frontend/public/i18n/core/${lang}.json`, import.meta.url), "utf8"));
+    // « finishingDelta » goes under zero: it is never drawn.
+    for (const key of Object.values(METRICS).filter((key) => key !== "finishingDelta")) assert.ok(chart.measures[key] ?? core[`metrics.${key}`], `${lang} ${key}`);
+    assert.deepEqual(Object.keys(chart.rounds), round.options, lang);
+  }
+});

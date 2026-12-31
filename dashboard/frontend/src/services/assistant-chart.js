@@ -1,0 +1,59 @@
+/**
+ * What the chart of an answer draws (components/AssistantChart.jsx), from the lines the read gave
+ * (backend/assistant/src/tools/chart.mjs). Tests: tests/assistant-chart.test.mjs.
+ */
+
+/** The lines drawn at first, then at each « more ». */
+export const ROWS_SHOWN = 10;
+/** The fewest lines that raising the minutes may leave. */
+const ROWS_LEFT = 3;
+/** The totals that are also read by 90 minutes. */
+const BY_90 = ["goals", "assists", "xg", "npxg", "xa"];
+
+/**
+ * The measures of a chart, { key, base?, unit?, valueOf, isRanked }. A total is also given by 90 minutes; it ranks
+ * the lines only when the chart holds every player, since the best by 90 minutes may be under the last of the best
+ * totals.
+ */
+export function measuresOf({ measures, isWhole, rows }) {
+  const given = measures.map((measure, index) => ({
+    ...measure,
+    isRanked: true,
+    valueOf: (row) => row.values[index],
+  }));
+  const [first] = given;
+  const isTimed = rows.every((row) => row.minutes > 0);
+  if (first.base !== "total" || !BY_90.includes(first.key) || !isTimed)
+    return given;
+  const valueOf = (row) => (first.valueOf(row) * 90) / row.minutes;
+  return [
+    ...given,
+    { key: first.key, base: "per90", isRanked: isWhole, valueOf },
+  ];
+}
+
+/** The minutes a reader can ask for, { min, max, step }, or null when there is nothing to choose. */
+export function minutesOf({ rows, minutes: min = 0, isWhole }) {
+  if (!rows.every((row) => Number.isFinite(row.minutes))) return null;
+  // Under the best of a longer list, the ten lines left are still the ten best of those who played as much.
+  const left = isWhole ? ROWS_LEFT : ROWS_SHOWN;
+  const top = rows.map((row) => row.minutes).sort((a, b) => b - a)[left - 1];
+  const step = top - min > 1000 ? 10 : 1;
+  const max = min + Math.floor((top - min) / step) * step;
+  return max > min ? { min, max, step } : null;
+}
+
+/** The lines of a measure, the highest first; at the same figure, first the one who played the least. */
+export const linesOf = (rows, { valueOf }, minutes = 0) =>
+  rows
+    .filter((row) => Number.isFinite(valueOf(row)) && !(row.minutes < minutes))
+    .map((row) => ({ row, value: valueOf(row) }))
+    .sort((a, b) => b.value - a.value || a.row.minutes - b.row.minutes || 0);
+
+/** The decimals of a measure's figures, the same on every line. */
+export const digitsOf = (rows, { base, valueOf }) =>
+  rows.every((row) => valueOf(row) == null || Number.isInteger(valueOf(row)))
+    ? 0
+    : base && base !== "total"
+      ? 2
+      : 1;

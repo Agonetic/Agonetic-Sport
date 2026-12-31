@@ -11,5 +11,6 @@ export const season = z.string().regex(/^\d{4}(?:[/-](?:\d{2}|\d{4}))?$/).option
 export const edition = z.string().trim().min(4).max(72).optional().describe("Saison ou libellé exact de l’édition dans le catalogue");
 export const competition = z.string().trim().min(2).max(60).describe("Nom ou identifiant (l_…) de la compétition, par exemple « Ligue 1 »");
 export const day = z.iso.date();
+export const round = z.enum(["seiziemes", "huitiemes", "quarts", "demies", "finale"]);
 export const limit = z.int().min(1).max(ROWS_MAX).optional().describe(`Nombre de lignes, ${ROWS_MAX} au plus`);
 export const page = z.int().min(1).max(50).optional().describe("Page suivante de la même liste, à partir de 1");

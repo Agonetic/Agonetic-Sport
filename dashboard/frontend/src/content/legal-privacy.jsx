@@ -27,7 +27,7 @@ export const privacy = {
   title: "Confidentialité",
   description:
     "Les données qu'Agonetic Sport traite, avec ou sans compte, la connexion avec Google, les prestataires, les cookies, la suppression du compte et vos droits.",
-  updated: "2026-12-29",
+  updated: "2026-12-31",
   intro: (
     <>
       Cette page explique quelles données le site Agonetic Sport (
@@ -340,8 +340,14 @@ export const privacy = {
                 votre nom, ni votre adresse e-mail, ni votre identifiant.
               </p>
               <p>
-                Agonetic Sport ne garde ni vos questions ni les réponses. La
-                conversation reste dans l'onglet ouvert de votre navigateur.
+                Votre compte garde vos conversations avec l'assistant, pour que
+                vous puissiez les retrouver et les continuer : vos questions,
+                les réponses et leurs graphiques. Vous supprimez celles que vous
+                voulez à tout moment, avec ou sans offre payante. Il en garde
+                200 au plus, et moins si elles sont très longues ; au-delà,
+                celle que vous avez laissée le plus longtemps est effacée.
+              </p>
+              <p>
                 Anthropic efface ce qu'elle reçoit sous 30 jours, sauf si la loi
                 ou la lutte contre les abus lui demande de le garder plus
                 longtemps. N'écrivez pas de données personnelles dans vos
@@ -355,7 +361,13 @@ export const privacy = {
             nowrap={[2]}
             rows={[
               ...when(assistantOn(), [
-                "Nombre de questions par jour et quantité de texte traitée",
+                "Conversations avec l'assistant : questions, réponses, graphiques et dates",
+                "Vous permettre de les retrouver et de les continuer",
+                "AWS",
+                "Jusqu'à ce que vous les supprimiez, ou jusqu'à la suppression du compte",
+              ]),
+              ...when(assistantOn(), [
+                "Nombre de questions par jour, quantité de texte traitée et ce qu'elle a coûté",
                 "Appliquer les limites de votre offre, suivre les coûts",
                 "AWS",
                 "Jusqu'à la suppression du compte",
@@ -698,7 +710,7 @@ export const privacy = {
               ...when(assistantOn(), [
                 <code>vega.assistant</code>,
                 "Stockage de session",
-                "Conversation avec l'assistant",
+                "Conversation ouverte avec l'assistant",
                 "Déconnexion ou fermeture de l'onglet",
               ]),
               ...when(mcpOn(), [

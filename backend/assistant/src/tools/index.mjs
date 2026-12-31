@@ -8,6 +8,7 @@
  */
 import { z } from "zod";
 import { ReadRefusal } from "./api.mjs";
+import { chartOf } from "./chart.mjs";
 import { rechercher } from "./search.mjs";
 import { fiche_joueur, meilleurs_joueurs } from "./players.mjs";
 import { classement, fiche_club, fiche_selection } from "./teams.mjs";
@@ -47,16 +48,20 @@ const REFUSALS = {
 
 /**
  * Runs one tool: `{ ok, value }`, `value` being what the model reads, a refusal included. Only a fault of our own
- * code or a cancelled question is thrown. `context`: { read, catalogue, today, redistributes }.
+ * code or a cancelled question is thrown. `context`: { read, catalogue, today, redistributes }. `isDrawn`: the lines are
+ * for the page too, as `chart` (chart.mjs), when the read can be drawn.
  */
-export async function runTool(name, input, context) {
+export async function runTool(name, input, context, { isDrawn = false } = {}) {
   if (!Object.hasOwn(TOOLS, name)) return { ok: false, value: { erreur: "Outil inconnu." } };
   const tool = TOOLS[name];
   const parsed = tool.input.safeParse(input);
   if (!parsed.success)
     return { ok: false, value: { erreur: "Paramètres invalides.", details: parsed.error.issues.slice(0, 5).map((i) => `${i.path.join(".") || "entrée"} : ${i.message}`) } };
+  let chart = null;
+  const draw = isDrawn && tool.isDrawable ? (lines) => (chart = chartOf(lines)) : null;
   try {
-    return { ok: true, value: await tool.run(parsed.data, context) };
+    const value = await tool.run(parsed.data, { ...context, draw });
+    return { ok: true, value, ...(chart && { chart }) };
   } catch (error) {
     if (error instanceof ToolRefusal) return { ok: false, value: { erreur: error.message, ...error.details } };
     if (error instanceof ReadRefusal) return { ok: false, value: REFUSALS[error.kind](error) };

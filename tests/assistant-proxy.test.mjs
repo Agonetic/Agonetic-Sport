@@ -137,7 +137,7 @@ test("R6 a reader who leaves closes the assistant's request", async () => {
 });
 
 test("R7 a refusal keeps its status and its details", async () => {
-  const error = { code: "QUOTA_REACHED", scope: "day", limit: 10, level: 2, resetsOn: "2026-12-26" };
+  const error = { code: "QUOTA_REACHED", scope: "week", level: 2, resetsOn: "2026-12-28" };
   const { deps } = setup({ answer: () => Response.json({ ok: false, error }, { status: 429 }) });
   const response = await handleAssistantRequest(post(), deps);
   assert.equal(response.status, 429);

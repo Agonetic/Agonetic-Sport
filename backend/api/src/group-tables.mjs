@@ -22,16 +22,22 @@ const byPlace = "place"; // in a group: the place after the first phase
 // season, even though all results contribute to the final points.
 // https://bfunion.bg/uploads/2022-09-01/Naredba_Parvenstva_Turniri-2022.pdf#page=12
 // https://bfunion.bg/uploads/2024-08-15/final-naredba-15082024.pdf#page=13
-function bulgarianTie(a, b, rows, matches) {
+function byDirectGamesAndPairAwayGoals(a, b, rows, matches) {
   const pair = [...rows.values()].filter((r) => r.points === a.points).length === 2;
   return (pair ? byMeetingsThenAwayGoals : byMeetings)(a, b, rows, matches);
 }
 const bulgarianGroup = (name, size) => ({ name, size, legs: size === 4 ? 2 : 1, regularTie: size !== 4 });
 const bulgarian = (title, down) => ({
-  meetings: 2, tie: bulgarianTie,
+  meetings: 2, tie: byDirectGamesAndPairAwayGoals,
   groups: [bulgarianGroup(TITLE, title), bulgarianGroup(EUROPE, 4), bulgarianGroup(DOWN, down)],
 });
 
+// A single stage can still have three or four meetings per pair. Require
+// the whole format for the size of the field, never an arbitrary prefix.
+const single = (legs, tie) => [{ legs, tie }];
+// PFL art. 8.2, from 2024/25. Earlier editions ranked the direct games first.
+const azeriWins = (a, b, rows, matches) =>
+  byWins(a, b) || b.difference - a.difference || b.goalsFor - a.goalsFor || byMeetings(a, b, rows, matches);
 const two = (meetings, first, second, legs, rules, group) => [{ meetings, ...rules, groups: [
   { size: first, name: TITLE, legs: legs[0], ...group },
   { size: second, name: DOWN, legs: legs[1], ...group },
@@ -43,6 +49,13 @@ const two = (meetings, first, second, legs, rules, group) => [{ meetings, ...rul
  * top of those points; a group without a name plays ties and has no table. `tie`, `groupTie`: between clubs level on points.
  */
 export const GROUP_LEAGUES = Object.freeze({
+  l_v0000259: single(() => 2), // Sweden
+  l_v0000303: single(() => 2), // Kazakhstan
+  l_v0000312: single(() => 3, byWins), // Hungary
+  l_v0000304: single(() => 4, byMeetings), // Kosovo
+  l_v0000265: single(n => n === 12 ? 3 : 4, azeriWins), // Azerbaijan
+  l_v0000267: single(n => n === 10 ? 4 : 3, byMeetings), // Bosnia and Herzegovina
+  l_v0000308: single(() => 3, byMeetings), // North Macedonia
   l_1LMdEO: two(3, 6, 6, [1, 1]), // Scotland
   l_49Zmno: two(2, 6, 6, [2, 2]), // Denmark
   l_3zsMpo: two(2, 6, 6, [2, 2], { tie: byMeetingsThenAwayGoals }, { half: "down" }), // Austria
@@ -190,6 +203,9 @@ const LETTERS = {
 };
 // Points taken from a club, during the first phase and after it: the published tables say so, no match does.
 const TAKEN = {
+  // Published decisions. The matches (including awarded results) still count.
+  "l_v0000267|2023": { t_v0000291: [3,0] }, // FK Sarajevo
+  "l_v0000267|2024": { t_v0018196: [3,0] }, // Sloboda Tuzla
   "l_16Sq13|2022": { t_3EwBw0: [0,3], t_3A3W9Z: [0,3], t_2W4Cwa: [0,3], t_2YA08x: [0,1] }, // Maccabi Haifa FC, Hapoel Be'er Sheva FC, Beitar Jerusalem FC, Hapoel Tel Aviv FC
   "l_16Sq13|2023": { t_3EwBw0: [2,0], t_1IswJk: [1,0], t_2W4Cwa: [5,0], t_2YA08x: [1,0] }, // Maccabi Haifa FC, Ihoud Bnei Sakhnin FC, Beitar Jerusalem FC, Hapoel Tel Aviv FC
   "l_16Sq13|2024": { t_3A3W9Z: [2,0], t_3EwBw0: [1,0], t_1IswJk: [1,0], t_2W4Cwa: [0,1] }, // Hapoel Be'er Sheva FC, Maccabi Haifa FC, Ihoud Bnei Sakhnin FC, Beitar Jerusalem FC
@@ -224,6 +240,20 @@ export function groupTables(league, season, matches, ids) {
   }
   for (const format of GROUP_LEAGUES[league] ?? []) {
     const leagueGames = played.filter((m) => !m.playoff && (!m.round || /^\d+$/.test(m.round)));
+    if (format.legs) {
+      const clubs = clubsOf(leagueGames);
+      if (clubs.size !== ids?.size || [...clubs.keys()].some(id => !ids.has(id))) return null;
+      const phase = roundRobin(leagueGames, format.legs(clubs.size), clubs.size);
+      if (!phase || phase.length !== played.length) return null;
+      const taken = TAKEN[edition];
+      const tie = league === "l_v0000265" && Number(String(season).slice(0,4)) < 2024 ? byDirectGamesAndPairAwayGoals : format.tie;
+      const rows = ranked(phase, clubs, 1, r => -(taken?.[r.id]?.[0] ?? 0), tie);
+      // Both withdrawals retained their results but had no final place.
+      // https://www.rsssf.org/tablesn/nmkd2025.html
+      const placed = edition === "l_v0000308|2024"
+        ? rows.filter(r => r.id !== "t_v0017446" && r.id !== "t_v0017479") : rows;
+      return [{ name: "", rows: placed.map((r,i) => ({...r, position:i+1})) }];
+    }
     const tables = format.tournaments ? tournaments(format.tournaments, played)
       : championship(format, leagueGames, TAKEN[edition] ?? {}, Number(String(season).slice(0, 4)));
     if (tables && (league !== "l_v0000270" || completeBulgarian(tables, leagueGames, ids))) return tables;

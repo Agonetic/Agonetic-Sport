@@ -1916,8 +1916,8 @@ class ModelsTest(unittest.TestCase):
         cls.db.close()
 
     @classmethod
-    def build(cls):
-        x = cls.db.execute
+    def build(cls, db=None):
+        x = (cls.db if db is None else db).execute
         x("INSERT INTO core.competitions(id,name,country_code,kind) VALUES(1,'Ligue 1',NULL,'league')")
         x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('competition','pitchapi','l_3FJFUl',1)")
         x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(1,1,2025,'2025/2026')")
@@ -3286,6 +3286,89 @@ class ModelsTest(unittest.TestCase):
                    final_third_entries = NULL, final_third_entries_pct = NULL, penalty_area_entries = NULL, penalty_area_entries_pct = NULL
                  WHERE season_id = 2025 AND match_id = %s AND team_id = %s""", (match, team))
             x("DELETE FROM core.players WHERE id IN (9801, 9802)")
+
+
+@unittest.skipUnless(DSN and psycopg, "requires disposable local models DB and psycopg")
+class DailyCorrectionsTest(unittest.TestCase):
+    def setUp(self):
+        from vega.calculator import refresh_competition_season
+        from vega.store import Store
+
+        target = urlparse(DSN)
+        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_models_test":
+            raise RuntimeError("dedicated local models DB required")
+        self.db = fresh(DSN)
+        self.addCleanup(self.db.close)
+        Store(self.db).season("2025/2026")
+        ModelsTest.build(self.db)
+        refresh_competition_season(self.db, 1)
+        models.refresh_season(self.db, 2025)
+
+    def test_ranking_only_covers_inputs_seen_at_the_start_of_the_pass(self):
+        from unittest.mock import patch
+        from vega import power, worker
+
+        x = self.db.execute
+        x("UPDATE core.matches SET kickoff_at = (match_date + time '12:00') AT TIME ZONE 'UTC'")
+        now = datetime.now(timezone.utc) + timedelta(days=2)
+        refresh = power.refresh_players
+
+        def correct_after_read(conn, season):
+            result = refresh(conn, season)
+            x("UPDATE core.player_match_stats SET minutes_played=70 WHERE match_id=1 AND player_id=104")
+            x("UPDATE core.matches SET updated_at=clock_timestamp() WHERE id=1")
+            return result
+
+        with patch.object(power, "refresh_players", side_effect=correct_after_read):
+            models.refresh_daily(self.db, 2025, global_models=False)
+        self.assertIn(2025, worker.due_seasons(self.db, now))
+        models.refresh_daily(self.db, 2025, global_models=False)
+        self.assertNotIn(2025, worker.due_seasons(self.db, now))
+        self.assertEqual(x("SELECT minutes FROM agg.player_power_matches WHERE match_id=1 AND player_id=104").fetchone(), (70,))
+        x("UPDATE core.matches SET status='canceled', home_score=NULL, away_score=NULL, updated_at=clock_timestamp() WHERE id=1")
+        power.refresh_elo(self.db)
+        self.assertIn(2025, worker.due_seasons(self.db, now))
+        models.refresh_daily(self.db, 2025, global_models=False)
+        self.assertEqual(x("SELECT count(*) FROM agg.player_power_matches WHERE match_id=1").fetchone(), (0,))
+        self.assertEqual(x("SELECT count(*) FROM agg.player_match_grades WHERE match_id=1").fetchone(), (0,))
+        self.assertNotIn(2025, worker.due_seasons(self.db, now))
+
+    def test_july_withdrawal_refreshes_the_previous_award_year(self):
+        from vega import power, scope
+        from vega.store import Store
+
+        x = self.db.execute
+        Store(self.db).season("2026/2027")
+        x("INSERT INTO core.competitions(id,name,kind) VALUES (92,'Other League','league')")
+        x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (92,92,2026,'2026')")
+        for mid, day in ((90001, "2026-07-12"), (90002, "2026-10-12")):
+            x("""INSERT INTO core.matches(id,competition_season_id,season_id,match_date,kickoff_at,status,
+                      home_team_id,away_team_id,home_score,away_score,source)
+                 VALUES (%s,92,2026,%s,%s,'finished',1,2,2,1,'pitchapi')""", (mid, day, day + "T12:00Z"))
+            x("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,position_id,minutes_played,
+                      goals,touches,tackles,recoveries,interceptions,clearances)
+                 SELECT 2026,%s,team_id,player_id,position_id,minutes_played,goals,touches,tackles,recoveries,interceptions,clearances
+                 FROM core.player_match_stats WHERE season_id=2025 AND match_id=1 AND team_id IN (1,2)""", (mid,))
+        power.refresh_elo(self.db)
+        power.refresh_players(self.db, 2025)
+        self.assertEqual(x("SELECT count(*) FROM agg.player_power_matches WHERE match_id=90001").fetchone(), (22,))
+        self.assertFalse(power.previous_year_changed(self.db, 2026))
+        x("UPDATE core.matches SET updated_at=clock_timestamp(),status='canceled',home_score=NULL,away_score=NULL WHERE id=90001")
+        self.assertTrue(power.previous_year_changed(self.db, 2026))
+        models.refresh_daily(self.db, 2026, global_models=False)
+        self.assertEqual(x("SELECT count(*) FROM agg.player_power_matches WHERE match_id=90001").fetchone(), (0,))
+        self.assertFalse(power.previous_year_changed(self.db, 2026))
+        x("UPDATE core.matches SET updated_at=clock_timestamp(),status='finished',home_score=2,away_score=1 WHERE id=90001")
+        power.refresh_players(self.db, 2025)
+        self.assertEqual(x("SELECT count(*) FROM agg.player_power_matches WHERE match_id=90001").fetchone(), (22,))
+        x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('competition','pitchapi',%s,92)",
+          (next(iter(scope.REMOVED)),))
+        # A reschedule can cross the award-year boundary before removal.
+        x("UPDATE core.matches SET match_date='2026-08-02',kickoff_at='2026-08-02T12:00Z' WHERE id=90001")
+        scope.purge(self.db, self.db)
+        self.assertIn(2025, power.stale_rankings(self.db))
+        power.refresh_players(self.db, 2025)
+        self.assertEqual(x("SELECT count(*) FROM agg.player_power_matches WHERE match_id=90001").fetchone(), (0,))
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local models DB and psycopg")

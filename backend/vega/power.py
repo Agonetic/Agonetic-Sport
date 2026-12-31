@@ -2292,7 +2292,10 @@ def previous_year_changed(conn, season):
                     WHERE r.kind = 'players' AND r.season_id = %(previous)s AND r.status = 'published'), '-infinity'::timestamptz)
            FROM core.matches m
            JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
-           WHERE m.season_id = %(season)s AND m.status = 'finished' AND m.match_date < %(start)s
+           WHERE m.season_id = %(season)s
+             AND ((m.status = 'finished' AND m.match_date < %(start)s)
+                  OR EXISTS (SELECT 1 FROM agg.player_power_matches pp
+                             WHERE pp.season_id = %(previous)s AND pp.match_id = m.id))
              AND EXISTS (SELECT 1 FROM core.player_match_stats s WHERE s.season_id = %(previous)s)""",
         {"season": season, "previous": season - 1, "start": start},
     ).fetchone()

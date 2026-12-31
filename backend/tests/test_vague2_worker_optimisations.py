@@ -570,21 +570,26 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
         self._fresh_db()
         inplay_calls, returns_calls = [], []
         seen_flags = []
+        before_elo = self.db.execute("SELECT clock_timestamp()").fetchone()[0]
+        elo_reads = []
 
-        def spy_daily(conn, season, *, elo=True, global_models=True):
-            seen_flags.append((season, elo, global_models))
+        def spy_daily(conn, season, *, elo=True, global_models=True, started_at=None):
+            seen_flags.append((season, elo, global_models, started_at))
 
         with mock.patch.object(inplay, "refresh", lambda conn: inplay_calls.append(1)), \
                 mock.patch.object(returns, "refresh", lambda conn, d: returns_calls.append(d)), \
                 mock.patch.object(worker, "due_seasons", lambda conn, now: [2025, 2026]), \
-                mock.patch.multiple(power, refresh_elo=lambda conn: None, stale_rankings=lambda conn: []), \
+                mock.patch.multiple(power, refresh_elo=lambda conn: elo_reads.append(conn.execute("SELECT clock_timestamp()").fetchone()[0]), stale_rankings=lambda conn: []), \
                 mock.patch.object(models, "refresh_daily", spy_daily):
             now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
             w = worker.Worker(Store(self.db), types.SimpleNamespace(), clock=lambda: now, cohort_delay=0)
             with contextlib.redirect_stdout(io.StringIO()):
                 w.daily()
 
-        self.assertEqual(seen_flags, [(2026, False, False), (2025, False, False)])
+        cutoff = seen_flags[0][-1]
+        self.assertLessEqual(before_elo, cutoff)
+        self.assertLessEqual(cutoff, elo_reads[0])
+        self.assertEqual(seen_flags, [(2026, False, False, cutoff), (2025, False, False, cutoff)])
         self.assertEqual(len(inplay_calls), 1, f"inplay.refresh must run once per pass, got {len(inplay_calls)}")
         self.assertEqual(len(returns_calls), 1, f"returns.refresh must run once per pass, got {len(returns_calls)}")
 

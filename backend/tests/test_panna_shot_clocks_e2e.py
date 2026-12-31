@@ -122,6 +122,30 @@ class ShotClocks(OptaFilesCase):
         self.assertEqual(self.command("--dry-run")["shots"], 0)
         self.assertEqual(self.x("SELECT revision FROM core.matches WHERE id=%s", (self.mid,)).fetchone(), revision)
 
+    def test_withheld_local_links_never_authorize_a_new_identity_or_a_different_club(self):
+        self.cup()
+        self.missing()
+        self.x("""UPDATE core.shots SET team_id=NULL,player_id=NULL
+                  WHERE season_id=2026 AND match_id=%s AND provider_shot_key='101'""", (self.mid,))
+        self.x("""UPDATE core.match_actions SET team_id=NULL,source_team_key=%s
+                  WHERE season_id=2026 AND match_id=%s AND event_id=101""", (H, self.mid))
+        plan = self.command("--dry-run")
+        self.assertEqual(plan["shots"], 2)
+        self.x("UPDATE core.match_actions SET source_team_key=%s WHERE season_id=2026 AND event_id=101", (A,))
+        self.assertEqual(self.command("--dry-run")["shots"], 1)
+        self.x("UPDATE core.match_actions SET source_team_key=%s WHERE season_id=2026 AND event_id=101", (H,))
+        self.x("UPDATE core.shots SET reported_player_key='a1' WHERE season_id=2026 AND provider_shot_key='101'")
+        self.assertEqual(self.command("--dry-run")["shots"], 1)
+        self.x("UPDATE core.shots SET reported_player_key=NULL WHERE season_id=2026 AND provider_shot_key='101'")
+        self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason)
+                  VALUES ('match','opta','cup','N',%s,'duplicate')""", ([self.mid],))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.x("DELETE FROM ops.identity_review WHERE entity_type='match' AND provider_key='cup'")
+        self.assertEqual(self.command("--at-most", "2", "--plan-sha256", plan["plan"])["updated"], 2)
+        self.assertEqual(self.x("""SELECT team_id,player_id,reported_player_key,second FROM core.shots
+                                   WHERE season_id=2026 AND match_id=%s AND provider_shot_key='101'""",
+                                (self.mid,)).fetchone(), (None, None, None, None))
+
     def test_disputed_inputs_and_kicks_stay_out_of_a_clock_only_repair(self):
         self.cup()
         self.missing()

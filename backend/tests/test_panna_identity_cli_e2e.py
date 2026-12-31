@@ -215,6 +215,54 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             ("El Fenomeno", "other"),
         )
 
+    def test_operator_cannot_replace_a_concurrent_key_owner_or_create_from_a_stale_review(self):
+        from vega.panna.identity_cli import manage_entity_alias, resolve_identity_review
+        from vega.panna.reconcile import record_review
+
+        self._reset()
+        x = self.db.execute
+        x("SET ROLE vega_collect")
+        self.addCleanup(x, "RESET ROLE")
+        x("INSERT INTO core.players(id,name) VALUES (41,'Original'),(42,'Other'),(43,'Former')")
+        x("UPDATE core.players SET merged_into=41 WHERE id=43")
+        x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+             VALUES ('player','opta','first',41,true),('player','opta','former',43,false)""")
+        record_review(self.db, "team", "opta", "club", "Old Club", [], "NO_MATCH", "country=ENG")
+        execute = type(self.db).execute
+        with psycopg.connect(DSN, autocommit=True) as operator:
+            operator.execute("SET ROLE vega_collect")
+            operator.execute("SET statement_timeout = '2s'")
+
+            def interleave(conn, query, params=None, **kw):
+                if conn is self.db and "SET name = %s" in str(query):
+                    manage_entity_alias(operator, entity_type="player", target_id=42,
+                                        add_old_ids=["opta:" + params[0]])
+                if conn is self.db and "INSERT INTO core.teams" in str(query):
+                    record_review(operator, "team", "opta", "club", "New Club", [], "NO_MATCH", "country=FRA")
+                return execute(conn, query, params, **kw)
+
+            with patch.object(type(self.db), "execute", interleave):
+                for flag in ("set_provider_ids", "add_old_ids"):
+                    with self.subTest(flag=flag), self.assertRaises(ValueError):
+                        manage_entity_alias(self.db, entity_type="player", target_id=41,
+                                            rename_to=flag, **{flag: ["opta:" + flag]})
+                with self.subTest("changed review"), self.assertRaises(ValueError):
+                    resolve_identity_review(self.db, entity_type="team", provider="opta", provider_key="club",
+                                            action="create")
+
+        self.assertEqual(x("SELECT name FROM core.players WHERE id=41").fetchone(), ("Original",))
+        self.assertEqual(x("SELECT count(*) FROM core.teams").fetchone(), (0,))
+        self.assertEqual(x("SELECT status,provider_name FROM ops.identity_review").fetchone(), ("pending","New Club"))
+        self.assertCountEqual(
+            x("SELECT provider_key, entity_id, is_current FROM core.provider_ids").fetchall(),
+            [("first",41,True), ("former",43,False), ("set_provider_ids",42,False), ("add_old_ids",42,False)],
+        )
+        manage_entity_alias(self.db, entity_type="player", target_id=41, set_provider_ids=["opta:former"])
+        self.assertEqual(x("SELECT provider_key, entity_id FROM core.provider_ids WHERE is_current").fetchall(),
+                         [("former",41)])
+        resolve_identity_review(self.db, entity_type="team", provider="opta", provider_key="club", action="create")
+        self.assertEqual(x("SELECT name,country_code FROM core.teams").fetchall(), [("New Club","FRA")])
+
     def test_pn105_hardening_quarantine_guards_date_conflicts_and_reconcile_edge_cases(self):
         """Audit R1 regression tests for P0-1, P1-4, P1-5, P2-1, P2-4, and reconcile_teams retired/quarantined keys."""
         self._reset()

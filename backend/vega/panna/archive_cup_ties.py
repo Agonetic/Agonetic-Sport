@@ -11,15 +11,11 @@ import hashlib
 import json
 import re
 
-import psycopg
-
 from . import archive_club_proof as clubs
 from . import archive_sides as sides
-from .archive_regulation import _SHEETS
-from .missing_shot_periods import _LOCK
 
 BOOK = sides.BOOK.with_name("reviewed_archive_cup_ties.json")
-_PROOF = "413a359902424053a3425c98f73fd7764c43e723de0e7db3ed4fc9dc3208a160"
+_PROOF = "39db701aaf18c94f8f4c277d10af9a2df63da4a2968d2366c284f81caca24357"
 _TOWN, _UNITED = 8371, 5980
 _LABEL = "fa-cup-hereford-united"
 
@@ -69,6 +65,16 @@ def _target(record):
     return row, goals
 
 
+_ALL_LINKS = """
+SELECT p.provider_key,p.entity_id,p.is_current,t.name,p.provider::text,p.xmin::text,t.xmin::text,
+       t.merged_into IS NOT NULL OR t.is_national IS TRUE OR blocked.entity_id IS NOT NULL
+FROM core.provider_ids p JOIN core.teams t ON t.id=p.entity_id
+LEFT JOIN ops.identity_blocked_entities blocked ON blocked.entity_type='team' AND blocked.entity_id=p.entity_id
+WHERE p.entity_type='team' AND p.entity_id=ANY(%s::integer[])
+ORDER BY p.entity_id,p.provider,p.provider_key
+"""
+
+
 def _owners(conn, lock):
     """Verify both separate, sealed Hereford keys and the opponent aliases.
 
@@ -77,23 +83,25 @@ def _owners(conn, lock):
     """
     required = {int(k): tuple(v) for k, v in _book()["clubs"].items()}
     ids = sorted(required)
-    links = conn.execute(sides._LINKS + (" FOR SHARE OF p,t" if lock else ""), (ids,)).fetchall()
+    links = conn.execute(_ALL_LINKS + (" FOR SHARE OF p,t" if lock else ""), (ids,)).fetchall()
     pairs = sorted((r[4], r[0]) for r in links)
     sealed = {r[:2]: r[2:] for r in conn.execute(
         clubs._REGISTRY, ([p for p, _ in pairs], [k for _, k in pairs]))}
     invalid = set()
     eligible = set()
+    inventory = defaultdict(list)
     for key, tid, current, name, provider, _, _, blocked in links:
-        baseline, active, corrected, owner, enabled, disputed, linked = sealed[provider, key]
-        if (blocked or disputed or linked not in (None, tid)
-                or corrected and (owner, enabled) != (tid, current)):
+        inventory[tid].append([provider, key, current])
+        linked = tid if provider == "transfermarkt" else None
+        if blocked or sealed[provider, key] != (tid, current, False, None, None, False, linked):
             invalid.add(tid)
-        if provider == "vega" and current:
-            if ((key, name) == required[tid] and (baseline, active) == (tid, True)
-                    and not corrected and linked is None):
-                eligible.add(tid)
-            else:
-                invalid.add(tid)
+        if provider == "vega" and current and (key, name) == required[tid]:
+            eligible.add(tid)
+    # Bind the inactive aliases too. An alias moved to an unrelated team
+    # vanishes from the query and would otherwise look like a clean record.
+    for tid, items in inventory.items():
+        if sides._digest(sorted(items)) != _book()["binding_sha256"][str(tid)]:
+            invalid.add(tid)
     return eligible - invalid, [links, sorted(sealed.items())]
 
 
@@ -150,24 +158,24 @@ def _group(conn, rows, lock):
     approximate name, historical count or a match on the same day.
     """
     book = _book()
-    group = [s["before"] for s in book["sheets"].values() if s["side"]]
     clause = " FOR SHARE" if lock else ""
     old = conn.execute("""SELECT id FROM core.matches WHERE home_team_id=%s OR away_team_id=%s
                           ORDER BY id LIMIT 5""" + clause, (_TOWN, _TOWN)).fetchall()
     expected = sorted((r[0],) for r in rows if _TOWN in r[5:7])
-    if old != expected or any(v not in rows for v in book["witnesses"].values()):
-        return False
-    for row in group:
-        conflict = conn.execute("""
-            SELECT id FROM core.matches WHERE season_id=%s AND match_date=%s AND id<>%s
-            AND (home_team_id=%s OR away_team_id=%s) LIMIT 1""" + clause,
-            (row[2], row[14], row[0], _UNITED, _UNITED)).fetchone()
-        if conflict:
-            return False
-    return True
+    return old == expected and all(v in rows for v in book["witnesses"].values())
+
+
+def _collision(conn, target, lock):
+    teams = target[5:7]
+    return conn.execute("""
+        SELECT id FROM core.matches WHERE season_id=%s AND match_date=%s AND id<>%s
+        AND (home_team_id=ANY(%s::int[]) OR away_team_id=ANY(%s::int[])) LIMIT 1"""
+        + (" FOR SHARE" if lock else ""), (target[2], target[14], target[0], teams, teams)).fetchone()
 
 
 def _plan(conn, lock):
+    from .archive_regulation import _SHEETS
+
     book = _book()
     sheets = book["sheets"]
     wanted = [s["before"] for s in sheets.values()] + list(book["witnesses"].values())
@@ -194,7 +202,7 @@ def _plan(conn, lock):
         if (mid not in context or context[mid][-1] or mid in blocked or row[-1]
                 or context[mid][:2] != ("Angleterre", record["round"])):
             held["protected"] += 1
-        elif not ids <= owners:
+        elif not ids <= owners or _collision(conn, target, lock):
             held["identity"] += 1
         elif row == target and events[mid] == goals and corrections[mid] == _correction(record):
             known.add(mid)
@@ -206,9 +214,10 @@ def _plan(conn, lock):
     # of the other group can never license the remaining identity transfers.
     group = {r["before"][0] for r in sheets.values() if r["side"]}
     if not complete or not (group <= set(pending) or group <= known):
-        refused = group.intersection(pending)
+        refused = group.intersection(set(pending) | known)
         if refused:
             held["witness"] += len(refused)
+            known.difference_update(group)
             pending = [mid for mid in pending if mid not in group]
     changes = [sheets[r[4]] for r in targets if r[0] in pending]
     report = dict(status="ok", matches=len(changes), known=len(known), held=dict(held),
@@ -284,6 +293,9 @@ def _apply(conn, changes):
 
 
 def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
+    import psycopg
+    from .missing_shot_periods import _LOCK
+
     if (dry_run and (at_most is not None or plan_sha256 is not None)) or (not dry_run and (
             type(at_most) is not int or not 1 <= at_most <= len(_book()["sheets"])
             or not re.fullmatch("[0-9a-f]{64}", plan_sha256 or ""))):

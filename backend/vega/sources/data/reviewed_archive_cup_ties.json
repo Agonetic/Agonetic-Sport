@@ -1,122 +1,23 @@
 {
   "clubs": {
-    "978": [
-      "archive:angleterre:oxford united",
-      "Oxford United FC"
-    ],
-    "5195": [
-      "archive:angleterre:swansea city",
-      "Swansea City AFC"
-    ],
-    "5939": [
-      "archive:angleterre:woking",
-      "Woking"
-    ],
-    "5980": [
-      "archive:angleterre:hereford united",
-      "Hereford United"
-    ],
-    "8371": [
-      "archive:angleterre:hereford town",
-      "Hereford Town"
-    ],
-    "8530": [
-      "archive:angleterre:dagenham redbridge",
-      "Dagenham & Redbridge FC"
-    ]
+    "978": ["archive:angleterre:oxford united","Oxford United FC"],
+    "5195": ["archive:angleterre:swansea city","Swansea City AFC"],
+    "5939": ["archive:angleterre:woking","Woking"],
+    "5980": ["archive:angleterre:hereford united","Hereford United"],
+    "8371": ["archive:angleterre:hereford town","Hereford Town"],
+    "8530": ["archive:angleterre:dagenham redbridge","Dagenham & Redbridge FC"]
   },
   "source_sha256": {
     "engsoccerdata/facup.csv.gz": "0c410bfeafdc73e76e68c5b011a7cbc83e83d543e4ef2957ae697d6c28549bc9",
     "worldclub/goals/eng-fa-cup.csv.gz": "0be57047786a1affebf899887a75b609235966f7182db861d39050018e8f6354"
   },
   "witnesses": {
-    "520077": [
-      520077,
-      1,
-      1991,
-      2862,
-      "r:engsoccerdata/facup/all/1991:54",
-      6188,
-      5980,
-      null,
-      null,
-      null,
-      null,
-      "finished",
-      "engsoccerdata",
-      "engsoccerdata/facup/all/1991",
-      "1991-12-07",
-      "Aylesbury United",
-      "Hereford United",
-      2,
-      3,
-      null,
-      null,
-      null,
-      null,
-      null,
-      null,
-      false
-    ],
-    "519355": [
-      519355,
-      1,
-      1991,
-      2862,
-      "r:engsoccerdata/facup/all/1991:125",
-      5112,
-      5980,
-      null,
-      null,
-      null,
-      null,
-      "finished",
-      "engsoccerdata",
-      "engsoccerdata/facup/all/1991",
-      "1992-01-26",
-      "Nottingham Forest",
-      "Hereford United",
-      2,
-      0,
-      null,
-      null,
-      null,
-      null,
-      null,
-      null,
-      false
-    ]
+    "520077": [520077,1,1991,2862,"r:engsoccerdata/facup/all/1991:54",6188,5980,null,null,null,null,"finished","engsoccerdata","engsoccerdata/facup/all/1991","1991-12-07","Aylesbury United","Hereford United",2,3,null,null,null,null,null,null,false],
+    "519355": [519355,1,1991,2862,"r:engsoccerdata/facup/all/1991:125",5112,5980,null,null,null,null,"finished","engsoccerdata","engsoccerdata/facup/all/1991","1992-01-26","Nottingham Forest","Hereford United",2,0,null,null,null,null,null,null,false]
   },
   "sheets": {
     "r:engsoccerdata/facup/all/1991:101": {
-      "before": [
-        519635,
-        1,
-        1991,
-        2862,
-        "r:engsoccerdata/facup/all/1991:101",
-        5939,
-        8371,
-        null,
-        null,
-        null,
-        null,
-        "finished",
-        "engsoccerdata",
-        "engsoccerdata/facup/all/1991",
-        "1992-01-04",
-        "Woking",
-        "Hereford Town",
-        0,
-        0,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        false
-      ],
+      "before": [519635,1,1991,2862,"r:engsoccerdata/facup/all/1991:101",5939,8371,null,null,null,null,"finished","engsoccerdata","engsoccerdata/facup/all/1991","1992-01-04","Woking","Hereford Town",0,0,null,null,null,null,null,null,false],
       "round": "3",
       "result_line": 12899,
       "goal_lines": [],
@@ -124,126 +25,22 @@
       "side": "away",
       "regulation": null,
       "chronology": null,
-      "urls": [
-        "https://www.11v11.com/teams/hereford-united/tab/matches/season/1992/",
-        "https://bullsnewsarchive.blogspot.com/2009/07/yeovil-and-hereford-clash-in-1992.html",
-        "https://www.worldfootball.net/match-report/co41/england-fa-cup/ma2162861/woking-fc_hereford-united/"
-      ]
+      "urls": ["https://www.11v11.com/teams/hereford-united/tab/matches/season/1992/","https://bullsnewsarchive.blogspot.com/2009/07/yeovil-and-hereford-clash-in-1992.html","https://www.worldfootball.net/match-report/co41/england-fa-cup/ma2162861/woking-fc_hereford-united/"]
     },
     "r:engsoccerdata/facup/all/1991:109": {
-      "before": [
-        519514,
-        1,
-        1991,
-        2862,
-        "r:engsoccerdata/facup/all/1991:109",
-        8371,
-        5939,
-        null,
-        null,
-        null,
-        null,
-        "finished",
-        "engsoccerdata",
-        "engsoccerdata/facup/all/1991",
-        "1992-01-14",
-        "Hereford Town",
-        "Woking",
-        2,
-        1,
-        2,
-        1,
-        null,
-        null,
-        null,
-        null,
-        false
-      ],
+      "before": [519514,1,1991,2862,"r:engsoccerdata/facup/all/1991:109",8371,5939,null,null,null,null,"finished","engsoccerdata","engsoccerdata/facup/all/1991","1992-01-14","Hereford Town","Woking",2,1,2,1,null,null,null,null,false],
       "round": "3",
       "result_line": 12907,
-      "goal_lines": [
-        320,
-        321,
-        322
-      ],
-      "goals": [
-        [
-          8371,
-          0,
-          1,
-          0,
-          "0742bb14419d1d32f5f604d0eb1e86064852ee996c6836230198ce47e8b52bf5"
-        ],
-        [
-          8371,
-          0,
-          2,
-          0,
-          "ee806be960e914542fc55952ebe425f010ed2fe9f70eb16b720143791e22ce28"
-        ],
-        [
-          5939,
-          0,
-          2,
-          1,
-          "a6183ffe11e77daea3e514f27aa6e8cf775609bce4dcbd21ecf75bd55ee2929a"
-        ]
-      ],
+      "goal_lines": [320,321,322],
+      "goals": [[8371,0,1,0,"0742bb14419d1d32f5f604d0eb1e86064852ee996c6836230198ce47e8b52bf5"],[8371,0,2,0,"ee806be960e914542fc55952ebe425f010ed2fe9f70eb16b720143791e22ce28"],[5939,0,2,1,"a6183ffe11e77daea3e514f27aa6e8cf775609bce4dcbd21ecf75bd55ee2929a"]],
       "side": "home",
-      "regulation": [
-        1,
-        1
-      ],
-      "chronology": [
-        [
-          0,
-          42
-        ],
-        [
-          2,
-          82
-        ],
-        [
-          1,
-          101
-        ]
-      ],
-      "urls": [
-        "https://www.11v11.com/teams/hereford-united/tab/matches/season/1992/",
-        "https://bullsnewsarchive.blogspot.com/2009/07/yeovil-and-hereford-clash-in-1992.html",
-        "https://digital.la84.org/digital/api/collection/p17103coll31/id/21179/download#page=1"
-      ],
+      "regulation": [1,1],
+      "chronology": [[0,42],[2,82],[1,101]],
+      "urls": ["https://www.11v11.com/teams/hereford-united/tab/matches/season/1992/","https://bullsnewsarchive.blogspot.com/2009/07/yeovil-and-hereford-clash-in-1992.html","https://digital.la84.org/digital/api/collection/p17103coll31/id/21179/download#page=1"],
       "evidence": "Soccer America, 3 February 1992, p. 30. The away goal comes between the two home goals. The legs sit between Hereford United appearances at Aylesbury and Nottingham Forest."
     },
     "r:engsoccerdata/facup/all/2008:21": {
-      "before": [
-        631601,
-        1,
-        2008,
-        3315,
-        "r:engsoccerdata/facup/all/2008:21",
-        8371,
-        8530,
-        null,
-        null,
-        null,
-        null,
-        "finished",
-        "engsoccerdata",
-        "engsoccerdata/facup/all/2008",
-        "2008-11-08",
-        "Hereford Town",
-        "Dagenham & Redbridge",
-        0,
-        0,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        false
-      ],
+      "before": [631601,1,2008,3315,"r:engsoccerdata/facup/all/2008:21",8371,8530,null,null,null,null,"finished","engsoccerdata","engsoccerdata/facup/all/2008","2008-11-08","Hereford Town","Dagenham & Redbridge",0,0,null,null,null,null,null,null,false],
       "round": "1",
       "result_line": 15439,
       "goal_lines": [],
@@ -251,161 +48,39 @@
       "side": "home",
       "regulation": null,
       "chronology": null,
-      "urls": [
-        "https://www.11v11.com/teams/hereford-united/tab/matches/season/2009/",
-        "https://rsssf.org/tablese/eng09.html"
-      ]
+      "urls": ["https://www.11v11.com/teams/hereford-united/tab/matches/season/2009/","https://rsssf.org/tablese/eng09.html"]
     },
     "r:engsoccerdata/facup/all/2008:44": {
-      "before": [
-        631244,
-        1,
-        2008,
-        3315,
-        "r:engsoccerdata/facup/all/2008:44",
-        8530,
-        8371,
-        null,
-        null,
-        null,
-        null,
-        "finished",
-        "engsoccerdata",
-        "engsoccerdata/facup/all/2008",
-        "2008-11-18",
-        "Dagenham & Redbridge",
-        "Hereford Town",
-        2,
-        1,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        false
-      ],
+      "before": [631244,1,2008,3315,"r:engsoccerdata/facup/all/2008:44",8530,8371,null,null,null,null,"finished","engsoccerdata","engsoccerdata/facup/all/2008","2008-11-18","Dagenham & Redbridge","Hereford Town",2,1,null,null,null,null,null,null,false],
       "round": "1",
       "result_line": 15462,
-      "goal_lines": [
-        4555,
-        4556,
-        4557
-      ],
-      "goals": [
-        [
-          8530,
-          17,
-          1,
-          0,
-          "f313b3ea7f3e099c46005e265df7876534895846ee7996ebe1728fedbb6438c6"
-        ],
-        [
-          8530,
-          33,
-          2,
-          0,
-          "22448670606ef1365620fd690311058c9e84c1d6e04d89bb8255b084980c996f"
-        ],
-        [
-          8371,
-          34,
-          2,
-          1,
-          "9b1aaffc2fbb8f56678b5b14439f6e73a59b9f5d8298e791cdb24833fcdd25d7"
-        ]
-      ],
+      "goal_lines": [4555,4556,4557],
+      "goals": [[8530,17,1,0,"f313b3ea7f3e099c46005e265df7876534895846ee7996ebe1728fedbb6438c6"],[8530,33,2,0,"22448670606ef1365620fd690311058c9e84c1d6e04d89bb8255b084980c996f"],[8371,34,2,1,"9b1aaffc2fbb8f56678b5b14439f6e73a59b9f5d8298e791cdb24833fcdd25d7"]],
       "side": "away",
       "regulation": null,
       "chronology": null,
-      "urls": [
-        "https://www.11v11.com/teams/hereford-united/tab/matches/season/2009/",
-        "https://rsssf.org/tablese/eng09.html"
-      ],
+      "urls": ["https://www.11v11.com/teams/hereford-united/tab/matches/season/2009/","https://rsssf.org/tablese/eng09.html"],
       "evidence": "RSSSF and the goal list agree on 17, 33 and 34. Only the away goal belongs to Hereford United."
     },
     "r:engsoccerdata/facup/all/1992:104": {
-      "before": [
-        524402,
-        1,
-        1992,
-        2877,
-        "r:engsoccerdata/facup/all/1992:104",
-        978,
-        5195,
-        null,
-        null,
-        null,
-        null,
-        "finished",
-        "engsoccerdata",
-        "engsoccerdata/facup/all/1992",
-        "1993-01-12",
-        "Oxford United",
-        "Swansea City",
-        2,
-        2,
-        2,
-        2,
-        4,
-        5,
-        null,
-        null,
-        false
-      ],
+      "before": [524402,1,1992,2877,"r:engsoccerdata/facup/all/1992:104",978,5195,null,null,null,null,"finished","engsoccerdata","engsoccerdata/facup/all/1992","1993-01-12","Oxford United","Swansea City",2,2,2,2,4,5,null,null,false],
       "round": "3",
       "result_line": 13062,
-      "goal_lines": [
-        533,
-        534,
-        535,
-        536
-      ],
-      "goals": [
-        [
-          978,
-          0,
-          1,
-          0,
-          "69fc878831f26079b372eb7026d15157f785c863bc0ccec254ffc2b63ae588b1"
-        ],
-        [
-          978,
-          0,
-          2,
-          0,
-          "3e3c1bf52c54fce65aa9bf270168485eacab0e348e5b71034e8d868b936e7544"
-        ],
-        [
-          5195,
-          0,
-          2,
-          1,
-          "1e9dc691515029415d3104b06c47c292188f646c3feadad4c6f7431ae6801198"
-        ],
-        [
-          5195,
-          0,
-          2,
-          2,
-          "9605ff6753fe4ad83e47abcc81c53118231929561400320cbbcddf724810864c"
-        ]
-      ],
+      "goal_lines": [533,534,535,536],
+      "goals": [[978,0,1,0,"69fc878831f26079b372eb7026d15157f785c863bc0ccec254ffc2b63ae588b1"],[978,0,2,0,"3e3c1bf52c54fce65aa9bf270168485eacab0e348e5b71034e8d868b936e7544"],[5195,0,2,1,"1e9dc691515029415d3104b06c47c292188f646c3feadad4c6f7431ae6801198"],[5195,0,2,2,"9605ff6753fe4ad83e47abcc81c53118231929561400320cbbcddf724810864c"]],
       "side": null,
-      "regulation": [
-        2,
-        2
-      ],
+      "regulation": [2,2],
       "chronology": null,
-      "urls": [
-        "https://digital.la84.org/digital/api/collection/p17103coll31/id/16786/download#page=1",
-        "https://www.statto.com/football/stats/results/1993-01-12/",
-        "https://rageonline.co.uk/mainpage/fixture/1993-01-12/",
-        "https://swans100.com/wp-content/uploads/2013/04/1992-93.pdf#page=12",
-        "https://swans100.com/from-the-archive-2/100-years-of-swans-fa-cup-replays/",
-        "https://www.worldfootball.net/match-report/co41/england-fa-cup/ma2141261/oxford-united_swansea-city/"
-      ],
+      "urls": ["https://digital.la84.org/digital/api/collection/p17103coll31/id/16786/download#page=1","https://www.statto.com/football/stats/results/1993-01-12/","https://rageonline.co.uk/mainpage/fixture/1993-01-12/","https://swans100.com/wp-content/uploads/2013/04/1992-93.pdf#page=12","https://swans100.com/from-the-archive-2/100-years-of-swans-fa-cup-replays/","https://www.worldfootball.net/match-report/co41/england-fa-cup/ma2141261/oxford-united_swansea-city/"],
       "evidence": "Soccer America, 1 February 1993, p. 31. Four goals by 80 minutes (51, 57, 60, 80). The Swansea match programme confirms 5-4 on penalties but its scorer marks are ambiguous. Keep the original scorer records, order and clocks."
     }
+  },
+  "binding_sha256": {
+    "978": "e3f85621d7e12a7419537202d13e979a8942cd52011f5f71b62a15bd764b5f49",
+    "5195": "24834d8137d2ba42470d5939d3a37a1a8b3e68ad80557011b8ceaa19e6365536",
+    "5939": "1ec37cb40ec9e603f780855a615ec06e8be4a0fd5d490194cb0142af92b73f1a",
+    "5980": "310df024895b9555b4a67a48afb70506954a171125d05836e8c22502e69fbe86",
+    "8371": "65fd24dc71ae7706b7b606567d431b54279234ed0a2641d8d3552350d8aebb07",
+    "8530": "146127c298f81c2550fc57f313e9884db29f71118d0d65b31f7a283fb521c447"
   }
 }

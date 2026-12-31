@@ -12,7 +12,7 @@ copies) runs in the loop by default, and in a process of its own in the deployed
 
 import argparse
 from collections import Counter, defaultdict, deque
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timedelta, timezone
 import gc
 import json
@@ -522,6 +522,13 @@ def switch_ahead(conn, on):
         (AHEAD_BUCKET, on),
     )
 
+
+def _drain_dirty_editions(conn):
+    try:
+        row = conn.execute("SELECT ops.drain_dirty_editions()").fetchone()
+        return int(row[0] or 0) if row else 0
+    except psycopg.errors.UndefinedFunction:
+        return 0
 
 def _close_connection(conn):
     with suppress(psycopg.Error):
@@ -1106,12 +1113,7 @@ class Worker:
         started = time.monotonic()
         try:
             now = clock()
-            drained = 0
-            try:
-                row = self.calc_conn.execute("SELECT ops.drain_dirty_editions()").fetchone()
-                drained = int(row[0] or 0) if row else 0
-            except psycopg.errors.UndefinedFunction:
-                drained = 0
+            drained = _drain_dirty_editions(self.calc_conn)
             # One edition that fails at each call keeps neither the lists of the others nor the cohorts waiting.
             done, flushed, failures = 0, 0, []
             with calculator.apart(failures):
@@ -1122,13 +1124,8 @@ class Worker:
                     now=now,
                 )
             if done:
-                # Drain dirty_editions triggered by process_dirty's own resource_versions bumps so
-                # /api/read/home stays on precomputed api.edition_table_form instead of dirty fallback.
-                try:
-                    row = self.calc_conn.execute("SELECT ops.drain_dirty_editions()").fetchone()
-                    drained += int(row[0] or 0) if row else 0
-                except psycopg.errors.UndefinedFunction:
-                    pass
+                # Processing a scope can dirty another edition.
+                drained += _drain_dirty_editions(self.calc_conn)
             if defer_rollups:
                 with calculator.apart(failures):
                     flushed = calculator.flush_deferred_rollups(self.calc_conn, self._deferred_rollups, now=clock())
@@ -1212,11 +1209,8 @@ class Worker:
         from . import lineup
 
         try:
-            if calc_conn is not None:
-                written = lineup.forecast_matches(calc_conn, self.clock(), self._lineup_seen)
-            else:
-                with self._scoped_calc_conn() as scoped_cc:
-                    written = lineup.forecast_matches(scoped_cc, self.clock(), self._lineup_seen)
+            with (nullcontext(calc_conn) if calc_conn is not None else self._scoped_calc_conn()) as conn:
+                written = lineup.forecast_matches(conn, self.clock(), self._lineup_seen)
             if written:
                 print(f"lineup forecasts matches={written}", flush=True)
             return written
@@ -1231,11 +1225,8 @@ class Worker:
         from . import arrival_grades
 
         try:
-            if calc_conn is not None:
-                done = arrival_grades.refresh(calc_conn, self.clock())
-            else:
-                with self._scoped_calc_conn() as scoped_cc:
-                    done = arrival_grades.refresh(scoped_cc, self.clock())
+            with (nullcontext(calc_conn) if calc_conn is not None else self._scoped_calc_conn()) as conn:
+                done = arrival_grades.refresh(conn, self.clock())
             if done["matches"]:
                 print(f"match grades matches={done['matches']} players={done['players']}", flush=True)
             return done["matches"]
@@ -2667,6 +2658,15 @@ class EcsDailyDispatcher:
         resp = self._ecs().list_tasks(cluster=self.cluster, family=self.family, desiredStatus="RUNNING")
         return list(resp.get("taskArns") or [])
 
+    def _dispatch_error(self, started, error):
+        delay = self._backoff
+        self._last_check = self.clock()
+        self._next_retry = self.clock() + delay
+        self._backoff = min(delay * 2, self._max_backoff)
+        emit_metric("daily_dispatch", (self.clock() - started) * 1000, outcome="error")
+        print(f"daily dispatch outcome=error error={error_code(error)} retry_in={int(delay)}", flush=True)
+        return "error"
+
     def tick(self, worker, *, force=False):
         now_mono = self.clock()
         retrying = self._next_retry != float("-inf")
@@ -2705,52 +2705,17 @@ class EcsDailyDispatcher:
         due_kwargs = {"check_sources": getattr(worker, "source_get", None) is not None}
         if self.schedule_windows:
             due_kwargs["schedule_windows"] = True
-        transient_calc_cm = None
-        transient_calc_conn = None
+        # Only failure to open a temporary calculator or losing that session
+        # can be retried here. Check before the context closes it on exit.
+        retry_calculator = worker._calc_conn is None
         try:
-            if worker._calc_conn is None:
+            with worker._scoped_calc_conn() as calc_conn:
+                retry_calculator = False
                 try:
-                    transient_calc_cm = worker._scoped_calc_conn()
-                    transient_calc_conn = transient_calc_cm.__enter__()
-                except psycopg.OperationalError as error:
-                    if getattr(worker.conn, "closed", False):
-                        raise
-                    delay = self._backoff
-                    self._last_check = self.clock()
-                    self._next_retry = self.clock() + delay
-                    self._backoff = min(delay * 2, self._max_backoff)
-                    emit_metric("daily_dispatch", (self.clock() - started) * 1000, outcome="error")
-                    print(f"daily dispatch outcome=error error={error_code(error)} retry_in={int(delay)}", flush=True)
-                    return "error"
-                try:
-                    reasons = self.due_check(
-                        worker.conn,
-                        transient_calc_conn,
-                        worker.clock(),
-                        **due_kwargs,
-                    )
-                except psycopg.OperationalError as error:
-                    if getattr(transient_calc_conn, "closed", False) and not getattr(worker.conn, "closed", False):
-                        delay = self._backoff
-                        self._last_check = self.clock()
-                        self._next_retry = self.clock() + delay
-                        self._backoff = min(delay * 2, self._max_backoff)
-                        emit_metric("daily_dispatch", (self.clock() - started) * 1000, outcome="error")
-                        print(f"daily dispatch outcome=error error={error_code(error)} retry_in={int(delay)}", flush=True)
-                        return "error"
+                    reasons = self.due_check(worker.conn, calc_conn, worker.clock(), **due_kwargs)
+                except psycopg.OperationalError:
+                    retry_calculator = worker._calc_conn is None and getattr(calc_conn, "closed", False)
                     raise
-                finally:
-                    transient_calc_cm.__exit__(None, None, None)
-                    transient_calc_cm = None
-                    transient_calc_conn = None
-            else:
-                with worker._scoped_calc_conn() as calc_conn:
-                    reasons = self.due_check(
-                        worker.conn,
-                        calc_conn,
-                        worker.clock(),
-                        **due_kwargs,
-                    )
             self._last_check = self.clock()
             self._last_version = cur_version
             self._last_day = cur_day
@@ -2807,16 +2772,12 @@ class EcsDailyDispatcher:
             emit_metric("daily_dispatch", (self.clock() - started) * 1000, outcome="launched")
             print(f"daily dispatch outcome=launched task={arn} reasons={','.join(reasons)}", flush=True)
             return "launched"
-        except psycopg.OperationalError:
-            raise
+        except psycopg.OperationalError as error:
+            if not retry_calculator or getattr(worker.conn, "closed", False):
+                raise
+            return self._dispatch_error(started, error)
         except Exception as error:
-            delay = self._backoff
-            self._last_check = self.clock()
-            self._next_retry = self.clock() + delay
-            self._backoff = min(delay * 2, self._max_backoff)
-            emit_metric("daily_dispatch", (self.clock() - started) * 1000, outcome="error")
-            print(f"daily dispatch outcome=error error={error_code(error)} retry_in={int(delay)}", flush=True)
-            return "error"
+            return self._dispatch_error(started, error)
 
 
 def side_loop(worker, *, stop, daily_every=SIDE_DAILY_EVERY, media_every=SIDE_MEDIA_EVERY, idle_max=SIDE_IDLE_MAX, sleep=time.sleep, clock=time.monotonic, recycle=None):

@@ -13,7 +13,11 @@ import {
   decodeHomeState,
 } from "./src/services/home-bootstrap-preferences.js";
 import { MCP_PATHS, mcpOn } from "./src/services/account-switch.js";
-import { conversationAt } from "./src/services/assistant-path.js";
+import { isAssistantClosed } from "./src/services/assistant-country.js";
+import {
+  ASSISTANT_PATH,
+  conversationAt,
+} from "./src/services/assistant-path.js";
 import {
   playerMatchesQuery,
   playerMatchesSegment,
@@ -104,7 +108,10 @@ function resolveInternalTarget(
   searchParams,
   { lang, country, homeCookie, isRsc = false },
 ) {
-  if (conversationAt(cleanPath)) return `${INTERNAL_PREFIX}/${lang}/agon/e`;
+  const isPast = conversationAt(cleanPath) !== null;
+  if ((isPast || cleanPath === ASSISTANT_PATH) && isAssistantClosed(country))
+    return `${INTERNAL_PREFIX}/${lang}/agon/closed`;
+  if (isPast) return `${INTERNAL_PREFIX}/${lang}/agon/e`;
   if (!PUBLIC_ROUTES.has(cleanPath)) {
     return `${INTERNAL_PREFIX}/${lang}/not-found-page`;
   }
@@ -229,7 +236,7 @@ export function proxy(request) {
       stripped = "/joueurs/matchs";
       for (const [name, value] of query || [])
         redirectUrl.searchParams.set(name, value);
-    } else if (stripped === "/agon/e") {
+    } else if (/^\/agon\/(?:e|closed)$/.test(stripped)) {
       stripped = "/agon";
     } else if (/^\/offres\/[a-z]{2}$/.test(stripped)) {
       stripped = "/offres";

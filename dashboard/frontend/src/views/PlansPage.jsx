@@ -14,6 +14,7 @@ import { PLAN_PLACES, PLAN_TABLE, plansCopy } from "../i18n/plans-server.js";
 import { orderCopy } from "../i18n/subscription-server.js";
 import { loadServerCoreMessages } from "../i18n/server-messages.js";
 import { assistantOn, mcpOn } from "../services/account-switch.js";
+import { isAssistantClosed } from "../services/assistant-country.js";
 import { PLANS_PATH } from "../services/plan-access.js";
 import "../legal.css";
 import s from "./PlansPage.module.css";
@@ -94,7 +95,7 @@ function AssistantRows({ lang, no }) {
   );
 }
 
-function PlanTable({ copy, names, lang, place }) {
+function PlanTable({ copy, names, lang, place, country }) {
   return (
     <table id="plan-table" className={s.table} aria-label={copy.table}>
       <thead>
@@ -147,7 +148,10 @@ function PlanTable({ copy, names, lang, place }) {
           ))}
         </tbody>
       ))}
-      <AssistantRows lang={lang} no={copy.no} />
+      {/* The plugins too: Claude, ChatGPT and Gemini are not offered there either. */}
+      {!isAssistantClosed(country) && (
+        <AssistantRows lang={lang} no={copy.no} />
+      )}
     </table>
   );
 }
@@ -183,6 +187,7 @@ export default async function PlansPage({ lang = DEFAULT_LANGUAGE, country }) {
         <PlanTable
           copy={copy}
           lang={lang}
+          country={country}
           names={each((plan) => messages[`account.plan.${plan}`])}
           place={(id) =>
             PLAN_PLACES[id]

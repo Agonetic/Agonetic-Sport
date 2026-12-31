@@ -23,6 +23,8 @@ const COPY = {
     thinking: "Réflexion",
     nothing: "Sans résultat",
     next: "Pour continuer",
+    closed:
+      "Agon n’est pas disponible dans le pays où vous êtes. Le reste du site est ouvert.",
     missing: "Cette conversation n’existe plus.",
     ready: "Réponse prête",
     failed: "La réponse n’est pas arrivée.",
@@ -112,6 +114,8 @@ const COPY = {
     thinking: "Thinking",
     nothing: "No result",
     next: "To go on",
+    closed:
+      "Agon is not available in the country you are in. The rest of the site is open.",
     missing: "This conversation no longer exists.",
     ready: "Answer ready",
     failed: "The answer did not arrive.",
@@ -201,6 +205,8 @@ const COPY = {
     thinking: "Pensando",
     nothing: "Sin resultado",
     next: "Para seguir",
+    closed:
+      "Agon no está disponible en el país en el que te encuentras. El resto del sitio está abierto.",
     missing: "Esta conversación ya no existe.",
     ready: "Respuesta lista",
     failed: "La respuesta no ha llegado.",
@@ -290,6 +296,8 @@ const COPY = {
     thinking: "Denkt nach",
     nothing: "Kein Ergebnis",
     next: "Zum Weiterfragen",
+    closed:
+      "Agon ist in dem Land, in dem Sie sich befinden, nicht verfügbar. Der Rest der Website ist offen.",
     missing: "Diese Unterhaltung gibt es nicht mehr.",
     ready: "Antwort fertig",
     failed: "Die Antwort ist nicht angekommen.",
@@ -380,6 +388,8 @@ const COPY = {
     thinking: "Riflessione",
     nothing: "Nessun risultato",
     next: "Per continuare",
+    closed:
+      "Agon non è disponibile nel paese in cui ti trovi. Il resto del sito è aperto.",
     missing: "Questa conversazione non esiste più.",
     ready: "Risposta pronta",
     failed: "La risposta non è arrivata.",
@@ -469,6 +479,8 @@ const COPY = {
     thinking: "Denkt na",
     nothing: "Geen resultaat",
     next: "Om verder te vragen",
+    closed:
+      "Agon is niet beschikbaar in het land waar je bent. De rest van de site is open.",
     missing: "Dit gesprek bestaat niet meer.",
     ready: "Antwoord klaar",
     failed: "Het antwoord is niet aangekomen.",
@@ -558,6 +570,8 @@ const COPY = {
     thinking: "Pensando",
     nothing: "Sem resultado",
     next: "Para continuar",
+    closed:
+      "O Agon não está disponível no país onde você está. O resto do site está aberto.",
     missing: "Esta conversa não existe mais.",
     ready: "Resposta pronta",
     failed: "A resposta não chegou.",
@@ -647,6 +661,8 @@ const COPY = {
     thinking: "Обдумывание",
     nothing: "Нет результата",
     next: "Чтобы продолжить",
+    closed:
+      "Agon недоступен в стране, где вы находитесь. Остальная часть сайта открыта.",
     missing: "Этого разговора больше нет.",
     ready: "Ответ готов",
     failed: "Ответ не пришёл.",

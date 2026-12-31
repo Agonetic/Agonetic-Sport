@@ -1,3 +1,11 @@
+# Agon is closed in Russia, for good (31 December 2026, `claude/agon-russie`)
+
+- hugo: « je ne pense pas que l'on puisse fournir de l'IA pour la Russie », then « même quand Agon sera live, il ne sera pas dispo en Russie ». Anthropic does not serve its models to a person who is there (https://www.anthropic.com/legal/supported-regions).
+- `/agon` and a past conversation say so, in the reader's language; every link to them is hidden before the page is drawn; `/offres` seen from Russia has no line of Agon nor of the plugins. The question itself is refused by the site's server (`/api/assistant`, 451 `COUNTRY_CLOSED`) before the session is read: a tab left open when a VPN goes off gets there.
+- The function on AWS is unchanged, so no Deploy: only the site's server holds the session's token, so nobody reaches it another way from a browser.
+- The list is `ASSISTANT_CLOSED` (`dashboard/shared/assistant-plans.js`), Russia alone. The plugins stay open: the model is the reader's own, and their requests come from its maker's servers, without the reader's country.
+- hugo is in Moscow: without a VPN he no longer sees Agon on the beta either.
+
 # The plugin's first real try: Claude drew its own chart (31 December 2026, `claude/graphique-annonce`)
 
 - Question (owner): the plugin is connected in Claude on the beta, check it. Sign-in and five calls went through, no error. « Montre-moi les meilleurs buteurs de Ligue 1 en graphique » gave the right figures in a chart drawn by Claude, not ours.

@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import Providers from "../../../providers.jsx";
 import ShellFallback from "../../../shell-fallback.jsx";
 import { apiUrl } from "../../../../src/data-url.js";
+import { assistantClosedScript } from "../../../../src/services/assistant-country.js";
 import { codeRetryScript } from "../../../../src/services/code-retry.js";
 import { earlyTapScript } from "../../../../src/services/early-tap.js";
 import { routeSkeletonScript } from "../../../../src/services/route-skeleton.js";
@@ -38,6 +39,7 @@ import "../../../../src/skeletons.css";
 import Consent from "../../../../src/components/Consent.jsx";
 import ThemeRecovery from "../../../../src/components/ThemeRecovery.jsx";
 import PlanPreview from "../../../../src/components/PlanPreview.jsx";
+import { assistantOn } from "../../../../src/services/account-switch.js";
 import { paywallMode } from "../../../../src/services/plan-access.js";
 import "../../../../src/consent.css";
 
@@ -165,6 +167,13 @@ export default async function LocaleRootLayout({ params, children }) {
           id="vega-page-shown"
           dangerouslySetInnerHTML={{ __html: pageShownScript }}
         />
+        {/* Where Agon is closed, the links to it are hidden before they are drawn (services/assistant-country.js). */}
+        {assistantOn() && (
+          <script
+            id="vega-assistant-closed"
+            dangerouslySetInnerHTML={{ __html: assistantClosedScript }}
+          />
+        )}
         <noscript>
           <meta name="theme-color" content={themeColors.dark} />
         </noscript>

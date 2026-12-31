@@ -24,6 +24,7 @@ const { proxy } = await compile("../proxy.js", {
   "./src/services/home-bootstrap-preferences.js": homePrefs,
   "./src/services/player-matches-page.js": playerMatchesPage,
   "./src/services/account-switch.js": await import("../dashboard/frontend/src/services/account-switch.js"),
+  "./src/services/assistant-country.js": await import("../dashboard/frontend/src/services/assistant-country.js"),
   "./src/services/assistant-path.js": await import("../dashboard/frontend/src/services/assistant-path.js"),
   "./src/services/view-pages.js": viewPages,
   "./src/services/visitor-offer.js": visitorOffer,

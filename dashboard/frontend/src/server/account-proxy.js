@@ -82,6 +82,7 @@ const CODES = {
   ],
   PAYMENTS_UNAVAILABLE: [503, false, "Pas de paiement sur la version bêta."],
   ACCOUNT_UNREACHABLE: [502, true, "Le serveur des comptes ne répond pas."],
+  COUNTRY_CLOSED: [451, false, "Agon n'est pas disponible dans ce pays."],
   ASSISTANT_UNREACHABLE: [502, true, "L'assistant ne répond pas."],
 };
 const BASE_HEADERS = {

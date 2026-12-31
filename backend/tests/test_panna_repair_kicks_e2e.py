@@ -46,6 +46,10 @@ class RepairKicks(OptaFilesCase):
         self.assertEqual(plan["shots"], 7)
         for sql in [
             "UPDATE core.matches SET away_penalty_score=5",
+            "UPDATE core.matches SET home_score_90=0",
+            "UPDATE core.matches SET away_score_90=NULL",
+            "UPDATE core.matches SET source='pitchapi'",
+            "UPDATE core.matches SET status='awarded'",
             "UPDATE core.matches SET computed_shootout=ARRAY[3,4]::smallint[]",
             "UPDATE core.matches SET home_penalty_score=NULL,away_penalty_score=NULL",
             "UPDATE core.match_actions SET period_code=2 WHERE event_id=2670660737",
@@ -57,6 +61,7 @@ class RepairKicks(OptaFilesCase):
             "UPDATE core.match_actions SET event_id=2670660801 WHERE event_id=2670660737",
             "UPDATE core.shots SET is_own_goal=true WHERE provider_shot_key='2670660737'",
             "DELETE FROM core.match_events WHERE minute=50",
+            "UPDATE core.match_events SET period='penalties' WHERE minute=50",
             "UPDATE core.match_events SET minute=121 WHERE minute=50",
             "UPDATE core.match_events SET team_id=(SELECT home_team_id FROM core.matches) WHERE minute=50",
             "UPDATE ops.family_provenance SET provider='pitchapi' WHERE family='events'",
@@ -68,6 +73,17 @@ class RepairKicks(OptaFilesCase):
                 self.assertGreater(self.db.execute(sql).rowcount, 0)
                 result = repair(self.db, path=self.dir / "opta_shot_events.parquet", dry_run=True)
                 self.assertEqual(result["shots"], 0)
+
+    def test_a_late_save_cannot_be_ignored_to_make_an_apparent_conversions_only_list(self):
+        mid = conversion_match(self, "cup-a")
+        _, _, file, _ = conversions("cup-a")
+        file.insert(2, ("cup-a", 400, 120, 25, H, "h1", SAVED, "Penalty"))
+        self.sync(shots=file)
+        self.replace(file)
+        self.db.execute("""UPDATE core.shots SET period='second_half'
+                           WHERE season_id=2026 AND match_id=%s AND minute>=120""", (mid,))
+        self.assertIn(400, self.shots(mid))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
 
     def command(self, *args, status="ok"):
         env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",

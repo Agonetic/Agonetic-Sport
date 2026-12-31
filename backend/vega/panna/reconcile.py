@@ -4600,7 +4600,7 @@ def reconcile_players_for_appearances(
 
         n_pitch_mts = len(pitch_mts)
         for vpid, shared_cnt in cand_shared.items():
-            if vpid in cand_vetoed:
+            if vpid in cand_vetoed or (opid, vpid) in global_vetoed_pairs:
                 continue
             # Shirt-conflict ratio veto (Fable P2): tolerate isolated noisy shirt only with >= 3 same-shirt matches & <= 20% conflict rate!
             sh_conf = cand_shirt_conflict.get(vpid, 0)
@@ -4675,7 +4675,7 @@ def reconcile_players_for_appearances(
                 else:
                     tied_vpids[vpid] = [op for sc, op in ops if sc == ops[0][0]]
 
-            round_matched = False
+            progressed = False
             for opid in sorted(active):
                 targets = sorted(active[opid].items(), key=lambda x: (-x[1], x[0]))
                 if len(targets) > 1 and targets[0][1] == targets[1][1]:
@@ -4686,6 +4686,7 @@ def reconcile_players_for_appearances(
                             [v for v, _ in targets[:2]], "AMBIGUOUS_PLAYER_LINEUP",
                         )
                         quarantined_opids.add(opid)
+                        progressed = True
                     continue
                 best_vpid = targets[0][0]
                 if best_op_for_vpid.get(best_vpid) == opid:
@@ -4693,8 +4694,8 @@ def reconcile_players_for_appearances(
                     if mark_shirt_only:
                         shirt_only_chosen.add(opid)
                     used_vega_ids.add(best_vpid)
-                    round_matched = True
-            if not round_matched:
+                    progressed = True
+            if not progressed:
                 # Quarantine competing Opta IDs tied for the same Agonetic player rather than creating duplicates (Fable P2)!
                 if record_ties:
                     for vpid, tied_ops in sorted(tied_vpids.items()):
@@ -5159,30 +5160,40 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
             lineup_votes[dup_pid][canon_pid] += cnt
 
     # Resolve unambiguous 1:1 winners from lineup/stats corroboration (highest score wins if two dups target one canon)
-    scored_pairs: list[tuple[int, int, int, str]] = []  # (score, dup_pid, canon_pid, method)
+    merge_map: dict[int, int] = {}
+    claimed_canon: set[int] = set()
+
+    def claim_unique_targets(proposals: list[tuple[int, int, int]]) -> set[int]:
+        by_target: dict[int, Counter] = defaultdict(Counter)
+        for score, dup_pid, canon_pid in proposals:
+            if dup_pid not in merge_map and canon_pid not in claimed_canon:
+                by_target[canon_pid][dup_pid] = score
+        winners = set()
+        for canon_pid, bids in sorted(by_target.items()):
+            # A tie must not be decided by player ID or by a weaker fallback.
+            claimed_canon.add(canon_pid)
+            top = bids.most_common(2)
+            if len(top) == 1 or top[0][1] > top[1][1]:
+                dup_pid = top[0][0]
+                merge_map[dup_pid] = canon_pid
+                winners.add(dup_pid)
+        return winners
+
+    scored_pairs: list[tuple[int, int, int]] = []
     for dup_pid in set(lineup_votes) | set(lineup_shirt_votes):
         v = Counter({cp: sc for cp, sc in lineup_votes.get(dup_pid, {}).items() if (dup_pid, cp) not in lineup_shirt_conflict})
         if v:
             top = v.most_common(2)
             if len(top) == 1 or top[0][1] > top[1][1]:
-                scored_pairs.append((top[0][1], dup_pid, top[0][0], "lineup"))
+                scored_pairs.append((top[0][1], dup_pid, top[0][0]))
                 continue
         sv = Counter({cp: sc for cp, sc in lineup_shirt_votes.get(dup_pid, {}).items() if (dup_pid, cp) not in lineup_shirt_conflict})
         if sv:
             top = sv.most_common(2)
             if top[0][1] >= 2 and (len(top) == 1 or top[0][1] > top[1][1]):
-                scored_pairs.append((top[0][1], dup_pid, top[0][0], "shirt_consensus"))
+                scored_pairs.append((top[0][1], dup_pid, top[0][0]))
 
-    scored_pairs.sort(key=lambda x: (-x[0], x[1], x[2]))
-    merge_map: dict[int, int] = {}
-    claimed_canon: set[int] = set()
-    by_lineup = 0
-    for _score, dup_pid, canon_pid, _method in scored_pairs:
-        if dup_pid in merge_map or canon_pid in claimed_canon:
-            continue
-        merge_map[dup_pid] = canon_pid
-        claimed_canon.add(canon_pid)
-        by_lineup += 1
+    by_lineup = len(claim_unique_targets(scored_pairs))
 
     # Step 2: Global DOB + compatible name for remaining Opta-only players (e.g. Opta-only cup players)
     # MUST also obey Opta co-listing veto AND positive shirt-conflict veto!
@@ -5278,16 +5289,13 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                   count(*) FILTER (
                     WHERE lp1.shirt_number = lp2.shirt_number
                       AND lp1.is_starter IS NOT NULL AND lp2.is_starter IS NOT NULL
+                      AND coalesce(s1.minutes_played, old1.minutes_played) IS NOT NULL
+                      AND s2.minutes_played IS NOT NULL
                   )::int AS slot_checked,
                   count(*) FILTER (
                     WHERE lp1.shirt_number = lp2.shirt_number
-                      AND lp1.is_starter IS NOT NULL AND lp2.is_starter IS NOT NULL
                       AND lp1.is_starter = lp2.is_starter
-                      AND (
-                        coalesce(s1.minutes_played, old1.minutes_played) IS NULL
-                        OR s2.minutes_played IS NULL
-                        OR abs(coalesce(s1.minutes_played, old1.minutes_played) - s2.minutes_played) <= 3
-                      )
+                      AND abs(coalesce(s1.minutes_played, old1.minutes_played) - s2.minutes_played) <= 3
                   )::int AS slot_matched,
                   array_agg(DISTINCT lp1.team_id) FILTER (
                     WHERE lp1.shirt_number = lp2.shirt_number AND lp1.team_id IS NOT NULL
@@ -5305,6 +5313,13 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
              ON s1.season_id = lp1.season_id AND s1.match_id = lp1.match_id AND s1.player_id = lp1.player_id
            LEFT JOIN core.opta_lineup_details old1
              ON old1.season_id = lp1.season_id AND old1.match_id = lp1.match_id AND old1.player_id = lp1.player_id
+            AND EXISTS (
+              SELECT 1 FROM core.matches m
+              WHERE m.season_id=old1.season_id AND m.id=old1.match_id
+                AND (m.source='opta' OR EXISTS (
+                  SELECT 1 FROM core.provider_ids p
+                  WHERE p.entity_type='match' AND p.entity_id=m.id AND p.provider='opta' AND p.is_current))
+            )
            LEFT JOIN core.player_match_stats s2
              ON s2.season_id = lp2.season_id AND s2.match_id = lp2.match_id AND s2.player_id = lp2.player_id
            WHERE lp1.season_id >= 2021
@@ -5371,17 +5386,22 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
             canon_opta_teams[cid].add((sid, tid))
             canon_opta_cnt[cid] += cnt
 
+    def prior_targets(candidates):
+        # A previous merge combined the lineups. Once the original vote counts
+        # are gone, neither an alias nor a reclaim can outrank the winning key.
+        ids = sorted(set(candidates))
+        if not ids:
+            return set()
+        return {r[0] for r in conn.execute(
+            "SELECT DISTINCT merged_into FROM core.players WHERE merged_into=ANY(%s)", (ids,)
+        )}
+
+    prior_owners = prior_targets(uh_cand_cids)
     uh_by_dup: dict[int, list[tuple[int, int, int, dict, str]]] = defaultdict(list)
     uh_by_canon: dict[int, list[tuple[int, int, int]]] = defaultdict(list)
     step24_quarantined: set[tuple[int, int]] = set()
     for (d_pid, c_pid), st in uh_stats.items():
         if st["shirt_conflict"] > 0 or st["same_shirt"] < 3:
-            continue
-        # Astra P1 #5: MUST have >= 3 measured starter/minutes slot comparisons (0 measured slots NEVER passes!)
-        if st["slot_checked"] < 3:
-            continue
-        slot_ratio = st["slot_matched"] / st["slot_checked"]
-        if slot_ratio < 0.80:
             continue
         # Ensure C has ZERO opta_lineup_details on the shared (season_id, team_id) club pairs!
         if st["shared_st"] & canon_opta_teams.get(c_pid, set()):
@@ -5392,6 +5412,12 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
         name_incompat = bool(d_name and c_name and not _player_names_compatible(d_name, c_name, same_shirt=True, allow_skeleton=True))
         dob_conflict = bool(d_dob is not None and c_dob is not None and abs((d_dob - c_dob).days) > 1)
         has_other_club_opta = any(tid not in st["shared_teams"] for _s, tid in canon_opta_teams.get(c_pid, set()))
+        # Failed slot evidence cannot turn an unresolved namesake into a simple reclaim.
+        if st["slot_checked"] < 3 or st["slot_matched"] < 0.80 * st["slot_checked"]:
+            if has_other_club_opta and (d_dob is None or c_dob is None) and not name_incompat:
+                step24_quarantined.add((d_pid, c_pid))
+            continue
+        slot_ratio = st["slot_matched"] / st["slot_checked"]
         ename_matches_d = any(
             _player_names_compatible(d_name or "", en, same_shirt=True, allow_skeleton=True)
             for en, _src in c_enames
@@ -5441,6 +5467,8 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
         if mode == "isolate_hijack":
             unhijack_map[d_pid] = (c_pid, st)
         else:
+            if c_pid in prior_owners:
+                continue
             alias_collapse_dups.add(d_pid)
             by_alias_collapse += 1
         merge_map[d_pid] = c_pid
@@ -5502,19 +5530,12 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
             player_names[dup_pid] = dup_name or ""
             player_names[canon_pid] = canon_name or ""
 
-    by_team_season = 0
     ts_scored = []
     for dup_pid, v in ts_votes.items():
         top = v.most_common(2)
         if len(top) == 1 or top[0][1] > top[1][1]:
             ts_scored.append((top[0][1], dup_pid, top[0][0]))
-    ts_scored.sort(key=lambda x: (-x[0], x[1], x[2]))
-    for _score, dup_pid, canon_pid in ts_scored:
-        if dup_pid in merge_map or canon_pid in claimed_canon:
-            continue
-        merge_map[dup_pid] = canon_pid
-        claimed_canon.add(canon_pid)
-        by_team_season += 1
+    by_team_season = len(claim_unique_targets(ts_scored))
 
     # Step 2.6: Reclaim homonym mis-links (e.g. Marquinhos, Bruno Fernandes, Koke) where an Opta-only duplicate shares an
     # exact (match_id, team_id) lineup with a canonical PitchAPI player that already carries another 'opta' key from
@@ -5557,14 +5578,15 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
              )
            GROUP BY 1, 2, 3, 4, 5, 6"""
     ).fetchall()
-    reclaim_pairs = {(r[0], r[3]) for r in reclaim_raw_rows}
+    prior_owners = prior_targets(r[3] for r in reclaim_raw_rows)
+    reclaim_pairs = {(r[0], r[3]) for r in reclaim_raw_rows if r[3] not in prior_owners}
     reclaim_vetoed = _find_opta_colisted_pairs(conn, reclaim_pairs) | _find_shirt_conflict_pairs(conn, reclaim_pairs)
     reclaim_votes: dict[int, Counter] = defaultdict(Counter)
     reclaim_shirt_ok: set[tuple[int, int]] = set()
     reclaim_shirt_conflict: set[tuple[int, int]] = set()
     reclaim_cnt: dict[tuple[int, int], int] = defaultdict(int)
     for dup_pid, dup_name, dup_shirt, canon_pid, canon_name, canon_shirt, cnt in reclaim_raw_rows:
-        if (dup_pid, canon_pid) in reclaim_vetoed or (dup_pid, canon_pid) in step24_quarantined:
+        if canon_pid in prior_owners or (dup_pid, canon_pid) in reclaim_vetoed or (dup_pid, canon_pid) in step24_quarantined:
             continue
         if dup_pid in merge_map or canon_pid in claimed_canon:
             continue
@@ -5580,8 +5602,6 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
             player_names[dup_pid] = dup_name or ""
             player_names[canon_pid] = canon_name or ""
 
-    by_reclaim = 0
-    reclaim_dups: set[int] = set()
     rec_scored = []
     for dup_pid, v in reclaim_votes.items():
         filtered = Counter({cp: sc for cp, sc in v.items() if (dup_pid, cp) not in reclaim_shirt_conflict})
@@ -5591,14 +5611,8 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
         cp = top[0][0]
         if (len(top) == 1 or top[0][1] > top[1][1]) and ((dup_pid, cp) in reclaim_shirt_ok or reclaim_cnt[(dup_pid, cp)] >= 2):
             rec_scored.append((top[0][1], dup_pid, cp))
-    rec_scored.sort(key=lambda x: (-x[0], x[1], x[2]))
-    for _score, dup_pid, canon_pid in rec_scored:
-        if dup_pid in merge_map or canon_pid in claimed_canon:
-            continue
-        merge_map[dup_pid] = canon_pid
-        claimed_canon.add(canon_pid)
-        reclaim_dups.add(dup_pid)
-        by_reclaim += 1
+    reclaim_dups = claim_unique_targets(rec_scored)
+    by_reclaim = len(reclaim_dups)
 
     for dp, cp in _find_player_appearance_conflicts(conn, set(merge_map.items())):
         del merge_map[dp]

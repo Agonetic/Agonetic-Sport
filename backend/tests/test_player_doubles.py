@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -415,7 +416,6 @@ class Undo(Base):
         self.assertEqual(self.one("SELECT player_id FROM core.opta_lineup_details"), self.stays)
 
     def test_explicit_birthday_can_distinguish_the_two_names(self):
-        import tempfile
         import pyarrow as pa
         import pyarrow.parquet as pq
 
@@ -637,6 +637,111 @@ class Split(Base):
 
         result = self._repair_during(False, joint)
         self.assertEqual((result["unhijack_repaired"], self.displaced(), self.merged()), (0, self.stays, {}))
+
+    def _competing_names(self):
+        self.plays(self.told, self.gone, 20)
+        self.plays(self.tie, self.stays, 20)
+        rival = self.player("Ilan Daf", "opta")
+        self.plays(self.told, rival, 20)
+        return rival
+
+    def test_reverse_tie_is_not_decided_by_the_database_id(self):
+        rival = self._competing_names()
+        self.plays(self.tie, rival, 20)
+        self.assertEqual(self.repair(dry_run=True)["pairs_found"], 0)
+        self.assertEqual(self.repair()["merged"], 0)
+        self.assertEqual(self.merged(), {})
+
+    def test_a_weaker_identifier_cannot_reclaim_the_winner_on_retry(self):
+        self._competing_names()
+        self._assert_winning_key_survives()
+
+    def test_an_alias_with_three_matches_cannot_replace_the_four_match_winner(self):
+        rival = self._competing_names()
+        for day in (16, 17):
+            game = self.match(self.league_, self.home, self.away, TODAY - timedelta(days=day), (0, 0), "pitchapi")
+            for player in self.stays, self.gone, rival:
+                self.plays(game, player, 20)
+        self._assert_winning_key_survives()
+
+    def _assert_winning_key_survives(self):
+        key = self.one("SELECT provider_key FROM core.provider_ids WHERE entity_type='player' AND entity_id=%s", self.gone)
+        self.assertEqual(self.repair()["merged"], 1)
+        self.assertEqual(self.merged(), {self.gone: self.stays})
+        retry = self.repair()
+        self.assertEqual(self.one("""SELECT provider_key FROM core.provider_ids WHERE entity_type='player'
+                                  AND provider='opta' AND entity_id=%s AND is_current""", self.stays), key)
+        self.assertEqual(retry["merged"], 0)
+
+    def test_contradictory_minutes_cannot_downgrade_a_pending_namesake_review_to_a_reclaim(self):
+        self.mislinked()
+        self.x("UPDATE core.players SET name='Ilan Daf', birth_date=NULL")
+        old = self.match(self.league_, self.home, self.away, TODAY - timedelta(days=9), (0, 0), "opta")
+        self.x("""INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, minutes_played)
+                  VALUES (2026, %s, %s, %s, 60)""", old, self.away, self.stays)
+        self.x("UPDATE core.player_match_stats SET minutes_played=55 WHERE player_id=%s", self.stays)
+        plan = self.repair(dry_run=True)
+        result = self.repair()
+        self.assertEqual((plan["by_reclaim"], result["merged"], self.displaced()), (0, 0, self.stays))
+        self.assertEqual(self.one("SELECT count(*) FROM ops.identity_review WHERE reason='UNHIJACK_INCONCLUSIVE_OTHER_CLUB'"), 1)
+
+    def test_a_matching_starter_flag_without_minutes_is_not_a_measured_slot(self):
+        self.mislinked()
+        self.x("UPDATE core.player_match_stats SET minutes_played=NULL")
+        plan = self.repair(dry_run=True)
+        result = self.repair()
+        self.assertEqual((plan["unhijack_found"], result["unhijack_repaired"], self.displaced()), (0, 0, self.stays))
+
+
+class AppearanceClaims(Base):
+    def _game(self, days, *players):
+        game = self.match(self.league_, self.home, self.away, TODAY - timedelta(days=days), (1, 0), "pitchapi")
+        self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'lineups','pitchapi')", game)
+        for player in players:
+            self.plays(game, player, 10)
+        return game
+
+    def _appearance(self, game, key, name):
+        return dict(player_id=key, player_name=name, vega_match_id=game, vega_team_id=self.home, shirt_number=10)
+
+    def test_removing_a_tied_claim_lets_the_unique_match_proceed(self):
+        from vega.panna.reconcile import reconcile_players_for_appearances
+
+        exact = self.player("Alex James Walker", "pitchapi")
+        rival = self.player("Alex Paul Walker", "pitchapi")
+        apps = [self._appearance(self._game(day, exact, rival), "a", "Alex Walker") for day in (8, 9)]
+        apps.append(self._appearance(self._game(10, exact), "b", "Alex James Walker"))
+        before = self.one("SELECT count(*) FROM core.players")
+        for rows in (apps, list(reversed(apps))):
+            with self.roles(), self.db.transaction(force_rollback=True):
+                found = reconcile_players_for_appearances(self.db, rows, {}, set())
+                self.assertNotIn("a", found)
+                self.assertEqual(found["b"], exact)
+                self.assertEqual(self.one("SELECT count(*) FROM core.players"), before)
+
+    def test_a_rejected_full_name_pair_cannot_reappear_through_lineup_matching(self):
+        from test_reep_audit_lot3_e2e import _write_reep_snapshot
+        from vega.panna import reep
+        from vega.panna.reconcile import reconcile_players_for_appearances
+
+        for i, second_name in enumerate(("Iago Aspas", "Paul Green")):
+            with self.subTest(second_name=second_name), tempfile.TemporaryDirectory() as td:
+                p = self.player("Iago Aspas", "pitchapi")
+                tm = self.key("player", "transfermarkt", p, str(20001 + i))
+                key = "optap990000000000000000" + str(i + 1)
+                index = reep.build_reep_index(_write_reep_snapshot(
+                    Path(td) / "bridge",
+                    entities=[{"reep_id": "name", "entity_type": "player", "display_name": "Iago Aspas", "gender": "men"}],
+                    bridges=[{"reep_id": "name", "entity_type": "player", "provider": provider, "external_id": value}
+                             for provider, value in (("opta", key), ("transfermarkt", tm))]))
+                rows = [self._appearance(self._game(8 + i * 2, p), key, "Iago Aspas"),
+                        self._appearance(self._game(9 + i * 2, p), key, second_name)]
+                for batch in (rows, list(reversed(rows))):
+                    with self.roles(), self.db.transaction(force_rollback=True):
+                        result = reconcile_players_for_appearances(self.db, batch, {}, set(), reep_index=index)
+                        self.assertEqual(result.get(key) == p, second_name == "Iago Aspas")
+                        self.assertEqual(self.one("SELECT count(*) FROM ops.reep_links WHERE target_key=%s AND status='active'", key),
+                                         int(second_name == "Iago Aspas"))
 
 
 if __name__ == "__main__":

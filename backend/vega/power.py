@@ -1064,7 +1064,10 @@ def league_model(matches, leagues, *, weights=None, moves=None, tiers=None, coun
     index = {l: k for k, l in enumerate(ids)}
     n = len(ids)
     pairs, variance = moves or ([], 0.0)
-    pairs = [(index[a], index[b], m, y) for a, b, m, y in pairs if a in index and b in index and a != b and m > 0]
+    # A single mover or identical changes give no estimate of precision.
+    # Fit from matches and priors alone, including for previously cached moves.
+    pairs = [(index[a], index[b], m, y) for a, b, m, y in pairs
+             if a in index and b in index and a != b and m > 0] if variance > 0 else []
 
     def fit(ell, tau, prior):
         rounds, converged = 0, False

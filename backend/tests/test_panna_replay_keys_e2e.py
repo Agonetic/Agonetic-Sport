@@ -242,6 +242,159 @@ class ReplayKeys(OptaFilesCase):
             self.assertEqual(self.apply_pair(self.plan("shots"))[0], [(2026, self.mid)])
             self.assertEqual(self.shots(self.mid), expected)
 
+    def legacy_shootout(self, *withheld):
+        from test_panna_shoot_outs_e2e import kicks
+
+        self.db.execute("""UPDATE core.matches SET home_penalty_score=3, away_penalty_score=0,
+                           home_score_et=0, away_score_et=0, home_score_90=0, away_score_90=0
+                           WHERE season_id=2026 AND id=%s""", (self.mid,))
+        shots = kicks("om", "H+ A- H+ A- H+ A-")
+        shots[2] = (*shots[2][:5], "h4", *shots[2][6:])
+        self.sync(shots=shots)
+        # A database rollback does not undo a previous subtest's Parquet edit.
+        self.files = self.dir / f"run{self.run}"
+        for i, (_, key, minute, second, side, actor, kind, *_) in enumerate(shots, 1):
+            held = key in withheld
+            self.db.execute("""INSERT INTO core.match_actions(season_id, match_id, ordinal,
+                event_id, team_id, player_id, source_player_key, minute, second, type_code, period_code, x, y)
+                VALUES (2026,%s,%s,%s,%s,%s,%s,%s,%s,%s,5,90,50)""",
+                (self.mid, i, key, self.team[side], None if held else self.player[actor], actor if held else None,
+                 minute, second, kind))
+        self.db.execute("UPDATE core.shots SET second=NULL WHERE season_id=2026 AND match_id=%s", (self.mid,))
+        return shots
+
+    def test_player_correction_keeps_verified_kicks_with_legacy_seconds_and_unlinked_actions(self):
+        for held in ((50,), (50, 51)):
+            with self.subTest(held=held), self.db.transaction(force_rollback=True):
+                self.legacy_shootout(*held)
+                expected = {50 + pos: (pos + 1, "penalties") for pos in range(6)}
+                self.assertEqual(self.shots(self.mid), expected)
+                before, _ = self.snapshot()
+                for _ in range(2):
+                    plan = self.plan("shots")
+                    self.assertEqual(plan["mode"], "opta_parquet", plan)
+                    self.assertEqual(self.apply_pair(plan), ([(2026, self.mid)], {(2026, self.mid)}))
+                    self.assertEqual(self.shots(self.mid), expected)
+                    after, _ = self.snapshot()
+                    self.assertEqual(after[0][1:], before[0][1:])
+                    self.assertEqual(after[1:], before[1:])
+
+    def test_legacy_replay_cannot_borrow_a_kick_from_a_different_shot_or_taker(self):
+        shots = self.legacy_shootout(50, 51)
+        self.db.execute("""UPDATE core.shots SET period='extra_time' WHERE season_id=2026
+                           AND match_id=%s AND provider_shot_key='50'""", (self.mid,))
+        original = self.shots(self.mid)
+        for field, value in ((2, 122), (3, 10), (4, H), (5, "a3"), (6, SAVED), (7, "OpenPlay"), (8, True)):
+            with self.subTest(field=field), self.db.transaction(force_rollback=True):
+                attempts = list(shots)
+                attempts[1] = (*shots[1][:field], value, *shots[1][field + 1:])
+                shots_file(self.files / "opta_shot_events.parquet", attempts)
+                self.assertEqual(self.apply_pair(self.plan("shots"))[0], [(2026, self.mid)])
+                self.assertEqual(self.shots(self.mid), original)
+        shots_file(self.files / "opta_shot_events.parquet", shots)
+        for conflict in ("second=10", "type_code=15", "x=30", "source_player_key='a3'"):
+            with self.subTest(conflict=conflict), self.db.transaction(force_rollback=True):
+                self.db.execute("UPDATE core.match_actions SET " + conflict + " WHERE event_id=51")
+                self.assertEqual(self.apply_pair(self.plan("shots"))[0], [(2026, self.mid)])
+                self.assertEqual(self.shots(self.mid), original)
+        self.assertEqual(self.apply_pair(self.plan("shots"))[0], [(2026, self.mid)])
+        self.assertEqual(self.shots(self.mid)[50], (1, "penalties"))
+
+    def test_player_correction_neither_invents_nor_loses_a_kick_when_a_teammate_is_disputed(self):
+        for held, change in (
+            ((50,), "other_taker"), ((50,), "no_taker"), ((50,), "different_location"), ((50,), "other_action"),
+            ((50, 51), "other_profile"), ((50, 51), "other_second"), ((50, 51), "other_action"),
+            ((50, 51, 52, 53, 54), "other_action"), ((50, 51, 52, 53, 54), "other_second"),
+        ):
+            for prior in ("penalties", "extra_time"):
+                with self.subTest(change=change, prior=prior), self.db.transaction(force_rollback=True):
+                    shots = self.legacy_shootout(*held)
+                    self.db.execute("""UPDATE core.shots SET period=%s WHERE season_id=2026
+                                     AND match_id=%s AND provider_shot_key='50'""", (prior, self.mid))
+                    if change in ("other_taker", "no_taker"):
+                        shots[1] = (*shots[1][:5], "a3" if change == "other_taker" else None, *shots[1][6:])
+                        shots_file(self.files / "opta_shot_events.parquet", shots)
+                    elif change == "other_profile":
+                        self.db.execute("""UPDATE core.shots SET player_id=%s WHERE season_id=2026
+                            AND match_id=%s AND provider_shot_key='51'""", (self.player["a3"], self.mid))
+                    else:
+                        correction = {"different_location": "x=30", "other_second": "second=10",
+                                      "other_action": "source_player_key='a3'"}[change]
+                        self.db.execute("UPDATE core.match_actions SET " + correction + " WHERE event_id=51")
+                    expected = self.shots(self.mid)
+                    before, _ = self.snapshot()
+                    self.apply_pair(self.plan("shots"))
+                    self.assertEqual(self.shots(self.mid), expected)
+                    after, _ = self.snapshot()
+                    self.assertEqual(after[0][1:], before[0][1:])
+                    self.assertEqual(after[1:], before[1:])
+
+    def test_a_partial_replay_never_replaces_a_kick_that_conflicts_with_its_own_action(self):
+        shots = self.legacy_shootout(50, 51)
+        for field, value in ((2, 127), (3, 10), (4, A), (6, MISS), (7, "OpenPlay"), (8, True)):
+            with self.subTest(field=field), self.db.transaction(force_rollback=True):
+                attempts = list(shots)
+                attempts[0] = (*shots[0][:field], value, *shots[0][field + 1:])
+                shots_file(self.files / "opta_shot_events.parquet", attempts)
+                before = self.snapshot()
+                plan = self.plan("shots")
+                self.assertEqual(plan["mode"], "unseparable", plan)
+                self.assertEqual(self.snapshot(), before)
+        shots_file(self.files / "opta_shot_events.parquet", shots)
+        plan = self.plan("shots")
+        for table, assignment in (("shots", "second=7"), ("shots", "situation='regular_play'"),
+                                  ("shots", "is_own_goal=true"), ("shots", "is_blocked=true"),
+                                  ("match_actions", "second=7"), ("match_actions", "x=72"),
+                                  ("match_actions", "source_player_key='h2'")):
+            with self.subTest(table=table, change=assignment), self.db.transaction(force_rollback=True):
+                selector = "event_id=50" if table == "match_actions" else "provider_shot_key='50'"
+                self.db.execute(f"UPDATE core.{table} SET {assignment} WHERE season_id=2026 AND {selector}")
+                before = self.snapshot()
+                self.assertEqual(self.apply_pair(plan), ([], set()))
+                self.assertEqual(self.snapshot(), before)
+
+    def test_a_partial_action_sheet_cannot_downgrade_or_guess_a_missing_kicker(self):
+        for held, prior in (((50, 51), "penalties"), ((50, 51, 52, 53, 54), "extra_time")):
+            for collision in (False, True):
+                with self.subTest(prior=prior, collision=collision), self.db.transaction(force_rollback=True):
+                    self.legacy_shootout(*held)
+                    self.db.execute("""UPDATE core.shots SET period=%s WHERE season_id=2026
+                                     AND match_id=%s AND provider_shot_key='50'""", (prior, self.mid))
+                    plan = self.plan("shots")
+                    if collision:
+                        self.db.execute("""INSERT INTO core.match_actions(season_id, match_id, ordinal,
+                                event_id, team_id, minute, second, type_code, period_code)
+                            VALUES (2026,%s,100,50,%s,120,0,1,5)""", (self.mid, self.team[H]))
+                    else:
+                        self.db.execute("DELETE FROM core.match_actions WHERE season_id=2026 AND event_id=50")
+                    before = self.snapshot()
+                    self.assertEqual(self.plan("shots")["mode"], "unseparable")
+                    self.assertEqual(self.apply_pair(plan), ([], set()))
+                    self.assertEqual(self.snapshot(), before)
+
+    def test_a_missing_or_reassigned_raw_taker_cannot_move_a_kick_between_phases(self):
+        for held, prior in (((50, 51), "penalties"), ((50, 51, 52, 53, 54), "extra_time")):
+            with self.subTest(prior=prior), self.db.transaction(force_rollback=True):
+                attempts = self.legacy_shootout(*held)
+                self.db.execute("""UPDATE core.shots SET period=%s WHERE season_id=2026
+                                  AND match_id=%s AND provider_shot_key='50'""", (prior, self.mid))
+                plan = self.plan("shots")
+                actor = self.player[attempts[0][5]]
+                for pid, source, tick, coord in ((None, None, 0, 90), (self.player["h3"], None, 0, 90),
+                                                  (actor, "h3", 0, 90), (actor, None, 7, 90), (actor, None, 0, 62)):
+                    with self.subTest(pid=pid, source=source, tick=tick, x=coord), self.db.transaction(force_rollback=True):
+                        self.db.execute("""UPDATE core.match_actions SET player_id=%s, source_player_key=%s, second=%s, x=%s
+                                          WHERE season_id=2026 AND match_id=%s AND event_id=50""",
+                                        (pid, source, tick, coord, self.mid))
+                        before = self.snapshot()
+                        self.assertEqual(self.plan("shots")["mode"], "unseparable")
+                        self.assertEqual(self.apply_pair(plan), ([], set()))
+                        self.assertEqual(self.snapshot(), before)
+                self.db.execute("""UPDATE core.match_actions SET player_id=%s, source_player_key=NULL
+                                  WHERE season_id=2026 AND match_id=%s AND event_id=50""", (actor, self.mid))
+                self.assertEqual(self.apply_pair(plan)[0], [(2026, self.mid)])
+                self.assertEqual(self.shots(self.mid)[50][1], "penalties")
+
     def test_replays_distinguish_unknown_seconds_from_the_start_of_a_minute(self):
         self.sync(shots=[("om", 1, 47, None, H, "h1", MISS), ("om", 2, 47, 0, H, "h2", MISS)],
                   raw=[self.action, ("om", 2, MISS, 1, 47, 2, H, "h2")])

@@ -21,7 +21,7 @@ import { reject, validateParams } from "../http.mjs";
 import {
   bindValue,
   checkReadGeneration,
-  editionsVersion,
+  editionValidator,
   generationParam,
   pinnedGeneration,
   publicationSql,
@@ -140,56 +140,73 @@ const inEditions = (alias, seasonParam, leagues, seasonId = SEASON_ID(seasonPara
 
 // The pool: every club with a fixture of a Top 7 league in the season, in the league it
 // plays most (a club promoted mid-history keeps one league).
-const POOL_SQL = (scopeParam, leagues, seasonId) => `pool AS MATERIALIZED (
+const poolFrom = (dates, editions, where) => `pool AS MATERIALIZED (
   SELECT DISTINCT ON (team_id) team_id,league_id FROM (
-    SELECT s.team_id,e.league_id FROM api.home_match_dates x JOIN api.edition_keys e ON e.competition_season_id=x.competition_season_id
-    CROSS JOIN LATERAL (VALUES (x.home_internal_id),(x.away_internal_id)) s(team_id) WHERE ${inEditions("x", scopeParam, leagues, seasonId)}) s
+    SELECT s.team_id,e.league_id FROM ${dates} x JOIN ${editions} e ON e.competition_season_id=x.competition_season_id
+    CROSS JOIN LATERAL (VALUES (x.home_internal_id),(x.away_internal_id)) s(team_id) WHERE ${where}) s
   WHERE team_id IS NOT NULL GROUP BY team_id,league_id ORDER BY team_id,count(*) DESC,league_id)`;
+const POOL_SQL = (seasonParam, leagues) => poolFrom("api.home_match_dates", "api.edition_keys", inEditions("x", seasonParam, leagues));
 
 /** The key of a season's summary among the answers kept ready (home-snapshots.mjs). */
 export const summaryKey = (label) => createHash("sha256").update(JSON.stringify(["europe-summary", label])).digest("hex");
 
-/** Include the public keys in this season, even for an old fixture whose score never changed.
- * The first current key, a retirement or a reassignment need not publish a new edition.
- * Only compact, ordered signatures cross the wire on a cache hit. */
-export async function summaryVersion(read, label, now) {
-  const identities = `WITH fixtures AS MATERIALIZED (
-      SELECT m.match_id,m.home_internal_id,m.away_internal_id,m.status FROM api.home_match_dates m
-      WHERE ${inEditions("m", "$1", "$2", "$5::smallint")})
-    SELECT json_build_array(
-      (SELECT md5(string_agg(json_build_array(k.team_id,k.public_id,k.name,k.country,k.image_url)::text,',' ORDER BY k.team_id))
-       FROM api.team_keys k WHERE k.team_id=ANY(ARRAY(
+// The fast check and the full read share their scope. A scheduled game counts for
+// membership. A public match key matters only once the game has finished.
+const summaryInputs = (label, leagues, seasonId, details) => `
+     selected AS MATERIALIZED (
+       SELECT e.competition_season_id,e.league_id FROM api.edition_keys e
+       WHERE e.season=${label} AND e.league_id=ANY(${leagues}::text[])),
+     fixtures AS MATERIALIZED (
+       SELECT x.match_id,x.home_internal_id,x.away_internal_id,x.status
+         ${details ? ",x.competition_season_id,x.day,x.kickoff_at,x.score_home,x.score_away" : ""}
+       FROM api.home_match_dates x WHERE x.season_id=${seasonId}
+         AND x.competition_season_id=ANY(ARRAY(SELECT competition_season_id FROM selected))),
+     club_keys AS MATERIALIZED (
+       SELECT k.team_id,k.public_id,k.name,k.country,k.image_url FROM api.team_keys k WHERE k.team_id=ANY(ARRAY(
          SELECT DISTINCT t.id FROM fixtures f
          CROSS JOIN LATERAL (VALUES (f.home_internal_id),(f.away_internal_id)) t(id)
          WHERE t.id IS NOT NULL))),
-      (SELECT md5(string_agg(k.match_id::text||'='||k.public_id,',' ORDER BY k.match_id))
-       FROM api.match_keys k WHERE k.match_id=ANY(ARRAY(SELECT match_id FROM fixtures WHERE status='finished'))))`;
-  const { version, row } = await editionsVersion(
-    read,
-    [SUMMARY_SHAPE, label],
-    `SELECT e.competition_season_id AS id FROM api.edition_keys e WHERE e.season=$1 AND e.league_id=ANY($2::text[])`,
-    [label, SCOPE_IDS, summaryKey(label), REPRESENTATION, Number(label.slice(0, 4))],
-    now,
-    {
-      extra: `SELECT json_build_array(
-        (${identities}),
-        (SELECT json_build_array(max(w.computed_at) FILTER (WHERE w.scope='clubs'),
+     game_keys AS MATERIALIZED (
+       SELECT k.match_id,k.public_id FROM api.match_keys k
+       WHERE k.match_id=ANY(ARRAY(SELECT match_id FROM fixtures WHERE status='finished'))),
+     strengths AS MATERIALIZED (
+       SELECT w.team_key,w.team_id,w.elo,w.rank,w.computed_at,w.scope,w.women
+       FROM api.power_clubs w WHERE w.season_id=${SEASON_ID(label)} AND (w.scope='clubs' OR w.women))`;
+
+// Identities can change without a new publication. Include the league of each
+// edition too: moving a key within the pool does not change the set of editions.
+function summaryValidator(label, now, returnMeta) {
+  return editionValidator([SUMMARY_SHAPE, label], "SELECT competition_season_id AS id FROM selected", now, {
+    returnMeta,
+    extra: `SELECT json_build_array(
+      (SELECT md5(string_agg(json_build_array(competition_season_id,league_id)::text,',' ORDER BY competition_season_id)) FROM selected),
+      (SELECT md5(string_agg(json_build_array(k.team_id,k.public_id,k.name,k.country,k.image_url)::text,',' ORDER BY k.team_id)) FROM club_keys k),
+      (SELECT md5(string_agg(k.match_id::text||'='||k.public_id,',' ORDER BY k.match_id)) FROM game_keys k),
+      (SELECT json_build_array(max(w.computed_at) FILTER (WHERE w.scope='clubs'),
              md5(string_agg(json_build_array(w.team_key,w.team_id,w.women,w.scope,w.elo,w.rank)::text,',' ORDER BY w.team_key,w.scope)))
-           FROM api.power_clubs w WHERE w.season_id=${SEASON_ID("$1")} AND (w.scope='clubs' OR w.women)),
-        (SELECT json_build_array(re.edition_id,re.edition,re.retrieved_at,coalesce(rv.version,0))
-         FROM api.ranking_editions re
-         LEFT JOIN api.versions rv ON rv.resource_kind='ranking' AND rv.resource_id=re.edition_id
-         WHERE re.kind='uefa-clubs' AND re.provider='UEFA'
-         ORDER BY re.edition DESC LIMIT 1)
-      )`,
-      returnMeta: "(SELECT json_build_object('version',h.version,'read',h.read_at) FROM api.home_snapshots h WHERE h.scope_key=$3 AND h.form=$4) AS kept",
-    },
+       FROM strengths w),
+      (SELECT json_build_array(re.edition_id,re.edition,re.retrieved_at,coalesce(rv.version,0))
+       FROM api.ranking_editions re
+       LEFT JOIN api.versions rv ON rv.resource_kind='ranking' AND rv.resource_id=re.edition_id
+       WHERE re.kind='uefa-clubs' AND re.provider='UEFA'
+       ORDER BY re.edition DESC LIMIT 1)
+    )`,
+  });
+}
+
+export async function summaryVersion(read, label, now) {
+  const { sql, versionOf } = summaryValidator(label, now,
+    "(SELECT json_build_object('version',h.version,'read',h.read_at) FROM api.home_snapshots h WHERE h.scope_key=$3 AND h.form=$4) AS kept");
+  const [row] = await read(
+    `WITH ${summaryInputs("$1", "$2", "$5::smallint", false)} ${sql}`,
+    [label, SCOPE_IDS, summaryKey(label), REPRESENTATION, Number(label.slice(0, 4))],
   );
-  return { version, kept: row?.kept ?? null };
+  return { version: versionOf(row), kept: row?.kept ?? null };
 }
 
 /** The summary read live: its publication's columns and its data, before the envelope. */
-export async function composeSummary(read, params, label) {
+export async function composeSummary(read, params, label, now = Date.now()) {
+  const validator = summaryValidator(label, now);
   const values = [];
   const publication = publicationSql({ season: label, leagueIds: SCOPE_IDS }, values);
   const seasonParam = bindValue(values, label);
@@ -199,40 +216,45 @@ export async function composeSummary(read, params, label) {
   // have none, look the season up: a label that is no season's gives none.
   const seasonId = `${bindValue(values, Number(label.slice(0, 4)))}::smallint`;
   const [snapshot] = await read(
-    `WITH publication AS MATERIALIZED (${publication}), ${POOL_SQL(seasonParam, leagues, seasonId)},
+    `WITH publication AS MATERIALIZED (${publication}),
+     ${summaryInputs(seasonParam, allLeagues, seasonId, true)},
+     ${poolFrom("fixtures", "selected", `e.league_id=ANY(${leagues}::text[])`)},
      uefa AS (SELECT r.internal_team_id team_id,r.points FROM api.ranking_entries r
        WHERE r.internal_team_id IS NOT NULL AND r.edition_id=(SELECT edition_id FROM api.ranking_editions
          WHERE kind='uefa-clubs' AND provider='UEFA' ORDER BY edition DESC LIMIT 1)),
      -- What the summary keeps of a match: no name, logo, referee or stadium, looked up for 1,600 matches otherwise.
      f AS MATERIALIZED (
-       SELECT x.*,d.team_stats_ok,d.events_ok,d.shots_ok FROM api.home_match_dates x JOIN api.match_detail_state d ON d.season_id=x.season_id AND d.match_id=x.match_id
-       WHERE ${inEditions("x", seasonParam, allLeagues, seasonId)} AND x.status='finished' AND d.detail_collected
+       SELECT x.*,d.team_stats_ok,d.events_ok,d.shots_ok FROM fixtures x JOIN api.match_detail_state d ON d.season_id=${seasonId} AND d.match_id=x.match_id
+       WHERE x.status='finished' AND d.detail_collected
          AND (x.home_internal_id IN (SELECT team_id FROM pool) OR x.away_internal_id IN (SELECT team_id FROM pool))
      )
-     SELECT publication.*,
+     SELECT publication.*,stamp.editions,stamp.extra,
        (SELECT coalesce(json_agg(json_build_object('id',k.public_id,'name',k.name,'imageUrl',k.image_url,'country',k.country,
           'leagueId',p.league_id,'uefaCoefficient',u.points,'level',w.elo,'levelRank',w.rank) ORDER BY p.league_id,k.name,k.public_id),'[]'::json)
-        FROM pool p JOIN api.team_keys k ON k.team_id=p.team_id
+        FROM pool p JOIN club_keys k ON k.team_id=p.team_id
         LEFT JOIN uefa u ON u.team_id=p.team_id
-        LEFT JOIN api.power_clubs w ON w.team_key=p.team_id AND w.season_id=${SEASON_ID(seasonParam)} AND w.scope='clubs') clubs,
-       (SELECT coalesce(json_object_agg(w.team_id,w.elo ORDER BY w.team_key),'{}'::json) FROM api.power_clubs w WHERE w.season_id=${SEASON_ID(seasonParam)} AND w.scope='clubs') levels,
-       (SELECT coalesce(json_agg(w.team_id ORDER BY w.team_id),'[]'::json) FROM api.power_clubs w WHERE w.season_id=${SEASON_ID(seasonParam)} AND w.women) women,
-       (SELECT max(w.computed_at) FROM api.power_clubs w WHERE w.season_id=${SEASON_ID(seasonParam)} AND w.scope='clubs') levels_at,
+        LEFT JOIN strengths w ON w.team_key=p.team_id AND w.scope='clubs') clubs,
+       (SELECT coalesce(json_object_agg(w.team_id,w.elo ORDER BY w.team_key),'{}'::json) FROM strengths w WHERE w.scope='clubs') levels,
+       (SELECT coalesce(json_agg(w.team_id ORDER BY w.team_id),'[]'::json) FROM strengths w WHERE w.women) women,
+       (SELECT max(w.computed_at) FROM strengths w WHERE w.scope='clubs') levels_at,
        (SELECT coalesce(json_agg(json_build_array(f.match_id,mk.public_id,e.league_id,f.day,
            to_char(f.kickoff_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'),f.status,f.home_internal_id,f.score_home,f.away_internal_id,f.score_away,
            f.team_stats_ok,f.events_ok,f.shots_ok) ORDER BY f.day,mk.public_id),'[]'::json)
          FROM f
-         JOIN api.match_keys mk ON mk.match_id=f.match_id
-         JOIN api.edition_keys e ON e.competition_season_id=f.competition_season_id) records,
+         JOIN game_keys mk ON mk.match_id=f.match_id
+         JOIN selected e ON e.competition_season_id=f.competition_season_id) records,
        -- One table a list, read once for all the matches, and joined below: joined here, a match was looked up on its own in each
        -- (37 pages a match), and the planner, which expects f to hold one row, may compare every row of two lists.
-       (SELECT json_object_agg(k.team_id,k.public_id) FROM api.team_keys k
+       (SELECT json_object_agg(k.team_id,k.public_id) FROM club_keys k
          WHERE k.team_id=ANY(ARRAY(SELECT home_internal_id FROM f UNION SELECT away_internal_id FROM f))) teams,
        (SELECT json_agg(json_build_array(s.match_id,s.team_id,s.total_shots,json_build_array(${POOL_STAT_KEYS.map(([, column]) => `s.${column}`).join(",")})))
          FROM api.match_team_stat_rows s WHERE s.season_id=${seasonId} AND s.match_id=${MATCH_IDS} AND s.period_name='all') sides,
+       -- Keep each bounded lookup separate from grouping. PostgreSQL otherwise reads scattered pages in
+       -- index order even with bitmapReads. Sort the minute totals once so the next group can stream them.
        (SELECT json_agg(json_build_array(g.match_id,g.team_id,g.goals,g.own,g.unflagged)) FROM (
          SELECT g.match_id,g.team_id,count(*) goals,count(*) FILTER (WHERE g.is_own_goal) own,count(*) FILTER (WHERE g.is_own_goal IS NULL) unflagged
-         FROM api.match_goals g WHERE g.season_id=${seasonId} AND g.match_id=${MATCH_IDS} GROUP BY g.match_id,g.team_id) g) goals,
+         FROM (SELECT match_id,team_id,is_own_goal FROM api.match_goals g
+               WHERE g.season_id=${seasonId} AND g.match_id=${MATCH_IDS} OFFSET 0) g GROUP BY g.match_id,g.team_id) g) goals,
        -- By minute first: the shots of one minute are one chance (outcomeOf). One reading of the shots for both.
        (SELECT json_agg(json_build_array(x.match_id,x.team_id,x.shots,x.own,x.goals,x.own_goals,x.penalties,x.unclassified,x.chances)) FROM (
          SELECT m.match_id,m.team_id,sum(m.shots) shots,sum(m.own) own,sum(m.goals) goals,sum(m.own_goals) own_goals,
@@ -244,12 +266,14 @@ export async function composeSummary(read, params, label) {
              count(*) FILTER (WHERE x.situation='penalty' AND x.is_own_goal IS NOT TRUE) penalties,
              count(*) FILTER (WHERE x.situation IS NULL AND x.is_own_goal IS NOT TRUE) unclassified,
              1-exp(sum(ln(greatest(1e-9,1-least(1,greatest(0,x.xg))))) FILTER (WHERE x.is_own_goal IS NOT TRUE AND x.xg IS NOT NULL)) chance
-           FROM api.match_shots x WHERE x.season_id=${seasonId} AND x.match_id=${MATCH_IDS} AND x.period IS DISTINCT FROM 'penalties'
-           GROUP BY x.match_id,x.team_id,x.period,x.minute,coalesce(x.minute_added,0)) m
+           FROM (SELECT match_id,team_id,xg,minute,minute_added,period,is_own_goal,is_goal,situation FROM api.match_shots x
+                 WHERE x.season_id=${seasonId} AND x.match_id=${MATCH_IDS} AND x.period IS DISTINCT FROM 'penalties' OFFSET 0) x
+           GROUP BY x.match_id,x.team_id,x.period,x.minute,coalesce(x.minute_added,0)
+           ORDER BY x.match_id,x.team_id) m
          GROUP BY m.match_id,m.team_id) x) shots
-     FROM publication`,
+     FROM publication CROSS JOIN (${validator.sql}) stamp`,
     values,
-    { plan: ["bitmapReads"] },
+    { plan: ["bitmapReads", "sortMemory"] },
   );
   checkReadGeneration(params, snapshot?.generation);
   const teams = snapshot.teams || {},
@@ -286,7 +310,25 @@ export async function composeSummary(read, params, label) {
     women: snapshot.women || [],
     matches,
   });
-  return { snapshot, data };
+  return { snapshot, data, version: validator.versionOf(snapshot) };
+}
+
+function validSummary(label, data, meta) {
+  const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const id = (v) => typeof v === "string" && v.length > 0;
+  const scope = (list, expected) => Array.isArray(list) && list.length === expected.length &&
+    list.every((league, i) => league?.id === expected[i].id);
+  const count = (n) => Number.isInteger(n) && n >= 0;
+  return data?.season === label && data.generation === meta.generation &&
+    scope(data.leagues, POOL_LEAGUES) && scope(data.uefa, POOL_CUPS) && object(data.levels) &&
+    Array.isArray(data.women) && data.women.every(id) &&
+    Array.isArray(data.clubs) && data.clubs.every((club) => {
+      if (!id(club?.id) || !id(club.name) || !LEAGUE_IDS.includes(club.leagueId)) return false;
+      const { domestic, european } = club;
+      return count(domestic?.played) && count(european?.played) && domestic.played <= european.played &&
+        Array.isArray(european.matchIds) && european.matchIds.length === european.played && european.matchIds.every(id) &&
+        object(european.values) && object(european.coverage);
+    });
 }
 
 export function createEuropeRoute(read, { clock = Date.now } = {}) {
@@ -302,10 +344,11 @@ export function createEuropeRoute(read, { clock = Date.now } = {}) {
     const scope = { season: label, leagueIds: matchesRead ? [league] : SCOPE_IDS };
     // A competition's matches or the single-call Europe summary read without a publication
     // are validated by their editions (and power/UEFA rankings for summary) in 1 statement.
-    const summary = summaryRead && versionParam(params) ? await summaryVersion(read, label, clock()) : null;
+    const now = clock();
+    const summary = summaryRead && versionParam(params) ? await summaryVersion(read, label, now) : null;
     const gate =
       matchesRead && versionParam(params)
-        ? versionGate(req, params, await scopeVersion(read, MATCHES_SHAPE, { season: label, leagueIds: [...new Set([league, ...LEAGUE_IDS])].sort() }, clock()))
+        ? versionGate(req, params, await scopeVersion(read, MATCHES_SHAPE, { season: label, leagueIds: [...new Set([league, ...LEAGUE_IDS])].sort() }, now))
         : summary
           ? versionGate(req, params, summary.version, { ttl: 300, stale: SUMMARY_STALE })
           : null;
@@ -318,14 +361,21 @@ export function createEuropeRoute(read, { clock = Date.now } = {}) {
     if (summaryRead) {
       // The summary kept ready serves while its version is the current one, the rule of every 304 of this route; replaced since
       // the version was read, or unreadable, it leaves the live read.
-      const held = gate && summary.kept?.version === gate.version ? await keptAnswer(read, summaryKey(label), "summary") : null;
+      const held = gate && summary.kept?.version === gate.version
+        ? await keptAnswer(read, summaryKey(label), "summary", (data, meta) => validSummary(label, data, meta))
+        : null;
       const kept = held && held.version === gate.version ? held : null;
-      const { snapshot, data } = kept ?? (await composeSummary(read, params, label));
+      const { snapshot, data, version } = kept ?? (await composeSummary(read, params, label, now));
+      // A key or publication can change between the initial validator and the live query.
+      const current = gate && version !== gate.version
+        ? versionGate(req, params, version, { ttl: 300, stale: SUMMARY_STALE })
+        : gate;
+      if (current?.unchanged) return current.unchanged;
       const response = readResponse(req, params, snapshot, data, {
         maxBytes: 2 * 1024 * 1024,
         ttl: 300,
         stale: SUMMARY_STALE,
-        ...(gate && { version: gate.version, etag: gate.etag }),
+        ...(current && { version: current.version, etag: current.etag }),
       });
       if (kept) response.headers.set(HOME_KEPT_HEADER, "kept");
       return response;

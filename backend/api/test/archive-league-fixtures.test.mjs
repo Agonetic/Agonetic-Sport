@@ -199,6 +199,38 @@ test("a reviewed league result shows the score-only notice without settling pend
   seed(`
     x("UPDATE core.match_coverage SET events='ok' WHERE season_id=2025 AND match_id=94103")`);
   assert.equal(await notice(), "partial");
+  const scorers = async () => (await get(match + "/events")).body.data.events[0].player;
+  seed(`
+    x("""UPDATE core.match_events SET score_home=0,score_away=1,period='second_half',player_name='Reviewed name'
+           WHERE season_id=2025 AND match_id=94103""")`);
+  assert.equal(await scorers(), undefined, "unverified free text stays private");
+  seed(`
+    x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (94103,'events','vega')")`);
+  assert.equal((await get(path)).body.data.match.coverage.events, false, "no claim about cards and substitutions");
+  assert.deepEqual(await scorers(), { name: "Reviewed name" });
+  const page = (await get(match + "/page")).body.data.parts;
+  assert.equal(page[path].body.data.match.coverage.notice, "partial");
+  assert.deepEqual(page[match + "/events"].body.data.events[0].player, { name: "Reviewed name" });
+  seed(`
+    x("UPDATE core.match_events SET score_away=0 WHERE season_id=2025 AND match_id=94103")`);
+  const eventsStatus = async () => (await get(match + "/events")).response.status;
+  assert.equal(await eventsStatus(), 404, "suspend a disputed score");
+  seed(`
+    x("UPDATE core.match_events SET score_away=1,period='first_half' WHERE season_id=2025 AND match_id=94103")`);
+  assert.equal(await eventsStatus(), 404, "suspend a disputed period");
+  seed(`
+    x("UPDATE core.match_events SET period='second_half' WHERE season_id=2025 AND match_id=94103")
+    x("UPDATE core.matches SET away_score_ht=1 WHERE season_id=2025 AND id=94103")`);
+  assert.equal(await eventsStatus(), 404, "suspend a disputed half-time score");
+  seed(`
+    x("UPDATE core.matches SET source='opta',away_score_ht=NULL WHERE season_id=2025 AND id=94103")`);
+  assert.equal(await eventsStatus(), 404, "a fixture takeover suspends the list");
+  const [detail] = await context.reader.read(
+    "SELECT events_ok FROM api.match_detail_state WHERE season_id=2025 AND match_id=94103", []);
+  assert.equal(detail.events_ok, false, "only an event takeover can complete coverage");
+  seed(`
+    x("UPDATE core.matches SET source='vega' WHERE season_id=2025 AND id=94103")
+    x("DELETE FROM ops.family_provenance WHERE family='events' AND match_id=94103")`);
   seed(`
     x("DELETE FROM core.match_events WHERE season_id=2025 AND match_id=94103")
     x("DELETE FROM core.match_coverage WHERE season_id=2025 AND match_id=94103")`);

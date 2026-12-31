@@ -20,7 +20,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from .. import joined_details, stat_observations
+from .. import joined_details, scope, stat_observations
 from ..sources import normalize
 from .catalog import (
     OPTA_GK_ZERO_COLS,
@@ -646,6 +646,7 @@ def load_fixtures(
     dry_run: bool = False,
     reep_index=None,
     verified_asset=None,
+    countries=None,
     identity_only: bool = False,
 ) -> tuple[int, int, dict]:
     pf = pq.ParquetFile(path)
@@ -662,6 +663,8 @@ def load_fixtures(
             if not mid:
                 continue
             comp = safe_str(cols["competition"][i]) if "competition" in cols else None
+            if scope.excluded_opta(comp, (countries or (verified_asset or {}).get("countries", {})).get(comp)):
+                continue
             season_raw = safe_str(cols["season"][i]) if "season" in cols else None
             mday = parse_date(cols["match_date"][i]) if "match_date" in cols else None
             if verified_asset and comp:
@@ -827,6 +830,8 @@ def load_squads(conn, path: Path, season_cache: set[int], *,
         total_rows += n
         for i in range(n):
             league = safe_str(cols["league"][i]) if "league" in cols else None
+            if scope.excluded_opta(league, (verified_asset or {}).get("countries", {}).get(league)):
+                continue
             season_raw = safe_str(cols["season"][i]) if "season" in cols else None
             tid_raw = safe_str(cols["team_id"][i]) if "team_id" in cols else None
             sid = resolve_season_id(league, season_raw)

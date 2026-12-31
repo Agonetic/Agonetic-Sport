@@ -37,6 +37,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  playerReadParams,
   readCompact,
   readCompactPages,
 } from "../dashboard/frontend/src/services/compact-reads.js";
@@ -506,3 +507,40 @@ for (const [label, read, delay] of [
     assert.equal(cache.peek(key).value, undefined);
   });
 }
+
+test("a player group cannot silently follow a new publication after leaving a shared link", async () => {
+  const view = {
+    season: "2027/2028",
+    focus: "all",
+    filters: { league: "all", leagues: [], match: "all", basis: "total" },
+    manifest: {
+      publicationVersion: "41",
+      capabilities: { wholeSelection: true, playerProfiles: true, versionedReads: { players: true } },
+    },
+  };
+  const make = (cohort, explicitPublication) =>
+    playerReadParams({ ...view, manifest: { ...view.manifest, explicitPublication } }, { cohort });
+  for (const cohort of [true, false]) {
+    const release = holdExplicitPublication("41");
+    const link = make(cohort, true);
+    const ordinary = make(cohort, false);
+    const held = make(cohort);
+    release();
+    assert.deepEqual(link, held);
+    assert.equal(ordinary.generation, undefined);
+    assert.equal(ordinary.detail, cohort ? "profile" : undefined);
+    assert.equal(link.generation, "41");
+    assert.equal(link.detail, undefined);
+    assert.equal(link.whole, cohort ? 1 : undefined);
+    const calls = [];
+    await assert.rejects(readCompactPages("players", link, {
+      fetcher: async (url) => {
+        const query = params(url);
+        assert.ok(!query.has("versioned") && !query.has("detail") && !query.has("v"));
+        calls.push(query.get("generation"));
+        return changed();
+      },
+    }), { status: 409 });
+    assert.deepEqual(calls, ["41"]);
+  }
+});

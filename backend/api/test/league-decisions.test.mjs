@@ -77,3 +77,32 @@ test("a future campaign with upcoming fixtures cannot be closed by a historical 
   assert.ok(!body.tables[0].incomplete);
 });
 
+
+test("the first game of a group cannot replace the void league game between the same clubs", async () => {
+  const sample = structuredClone(seasons.find(s => s.league === "l_v0000286"));
+  const [first, ...groups] = sample.tables;
+  const n = first.length * (first.length - 1);
+  const former = sample.games.slice(0, n).find(g => g[5] === "canceled");
+  former.splice(3, 3, 1, 0, "finished");
+  const next = sample.games[n];
+  sample.games.slice(0,n).find(g => g[1] === next[1] && g[2] === next[2]).splice(3, 3, null, null, "canceled");
+  const body = await standings(sample);
+  assert.equal(body.tables.length, groups.length + 1);
+  assert.equal(body.tables.at(-1).rows.reduce((s, r) => s + r.played, 0), 2 * (n - 1));
+  sample.games.pop();
+  await assert.rejects(standings(sample), (e) => e.status === 404);
+});
+
+test("future fixtures cannot mask a gap in either a live or an old league", async () => {
+  const sample = structuredClone(seasons.find(s => s.league === "l_v0000324"));
+  const y = new Date().getUTCFullYear()+1;
+  for (const g of sample.games) {
+    if (g[5] !== "canceled") continue;
+    g[0] = y + g[0].slice(4);
+    g[5] = "not_started";
+  }
+  assert.equal((await standings(sample)).tables[0].incomplete, true);
+  sample.season = y + "/" + (y+1);
+  sample.games.splice(sample.games.findIndex(g => g[5] === "not_started"),1);
+  assert.equal((await standings(sample)).tables[0].incomplete, true);
+});

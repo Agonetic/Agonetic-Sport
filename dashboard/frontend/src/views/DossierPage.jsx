@@ -70,13 +70,16 @@ export function dossierMetadata({ id, lang, content }) {
   };
 }
 
+/** A line never breaks before « % » or a colon: the texts come with plain spaces. */
+const bound = (text) => text.replace(/ (?=[%:;?!»])|(?<=«) /g, "\u00a0");
+
 function Section({ label, words, children }) {
   return (
     <section className={s.section}>
       <header>
         {words?.title ? <p className={s.label}>{label}</p> : null}
-        <h2>{words?.title ?? label}</h2>
-        {words?.text ? <p className={s.text}>{words.text}</p> : null}
+        <h2>{words?.title ? bound(words.title) : label}</h2>
+        {words?.text ? <p className={s.text}>{bound(words.text)}</p> : null}
       </header>
       <div className={s.figure}>{children}</div>
     </section>
@@ -509,8 +512,10 @@ export default async function DossierPage({ dossier, lang: readerLang }) {
               copied={copy.copied}
             />
           </div>
-          <h1>{words.title}</h1>
-          {words.lead ? <p className={s.lead}>{words.lead}</p> : null}
+          <h1 data-phone-title={`${names.home} – ${names.away}`}>
+            {bound(words.title)}
+          </h1>
+          {words.lead ? <p className={s.lead}>{bound(words.lead)}</p> : null}
           <ul className={s.facts}>
             {now.score ? (
               <li>

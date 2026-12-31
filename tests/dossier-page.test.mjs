@@ -145,6 +145,10 @@ test("P5 the page draws the whole dossier", async () => {
   for (const text of ["Le titre d’Agon", "Sa première phrase.", "Marseille ne perd plus", "34 %", "Brest gagne", "15,2", "0,10", "Ajorque", "22 %", "57", "Suspension", "Matchs à purger : 3", "compétition non précisée", "Aucun absent connu", "victoires de Marseille", "Coupe de France · 4–2 aux tirs au but", "Score final", "31 décembre 2026"])
     assert.ok(html.replaceAll(/[\u00a0\u202f]/g, " ").includes(text), text);
   assert.ok(html.includes('href="/matchs?id=m_next01"'));
+  // On a phone the bar at the top has room for the two clubs, not for the story.
+  assert.match(html, /<h1 data-phone-title="Brest – Marseille">/);
+  const { html: told } = await pageOf(dossier({ words: { title: "Brest : 34 % ?", lead: "« Oui » à 34 %." } }), live);
+  assert.ok(told.includes("Brest\u00a0: 34\u00a0%\u00a0?") && told.includes("«\u00a0Oui\u00a0» à 34\u00a0%."));
   assert.ok(!/undefined|NaN|\[object|\{\w+\}/.test(html));
   const meta = page.dossierMetadata(dossier());
   assert.equal(meta.title, "Brest – Marseille : le dossier du match");

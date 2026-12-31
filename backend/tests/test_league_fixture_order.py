@@ -117,6 +117,16 @@ class FixtureOrder(unittest.TestCase):
         self.command(*self.scope,"--at-most","2",status="conflict")
         self.assertEqual(self.state(),before)
 
+    def test_a_future_only_change_refreshes_public_pages_without_rebuilding_a_played_table(self):
+        self.x("""UPDATE core.matches SET home_team_id=away_team_id,away_team_id=home_team_id,
+                  home_score=away_score,away_score=home_score,home_score_ht=away_score_ht,away_score_ht=home_score_ht
+                  WHERE id=%s""", (self.previous,))
+        before = self.state()
+        self.assertEqual(self.command(*self.scope,"--at-most","1")["updated"],1)
+        after = self.state()
+        self.assertEqual(before[-2],after[-2])
+        self.assertNotEqual(before[-1],after[-1])
+
     def test_second_provider_or_started_game_stops_the_whole_edition(self):
         self.link("match","elsewhere",self.upcoming,"pitchapi")
         self.conflict()

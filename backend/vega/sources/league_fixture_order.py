@@ -114,16 +114,19 @@ def _plan(conn, review, ed, lock):
         require([game["hs"], game["gs"]][::order] == (fixture["score"] or [None, None])
                 and half[::order] == (fixture["half"] or [None, None]), f"score {mid}")
         if order == -1:
-            changes.append((mid, home, away))
+            changes.append((mid, home, away, played))
     return changes
 
 
-def _align(conn, store, ed, sid, mid, home, away):
+def _align(conn, store, ed, sid, mid, home, away, played):
     conn.execute("""
         UPDATE core.matches SET home_team_id=away_team_id,away_team_id=home_team_id,
             home_score=away_score,away_score=home_score,home_score_ht=away_score_ht,away_score_ht=home_score_ht,
             revision=revision+1,updated_at=now() WHERE season_id=%s::smallint AND id=%s
         """, (sid, mid))
+    if not played:
+        store._dirty(mid, ed, [(None, home), (None, away)], edition_wide=False, kinds=())
+        return
     conn.execute("""
         UPDATE core.lineups SET side=CASE WHEN team_id=%s THEN 'home'::core.side ELSE 'away'::core.side END,updated_at=now()
         WHERE season_id=%s::smallint AND match_id=%s AND ((team_id=%s AND side='away') OR (team_id=%s AND side='home'))

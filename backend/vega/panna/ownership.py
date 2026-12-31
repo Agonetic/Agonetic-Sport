@@ -10179,16 +10179,26 @@ def _repair_player_ownership_impl(
             shutil.rmtree(ephemeral_scratch, ignore_errors=True)
 
 
+def _can_move_merged_observation(cur, is_tm_src, surv_pid, dup_spid, existing, *, lock):
+    """A redirect cannot assign another person's Transfermarkt history, even to an empty profile."""
+    if not is_tm_src:
+        return existing is None
+    query = """SELECT provider_key FROM core.provider_ids
+               WHERE entity_type='player' AND provider='transfermarkt'
+                 AND entity_id=%s AND is_current ORDER BY provider_key"""
+    if lock:
+        query += " FOR UPDATE"
+    keys = {row[0] for row in cur.execute(query, (surv_pid,)).fetchall()}
+    return dup_spid in keys and (existing is None or existing[0] not in keys)
+
+
 def repair_stranded_merged_pfo(conn, *, dry_run: bool = False) -> dict:
     """Resolve `core.player_fact_observations` rows stranded on merged players (e.g. `99545 -> 13713` Gonzalo García — PN-74).
 
-    Under sorted `core.players FOR UPDATE` locks on `[surv_pid, dup_pid, other_tm_holder_pid]`:
-    - If survivor has no observation for `source`, moves `dup_pid`'s observation directly onto `surv_pid`.
-    - If survivor holds a stale wrong-homonym observation (`surv_spid not in cur_surv_tms`) while `dup_pid`'s
-      observation matches survivor's active Transfermarkt key (`dup_spid in cur_surv_tms`), moves the stale
-      observation onto the active player holding `surv_spid` (or deletes if unowned/already populated), moves
-      `dup_pid`'s true observation onto `surv_pid`, sweeps any wrong-era TM history (`< surv_dob + 14 years`),
-      marks matching pending `CONFLICTING_HISTORY_VALUE` reviews `'resolved'`, and bumps `ops.resource_versions`!
+    Lock the redirect chain and verify the current Transfermarkt identity before moving
+    a snapshot, even if the survivor has no observation. A stale snapshot on the survivor
+    may be reassigned to its active owner. Observations from other sources can only fill
+    an empty slot.
     """
     summary = {"status": "ok", "dry_run": dry_run, "candidates": 0, "repaired": 0, "skipped": 0}
     if not conn.execute("SELECT to_regclass('core.player_fact_observations') IS NOT NULL").fetchone()[0]:
@@ -10241,22 +10251,8 @@ def repair_stranded_merged_pfo(conn, *, dry_run: bool = False) -> dict:
                 other_pid = int(o_row[0])
 
         if dry_run:
-            if surv_pfo_pre is None:
-                summary["repaired"] += 1
-            elif is_tm_src:
-                cur_surv_tms = {
-                    str(r[0])
-                    for r in conn.execute(
-                        "SELECT provider_key FROM core.provider_ids WHERE entity_type='player' AND provider='transfermarkt' AND entity_id=%s AND is_current",
-                        (surv_pid,),
-                    ).fetchall()
-                }
-                if str(dup_spid) in cur_surv_tms and str(surv_pfo_pre[0]) not in cur_surv_tms:
-                    summary["repaired"] += 1
-                else:
-                    summary["skipped"] += 1
-            else:
-                summary["skipped"] += 1
+            allowed = _can_move_merged_observation(conn, is_tm_src, surv_pid, dup_spid, surv_pfo_pre, lock=False)
+            summary["repaired" if allowed else "skipped"] += 1
             continue
 
         # R5-P2-1: Bounded deadlock/serialization retry so concurrent player_fact_snapshot / transfermarkt.py
@@ -10315,24 +10311,15 @@ def repair_stranded_merged_pfo(conn, *, dry_run: bool = False) -> dict:
                             live_dup_pfo_dob = live_dup_pfo_row[0] if live_dup_pfo_row else None
 
                             if not tx_skipped:
-                                cur_surv_tms = (
-                                    {
-                                        str(r[0])
-                                        for r in cur.execute(
-                                            "SELECT provider_key FROM core.provider_ids WHERE entity_type='player' AND provider='transfermarkt' AND entity_id=%s AND is_current",
-                                            (surv_pid,),
-                                        ).fetchall()
-                                    }
-                                    if is_tm_src
-                                    else set()
-                                )
                                 touched_pids = {surv_pid, dup_pid}
-                                if surv_pfo is None:
+                                if not _can_move_merged_observation(cur, is_tm_src, surv_pid, dup_spid, surv_pfo, lock=True):
+                                    tx_skipped = True
+                                elif surv_pfo is None:
                                     cur.execute(
                                         "UPDATE core.player_fact_observations SET player_id = %s WHERE source = %s AND source_player_id = %s AND player_id = %s",
                                         (surv_pid, src, dup_spid, dup_pid),
                                     )
-                                elif is_tm_src and str(dup_spid) in cur_surv_tms and str(surv_pfo[0]) not in cur_surv_tms:
+                                else:
                                     stale_spid, stale_dob = str(surv_pfo[0]), surv_pfo[1]
                                     # P0-3 + R2-P0-3: Re-verify active TM holder of stale_spid UNDER LOCK (re-lock sorted on next round!)
                                     live_o_row = cur.execute(
@@ -10399,8 +10386,6 @@ def repair_stranded_merged_pfo(conn, *, dry_run: bool = False) -> dict:
                                                     "DELETE FROM core.player_suspensions WHERE player_id = %s AND source = 'transfermarkt' AND start_date < %s",
                                                     (surv_pid, cutoff),
                                                 )
-                                else:
-                                    tx_skipped = True
 
                                 if not tx_skipped and not need_relock:
                                     # R2-P0-3: Close pfo_conflict:{dup_pid} ONLY when NO observation rows remain stranded on dup_pid!

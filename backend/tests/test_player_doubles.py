@@ -428,6 +428,29 @@ class Undo(Base):
         self.assertEqual(self.one("SELECT player_id FROM core.opta_lineup_details"), dated)
 
 
+class Observation(Base):
+    def test_stranded_observation_requires_the_survivors_transfermarkt_identity(self):
+        from vega.panna.ownership import repair_stranded_merged_pfo
+
+        other = self.player("Another Person", "pitchapi", "1972-06-08")
+        self.key("player", "transfermarkt", other, "102")
+        self.key("player", "transfermarkt", self.stays, "101")
+        self.x("UPDATE core.players SET birth_date='1998-06-08' WHERE id=%s", self.stays)
+        self.x("UPDATE core.players SET merged_into=%s WHERE id=%s", self.stays, self.gone)
+        self.x("""INSERT INTO core.player_fact_observations(source, source_player_id, player_id, source_url, observed_on, birth_date)
+                  VALUES ('transfermarkt_snapshot','102',%s,'https://tm/102','2026-07-24','1972-06-08')""", self.gone)
+        for key, expected in (("102", 0), ("101", 1)):
+            if key == "101":
+                self.x("""UPDATE core.player_fact_observations SET source_player_id='101',birth_date='1998-06-08',
+                          source_url='https://tm/101' WHERE player_id=%s""", self.gone)
+            for dry in (True, False):
+                with self.roles():
+                    result = repair_stranded_merged_pfo(self.db, dry_run=dry)
+                self.assertEqual((result["repaired"], result["skipped"]), (expected, 1 - expected))
+                self.assertEqual(self.one("SELECT player_id FROM core.player_fact_observations WHERE source_player_id=%s", key),
+                                 self.stays if expected and not dry else self.gone)
+
+
 class Split(Base):
     def repair(self, dry_run=False):
         from vega.panna.reconcile import repair_duplicate_players

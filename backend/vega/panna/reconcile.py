@@ -2510,6 +2510,32 @@ def reconcile_matches(
                 quarantined_opta_mids.add(opta_mid)
         return linked_vmids
 
+    # Reserve both ends before comparing scores. A second key on the page
+    # must not claim a return leg while it waits for the extra-time check.
+    exact_days = {}
+    reserved = set()
+    for item in prepared:
+        key, day = item["opta_mid"], item["mday"]
+        if key in linked or not day or item["status"] != "finished":
+            continue
+        h, a = item["htid"], item["atid"]
+        hits = [(c, reverse) for pair, reverse in (((h, a), False), ((a, h), True))
+                for c in by_teams.get(pair, ())
+                if c[2] == item["ed_id"] and c[3] == day and c[6] in ("finished", "awarded")]
+        if hits:
+            exact_days[key] = hits
+    claims = Counter(c[0] for hits in exact_days.values() for c, _ in hits)
+    for key in list(exact_days):
+        hits = exact_days[key]
+        (mid, _, _, _, home, away, state), reverse = hits[0]
+        item = prepared_by_key[key]
+        if (len(hits) == claims[mid] == 1 and not reverse and mid not in opta_linked_mids and state == "finished"
+                and _scores_ok(item["hs"], item["as_"], home, away)):
+            # Keep the existing two-way ambiguity checks for ordinary score matches.
+            del exact_days[key]
+            continue
+        reserved.update(c[0] for c, _ in hits)
+
     # Pass 1 (Global Tier 1: ±2d same edition, or ±1d cross-edition with exact scores/same day) — two-directional!
     p1_proposals: dict[str, list[tuple[int, int, int]]] = {}
     for item in prepared:
@@ -2535,27 +2561,16 @@ def reconcile_matches(
             continue
         if not mday:
             continue
-        pool = [c for c in by_teams.get((htid, atid), ()) if c[0] not in opta_linked_mids]
-        # A reversal on this exact day must be decided before the approximate
-        # passes, which otherwise risk claiming the opposite leg a week earlier.
-        if (status == "finished" and htid != atid and hs is not None and as_ is not None
-                and not any(ed == ed_id and day == mday for _, _, ed, day, *_ in pool)):
-            inverted = [c for c in by_teams.get((atid, htid), ())
-                        if c[2] == ed_id and c[3] == mday and c[6] == "finished"]
-            if inverted:
-                # The feeds may also describe different phases. Only a single,
-                # exact and positively neutral result proves a reversed link.
-                mid, season, _, _, home, away, _ = inverted[0]
-                if (len(inverted) == 1 and item["fx"].get("venue_neutral") is True
-                        and mid not in opta_linked_mids and (home, away) == (as_, hs)):
-                    p1_proposals[opta_mid] = [(0, mid, season)]
-                else:
-                    record_review(conn, "match", "opta", opta_mid, f"{item['fx']['home_team']} vs {item['fx']['away_team']}",
-                                  sorted(c[0] for c in inverted), "MATCH_LINK_CONFLICT",
-                                  context=f"reversed home and away on {mday}")
-                    stats["quarantined_match"] += 1
-                    quarantined_opta_mids.add(opta_mid)
-                continue
+        if opta_mid in exact_days:
+            hits = exact_days[opta_mid]
+            (mid, season, _, _, home, away, state), reverse = hits[0]
+            # A reversal needs a positive neutral-venue flag and the exact reversed score.
+            if (len(hits) == claims[mid] == 1 and reverse and mid not in opta_linked_mids and state == "finished"
+                    and item["fx"].get("venue_neutral") is True and None not in (hs, as_)
+                    and (home, away) == (as_, hs)):
+                p1_proposals[opta_mid] = [(0, mid, season)]
+            continue
+        pool = [c for c in by_teams.get((htid, atid), ()) if c[0] not in opta_linked_mids and c[0] not in reserved]
         cands = [
             (abs((mday - em_day).days), mid, m_sid)
             for mid, m_sid, em_ed_id, em_day, em_hs, em_as, _em_st in pool
@@ -2579,12 +2594,12 @@ def reconcile_matches(
     p2_proposals: dict[str, list[tuple[int, int, int]]] = {}
     for item in prepared:
         opta_mid = item["opta_mid"]
-        if opta_mid in quarantined_opta_mids or opta_mid in linked or not item["mday"]:
+        if opta_mid in quarantined_opta_mids or opta_mid in linked or opta_mid in exact_days or not item["mday"]:
             continue
         fx = item["fx"]
         sid, ed_id, htid, atid = item["sid"], item["ed_id"], item["htid"], item["atid"]
         status, mday, hs, as_ = item["status"], item["mday"], item["hs"], item["as_"]
-        pool = [c for c in by_teams.get((htid, atid), ()) if c[0] not in opta_linked_mids]
+        pool = [c for c in by_teams.get((htid, atid), ()) if c[0] not in opta_linked_mids and c[0] not in reserved]
         candidates: list[tuple[int, int, int]] = []
         # Tier 2 (PN-43): same edition, ±14 days with exact matching non-NULL scores
         if hs is not None and as_ is not None:
@@ -2604,7 +2619,7 @@ def reconcile_matches(
         # Tier 4 (PN-43): neutral-venue swapped home/away within ±2 days with exact reversed scores
         if not candidates and fx.get("venue_neutral") is True and hs is not None and as_ is not None:
             for mid, m_sid, em_ed_id, em_day, em_hs, em_as, _em_st in by_teams.get((atid, htid), ()):
-                if mid not in opta_linked_mids and em_ed_id == ed_id and em_day and abs((mday - em_day).days) <= 2 and (em_hs, em_as) == (as_, hs):
+                if mid not in reserved and mid not in opta_linked_mids and em_ed_id == ed_id and em_day and abs((mday - em_day).days) <= 2 and (em_hs, em_as) == (as_, hs):
                     candidates.append((abs((mday - em_day).days), mid, m_sid))
         if candidates:
             p2_proposals[opta_mid] = candidates
@@ -2619,32 +2634,24 @@ def reconcile_matches(
         opta_mid = item["opta_mid"]
         if opta_mid in quarantined_opta_mids or opta_mid in linked or not item["mday"]:
             continue
-        if item["status"] != "finished" or item["hs"] is None or item["as_"] is None:
+        if len(exact_days.get(opta_mid, ())) != 1 or item["hs"] is None or item["as_"] is None:
             continue
-        htid, atid, ed_id, mday = item["htid"], item["atid"], item["ed_id"], item["mday"]
-        hs, as_, hs_ht, as_ht = item["hs"], item["as_"], item["hs_ht"], item["as_ht"]
-        hits: list[tuple[int, int]] = []
-        for mid, m_sid, em_ed_id, em_day, em_hs, em_as, em_st in by_teams.get((htid, atid), ()):
-            if mid in opta_linked_mids or mid not in pitch_mids:
-                continue
-            if em_ed_id != ed_id or em_day != mday or em_st != "finished":
-                continue
-            ex = existing_rows.get(mid)
-            if ex is None:
-                continue
-            if not _aet_scores_compatible(
-                em_hs, em_as, hs, as_,
-                pa_hht=ex[4], pa_aht=ex[5], opta_hht=hs_ht, opta_aht=as_ht,
-                pa_h90=ex[15], pa_a90=ex[16], pa_het=ex[17], pa_aet=ex[18],
-                pa_hpen=ex[19], pa_apen=ex[20],
-            ):
-                continue
-            hits.append((mid, m_sid))
-            p2b_ed_ids.add(ed_id)
-            if ex[14] is not None:
-                p2b_round_ids.add(ex[14])
-        if hits:
-            p2b_raw_cands.append((item, hits))
+        (mid, m_sid, ed_id, _, em_hs, em_as, em_st), reverse = exact_days[opta_mid][0]
+        if claims[mid] != 1 or reverse or mid in opta_linked_mids or mid not in pitch_mids or em_st != "finished":
+            continue
+        hs, as_ = item["hs"], item["as_"]
+        ex = existing_rows[mid]
+        if ex[15:19] != (hs, as_, em_hs, em_as) or not _aet_scores_compatible(
+            em_hs, em_as, hs, as_,
+            pa_hht=ex[4], pa_aht=ex[5], opta_hht=item["hs_ht"], opta_aht=item["as_ht"],
+            pa_h90=ex[15], pa_a90=ex[16], pa_het=ex[17], pa_aet=ex[18],
+            pa_hpen=ex[19], pa_apen=ex[20],
+        ):
+            continue
+        p2b_raw_cands.append((item, [(mid, m_sid)]))
+        p2b_ed_ids.add(ed_id)
+        if ex[14] is not None:
+            p2b_round_ids.add(ex[14])
     if p2b_raw_cands:
         p2b_comp_meta = {
             r[0]: (r[1], r[2])
@@ -2680,6 +2687,17 @@ def reconcile_matches(
                 p2b_proposals[item["opta_mid"]] = elig
         if p2b_proposals:
             aet_linked_mids = _resolve_two_way_match_pass(p2b_proposals)
+
+    # No safe same-day link. Keep this key out of every later pass, including insertion.
+    for key, hits in exact_days.items():
+        if key in linked or key in quarantined_opta_mids:
+            continue
+        item = prepared_by_key[key]
+        record_review(conn, "match", "opta", key, f"{item['fx']['home_team']} vs {item['fx']['away_team']}",
+                      sorted(c[0] for c, _ in hits), "MATCH_LINK_CONFLICT",
+                      context=f"same-day fixture on {item['mday']}")
+        stats["quarantined_match"] += 1
+        quarantined_opta_mids.add(key)
 
     # Pass 3 (Tier 5, PN-49): Data-driven edition regularity sweep for long-range unplayed reschedules (> 21 days)
     tier5_linked_mids: set[int] = set()
@@ -8093,6 +8111,28 @@ def _merge_missing_requests(cur, sid, loser, keeper):
         )
 
 
+def _occupied_fixture_days(cur, pairs):
+    """Recheck only the two dates of proposed shifts, under their edition locks."""
+    shifted = sorted({mid for d, c, _, rule, dr, cr in pairs
+                      if rule in ("date_2d", "score_14d") and dr[3] != cr[3] for mid in (d, c)})
+    if not shifted:
+        return set()
+    return {mid for (mid,) in cur.execute(
+        """SELECT m.id FROM core.matches m
+           JOIN LATERAL (
+               SELECT 1 FROM core.matches other
+               JOIN core.teams h ON h.id=other.home_team_id
+               JOIN core.teams a ON a.id=other.away_team_id
+               WHERE other.competition_season_id=m.competition_season_id AND other.season_id=m.season_id
+                 AND other.match_date=m.match_date AND other.id<>m.id AND other.status IN ('finished','awarded')
+                 AND (coalesce(h.merged_into,h.id),coalesce(a.merged_into,a.id))
+                     IN ((m.home_team_id,m.away_team_id),(m.away_team_id,m.home_team_id))
+               LIMIT 1
+           ) collision ON true WHERE m.id=ANY(%s)""",
+        (shifted,),
+    )}
+
+
 def _execute_match_merges(
     conn,
     agg_target,
@@ -8399,6 +8439,7 @@ def _execute_match_merges(
             # Both parents can be unchanged even though a new third match,
             # a return leg or a calendar gap invalidates the proposed pair.
             league_pairs = recheck_league() if recheck_league else {}
+            occupied = _occupied_fixture_days(cur, match_merge_pairs)
             details_by_loser = {}
             if require_opta_to_pitchapi or any(pair[3] in league_rules for pair in match_merge_pairs):
                 canon_mids_all = sorted({c for _d, c, *_ in match_merge_pairs})
@@ -8444,7 +8485,8 @@ def _execute_match_merges(
             )
             for d_mid, c_mid, sid, rule, d_rec, c_rec in match_merge_pairs:
                 if (
-                    d_mid not in live_matches
+                    d_mid in occupied or c_mid in occupied
+                    or d_mid not in live_matches
                     or c_mid not in live_matches
                     or d_mid in locked_score_sel_dups
                     or d_mid in locked_archive_both
@@ -8533,6 +8575,9 @@ def _execute_match_merges(
                         and d_ed is not None and d_ed == c_ed
                         and d_ht == c_ht and d_at == c_at
                         and d_st == "finished" and c_st == "finished"
+                        and (c_het, c_aet) == (c_hs, c_as)
+                        and c_rec[14:20] == (c_h90, c_a90, c_het, c_aet, c_hpen, c_apen)
+                        and d_rec[14:20] == (d_h90, d_a90, d_het, d_aet, d_hpen, d_apen)
                         and d_mid not in loser_has_pitch_key
                     ):
                         continue
@@ -12326,7 +12371,8 @@ def _repair_duplicate_entities_impl(
     # STAGE 3b: OPTA-VS-PITCHAPI DUPLICATE MATCHES + TIER 5 REGULARITY SWEEP (PN-45/PN-49)
     pitch_unlinked_by_teams: dict[tuple[int, int, int], list[tuple]] = defaultdict(list)
     opta_only_matches: list[tuple] = []
-    all_by_teams: dict[tuple[int, int, int], list[tuple]] = defaultdict(list)
+    played_days = {}
+    occupied = set()
     by_mid_rec: dict[int, tuple] = {}
     pitch_all_by_ed: dict[int, list[tuple]] = defaultdict(list)
     opta_all_by_ed: dict[int, list[tuple]] = defaultdict(list)
@@ -12340,7 +12386,13 @@ def _repair_duplicate_entities_impl(
         if mid in stage3a_dup_mids:
             continue
         by_mid_rec[mid] = rec
-        all_by_teams[(sid, p_h, p_a)].append(rec)
+        if st in ("finished", "awarded"):
+            day_key = (p_ed, mday, min(p_h, p_a), max(p_h, p_a))
+            first = played_days.setdefault(day_key, mid)
+            if first != mid:
+                # Score mismatches, swapped sides or a protected key do not
+                # make either copy available for a different date.
+                occupied.update((first, mid))
         is_p = mid in pitch_mids_now
         is_o = mid in opta_mids_now
         has_played_sig = bool(
@@ -12358,6 +12410,7 @@ def _repair_duplicate_entities_impl(
         elif is_o and not is_p:
             opta_only_matches.append(rec)
 
+    del played_days
     # Strict same-edition matching with FULL TWO-DIRECTIONAL ambiguity check (Astra P1 incomplete_reverse_repair):
     # record ALL minimum-distance edges at BOTH ends BEFORE discarding left-ambiguous Opta matches!
     match_merge_pairs: list[tuple[int, int, int, str, tuple, tuple]] = []
@@ -12374,6 +12427,8 @@ def _repair_duplicate_entities_impl(
             for c_rec in pitch_unlinked_by_teams.get((d_sid, d_h, d_a), ()):
                 c_mid, _c_sid, c_ed, c_day, _c_h, _c_a, c_hs, c_as, c_st, _crid, _cfin, _chht, _caht, _cleg = c_rec[:14]
                 if c_mid in used_canon_mids or d_ed != c_ed:
+                    continue
+                if d_day != c_day and (d_mid in occupied or c_mid in occupied):
                     continue
                 if _dleg is not None and _cleg is not None and _dleg != _cleg:
                     continue
@@ -12439,6 +12494,10 @@ def _repair_duplicate_entities_impl(
             if c_mid in used_canon_mids or d_ed != c_ed or d_day != c_day or c_st != "finished":
                 continue
             if d_leg is not None and c_leg is not None and d_leg != c_leg:
+                continue
+            # The stored Opta result can supply a missing 90 only on the
+            # lineup-confirmed path with an explicit second provider ET pair.
+            if (c_het, c_aet) != (c_hs, c_as):
                 continue
             r_meta_c = round_meta.get(c_rid, (None, None)) if c_rid is not None else (None, None)
             if not _is_aet_knockout_eligible(r_meta_c[0], r_meta_c[1], c_comp_meta[0], c_comp_meta[1]):

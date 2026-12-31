@@ -184,6 +184,24 @@ def _terminal_periods(row, previous=()):
             row.update(computed_shootout=None, decided_on_penalties=None)
 
 
+def _confirmed_extra_time(row, scores):
+    """A first link needs an explicit bridge from the stored result to the final."""
+    from .panna.reconcile import _aet_scores_compatible
+
+    final = row.get("home_score"), row.get("away_score")
+    regulation = row.get("home_score_90"), row.get("away_score_90")
+    extra = row.get("home_score_et"), row.get("away_score_et")
+    return regulation == scores[:2] and extra == final and _aet_scores_compatible(
+        *final, *scores[:2],
+        pa_hht=row.get("home_score_ht"), pa_aht=row.get("away_score_ht"),
+        opta_hht=scores[2], opta_aht=scores[3],
+        pa_h90=regulation[0], pa_a90=regulation[1], opta_h90=scores[4], opta_a90=scores[5],
+        pa_het=extra[0], pa_aet=extra[1], opta_het=scores[6], opta_aet=scores[7],
+        pa_hpen=row.get("home_penalty_score"), pa_apen=row.get("away_penalty_score"),
+        opta_hpen=scores[8], opta_apen=scores[9],
+    )
+
+
 def dirty_scope_order(kind, player, team):
     """The one order in which a transaction touches an edition's rows of ops.dirty_scopes.
     The collector marks them and the calculator clears them in this order: two transactions
@@ -794,36 +812,51 @@ class Store:
             flagged += 1
         return flagged
 
-    def _opposite_opta_fixtures(self, edition, sid, prepared):
-        """A reversed fixture in the two-day calendar window vetoes even a same-score first leg.
+    def _calendar_fixtures(self, edition, sid, prepared):
+        """Find exact dates before score matching and keep reversed fixtures out of other legs.
 
         Check the whole page once under the edition lock. A score filter would miss extra
         time, and an Opta key can already have a different PitchAPI key on its fixture.
         """
         fresh = {i: (key, r) for i, key, r, _, bound in prepared if not bound}
         if not fresh or not self._has_provenance:
-            return {}
+            return {}, {}, set()
         probes = [(i, r.get("match_date"), r.get("home_team_id"), r.get("away_team_id"))
                   for i, (_, r) in fresh.items()]
         home, away = "m.home_team_id", "m.away_team_id"
         if "merged_into" in self.columns.get("teams", ()):
             home, away = "coalesce(h.merged_into,m.home_team_id)", "coalesce(a.merged_into,m.away_team_id)"
-        conflicts = {}
-        for index, mid in self.conn.execute(
-            f"""SELECT p.idx,m.id
+        direct, opposite, reserved = {}, {}, set()
+        for index, mid, ordered, same_day in self.conn.execute(
+            f"""SELECT p.idx,m.id,{home}=p.home,m.match_date=p.day
                 FROM unnest(%s::integer[],%s::date[],%s::integer[],%s::integer[]) AS p(idx,day,home,away)
                 JOIN core.matches m ON m.competition_season_id=%s AND m.season_id=%s
                                    AND m.match_date BETWEEN p.day-2 AND p.day+2
                 JOIN core.teams h ON h.id=m.home_team_id
                 JOIN core.teams a ON a.id=m.away_team_id
                 JOIN core.provider_ids op ON op.entity_type='match' AND op.entity_id=m.id
-                                         AND op.provider='opta' AND op.is_current
-                WHERE p.home<>p.away AND {home}=p.away AND {away}=p.home""",
+                                         AND op.provider IN ('opta','pitchapi') AND op.is_current
+                WHERE p.home<>p.away AND (
+                    (op.provider='opta' AND {home}=p.away AND {away}=p.home)
+                    OR (m.match_date=p.day AND m.status IN ('finished','awarded')
+                        AND {home}=p.home AND {away}=p.away))""",
             (*map(list, zip(*probes)), edition, sid),
         ):
+            if same_day and fresh[index][1].get("status") == "finished":
+                reserved.add(mid)
+                if ordered:
+                    direct.setdefault(index, set()).add(mid)
+            if not ordered:
+                opposite.setdefault(index, []).append((mid, same_day))
+        conflicts, exact = {}, {}
+        for index, (key, row) in fresh.items():
+            candidates = direct.get(index, set())
+            inverted = [m for m, same_day in opposite.get(index, ()) if same_day or not candidates]
             # A second mention on this page can name the earlier leg. Hold the entire key.
-            key, row = fresh[index]
-            conflicts.setdefault(key, (row, []))[1].append(mid)
+            if inverted or len(candidates) > 1:
+                conflicts.setdefault(key, (row, []))[1].extend([*inverted, *candidates])
+            elif candidates:
+                exact[index] = next(iter(candidates))
         if self._has_identity_review:
             # Nor can a later page containing only the older leg resolve an open conflict.
             for (key,) in self.conn.execute(
@@ -833,7 +866,7 @@ class Store:
                 ([key for key, _ in fresh.values()],),
             ):
                 conflicts[key] = None
-        return conflicts
+        return conflicts, exact, reserved
 
     def _hold_fixture_sides(self, key, row, candidates):
         """Hold this row only. Leave existing review decisions and unrelated pending cases alone."""
@@ -942,6 +975,13 @@ class Store:
             ).fetchall()
         if not candidates:
             return None
+
+        # Also resolve the exact row during the pre-lock pass. The score is
+        # checked against all periods under lock before the key can be claimed.
+        if status == "finished":
+            exact = [mid for mid, day, _, _, state in candidates if day == mday and state in COUNTED_STATUSES]
+            if exact:
+                return exact[0] if len(exact) == 1 else None
 
         def _scores_compatible(em_hs, em_as):
             return (
@@ -1922,7 +1962,7 @@ class Store:
             ids_out = [None] * len(raw_sources)
             split_check_teams = set()
             collision_checks = []
-            opposite = self._opposite_opta_fixtures(competition_season_id, sid, prepared)
+            conflicts_by_key, exact, reserved = self._calendar_fixtures(competition_season_id, sid, prepared)
             for orig_idx, key, row, source, _pre_existing in prepared:
                 key_row = self.conn.execute(
                     "SELECT entity_id, is_current FROM core.provider_ids WHERE entity_type='match' AND provider='pitchapi' AND provider_key=%s",
@@ -1994,11 +2034,15 @@ class Store:
                             row.get("away_team_id"), row.get("status"), row.get("home_score"), row.get("away_score"))
                         if conflicts or (sheet and not reviewed.permits(self.conn, "pitchapi", key, sheet)):
                             raise StoreError("MATCH_KEY_CONFLICT")
-                    if not sheet and key in opposite:
-                        if opposite[key]:
-                            self._hold_fixture_sides(key, *opposite[key])
+                    if not sheet and key in conflicts_by_key:
+                        if conflicts_by_key[key]:
+                            self._hold_fixture_sides(key, *conflicts_by_key[key])
                         continue
-                    matched_mid = sheet or self._match_opta_only_match(competition_season_id, sid, row)
+                    matched_mid = sheet or exact.get(orig_idx)
+                    if matched_mid is None:
+                        matched_mid = self._match_opta_only_match(competition_season_id, sid, row)
+                        if matched_mid in reserved:
+                            matched_mid = None
                     if matched_mid is not None:
                         if reviewed and matched_mid in reviewed.ids and sheet is None:
                             raise StoreError("MATCH_KEY_CONFLICT")
@@ -2012,16 +2056,25 @@ class Store:
                             (matched_mid,),
                         ).fetchone()
                         locked_mids.add(matched_mid)
-                        if (not sheet and locked and locked[0] in ("finished", "awarded")
-                                and any(row.get(c) is not None for c in SCORE_FIELDS[4:])
-                                and (row.get("status") != "finished" or _periods_conflict(row, locked[1:]))):
-                            self._hold_fixture_sides(key, row, [matched_mid])
-                            continue
                         active = self.conn.execute(
                             """SELECT bool_or(is_current) FROM core.provider_ids
                                WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s""",
                             (matched_mid,),
                         ).fetchone()[0]
+                        confirmed = (not sheet and locked and orig_idx in exact and active is None
+                                     and locked[0] == row.get("status") == "finished"
+                                     and _confirmed_extra_time(row, locked[1:]))
+                        if (not sheet and locked and locked[0] in ("finished", "awarded") and not confirmed
+                                and any(row.get(c) is not None for c in SCORE_FIELDS[4:])
+                                and (row.get("status") != "finished" or _periods_conflict(row, locked[1:]))):
+                            self._hold_fixture_sides(key, row, [matched_mid])
+                            continue
+                        if not sheet and locked and orig_idx in exact:
+                            final = row.get("home_score"), row.get("away_score")
+                            different = None not in (*final, *locked[1:3]) and final != locked[1:3]
+                            if locked[0] != "finished" or active is False or (different and not confirmed):
+                                self._hold_fixture_sides(key, row, [matched_mid])
+                                continue
                         if sheet and active:
                             # A new key for the exact result only adds an alias. Keep the
                             # first active link, including the public URL of a corrected fixture.

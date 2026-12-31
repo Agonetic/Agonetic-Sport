@@ -75,6 +75,31 @@ def _legal_order(rows, order, home):
     return shoot_out_score([(rows[i].team == home, rows[i].goal) for i in order])
 
 
+def attested_kicks(rows, order, keys, raw, facts, takers, clubs, *, stored=False):
+    """Verify membership, not timing, when the two feeds repeat a crossed clock.
+
+    Every attempt must already be an explicit period-five action. Use the
+    numeric event sequence only to cross-check the published decision. It
+    cannot supply a missing action, a score, a new shot order or a clock.
+    """
+    if (not raw or not facts.shoot_out or None in facts.penalties or len(order) < 6
+            or len(order) != len(raw.kick_keys) or set(raw.kick_keys) != {keys[i] for i in order}):
+        return False
+    for i in order:
+        key, row = keys[i], rows[i]
+        if (not key or not key.isascii() or not key.isdecimal() or key[0] == "0"
+                or row.minute < (120 if facts.extra else 90) or row.second is None
+                or clubs and key in raw.kick_clubs and clubs[i] != raw.kick_clubs[key]):
+            return False
+        taker = takers.get(key) if takers else None
+        if raw.matching_kick_clock(key, row, taker, stored=stored) != row.second:
+            return False
+    sequence = sorted(order, key=lambda i: (len(keys[i]), keys[i]))
+    if any(rows[i].team == rows[j].team for i, j in zip(sequence, sequence[1:])):
+        return False
+    return shoot_out_score([(rows[i].team == facts.home, rows[i].goal) for i in sequence]) == facts.penalties
+
+
 def rebound_periods(rows, goals, keys, raw, previous=None):
     """A penalty followed by the same player's in-play goal is a save in play.
 
@@ -100,7 +125,8 @@ def rebound_periods(rows, goals, keys, raw, previous=None):
     return found
 
 
-def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None, clocks=None, played_clocks=None):
+def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None, clocks=None, played_clocks=None,
+                      takers=None, clubs=None, verified_score=False):
     """Split late penalties only when both the played score and the whole decision agree.
 
     The provider's clock restarts at 90 or 120. An equaliser and a kick can even
@@ -184,6 +210,9 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None, clocks=No
                 and shorter is not None and (not facts.shoot_out or shorter == facts.penalties)):
             periods[order.pop()] = played
             score = shorter
+    if (score is None and verified_score and certain == set(order)
+            and attested_kicks(rows, order, keys, raw, facts, takers, clubs, stored=previous is not None)):
+        score = facts.penalties
     if score is None or facts.shoot_out and score != facts.penalties:
         return None
     if (order[0] not in certain and not rows[order[0]].goal

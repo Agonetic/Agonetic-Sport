@@ -1,27 +1,44 @@
 name: Beta follows main
-# beta.agonetic.com is the branch `beta`: main, plus what is not public yet (AGENTS.md, « The beta »). Each hour, what reached
-# main is merged into it, never the other way round. Hourly and not at each push: Vercel bills every build.
+# beta.agonetic.com is the branch `beta`: main, plus what is not public yet (AGENTS.md, « The beta »). What changes the site on
+# main is merged into it, never the other way round, once an hour at most: Vercel bills every build.
+# The push starts it: GitHub runs a schedule late or not at all (none of the first four hours, on 31 December 2026), so the
+# hourly one is only a net, and brings what is not of the site.
 # A conflict stops nothing on main: one issue says it, and closes by itself once `beta` follows again.
 on:
+  push:
+    branches: [main]
+    # What the site is not made of: the list of dashboard/frontend/vercel-ignore.sh (tests/vercel-ignore.test.mjs, C10).
+    paths-ignore: ["backend/**", "infra/**", "docs/**", "tests/**", ".github/**", ".claude/**", ".git-blame-ignore-revs", "*.md"]
   schedule:
     - cron: "17 * * * *"
   workflow_dispatch:
 permissions:
   contents: write
   issues: write
+# One push waits and one more is kept behind it, the newest: every change arrives. A run by hand does not queue behind them.
 concurrency:
-  group: beta-follows-main
+  group: beta-follows-main-${{ github.event_name }}
   cancel-in-progress: false
 jobs:
   merge:
     name: Merge main into beta
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 70
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TITLE: "La bêta ne suit plus le site public : main et beta se contredisent"
     steps:
+      - name: Wait until an hour after beta last moved
+        if: github.event_name == 'push'
+        run: |
+          ahead=$(gh api "repos/$GH_REPO/compare/beta...main" --jq .ahead_by)
+          if [ "$ahead" = 0 ]; then echo "beta already has main"; exit 0; fi
+          moved=$(gh api "repos/$GH_REPO/commits/beta" --jq .commit.committer.date)
+          left=$(( $(date -d "$moved" +%s) + 3600 - $(date +%s) ))
+          if [ "$left" -gt 3600 ]; then left=3600; fi
+          echo "beta last moved at $moved"
+          if [ "$left" -gt 0 ]; then echo "waiting $left s"; sleep "$left"; fi
       - name: Merge
         id: merge
         run: |

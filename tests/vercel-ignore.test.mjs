@@ -351,3 +351,17 @@ test("C9: Vercel builds main and beta, and another branch only when its name ask
   ])
     assert.equal(built(branch), false, branch);
 });
+
+test("C10: what starts a merge into beta is what Vercel would build", () => {
+  const read = (file) => readFileSync(path.join(ROOT, file), "utf8");
+  const skipped = read("dashboard/frontend/vercel-ignore.sh")
+    .match(/':\(top,exclude(?:,glob)?\)[^']+'/g)
+    .map((name) => name.slice(1, -1).replace(/^:\([^)]*\)/, ""));
+  const [, ignored] = read(".github/workflows/beta.yml").match(
+    /^ {4}paths-ignore: (\[.*\])$/m,
+  );
+  assert.deepEqual(
+    JSON.parse(ignored).map((name) => name.replace(/\/\*\*$/, "")),
+    skipped,
+  );
+});

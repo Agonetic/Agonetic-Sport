@@ -3378,19 +3378,69 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                            ON p.entity_type='match' AND p.entity_id=m.id
                            WHERE p.provider='opta' AND p.provider_key='om_52_sh0'""").fetchone()
 
-    def _repair_joint_fixture(self, players, lineups):
+    def _repair_joint_fixture(self, players, lineups, **files):
         from vega.panna.ownership import repair_player_ownership
 
         with psycopg.connect(DSN, autocommit=True) as calc:
             calc.execute("SET ROLE vega_calc")
             self.db.execute("SET ROLE vega_collect")
             try:
-                result = repair_player_ownership(self.db, opta_players_path=players, opta_lineups_path=lineups, calc_conn=calc)
+                result = repair_player_ownership(self.db, opta_players_path=players, opta_lineups_path=lineups,
+                                                 calc_conn=calc, **files)
             finally:
                 self.db.execute("RESET ROLE")
         self.assertEqual(result["pairs_skipped_on_error"], 0, result)
         return self.db.execute("""SELECT entity_id FROM core.provider_ids WHERE provider='opta'
                                 AND entity_type='player' AND provider_key='op_52_jvictor' AND is_current""").fetchone()[0]
+
+    def test_two_repairs_of_the_same_substitution_keep_one_pair_of_actors(self):
+        with tempfile.TemporaryDirectory() as td:
+            pairs, home, players, lineups, _, _ = self._seed_dual_pitch_players(td)
+            mid, _ = self._joint_fixture()
+            x = self.db.execute
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                 VALUES ('player','opta','op_52_new',%s)""", (pairs[0][0],))
+            for family in ("events", "shots", "summary"):
+                x("""INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,%s,'opta')
+                     ON CONFLICT (match_id,family) DO UPDATE SET provider=excluded.provider""", (mid, family))
+            x("""INSERT INTO core.match_events(season_id, match_id, seq, player_id, related_player_id, event_type, minute, team_id, period)
+                 VALUES (2025,%s,1,%s,%s,'substitution',60,%s,'second_half')""", (mid, pairs[2][1], pairs[0][0], home))
+            x("""UPDATE core.lineup_players SET is_starter=false WHERE season_id=2025 AND match_id=%s AND player_id=%s""",
+              (mid, pairs[2][0]))
+            x("""UPDATE core.opta_lineup_details SET minutes_played=0 WHERE season_id=2025 AND match_id=%s AND player_id=%s""",
+              (mid, pairs[2][0]))
+            bios = pq.read_table(players).to_pylist()
+            bios.append(dict(bios[-1], player_id="op_52_new", player_name="Lionel Durand", first_name="Lionel",
+                             last_name="Durand", nationality="France", dob="1986-03-22"))
+            pq.write_table(pa.Table.from_pylist(bios), players)
+            rows = [r for r in pq.read_table(lineups).to_pylist()
+                    if (r["match_id"], r["player_id"]) != ("om_52_sh0", "op_52_fh_9")]
+            by_key = {r["player_id"]: r for r in rows if r["match_id"] == "om_52_sh0"}
+            by_key["op_52_lameira"].update(minutes_played=0, is_starter=False)
+            off = by_key["op_52_jvictor"]
+            off.update(minutes_played=60)
+            rows.append(dict(off, player_id="op_52_new", player_name="Lionel Durand", shirt_number=13, is_starter=False, minutes_played=30))
+            rows.append(dict(off, player_id="op_52_soucek", player_name="D. Souček", shirt_number=14, minutes_played=90))
+            for row in rows:
+                row["sub_on_minute"] = 60 if row["player_id"] == "op_52_new" else None
+                row["sub_off_minute"] = 60 if row is off else None
+            pq.write_table(pa.Table.from_pylist(rows), lineups)
+            stats = [dict(match_id=r["match_id"], team_id=r["team_id"], player_id=r["player_id"],
+                          minsPlayed=r["minutes_played"], touches=22 if r["minutes_played"] else 0) for r in rows]
+            pq.write_table(pa.Table.from_pylist(stats), Path(td) / "opta_player_stats.parquet")
+            _write_parquet(Path(td), "opta_events.parquet", {
+                "match_id": ["om_52_sh0"], "team_id": ["ot_52_jab"], "event_id": [77], "event_type": ["Substitution"],
+                "minute": [60], "second": [0], "player_off_id": ["op_52_jvictor"], "player_on_id": ["op_52_new"], "player_id": [None],
+            })
+            for _ in range(2):
+                out = self._repair_joint_fixture(players, lineups, scratch_dir=Path(td), opta_actions_dir=Path(td))
+                incoming = x("""SELECT entity_id FROM core.provider_ids WHERE provider='opta'
+                                AND entity_type='player' AND provider_key='op_52_new' AND is_current""").fetchone()[0]
+                self.assertNotEqual(out, pairs[2][1])
+                self.assertNotEqual(incoming, pairs[0][0])
+                self.assertEqual(x("""SELECT player_id,related_player_id,event_type,minute FROM core.match_events
+                                     WHERE season_id=2025 AND match_id=%s""", (mid,)).fetchall(),
+                                 [(out, incoming, "substitution", 60)])
 
     def test_dated_namesake_cannot_absorb_opponent_performance(self):
         for scenario in ("opponent lineup", "opponent stats", "same team"):

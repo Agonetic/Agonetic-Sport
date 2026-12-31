@@ -58,7 +58,10 @@ def permits_event_refresh(conn, sid, mid, batch):
             return False
         actor = r["player_id"]
         pid, name, current = owners.get(actor, (None, None, True))
-        if (not current or ("pitchapi", actor) in holds.provider_keys or pid in holds.blocked_entities
+        # A secondary spelling cannot fill an Opta-owned blank. An existing
+        # profile must already identify its player before the printed name goes.
+        if (not current or (pid is not None and not name)
+                or ("pitchapi", actor) in holds.provider_keys or pid in holds.blocked_entities
                 or old[8] is not None and pid != old[8]):
             return False
         # A provider must identify the scorer independently. A printed name can

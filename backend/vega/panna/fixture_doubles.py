@@ -41,7 +41,7 @@ class _Row:
         self.unplayed = self.status in UNPLAYED and rec[10] is None and all(rec[i] is None for pair in _SCORES for i in pair)
         self.empty = self.ours and not self.opta and self.unplayed
 
-    def valid_result(self, other=None):
+    def valid_result(self, other=None, *, allow_missing_leg=False):
         """Check the row alone for a moved date, or both feeds' combined result."""
         if other is None:
             other = self
@@ -55,7 +55,7 @@ class _Row:
         # unplayed with evidence of play cannot safely supply a score phase.
         if any(row.status in UNPLAYED and not row.unplayed for row in (self, other)):
             return False
-        if self.rec[13] != other.rec[13]:
+        if self.rec[13] != other.rec[13] and not (allow_missing_leg and None in (self.rec[13], other.rec[13])):
             return False
         if self.round is not None and other.round is not None and self.round != other.round:
             return False

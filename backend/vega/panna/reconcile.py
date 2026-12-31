@@ -7890,7 +7890,7 @@ def _league_excess_goals(goals, teams, final, half, normal, penalties):
     return False
 
 
-def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None, team_id_remap=None):
+def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None, team_id_remap=None, allow_missing_leg=False):
     """LD-2 / CD-5. Inspect both feeds against the combined score. Only
     align corroborated aliases and one-to-one observations. A populated
     family never authorises dropping the other feed's unrelated keys."""
@@ -7898,7 +7898,7 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
     remap = team_id_remap or {}
     teams = tuple(remap.get(t, t) for t in retained[4:6])
     from .fixture_doubles import _Row
-    if not _Row(departing, (), {}).valid_result(_Row(retained, (), {})):
+    if not _Row(departing, (), {}).valid_result(_Row(retained, (), {}), allow_missing_leg=allow_missing_leg):
         return "result"
     # Two sources may cover different families. Check even a family absent
     # from its peer against the fixture, including the final score. A player
@@ -9045,7 +9045,12 @@ def _execute_match_merges(
                 for item in verified_pairs:
                     d_mid, c_mid, sid, rule, d_rec, c_rec = item
                     if d_mid in details_by_loser:
-                        if _league_coverage_conflict(cur, d_rec, c_rec, lock=True, plan=details_by_loser[d_mid]):
+                        # Calendar repairs already reserve both cup legs. One feed
+                        # can omit the leg when the other uniquely identifies it.
+                        if _league_coverage_conflict(
+                            cur, d_rec, c_rec, lock=True, plan=details_by_loser[d_mid],
+                            allow_missing_leg=rule in {"date_2d", "score_14d"},
+                        ):
                             continue
                         if rule == "one_match_two_sources" and recheck_league and league_pairs.get((rule, d_mid, c_mid)) != details_by_loser[d_mid]:
                             continue

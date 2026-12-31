@@ -277,8 +277,22 @@ def known_phases(before, rows):
     out = []
     for key, m in rows:
         old = before.get(key)
-        omitted = [pair for pair in PHASE_PAIRS if old is not None and old["status"] == "finished" and m["status"] == "finished"
-                   and all(m[c] is None for c in pair) and any(old[c] is not None for c in pair)]
+        if old is None or old["status"] != "finished" or m["status"] != "finished":
+            out.append((key, m))
+            continue
+        # With an extra-time total, ft is a separate, optional score. An omitted ft
+        # cannot wipe the published pair or be reconstructed from the later total.
+        if (m["home_score_et"] is not None and _full_time(m) == (None, None)
+                and old["home_score_et"] is not None and None not in _full_time(old)):
+            for side in ("home", "away"):
+                ninety = old[f"{side}_score_90"]
+                half = m[f"{side}_score_ht"]
+                if (m[f"{side}_score_et"] != old[f"{side}_score_et"]
+                        or m[f"{side}_score"] != old[f"{side}_score"]
+                        or ninety > m[f"{side}_score_et"] or half is not None and half > ninety):
+                    raise SourceError("PERIODS_CONFLICT", f"{key}: the omitted full time conflicts with a stated period")
+            m = dict(m, home_score_90=old["home_score_90"], away_score_90=old["away_score_90"])
+        omitted = [pair for pair in PHASE_PAIRS if all(m[c] is None for c in pair) and any(old[c] is not None for c in pair)]
         if not omitted:
             out.append((key, m))
             continue

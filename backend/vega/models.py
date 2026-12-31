@@ -133,12 +133,12 @@ PLAYER_RANKED = {
 # Runs -------------------------------------------------------------------
 
 
-def _start_run(conn, kind, definition, *, version=FORMULA_VERSION):
+def _start_run(conn, kind, definition, *, version=FORMULA_VERSION, started_at=None):
     revision = conn.execute("SELECT coalesce(max(revision), 0) FROM core.matches").fetchone()[0]
     return conn.execute(
-        """INSERT INTO agg.calc_runs(kind, model_version, formula_version, data_revision, cohort_definition, cutoff_at)
-           VALUES (%s, %s, %s, %s, %s, now()) RETURNING id""",
-        (kind, MODEL_VERSION, version, revision, definition),
+        """INSERT INTO agg.calc_runs(kind, model_version, formula_version, data_revision, cohort_definition, cutoff_at, started_at)
+           VALUES (%s, %s, %s, %s, %s, coalesce(%s, now()), coalesce(%s, now())) RETURNING id""",
+        (kind, MODEL_VERSION, version, revision, definition, started_at, started_at),
     ).fetchone()[0]
 
 
@@ -464,10 +464,10 @@ def refresh_cohort(conn, cohort):
 # Orchestration -------------------------------------------------------------
 
 
-def record_daily_pass(conn, season):
+def record_daily_pass(conn, season, *, started_at=None):
     """The season's published run of kind 'levels': worker.due_seasons reads its date as that of the last daily pass."""
     with conn.transaction():
-        run = _start_run(conn, "levels", f"season:{season}", version=LEVELS_VERSION)
+        run = _start_run(conn, "levels", f"season:{season}", version=LEVELS_VERSION, started_at=started_at)
         _publish(conn, run, "levels", f"season:{season}")
 
 
@@ -504,7 +504,7 @@ def process_cohorts(conn, *, limit=50, min_age_seconds=600, max_wait_seconds=COH
     return len(claimed)
 
 
-def refresh_daily(conn, season, *, elo=True, global_models=True):
+def refresh_daily(conn, season, *, elo=True, global_models=True, started_at=None):
     """Once a day per active season: the club and player power rankings (power.py), then the models
     that read them. The clubs' Elo runs over every match at once: a pass over several seasons
     computes it once first (elo=False here).
@@ -518,6 +518,8 @@ def refresh_daily(conn, season, *, elo=True, global_models=True):
     from . import calculator, power
 
     # First: a step below that fails, night after night, leaves the date it reads (record_daily_pass) and its request.
+    # A match corrected during the calculation belongs to the next pass.
+    read_at = started_at or conn.execute("SELECT clock_timestamp()").fetchone()[0]
     calculator.queue_played_editions(conn, season)
     if elo:
         power.refresh_elo(conn)
@@ -526,7 +528,7 @@ def refresh_daily(conn, season, *, elo=True, global_models=True):
     if power.previous_year_changed(conn, season):
         power.refresh_players(conn, season - 1)
     power.refresh_players(conn, season)
-    record_daily_pass(conn, season)
+    record_daily_pass(conn, season, started_at=read_at)
     # The calculator keeps each edition's performance histogram (055) with its aggregates;
     # this pass recounts them all, so one missed refresh never outlives the day.
     editions = conn.execute(

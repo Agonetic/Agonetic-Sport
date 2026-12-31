@@ -195,8 +195,16 @@ def purge(conn, calc):
             # players from these leagues would stay in it. The club Elo is rebuilt every run.
             calc.execute(
                 """UPDATE agg.power_runs SET method_version = 'purged' WHERE kind = 'players' AND status = 'published'
-                   AND season_id IN (SELECT DISTINCT season_id FROM core.matches WHERE id = ANY(%s))""",
-                (matches,),
+                   AND season_id IN (
+                       SELECT season_id FROM core.matches WHERE id = ANY(%(matches)s)
+                       UNION
+                       SELECT season_id - 1 FROM core.matches
+                       WHERE id = ANY(%(matches)s) AND match_date < make_date(season_id, 8, 1)
+                       UNION
+                       SELECT pp.season_id FROM agg.player_power_matches pp
+                       JOIN core.matches m ON m.id = pp.match_id
+                       WHERE m.id = ANY(%(matches)s) AND pp.season_id = m.season_id - 1)""",
+                {"matches": matches},
             )
             _clear(calc, "core.matches", "id = ANY(%s)", (matches,))
             _clear(calc, "core.rounds", "competition_season_id = ANY(%s)", (editions,))

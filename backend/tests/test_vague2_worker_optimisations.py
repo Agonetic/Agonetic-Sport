@@ -571,8 +571,8 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
         inplay_calls, returns_calls = [], []
         seen_flags = []
 
-        def spy_daily(conn, season, *, elo=True, global_models=True):
-            seen_flags.append((season, elo, global_models))
+        def spy_daily(conn, season, *, elo=True, global_models=True, started_at=None):
+            seen_flags.append((season, elo, global_models, started_at))
 
         with mock.patch.object(inplay, "refresh", lambda conn: inplay_calls.append(1)), \
                 mock.patch.object(returns, "refresh", lambda conn, d: returns_calls.append(d)), \
@@ -584,7 +584,7 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 w.daily()
 
-        self.assertEqual(seen_flags, [(2026, False, False), (2025, False, False)])
+        self.assertEqual(seen_flags, [(2026, False, False, now), (2025, False, False, now)])
         self.assertEqual(len(inplay_calls), 1, f"inplay.refresh must run once per pass, got {len(inplay_calls)}")
         self.assertEqual(len(returns_calls), 1, f"returns.refresh must run once per pass, got {len(returns_calls)}")
 

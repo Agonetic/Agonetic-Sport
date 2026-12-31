@@ -1608,7 +1608,6 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
             "c912791840cdedf6", "efc99e67fd716ed3",  # Reader.enqueue
         ),
     },
-    "backend/vega/worker.py": {"W3": ("a78ce179d2b19f37",)},  # due_seasons
     "backend/vega/xg.py": {"W3": ("3fee6fd05b88398d",)},  # _SHOTS
 }
 

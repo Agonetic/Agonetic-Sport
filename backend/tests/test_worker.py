@@ -943,6 +943,32 @@ class WorkerTest(unittest.TestCase):
 
         x("INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played) VALUES (%s,911,900,8001,90)", (season,))
         self.assertEqual(due_seasons(self.db, noon), [])  # one appearance is no base to learn a curve from
+        # Model eligibility is global even when an older season is not itself due.
+        with unittest.mock.patch.object(worker_module, "RETURNS_MIN_APPEARANCES", 1):
+            self.assertEqual(due_seasons(self.db, noon), [])
+            x("INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played) VALUES (%s,901,900,8001,90)", (older,))
+            seen = unittest.mock.Mock(wraps=self.db)
+            self.assertEqual(due_seasons(seen, noon), [season])
+            query, params = seen.execute.call_args.args
+            expected = """SELECT %(active)s::smallint WHERE
+                          (SELECT count(*) FROM core.player_match_stats
+                           WHERE season_id IN (%(active)s, %(older)s) AND minutes_played > 0) > %(appearances)s"""
+            diff = f"""WITH got AS ({query}), want AS ({expected})
+                       (TABLE got EXCEPT ALL TABLE want) UNION ALL (TABLE want EXCEPT ALL TABLE got)"""
+            self.assertEqual(x(diff, {**params, "active": season, "older": older}).fetchall(), [])
+            plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, params).fetchone()[0][0]["Plan"]
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            nodes = [plan]
+            for node in nodes:
+                nodes.extend(node.get("Plans", []))
+            scans = [n for n in nodes if n.get("Relation Name", "").startswith("player_match_stats") and n["Actual Loops"]]
+            self.assertTrue(scans)
+            for scan in scans:
+                self.assertEqual(scan["Actual Loops"], 1)
+                self.assertLessEqual(scan["Actual Rows"], 2)
+            self.assertFalse(any(n["Node Type"] == "ModifyTable" for n in nodes))
+            self.assertEqual(due_seasons(self.db, noon), [season])
+            x("DELETE FROM core.player_match_stats WHERE season_id=%s AND match_id=901", (older,))
         appearances, worker_module.RETURNS_MIN_APPEARANCES = worker_module.RETURNS_MIN_APPEARANCES, 0
         try:
             self.assertEqual(due_seasons(self.db, noon), [season])
@@ -976,6 +1002,24 @@ class WorkerTest(unittest.TestCase):
         setattr(module, name, fail)
         return calls
 
+    def test_failed_elo_cannot_mark_a_season_current(self):
+        from vega import power
+
+        season = self.due_season()
+        self.worker.calc_conn = self.db
+        with unittest.mock.patch.object(power, "refresh_elo", side_effect=RuntimeError("Elo unavailable")), \
+                unittest.mock.patch.object(models, "refresh_daily") as refresh:
+            self.worker.daily()
+            self.assertIn("elo", self.worker._last_daily_errors)
+            refresh.assert_not_called()
+        self.assertIn(season, due_seasons(self.db, self.now))
+        self.now += RETRY_DAILY_AFTER + timedelta(minutes=1)
+        restarted = Worker(Store(self.db), self.worker.client, calc_conn=self.db, clock=lambda: self.now)
+        with unittest.mock.patch.object(power, "refresh_elo") as elo, unittest.mock.patch.object(models, "refresh_daily") as refresh:
+            restarted.daily()
+            elo.assert_called_once()
+            refresh.assert_called_once_with(self.db, season, elo=False, global_models=False, started_at=self.now)
+
     def test_a_failing_model_waits_an_hour_instead_of_every_round(self):
         season = self.due_season()
         calls = self.broken(models, "refresh_daily")
@@ -998,7 +1042,7 @@ class WorkerTest(unittest.TestCase):
             self.assertEqual(self.worker.daily(), [season])
         self.assertEqual((calls, elo()), ([(season,)] * 2, 2))
         # Once it works again it is no longer held back.
-        setattr(models, "refresh_daily", lambda conn, season, elo=True, global_models=True: None)
+        setattr(models, "refresh_daily", lambda conn, season, elo=True, global_models=True, started_at=None: None)
         self.now += RETRY_DAILY_AFTER
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(self.worker.daily(), [season])
@@ -1448,6 +1492,38 @@ class WorkerTest(unittest.TestCase):
             "SELECT family::text, state::text, run_after FROM ops.fetch_jobs WHERE entity_type='match' AND entity_id=%s AND (%s::text IS NULL OR family::text=%s) AND (%s::text IS NULL OR state::text=%s) ORDER BY id",
             (self.mid(key), family, family, state, state),
         ).fetchall()
+
+    def test_failed_summary_check_preserves_the_last_confirmed_result(self):
+        from vega import jobs
+
+        key, kickoff = "m_aaaaaa", self.now - timedelta(hours=3)
+
+        def calendar():
+            self.calendar(match(key, kickoff, "finished", (2, 0)), day=kickoff.date())
+            enqueue(self.db, "score", "calendar", target_date=kickoff.date(), run_after=self.now, priority=95)
+            self.drain()
+
+        def summary():
+            jobs.enqueue_or_accelerate(self.db, "score", "summary", entity_id=self.mid(key), entity_type="match",
+                                       run_after=self.now, priority=30)
+            self.drain()
+
+        calendar()
+        self.api.routes.update(details(key))
+        self.api.routes["/matches/" + key] = match(key, kickoff, "finished", (2, 1))
+        summary()
+        mid = self.mid(key)
+        for error in ((503, "HTTP_SERVER_ERROR"), (404, "RESOURCE_NOT_FOUND")):
+            self.now += timedelta(days=1, minutes=1)
+            self.api.errors["/matches/" + key] = error
+            summary()
+            self.assertEqual(self.db.execute("SELECT status FROM ops.family_state WHERE match_id=%s AND family='summary'", (mid,)).fetchone(), ("error",))
+            calendar()
+            self.assertEqual(self.db.execute("SELECT home_score, away_score FROM core.matches WHERE id=%s", (mid,)).fetchone(), (2, 1))
+        # A previous live response is not proof of a confirmed final score.
+        self.db.execute("DELETE FROM ops.independent_fixture_results WHERE match_key=%s", (key,))
+        late = {"id": key, "status": "finished", "away_score": 2}
+        self.assertEqual(self.worker._defer_to_summary([late]), [late])
 
     def test_match_lifecycle_from_calendar_to_correction(self):
         start = self.now

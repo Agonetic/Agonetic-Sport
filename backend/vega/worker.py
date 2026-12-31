@@ -254,6 +254,8 @@ def due_seasons(conn, now):
     from .inplay import MIN_FIT as INPLAY_MIN_FIT
     from .xg import MIN_FIT as XG_MIN_FIT
 
+    # The minimum samples for the global models span seasons. Read one partition at a time,
+    # newest first, and stop as soon as the combined threshold is met.
     return [
         s
         for (s,) in conn.execute(
@@ -267,7 +269,10 @@ def due_seasons(conn, now):
                HAVING (l.started_at IS NULL AND bool_or(m.status = 'finished'))
                    OR (bool_or(m.kickoff_at > %(now)s - interval '30 days' AND m.kickoff_at <= %(now)s)
                        AND (l.started_at IS NULL OR l.started_at < date_trunc('day', %(now)s)))
-                   OR (max(m.updated_at) FILTER (WHERE m.status = 'finished') > l.started_at
+                   OR (max(m.updated_at) FILTER (WHERE m.status = 'finished'
+                        OR (m.updated_at > l.started_at AND EXISTS (
+                            SELECT 1 FROM agg.player_power_matches pp WHERE pp.match_id=m.id
+                               AND pp.season_id IN (m.season_id, m.season_id - 1)))) > l.started_at
                        AND l.started_at < %(now)s - CASE WHEN bool_or(m.kickoff_at > %(now)s - interval '30 days' AND m.kickoff_at <= %(now)s)
                                                         THEN %(after)s::interval ELSE %(past)s::interval END)
                    OR (l.started_at < %(now)s - %(after)s
@@ -284,7 +289,13 @@ def due_seasons(conn, now):
                        AND EXISTS (SELECT 1 FROM core.shots sh WHERE sh.season_id = m.season_id)
                        AND NOT EXISTS (SELECT 1 FROM agg.shot_xg v WHERE v.season_id = m.season_id)
                        AND (EXISTS (SELECT 1 FROM agg.xg_models)
-                            OR EXISTS (SELECT 1 FROM core.shots OFFSET %(shots)s LIMIT 1)))
+                            OR EXISTS (SELECT 1 FROM (SELECT id FROM core.seasons ORDER BY id DESC) y
+                                  CROSS JOIN LATERAL (
+                                      SELECT 1 FROM core.shots sh
+                                      WHERE sh.season_id = y.id
+                                      LIMIT %(shots)s + 1
+                                  ) sample
+                                  OFFSET %(shots)s LIMIT 1)))
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.kickoff_at > %(now)s - interval '400 days' AND m.kickoff_at <= %(now)s)
                        AND NOT EXISTS (SELECT 1 FROM agg.embedding_models e WHERE e.season_id = m.season_id AND e.version = %(profile_version)s)
@@ -295,7 +306,13 @@ def due_seasons(conn, now):
                        AND bool_or(m.kickoff_at > %(now)s - interval '30 days' AND m.kickoff_at <= %(now)s)
                        AND NOT EXISTS (SELECT 1 FROM agg.inplay_models)
                        AND EXISTS (SELECT 1 FROM agg.forecast_models)
-                       AND EXISTS (SELECT 1 FROM core.match_events g WHERE g.event_type = 'goal' OFFSET %(goals)s LIMIT 1))
+                       AND EXISTS (SELECT 1 FROM (SELECT id FROM core.seasons ORDER BY id DESC) y
+                                  CROSS JOIN LATERAL (
+                                      SELECT 1 FROM core.match_events g
+                                      WHERE g.season_id = y.id AND g.event_type = 'goal'
+                                      LIMIT %(goals)s + 1
+                                  ) sample
+                                  OFFSET %(goals)s LIMIT 1))
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.kickoff_at > %(now)s - interval '400 days' AND m.kickoff_at <= %(now)s)
                        AND NOT EXISTS (SELECT 1 FROM agg.breakout_runs b WHERE b.season_id = m.season_id AND b.version = %(breakout)s)
@@ -304,7 +321,13 @@ def due_seasons(conn, now):
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.kickoff_at > %(now)s - interval '30 days' AND m.kickoff_at <= %(now)s)
                        AND NOT EXISTS (SELECT 1 FROM agg.return_curves)
-                       AND EXISTS (SELECT 1 FROM core.player_match_stats a WHERE a.minutes_played > 0 OFFSET %(appearances)s LIMIT 1))
+                       AND EXISTS (SELECT 1 FROM (SELECT id FROM core.seasons ORDER BY id DESC) y
+                                  CROSS JOIN LATERAL (
+                                      SELECT 1 FROM core.player_match_stats a
+                                      WHERE a.season_id = y.id AND a.minutes_played > 0
+                                      LIMIT %(appearances)s + 1
+                                  ) sample
+                                  OFFSET %(appearances)s LIMIT 1))
                ORDER BY 1""",
             {"now": now, "after": RECOMPUTE_AFTER, "past": RECOMPUTE_PAST_AFTER, "method": METHOD_VERSION, "shots": XG_MIN_FIT, "goals": INPLAY_MIN_FIT, "appearances": RETURNS_MIN_APPEARANCES, "breakout": BREAKOUT_VERSION,
              "profiles": PROFILE_MIN_PLAYERS, "profile_minutes": PROFILE_MIN_MINUTES, "profile_version": PROFILE_VERSION},
@@ -1490,7 +1513,10 @@ class Worker:
                 # (with ~140 archive seasons due at once it rewrote agg.team_elo 95 times).
                 from . import power
 
-                self._daily_step(("elo",), now, lambda: power.refresh_elo(self.calc_conn))
+                ready, _ = self._daily_step(("elo",), now, lambda: power.refresh_elo(self.calc_conn))
+                if not ready:
+                    # A published season would consume the correction that should wake Elo on retry.
+                    seasons = []
             if self._signings != now.date() and not stop():
                 # A player's chance at another club (signing.py): the model once in a while, the players and the
                 # clubs as they stand once a day. After the Elo it reads, before the seasons' models.
@@ -1503,7 +1529,9 @@ class Worker:
             for season in seasons:
                 if stop():
                     return seasons
-                ok, _ = self._daily_step(("season", season), now, lambda s=season: models.refresh_daily(self.calc_conn, s, elo=False, global_models=False))
+                ok, _ = self._daily_step(("season", season), now, lambda s=season: models.refresh_daily(
+                    self.calc_conn, s, elo=False, global_models=False, started_at=now
+                ))
                 gc.collect()
                 if ok:
                     print(f"daily models season={season} outcome=ok", flush=True)
@@ -1929,8 +1957,10 @@ class Worker:
             for (key,) in self.conn.execute(
                 """SELECT p.provider_key FROM core.provider_ids p
                    JOIN core.matches m ON m.id = p.entity_id
-                   JOIN ops.family_state f ON f.match_id = m.id AND f.family = 'summary' AND f.status = 'ok'
+                   JOIN ops.family_state f ON f.match_id = m.id AND f.family = 'summary'
+                   LEFT JOIN ops.independent_fixture_results r ON r.match_key = p.provider_key
                    WHERE p.entity_type = 'match' AND p.provider = 'pitchapi'
+                     AND (f.status = 'ok' OR (r.family = 'summary' AND r.status = 'finished' AND r.match_date=m.match_date))
                      AND p.provider_key = ANY(%s) AND m.status = 'finished'""",
                 ([row["id"] for row in rows],),
             )
@@ -2551,7 +2581,7 @@ def daily_work_due(conn, calc_conn, now, *, check_sources=True, schedule_windows
                 reasons.append("award due")
 
         due = due_seasons(calc_conn, now)
-        if any(not blocked(f"season {season}") for season in due):
+        if not blocked("elo") and any(not blocked(f"season {season}") for season in due):
             reasons.append("due_seasons")
 
         from . import actions, lineup, power

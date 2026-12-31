@@ -325,7 +325,8 @@ test("the subject of a step: a name the reader typed or read, never an identifie
 });
 
 test("the tools' definitions stay small and the eight languages are the site's", () => {
-  assert.ok(JSON.stringify(TOOL_DEFINITIONS).length < 14_000);
+  // Read from the cache at every turn: 3,000 characters more cost Sonnet 5.6 about 0.01 cent a turn.
+  assert.ok(JSON.stringify(TOOL_DEFINITIONS).length < 17_000);
   assert.deepEqual([...LANGS].sort(), [...SUPPORTED_LANGUAGES].sort());
 });
 

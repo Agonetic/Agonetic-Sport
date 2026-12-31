@@ -74,6 +74,9 @@ curl -i -X POST -H 'content-type: application/json' --data '{}' <the address>ass
 **6. The site** (owner; Vercel, Production, server-side): `ASSISTANT_API_ORIGIN` = that address without its final slash,
 then a new deployment of the site. Without the variable, the page and its entries do not exist.
 
+The alerts' e-mails point to Agon where it answers: `AGON` in `backend/account/src/alert-mails.mjs` holds the private
+beta's address, to change for `https://app.agonetic.com/agon` in the Deploy that opens Agon to the public.
+
 **On the private beta**, the same variable goes to the Preview environment, for the branch `beta` alone. So does
 `VEGA_MCP_ORIGIN`; Vercel's sign-in stops an application at beta.agonetic.com/mcp, so « Mon compte » and `/plugins` give
 there the function's own address, with the key in the Claude Code command.

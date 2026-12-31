@@ -8,12 +8,13 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { QUESTION_HELD, QUESTION_MAX } from "../../../../dashboard/shared/assistant-plans.js";
 import { isConversationId } from "../../../account/src/conversation-store.mjs";
+import { createAddressSeal } from "../../../account/src/alert-address.mjs";
 import { keyringOf } from "../../../account/src/front.mjs";
 import { createSessionVerifier } from "../../../account/src/session.mjs";
 import { createStoreClient, lambdaInvoker, StoreRefusal, StoreUnavailable } from "../../../account/src/store-client.mjs";
 import { createApi } from "../tools/api.mjs";
 import { AGENT_TOOLS, runTool } from "../tools/index.mjs";
-import { createCatalogue } from "../tools/scope.mjs";
+import { createCatalogue, ToolRefusal } from "../tools/scope.mjs";
 import { pages } from "../tools/shape.mjs";
 import { costOf, PRICES } from "./cost.mjs";
 import { answerQuestion, LIMITS } from "./loop.mjs";
@@ -95,10 +96,10 @@ export const messagesOf = ({ question, history }) => [
 
 /**
  * `verifier`: createSessionVerifier; `store`: createStoreClient; `api`: createApi; `client`: the Anthropic client;
- * `clock`: whole seconds; `limits`: the loop's, for tests. Gives `serve({ method, path, headers, body }, { signal })`,
+ * `seal`: createAddressSeal, for the alerts, or null: Agon then says that it has none; `clock`: whole seconds; `limits`: the loop's, for tests. Gives `serve({ method, path, headers, body }, { signal })`,
  * with lower-case header names and the body's bytes: { status, headers, body } or { status, headers, stream(write) }.
  */
-export function createAssistant({ verifier, store, api, client, model = DEFAULT_MODEL, effort = DEFAULT_EFFORT, catalogue = createCatalogue(), clock = () => Math.floor(Date.now() / 1000), log = () => {}, limits, keepAliveMs = KEEP_ALIVE_MS }) {
+export function createAssistant({ verifier, store, api, client, model = DEFAULT_MODEL, effort = DEFAULT_EFFORT, catalogue = createCatalogue(), seal = null, clock = () => Math.floor(Date.now() / 1000), log = () => {}, limits, keepAliveMs = KEEP_ALIVE_MS }) {
   /** The question closed: { closed, refunded, used } as the base says it. Sent twice at most, since a lost one keeps what was to be given back. */
   async function close(accountId, asked, { isRefunded, usage, cost }) {
     const counted = { input: usage.input + usage.written, cached: usage.cached, output: usage.output };
@@ -130,7 +131,29 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
     return false;
   }
 
-  async function respond({ accountId, asked, question, signal, note, started }, write) {
+  /** The alerts of this reader alone, as the tools take them (tools/alerts.mjs): sent to the address of their session, and to no other. */
+  function alertsOf(accountId, email, lang) {
+    if (!seal) return null;
+    const call = async (command, fields = {}) => {
+      try {
+        return await store.call(command, { accountId, ...fields });
+      } catch (error) {
+        if (error instanceof StoreUnavailable) throw new ToolRefusal("Alertes momentanément indisponibles : rien n'a changé, réessayer dans un instant.");
+        if (error instanceof StoreRefusal && error.code === "ALERTS_LIMIT") throw new ToolRefusal(`Le lecteur a déjà ${error.details.max} alertes, le maximum de son offre : lui proposer d'en arrêter une.`);
+        throw error;
+      }
+    };
+    return {
+      list: () => call("listAlerts"),
+      stop: async (alertId) => (await call("deleteAlert", { alertId })).deleted,
+      create({ title, rule, known }) {
+        if (!email) throw new ToolRefusal("L'adresse e-mail de son compte n'est pas confirmée : aucune alerte ne peut partir.");
+        return call("createAlert", { title, rule, known, lang, sealed: seal.seal(accountId, email) });
+      },
+    };
+  }
+
+  async function respond({ accountId, email, asked, question, signal, note, started }, write) {
     const send = (event, data) => write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     // What the reader was shown, as the page puts it together.
     const shown = { answer: "", steps: [], charts: [] };
@@ -157,7 +180,7 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
       const today = new Date(clock() * 1000).toISOString().slice(0, 10);
       // The current season helps, and its absence stops nothing.
       const season = (await catalogue(read).catch(() => null))?.defaultSeason ?? null;
-      const context = { read, catalogue, today, redistributes: false };
+      const context = { read, catalogue, today, redistributes: false, alerts: alertsOf(accountId, email, question.lang) };
       outcome = await answerQuestion({
         client,
         model,
@@ -207,7 +230,7 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
       note.reason = session.reason;
       return failure(SESSION_CODES[session.reason] ?? "SESSION_INVALID");
     }
-    const { accountId } = session;
+    const { accountId, email } = session;
     let value;
     try {
       value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
@@ -233,7 +256,7 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
       note.scope = scope;
       return failure("QUOTA_REACHED", { details: { scope, level, resetsOn } });
     }
-    return { status: 200, headers: STREAM_HEADERS, stream: (write) => respond({ accountId, asked, question, signal, note, started }, write) };
+    return { status: 200, headers: STREAM_HEADERS, stream: (write) => respond({ accountId, email, asked, question, signal, note, started }, write) };
   }
 
   return async function serve(request, { signal = null } = {}) {
@@ -294,5 +317,5 @@ export function createAssistantFromEnv(env, deps = {}) {
     log(JSON.stringify({ configuration: "incomplete", problems }));
     return async () => failure("NOT_CONFIGURED");
   }
-  return createAssistant({ verifier, store: createStoreClient(invoke), api, client, model, effort, ...timed, log, ...(deps.limits && { limits: deps.limits }) });
+  return createAssistant({ verifier, store: createStoreClient(invoke), api, client, model, effort, seal: createAddressSeal(keyring), ...timed, log, ...(deps.limits && { limits: deps.limits }) });
 }

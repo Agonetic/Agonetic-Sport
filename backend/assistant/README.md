@@ -12,7 +12,7 @@ pass signed at the reader's level, so the gate that refuses a reserved read to a
 
 | Folder | What it holds |
 |---|---|
-| `src/tools` | The twelve tools, the API client, the names people use turned into identifiers |
+| `src/tools` | The twelve tools, the two of the assistant alone (`alerts.mjs`: an alert made, listed, stopped), the API client, the names people use turned into identifiers |
 | `src/agent` | The model loop, the prompt, the HTTP handler of the assistant |
 | `src/mcp` | The MCP handler, its key and token checks, the questions ready to pick (`prompts.mjs`), the charts (`charts.mjs`) |
 | `lambda` | The two entries |

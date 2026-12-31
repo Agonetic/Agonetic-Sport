@@ -48,6 +48,7 @@ from .reconcile import (
     _name_keys,
     _names_compatible,
     _player_names_compatible,
+    _retained_club,
     _run_tx_with_retry,
     _unambiguous_bios,
     ensure_season,
@@ -307,16 +308,6 @@ def _opta_effective_match_map(conn) -> dict[str, tuple[int, int]]:
     """
     match_map, retired = _opta_match_map_with_status(conn)
     return {k: v for k, v in match_map.items() if k not in retired}
-
-
-def _retained_club(team, merged):
-    seen = set()
-    while team in merged:
-        if team in seen:
-            return None
-        seen.add(team)
-        team = merged[team]
-    return team
 
 
 def _lock_and_verify_current_opta_matches(conn, pairs: set[tuple[str, int]], *, sides=None,

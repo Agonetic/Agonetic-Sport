@@ -189,6 +189,8 @@ test("the glass computes the straight section once per row and keeps the exact b
   });
   t.after(() => page.close());
   await page.addInitScript(() => {
+    // Also cover the software fallback in full.
+    window.OffscreenCanvas = undefined;
     const proto = CanvasRenderingContext2D.prototype;
     const create = proto.createImageData;
     const put = proto.putImageData;
@@ -248,4 +250,69 @@ test("the glass computes the straight section once per row and keeps the exact b
     assert.equal(map.wrong, 0);
     assert.ok(map.middle <= map.height, JSON.stringify(map));
   }
+});
+
+test("the phone transfers the same map without a main canvas pixel write", async (t) => {
+  const versions = [];
+  for (const fallback of ["", "canvas", "bitmap"]) {
+    const page = await browser.newPage({
+      viewport: { width: 412, height: 823 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    t.after(() => page.close());
+    await page.addInitScript((fallback) => {
+      if (fallback === "canvas") window.OffscreenCanvas = undefined;
+      const ctx = HTMLCanvasElement.prototype.getContext;
+      const put = CanvasRenderingContext2D.prototype.putImageData;
+      window.writes = 0;
+      HTMLCanvasElement.prototype.getContext = function (kind, ...args) {
+        if (fallback === "bitmap" && kind === "bitmaprenderer") return null;
+        return ctx.call(this, kind, ...args);
+      };
+      CanvasRenderingContext2D.prototype.putImageData = function (...args) {
+        if (this.canvas.width > this.canvas.height && this.canvas.width >= 100)
+          window.writes++;
+        return put.apply(this, args);
+      };
+    }, fallback);
+    await page.goto(home);
+    await page.locator(".tabbar.is-refracting").waitFor();
+    const snapshots = [];
+    for (const width of [412, 341]) {
+      await page.setViewportSize({ width, height: 823 });
+      await page.waitForFunction(() => {
+        const nav = document.querySelector(".tabbar");
+        const map = nav.querySelector("feImage");
+        return (
+          Number(map.getAttribute("width")) === nav.offsetWidth &&
+          map.getAttribute("href")
+        );
+      });
+      snapshots.push(
+        await page.locator(".tabbar feImage").evaluate(async (map) => {
+          const image = new Image();
+          image.src = map.getAttribute("href");
+          await image.decode();
+          const canvas = document.createElement("canvas");
+          canvas.width = image.naturalWidth;
+          canvas.height = image.naturalHeight;
+          canvas.getContext("2d").drawImage(image, 0, 0);
+          return canvas.toDataURL();
+        }),
+      );
+    }
+    versions.push({
+      snapshots,
+      writes: await page.evaluate(() => window.writes),
+    });
+  }
+  for (const sample of versions.slice(1)) {
+    assert.ok(sample.writes >= 2);
+    assert.ok(
+      sample.snapshots.every((value, i) => value === versions[0].snapshots[i]),
+      "the decoded maps must match at each width",
+    );
+  }
+  assert.equal(versions[0].writes, 0);
 });

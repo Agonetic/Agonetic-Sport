@@ -246,7 +246,7 @@ test("reading the two crests does not synchronously read the screen and keeps th
   assert.deepEqual(results[0].copies, []);
 });
 
-test("the phone refraction map uses a readback-friendly surface", async (t) => {
+test("the phone refraction map fallback uses a readback-friendly surface", async (t) => {
   const page = await browser.newPage({
     viewport: { width: 390, height: 844 },
     hasTouch: true,
@@ -254,6 +254,7 @@ test("the phone refraction map uses a readback-friendly surface", async (t) => {
   });
   t.after(() => page.close());
   await page.addInitScript(() => {
+    window.OffscreenCanvas = undefined;
     window.readbacks = [];
     const toDataURL = HTMLCanvasElement.prototype.toDataURL;
     HTMLCanvasElement.prototype.toDataURL = function (...args) {

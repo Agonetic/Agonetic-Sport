@@ -118,6 +118,35 @@ class Base(unittest.TestCase):
 
 
 class KnockoutTimes(Base):
+    def test_equal_finals_do_not_justify_mixing_halves_of_different_scores(self):
+        from vega.panna.reconcile import repair_duplicate_entities
+
+        ed, teams = self.league("Cup", 2, kind="cup")
+        for i, (left, right) in enumerate([
+            (dict(home_score_90=1), dict(away_score_90=0)),
+            (dict(home_penalty_score=4), dict(away_penalty_score=4)),
+            (dict(home_score_ht=2, away_score_ht=0),
+             dict(home_score_90=1, away_score_90=1, home_score_et=2, away_score_et=2)),
+            (dict(home_penalty_score=4, away_penalty_score=3),
+             dict(home_score_et=2, away_score_et=2, home_score_90=1, away_score_90=0)),
+            ({}, dict(home_score_90=1, away_score_90=1, home_score_et=2, away_score_et=2)),
+        ]):
+            day = date(SEASON, 3, 1) + timedelta(days=30 * i)
+            a = self.match(ed, *teams, day, score=(2, 2), by="opta")
+            b = self.match(ed, *teams, day, score=(2, 2))
+            for mid, fields in ((a, left), (b, right)):
+                for column, value in fields.items():
+                    self.x(f"UPDATE core.matches SET {column}=%s WHERE id=%s", value, mid)
+        expected = [(a, b)]
+        for dry in (True, False):
+            with psycopg.connect(DSN, autocommit=True) as calc:
+                report = repair_duplicate_entities(self.db, dry_run=dry, calc_conn=calc)
+            with self.subTest(dry=dry):
+                self.assertEqual([(p["dup_mid"], p["canon_mid"]) for p in report["sample_matches"]], expected)
+        self.assertEqual(self.x("SELECT old_match_id,match_id FROM core.match_redirects ORDER BY 1").fetchall(), expected)
+        self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,away_score_et
+                                  FROM core.matches WHERE id=%s""", b).fetchone(), (2, 2, 1, 1, 2, 2))
+
     def test_only_a_regulation_result_can_be_the_baseline_for_another_feeds_extra_time(self):
         from vega.panna.reconcile import repair_duplicate_entities
 

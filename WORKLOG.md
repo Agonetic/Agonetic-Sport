@@ -1,3 +1,12 @@
+# Charts in the assistant's answers, and the conversations it keeps (31 December 2026, `claude/agent-ia-et-mcp`)
+
+- Question (owner): an interactive chart when the question suits one, on the example « best scorers with more than 34 minutes, Champions League alone, from the quarter-finals on ». Then: find one's questions again, on the side as at OpenAI, and go back to them.
+- Charts: the tools draw them from the rows they read, the model writes none of their figures. Total or per 90 minutes, a slider for the least minutes, a line's own figures on hover or touch. The rankings of players now take a first round and a least number of minutes.
+- Conversations: kept by the account when an answer ends (migration 011, two tables), 200 at most. A column beside the page on a computer, a panel on a phone. Opened, gone on with, deleted one by one; they leave with the account and are in its export. The privacy page says so.
+- Whoever leaves a paid plan still reads and deletes theirs.
+- To put online: a whole Deploy, then the page. The other way round, the assistant refuses every question (`backend/assistant/DEPLOYMENT.md`, section 5).
+- Not seen yet: the real model with charts.
+
 # The assistant's week, counted in what it costs (31 December 2026, `claude/assistant-semaine`)
 
 - Question (owner): a weekly limit as at OpenAI or Anthropic, counted in the cost of use and not in questions, with a circle that shows the share used. Then: the circle alone, its figures on hover.
@@ -17,7 +26,7 @@ A reader asks Agonetic's data in their own words: on the site (assistant, a paid
 - A tool reads the public API with a pass at the reader's own level: the gate refuses it what it refuses a browser.
 - Quotas in one file, `dashboard/shared/assistant-plans.js`: 50 questions a month in Plus, 150 in Pro, none for a free account; the MCP server for every account, more calls as the plan rises.
 - The plugin holds no code and no key: the server's address, a skill, a listing (`plugins/`). The person signs in with their account, on Neon Auth's OAuth server, and agrees on `/autoriser`.
-- No question and no answer is kept by Agonetic: counts alone. The conversation lives in the browser's tab.
+- Conversations are kept in the account since 31 December (entry above); before, counts alone.
 - Left out of every tool: odds, market values, contracts, football-data.co.uk's archives. The MCP server also drops what a licence does not let us redistribute.
 - Off by default: two SSM switches, two site variables, and Neon Auth's OAuth server. Merging changes nothing for visitors.
 - The new pages went over the site's JavaScript budget. The build copies a small module into every chunk that needs it, so three of them (a shot's reading, a league's docked points, the leagues with a table) are named in `src/shared-modules.js`, and `shared/inplay.js`, needed by live matches alone, no longer is: the site's total is 7 KB under its budget with the new pages in it.

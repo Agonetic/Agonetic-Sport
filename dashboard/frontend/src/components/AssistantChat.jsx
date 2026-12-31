@@ -1,6 +1,6 @@
 "use client";
 // /assistant: the question, then its answer as it is written. The texts come from the server (i18n/assistant-server.js);
-// the conversation lives in this tab alone (services/assistant-client.js), and Agonetic keeps only how many were asked.
+// the account keeps each conversation, and lists them beside this one (AssistantConversations.jsx).
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -15,24 +15,28 @@ import { signInHref } from "../services/account-links.js";
 import { accountApi, refreshSession } from "../services/account-state.js";
 import {
   askAssistant,
+  heldConversation,
   historyOf,
-  keepTurns,
-  keptTurns,
+  holdConversation,
 } from "../services/assistant-client.js";
+import { usedNow } from "../services/assistant-conversations.js";
 import { PLANS_PATH, paywallMode } from "../services/plan-access.js";
 import AssistantAnswer from "./AssistantAnswer.jsx";
 import AssistantChart from "./AssistantChart.jsx";
+import {
+  Conversations,
+  ConversationsPanel,
+  Plus,
+} from "./AssistantConversations.jsx";
 import s from "./AssistantChat.module.css";
 
 const HERE = "/assistant";
 /** The share of the week from which its ring is red, in %. */
 const WEEK_LOW = 90;
 
+const call = (...request) => accountApi().call(...request);
 /** The account's week ({ level, used, resetsOn }: a share in %, a Monday), or null when that could not be read. */
-const fetchAssistant = () =>
-  accountApi()
-    .call("GET", "/assistant")
-    .catch(() => null);
+const fetchAssistant = () => call("GET", "/assistant").catch(() => null);
 
 function Arrow() {
   return (
@@ -153,6 +157,12 @@ export default function AssistantChat({ copy }) {
   const { t, lang, locale } = useI18n();
   const { status, user } = useAccount();
   const [turns, setTurns] = useState([]);
+  // The name of the conversation on the page, and the account's others, the last one used first.
+  const [id, setId] = useState(null);
+  const [list, setList] = useState([]);
+  const [isListOpen, setIsListOpen] = useState(false);
+  const [hasFailed, setHasFailed] = useState(false);
+  const wanted = useRef(null);
   const [text, setText] = useState("");
   // The account's week, null until read. The assistant belongs to the paid plans: `isOffered`, somebody without one
   // reads which plans have it.
@@ -170,7 +180,10 @@ export default function AssistantChat({ copy }) {
         "",
     );
     refreshSession().then(({ status }) => {
-      if (status === "signed-in") setTurns(keptTurns());
+      if (status !== "signed-in") return;
+      const held = heldConversation();
+      setId(held.id);
+      setTurns(held.turns);
     });
     return () => running.current?.abort();
   }, []);
@@ -179,8 +192,14 @@ export default function AssistantChat({ copy }) {
     if (!accountId) return undefined;
     let isHere = true;
     fetchAssistant().then((answer) => isHere && answer && setQuota(answer));
+    // Without them the page still answers.
+    call("GET", "/conversations").then(
+      ({ conversations }) => isHere && setList(conversations),
+      () => {},
+    );
     return () => {
       isHere = false;
+      setList([]);
     };
   }, [accountId]);
   // The field grows with what is typed, to eight lines.
@@ -191,12 +210,15 @@ export default function AssistantChat({ copy }) {
     node.style.height = `${node.scrollHeight}px`;
   }, [text, status]);
 
-  // The question just asked goes to the top, its answer is read below it; one refused gives the place back.
+  // The question just asked goes to the top, its answer is read below it; one refused gives the place back. A
+  // conversation opened again shows its last question the same way.
   const hasAsked = useRef(false);
   useEffect(() => {
-    if (hasAsked.current && turns.length > 1)
+    if (!hasAsked.current) return;
+    if (turns.length > 1)
       thread.current?.lastElementChild?.scrollIntoView({ block: "start" });
-  }, [turns.length]);
+    else scrollTo(0, 0);
+  }, [turns.length, id]);
 
   const change = (patch) =>
     setTurns((all) => {
@@ -204,13 +226,13 @@ export default function AssistantChat({ copy }) {
       return [...all.slice(0, -1), { ...last, ...patch(last) }];
     });
   /** The end of a turn: what it became is kept for a reload. */
-  const close = (patch) =>
+  const close = (name, patch) =>
     setTurns((all) => {
       const next = [
         ...all.slice(0, -1),
         { ...all.at(-1), ...patch, running: false },
       ];
-      keepTurns(next);
+      holdConversation(name, next);
       return next;
     });
 
@@ -218,6 +240,10 @@ export default function AssistantChat({ copy }) {
     const question = asked.trim();
     if (!question || running.current) return;
     const controller = (running.current = new AbortController());
+    const name = (before.length && id) || crypto.randomUUID();
+    const isInList = () => setList((all) => usedNow(all, name, question));
+    wanted.current = null;
+    setId(name);
     hasAsked.current = true;
     setText("");
     setTurns([...before, { question, answer: "", steps: [], running: true }]);
@@ -231,7 +257,12 @@ export default function AssistantChat({ copy }) {
     };
     try {
       const end = await askAssistant(
-        { question, history: historyOf(before), lang },
+        {
+          question,
+          history: historyOf(before),
+          lang,
+          conversation: name,
+        },
         {
           signal: controller.signal,
           on(name, data) {
@@ -247,7 +278,8 @@ export default function AssistantChat({ copy }) {
         },
       );
       cancelAnimationFrame(frame);
-      close({
+      if (end.data.kept) isInList();
+      close(name, {
         answer: written,
         ...(end.name === "done"
           ? { stop: end.data.stop }
@@ -258,7 +290,9 @@ export default function AssistantChat({ copy }) {
     } catch (error) {
       cancelAnimationFrame(frame);
       if (controller.signal.aborted) {
-        close({ answer: written, stop: "stopped" });
+        // Kept up to here, as a whole answer is.
+        if (written.trim()) isInList();
+        close(name, { answer: written, stop: "stopped" });
         fetchAssistant().then((answer) => answer && setQuota(answer));
       } else if (
         ["QUOTA_REACHED", "LEVEL_REQUIRED"].includes(error.code) ||
@@ -271,13 +305,55 @@ export default function AssistantChat({ copy }) {
         else if (error.code === "LEVEL_REQUIRED") setQuota({ level: 1 });
         else setQuota({ ...error.details, used: 100 });
       } else
-        close({
+        close(name, {
           error: { retry: error.retry },
           answer: "",
           charts: undefined,
         });
     } finally {
       running.current = null;
+    }
+  }
+
+  function begin() {
+    wanted.current = null;
+    setIsListOpen(false);
+    setId(null);
+    setTurns([]);
+    holdConversation(null, []);
+    field.current?.focus();
+  }
+  async function open(name) {
+    wanted.current = name;
+    setHasFailed(false);
+    try {
+      const held = await call("POST", "/conversations/open", {
+        body: { id: name },
+      });
+      // Another one was chosen meanwhile, or a question asked.
+      if (wanted.current !== name) return;
+      hasAsked.current = true;
+      setIsListOpen(false);
+      setId(name);
+      setTurns(held.turns);
+      holdConversation(name, held.turns);
+    } catch (error) {
+      // Deleted from another window.
+      if (error.status === 404)
+        setList((all) => all.filter((one) => one.id !== name));
+      else if (wanted.current === name) setHasFailed(true);
+    }
+  }
+  async function remove(name) {
+    const before = list;
+    setHasFailed(false);
+    setList(list.filter((one) => one.id !== name));
+    try {
+      await call("POST", "/conversations/delete", { body: { id: name } });
+      if (name === id) begin();
+    } catch {
+      setList(before);
+      setHasFailed(true);
     }
   }
 
@@ -297,150 +373,195 @@ export default function AssistantChat({ copy }) {
       minute: "2-digit",
     }).format(new Date(`${resetsOn}T00:00:00Z`));
   const isEmpty = turns.length === 0;
+  const hasList = list.length > 0;
+  const past = (
+    <Conversations
+      copy={copy}
+      list={list}
+      current={id}
+      isBusy={isRunning}
+      hasFailed={hasFailed}
+      onFresh={begin}
+      onOpen={open}
+      onDelete={remove}
+    />
+  );
 
   return (
-    <div className={s.page} data-empty={isEmpty || undefined}>
-      <header className={s.head}>
-        <h1>
-          {copy.title}
-          <span className={s.dot} aria-hidden="true" />
-        </h1>
-        {!isEmpty && (
-          <button
-            type="button"
-            className={s.pill}
-            disabled={isRunning}
-            onClick={() => {
-              setTurns([]);
-              keepTurns([]);
-              field.current?.focus();
-            }}
-          >
-            {copy.fresh}
-          </button>
-        )}
-      </header>
-      {!isEmpty && (
-        <div className={s.thread} ref={thread}>
-          {turns.map((turn, index) => (
-            <Turn
-              key={index}
-              turn={turn}
-              copy={copy}
-              last={index === turns.length - 1}
-              onRetry={
-                index === turns.length - 1 && turn.error?.retry !== false
-                  ? () => ask(turn.question, turns.slice(0, -1))
-                  : null
-              }
-            />
-          ))}
-        </div>
+    <div className={s.shell} data-list={hasList || undefined}>
+      {hasList && (
+        <nav className={s.side} aria-label={copy.conversations}>
+          {past}
+        </nav>
       )}
-      <p className="sr-only" role="status">
-        {!isEmpty && !isRunning && !turns.at(-1).error && copy.ready}
-      </p>
-      <div className={s.foot}>
-        {isOffered ? (
-          <div className={s.closed}>
-            <p>{copy.offer}</p>
-            {paywallMode() && (
-              <Link
-                prefetch={false}
-                className={`${s.pill} ${s.main}`}
-                href={PLANS_PATH}
-              >
-                {t("account.plan.see")}
-              </Link>
-            )}
-            {status === "signed-out" && (
-              <Link prefetch={false} className={s.pill} href={signInHref(HERE)}>
-                {t("account.signIn")}
-              </Link>
-            )}
-          </div>
-        ) : spent && !isRunning ? (
-          <div className={s.closed} role="status">
-            <p>{say("spent", { date: reset })}</p>
-            {paywallMode() && !(level >= LEVELS.pro) && (
-              <Link
-                prefetch={false}
-                className={`${s.pill} ${s.main}`}
-                href={PLANS_PATH}
-              >
-                {t("account.plan.see")}
-              </Link>
-            )}
-          </div>
-        ) : (
-          <form
-            className={s.form}
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (isRunning) running.current?.abort();
-              else ask(text);
-            }}
-          >
-            <textarea
-              ref={field}
-              rows={1}
-              value={text}
-              maxLength={QUESTION_MAX}
-              placeholder={copy.question}
-              aria-label={copy.question}
-              enterKeyHint="send"
-              onChange={(event) => setText(event.target.value)}
-              onKeyDown={(event) => {
-                if (
-                  event.key !== "Enter" ||
-                  event.shiftKey ||
-                  event.nativeEvent.isComposing
-                )
-                  return;
-                event.preventDefault();
-                if (!isRunning) ask(text);
-              }}
-            />
-            {used >= 0 && (
-              <Week
-                used={used}
-                share={say("week", {
-                  share: new Intl.NumberFormat(locale, {
-                    style: "percent",
-                  }).format(used / 100),
-                })}
-                reset={say("reset", { date: reset })}
+      {hasList && isListOpen && (
+        <ConversationsPanel
+          label={copy.conversations}
+          onClose={() => setIsListOpen(false)}
+        >
+          {past}
+        </ConversationsPanel>
+      )}
+      <div className={s.page} data-empty={isEmpty || undefined}>
+        <header className={s.head}>
+          <h1>
+            {copy.title}
+            <span className={s.dot} aria-hidden="true" />
+          </h1>
+          {(hasList || !isEmpty) && (
+            <div className={s.tools}>
+              {hasList && (
+                <button
+                  type="button"
+                  className={s.pill}
+                  onClick={() => setIsListOpen(true)}
+                >
+                  {copy.conversations}
+                </button>
+              )}
+              {!isEmpty && (
+                <button
+                  type="button"
+                  className={`${s.pill} ${s.fresh}`}
+                  aria-label={copy.fresh}
+                  disabled={isRunning}
+                  onClick={begin}
+                >
+                  <Plus />
+                  <span>{copy.fresh}</span>
+                </button>
+              )}
+            </div>
+          )}
+        </header>
+        {!isEmpty && (
+          <div className={s.thread} ref={thread}>
+            {turns.map((turn, index) => (
+              <Turn
+                key={index}
+                turn={turn}
+                copy={copy}
+                last={index === turns.length - 1}
+                onRetry={
+                  index === turns.length - 1 && turn.error?.retry !== false
+                    ? () => ask(turn.question, turns.slice(0, -1))
+                    : null
+                }
               />
-            )}
-            <button
-              type="submit"
-              aria-label={isRunning ? copy.stop : copy.send}
-              disabled={!isRunning && (!text.trim() || status !== "signed-in")}
-            >
-              {isRunning ? <i /> : <Arrow />}
-            </button>
-          </form>
-        )}
-        {isEmpty && !spent && (
-          <ul className={s.examples}>
-            {copy.examples.map((example) => (
-              <li key={example}>
-                {isOffered ? (
-                  <span>{example}</span>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={status !== "signed-in"}
-                    onClick={() => ask(example)}
-                  >
-                    {example}
-                  </button>
-                )}
-              </li>
             ))}
-          </ul>
+          </div>
         )}
-        <p className={s.made}>{copy.made}</p>
+        <p className="sr-only" role="status">
+          {!isEmpty && !isRunning && !turns.at(-1).error && copy.ready}
+        </p>
+        <div className={s.foot}>
+          {isOffered ? (
+            <div className={s.closed}>
+              <p>{copy.offer}</p>
+              {paywallMode() && (
+                <Link
+                  prefetch={false}
+                  className={`${s.pill} ${s.main}`}
+                  href={PLANS_PATH}
+                >
+                  {t("account.plan.see")}
+                </Link>
+              )}
+              {status === "signed-out" && (
+                <Link
+                  prefetch={false}
+                  className={s.pill}
+                  href={signInHref(HERE)}
+                >
+                  {t("account.signIn")}
+                </Link>
+              )}
+            </div>
+          ) : spent && !isRunning ? (
+            <div className={s.closed} role="status">
+              <p>{say("spent", { date: reset })}</p>
+              {paywallMode() && !(level >= LEVELS.pro) && (
+                <Link
+                  prefetch={false}
+                  className={`${s.pill} ${s.main}`}
+                  href={PLANS_PATH}
+                >
+                  {t("account.plan.see")}
+                </Link>
+              )}
+            </div>
+          ) : (
+            <form
+              className={s.form}
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (isRunning) running.current?.abort();
+                else ask(text);
+              }}
+            >
+              <textarea
+                ref={field}
+                rows={1}
+                value={text}
+                maxLength={QUESTION_MAX}
+                placeholder={copy.question}
+                aria-label={copy.question}
+                enterKeyHint="send"
+                onChange={(event) => setText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key !== "Enter" ||
+                    event.shiftKey ||
+                    event.nativeEvent.isComposing
+                  )
+                    return;
+                  event.preventDefault();
+                  if (!isRunning) ask(text);
+                }}
+              />
+              {used >= 0 && (
+                <Week
+                  used={used}
+                  share={say("week", {
+                    share: new Intl.NumberFormat(locale, {
+                      style: "percent",
+                    }).format(used / 100),
+                  })}
+                  reset={say("reset", { date: reset })}
+                />
+              )}
+              <button
+                type="submit"
+                aria-label={isRunning ? copy.stop : copy.send}
+                disabled={
+                  !isRunning && (!text.trim() || status !== "signed-in")
+                }
+              >
+                {isRunning ? <i /> : <Arrow />}
+              </button>
+            </form>
+          )}
+          {isEmpty && !spent && (
+            <ul className={s.examples}>
+              {copy.examples.map((example) => (
+                <li key={example}>
+                  {isOffered ? (
+                    <span>{example}</span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={status !== "signed-in"}
+                      onClick={() => ask(example)}
+                    >
+                      {example}
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className={s.made}>{copy.made}</p>
+        </div>
       </div>
     </div>
   );

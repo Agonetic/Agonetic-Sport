@@ -490,7 +490,12 @@ amount of money: the site shows its share used, and on `/offres` how many times 
 | C2 | The answer ends without its last event. | An error, with « Réessayer ». |
 | C3 | The conversation told again grows without end. | The last six answered turns, 4,000 characters each. |
 | C4 | The week used up is not said, or its date is wrong; the ring says less than was used. | The share the store gave after each answer: a ring beside the field, and its figure with the day it starts again in a bubble (mouse, keyboard or finger). Used up, the day it opens again (Monday, midnight UTC, in the person's time). Held by `tests/e2e/assistant-entry.e2e.mjs`. |
-| C5 | The next person on this browser reads the conversation. | Kept in `sessionStorage` (`vega.assistant`), for this tab, and forgotten at sign-out. |
+| C5 | The next person on this browser reads the conversation. | The one on the page is held in `sessionStorage` (`vega.assistant`), for this tab, and forgotten at sign-out; the others come from the account, read again for each person. |
+| C6 | A conversation is lost once the page is closed, or cannot be found again. | The account keeps it (`backend/account/FAILURE_MODES.md`, section 19). Listed beside the page on a computer, behind « Conversations » on a phone, under the day, week or month it was last used (`src/services/assistant-conversations.js`). |
+| C7 | A slow opening replaces the conversation chosen since, or a question just asked. | Only the last one asked for is shown; nothing opens nor is deleted while an answer is being written. |
+| C8 | A conversation is deleted by mistake, or shows after its deletion. | Asked twice, in its own line. Refused by the server, it comes back with a message; deleted in another window, it leaves the list when opened. |
+| C9 | The list cannot be read. | The page answers as before, without it. |
+| C10 | A person without a paid plan any more loses what they asked. | They still read and delete it; only asking takes a plan. |
 | M1 | `/mcp` is taken for a page, and redirected to a language. | Passed on untouched while it is on; 404 while it is off. |
 | M2 | The site's cookies leave for the MCP server with a client's request. | Only the bearer, the origin and the protocol's headers go up. |
 | M3 | A Function URL renames `WWW-Authenticate`: an OAuth client no longer finds where to sign in. | The answer leaves the site with its own name. |

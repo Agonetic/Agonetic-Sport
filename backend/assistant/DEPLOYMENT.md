@@ -188,6 +188,10 @@ has the last word.
 | The quotas | `dashboard/shared/assistant-plans.js`, by a commit | Deploy `all` (the store counts with them) and the site's publication (it shows them) |
 | The Anthropic key | A second key in the same workspace, then step 2 of the assistant | Deploy `all`, one question asked on the site, then delete the old key in the Console |
 
+**The function before the page.** The assistant refuses a question that carries a field it does not know. A page that sends
+one more (the conversation's name, since the history) goes online after the Deploy of the function that reads it, on the
+beta as on the public site; the function answers an older page as before.
+
 To go back to a default, delete the parameter: `aws ssm delete-parameter --profile agonetic --region us-east-2 --name <name>`.
 
 ## 6. Not verified yet

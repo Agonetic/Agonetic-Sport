@@ -1007,7 +1007,8 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
     # --- PL-37 / PL-44: excess concurrency and REST fallback at the provider floor --------------------------------------
 
     def test_PL37_PL44_ninth_stream_refused_falls_back_to_rest_at_floor_without_global_embargo(self):
-        base = _utc()
+        # Cross UTC midnight during the refusal. No call may be lost on the reset.
+        base = _utc().replace(hour=23, minute=59, second=30)
         now = {"t": base}
         kickoff = base - timedelta(minutes=20)
         keys = [f"m_cc{i:04d}" for i in range(1, 11)]

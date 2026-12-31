@@ -3277,6 +3277,8 @@ def _opta_shot_key(key: str | None) -> bool:
 def _scan_opta_shots_for_omids(
     path: Path,
     omid_to_okeys: dict[str, set[str] | None],
+    *,
+    include_late_penalties: bool = False,
 ) -> tuple[set[str], dict[str, list[tuple]], dict[str, dict[str, str | None]]]:
     """Read a pair's attempts, or all attempts for a whole-match replay (watch=None).
 
@@ -3315,7 +3317,10 @@ def _scan_opta_shots_for_omids(
             clocks[omid].append((ev_id, minute, second))
             watch = omid_to_okeys[omid]
             if watch is not None and op_pid not in watch:
-                continue
+                # Player corrections also need the order of the other takers.
+                if (not include_late_penalties or minute is None or minute < 90 or "situation" not in cols
+                        or _map_situation(safe_str(cols["situation"][i])) != "penalty"):
+                    continue
             otid = safe_str(cols["team_id"][i]) if "team_id" in cols else None
             raw_x = safe_real(cols["x"][i]) if "x" in cols else None
             raw_y = safe_real(cols["y"][i]) if "y" in cols else None
@@ -3586,7 +3591,7 @@ def _load_joint_opta_parquets(
 
     if needed_sh_omids:
         def _do_sh(p: Path):
-            pres, rmap, owners = _scan_opta_shots_for_omids(p, needed_sh_omids)
+            pres, rmap, owners = _scan_opta_shots_for_omids(p, needed_sh_omids, include_late_penalties=True)
             out["sh_present"].update(pres)
             for k, v in rmap.items():
                 out["sh_rows"][k].extend(v)
@@ -4108,6 +4113,7 @@ def _classify_joint_match_separation(
     pq_ma: list[tuple] = []
     pq_ev: list[tuple] = []
     pq_sh: list[tuple] = []
+    other_kicks = {}
     pair_pids = [c_pid, d_pid]
     if has_c_ma:
         if omid not in joint_pq_data["ma_present"]:
@@ -4136,6 +4142,9 @@ def _classify_joint_match_separation(
         pq_sh = [r for r in joint_pq_data["sh_rows"].get(omid, ()) if r[6] in pair_okeys]
         if not pq_sh:
             return {"mode": "unseparable", "reason": "empty_pair_shots_parquet"}
+        if any(r[15] == "penalty" and r[0] >= 90 for r in pq_sh):
+            other_kicks = {r[2]: r for r in joint_pq_data["sh_rows"][omid]
+                           if r[6] not in pair_okeys and r[15] == "penalty" and r[0] >= 90}
         sh_owners = joint_pq_data["sh_ev_owners"].get(omid, {})
         issue = _replay_key_error(cur, j_sid, j_mid, pq_sh, shots=True, pair_pids=pair_pids, owners=sh_owners)
         if issue:
@@ -4151,6 +4160,7 @@ def _classify_joint_match_separation(
         "pq_ma": pq_ma,
         "pq_ev": pq_ev,
         "pq_sh": pq_sh,
+        "other_kicks": other_kicks,
     }
 
 
@@ -4257,6 +4267,30 @@ def _insert_pair_rows(cur, table, columns, rows, known, retained, *, rejects_joi
             sql.SQL(", ").join(sql.Placeholder() for _ in columns),
         ), rows,
     )
+
+
+def _retained_kick_clocks(others, details, source, teams):
+    """Verify the other takers against the same file. Never write those players or their clocks."""
+    from .shot_names import _same_block_marker, _same_position
+
+    if not source:
+        return {}
+    clocks = {}
+    for key, row in others:
+        if not row.penalty or row.minute is None or row.minute < 90:
+            continue
+        shot = source.get(key)
+        if not shot or key in clocks:
+            return {}
+        _, second, _, club, _, minute, taker, x, y, _, _, _, _, _, outcome, _, _, blocked, own, _ = shot
+        label, saved = details[key]
+        if (row.team is None or row.team != teams.get(club) or row.minute != minute or row.outcome != outcome
+                or second is None or not 0 <= second < 60 or row.second not in (None, second)
+                or label is not None and label != taker or row.own != own or not _same_block_marker(saved, blocked)
+                or not _same_position(row.x, x) or not _same_position(row.y, y)):
+            return {}
+        clocks[key] = (second, taker)
+    return clocks if clocks.keys() == source.keys() else {}
 
 
 def _apply_joint_opta_parquet_tx(
@@ -4518,8 +4552,10 @@ def _apply_joint_opta_parquet_tx(
             used_shot_nos: set[int] = set()
             existing_shot_keys: set[str] = set()
             others = []
-            for sn, sk, team, player, minute, second, outcome, situation, x, y in cur.execute(
-                """SELECT shot_no, provider_shot_key, team_id, player_id, minute, second, outcome::text, situation::text, x, y
+            details = {}
+            for sn, sk, team, player, minute, second, outcome, situation, x, y, own, label, blocked in cur.execute(
+                """SELECT shot_no, provider_shot_key, team_id, player_id, minute, second, outcome::text, situation::text, x, y,
+                          is_own_goal, reported_player_key, is_blocked
                    FROM core.shots WHERE season_id = %s AND match_id = %s""",
                 (j_sid, j_mid),
             ).fetchall():
@@ -4528,7 +4564,9 @@ def _apply_joint_opta_parquet_tx(
                     retained_shots.append(dict(match_id=j_mid, provider_shot_key=sk, team_id=team,
                                                player_id=player, minute=minute, outcome=outcome))
                 others.append((sk, Row("shot", minute, second, team, player, penalty=situation == "penalty",
-                                       goal=outcome == "goal", outcome=outcome, x=x, y=y)))
+                                       goal=outcome == "goal", own=bool(own), outcome=outcome, x=x, y=y)))
+                if situation == "penalty":
+                    details[sk] = (label, blocked)
                 if sk is not None:
                     existing_shot_keys.add(str(sk))
             resolved_shots = []
@@ -4552,10 +4590,14 @@ def _apply_joint_opta_parquet_tx(
             )
             # A shoot-out can only be recognized from the complete sequence, never a pair of takers.
             attempts = [(s[2], Row("shot", s[5], s[1], s[3], s[6], penalty=s[15] == "penalty",
-                                   goal=s[14] == "goal", outcome=s[14], x=s[7], y=s[8])) for s in resolved_shots]
+                                   goal=s[14] == "goal", own=s[18], outcome=s[14], x=s[7], y=s[8])) for s in resolved_shots]
             clocks = {r[2]: (r[3], r[6], r[15], r[17]) for r in jp["pq_sh"] if r[2] not in existing_shot_keys}
-            periods = kept_sh.shots(j_mid, attempts + others, sources=clocks,
-                                    takers={k: v[1] for k, v in clocks.items() if v[1]})
+            takers = {k: v[1] for k, v in clocks.items() if v[1]}
+            retained = _retained_kick_clocks(others, details, jp.get("other_kicks"), opta_teams)
+            if retained:
+                others = [(key, row._replace(second=retained[key][0]) if key in retained else row) for key, row in others]
+                takers.update({key: actor for key, (_, actor) in retained.items() if actor})
+            periods = kept_sh.shots(j_mid, attempts + others, sources=clocks, takers=takers)
             new_count = sum(s[2] not in prior_numbers for s in resolved_shots)
             free_sns = iter(_allocate_smallint_slots(used_shot_nos | set(prior_numbers.values()), new_count))
             inserted_shots = []

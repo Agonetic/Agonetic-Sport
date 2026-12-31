@@ -177,10 +177,18 @@ export function HomeTicker({
     let changed = previousAnchor.current !== anchor;
     previousAnchor.current = anchor;
     if (!nav || !anchor) return;
+    // On a wider screen the browser clamps scrollLeft to the new end of
+    // the strip. Only a move away from that reachable position is a choice.
+    let moved = false;
+    const rememberScroll = () => {
+      if (nav.__vegaTickerPending || moved) return;
+      const end = nav.scrollWidth - nav.clientWidth;
+      const expected = Math.min(nav.__vegaTickerLeft ?? 0, end);
+      if (Math.abs(nav.scrollLeft - expected) > 1) moved = true;
+    };
     const position = () => {
-      if (nav.__vegaTickerPending) return;
-      if (Math.abs(nav.scrollLeft - (nav.__vegaTickerLeft ?? 0)) > 1) return;
-      anchorTicker(nav);
+      rememberScroll();
+      if (!nav.__vegaTickerPending && !moved) anchorTicker(nav);
     };
     if (typeof ResizeObserver === "undefined") {
       position();
@@ -193,8 +201,12 @@ export function HomeTicker({
       nav.__vegaTickerWidth = width;
       position();
     });
+    nav.addEventListener("scroll", rememberScroll);
     observer.observe(nav);
-    return () => observer.disconnect();
+    return () => {
+      nav.removeEventListener("scroll", rememberScroll);
+      observer.disconnect();
+    };
   }, [anchor]);
   // A phone browser may fetch lazy images several screens down a horizontal
   // strip. Unblock each distant pair together one card before it is shown.
@@ -445,7 +457,7 @@ function ComingTick({
         {/* The page is kept: opened later, the match has started or is over. */}
         {!tickLive.scores && !tickLive.isOver && (
           <>
-            {!live && (
+            {(!live || oddsAriaLabel) && (
               <LiveFirstPlace
                 className="home-tick-live"
                 id={fixture.id}

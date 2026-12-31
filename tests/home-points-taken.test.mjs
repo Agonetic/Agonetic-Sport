@@ -96,12 +96,14 @@ const TABLES = {
 };
 /** The home as the server prepares it. `standings(league)` answers, throws or hangs; `kept`: the last answer kept, by
  * league; `cards`: how long the cards' own read takes; `timeoutMs`: the page's time. */
-async function home(standings, { kept = {}, cards = 0, timeoutMs, featured, tableTiming } = {}) {
+async function home(standings, { kept = {}, cards = 0, timeoutMs, featured, tableTiming, manifestAt } = {}) {
   const asked = [];
-  const read = async (path, { onHeaders } = {}) => {
+  const read = async (path, { onHeaders, onKept } = {}) => {
     const url = new URL(path, "https://api.test");
-    if (url.pathname === "/api/dashboard/manifest")
+    if (url.pathname === "/api/dashboard/manifest") {
+      if (manifestAt) onKept(manifestAt);
       return { storage: "aws-relational", publicationVersion: "42", defaultSeason: SEASON, capabilities: { compactReads: { home: true } }, competitions: LEAGUES.map((id) => ({ id, name: id, country: "FRA" })), seasons: [{ id: SEASON, chunks: [] }] };
+    }
     if (url.pathname !== "/api/standings") {
       if (cards) await new Promise((resolve) => setTimeout(resolve, cards));
       return { data: { featured, tables: LEAGUES.map((leagueId) => ({ leagueId, rows: ROWS })) }, meta: { generation: "42" } };
@@ -242,6 +244,26 @@ test("an older position keeps its original minute without ageing the home", asyn
     }
   }
 });
+
+// A stale catalogue must neither renew an expired position nor backdate a new one.
+for (const seconds of [70, 60, 10]) {
+  test(`a kept manifest leaves a ${seconds}s-old table its own deadline`, async () => {
+    const featured = { leagueId: LEAGUE, season: SEASON, home: FIRST, away: DOCKED };
+    const key = "home-competition-table:/api/standings?" + new URLSearchParams({ competition: LEAGUE, season: SEASON });
+    const rows = TABLES[LEAGUE].tables[0].rows.map((entry, i) => ({ ...entry, position: i + 1 }));
+    const table = { source: "SportScore", season: SEASON, tables: [{ rows }] };
+    const { bootstrap } = await home(async (id) => id === LEAGUE ? table : null, {
+      featured, manifestAt: now - 120_000, tableTiming: { at: now, headers: { age: String(seconds) } },
+    });
+    assert.equal(bootstrap.createdAt, now - 120_000);
+    assert.deepEqual(bootstrap.pointsTaken[SEASON][LEAGUE], { [DOCKED.id]: 1 });
+    if (seconds >= 60) assert.equal(bootstrap.resources[key], undefined);
+    else {
+      assert.equal(bootstrap.resourceTimes[key], now - seconds * 1000);
+      assert.equal(bootstrap.resourceUntil[key], now + (60 - seconds) * 1000);
+    }
+  });
+}
 
 // A production page can miss the positions just after a refresh. It cannot
 // control the timing of the shared store. An older copy arrives first, a

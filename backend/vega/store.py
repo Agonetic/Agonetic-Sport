@@ -2791,7 +2791,7 @@ class Store:
                             raise StoreError("UNKNOWN_COLUMN")
                         prepared.append(row)
                     if details:
-                        joined_details.enrich(table, details, prepared)
+                        joined_details.enrich(self.conn, table, details, prepared)
                     for row in prepared:
                         grouped.setdefault(tuple(row), []).append(list(row.values()))
                     if grouped:

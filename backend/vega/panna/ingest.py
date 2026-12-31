@@ -240,6 +240,13 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
     if not rows:
         return 0, set()
     cols, rows = joined_details.supplement(conn, target_table, cols, rows, rejects_joined_shot=rejects_joined_shot)
+    if target_table == "shots" and "is_blocked" in cols:
+        # A missing flag can be filled from the joined feed before applying
+        # the file loader's default for an otherwise unknown block.
+        flag = cols.index("is_blocked")
+        for i, row in enumerate(rows):
+            if row[flag] is None:
+                rows[i] = (*row[:flag], False, *row[flag + 1:])
     table, stage = sql.Identifier("core", target_table), sql.Identifier("pg_temp", "_panna_matches")
     compared = [c for c in _table_columns(conn, "core", target_table) if c != "updated_at"]
     names = dict(t=table, s=stage, cols=sql.SQL(", ").join(map(sql.Identifier, cols)), no=sql.Identifier(cols[2]),
@@ -2066,7 +2073,7 @@ def load_shot_events(
             body_part = _map_body_part(safe_str(cols["body_part"][i])) if "body_part" in cols else None
             situation = _map_situation(safe_str(cols["situation"][i])) if "situation" in cols else None
             is_og = bool(cols["is_own_goal"][i]) if "is_own_goal" in cols and cols["is_own_goal"][i] is not None else False
-            is_blk = bool(cols["is_blocked"][i]) if "is_blocked" in cols and cols["is_blocked"][i] is not None else False
+            is_blk = bool(cols["is_blocked"][i]) if "is_blocked" in cols and cols["is_blocked"][i] is not None else None
             row_tup = (
                 minute if minute is not None else -1, second, ev_id, vtid, None, minute, vpid, x, y, xg, xgot,
                 is_on_target, gy, gz, outcome, situation, body_part, is_blk, is_og, source,

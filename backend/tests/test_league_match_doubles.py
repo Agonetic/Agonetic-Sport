@@ -539,6 +539,107 @@ class TwoSources(Base):
         self.assertEqual(self.x("""SELECT period, minute_added FROM core.match_events
                                  WHERE season_id=%s AND match_id=%s""", SEASON, match).fetchall(), [("first_half", 7)])
 
+    def test_replaying_a_joined_goal_preserves_its_observed_time_and_score(self):
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import shots_file, events_file, GOAL
+        from vega.panna import ingest
+        from vega.panna.catalog import normalize_opta_shot_coords
+        day = date(SEASON, 12, 3)
+        ours = self.match(self.edition, self.home, self.away, day)
+        theirs = self.match(self.edition, self.home, self.away, day, by="opta")
+        player, = self.players("Test Forward")
+        account = self.one("SELECT provider_key FROM core.provider_ids WHERE provider='opta' AND entity_type='match' AND entity_id=%s", theirs)
+        home = self.key("team", "opta", self.home)
+        person = self.key("player", "opta", player)
+        position = normalize_opta_shot_coords(90, 50, None, None)[:2]
+        self.x("""INSERT INTO core.shots(season_id, match_id, team_id, player_id, shot_no, provider_shot_key, minute,
+                                        outcome, is_inside_box, xgot, goal_crossed_y, x, y)
+                  VALUES (%s,%s,%s,%s,1,'s_abc001',22,'goal',true,0.5,31,%s,%s),
+                         (%s,%s,%s,%s,9,'51',21,'goal',NULL,NULL,NULL,%s,%s)""",
+               SEASON, ours, self.home, player, *position, SEASON, theirs, self.home, player, *position)
+        self.x("""INSERT INTO core.match_events(season_id, match_id, team_id, player_id, seq, event_type, minute, score_home, score_away)
+                  VALUES (%s,%s,%s,%s,1,'goal',22,1,0), (%s,%s,%s,%s,9,'goal',22,NULL,NULL)""",
+               SEASON, ours, self.home, player, SEASON, theirs, self.home, player)
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertGone(theirs, ours)
+        with TemporaryDirectory() as root:
+            with self.subTest("shot"):
+                path = Path(root) / "shots.parquet"
+                shots_file(path, [(account, 51, 21, 6, home, person, GOAL)])
+                for _ in range(2):
+                    ingest.load_shot_events(self.db, path)
+                    self.assertEqual(self.x("""SELECT minute, is_inside_box, xgot, goal_crossed_y FROM core.shots
+                                             WHERE season_id=%s AND match_id=%s""", SEASON, ours).fetchall(), [(21, True, 0.5, 31)])
+                shots_file(path, [(account, 52, 22, 6, home, person, GOAL)])
+                ingest.load_shot_events(self.db, path)
+                self.assertIsNone(self.one("SELECT xgot FROM core.shots WHERE season_id=%s AND match_id=%s", SEASON, ours))
+            with self.subTest("event"):
+                path = Path(root) / "events.parquet"
+                events_file(path, [(account, "goal", 22, 6, home, person, None),
+                                   (account, "yellow_card", 68, 0, home, person, None)])
+                for _ in range(2):
+                    ingest.load_events(self.db, path)
+                    self.assertEqual(self.x("""SELECT score_home, score_away FROM core.match_events
+                                             WHERE season_id=%s AND match_id=%s AND event_type='goal'""",
+                                            SEASON, ours).fetchall(), [(1, 0)])
+                self.x("""UPDATE core.match_events SET score_home=0, score_away=1
+                          WHERE season_id=%s AND match_id=%s AND event_type='goal'""", SEASON, ours)
+                ingest.load_events(self.db, path)
+                self.assertEqual(self.x("""SELECT score_home, score_away FROM core.match_events
+                                         WHERE season_id=%s AND match_id=%s AND event_type='goal'""",
+                                        SEASON, ours).fetchall(), [(None, None)])
+
+    def test_a_unique_unnamed_save_needs_the_same_observed_location(self):
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import shots_file, SAVED
+        from vega.panna import ingest
+        from vega.panna.catalog import normalize_opta_shot_coords
+        match, account, home, _, _ = self.reloaded()
+        self.x("""UPDATE core.shots SET player_id=NULL, x=%s, y=%s
+                  WHERE season_id=%s AND match_id=%s""", *normalize_opta_shot_coords(90, 50, None, None)[:2], SEASON, match)
+        with TemporaryDirectory() as root:
+            path = Path(root) / "shots.parquet"
+            shots_file(path, [(account, 51, 52, 6, home, None, SAVED)])
+            for _ in range(2):
+                ingest.load_shot_events(self.db, path)
+                self.assertReloaded(match)
+            self.x("UPDATE core.shots SET x=81 WHERE season_id=%s AND match_id=%s", SEASON, match)
+            ingest.load_shot_events(self.db, path)
+            self.assertEqual(self.x("""SELECT player_id, xgot, goal_crossed_y FROM core.shots
+                                     WHERE season_id=%s AND match_id=%s""", SEASON, match).fetchall(), [(None, None, None)])
+
+    def test_absent_block_evidence_does_not_overrule_a_known_block(self):
+        from tempfile import TemporaryDirectory
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from test_panna_halves_e2e import shots_file, SAVED
+        from vega.panna import ingest, ownership
+        match, account, home, person, _ = self.reloaded()
+        with TemporaryDirectory() as root:
+            path = Path(root) / "opta_shot_events.parquet"
+            shots_file(path, [(account, 51, 52, 6, home, person, SAVED)])
+            saved = pq.read_table(path)
+            unknown = saved.drop_columns(["is_blocked"])
+            for state, data, expected in (("omitted", unknown, True),
+                                          ("missing", unknown.append_column("is_blocked", pa.array([None], type=pa.bool_())), True),
+                                          ("corrected", saved, False)):
+                with self.subTest(state):
+                    self.x("""UPDATE core.shots SET is_blocked=true, blocked_x=96, blocked_y=35
+                              WHERE season_id=%s AND match_id=%s""", SEASON, match)
+                    pq.write_table(data, path)
+                    for _ in range(2):
+                        ingest.load_shot_events(self.db, path)
+                        self.assertEqual(self.x("""SELECT is_blocked, blocked_x, blocked_y FROM core.shots
+                                                 WHERE season_id=%s AND match_id=%s""", SEASON, match).fetchall(),
+                                         [(True, 96, 35)] if expected else [(False, None, None)])
+                    if state == "missing":
+                        done = ownership._replay_opta_match_facts_from_parquets(
+                            self.db, [(SEASON, match, account)], replay_actions=False, replay_events=False,
+                            replay_shots=True, allow_remote=False, dry_run=False, scratch_dir=Path(root))
+                        self.assertEqual(done["replayed_shots_mids"], {match})
+                        self.assertTrue(self.one("SELECT is_blocked FROM core.shots WHERE season_id=%s AND match_id=%s",
+                                                 SEASON, match))
+
     def test_partial_cards_can_gain_a_booking_without_losing_one_in_a_later_short_file(self):
         from tempfile import TemporaryDirectory
         from test_panna_halves_e2e import events_file

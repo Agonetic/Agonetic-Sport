@@ -200,3 +200,24 @@ test("choosing a radar axis reuses the visible players’ ranks, but a new group
   await draw({ minMinutes: 450, keys: ["xg", "fouls", "goals"] });
   assert.deepEqual(radar().centiles[0], { xg: null, fouls: 98, goals: 50 });
 });
+
+test("duel highlights reuse ranks outside the totals, including a fresh public selection", async (t) => {
+  const profiles = group("M", 10);
+  const { board, ranks, draw } = await comparison(t, [
+    sample(profiles, 0),
+    sample(profiles, 1),
+  ]);
+  const duel = () => board.find(({ props }) => props.rows).props;
+  await draw({ keys: ["goals"], active: "goals" });
+  assert.equal(duel().rows.length, 1);
+  assert.equal(duel().rank(0, "fouls"), 98);
+  assert.equal(duel().rank(0, "xg"), null);
+  const first = ranks();
+  await draw({ keys: ["goals"], active: "fouls" });
+  assert.equal(duel().active, "fouls");
+  assert.equal(duel().rank(0, "fouls"), 98);
+  assert.equal(duel().rank(0, "xg"), null);
+  assert.equal(ranks(), first);
+  await draw({ minMinutes: 901 });
+  assert.equal(duel().rank(0, "fouls"), null);
+});

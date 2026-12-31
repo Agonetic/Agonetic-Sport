@@ -76,7 +76,7 @@ test("the public example ranks the full market without sorting every player's pr
              (41052,'2025-09-08',0,'transfermarkt','2025-09-08'),
              (41053,'2025-09-07',120031000,'transfermarkt','2025-09-07');
       ANALYZE core.player_market_values`);
-    const proof = async (label) => {
+    const proof = async (label, { withoutHashJoin = false } = {}) => {
       const current = await ask(path);
       assert.equal(current.status, 200);
       const [sql, ...rest] = current.statements.filter((q) => q.includes("api.signing_players") && !q.includes("'ideas'"));
@@ -89,6 +89,8 @@ test("the public example ranks the full market without sorting every player's pr
       await x("BEGIN READ ONLY; SET LOCAL ROLE vega_read; SET LOCAL jit=off; SET LOCAL work_mem='4MB'; SET LOCAL random_page_cost=1.1; SET LOCAL max_parallel_workers_per_gather=0");
       let planNow;
       try {
+        // Exercise the non-hash plan selected at market scale on a smaller fixture.
+        if (withoutHashJoin) await x("SET LOCAL enable_hashjoin=off");
         planNow = (await plan(sql)).Plan;
         const want = (await x(previous)).rows;
         assert.deepEqual((await x(sql)).rows, want);
@@ -141,6 +143,19 @@ test("the public example ranks the full market without sorting every player's pr
       ANALYZE core.player_market_values`);
     const edge = await proof("at boundary");
     assert.equal(edge.current.body.player.name, "Player 41051");
+    // With many provider identities, plans ordered by player can walk the entire
+    // valuation history just to join the disputed keys. The winners do not change.
+    await x(`INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+        SELECT 'player','opta','pl'||i,i,true FROM generate_series(40000,57999) i;
+      UPDATE ops.provider_links SET quarantined_at='2025-09-10'
+        WHERE provider='transfermarkt' AND entity_type='player' AND entity_id BETWEEN 57400 AND 57999;
+      UPDATE core.player_market_values SET value_eur=25000000
+        WHERE source='transfermarkt' AND player_id BETWEEN 42000 AND 42310 AND valued_at<'2025-08-01';
+      ANALYZE core.player_market_values; ANALYZE core.provider_ids; ANALYZE ops.provider_links`);
+    const mixed = await proof("both providers and more disputed keys", { withoutHashJoin: true });
+    assert.deepEqual(mixed.current.body, edge.current.body);
+    assert.ok(mixed.scans.length && mixed.scans.every(([kind,removed]) => kind!=="Seq Scan" && removed<256),
+      "do not walk old prices in player order when checking disputed keys");
     await x("UPDATE core.player_market_values SET value_eur=24999999 WHERE value_eur=25000000");
     const below = await proof("below boundary");
     assert.equal(below.current.body.player.name, "Player 41051");

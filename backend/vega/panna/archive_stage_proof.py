@@ -151,7 +151,7 @@ def _registered(conn, rows, reviewed, lock):
     return allowed, receipts
 
 
-def plan(conn, *, lock, book, proof, propose):
+def plan(conn, *, lock, book, proof, propose, check=_check, reordered=()):
     """Bind all preimages to the preview. Only propose() chooses the permitted score pairs."""
     sheets = book["sheets"]
     ids = sorted(r.mid for r in sheets.values())
@@ -184,13 +184,21 @@ def plan(conn, *, lock, book, proof, propose):
         modern = {mid for mid in mids if not registered.get(mid, True)}
         if ordinary:
             modern.update(r[0] for r in conn.execute(_OTHER, {"sid": sid, "mids": ordinary}))
+        ordered_ids = [r[0] for r in fixtures if r[4] in reordered]
+        if ordered_ids:
+            # Even an unlinked archive event must stay in place if a report
+            # or a modern data source could depend on its position.
+            from .archive_goal_pairs import _EXTRA
+            modern.update(mid for mid, in conn.execute(_CLAIMS, (ordered_ids,)))
+            for query in (_EXTRA, _ACTIONS):
+                modern.update(mid for mid, in conn.execute(query, {"sid": sid, "mids": ordered_ids}))
         goals = defaultdict(list)
         for event in conn.execute(sides._EVENTS + (" FOR SHARE" if lock else ""), (sid, mids)):
             goals[event[0]].append(event[1:])
         for row in fixtures:
             mid, key = row[0], row[4]
             facts.append([row, context.get(mid), goals[mid], mid in modern])
-            result = "protected" if mid in modern else _check(
+            result = "protected" if mid in modern else check(
                 row, sheets.get(key), context.get(mid), goals[mid], bindings, retired, propose)
             if result == "known":
                 known.add(mid)

@@ -415,6 +415,43 @@ class XgSeasonTest(unittest.TestCase):
         self.assertEqual(x("SELECT id FROM agg.xg_models").fetchall(), [(self.model,)])
         self.assertEqual({key for key, version in self.versions().items() if before[key] != version}, {(2025, 1, 1000)})
 
+    def test_a_repaired_decision_refreshes_only_its_matches_with_the_same_model(self):
+        from vega import xg
+
+        x = self.x
+        x("""UPDATE core.shots SET period='penalties' WHERE season_id=2025 AND match_id=4 AND shot_no=1000;
+             UPDATE core.shots SET x=105 WHERE season_id=2025 AND match_id IN (1,2) AND shot_no=1000;
+             DELETE FROM agg.shot_xg WHERE season_id=2025 AND match_id=3;
+             DELETE FROM core.shots WHERE season_id=2025 AND match_id=5;
+             ANALYZE core.shots; ANALYZE agg.shot_xg""")
+        before = self.versions()
+        args = {**self.params(), "matches": [2, 3, 4, 5]}
+        query = xg.REFRESH_MATCHES
+        plan = self.calc.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, args).fetchone()[0][0]["Plan"]
+        stack, seen = [plan], set()
+        while stack:
+            node = stack.pop()
+            stack.extend(node.get("Plans", []))
+            self.assertEqual(node.get("Temp Written Blocks", 0), 0)
+            table = node.get("Relation Name", "")
+            if table.startswith("shots_"):
+                seen.add(table)
+                self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 600)
+        self.assertEqual(seen, {"shots_s2025"})
+        after = self.versions()
+        self.assertEqual({key for key, v in before.items() if key[1] not in args["matches"] and after.get(key) != v}, set())
+        self.assertEqual({key for key in after if key in before and after[key] != before[key]}, {(2025, 2, 1000)})
+        with self.db.transaction(force_rollback=True):
+            x("CREATE TEMP TABLE actual AS SELECT * FROM agg.shot_xg WHERE match_id=ANY(%s)", (args["matches"],))
+            x("DELETE FROM agg.shot_xg WHERE season_id=2025")
+            x(xg.SCORE, self.params())
+            expected = "SELECT * FROM agg.shot_xg WHERE match_id=ANY(%(matches)s)"
+            self.assertEqual(x(f"(TABLE actual EXCEPT ALL {expected}) UNION ALL ({expected} EXCEPT ALL TABLE actual)",
+                               args).fetchall(), [])
+        self.calc.execute(query, args)
+        self.calc.execute(query, {**args, "matches": []})
+        self.assertTrue(self.versions() == after)
+
     def test_season_plan_has_bounded_scans_and_no_spills(self):
         from vega import xg
 

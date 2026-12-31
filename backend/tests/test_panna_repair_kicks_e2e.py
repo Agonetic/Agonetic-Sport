@@ -339,7 +339,12 @@ class RepairKicks(OptaFilesCase):
         self.assertEqual(self.state(), before)
         self.assertEqual(self.apply(plan)["updated"], 3)
         self.assertEqual(self.unchanged_fields(mid), fields)
-        self.assertEqual(x("SELECT match_id FROM agg.shot_xg").fetchall(), [(other,)])
+        self.assertEqual(x("""SELECT m.match_id,m.id,m.vega_xg
+                              FROM api.match_shot_rows m WHERE m.season_id=2026 AND m.vega_xg IS NOT NULL
+                              ORDER BY 1,2""").fetchall(),
+                         [(mid, "4", 0.5), (mid, "5", 0.75), (other, "7", 0.5)])
+        # A phase-only change must not rewrite a fresh in-play probability.
+        self.assertIn(next(r for r in before[5] if r[2] == mid and r[3] == 1), self.state()[5])
         self.assertEqual(x("SELECT home_score,away_score,home_penalty_score,away_penalty_score FROM core.matches WHERE id=%s",
                            (mid,)).fetchone(), (1, 1, 4, 1))
         self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()},
@@ -456,6 +461,14 @@ class RepairKicks(OptaFilesCase):
         plan = self.command("--dry-run")
         before = self.state()
         self.db.execute("REVOKE DELETE ON agg.shot_xg FROM vega_calc")
+        self.apply(plan, status="calculation_access_required")
+        self.assertEqual(self.state(), before)
+
+    def test_missing_right_to_restore_played_shots_stops_before_changing_a_period(self):
+        self.seed()
+        plan = self.command("--dry-run")
+        before = self.state()
+        self.db.execute("REVOKE INSERT ON agg.shot_xg FROM vega_calc")
         self.apply(plan, status="calculation_access_required")
         self.assertEqual(self.state(), before)
 

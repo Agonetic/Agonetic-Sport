@@ -322,16 +322,18 @@ async function readCompactOnce(kind, params, { signal, fetcher }) {
     body.meta.generation = params.generation;
     if (body.pagination) body.pagination.generation = params.generation;
   }
-  if (
-    pinnedProfiles(kind, params) &&
+  const mismatch =
+    kind === "players" &&
+    versioned === 0 &&
     params.generation &&
     (body.meta?.generation !== params.generation ||
-      body.pagination?.generation !== params.generation)
-  )
+      body.pagination?.generation !== params.generation);
+  if (mismatch && params.detail === "profile")
     throw new StaleProfiles(PUBLICATION_UNAVAILABLE);
   const generation = body.pagination?.generation || body.meta?.generation;
   if (
     !body.data ||
+    mismatch ||
     !generation ||
     (params.generation && params.generation !== generation)
   )
@@ -340,7 +342,19 @@ async function readCompactOnce(kind, params, { signal, fetcher }) {
 }
 
 /** Explicit analysis/detail intent only: complete aggregates or one actor, one generation. */
-export async function readCompactPages(
+export async function readCompactPages(kind, params, options) {
+  try {
+    return await readSelectionPages(kind, params, options);
+  } catch (error) {
+    // Even on retry, a cached group can predate the link or be newer.
+    // Replace all its pages once, strictly at the requested publication.
+    if (!(error instanceof StaleProfiles) || options?.signal?.aborted)
+      throw error;
+    return readSelectionPages(kind, { ...params, detail: undefined }, options);
+  }
+}
+
+async function readSelectionPages(
   kind,
   params,
   { signal, fetcher = fetch, onPage, parallelPages = false } = {},
@@ -479,19 +493,6 @@ export async function readCompactPages(
   try {
     return await readAll();
   } catch (error) {
-    // A cached group can predate the link or be newer. Discard all its pages.
-    // The ordinary list can ask for this publication and refuses any other.
-    if (error instanceof StaleProfiles && !signal?.aborted)
-      return readCompactPages(
-        kind,
-        { ...params, detail: undefined },
-        {
-          signal,
-          fetcher,
-          onPage,
-          parallelPages,
-        },
-      );
     // The selection's version, or the publication its pages are fenced by, changed
     // between two of its pages (or the site holds a publication no longer served): it is
     // read again from the first one, once, without the stale fence. Its pages are then

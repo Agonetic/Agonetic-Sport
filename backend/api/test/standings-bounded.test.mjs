@@ -57,6 +57,37 @@ test("A missing league reads no editions or standings", { skip }, async () => {
   assert.equal(result.temp, 0);
 });
 
+test("A mixed edition reads the two tables once apiece, including on an older season", { skip }, async () => {
+  for (const season of [null, "2007 Wide"]) {
+    const { status, body, sent } = await ask(LONG, season);
+    assert.equal(status, 200);
+    assert.equal(body.source, "SportScore");
+    const plan = await cost(sent[0]);
+    assert.equal(plan.temp, 0);
+    assert.equal(plan.tables, body.tables[0].rows.length * 2, "one official and one calculated row per club");
+  }
+});
+
+test("The standings request reuses one statement across editions and still sees a change", { skip }, async () => {
+  const { sent, body } = await ask(LONG);
+  const sql = sent[0].sql;
+  const plans = () => reader.read(
+    "SELECT generic_plans::int AS uses,custom_plans::int AS built FROM pg_prepared_statements WHERE statement=$1", [sql],
+  );
+  const [before] = await plans();
+  assert.ok(before?.uses > 0);
+  const other = await ask(LONG, "2007 Wide");
+  assert.equal(other.body.season, "2007 Wide");
+  await owner.query("UPDATE core.standings_official SET points=points+1 WHERE competition_season_id=400000");
+  try {
+    const next = await ask(LONG);
+    assert.equal(next.body.tables[0].rows[0].points, body.tables[0].rows[0].points + 1);
+    assert.deepEqual(await plans(), [{ uses: before.uses + 2, built: 0 }]);
+  } finally {
+    await owner.query("UPDATE core.standings_official SET points=points-1 WHERE competition_season_id=400000");
+  }
+});
+
 // SB1 ----------------------------------------------------------------------------------------------------------------
 // Each state is set over the last one, for every season of the league.
 const WIDE = "competition_season_id>=400000";

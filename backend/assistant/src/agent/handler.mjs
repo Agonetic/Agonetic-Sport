@@ -14,8 +14,10 @@ import { createStoreClient, lambdaInvoker, StoreRefusal, StoreUnavailable } from
 import { createApi } from "../tools/api.mjs";
 import { runTool } from "../tools/index.mjs";
 import { createCatalogue } from "../tools/scope.mjs";
+import { pages } from "../tools/shape.mjs";
 import { costOf, PRICES } from "./cost.mjs";
 import { answerQuestion, LIMITS } from "./loop.mjs";
+import { createNames } from "./names.mjs";
 import { LANGS, systemOf } from "./prompt.mjs";
 
 export const PATH = "/assistant/ask";
@@ -137,7 +139,8 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
       if (event === "text" || event === "chart") first ??= Date.now() - started;
       if (event === "text") shown.answer += data.text;
       else if (event === "reset") shown.answer = "";
-      else if (event === "step") shown.steps.push(data);
+      else if (event === "step") shown.steps.push({ ...data });
+      else if (event === "read") Object.assign(shown.steps.find((step) => step.id === data.id), data);
       else if (event === "chart") shown.charts.push(data);
       send(event, data);
     };
@@ -147,7 +150,10 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
     let outcome;
     try {
       const deadline = AbortSignal.timeout(limits?.timeMs ?? LIMITS.timeMs);
-      const read = api.reader({ accountId, level: asked.level, signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
+      const names = createNames();
+      const favorites = asked.favorites ?? [];
+      names.learn(favorites.map(({ kind, id, name }) => ({ id, nom: name, ...(kind === "nations" && { page: pages.nation(id) }) })));
+      const read = api.reader({ accountId, level: asked.level, signal: signal ? AbortSignal.any([signal, deadline]) : deadline, onBody: names.hear });
       const today = new Date(clock() * 1000).toISOString().slice(0, 10);
       // The current season helps, and its absence stops nothing.
       const season = (await catalogue(read).catch(() => null))?.defaultSeason ?? null;
@@ -156,10 +162,11 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
         client,
         model,
         effort,
-        system: systemOf({ today, season, lang: question.lang, level: asked.level }),
+        system: systemOf({ today, season, lang: question.lang, level: asked.level, favorites }),
         messages: messagesOf(question),
         run: (name, input, options) => runTool(name, input, context, options),
         emit: show,
+        names,
         signal,
         deadline,
         ...(limits && { limits }),

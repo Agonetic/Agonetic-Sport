@@ -21,6 +21,7 @@ import { costOf, PRICES } from "../src/agent/cost.mjs";
 import { answerQuestion } from "../src/agent/loop.mjs";
 import { createLocalApi } from "../src/agent/local-api.mjs";
 import { clientOf, DEFAULT_EFFORT, messagesOf } from "../src/agent/handler.mjs";
+import { createNames } from "../src/agent/names.mjs";
 import { systemOf } from "../src/agent/prompt.mjs";
 import { runTool } from "../src/tools/index.mjs";
 import { createCatalogue } from "../src/tools/scope.mjs";
@@ -69,11 +70,13 @@ const refusedOf = (answers) => answers.flatMap((a) => a.sent ?? []).filter((one)
 /** One question to one model: its answer, its faults, its cost and its times. */
 export async function ask(question, { client, model, effort, api, catalogue, today, code = HERE, held = catalogue, isFree = false }) {
   const level = isFree ? 1 : (question.level ?? 2);
-  const read = api.reader({ accountId: "eval", level });
+  const names = createNames();
+  const read = api.reader({ accountId: "eval", level, onBody: names.hear });
   const season = (await held(read)).defaultSeason;
   let answer = "",
     first = null,
-    drawnAt = null;
+    drawnAt = null,
+    next = [];
   const reads = [], charts = [];
   // The part of the wait spent in our own reads, those made together counted once.
   let reading = 0,
@@ -86,7 +89,8 @@ export async function ask(question, { client, model, effort, api, catalogue, tod
     client,
     model,
     effort,
-    system: code.systemOf({ today, season, lang: question.lang, level }),
+    system: code.systemOf({ today, season, lang: question.lang, level, favorites: question.favorites }),
+    names,
     messages: messagesOf({ question: question.question, history: question.history ?? [] }),
     run: async (name, input, options) => {
       if (!open++) since = Date.now();
@@ -103,6 +107,7 @@ export async function ask(question, { client, model, effort, api, catalogue, tod
         drawnAt ??= Date.now() - started;
         charts.push(data);
       }
+      if (event === "next") next = data.questions;
       if (event !== "text") return;
       first ??= Date.now() - started;
       pieces += 1;
@@ -138,6 +143,7 @@ export async function ask(question, { client, model, effort, api, catalogue, tod
     pieces,
     sent,
     charts,
+    next,
     reads,
   };
 }

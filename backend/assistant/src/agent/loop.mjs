@@ -5,7 +5,10 @@
  */
 import Anthropic from "@anthropic-ai/sdk";
 import { TOOLS } from "../tools/index.mjs";
+import { METRICS } from "../tools/players.mjs";
 import { createLinks } from "./links.mjs";
+import { createNames, ID } from "./names.mjs";
+import { createNext } from "./next.mjs";
 import { askedOf, TOOL_DEFINITIONS } from "./prompt.mjs";
 
 export const LIMITS = Object.freeze({
@@ -23,22 +26,12 @@ export const LIMITS = Object.freeze({
   retries: 1,
 });
 const LAST_WORD = "Tu as fait tes six lectures. Réponds maintenant avec ce que tu as lu, et dis ce qui manque.";
-const ID = /^[a-z]_[A-Za-z0-9]{6,8}$/;
 
-/** What a tool call is about, in a name the reader knows, or null; `names`: those of the identifiers already read. */
+/** What a tool call is about, in a name the reader knows, or null; `names`: those of the identifiers already read (names.mjs). */
 export function subjectOf(input, names) {
   const asked = input.texte ?? input.joueur ?? input.club ?? input.match ?? input.selection ?? input.competition ?? input.competitions?.[0];
   if (typeof asked !== "string") return null;
   return (ID.test(asked) ? (names.get(asked) ?? null) : asked)?.slice(0, 60) ?? null;
-}
-
-/** The names a result gives to identifiers. */
-function learn(names, value) {
-  if (value === null || typeof value !== "object") return;
-  const name = value.nom ?? value.joueur ?? value.club;
-  if (typeof value.id === "string" && typeof name === "string") names.set(value.id, name);
-  if (typeof value.match === "string" && value.domicile && value.exterieur) names.set(value.match, `${value.domicile} – ${value.exterieur}`);
-  for (const inner of Object.values(value)) learn(names, inner);
 }
 
 function add(total, usage) {
@@ -54,18 +47,19 @@ const isOurs = (error) => error instanceof Anthropic.APIError && error.status >=
 
 /**
  * `messages`: the earlier turns and the question; `system`: systemOf(...); `run(name, input, { isDrawn })`:
- * runTool under the reader's pass; `emit(event, data)`: `step`, `chart`, `text` and `reset`; `signal`: aborted when the reader leaves.
+ * runTool under the reader's pass; `emit(event, data)`: `step`, `read`, `chart`, `text`, `reset` and `next` (README.md); `names`:
+ * createNames, told of what the reads hold; `signal`: aborted when the reader leaves.
  *
  * Gives { stop, fault?, reason?, hasText, usage, tools, turns, models, cutLinks? } and throws nothing the outside can
  * cause. `cutLinks`: how many links to a page no tool gave were left as their words.
  * `stop`: `end`, `length` (cut, some text shown), `refused`, `failed` (nothing shown; `fault` says why), `left`.
  */
-export async function answerQuestion({ client, model, effort, system, messages, run, emit, signal = null, limits: given = {}, deadline = AbortSignal.timeout(given.timeMs ?? LIMITS.timeMs) }) {
+export async function answerQuestion({ client, model, effort, system, messages, run, emit, names = createNames(), signal = null, limits: given = {}, deadline = AbortSignal.timeout(given.timeMs ?? LIMITS.timeMs) }) {
   const limits = { ...LIMITS, ...given };
   const over = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const conversation = [...messages];
-  const names = new Map();
-  const links = createLinks(messages.filter((m) => m.role === "assistant").map((m) => m.content));
+  const links = createLinks(messages.filter((m) => m.role === "assistant").map((m) => m.content), names);
+  const next = createNext();
   const usage = { input: 0, written: 0, cached: 0, output: 0 };
   const tools = [];
   const models = new Set();
@@ -90,6 +84,7 @@ export async function answerQuestion({ client, model, effort, system, messages, 
   };
   const withdraw = () => {
     links.drop();
+    next.drop();
     if (hasText) emit("reset", {});
     hasText = false;
   };
@@ -125,10 +120,10 @@ export async function answerQuestion({ client, model, effort, system, messages, 
         hasBegun = true;
         if (event.type === "message_start") spent = event.message.usage;
         else if (event.type === "message_delta") spent = { ...spent, ...known(event.usage) };
-        else if (event.type === "content_block_delta" && event.delta.type === "text_delta") show(links.push(event.delta.text));
+        else if (event.type === "content_block_delta" && event.delta.type === "text_delta") show(links.push(next.push(event.delta.text)));
       }
       over.throwIfAborted();
-      show(links.end());
+      show(links.push(next.end()) + links.end());
       return await stream.finalMessage();
     } finally {
       add(usage, spent);
@@ -140,13 +135,16 @@ export async function answerQuestion({ client, model, effort, system, messages, 
     over.throwIfAborted();
     const result = (value, isOk) => ({ type: "tool_result", tool_use_id: id, content: JSON.stringify(value), ...(!isOk && { is_error: true }) });
     calls += 1;
+    const step = calls;
     if (calls > limits.calls) return result({ erreur: "Six lectures déjà faites : répondre avec ce qui est lu." }, false);
     // The input was streamed unchecked: one the schema refuses may be a cut one, and never reaches a read.
     const isValid = Object.hasOwn(TOOLS, name) && TOOLS[name].input.safeParse(input).success;
     if (isValid) {
       tools.push(name);
-      emit("step", { tool: name, subject: subjectOf(input, names) });
+      emit("step", { id: step, tool: name, subject: subjectOf(input, names), ...(METRICS[input.statistique] && { measure: METRICS[input.statistique] }) });
     }
+    /** What the reader sees of a read that ended: the first names it gave. */
+    const seen = (isOk, found = []) => isValid && emit("read", { id: step, ok: isOk, ...(found.length && { found }) });
     let out;
     try {
       over.throwIfAborted();
@@ -158,9 +156,12 @@ export async function answerQuestion({ client, model, effort, system, messages, 
       out = { ok: false, value: { erreur: "Donnée momentanément indisponible." } };
     }
     if (!isValid) return result({ ...out.value, INVALID_JSON: JSON.stringify(sent ?? null).slice(0, 500) }, false);
-    if (JSON.stringify(out.value).length > limits.result) return result({ erreur: "Résultat trop long : demander moins de lignes ou une seule saison." }, false);
-    learn(names, out.value);
+    if (JSON.stringify(out.value).length > limits.result) {
+      seen(false);
+      return result({ erreur: "Résultat trop long : demander moins de lignes ou une seule saison." }, false);
+    }
     links.learn(out.value);
+    seen(out.ok, names.learn(out.value));
     if (!isDrawn || !out.ok) return result(out.value, out.ok);
     const isShown = Boolean(out.chart) && charts < limits.charts;
     if (isShown) {
@@ -216,7 +217,10 @@ export async function answerQuestion({ client, model, effort, system, messages, 
       conversation.push({ role: "user", content: results });
       continue;
     }
-    if ((reason === "end_turn" || reason === "stop_sequence") && hasText) return end("end");
+    if ((reason === "end_turn" || reason === "stop_sequence") && hasText) {
+      if (next.questions.length) emit("next", { questions: next.questions });
+      return end("end");
+    }
     // Declined. No older model is asked instead, on purpose: what was said before is not to be kept.
     if (reason === "refusal") {
       withdraw();

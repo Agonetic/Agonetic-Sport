@@ -3,7 +3,8 @@
  *
  * `--fake`: a scripted model (test/support-model.mjs) in place of the API, with the real tools; no key, no cost.
  * Without it, VEGA_ANTHROPIC_API_KEY pays. VEGA_READ_ORIGIN: the read API (http://127.0.0.1:8765 by default).
- * PORT (8791), LOCAL_LEVEL (the plan of whoever asks, 2 by default), VEGA_ASSISTANT_MODEL, VEGA_ASSISTANT_EFFORT.
+ * PORT (8791), LOCAL_LEVEL (the plan of whoever asks, 2 by default), LOCAL_CLUB (their favourite club, « t_…=Its name »),
+ * VEGA_ASSISTANT_MODEL, VEGA_ASSISTANT_EFFORT.
  *
  * Nobody is verified: any X-Vega-Session is one account of LOCAL_LEVEL, its week counted in memory. Never deployed
  * (lambda/assistant-index.mjs is), and it listens to this computer alone.
@@ -17,6 +18,8 @@ import { nodeListener } from "./http.mjs";
 
 const level = Number(process.env.LOCAL_LEVEL ?? 2);
 const port = Number(process.env.PORT ?? 8791);
+const [clubId, clubName] = process.env.LOCAL_CLUB?.split("=") ?? [];
+const favorites = clubName ? [{ kind: "clubs", id: clubId, name: clubName }] : [];
 const isFake = process.argv.includes("--fake");
 
 /** The store's commands, counted in memory: a restart empties the week. */
@@ -37,7 +40,7 @@ function memoryStore() {
       if (command === "keepTurn") return { kept: false };
       if (!plan) throw new StoreRefusal("LEVEL_REQUIRED", "the plan does not open the assistant", { minimumLevel: ASSISTANT_LEVEL });
       if (spent >= plan.week) throw new StoreRefusal("QUOTA_REACHED", "the week is used up", { scope: "week", level, resetsOn });
-      return { level, day, used: share(spent + QUESTION_HELD), resetsOn };
+      return { level, day, used: share(spent + QUESTION_HELD), resetsOn, favorites };
     },
   };
 }

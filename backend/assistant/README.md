@@ -37,7 +37,7 @@ each text is read up to 4,000 characters. `lang`: one of the site's eight. `conv
 gave to this conversation; without it nothing is kept.
 
 What is answered is then kept in the account (`backend/account/src/conversation-store.mjs`): the question, the answer, the
-reads named and the charts, as they were shown, a stopped answer up to where it stopped. A failure or a refusal is not. The
+reads with what they found and the charts, as they were shown, a stopped answer up to where it stopped. A failure or a refusal is not. The
 page lists, opens and deletes through the account API (`/account/conversations`).
 
 Refused before anything is spent: a JSON `{ "ok": false, "error": { "code", "message", "retry", … } }`, as the account API
@@ -47,12 +47,18 @@ Accepted: `200 text/event-stream`, one JSON object per event:
 
 | Event | Data | Meaning |
 |---|---|---|
-| `step` | `{ "tool", "subject" }` | A tool is being read; `subject`: the person, club, match or competition it is about, by name, or null |
+| `step` | `{ "id", "tool", "subject", "measure"? }` | A tool is being read; `subject`: the person, club, match or competition it is about, by name, or null; `measure`: the statistic ranked, under the read's own key |
+| `read` | `{ "id", "ok", "found"? }` | That step has ended; `found`: the first names it gave, `{ "name", "page" }`, four at most; `ok: false`: it gave nothing |
 | `text` | `{ "text" }` | A piece of the answer, in Markdown (paragraphs, lists, bold, tables, links to `/…` pages) |
 | `chart` | `{ "scope", "measures", "rows", … }` | The lines of a read, to draw above the answer (`src/tools/chart.mjs`): two at most, never taken back by `reset` |
 | `reset` | `{}` | Forget the text received so far: the answer starts again |
+| `next` | `{ "questions" }` | Two or three questions to go on with, at the end of a whole answer; not kept in the conversation |
 | `done` | `{ "used", "resetsOn", "stop", "kept" }` | The end. `kept`: whether it is in its conversation (absent when none was named). `used`: the share of the week used, 0 to 100; at 100 no question is taken. `stop`: `end`, `length` (cut short), `refused` (declined: no text; `refunded` is then there too) |
 | `error` | `{ "code", "message", "retry", "used", "resetsOn", "refunded" }` | The end, without an answer. `refunded`: whether the question was given back (`REFUNDS_PER_DAY`) |
+
+The names of players, clubs, matches and competitions that the tools gave come out as links to their pages, whether the model
+linked them or not (`src/agent/names.mjs`). The reader's favourites, which the account store hands over with the question,
+are told to the model as data, so « mon équipe » is answered at once.
 
 A comment line (`: …`) keeps the connection open. Nothing after `done` or `error`.
 
@@ -86,6 +92,11 @@ questions at once on each side. Each of the 62 answers after was read against it
 
 The waits of that table are not a reader's. On the beta the same day, a question with one read took 3 to 5 s whole, a comparison 15 to
 19 s (five answers). `--at-once 1` measures one reader alone, and the report counts the requests refused for the key's rate.
+
+Asked again that evening one at a time, the same 62: one false answer (four scorers with 6 goals, when they are six: the list was
+cut among equals, A21) and four awkward ones, corrected since and not asked again. First word or chart at 3.7 s (median), whole
+answer 3.8 s, the slowest tenth 5.9 s; $8.60 for 1,000. No request was refused for the key's rate: 18 s was the wait of three
+questions at once, for a reason not established.
 
 The figures below are older. The evaluation on 25 December 2026 included a human review, used effort
 `low` and ran three questions at once. The previous automated grader credited some missing references and

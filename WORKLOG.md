@@ -1,3 +1,13 @@
+# Agon, the server half: names linked, favourites known, questions to go on with (31 December 2026, `claude/assistant-outils`)
+
+- Question (owner): the assistant, now « Agon », knows the favourite clubs and players, proposes two or three questions after an answer, opens the page of what it names, and shows its reads as it goes. The page is on `claude/agent-ia-et-mcp` (PR 654); a Deploy runs from main alone.
+- Names: linked by the server from what the tools gave, the first time each is written; nothing when a name means two pages.
+- Reads: each one is announced, then closed with the names it found.
+- Favourites: the account hands over five clubs, three national teams and ten players at most with the question.
+- The 62 questions asked again one at a time: one false (a list cut among equals), four awkward, corrected in the tools and the rules. One reader waits 3.8 s (median).
+- Not seen yet: the real model with the favourites, the questions to go on with and the new rules.
+- To put online: a whole Deploy. No migration. Seen on the private beta alone.
+
 # Fewer turns before an answer, and what 62 questions to the real model showed (31 December 2026, `claude/assistant-outils`)
 
 - Question (owner): are the assistant's figures right, with charts too, and can it answer sooner? The pages are on `claude/agent-ia-et-mcp` (PR 654); a Deploy runs from main alone.

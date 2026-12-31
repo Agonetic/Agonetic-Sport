@@ -243,7 +243,7 @@ test("A13 a free account gets the public half, is told what a plan adds, and nev
   assert.deepEqual(forecast.chances_pourcent, { domicile: 65.5, nul: 20.3, exterieur: 14.2 });
   for (const key of ["buts_attendus", "score_le_plus_probable", "scores_probables", "scores_groupes"]) assert.ok(!(key in forecast), key);
   const [paris] = (await free(season)).clubs;
-  assert.deepEqual([paris.points_projetes, paris.place_la_plus_probable, "chances_pourcent" in paris], [78.2, 1, false]);
+  assert.deepEqual([paris.points_projetes, paris.place_la_plus_frequente, "chances_pourcent" in paris], [78.2, 1, false]);
   const totals = (await free(player)).saison_total;
   assert.deepEqual([totals.buts, "recuperations" in totals], [1, false]);
   for (const [name, input] of [match, season, player]) {
@@ -672,4 +672,31 @@ test("a chart holds the read's own figures, more lines than the model reads, and
   assert.equal(projection.value.clubs.length, 1);
   assert.deepEqual(projection.chart.measures.map((m) => m.key), ["champion", "podium", "projectedPoints"]);
   assert.deepEqual(projection.chart.rows[1], { name: "Lyon", page: "/clubs/?id=t_aaaaa2", values: [40, 60, 77.2] });
+});
+
+test("a list cut among equals says who else has the last line's figure (A21)", async () => {
+  const goals = [8, 6, 6, 6, 6, 6, 6, 5];
+  const players = goals.map((n, i) => ({ id: `p_equal${i}`, name: `Joueur ${i + 1}`, team: "Paris", matches: 6, goals: n }));
+  const instead = (url) => (url.pathname === "/api/read/players" ? json({ data: { players: players.slice(0, Number(url.searchParams.get("limit"))) }, pagination: { total: players.length } }) : null);
+  const top = async (input, options) => (await runTool("meilleurs_joueurs", { statistique: "buts", ...input }, setup({ instead }).context, options)).value;
+  const cut = await top({ limite: 5 });
+  assert.equal(cut.joueurs.length, 5);
+  assert.deepEqual(cut.a_egalite_avec_la_derniere_ligne, { nombre: 2, joueurs: ["Joueur 6 (Paris)", "Joueur 7 (Paris)"] });
+  assert.deepEqual((await top({ limite: 5 }, { isDrawn: true })).a_egalite_avec_la_derniere_ligne, cut.a_egalite_avec_la_derniere_ligne);
+  assert.equal((await top({ limite: 7 })).a_egalite_avec_la_derniere_ligne, undefined, "the next one has less");
+  assert.equal((await top({ limite: 8 })).a_egalite_avec_la_derniere_ligne, undefined, "the whole list");
+  assert.deepEqual(cut.joueurs.map((r) => r.rang), [1, 2, 2, 2, 2], "equals share their place");
+  // More equals than were read: how many is not known, and is not said.
+  const zeros = Array.from({ length: 60 }, (_, i) => ({ id: `p_zero${String(i).padStart(2, "0")}`, name: `Joueur ${i}`, matches: 1, goals: 0 }));
+  const many = (await runTool("meilleurs_joueurs", { statistique: "buts", limite: 5 }, setup({ instead: (url) => (url.pathname === "/api/read/players" ? json({ data: { players: zeros.slice(0, Number(url.searchParams.get("limit"))) }, pagination: { total: 60 } }) : null) }).context)).value;
+  assert.equal(many.a_egalite_avec_la_derniere_ligne.nombre, "plus de 10");
+  assert.equal(many.a_egalite_avec_la_derniere_ligne.joueurs, undefined);
+});
+
+test("a projection's place is the site's, by its points; where a club ends most often is said apart (A22)", async () => {
+  const teams = [["Paris", 83.2, 1], ["Monaco", 58.7, 3], ["Marseille", 57.8, 2]].map(([name, projectedPoints, place], i) => ({ id: `t_aaaaa${i + 1}`, name, projectedPoints, place }));
+  const instead = (url) => (url.pathname === "/api/forecasts/season" ? json({ season: "2026/2027", format: "league", teams }) : null);
+  const { value } = await run("prevision_saison", { competition: "Ligue 1" }, { instead });
+  assert.deepEqual(value.clubs.map((c) => [c.club, c.rang, c.place_la_plus_frequente]), [["Paris", 1, 1], ["Monaco", 2, 3], ["Marseille", 3, 2]]);
+  assert.equal((await run("prevision_saison", { competition: "Ligue 1", limite: 1, page: 2 }, { instead })).value.clubs[0].rang, 2);
 });

@@ -276,7 +276,8 @@ test("reports separate missing references, wrong statistics and incomplete resul
     const series = JSON.parse(await readFile(join(out, files.find((f) => f.endsWith(".json"))), "utf8"));
     const [answer] = series[name];
     assert.equal(answer.stop, "end");
-    assert.equal(answer.answer, text);
+    const words = (said) => said.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+    assert.equal(words(answer.answer), words(text), "the same words, more names linked");
     assert.deepEqual(answer.tools, calls[id].map(([tool]) => tool));
     assert.equal(answer.isJudged, expected !== "unknown");
     const count = expected === "unknown" ? "0/0" : expected === "pass" ? "1/1" : "0/1";

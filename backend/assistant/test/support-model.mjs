@@ -78,7 +78,7 @@ export async function startModel(reply, { delayMs = 0, port = 0, models = [] } =
 const fold = (text) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const link = (row) => (row.page ? `[${row.nom ?? row.joueur ?? row.club}](${row.page})` : (row.nom ?? row.joueur ?? row.club));
 const table = (heads, rows) => [`| ${heads.join(" | ")} |`, `| ${heads.map((_, i) => (i > 1 ? "---:" : "---")).join(" | ")} |`, ...rows.map((row) => `| ${row.map((cell) => cell ?? "–").join(" | ")} |`)].join("\n");
-const competitionIn = (question) => /premier league|serie a|bundesliga|laliga|liga|ligue 2|ligue 1|ligue des champions|champions league/.exec(fold(question))?.[0] ?? "Ligue 1";
+const competitionIn = (question) => /premier league|serie a|bundesliga|laliga|liga|ligue 2|ligue 1|ligue des champions|champions league/.exec(fold(question))?.[0].replace(/^./, (first) => first.toUpperCase()) ?? "Ligue 1";
 /** The names of a question: the words with a capital, but the first of a sentence. */
 const namesIn = (question) => [...question.matchAll(/(?<![.?!]\s|^)(\p{Lu}[\p{L}'’-]+(?:\s\p{Lu}[\p{L}'’-]+)*)/gu)].map(([name]) => name).filter((name) => !/^(Agonetic|Score|Ligue|Ballon|Quel|Qui|Compare)/.test(name));
 
@@ -91,6 +91,17 @@ const SCRIPT = [
       joueurs.length
         ? `**${link(joueurs[0])}** (${joueurs[0].club}) est le meilleur buteur de ${competitions[0]} en ${saison}, avec ${joueurs[0].buts} buts en ${joueurs[0].matchs} matchs.\n\n${table(["Joueur", "Club", "Buts", "Matchs", "Minutes"], joueurs.map((j) => [link(j), j.club, j.buts, j.matchs, j.minutes]))}`
         : "Je ne trouve pas de buteur pour cette compétition dans Agonetic.",
+    ["Et la saison dernière ?", "Qui fait le plus de passes décisives ?", "Montre-moi le classement"],
+  ],
+  [
+    /mon (equipe|club)|my (team|club)/,
+    (_, favorite) => (favorite ? [["calendrier", { club: favorite, limite: 3 }], ["prevision_match", { club: favorite }]] : []),
+    ([{ matchs: [next, ...others] = [] } = {}, { chances_pourcent: odds } = {}]) => {
+      const said = (m) => `${m.domicile} – ${m.exterieur}, le ${new Date(m.date).toLocaleDateString("fr-FR", { day: "numeric", month: "long", timeZone: "UTC" })}`;
+      if (!next) return "Vous n'avez pas encore de club favori.";
+      return `Le prochain match : **${said(next)}** (${next.competition}).${odds ? ` Le modèle d'Agonetic donne ${odds.domicile} % à l'équipe qui reçoit, ${odds.nul} % au nul et ${odds.exterieur} % à celle qui se déplace.` : ""}\n\nEnsuite :\n\n${others.map((m) => `- ${said(m)} (${m.competition})`).join("\n")}`;
+    },
+    ["Comment s'est passé le dernier match ?", "Qui sont mes joueurs en forme ?", "Quelles sont nos chances d'être champion ?"],
   ],
   [
     /classement|standings|table|clasificacion/,
@@ -115,12 +126,13 @@ export function demo(body) {
   const question = body.messages[from].content;
   const read = body.messages.slice(from + 1).filter((m) => m.role === "user").map((m) => m.content.filter((b) => b.type === "tool_result").map((b) => JSON.parse(b.content)));
   const call = (list) => ({ content: [{ type: "thinking", signature: "demo" }, ...list.map(([name, input], i) => ({ type: "tool_use", id: `toolu_${read.length}_${i}`, name, input }))], stop_reason: "tool_use" });
-  const say = (text) => ({ content: [{ type: "text", text }], stop_reason: "end_turn" });
+  const say = (text, next = []) => ({ content: [{ type: "text", text: next.length ? `${text}\n\n<suites>\n${next.join("\n")}\n</suites>` : text }], stop_reason: "end_turn" });
   const scene = SCRIPT.find(([words]) => words.test(fold(question)));
   if (scene) {
-    const [, reads, write] = scene;
-    const wanted = reads(question);
-    return wanted.length && !read.length ? call(wanted) : say(read[0]?.some((r) => r.erreur) ? "Je ne trouve pas cette donnée dans Agonetic." : write(read[0] ?? []));
+    const [, reads, write, next] = scene;
+    // The reader's first favourite club, as the instructions name it (src/agent/prompt.mjs).
+    const wanted = reads(question, /Favoris du lecteur : clubs : [^(]*\((t_\w+)\)/.exec(JSON.stringify(body.system))?.[1]);
+    return wanted.length && !read.length ? call(wanted) : say(read[0]?.some((r) => r.erreur) ? "Je ne trouve pas cette donnée dans Agonetic." : write(read[0] ?? []), next);
   }
   // One person or club, or two to compare: their identifiers, then their pages.
   const names = namesIn(question).slice(0, 2);
@@ -133,7 +145,7 @@ export function demo(body) {
   const people = read[1].filter((r) => r.saison_total);
   if (people.length === 2) {
     const line = (label, key) => [label, ...people.map((p) => p.saison_total[key])];
-    return say(`Voici leur saison ${people[0].saison}, toutes compétitions suivies par Agonetic.\n\n${table(["", ...people.map(link)], [line("Matchs", "matchs"), line("Buts", "buts"), line("Passes décisives", "passes_decisives"), line("xG", "xg"), line("Note Agonetic", "note_agonetic")])}`);
+    return say(`Voici leur saison ${people[0].saison}, toutes compétitions suivies par Agonetic.\n\n${table(["", ...people.map(link)], [line("Matchs", "matchs"), line("Buts", "buts"), line("Passes décisives", "passes_decisives"), line("xG", "xg"), line("Note Agonetic", "note_agonetic")])}`, ["Qui est le plus en forme ?", "Compare leurs xG par 90 minutes"]);
   }
   const [one] = read[1];
   const total = one.saison_total;

@@ -77,7 +77,7 @@ const STAGES = {
 export const prevision_saison = {
   title: "Projection d'une saison",
   isDrawable: true,
-  description: "Où le modèle d'Agonetic voit finir chaque club d'une compétition : points attendus, chances de titre, de podium et de dernières places, ou de passer chaque tour pour une coupe d'Europe. Ce sont des estimations, jamais un conseil de pari.",
+  description: "Où le modèle d'Agonetic voit finir chaque club d'une compétition : points attendus, chances de titre, de podium et de dernières places, ou de passer chaque tour pour une coupe d'Europe. « rang » suit les points attendus (les chances de titre pour une coupe) : c'est l'ordre du site. Ce sont des estimations, jamais un conseil de pari.",
   input: z.strictObject({ competition, saison: edition, limite: limit, page }),
   async run({ competition: text, saison, limite = ROWS_MAX, page: number = 1 }, { read, catalogue, draw }) {
     const known = await catalogue(read);
@@ -107,15 +107,16 @@ export const prevision_saison = {
       modele: body.model?.version,
       clubs_total: teams.length,
       page_suivante: first + limite < teams.length ? number + 1 : null,
-      clubs: teams.slice(first, first + limite).map((t) =>
+      clubs: teams.slice(first, first + limite).map((t, i) =>
         clean({
+          rang: first + i + 1,
           id: t.id,
           club: t.name,
           page: saison && t.id && pages.club(t.id, wanted.label),
           joues: t.played,
           points: t.points,
           points_projetes: t.projectedPoints,
-          place_la_plus_probable: t.place,
+          place_la_plus_frequente: t.place,
           chances_pourcent: missing ? null : cup
             ? Object.fromEntries(Object.entries(STAGES).flatMap(([key, name]) => ((t.stages?.[key] > 0 || (body.format === "league-phase" && ["top8", "playoff", "out"].includes(key) && t.stages?.[key] === 0)) ? [[name, percent(t.stages[key])]] : [])))
             : { champion: share(t.places, 0, 1), podium: share(t.places, 0, 3), cinq_premiers: share(t.places, 0, 5), trois_derniers: share(t.places, -3, undefined) },

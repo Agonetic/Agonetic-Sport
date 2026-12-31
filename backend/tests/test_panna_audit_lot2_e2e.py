@@ -525,7 +525,7 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                 self.assertEqual((outcome["matches_updated"], outcome["rows_flipped"], outcome["skipped_unattested"]),
                                  (1, 2, 0) if reason == "unchanged" else (0, 0, 2))
 
-    def _stub_repair(self):
+    def _stub_repair(self, *, deferred=False):
         from vega.panna import ownership
 
         self._reset()
@@ -540,7 +540,9 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                 return None, None, "miss"
 
         def run(**kwargs):
-            return ownership.merge_reep_zero_fact_stubs(self.db, reep_index=Index(), calc_conn=self.calc_db, **kwargs)
+            return ownership.merge_reep_zero_fact_stubs(
+                self.db, reep_index=Index(), calc_conn=None if deferred else self.calc_db, **kwargs,
+            )
         return run, source, target, mid, team
 
     def test_cached_action_owner_is_safe_when_a_stub_repair_interleaves(self):
@@ -774,6 +776,212 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
             self.assertEqual(replaced, [1])
             self.assertEqual(self.db.execute("""SELECT team_id,opta_player_key FROM core.opta_lineup_details
                          WHERE season_id=2025 AND match_id=%s""", (mid,)).fetchall(), [(away, None)])
+
+    def _grade(self, mid, pid, z, day=1):
+        x = self.calc_db.execute
+        run = x("""INSERT INTO agg.power_runs(kind,season_id,method_version,status)
+                   VALUES ('players',2025,'test-v1','published') RETURNING id""").fetchone()[0]
+        x("""INSERT INTO agg.player_match_grades
+                  (season_id,match_id,player_id,award_season,team_id,role,minutes,z,first_z,run_id,graded_at)
+             SELECT 2025,id,%s,2025,home_team_id,'midfielder',80,%s,%s,%s,%s
+             FROM core.matches WHERE season_id=2025 AND id=%s""", (pid, z, z, run, date(2025, 11, day), mid))
+
+    def _grades(self, mid):
+        return self.calc_db.execute("""SELECT player_id,first_z::float,z::float FROM agg.player_match_grades
+              WHERE season_id=2025 AND match_id=%s ORDER BY player_id""", (mid,)).fetchall()
+
+    def _replay_grades(self):
+        from vega.panna import ownership
+
+        with tempfile.TemporaryDirectory() as td:
+            result = ownership.repair_player_ownership(
+                self.db, calc_conn=self.calc_db,
+                opta_players_path=_write_parquet(Path(td) / "opta_players.parquet",
+                                                 {"player_id": ["other"], "player_name": ["Other"]}),
+                opta_lineups_path=_write_parquet(Path(td) / "opta_lineups.parquet", {
+                    k: [] for k in ("match_id", "player_id", "team_id", "is_starter", "shirt_number")
+                }),
+            )
+        self.assertEqual(result["status"], "ok", result)
+        self.assertFalse(self.db.execute("SELECT 1 FROM ops.panna_sync_state WHERE release_tag=%s",
+                                         (ownership._AGG_PENDING_TAG,)).fetchone())
+
+    def _split_grades(self, *, dob=False):
+        from vega.panna import ownership
+
+        self._reset()
+        _, ed, team, _, mid = self._seed_comp_teams_match()
+        src, dst = self._mk_player("Source Player"), self._mk_player("Target Player")
+        self.db.execute("""INSERT INTO core.player_match_stats(season_id,match_id,player_id,team_id)
+                          VALUES (2025,%s,%s,%s)""", (mid, dst, team))
+        self._grade(mid, src, 2.5)
+        self.db.execute("SET ROLE vega_collect")
+        ownership._record_agg_pending_tx(
+            self.db, f"dob_unmerge:{dst}:{src}:test" if dob else f"p1:{src}:{dst}:test",
+            pids={src} if dob else {src, dst}, eds={ed}, mids={mid}, seasons={2025},
+            migrated_pm={(2025, mid, src, dst)}, changed_pm={(2025, mid, src)} if dob else set(),
+            scoped_only=dob, player_scopes={(ed, src, team), (ed, dst, team)},
+        )
+        return mid, src, dst
+
+    def test_interrupted_birth_date_correction_invalidates_the_old_grade(self):
+        for published in (False, True):
+            with self.subTest(published=published):
+                mid, _, dst = self._split_grades(dob=True)
+                if published:
+                    self._grade(mid, dst, 1.5)
+                self._replay_grades()
+                self.assertEqual(self._grades(mid), [(dst, 1.5, 1.5)] if published else [])
+                self.assertFalse(self.db.execute("""SELECT 1 FROM ops.identity_review
+                                  WHERE reason='CONFLICTING_FIRST_Z_GRADE'""").fetchone())
+
+    def test_late_publication_and_redirects_preserve_the_disputed_split(self):
+        from vega.panna import ownership
+
+        for late in (True, False):
+            with self.subTest(late=late):
+                mid, src, dst = self._split_grades()
+                original = ownership._run_agg_tx_with_retry
+                if not late:
+                    self._grade(mid, dst, 1.5)
+
+                def publish(conn, fn, *, label):
+                    if late and label.startswith("player_match_grades:mig:"):
+                        self._grade(mid, dst, 1.5)
+                    return original(conn, fn, label=label)
+
+                with patch.object(ownership, "_run_agg_tx_with_retry", publish):
+                    self._replay_grades()
+                x = self.db.execute
+                self.assertEqual(x("""SELECT provider_key FROM ops.identity_review
+                                      WHERE reason='CONFLICTING_FIRST_Z_GRADE' AND status='pending'""").fetchall(),
+                                 [(f"grade_first_z_split_conflict:2025:{mid}:{src}:{dst}",)])
+                self.assertEqual(self._grades(mid), [(src, 2.5, 2.5), (dst, 1.5, 1.5)])
+                dest = self._mk_player("Redirected Target")
+                x("UPDATE core.players SET merged_into=%s WHERE id=%s", (dest, dst))
+                x("""UPDATE core.player_match_stats SET player_id=%s
+                     WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (dest, mid, dst))
+                self._replay_grades()
+                x("UPDATE core.players SET merged_into=%s WHERE id=%s", (self._mk_player("Redirected Source"), src))
+                self._replay_grades()
+                self._replay_grades()
+                self.assertEqual(self._grades(mid), [(src, 2.5, 2.5), (dest, 1.5, 1.5)])
+
+    def test_pass_two_keeps_an_opening_grade_while_the_pitch_lineup_survives(self):
+        from vega.panna import ownership
+
+        for provider in ("pitchapi", "opta"):
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as td:
+                mid, _, ids, files = self._collision(td)
+                x = self.db.execute
+                x("""INSERT INTO ops.family_provenance(match_id,family,provider)
+                     VALUES (%s,'lineups',%s),(%s,'player_stats','opta')""", (mid, provider, mid))
+                x("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id)
+                     SELECT season_id,match_id,team_id,player_id FROM core.lineup_players
+                     WHERE season_id=2025 AND match_id=%s""", (mid,))
+                pid = ids["c"]
+                self._grade(mid, pid, 2.5)
+                self.assertEqual(ownership.repair_player_ownership(self.db, **files)["status"], "ok")
+                self.assertFalse(x("""SELECT 1 FROM core.player_match_stats
+                      WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, pid)).fetchone())
+                self.assertEqual(bool(x("""SELECT 1 FROM core.lineup_players WHERE season_id=2025
+                      AND match_id=%s AND player_id=%s""", (mid, pid)).fetchone()), provider == "pitchapi")
+                self._replay_grades()
+                self.assertEqual(self._grades(mid), [(pid, 2.5, 2.5)] if provider == "pitchapi" else [])
+
+    def _grade_dispute(self, mid, src, dst):
+        from vega.panna import ownership
+
+        ownership.record_review(self.db, "player", "opta", f"grade_first_z_split_conflict:2025:{mid}:{src}:{dst}",
+                                f"player:{dst}", [src, dst], "CONFLICTING_FIRST_Z_GRADE")
+
+    def test_reep_transfer_respects_an_open_split_even_without_live_stats(self):
+        for held, deferred in ((True, False), (False, False), (True, True), (False, True)):
+            with self.subTest(held=held, deferred=deferred):
+                repair, src, dst, mid, _ = self._stub_repair(deferred=deferred)
+                recipient = self._mk_player("Split Recipient")
+                self._grade(mid, src, 2.5)
+                self._grade(mid, recipient, 1.5)
+                self.db.execute("SET ROLE vega_collect")
+                if held:
+                    self._grade_dispute(mid, src, recipient)
+                self.assertEqual(repair()["merged"], 0 if held else 1)
+                self._replay_grades()
+                self.assertEqual(self._grades(mid), [(src if held else dst, 2.5, 2.5), (recipient, 1.5, 1.5)])
+
+    def test_duplicate_merge_respects_disputes_and_first_publication_on_retry(self):
+        from vega.panna import ownership
+
+        for deferred, earlier in ((False, True), (True, True), (True, False)):
+            with self.subTest(deferred=deferred, earlier=earlier):
+                mid, ids = self._overfull_side(duplicates=True)
+                dst, dup, contested = ids[0], ids[11], ids[12]
+                self._grade(mid, dup, 2.5, day=1 if earlier else 3)
+                self._grade(mid, dst, 1.5, day=2)
+                self._grade(mid, contested, 3.5)
+                self._grade(mid, ids[2], 0.5)
+                x = self.db.execute
+                x("SET ROLE vega_collect")
+                self._grade_dispute(mid, contested, ids[2])
+                result = ownership.repair_pitchapi_lineup_duplicates(self.db, calc_conn=None if deferred else self.calc_db)
+                self.assertEqual(result["pairs_merged"], 2, result)
+                self._replay_grades()
+                expected = [(dst, 2.5 if earlier else 1.5, 1.5), (ids[2], 0.5, 0.5), (contested, 3.5, 3.5)]
+                self.assertEqual(self._grades(mid), expected)
+                before = self.calc_db.execute("""SELECT player_id,xmin::text FROM agg.player_match_grades
+                                              WHERE season_id=2025 AND match_id=%s ORDER BY player_id""", (mid,)).fetchall()
+                other = self._mk_player("Ordinary duplicate")
+                self._grade(mid, other, 4.5)
+                x("UPDATE core.players SET merged_into=%s WHERE id=%s", (dst, other))
+                self._replay_grades()
+                self.assertEqual(self._grades(mid), expected)
+                self.assertEqual(before, self.calc_db.execute("""SELECT player_id,xmin::text FROM agg.player_match_grades
+                                 WHERE season_id=2025 AND match_id=%s ORDER BY player_id""", (mid,)).fetchall())
+
+    def test_grade_merge_keeps_the_canonical_publication_and_limits_stats_probes(self):
+        from vega.panna import ownership
+
+        self._reset()
+        x = self.db.execute
+        _, _, home, _, mid = self._seed_comp_teams_match()
+        x("INSERT INTO core.seasons(id,label) VALUES (2027,'2027/2028') ON CONFLICT DO NOTHING")
+        x("SELECT core.ensure_season_partitions(2027)")
+        a, b, survivor, redirect, held = (self._mk_player(name) for name in ("A", "B", "C", "D", "E"))
+        self._grade(mid, a, 2.5)
+        self._grade(mid, b, 0.5)
+        self._grade(mid, held, 3.5)
+        self._grade(mid, survivor, 1.5, day=2)
+        x("""INSERT INTO core.player_match_stats(season_id, match_id, player_id, team_id)
+             VALUES (2025,%s,%s,%s)""", (mid, redirect, home))
+        plans = []
+
+        class Inspect:
+            def execute(_, stmt, params=None):
+                if isinstance(stmt, str) and stmt.lstrip().startswith(("WITH", "DELETE")):
+                    result = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + stmt, params)
+                    plans.append(result.fetchone()[0][0]["Plan"])
+                    return result
+                return x(stmt, params)
+
+        with self.db.transaction():
+            x("""CREATE TEMP TABLE expected ON COMMIT DROP AS
+                 SELECT * FROM agg.player_match_grades WHERE season_id=2025 AND match_id=%s AND player_id<>%s""", (mid, a))
+            x("UPDATE expected SET player_id=%s WHERE player_id=%s", (redirect, b))
+            ownership._merge_player_grades_tx(
+                Inspect(), [a, b, held], {a: survivor, b: redirect, held: survivor}, {held: {(2025, mid)}}, {},
+                {"first_z", "graded_at"}, ownership._pk_order_sql(["season_id", "match_id", "player_id"], "g"),
+            )
+            self.assertEqual(x("""(TABLE expected EXCEPT ALL TABLE agg.player_match_grades)
+                                  UNION ALL (TABLE agg.player_match_grades EXCEPT ALL TABLE expected)""").fetchall(), [])
+        self.assertTrue(plans)
+        while plans:
+            node = plans.pop()
+            plans.extend(node.get("Plans", []))
+            self.assertEqual(node["Temp Written Blocks"], 0)
+            table = node.get("Relation Name", "")
+            if table.startswith("player_match_stats") and node["Actual Loops"]:
+                self.assertTrue(table.endswith("2025"), table)
+                self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 3)
 
     def test_pn95_merge_reep_zero_fact_stubs_cleans_all_agg_player_tables(self):
         """PN-95: merge_reep_zero_fact_stubs must delete loser rows from ALL agg.player_* tables (incl. player_power, player_style, player_form) before clearing journal."""

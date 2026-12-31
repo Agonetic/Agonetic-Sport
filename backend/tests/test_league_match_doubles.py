@@ -871,6 +871,29 @@ class TwoSources(Base):
                 self.assertEqual(self.ids(ed), {ours, theirs})
                 self.assertEqual([r["found"] for r in (preview, *results)], [0, 0, 0])
 
+    def test_one_player_cannot_appear_on_both_teams_across_stat_feeds(self):
+        day = date(SEASON, 12, 3)
+        for label in ("same side", "stats first", "advanced first"):
+            with self.subTest(label):
+                edition, (home, away, *_) = self.league(label, 4)
+                ours = self.match(edition, home, away, day)
+                theirs = self.match(edition, home, away, day, by="opta")
+                player, = self.players("One")
+                stats, advanced = (theirs, ours) if label == "advanced first" else (ours, theirs)
+                self.x("""INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played)
+                          VALUES (%s, %s, %s, %s, 90)""", SEASON, stats, home, player)
+                self.x("""INSERT INTO core.player_match_advanced(season_id, match_id, team_id, player_id, minutes_played)
+                          VALUES (%s, %s, %s, %s, 90)""", SEASON, advanced, home if label == "same side" else away, player)
+                if label == "same side":
+                    self.settle()
+                    self.assertGone(theirs, ours)
+                    self.assertEqual([self.count(t, ours) for t in ("player_match_stats", "player_match_advanced")], [1, 1])
+                    continue
+                self.assertEqual(self.settle(dry_run=True)["found"], 0)
+                self.settle()
+                self._manual_pair(ours, theirs, explicit=label == "advanced first")
+                self.assertEqual(self.ids(edition), {ours, theirs})
+
     def test_player_and_phase_goals_must_fit_the_same_scoreline(self):
         day = date(SEASON, 12, 3)
         for label in ("player total", "two scorers", "own goal", "first half", "second half", "half stats",

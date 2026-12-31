@@ -7917,7 +7917,7 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
         return team is not None and team not in teams
 
     def disputed_side(player, team):
-        return team is not None and (wrong_side(team) or sides.setdefault(player, team) != team)
+        return team is not None and (wrong_side(team) or (player is not None and sides.setdefault(player, team) != team))
 
     def rows(table, columns):
         query = sql.SQL("SELECT match_id, {} FROM core.{} WHERE season_id = %s AND match_id IN (%s, %s)").format(
@@ -7968,7 +7968,7 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
             for mid, facts in cur.execute(query, (list(_NON_FACTUAL_META_COLS) + ["match_id"], sid, loser, keeper)).fetchall():
                 if "team_id" in facts:
                     facts["team_id"] = remap.get(facts["team_id"], facts["team_id"])
-                if wrong_side(facts.get("team_id")) or facts.get("player_id") in aliases:
+                if disputed_side(facts.get("player_id"), facts.get("team_id")) or facts.get("player_id") in aliases:
                     return table
                 details[mid][tuple(facts[k] for k in keys)] = facts
             if any(details[loser][k] != details[keeper][k] for k in details[loser].keys() & details[keeper].keys()):
@@ -7976,22 +7976,30 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
             continue
         if not keys or table == "lineup_players":
             continue
+        player_keys = [i for i, key in enumerate(keys) if key.endswith("player_id")]
         figures = table in ("player_match_stats", "player_match_half_stats")
         if figures:
             if table == "player_match_stats":
                 keys = (*keys, "minutes_played")
             keys = (*keys, "team_id", "goals", "own_goals")
-        elif any(k.endswith("player_id") for k in keys):
+        elif player_keys:
             keys = (*keys, "team_id")
         left, right = rows(table, keys)
-        if "team_id" in keys and any(wrong_side(r[keys.index("team_id")]) for r in left + right):
-            return table
         if table == "player_match_stats":
             left = [(aliases.get(p, p), *rest) for p, *rest in left]
             if len({r[0] for r in left}) != len(left):
                 return table
-        elif aliases and any(r[i] in aliases for r in left + right for i, key in enumerate(keys) if key.endswith("player_id")):
+        elif aliases and any(r[i] in aliases for r in left + right for i in player_keys):
             return table
+        # A player can have minutes in one feed and only advanced figures
+        # in the other. Compare sides before coalescing any overlapping rows.
+        if "team_id" in keys:
+            side = keys.index("team_id")
+            if player_keys:
+                if any(disputed_side(r[i], r[side]) for r in left + right for i in player_keys):
+                    return table
+            elif any(wrong_side(r[side]) for r in left + right):
+                return table
         if figures:
             # Count each player / period exactly once in the union.
             union = {}
@@ -8001,7 +8009,7 @@ def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None
                 union[key] = tuple(a if a is not None else b for a, b in zip(prior, row))
             goals = Counter()
             for player, part, team, scored, own in union.values():
-                if disputed_side(player, team) or (team is None and (scored or own)):
+                if team is None and (scored or own):
                     return table
                 period = part if table == "player_match_half_stats" else "all"
                 if scored:

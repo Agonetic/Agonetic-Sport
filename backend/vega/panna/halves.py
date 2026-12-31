@@ -208,7 +208,7 @@ def _kicks(rows: list[Row]) -> set[int]:
 
 
 def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None = None, last: int | None = None,
-                 *, keys=None, raw=None, previous=None, game_goals=None, takers=None) -> list[str | None]:
+                 *, keys=None, raw=None, previous=None, game_goals=None, takers=None, guarded=None) -> list[str | None]:
     """The periods of all the shots of a match. `goals`: {(player, minute): half} of its goal events; `last`: their last minute."""
     clocks = raw.kick_clocks(rows, keys, takers, facts, previous=previous) if raw and keys else {}
     timed = rows
@@ -227,6 +227,10 @@ def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None 
     phases = confirmed_periods(timed, facts, goals, keys, raw, previous=previous, clocks=clocks)
     if phases is None and game_goals:
         phases = confirmed_conversions(rows, facts, game_goals, keys, raw, by_clock=previous is not None, clocks=clocks)
+    # A partial player correction cannot decide an unresolved kick from
+    # the number of unlinked players or the minute after the clock reset.
+    # Keep only an identical prior attempt until the whole decision agrees.
+    hold = guarded and (not clocks or phases is None)
     if phases is None:
         phases = dict.fromkeys(_kicks(rows), "penalties")
         if phases:
@@ -238,8 +242,9 @@ def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None 
     if extra is None:
         minutes = [row.minute for row, half in zip(rows, halves) if half != "penalties"]
         extra = "extra_time" in halves or went_to_extra_time([*minutes, last], facts)
-    return [half or (goals.get((row.player, row.minute)) if row.goal else None) or clock_half(row, extra)
-            for half, row in zip(halves, rows)]
+    return [guarded[keys[i]] if hold and keys[i] in guarded else
+            half or (goals.get((row.player, row.minute)) if row.goal else None) or clock_half(row, extra)
+            for i, (half, row) in enumerate(zip(halves, rows))]
 
 
 class RawHalves:
@@ -670,7 +675,7 @@ class KeptHalves:
         extra = True if raw and raw.extra else self._extra(mid, [row])
         return self._shot_period(mid, key, row) or clock_half(row, extra)
 
-    def shots(self, mid, rows, *, takers=None, sources=None) -> list[str | None]:
+    def shots(self, mid, rows, *, takers=None, sources=None, guarded=None) -> list[str | None]:
         """The halves of all the shots of a match rewritten whole: `rows` of (event id, Row)."""
         keys = Counter(key for key, _ in rows)
         raw = self.raw_shots.get(mid)
@@ -679,7 +684,8 @@ class KeptHalves:
                                          if keys[key] == 1 else None)
                              for key, row in rows], self.facts.get(mid, Facts()),
                             self.goals.get(mid, {}), extra=extra, last=self.last.get(mid),
-                            keys=[key for key, _ in rows], raw=raw, game_goals=self.game_goals.get(mid), takers=takers)
+                            keys=[key for key, _ in rows], raw=raw, game_goals=self.game_goals.get(mid),
+                            takers=takers, guarded=guarded)
 
 
 class Event(NamedTuple):

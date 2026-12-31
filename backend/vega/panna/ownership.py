@@ -4269,28 +4269,44 @@ def _insert_pair_rows(cur, table, columns, rows, known, retained, *, rejects_joi
     )
 
 
-def _retained_kick_clocks(others, details, source, teams):
+def _retained_kick_clocks(cur, others, details, source, teams, raw):
     """Verify the other takers against the same file. Never write those players or their clocks."""
     from .shot_names import _same_block_marker, _same_position
 
     if not source:
-        return {}
+        return None if any(row.penalty and row.minute is not None and row.minute >= 90 for _, row in others) else {}
+    players = sorted({row.player for key, row in others if key in source and row.player is not None})
+    # A retained profile may be withheld from new imports. It must still be
+    # the current owner of the file key, even when its action has no profile.
+    links = set(cur.execute(
+        """SELECT provider_key, entity_id FROM core.provider_ids WHERE provider='opta'
+           AND entity_type='player' AND entity_id=ANY(%s) AND is_current""", (players,))) if players else set()
     clocks = {}
     for key, row in others:
         if not row.penalty or row.minute is None or row.minute < 90:
             continue
         shot = source.get(key)
         if not shot or key in clocks:
-            return {}
+            return None
         _, second, _, club, _, minute, taker, x, y, _, _, _, _, _, outcome, _, _, blocked, own, _ = shot
         label, saved = details[key]
         if (row.team is None or row.team != teams.get(club) or row.minute != minute or row.outcome != outcome
                 or second is None or not 0 <= second < 60 or row.second not in (None, second)
+                or row.player is not None and (taker, row.player) not in links
                 or label is not None and label != taker or row.own != own or not _same_block_marker(saved, blocked)
                 or not _same_position(row.x, x) or not _same_position(row.y, y)):
-            return {}
+            return None
+        if raw and key in raw.shots and key not in raw.unlinked_kicks:
+            # A matching linked player alone is insufficient to supply the
+            # missing clock of a different shot at the same minute.
+            if not raw.shot(key, row._replace(second=second)):
+                return None
+            ax, ay, tick = raw.shots[key][5:]
+            sx, sy, _, _ = normalize_opta_shot_coords(ax, ay, None, None)
+            if tick != second or not _same_position(sx, x) or not _same_position(sy, y):
+                return None
         clocks[key] = (second, taker)
-    return clocks if clocks.keys() == source.keys() else {}
+    return clocks if clocks.keys() == source.keys() else None
 
 
 def _apply_joint_opta_parquet_tx(
@@ -4593,17 +4609,27 @@ def _apply_joint_opta_parquet_tx(
                                    goal=s[14] == "goal", own=s[18], outcome=s[14], x=s[7], y=s[8])) for s in resolved_shots]
             clocks = {r[2]: (r[3], r[6], r[15], r[17]) for r in jp["pq_sh"] if r[2] not in existing_shot_keys}
             takers = {k: v[1] for k, v in clocks.items() if v[1]}
-            retained = _retained_kick_clocks(others, details, jp.get("other_kicks"), opta_teams)
-            if retained:
-                others = [(key, row._replace(second=retained[key][0]) if key in retained else row) for key, row in others]
-                takers.update({key: actor for key, (_, actor) in retained.items() if actor})
-            periods = kept_sh.shots(j_mid, attempts + others, sources=clocks, takers=takers)
+            raw = kept_sh.raw_shots.get(j_mid)
+            guarded = {}
+            if raw and raw.unlinked_kicks and any(key in raw.unlinked_kicks for key, _ in attempts):
+                retained = _retained_kick_clocks(cur, others, details, jp.get("other_kicks"), opta_teams, raw)
+                if retained is None:
+                    takers = {}
+                else:
+                    others = [(key, row._replace(second=retained[key][0]) if key in retained else row)
+                              for key, row in others]
+                    takers.update({key: actor for key, (_, actor) in retained.items() if actor})
+                for key, row in attempts:
+                    if key in raw.unlinked_kicks:
+                        guarded[key] = (kept_sh._stored_shot(j_mid, key, row)
+                                        or kept_sh._stored_shot(j_mid, key, row._replace(second=None)))
+            periods = kept_sh.shots(j_mid, attempts + others, sources=clocks, takers=takers, guarded=guarded)
             new_count = sum(s[2] not in prior_numbers for s in resolved_shots)
             free_sns = iter(_allocate_smallint_slots(used_shot_nos | set(prior_numbers.values()), new_count))
             inserted_shots = []
             for s, period in zip(resolved_shots, periods):
                 sn_val = prior_numbers[s[2]] if s[2] in prior_numbers else next(free_sns)
-                if period is None and j_mid not in kept_sh.attested:
+                if period is None and j_mid not in kept_sh.attested and s[2] not in guarded:
                     period = s[4]
                 inserted_shots.append((j_sid, j_mid, s[3], sn_val, s[2], period, s[5], s[1], *s[6:]))
             _insert_pair_rows(

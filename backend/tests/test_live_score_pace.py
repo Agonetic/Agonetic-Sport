@@ -221,6 +221,26 @@ class ScorePaceTest(unittest.TestCase):
         self.assertUsual(self.round(self.adapter(25)), "daily_ceiling")
         self.assertEqual(self.store.get_state(DAY_ROW)["day_calls"], adapter_mod.SPARE_DAILY_CALLS)
 
+    def test_one_credit_cannot_accelerate_all_queued_matches(self):
+        for workers in (1, 8):
+            with self.subTest(workers=workers):
+                store = MemoryStore()
+                store.add_day_calls(self.now.date().isoformat(), adapter_mod.SPARE_DAILY_CALLS - 1, now=self.now.timestamp())
+                calls = []
+                client = PitchClient("pk_test_123456", interval=0, retries=0, transport=lambda *a, **k: (500, {}, b"{}"))
+                ad = self.adapter(25, store=store, client=client)
+                ad._max_workers = workers
+                pairs = [unopened(f"m_{i:06d}") for i in range(8)]
+                for state, _ in pairs:
+                    state["last_polled_at"] = (self.now - timedelta(seconds=12)).isoformat()
+                pairs[0][0]["detail_viewed_at"] = self.now.timestamp()
+                pairs[-1][0]["last_polled_at"] = (self.now - timedelta(seconds=90)).isoformat()
+                ad.drain_inflight()
+                profile = self.round(ad, [s for s, _ in pairs])
+                self.assertFaster(profile)
+                ad.poll_batch(pairs, self.now, on_dispatch=lambda state, when: calls.append(state["match"]))
+                self.assertEqual(calls, ["m_000000", "m_000007"])
+
     def test_two_tasks_reading_the_same_balance_cannot_both_use_the_last_accelerated_poll(self):
         self.store.add_day_calls(self.now.date().isoformat(), adapter_mod.SPARE_DAILY_CALLS - 1, now=self.now.timestamp())
         first, second = self.adapter(25), self.adapter(25)

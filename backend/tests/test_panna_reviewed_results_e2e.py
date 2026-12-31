@@ -334,7 +334,11 @@ class ReviewedResults(unittest.TestCase):
         preview = self.command("--dry-run", "--provider-key", BDIN[0])
         self.assertEqual(preview["matches"], 1)
         self.assertGreater(preview["events"], 0)
-        for kind, key, wrong in [("team", BDIN[1], a), ("match", BDIN[0], other),
+        other_comp = self.x("""SELECT cs.competition_id FROM core.competition_seasons cs
+                               JOIN core.matches m ON m.competition_season_id=cs.id WHERE m.id=%s""",
+                            (other,)).fetchone()[0]
+        for kind, key, wrong in [("competition", "Bulgarian_Cup", other_comp),
+                                 ("team", BDIN[1], a), ("match", BDIN[0], other),
                                  ("player", "home-player", p2)]:
             with self.subTest(kind=kind):
                 self.x("""INSERT INTO ops.identity_baseline_keys

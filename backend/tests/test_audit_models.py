@@ -425,6 +425,10 @@ class XgSeasonTest(unittest.TestCase):
              DELETE FROM core.shots WHERE season_id=2025 AND match_id=5;
              ANALYZE core.shots; ANALYZE agg.shot_xg""")
         before = self.versions()
+        def stamps():
+            return dict(x("SELECT resource_id,version FROM ops.resource_versions WHERE resource_kind='match'"))
+
+        initial = stamps()
         args = {**self.params(), "matches": [2, 3, 4, 5]}
         query = xg.REFRESH_MATCHES
         plan = self.calc.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, args).fetchone()[0][0]["Plan"]
@@ -439,6 +443,8 @@ class XgSeasonTest(unittest.TestCase):
                 self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 600)
         self.assertEqual(seen, {"shots_s2025"})
         after = self.versions()
+        refreshed = stamps()
+        self.assertEqual({k for k in refreshed if refreshed[k] != initial.get(k)}, {2,3,4,5})
         self.assertEqual({key for key, v in before.items() if key[1] not in args["matches"] and after.get(key) != v}, set())
         self.assertEqual({key for key in after if key in before and after[key] != before[key]}, {(2025, 2, 1000)})
         with self.db.transaction(force_rollback=True):
@@ -451,6 +457,7 @@ class XgSeasonTest(unittest.TestCase):
         self.calc.execute(query, args)
         self.calc.execute(query, {**args, "matches": []})
         self.assertTrue(self.versions() == after)
+        self.assertEqual(stamps(), refreshed)
 
     def test_season_plan_has_bounded_scans_and_no_spills(self):
         from vega import xg

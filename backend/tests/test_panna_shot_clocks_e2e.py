@@ -1,6 +1,7 @@
 """An identity review must not erase the timing of the same provider attempt."""
 
 from collections import defaultdict
+from datetime import date
 import json
 import os
 import subprocess
@@ -9,7 +10,7 @@ import sys
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from test_panna_halves_e2e import A, DSN, H, MISS, SAVED, OptaFilesCase, raw_file, shots_file
+from test_panna_halves_e2e import A, DSN, GOAL, H, MISS, SAVED, OptaFilesCase, raw_file, shots_file
 
 
 class ShotClocks(OptaFilesCase):
@@ -167,11 +168,47 @@ class ShotClocks(OptaFilesCase):
         self.x("UPDATE ops.identity_baseline_keys SET entity_id=%s WHERE provider_key='h1'", (self.player["h1"],))
         self.assertEqual(self.command("--dry-run")["shots"], 2)
 
+    def test_a_scorer_review_alone_or_a_contradictory_action_cannot_supply_a_clock(self):
+        from test_panna_shot_names_e2e import ReportedShotNames
+
+        self.x = self.db.execute
+        sinclair, club = "2m27tjy1o1v3xz13y7lt3pmok", "7dzfjinlt32jdfda6jn4marhc"
+        nariman, other = "f1xlev7y78kmmgaz2qxmjlb10", "5dkh5y35m9cmbvrs8qi6poewa"
+        mid = self.match(sinclair, score=(3, 1), match_date=date(2023, 10, 17))
+        opponent = self.x("INSERT INTO core.teams(name, country_code) VALUES ('Other','FRA') RETURNING id").fetchone()[0]
+        second = self.match(nariman, score=(1, 4), match_date=date(2023, 4, 25), home_team_id=opponent)
+        self.x("UPDATE core.provider_ids SET provider_key=%s WHERE entity_type='team' AND entity_id=%s",
+               (club, self.team[H]))
+        self.key("team", other, opponent)
+        rows = [(sinclair, 2605057159, 94, 0, club, None, GOAL, ""),
+                (nariman, 2539176411, 77, 0, other, None, GOAL, "")]
+        self.source = ReportedShotNames.file(self, rows, blank_position=True)
+        for game, side, (_, key, minute, *_) in zip((mid, second), (self.team[H], opponent), rows):
+            self.x("""INSERT INTO ops.family_provenance(match_id,family,provider)
+                      VALUES (%s,'shots','opta') ON CONFLICT DO NOTHING""", (game,))
+            self.x("""INSERT INTO core.shots(season_id,match_id,shot_no,team_id,provider_shot_key,minute,
+                          outcome,situation,is_blocked,is_own_goal)
+                      VALUES (2026,%s,1,%s,%s,%s,'goal','regular_play',false,false)""",
+                   (game, side, str(key), minute))
+            self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,event_id,team_id,type_code,
+                          period_code,minute,second,x,y) VALUES(2026,%s,1,%s,%s,16,2,%s,0,0,0)""",
+                   (game, key, side, minute))
+        with self.subTest("neither a name nor a conflicting phase is evidence"):
+            self.assertEqual(self.command("--dry-run")["periods"], {})
+        self.x("UPDATE core.match_actions SET period_code=3 WHERE season_id=2026 AND match_id=%s", (mid,))
+        self.assertEqual(self.command("--dry-run")["periods"], {"extra_time": 1})
+        for substitution in ("second=5", "minute=95", "x=20"):
+            with self.subTest(substitution=substitution):
+                self.x(f"UPDATE core.match_actions SET {substitution} WHERE season_id=2026 AND match_id=%s", (mid,))
+                self.assertEqual(self.command("--dry-run")["periods"], {})
+            self.x("UPDATE core.match_actions SET second=0,minute=94,x=0 WHERE season_id=2026 AND match_id=%s", (mid,))
+
     def test_disputed_inputs_and_kicks_stay_out_of_a_clock_only_repair(self):
         self.cup()
         self.missing()
         for change in ("source_player_key='a1'", "team_id=NULL,source_team_key='other'", "minute=51",
-                       "second=45", "second=NULL", "x=4", "type_code=14", "period_code=5", "period_code=10"):
+                       "second=45", "second=NULL", "x=4", "type_code=14", "period_code=5", "period_code=10",
+                       "period_code=3", "period_code=4"):
             with self.subTest(change=change):
                 self.x(f"UPDATE core.match_actions SET {change} WHERE season_id=2026 AND match_id=%s AND event_id=101", (self.mid,))
                 self.assertEqual(self.command("--dry-run")["periods"], {"extra_time": 1})

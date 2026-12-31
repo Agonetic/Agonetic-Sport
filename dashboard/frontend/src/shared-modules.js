@@ -23,3 +23,5 @@ export * as cards from "../../shared/player-discipline.js";
 export * as shots from "./services/shot.js";
 export * as taken from "./services/points-deducted.js";
 export * as leagues from "./services/official-leagues.js";
+export * as seasonRead from "./services/season-read.js";
+export * as toolLink from "./components/ToolLink.jsx";

@@ -21,18 +21,26 @@ test("the public example ranks the full market without sorting every player's pr
   await x("INSERT INTO agg.signing_models(id,version,as_of,arrivals,priced,payload) VALUES (41,'signing-v1','2025-09-01',900,700,$1)", [model]);
   await x("INSERT INTO agg.signing_clubs(team_id,data) VALUES (1,$1),(2,$2)", [{ ...clubs.strong, league: 1 }, { ...clubs.weak, league: 1 }]);
   await x("INSERT INTO core.teams(id,name) SELECT i,'Club '||i FROM generate_series(40000,40399) i");
-  await x("INSERT INTO core.players(id,name) SELECT i,'Player '||i FROM generate_series(40000,52000) i");
+  await x("INSERT INTO core.players(id,name) SELECT i,'Player '||i FROM generate_series(40000,57999) i");
+  await x("UPDATE core.players SET merged_into=51996 WHERE id=51987");
   await x(`INSERT INTO agg.signing_players(player_id,data)
      SELECT i,$1::jsonb||jsonb_build_object('club',40000+i%400,'league',CASE WHEN i=52000 THEN 1 ELSE 9301 END)
      FROM generate_series(40000,52000) i`, [players.forward]);
+  // A contested key blocks both the reported player and the current owner. Unrelated prices stay eligible.
+  await x(`INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+     SELECT 'player','transfermarkt',i::text,i,true FROM generate_series(40000,57999) i WHERE i<>51999`);
+  await x(`INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at)
+     SELECT 'player','transfermarkt',i::text,CASE WHEN i=51998 THEN 51999 ELSE i END,
+            'candidate',CASE WHEN i=51998 OR i%499=0 THEN '2025-09-01'::timestamptz END
+     FROM generate_series(40000,57999) i WHERE i<>51999`);
   await x(`INSERT INTO core.player_market_values(player_id,valued_at,value_eur,source,as_of)
-     SELECT i,'2025-08-01',1000*i,'transfermarkt','2025-08-02' FROM generate_series(40000,52000) i
-     WHERE i%400<>5`);
+     SELECT i,'2025-08-01'::date - 60*n,CASE WHEN n>0 THEN 110000000 ELSE 1000*i END,'transfermarkt','2025-08-02'
+     FROM generate_series(0,10) n, generate_series(40000,57999) i WHERE i%400<>5 AND n<=10-i%5`);
   await x("ANALYZE");
   const ask = counting();
   const example = await ask("/api/forecasts/signing-example");
   assert.equal(example.status, 200);
-  assert.equal(example.body.player.name, "Player 51999");
+  assert.equal(example.body.player.name, "Player 51997");
   assert.equal(example.body.ideas.length, 8);
   const full = example.statements.filter((q) => q.includes("api.signing_players") && !q.includes("'ideas'"));
   assert.equal(full.length, 1);

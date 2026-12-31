@@ -276,7 +276,7 @@ def main(argv=None) -> int:
             "repair-duplicate-players", "repair-player-ownership", "repair-entities",
             "repair-incompatible-merges", "unmerge-false-positives",
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
-            "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-kick-periods",
+            "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-kick-periods", "repair-shot-clocks",
             "repair-league-results", "link-league-archives", "recover-league-reports", "align-league-fixtures", "repair-shot-names",
             "repair-reviewed-results", "repair-cup-overlap",
             "settle-match-reports", "settle-namesakes", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
@@ -292,7 +292,7 @@ def main(argv=None) -> int:
         ),
         default="sync",
     )
-    parser.add_argument("--season", type=int, help="Season start year for dated-player-backfill or repair-league-results")
+    parser.add_argument("--season", type=int, help="Season start year for dated-player-backfill, repair-league-results or repair-shot-clocks")
     parser.add_argument("--batch-size", type=int, help="Matches per transaction, at most 128")
     parser.add_argument("--max-batches", type=int, help="Maximum number of backfill transactions, at most 128")
     parser.add_argument("--since", help="ISO cutoff for unmerge-false-positives or first date for native-identity-replay")
@@ -425,16 +425,22 @@ def main(argv=None) -> int:
                              at_most=args.at_most, plan_sha256=args.plan_sha256)
         print(json.dumps(summary))
         return 0 if summary["status"] == "ok" else 1
-    if args.mode == "repair-shot-names":
-        from .shot_names import repair
+    if args.mode in ("repair-shot-names", "repair-shot-clocks"):
         allowed = {"--mode", "--database-url", "--opta-shot-events", "--dry-run", "--at-most", "--plan-sha256"}
+        kwargs = {}
+        if args.mode == "repair-shot-clocks":
+            from .shot_clocks import repair
+            allowed.add("--season")
+            kwargs["season"] = args.season
+        else:
+            from .shot_names import repair
         options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
         if not set(options) <= allowed or len(set(options)) != len(options):
             print(json.dumps({"status": "invalid_scope"}))
             return 1
         with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
             summary = repair(conn, path=args.opta_shot_events, dry_run=args.dry_run,
-                             at_most=args.at_most, plan_sha256=args.plan_sha256)
+                             at_most=args.at_most, plan_sha256=args.plan_sha256, **kwargs)
         print(json.dumps(summary))
         return 0 if summary["status"] == "ok" else 1
     if args.plan_sha256 is not None:

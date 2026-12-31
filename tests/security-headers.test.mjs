@@ -27,6 +27,8 @@
 //     Vercel's own scripts (analytics, speed insights) are same-origin: 'self'.
 //  C3 'unsafe-eval' in production (React only needs it in development).
 //  C4 Vercel's toolbar and comments on previews: allowed on a preview build only.
+//  B1 The beta (beta.agonetic.com, a preview on a domain of ours) listed by a search engine: every answer of a preview
+//     says noindex, and none of production does. Vercel says it for its own addresses only.
 //  C5 Reports with nowhere to go: report-uri and report-to name /api/csp-report, and
 //     Reporting-Endpoints declares it.
 //  R1 A report is written to the logs as one bounded line (path without its query).
@@ -186,6 +188,13 @@ test("C2 every origin the site needs is allowed", () => {
   ];
   assert.ok(embedded.length >= 2);
   assert.deepEqual([...csp["frame-src"]].sort(), embedded.sort());
+});
+
+test("B1 a preview asks not to be listed, production never does", () => {
+  const robots = (env) => securityHeaders(env).filter(({ key }) => key === "X-Robots-Tag").map(({ value }) => value);
+  assert.deepEqual(robots({ NODE_ENV: "production", VERCEL_ENV: "preview" }), ["noindex"]);
+  for (const env of [{ NODE_ENV: "production", VERCEL_ENV: "production" }, { NODE_ENV: "production" }, {}])
+    assert.deepEqual(robots(env), []);
 });
 
 test("C4 Vercel's toolbar on previews only", () => {

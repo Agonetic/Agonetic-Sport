@@ -5,6 +5,7 @@
 //  unreachable → 503; P6 the JWT only in X-Vega-Session upstream, never back, the browser's cookies and origin not
 //  forwarded; P7 no-store on every answer; P8 upstream down, slow or not JSON → 502 ACCOUNT_UNREACHABLE; P9 status,
 //  JSON body, If-Match and Content-Disposition passed through; P10 over 4 MiB → 413. W2 sync off → 503.
+//  P11 a preview, the beta included, shares the real accounts and the real Stripe: it never buys, changes nor stops a plan.
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -273,5 +274,28 @@ test("a first preference write forwards only the conditional create header", asy
     const invalid = await put(headers);
     assert.equal(invalid.status, 400);
     assert.equal(invalid.calls.length, 0);
+  }
+});
+
+test("P11 a preview never reaches the real payments; the rest of the account works there", async () => {
+  const was = process.env.VERCEL_ENV;
+  try {
+    process.env.VERCEL_ENV = "preview";
+    for (const path of ["checkout", "portal", "withdrawal"]) {
+      const out = await call("POST", `/api/account/${path}`, { headers: sameOrigin, body: "{}" });
+      assert.equal(out.status, 503, path);
+      assert.equal(out.body.error.code, "PAYMENTS_UNAVAILABLE");
+      assert.equal(out.calls.length + out.tokens.length, 0, path);
+    }
+    assert.equal((await call("GET", "/api/account/billing")).status, 200);
+    assert.equal((await call("POST", "/api/account/session", { headers: sameOrigin })).status, 200);
+    for (const env of ["production", undefined]) {
+      if (env) process.env.VERCEL_ENV = env;
+      else delete process.env.VERCEL_ENV;
+      assert.equal((await call("POST", "/api/account/checkout", { headers: sameOrigin, body: "{}" })).status, 200, env);
+    }
+  } finally {
+    if (was === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = was;
   }
 });

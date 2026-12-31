@@ -229,7 +229,8 @@ def _replace_shot_labels(conn, sid, mids, names):
 
 
 def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple], *,
-                     rejects_joined_shot=None, labels_only=None, preserve_missing_names=False) -> tuple[int, set[tuple[int, int]]]:
+                     rejects_joined_shot=None, labels_only=None, preserve_missing_names=False,
+                     event_players: set[int] | None = None) -> tuple[int, set[tuple[int, int]]]:
     """Give each (season, match) of `rows` exactly these rows, and leave alone a match that has them already.
 
     `cols` begins with season_id, match_id and the number of the row in the match. Returns the rows written and the
@@ -275,10 +276,26 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
             written += count
             mids = [mid for mid in mids if mid not in labels]
         if mids:
-            _bulk_delete_by_season_match(conn, target_table, [(sid, mid) for mid in mids])
-            written += conn.execute(sql.SQL(
+            # A scorer or substitute can be absent from both lineups and
+            # player stats. Publish the names leaving as well as arriving,
+            # and only for matches whose event rows actually changed.
+            returning = sql.SQL("")
+            if event_players is not None:
+                assert target_table == "match_events"
+                returning = sql.SQL(" RETURNING player_id, related_player_id")
+                removed = conn.execute(
+                    sql.SQL("DELETE FROM core.match_events WHERE season_id=%s AND match_id=ANY(%s)") + returning,
+                    (sid, mids),
+                )
+                event_players.update(pid for pair in removed for pid in pair if pid is not None)
+            else:
+                _bulk_delete_by_season_match(conn, target_table, [(sid, mid) for mid in mids])
+            inserted = conn.execute(sql.SQL(
                 "INSERT INTO {t} ({cols}) SELECT {cols} FROM {s} WHERE season_id = %s AND match_id = ANY(%s) ORDER BY match_id, {no}"
-            ).format(**names), (sid, mids)).rowcount
+            ).format(**names) + returning, (sid, mids))
+            written += inserted.rowcount
+            if event_players is not None:
+                event_players.update(pid for pair in inserted for pid in pair if pid is not None)
             changed.update((sid, mid) for mid in mids)
     return written, changed
 
@@ -1535,11 +1552,12 @@ def load_events(
             if rows:
                 stat_observations.record_opta(conn, "events", ((r[1], r) for r in rows))
                 marked = _mark_family_opta(conn, touched, ("events",))
+                event_players: set[int] = set()
                 count, changed = _replace_matches(
                     conn, "match_events",
                     ["season_id", "match_id", "seq", "team_id", "event_type", "minute", "period",
                      "player_id", "related_player_id", "is_own_goal", "is_penalty"],
-                    rows,
+                    rows, event_players=event_players,
                 )
                 written += count
                 changed |= marked
@@ -1638,7 +1656,7 @@ def load_events(
                         ([m for m, _s in touched_ev_m], [s for _m, s in touched_ev_m]),
                     ).rowcount:
                         changed |= crowded
-                _publish_matches_tx(conn, changed, event_players=set())
+                _publish_matches_tx(conn, changed, event_players=event_players)
     return total_rows, written
 
 

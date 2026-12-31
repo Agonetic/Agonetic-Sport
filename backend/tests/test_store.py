@@ -388,6 +388,97 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(x("SELECT candidate_entity_ids FROM ops.identity_review WHERE provider_key='m_001004'").fetchone(),
                          ([first],))
 
+    def test_the_first_terminal_report_must_also_have_a_possible_score(self):
+        fixture = self._opta_calendar()
+        x = self.db.execute
+
+        def save(body, **parts):
+            batch = self.normalize("summary", body)
+            batch.rows["core.matches"][0].update(parts)
+            with self.db.transaction():
+                x("SET LOCAL ROLE vega_collect")
+                return self.store.save_matches(batch, self.edition)
+
+        for n, prior in enumerate((None, "not_started", "in_play", "opta", "opta_live", "live_tied")):
+            day, key = (date(2025, 6, 1) + timedelta(days=32 * n)).isoformat(), f"m_00703{n}"
+            body = dict(self._away_first(key, day, (1, 1)), home_team=self.a, away_team=self.b)
+            previous = (1, 1) if prior in ("in_play", "opta_live", "live_tied") else (None, None)
+            if prior in ("opta", "opta_live"):
+                fixture(day, previous, status="in_play" if prior == "opta_live" else "not_started", key=key)
+            elif prior:
+                sheet = dict(body, status=prior, score_home=previous[0], score_away=previous[1])
+                if prior == "live_tied":
+                    sheet.update(status="in_play", score_penalty_home=2, score_penalty_away=2)
+                save(sheet)
+            with self.subTest(prior=prior):
+                for _ in range(2):
+                    save(body if prior == "live_tied" else dict(body, score_penalty_home=4, score_penalty_away=4))
+                    found = x("""SELECT status::text,home_score,away_score,home_penalty_score,away_penalty_score
+                                  FROM core.matches WHERE match_date=%s""", (day,)).fetchall()
+                    self.assertEqual(found, [("finished", 1, 1, None, None)])
+
+        phases = dict(home_score_90=1, away_score_90=1, home_score_et=2, away_score_et=2)
+        for i, (state, score, kicks, parts, expected) in enumerate([
+            ("finished", (None, None), (4, 3), {}, (None, None, None, None)),
+            ("awarded", (3, 0), (3, 2), {}, (None, None, None, None)),
+            ("finished", (2, 1), None, phases, (None, None, None, None)),
+            ("finished", (2, 2), (4, 3), phases, (2, 2, 4, 3)),
+            ("in_play", (1, 1), (2, 2), {}, (None, None, 2, 2)),
+            ("finished", (2, 1), (4, 3), dict(phases, home_score_90=1, away_score_90=0,
+                                             away_score_et=1, leg=2), (2, 1, 4, 3)),
+        ]):
+            day, key = (date(2025, 6, 1) + timedelta(days=32 * (i + 6))).isoformat(), f"m_00704{i}"
+            body = dict(self._away_first(key, day, score), status=state)
+            if kicks:
+                body.update(score_penalty_home=kicks[0], score_penalty_away=kicks[1])
+            with self.subTest(state=state, score=score):
+                mid, = save(body, **parts)
+                self.assertEqual(x("""SELECT home_score,away_score,home_score_et,away_score_et,home_penalty_score,
+                                      away_penalty_score FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
+                                 (*score, *expected))
+
+    def test_the_final_shootout_replaces_the_running_tally_on_a_joint_fixture(self):
+        fixture = self._opta_calendar()
+        x = self.db.execute
+        for i, (start, end) in enumerate([((1, 2), (4, 3)), ((2, 2), (4, 3)), ((1, 2), (None, None))]):
+            key, day = f"m_00705{i}", f"2026-03-{15+i:02d}"
+            mid = fixture(day, (1, 1), status="in_play", key=key)
+            body = dict(self._away_first(key, day, (1, 1)), home_team=self.a, away_team=self.b)
+            with self.subTest(start=start, end=end):
+                for status, tally in (("in_play", start), ("finished", end), ("finished", end)):
+                    update = dict(body, status=status, score_penalty_home=tally[0], score_penalty_away=tally[1])
+                    self.store.save_matches(self.normalize("summary", update), self.edition)
+                    self.assertEqual(x("""SELECT status::text,home_penalty_score,away_penalty_score
+                                           FROM core.matches WHERE id=%s""", (mid,)).fetchone(), (status, *tally))
+
+    def test_a_late_live_packet_does_not_reopen_a_finished_pitch_result(self):
+        self._opta_calendar()
+        body = self._away_first("m_007059", "2026-05-04", (2, 1))
+        mid, = self.store.save_matches(self.normalize("summary", body), self.edition)
+        for state in ("in_play", "not_started", "postponed", "suspended"):
+            with self.subTest(state=state), self.db.transaction(force_rollback=True):
+                self.store.save_matches(self.normalize("summary", dict(body, status=state, score_home=None, score_away=None)),
+                                        self.edition)
+                self.assertEqual(self.db.execute("""SELECT status::text,home_score,away_score FROM core.matches
+                                                    WHERE id=%s""", (mid,)).fetchone(), ("finished", 2, 1))
+
+    def test_a_reversed_pitch_sheet_cannot_award_the_old_shootout_to_the_loser(self):
+        self._opta_calendar()
+        x = self.db.execute
+        body = self._away_first("m_007055", "2026-05-04", (1, 1))
+        mid, = self.store.save_matches(self.normalize("summary", dict(body, score_penalty_home=4, score_penalty_away=3)),
+                                       self.edition)
+        def result():
+            return x("""SELECT home_team_id,away_team_id,home_score,away_score,home_penalty_score,away_penalty_score
+                        FROM core.matches WHERE id=%s""", (mid,)).fetchone()
+        before = result()
+        self.assertEqual(before[-2:], (4, 3))
+        for change in ({}, dict(score_home=2), dict(score_penalty_home=4, score_penalty_away=3)):
+            with self.subTest(change=change), self.db.transaction(force_rollback=True):
+                self.store.save_matches(self.normalize("summary", dict(body, home_team=self.a, away_team=self.b, **change)),
+                                        self.edition)
+                self.assertEqual(result(), before)
+
     def test_a_pitch_only_match_keeps_its_phases_on_a_stale_or_incomplete_replay(self):
         self._opta_calendar()
         x = self.db.execute

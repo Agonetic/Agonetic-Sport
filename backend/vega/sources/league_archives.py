@@ -31,6 +31,8 @@ def _calendar(conn, ed, archive, sid, lock):
             SELECT m.id, m.competition_season_id AS edition, m.match_date AS day, m.status::text,
                    m.home_team_id AS h, m.away_team_id AS a, m.home_score AS hs, m.away_score AS gs,
                    m.archive_key, m.date_unverified, m.home_penalty_score, m.away_penalty_score,
+                   m.home_score_90, m.away_score_90, m.home_score_et, m.away_score_et,
+                   m.source::text AS owner, m.has_playoff,
                    op.provider_key AS opta, v.provider_key AS reviewed
             FROM core.matches m
             LEFT JOIN core.provider_ids op ON op.entity_id=m.id AND op.entity_type='match'

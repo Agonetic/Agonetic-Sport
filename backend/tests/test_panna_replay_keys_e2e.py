@@ -298,6 +298,35 @@ class ReplayKeys(OptaFilesCase):
         self.assertEqual(self.apply_pair(self.plan("shots"))[0], [(2026, self.mid)])
         self.assertEqual(self.shots(self.mid)[50], (1, "penalties"))
 
+    def test_player_correction_neither_invents_nor_loses_a_kick_when_a_teammate_is_disputed(self):
+        for held, change in (
+            ((50,), "other_taker"), ((50,), "no_taker"), ((50,), "different_location"),
+            ((50, 51), "other_profile"), ((50, 51), "other_second"), ((50, 51), "other_action"),
+            ((50, 51, 52, 53, 54), "other_action"), ((50, 51, 52, 53, 54), "other_second"),
+        ):
+            for prior in ("penalties", "extra_time"):
+                with self.subTest(change=change, prior=prior), self.db.transaction(force_rollback=True):
+                    shots = self.legacy_shootout(*held)
+                    self.db.execute("""UPDATE core.shots SET period=%s WHERE season_id=2026
+                                     AND match_id=%s AND provider_shot_key='50'""", (prior, self.mid))
+                    if change in ("other_taker", "no_taker"):
+                        shots[1] = (*shots[1][:5], "a3" if change == "other_taker" else None, *shots[1][6:])
+                        shots_file(self.files / "opta_shot_events.parquet", shots)
+                    elif change == "other_profile":
+                        self.db.execute("""UPDATE core.shots SET player_id=%s WHERE season_id=2026
+                            AND match_id=%s AND provider_shot_key='51'""", (self.player["a3"], self.mid))
+                    else:
+                        correction = {"different_location": "x=30", "other_second": "second=10",
+                                      "other_action": "source_player_key='a3'"}[change]
+                        self.db.execute("UPDATE core.match_actions SET " + correction + " WHERE event_id=51")
+                    expected = self.shots(self.mid)
+                    before, _ = self.snapshot()
+                    self.apply_pair(self.plan("shots"))
+                    self.assertEqual(self.shots(self.mid), expected)
+                    after, _ = self.snapshot()
+                    self.assertEqual(after[0][1:], before[0][1:])
+                    self.assertEqual(after[1:], before[1:])
+
     def test_replays_distinguish_unknown_seconds_from_the_start_of_a_minute(self):
         self.sync(shots=[("om", 1, 47, None, H, "h1", MISS), ("om", 2, 47, 0, H, "h2", MISS)],
                   raw=[self.action, ("om", 2, MISS, 1, 47, 2, H, "h2")])

@@ -263,6 +263,29 @@ class ExtraTimeTest(CupFilesCase):
                                             FROM core.matches WHERE id=%s""", (mid,)).fetchone()
                 self.assertEqual(result, (2, 2, 5, 4) if key == "given" else (2, 2, None, None))
 
+    def test_a_second_source_confirming_both_scores_takes_precedence_over_a_partial_replay(self):
+        from vega.normalize import NormalizedFamily
+        from vega.store import Store
+
+        mid = self.match("om")
+        self.key("match", "m_cup", mid, provider="pitchapi")
+        self.key("team", "t_home", self.team[H], provider="pitchapi")
+        self.key("team", "t_away", self.team[A], provider="pitchapi")
+        fixtures = [self.file_row("om", (1, 1))]
+        self.sync(fixtures=fixtures, events=self.EVENTS, figures=self.FIGURES)
+        self.assertEqual(self.scores(mid), self.WON)
+        row = dict(id="m_cup", status="finished", home_team_id="t_home", away_team_id="t_away",
+                   match_date=TODAY - timedelta(days=10), home_score=2, away_score=1, home_score_90=1, away_score_90=1,
+                   home_score_et=2, away_score_et=1)
+        for report, expected in ((dict(row, away_score_et=None), [1, 1, 2, 1]), (row, None), (row, None)):
+            with self.db.transaction():
+                self.db.execute("SET LOCAL ROLE vega_collect")
+                Store(self.db).save_matches(NormalizedFamily(rows={"core.matches": [report]}), self.ed)
+            self.assertEqual(self.db.execute("SELECT computed_extra_time FROM core.matches WHERE id=%s", (mid,)).fetchone()[0],
+                             expected)
+        self.sync(fixtures=fixtures, events=self.EVENTS[:2], figures=[self.FIGURES[0], self.FIGURES[2]])
+        self.assertEqual(self.scores(mid), self.WON)
+
     def test_a_secondary_key_does_not_freeze_a_withdrawn_extra_time_winner(self):
         for day, key in enumerate(("current", "retired"), 10):
             with self.subTest(key=key):

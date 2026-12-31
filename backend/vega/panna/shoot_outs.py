@@ -100,7 +100,7 @@ def rebound_periods(rows, goals, keys, raw, previous=None):
     return found
 
 
-def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None):
+def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None, clocks=None):
     """Split late penalties only when both the played score and the whole decision agree.
 
     The provider's clock restarts at 90 or 120. An equaliser and a kick can even
@@ -132,7 +132,7 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None):
             return None
         explicit = None
         if raw is not None and key in raw.shots:
-            explicit = raw.shot(key, row)
+            explicit = "penalties" if clocks and key in clocks else raw.shot(key, row)
             if explicit not in ("second_half", "extra_time", "penalties"):
                 return None  # conflicting ID, clock, taker or outcome
         actor = row.player, row.minute
@@ -197,6 +197,8 @@ def confirmed_periods(rows, facts, goals, keys, raw, *, previous=None):
             periods[order.pop(0)] = "extra_time"
         elif known is not None or rows[first].minute < 120 <= rows[order[1]].minute:
             periods[order.pop(0)] = known
+    if clocks and {keys[i] for i in order} != set(raw.kick_keys):
+        return None
     periods.update(dict.fromkeys(order, "penalties"))
     played = [r for i, r in enumerate(rows) if r.goal and periods.get(i) != "penalties"]
     if tuple(sum((r.team == team) != bool(r.own) for r in played) for team in teams) != facts.final:
@@ -219,7 +221,7 @@ def conversion_owners(conn, mids, *, lock=False):
         (sorted(mids),))}
 
 
-def confirmed_conversions(rows, facts, events, keys, raw, *, by_clock=False):
+def confirmed_conversions(rows, facts, events, keys, raw, *, by_clock=False, clocks=None):
     """Some Opta files contain only successful kicks, even labelled OpenPlay.
 
     Never infer a decision from that list. Require a reported score, a period-five
@@ -260,11 +262,17 @@ def confirmed_conversions(rows, facts, events, keys, raw, *, by_clock=False):
                 attempts[row.team, row.player, row.minute] += 1
             continue
         action = raw.shots.get(keys[i])
-        if not action or not row.goal or row.outcome != "goal" or row.minute is None or row.minute < 90:
+        if not row.goal or row.outcome != "goal" or row.minute is None or row.minute < 90:
             return None
-        team, actor, minute, kind, period, _, _, second = action
-        if ((team, actor, minute, kind, period) != (row.team, row.player, row.minute, 16, 5)
-                or second is None or not 0 <= second < 60 or row.second not in (None, second)
+        if action:
+            team, actor, minute, kind, period, _, _, second = action
+            if (team, actor, minute, kind, period) != (row.team, row.player, row.minute, 16, 5):
+                return None
+        elif clocks and keys[i] in clocks:
+            team, minute, second = row.team, row.minute, clocks[keys[i]]
+        else:
+            return None
+        if (second is None or not 0 <= second < 60 or row.second not in (None, second)
                 or last is not None and (minute, second) <= last):
             return None
         last = minute, second

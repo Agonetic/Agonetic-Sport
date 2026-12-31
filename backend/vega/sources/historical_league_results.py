@@ -15,7 +15,7 @@ from psycopg.rows import dict_row
 from . import lock_scope, snapshot
 from .sportscore import OPTA_LEAGUES
 from ..models import _is_league
-from ..panna.native_identity import _identity_holds, undisputed_keys
+from ..panna.native_identity import _identity_holds, sealed_candidate_clubs as _confirmed_clubs
 from ..store import Store
 
 
@@ -140,28 +140,6 @@ def _previous(g, s, values, source):
                     and report.hostname and sheet.hostname and report.hostname != sheet.hostname, "changed day")
         for field in ("kickoff_at", "home_score_ht", "away_score_ht"):
             require(g[field] is None or g[field] == values[field], "changed " + field)
-
-
-def _confirmed_clubs(conn):
-    """A different, unresolved claim can name the club as a candidate (PN-201).
-
-    Only the same Opta key and owner as the sealed registry can still supply results.
-    A club that owns any disputed key, including a retired alias, stays out.
-    """
-    confirmed = undisputed_keys(conn, "team")
-    return {(key, tid) for key, tid in conn.execute("""
-        SELECT b.provider_key,b.entity_id FROM ops.identity_baseline_keys b
-        JOIN core.provider_ids p USING(entity_type,provider,provider_key,entity_id)
-        WHERE b.entity_type='team' AND b.provider='opta' AND b.is_current AND p.is_current
-          AND b.withheld AND NOT b.redirected
-          AND EXISTS (SELECT 1 FROM ops.identity_review r WHERE r.entity_type='team'
-                      AND r.status='pending' AND b.entity_id=ANY(r.candidate_entity_ids))
-          AND NOT EXISTS (SELECT 1 FROM ops.identity_review r WHERE r.entity_type='team'
-                          AND r.status='pending' AND r.resolved_entity_id=b.entity_id)
-          AND NOT EXISTS (SELECT 1 FROM core.provider_ids a
-                          JOIN ops.identity_guard_blocks g USING(entity_type,provider,provider_key)
-                          WHERE a.entity_type='team' AND a.entity_id=b.entity_id)
-        """) if key in confirmed}
 
 
 def _plan(conn, review, edition, holds, now, lock):

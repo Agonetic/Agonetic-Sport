@@ -10,6 +10,149 @@ from test_panna_kick_periods_e2e import conversion_match, conversions, series
 
 
 class RepairKicks(OptaFilesCase):
+    def test_missing_block_information_does_not_exclude_a_whole_legacy_decision(self):
+        import pyarrow.parquet as pq
+
+        mid = self.seed()
+        path = self.dir / "opta_shot_events.parquet"
+        baseline = self.command("--dry-run")
+        self.assertEqual(baseline["shots"], 3)
+        pq.write_table(pq.read_table(path).drop(["is_blocked"]), path)
+        previous = self.state()
+        absent = self.command("--dry-run")
+        self.assertEqual(self.state(), previous)
+        self.assertEqual(absent["moves"], baseline["moves"])
+        change = "UPDATE core.shots SET is_blocked=%s WHERE season_id=2026 AND match_id=%s AND provider_shot_key='104'"
+        self.db.execute(change, (None, mid))
+        unknown = self.command("--dry-run")
+        self.assertEqual(unknown["moves"], baseline["moves"])
+        self.assertNotEqual(absent["plan"], unknown["plan"])
+        self.db.execute(change, (True, mid))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.apply(unknown, status="changed")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM core.shots WHERE is_blocked").fetchone()[0], 1)
+
+    def held_actions(self, *withheld):
+        mid = self.seed()
+        # The equaliser and the second kick are at 91:45. Only the latter
+        # has a raw period-five action with a withheld local player link.
+        for i, (_, key, minute, second, side, actor, kind, *_) in enumerate(self.file, 1):
+            held = key in withheld
+            self.db.execute("""INSERT INTO core.match_actions(season_id, match_id, ordinal,
+                event_id, team_id, player_id, source_player_key, minute, second, type_code, period_code, x, y)
+                VALUES (2026,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,90,50)""",
+                (mid, i, key, self.team[side], None if held else self.player[actor], actor if held else None,
+                 minute, second, kind, 5 if key >= 100 else 2))
+        return mid
+
+    def test_a_legacy_save_and_conversion_need_both_raw_sources_not_a_new_player_link(self):
+        mid = self.held_actions(102, 104)
+        self.db.execute("""UPDATE core.shots SET player_id=NULL, reported_player_key=NULL,
+                           period='second_half', second=NULL
+                           WHERE season_id=2026 AND match_id=%s AND provider_shot_key='102'""", (mid,))
+        self.db.execute("""UPDATE core.shots SET period='penalties' WHERE season_id=2026
+                           AND match_id=%s AND provider_shot_key IN ('107')""", (mid,))
+        old = self.state()
+        plan = self.command("--dry-run")
+        self.assertEqual(self.state(), old)
+        self.assertEqual(plan["moves"], [["5", "penalties", "second_half"], ["102", "second_half", "penalties"],
+                                         ["104", "second_half", "penalties"]])
+        for change in ("source_player_key=NULL", "source_player_key='a3'", "type_code=14",
+                       "second=9", "x=0", "y=NULL", "team_id=NULL", "period_code=2"):
+            with self.subTest(change=change), self.db.transaction(force_rollback=True):
+                from vega.panna.kick_periods import repair
+                self.db.execute("UPDATE core.match_actions SET " + change + " WHERE event_id=104")
+                self.assertEqual(repair(self.db, path=self.dir / "opta_shot_events.parquet", dry_run=True)["shots"], 0)
+        self.db.execute("""UPDATE core.shots SET reported_player_key='wrong' WHERE season_id=2026
+                           AND match_id=%s AND provider_shot_key='102'""", (mid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.db.execute("""UPDATE core.shots SET reported_player_key=NULL WHERE season_id=2026
+                           AND match_id=%s AND provider_shot_key='102'""", (mid,))
+        self.db.execute("""INSERT INTO core.match_actions(season_id, match_id, ordinal,
+            event_id, team_id, source_player_key, minute, second, type_code, period_code, x, y)
+            SELECT season_id, match_id, 98, event_id, team_id, source_player_key, minute, second, 1, 5, x, y
+            FROM core.match_actions WHERE season_id=2026 AND match_id=%s AND event_id=104""", (mid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.db.execute("DELETE FROM core.match_actions WHERE season_id=2026 AND match_id=%s AND ordinal=98", (mid,))
+        current = self.command("--dry-run")
+        self.assertEqual(current["moves"], plan["moves"])
+        self.assertEqual(self.apply(current)["updated"], 3)
+        self.assertEqual(self.db.execute("""SELECT player_id, reported_player_key,period::text FROM core.shots
+                  WHERE season_id=2026 AND match_id=%s AND provider_shot_key='102'""", (mid,)).fetchall(),
+                         [(None, None, "penalties")])
+        # A later replay may only have the stored action sheet. It must not
+        # demote this verified attempt or backfill a name or key.
+        self.rebuild()
+        self.assertEqual(self.db.execute("""SELECT player_id,reported_player_key,period::text,second FROM core.shots
+                  WHERE season_id=2026 AND match_id=%s AND provider_shot_key='102'""", (mid,)).fetchone(),
+                         (None, None, "penalties", None))
+        self.assertEqual(self.rebuild()["shots"], 0)
+
+    def test_a_shot_refresh_keeps_the_held_action_clock_even_if_attempts_arrive_backwards(self):
+        mid = self.held_actions(102, 104)
+        self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.db.execute("UPDATE core.shots SET period='second_half' WHERE season_id=2026 AND match_id=%s", (mid,))
+        for order in (self.file[::-1], self.file):
+            self.sync(shots=order)
+            self.assertEqual({key: attempt[1] for key, attempt in self.shots(mid).items()},
+                             {4: "second_half", 5: "second_half", **dict.fromkeys(range(101,108), "penalties")})
+            self.assertEqual(self.db.execute("""SELECT event_id,player_id FROM core.match_actions WHERE season_id=2026
+               AND match_id=%s AND event_id IN (102,104) ORDER BY event_id""", (mid,)).fetchall(), [(102,None),(104,None)])
+
+    def rebuild(self):
+        from test_panna_halves_e2e import CARD, raw_file
+
+        raw = raw_file(self.dir / "events_Ligue_1.parquet", [("other", 99, CARD, 2, 70, 0, H, "h1")])
+        cmd = [sys.executable, "-m", "vega.panna", "--mode", "repair-opta-halves", "--opta-actions", str(raw)]
+        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
+                   V2_CALC_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_calc")
+        now = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(now.returncode, 0)
+        return json.loads(now.stdout)
+
+    def test_the_period_rebuild_checks_stored_raw_takers_when_no_shot_file_is_present(self):
+        mid = self.held_actions(102, 104)
+        self.db.execute("""UPDATE core.shots SET period='second_half'
+                           WHERE season_id=2026 AND match_id=%s AND provider_shot_key IN ('102','104')""", (mid,))
+        # Neither the source player nor the corrected clock is to be linked or copied into the shot.
+        self.db.execute("""UPDATE core.shots SET player_id=NULL, reported_player_key='a2'
+                           WHERE season_id=2026 AND match_id=%s AND provider_shot_key='104'""", (mid,))
+        for repeat in range(2):
+            now = self.rebuild()
+            self.assertEqual({k: v[1] for k, v in self.shots(mid).items()},
+                             {4: "second_half", 5: "second_half", **dict.fromkeys(range(101,108), "penalties")})
+            self.assertEqual(self.db.execute("""SELECT player_id,reported_player_key,second FROM core.shots
+              WHERE season_id=2026 AND match_id=%s AND provider_shot_key='104'""", (mid,)).fetchone(),
+                             (None, "a2", None))
+            if repeat:
+                self.assertEqual(now["shots"], 0)
+
+    def test_a_period_five_goal_can_be_timed_without_resolving_its_player(self):
+        mid = self.held_actions(102)
+        self.db.execute("""UPDATE core.shots SET period=CASE WHEN provider_shot_key='102'
+                           THEN 'second_half'::core.period ELSE 'penalties' END
+                           WHERE season_id=2026 AND match_id=%s AND provider_shot_key IN ('102','104','107')""", (mid,))
+        self.db.execute("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,candidate_entity_ids)
+                           VALUES ('player','opta','a1','N','AMBIGUOUS',ARRAY[%s]::int[])""", (self.player["a1"],))
+        old = self.state()
+        frozen = self.unchanged_fields(mid)
+        preview = self.command("--dry-run")
+        self.assertEqual(preview["moves"], [["5", "penalties", "second_half"], ["102", "second_half", "penalties"]])
+        self.assertEqual(self.state(), old)
+        for change in ("source_player_key=NULL", "source_player_key='a2'", "second=46", "x=31",
+                       "period_code=3", "team_id=NULL", "type_code=15"):
+            with self.subTest(change=change), self.db.transaction(force_rollback=True):
+                from vega.panna.kick_periods import repair
+                self.db.execute("UPDATE core.match_actions SET " + change + " WHERE event_id=102")
+                self.assertEqual(repair(self.db, path=self.dir / "opta_shot_events.parquet", dry_run=True)["shots"], 0)
+        self.assertEqual(self.apply(preview)["updated"], 2)
+        self.assertEqual(self.unchanged_fields(mid), frozen)
+        self.assertEqual(self.shots(mid)[5][1], "second_half")
+        self.assertEqual(self.shots(mid)[102][1], "penalties")
+        self.assertEqual(self.db.execute("SELECT player_id,source_player_key FROM core.match_actions WHERE event_id=102").fetchone(),
+                         (None, "a1"))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+
     def test_a_minute_only_file_and_an_event_clock_require_the_same_scorers_and_one_convention(self):
         owner = "clock"
         mid = self.match(owner, days=8, score=(2, 2), home_score_90=2, away_score_90=2, home_score_et=2,
@@ -40,6 +183,13 @@ class RepairKicks(OptaFilesCase):
                 self.assertEqual(self.db.execute(sql).rowcount, 1)
                 result = repair(self.db, path=self.dir / "opta_shot_events.parquet", dry_run=True)
                 self.assertEqual(result["shots"], 0)
+        self.db.execute("""UPDATE core.match_actions SET source_player_key='h3',player_id=NULL,x=90,y=50
+                           WHERE event_id=2636728397""")
+        unlinked = self.command("--dry-run")
+        self.assertEqual(unlinked["moves"], plan["moves"])
+        self.assertNotEqual(unlinked["plan"], plan["plan"])
+        self.apply(plan, status="changed")
+        plan = unlinked
         self.assertEqual(self.apply(plan)["updated"], 1)
         self.assertEqual(self.shots(mid)[2636726453][1], "second_half")
 
@@ -338,6 +488,44 @@ class RepairKicks(OptaFilesCase):
             with self.subTest(keys=keys):
                 self.assertEqual(self.command("--dry-run")["shots"], 0)
             self.db.execute("DELETE FROM core.match_actions WHERE season_id=2026 AND match_id=%s", (mid,))
+
+    def test_only_a_sealed_club_can_keep_its_decision_when_another_key_mentions_it(self):
+        mid = conversion_match(self, "cup-a")
+        self.replace(conversions("cup-a")[2])
+        x = self.db.execute
+        x("""UPDATE core.shots SET period='second_half'
+             WHERE season_id=2026 AND match_id=%s AND minute>=121""", (mid,))
+        tid = self.team[H]
+        x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,candidate_entity_ids)
+             VALUES ('team','uefa','unrelated','N','AMBIGUOUS',ARRAY[%s]::int[])""", (tid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        seal = """INSERT INTO ops.identity_baseline_keys(entity_type,provider,provider_key,entity_id,is_current,withheld,redirected)
+                  VALUES ('team','opta',%s,%s,%s,true,%s)"""
+        for owner, current, redirected in ((self.team[A], True, False), (tid, False, False), (tid, True, True)):
+            x(seal, (H, owner, current, redirected))
+            self.assertEqual(self.command("--dry-run")["shots"], 0)
+            x("DELETE FROM ops.identity_baseline_keys WHERE entity_type='team' AND provider_key=%s", (H,))
+        x(seal, (H, tid, True, False))
+        x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+             VALUES ('team','uefa','unrelated',%s,false)""", (tid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        x("DELETE FROM core.provider_ids WHERE provider='uefa' AND provider_key='unrelated'")
+        x("UPDATE ops.identity_review SET resolved_entity_id=%s WHERE provider_key='unrelated'", (tid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        x("UPDATE ops.identity_review SET resolved_entity_id=NULL WHERE provider_key='unrelated'")
+        x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,candidate_entity_ids)
+             VALUES ('team','opta',%s,'N','AMBIGUOUS',ARRAY[%s]::int[])""", (H, tid))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        x("DELETE FROM ops.identity_review WHERE provider='opta' AND provider_key=%s", (H,))
+        unchanged = self.unchanged_fields(mid)
+        review = "SELECT * FROM ops.identity_review WHERE provider_key='unrelated'"
+        identities = x(review).fetchall()
+        plan = self.command("--dry-run")
+        self.assertEqual((plan["matches"], plan["shots"], plan["periods"]), (1, 7, {"penalties": 7}))
+        self.assertEqual(self.apply(plan, limit=7)["updated"], 7)
+        self.assertEqual(self.unchanged_fields(mid), unchanged)
+        self.assertEqual(x(review).fetchall(), identities)
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
 
     def test_only_confirmed_clubs_and_goal_credits_can_separate_overlapping_attempts(self):
         self.seed()

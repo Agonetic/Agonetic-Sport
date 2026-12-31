@@ -42,7 +42,7 @@ from . import scope
 from .store import Store
 
 from . import archive_attestations, archive_regulation
-from .panna import archive_beneficiaries, archive_cup_ties, archive_decision_proof, archive_goal_pairs, archive_knockouts, archive_sides
+from .panna import archive_beneficiaries, archive_cup_ties, archive_decision_proof, archive_goal_pairs, archive_knockouts, archive_sides, archive_stages
 
 LAST_ARCHIVE_SEASON = 2020
 # After LAST_ARCHIVE_SEASON, each archive competition names the PitchAPI competition that
@@ -103,6 +103,7 @@ def code_manifest():
                  HERE / "panna/archive_cup_ties.py", archive_cup_ties.BOOK,
                  HERE / "panna/archive_knockouts.py", archive_knockouts.BOOK,
                  HERE / "panna/archive_goal_pairs.py", archive_goal_pairs.BOOK,
+                 HERE / "panna/archive_stages.py", archive_stages.BOOK, HERE / "panna/archive_stage_proof.py",
                  HERE / "panna/archive_decision_proof.py", HERE / "panna/archive_decisions.py",
                  HERE / "panna/archive_regulation.py", archive_decision_proof.BOOK):
         files[f"vega/{path.resolve().relative_to(HERE)}"] = path
@@ -740,20 +741,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
     paired_goals = archive_goal_pairs.protected_keys()
     for position, (match, row) in enumerate(zip(matches, rows)):
         key, edition_id = match["key"], editions[match["competitionId"]]
-        round_id = None
-        if match.get("round") and key not in paired_goals:
-            round_id = rounds.get((edition_id, match["round"]))
-            if round_id is None:
-                if write:
-                    round_id = rounds[(edition_id, match["round"])] = conn.execute(
-                        """INSERT INTO core.rounds(competition_season_id, name) VALUES (%s,%s)
-                           ON CONFLICT (competition_season_id, name) DO UPDATE SET name=EXCLUDED.name RETURNING id""",
-                        (edition_id, match["round"]),
-                    ).fetchone()[0]
-                else:
-                    round_id = f"new:{edition_id}|{match['round']}"
         if stored is None:
-            probe = candidate_values(match, row, edition_id, start, round_id, None, None, position, provider_of)
+            probe = candidate_values(match, row, edition_id, start, None, None, None, position, provider_of)
             columns = list(probe)
             stored = {k: (ident, tuple(rest[:-3]), rest[-3], rest[-2], rest[-1]) for k, ident, *rest in conn.execute(
                 f"SELECT archive_key, id, {', '.join(f'{c}::text' for c in columns)}, revision, home_team_id, away_team_id FROM core.matches "
@@ -767,6 +756,19 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                 if event[0] == "goal":
                     goals_stored[match_id].append(tuple(event[EVENT_COLUMNS.index(c)] for c in GOAL_COLUMNS))
         known = stored.get(key)
+        stage = known and archive_stages.book()["sheets"].get(key)
+        round_id = None
+        if match.get("round") and key not in paired_goals:
+            round_id = rounds.get((edition_id, match["round"]))
+            if round_id is None:
+                if write and not stage:
+                    round_id = rounds[(edition_id, match["round"])] = conn.execute(
+                        """INSERT INTO core.rounds(competition_season_id, name) VALUES (%s,%s)
+                           ON CONFLICT (competition_season_id, name) DO UPDATE SET name=EXCLUDED.name RETURNING id""",
+                        (edition_id, match["round"]),
+                    ).fetchone()[0]
+                else:
+                    round_id = f"new:{edition_id}|{match['round']}"
         before = None if known is None else {"row": dict(zip(columns, known[1])), "goals": [list(g) for g in goals_stored.get(known[0], [])],
                                               "events": events_stored.get(known[0], [])}
         reason = held_matches.get(key) or (QUARANTINE.get(key) or {}).get("reason") or (match.get("held") if known is not None else None)
@@ -803,6 +805,16 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                     or before["row"]["away_team_name"] != match.get("team2")
                     or before["row"]["competition_season_id"] != str(edition_id)):
                 reason = "fixture_change"
+        if not reason and stage:
+            # Verify against the stored owners before Loader.side can create a
+            # club. Only the bounded command can publish the reviewed phases.
+            values = candidate_values(match, row, edition_id, start, round_id, known[3], known[4],
+                                      before["row"]["archive_position"], provider_of)
+            incoming = [[_pg_text(v) for v in g] for g in goal_rows(match, known[3], known[4])]
+            if archive_stages.same_replay(stage, known, before, {k: _pg_text(v) for k, v in values.items()},
+                                          incoming, match.get("country")):
+                continue
+            reason = "reviewed_stages"
         if reason:
             entry = {"key": key, "class": "held", "held": reason}
             if known is not None:

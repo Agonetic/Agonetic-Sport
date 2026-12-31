@@ -280,7 +280,7 @@ def main(argv=None) -> int:
             "repair-league-results", "link-league-archives", "recover-league-reports", "align-league-fixtures", "repair-shot-names",
             "repair-reviewed-results",
             "settle-match-reports", "settle-namesakes", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
-            "repair-archive-decisions", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries",
+            "repair-archive-decisions", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries",
             "repair-phase3-cleanup",
             "merge-reep-zero-fact-stubs", "purge-phantom-pms", "repair-stranded-pfo",
             "repair-false-dob-merges", "repair-pitchapi-dup-players",
@@ -363,9 +363,11 @@ def main(argv=None) -> int:
         print("--mode resolve-reviews does not support --dry-run. Use --mode review to inspect pending items.", file=sys.stderr)
         return 1
     if args.mode in ("repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
-                     "repair-archive-decisions", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries"):
+                     "repair-archive-decisions", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries"):
         if args.mode == "repair-archive-sides":
             from .archive_sides import repair
+        elif args.mode == "repair-archive-stages":
+            from .archive_stages import repair
         elif args.mode == "repair-archive-knockouts":
             from .archive_knockouts import repair
         elif args.mode == "repair-archive-decisions":

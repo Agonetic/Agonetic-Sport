@@ -152,11 +152,34 @@ class ArchiveRepeatedGoals(unittest.TestCase):
                 from vega.panna.archive_repeated_goals import repair
                 self.x(mutation)
                 before = self.images()
+                self.x("SET LOCAL ROLE vega_collect")
                 result = repair(self.db, dry_run=False, at_most=1, plan_sha256=plan["plan_sha256"])
                 self.assertEqual(result["status"], "plan_changed")
                 self.assertEqual(self.images(), before)
         self.x("UPDATE core.match_events SET updated_at=updated_at+interval '1 second' WHERE seq=0")
         self.cli("--at-most", "1", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
+        self.assertEqual(self.x("SELECT count(*) FROM ops.archive_plans").fetchone()[0], 0)
+
+    def test_enriched_or_previously_computed_fixture_never_appears_in_a_new_plan(self):
+        self.venissieux()
+        for change in (
+            "computed_extra_time=ARRAY[2,2,2,2]::smallint[]",
+            "computed_shootout=ARRAY[5,4]::smallint[]",
+            "leg=2",
+            "kickoff_at=now()",
+            "first_finished_at=now()",
+            "match_number=10",
+            "attendance=400",
+            "has_playoff=true",
+            "group_name='C'",
+        ):
+            with self.subTest(change=change):
+                self.x("UPDATE core.matches SET " + change)
+                before = self.images()
+                report = self.cli("--dry-run")
+                self.assertEqual(before, self.images())
+                self.x("UPDATE core.matches SET " + change.split("=")[0] + "=NULL")
+                self.assertEqual((report["matches"], report["held"]), (0, {"fixture": 1}))
         self.assertEqual(self.x("SELECT count(*) FROM ops.archive_plans").fetchone()[0], 0)
 
     def test_replay_does_not_create_new_sides_or_an_unseen_round(self):

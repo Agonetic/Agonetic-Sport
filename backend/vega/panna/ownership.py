@@ -2505,44 +2505,32 @@ def _cleanup_wrong_homonym_tm_history_tx(
             }
             has_skey = "source_key" in pt_cols
             if has_skey:
-                coalesce_cols = [
-                    c for c in (
+                # A completed move supersedes its earlier announcement, including
+                # the fee and dates. Never backfill it from a stale announcement.
+                fields = [
+                    sql.SQL("{c}=CASE WHEN t.pending AND NOT f.pending THEN f.{c} ELSE coalesce(t.{c},f.{c}) END")
+                    .format(c=sql.Identifier(column))
+                    for column in (
                         "transfer_date", "from_team_id", "to_team_id", "kind", "fee_eur",
                         "season_label", "from_provider_club", "to_provider_club",
                         "market_value_eur", "contract_until",
-                    )
-                    if c in pt_cols
+                    ) if column in pt_cols
                 ]
-                if coalesce_cols:
-                    set_sql = sql.SQL(", ").join(
-                        sql.SQL("{c} = coalesce(t.{c}, f.{c})").format(c=sql.Identifier(c))
-                        for c in coalesce_cols
-                    )
-                    cur.execute(
-                        sql.SQL(
-                            """UPDATE core.player_transfers t
-                               SET {sets}, updated_at = now()
+                if "absent_since" in pt_cols:
+                    fields.append(sql.SQL("absent_since=CASE WHEN t.pending AND NOT f.pending THEN f.absent_since ELSE t.absent_since END"))
+                cur.execute(
+                    sql.SQL("""UPDATE core.player_transfers t
+                               SET {fields}, pending=f.pending, updated_at=now(),
+                                   as_of=CASE WHEN t.pending AND NOT f.pending THEN f.as_of ELSE t.as_of END
                                FROM core.player_transfers f
-                               WHERE t.player_id = %s AND t.source = 'transfermarkt'
-                                 AND f.player_id = %s AND f.source = 'transfermarkt'
-                                 AND f.source_key IS NOT NULL AND t.source_key = f.source_key"""
-                        ).format(sets=set_sql),
-                        (to_pid, from_pid),
-                    )
-                # R3-P0-3: Copy player_transfer_absences from f.id -> t.id BEFORE deleting same-key f (ON DELETE CASCADE)!
+                               WHERE t.player_id=%s AND t.source='transfermarkt'
+                                 AND f.player_id=%s AND f.source='transfermarkt'
+                                 AND t.source_key=f.source_key AND (t.pending OR NOT f.pending)""").format(
+                        fields=sql.SQL(", ").join(fields)
+                    ), (to_pid, from_pid),
+                )
                 if cur.execute("SELECT to_regclass('core.player_transfer_absences') IS NOT NULL").fetchone()[0]:
-                    cur.execute(
-                        """INSERT INTO core.player_transfer_absences(transfer_id, source_key, absent_since, seen_again_on)
-                           SELECT t.id, a.source_key, a.absent_since, a.seen_again_on
-                           FROM core.player_transfer_absences a
-                           JOIN core.player_transfers f ON f.id = a.transfer_id
-                           JOIN core.player_transfers t
-                             ON t.player_id = %s AND t.source = 'transfermarkt'
-                            AND f.source_key IS NOT NULL AND t.source_key = f.source_key
-                           WHERE f.player_id = %s AND f.source = 'transfermarkt'
-                           ON CONFLICT (transfer_id, absent_since) DO NOTHING""",
-                        (to_pid, from_pid),
-                    )
+                    _copy_transfer_absences(cur, [(from_pid, to_pid)])
                 cur.execute(
                     """DELETE FROM core.player_transfers f
                        WHERE f.player_id = %s AND f.source = 'transfermarkt'
@@ -2674,6 +2662,8 @@ def _adoption_reep_compatible(
     okey: str,
     bio: dict,
     reep_index,
+    *,
+    opta_entity_id: int,
     kh_mids: set[int] | list[int] | None = None,
 ) -> bool:
     """Verify a NULL-DOB hijacker adoption candidate via 1:1 Reep opta<->transfermarkt bijection under lock (PN-75 / PN-99)."""
@@ -2686,7 +2676,7 @@ def _adoption_reep_compatible(
         return False
     ok_g, _rid_g, _reason_g = verify_reep_player_pair_guards(
         cur, reep_index, opta_key=okey, entity_id=adopt_pid, tm_key=str(tm_key),
-        opta_match_ids=kh_mids, corroborated=False, require_ledger=True,
+        opta_entity_id=opta_entity_id, opta_match_ids=kh_mids, corroborated=False, require_ledger=True,
     )
     if not ok_g:
         return False
@@ -2748,6 +2738,7 @@ def _find_hijacker_adoption_candidate(
     bio: dict,
     excluded_pids: set[int],
     *,
+    opta_entity_id: int,
     okey: str | None = None,
     reep_index=None,
     kh_mids: set[int] | list[int] | None = None,
@@ -2783,7 +2774,9 @@ def _find_hijacker_adoption_candidate(
         matched_r = [
             int(r[0]) for r in cands
             if int(r[0]) not in excluded_pids
-            and _adoption_reep_compatible(conn, int(r[0]), okey, bio, reep_index, kh_mids=kh_mids)
+            and _adoption_reep_compatible(
+                conn, int(r[0]), okey, bio, reep_index, opta_entity_id=opta_entity_id, kh_mids=kh_mids,
+            )
         ]
         return matched_r[0] if len(matched_r) == 1 else None
 
@@ -6115,13 +6108,9 @@ def _repair_player_ownership_impl(
                 victim_attested_mids = {vmid for vk in victim_okeys for (vmid, _vt) in okey_apps.get(vk, {}) if vmid in attested_mids}
 
                 l_mids, l_eds, l_teams, l_seasons = _collect_local_scopes([c_pid, d_pid])
-                adopt_cand_pid = (
-                    _find_hijacker_adoption_candidate(
-                        conn, bio_h, {c_pid, d_pid},
-                        okey=k_h, reep_index=reep_index, kh_mids=kh_attested_mids,
-                    )
-                    if reep_index is not None
-                    else _find_hijacker_adoption_candidate(conn, bio_h, {c_pid, d_pid})
+                adopt_cand_pid = _find_hijacker_adoption_candidate(
+                    conn, bio_h, {c_pid, d_pid}, opta_entity_id=c_pid,
+                    okey=k_h, reep_index=reep_index, kh_mids=kh_attested_mids,
                 )
                 adopt_mids, adopt_eds, adopt_teams, adopt_seasons = (
                     _collect_local_scopes([adopt_cand_pid])
@@ -6475,7 +6464,8 @@ def _repair_player_ownership_impl(
                                                     h_pid_tx = adopt_cand_pid
                                                     adopted_tx = True
                                             elif reep_index is not None and _adoption_reep_compatible(
-                                                cur, adopt_cand_pid, k_h, bio_h, reep_index, kh_mids=live_kh_att_mids,
+                                                cur, adopt_cand_pid, k_h, bio_h, reep_index,
+                                                opta_entity_id=c_pid, kh_mids=live_kh_att_mids,
                                             ):
                                                 r_id_ad, tm_k_ad, _r_err_ad = reep_index.resolve_1to1_detailed("player", "opta", k_h, "transfermarkt")
                                                 h_pid_tx = adopt_cand_pid

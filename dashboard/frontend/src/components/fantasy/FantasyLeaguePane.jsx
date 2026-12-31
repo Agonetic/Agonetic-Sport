@@ -11,7 +11,6 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   Eye,
-  Loader2,
   Medal,
   RefreshCw,
   X,
@@ -22,6 +21,7 @@ import {
 } from "../../services/fantasy-client.js";
 import { compareRivalSquads } from "../../services/fantasy-analytics.js";
 import { number } from "../../services/format.js";
+import DotLoader from "../DotLoader.jsx";
 import { Media } from "../UI.jsx";
 
 const CLOSED_RIVAL = Object.freeze({
@@ -294,11 +294,11 @@ export default function FantasyLeaguePane({
               onClick={onRefresh}
               disabled={refreshing}
             >
-              <RefreshCw
-                size={13}
-                className={refreshing ? "account-spin" : undefined}
-                aria-hidden="true"
-              />
+              {refreshing ? (
+                <DotLoader />
+              ) : (
+                <RefreshCw size={13} aria-hidden="true" />
+              )}
               <span>{t("fantasyClub.rank.loadAction")}</span>
             </button>
           </div>
@@ -346,12 +346,11 @@ export default function FantasyLeaguePane({
       {selectedLeague && tableState.loading && (
         <section className="fc-panel">
           <p className="fantasy-standings-loading">
-            <Loader2 size={14} className="account-spin" aria-hidden="true" />
-            <span>
+            <DotLoader>
               {t("fantasyClub.rank.loadingTable", {
                 name: selectedLeague.name,
               })}
-            </span>
+            </DotLoader>
           </p>
         </section>
       )}
@@ -563,16 +562,11 @@ export default function FantasyLeaguePane({
                 <div className="fc-drawer__body">
                   {rivalState.loading ? (
                     <p className="fantasy-standings-loading">
-                      <Loader2
-                        size={14}
-                        className="account-spin"
-                        aria-hidden="true"
-                      />
-                      <span>
+                      <DotLoader>
                         {t("fantasyClub.rival.loading", {
                           name: rivalState.row?.teamName || "",
                         })}
-                      </span>
+                      </DotLoader>
                     </p>
                   ) : rivalState.error || !comparison ? (
                     <p className="fc-muted">

@@ -72,6 +72,7 @@ import { number } from "../services/format.js";
 import { localizeCountry } from "../i18n/countries.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { useI18nExtra } from "../i18n/extra-client.js";
+import DotLoader from "./DotLoader.jsx";
 import { Empty, Grade, Media, Missing, Skeleton } from "./UI.jsx";
 import NationalFlag from "./NationalFlag.jsx";
 import PageFeedback from "./PageFeedback.jsx";
@@ -986,12 +987,11 @@ export default function FantasyClubDashboard() {
                   onClick={handleRefreshLive}
                   disabled={refreshing}
                 >
-                  <RefreshCw
-                    size={14}
-                    strokeWidth={1.9}
-                    className={refreshing ? "account-spin" : undefined}
-                    aria-hidden="true"
-                  />
+                  {refreshing ? (
+                    <DotLoader />
+                  ) : (
+                    <RefreshCw size={14} strokeWidth={1.9} aria-hidden="true" />
+                  )}
                   <span>{t("account.fantasy.refreshAction")}</span>
                 </button>
               )}

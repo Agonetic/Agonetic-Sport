@@ -122,6 +122,9 @@ export function resolvePlanStub(name) {
   return null;
 }
 
+/** The waiting sign (components/DotLoader.jsx): its words alone. */
+export const DotLoader = children;
+
 /** `file` relative to dashboard/frontend/src; `stubs` by import specifier. Returns module.exports. */
 export async function compile(file, stubs) {
   const filename = path.join(root, "dashboard/frontend/src", file);
@@ -151,6 +154,7 @@ export async function compile(file, stubs) {
       if (i18n) return i18n;
       const plan = resolvePlanStub(name);
       if (plan) return plan;
+      if (/(^|\/)DotLoader\.jsx$/.test(name)) return { __esModule: true, default: DotLoader };
       throw Error("Unexpected import " + name);
     },
     mod,

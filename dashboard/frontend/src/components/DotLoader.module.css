@@ -1,0 +1,94 @@
+/*
+ * The movements "Core Spiral" (dotm-square-3) and "Twin Orbit" (dotm-square-4) of Dot Matrix, brought here in plain CSS.
+ * https://dotmatrix.zzzzshawn.cloud, https://github.com/zzzzshawn/matrix
+ * Copyright (c) 2026 dot-matrix contributors, all rights reserved. Their licence lets a product use them, commercial or
+ * not; it forbids offering them as components of their own or in a component library.
+ */
+.dots {
+  --cycle: 1500ms;
+  display: inline-grid;
+  flex: none;
+  grid-template-columns: repeat(5, var(--dot, 2px));
+  gap: var(--gap, 1px);
+  vertical-align: middle;
+}
+.dots i {
+  height: var(--dot, 2px);
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.24;
+  animation: spiral var(--cycle) linear infinite;
+  animation-delay: calc(var(--rank) * 0.04 * var(--cycle));
+}
+.line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.line .dots {
+  color: var(--ink-strong);
+}
+
+/* The outer ring turns one way on its sixteen dots, the inner one the other way on its eight, round an empty centre. */
+.orbit i {
+  animation: orbit var(--cycle) linear infinite;
+  animation-delay: calc(var(--rank) * 0.0625 * var(--cycle));
+}
+.orbit
+  i:is(
+    :nth-child(n + 7):nth-child(-n + 9),
+    :nth-child(12),
+    :nth-child(14),
+    :nth-child(n + 17):nth-child(-n + 19)
+  ) {
+  animation-delay: calc((16 - var(--rank)) * 0.125 * var(--cycle));
+}
+.orbit i:nth-child(13) {
+  visibility: hidden;
+}
+
+@keyframes spiral {
+  0%,
+  100% {
+    opacity: 0.08;
+  }
+  8% {
+    opacity: 1;
+  }
+  16% {
+    opacity: 0.644;
+  }
+  24% {
+    opacity: 0.442;
+  }
+  32% {
+    opacity: 0.24;
+  }
+  40% {
+    opacity: 0.12;
+  }
+}
+@keyframes orbit {
+  0%,
+  100% {
+    opacity: 0.08;
+  }
+  10% {
+    opacity: 1;
+  }
+  20% {
+    opacity: 0.61;
+  }
+  30% {
+    opacity: 0.392;
+  }
+  40% {
+    opacity: 0.14;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dots i {
+    animation: none;
+    opacity: calc(0.16 + var(--rank) / 24 * 0.78);
+  }
+}

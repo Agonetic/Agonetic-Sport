@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createResourceCache } from "../dashboard/frontend/src/services/resource-cache.js";
+import { matchResourceKey } from "../dashboard/frontend/src/services/match-resources.js";
+import { tree } from "./support/render-tree.mjs";
 
 test("navigation reuses a fresh response and refreshes it after its lifetime", async () => {
   let now = 0,
@@ -145,6 +147,42 @@ test("the cache bounds unobserved entries while retaining subscribed values", as
   assert.equal(cache.value("visible"), 0);
   assert.equal(cache.forget("visible"), false);
   unsubscribe();
+});
+
+test("a forced final result outlives a pending refresh, including a late failure", async () => {
+  for (const failed of [false, true]) {
+    let now = 0;
+    const cache = createResourceCache({ now: () => now, maxAge: 100 });
+    const key = matchResourceKey({ publicationVersion: "44" }, "summary", "m_aaaaaa");
+    const { updateResource } = tree({
+      "services/resource-cache.js": { createResourceCache: () => cache },
+    })("services/resources.js");
+    const seen = [];
+    const stop = cache.subscribe(key, (view) => seen.push(view));
+    const late = Promise.withResolvers();
+    cache.seed(key, { status: "in_play" });
+    now = 101;
+    const pending = cache.load(key, () => late.promise);
+    await Promise.resolve();
+    const final = { status: "finished" };
+    updateResource(key, final);
+    const snapshot = seen.at(-1);
+    const published = cache.updatedAt(key);
+    assert.equal(snapshot.value, final);
+    now = published + 49;
+    if (failed) {
+      late.reject(new Error("cut"));
+      await assert.rejects(pending, /cut/);
+    } else {
+      late.resolve({ status: "in_play" });
+      assert.equal((await pending).status, "in_play");
+    }
+    assert.equal(seen.at(-1), snapshot);
+    assert.equal(cache.peek(key), snapshot);
+    assert.equal(cache.updatedAt(key), published);
+    assert.equal(await cache.load(key, () => assert.fail("fresh final")), final);
+    stop();
+  }
 });
 
 test("seed reuses server data but cannot overwrite fresher or in-flight client work", async () => {

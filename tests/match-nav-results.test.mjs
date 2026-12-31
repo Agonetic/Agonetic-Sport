@@ -7,6 +7,7 @@ import {
   renderToStaticMarkup,
 } from "./support/render-component.mjs";
 import { tree } from "./support/render-tree.mjs";
+import { openPage } from "./support/drive-component.mjs";
 import { navMatch } from "../dashboard/frontend/src/services/match-nav.js";
 
 const time = "2030-10-12T16:30:00Z";
@@ -46,6 +47,7 @@ function links({
   scores = {},
   currentLive,
   current = first,
+  requested,
 } = {}) {
   const links = {};
   const load = tree({
@@ -77,7 +79,10 @@ function links({
         href: (path, params) => path + "?" + new URLSearchParams(params),
       }),
     },
-    "hooks/useLiveScores.js": () => ({ [a.id]: scores.a, [b.id]: scores.b }),
+    "hooks/useLiveScores.js": (ids) => {
+      requested?.push(...ids);
+      return { [a.id]: scores.a, [b.id]: scores.b };
+    },
     "components/UI.jsx": {
       ClubCrest: () => null,
       Modal: ({ children }) => children,
@@ -102,6 +107,47 @@ function links({
 }
 
 test.beforeEach((t) => t.mock.timers.enable({ apis: ["Date"], now }));
+
+test("a provisional final still reaches every link after the calendar labels a missing result", (t) => {
+  const requested = [];
+  t.mock.timers.setTime(Date.parse(time) + 56 * 3600_000);
+  const final = { ...live, status: "finished", score: { home: 2, away: 1 } };
+  const scores = { b: final };
+  const { tile, row, step } = links({ scores, requested }).b;
+  for (const link of [tile, row, step]) assert.match(link.label, /2–1/);
+  assert.ok(requested.includes(b.id));
+  assert.match(links({ currentLive: { ...final, match: a.id } }).a.tile.label, /2–1/);
+  assert.match(links({ second: fixture("b", shootout), scores }).b.tile.label, /1–1/);
+  const missing = defaultI18nContext.t("calendar.withoutResult");
+  assert.ok(links().b.row.content.includes(missing));
+  assert.ok(links({ scores: { b: live } }).b.row.content.includes(missing));
+  requested.length = 0;
+  t.mock.timers.setTime(Date.parse(time) + 75 * 3600_000);
+  assert.ok(links({ scores, requested }).b.row.content.includes(missing));
+  assert.deepEqual(requested, []);
+});
+
+test("a late season response after sleep asks for provisional results in the fallback window", async (t) => {
+  let value, requested;
+  const page = openPage(t);
+  const Head = tree({
+    "next/navigation": { useSearchParams: () => new URLSearchParams() },
+    "hooks/FootballContext.jsx": { useFootballData: () => ({ statusKnown: true, href: () => "/match" }) },
+    "hooks/useLiveScores.js": (ids) => { requested = ids; return {}; },
+    "services/resources.js": { useResource: () => ({ value, loading: !value }) },
+    "i18n/I18nProvider.jsx": defaultI18nStub,
+  })("components/MatchNav.jsx").default;
+  const settled = fixture("a", shootout);
+  const props = { match: { ...settled, leagueId: "l_test", season: "2030/2031" } };
+  const kickoff = Date.parse(time);
+  t.mock.timers.setTime(kickoff - 3600_000);
+  const head = await page.mount(Head, props);
+  assert.deepEqual(requested, []);
+  t.mock.timers.setTime(kickoff + 5 * 3600_000);
+  value = { matches: [settled, b], rounds: { [a.id]: settled.round, [b.id]: b.round } };
+  await head.render(props);
+  assert.deepEqual(requested, [b.id]);
+});
 
 test("a shoot-out stays separate from the goals through settlement and corrections", () => {
   const scores = {

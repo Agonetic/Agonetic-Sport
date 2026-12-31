@@ -975,7 +975,7 @@ export default function MatchAnalyses({
         </Views>
       )}
       {current === "sequences" && layer === "noShot" && (
-        <NoShot {...{ view, match }} />
+        <NoShot key={scopeKey} {...{ view, match }} />
       )}
       {review &&
         (current === "pressing" ||

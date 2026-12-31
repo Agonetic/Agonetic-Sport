@@ -2318,6 +2318,11 @@ class Ingestor:
                 if x["event_type"] in GOAL_TYPES and x.get("period") != "penalties" and x["side"] == side
             )
 
+        def same_phase(inc, st):
+            # Ordinary period and minute corrections are allowed, but shootout
+            # events belong to a separate ledger even at the same minute.
+            return (inc.get("period") == "penalties") == (st.get("period") == "penalties")
+
         # Cross-frame identifiable-player dismissal dedup (second_yellow / red_card against active stored red_card).
         for inc in incoming:
             if inc["event_type"] != "red_card":
@@ -2325,7 +2330,8 @@ class Ingestor:
             if not _actor_key(inc["player_id"], inc["player_name"]):
                 continue
             for st in active_stored:
-                if st["seq"] in matched_seq or st["event_type"] != "red_card" or st.get("team_id") != inc["team_id"]:
+                if (st["seq"] in matched_seq or st["event_type"] != "red_card"
+                        or st.get("team_id") != inc["team_id"] or not same_phase(inc, st)):
                     continue
                 if _same_actor(inc["player_id"], inc["player_name"], st.get("player_id"), st.get("player_name")):
                     m1, m2 = inc["minute"], st.get("minute")
@@ -2342,6 +2348,7 @@ class Ingestor:
                     continue
                 if (
                     st["event_type"] == inc["event_type"]
+                    and same_phase(inc, st)
                     and st.get("team_id") == inc["team_id"]
                     and st.get("minute") == inc["minute"]
                     and st.get("minute_added") == inc["minute_added"]
@@ -2368,6 +2375,7 @@ class Ingestor:
                     continue
                 if (
                     st["event_type"] == inc["event_type"]
+                    and same_phase(inc, st)
                     and st.get("team_id") == inc["team_id"]
                     and st.get("minute") == inc["minute"]
                     and st.get("minute_added") == inc["minute_added"]
@@ -2414,7 +2422,7 @@ class Ingestor:
             )
             if not (cat_i == cat_s or unclassified_pen_match):
                 return False
-            if st.get("team_id") != inc["team_id"]:
+            if st.get("team_id") != inc["team_id"] or not same_phase(inc, st):
                 return False
             if not _actor_key(inc["player_id"], inc["player_name"]) or not _actor_key(st.get("player_id"), st.get("player_name")):
                 return False
@@ -2486,13 +2494,13 @@ class Ingestor:
                     continue
                 close_st = [
                     st for st in rem_goal_st
-                    if st["seq"] not in matched_seq and (_elapsed_diff(inc, st) is not None and _elapsed_diff(inc, st) <= 2)
+                    if st["seq"] not in matched_seq and same_phase(inc, st) and _elapsed_diff(inc, st) <= 2
                 ]
                 if len(close_st) == 1:
                     st = close_st[0]
                     close_inc = [
                         x for x in rem_goal_inc
-                        if x["_idx"] not in matched_inc and (_elapsed_diff(x, st) is not None and _elapsed_diff(x, st) <= 2)
+                        if x["_idx"] not in matched_inc and same_phase(x, st) and _elapsed_diff(x, st) <= 2
                     ]
                     if len(close_inc) == 1:
                         pair(inc, st)
@@ -2820,13 +2828,14 @@ class Ingestor:
 
         # LP-01: Track active non-cancelled red cards per side on StateTable + AppSync WS so
         # score-only consumers (/live/scores) compute exact in-play win probabilities without N+1 detail calls.
+        # Keep retractions on the match through child expiry, key rotation and staging recovery.
+        retracted_teams = set(state.get("red_card_retractions") or ())
         if eff_status == "scheduled":
+            retracted_teams.clear()
             eff_home_reds = None
             eff_away_reds = None
         else:
-            # Keep ALL generation events (including removed/cancelled tombstones from prior frames) so
-            # disappearance reconciliation on PitchAPI (explicit_cancellations=False) knows a side's red
-            # card was retracted even on subsequent frames and never re-inflates from stale stats.red_cards.
+            # Include tombstones written before retractions were recorded on the match.
             raw_gen_events = (
                 [e for e in self._get_events(match) if int(e.get("generation", 0) or 0) == gen]
                 if not was_staging
@@ -2845,7 +2854,6 @@ class Ingestor:
                 if not team_id:
                     return 0
                 active_reds = 0
-                retracted_reds = 0
                 penalty_reds = 0
                 for e in all_gen_ev_map.values():
                     if e.get("event_type") != "red_card" or e.get("team_id") != team_id:
@@ -2856,12 +2864,12 @@ class Ingestor:
                             penalty_reds += 1
                         continue
                     if removed_or_cancelled:
-                        retracted_reds += 1
+                        retracted_teams.add(team_id)
                     else:
                         active_reds += 1
                 # If any non-penalty red card for this side was explicitly cancelled OR soft-removed
                 # (VAR overturn via disappearance reconciliation), active events are strictly authoritative.
-                if retracted_reds > 0:
+                if team_id in retracted_teams:
                     return min(11, active_reds)
                 stat_val = eff_st_map.get(team_id, {}).get("red_cards")
                 if isinstance(stat_val, int) and not isinstance(stat_val, bool) and stat_val >= 0:
@@ -2870,6 +2878,9 @@ class Ingestor:
 
             eff_home_reds = _side_reds(teams.get("home"))
             eff_away_reds = _side_reds(teams.get("away"))
+
+        if retracted_teams or state.get("red_card_retractions"):
+            fresh["red_card_retractions"] = sorted(retracted_teams)
 
         # PL-80: Track oriented live shootout totals on StateTable + AppSync WS (explicit frame totals, else active shootout kicks).
         eff_pen_auth = False

@@ -1,0 +1,172 @@
+"""Verify the bounded correction from the provider's shot sheet through the API views."""
+
+import json
+import os
+import subprocess
+import sys
+
+from test_panna_halves_e2e import A, DSN, H, GOAL, SAVED, OptaFilesCase, shots_file
+from test_panna_kick_periods_e2e import series
+
+
+class RepairKicks(OptaFilesCase):
+    def command(self, *args, status="ok"):
+        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
+                   V2_CALC_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_calc")
+        if "--dry-run" in args:
+            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        proc = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-kick-periods",
+                               "--opta-shot-events", str(self.dir / "opta_shot_events.parquet"), *args],
+                              env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotIn(DSN, proc.stdout + proc.stderr)
+        self.assertEqual(proc.returncode, 0 if status == "ok" else 1,
+                         proc.stderr.partition("invalid choice:")[2][:100] or proc.stderr[-250:])
+        result = json.loads(proc.stdout)
+        self.assertEqual(result["status"], status, result)
+        return result
+
+    def seed(self, *, extra=False):
+        owner = "decider"
+        base = 120 if extra else 90
+        split = dict(home_score_90=0, away_score_90=0, home_score_et=1, away_score_et=1) if extra else {}
+        mid = self.match(owner, days=120, home_penalty_score=4, away_penalty_score=1, **split)
+        start = 110 if extra else 68
+        self.file = [(owner, 4, start, 8, H, "h2", GOAL),
+                     (owner, 5, base+1, 45, A, "a3", GOAL, "Penalty"), *series(owner, base)]
+        self.sync(events=[(owner, "goal", start, 8, H, "h2", None), (owner, "goal", base+1, 45, A, "a3", None)],
+                  shots=self.file)
+        self.replace(self.file)
+        self.db.execute("""UPDATE core.shots SET period=CASE WHEN provider_shot_key='5' THEN 'penalties'
+            ELSE %s::core.period END, second=NULL WHERE season_id=2026 AND match_id=%s
+            AND provider_shot_key IN ('5','104','107')""", ("extra_time" if extra else "second_half", mid))
+        return mid
+
+    def replace(self, rows):
+        shots_file(self.dir / "opta_shot_events.parquet", rows)
+
+    def state(self):
+        return [self.db.execute("SELECT xmin::text,* FROM " + table + " ORDER BY " + order).fetchall()
+                for table, order in (("core.shots", "match_id,shot_no"), ("core.matches", "id"),
+                                     ("core.match_events", "match_id,seq"),
+                                     ("core.provider_ids", "entity_type,provider,provider_key"),
+                                     ("ops.resource_versions", "resource_kind,resource_id"),
+                                     ("agg.shot_xg", "match_id,shot_no"))]
+
+    def unchanged_fields(self, mid):
+        return self.db.execute("""SELECT to_jsonb(s) - 'period' - 'updated_at' FROM core.shots s
+            WHERE s.season_id=2026 AND s.match_id=%s ORDER BY shot_no""", (mid,)).fetchall()
+
+    def apply(self, plan, *, limit=3, status="ok"):
+        return self.command("--at-most", str(limit), "--plan-sha256", plan["plan"], status=status)
+
+    def test_only_the_proven_differences_change_and_a_repeat_has_no_writes(self):
+        from vega import xg
+
+        mid = self.seed()
+        x = self.db.execute
+        other = self.match("control", days=118)
+        self.sync(shots=[("control", 7, 85, 7, H, "h1", SAVED)])
+        model = x("""INSERT INTO agg.xg_models(version,shots,goals,penalty,intercept,angle,distance,distance_sq,angle_distance,
+                         header,other_body,from_corner,set_piece,fast_break,free_kick,throw_in,individual_play,header_distance)
+                     VALUES (%s,100,10,0.75,0,0,0,0,0,0,0,0,0,0,0,0,0,0) RETURNING id""", (xg.MODEL_VERSION,)).fetchone()[0]
+        x("INSERT INTO agg.shot_xg SELECT season_id,match_id,shot_no,0.5,%s FROM core.shots", (model,))
+        before, fields = self.state(), self.unchanged_fields(mid)
+        plan = self.command("--dry-run")
+        self.assertEqual((plan["matches"], plan["shots"], plan["updated"]), (1, 3, 0))
+        self.assertEqual(plan["periods"], {"penalties": 2, "second_half": 1})
+        self.apply(plan, limit=2, status="too_many")
+        self.command("--at-most", "3", status="invalid_scope")
+        self.command("--plan-sha256", plan["plan"], status="invalid_scope")
+        self.command("--dry-run", "--force", status="invalid_scope")
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.apply(plan)["updated"], 3)
+        self.assertEqual(self.unchanged_fields(mid), fields)
+        self.assertEqual(x("SELECT match_id FROM agg.shot_xg").fetchall(), [(other,)])
+        self.assertEqual(x("SELECT home_score,away_score,home_penalty_score,away_penalty_score FROM core.matches WHERE id=%s",
+                           (mid,)).fetchone(), (1, 1, 4, 1))
+        self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()},
+                         {4: "second_half", 5: "second_half", **dict.fromkeys(range(101, 108), "penalties")})
+        self.assertEqual(x("""SELECT count(*) FROM api.match_shots WHERE season_id=2026 AND match_id=%s""",
+                           (mid,)).fetchone()[0], 9)
+        self.assertEqual(self.state()[2:4], before[2:4])
+        after = self.state()
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.apply(plan, status="changed")
+        self.assertEqual(self.state(), after)
+
+    def test_the_source_the_exact_shot_and_the_rest_of_the_series_are_checked_together(self):
+        mid = self.seed(extra=True)
+        plan = self.command("--dry-run")
+        self.assertEqual(plan["periods"], {"penalties": 2, "extra_time": 1})
+        before = self.state()
+        for changed in [self.file[:-1], [*self.file, self.file[0]],
+                        [self.file[0], (*self.file[1][:3], 12, *self.file[1][4:]), *self.file[2:]],
+                        [*self.file[:-1], (*self.file[-1][:5], "h2", *self.file[-1][6:])]]:
+            self.replace(changed)
+            self.apply(plan, status="changed")
+        self.assertEqual(self.state(), before)
+        self.replace(self.file)
+        self.db.execute("UPDATE core.shots SET second=28 WHERE season_id=2026 AND match_id=%s AND provider_shot_key='103'", (mid,))
+        self.apply(plan, status="changed")
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.db.execute("UPDATE core.shots SET second=20 WHERE season_id=2026 AND match_id=%s AND provider_shot_key='103'", (mid,))
+        self.assertEqual(self.apply(plan)["updated"], 3)
+        self.assertEqual(self.shots(mid)[5][1], "extra_time")
+
+    def test_competing_evidence_never_turns_a_played_kick_into_a_shootout(self):
+        mid = self.seed()
+        x = self.db.execute
+        self.assertEqual(self.command("--dry-run")["shots"], 3)
+        x("""CREATE TEMP TABLE saved AS SELECT * FROM core.shots WHERE season_id=2026 AND match_id=%s""", (mid,))
+        for sql in [
+            "UPDATE core.matches SET away_penalty_score=2 WHERE id=%s",
+            "UPDATE core.matches SET away_score=2 WHERE id=%s",
+            "UPDATE core.shots SET provider_shot_key='107' WHERE match_id=%s AND provider_shot_key='101'",
+            "UPDATE core.shots SET x=x-1 WHERE match_id=%s AND provider_shot_key='107'",
+            "UPDATE core.shots SET player_id=NULL,reported_player_key='other' WHERE match_id=%s AND provider_shot_key='107'",
+            "UPDATE core.shots SET team_id=(SELECT home_team_id FROM core.matches WHERE id=match_id) WHERE match_id=%s AND provider_shot_key='104'",
+            "UPDATE ops.family_provenance SET provider='pitchapi' WHERE match_id=%s AND family='shots'",
+            "UPDATE core.provider_ids SET is_current=false WHERE entity_type='match' AND entity_id=%s",
+            """INSERT INTO core.match_actions(season_id,match_id,ordinal,event_id,team_id,player_id,minute,type_code,period_code)
+               SELECT season_id,match_id,1,104,team_id,player_id,minute,15,2 FROM core.shots
+               WHERE season_id=2026 AND match_id=%s AND provider_shot_key='104'""",
+        ]:
+            with self.subTest(sql=sql[:48]):
+                self.assertEqual(x(sql, (mid,)).rowcount, 1)
+                self.assertEqual(self.command("--dry-run")["shots"], 0)
+            x("DELETE FROM core.match_actions WHERE season_id=2026 AND match_id=%s", (mid,))
+            x("UPDATE core.matches SET away_score=1,away_penalty_score=1 WHERE id=%s", (mid,))
+            x("UPDATE ops.family_provenance SET provider='opta' WHERE match_id=%s AND family='shots'", (mid,))
+            x("UPDATE core.provider_ids SET is_current=true WHERE entity_type='match' AND entity_id=%s", (mid,))
+            x("""UPDATE core.shots s SET provider_shot_key=b.provider_shot_key, team_id=b.team_id, x=b.x,
+                 player_id=b.player_id, reported_player_key=b.reported_player_key FROM saved b
+                 WHERE s.season_id=2026 AND s.match_id=%s AND s.shot_no=b.shot_no""", (mid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 3)
+
+    def test_a_repair_never_drains_another_import_and_never_takes_over_its_lock(self):
+        self.seed()
+        plan = self.command("--dry-run")
+        before = self.state()
+        self.db.execute("SELECT pg_advisory_lock(hashtextextended('vega_v2_panna_sync',0))")
+        try:
+            self.apply(plan, status="locked")
+        finally:
+            self.db.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync',0))")
+        self.db.execute("""INSERT INTO ops.panna_sync_state(release_tag, asset_name, status, checkpoint)
+             VALUES ('_shots_agg_pending','another','pending','{}')""")
+        self.apply(plan, status="pending_calculations")
+        self.assertEqual(self.state(), before)
+
+    def test_the_snapshot_reads_only_one_season_and_has_no_temporary_writes(self):
+        mid = self.seed()
+        self.assertEqual(self.command("--dry-run")["shots"], 3)
+        from vega.panna.kick_periods import EVENTS_SQL, SHOTS_SQL
+
+        x = self.db.execute
+        x("SELECT core.ensure_season_partitions(2027)")
+        for query, rel in ((SHOTS_SQL, "shots_"), (EVENTS_SQL, "match_events_")):
+            plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, (2026, [mid])).fetchone()[0][0]["Plan"]
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            self.assertIn(rel + "s2026", json.dumps(plan))
+            self.assertNotIn(rel + "s2027", json.dumps(plan))
+            self.assertLessEqual(plan["Actual Rows"], 9)

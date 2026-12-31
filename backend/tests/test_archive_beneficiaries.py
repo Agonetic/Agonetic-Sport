@@ -143,9 +143,36 @@ class ArchiveBeneficiaries(unittest.TestCase):
         self.x("UPDATE core.match_events SET team_id=774 WHERE match_id=658116 AND seq=0")
         self.assertEqual(self.cli("--dry-run")["matches"], 0)
 
+    def test_replay_does_not_create_clubs_or_links_for_an_unbound_name(self):
+        self.x("DELETE FROM core.provider_ids WHERE entity_type='team' AND entity_id=11051")
+        self._replay_ankara()
+
+    def test_a_retired_goal_source_cannot_reappear_as_an_extra_match(self):
+        _, sid, _, _, _, edition, country, _, day, home, away, _, goals = MATCHES[0]
+        self.x("DELETE FROM core.match_events WHERE match_id=19364")
+        self.x("DELETE FROM core.matches WHERE id=19364")
+        self.x("DELETE FROM core.rounds WHERE competition_season_id=385")
+        self.x("DELETE FROM core.competition_seasons WHERE id=385")
+        data = dict(key=FORMER, competitionId=edition, competition="Cup", country=country,
+                    date=day, round="", team1=home[1], team2=away[1], score=[2, 3], notes=[],
+                    goals=[dict(player=player, side="home" if i < 2 else "away",
+                                minute=str(minute), score=[h, a])
+                           for i, (minute, player, h, a, _) in enumerate(goals)])
+        before = self.snapshot()
+        with self.db.transaction():
+            result = archives._season(self.db, f"{sid}/{sid+1}", dict(
+                matches=[dict(data, key=MATCHES[0][4]), data],
+                competitions=[dict(id=edition, name="Cup", country=country)]),
+                archives.provider_of, {}, {}, write=True)
+        self.assertTrue(result["refused"] or not result["wrote"])
+        self.assertEqual(self.snapshot(), before)
+
     def test_subsequent_ordinary_replay_cannot_reassign_a_reviewed_goal(self):
         self.x("UPDATE core.match_events SET team_id=11051 WHERE match_id=622298 AND seq=0")
         self.x("UPDATE core.matches SET revision=revision+1 WHERE id=622298")
+        self._replay_ankara()
+
+    def _replay_ankara(self):
         before = self.snapshot()
         row = MATCHES[2]
         _, sid, _, _, key, edition, country, _, day, home, away, _, goals = row

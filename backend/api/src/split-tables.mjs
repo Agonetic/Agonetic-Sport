@@ -174,12 +174,24 @@ export function splitTables(league, matches, today, season) {
     }
     return tablesOf(league, format.groups, "playoffs", "regular", byMeetings);
   }
-  const opening = championship(played, format.meetings, true);
+  const decision = DECIDERS[league + "|" + year];
+  const rounds = decision ? played.filter(m => m.day < decision.day) : played;
+  const opening = championship(rounds, format.meetings, true);
   if (!opening) return null;
   const closing = opening.groups.length && opening.rest.some(settled) ? championship(opening.rest, format.meetings, true) : null;
   if (opening.rest.some(settled) && opening.groups.length && !closing) return null;
+  // Once the season is over, both halves need a complete round-robin in
+  // each group. An incomplete current round remains useful while it is played.
+  if (today >= (year + 1) + "-07-01") {
+    const complete = half => half && half.groups.length === 2 && half.first.every(settled) &&
+      half.groups.every(ids => {
+        const games = half.second.filter(m => ids.includes(m.home.id));
+        return ids.length === 6 && games.length === 15 && games.every(settled) && roundRobin(games, 1, ids.length);
+      });
+    if (!complete(opening) || !complete(closing)) return null;
+  }
   const last = closing ? tablesOf(closing, format.groups, format.halves[1]) : [];
-  applyDecider(league, year, last);
+  applyDecider(decision, last);
   return [...last, ...tablesOf(opening, format.groups, format.halves[0])];
 }
 
@@ -187,10 +199,9 @@ export function splitTables(league, matches, today, season) {
 // The subsequent relegation playoff between the same two teams is separate.
 // https://matchcentre.mfa.com.mt/match/52751078 · https://www.rsssf.org/tablesm/malt2026.html
 const DECIDERS = {
-  "l_v0000310|2025": { position: 10, winner: "t_v0018554", other: "t_v0017671", played: 16, points: 15 },
+  "l_v0000310|2025": { day: "2026-05-05", position: 10, winner: "t_v0018554", other: "t_v0017671", played: 16, points: 15 },
 };
-function applyDecider(league, year, closing) {
-  const decision = DECIDERS[league + "|" + year];
+function applyDecider(decision, closing) {
   if (!decision || closing.length !== 2) return;
   const { position, winner, other, played, points } = decision;
   const rows = closing[1].rows;

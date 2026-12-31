@@ -323,6 +323,79 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
                 self.fresh(source, (season,))
                 self.assertEqual((self.state(), self.events(), self.published()), snapshot)
 
+    def regulation_command(self, *args, status="ok"):
+        options = "-c%20role%3Dvega_collect"
+        if "--dry-run" in args:
+            options += "%20-c%20default_transaction_read_only%3Don"
+        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=" + options)
+        done = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-archive-regulation", *args],
+                              env=env, capture_output=True, timeout=30, text=True)
+        self.assertNotIn(DSN, done.stdout + done.stderr)
+        self.assertEqual(done.returncode, int(status != "ok"), done.stderr[-210:])
+        result = json.loads(done.stdout)
+        self.assertEqual(result["status"], status, result)
+        return result
+
+    def test_regulation_backfill_is_approved_atomic_and_visible_to_readers(self):
+        source, season, key = self.return_leg_source(), "1997/1998", "r:europe/1997-98/champs:52"
+        self.fresh(source, (season,))
+        mid, = self.x("""UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL
+                         WHERE archive_key=%s RETURNING id""", (key,)).fetchone()
+        def all_data():
+            return (self.x("SELECT xmin::text,* FROM core.matches ORDER BY id").fetchall(),
+                    self.events(), self.published())
+        before, api = all_data(), self.api(season)
+        preview = self.regulation_command("--dry-run")
+        self.assertEqual(preview["matches"], 1)
+        token = preview["plan_sha256"]
+        self.regulation_command(status="invalid_scope")
+        self.regulation_command("--dry-run", "--at-most", "1", status="invalid_scope")
+        self.regulation_command("--dry-run", "--season", "1997", status="invalid_scope")
+        self.regulation_command("--plan-sha256", token, "--at-most", "0", status="invalid_scope")
+        self.regulation_command("--plan-sha256", "0"*64, "--at-most", "1", status="plan_changed")
+        self.assertEqual(all_data(), before)
+        self.x("UPDATE core.matches SET revision=revision+1 WHERE id=%s", (mid,))
+        self.regulation_command("--plan-sha256", token, "--at-most", "1", status="plan_changed")
+        current = self.regulation_command("--dry-run")
+        self.assertNotEqual(token, current["plan_sha256"])
+        self.x("""CREATE TEMP TABLE untouched AS SELECT id,to_jsonb(m) - 'home_score_90' - 'away_score_90'
+                  - 'updated_at' - 'revision' AS fields FROM core.matches m""")
+        applied = self.regulation_command("--plan-sha256", current["plan_sha256"], "--at-most", "1")
+        self.assertEqual(applied["matches"], 1)
+        self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90 FROM api.archive_matches
+                                   WHERE match_id=%s""", (mid,)).fetchone(), (2, 2, 2, 1))
+        after = self.api(season)
+        self.assertEqual((api[0], after[0]), (200, 200))
+        self.assertNotEqual(api[1:], after[1:])
+        self.assertEqual(self.x("""WITH actual AS (SELECT id,to_jsonb(m) - 'home_score_90' - 'away_score_90'
+                   - 'updated_at' - 'revision' FROM core.matches m)
+                   (TABLE actual EXCEPT ALL TABLE untouched) UNION ALL (TABLE untouched EXCEPT ALL TABLE actual)""").fetchall(), [])
+        self.assertEqual(self.events(), before[1])
+        known = all_data()
+        self.assertEqual(self.regulation_command("--dry-run")["matches"], 0)
+        self.regulation_command("--plan-sha256", current["plan_sha256"], "--at-most", "1", status="plan_changed")
+        self.fresh(source, (season,))
+        self.assertEqual(all_data(), known)
+
+    def test_regulation_backfill_does_not_replace_a_changed_or_disputed_sheet(self):
+        self.fresh(self.return_leg_source(), ("1997/1998",))
+        mid, = self.x("""UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL
+                         WHERE archive_key='r:europe/1997-98/champs:52' RETURNING id""").fetchone()
+        for change in ("home_score_90=2", "home_score_90=0,away_score_90=0", "away_score=1", "home_score_et=1",
+                       "home_team_name=away_team_name", "home_score_ht=3,away_score_ht=1", "decided_on_penalties=true",
+                       "home_penalty_score=2,away_penalty_score=3", "match_date=match_date+1", "date_unverified=true",
+                       "source='opta'", "status='awarded'"):
+            with self.subTest(change=change):
+                self.x(f"UPDATE core.matches SET {change} WHERE id=%s", (mid,))
+                self.assertEqual(self.regulation_command("--dry-run")["matches"], 0)
+            self.x("""UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL,home_score=2,away_score=2,
+                      home_score_et=2,away_score_et=2,home_score_ht=NULL,away_score_ht=NULL,home_penalty_score=NULL,
+                      away_penalty_score=NULL,home_team_name='Dinamo Zagreb › CRO (4)',match_date='1997-08-27',
+                      date_unverified=NULL,decided_on_penalties=NULL,source='footballcsv',status='finished' WHERE id=%s""", (mid,))
+        self.assertEqual(self.regulation_command("--dry-run")["matches"], 1)
+        self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'summary','opta')", (mid,))
+        self.assertEqual(self.regulation_command("--dry-run")["matches"], 0)
+
     def test_22k_an_appearance_ordinal_never_mints_a_team(self):
         rows = [("Group A", "(Wed) 17 Sep 2008 (W1)", "Real Madrid › ESP (1)", "2-0", "1-0", "Liverpool FC › ENG (1)"),
                 ("Group A", "(Tue) 21 Oct 2008 (W3)", "Liverpool FC › ENG (2)", "1-1", "0-0", "Real Madrid › ESP (2)")]
@@ -545,6 +618,8 @@ class PackagedLayoutTest(unittest.TestCase):
         self.assertEqual(json.loads(packaged.stdout), archives.code_manifest())
         self.assertIn("shared/legacy-8018e08/archive.js", archives.code_manifest())
         self.assertIn("vega/archives.py", archives.code_manifest())
+        self.assertIn("vega/archive_regulation.py", archives.code_manifest())
+        self.assertIn("vega/sources/data/reviewed_archive_regulation.json", archives.code_manifest())
         # 35i (FAILURE_MODES.md §35): merge_twins's script under the Dockerfile's variables alone. Before: TWINS named
         # <root>/backend/archives/twins.mjs, outside the image's /app, and no manifest entry bound it.
         self.assertIn("archives/twins.mjs", archives.code_manifest())

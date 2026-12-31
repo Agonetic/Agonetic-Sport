@@ -109,7 +109,7 @@ def seed(conn):
         x("INSERT INTO core.teams(id,name) VALUES(%s,%s)", (ident, name))
         if ident in (10299, 9867) or 10460 <= ident <= 10469:
             bindings.append(("team", "archive:allemagne:" + archives.normalize(name), ident))
-    x("""INSERT INTO core.competitions(id,name) VALUES(217,'Allemagne · Division 2 · 2'),(225,'Bundesliga'),(220,'Other')""")
+    x("""INSERT INTO core.competitions(id,name) VALUES(217,'Allemagne · Division 2 · 2'),(225,'Bundesliga'),(183,'Première division')""")
     for kind, key, ident in bindings:
         x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES(%s,'vega',%s,%s)""",
           (kind, key, ident))
@@ -117,7 +117,7 @@ def seed(conn):
              VALUES(%s,'vega',%s,%s,true,false,false)""", (kind, key, ident))
     x("""INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label,archive_key,archive_country,archive_name,archive_position)
          VALUES(3150,217,2003,'2003/2004',%s,'Allemagne','Allemagne · Division 2 · 2',0),
-               (3177,220,2003,'2003/2004','g:cze-1-fotbalova-liga','Tchéquie','Première division',27)""", (GERMAN,))
+               (3177,183,2003,'2003/2004','g:cze-1-fotbalova-liga','Tchéquie','Première division',27)""", (GERMAN,))
     matches, goals = [], []
     for i, (mid, key, home, away, rows) in enumerate(BOOK["fixtures"]):
         day = key.split(":")[2]

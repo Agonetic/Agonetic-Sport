@@ -171,6 +171,7 @@ def twin_keep():
                     out[part["key"]] = "ledger"
     out.update(dict.fromkeys(QUARANTINE, "quarantine"))
     out.update(dict.fromkeys(archive_goal_pairs.protected_keys(), "reviewed_goal_pair"))
+    out.update(dict.fromkeys(archive_austria.protected_keys(), "reviewed_archive_edition"))
     return out
 
 
@@ -667,6 +668,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         if data.get(field):
             out[name] = data[field]
     try:
+        archive_austria.check_replay(conn, label, competitions, matches, write)
         # A detached goal feed can reappear when a result file temporarily
         # stops matching it. Fail before even creating its edition or sides.
         feeds = sorted(k for k in selected if k.startswith("g:"))
@@ -681,7 +683,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
             matches = archive_attestations.project(matches, historic)
         rows = [match_row(m) for m in matches]
         matches, rows, unverified, reported = archive_decision_proof.project(conn, start, matches, rows, provider_of)
-    except (ArchiveError, archive_decision_proof.DisputedOrder) as error:
+    except (ArchiveError, archive_decision_proof.DisputedOrder, archive_austria.Unverified) as error:
         out["refused"] = str(error)
         return out
     wrote = False

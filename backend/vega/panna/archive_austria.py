@@ -130,3 +130,247 @@ def project(data):
     data["competitions"].append(dict(_AT))
     del data["detached"]
     return data
+
+
+_DE_MATCH = 594496
+_ANCHOR = 594366
+_NEIGHBOURS = {594367 + i: f"g:cze-1-fotbalova-liga:2003-09-13:{3581+i}" for i in range(6)}
+_LIMIT = 170  # 162 corrected + German source + Austrian destination + 6 positions
+
+
+def protected_keys():
+    return {_ORIGIN, *_book()[0]}
+
+
+def _require(condition, reason):
+    if not condition:
+        raise Unverified(reason)
+
+
+def _identities(read, clubs):
+    """Both the erroneous and intended aliases must still have their sealed owners."""
+    from .archive_club_proof import _REGISTRY
+
+    teams = {sides._alias("Allemagne", name): (tid, name)
+             for tid, name in ((10299, "Wacker Burghausen"), (9867, "Rot Weiss Ahlen"))}
+    for name, (old, new, actual) in clubs.items():
+        teams[sides._alias("Allemagne", name)] = (old, name)
+        teams[sides._alias("Autriche", name)] = (new, actual)
+    ids = sorted(tid for tid, _ in teams.values())
+    links = read(sides._LINKS, (ids,), " FOR SHARE OF p,t")
+    _require({k: (tid, name) for k, tid, active, name, provider, _, _, blocked in links
+              if provider == "vega" and active and not blocked and k in teams} == teams, "team_owner")
+    competitions = {"archive:engsoccerdata/germany2/2": (217, _DE["name"]), "archive:" + _EDITION: (225, _AT["name"])}
+    registered = read("""
+        SELECT p.provider_key,p.entity_id,c.name,p.xmin::text,c.xmin::text
+        FROM core.provider_ids p JOIN core.competitions c ON c.id=p.entity_id
+        WHERE p.entity_type='competition' AND p.provider='vega' AND p.is_current
+          AND p.provider_key=ANY(%s::text[])
+          AND NOT EXISTS (SELECT 1 FROM ops.identity_blocked_entities b
+                          WHERE b.entity_type='competition' AND b.entity_id=p.entity_id)
+        ORDER BY p.provider_key""", (sorted(competitions),), " FOR SHARE OF p,c")
+    _require({k: (tid, name) for k, tid, name, *_ in registered} == competitions, "competition_owner")
+    for kind, aliases in (("team", teams), ("competition", competitions)):
+        keys = sorted(aliases)
+        registry = read(_REGISTRY.replace("'team'", f"'{kind}'"), (["vega"] * len(keys), keys))
+        expected = [("vega", k, aliases[k][0], True, False, None, None, False, None) for k in keys]
+        _require(sorted(registry) == expected, "identity_proof")
+
+
+def _editions(read):
+    rows = read("""
+        SELECT id,competition_id,archive_key,archive_name,archive_country,native_label,archive_position,xmin::text,
+               is_current IS NOT NULL OR start_date IS NOT NULL OR end_date IS NOT NULL
+        FROM core.competition_seasons WHERE season_id=2003 AND (archive_key IS NOT NULL OR competition_id IN (217,225))
+        ORDER BY id""", (), " FOR SHARE")
+    german = [r for r in rows if r[1] == 217 or r[2] == _GERMAN]
+    _require(len(german) == 1 and german[0][:6] == (3150, 217, _GERMAN, _DE["name"], "Allemagne", _SEASON)
+             and not german[0][-1], "german_edition")
+    austrian = [r for r in rows if r[1] == 225 or r[2] == _EDITION]
+    positions = [r[6] for r in rows if r[6] is not None]
+    if not austrian:
+        _require(max(positions, default=-1) == 27 and len(positions) == len(set(positions)), "edition_order")
+        return None
+    _require(len(austrian) == 1 and austrian[0][1:6] == (225, _EDITION, _AT["name"], "Autriche", _SEASON)
+             and not austrian[0][-1], "austrian_edition")
+    return austrian[0][0]
+
+
+def _occupancy(read, eid, fixtures, clubs):
+    """Check all uses of the old profiles, and all Austrian claims in this season."""
+    old, active = (sorted(c[i] for c in clubs.values()) for i in (0, 1))
+    original = sorted(f.mid for f in fixtures.values() if f.mid is not None)
+    used = read("""
+        SELECT m.id FROM unnest(%s::int[]) AS t(id) JOIN core.matches m ON
+           m.home_team_id=t.id OR m.away_team_id=t.id ORDER BY m.id""", (old,))
+    _require([r[0] for r in used] == ([] if eid else sorted(original * 2)), "legacy_team_usage")
+    matches = read("""
+        SELECT id,archive_key FROM core.matches WHERE season_id=2003
+          AND (home_team_id=ANY(%s::int[]) OR away_team_id=ANY(%s::int[])
+               OR archive_key LIKE 'g:aut-bundesliga:%%' OR competition_season_id=%s)
+        ORDER BY id""", (active, active, eid))
+    targets = [m for m, k in matches if k == _NEW]
+    _require(len(targets) == int(eid is not None), "destination")
+    target = targets[0] if targets else None
+    _require(matches == sorted((f.mid or target, f.key) for f in fixtures.values() if f.mid or target),
+             "other_claim")
+    return target
+
+
+def _positions(read, target, anchor):
+    # The complete native replay places the restored group between the last
+    # Austrian match and the six Czech games. The following slot was vacant.
+    start = anchor if target else 6413
+    window = read("""
+        SELECT id,archive_key,archive_position,match_date::text,competition_season_id,revision,xmin::text
+        FROM core.matches WHERE season_id=2003 AND archive_position BETWEEN %s AND %s
+        ORDER BY archive_position,id""", (start, start + 7), " FOR UPDATE")
+    expected = [_ANCHOR, *([target] if target else []), *_NEIGHBOURS]
+    _require([r[0] for r in window] == expected and [r[2] for r in window] == list(range(start, start + len(expected))),
+             "neighbour_order")
+    for mid, key, _, day, eid, revision, _ in window[-6:]:
+        _require((key, day, eid, revision) == (_NEIGHBOURS[mid], "2003-09-13", 3177, 1), "neighbour_changed")
+
+
+def _unencumbered(read, mids):
+    from .archive_club_proof import _OTHER
+
+    _require(not read("""
+        SELECT entity_id FROM ops.identity_blocked_entities WHERE entity_type='match' AND entity_id=ANY(%s::int[])
+        UNION ALL SELECT id FROM ops.archive_removals WHERE (kind='match' AND id=ANY(%s::int[]))
+           OR (season_id=2003 AND archive_key=ANY(%s::text[]))
+        UNION ALL SELECT match_id FROM core.archive_match_attestations
+           WHERE season_id=2003 AND former_key=ANY(%s::text[])""",
+        (mids, mids, sorted([*protected_keys(), _EDITION, _GERMAN]), sorted(protected_keys()))), "reserved")
+    _require(not read(_OTHER, {"sid": 2003, "mids": mids}) and not read("""
+        SELECT m.mid FROM unnest(%s::int[]) m(mid)
+        WHERE (SELECT true FROM core.match_h2h_meetings WHERE season_id=2003 AND match_id=m.mid LIMIT 1)
+           OR (SELECT true FROM core.understat_match_stats WHERE season_id=2003 AND match_id=m.mid LIMIT 1)
+           OR (SELECT true FROM core.international_goals WHERE match_id=m.mid LIMIT 1)
+           OR (SELECT true FROM core.match_ties WHERE match_id=m.mid LIMIT 1)""", (mids,)), "modern_facts")
+
+
+def _verify(read):
+    from .archive_decisions import _CONTEXT
+
+    fixtures, clubs = _book()
+    _identities(read, clubs)
+    eid = _editions(read)
+    target = _occupancy(read, eid, fixtures, clubs)
+    expected = {f.mid or target: f for f in fixtures.values() if f.mid or target}
+    mids = sorted([*expected, _DE_MATCH])
+    rows = read(sides._SHEETS, (mids,), " FOR UPDATE OF m FOR SHARE OF cs")
+    context = {m: rest for m, *rest in read(_CONTEXT, (mids,), " FOR SHARE OF h,a")}
+    _require([r[0] for r in rows] == mids and set(mids) == context.keys(), "missing_match")
+    _positions(read, target, context[_ANCHOR][2])
+    _unencumbered(read, mids)
+    events = defaultdict(list)
+    for mid, *facts in read(sides._EVENTS, (2003, mids), " FOR UPDATE"):
+        events[mid].append(tuple(facts[:-1]))
+    for mid, sid, key, revision, edition, _, h, a, home, away, hs, aws, source, league, country, day, protected in rows:
+        german = mid == _DE_MATCH
+        f = fixtures[_NEW] if german else expected[mid]
+        if german:
+            names = ("Wacker Burghausen", "Rot Weiss Ahlen")
+            ids = (10299, 9867)
+        else:
+            names = (f.home, f.away)
+            ids = tuple(clubs[name][int(bool(eid))] for name in names)
+        metadata = ((3150, "engsoccerdata", _GERMAN, "Allemagne") if german or not eid
+                    else (eid, "worldclub", _EDITION, "Autriche"))
+        _require(not protected and sid == 2003 and (edition, source, league, country) == metadata
+                 and context[mid][0] == country and context[mid][1] is None and context[mid][2] is not None
+                 and not context[mid][3] and revision == (2 if eid and mid != target else 1)
+                 and (key, day) == ((_ORIGIN, "2003-09-12") if german else (f.key, f.date))
+                 and (home, away) == names and (h, a) == ids and [hs, aws] == f.score, "fixture_changed")
+        goals = []
+        score = [0, 0]
+        if not (german and target):
+            for seq, (_, minute, player, side) in enumerate(f.goals):
+                score[side] += 1
+                goals.append((seq, minute, int(minute), None, player, *score, ids[side], False))
+        _require(events[mid] == goals, "events_changed")
+    return [] if target else [*mids, _NEW, *_NEIGHBOURS]
+
+
+def _plan(conn, *, lock):
+    facts = []
+
+    def read(sql, params, clause=""):
+        rows = conn.execute(sql + (clause if lock else ""), params).fetchall()
+        facts.append(rows)
+        return rows
+
+    held = {}
+    try:
+        changes = _verify(read)
+    except Unverified as error:
+        held[str(error)] = 1
+        changes = []
+    return dict(status="ok", matches=len(changes), goals=481 if changes else 0,
+                known=0 if held or changes else 164, held=held,
+                targets_sha256=sides._digest([_PROOF, changes]),
+                plan_sha256=sides._digest([_PROOF, changes, held, facts])), changes
+
+
+def _apply(conn, changes):
+    fixtures, clubs = _book()
+    corrected = [(f.mid, clubs[f.home][1], clubs[f.away][1]) for f in fixtures.values() if f.mid]
+    ids = sorted(m for m, _, _ in corrected)
+    if changes != [*sorted([*ids, _DE_MATCH]), _NEW, *_NEIGHBOURS]:
+        raise RuntimeError("archive targets changed")
+    edition = conn.execute("""
+        INSERT INTO core.competition_seasons(competition_id,season_id,native_label,archive_key,archive_name,
+                                              archive_country,archive_position)
+        VALUES(225,2003,%s,%s,%s,'Autriche',28) RETURNING id""", (_SEASON, _EDITION, _AT["name"])).fetchone()[0]
+    conn.execute("""
+        UPDATE core.matches SET archive_position=archive_position+1
+        WHERE season_id=2003 AND id=ANY(%s::int[]) AND archive_position BETWEEN 6414 AND 6419""", (list(_NEIGHBOURS),))
+    f = fixtures[_NEW]
+    mid = conn.execute("""
+        INSERT INTO core.matches(competition_season_id,season_id,archive_key,archive_position,source,status,
+                                 match_date,home_team_id,away_team_id,home_team_name,away_team_name,home_score,away_score)
+        VALUES(%s,2003,%s,6414,'worldclub','finished',%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+        (edition, f.key, f.date, clubs[f.home][1], clubs[f.away][1], f.home, f.away, *f.score)).fetchone()[0]
+    conn.execute("""
+        UPDATE core.matches m SET competition_season_id=%s,source='worldclub',
+               home_team_id=v.h,away_team_id=v.a,revision=m.revision+1,updated_at=now()
+        FROM unnest(%s::int[],%s::int[],%s::int[]) v(mid,h,a)
+        WHERE m.id=ANY(%s::int[]) AND m.id=v.mid AND m.season_id=2003 AND m.competition_season_id=3150""",
+        (edition, *map(list, zip(*corrected)), ids))
+    conn.execute("""
+        UPDATE core.match_events e SET team_id=v.team
+        FROM unnest(%s::int[],%s::int[]) v(old,team)
+        WHERE e.season_id=2003 AND e.match_id=ANY(%s::int[]) AND e.team_id=v.old AND e.event_type='goal'""",
+        ([r[0] for r in clubs.values()], [r[1] for r in clubs.values()], ids))
+    conn.execute("""
+        UPDATE core.match_events SET match_id=%s,team_id=%s
+        WHERE season_id=2003 AND match_id=%s AND seq=0 AND event_type='goal' AND team_id=9867""",
+        (mid, clubs[f.away][1], _DE_MATCH))
+    conn.execute("UPDATE core.matches SET revision=revision+1,updated_at=now() WHERE season_id=2003 AND id=%s", (_DE_MATCH,))
+    # Re-read all identities, neighbouring positions, results and every goal
+    # before publication. A partial write aborts this entire transaction.
+    if _plan(conn, lock=False)[0]["known"] != 164:
+        raise RuntimeError("archive postcondition failed")
+    conn.execute("""
+        INSERT INTO ops.resource_versions(resource_kind,resource_id) VALUES('archive_season',2003)
+        ON CONFLICT (resource_kind,resource_id) DO UPDATE SET
+          version=ops.resource_versions.version+1,updated_at=now()""")
+
+
+def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
+    return sides._repair(conn, _plan, _LIMIT, dry_run=dry_run, at_most=at_most, plan_sha256=plan_sha256, apply=_apply)
+
+
+def check_replay(conn, label, competitions, matches, write):
+    if label != _SEASON:
+        return
+    present = conn.execute("""
+        SELECT 1 FROM core.matches WHERE season_id=2003
+          AND (archive_key=%s OR archive_key LIKE 'g:aut-bundesliga:%%') LIMIT 1""", (_ORIGIN,)).fetchone()
+    if not present and not any(_appearance(m) for m in matches):
+        return
+    _records(matches, False)
+    _require(_DE in competitions and _AT in competitions, "unverified competition")
+    if present:
+        _require(_plan(conn, lock=write)[0]["known"] == 164, "reviewed Austrian season requires an intact repair")

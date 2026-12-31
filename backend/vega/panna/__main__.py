@@ -281,6 +281,7 @@ def main(argv=None) -> int:
             "repair-reviewed-results",
             "settle-match-reports", "settle-namesakes", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
             "repair-archive-decisions", "repair-archive-cup-finals", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries",
+            "repair-archive-austria",
             "repair-phase3-cleanup",
             "merge-reep-zero-fact-stubs", "purge-phantom-pms", "repair-stranded-pfo",
             "repair-false-dob-merges", "repair-pitchapi-dup-players",
@@ -362,9 +363,16 @@ def main(argv=None) -> int:
     if args.mode == "resolve-reviews" and args.dry_run:
         print("--mode resolve-reviews does not support --dry-run. Use --mode review to inspect pending items.", file=sys.stderr)
         return 1
-    if args.mode in ("repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
+    if args.mode in ("repair-archive-austria", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
                      "repair-archive-decisions", "repair-archive-cup-finals", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries"):
-        if args.mode == "repair-archive-sides":
+        allowed = {"--mode", "--database-url", "--dry-run", "--at-most", "--plan-sha256"}
+        options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
+        if not set(options) <= allowed or len(set(options)) != len(options):
+            print(json.dumps({"status": "invalid_scope"}))
+            return 1
+        if args.mode == "repair-archive-austria":
+            from .archive_austria import repair
+        elif args.mode == "repair-archive-sides":
             from .archive_sides import repair
         elif args.mode == "repair-archive-stages":
             from .archive_stages import repair
@@ -384,11 +392,6 @@ def main(argv=None) -> int:
             from .archive_cup_finals import repair
         else:
             from .archive_regulation import repair
-        allowed = {"--mode", "--database-url", "--dry-run", "--at-most", "--plan-sha256"}
-        options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
-        if not set(options) <= allowed or len(set(options)) != len(options):
-            print(json.dumps({"status": "invalid_scope"}))
-            return 1
         with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
             summary = repair(conn, dry_run=args.dry_run, at_most=args.at_most, plan_sha256=args.plan_sha256)
         print(json.dumps(summary))

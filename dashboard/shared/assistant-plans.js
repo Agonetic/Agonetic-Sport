@@ -8,12 +8,12 @@
  */
 /**
  * The site's assistant: our model, our cost, so paid plans alone (the owner's choice, 29 December 2026). `week`: what the
- * model may cost us, in millionths of a dollar, whatever the number of questions (the owner's choice, 31 December 2026).
+ * model may cost us, in millionths of a dollar, whatever the number of questions (the owner's choice, 31 December 2026: a dollar a month in Plus, four in Pro).
  * An ordinary question costs about 9,200, a long conversation more. The reader sees a share of it, never the amount.
  */
 export const ASSISTANT_PLANS = {
-  2: { week: 150_000 },
-  3: { week: 450_000 },
+  2: { week: 230_000 },
+  3: { week: 920_000 },
   4: { week: 5_000_000 },
 };
 /** What an open question holds of the week until its cost is known, and keeps if its end is never told: an ordinary one. */

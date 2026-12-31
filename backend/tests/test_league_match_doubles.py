@@ -1324,8 +1324,10 @@ class MatchRepairs(Base):
         day = date(SEASON, 10, 4)
         edition, teams = self.league("National Cup", kind="cup")
         home = teams[0]
+        sheets = []
         for away, sides, copies in ((teams[1], (3, 2), 1), (teams[2], (3, 3), 2), (teams[3], (3, 3), 1)):
             kept = self.match(edition, home, away, day, score=(2, 1), ht=(1, 0))
+            sheets.append(kept)
             old = [self.match(edition, home, away, day, score=(1, 1), by="opta", ht=(1, 0)) for _ in range(copies)]
             for team, count in zip((home, away), sides):
                 for shirt in range(1, count + 1):
@@ -1333,6 +1335,9 @@ class MatchRepairs(Base):
                     for match in [kept, *old]:
                         self.x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number)
                                   VALUES (%s,%s,%s,%s,true,%s)""", SEASON, match, team, player, shirt)
+        self.assertEqual(self.repair(dry_run=True)["matches_found"], 0)
+        self.x("""UPDATE core.matches SET home_score_90=1, away_score_90=1,
+                  home_score_et=2, away_score_et=1 WHERE id=ANY(%s)""", sheets)
         done = self.repair()
         self.assertEqual([pair["rule"] for pair in done["sample_matches"]], ["knockout_aet_same_day"])
         self.assertEqual(done["matches_merged"], 1)

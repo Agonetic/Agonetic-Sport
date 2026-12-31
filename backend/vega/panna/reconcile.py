@@ -742,73 +742,90 @@ def apply_resolved_reviews(conn, provider: str = "opta") -> int:
 CUP_CODE_COUNTRIES = {"KNVB_Beker": "NED", "Taca_de_Portugal": "POR"}
 
 
+def _competition_names(*names: str) -> set[str]:
+    # Retain exact non-Latin spellings when the ASCII comparison has no letters.
+    return {key for name in names if (key := team_name_key(name)) and any(c.isalnum() for c in key)}
+
+
+def _womens_competition(name: str) -> bool:
+    return bool(_WOMENS_COMP_RE.search(name) or _WOMENS_NAME_RE.search(name))
+
+
+def _competition_index(conn):
+    rows = {
+        cid: (name, country, kind, women or _womens_competition(name))
+        for cid, name, country, kind, women in conn.execute(
+            """SELECT id, name, country_code, kind::text, is_women OR gender='women'
+               FROM core.competitions ORDER BY id"""
+        )
+    }
+    keys = {cid: _competition_names(name) for cid, (name, *_) in rows.items()}
+    for cid, name in conn.execute("SELECT entity_id, name FROM core.entity_names WHERE entity_type='competition'"):
+        if cid in keys:
+            keys[cid].update(_competition_names(name))
+    return rows, keys
+
+
+def _competition_match_counts(conn) -> dict[int, int]:
+    return dict(conn.execute(
+        """SELECT cs.competition_id, count(*)::int
+           FROM core.matches m
+           JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
+           WHERE m.season_id >= 2021
+           GROUP BY 1"""
+    ))
+
+
 def reconcile_competitions(conn, comp_codes: set[str], country_cache: set[str]) -> dict[str, int]:
     """Map every Opta competition code to a single core.competitions.id (PN-41: deterministic ranking, zero duplicates)."""
-    from .native_identity import native_holds
+    from .native_identity import native_holds, undisputed_keys
     from .reep import load_retired_native_keys
 
-    retired = {k for provider, k in load_retired_native_keys(conn, "competition") if provider == "opta"}
+    excluded = {k for provider, k in load_retired_native_keys(conn, "competition") if provider == "opta"}
+    native = native_holds(conn, "competition")
+    undisputed = undisputed_keys(conn, "competition") if native else set()
     # Load ALL Opta competition mappings (including non-current aliases like Saudi_League alongside Saudi_Pro_League)
     linked: dict[str, int] = {}
     used_comp_ids: set[int] = set()
     for pkey, eid, is_cur in conn.execute(
         "SELECT provider_key, entity_id, is_current FROM core.provider_ids WHERE entity_type='competition' AND provider='opta' ORDER BY is_current DESC"
     ).fetchall():
-        if pkey in retired:
+        if pkey in excluded:
             continue
-        linked.setdefault(pkey, eid)
         if is_cur:
             used_comp_ids.add(eid)
-    missing = sorted(c for c in comp_codes if c and c not in linked and c not in retired)
+        if native and native.blocked(pkey, eid) and not (is_cur and pkey in undisputed):
+            excluded.add(pkey)
+            continue
+        linked[pkey] = eid
+    missing = sorted(c for c in comp_codes if c and c not in linked and c not in excluded
+                     and not (native and c in native.blocked_keys))
     if not missing:
         return linked
 
-    native = native_holds(conn, "competition")
-    existing = conn.execute(
-        "SELECT id, name, country_code, kind::text FROM core.competitions ORDER BY id"
-    ).fetchall()
-    extra_names = defaultdict(set)
-    for eid, name in conn.execute(
-        "SELECT entity_id, name FROM core.entity_names WHERE entity_type='competition'"
-    ):
-        extra_names[eid].add(normalize(name))
+    competitions, names_by_id = _competition_index(conn)
     pitch_comp_ids = {
         r[0]
         for r in conn.execute(
             "SELECT entity_id FROM core.provider_ids WHERE entity_type='competition' AND provider='pitchapi' AND is_current"
         )
     }
-    comp_match_counts: Counter = Counter()
-    for cid, cnt in conn.execute(
-        """SELECT cs.competition_id, count(*)::int
-           FROM core.matches m
-           JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-           WHERE m.season_id >= 2021
-           GROUP BY 1"""
-    ):
-        comp_match_counts[cid] = cnt
-
-    comp_index = []
-    for cid, cname, ccountry, ckind in existing:
-        names = {normalize(cname)} | extra_names.get(cid, set())
-        comp_index.append((cid, cname, names, ccountry, ckind))
+    comp_match_counts = _competition_match_counts(conn)
 
     for code in missing:
-        if native and code in native.blocked_keys:
-            continue
-        name, country, kind, tier, cal_year, _is_nat, aliases = competition_meta(code)
+        name, country, kind, tier, cal_year, national, aliases = competition_meta(code)
         country = country or CUP_CODE_COUNTRIES.get(code)
-        target_names = {normalize(name), normalize(code.replace("_", " "))} | {normalize(a) for a in aliases}
-        target_womens = bool(_WOMENS_COMP_RE.search(code) or _WOMENS_COMP_RE.search(name))
+        target_names = _competition_names(name, code.replace("_", " "), *aliases)
+        target_womens = _womens_competition(code) or _womens_competition(name)
         target_youth = bool(_YOUTH_RESERVE_RE.search(name))
         unused_hits = []
         alias_hits = []
-        for cid, cname, names, ccountry, ckind in comp_index:
-            if not (target_names & names):
+        for cid, (cname, ccountry, ckind, cwomen) in competitions.items():
+            if not (target_names & names_by_id[cid]):
                 continue
             if kind and ckind and ckind != kind:
                 continue
-            if target_womens != bool(_WOMENS_COMP_RE.search(cname or "") or _WOMENS_NAME_RE.search(cname or "")):
+            if target_womens != cwomen:
                 continue
             if target_youth != _is_youth_name(cname):
                 continue
@@ -835,6 +852,9 @@ def reconcile_competitions(conn, comp_codes: set[str], country_cache: set[str]) 
         if unused_hits:
             unused_hits.sort(reverse=True)
             cid = unused_hits[0][4]
+            if native and cid in native.blocked_entities:
+                # Defer the proposed claim without creating a duplicate league.
+                continue
         elif alias_hits:
             if native:
                 # The native ledger accepts current additions only. A review
@@ -847,20 +867,34 @@ def reconcile_competitions(conn, comp_codes: set[str], country_cache: set[str]) 
             is_current_link = False
         else:
             ensure_country(conn, country, country_cache)
-            cid = conn.execute(
-                """INSERT INTO core.competitions(name, country_code, kind, tier, calendar_year)
-                   VALUES (%s, %s, %s, %s, %s) RETURNING id""",
-                (name, country, kind, tier, cal_year),
-            ).fetchone()[0]
-            comp_index.append((cid, name, target_names, country, kind))
-        conn.execute(
-            """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
-               VALUES ('competition', 'opta', %s, %s, %s) ON CONFLICT DO NOTHING""",
-            (code, cid, is_current_link),
-        )
-        linked[code] = cid
-        if is_current_link:
-            used_comp_ids.add(cid)
+            cid = None
+
+        with conn.transaction():
+            if cid is None:
+                international = (
+                    national or kind == "international" or (country or "").startswith("INT")
+                    or code in _CONTINENTAL_INTL_EXACT or code.startswith(_CONTINENTAL_INTL_PREFIXES)
+                    or code in {"Intercontinental_Cup", "Copa_Libertadores", "Finalissima"}
+                )
+                cid = conn.execute(
+                    """INSERT INTO core.competitions(name, country_code, kind, tier, calendar_year,
+                                                     is_international, is_women, gender)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                    (name, country, kind, tier, cal_year, international, target_womens,
+                     "women" if target_womens else "men"),
+                ).fetchone()[0]
+            if not conn.execute(
+                """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+                   VALUES ('competition', 'opta', %s, %s, %s) ON CONFLICT DO NOTHING RETURNING entity_id""",
+                (code, cid, is_current_link),
+            ).fetchone():
+                raise psycopg.Rollback()
+            if cid not in competitions:
+                competitions[cid] = (name, country, kind, target_womens)
+                names_by_id[cid] = target_names
+            linked[code] = cid
+            if is_current_link:
+                used_comp_ids.add(cid)
     return linked
 
 
@@ -10876,14 +10910,7 @@ def _repair_duplicate_entities_impl(
                JOIN core.competition_seasons cs ON cs.id = eap.competition_season_id"""
         )
     } | archive_or_omd_cids
-    comp_rows = conn.execute(
-        "SELECT id, name, country_code, kind::text FROM core.competitions ORDER BY id"
-    ).fetchall()
-    comp_meta_by_id = {cid: (name, country, kind) for cid, name, country, kind in comp_rows}
-    comp_names_by_id: dict[int, set[str]] = {cid: {normalize(name)} for cid, name, _cc, _k in comp_rows}
-    for cid, ename in conn.execute("SELECT entity_id, name FROM core.entity_names WHERE entity_type='competition'"):
-        if cid in comp_names_by_id:
-            comp_names_by_id[cid].add(normalize(ename))
+    comp_meta_by_id, comp_names_by_id = _competition_index(conn)
 
     comp_pitch_keys: dict[int, str] = dict(
         conn.execute(
@@ -10896,35 +10923,24 @@ def _repair_duplicate_entities_impl(
     ):
         comp_opta_keys[cid].append(pkey)
 
-    comp_match_counts: Counter = Counter()
-    for cid, cnt in conn.execute(
-        """SELECT cs.competition_id, count(*)::int
-           FROM core.matches m
-           JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-           WHERE m.season_id >= 2021
-           GROUP BY 1"""
-    ):
-        comp_match_counts[cid] = cnt
+    comp_match_counts = _competition_match_counts(conn)
 
     comp_merge_pairs: list[tuple[int, int]] = []
     claimed_canon_comps: set[int] = set()
-    for dup_cid, (dname, dcountry, dkind) in sorted(comp_meta_by_id.items()):
+    for dup_cid, (dname, dcountry, dkind, d_womens) in comp_meta_by_id.items():
         if dup_cid in comp_pitch_keys or dup_cid not in comp_opta_keys or dup_cid in protected_cids:
             continue
         d_target = set(comp_names_by_id[dup_cid])
         eff_dcountry = dcountry
-        d_womens = bool(_WOMENS_COMP_RE.search(dname or "") or _WOMENS_NAME_RE.search(dname or ""))
         d_youth = _is_youth_name(dname)
         for ocode in comp_opta_keys[dup_cid]:
             m_name, m_cc, _m_kind, _m_tier, _m_cal, _m_nat, m_aliases = competition_meta(ocode)
             if not eff_dcountry and m_cc:
                 eff_dcountry = m_cc
-            d_target.add(normalize(m_name))
-            d_target.add(normalize(ocode.replace("_", " ")))
-            for al in m_aliases:
-                d_target.add(normalize(al))
+            d_womens = d_womens or _womens_competition(ocode) or _womens_competition(m_name)
+            d_target.update(_competition_names(m_name, ocode.replace("_", " "), *m_aliases))
         hits = []
-        for canon_cid, (cname, ccountry, ckind) in comp_meta_by_id.items():
+        for canon_cid, (cname, ccountry, ckind, c_womens) in comp_meta_by_id.items():
             if canon_cid == dup_cid or canon_cid not in comp_pitch_keys or canon_cid in claimed_canon_comps or canon_cid in archive_or_omd_cids:
                 continue
             # PitchAPI competitions frequently have kind IS NULL (backend/vega/actions.py:21);
@@ -10933,7 +10949,7 @@ def _repair_duplicate_entities_impl(
                 continue
             if dkind == "league" and ckind is None and _is_domestic_cup_comp(cname or ""):
                 continue
-            if d_womens != bool(_WOMENS_COMP_RE.search(cname or "") or _WOMENS_NAME_RE.search(cname or "")):
+            if d_womens != c_womens:
                 continue
             if d_youth != _is_youth_name(cname):
                 continue

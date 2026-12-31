@@ -268,3 +268,22 @@ class ArchiveStagesTest(unittest.TestCase):
         self.x("DELETE FROM core.provider_ids WHERE provider='opta' AND entity_id=861")
         self.x("UPDATE core.teams SET merged_into=944 WHERE id=5063")
         self.assertEqual(self.cli("--dry-run")["matches"], 3)
+
+    def test_replay_does_not_restore_the_removed_goal_sheet(self):
+        old = self.snapshot()
+        key = "g:eng-league-cup:1996-09-24:454"
+        edition = "engsoccerdata/leaguecup/all/1996"
+        common = dict(competition="Cup", country="Angleterre", notes=[], score=[1, 1], goals=[])
+        result = dict(common, competitionId=edition, key=CASES[3][3], team1="Wycombe Wanderers", team2="Nottingham Forest",
+                      date="1996-09-24", round="2", source={"final": [1, 1]})
+        other = dict(common, competitionId=edition, key=CASES[4][3], team1="Leicester City", team2="Middlesbrough",
+                     date="1997-04-06", round="final", source={"final": [1, 1]})
+        twin = dict(common, competitionId="g:eng-league-cup", key=key, team1="Wycombe Wanderers FC",
+                    team2="Nottingham Forest", date="1996-09-24", round="")
+        data = dict(matches=[result, other, twin],
+                    competitions=[dict(id=k, name="Cup", country="Angleterre") for k in (edition, twin["competitionId"])])
+        with self.db.transaction():
+            out = archives._season(self.db, "1996/1997", data, archives.provider_of, {}, {}, write=True)
+        self.assertIsNone(out["refused"])
+        self.assertEqual(next(r for r in out["matches"] if r["key"] == key)["class"], "held")
+        self.assertEqual(self.snapshot()[:6], old[:6])

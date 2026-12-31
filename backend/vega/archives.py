@@ -42,7 +42,7 @@ from . import scope
 from .store import Store
 
 from . import archive_attestations, archive_regulation
-from .panna import archive_beneficiaries, archive_cup_ties, archive_decision_proof, archive_knockouts, archive_sides
+from .panna import archive_beneficiaries, archive_cup_ties, archive_decision_proof, archive_goal_pairs, archive_knockouts, archive_sides
 
 LAST_ARCHIVE_SEASON = 2020
 # After LAST_ARCHIVE_SEASON, each archive competition names the PitchAPI competition that
@@ -102,6 +102,7 @@ def code_manifest():
                  HERE / "panna/archive_beneficiaries.py", archive_beneficiaries.BOOK,
                  HERE / "panna/archive_cup_ties.py", archive_cup_ties.BOOK,
                  HERE / "panna/archive_knockouts.py", archive_knockouts.BOOK,
+                 HERE / "panna/archive_goal_pairs.py", archive_goal_pairs.BOOK,
                  HERE / "panna/archive_decision_proof.py", HERE / "panna/archive_decisions.py",
                  HERE / "panna/archive_regulation.py", archive_decision_proof.BOOK):
         files[f"vega/{path.resolve().relative_to(HERE)}"] = path
@@ -164,6 +165,7 @@ def twin_keep():
                 if part and part.get("key"):
                     out[part["key"]] = "ledger"
     out.update(dict.fromkeys(QUARANTINE, "quarantine"))
+    out.update(dict.fromkeys(archive_goal_pairs.protected_keys(), "reviewed_goal_pair"))
     return out
 
 
@@ -561,6 +563,7 @@ class Loader:
         fixture; otherwise it is held. A quarantined key is never removed; an edition goes only with all its matches."""
         start = int(label[:4])
         keep, kept = {m["key"] for m in matches} | set(QUARANTINE), {c["id"] for c in competitions}
+        keep.update(archive_goal_pairs.protected_keys())
         candidates, held, refused, twins = [], [], [], []
         absorbed = absorbed or {}
         for key, mid, edition in self.conn.execute(
@@ -734,10 +737,11 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
     rounds = {(e, n): i for e, n, i in conn.execute(
         "SELECT competition_season_id, name, id FROM core.rounds WHERE competition_season_id = ANY(%s)", (known_ids,)).fetchall()}
     stored = goals_stored = events_stored = columns = None
+    paired_goals = archive_goal_pairs.protected_keys()
     for position, (match, row) in enumerate(zip(matches, rows)):
         key, edition_id = match["key"], editions[match["competitionId"]]
         round_id = None
-        if match.get("round"):
+        if match.get("round") and key not in paired_goals:
             round_id = rounds.get((edition_id, match["round"]))
             if round_id is None:
                 if write:
@@ -779,6 +783,10 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                 reason = "reviewed_goals"
         if not reason and known and archive_cup_ties.replay_hold(key):
             reason = "reviewed_cup_tie"
+        # A partial replay cannot prove where the other fixture's goals went.
+        # Keep both keys before side resolution can create or reassign a club.
+        if not reason and key in paired_goals:
+            reason = "reviewed_goal_pair"
         if not reason and key.startswith("g:") and key not in historical:
             existing = known and goal_rows(match, known[3], known[4])
             reason = archive_sides.replay_hold(match, before, loader, edition_id,

@@ -254,13 +254,14 @@ class ReviewedLeagueResults(unittest.TestCase):
         self.assertEqual(self.x("SELECT provider FROM ops.family_provenance WHERE match_id=%s AND family='events'",
                                 (mid,)).fetchone(), ("vega",))
 
-    def pitch_events(self):
+    def pitch_events(self, *, publish=True):
         self.league(ESP)
         key = "m_0pqafD"
         mid = self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", key)
         self.read(self.widget((0, 1, 2, 2)))
-        receipt = self.scorers("--dry-run")["plan_sha256"]
-        self.scorers("--at-most", "1", "--plan-sha256", receipt)
+        if publish:
+            receipt = self.scorers("--dry-run")["plan_sha256"]
+            self.scorers("--at-most", "1", "--plan-sha256", receipt)
         before = self.snapshot()
         def replay(events):
             batch = normalize_family("events", {"events": events}, match_id=key)
@@ -270,7 +271,8 @@ class ReviewedLeagueResults(unittest.TestCase):
             return self.x("""SELECT minute,player_name,player_id FROM api.match_event_rows
                              WHERE match_id=%s AND season_id=%s ORDER BY seq""", (mid, self.year)).fetchall()
 
-        listed = timeline()
+        listed = timeline() if publish else [(3, "Christian Gomis", None), (39, "Enric Gallego", None),
+                                             (83, "Lautaro de León", None), (88, "Stefan Golubović", None)]
         goals = [
             dict(event_type="Goal", team_id=SIDES[ESP][i//2][1], minute=m,
                  player=dict(id=f"p_12345{i}", name=name), is_penalty=i in (1, 2), is_own_goal=False,
@@ -280,6 +282,57 @@ class ReviewedLeagueResults(unittest.TestCase):
         self.assertEqual(len(goals), 4)
         card = dict(event_type="YellowCard", team_id=SIDES[ESP][0][1], minute=90)
         return mid, replay, timeline, goals, card, listed, before
+
+    def test_a_result_alone_does_not_freeze_a_partial_pitch_goal_list(self):
+        _, replay, timeline, goals, card, _, _ = self.pitch_events(publish=False)
+        self.assertTrue(replay(goals[:1]))
+        self.assertTrue(replay(goals+[card]))
+        self.assertEqual(len(timeline()), 5)
+
+    def test_a_score_only_sheet_does_not_block_opta_after_a_pitch_card(self):
+        from test_panna_halves_e2e import events_file
+        from vega.panna.ingest import load_events
+
+        mid, replay, timeline, goals, card, _, _ = self.pitch_events(publish=False)
+        self.assertTrue(replay([card]))
+        key = "late-opta-record"
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+                  ('match','opta',%s,%s),('team','opta','home',%s),('team','opta','away',%s)""",
+               (key, mid, self.ids[0], self.ids[1]))
+        events = [(key, "Goal", r["minute"], 0, "home" if i < 2 else "away", None, None)
+                  for i, r in enumerate(goals)]
+        events.append((key, "yellow", 90, 0, "home", None, None))
+        with TemporaryDirectory() as tmp, self.db.transaction():
+            path = events_file(Path(tmp) / "events.parquet", events)
+            self.x("SET LOCAL ROLE vega_collect")
+            self.assertEqual(load_events(self.db, path), (5, 5))
+        self.assertEqual(len(timeline()), 5)
+
+    def test_a_review_cannot_rename_an_existing_player_to_complete_the_sheet(self):
+        _, replay, timeline, goals, card, listed, _ = self.pitch_events()
+        pid = self.x("INSERT INTO core.players(name) VALUES ('Other Scorer') RETURNING id").fetchone()[0]
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  VALUES ('player','pitchapi','p_123453',%s)""", (pid,))
+        with self.assertRaisesRegex(StoreError, "PARTIAL_AFTER_REVIEW"):
+            replay(goals+[card])
+        self.assertEqual(timeline(), listed)
+        self.assertEqual(self.x("SELECT name FROM core.players WHERE id=%s", (pid,)).fetchone(), ("Other Scorer",))
+
+    def test_an_unresolved_player_cannot_claim_a_reviewed_goal(self):
+        _, replay, timeline, goals, _, listed, _ = self.pitch_events()
+        self.x("""INSERT INTO ops.native_identity_conflicts(entity_type,provider,provider_key,batch,proposal)
+                  VALUES ('player','pitchapi','p_123453',gen_random_uuid(),'{}')""")
+        with self.assertRaisesRegex(StoreError, "PARTIAL_AFTER_REVIEW"):
+            replay(goals)
+        self.assertEqual(timeline(), listed)
+
+    def test_a_replay_with_only_a_changed_name_must_not_rename_the_scorer(self):
+        _, replay, timeline, goals, card, _, _ = self.pitch_events()
+        self.assertTrue(replay(goals+[card]))
+        before = timeline()
+        with self.assertRaisesRegex(StoreError, "PARTIAL_AFTER_REVIEW"):
+            replay([*goals[:3], dict(goals[3], player=dict(id="p_123453", name="Another Scorer")), card])
+        self.assertEqual(timeline(), before)
 
     def test_pitch_cannot_replace_a_review_with_a_fragment(self):
         mid, replay, timeline, goals, card, listed, before = self.pitch_events()

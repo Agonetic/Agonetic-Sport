@@ -47,6 +47,7 @@ function links({
   scores = {},
   currentLive,
   current = first,
+  renderBanner,
   requested,
 } = {}) {
   const links = {};
@@ -101,6 +102,7 @@ function links({
     React.createElement(Head, {
       match: { ...current, leagueId: "l_test", season: "2030/2031" },
       currentLive,
+      renderBanner,
     }),
   );
   return links;
@@ -257,4 +259,27 @@ test("when the detail has no kickoff, the current fixture sets the batch window"
   const current = { ...a, timeUtc: null };
   const scores = { a: { ...live, match: a.id } };
   assert.match(links({ current, scores }).a.tile.label, /0–1/);
+});
+
+test("the banner gets the verified shoot-out for the same final even without a goal timeline", () => {
+  const first = fixture("a", { ...shootout, score_penalty_home: 0 });
+  const result = (current, row = first) => {
+    let banner;
+    links({ first: row, current, renderBanner: (_, pair) => { banner = pair; return null; } });
+    return banner;
+  };
+  const summary = { ...first };
+  delete summary.penalties;
+  assert.deepEqual(result(summary), [0, 3]);
+  assert.deepEqual(result({ ...summary, penalties: [5, 6] }), [5, 6]);
+  assert.equal(result({ ...summary, penalties: null }), null);
+  assert.equal(result({ ...summary, away: { ...summary.away, score: 2 } }), null);
+  assert.equal(result({ ...summary, home: { ...summary.home, id: "another" } }), null);
+  assert.equal(result({ ...summary, status: "in_play" }), null);
+  assert.equal(result(summary, { ...first, status: "in_play" }), null, "an ongoing shoot-out is not a final score");
+  assert.equal(result(summary, { ...first, penalties: [2, 2] }), null, "a level shoot-out has no winner");
+  const secondLeg = fixture("a", { ...shootout, score_home: 2 });
+  assert.deepEqual(result({ ...secondLeg, penalties: undefined }, secondLeg), [4, 3]);
+  const final = links({ first: { ...first, status: "in_play" }, current: summary });
+  assert.doesNotMatch(final.a.row.label, /0–3/);
 });

@@ -1,3 +1,9 @@
+# The beta follows a push, not the clock (31 December 2026, `claude/beta-suit-main`)
+
+- Seen: `beta.yml` was to run every hour at :17. GitHub started none of its first four hours (14:17 to 17:17 UTC); only the runs asked by hand worked. GitHub's documentation says that a schedule can be late or dropped, and the other scheduled workflow of this repository, set at 08:00 UTC on 26 December, ran at 14:38.
+- Done: a push that changes the site on `main` starts the merge. It waits until an hour after `beta` last moved, so that Vercel bills one build an hour at most, and takes everything that came meanwhile. The schedule stays as a net.
+- To verify: the first run that a push starts.
+
 # Charts in the assistant's answers, and the conversations it keeps: the server half (31 December 2026, `claude/assistant-semaine`)
 
 - Question (owner): an interactive chart when the question suits one, and one's past conversations on the side as at OpenAI. The pages are on `claude/agent-ia-et-mcp` (PR 654); a Deploy runs from main alone.

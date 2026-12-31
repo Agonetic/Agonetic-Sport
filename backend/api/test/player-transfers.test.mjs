@@ -24,6 +24,7 @@
 //     of these names is the reader's, a test keeps the two equal.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { quarantinePlayerLink } from "./transfermarkt-fixture.mjs";
 import pg from "pg";
 import { readFileSync } from "node:fs";
 import { get, skip } from "./context.mjs";
@@ -125,4 +126,24 @@ test("the names that are no club are the reader's", () => {
   const set = /^NO_CLUB = \{([^}]*)\}/m.exec(source);
   assert.ok(set, "transfermarkt.NO_CLUB not found");
   assert.deepEqual([...NO_CLUB].sort(), [...set[1].matchAll(/"([a-z0-9]+)"/g)].map((m) => m[1]).sort());
+});
+
+test("a disputed owner or key makes history unavailable even when the accepted lists were empty", { skip }, async () => {
+  const who = (await owner.query("SELECT api.public_id('player', 101) AS id")).rows[0].id;
+  await owner.query(`INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                     VALUES ('player', 'transfermarkt', '987655', 101)`);
+  await owner.query(`INSERT INTO ops.transfermarkt_reads(kind, provider_key, priority, next_due_at, read_at)
+                     VALUES ('transfers', '987655', 3, now(), now()), ('injuries', '987655', 3, now(), now()),
+                            ('suspensions', '987655', 3, now(), now())`);
+  const statuses = () => Promise.all(["transfers", "injuries"].map(async (path) =>
+    (await get(`/api/players/${who}/${path}`)).response.status));
+  assert.deepEqual(await statuses(), [200, 200]);
+  await owner.query(`INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule, quarantined_at, quarantine_reason)
+                     VALUES ('player', 'transfermarkt', '87654', 101, 'snapshot', now(), 'birth_date')`);
+  assert.deepEqual(await statuses(), [404, 404]);
+  await owner.query("UPDATE ops.provider_links SET quarantined_at=NULL, quarantine_reason=NULL WHERE provider_key='87654'");
+  assert.deepEqual(await statuses(), [200, 200]);
+  await quarantinePlayerLink(owner, 102, "987655");
+  assert.deepEqual(await statuses(), [404, 404]);
+  assert.equal((await owner.query("SELECT count(*)::int AS n FROM api.player_suspension_reads WHERE player_key=101")).rows[0].n, 0);
 });

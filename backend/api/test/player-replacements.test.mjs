@@ -130,3 +130,21 @@ test("malformed replacement parameters are refused", { skip }, async () => {
     "limit=40&maxValue=0", "limit=40&maxValue=-5", "limit=40&maxValue=1e6", "limit=40&other=1"])
     assert.equal((await read(query)).response.status, 400, query);
 });
+
+test("a dispute on a retired key rejects the linked age, preserving independent birth dates", { skip }, async () => {
+  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await db.connect();
+  try {
+    await db.query(`INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at,quarantine_reason)
+                    VALUES ('player','transfermarkt','99998',107,'test',now(),'test')`);
+    const age = async () => (await read("limit=40")).body.data.similar.find((p) => p.id === "p_aaaab7").age;
+    const visible = async () => ids((await read("limit=40&maxAge=25")).body).includes("p_aaaab7");
+    assert.equal(await visible(), false);
+    assert.equal(await age(), undefined);
+    await db.query("UPDATE core.players SET birth_date='2002-01-01' WHERE id=107");
+    assert.equal(await visible(), true);
+    assert.equal(await age(), 24);
+  } finally {
+    await db.end();
+  }
+});

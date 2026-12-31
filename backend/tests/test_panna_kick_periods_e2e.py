@@ -183,3 +183,29 @@ class KickPeriods(OptaFilesCase):
                                        ("cup", "goal", 90, 34, H, "h1", None)])
         self.assertEqual(self.phases(mid)[2], "second_half")
         self.assertEqual(self.score(mid), (1, 1, 2, 4))
+
+    def test_action_replay_without_trustworthy_stored_periods_keeps_saves_in_play(self):
+        # A late save falls either inside or after a shoot-out on the reset
+        # clock. This replay only has chronological shots, not provider order.
+        for scenario, at in (("after", (97, 56)), ("early", (90, 50)), ("late", (101, 45))):
+            owner = "lost" + scenario
+            rebound = scenario != "after"
+            mid = self.match(owner, days=132, score=(1, 1) if rebound else (0, 0),
+                             home_penalty_score=4, away_penalty_score=1)
+            minute, second = at
+            shots = [(owner, 2, minute, second, H, "h4", SAVED, "Penalty")]
+            events, expected = [], {2: "second_half", **dict.fromkeys(range(101, 108), "penalties")}
+            if rebound:
+                shots = [(owner, 1, 28, 12, A, "a1", GOAL), *shots,
+                         (owner, 3, minute, second+2, H, "h4", GOAL)]
+                events = [(owner, "goal", 28, 12, A, "a1", None),
+                          (owner, "goal", minute, second+2, H, "h4", None)]
+                expected.update({1: "first_half", 3: "second_half"})
+            self.sync(shots=[*shots, *series(owner)], events=events or None)
+            self.assertEqual(self.phases(mid), expected)
+            for old in (None, "penalties"):
+                with self.subTest(scenario=scenario, old=old):
+                    self.db.execute("""UPDATE core.shots SET period=%s::core.period
+                        WHERE season_id=2026 AND match_id=%s AND situation='penalty'""", (old, mid))
+                    self.sync(raw=[(owner, 99, CARD, 2, 82, 0, H, "h1")])
+                    self.assertEqual(self.phases(mid), expected)

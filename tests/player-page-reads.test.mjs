@@ -18,6 +18,7 @@
 //  PP-12 A read awaiting the old answer crosses the change of publication.
 //  PP-13 A refresh of his season index before rendering cannot take the old group.
 //  PP-14 A phone clock correction cannot extend a player's opening.
+//  PP-15 A season or publication without a grouped answer cannot inherit its predecessor.
 import test from "node:test";
 import { gzipSync } from "node:zlib";
 import assert from "node:assert/strict";
@@ -347,3 +348,19 @@ test("PP-14 a phone's clock moving back cannot extend a player's answer", async 
     Date.now = now;
   }
 });
+
+for (const [label, manifest, season] of [
+  ["a previous season", MANIFEST, BEFORE],
+  ["an API without grouped reads", { ...nextManifest, capabilities: {} }, SEASON],
+]) {
+  test(`PP-15 switching to ${label} ends this player's opening`, async () => {
+    const id = "p_aaaa37", parts = playerPageParts(id, SEASON);
+    await browser(id, async (asked) => {
+      expectPlayerPage(MANIFEST, id, SEASON);
+      await fetchAhead(parts[1]);
+      expectPlayerPage(manifest, id, season);
+      await fetchAhead(parts[3]);
+      assert.deepEqual(asked, [playerPagePath(id, SEASON), parts[3]]);
+    }, (held) => keptPlayer(id, held));
+  });
+}

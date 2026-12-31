@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import test_panna_reviewed_results_e2e as fixture
-from test_panna_halves_e2e import DSN, events_file
+from test_panna_halves_e2e import DSN, GOAL, MISS, events_file, shots_file
 from vega.panna import ingest
 
 
@@ -15,6 +15,9 @@ GOALS = [(KEY, "goal", 58, 0, HOME, "home-player", None),
          (KEY, "goal", 60, 0, HOME, None, None),
          (KEY, "goal", 107, 0, AWAY, "away-player", None)]
 CARD = (KEY, "yellow_card", 68, 0, AWAY, "away-player", None)
+ATTEMPTS = [(KEY, 2619252257, 58, 0, HOME, None, GOAL, "OpenPlay", True),
+            (KEY, 2619252157, 60, 0, HOME, None, GOAL),
+            (KEY, 2619252309, 107, 0, AWAY, "away-player", GOAL)]
 
 
 @unittest.skipUnless(DSN, "local test database")
@@ -39,6 +42,72 @@ class ReviewedReplays(unittest.TestCase):
     def dispute(self, conn):
         conn.execute("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
                         VALUES('player','opta','home-player','Disputed','LINK_CONFLICT','ignored')""")
+
+    def shots(self, rows):
+        path = shots_file(self.path.with_name("opta_shot_events.parquet"), rows)
+        return ingest.load_shot_events(self.db, path)
+
+    def test_a_named_shot_file_cannot_drop_or_reassign_the_winning_attempt(self):
+        self.review()
+        winner = ATTEMPTS[-1]
+        for case, tail in (
+            ("missing", []),
+            ("key changed", [(KEY, 123, *winner[2:])]),
+            ("duplicate", [winner, winner]),
+            ("lost finisher", [(*winner[:5], None, GOAL)]),
+            ("winner credited to the other team", [(*winner[:4], HOME, *winner[5:])]),
+            ("rescored as a miss", [(*winner[:-1], MISS)]),
+            ("wrong minute", [(*winner[:2], 90, *winner[3:])]),
+            ("second winner", [winner, (KEY, 123, *winner[2:])]),
+        ):
+            with self.subTest(case=case), self.db.transaction(force_rollback=True):
+                self.x("SET LOCAL ROLE vega_collect")
+                before = self.snapshot()
+                self.shots(ATTEMPTS[:-1] + tail)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_reviewed_shots_keep_their_owner_and_their_published_clocks(self):
+        self.review()
+        for change in (
+            "UPDATE ops.family_provenance SET provider='pitchapi' WHERE family='shots' AND match_id=%s",
+            "UPDATE core.shots SET second=17 WHERE shot_no=3 AND match_id=%s",
+            "UPDATE core.shots SET reported_player_name='Named' WHERE shot_no=2 AND match_id=%s",
+        ):
+            with self.subTest(change=change), self.db.transaction(force_rollback=True):
+                self.x(change, (self.mid,))
+                before = self.snapshot()
+                self.shots(ATTEMPTS)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_a_verified_sheet_can_gain_shots_and_stays_stable_on_replay(self):
+        self.review()
+        attempts = [*ATTEMPTS, (KEY, 4321, 110, 30, AWAY, "away-player", MISS)]
+        self.assertEqual(self.shots(attempts), (4, 4))
+        self.assertEqual(self.x("""SELECT provider_shot_key,period::text,player_id FROM core.shots
+                               WHERE match_id=%s AND minute >= 107 ORDER BY shot_no""", (self.mid,)).fetchall(),
+                         [("2619252309", "extra_time", self.p2), ("4321", "extra_time", self.p2)])
+        before = self.snapshot()
+        self.shots(attempts)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_replay_cannot_drop_the_deciding_kick_even_with_the_same_number_of_shots(self):
+        key, h, a, *_ = fixture.BRISTOL
+        mid, _, home, away = self.game(fixture.BRISTOL)
+        self.assertEqual(self.apply(self.command("--dry-run"))["updated"], 2)
+        self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES(%s,'shots','opta')", (mid,))
+        self.x("""INSERT INTO core.shots(season_id,match_id,team_id,shot_no,provider_shot_key,minute,
+                  period,outcome,situation) VALUES(2021,%s,%s,1,'92',126,'penalties','goal','penalty')""", (mid, home))
+        before = self.snapshot()
+        self.shots([(key, 91, 125, 0, a, None, MISS, "Penalty")])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_unrelated_matches_in_the_same_file_can_still_take_corrections(self):
+        self.review()
+        key, h, a, *_ = fixture.BRISTOL
+        mid, _, home, away = self.game(fixture.BRISTOL)
+        self.assertEqual(self.shots([*ATTEMPTS[:2], (key, 91, 44, 0, a, None, MISS)]), (3, 1))
+        self.assertEqual(self.x("SELECT match_id,count(*) FROM core.shots GROUP BY match_id ORDER BY match_id").fetchall(),
+                         [(self.mid, 3), (mid, 1)])
 
     def untouched(self, rows):
         path = events_file(self.path, rows)

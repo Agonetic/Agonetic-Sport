@@ -372,7 +372,11 @@ function PlayerTechnical({ r }) {
               `${a.home ? "" : "@ "}${a.opponent || "?"}`,
               a.score || "—",
               a.minutes,
-              a.grade == null ? "—" : <Grade value={a.grade} scale={10} />,
+              a.grade == null ? (
+                "—"
+              ) : (
+                <Grade value={matchGradeForDisplay(a)} scale={10} />
+              ),
               a.goals,
               a.assists,
               fmt(a.xg, 2),

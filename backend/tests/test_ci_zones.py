@@ -84,10 +84,12 @@ class ZonesTest(unittest.TestCase):
         self.assertIn('suites=[]', changed_suites.outputs(needed("dashboard/frontend/src/styles.css")))
 
     def test_a2_a_site_file_the_backend_imports_runs_only_its_consumer_zones(self):
-        # Worker-only files copied into Dockerfile.dockerignore (not imported by Read API): no api/package/panna.
-        for path in ("dashboard/frontend/src/services/format.js", "dashboard/frontend/src/services/wikidata-club.js"):
-            with self.subTest(worker_only=path):
-                self.assertEqual(needed(path), {"site", "python", "deploy", "image"})
+        # The worker imports both. The API's match-grade test also exercises format.js
+        # through the report's shared grade and season calculations, outside the API package.
+        self.assertEqual(needed("dashboard/frontend/src/services/wikidata-club.js"),
+                         {"site", "python", "deploy", "image"})
+        self.assertEqual(needed("dashboard/frontend/src/services/format.js"),
+                         {"site", "python", "deploy", "image", "api"})
         # Shared file copied into worker image AND imported by Read API AND template_base/curated:
         self.assertEqual(needed("dashboard/shared/competition-scope.js"),
                          {"site", "python", "panna", "deploy", "api", "image", "package"})

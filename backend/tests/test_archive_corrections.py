@@ -342,7 +342,14 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
                 self.assertIsNotNone(row)
                 self.assertEqual(row[1:], (*expected, 2, 3))
                 self.x("UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL WHERE id=%s", (row[0],))
-                self.assertEqual(self.regulation_command("--dry-run")["matches"], int(equaliser == "90+4"))
+                report = self.regulation_command("--dry-run")
+                self.assertEqual(report["matches"], int(equaliser == "90+4"))
+                if equaliser == "90+4":
+                    self.assertEqual(self.x("""UPDATE core.match_events SET period='extra_time' WHERE season_id=2024
+                                              AND match_id=%s AND source_minute='90+4'""", (row[0],)).rowcount, 1)
+                    self.regulation_command("--plan-sha256", report["plan_sha256"], "--at-most", "1",
+                                            status="plan_changed")
+                    self.assertEqual(self.regulation_command("--dry-run")["matches"], 0)
             self.x("TRUNCATE core.matches, core.rounds, core.competition_seasons, core.source_revisions RESTART IDENTITY CASCADE")
 
     def regulation_command(self, *args, status="ok"):
@@ -400,7 +407,8 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
         self.assertEqual(all_data(), known)
 
     def test_regulation_backfill_does_not_replace_a_changed_or_disputed_sheet(self):
-        self.fresh(self.return_leg_source(), ("1997/1998",))
+        source = self.return_leg_source()
+        self.fresh(source, ("1997/1998",))
         mid, = self.x("""UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL
                          WHERE archive_key='r:europe/1997-98/champs:52' RETURNING id""").fetchone()
         for change in ("home_score_90=2", "home_score_90=0,away_score_90=0", "away_score=1", "home_score_et=1",
@@ -418,6 +426,19 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
         self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'summary','opta')", (mid,))
         self.addCleanup(self.x, "DELETE FROM ops.family_provenance WHERE match_id=%s AND family='summary'", (mid,))
         self.assertEqual(self.regulation_command("--dry-run")["matches"], 0)
+        def reimport():
+            approved = archives.plan(self.db, source, {"1997/1998"})
+            archives.apply(self.db, source, approved, {"1997/1998"})
+            self.assertEqual(self.x("SELECT home_score_90,away_score_90 FROM core.matches WHERE id=%s",
+                                    (mid,)).fetchone(), (None, None))
+        with self.subTest("outside owner"):
+            reimport()
+        self.x("DELETE FROM ops.family_provenance WHERE match_id=%s AND family='summary'", (mid,))
+        self.x("""UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL,
+                  home_score_ht=0,away_score_ht=2 WHERE id=%s""", (mid,))
+        self.assertEqual(self.regulation_command("--dry-run")["held"], {"half_time": 1})
+        with self.subTest("conflicting half"):
+            reimport()
 
     def test_22k_an_appearance_ordinal_never_mints_a_team(self):
         rows = [("Group A", "(Wed) 17 Sep 2008 (W1)", "Real Madrid › ESP (1)", "2-0", "1-0", "Liverpool FC › ENG (1)"),

@@ -2771,6 +2771,47 @@ def repair_match_pairs(
                 pass
 
 
+def rotate_dependent_clubs(conn, calc, clubs, *, dry_run):
+    """Two copies of the same game may name four clubs. Commit their redirects together."""
+    from .reconcile import _drain_fixture_agg_pending
+
+    projected, plans = {}, []
+    for gone, stays in clubs:
+        plan = rotate_team_key(conn, canon_id=stays, dup_id=gone, promote_dup_key=False, two_sources=True,
+                               allow_loser_forecasts=True, calc_conn=calc, dry_run=True, projected_teams=projected)
+        if plan["overlapping_fixtures_blocked"]:
+            raise ValueError(plan["first_blocking_reason"])
+        plans.append(plan["fixture_pairs"])
+        projected[gone] = stays
+    if dry_run:
+        return "ok", plans
+
+    _require_autocommit_core_conn(conn, "dependent club rotation")
+    if not conn.execute("SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0]:
+        return "locked", []
+    try:
+        # The calculator cannot copy forecasts after the first club has
+        # locked the matches it shares with the next one.
+        prior = {"agg_rows_deleted": 0}
+        _drain_fixture_agg_pending(conn, calc, prior)
+        if prior.get("status") == "incomplete":
+            return "incomplete", []
+        _, forecasts, lineups = _copy_loser_forecasts_prelock(
+            calc, [fixture for plan in plans for fixture in plan], core_conn=conn,
+        )
+        try:
+            with conn.transaction():
+                for (gone, stays), fixtures in zip(clubs, plans, strict=True):
+                    rotate_team_key(conn, canon_id=stays, dup_id=gone, promote_dup_key=False, two_sources=True,
+                                    allow_loser_forecasts=True, calc_conn=calc, staged_fixtures=fixtures)
+        except BaseException:
+            _rollback_unmerged_copied_forecasts(calc, forecasts, lineups, core_conn=conn)
+            raise
+        return "ok", plans
+    finally:
+        conn.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
+
+
 def rotate_team_key(
     conn,
     *,
@@ -2782,6 +2823,7 @@ def rotate_team_key(
     allow_loser_forecasts: bool = False,
     two_sources: bool = False,
     projected_teams: dict[int, int] | None = None,
+    staged_fixtures: list[tuple[int, int, int]] | None = None,
     calc_conn=None,
     dry_run: bool = False,
 ) -> dict:
@@ -2839,7 +2881,10 @@ def rotate_team_key(
         raise ValueError("--canon-name must be a valid non-empty name")
 
     got_lock = False
-    if not dry_run:
+    if staged_fixtures is not None:
+        if dry_run or not two_sources or conn.info.transaction_status != psycopg.pq.TransactionStatus.INTRANS:
+            raise RuntimeError("Dependent club rotations require one active core transaction")
+    elif not dry_run:
         _require_autocommit_core_conn(conn, "rotate-team-key")
         got_lock = bool(
             conn.execute("SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0]
@@ -2871,7 +2916,7 @@ def rotate_team_key(
 
         # Post-commit Beat-3 recovery path: if core tx already merged dup_id -> canon_id with 0 remaining dup matches,
         # allow re-running rotate-team-key to cleanly drain pending agg journals and finish Beat 3 cleanup!
-        if d_merged == c_id and not dry_run:
+        if d_merged == c_id and not dry_run and staged_fixtures is None:
             rem_dup_m = conn.execute(
                 "SELECT count(*) FROM core.matches WHERE home_team_id = %s OR away_team_id = %s",
                 (d_id, d_id),
@@ -3095,15 +3140,21 @@ def rotate_team_key(
             },
             "overlapping_sample": overlap_reports[:40],
         }
+        fixtures = [(d, c, s) for d, c, s, *_ in overlap_specs]
         if dry_run:
+            if two_sources:
+                plan["fixture_pairs"] = fixtures
             return plan
+        if staged_fixtures is not None and sorted(fixtures) != sorted(staged_fixtures):
+            raise ValueError("Dependent clubs no longer share the planned fixtures")
         if blocked:
             reasons = ", ".join(f"{r['dup_mid']}:{r['canon_mid']}={r['blocked_reason']}" for r in blocked[:10])
             raise ValueError(f"Refusing rotate-team-key before write; blocked overlapping fixtures: {reasons}")
 
         # Drain any prior pending fixture agg journal BEFORE mutating anything; abort cleanly if incomplete!
         drain_summary: dict = {"agg_rows_deleted": 0}
-        _drain_fixture_agg_pending(conn, agg_target, drain_summary)
+        if staged_fixtures is None:
+            _drain_fixture_agg_pending(conn, agg_target, drain_summary)
         if drain_summary.get("status") == "incomplete":
             plan["agg_status"] = "incomplete"
             plan["status"] = "incomplete"
@@ -3112,10 +3163,9 @@ def rotate_team_key(
         # Non-destructively copy retained loser forecasts onto keepers BEFORE core locks!
         copied_flog_rot: list[tuple[int, int, int]] = []
         copied_lf_rot: list[tuple[int, int, int]] = []
-        if allow_loser_forecasts and overlap_specs:
+        if staged_fixtures is None and allow_loser_forecasts and fixtures:
             fc_stats, copied_flog_rot, copied_lf_rot = _copy_loser_forecasts_prelock(
-                agg_target,
-                [(d, c, s) for d, c, s, *_ in overlap_specs],
+                agg_target, fixtures,
                 core_conn=conn,
             )
             plan["forecasts_reconciled"] = fc_stats
@@ -3380,8 +3430,12 @@ def rotate_team_key(
             raise
 
         plan["overlapping_fixtures_merged"] = int(merged_ov)
-        plan["merged_pairs"] = [(d_mid, c_mid, sid) for d_mid, c_mid, sid, *_ in overlap_specs]
+        plan["merged_pairs"] = fixtures
         plan["reviews_closed"] = int(reviews_closed)
+        if staged_fixtures is not None:
+            # The club_merge_cleanup receipt is visible to the calculator only
+            # after every club in this group commits.
+            return plan
 
         # === BEAT 3 (POST-COMMIT): Drain _fixture_agg_pending + rekey/purge ALL team agg.* + residual audit ===
         _drain_fixture_agg_pending(conn, agg_target, drain_summary)

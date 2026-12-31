@@ -347,6 +347,68 @@ class TwoKeys(Rovers):
         with self.subTest("one row of six is protected"), patch("vega.sources.open_matchday_history.WITHDRAWN_IDS", frozenset({games[3][1]})):
             self.assertNothing(held=1)
 
+    def _dependent_opponent(self, country):
+        self.games(3)
+        stays = self.club("United FC", "IRL", pitchapi="t_united", opta="united")
+        gone = self.club("United", country, pitchapi="t_other")
+        self.match(self.home_league, stays, self.others[0], date(2026, 5, 1), (2, 0), "both")
+        for i, rival in enumerate(self.others[:3]):
+            for club, by in ((gone, "pitchapi"), (stays, "opta")):
+                self.match(self.cup, club, rival, date(2026, 4, 1) + timedelta(days=7 * i), (2, 1), by)
+        self.joint = [self.match(self.cup, rovers, united, date(2026, 3, 2), (0, 0), by)
+                      for rovers, united, by in ((self.gone, gone, "pitchapi"), (self.stays, stays, "opta"))]
+        return gone, stays
+
+    def test_a_disqualified_opponent_is_no_evidence_for_another_club(self):
+        gone, stays = self._dependent_opponent("IRL")
+        self.match(self.cup, gone, self.others[4], date(2026, 5, 2), (1, 0), "pitchapi")
+        self.match(self.cup, stays, self.others[5], date(2026, 5, 2), (2, 1), "opta")
+        self.assertEqual(self.assertNothing()["found"], 0)
+
+    def test_a_refused_opponent_cannot_leave_one_club_playing_twice(self):
+        opponent, _ = self._dependent_opponent("TUR")
+        before = self.state()
+        for dry in (True, False, False):
+            done = self.settle(dry_run=dry)
+            self.assertEqual((done["found"], done["joined"], done["matches"], len(done["held"])), (2, 0, 0, 2), done)
+            self.assertEqual(self.state(), before)
+        self.x("UPDATE core.teams SET country_code='IRL' WHERE id=%s", opponent)
+        self.assertEqual(self.settle(dry_run=True)["matches"], 7)
+        done = self.settle()
+        self.assertEqual((done["joined"], done["matches"], done["held"]), (2, 7, []), done)
+        self.assertEqual(self.one("SELECT count(*) FROM core.matches WHERE match_date='2026-03-02'"), 1)
+        self.assertNothing()
+
+    def test_a_late_failure_of_the_second_club_rolls_back_both(self):
+        from vega.panna import reconcile
+
+        self._dependent_opponent("IRL")
+        kept, old = self.joint
+        self.x("""INSERT INTO agg.match_forecast_log(match_id,season_id,home_win,draw,away_win,home_goals,away_goals,
+                     rho,home_elo,away_elo,home_form,away_form,model_version,kickoff_at,first_computed_at,computed_at)
+                  VALUES (%s,2025,0.45,0.25,0.30,1.5,1.2,-0.02,1550,1500,0.1,0,'v2',
+                          '2026-03-02T15:00Z','2026-03-01T12:00Z','2026-03-02T01:00Z')""", old)
+        before = self.state()
+        merge = reconcile._execute_match_merges
+        calls = 0
+
+        def fail_second(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("opponent changed during write")
+            return merge(*args, **kwargs)
+
+        with patch.object(reconcile, "_execute_match_merges", side_effect=fail_second):
+            done = self.settle()
+        self.assertEqual(calls, 2)
+        self.assertEqual((done["joined"], done["matches"], len(done["held"])), (0, 0, 2), done)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.one("SELECT count(*) FROM ops.club_merge_cleanup"), 0)
+        self.assertEqual(self.x("SELECT match_id FROM agg.match_forecast_log").fetchall(), [(old,)])
+        self.assertEqual(self.settle()["joined"], 2)
+        self.assertEqual(self.x("SELECT match_id FROM agg.match_forecast_log").fetchall(), [(kept,)])
+
     def test_cd8_one_club_refused_the_other_joined(self):
         self.games()
         other = [self.club("Breidablik UBK", None, pitchapi="t_0Nh6WP", opta="breidablik"), self.club("Breidablik", None, pitchapi="t_0SYp29")]

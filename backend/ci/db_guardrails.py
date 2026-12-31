@@ -1521,8 +1521,6 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
         ),
         "W5": (
             "76997329d5aa6f4f",  # _reconcile_players_two_pass
-            "d8f131c37bd3f757", "f68f804baa340763",  # load_lineups._write_lineups_batch
-            "d4646fef208aa5c8",  # load_events
             "aa1ac39b1f4c8e56",  # load_understat_asset
         ),
     },

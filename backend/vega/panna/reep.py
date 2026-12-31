@@ -36,6 +36,7 @@ import pyarrow.parquet as pq
 from ..sources.open_matchday_history import WITHDRAWN_IDS as _OMD_PROTECTED_IDS
 from ..sources import normalize
 from .catalog import is_transient_download_error, normalize_country_code
+from .native_identity import NO_OPTA_DETAIL
 
 # ---------------------------------------------------------------------------
 # Pinned Supply Chain & Attribution Constants (PN-60, PN-62, F16, F18)
@@ -2563,6 +2564,60 @@ class _AbortClaim(Exception):
         self.reason = reason
 
 
+_FORWARD_LINEUPS_SQL = f"""
+SELECT lp.match_id, lp.player_id, lp.team_id, lp.shirt_number
+FROM core.lineup_players lp
+JOIN core.players p ON p.id=lp.player_id AND p.merged_into IS NULL
+JOIN core.matches m ON m.id=lp.match_id AND m.season_id=lp.season_id
+WHERE lp.season_id=%s::smallint AND lp.match_id=ANY(%s::int[])
+  AND lp.team_id IS NOT NULL AND p.name <> ''
+  AND {NO_OPTA_DETAIL}
+  AND (EXISTS (SELECT 1 FROM ops.family_provenance fp
+               WHERE fp.match_id=lp.match_id AND fp.family='lineups' AND fp.provider <> 'opta')
+    OR EXISTS (SELECT 1 FROM ops.family_state fs
+               WHERE fs.match_id=lp.match_id AND fs.family='lineups' AND fs.status='ok'))
+"""
+
+
+def forward_lineups(conn, match_ids, *, lock=False):
+    """Keep both teams, including matches where no independent lineup was available."""
+    by_season = defaultdict(list)
+    games = {}
+    if not match_ids:
+        return games
+    # Store locks the fixture before replacing its lineup. Take those locks
+    # first, then read the current shirts in a fresh statement.
+    for mid, sid in conn.execute(
+        "SELECT id,season_id FROM core.matches WHERE id=ANY(%s::int[]) ORDER BY id"
+        + (" FOR SHARE" if lock else ""), (sorted(match_ids),)
+    ):
+        by_season[sid].append(mid)
+        games[mid] = {}
+    query = _FORWARD_LINEUPS_SQL + (" ORDER BY lp.match_id, lp.player_id FOR SHARE OF lp" if lock else "")
+    for sid, ids in by_season.items():
+        for start in range(0, len(ids), 5000):
+            for mid, pid, tid, shirt in conn.execute(query, (sid, ids[start:start+5000])):
+                games[mid][pid] = (tid, shirt)
+    return games
+
+
+@dataclass(frozen=True)
+class ForwardPlayerEvidence:
+    profile: tuple[str | None, date | None]
+    games: dict[int, dict[int, tuple[int, int | None]]]
+
+    def still_matches(self, conn, pid, profile, provider, key):
+        if self.profile != profile:
+            return False
+        if not conn.execute(
+            """SELECT 1 FROM core.provider_ids WHERE entity_type='player' AND provider=%s
+               AND provider_key=%s AND entity_id=%s AND is_current FOR SHARE""",
+            (provider, key, pid),
+        ).fetchone():
+            return False
+        return self.games == forward_lineups(conn, self.games, lock=True)
+
+
 @dataclass(frozen=True)
 class _ReverseEvidence:
     recipient: tuple
@@ -2639,6 +2694,7 @@ def claim_reep_link(
     check_pn55_team: bool = False,
     expected_team: tuple[str, str | None, bool] | None = None,
     expected_reverse: _ReverseEvidence | None = None,
+    expected_forward: ForwardPlayerEvidence | None = None,
     record_discrepancy_review: bool = True,
     lineup_verified: bool = False,
 ) -> ClaimResult:
@@ -2663,6 +2719,10 @@ def claim_reep_link(
                 ).fetchone()
                 if not row or row[0] is not None:
                     return ClaimResult(claimed=False, reason="merged_or_missing")
+                if expected_forward is not None and not expected_forward.still_matches(
+                    conn, entity_id, row[1:], anchor_provider, anchor_key,
+                ):
+                    return ClaimResult(claimed=False, reason="forward_evidence_changed")
             elif entity_type == "team":
                 row = conn.execute(
                     """SELECT merged_into, name, country_code, coalesce(is_national, false)

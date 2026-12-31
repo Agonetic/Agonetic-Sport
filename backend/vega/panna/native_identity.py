@@ -255,9 +255,20 @@ def persist_squads(conn, path, asset, members):
     return len(members)
 
 
+# A retired match key can still have Opta details. Those shirts remain
+# ineligible for independent corroboration after the key is withdrawn.
+NO_OPTA_DETAIL = """
+NOT EXISTS (
+    SELECT 1 FROM core.opta_lineup_details d
+    WHERE (m.source='opta' OR EXISTS (
+              SELECT 1 FROM core.provider_ids provider WHERE provider.entity_type='match'
+                AND provider.entity_id=m.id AND provider.provider='opta'))
+      AND d.season_id=lp.season_id AND d.match_id=lp.match_id AND d.player_id=lp.player_id)
+"""
+
 # Restrict every partitioned read to already selected matches in one season.
 # A second provider key alone does not establish independent lineup evidence.
-LINEUP_SQL = """
+LINEUP_SQL = f"""
 SELECT lp.match_id, lp.team_id, lp.player_id, lp.shirt_number
 FROM core.lineup_players lp
 JOIN core.matches m ON m.id=lp.match_id AND m.season_id=lp.season_id
@@ -265,12 +276,7 @@ JOIN ops.family_state f ON f.match_id=lp.match_id AND f.family='lineups' AND f.s
 LEFT JOIN ops.family_provenance fp ON fp.match_id=lp.match_id AND fp.family='lineups'
 WHERE lp.season_id=%s::smallint AND lp.match_id=ANY(%s::int[])
   AND lp.team_id IN (m.home_team_id, m.away_team_id)
-  AND NOT EXISTS (
-      SELECT 1 FROM core.opta_lineup_details d
-      WHERE (m.source='opta' OR EXISTS (
-                SELECT 1 FROM core.provider_ids provider WHERE provider.entity_type='match'
-                  AND provider.entity_id=m.id AND provider.provider='opta' AND provider.is_current))
-        AND d.season_id=lp.season_id AND d.match_id=lp.match_id AND d.player_id=lp.player_id)
+  AND {NO_OPTA_DETAIL}
   AND (fp.provider='pitchapi' OR (fp.provider IS NULL AND m.source='pitchapi'))
   AND EXISTS (SELECT 1 FROM core.provider_ids p WHERE p.entity_type='player'
               AND p.entity_id=lp.player_id AND p.provider='pitchapi' AND p.is_current)

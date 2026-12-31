@@ -106,6 +106,7 @@ WHERE NOT z.penalty OR %(penalty)s::float8 IS NOT NULL
 """
 
 _SCORES = _scores("(%(season)s::smallint IS NULL OR s.season_id = %(season)s::smallint)")
+MATCH_SCORES = _scores("s.season_id = %(season)s::smallint AND s.match_id = ANY(%(matches)s::integer[])")
 SCORE = "INSERT INTO agg.shot_xg(season_id, match_id, shot_no, xg, model_id)" + _SCORES
 
 
@@ -115,7 +116,7 @@ SCORE = "INSERT INTO agg.shot_xg(season_id, match_id, shot_no, xg, model_id)" + 
 # Compare at the stored precision (real) so rounding alone never rewrites a score.
 def _refresh_sql(*, matches):
     # A match repair reports stale rows removed. The daily task counts shots scored.
-    scores = _scores("s.season_id = %(season)s::smallint AND s.match_id = ANY(%(matches)s::integer[])") if matches else _SCORES
+    scores = MATCH_SCORES if matches else _SCORES
     guard = "AND x.match_id = ANY(%(matches)s::integer[])" if matches else ""
     # A match page may have been cached between the period update and this
     # separate calculation. Republish only the changed matches in the same commit.

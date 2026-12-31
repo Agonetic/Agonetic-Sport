@@ -88,7 +88,8 @@ export default function AccountKeys() {
         </button>
       </Line>
     );
-  const address = `${location.origin}/mcp`;
+  const address =
+    process.env.NEXT_PUBLIC_VEGA_MCP_ADDRESS || `${location.origin}/mcp`;
   const command =
     made &&
     `claude mcp add --transport http agonetic ${address} --header "Authorization: Bearer ${made.key}"`;

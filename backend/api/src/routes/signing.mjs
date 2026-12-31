@@ -36,11 +36,19 @@ const SPEC = { family: "signing", reads: [...READS, "api.internal_id"], ttl: 600
 const PLAYER_ROW = `SELECT p.* FROM api.signing_players p WHERE p.player_key = api.internal_id('player', $1)`;
 /** The dearest player of each club outside the five leagues, the dearest of them first: he is the example. `among`: of whom. */
 const IDEAS = 9;
-const ideaRows = (among) => `SELECT x.* FROM (
-    SELECT DISTINCT ON (p.team_key) p.* FROM api.signing_players p
+const ideaRows = (among) => {
+  // When the shortlist is stale, sort keys and prices only. Fetch full profiles for the nine winners.
+  const fields = among ? "p.*" : "p.player_key, p.market_value_eur, p.data->>'elo' AS elo";
+  const order = `x.market_value_eur DESC NULLS LAST, (${among ? "x.data->>'elo'" : "x.elo"})::float8 DESC, x.player_key`;
+  const ranked = `SELECT x.* FROM (
+    SELECT DISTINCT ON (p.team_key) ${fields} FROM api.signing_players p
     WHERE ${among}NOT p.data->'league' <@ (SELECT jsonb_agg(DISTINCT c.data->'league') FROM api.signing_clubs c)
     ORDER BY p.team_key, p.market_value_eur DESC NULLS LAST, p.player_key) x
-  ORDER BY x.market_value_eur DESC NULLS LAST, (x.data->>'elo')::float8 DESC, x.player_key LIMIT ${IDEAS}`;
+  ORDER BY ${order} LIMIT ${IDEAS}`;
+  return among ? ranked : `SELECT p.* FROM (${ranked}) x
+    CROSS JOIN LATERAL (SELECT r.* FROM api.signing_players r WHERE r.player_key=x.player_key OFFSET 0) p
+    ORDER BY ${order}`;
+};
 /** Among all, the last value of each of thousands of players is read, a page of the disk at a time: among those the worker kept
  * beside the model when it wrote the day (`dearest`), a hundred pages. Nine clubs found among them are the nine dearest. */
 const IDEA_ROWS = ideaRows(`p.player_key = ANY(ARRAY(SELECT jsonb_array_elements_text(m.payload->'ideas'->'players')::integer

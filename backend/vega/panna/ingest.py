@@ -211,10 +211,14 @@ def _replace_shot_labels(conn, sid, mids, names, period_changes):
     """A spelling change cannot replace the shots, purge xG or invalidate any player's figures."""
     changes = conn.execute(sql.SQL("""
         SELECT s.match_id, bool_and(({old_facts}) IS NOT DISTINCT FROM ({new_facts})),
-               bool_and(s.provider_shot_key IS NOT NULL AND
+               (bool_and(s.provider_shot_key IS NOT NULL AND
                  (t.provider_shot_key,t.team_id,t.minute,t.x,t.y,t.body_part,t.situation,t.outcome,t.is_own_goal)
                  IS NOT DISTINCT FROM
                  (s.provider_shot_key,s.team_id,s.minute,s.x,s.y,s.body_part,s.situation,s.outcome,s.is_own_goal))
+                -- A change in clock precision can swap the ordinals of a
+                -- played shot and a kick. Probabilities are keyed by ordinal.
+                OR (bool_or(s.period='penalties' AND t.period IS DISTINCT FROM 'penalties')
+                    AND bool_or(t.period='penalties' AND s.period IS DISTINCT FROM 'penalties')))
                AND bool_or((s.period IS NOT DISTINCT FROM 'penalties') <> (t.period IS NOT DISTINCT FROM 'penalties'))
         FROM {s} s
         LEFT JOIN {t} t ON t.season_id = %(sid)s AND t.match_id = s.match_id AND t.shot_no = s.shot_no
@@ -2117,7 +2121,8 @@ def load_shot_events(
                 penalty_takers[vmid, omid][ev_id] = opid
             if ev_id in shot_boundaries.catalog():
                 clock_sources[vmid, omid][ev_id] = otid, opid, situation, is_blk
-            elif (vtid is None or vpid is None) and minute is not None and (45 <= minute <= 57 or minute >= 90):
+            elif minute is not None and (((vtid is None or vpid is None) and 45 <= minute <= 57)
+                                        or (minute >= 90 and (vtid is None or vpid is None or situation == "penalty"))):
                 clock_sources[vmid, omid][ev_id] = otid, opid
             row_tup = (
                 minute if minute is not None else -1, second, ev_id, vtid, None, minute, vpid, x, y, xg, xgot,
@@ -2183,9 +2188,10 @@ def load_shot_events(
                             continue
                         key, attempt = incoming[vmid][i]
                         known = attempt._replace(player=player)
-                        if kept.replay_second(vmid, key, known, actor, club) is not None:
+                        tick = kept.replay_second(vmid, key, known, actor, club)
+                        if tick is not None:
                             shots[i] = (*s[:6], player, *s[7:19], None)
-                            incoming[vmid][i] = (key, known)
+                            incoming[vmid][i] = (key, known._replace(second=tick))
                 told = {}
                 if vmid not in kept.attested:
                     # What settle_shots_by_order adds to these rows (PN-182), before they are compared with the base.

@@ -300,7 +300,7 @@ class RawHalves:
                 self.linked_kick_sources[key] = source_player
             elif (period_code in (1, 2, 3, 4) and type_code in (13, 14, 15, 16)
                   and (team is None or player is None) and minute is not None
-                  and (45 <= minute <= 57 or minute >= 90)):
+                  and (45 <= minute <= 57 or minute >= 90 or player is None and source_player)):
                 self.unlinked_clocks[key] = clocks.Clock(
                     team, player, minute, type_code, period_code, x, y, second, source_team, source_player)
             self.shots[key] = (None if key in self.shots or kind not in ("shot", "goal") or unresolved
@@ -408,7 +408,10 @@ class RawHalves:
 
     def unlinked_clock(self, key, row):
         if key in self.unlinked_clocks:
-            return self.unlinked_clocks[key]
+            c = self.unlinked_clocks[key]
+            # Other minutes are only used to verify an existing credit on
+            # a less precise reissue. They cannot establish a new period.
+            return c if 45 <= c.minute <= 57 or c.minute >= 90 else None
         # A later hold may affect only the shot file. The stored action still
         # knows the side and player, but has no external keys to look up.
         if row.team is None and (action := self.shots.get(key)):
@@ -735,27 +738,40 @@ class KeptHalves:
     def replay_second(self, mid, key, row, taker, club=None):
         """Check the clock of the very same stored attempt. Never publish borrowed seconds."""
         raw = self.raw_shots.get(mid)
-        if (row.second is not None or not row.penalty or not raw or not raw.kick_keys or not taker
-                or mid not in self.facts or not self.facts[mid].shoot_out or row.minute is None or row.minute < 90):
+        if row.second is not None or not raw or not taker or mid not in self.facts or row.minute is None:
             return None
         if key in raw.kick_keys:
             if club and key in raw.kick_clubs and raw.kick_clubs[key] != club:
                 return None
             tick = raw.matching_kick_clock(key, row, taker)
             phase = "penalties"
-        elif (c := raw.unlinked_clocks.get(key)) and c.actor == taker and c.kind == 16:
+        elif (c := raw.unlinked_clocks.get(key)) and c.actor == taker:
             facts = self.facts[mid]
             tick = c.second
             phase = clocks.clock_period(c, row._replace(second=tick), self.clock_links,
                                         (facts.home, facts.away), actor=taker, club=club)
+        elif row.penalty and (action := raw.shots.get(key)) and row.player is not None:
+            tick = action[-1]
+            phase = raw.shot(key, row)
         else:
             return None
-        if tick is None or not phase:
+        if tick is None or not 0 <= tick < 60 or not phase:
             return None
         if (self._stored_shot(mid, key, row) == phase
                 or self._stored_shot(mid, key, row._replace(second=tick)) == phase):
             return tick
         return None
+
+    def _confirmed_kick(self, mid, key, row, raw):
+        """A reissued conversion may add or omit its second. Reject two different clocks."""
+        if key in raw.unlinked_kicks:
+            tick = raw.unlinked_kicks[key][3]
+        elif action := raw.shots.get(key):
+            tick = action[-1]
+        else:
+            return False
+        return (tick is not None and row.second in (None, tick) and
+                any(self._stored_shot(mid, key, row._replace(second=v)) == "penalties" for v in (None, tick)))
 
     def shots(self, mid, rows, *, takers=None, sources=None, guarded=None) -> list[str | None]:
         """The halves of all the shots of a match rewritten whole: `rows` of (event id, Row)."""
@@ -771,7 +787,7 @@ class KeptHalves:
                     tick = self.replay_second(mid, key, row, takers.get(key), source[0] if source else None)
                     if tick is not None:
                         row = row._replace(second=tick)
-                if raw and key in raw.kick_keys and self._stored_shot(mid, key, row) == "penalties":
+                if raw and key in raw.kick_keys and self._confirmed_kick(mid, key, row, raw):
                     retained.add(key)
                 phase = self._shot_period(mid, key, row, source)
             taken.append(row._replace(period=phase))

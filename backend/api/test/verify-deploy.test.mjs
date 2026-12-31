@@ -6,7 +6,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, writeFile, readFile } from "node:fs/promises";
+import { chmod, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,6 +46,7 @@ async function origin(answer = () => null) {
 // The AWS CLI as `describe-services --output json` answers, from a JSON file the test writes; every call recorded.
 async function fakeAws(services, { refuse = false } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "verify-aws-"));
+  after(() => rm(dir, { recursive: true, force: true }));
   const state = join(dir, "services.json");
   await writeFile(state, JSON.stringify({ services, calls: 0 }));
   await writeFile(join(dir, "aws"), `#!${process.execPath}

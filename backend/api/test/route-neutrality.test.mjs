@@ -48,6 +48,20 @@ function targetFiles() {
   return [...routes, path.join(API_SRC, "route-family.mjs"), path.join(API_SRC, "live.mjs")];
 }
 
+// Slashes inside a character class or after an escape do not end the regex.
+const pathRegexRe = /\/\^\\\/(?:api|live)\\\/(?:\\.|[^/\\[\n]|\[(?:\\.|[^\]\\\n])*\])*\//g;
+
+test("MC-05: route regex checks include nested segments and stop at the end of the regex", () => {
+  const source = String.raw`
+    /^\/api\/opta\/clubs$/;
+    /^\/api\/clubs\/opta\//;
+    /^\/live\/matches\/([^/]+)\/opta$/;
+    /^\/api\/clubs\/facts$/.test(opta);
+  `;
+  const routes = stripComments(source).match(pathRegexRe);
+  assert.deepEqual(routes.map((route) => PROVIDER_RE.test(route)), [true, true, true, false]);
+});
+
 test("MC-05a: public Read API and Live API route paths never contain upstream provider names", () => {
   const files = targetFiles();
   assert.ok(files.length >= 20, `expected >= 20 route/API files, found ${files.length}`);
@@ -57,8 +71,6 @@ test("MC-05a: public Read API and Live API route paths never contain upstream pr
 
   // String/template route path literals: "/api/...", '/live/...'
   const pathLiteralRe = /["'`]((?:\/(?:api|live)\/[A-Za-z0-9_./:${}-]*))["'`]/g;
-  // Regex route matchers: /^\/api\/.../, /^\/live\/.../
-  const pathRegexRe = /\/\^\\\/(?:api|live)\\\/[^/\n]+\//g;
 
   for (const file of files) {
     const rel = path.relative(API_SRC, file).split(path.sep).join("/");
@@ -87,23 +99,49 @@ test("MC-05a: public Read API and Live API route paths never contain upstream pr
   assert.deepEqual(violations, [], `Provider-branded public API routes found:\n${violations.join("\n")}`);
 });
 
+function* queryParameters(source) {
+  const qparamRe = /\b(?:params|searchParams|query)\.(?:get|getAll|has)\(\s*["']([^"']+)["']\s*\)/g;
+  for (const match of source.matchAll(qparamRe)) yield { key: match[1], index: match.index };
+
+  // validate() derives parameter names from inline specs or support.mjs's SPEC map.
+  for (const spec of source.matchAll(/\b(?:validate\([^,\n]+,\s*|const SPEC\s*=\s*)\{[^;]*\}/g)) {
+    for (const prop of spec[0].matchAll(/[,{]\s*["']?([a-zA-Z_$][\w$-]*)["']?\s*(?=:(?!\s*\{)|[,}])/dg)) {
+      yield { key: prop[1], index: spec.index + prop.indices[1][0] };
+    }
+  }
+  for (const allowed of source.matchAll(/\bvalidateParams\([^,\n]+,\s*\[[^\]]*\]/g)) {
+    for (const name of allowed[0].matchAll(/["']([^"']+)["']/g)) {
+      yield { key: name[1], index: allowed.index + name.index };
+    }
+  }
+}
+
+test("MC-05: query checks cover getters and validation keys, excluding validation values", () => {
+  const source = `
+    params.get("optaId");
+    validate(p, { year: /^\\d{4}$/, opta: TEAM });
+    validate(params, { "opta-team": TEAM, club: opta, optaName });
+    const SPEC = { stadium: { optaClub: TEAM } };
+    validateParams(p, ["optaLeague", "season"]);
+  `;
+  const keys = [...queryParameters(stripComments(source))].map(({ key }) => key);
+  assert.deepEqual(keys, ["optaId", "year", "opta", "opta-team", "club", "optaName", "optaClub", "optaLeague", "season"]);
+});
+
 test("MC-05b: public Read API and Live API query parameter keys never contain upstream provider names", () => {
   const files = targetFiles();
   const paramKeys = new Set();
   const violations = [];
 
-  const qparamRe = /\b(?:params|searchParams|query)\.(?:get|getAll|has)\(\s*["']([^"']+)["']\s*\)/g;
-
   for (const file of files) {
     const rel = path.relative(API_SRC, file).split(path.sep).join("/");
     const cleaned = stripComments(fs.readFileSync(file, "utf8"));
 
-    for (const match of cleaned.matchAll(qparamRe)) {
-      const key = match[1];
+    for (const { key, index } of queryParameters(cleaned)) {
       paramKeys.add(key);
       const hit = key.match(PROVIDER_RE);
       if (hit) {
-        violations.push(`${rel}:${lineOf(cleaned, match.index)} query parameter "${key}" exposes provider "${hit[1]}"`);
+        violations.push(`${rel}:${lineOf(cleaned, index)} query parameter "${key}" exposes provider "${hit[1]}"`);
       }
     }
   }

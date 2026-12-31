@@ -33,7 +33,7 @@ const sliderLogit = (z) => round(z, 3);
 const share = (v) => Math.min(100, Math.round(100 * v));
 
 const READS = ["api.signing_models", "api.signing_runs", "api.signing_players", "api.signing_clubs", "api.signing_arrivals",
-  "api.signing_price_samples", "api.player_market_values"];
+  "api.signing_price_candidates"];
 const SPEC = { family: "signing", reads: [...READS, "api.internal_id"], ttl: 600 };
 
 const PLAYER_ROW = `SELECT p.* FROM api.signing_players p WHERE p.player_key = api.internal_id('player', $1)`;
@@ -42,35 +42,15 @@ const IDEAS = 9;
 const outside = "NOT r.data->'league' <@ (SELECT jsonb_agg(DISTINCT c.data->'league') FROM api.signing_clubs c)";
 const keyAndPrice = `SELECT r.player_key, r.team_key, r.market_value_eur, r.data->>'elo' AS elo
   FROM api.signing_players r WHERE ${outside}`;
-// The ninth club's current price is a lower bound, even if a former
-// suggestion moved or fell out of the ranking. A player who can reach it
-// must have an observation at least that high. Include ties and older
-// observations, then rank by the latest admissible price only. Bound the
-// work before deduplication and fall back inside the same snapshot.
-const observations = 8192, candidates = 2048;
-// This matches signing_price_range. A lower floor uses the exhaustive
-// branch, so the index cutoff never decides who qualifies for the ranking.
-const indexedFrom = 25_000_000;
-const possibleRows = `WITH floor_price AS MATERIALIZED (
-    SELECT max(market_value_eur) AS price FROM api.signing_price_samples
-    GROUP BY team_key ORDER BY price DESC NULLS LAST OFFSET ${IDEAS-1} LIMIT 1
-  ), prices AS MATERIALIZED (
-    SELECT v.player_id FROM api.player_market_values v
-    WHERE (SELECT price FROM floor_price) >= ${indexedFrom}::float8
-      AND v.value_eur >= ${indexedFrom}::float8 AND v.value_eur >= (SELECT price FROM floor_price)
-    LIMIT ${observations+1}
-  ), pool AS MATERIALIZED (
-    SELECT DISTINCT player_id FROM prices LIMIT ${candidates+1}
-  ), proof AS MATERIALIZED (
-    SELECT (SELECT count(*) FROM prices)<=${observations}
-      AND (SELECT count(*) FROM pool) BETWEEN ${IDEAS} AND ${candidates} AS enough
+// The view returns every contender for the top nine clubs, including ties,
+// or no rows. In the latter case use all eligible players in this snapshot.
+const possibleRows = `WITH checked AS MATERIALIZED (
+    SELECT player_key, team_key, market_value_eur, elo FROM api.signing_price_candidates
   )
-  SELECT p.* FROM pool k
-  CROSS JOIN LATERAL (${keyAndPrice} AND r.player_key=k.player_id OFFSET 0) p
-  WHERE (SELECT enough FROM proof)
+  SELECT * FROM checked
   UNION ALL
   SELECT all_rows.* FROM (${keyAndPrice} OFFSET 0) all_rows
-  WHERE NOT (SELECT enough FROM proof)`;
+  WHERE NOT EXISTS (SELECT FROM checked)`;
 const ideaRows = (among) => {
   const rows = among ? `SELECT r.* FROM api.signing_players r WHERE ${among}${outside}` : possibleRows;
   const order = `x.market_value_eur DESC NULLS LAST, (${among ? "x.data->>'elo'" : "x.elo"})::float8 DESC, x.player_key`;

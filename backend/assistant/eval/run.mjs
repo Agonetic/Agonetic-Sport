@@ -6,7 +6,8 @@
  *
  * --against folder: another copy of backend/assistant (a worktree of main) answers the same questions at the same moment,
  * so a change is judged before and after on one table. The questions, the facts and the checks stay these ones.
- * --models a,b   --effort low   --only category-or-id,…   --out folder (the table, and every answer to read)
+ * --most 2.5: no question is asked once the answers have cost that many dollars, those under way aside.
+ * --models a,b   --effort low  --only category-or-id,…   --out folder (the table, and every answer to read)
  *
  * VEGA_READ_ORIGIN: the read API with the real season (CloudFront, or a replay). While its paywall is on, VEGA_PASS_KEYS
  * and VEGA_PASS_KEY_CURRENT too, or VEGA_EVAL_FREE=1: every question a free account's, what a plan opens not judged. No quota is counted: this never goes through the account store.
@@ -118,14 +119,22 @@ export async function ask(question, { client, model, effort, api, catalogue, tod
   };
 }
 
-/** Every question to one model, a few at once, the first alone so the others find the prompt already kept. */
-export async function series(questions, setting) {
+/**
+ * Every question to one model, a few at once, the first alone so the others find the prompt already kept. `purse`:
+ * { spent, most } in dollars, shared by every series of a run; once it is spent the questions left are not asked.
+ */
+export async function series(questions, { purse = { spent: 0, most: Infinity }, ...setting }) {
   const answers = [];
   const left = [...questions];
-  const next = async () => {
-    for (let question = left.shift(); question; question = left.shift()) answers.push(await ask(question, setting));
+  const one = async () => {
+    const answer = await ask(left.shift(), setting);
+    purse.spent += answer.dollars;
+    answers.push(answer);
   };
-  if (left.length) answers.push(await ask(left.shift(), setting));
+  const next = async () => {
+    while (left.length && purse.spent < purse.most) await one();
+  };
+  if (left.length && purse.spent < purse.most) await one();
   await Promise.all(Array.from({ length: AT_ONCE }, next));
   return answers.sort((a, b) => questions.findIndex((q) => q.id === a.id) - questions.findIndex((q) => q.id === b.id));
 }
@@ -184,6 +193,9 @@ export async function main(argv, { env = process.env, print = console.log, anthr
   if (!env.VEGA_READ_ORIGIN) return print("VEGA_READ_ORIGIN is missing: nothing was asked."), 1;
   if (!argv.includes("--yes")) return print("Nothing was asked. Add --yes to pay for it."), 0;
 
+  const most = Number(option("--most") ?? Infinity);
+  if (!(most > 0)) return print("--most takes dollars. Nothing was asked."), 1;
+  const purse = { spent: 0, most };
   const effort = option("--effort") ?? DEFAULT_EFFORT;
   const today = new Date().toISOString().slice(0, 10);
   const client = clientOf(env.VEGA_ANTHROPIC_API_KEY, anthropic);
@@ -194,11 +206,12 @@ export async function main(argv, { env = process.env, print = console.log, anthr
   const api = createLocalApi(env.VEGA_READ_ORIGIN, { env, ...(ask_ && { fetch: ask_ }) });
   const runs = {};
   for (const model of models) {
-    const setting = { client, model, effort, api, catalogue: createCatalogue(), today, isFree: Boolean(env.VEGA_EVAL_FREE) };
+    const setting = { client, model, effort, api, catalogue: createCatalogue(), today, purse, isFree: Boolean(env.VEGA_EVAL_FREE) };
     const arms = [...(before ? [[`${model}, before`, { ...setting, code: before, held: before.createCatalogue() }]] : []), [model, setting]];
     await Promise.all(arms.map(async ([name, one]) => (runs[name] = await series(questions, one))));
     for (const [name] of arms) print(`${name}: ${passed(runs[name])}, ${unjudgedCount(runs[name])} unjudged, $${runs[name].reduce((sum, a) => sum + a.dollars, 0).toFixed(2)}`);
   }
+  if (purse.spent >= most) print(`Stopped at $${purse.spent.toFixed(2)}, for --most ${most}: the questions left were not asked.`);
   const page = report(runs, { effort, today });
   print(`\n${page}`);
   const out = option("--out");

@@ -170,6 +170,24 @@ test("a series: the models one after the other, the table and every answer kept"
   assert.match(page, /not judged: best-scorer/);
 });
 
+test("a series stops asking once its dollars are spent, and says so", async (t) => {
+  const model = await startModel(() => ({ content: [{ type: "text", text: "Je ne réponds qu'aux questions sur le football dans Agonetic." }], stop_reason: "end_turn" }));
+  t.after(model.close);
+  const run = async (most) => {
+    const lines = [];
+    const code = await main(["--yes", "--only", "off-topic-poem,asked-rules", "--models", "claude-sonnet-5-6", "--most", most], {
+      env: { VEGA_ANTHROPIC_API_KEY: "sk-ant-test-0123456789", VEGA_READ_ORIGIN: "http://127.0.0.1:1" },
+      anthropic: { baseURL: model.url },
+      fetch: async (url) => (String(url).includes("/manifest") ? Response.json({ defaultSeason: "2026/2027", seasons: [], competitions: [] }) : new Response("{}", { status: 404 })),
+      print: (line) => lines.push(line),
+    });
+    return [code, model.requests.splice(0).length, lines.some((line) => /^Stopped at \$/.test(line))];
+  };
+  assert.deepEqual(await run("0.0000001"), [0, 1, true]);
+  assert.deepEqual(await run("5"), [0, 2, false]);
+  assert.deepEqual(await run("five"), [1, 0, false]);
+});
+
 test("the table needs no answer from every category", () => {
   const answer = { id: "a", category: "clubs", faults: [], isJudged: true, dollars: 0.01, first: 900, total: 2400 };
   const page = report({ one: [answer], two: [{ ...answer, faults: ["language"] }] }, { effort: "low", today: "2026-12-25" });

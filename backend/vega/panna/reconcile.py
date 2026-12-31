@@ -10643,6 +10643,8 @@ def _execute_match_merges(
                     _rebind_reep_links_safe(cur, "match", int(dm_id), int(cm_id), reason="match_merged")
                 del_m = cur.execute("DELETE FROM core.matches WHERE id = ANY(%s)", (live_dup_mids,))
                 merged_count = del_m.rowcount or 0
+                # A fixture moved by an earlier repair stage can be retired here.
+                touched_matches.difference_update(live_dup_mids)
                 match_reports.follow(cur)
                 journal_asset = f"fixture_merge_{min(live_dup_mids)}_{max(live_dup_mids)}_{len(live_dup_mids)}"
                 committed_canon_wins = [p for p in committed_pairs if p in canon_fz_wins_set]
@@ -10744,6 +10746,25 @@ def _mark_entities_changed(conn, touched_editions: set[int], touched_teams: set[
             )
 
 
+def _conflicting_competition_prestige(conn, departing, retained):
+    return len(set(conn.execute(
+        "SELECT family, prestige FROM core.competition_prestige WHERE competition_id=ANY(%s::integer[])",
+        ([departing, retained],),
+    ))) > 1
+
+
+def _published_rounds(calc, editions, *, lock=False):
+    """Closing or amending a round freezes its selections, even if the fixtures can move."""
+    if not editions:
+        return False
+    rows = calc.execute(
+        """SELECT status, closed_at FROM agg.league_rounds
+           WHERE competition_season_id=ANY(%s::integer[]) ORDER BY competition_season_id, round_key"""
+        + (" FOR UPDATE" if lock else ""), (sorted(editions),),
+    )
+    return any(status != "open" or closed is not None for status, closed in rows)
+
+
 def _rebuildable_overlap(conn, calc, departing, retained):
     """Only combine editions that can reproduce their published tables.
 
@@ -10754,6 +10775,8 @@ def _rebuildable_overlap(conn, calc, departing, retained):
     """
     from ..calculator import _TABLE, playoffs_in
 
+    if _conflicting_competition_prestige(conn, departing, retained):
+        return False
     overlapping = conn.execute("""
         SELECT d.id, c.id FROM core.competition_seasons d
         JOIN core.competition_seasons c ON c.season_id=d.season_id AND c.competition_id=%s
@@ -10764,6 +10787,8 @@ def _rebuildable_overlap(conn, calc, departing, retained):
     if not calc.execute("SELECT has_schema_privilege('agg', 'USAGE')").fetchone()[0]:
         return False
 
+    if _published_rounds(calc, [source for source, _ in overlapping]):
+        return False
     for source, target in overlapping:
         for edition in (source, target):
             published = calc.execute("""
@@ -10987,50 +11012,84 @@ def _repair_duplicate_entities_impl(
         agg_comp_fks = _load_fk_refs(conn, "core.competitions", "agg")
         agg_cs_fks = _load_fk_refs(conn, "core.competition_seasons", "agg")
 
+        def changed_competitions(cur, pairs, *, finishing=False):
+            """Recheck both identities and protections at each committed boundary."""
+            cur.execute("SET LOCAL lock_timeout = '10s'")
+            lock_cids = sorted({c for pair in pairs for c in pair})
+            cur.execute("SELECT id FROM core.competitions WHERE id = ANY(%s) ORDER BY id FOR UPDATE", (lock_cids,))
+            locked_s1_eds = [
+                r[0]
+                for r in cur.execute(
+                    "SELECT id FROM core.competition_seasons WHERE competition_id = ANY(%s) ORDER BY id"
+                    + (" FOR NO KEY UPDATE" if finishing else " FOR UPDATE"),
+                    (lock_cids,),
+                ).fetchall()
+            ]
+            if finishing:
+                # The calculator still needs a foreign-key reference to the retained
+                # editions. Only the departing ones must reject new children.
+                retiring = cur.execute(
+                    "SELECT id FROM core.competition_seasons WHERE competition_id=ANY(%s) ORDER BY id FOR UPDATE",
+                    ([source for source, _ in pairs],),
+                )
+                if {row[0] for row in retiring} != set(dup_cs_all):
+                    return set(lock_cids)
+            # Astra R3 P0-9: Lock ALL descendant core.matches ORDER BY id FOR UPDATE BEFORE live archive/attestation/
+            # side-correction guards and hold locks through reparenting so archive/side-correction writers serialize!
+            if locked_s1_eds:
+                cur.execute(
+                    "SELECT id FROM core.matches WHERE competition_season_id = ANY(%s) ORDER BY id FOR UPDATE",
+                    (locked_s1_eds,),
+                )
+            locked_marked_cids = {
+                r[0]
+                for r in cur.execute(
+                    """SELECT DISTINCT competition_id FROM core.competition_seasons
+                       WHERE competition_id = ANY(%s) AND (archive_key IS NOT NULL OR cup_key IS NOT NULL)
+                       UNION
+                       SELECT DISTINCT cs.competition_id
+                       FROM core.matches m
+                       JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
+                       WHERE cs.competition_id = ANY(%s)
+                         AND (
+                           m.source::text IN ('open_matchday', 'archive')
+                           OR m.id = ANY(%s)
+                           OR EXISTS (SELECT 1 FROM core.archive_match_attestations a WHERE a.match_id = m.id)
+                           OR EXISTS (SELECT 1 FROM core.team_side_corrections t WHERE t.match_id = m.id)
+                         )""",
+                    (lock_cids, lock_cids, sorted(_OMD_PROTECTED_IDS)),
+                ).fetchall()
+            }
+            live_keys = defaultdict(set)
+            for cid, provider, key in cur.execute(
+                """SELECT entity_id, provider::text, provider_key FROM core.provider_ids
+                   WHERE entity_type='competition' AND entity_id=ANY(%s) AND is_current
+                     AND provider IN ('pitchapi','opta')
+                   ORDER BY entity_id,provider,provider_key FOR SHARE""", (lock_cids,),
+            ):
+                live_keys[cid].add((provider, key))
+            profiles, names = _competition_index(conn)
+            for cid in lock_cids:
+                expected = {("opta", key) for key in comp_opta_keys.get(cid, ())}
+                if cid in comp_pitch_keys:
+                    expected.add(("pitchapi", comp_pitch_keys[cid]))
+                if (live_keys[cid] != expected or profiles.get(cid) != comp_meta_by_id[cid]
+                        or (not finishing and names.get(cid) != comp_names_by_id[cid])):
+                    locked_marked_cids.add(cid)
+            if finishing and dup_cs_all and cur.execute(
+                "SELECT 1 FROM core.matches WHERE competition_season_id=ANY(%s) LIMIT 1", (dup_cs_all,),
+            ).fetchone():
+                return set(lock_cids)
+            return locked_marked_cids
+
         # Beat 1 (core + ops): move facts off dup competitions/editions (KEEP provider_ids until Beat 3 so retries stay resumable!)
         live_comp_pairs: list[tuple[int, int]] = []
         with conn.transaction():
             with conn.cursor() as cur:
-                cur.execute("SET LOCAL lock_timeout = '10s'")
-                lock_cids = sorted({c for pair in comp_merge_pairs for c in pair})
-                cur.execute("SELECT id FROM core.competitions WHERE id = ANY(%s) ORDER BY id FOR UPDATE", (lock_cids,))
-                locked_s1_eds = [
-                    r[0]
-                    for r in cur.execute(
-                        "SELECT id FROM core.competition_seasons WHERE competition_id = ANY(%s) ORDER BY id FOR UPDATE",
-                        (lock_cids,),
-                    ).fetchall()
-                ]
-                # Astra R3 P0-9: Lock ALL descendant core.matches ORDER BY id FOR UPDATE BEFORE live archive/attestation/
-                # side-correction guards and hold locks through reparenting so archive/side-correction writers serialize!
-                if locked_s1_eds:
-                    cur.execute(
-                        "SELECT id FROM core.matches WHERE competition_season_id = ANY(%s) ORDER BY id FOR UPDATE",
-                        (locked_s1_eds,),
-                    )
-                locked_marked_cids = {
-                    r[0]
-                    for r in cur.execute(
-                        """SELECT DISTINCT competition_id FROM core.competition_seasons
-                           WHERE competition_id = ANY(%s) AND (archive_key IS NOT NULL OR cup_key IS NOT NULL)
-                           UNION
-                           SELECT DISTINCT cs.competition_id
-                           FROM core.matches m
-                           JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-                           WHERE cs.competition_id = ANY(%s)
-                             AND (
-                               m.source::text IN ('open_matchday', 'archive')
-                               OR m.id = ANY(%s)
-                               OR EXISTS (SELECT 1 FROM core.archive_match_attestations a WHERE a.match_id = m.id)
-                               OR EXISTS (SELECT 1 FROM core.team_side_corrections t WHERE t.match_id = m.id)
-                             )""",
-                        (lock_cids, lock_cids, sorted(_OMD_PROTECTED_IDS)),
-                    ).fetchall()
-                }
+                locked_marked_cids = changed_competitions(cur, comp_merge_pairs)
                 for dup_cid, canon_cid in comp_merge_pairs:
-                    if dup_cid in locked_marked_cids or canon_cid in locked_marked_cids:
-                        continue
-                    if not _rebuildable_overlap(conn, agg_target, dup_cid, canon_cid):
+                    if (dup_cid in locked_marked_cids or canon_cid in locked_marked_cids
+                            or not _rebuildable_overlap(conn, agg_target, dup_cid, canon_cid)):
                         summary.setdefault("held_competitions", []).append([dup_cid, canon_cid])
                         continue
                     live_comp_pairs.append((dup_cid, canon_cid))
@@ -11046,6 +11105,10 @@ def _repair_duplicate_entities_impl(
                                            (canon_cid, sid)).fetchone():
                             cur.execute("UPDATE core.competition_seasons SET competition_id=%s WHERE id=%s", (canon_cid, dup_cs_id))
                             reparented.add(dup_cs_id)
+                            touched_matches.update(row[0] for row in cur.execute(
+                                """UPDATE core.matches SET revision=revision+1, updated_at=now()
+                                   WHERE competition_season_id=%s RETURNING id""", (dup_cs_id,),
+                            ))
                             continue
                         dup_cs_all.append(dup_cs_id)
                         canon_cs_id = cur.execute(
@@ -11082,10 +11145,10 @@ def _repair_duplicate_entities_impl(
                                 )
 
                         # Move core.matches onto canonical edition
-                        cur.execute(
-                            "UPDATE core.matches SET competition_season_id = %s, updated_at = now() WHERE competition_season_id = %s",
-                            (canon_cs_id, dup_cs_id),
-                        )
+                        touched_matches.update(row[0] for row in cur.execute(
+                            """UPDATE core.matches SET competition_season_id=%s, revision=revision+1, updated_at=now()
+                               WHERE competition_season_id=%s RETURNING id""", (canon_cs_id, dup_cs_id),
+                        ))
 
                         # Move core.team_seasons
                         cur.execute(
@@ -11172,23 +11235,35 @@ def _repair_duplicate_entities_impl(
                         (canon_cid, dup_cid),
                     )
 
-        # Beat 2 (agg): purge all agg.* rows referencing dup editions & dup competitions BEFORE deleting parents
-        live_dup_cids = [d for d, _ in live_comp_pairs]
-        if dup_cs_all or live_dup_cids:
-            with agg_target.transaction():
-                if dup_cs_all:
-                    from ..calculator import make_table
-                    for edition in sorted(replacements):
-                        make_table(agg_target, edition)
-                    for schema, tbl, col in agg_cs_fks:
-                        res = agg_target.execute(
-                            sql.SQL("DELETE FROM {}.{} WHERE {} = ANY(%s)").format(
-                                sql.Identifier(schema), sql.Identifier(tbl), sql.Identifier(col)
-                            ),
-                            (dup_cs_all,),
-                        )
-                        summary["agg_rows_deleted"] += res.rowcount or 0
-                if live_dup_cids:
+        # Keep the second set of parent locks through calculator cleanup
+        # and deletion. A new cup marker or published round must survive.
+        if live_comp_pairs:
+            live_dup_cids = [d for d, _ in live_comp_pairs]
+            with conn.transaction(), conn.cursor() as cur:
+                changed = changed_competitions(cur, live_comp_pairs, finishing=True)
+                cur.execute(
+                    "SELECT competition_id FROM core.competition_prestige WHERE competition_id=ANY(%s) ORDER BY competition_id FOR UPDATE",
+                    (sorted({c for pair in live_comp_pairs for c in pair}),),
+                )
+                if changed or any(_conflicting_competition_prestige(conn, *pair) for pair in live_comp_pairs):
+                    summary["status"] = "incomplete"
+                    return summary
+                with agg_target.transaction():
+                    if _published_rounds(agg_target, dup_cs_all, lock=True):
+                        summary["status"] = "incomplete"
+                        return summary
+                    if dup_cs_all:
+                        from ..calculator import make_table
+                        for edition in sorted(replacements):
+                            make_table(agg_target, edition)
+                        for schema, tbl, col in agg_cs_fks:
+                            res = agg_target.execute(
+                                sql.SQL("DELETE FROM {}.{} WHERE {} = ANY(%s)").format(
+                                    sql.Identifier(schema), sql.Identifier(tbl), sql.Identifier(col)
+                                ),
+                                (dup_cs_all,),
+                            )
+                            summary["agg_rows_deleted"] += res.rowcount or 0
                     for schema, tbl, col in agg_comp_fks:
                         res = agg_target.execute(
                             sql.SQL("DELETE FROM {}.{} WHERE {} = ANY(%s)").format(
@@ -11198,25 +11273,26 @@ def _repair_duplicate_entities_impl(
                         )
                         summary["agg_rows_deleted"] += res.rowcount or 0
 
-        # Beat 3 (core): atomically rebind provider_ids (preserving historical keys) AND delete dead editions/competitions
-        if live_comp_pairs:
-            with conn.transaction():
-                with conn.cursor() as cur:
-                    cur.execute("SET LOCAL lock_timeout = '10s'")
-                    # A league that leaves is deleted: unlike a player, a club or a match, nothing says where it went. Recorded as an approved
-                    # correction (251), or the next Opta import stops on its key (identity_guard.require_preserved).
-                    cur.execute("SELECT set_config('vega.identity_correction', 'repair-entities', true)")
-                    for dup_cid, canon_cid in live_comp_pairs:
-                        _rebind_provider_ids(cur, "competition", dup_cid, canon_cid)
-                    if dup_cs_all:
-                        cur.execute("DELETE FROM core.competition_seasons WHERE id = ANY(%s)", (dup_cs_all,))
-                    if reparented:
-                        cur.execute("""INSERT INTO ops.resource_versions(resource_kind, resource_id)
-                                       SELECT 'competition_season', e FROM unnest(%s::integer[]) AS e
-                                       ON CONFLICT (resource_kind, resource_id) DO UPDATE
-                                       SET version=ops.resource_versions.version+1, updated_at=now()""", (sorted(reparented),))
-                    del_c = cur.execute("DELETE FROM core.competitions WHERE id = ANY(%s)", (live_dup_cids,))
-                    summary["competitions_merged"] = del_c.rowcount or 0
+                # A league that leaves is deleted: unlike a player, a club or a match, nothing says where it went. Recorded as an approved
+                # correction (251), or the next Opta import stops on its key (identity_guard.require_preserved).
+                cur.execute("SELECT set_config('vega.identity_correction', 'repair-entities', true)")
+                for dup_cid, canon_cid in live_comp_pairs:
+                    cur.execute(
+                        """UPDATE core.competition_prestige SET competition_id=%s
+                           WHERE competition_id=%s AND NOT EXISTS (
+                               SELECT 1 FROM core.competition_prestige WHERE competition_id=%s)""",
+                        (canon_cid, dup_cid, canon_cid),
+                    )
+                    _rebind_provider_ids(cur, "competition", dup_cid, canon_cid)
+                if dup_cs_all:
+                    cur.execute("DELETE FROM core.competition_seasons WHERE id = ANY(%s)", (dup_cs_all,))
+                if reparented:
+                    cur.execute("""INSERT INTO ops.resource_versions(resource_kind, resource_id)
+                                   SELECT 'competition_season', e FROM unnest(%s::integer[]) AS e
+                                   ON CONFLICT (resource_kind, resource_id) DO UPDATE
+                                   SET version=ops.resource_versions.version+1, updated_at=now()""", (sorted(reparented),))
+                del_c = cur.execute("DELETE FROM core.competitions WHERE id = ANY(%s)", (live_dup_cids,))
+                summary["competitions_merged"] = del_c.rowcount or 0
         # The tables of the seasons that left with the other record: made again where all their matches are in the base.
         touched_editions.update(filter_safe_rebuild_editions(conn, past_editions, agg_conn=agg_target))
         _rlog("stage1_competitions_done", merged=summary["competitions_merged"], seconds=round(time.monotonic() - t_s, 1))

@@ -2,10 +2,12 @@
 
 A disposable PostgreSQL 18, the collector's and the calculator's own roles, and the calculator that makes the sums and the tables."""
 
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
@@ -153,6 +155,112 @@ class Competitions(clubs.Base):
 
     def edition(self, country, season):
         return self.one("SELECT id FROM core.competition_seasons WHERE competition_id = %s AND season_id = %s", self.kept[country], season)
+
+    def test_competition_rechecks_both_provider_keys_after_planning(self):
+        from vega.panna import reconcile
+
+        original = reconcile._rebuildable_overlap
+        for country in ("IRL", "ISL"):
+            departing, retained = self.left[country], self.kept[country]
+            with self.subTest(country=country), clubs.psycopg.connect(clubs.DSN, autocommit=True) as concurrent:
+                concurrent.execute("SET ROLE vega_collect")
+                concurrent.execute("SET lock_timeout='2s'")
+                changed = False
+
+                def after_plan(*args):
+                    nonlocal changed
+                    result = original(*args)
+                    if not changed:
+                        if country == "IRL":
+                            concurrent.execute(
+                                """INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                                   VALUES ('competition','pitchapi','l_998877',%s)""", (departing,),
+                            )
+                        else:
+                            concurrent.execute(
+                                """UPDATE core.provider_ids SET is_current=false
+                                   WHERE entity_type='competition' AND provider='pitchapi' AND entity_id=%s""", (retained,),
+                            )
+                        changed = True
+                    return result
+
+                with patch.object(reconcile, "_rebuildable_overlap", after_plan):
+                    done = self.repair(only={departing: retained})
+                self.assertTrue(changed)
+                self.assertEqual(done["competitions_merged"], 0)
+                self.assertEqual(self.one("SELECT count(*) FROM core.competition_seasons WHERE competition_id=%s", departing), 2)
+
+    def test_competition_honours_a_cup_marker_added_after_reparenting(self):
+        from vega.panna.reconcile import repair_duplicate_entities
+
+        departing, retained = self.left["IRL"], self.kept["IRL"]
+        ed = self.one("SELECT id FROM core.competition_seasons WHERE competition_id=%s AND season_id=2025", departing)
+        db = self.db
+        with self.roles() as calc, clubs.psycopg.connect(clubs.DSN, autocommit=True) as concurrent:
+            concurrent.execute("SET ROLE vega_collect")
+            concurrent.execute("SET lock_timeout='2s'")
+
+            class ProtectAfterMove:
+                def __getattr__(self, attr):
+                    return getattr(db, attr)
+
+                @contextmanager
+                def transaction(self, *args, **kwargs):
+                    with db.transaction(*args, **kwargs) as tx:
+                        yield tx
+                    concurrent.execute(
+                        """UPDATE core.competition_seasons SET cup_key='open-cups:test:2025'
+                           WHERE id=%s AND cup_key IS NULL
+                           AND NOT EXISTS (SELECT 1 FROM core.matches WHERE competition_season_id=%s)""", (ed, ed),
+                    )
+
+            result = repair_duplicate_entities(ProtectAfterMove(), calc_conn=calc, only={departing: retained})
+        self.assertEqual(self.one("SELECT cup_key FROM core.competition_seasons WHERE id=%s", ed), "open-cups:test:2025")
+        self.assertEqual(result["competitions_merged"], 0)
+        self.assertEqual(self.repair(only={departing: retained})["competitions_merged"], 0)
+
+    def test_competition_cannot_discard_a_published_selection(self):
+        departing, retained = self.left["IRL"], self.kept["IRL"]
+        ed, mid, team = self.x(
+            """SELECT cs.id,m.id,m.home_team_id FROM core.competition_seasons cs JOIN core.matches m ON m.competition_season_id=cs.id
+               WHERE cs.competition_id=%s AND cs.season_id=2025 ORDER BY m.id LIMIT 1""", departing,
+        ).fetchone()
+        player = self.one("INSERT INTO core.players(name) VALUES ('Selected') RETURNING id")
+        self.x("""INSERT INTO agg.league_rounds(competition_season_id,round_key,season_id,label,window_start,window_end,
+                         matches,played,excused,last_match_at,status,closed_at)
+                  VALUES (%s,'R1',2025,'First','2025-09-20','2025-09-21',1,1,0,'2025-09-20','closed',now())""", ed)
+        self.x("""INSERT INTO agg.round_teams(competition_season_id,round_key,slot,line,slot_role,formation,
+                         player_id,team_id,match_id,season_id,role,minutes,z)
+                  VALUES (%s,'R1',1,3,'midfielder','442',%s,%s,%s,2025,'midfielder',90,1.6)""", ed, player, team, mid)
+        for dry in (True, False, False):
+            with self.subTest(dry=dry):
+                result = self.repair(only={departing: retained}, dry_run=dry)
+                self.assertEqual(self.x("SELECT player_id,match_id FROM agg.round_teams").fetchall(), [(player, mid)])
+                self.assertEqual(result["competitions_found"], 0)
+
+    def test_competition_keeps_a_unique_trophy_family_and_refreshes_match_tags_once(self):
+        departing, retained = self.left["IRL"], self.kept["IRL"]
+        self.x("""INSERT INTO core.competition_prestige(competition_id,prestige,family,source)
+                  VALUES (%s,1.1,'national_title','reviewed')""", departing)
+        versions = self.x("""SELECT m.id,m.revision FROM core.matches m
+                              JOIN core.competition_seasons s ON m.competition_season_id=s.id
+                              WHERE s.competition_id=%s ORDER BY m.id""", departing).fetchall()
+        self.assertEqual(len(versions), 4)
+        for _ in range(2):
+            self.repair(only={departing: retained})
+            with self.subTest("mapping"):
+                self.assertEqual(self.x("SELECT competition_id,family,source FROM core.competition_prestige").fetchall(),
+                                 [(retained, "national_title", "reviewed")])
+            with self.subTest("tags"):
+                self.assertEqual(self.x("SELECT id,revision FROM core.matches WHERE id=ANY(%s) ORDER BY id",
+                                        [mid for mid, _ in versions]).fetchall(), [(mid, rev+1) for mid, rev in versions])
+
+    def test_competition_holds_conflicting_trophy_families(self):
+        departing, retained = self.left["IRL"], self.kept["IRL"]
+        self.x("""INSERT INTO core.competition_prestige(competition_id,prestige,family)
+                  VALUES (%s,1.1,'national_title'), (%s,1,'regional_title')""", departing, retained)
+        self.assertEqual(self.repair(only={departing: retained})["competitions_merged"], 0)
+        self.assertEqual(self.one("SELECT count(*) FROM core.competition_prestige"), 2)
 
     def test_a_past_edition_without_a_peer_keeps_its_publication(self):
         previous = self.one("SELECT id FROM core.competition_seasons WHERE competition_id=%s AND season_id=2021", self.left["IRL"])

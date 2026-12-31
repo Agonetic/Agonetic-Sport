@@ -357,6 +357,19 @@ def season_rounds(rows):
     return out
 
 
+def vacated_open_rounds(known, by_edition):
+    """A date or round correction can move the last result out of an open round.
+    No later pass can close it, but its old links still hold back the projection."""
+    vacated = []
+    for (edition, key), row in known.items():
+        if row[0] != "open" or edition not in by_edition:
+            continue
+        current = by_edition[edition].get(key)
+        if not current or not any(status == "finished" for _, status, _ in current[2]):
+            vacated.append((edition, key))
+    return vacated
+
+
 def pending_round_matches(rows, by_edition, *, closed_keys=frozenset()):
     """Unlabelled (round_id IS NULL) regular-season matches of each named-round edition
     that belong to an active round's matchweek window (within ±ON_TIME, disjoint teams).
@@ -476,10 +489,23 @@ def refresh(conn, season, now=None, *, editions=None):
     """Close the league rounds of an edition season that are over, publishing their Team of
     the Round and Player of the Season race; mark amended a closed round whose late match
     was played. When `editions` is given, only those competition_season_ids are touched.
-    Returns the editions with a round newly closed or amended."""
+    Returns the editions whose projection needs refreshing after a closure, amendment
+    or removal of an obsolete hold."""
     edition_set = None if editions is None else frozenset(editions)
     if edition_set is not None and not edition_set:
         return set()
+    # A withdrawn fixture can still be listed in several editions. Drop only the
+    # links in scope, even if the selected edition has no fixtures left.
+    selected = None if edition_set is None else sorted(edition_set)
+    scope = (season, selected, selected)
+    withdrawn = """FROM agg.league_round_matches listed
+        WHERE EXISTS (SELECT 1 FROM agg.league_rounds r
+            WHERE r.competition_season_id = listed.competition_season_id AND r.round_key = listed.round_key
+              AND r.season_id = %s AND (%s::int[] IS NULL OR r.competition_season_id = ANY(%s)))
+          AND NOT EXISTS (SELECT 1 FROM core.matches c WHERE c.id = listed.match_id)"""
+    # Keep unchanged passes read-only and recheck withdrawal at deletion time.
+    if conn.execute("SELECT 1 " + withdrawn + " LIMIT 1", scope).fetchall():
+        conn.execute("DELETE " + withdrawn, scope)
     now = now or datetime.now(timezone.utc)
     raw_rows = match_rows(conn, season, edition_set)
     rounds = season_rounds(raw_rows)
@@ -491,16 +517,6 @@ def refresh(conn, season, now=None, *, editions=None):
     known = known_rounds(conn, season, edition_set)
     closed_keys = {ek for ek, row in known.items() if row[0] != "open"}
     pending_by_round = pending_round_matches(raw_rows, rounds, closed_keys=closed_keys)
-    # A match to come that its source withdrew is gone from the base (sources/snapshot.py): its line in a round goes here. Left there, a round
-    # still open would never equal its matches, and each pass would write it again.
-    gone = [match for (match,) in conn.execute(
-        """SELECT DISTINCT listed.match_id FROM agg.league_rounds r JOIN agg.league_round_matches listed
-               ON listed.competition_season_id = r.competition_season_id AND listed.round_key = r.round_key
-            WHERE r.season_id = %s AND (%s::int[] IS NULL OR r.competition_season_id = ANY(%s))
-              AND NOT EXISTS (SELECT 1 FROM core.matches c WHERE c.id = listed.match_id)""",
-        (season, *[None if edition_set is None else sorted(edition_set)] * 2)).fetchall()]
-    if gone:
-        conn.execute("DELETE FROM agg.league_round_matches WHERE match_id = ANY(%s)", (gone,))
     known_matches = {
         (e, k): tuple(ids or ())
         for e, k, ids in conn.execute(
@@ -513,16 +529,16 @@ def refresh(conn, season, now=None, *, editions=None):
             (season,),
         ).fetchall()
     }
-    # A league whose first results carry no round starts in weeks. Once the source names its rounds, no pass looks at a
-    # week still open again: it would never close, and would hold its results back (open_league_matches) all season. It
-    # goes, its matches being followed by their rounds; a week already closed stays as it was published.
-    left_open = [(edition, key) for (edition, key), row in known.items()
-                 if row[0] == "open" and key.startswith("w") and any(k.startswith("r") for k in rounds.get(edition, ()))]
+    closed_now = set()
+    left_open = vacated_open_rounds(known, rounds)
     if left_open:
         with conn.transaction():
             for edition, key in left_open:
-                conn.execute("DELETE FROM agg.league_rounds WHERE competition_season_id = %s AND round_key = %s AND status = 'open'", (edition, key))
-    closed_now = set()
+                if conn.execute(
+                    "DELETE FROM agg.league_rounds WHERE competition_season_id = %s AND round_key = %s AND status = 'open'",
+                    (edition, key),
+                ).rowcount:
+                    closed_now.add(edition)
     for edition, by_key in rounds.items():
         # In time order: a round's race snapshot reads the rounds closed before it.
         ordered = sorted(by_key.items(), key=lambda item: (min((k for _, _, k in item[1][2] if k), default=now), item[0]))

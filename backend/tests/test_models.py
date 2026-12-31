@@ -3362,6 +3362,71 @@ class LeagueRoundsTest(unittest.TestCase):
         self.x("RESET ROLE")
         return changed
 
+    def test_a_result_moved_from_an_open_round_counts_in_the_projection(self):
+        from vega import forecast
+
+        self.x("INSERT INTO core.countries(code) VALUES ('FRA') ON CONFLICT DO NOTHING")
+        self.x("UPDATE core.competitions SET country_code='FRA', kind='league' WHERE id=1")
+        self.x("INSERT INTO core.teams(id, name) VALUES (6,'F'), (7,'G'), (8,'H')")
+        for home in (3, 5, 7):
+            self.match(10 + home, home, home + 1, "2026-06-20")
+        self.match(1, 1, 2, "2026-05-09")
+        self.match(2, 2, 1, "2026-06-20")
+        self.play(1, 0.5)
+        self.name_rounds(1, 2)
+        self.refresh("2026-05-10 01:00")
+        self.assertEqual(self.rounds(), {"r501": "open"})
+        # A future fixture remains in the old round, but no result.
+        self.x("UPDATE core.matches SET round_id = CASE id WHEN 1 THEN 502 ELSE 501 END WHERE id IN (1, 2)")
+        self.refresh("2026-05-22 08:00", editions={2})
+        self.assertEqual(self.rounds(), {"r501": "open"})
+        self.assertEqual(self.refresh("2026-05-22 08:00", editions={1}), {1})
+        held = self.held("2026-06-09 08:00")
+        table, fixtures = forecast.league_state(self.x(forecast.SEASON, (2026,)).fetchall(), held)[1]
+        self.assertEqual((table[1], len(fixtures)), ((3, 1, 0, 1), 4))
+        self.assertEqual(self.rounds(), {"r502": "closed"})
+
+    def test_an_old_open_week_left_after_a_date_correction_is_due_once(self):
+        from vega import worker
+
+        self.match(1, 1, 2, "2026-05-09")
+        self.play(1, 0.5)
+        self.refresh("2026-05-10 01:00")
+        self.x("CREATE TEMP TABLE stale AS TABLE agg.league_rounds")
+        self.move(1, "2026-05-16")
+        self.refresh("2026-05-26 03:00")
+        published = self.rows("round_key='w2026-05-12'")
+        # Persisted by an earlier worker alongside the already published new week.
+        self.x("INSERT INTO agg.league_rounds TABLE stale ON CONFLICT DO NOTHING")
+        self.x("INSERT INTO agg.league_round_matches VALUES (1, 'w2026-05-05', 1) ON CONFLICT DO NOTHING")
+        at = "2026-05-27 03:00"
+        now = datetime.fromisoformat(at).replace(tzinfo=timezone.utc)
+        self.assertEqual(self.held(at), {1})
+        self.assertEqual(worker.rounds_due(self.db, now), [2026])
+        self.assertEqual(self.refresh(at), {1})
+        self.assertEqual(self.held(at), set())
+        self.assertEqual(self.rows("round_key='w2026-05-12'"), published)
+        self.assertEqual(worker.rounds_due(self.db, now), [])
+        self.assertEqual(self.refresh(at), set())
+
+    def test_withdrawn_match_links_leave_only_the_edition_being_refreshed(self):
+        self.match(1, 1, 2, "2026-05-09")
+        self.match(2, 4, 5, "2026-05-09", edition=2)
+        self.x("UPDATE core.matches SET status='finished', home_score=1, away_score=0")
+        self.refresh("2026-05-19 03:00")
+        self.x("INSERT INTO agg.league_round_matches VALUES (2, 'w2026-05-05', 1)")
+        self.x("DELETE FROM core.matches WHERE id=1")
+        links = "SELECT competition_season_id FROM agg.league_round_matches WHERE match_id=1 ORDER BY 1"
+        self.refresh("2026-05-20 03:00", editions=set())
+        self.assertEqual(self.x(links).fetchall(), [(1,), (2,)])
+        for fixture in (False, True):
+            with self.subTest(fixture=fixture), self.db.transaction(force_rollback=True):
+                if fixture:
+                    self.match(3, 1, 3, "2026-06-20")
+                self.refresh("2026-05-20 03:00", editions={1})
+                self.assertEqual(self.x(links).fetchall(), [(2,)])
+                self.assertEqual(self.rounds(), {"w2026-05-05": "closed"})
+
     def test_a_match_moved_to_another_week_counts_once_in_the_race(self):
         """A week lists its matches when it opens: one rained off, then played three weeks later, stays listed there and is
         listed in the week it is played in. The race counts it once."""

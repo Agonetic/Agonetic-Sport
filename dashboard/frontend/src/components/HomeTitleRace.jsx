@@ -282,13 +282,17 @@ export default function TitleRace({ tables, competitions, initial }) {
             <div className="home-tabs-scroll" ref={tabsScroll}>
               {tables.map((tbl) => {
                 const c = competitions.get(tbl.leagueId);
+                const name = c?.name || tbl.leagueId;
+                const short = shortCompetition(tbl.leagueId, name);
                 return (
                   <button
                     key={tbl.leagueId}
                     type="button"
                     data-league={shortCompetition(tbl.leagueId)}
                     aria-pressed={tbl.leagueId === table.leagueId}
-                    aria-label={c?.name || tbl.leagueId}
+                    aria-label={
+                      short && short !== name ? `${name} ${short}` : name
+                    }
                     title={c?.name || tbl.leagueId}
                     onClick={() => {
                       setLeague(tbl.leagueId);
@@ -304,9 +308,7 @@ export default function TitleRace({ tables, competitions, initial }) {
                     {(tbl.leagueId === table.leagueId || tables.length < 4) && (
                       <span>{c?.name || tbl.leagueId}</span>
                     )}
-                    <small>
-                      {shortCompetition(tbl.leagueId, c?.name || tbl.leagueId)}
-                    </small>
+                    <small>{short}</small>
                   </button>
                 );
               })}

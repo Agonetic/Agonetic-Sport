@@ -151,9 +151,13 @@ function RecentForm({ performance: p, recent, matchIndex, match }) {
               : r.match?.away?.id === clubId
                 ? r.match.home
                 : null;
+          const grade = number(matchGrade10(r.grade), 1);
+          const date = day
+            ? formDate.format(new Date(day + "T12:00:00Z"))
+            : "—";
           const body = (
             <>
-              <b>{number(matchGrade10(r.grade), 1)}</b>
+              <b>{grade}</b>{" "}
               <i
                 className={r.id === p.id ? "is-current" : ""}
                 style={{
@@ -170,7 +174,7 @@ function RecentForm({ performance: p, recent, matchIndex, match }) {
                     afterCode="phone"
                   />
                 )}
-                {day ? formDate.format(new Date(day + "T12:00:00Z")) : "—"}
+                {date}
               </time>
             </>
           );
@@ -182,7 +186,10 @@ function RecentForm({ performance: p, recent, matchIndex, match }) {
             onFocus: show,
             onMouseLeave: bubble.hide,
             onBlur: bubble.hide,
-            "aria-label": recentLabel(r, lang, t),
+            "aria-label": [grade, date, opponent?.name]
+              .filter(Boolean)
+              .join(" "),
+            "aria-description": recentLabel(r, lang, t),
           };
           return (
             <li key={r.id}>

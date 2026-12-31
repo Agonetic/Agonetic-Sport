@@ -460,18 +460,19 @@ Written on 29 December 2026. A free account opens the whole analysis of one matc
 
 ## 18. The assistant's questions and the MCP server's keys (`src/assistant-store.mjs`, `src/keys.mjs`, `test/assistant.test.mjs`)
 
-Written on 25 Dec 2026, changed on 30 Dec (the assistant for paid plans alone, the MCP server for every account). The quotas are `dashboard/shared/assistant-plans.js`. The two functions that spend them are
+Written on 25 Dec 2026, changed on 30 Dec (the assistant for paid plans alone, the MCP server for every account) and on 31 Dec (the assistant's
+week, counted in what the model costs). The quotas are `dashboard/shared/assistant-plans.js`. The two functions that spend them are
 `backend/assistant` (its own `FAILURE_MODES.md`).
 
 | # | What can go wrong | Expected outcome |
 |---|---|---|
 | Q1 | A free account asks the assistant. | Refused with the plan that opens it; nothing is written. |
-| Q2 | The day's or the month's limit is passed. | Refused before the model is called, with the limit reached and the day it opens again (UTC). |
-| Q3 | Two questions sent together take the last one twice. | Counted and allowed in one transaction, under the account's lock. |
-| Q4 | The model or the network fails: the question is lost. | Given back. What it spent in tokens stays counted. |
+| Q2 | The week's cost is passed, by short questions or by long ones. | Refused before the model is called, with the Monday it opens again (UTC). The last question may go over: its cost is known at its end. |
+| Q3 | Questions sent together all pass before any has cost anything. | Each open one holds an ordinary question's cost (`QUESTION_HELD`), counted in one transaction under the account's lock. |
+| Q4 | The model or the network fails: the question is lost. | Given back. Its tokens stay counted, its cost does not. |
 | Q7 | Questions made to fail, one after the other, spend our money for free. | Those that cost something are given back five times a day at most. |
 | Q5 | A lost reply is sent again, or one account closes another's question. | One receipt a question: only its own account closes it, and only the first result counts. |
-| Q6 | One account reads another's count. | The account is the session's, never a field of the request. |
+| Q6 | One account reads another's count. | The account is the session's, never a field of the request. The answer is a share, never an amount. |
 | P1 | A key leaks from the base, the list, the export or a log. | Only its SHA-256 is held, and it is never given out. The text is shown once. |
 | P2 | Keys made by the hundred, or with a name that hides something. | Every account may make one, five at most, a visible name. |
 | P3 | A revoked key still opens; a key revoked by somebody else. | It stops at the next call; only its own account revokes it. |
@@ -485,4 +486,4 @@ Written on 25 Dec 2026, changed on 30 Dec (the assistant for paid plans alone, t
 A reservation and its daily counters commit together. The account's own receipt (`sql/008`) holds the day and the
 outcome, with no question or answer text. A lost settlement reply can be retried with that receipt without
 repeating a credit or token charge. A function killed before sending any settlement leaves the question
-reserved and its tokens unknown.
+open: it keeps an ordinary question's cost, and its tokens are unknown.

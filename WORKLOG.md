@@ -1,3 +1,12 @@
+# The assistant's week, counted in what it costs (31 December 2026, `claude/assistant-semaine`)
+
+- Question (owner): a weekly limit as at OpenAI or Anthropic, counted in the cost of use and not in questions, with a circle that shows the share used.
+- Done: the account's week starts on Monday (UTC). Each answer adds what its tokens cost at the model's price; an open question holds an ordinary one's cost, so that several sent together do not pass as one; a failed one costs nothing, five times a day at most.
+- Amounts, proposed to the owner on a card: $0.15 a week in Plus, $0.45 in Pro, about 16 and 49 ordinary questions ($9.17 for 1,000, measured on 25 December). At most, about 10 % of the subscription. One line each in `dashboard/shared/assistant-plans.js`.
+- The site is told a share and a day, never an amount.
+- Migration `010_assistant_cost.sql`: one column with a default, on a table that only the beta fills.
+- To put online: a whole Deploy. Until the beta's page follows, it shows no count.
+
 # The assistant and the MCP server (25 to 30 December 2026, `claude/agent-ia-et-mcp`)
 
 ## Goal

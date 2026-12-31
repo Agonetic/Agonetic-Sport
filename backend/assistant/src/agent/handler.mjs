@@ -1,17 +1,18 @@
 /**
  * The assistant's request: POST /assistant/ask (README.md, The assistant's request). The session is verified, the
- * question is taken from the account's quota before anything is spent, the answer is streamed, and the question is
- * closed whatever happened, given back when nothing was answered. No question, no answer and no account in any log.
+ * question is opened on the account's week before anything is spent, the answer is streamed, and the question is
+ * closed at its cost whatever happened, given back when nothing was answered. No question, no answer and no account in any log.
  * Failure modes: FAILURE_MODES.md, sections 2 and 4.
  */
 import Anthropic from "@anthropic-ai/sdk";
-import { QUESTION_MAX } from "../../../../dashboard/shared/assistant-plans.js";
+import { QUESTION_HELD, QUESTION_MAX } from "../../../../dashboard/shared/assistant-plans.js";
 import { keyringOf } from "../../../account/src/front.mjs";
 import { createSessionVerifier } from "../../../account/src/session.mjs";
 import { createStoreClient, lambdaInvoker, StoreRefusal, StoreUnavailable } from "../../../account/src/store-client.mjs";
 import { createApi } from "../tools/api.mjs";
 import { runTool } from "../tools/index.mjs";
 import { createCatalogue } from "../tools/scope.mjs";
+import { costOf, PRICES } from "./cost.mjs";
 import { answerQuestion, LIMITS } from "./loop.mjs";
 import { LANGS, systemOf } from "./prompt.mjs";
 
@@ -39,7 +40,7 @@ const CODES = {
   SESSION_EXPIRED: [401, true, "Session expirée."],
   SESSION_INVALID: [401, false, "Session invalide."],
   AUTH_UNAVAILABLE: [503, true, "Connexion momentanément indisponible."],
-  QUOTA_REACHED: [429, false, "Nombre de questions atteint."],
+  QUOTA_REACHED: [429, false, "Limite de la semaine atteinte."],
   LEVEL_REQUIRED: [403, false, "L'assistant est compris dans les offres Plus et Pro."],
   ACCOUNT_ERASED: [410, false, "Ce compte a été supprimé."],
   STORE_UNAVAILABLE: [503, true, "Comptes momentanément indisponibles."],
@@ -93,17 +94,17 @@ export const messagesOf = ({ question, history }) => [
  * with lower-case header names and the body's bytes: { status, headers, body } or { status, headers, stream(write) }.
  */
 export function createAssistant({ verifier, store, api, client, model = DEFAULT_MODEL, effort = DEFAULT_EFFORT, catalogue = createCatalogue(), clock = () => Math.floor(Date.now() / 1000), log = () => {}, limits, keepAliveMs = KEEP_ALIVE_MS }) {
-  /** The question closed: { closed, refunded } as the base says it. Sent twice at most, since a lost one keeps a question that was to be given back. */
-  async function close(accountId, asked, { isRefunded, usage }) {
+  /** The question closed: { closed, refunded, used } as the base says it. Sent twice at most, since a lost one keeps what was to be given back. */
+  async function close(accountId, asked, { isRefunded, usage, cost }) {
     const counted = { input: usage.input + usage.written, cached: usage.cached, output: usage.output };
     for (let i = 0; i < 2; i += 1) {
       try {
-        return await store.call("closeQuestion", { accountId, attemptId: asked.attemptId, isRefunded, usage: counted });
+        return await store.call("closeQuestion", { accountId, attemptId: asked.attemptId, isRefunded, usage: counted, cost });
       } catch (error) {
         if (!(error instanceof StoreUnavailable)) break;
       }
     }
-    return { closed: false, refunded: false };
+    return { closed: false, refunded: false, used: asked.used };
   }
 
   async function respond({ accountId, asked, question, signal, note, started }, write) {
@@ -138,15 +139,17 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
     // A reader who leaves pays for what was already asked of the model: otherwise asking and leaving would be free, for ever.
     const isFree = stop === "left" && !turns && !usage.output && !usage.input;
     const isRefunded = stop === "failed" || stop === "refused" || isFree;
+    // The API tells what a turn wrote at its end alone: an answer the reader cuts counts as an ordinary one at least.
+    const cost = Math.max(costOf(usage, model), stop === "left" && !isFree ? QUESTION_HELD : 0);
     // The base has the last word: it gives back so many a day of those that cost something.
-    const { closed: isClosed, refunded } = await close(accountId, asked, { isRefunded, usage });
+    const { closed: isClosed, refunded, used } = await close(accountId, asked, { isRefunded, usage, cost });
     clearInterval(beat);
-    const left = refunded ? Object.fromEntries(Object.entries(asked.left).map(([limit, n]) => [limit, n + 1])) : asked.left;
+    const week = { used, resetsOn: asked.resetsOn };
     if (stop === "failed") {
       if (fault === "INTERNAL") send("reset", {});
-      send("error", faultOf(fault, { left, refunded }));
-    } else if (stop !== "left") send("done", { left, stop, ...(stop === "refused" && { refunded }) });
-    log(JSON.stringify({ ...note, status: 200, ms: Date.now() - started, stop, ...(fault && { fault }), ...(reason && { reason }), ...(faults && { faults }), ...(cutLinks && { cutLinks }), ...(!isClosed && { closed: false }), level: asked.level, turns, tools, tokens: usage, models }));
+      send("error", faultOf(fault, { ...week, refunded }));
+    } else if (stop !== "left") send("done", { ...week, stop, ...(stop === "refused" && { refunded }) });
+    log(JSON.stringify({ ...note, status: 200, ms: Date.now() - started, stop, ...(fault && { fault }), ...(reason && { reason }), ...(faults && { faults }), ...(cutLinks && { cutLinks }), ...(!isClosed && { closed: false }), level: asked.level, turns, tools, tokens: usage, cost, models }));
   }
 
   async function decide({ method, path, headers, body }, signal, note, started) {
@@ -184,9 +187,9 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
       if (error.code === "ACCOUNT_ERASED") return failure("ACCOUNT_ERASED");
       if (error.code === "LEVEL_REQUIRED") return failure("LEVEL_REQUIRED", { details: { minimumLevel: error.details.minimumLevel } });
       if (error.code !== "QUOTA_REACHED") return failure("INTERNAL");
-      const { scope, limit, level, resetsOn } = error.details;
+      const { scope, level, resetsOn } = error.details;
       note.scope = scope;
-      return failure("QUOTA_REACHED", { details: { scope, ...(limit !== undefined && { limit }), level, ...(resetsOn && { resetsOn }) } });
+      return failure("QUOTA_REACHED", { details: { scope, level, resetsOn } });
     }
     return { status: 200, headers: STREAM_HEADERS, stream: (write) => respond({ accountId, asked, question, signal, note, started }, write) };
   }
@@ -243,7 +246,7 @@ export function createAssistantFromEnv(env, deps = {}) {
     return deps.invoke ?? invoker;
   });
   const client = attempt("VEGA_ANTHROPIC_API_KEY", () => clientOf(env.VEGA_ANTHROPIC_API_KEY, deps.anthropic));
-  const model = attempt("VEGA_ASSISTANT_MODEL", () => oneOf(env.VEGA_ASSISTANT_MODEL || DEFAULT_MODEL, (id) => /^claude-[a-z0-9-]+$/.test(id), "a model's identifier is expected"));
+  const model = attempt("VEGA_ASSISTANT_MODEL", () => oneOf(env.VEGA_ASSISTANT_MODEL || DEFAULT_MODEL, (id) => Object.hasOwn(PRICES, id), "a model with a price in cost.mjs is expected"));
   const effort = attempt("VEGA_ASSISTANT_EFFORT", () => oneOf(env.VEGA_ASSISTANT_EFFORT || DEFAULT_EFFORT, (level) => EFFORTS.includes(level), `one of ${EFFORTS.join(", ")}`));
   if (problems.length) {
     log(JSON.stringify({ configuration: "incomplete", problems }));

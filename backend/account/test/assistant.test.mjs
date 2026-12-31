@@ -2,7 +2,7 @@
 // through the real front and the real store on a local PostgreSQL. Failure modes: FAILURE_MODES.md, section 18.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { ASSISTANT_LEVEL, ASSISTANT_PLANS, MCP_KEYS_MAX, MCP_PLANS, REFUNDS_PER_DAY } from "../../../dashboard/shared/assistant-plans.js";
+import { ASSISTANT_LEVEL, ASSISTANT_PLANS, MCP_KEYS_MAX, MCP_PLANS, QUESTION_HELD, REFUNDS_PER_DAY } from "../../../dashboard/shared/assistant-plans.js";
 import { createFront } from "../src/front.mjs";
 import { createKey, readKey } from "../src/keys.mjs";
 import { createSessionVerifier } from "../src/session.mjs";
@@ -34,6 +34,16 @@ after(async () => {
 });
 
 const USAGE = { input: 0, cached: 0, output: 0 };
+const WEEK = ASSISTANT_PLANS[2].week;
+/** The share of a Plus week that an amount is, as the reader sees it. */
+const share = (cost) => Math.floor((100 * cost) / WEEK);
+const nextMonday = async () => (await db.query("SELECT (date_trunc('week', now() AT TIME ZONE 'UTC')::date + 7)::text AS d")).rows[0].d;
+const used = async (id) => (await store.call("getAssistant", { accountId: id })).used;
+/** A question asked and closed at a cost. */
+async function answered(id, cost, isRefunded = false) {
+  const { attemptId } = await store.call("askQuestion", { accountId: id });
+  return store.call("closeQuestion", { accountId: id, attemptId, isRefunded, usage: USAGE, cost });
+}
 const refusal = (promise, code, details = {}) =>
   assert.rejects(promise, (error) => {
     assert.ok(error instanceof StoreRefusal, String(error));
@@ -55,81 +65,83 @@ async function ask(method, path, sub, body) {
 test("Q1: a free account asks nothing, is told which plan does, and leaves no count", { skip }, async () => {
   const id = await at("q1", 1);
   await refusal(store.call("askQuestion", { accountId: id }), "LEVEL_REQUIRED", { minimumLevel: ASSISTANT_LEVEL });
-  assert.deepEqual(await store.call("getAssistant", { accountId: id }), { level: 1, plan: null, left: {} });
+  assert.deepEqual(await store.call("getAssistant", { accountId: id }), { level: 1, used: null, resetsOn: await nextMonday() });
   assert.equal((await rowsOf(db, id)).assistant_usage, 0);
 });
 
-test("Q2: Plus stops at the day's limit, then at the month's; each says when it opens again", { skip }, async () => {
+test("Q2: Plus stops once its week has cost what it may, however many questions that took, and starts again on Monday", { skip }, async () => {
   const id = await at("q2", 2),
-    { day, month } = ASSISTANT_PLANS[2];
-  assert.deepEqual((await store.call("askQuestion", { accountId: id })).left, { day: day - 1, month: month - 1 });
-  await db.query("UPDATE account.assistant_usage SET questions = $2 WHERE account_id = $1", [id, day]);
-  const tomorrow = (await db.query("SELECT ((now() AT TIME ZONE 'UTC')::date + 1)::text AS d")).rows[0].d;
-  await refusal(store.call("askQuestion", { accountId: id }), "QUOTA_REACHED", { scope: "day", limit: day, resetsOn: tomorrow });
-  await db.query("UPDATE account.assistant_usage SET questions = $2 WHERE account_id = $1", [id, month]);
-  await refusal(store.call("askQuestion", { accountId: id }), "QUOTA_REACHED", { scope: "day" });
-  // Last month's questions count for nothing.
-  await db.query("UPDATE account.assistant_usage SET day = (date_trunc('month', day) - interval '1 day')::date WHERE account_id = $1", [id]);
-  assert.deepEqual((await store.call("getAssistant", { accountId: id })).left, { day, month });
+    resetsOn = await nextMonday();
+  assert.equal(new Date(resetsOn).getUTCDay(), 1);
+  assert.deepEqual(await answered(id, 1), { closed: true, refunded: false, used: 1 }, "the first answer shows, however small");
+  assert.equal((await answered(id, WEEK / 2 - 1)).used, 50);
+  // Under the whole, a question is still taken; its cost may go over.
+  assert.equal((await answered(id, WEEK / 2 - 1)).used, 99);
+  assert.equal((await answered(id, 40_000)).used, 100);
+  await refusal(store.call("askQuestion", { accountId: id }), "QUOTA_REACHED", { scope: "week", level: 2, resetsOn });
+  assert.deepEqual(await store.call("getAssistant", { accountId: id }), { level: 2, used: 100, resetsOn });
+  // A higher plan opens at once, and what was used is a smaller share of it.
+  await at(id, 3);
+  assert.equal(await used(id), Math.floor((100 * (WEEK + 39_999)) / ASSISTANT_PLANS[3].week));
+  await at(id, 2);
+  // Last week's cost counts for nothing.
+  await db.query("UPDATE account.assistant_usage SET day = date_trunc('week', now() AT TIME ZONE 'UTC')::date - 1 WHERE account_id = $1", [id]);
+  assert.equal(await used(id), 0);
 });
 
-test("Q3: two questions sent together never both take the last one", { skip }, async () => {
+test("Q3: questions sent together hold their part of the week, so they never pass it as one", { skip }, async () => {
   const id = await at("q3", 2);
-  await store.call("askQuestion", { accountId: id });
-  await db.query("UPDATE account.assistant_usage SET questions = $2 WHERE account_id = $1", [id, ASSISTANT_PLANS[2].day - 2]);
+  await answered(id, WEEK - 2 * QUESTION_HELD);
   const outcomes = await Promise.allSettled(Array.from({ length: 6 }, () => store.call("askQuestion", { accountId: id })));
   assert.equal(outcomes.filter((o) => o.status === "fulfilled").length, 2);
 });
 
 test("Q4: a question that got no answer is given back, once at most, and its tokens stay counted", { skip }, async () => {
   const id = await at("q4", 2);
-  const { attemptId } = await store.call("askQuestion", { accountId: id });
-  await store.call("closeQuestion", { accountId: id, attemptId, isRefunded: true, usage: { input: 1200, cached: 900, output: 40 } });
-  assert.deepEqual((await store.call("getAssistant", { accountId: id })).left, ASSISTANT_PLANS[2]);
-  await store.call("closeQuestion", { accountId: id, attemptId, isRefunded: true, usage: USAGE });
-  assert.deepEqual((await db.query("SELECT questions, input_tokens::int AS i, cached_tokens::int AS c, output_tokens::int AS o FROM account.assistant_usage WHERE account_id = $1", [id])).rows, [{ questions: 0, i: 1200, c: 900, o: 40 }]);
+  const asked = await store.call("askQuestion", { accountId: id });
+  const { attemptId } = asked;
+  assert.equal(asked.used, share(QUESTION_HELD));
+  assert.equal(await used(id), share(QUESTION_HELD), "an open question holds its part");
+  await store.call("closeQuestion", { accountId: id, attemptId, isRefunded: true, usage: { input: 1200, cached: 900, output: 40 }, cost: 2890 });
+  assert.equal(await used(id), 0);
+  await store.call("closeQuestion", { accountId: id, attemptId, isRefunded: true, usage: USAGE, cost: 5000 });
+  assert.deepEqual((await db.query("SELECT questions, cost::int AS cost, input_tokens::int AS i, cached_tokens::int AS c, output_tokens::int AS o FROM account.assistant_usage WHERE account_id = $1", [id])).rows, [{ questions: 0, cost: 0, i: 1200, c: 900, o: 40 }]);
 });
 
 test("Q5: the end of a question belongs to one account, and only its first result survives the retries", { skip }, async () => {
   const id = await at("q5", 2),
     other = await at("q5-other", 2);
   const spent = { input: 12, cached: 3, output: 5 };
-  const settle = (accountId, attempt, usage, isRefunded) => store.call("closeQuestion", { accountId, attemptId: attempt.attemptId, usage, isRefunded });
+  const settle = (accountId, attempt, usage, isRefunded, cost) => store.call("closeQuestion", { accountId, attemptId: attempt.attemptId, usage, isRefunded, cost });
   const a = await store.call("askQuestion", { accountId: id }),
     b = await store.call("askQuestion", { accountId: id });
-  const { left } = await store.call("askQuestion", { accountId: other });
+  const held = (await store.call("askQuestion", { accountId: other })).used;
   assert.ok(a.attemptId && a.attemptId !== b.attemptId);
-  assert.deepEqual(await settle(other, a, spent, true), { closed: false, refunded: false });
-  for (const [attempt, refund] of [[a, true], [b, false]]) {
-    const replies = await Promise.all(Array.from({ length: 6 }, () => settle(id, attempt, spent, refund)));
-    replies.push(await settle(id, attempt, USAGE, !refund));
-    for (const reply of replies) assert.deepEqual(reply, { closed: true, refunded: refund });
+  assert.deepEqual(await settle(other, a, spent, true, 3000), { closed: false, refunded: false, used: held });
+  for (const [attempt, refund, now] of [[a, true, share(QUESTION_HELD)], [b, false, share(3000)]]) {
+    const replies = await Promise.all(Array.from({ length: 6 }, () => settle(id, attempt, spent, refund, 3000)));
+    replies.push(await settle(id, attempt, USAGE, !refund, 90_000));
+    for (const reply of replies) assert.deepEqual(reply, { closed: true, refunded: refund, used: now });
   }
-  assert.deepEqual((await store.call("export", { accountId: id })).assistant.days, [{ day: a.day, questions: 1, refunds: 1, tokens: { input: 24, cached: 6, output: 10 } }]);
-  assert.deepEqual((await store.call("getAssistant", { accountId: other })).left, left);
+  assert.deepEqual((await store.call("export", { accountId: id })).assistant.days, [{ day: a.day, questions: 1, refunds: 1, dollars: 0.003, tokens: { input: 24, cached: 6, output: 10 } }]);
+  assert.equal(await used(other), held);
   await store.call("erase", { accountId: id });
   assert.equal((await db.query("SELECT 1 FROM account.assistant_attempts WHERE account_id = $1", [id])).rowCount, 0);
 });
 
 test("Q7: past the day's five, a question that cost something counts although nothing was answered; one that cost nothing never does", { skip }, async () => {
   const id = await at("q7", 2);
-  const spent = { input: 900, cached: 0, output: 12 };
-  const fail = async (usage) => {
-    const { attemptId } = await store.call("askQuestion", { accountId: id });
-    return store.call("closeQuestion", { accountId: id, attemptId, isRefunded: true, usage });
-  };
-  for (let i = 0; i < REFUNDS_PER_DAY; i += 1) assert.deepEqual(await fail(spent), { closed: true, refunded: true });
-  assert.deepEqual(await fail(spent), { closed: true, refunded: false });
-  assert.deepEqual(await fail(USAGE), { closed: true, refunded: true });
-  assert.equal((await store.call("getAssistant", { accountId: id })).left.day, ASSISTANT_PLANS[2].day - 1);
+  for (let i = 0; i < REFUNDS_PER_DAY; i += 1) assert.deepEqual(await answered(id, 3000, true), { closed: true, refunded: true, used: 0 });
+  assert.deepEqual(await answered(id, 3000, true), { closed: true, refunded: false, used: share(3000) });
+  assert.deepEqual(await answered(id, 0, true), { closed: true, refunded: true, used: share(3000) });
 });
 
-test("Q6: the front tells what is left, for the session's own account", { skip }, async () => {
+test("Q6: the front tells the share used and the day it starts again, for the session's own account, and no amount", { skip }, async () => {
   const id = await at("q6", 2);
-  await store.call("askQuestion", { accountId: id });
+  await answered(id, 30_000);
   const { status, body } = await ask("GET", "/account/assistant", id);
   assert.equal(status, 200);
-  assert.deepEqual(body, { level: 2, plan: ASSISTANT_PLANS[2], left: { day: ASSISTANT_PLANS[2].day - 1, month: ASSISTANT_PLANS[2].month - 1 } });
+  assert.deepEqual(body, { level: 2, used: 20, resetsOn: await nextMonday() });
 });
 
 test("P1: a key's text is given once; the base, the list, the export and the log never hold it", { skip }, async () => {
@@ -223,9 +235,11 @@ test("P8: a command with a missing, extra or foreign field reaches no statement"
   const id = await at("p8", 3);
   const bad = [
     ["askQuestion", { accountId: id, level: 4 }],
-    ["closeQuestion", { accountId: id, attemptId: "bad", isRefunded: true, usage: USAGE }],
-    ["closeQuestion", { accountId: id, day: "today", isRefunded: true, usage: USAGE }],
-    ["closeQuestion", { accountId: id, attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", isRefunded: true, usage: { input: -1, cached: 0, output: 0 } }],
+    ["closeQuestion", { accountId: id, attemptId: "bad", isRefunded: true, usage: USAGE, cost: 0 }],
+    ["closeQuestion", { accountId: id, day: "today", isRefunded: true, usage: USAGE, cost: 0 }],
+    ["closeQuestion", { accountId: id, attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", isRefunded: true, usage: USAGE }],
+    ["closeQuestion", { accountId: id, attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", isRefunded: true, usage: USAGE, cost: 0.5 }],
+    ["closeQuestion", { accountId: id, attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", isRefunded: true, usage: { input: -1, cached: 0, output: 0 }, cost: 0 }],
     ["createMcpKey", { accountId: id, keyId: "x", secretHash: "y", name: "z" }],
     ["useMcp", { accountId: id, calls: 1.5 }],
     ["useMcpKey", { accountId: id, ...createKey(), text: undefined, calls: 1 }],

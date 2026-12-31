@@ -19,6 +19,8 @@ pass signed at the reader's level, so the gate that refuses a reserved read to a
 | `eval` | Fifty questions and their checks, to choose a model on facts |
 
 The quotas are `dashboard/shared/assistant-plans.js`; the store that counts them is `backend/account/src/assistant-store.mjs`.
+The assistant's is a week, from Monday (UTC), counted in what the model costs us (`src/agent/cost.mjs`), not in questions: a
+long conversation uses more of it than a short question. The reader sees the share used and the day it starts again.
 What can go wrong: `FAILURE_MODES.md`. How to open either: `DEPLOYMENT.md`.
 
 ## The assistant's request
@@ -34,7 +36,7 @@ seen by the browser), JSON body:
 each text is read up to 4,000 characters. `lang`: one of the site's eight.
 
 Refused before anything is spent: a JSON `{ "ok": false, "error": { "code", "message", "retry", … } }`, as the account API
-gives. `QUOTA_REACHED` (429) adds `scope` (`day` or `month`), `limit`, `level` and `resetsOn`.
+gives. `QUOTA_REACHED` (429) adds `scope` (`week`), `level` and `resetsOn` (the Monday it opens again).
 
 Accepted: `200 text/event-stream`, one JSON object per event:
 
@@ -43,8 +45,8 @@ Accepted: `200 text/event-stream`, one JSON object per event:
 | `step` | `{ "tool", "subject" }` | A tool is being read; `subject`: the person, club, match or competition it is about, by name, or null |
 | `text` | `{ "text" }` | A piece of the answer, in Markdown (paragraphs, lists, bold, tables, links to `/…` pages) |
 | `reset` | `{}` | Forget the text received so far: the answer starts again |
-| `done` | `{ "left", "stop" }` | The end. `left`: the questions left, by limit. `stop`: `end`, `length` (cut short), `refused` (declined: no text; `refunded` is then there too) |
-| `error` | `{ "code", "message", "retry", "left", "refunded" }` | The end, without an answer. `refunded`: whether the question was given back (`REFUNDS_PER_DAY`) |
+| `done` | `{ "used", "resetsOn", "stop" }` | The end. `used`: the share of the week used, 0 to 100; at 100 no question is taken. `stop`: `end`, `length` (cut short), `refused` (declined: no text; `refunded` is then there too) |
+| `error` | `{ "code", "message", "retry", "used", "resetsOn", "refunded" }` | The end, without an answer. `refunded`: whether the question was given back (`REFUNDS_PER_DAY`) |
 
 A comment line (`: …`) keeps the connection open. Nothing after `done` or `error`.
 

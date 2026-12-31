@@ -1,11 +1,11 @@
 /**
- * The store's commands for the assistant and the MCP server (sql/006 and 008): the questions an account may still ask, its
+ * The store's commands for the assistant and the MCP server (sql/006, 008 and 010): how much of its week an account has used, its
  * personal keys, its calls. The quotas are dashboard/shared/assistant-plans.js; this file is the only one that counts.
  * Counting and allowing are one transaction under the account's lock, so two questions sent together never both take
- * the last one. Failure modes: FAILURE_MODES.md, section 18.
+ * what is left. Failure modes: FAILURE_MODES.md, section 18.
  */
 import { timingSafeEqual } from "node:crypto";
-import { ASSISTANT_LEVEL, ASSISTANT_PLANS, KEY_NAME_MAX, MCP_KEYS_MAX, MCP_LEVEL, MCP_PLANS, REFUNDS_PER_DAY } from "../../../dashboard/shared/assistant-plans.js";
+import { ASSISTANT_LEVEL, ASSISTANT_PLANS, KEY_NAME_MAX, MCP_KEYS_MAX, MCP_LEVEL, MCP_PLANS, QUESTION_HELD, REFUNDS_PER_DAY } from "../../../dashboard/shared/assistant-plans.js";
 
 const KEY_ID = /^[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -19,9 +19,9 @@ export const ASSISTANT_COMMANDS = {
   getAssistant: { required: [], optional: [] },
   askQuestion: { required: [], optional: [] },
   closeQuestion: {
-    required: ["attemptId", "isRefunded", "usage"],
+    required: ["attemptId", "isRefunded", "usage", "cost"],
     optional: [],
-    isValid: (c) => typeof c.attemptId === "string" && ATTEMPT.test(c.attemptId) && typeof c.isRefunded === "boolean" && ["input", "cached", "output"].every((key) => count(c.usage?.[key])),
+    isValid: (c) => typeof c.attemptId === "string" && ATTEMPT.test(c.attemptId) && typeof c.isRefunded === "boolean" && count(c.cost) && ["input", "cached", "output"].every((key) => count(c.usage?.[key])),
   },
   listMcpKeys: { required: [], optional: [] },
   createMcpKey: { required: ["keyId", "secretHash", "name"], optional: [], isValid: (c) => KEY_ID.test(c.keyId) && HASH.test(c.secretHash) && isKeyName(c.name) },
@@ -31,11 +31,10 @@ export const ASSISTANT_COMMANDS = {
 };
 
 const TODAY = "(statement_timestamp() AT TIME ZONE 'UTC')::date";
-const USED_SQL = `SELECT account.level_of($1, statement_timestamp()) AS level, ${TODAY}::text AS today,
-  (date_trunc('month', statement_timestamp() AT TIME ZONE 'UTC') + interval '1 month')::date::text AS next_month, (${TODAY} + 1)::text AS tomorrow,
-  coalesce(sum(questions) FILTER (WHERE day = ${TODAY}), 0)::int AS day,
-  coalesce(sum(questions) FILTER (WHERE day >= date_trunc('month', statement_timestamp() AT TIME ZONE 'UTC')::date), 0)::int AS month
-  FROM account.assistant_usage WHERE account_id = $1`;
+const MONDAY = "date_trunc('week', statement_timestamp() AT TIME ZONE 'UTC')::date";
+const USED_SQL = `SELECT account.level_of($1, statement_timestamp()) AS level, ${TODAY}::text AS today, (${MONDAY} + 7)::text AS resets_on,
+  ((SELECT coalesce(sum(cost), 0) FROM account.assistant_usage WHERE account_id = $1 AND day >= ${MONDAY})
+   + ${QUESTION_HELD} * (SELECT count(*) FROM account.assistant_attempts WHERE account_id = $1 AND day >= ${MONDAY} AND refunded IS NULL))::float8 AS cost`;
 const CALLS_SQL = `SELECT account.level_of($1) AS level,
   coalesce(sum(calls) FILTER (WHERE hour = date_trunc('hour', now(), 'UTC')), 0)::int AS hour,
   coalesce(sum(calls), 0)::int AS month
@@ -44,6 +43,8 @@ const KEYS_SQL = "SELECT key_id, name, created_at, last_used_on::text AS last_us
 
 /** What is left of each limit of a plan. */
 const leftOf = (plan, used) => Object.fromEntries(Object.entries(plan ?? {}).map(([limit, most]) => [limit, Math.max(0, most - used[limit])]));
+/** The share of a plan's week that is used, 0 to 100: under 100 while a question may still be asked. Null without a plan. */
+const shareOf = (plan, cost) => (plan ? Math.min(100, cost && Math.max(1, Math.floor((100 * cost) / plan.week))) : null);
 const keyOf = (row) => ({ id: row.key_id, name: row.name, createdAt: row.created_at.toISOString(), lastUsedOn: row.last_used_on });
 
 /** `transaction`, `withRetry`, `refuse` and `Refusal` are the store's own (store.mjs). */
@@ -51,11 +52,10 @@ export function assistantCommands({ transaction, withRetry, refuse, Refusal }) {
   // Somebody who signed up from a plugin has an account at the issuer and may never have opened the site.
   const ensure = (client, id) => client.query("INSERT INTO account.accounts (account_id) VALUES ($1) ON CONFLICT DO NOTHING", [id]);
 
-  async function questionsOf(client, id) {
-    const used = (await client.query(USED_SQL, [id])).rows[0];
-    const level = Math.max(1, used.level);
-    const plan = ASSISTANT_PLANS[level];
-    return { level, plan, used, left: leftOf(plan, used) };
+  async function weekOf(client, id) {
+    const row = (await client.query(USED_SQL, [id])).rows[0];
+    const level = Math.max(1, row.level);
+    return { level, plan: ASSISTANT_PLANS[level], cost: row.cost, today: row.today, resetsOn: row.resets_on };
   }
   async function callsOf(client, id) {
     const used = (await client.query(CALLS_SQL, [id])).rows[0];
@@ -85,25 +85,24 @@ export function assistantCommands({ transaction, withRetry, refuse, Refusal }) {
   return {
     getAssistant: (id) =>
       transaction(id, async (client) => {
-        const { level, plan, left } = await questionsOf(client, id);
-        return { level, plan: plan ?? null, left };
+        const { level, plan, cost, resetsOn } = await weekOf(client, id);
+        return { level, used: shareOf(plan, cost), resetsOn };
       }, { write: false }),
-    /** One question taken, before the model is called: given back by closeQuestion when nothing was answered. */
+    /** One question opened, before the model is called, while the week is not used up: the last one may go over it. */
     askQuestion: (id) =>
       transaction(id, async (client) => {
-        const { level, plan, used, left } = await questionsOf(client, id);
+        const { level, plan, cost, today, resetsOn } = await weekOf(client, id);
         if (!plan) throw new Refusal("LEVEL_REQUIRED", "the plan does not open the assistant", { minimumLevel: ASSISTANT_LEVEL });
-        const scope = Object.keys(plan).find((limit) => left[limit] < 1);
-        if (scope) throw new Refusal("QUOTA_REACHED", "no question left", { scope, limit: plan[scope], level, resetsOn: scope === "day" ? used.tomorrow : used.next_month });
+        if (cost >= plan.week) throw new Refusal("QUOTA_REACHED", "the week is used up", { scope: "week", level, resetsOn });
         await client.query(
           "INSERT INTO account.assistant_usage AS u (account_id, day, questions) VALUES ($1, $2, 1) ON CONFLICT (account_id, day) DO UPDATE SET questions = u.questions + 1",
-          [id, used.today],
+          [id, today],
         );
-        const { rows } = await client.query("INSERT INTO account.assistant_attempts (account_id, day) VALUES ($1, $2) RETURNING attempt_id", [id, used.today]);
-        return { level, attemptId: rows[0].attempt_id, day: used.today, left: Object.fromEntries(Object.entries(left).map(([limit, n]) => [limit, n - 1])) };
+        const { rows } = await client.query("INSERT INTO account.assistant_attempts (account_id, day) VALUES ($1, $2) RETURNING attempt_id", [id, today]);
+        return { level, attemptId: rows[0].attempt_id, day: today, used: shareOf(plan, cost + QUESTION_HELD), resetsOn };
       }, { write: true }),
-    /** The end of a question: its tokens counted, and it given back when asked, within REFUNDS_PER_DAY if it cost anything. */
-    closeQuestion: (id, { attemptId, isRefunded, usage }) =>
+    /** The end of a question: its cost counted, or given back when asked, within REFUNDS_PER_DAY if it cost anything. */
+    closeQuestion: (id, { attemptId, isRefunded, usage, cost }) =>
       transaction(id, async (client) => {
         // A retry after COMMIT finds the receipt. The account's write lock serializes two
         // simultaneous closes too. Only the reservation decides its day.
@@ -113,19 +112,22 @@ export function assistantCommands({ transaction, withRetry, refuse, Refusal }) {
            WHERE a.account_id = $1 AND a.attempt_id = $2`,
           [id, attemptId],
         );
-        if (!row) return { closed: false, refunded: false };
-        if (row.refunded !== null) return { closed: true, refunded: row.refunded };
-        const isPaidFor = usage.input + usage.cached + usage.output > 0;
-        const refunded = isRefunded && row.questions > 0 && !(isPaidFor && row.refunds >= REFUNDS_PER_DAY);
+        const usedNow = async () => {
+          const week = await weekOf(client, id);
+          return shareOf(week.plan, week.cost);
+        };
+        if (!row) return { closed: false, refunded: false, used: await usedNow() };
+        if (row.refunded !== null) return { closed: true, refunded: row.refunded, used: await usedNow() };
+        const refunded = isRefunded && row.questions > 0 && !(cost && row.refunds >= REFUNDS_PER_DAY);
         const back = Number(refunded);
         await client.query(
           `UPDATE account.assistant_usage SET questions = questions - $3, refunds = refunds + $4,
-             input_tokens = input_tokens + $5, cached_tokens = cached_tokens + $6, output_tokens = output_tokens + $7
+             input_tokens = input_tokens + $5, cached_tokens = cached_tokens + $6, output_tokens = output_tokens + $7, cost = cost + $8
            WHERE account_id = $1 AND day = $2`,
-          [id, row.day, back, isPaidFor ? back : 0, usage.input, usage.cached, usage.output],
+          [id, row.day, back, cost ? back : 0, usage.input, usage.cached, usage.output, refunded ? 0 : cost],
         );
         await client.query("UPDATE account.assistant_attempts SET refunded = $3 WHERE account_id = $1 AND attempt_id = $2", [id, attemptId, refunded]);
-        return { closed: true, refunded };
+        return { closed: true, refunded, used: await usedNow() };
       }, { write: true }),
     listMcpKeys: (id) =>
       transaction(id, async (client) => {
@@ -154,11 +156,11 @@ export function assistantCommands({ transaction, withRetry, refuse, Refusal }) {
 
 /** What the base holds of all this for one account, for its export: never a key's hash. */
 export async function assistantExportOf(client, id) {
-  const days = (await client.query("SELECT day::text AS day, questions, refunds, input_tokens::float8 AS input, cached_tokens::float8 AS cached, output_tokens::float8 AS output FROM account.assistant_usage WHERE account_id = $1 ORDER BY day", [id])).rows;
+  const days = (await client.query("SELECT day::text AS day, questions, refunds, input_tokens::float8 AS input, cached_tokens::float8 AS cached, output_tokens::float8 AS output, cost::float8 AS cost FROM account.assistant_usage WHERE account_id = $1 ORDER BY day", [id])).rows;
   const hours = (await client.query("SELECT hour, calls FROM account.mcp_usage WHERE account_id = $1 ORDER BY hour", [id])).rows;
   const keys = (await client.query(KEYS_SQL, [id])).rows;
   return {
-    assistant: { days: days.map((d) => ({ day: d.day, questions: d.questions, refunds: d.refunds, tokens: { input: d.input, cached: d.cached, output: d.output } })) },
+    assistant: { days: days.map((d) => ({ day: d.day, questions: d.questions, refunds: d.refunds, dollars: d.cost / 1e6, tokens: { input: d.input, cached: d.cached, output: d.output } })) },
     mcp: { keys: keys.map(keyOf), hours: hours.map((h) => ({ hour: h.hour.toISOString(), calls: h.calls })) },
   };
 }

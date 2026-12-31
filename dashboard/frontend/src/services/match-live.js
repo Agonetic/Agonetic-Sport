@@ -395,12 +395,20 @@ const inFirstHalf = (e, live) =>
 // What proves the break: a later period, or a minute that the first half does not reach.
 const isPastBreak = (e) =>
   e.period ? e.period !== "first_half" : e.minute > 60;
-const hasExtraContext = (live, list) =>
-  ["extra_time", "penalties"].includes(live?.period) ||
-  list.some(
+// The shoot-out alone never establishes duration. A feed with no earlier
+// periods may still give a 120-minute clock at the start of the kicks.
+export const inExtraTime = (live) =>
+  live?.period === "extra_time" ||
+  (live?.period === "penalties" && live.minute === 120) ||
+  live?.events?.some(
     (e) =>
-      e.period === "extra_time" || (e.period == null && (e.minute ?? 0) > 105),
-  );
+      !e.cancelled &&
+      (e.period === "extra_time" ||
+        (live.minute >= 120 &&
+          live.status === "finished" &&
+          e.period == null &&
+          e.minute > 105)),
+  ) === true;
 const isExtraEvent = (e, inExtra) =>
   e.period === "extra_time" ||
   (inExtra && e.period == null && (e.minute ?? 0) > 90);
@@ -410,7 +418,7 @@ function rawFeedEvents(live) {
   const list = (live?.events || []).filter(
     (e) => EVENT_LABELS[e.type] && e.period !== "penalties",
   );
-  const inExtra = hasExtraContext(live, list);
+  const inExtra = inExtraTime(live);
   list.sort(
     (a, b) =>
       phaseOf(a, inExtra, live) - phaseOf(b, inExtra, live) ||
@@ -560,7 +568,7 @@ export function liveFeed(live, match, names) {
   if (
     live.period === "penalties" ||
     live.penalties ||
-    (live.events || []).some((e) => e.period === "penalties")
+    (live.events || []).some((e) => !e.cancelled && e.period === "penalties")
   ) {
     const penRegScore = hasFullScore
       ? `${live.score.home}–${live.score.away}`

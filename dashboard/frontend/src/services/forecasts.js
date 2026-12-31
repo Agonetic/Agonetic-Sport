@@ -15,7 +15,7 @@ import {
 import { forecastPercentages, matchForecast } from "./cup-matches.js";
 import { minuteOf } from "./match-clock.js";
 import { forecastKey, winProbabilityKey } from "./match-page-reads.js";
-import { effectiveLiveMinute, liveRunning } from "./match-live.js";
+import { effectiveLiveMinute, inExtraTime, liveRunning } from "./match-live.js";
 import { useEffect, useReducer } from "react";
 
 const none = (error) =>
@@ -146,13 +146,6 @@ function hasShootoutScore(live) {
   return (
     Number.isInteger(live.penalties?.home) &&
     Number.isInteger(live.penalties?.away)
-  );
-}
-
-function inExtraTime(live) {
-  return (
-    live.period === "extra_time" ||
-    live.events?.some((e) => !e.cancelled && e.period === "extra_time") === true
   );
 }
 
@@ -412,6 +405,8 @@ function liveEvents(all, homeTeam, awayTeam) {
     } else if (e.period === "second_half" && minute > 90) {
       added += minute - 90;
       minute = 90;
+    } else if (e.period === "extra_time" && minute === 90) {
+      minute = 91;
     }
     if (isRed) {
       if (e.playerId) {
@@ -475,7 +470,7 @@ export function withLive(
   const hasLivePenalties = hasShootoutScore(live);
   const shootout =
     live.period === "penalties" || kicks.length > 0 || hasLivePenalties;
-  const extra = shootout || inExtraTime(live);
+  const extra = inExtraTime(live);
   const last =
     finished || shootout
       ? extra
@@ -520,7 +515,8 @@ export function withLive(
     points,
     events,
     live: true,
-    ...(extra ? { extraTime: true, penalties } : {}),
+    extraTime: extra || undefined,
+    penalties,
   };
 }
 
@@ -621,7 +617,7 @@ export function probabilityLines(answer) {
     span: extra ? 120 : Math.max(90, points.at(-1).minute),
     extra,
     // The shoot-out's score, [home, away], or null without one.
-    penalties: extra ? (answer.penalties ?? null) : null,
+    penalties: answer.penalties ?? null,
     start: points[0],
     end: points.at(-1),
     live: answer.status === "in_play" ? points.at(-1) : null,

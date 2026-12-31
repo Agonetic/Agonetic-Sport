@@ -65,8 +65,7 @@ export function gameStates(rows, clubId) {
       };
     });
     const wentEt =
-      row.match?.extraTime === true ||
-      rawGoals.some((g) => g.period === "extra_time");
+      row.match?.extraTime === true || rawGoals.some((g) => g.half === "other");
     const goals = rawGoals
       .map((g) => {
         let clock = null;

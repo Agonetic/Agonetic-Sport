@@ -3,7 +3,7 @@ import { withoutCompanionReds } from "../../../shared/player-discipline.js";
  * the starters' places (from the formation and the position codes), an xG that was never measured (0–0 without a
  * shot), and the story of a match without shots (from its events). Failure modes: tests/match-gaps.test.mjs. */
 
-import { byClock, halfOf, placeOf } from "./match-clock.js";
+import { byClock, halfOf } from "./match-clock.js";
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 
@@ -170,21 +170,21 @@ const tally = (goals) => {
 };
 
 /**
- * The goals that make up the final score, and how many of them came before extra time (whose goals the published score
- * leaves out). `null` when they contradict it. A goal event of a player without a goal is an own goal or no goal at
- * all: only when a single reading gives the final score. `extraTime`: the match went past the second half, whose
- * stoppage time also has minutes above 90.
+ * The goals that make up the published score. An older score may cover only
+ * regulation, in which case every further goal needs an explicit extra period.
+ * A doubtful scorer can only be changed when the result has a single reading.
  */
-function settle(goals, score, extraTime) {
+function settle(goals, score) {
   const reaches = (list) => {
     const [home, away] = tally(list);
     return home === score[0] && away === score[1];
   };
   if (!score.every(Number.isInteger)) return null;
-  if (reaches(goals)) return { goals, regular: goals.length };
-  for (let n = goals.length - 1; n >= 0; n--)
-    if (!extraTime || goals[n].event.minute <= 90) break;
-    else if (reaches(goals.slice(0, n))) return { goals, regular: n };
+  if (
+    reaches(goals) ||
+    reaches(goals.filter((g) => halfOf(g.event) !== "other"))
+  )
+    return goals;
   const doubtful = goals.filter((goal) => goal.doubtful);
   if (!doubtful.length || doubtful.length > 5) return null;
   const found = [];
@@ -197,9 +197,7 @@ function settle(goals, score, extraTime) {
       .map((goal) => (reading.get(goal) === 1 ? { ...goal, own: true } : goal));
     if (reaches(list)) found.push(list);
   }
-  return found.length === 1
-    ? { goals: found[0], regular: found[0].length }
-    : null;
+  return found.length === 1 ? found[0] : null;
 }
 
 /**
@@ -230,26 +228,20 @@ export function matchTimeline(events, match, players = []) {
         doubtful: figures.size > 0 && !own && !(row?.goals > 0),
       };
     });
-  // Some sources write extra time as the second half: past 105, it no longer is.
-  const settled = settle(
-    published,
-    [match.home?.score, match.away?.score],
-    told.some((e) => placeOf(e) === "extra" || e.minute > 105),
-  );
-  const goals = settled?.goals || published;
+  const settled = settle(published, [match.home?.score, match.away?.score]);
+  const goals = settled || published;
   const byEvent = new Map(
     goals.map((goal, i) => [
       goal.event,
       {
         ownGoal: goal.own,
         score: settled ? tally(goals.slice(0, i + 1)).join("–") : null,
-        extra: Boolean(settled) && i >= settled.regular,
       },
     ]),
   );
   const first = goals.filter((goal) => halfOf(goal.event) === "first");
   return {
-    extraTime: Boolean(settled) && settled.regular < goals.length,
+    extraTime: told.some((e) => halfOf(e) === "other"),
     halfTime:
       settled && goals.every(({ event }) => halfOf(event) || event.minute > 90)
         ? tally(first).join("–")
@@ -271,7 +263,7 @@ export function matchTimeline(events, match, players = []) {
           other: swap ? e.player?.name || null : null,
           ownGoal: false,
           score: null,
-          extra: false,
+          extra: halfOf(e) === "other",
           ...byEvent.get(e),
         };
       }),

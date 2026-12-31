@@ -62,10 +62,7 @@ export function playerPlayingTime(
   let recovered = 0;
   const missingMinutes = [];
   for (const game of dated) {
-    const flaggedExtra =
-      game.extraTime === true ||
-      game.scoreEt != null ||
-      game.penaltyScore != null;
+    const flaggedExtra = game.extraTime === true || game.scoreEt != null;
     if (byMatch.has(game.id)) {
       let played = byMatch.get(game.id);
       if (played === null && recoverable.has(game.id)) {

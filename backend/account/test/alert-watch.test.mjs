@@ -29,7 +29,7 @@ function world(answers, today = "2026-12-31") {
   };
   return { asked, context: { read, catalogue: async () => CATALOGUE, today, birthOf: createBirths() } };
 }
-const riser = (n, more = {}) => ({ id: `p_aaaaa${n}`, name: `Joueur ${n}`, team: { id: "t_aaaaa1", name: "Club" }, position: "Avant-centre", grade_before: 48, grade_last: 58, delta: 10, injury_return: false, ...more });
+const riser = (n, more = {}) => ({ id: `p_aaaaa${n}`, name: `Joueur ${n}`, team: { id: "t_aaaaa1", name: "Club" }, position: "Avant-centre", grade_before: 48, grade_last: 58, delta: 10, injury_return: false, image_url: "https://cdn.pitchapi.dev/images/players/1.webp", grades: [40, 50, 45, 55, 50, 58, 60, 55, 57, 60], ...more });
 const born = (n, birth_date) => ({ [`/api/players/p_aaaaa${n}`]: { birth_date } });
 const names = ({ finds }) => finds.map(({ detail }) => detail.name);
 
@@ -42,7 +42,11 @@ test("L8: who rises: high enough, by enough, not back from an injury, of the age
   const { asked, context } = world({ "/api/player-form": { up }, ...born(1, "2005-03-01"), ...born(2, "1999-03-01"), ...born(6, "2006-03-01"), ...born(7, null) });
   const out = await findsOf({ kind: "rise", leagues: [LIGUE_2], ageMax: 22 }, context);
   assert.deepEqual(names(out), ["Joueur 1", "Joueur 6"]);
-  assert.deepEqual(out.finds[0], { mark: "p_aaaaa1:2026/2027", detail: { id: "p_aaaaa1", name: "Joueur 1", team: "Club", before: 48, last: 58, age: 21 } });
+  assert.deepEqual(out.finds[0], {
+    mark: "p_aaaaa1:2026/2027",
+    // What the e-mail shows of him: his photo, his club's crest and his ten grades.
+    detail: { id: "p_aaaaa1", name: "Joueur 1", team: "Club", before: 48, last: 58, photo: up[0].image_url, club: "t_aaaaa1", league: LIGUE_2.id, grades: up[0].grades, age: 21 },
+  });
   // L9: nobody of unknown age passes for a youngster; they are named apart.
   assert.deepEqual(out.undated, ["Joueur 7"]);
   assert.deepEqual(names(await findsOf({ kind: "rise", leagues: [LIGUE_2], line: "D" }, context)), ["Joueur 6"]);

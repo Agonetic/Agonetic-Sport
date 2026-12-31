@@ -1,7 +1,9 @@
 """Replay the source read, the season calendar, a stale primary refresh, and the next table read on PG18."""
 from datetime import date, datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from urllib.parse import urlparse
@@ -101,6 +103,112 @@ class ReviewedLeagueResults(unittest.TestCase):
     def snapshot(self):
         return self.x("""SELECT id,xmin::text,revision,updated_at FROM core.matches
                          WHERE competition_season_id=%s ORDER BY id""", (self.ed,)).fetchall()
+
+    def scorers(self, *args, status="ok", year=None):
+        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect")
+        if "--dry-run" in args:
+            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        result = subprocess.run(
+            [sys.executable, "-m", "vega.panna", "--mode", "restore-reviewed-goals", "--season", str(year or self.year),
+             "--provider-key", self.key, *args], cwd=ROOT, env=env, text=True, capture_output=True, timeout=30)
+        self.assertNotIn(DSN, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0 if status == "ok" else 1, result.stderr[-400:] or result.stdout[-210:])
+        info = json.loads(result.stdout)
+        self.assertEqual(info["status"], status, info)
+        return info
+
+    def check_scorers(self, expected):
+        original, schedule, table = self.snapshot(), self.schedule(), self.table()
+        plan = self.scorers("--dry-run")
+        self.assertEqual((plan["matches"], plan["goals"], plan["updated"]), (len(expected), sum(map(len, expected)), 0))
+        self.assertEqual(original, self.snapshot())
+        self.scorers("--at-most", "2", "--plan-sha256", "0"*64, status="changed_plan")
+        if len(expected) > 1:
+            self.scorers("--at-most", "1", "--plan-sha256", plan["plan_sha256"], status="over_limit")
+        self.assertEqual(original, self.snapshot())
+        written = self.scorers("--at-most", str(len(expected)), "--plan-sha256", plan["plan_sha256"])
+        self.assertEqual(written["updated"], len(expected))
+        games = self.x("""SELECT id FROM core.matches WHERE competition_season_id=%s AND source='vega'
+                          ORDER BY kickoff_at""", (self.ed,)).fetchall()
+        self.assertEqual(len(games), len(expected))
+        for (mid,), goals in zip(games, expected):
+            events = self.x("""SELECT player_name,minute,coalesce(minute_added,0),is_penalty,score_home,score_away,
+                                      player_id,period FROM api.match_event_rows
+                               WHERE match_id=%s AND season_id=%s ORDER BY seq""", (mid, self.year)).fetchall()
+            self.assertEqual(events, [(*g, None, "first_half" if g[1] <= 45 else "second_half") for g in goals])
+            self.assertEqual(self.x("""SELECT detail_collected,events_ok,shots_ok FROM api.match_detail_state
+                                      WHERE match_id=%s AND season_id=%s""", (mid, self.year)).fetchone(), (True, False, False))
+        self.assertEqual((schedule, table), (self.schedule(), self.table()))
+        after = self.snapshot()
+        self.assertEqual(self.scorers("--dry-run")["matches"], 0)
+        self.assertEqual(self.scorers("--at-most", "2", "--plan-sha256", plan["plan_sha256"])["updated"], 0)
+        self.assertEqual(self.snapshot(), after)
+
+    def test_only_the_reviewed_armenian_result_gets_scorers(self):
+        self.league(ARM)
+        self.game(2, 3, date(2026, 8, 8), (3, 1), key="bkdr7qwihvu0ruvp78dc8sfmc")
+        rows = self.widget((0, 1, 1, 4), (2, 3, 3, 1))
+        self.read(rows)
+        self.check_scorers([[("Levon Petrosyan", 31, 0, False, 0, 1), ("Hamlet Minasyan", 42, 0, True, 0, 2),
+                             ("Janik Davtyan", 70, 0, False, 0, 3), ("Petros Avetisyan", 86, 0, True, 1, 3),
+                             ("Artur Danielyan", 90, 3, False, 1, 4)]])
+        self.read(rows)
+        self.assertEqual(self.scorers("--dry-run")["matches"], 0)
+        self.assertEqual(self.x("SELECT count(*) FROM core.match_events WHERE season_id=%s", (self.year,)).fetchone(), (5,))
+
+    def test_opening_day_scorers_are_atomic_and_do_not_reach_the_return_game(self):
+        self.league(BUL)
+        self.game(1, 0, date(2026, 10, 30), (6, 1))
+        self.game(3, 2, date(2026, 10, 31), (0, 1))
+        self.read(self.widget((0, 1, 2, 2), (2, 3, 2, 1)))
+        self.check_scorers([[("Georg Stojanovski", 13, 0, False, 1, 0), ("Joey Tshitoku", 45, 0, False, 2, 0),
+                              ("Mamadou Lamine Diallo", 51, 0, True, 2, 1), ("Frédéric Maciel", 77, 0, False, 2, 2)],
+                             [("Kristian Dimitrov", 22, 0, False, 1, 0), ("Akram Bouras", 70, 0, False, 2, 0),
+                              ("Denislav Minchev", 84, 0, False, 2, 1)]])
+        self.assertEqual(self.x("SELECT count(*) FROM core.match_events WHERE season_id=%s", (self.year,)).fetchone(), (7,))
+
+    def test_scorers_of_the_interrupted_match_keep_its_pitch_address(self):
+        self.league(ESP)
+        mid = self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", "m_0pqafD")
+        self.read(self.widget((0, 1, 2, 2)))
+        self.scorers("--dry-run", year=self.year + 1, status="invalid_scope")
+        self.scorers("--dry-run", "--force", status="invalid_scope")
+        self.scorers("--dry-run", "--season", str(self.year), status="invalid_scope")
+        self.scorers("--at-most", "1", status="invalid_scope")
+        self.check_scorers([[("Christian Gomis", 3, 0, False, 1, 0), ("Enric Gallego", 39, 0, True, 2, 0),
+                             ("Lautaro de León", 83, 0, True, 2, 1), ("Stefan Golubović", 88, 0, False, 2, 2)]])
+        self.assertEqual(self.x("SELECT id FROM api.fixtures WHERE match_id=%s", (mid,)).fetchone(), ("m_0pqafD",))
+
+    def test_a_new_source_or_revised_match_prevents_applying_the_initial_plan(self):
+        self.league(ESP)
+        mid = self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", "m_0pqafD")
+        self.read(self.widget((0, 1, 2, 2)))
+        receipt = self.scorers("--dry-run")["plan_sha256"]
+        args = ("--at-most", "1", "--plan-sha256", receipt)
+        self.x("UPDATE core.matches SET revision=revision+1 WHERE id=%s", (mid,))
+        self.scorers(*args, status="changed_plan")
+        self.x("UPDATE core.matches SET home_score_ht=1 WHERE id=%s", (mid,))
+        self.scorers("--dry-run", status="conflict")
+        self.x("UPDATE core.matches SET home_score_ht=2 WHERE id=%s", (mid,))
+        self.x("""INSERT INTO ops.native_identity_conflicts(entity_type,provider,provider_key,batch,proposal)
+                  VALUES ('team','pitchapi',%s,gen_random_uuid(),'{}')""", (SIDES[ESP][0][1],))
+        self.scorers("--dry-run", status="conflict")
+        self.x("DELETE FROM ops.native_identity_conflicts WHERE provider_key=%s", (SIDES[ESP][0][1],))
+        fresh = self.scorers("--dry-run")["plan_sha256"]
+        self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'events','pitchapi')", (mid,))
+        self.scorers("--at-most", "1", "--plan-sha256", fresh, status="conflict")
+        self.assertEqual(self.x("SELECT count(*) FROM core.match_events WHERE match_id=%s AND season_id=%s",
+                                (mid, self.year)).fetchone(), (0,))
+
+    def test_the_annulled_result_has_no_scorer_review(self):
+        self.league(TUN)
+        self.scorers("--dry-run", status="invalid_scope")
+
+    def test_an_incomplete_opening_day_cannot_receive_a_partial_batch(self):
+        self.league(BUL)
+        self.read(self.widget((0, 1, 2, 2)))
+        self.scorers("--dry-run", status="conflict")
+        self.assertEqual(self.x("SELECT count(*) FROM core.match_events WHERE season_id=%s", (self.year,)).fetchone(), (0,))
 
     def test_armenia_one_missing_and_one_already_counted(self):
         self.league(ARM)

@@ -206,9 +206,9 @@ def _kicks(rows: list[Row]) -> set[int]:
 
 
 def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None = None, last: int | None = None,
-                 *, keys=None, raw=None) -> list[str | None]:
+                 *, keys=None, raw=None, previous=None) -> list[str | None]:
     """The periods of all the shots of a match. `goals`: {(player, minute): half} of its goal events; `last`: their last minute."""
-    phases = confirmed_periods(rows, facts, goals, keys, raw) or dict.fromkeys(_kicks(rows), "penalties")
+    phases = confirmed_periods(rows, facts, goals, keys, raw, previous=previous) or dict.fromkeys(_kicks(rows), "penalties")
     halves = [phases.get(i, row.period) for i, row in enumerate(rows)]
     if facts.first_kick is None and "penalties" in halves:  # the kicks of a file not stored yet
         first = [row.minute for row, half in zip(rows, halves) if half == "penalties"]
@@ -858,7 +858,8 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
             if new.kind == "goal" or "penalties" in (old.period, new.period):
                 calculate.add(mid)
         goals = {(r.player, r.minute): half for r, half in zip(rows, settled) if r.kind == "goal"}
-        phases = settle_shots(taken, facts[mid], goals, extra, keys=[s[1] for s in shots[mid]], raw=raw)
+        phases = settle_shots(taken, facts[mid], goals, extra, keys=[s[1] for s in shots[mid]], raw=raw,
+                              previous=[s[4] for s in shots[mid]])
         for stored_shot, shot, period in zip(shots[mid], taken, phases):
             no, key, player, _minute, old, *_, name, review = stored_shot
             if reviewed_only and (not review or "penalties" in (old, period)):

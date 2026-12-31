@@ -569,6 +569,21 @@ class RepairKicks(OptaFilesCase):
         self.rebuild()
         self.assertEqual(self.shots(mid)[104][1], "penalties")
 
+    def test_a_published_kick_with_an_unresolved_phase_blocks_the_entire_move(self):
+        mid = self.crossed_clocks(17, extra=True)
+        self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.file.insert(0, ("decider", 6, 99, 31, H, "h3", SAVED, "Penalty"))
+        self.replace(self.file)
+        self.sync(shots=self.file)
+        self.db.execute("""UPDATE core.shots SET period=CASE WHEN provider_shot_key='6'
+            THEN 'penalties'::core.period ELSE 'extra_time' END
+            WHERE season_id=2026 AND match_id=%s AND provider_shot_key IN ('6','104')""", (mid,))
+        self.assertEqual(self.shots(mid)[6][1], "penalties")
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.db.execute("""UPDATE core.shots SET period='extra_time'
+            WHERE season_id=2026 AND match_id=%s AND provider_shot_key='6'""", (mid,))
+        self.assertEqual(self.command("--dry-run")["moves"], [["104", "extra_time", "penalties"]])
+
     def test_tied_clocks_need_the_complete_keyed_decision_and_leave_every_tick_unchanged(self):
         mid = self.crossed_clocks(40)
         before = self.state()

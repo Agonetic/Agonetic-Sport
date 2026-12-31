@@ -1,5 +1,5 @@
 // The assistant's request end to end (src/agent/handler.mjs, http.mjs, lambda/assistant-index.mjs): a real session, the
-// real SDK against a stand-in for the API, the real tools on a small read API. FAILURE_MODES.md, sections 2 and 4.
+// real SDK against a stand-in for the API, the real tools on a small read API. FAILURE_MODES.md, sections 2, 4 and 8.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -39,6 +39,7 @@ async function stage({ turns = [say("Deux buts.")], store: answers = {}, env = {
   const store = {
     askQuestion: () => ({ ok: true, value: { attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", level: 2, day: "2026-11-17", used: 16, resetsOn: "2026-11-23" } }),
     closeQuestion: ({ isRefunded }) => ({ ok: true, value: { closed: true, refunded: isRefunded, used: isRefunded ? 10 : 13 } }),
+    keepTurn: () => ({ ok: true, value: { kept: true } }),
     ...answers,
   };
   const serve = createAssistantFromEnv(
@@ -145,7 +146,7 @@ test("the request's form is checked before the session, the session before the q
 
 test("a body: one question, six earlier turns, one of the site's languages (W2)", () => {
   const turn = { question: "Et avant ?", answer: "Trois." };
-  assert.deepEqual(questionOf({ question: "  Qui ?  ", lang: "en" }), { question: "Qui ?", history: [], lang: "en" });
+  assert.deepEqual(questionOf({ question: "  Qui ?  ", lang: "en" }), { question: "Qui ?", history: [], lang: "en", conversation: null });
   for (const bad of [
     null,
     [],
@@ -159,6 +160,7 @@ test("a body: one question, six earlier turns, one of the site's languages (W2)"
     { question: "Qui ?", lang: "fr", history: Array(HISTORY_MAX + 1).fill(turn) },
     { question: "Qui ?", lang: "fr", history: [{ ...turn, role: "system" }] },
     { question: "Qui ?", lang: "fr", history: [{ question: "Et ?" }] },
+    { question: "Qui ?", lang: "fr", conversation: "la-mienne" },
   ])
     assert.equal(questionOf(bad), null, JSON.stringify(bad)?.slice(0, 80));
   assert.ok(questionOf({ question: "⚽".repeat(QUESTION_MAX), lang: "fr" }), "characters, not bytes");
@@ -241,6 +243,65 @@ test("a reader who leaves: the model is stopped; what was asked of it is counted
   before.abort();
   await run(early, QUESTION, { signal: before.signal });
   assert.deepEqual([closed(early)[0].isRefunded, closed(early)[0].cost], [true, 0]);
+});
+
+const CONVERSATION = "0b9b1e0a-7a55-4c57-9f0e-6f6f3c1d2e3f";
+const kept = ({ commands }) => commands.filter(([command]) => command === "keepTurn").map(([, fields]) => fields);
+
+test("a conversation named by the page: the turn is kept as it was shown, once the question is closed (H1, H4)", async (t) => {
+  const words = { content: [{ type: "text", text: "Je regarde…" }, ...SEARCH.content], stop_reason: "tool_use" };
+  const s = await stage({ turns: (_, i) => [words, say("Deux buts."), say("Trois.")][i] ?? say("trop") });
+  t.after(s.close);
+  const first = await run(s, { ...QUESTION, question: "Combien\u0000 de buts ?", conversation: CONVERSATION });
+  assert.ok(first.events.some(([name]) => name === "reset"));
+  assert.deepEqual(first.last, ["done", { used: 13, resetsOn: "2026-11-23", stop: "end", kept: true }]);
+  await run(s, { ...QUESTION, history: [{ question: "Combien ?", answer: "Deux buts." }], conversation: CONVERSATION });
+  assert.deepEqual(s.commands.map(([command]) => command), ["askQuestion", "closeQuestion", "keepTurn", "askQuestion", "closeQuestion", "keepTurn"]);
+  const shared = { accountId: "acc-1", conversationId: CONVERSATION, turnId: "4350855c-dced-47a2-8980-99a5edb7e499", stop: "end", charts: [] };
+  assert.deepEqual(kept(s), [
+    { ...shared, isFirst: true, question: "Combien de buts ?", answer: "Deux buts.", steps: [{ tool: "rechercher", subject: "Durand" }] },
+    { ...shared, isFirst: false, question: QUESTION.question, answer: "Trois.", steps: [] },
+  ]);
+  assert.doesNotMatch(JSON.stringify(s.logs), new RegExp(`${CONVERSATION}|buts|Durand`));
+  // Without a name, as an older page asks: nothing.
+  const other = await stage();
+  t.after(other.close);
+  assert.equal("kept" in (await run(other)).last[1], false);
+  assert.deepEqual(kept(other), []);
+});
+
+test("the turn cannot be kept: the answer ends all the same, and says so (H2)", async (t) => {
+  const down = await stage({ store: { keepTurn: () => { throw new Error("down"); } } });
+  const gone = await stage({ store: { keepTurn: () => ({ ok: true, value: { kept: false } }) } });
+  const refused = await stage({ store: { keepTurn: () => ({ ok: false, code: "INVALID_COMMAND", message: "no" }) } });
+  t.after(() => Promise.all([down.close(), gone.close(), refused.close()]));
+  for (const [s, tries] of [[down, 2], [gone, 1], [refused, 1]]) {
+    const out = await run(s, { ...QUESTION, conversation: CONVERSATION });
+    assert.deepEqual([out.text, out.last[0], out.last[1].stop, out.last[1].kept], ["Deux buts.", "done", "end", false]);
+    assert.equal(kept(s).length, tries);
+    assert.equal(s.logs[0].kept, false);
+  }
+});
+
+test("only what was answered is kept: nothing of a failure or a refusal, a stopped answer up to its stop (H3)", async (t) => {
+  for (const turn of [{ status: 529, type: "overloaded_error" }, { content: [{ type: "text", text: "Voi" }], stop_reason: "refusal" }]) {
+    const s = await stage({ turns: [turn] });
+    t.after(s.close);
+    const out = await run(s, { ...QUESTION, conversation: CONVERSATION });
+    assert.deepEqual([kept(s), "kept" in out.last[1]], [[], false]);
+  }
+  const s = await stage({ turns: [{ ...say("Une longue réponse, mot après mot, qui dure."), delayMs: 20 }] });
+  t.after(s.close);
+  const reader = new AbortController();
+  let seen = "";
+  const out = await s.serve(request({ ...QUESTION, conversation: CONVERSATION }), { signal: reader.signal });
+  await out.stream((text) => {
+    seen += text;
+    if (text.includes("event: text")) reader.abort();
+  });
+  const [turn] = kept(s);
+  assert.equal(turn.stop, "stopped");
+  assert.equal(turn.answer, parse(seen).filter(([name]) => name === "text").map(([, data]) => data.text).join(""));
 });
 
 for (const expiredAt of ["/api/dashboard/manifest", "/api/search"]) {

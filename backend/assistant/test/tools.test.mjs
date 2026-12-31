@@ -503,3 +503,51 @@ test("a known club remains identified when its selected season is empty", async 
   assert.equal(value.nom, "Lyon");
   assert.match(value.remarque, /Aucun match.*2025\/2026/);
 });
+
+test("a cup from one of its rounds: the day it began, the last season that reached it (G1, G2)", async () => {
+  const played = (season, rounds) => rounds.map(([date, round_name], i) => ({ id: `m_${season.slice(2, 4)}${String(i).padStart(4, "0")}`, date, round_name, status: "finished" }));
+  const seasons = {
+    "2026/2027": played("2026/2027", [["2026-12-09", "6"]]),
+    "2025/2026": played("2025/2026", [["2026-07-19", "final"], ["2026-07-12", "1/4"], ["2026-07-09", "1/4"], ["2026-07-07", "1/8"], ["2026-07-04", "1/8"], ["2026-07-04", "1/16"], ["2026-06-24", "3"]]),
+  };
+  const instead = (url) => (url.pathname === "/api/fixtures" ? json({ data: { matches: seasons[url.searchParams.get("season")] ?? [] }, pagination: { nextCursor: null } }) : null);
+  const ask = async (input, options) => {
+    const { context, asked } = setup({ instead });
+    const out = await runTool("meilleurs_joueurs", { statistique: "buts", competitions: ["Ligue 1"], ...input }, context, options);
+    return { ...out, query: asked.findLast((a) => a.path === "/api/read/players")?.query };
+  };
+  const quarters = await ask({ a_partir_du_tour: "quarts", minutes_minimum: 34 }, { isDrawn: true });
+  assert.deepEqual([quarters.value.saison, quarters.value.du, quarters.value.remarque], ["2025/2026", "2026-07-09", undefined]);
+  assert.deepEqual(["season", "from", "to", "minTotalMinutes", "depth"].map((key) => quarters.query.get(key)), ["2025/2026", "2026-07-09", null, "34", "full"]);
+  assert.deepEqual([quarters.chart.scope, quarters.chart.round, quarters.chart.minutes], [["Ligue 1", "2025/2026"], "quarts", 34]);
+  assert.match(quarters.value.joueurs[0].page, /season=2025\/2026/);
+  // A round that starts the day the one before ends: dates cannot tell them apart, and the answer says so.
+  assert.match((await ask({ a_partir_du_tour: "huitiemes" })).value.remarque, /^1 match/);
+  const coming = await ask({ a_partir_du_tour: "quarts", saison: "2026/2027" });
+  assert.deepEqual([coming.ok, coming.query], [false, undefined]);
+  assert.match(coming.value.erreur, /quarts de finale de Ligue 1 en 2026\/2027/);
+  for (const input of [{ a_partir_du_tour: "quarts", competitions: ["Ligue 1", "World Cup"] }, { a_partir_du_tour: "quarts", du: "2026-07-01" }, { du: "2026-07-02", au: "2026-07-01" }])
+    assert.equal((await ask(input)).ok, false, JSON.stringify(input));
+});
+
+test("a chart holds the read's own figures, more lines than the model reads, and only when asked (G3, G4)", async () => {
+  const ask = async (name, input, options, setting) => runTool(name, input, setup(setting).context, options);
+  assert.equal((await ask("meilleurs_joueurs", { statistique: "buts" })).chart, undefined);
+  const scorers = await ask("meilleurs_joueurs", { statistique: "buts", limite: 5 }, { isDrawn: true });
+  assert.deepEqual([scorers.value.joueurs.length, scorers.chart.isWhole], [5, false]);
+  assert.deepEqual(scorers.chart.measures, [{ key: "goals", base: "total" }]);
+  assert.deepEqual(scorers.chart.rows[0], { name: "Joueur 1", team: "Paris", page: "/joueurs/?id=p_rank00", matches: 12, minutes: 1010, values: [20] });
+  assert.ok(!JSON.stringify(scorers.chart).includes(FORBIDDEN));
+  // Four places in the invented projection, one club: under three lines there is nothing to draw.
+  assert.equal((await ask("prevision_saison", { competition: "Ligue 1" }, { isDrawn: true })).chart, undefined);
+  // Not drawable: the lowest first, a second page, a gap that goes under zero, a tool without lines.
+  for (const [name, input] of [["meilleurs_joueurs", { statistique: "buts", ordre: "croissant" }], ["meilleurs_joueurs", { statistique: "buts", page: 2 }], ["meilleurs_joueurs", { statistique: "reussite_devant_le_but" }], ["classement", { competition: "Ligue 1" }]]) {
+    const out = await ask(name, input, { isDrawn: true });
+    assert.deepEqual([out.ok, out.chart], [true, undefined], JSON.stringify(input));
+  }
+  const teams = ["Paris", "Lyon", "Lille"].map((name, i) => ({ id: `t_aaaaa${i + 1}`, name, projectedPoints: 78.24 - i, places: [0.8 / (i + 1), 0.1, 0.1] }));
+  const projection = await ask("prevision_saison", { competition: "Ligue 1", limite: 1 }, { isDrawn: true }, { instead: (url) => (url.pathname === "/api/forecasts/season" ? json({ season: "2026/2027", format: "league", teams }) : null) });
+  assert.equal(projection.value.clubs.length, 1);
+  assert.deepEqual(projection.chart.measures.map((m) => m.key), ["champion", "podium", "projectedPoints"]);
+  assert.deepEqual(projection.chart.rows[1], { name: "Lyon", page: "/clubs/?id=t_aaaaa2", values: [40, 60, 77.2] });
+});

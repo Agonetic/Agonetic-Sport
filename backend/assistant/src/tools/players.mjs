@@ -2,11 +2,13 @@ import { z } from "zod";
 import { isCoreStat } from "../../../../dashboard/shared/core-stats.js";
 import { mayPlayAhead, playsAhead } from "../../../../dashboard/frontend/src/services/club-season.js";
 import { finishedAppearances } from "../../../../dashboard/frontend/src/services/season-player.js";
+import { CHART_ROWS } from "./chart.mjs";
 import { actorSeason } from "./population.mjs";
 import { ReadRefusal } from "./api.mjs";
 import { clubSeasonOf, competitionOf, seasonOf, ToolRefusal } from "./scope.mjs";
 import { clean, pages, reservedNote, round, sum } from "./shape.mjs";
-import { competition, limit, page, playerId, season } from "./inputs.mjs";
+import { competition, day, limit, page, playerId, round as knockout, season } from "./inputs.mjs";
+import { roundStart } from "./rounds.mjs";
 
 /** An answer that may not exist (a player without a level, a match without grades): null. */
 export const optional = (promise) =>
@@ -119,7 +121,7 @@ export const fiche_joueur = {
 };
 
 // The statistic as people say it -> the read's own key and what it is called in a row.
-const METRICS = {
+export const METRICS = {
   buts: "goals",
   passes_decisives: "assists",
   xg: "xg",
@@ -153,8 +155,9 @@ const LINES = { gardien: "G", defenseur: "D", milieu: "M", attaquant: "A" };
 
 export const meilleurs_joueurs = {
   title: "Meilleurs joueurs sur une statistique",
+  isDrawable: true,
   description:
-    "Classe les joueurs d'une saison sur une statistique, au total, par match ou par 90 minutes, avec des filtres de compétition, de club, de poste et de minutes. « forme » donne les joueurs dont la note monte ou baisse le plus sur leurs cinq derniers matchs. Par 90 minutes, fixer minutes_minimum (450 par exemple) pour écarter les petits temps de jeu. « reussite_devant_le_but » est l'écart entre les buts et les xG.",
+    "Classe les joueurs d'une saison sur une statistique, au total, par match ou par 90 minutes, avec des filtres de compétition, de club, de poste, de minutes, de dates et de tour. « forme » donne les joueurs dont la note monte ou baisse le plus sur leurs cinq derniers matchs. Par 90 minutes, fixer minutes_minimum (450 par exemple) pour écarter les petits temps de jeu. « reussite_devant_le_but » est l'écart entre les buts et les xG.",
   input: z.strictObject({
     statistique: z.enum([...Object.keys(METRICS), "forme"]),
     competitions: z.array(competition).min(1).max(8).optional().describe("Sans elles, toutes les compétitions suivies"),
@@ -162,27 +165,40 @@ export const meilleurs_joueurs = {
     poste: z.enum(Object.keys(LINES)).optional(),
     club: z.string().regex(/^t_(?:[A-Za-z0-9]{6}|v\d{7})$/).optional().describe("Identifiant d'un club (t_…)"),
     base: z.enum(Object.keys(BASES)).optional().describe("total par défaut"),
-    minutes_minimum: z.int().min(0).max(6000).optional(),
+    minutes_minimum: z.int().min(0).max(6000).optional().describe("Au total sur les matchs retenus"),
+    a_partir_du_tour: knockout.optional().describe("Les seuls matchs d'une coupe à partir de ce tour, avec une seule compétition ; sans saison, la dernière où il a été joué"),
+    du: day.optional().describe("Les seuls matchs depuis ce jour"),
+    au: day.optional(),
     ordre: z.enum(["decroissant", "croissant"]).optional(),
     limite: limit,
     page,
   }),
-  async run({ statistique, competitions = [], saison, poste, club, base = "total", minutes_minimum = 0, ordre = "decroissant", limite = 10, page: number = 1 }, { read, catalogue }) {
+  async run({ statistique, competitions = [], saison, poste, club, base = "total", minutes_minimum = 0, ordre = "decroissant", limite = 10, page: number = 1, a_partir_du_tour: tour, du, au }, { read, catalogue, draw }) {
     const known = await catalogue(read);
     const chosen = competitions.map((text) => competitionOf(known, text));
-    const { label } = clubSeasonOf(known, club, saison, chosen.length === 1 ? chosen[0] : null);
+    let { label } = clubSeasonOf(known, club, saison, chosen.length === 1 ? chosen[0] : null);
     const leagues = chosen.length ? chosen.map((c) => c.id).sort().join(",") : "all";
-    const scope = { saison: label, competitions: chosen.map((c) => c.name) };
+    const names = chosen.map((c) => c.name);
     if (statistique === "forme") {
-      if (poste || club || number !== 1 || minutes_minimum !== 0 || ordre !== "decroissant" || base !== "total")
+      if (poste || club || tour || du || au || number !== 1 || minutes_minimum !== 0 || ordre !== "decroissant" || base !== "total")
         throw new ToolRefusal("La forme accepte la saison, les compétitions et la limite. Elle ne propose ni page suivante ni autre filtre.");
       const { data } = await read("/api/player-form", { season: label, leagues, limit: limite });
       const line = (r) => clean({ id: r.id, nom: r.name, club: r.team?.name, poste: r.position, note_5_derniers: r.grade_last, note_5_precedents: r.grade_before, ecart: r.delta, page: pages.player(r.id, saison || label !== known.defaultSeason ? label : null) });
-      return clean({ ...scope, note_au: data.as_of, en_hausse: data.up.slice(0, limite).map(line), en_baisse: data.down.slice(0, limite).map(line) });
+      return clean({ saison: label, competitions: names, note_au: data.as_of, en_hausse: data.up.slice(0, limite).map(line), en_baisse: data.down.slice(0, limite).map(line) });
     }
+    let started = null;
+    if (tour) {
+      if (chosen.length !== 1 || du) throw new ToolRefusal("Un tour se demande pour une seule compétition, sans date de début.");
+      started = await roundStart(read, chosen[0], label, tour, { isAsked: Boolean(saison) });
+      label = started.season;
+    }
+    const from = started?.day ?? du;
+    if (from && au && from > au) throw new ToolRefusal("La fin de la période précède son début.");
     const key = METRICS[statistique];
     const ranking = key === "finishingDelta" ? (ordre === "croissant" ? "wasteful" : "clinical")
       : ordre === "decroissant" && ["goals", "assists", "grade"].includes(key) ? key : null;
+    // A chart keeps more lines than the model reads, so the page can raise the minutes without asking again.
+    const isDrawn = Boolean(draw) && number === 1 && ordre === "decroissant" && key !== "finishingDelta";
     const { data, pagination } = await read("/api/read/players", {
       season: label,
       leagues,
@@ -194,19 +210,38 @@ export const meilleurs_joueurs = {
       ranking,
       measured: ranking ? null : 1,
       minTotalMinutes: minutes_minimum || null,
-      depth: isPublic(key) ? null : "full",
+      from,
+      to: au,
+      depth: isPublic(key) && !from && !au ? null : "full",
       page: number,
-      limit: limite,
+      limit: isDrawn ? CHART_ROWS : limite,
     });
+    const pageOf = (r) => pages.player(r.id, saison || label !== known.defaultSeason ? label : null);
+    if (isDrawn)
+      draw({
+        scope: [...names, label],
+        round: tour,
+        from: du,
+        to: au,
+        minutes: minutes_minimum,
+        isWhole: (pagination?.total ?? Infinity) <= data.players.length,
+        measures: [clean(key === "passAccuracy" ? { key, unit: "percent" } : { key, base: key === "grade" ? null : BASES[base] })],
+        rows: data.players.slice(0, CHART_ROWS).map((r) => ({ name: r.name, team: r.team?.split(" · ")[0], page: pageOf(r), matches: r.matches, minutes: r.profile?.minutes, values: [round(r[key], 2)] })),
+      });
     return clean({
-      ...scope,
+      saison: label,
+      competitions: names,
+      a_partir_du_tour: tour,
+      du: from,
+      au,
       statistique,
       base: ["precision_passes", "note_agonetic"].includes(statistique) ? null : base,
       minutes_minimum: minutes_minimum || null,
       joueurs_retenus: pagination?.total,
       joueurs: data.players.slice(0, limite).map((r, i) =>
-        clean({ rang: (number - 1) * limite + i + 1, id: r.id, nom: r.name, club: r.team, poste: r.position, [statistique]: round(r[key], 2), matchs: r.matches, minutes: r.profile?.minutes, page: pages.player(r.id, saison || label !== known.defaultSeason ? label : null) }),
+        clean({ rang: (number - 1) * limite + i + 1, id: r.id, nom: r.name, club: r.team, poste: r.position, [statistique]: round(r[key], 2), matchs: r.matches, minutes: r.profile?.minutes, page: pageOf(r) }),
       ),
+      remarque: started?.early ? `${started.early} match(s) du tour précédent, joués le premier jour de celui-ci ou après, sont comptés aussi.` : null,
     });
   },
 };

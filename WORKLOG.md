@@ -1,3 +1,10 @@
+# Charts in the assistant's answers, and the conversations it keeps: the server half (31 December 2026, `claude/assistant-semaine`)
+
+- Question (owner): an interactive chart when the question suits one, and one's past conversations on the side as at OpenAI. The pages are on `claude/agent-ia-et-mcp` (PR 654); a Deploy runs from main alone.
+- Charts: drawn from the rows a tool read, none of their figures written by the model. The rankings of players take a first round and a least number of minutes.
+- Conversations: kept by the account when an answer ends (migration 011, two new tables), 200 at most, listed, opened and deleted through the account API; they leave with the account and are in its export. Without a name given by the page, nothing is kept.
+- To put online: a whole Deploy, then the page on the beta. The other way round, the assistant refuses every question.
+
 # The assistant's week, counted in what it costs (31 December 2026, `claude/assistant-semaine`)
 
 - Question (owner): a weekly limit as at OpenAI or Anthropic, counted in the cost of use and not in questions, with a circle that shows the share used.

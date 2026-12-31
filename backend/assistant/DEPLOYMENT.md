@@ -5,7 +5,8 @@
 > mensuel. Le serveur MCP attend l'accord écrit de PitchAPI ; les plugins de Claude, ChatGPT et Google (`plugins/README.md`)
 > attendent en plus la connexion par compte (Neon Auth). La section 2 est la marche à suivre du propriétaire.
 
-Status (30 December 2026): written and tested offline. Nothing exists at AWS, Anthropic or Vercel for either.
+Status (31 December 2026): both functions exist since Deploy 398, for the private beta alone (beta.agonetic.com: the two site
+variables are set for the branch `beta`). The public site shows neither. No OAuth: the MCP server takes personal keys.
 
 ## 1. What there is
 
@@ -24,8 +25,8 @@ AWS account sees them.
 `releases/v2-account/` and the store's invocation (`test_workload_boundary.py`, `test_deploy_grants.py`).
 
 The store's tables are `backend/account/sql/006_assistant_and_keys.sql`, applied by the migrate task of the first whole
-Deploy that carries it while `/vega/v2/account-deploy` is `on`, whatever the two switches. The file is not marked
-`-- vega:online`: that Deploy stops the worker and the backfill for the time of its migrations, as the earlier ones did.
+Deploy that carries it while `/vega/v2/account-deploy` is `on`, whatever the two switches. An account migration stops
+neither the worker nor the backfill: only those of `backend/sql` can.
 
 ## 2. To open, in this order
 
@@ -63,11 +64,16 @@ The preflight names anything missing and stops before any change. The log ends w
 **5. Check**, before the site shows it:
 
 ```sh
-curl -i -X POST <the address>assistant/ask    # 401 SESSION_REQUIRED; 503 NOT_CONFIGURED: read the function's log
+# 401 SESSION_REQUIRED; 503 NOT_CONFIGURED: read the function's log
+curl -i -X POST -H 'content-type: application/json' --data '{}' <the address>assistant/ask
 ```
 
 **6. The site** (owner; Vercel, Production, server-side): `ASSISTANT_API_ORIGIN` = that address without its final slash,
 then a new deployment of the site. Without the variable, the page and its entries do not exist.
+
+**On the private beta**, the same variable goes to the Preview environment, for the branch `beta` alone. So does
+`VEGA_MCP_ORIGIN`; Vercel's sign-in stops an application at beta.agonetic.com/mcp, so « Mon compte » gives there the
+function's own address, with the key in the Claude Code command. The entries of `/plugins` wait for the sign-in below.
 
 ### The MCP server
 
@@ -182,12 +188,17 @@ has the last word.
 | The quotas | `dashboard/shared/assistant-plans.js`, by a commit | Deploy `all` (the store counts with them) and the site's publication (it shows them) |
 | The Anthropic key | A second key in the same workspace, then step 2 of the assistant | Deploy `all`, one question asked on the site, then delete the old key in the Console |
 
+**The function before the page.** The assistant refuses a question that carries a field it does not know. A page that sends
+one more (the conversation's name, since the history) goes online after the Deploy of the function that reads it, on the
+beta as on the public site; the function answers an older page as before.
+
 To go back to a default, delete the parameter: `aws ssm delete-parameter --profile agonetic --region us-east-2 --name <name>`.
 
-## 6. Not verified before the first Deploy
+## 6. Not verified yet
 
-- That AWS creates the stack: the template passes `cfn-lint`, and `test_assistant_deploy.py` runs the real `deploy.sh`
-  with a stand-in for `aws`.
+Seen at Deploy 398 (31 December 2026): AWS creates the stack at the first try; without a session the assistant answers 401
+on its own address and through the site's relay, and the MCP server 401 without a key. Still to be seen:
+
 - The stream through the Function URL and the site's relay.
 - That a real client (Claude Code, claude.ai, ChatGPT, Gemini) connects through the site's `/mcp`.
 - Neon Auth's OAuth server itself: the rehearsal (`tests/e2e/accounts/plugin.e2e.mjs`) runs Better Auth's, which Neon manages.

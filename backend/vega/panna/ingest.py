@@ -1160,24 +1160,26 @@ def load_lineups(
         if not obs:
             continue
 
-        # PN-76 + P1-8: Per (season_id, match_id, team_id) within batch, if >11 starters and exact 11 DISTINCT
-        # non-substitute rows have formation_place IN 1..11, trust formation_place as the starting XI (never promoting subs!).
-        by_tm_obs: dict[tuple[int, int, int], list[dict]] = defaultdict(list)
-        for r in obs:
-            by_tm_obs[(r["season_id"], r["vega_match_id"], r["vega_team_id"])].append(r)
-        for tm_rows in by_tm_obs.values():
-            if sum(1 for r in tm_rows if r["is_starter"]) > 11:
-                fp_starters = [
-                    r for r in tm_rows
-                    if (r["position"] or "").strip().lower() != "substitute"
-                    and (r["sub_on_minute"] is None or r["sub_on_minute"] <= 0)
-                    and r["formation_place"] is not None
-                    and 1 <= r["formation_place"] <= 11
-                ]
-                if len(fp_starters) == 11 and len({r["formation_place"] for r in fp_starters}) == 11:
-                    fp_set = {id(r) for r in fp_starters}
-                    for r in tm_rows:
-                        r["is_starter"] = (id(r) in fp_set)
+        # Narrow an overfull XI using only declared starters. A reserve may
+        # inherit a formation place even when they never entered the match.
+        by_tm_obs = defaultdict(list)
+        for row in obs:
+            if row["is_starter"]:
+                by_tm_obs[(row["season_id"], row["vega_match_id"], row["vega_team_id"])].append(row)
+        for starters in by_tm_obs.values():
+            if len(starters) <= 11:
+                continue
+            placed = [r for r in starters if 1 <= (r["formation_place"] or 0) <= 11]
+            if len(placed) == len({r["formation_place"] for r in placed}) == 11:
+                confirmed = placed
+            elif all(r["minutes_played"] is not None for r in starters):
+                confirmed = [r for r in starters if r["minutes_played"] > 0]
+            else:
+                continue
+            keys = {r["player_id"] for r in confirmed}
+            if len(keys) == 11:
+                for row in starters:
+                    row["is_starter"] = row["player_id"] in keys
 
         def _write_lineups_batch(obs_batch=obs):
             attempt_coaches = dict(coach_cache)

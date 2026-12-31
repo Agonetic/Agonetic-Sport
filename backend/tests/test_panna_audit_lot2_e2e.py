@@ -1157,74 +1157,401 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                            WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, pid)).fetchone(),
                            None if case == "card" else (75,))
 
+    def _over11(self, *, slots=False, forecast=False, reserve=False):
+        self._reset()
+        _, ed, home, _, mid = self._seed_comp_teams_match(omid="om_xi", pitch_key="m_xi")
+        self.db.execute("""INSERT INTO ops.family_provenance(match_id,family,provider)
+                           VALUES (%s,'lineups','opta'),(%s,'player_stats','opta')""", (mid, mid))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        files = dict(opta_lineups_path=root / "lineups.parquet", opta_player_stats_path=root / "stats.parquet",
+                     scratch_dir=root, calc_conn=self.calc_db)
+        ids, lineup, stats = [], [], []
+        for i in range(13 if reserve else 12):
+            key = f"op_{i}"
+            pid = self._mk_player(f"Player {i}", okey=key)
+            ids.append(pid)
+            self.db.execute("""INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter)
+                               VALUES (2025,%s,%s,%s,%s)""", (mid, home, pid, not reserve or i != 10))
+            if i < 11 or not forecast:
+                self.db.execute("""INSERT INTO core.opta_lineup_details
+                                    (season_id,match_id,team_id,player_id,minutes_played,formation_place,opta_player_key)
+                                   VALUES (2025,%s,%s,%s,%s,%s,%s)""",
+                                (mid, home, pid, 90 if i < 11 else 0, i + 1 if slots and i < 11 else None, key))
+            if i < 11:
+                row = dict(match_id="om_xi", team_id="ot_h", player_id=key)
+                lineup.append(dict(row, is_starter=True, formation_place=i + 1, position="Defender",
+                                   minutes_played=90, sub_on_minute=None))
+                stats.append(dict(row, minsPlayed=90, touches=40, gameStarted=1))
+        pq.write_table(pa.Table.from_pylist(lineup), files["opta_lineups_path"])
+        pq.write_table(pa.Table.from_pylist(stats), files["opta_player_stats_path"])
+        return ed, home, mid, ids, files, lineup
+
+    def _repair_lineup(self, files, *, conn=None, **options):
+        from vega.panna.reconcile import repair_opta_over11_starters
+
+        self.db.execute("SET ROLE vega_collect")
+        try:
+            return repair_opta_over11_starters(conn or self.db, **files, **options)
+        finally:
+            self.db.execute("RESET ROLE")
+
+    def _starters(self, mid, team):
+        return [r[0] for r in self.db.execute("""SELECT player_id FROM core.lineup_players
+                WHERE season_id=2025 AND match_id=%s AND team_id=%s AND is_starter ORDER BY player_id""", (mid, team))]
+
+    def test_lineup_retired_pitch_key_requires_positive_opta_ownership(self):
+        _, home, mid, ids, files, _ = self._over11(slots=True)
+        self.db.execute("UPDATE core.matches SET source='pitchapi' WHERE id=%s", (mid,))
+        self.db.execute("DELETE FROM ops.family_provenance WHERE family='lineups' AND match_id=%s", (mid,))
+        self.db.execute("""UPDATE core.provider_ids SET is_current=false
+                           WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s""", (mid,))
+        for dry in (True, False):
+            self.assertEqual(self._repair_lineup(files, dry_run=dry)["rows_flipped"], 0)
+            self.assertEqual(self._starters(mid, home), ids)
+        self.db.execute("""INSERT INTO ops.family_provenance(match_id,family,provider)
+                           VALUES (%s,'lineups','opta')""", (mid,))
+        self.assertEqual(self._repair_lineup(files)["rows_flipped"], 1)
+        self.assertEqual(self._starters(mid, home), ids[:11])
+
+    def test_lineup_retired_match_key_is_not_consent_to_remove_stats(self):
+        _, home, mid, ids, files, _ = self._over11()
+        self.db.execute("""INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played)
+                           VALUES (2025,%s,%s,%s,15)""", (mid, home, ids[-1]))
+        self.db.execute("DELETE FROM ops.family_provenance WHERE family='player_stats' AND match_id=%s", (mid,))
+        self.db.execute("""UPDATE core.provider_ids SET is_current=false
+                           WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s""", (mid,))
+        for dry in (True, False):
+            result = self._repair_lineup(files, dry_run=dry)
+            self.assertEqual(result["ghost_rows_purged"], 0)
+            self.assertEqual(result["rows_flipped"], 1)
+            self.assertEqual(self.db.execute("""SELECT minutes_played FROM core.player_match_stats
+                WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, ids[-1])).fetchone(), (15,))
+        self.assertEqual(self.db.execute("""SELECT is_starter FROM core.lineup_players
+                WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, ids[-1])).fetchone(), (False,))
+
+    def test_lineup_cleanup_error_does_not_hold_the_import_lock(self):
+        from vega.panna import ownership
+
+        _, _, _, _, files, _ = self._over11()
+        scratch = files.pop("opta_lineups_path")
+        with (
+            patch.object(ownership, "_materialize_asset_if_needed", return_value=(scratch, True)),
+            patch.object(Path, "unlink", side_effect=PermissionError("cleanup failed")),
+        ):
+            with self.assertRaisesRegex(PermissionError, "cleanup failed"):
+                self._repair_lineup(files)
+        with psycopg.connect(DSN, autocommit=True) as other:
+            self.assertTrue(other.execute(
+                "SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync',0))"
+            ).fetchone()[0])
+
+    def test_lineup_substitute_on_other_team_preserves_starter(self):
+        _, home, mid, ids, files, _ = self._over11()
+        self.db.execute("DELETE FROM core.opta_lineup_details WHERE player_id=%s", (ids[-1],))
+        self.db.execute("DELETE FROM core.lineup_players WHERE player_id=%s", (ids[-1],))
+        self.db.execute("""UPDATE core.opta_lineup_details
+                           SET position='Substitute', team_id=(SELECT away_team_id FROM core.matches WHERE id=%s)
+                           WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, mid, ids[-2]))
+        for dry in (True, False):
+            self.assertEqual(self._repair_lineup(files, dry_run=dry)["rows_flipped"], 0)
+            self.assertEqual(self._starters(mid, home), ids[:11])
+
+    def test_lineup_candidate_scan_and_locked_recheck_agree_without_spills(self):
+        from vega.panna.reconcile import _lineup_corrections_sql
+
+        edition, home, mid, ids, files, _ = self._over11(slots=True)
+        args = dict(seasons=[2025], mids=[mid], season=2025, mid=mid, edition=edition, home=home, pid=ids[-1])
+        for locked in (True, False):
+            statement = _lineup_corrections_sql(locked=locked)
+            differences = self.db.execute(
+                f"""WITH actual AS ({statement}),
+                         wanted AS (VALUES (%(season)s::smallint, %(mid)s::int, %(pid)s::int, %(home)s::int, %(edition)s::int))
+                    (SELECT * FROM actual EXCEPT ALL SELECT * FROM wanted)
+                    UNION ALL (SELECT * FROM wanted EXCEPT ALL SELECT * FROM actual)""",
+                args,
+            ).fetchall()
+            self.assertEqual(differences, [])
+        plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + _lineup_corrections_sql(locked=True),
+                               args).fetchone()[0][0]["Plan"]
+        self.assertEqual(plan["Temp Written Blocks"], 0)
+        pending = [plan]
+        while pending:
+            node = pending.pop()
+            if node.get("Relation Name", "").startswith(("lineup_players", "opta_lineup_details")):
+                self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 12)
+            pending.extend(node.get("Plans", []))
+        self.assertEqual(self._repair_lineup(files)["rows_flipped"], 1)
+        stamp = "SELECT xmin::text,updated_at FROM core.lineup_players WHERE season_id=2025 AND match_id=%s ORDER BY player_id"
+        before = self.db.execute(stamp, (mid,)).fetchall()
+        self.assertEqual(self._repair_lineup(files)["rows_flipped"], 0)
+        self.assertEqual(self.db.execute(stamp, (mid,)).fetchall(), before)
+
+    def test_exact_xi_requires_eleven_placed_starters(self):
+        _, home, mid, ids, files, _ = self._over11(slots=True, reserve=True)
+        for size in (1, 200):
+            for dry in (True, False):
+                self.assertEqual(self._repair_lineup(files, dry_run=dry, chunk_size=size)["rows_flipped"], 0)
+                self.assertEqual(self._starters(mid, home), ids[:10] + ids[11:])
+        self.db.execute("UPDATE core.lineup_players SET is_starter=true WHERE match_id=%s AND player_id=%s", (mid, ids[10]))
+        for dry in (True, False):
+            self.assertEqual(self._repair_lineup(files, dry_run=dry, chunk_size=1)["rows_flipped"], 2)
+        self.assertEqual(self._starters(mid, home), ids[:11])
+
+    def test_lineup_conflicting_starter_flag_needs_eleven_game_started_flags(self):
+        _, home, mid, ids, files, rows = self._over11()
+        self.db.execute("""DELETE FROM core.provider_ids WHERE entity_type='match'
+                           AND provider='pitchapi' AND entity_id=%s""", (mid,))
+        self.db.execute("""INSERT INTO core.match_events
+                      (season_id,match_id,team_id,seq,player_id,related_player_id,event_type,minute)
+                      VALUES (2025,%s,%s,1,%s,%s,'substitution',67)""", (mid, home, ids[0], ids[-1]))
+        event = dict(match_id="om_xi", team_id="ot_h", event_type="Substitution", minute=67, second=30,
+                     player_id=None, assist_player_id=None, player_on_id="op_11", event_id="734552",
+                     player_off_id="op_0")
+        pq.write_table(pa.Table.from_pylist([event]), files["scratch_dir"] / "opta_events.parquet")
+        rows.append(dict(rows[0], player_id="op_11", formation_place=2, sub_on_minute=68, minutes_played=22))
+        pq.write_table(pa.Table.from_pylist(rows), files["opta_lineups_path"])
+        stats = pq.read_table(files["opta_player_stats_path"])
+        pq.write_table(stats.slice(0, 10), files["opta_player_stats_path"])
+        for dry in (True, False):
+            result = self._repair_lineup(files, dry_run=dry)
+            self.assertEqual(result["rows_flipped"], 0)
+            self.assertEqual(self._starters(mid, home), ids)
+        pq.write_table(stats, files["opta_player_stats_path"])
+        self.assertEqual(self._repair_lineup(files)["rows_flipped"], 1)
+        self.assertEqual(self._starters(mid, home), ids[:11])
+
+    def test_lineup_conflicting_substitution_evidence(self):
+        _, home, mid, ids, files, rows = self._over11()
+        sub = dict(rows[0], player_id="op_11", is_starter=False, position="Substitute",
+                   formation_place=None, sub_on_minute=65, minutes_played=25)
+        other = dict(sub, sub_on_minute=20, minutes_played=70)
+        for pair in ([sub, other], [other, sub], [sub, dict(rows[0], player_id="op_11", team_id="ot_a")]):
+            with self.subTest(rows=pair):
+                pq.write_table(pa.Table.from_pylist(rows + pair), files["opta_lineups_path"])
+                self.assertEqual(self._repair_lineup(files, dry_run=True)["rows_flipped"], 0)
+                self.assertEqual(self._repair_lineup(files)["rows_flipped"], 0)
+                self.assertEqual(self._starters(mid, home), ids)
+        pq.write_table(pa.Table.from_pylist(rows + [sub, sub]), files["opta_lineups_path"])
+        self.assertEqual(self._repair_lineup(files)["rows_flipped"], 1)
+        self.assertEqual(self.db.execute("""SELECT sub_on_minute,minutes_played FROM core.opta_lineup_details
+                       WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, ids[-1])).fetchone(), (65, 25))
+
+    def test_lineup_rechecks_alias_and_details_under_lock(self):
+        from vega.panna.identity_cli import manage_entity_alias
+
+        for correction in ("alias", "minutes", "quarantine"):
+            with self.subTest(correction=correction):
+                _, home, mid, ids, files, rows = self._over11()
+                rows.append(dict(rows[0], player_id="op_11", is_starter=False, formation_place=None,
+                                 position="Substitute", sub_on_minute=65, minutes_played=25))
+                rows.append(dict(rows[0], player_id="op_other", team_id="ot_a"))
+                pq.write_table(pa.Table.from_pylist(rows), files["opta_lineups_path"])
+                def during_scan(other):
+                    if correction == "alias":
+                        manage_entity_alias(other, entity_type="player", target_id=ids[-1],
+                                            add_old_ids=["opta:op_other"])
+                    elif correction == "quarantine":
+                        other.execute("""INSERT INTO ops.provider_links
+                                      (entity_type,provider,provider_key,entity_id,rule,quarantined_at)
+                                      VALUES ('player','opta','op_11',%s,'club_name_birth',now())""", (ids[-1],))
+                    else:
+                        other.execute("""UPDATE core.opta_lineup_details SET minutes_played=90
+                                  WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, ids[-1]))
+
+                self.assertEqual(self._change_before_lock(files, during_scan)["rows_flipped"], 0)
+                self.assertEqual(self._starters(mid, home), ids)
+                self.assertEqual(self.db.execute("""SELECT minutes_played FROM core.opta_lineup_details
+                                 WHERE match_id=%s AND player_id=%s""", (mid, ids[-1])).fetchone(),
+                                 (90 if correction == "minutes" else 0,))
+
+    def test_lineup_retained_keys_and_places_are_still_current_under_lock(self):
+        from vega.panna.identity_cli import manage_entity_alias
+
+        for correction in ("starter", "forecast starter", "lost place"):
+            with self.subTest(correction=correction):
+                forecast = correction != "starter"
+                _, home, mid, ids, files, _ = self._over11(slots=forecast, forecast=forecast)
+                if correction == "lost place":
+                    ids.append(self._mk_player("Extra", okey="op_12"))
+                    self.db.execute("""INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter)
+                                       VALUES (2025,%s,%s,%s,true)""", (mid, home, ids[-1]))
+                count = len(ids) - 11
+                metric = "dual_forecasts_purged" if forecast else "ghost_rows_purged"
+                self.assertEqual(self._repair_lineup(files, dry_run=True)[metric], count)
+
+                def during_scan(other):
+                    if correction == "lost place":
+                        other.execute("""UPDATE core.opta_lineup_details SET formation_place=NULL
+                                         WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, ids[10]))
+                    else:
+                        manage_entity_alias(other, entity_type="player", target_id=ids[0],
+                                            set_provider_ids=["opta:op_swapped"])
+                result = self._change_before_lock(files, during_scan)
+                self.assertEqual(result[metric], 0)
+                self.assertEqual(self._starters(mid, home), ids)
+                self.assertEqual(result["skipped_unattested"], count)
+
+    def _change_before_lock(self, files, change):
+        db = self.db
+
+        class Changed:
+            done = False
+
+            def __getattr__(self, name):
+                return getattr(db, name)
+
+            def transaction(self):
+                if not self.done:
+                    self.done = True
+                    with psycopg.connect(DSN, autocommit=True) as other:
+                        other.execute("SET ROLE vega_collect")
+                        other.execute("SET lock_timeout='2s'")
+                        change(other)
+                return db.transaction()
+
+        conn = Changed()
+        result = self._repair_lineup(files, conn=conn)
+        self.assertTrue(conn.done)
+        return result
+
+    def test_forecast_needs_stats_for_this_match(self):
+        _, home, mid, ids, files, _ = self._over11(slots=True, forecast=True)
+        path = files["opta_player_stats_path"]
+        stats = pq.read_table(path)
+        pq.write_table(stats.set_column(0, "match_id", pa.array(["other"] * 11)), path)
+        for dry in (True, False):
+            self.assertEqual(self._repair_lineup(files, dry_run=dry)["dual_forecasts_purged"], 0)
+            self.assertEqual(self._starters(mid, home), ids)
+        pq.write_table(stats, path)
+        self.assertEqual(self._repair_lineup(files)["dual_forecasts_purged"], 1)
+        self.assertEqual(self._starters(mid, home), ids[:11])
+
+    def test_lineup_preserves_player_with_pitchapi_advanced_stats(self):
+        _, home, mid, ids, files, _ = self._over11()
+        self.db.execute("""INSERT INTO ops.family_provenance(match_id,family,provider)
+                           VALUES (%s,'advanced_players','pitchapi')""", (mid,))
+        self.db.execute("""INSERT INTO core.player_match_advanced
+                           (season_id,match_id,team_id,player_id,minutes_played,actions,progressive_passes)
+                           VALUES (2025,%s,%s,%s,75,47,9)""", (mid, home, ids[-1]))
+        self.db.execute("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played)
+                           VALUES (2025,%s,%s,%s,15)""", (mid, home, ids[-1]))
+        self._grade(mid, ids[-1], 1.25)
+        for dry in (True, False, False):
+            result = self._repair_lineup(files, dry_run=dry)
+            self.assertEqual((result["deferred_has_actions"], result["ghost_rows_purged"]), (1, 0))
+            self.assertEqual(self._starters(mid, home), ids)
+            self.assertEqual(self.db.execute("""SELECT minutes_played FROM core.player_match_stats
+                             WHERE match_id=%s AND player_id=%s""", (mid, ids[-1])).fetchone(), (15,))
+            self.assertEqual(self._grades(mid), [(ids[-1], 1.25, 1.25)])
+
+    def test_lineup_retry_finishes_grade_cleanup_without_an_overfull_team(self):
+        from vega.panna import ownership, reconcile
+
+        ed, home, mid, ids, files, _ = self._over11()
+        self._grade(mid, ids[-1], 1.25)
+        with patch.object(ownership, "_run_agg_tx_with_retry", return_value=(False, 0)):
+            self.assertEqual(self._repair_lineup(files)["status"], "incomplete")
+        self.assertEqual(self._starters(mid, home), ids[:11])
+        self.assertTrue(self._grades(mid))
+        self.assertFalse(self.db.execute("SELECT 1 FROM ops.dirty_scopes").fetchall())
+        pending = "SELECT 1 FROM ops.panna_sync_state WHERE status='pending' AND starts_with(asset_name,'over11_ghost:')"
+        self.assertTrue(self.db.execute(pending).fetchall())
+        self.db.execute("SET ROLE vega_collect")
+        try:
+            result = reconcile.repair_phase3_cleanup(self.db, **files, run_phantom_pms=False)
+        finally:
+            self.db.execute("RESET ROLE")
+        self.assertEqual(result["status"], "ok")
+        self.assertFalse(self._grades(mid))
+        self.assertFalse(self.db.execute(pending).fetchall())
+        self.assertEqual(self.db.execute("""SELECT competition_season_id,player_id,team_id FROM ops.dirty_scopes
+                      WHERE scope_kind='player_season'""").fetchall(), [(ed, ids[-1], home)])
+
+    def test_lineup_ingest_never_promotes_a_reserve_with_a_formation_place(self):
+        from vega.panna.ingest import load_lineups, load_player_stats
+
+        self._reset()
+        _, _, home, _, mid = self._seed_comp_teams_match(omid="om_xi")
+        ids, rows, stats = [], [], []
+        for i in range(24):
+            key = f"op_{i}"
+            ids.append(self._mk_player(f"Player {i}", okey=key))
+            row = dict(match_id="om_xi", team_id="ot_h" if i < 13 else "ot_a", player_id=key)
+            active = i not in (10, 12)
+            rows.append(dict(row, is_starter=i != 10, player_name=f"Player {i}", position="Defender",
+                             team_position="Home" if i < 13 else "Away", team_formation="442", shirt_number=i+1,
+                             formation_place=i+1 if i < 11 else (i-12 if i >= 13 else None),
+                             minutes_played=90 if active else 0, sub_on_minute=None))
+            stats.append(dict(row, minsPlayed=90 if active else None, touches=40 if active else None, gameStarted=int(active)))
+        with tempfile.TemporaryDirectory() as td:
+            lu, ps = Path(td) / "lineups.parquet", Path(td) / "stats.parquet"
+            pq.write_table(pa.Table.from_pylist(rows), lu)
+            pq.write_table(pa.Table.from_pylist(stats), ps)
+            self.db.execute("SET ROLE vega_collect")
+            try:
+                for _ in range(2):
+                    load_lineups(self.db, lu, {}, set())
+                    load_player_stats(self.db, ps, {}, set())
+                    self.assertEqual(self._starters(mid, home), ids[:10] + [ids[11]])
+            finally:
+                self.db.execute("RESET ROLE")
+
+    def test_lineup_replay_requires_a_substitution_for_the_same_team(self):
+        _, home, mid, ids, files, _ = self._over11()
+        self.db.execute("""DELETE FROM core.provider_ids WHERE entity_type='match'
+                           AND provider='pitchapi' AND entity_id=%s""", (mid,))
+        self._mk_player("Away Player", okey="op_away")
+        self.db.execute("""INSERT INTO core.match_events
+                      (season_id,match_id,team_id,seq,player_id,related_player_id,event_type,minute)
+                      VALUES (2025,%s,%s,1,%s,%s,'substitution',67)""", (mid, home, ids[0], ids[-1]))
+        for side, expected in (("ot_a", 0), ("ot_h", 1)):
+            event = dict(match_id="om_xi", team_id=side, event_type="Substitution", minute=67, second=30,
+                         player_id=None, assist_player_id=None, player_on_id="op_11", event_id="734552",
+                         player_off_id="op_0" if expected else "op_away")
+            pq.write_table(pa.Table.from_pylist([event]), files["scratch_dir"] / "opta_events.parquet")
+            for dry in (True, False):
+                self.assertEqual(self._repair_lineup(files, dry_run=dry)["sub_on_event_flipped"], expected)
+            self.assertEqual(self._starters(mid, home), ids[:11] if expected else ids)
+            self.assertEqual(self.db.execute("""SELECT sub_on_minute FROM core.opta_lineup_details WHERE
+                             season_id=2025 AND match_id=%s AND player_id=%s""", (mid, ids[-1])).fetchone(),
+                             (67 if expected else None,))
+
+    def test_lineup_repair_respects_quarantined_teams_starters_and_substitutes(self):
+        _, home, mid, ids, files, rows = self._over11()
+        rows.append(dict(rows[0], player_id="op_11", is_starter=False, formation_place=None,
+                         position="Substitute", sub_on_minute=65, minutes_played=25))
+        pq.write_table(pa.Table.from_pylist(rows), files["opta_lineups_path"])
+        for kind, key, target in (("team", "ot_h", home), ("player", "op_0", ids[0]), ("player", "op_11", ids[-1])):
+            self.db.execute("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at)
+                               VALUES (%s,'opta',%s,%s,'club_name_birth',now())""", (kind, key, target))
+            with self.subTest(key=key):
+                for dry in (True, False):
+                    self.assertEqual(self._repair_lineup(files, dry_run=dry)["rows_flipped"], 0)
+                    self.assertEqual(self._starters(mid, home), ids)
+            self.db.execute("DELETE FROM ops.provider_links WHERE provider='opta' AND provider_key=%s", (key,))
+        self.assertEqual(self._repair_lineup(files)["rows_flipped"], 1)
+
+    def test_placed_starters_need_clear_keys_before_demoting_an_extra(self):
+        _, home, mid, ids, files, _ = self._over11(slots=True)
+        self.db.execute("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at)
+                           VALUES ('player','opta','op_0',%s,'club_name_birth',now())""", (ids[0],))
+        for dry in (True, False):
+            self.assertEqual(self._repair_lineup(files, dry_run=dry)["rows_flipped"], 0)
+            self.assertEqual(self._starters(mid, home), ids)
+
     def test_pn98_case_b_surviving_pms_guard_and_phase3_advisory_lock(self):
         """PN-98: PN-87 Case B must demote (not delete) lineup_players when surviving PMS cannot be purged; repair_phase3_cleanup must respect vega_v2_panna_sync lock."""
         from vega.panna import reconcile
 
-        self._reset()
-        _, ed, th, ta, mid = self._seed_comp_teams_match(omid="om_pn98b", pitch_key="m_pn98b")
-        starters = [self._mk_player(f"S98 {i}", okey=f"op_s98_{i}") for i in range(11)]
-        p_ghost = self._mk_player("Ghost With Pitch PMS", okey="op_ghost98", pitch_key="p_gh98")
-        for idx, sp in enumerate(starters):
-            self.db.execute(
-                "INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter) VALUES (2025, %s, %s, %s, true)",
-                (mid, th, sp),
-            )
-            self.db.execute(
-                "INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, minutes_played, formation_place, opta_player_key) VALUES (2025, %s, %s, %s, 90, %s, %s)",
-                (mid, th, sp, idx + 1, f"op_s98_{idx}"),
-            )
-        # Ghost starter has an opta_lineup_details row AND a PitchAPI-owned player_match_stats row (`player_stats` owned by pitchapi -> can_purge_pms=False!)
-        self.db.execute(
-            "INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter) VALUES (2025, %s, %s, %s, true)",
-            (mid, th, p_ghost),
-        )
-        self.db.execute(
-            "INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, minutes_played, formation_place, opta_player_key) VALUES (2025, %s, %s, %s, 0, NULL, 'op_ghost98')",
-            (mid, th, p_ghost),
-        )
-        self.db.execute(
-            "INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played) VALUES (2025, %s, %s, %s, 15)",
-            (mid, th, p_ghost),
-        )
-        self.db.execute(
-            "INSERT INTO ops.family_provenance(match_id, family, provider) VALUES (%s, 'lineups', 'opta'), (%s, 'player_stats', 'pitchapi')",
-            (mid, mid),
-        )
-
-        with tempfile.TemporaryDirectory() as td:
-            lu_path = _write_parquet(
-                Path(td) / "opta_lineups.parquet",
-                {
-                    "match_id": ["om_pn98b"] * 11,
-                    "team_id": ["ot_h"] * 11,
-                    "player_id": [f"op_s98_{i}" for i in range(11)],
-                    "position": ["Defender"] * 11,
-                    "formation_place": list(range(1, 12)),
-                    "minutes_played": [90.0] * 11,
-                    "sub_on_minute": [None] * 11,
-                },
-            )
-            ps_path = _write_parquet(
-                Path(td) / "opta_player_stats.parquet",
-                {
-                    "match_id": ["om_pn98b"] * 11,
-                    "team_id": ["ot_h"] * 11,
-                    "player_id": [f"op_s98_{i}" for i in range(11)],
-                    "minsPlayed": [90.0] * 11,
-                    "touches": [40.0] * 11,
-                },
-            )
-            out = reconcile.repair_opta_over11_starters(
-                self.db, opta_lineups_path=lu_path, opta_player_stats_path=ps_path, calc_conn=self.calc_db, dry_run=False,
-            )
-            # Surviving PitchAPI PMS exists and cannot be purged -> MUST NOT orphan PMS by deleting lineup_players!
-            lp_row = self.db.execute(
-                "SELECT is_starter FROM core.lineup_players WHERE season_id=2025 AND match_id=%s AND player_id=%s",
-                (mid, p_ghost),
-            ).fetchone()
-            self.assertIsNotNone(lp_row, f"PN-98: Case B must preserve lineup_players (demoting is_starter=False) when surviving PMS cannot be purged: {out}")
-            self.assertFalse(lp_row[0], "PN-98: Case B surviving-PMS player must be demoted to is_starter=False")
+        _, home, mid, ids, files, _ = self._over11()
+        self.db.execute("""INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played)
+                           VALUES (2025,%s,%s,%s,15)""", (mid, home, ids[-1]))
+        self.db.execute("UPDATE ops.family_provenance SET provider='pitchapi' WHERE family='player_stats' AND match_id=%s", (mid,))
+        self.assertEqual(self._repair_lineup(files)["rows_flipped"], 1)
+        self.assertEqual(self.db.execute("""SELECT is_starter FROM core.lineup_players
+                              WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, ids[-1])).fetchone(), (False,))
 
         # Verify repair_phase3_cleanup respects vega_v2_panna_sync advisory lock when held by another session
         with psycopg.connect(DSN, autocommit=True) as locker:

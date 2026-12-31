@@ -758,6 +758,30 @@ class RepairKicks(OptaFilesCase):
         self.assertEqual({k: v[1] for k, v in self.shots(mid).items()},
                          {4: "second_half", 5: "second_half", **dict.fromkeys(range(101,108), "penalties")})
 
+    def test_an_import_must_not_move_the_kicks_around_a_contradictory_late_goal(self):
+        mid = self.held_equaliser(penalty=False)
+        self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.db.execute("UPDATE core.match_events SET is_own_goal=true WHERE minute=91 AND event_type='goal'")
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.sync(shots=self.file)
+        self.assertEqual([self.shots(mid)[k][1] for k in (104,107)], ["second_half"]*2)
+
+    def test_a_contradictory_shootout_club_blocks_the_import_as_well_as_the_repair(self):
+        mid = self.held_equaliser()
+        self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.db.execute("UPDATE core.match_actions SET source_team_key='other' WHERE event_id=104")
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.sync(shots=self.file)
+        self.assertEqual([self.shots(mid)[k][1] for k in (104,107)], ["second_half"]*2)
+
+    def test_a_contradictory_linked_taker_blocks_the_entire_decision_on_replay(self):
+        mid = self.held_equaliser()
+        self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.db.execute("UPDATE core.match_actions SET source_player_key='h4' WHERE event_id=101")
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.sync(shots=self.file)
+        self.assertEqual([self.shots(mid)[k][1] for k in (104,107)], ["second_half"]*2)
+
     def test_ordinary_shots_by_the_same_disputed_taker_keep_their_verified_credit_and_half(self):
         mid = self.match("clock", score=(0, 0), days=2)
         rows = [("clock", 701, 45, 28, A, "a3", SAVED), ("clock", 702, 66, 4, A, "a3", SAVED)]

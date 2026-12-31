@@ -190,6 +190,9 @@ test("the two official positions arrive with the featured match and stay put", a
     (sel) => document.querySelectorAll(sel).length === 2,
     ranks,
   );
+  await live.waitForFunction(() =>
+    document.querySelector(".home-motw")?.style.getPropertyValue("--home"),
+  );
   const final = await live.locator(ranks).allTextContents();
   assert.deepEqual(
     initial,
@@ -266,3 +269,115 @@ test("the phone refraction map uses a readback-friendly surface", async (t) => {
   const reads = await page.evaluate(() => window.readbacks);
   assert.ok(reads.every(Boolean), JSON.stringify(reads));
 });
+
+for (const width of [390, 1350]) {
+  test(
+    "visible scores, competition names and dates can be spoken to activate them at " +
+      width,
+    async (t) => {
+      const page = await browser.newPage({
+        viewport: { width, height: 844 },
+        isMobile: width < 500,
+      });
+      t.after(() => page.close());
+      await page.goto(base.href);
+      await page.waitForFunction(() =>
+        document.querySelector(".home-motw")?.style.getPropertyValue("--home"),
+      );
+      const controls = page.locator(
+        "a.home-tick-top, .home-score-value, a.home-potw-bar, .home-tabs-scroll button",
+      );
+      const problems = [];
+      for (const control of await controls.all()) {
+        if (!(await control.isVisible())) continue;
+        const text = (await control.innerText()).trim().replace(/\s+/gu, " ");
+        if (!text) continue;
+        const role = await control.evaluate((el) =>
+          el.tagName === "A" ? "link" : "button",
+        );
+        if (!(await control.and(page.getByRole(role, { name: text })).count()))
+          problems.push(text);
+      }
+      assert.ok((await controls.count()) > 3);
+      assert.deepEqual(problems, []);
+    },
+  );
+}
+
+// The inline anchor runs before hydration. A read from the parser or a
+// mutation callback forces layout while the rest of the document streams.
+for (const fallback of [false, true]) {
+  test(
+    "the first unfinished match is in view before hydration" +
+      (fallback
+        ? " without resize observation"
+        : " without forcing the layout"),
+    async (t) => {
+      const page = await browser.newPage({
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+      });
+      t.after(() => page.close());
+      await page.route(/\/_next\/static\/.*\.js(?:\?|$)/, (r) => r.abort());
+      await page.addInitScript((fallback) => {
+        window.probes = [];
+        if (fallback) {
+          window.ResizeObserver = undefined;
+          return;
+        }
+        let measured = false;
+        const Observer = window.ResizeObserver;
+        window.ResizeObserver = class extends Observer {
+          constructor(callback) {
+            super((entries, observer) => {
+              if (
+                entries.some(
+                  (e) =>
+                    e.target.matches(".home-ticker") && e.contentRect.width,
+                )
+              )
+                measured = true;
+              callback(entries, observer);
+            });
+          }
+        };
+        for (const [proto, field] of [
+          [Element.prototype, "clientWidth"],
+          [HTMLElement.prototype, "offsetLeft"],
+        ]) {
+          const desc = Object.getOwnPropertyDescriptor(proto, field);
+          Object.defineProperty(proto, field, {
+            ...desc,
+            get() {
+              if (!measured && this.matches(".home-ticker, .home-ticker > *"))
+                window.probes.push(field);
+              return desc.get.call(this);
+            },
+          });
+        }
+      }, fallback);
+      await page.goto(base.href);
+      await page.waitForFunction(
+        () =>
+          Number.isFinite(
+            document.querySelector(".home-ticker")?.__vegaTickerLeft,
+          ),
+        null,
+        { timeout: 5000 },
+      );
+      const result = await page.evaluate(() => {
+        const nav = document.querySelector(".home-ticker"),
+          box = nav.getBoundingClientRect();
+        const card = nav
+          .querySelector("[data-ticker-anchor]")
+          .getBoundingClientRect();
+        return {
+          shown: card.left >= box.left - 1 && card.right <= box.right + 1,
+          probes: window.probes,
+        };
+      });
+      assert.equal(result.shown, true);
+      assert.deepEqual(result.probes, []);
+    },
+  );
+}

@@ -96,9 +96,9 @@ const TABLES = {
 };
 /** The home as the server prepares it. `standings(league)` answers, throws or hangs; `kept`: the last answer kept, by
  * league; `cards`: how long the cards' own read takes; `timeoutMs`: the page's time. */
-async function home(standings, { kept = {}, cards = 0, timeoutMs, featured } = {}) {
+async function home(standings, { kept = {}, cards = 0, timeoutMs, featured, tableTiming } = {}) {
   const asked = [];
-  const read = async (path) => {
+  const read = async (path, { onHeaders } = {}) => {
     const url = new URL(path, "https://api.test");
     if (url.pathname === "/api/dashboard/manifest")
       return { storage: "aws-relational", publicationVersion: "42", defaultSeason: SEASON, capabilities: { compactReads: { home: true } }, competitions: LEAGUES.map((id) => ({ id, name: id, country: "FRA" })), seasons: [{ id: SEASON, chunks: [] }] };
@@ -106,6 +106,7 @@ async function home(standings, { kept = {}, cards = 0, timeoutMs, featured } = {
       if (cards) await new Promise((resolve) => setTimeout(resolve, cards));
       return { data: { featured, tables: LEAGUES.map((leagueId) => ({ leagueId, rows: ROWS })) }, meta: { generation: "42" } };
     }
+    if (tableTiming) onHeaders?.(new Headers(tableTiming.headers), tableTiming.at);
     asked.push([url.searchParams.get("competition"), url.searchParams.get("season")]);
     return standings(url.searchParams.get("competition"));
   };
@@ -213,4 +214,52 @@ test("the featured clubs' official positions share the points read and respect i
   assert.equal(old.bootstrap.resources[key], undefined);
   const unrelated = await serve(table, { ...featured, season: "other" });
   assert.ok(!Object.keys(unrelated.bootstrap.resources).some((k) => k.startsWith("home-competition-table:")));
+});
+
+// An end-to-end page cannot force the host to reuse a 59-second-old response.
+// Exercise server preparation with the reader's real Date/Age metadata contract.
+test("an older position keeps its original minute without ageing the home", async () => {
+  const featured = { leagueId: LEAGUE, season: SEASON, home: FIRST, away: DOCKED };
+  const key = "home-competition-table:/api/standings?" + new URLSearchParams({ competition: LEAGUE, season: SEASON });
+  const rows = TABLES[LEAGUE].tables[0].rows.map((entry, i) => ({ ...entry, position: i + 1 }));
+  const table = { source: "SportScore", season: SEASON, tables: [{ rows }] };
+  for (const [seconds, headers, age] of [
+    [59, {}, 59],
+    [5, { age: "21" }, 26],
+    [5, { date: new Date(now - 49_000).toUTCString() }, 49],
+    [45, { age: "25" }, 70],
+    [2, { age: "-1", date: "bad" }, 2],
+  ]) {
+    const { bootstrap } = await home(async (id) => id === LEAGUE ? table : null, {
+      featured, tableTiming: { at: now - seconds * 1000, headers },
+    });
+    assert.equal(bootstrap.createdAt, now);
+    assert.deepEqual(bootstrap.pointsTaken[SEASON][LEAGUE], { [DOCKED.id]: 1 });
+    if (age >= 60) assert.equal(bootstrap.resources[key], undefined);
+    else {
+      assert.equal(bootstrap.resourceUntil[key], now + (60 - age) * 1000);
+      assert.equal(bootstrap.resourceTimes[key], now - age * 1000);
+    }
+  }
+});
+
+// A production page can miss the positions just after a refresh. It cannot
+// control the timing of the shared store. An older copy arrives first, a
+// replacement within the page budget wins, a stalled one never blocks points.
+test("a fast renewal supplies both positions even when yesterday's deductions resolve first", async () => {
+  const featured = { leagueId: LEAGUE, season: SEASON, home: FIRST, away: DOCKED };
+  const key = "home-competition-table:/api/standings?" + new URLSearchParams({ competition: LEAGUE, season: SEASON });
+  const rows = TABLES[LEAGUE].tables[0].rows.map((entry,i)=>({...entry,position:i+1}));
+  const table = { source:"SportScore",season:SEASON,tables:[{rows}] };
+  const kept = { [LEAGUE]: table };
+  const renewal = await home(async id => {
+    if(id!==LEAGUE) return null;
+    await new Promise(resolve=>setImmediate(resolve));
+    return { ...table, tables:[{ rows:rows.map(r=>({...r, position:rows.length+1-r.position})) }] };
+  }, { featured,kept });
+  assert.equal(renewal.asked.filter(([id])=>id===LEAGUE).length,1);
+  assert.equal(renewal.bootstrap.resources[key]?.tables[0].rows[0].position,rows.length);
+  const late = await home(id => id===LEAGUE ? new Promise(()=>{}) : null,{featured,kept});
+  assert.equal(late.bootstrap.resources[key],undefined);
+  assert.deepEqual(late.bootstrap.pointsTaken[SEASON][LEAGUE],{ [DOCKED.id]:1 });
 });

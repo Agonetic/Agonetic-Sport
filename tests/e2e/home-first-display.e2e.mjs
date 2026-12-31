@@ -247,7 +247,7 @@ async function look(width, theme) {
     });
   await page.goto(url, { waitUntil: "load", timeout: 45_000 });
   await page.locator(".home-race, .home-season-tables, .home-streak").first().waitFor({ state: "attached", timeout: 15_000 });
-  await page.waitForTimeout(1500);
+  await page.waitForLoadState("networkidle");
 
   // The matches of the strip, each by the number of links to it in the page; the middle one, since a match can also
   // be in a small list that draws itself again when its own read answers.
@@ -266,6 +266,28 @@ async function look(width, theme) {
   if (contrast.judged < 40) problems.push(`C1 only ${contrast.judged} texts judged`);
   problems.push(...contrast.problems);
 
+  const forms = () =>
+    page.evaluate(() => {
+      const bars = [...document.querySelectorAll(".home-potw-bar time")];
+      const top = bars.length ? bars[0].getBoundingClientRect().top - innerHeight : 0;
+      const photos = bars.flatMap((bar) => [...bar.querySelectorAll("img")]);
+      // A club may already be in the featured score or on the visible ticker.
+      // Its existing request is not caused by an appearance below the fold.
+      const shared = new Set([...document.images].filter((i) => {
+        if (photos.includes(i)) return false;
+        const r = i.getBoundingClientRect();
+        return r.width && r.height && r.right > 0 && r.left < innerWidth && r.top < innerHeight;
+      }).map((i) => i.currentSrc || i.src));
+      return {
+        bars: bars.length, away: Math.round(top),
+        images: photos.map((image) => image.currentSrc || image.src).filter((src) => !shared.has(src)),
+        exposed: photos.filter((i) => i.getBoundingClientRect().width).length,
+      };
+    });
+  const before = await forms();
+  if (before.bars && before.away > 500 && (before.images.some((src) => images.has(src)) || (width <= 480 && before.exposed)))
+    problems.push(`I1 ${before.images.filter((src) => images.has(src)).length} unique crests requested, ${before.exposed} drawable ${before.away} px below view`);
+
   const order = await page.evaluate(() => {
     const card = document.querySelector(".home-tick[data-ticker-anchor], .home-tick[data-tick]");
     card.querySelector("a").focus({ preventScroll: true });
@@ -278,21 +300,15 @@ async function look(width, theme) {
   }
   if (order.length !== 3 || reached.join() !== order.join()) problems.push(`T3 Tab goes through ${reached.length} links in another order`);
 
-  const forms = () =>
-    page.evaluate(() => {
-      const bars = [...document.querySelectorAll(".home-potw-bar time")];
-      const top = bars.length ? bars[0].getBoundingClientRect().top - innerHeight : 0;
-      return { bars: bars.length, away: Math.round(top), images: bars.flatMap((bar) => [...bar.querySelectorAll("img")]).map((image) => image.currentSrc || image.src) };
-    });
-  const before = await forms();
-  if (before.bars && before.away > 500 && before.images.some((src) => images.has(src)))
-    problems.push(`I1 ${before.images.filter((src) => images.has(src)).length} crests of the recent form asked for ${before.away} px under the screen`);
   if (before.bars) {
     await page.locator(".home-potw-form").scrollIntoViewIfNeeded();
     const drawn = await page
-      .waitForFunction((n) => [...document.querySelectorAll(".home-potw-bar time img")].filter((i) => i.complete && i.naturalWidth).length >= n, Math.min(1, before.bars), { timeout: 6000 })
+      .waitForFunction(() => {
+        const photos = [...document.querySelectorAll(".home-potw-bar time img")];
+        return photos.length > 0 && photos.every((i) => i.complete && i.naturalWidth && i.getBoundingClientRect().width);
+      }, null, { timeout: 6000 })
       .then(() => true, () => false);
-    if (!drawn) problems.push("I1 no crest in the recent form once on screen");
+    if (!drawn) problems.push("I1 a crest of the recent form is missing once on screen");
   }
   const best = page.locator(".home-motm");
   if (!phone && (await best.count())) {

@@ -1130,6 +1130,46 @@ class OptaHalvesTest(OptaFilesCase):
             "SELECT player_key, period, minutes FROM api.player_half_coverage WHERE player_key = ANY(%s)", ([self.player["h3"], self.player["h1"]],)))
         self.assertEqual([minutes[(self.player[who], half)] for who in ("h3", "h1") for half in ("first_half", "second_half")], [15, 45, 45, 15])
 
+    def test_a_repair_cannot_turn_a_pitchapi_zero_into_an_opta_estimate(self):
+        from vega.panna.reconcile import repair_zeroed_team_xmetrics
+
+        dual = self.match("dual")
+        self.key("match", "m_dual", dual, provider="pitchapi")
+        protected = self.match("protected", days=9)
+        owned = self.match("owned", days=8)
+        for mid, provider in ((dual, "opta"), (protected, "pitchapi"), (owned, "opta")):
+            self.db.execute("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'team_stats',%s)",
+                            (mid, provider))
+            self.db.execute("""INSERT INTO core.team_match_stats(season_id,match_id,team_id,period,xg,npxg,xgot)
+                               VALUES (2026,%s,%s,'all',0,0,0)""", (mid, self.team[H]))
+            self.db.execute("""INSERT INTO core.shots(season_id,match_id,team_id,shot_no,minute,xg,xgot,outcome)
+                               VALUES (2026,%s,%s,1,65,0.65,0.65,'saved')""", (mid, self.team[H]))
+            self.db.execute("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,npxg)
+                               VALUES (2026,%s,%s,%s,0.5)""", (mid, self.team[H], self.player["h1"]))
+            self.db.execute("""INSERT INTO core.opta_player_xmetrics(season_id,match_id,team_id,player_id)
+                               VALUES (2026,%s,%s,%s)""", (mid, self.team[A], self.player["a1"]))
+        counts = [repair_zeroed_team_xmetrics(self.db, dry_run=dry, chunk_size=1)["rows_repaired"] for dry in (True, False, False)]
+        self.assertEqual(counts, [1, 1, 0])
+        self.assertEqual(self.db.execute("SELECT match_id,xg,npxg,xgot FROM core.team_match_stats ORDER BY match_id").fetchall(),
+                         [(dual, 0, 0, 0), (protected, 0, 0, 0), (owned, 0.65, 0.5, 0.65)])
+
+        # Ownership can change after discovery while the repair waits for a row lock.
+        self.db.execute("UPDATE core.team_match_stats SET xg=0 WHERE match_id=%s", (owned,))
+
+        class ClaimBeforeLock:
+            transaction = self.db.transaction
+
+            def execute(_, query, args=None):
+                if "FOR NO KEY UPDATE" in str(query):
+                    with psycopg.connect(DSN, autocommit=True) as writer:
+                        writer.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                                          VALUES ('match','pitchapi','m_late',%s)""", (owned,))
+                return self.db.execute(query, args)
+
+        self.assertEqual(repair_zeroed_team_xmetrics(self.db, dry_run=True)["rows_repaired"], 1)
+        self.assertEqual(repair_zeroed_team_xmetrics(ClaimBeforeLock())["rows_repaired"], 0)
+        self.assertEqual(self.db.execute("SELECT xg FROM core.team_match_stats WHERE match_id=%s", (owned,)).fetchone(), (0,))
+
     def test_a_missing_team_xg_leaves_the_shoot_out_out(self):
         """PN-138."""
         from vega.panna.reconcile import repair_zeroed_team_xmetrics

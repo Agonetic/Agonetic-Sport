@@ -63,7 +63,13 @@ export function cachedResource(key) {
 }
 /** Replaces a cached resource entry in-place and notifies mounted subscribers (e.g. live -> core handoff). */
 export function updateResource(key, value) {
-  cache.seed(key, value, { updatedAt: Date.now(), force: true });
+  cache.seed(key, value, {
+    updatedAt: Date.now(),
+    force: true,
+    // A match handoff replaces the pending summary. Other readers still
+    // share the in-flight answer after a manual update (followed players).
+    supersede: key.startsWith("match:summary:"),
+  });
 }
 /** Starts (or reuses) a resource outside a component, e.g. a background load. `keepError` (ms): its failure stands
  *  for the components that ask within that time (resource-cache.js). */
@@ -80,10 +86,9 @@ export function primeHeldResource(key, loader, { signal, keepError = 0 } = {}) {
   if (!signal) return primeResource(key, loader, { keepError });
   if (signal.aborted) return Promise.resolve();
   const release = cache.subscribe(key, () => {});
-  const onAbort = () => release();
-  signal.addEventListener("abort", onAbort, { once: true });
+  signal.addEventListener("abort", release, { once: true });
   return cache.load(key, loader, { retain: false, keepError }).finally(() => {
-    signal.removeEventListener("abort", onAbort);
+    signal.removeEventListener("abort", release);
     release();
   });
 }

@@ -1273,6 +1273,29 @@ def _move_match_scoped_player_facts(
     return moved_pms_sid_mids, per_player_sid_mids
 
 
+def _copy_transfer_absences(cur, pairs, *, conflict=sql.SQL("false")):
+    """Lock matching moves before the duplicate parent and its absence history cascade."""
+    moves = cur.execute(
+        sql.SQL("""SELECT d.id,c.id
+                   FROM unnest(%s::integer[],%s::integer[]) m(previous,keeper)
+                   JOIN core.player_transfers d ON d.player_id=m.previous AND d.source='transfermarkt'
+                   JOIN core.player_transfers c ON c.player_id=m.keeper AND c.source='transfermarkt'
+                                               AND c.source_key=d.source_key
+                   WHERE NOT ({}) ORDER BY d.id,c.id FOR UPDATE OF d,c""").format(conflict),
+        ([a for a, _ in pairs], [b for _, b in pairs]),
+    ).fetchall()
+    if not moves:
+        return
+    cur.execute(
+        """INSERT INTO core.player_transfer_absences(transfer_id, source_key, absent_since, seen_again_on)
+           SELECT m.keeper, a.source_key, a.absent_since, a.seen_again_on
+           FROM unnest(%s::bigint[], %s::bigint[]) m(previous,keeper)
+           JOIN core.player_transfer_absences a ON a.transfer_id=m.previous
+           ON CONFLICT (transfer_id, absent_since) DO NOTHING""",
+        ([old for old, _ in moves], [new for _, new in moves]),
+    )
+
+
 def _merge_history_table_by_key(
     cur,
     sch: str,
@@ -1334,6 +1357,9 @@ def _merge_history_table_by_key(
     sch_id = sql.Identifier(sch)
     tbl_id = sql.Identifier(tbl)
     col_id = sql.Identifier(col)
+
+    if (sch, tbl) == ("core", "player_transfers"):
+        _copy_transfer_absences(cur, [(dup_pid, canon_pid)], conflict=conflict_cond)
 
     # 1. Coalesce NULL payload columns onto canon_pid for compatible collisions (using (tableoid, ctid) for partition safety!)
     if vcols:
@@ -4652,6 +4678,52 @@ def _pending_grade_holds(conn) -> dict[int, set[tuple[int, int]]]:
 def _grade_hold_arrays(holds, pids):
     rows = [(sid, mid, pid) for pid in pids for sid, mid in holds.get(pid, ())]
     return ([r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows])
+
+
+def _project_player_rounds(agg_target, players, table, ordinal, order):
+    """Apply the transaction's _agg_merge_map once per published player and round."""
+    agg_target.execute(
+        sql.SQL("SELECT 1 FROM agg.{t} t WHERE t.player_id = ANY(%s) ORDER BY {ord} FOR UPDATE").format(
+            t=table, ord=order,
+        ),
+        (players,),
+    )
+    del_rows = agg_target.execute(
+        sql.SQL(
+            """WITH all_proj AS (
+                 SELECT t.competition_season_id, t.round_key, t.{o} AS ord_val,
+                        t.player_id,
+                        COALESCE(m.canon_pid, t.player_id) AS final_pid,
+                        (m.dup_pid IS NULL) AS is_canon,
+                        t.z
+                 FROM agg.{t} t
+                 LEFT JOIN _agg_merge_map m ON m.dup_pid = t.player_id
+                 WHERE m.dup_pid IS NOT NULL
+                    OR t.player_id IN (SELECT DISTINCT canon_pid FROM _agg_merge_map)
+               ),
+               ranked AS (
+                 SELECT competition_season_id, round_key, final_pid, player_id, ord_val,
+                        row_number() OVER (
+                          PARTITION BY competition_season_id, round_key, final_pid
+                          ORDER BY is_canon DESC, z DESC NULLS LAST, ord_val ASC, player_id ASC
+                        ) AS rn
+                 FROM all_proj
+               )
+               DELETE FROM agg.{t} t
+               USING ranked r
+               WHERE t.competition_season_id = r.competition_season_id
+                 AND t.round_key = r.round_key
+                 AND t.{o} = r.ord_val
+                 AND r.rn > 1
+               RETURNING r.competition_season_id, r.round_key, r.final_pid, r.player_id, r.ord_val"""
+        ).format(t=table, o=ordinal)
+    ).fetchall()
+    agg_target.execute(
+        sql.SQL(
+            "UPDATE agg.{t} d SET player_id = m.canon_pid FROM _agg_merge_map m WHERE d.player_id = m.dup_pid"
+        ).format(t=table)
+    )
+    return del_rows
 
 
 def _merge_player_grades_tx(agg, dups, roots, holds, policies, columns, pk_order):
@@ -9430,48 +9502,7 @@ def _repair_player_ownership_impl(
                                         "INSERT INTO _agg_merge_map(dup_pid, canon_pid) SELECT * FROM unnest(%s::integer[], %s::integer[]) ON CONFLICT DO NOTHING",
                                         (_dups, [merged_root_map[d] for d in _dups]),
                                     )
-                                    agg_target.execute(
-                                        sql.SQL("SELECT 1 FROM agg.{t} t WHERE t.player_id = ANY(%s) ORDER BY {ord} FOR UPDATE").format(
-                                            t=_ft, ord=_pko,
-                                        ),
-                                        (_all,),
-                                    )
-                                    del_rows = agg_target.execute(
-                                        sql.SQL(
-                                            """WITH all_proj AS (
-                                                 SELECT t.competition_season_id, t.round_key, t.{o} AS ord_val,
-                                                        t.player_id,
-                                                        COALESCE(m.canon_pid, t.player_id) AS final_pid,
-                                                        (m.dup_pid IS NULL) AS is_canon,
-                                                        t.z
-                                                 FROM agg.{t} t
-                                                 LEFT JOIN _agg_merge_map m ON m.dup_pid = t.player_id
-                                                 WHERE m.dup_pid IS NOT NULL
-                                                    OR t.player_id IN (SELECT DISTINCT canon_pid FROM _agg_merge_map)
-                                               ),
-                                               ranked AS (
-                                                 SELECT competition_season_id, round_key, final_pid, player_id, ord_val,
-                                                        row_number() OVER (
-                                                          PARTITION BY competition_season_id, round_key, final_pid
-                                                          ORDER BY is_canon DESC, z DESC NULLS LAST, ord_val ASC, player_id ASC
-                                                        ) AS rn
-                                                 FROM all_proj
-                                               )
-                                               DELETE FROM agg.{t} t
-                                               USING ranked r
-                                               WHERE t.competition_season_id = r.competition_season_id
-                                                 AND t.round_key = r.round_key
-                                                 AND t.{o} = r.ord_val
-                                                 AND r.rn > 1
-                                               RETURNING r.competition_season_id, r.round_key, r.final_pid, r.player_id, r.ord_val"""
-                                        ).format(t=_ft, o=_o)
-                                    ).fetchall()
-                                    agg_target.execute(
-                                        sql.SQL(
-                                            "UPDATE agg.{t} d SET player_id = m.canon_pid FROM _agg_merge_map m WHERE d.player_id = m.dup_pid"
-                                        ).format(t=_ft)
-                                    )
-                                    return del_rows
+                                    return _project_player_rounds(agg_target, _all, _ft, _o, _pko)
 
                                 ok_tx, del_frozen_rows = _run_agg_tx_with_retry(
                                     agg_target, _tx_frozen, label=f"{frozen_tbl}:merged:{c_idx}",

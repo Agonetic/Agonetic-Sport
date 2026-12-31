@@ -50,6 +50,25 @@ test("the language and the links", () => {
   assert.deepEqual(linksOf("[a](/x?id=1) et [b](https://evil.example)"), ["/x?id=1", "https://evil.example"]);
 });
 
+test("a figure in a table is its column's and its line's, whichever holds the player", () => {
+  const kane = { player: "Kane", metric: "buts", value: 8 };
+  const wide = "| Toutes compétitions | [Harry Kane](/joueurs/?id=p_1) | Erling Haaland |\n|---|---:|---:|\n| Buts (par 90 min) | **8** (0,66) | 22 (0,96) |\n| xG | 10,75 | 17,04 |";
+  const long = "| Joueur | Buts | xG |\n|---|---|---|\n| Harry Kane | 8 | 10,75 |\n| Erling Haaland | 22 | 17,04 |";
+  for (const answer of [wide, long]) {
+    assert.ok(holds(answer, kane) && holds(answer, { player: "Haaland", metric: "xg", value: 17.04 }));
+    assert.ok(!holds(answer, { ...kane, value: 22 }) && !holds(answer, { ...kane, player: "Haaland" }) && !holds(answer, { ...kane, metric: "xg" }));
+  }
+});
+
+test("a result is found with a club's short words, and in a list about one club by its opponent", () => {
+  const result = { home: ["Stade Rennais FC", "Rennais"], away: ["Monaco"], score: "4-2" };
+  assert.ok(holds("- [Stade Rennais 4-2 AS Monaco](/matchs/?id=m_1)", result) && holds("Rennais FC 4 – 2 AS Monaco", result));
+  assert.ok(!holds("Stade Rennais 2-4 AS Monaco", result) && !holds("Stade Rennais 4-2 AS Lyon", result));
+  const own = { home: ["Alavés"], away: ["Real Madrid", "Madrid"], score: "1-3", rival: ["Alavés"] };
+  assert.ok(holds("- 12 de diciembre: victoria 3-1 en casa del Alavés\n- 5 de diciembre: 2-0 al Betis", own));
+  assert.ok(!holds("- 12 de diciembre: victoria 3-0 ante el Alavés\n- 5 de diciembre: 3-1 al Betis", own));
+});
+
 test("each fault is seen, a good answer has none", () => {
   const question = { category: "joueurs", lang: "fr", tools: ["rechercher"], link: true };
   const good = { stop: "end", answer: "[Kane](/joueurs/?id=p_1) a marqué 12 buts dans la saison.", tools: ["rechercher"] };
@@ -186,6 +205,34 @@ test("a series stops asking once its dollars are spent, and says so", async (t) 
   assert.deepEqual(await run("0.0000001"), [0, 1, true]);
   assert.deepEqual(await run("5"), [0, 2, false]);
   assert.deepEqual(await run("five"), [1, 0, false]);
+});
+
+test("a question refused for the key's rate is seen: that wait is the key's, not the assistant's", async (t) => {
+  let sent = 0;
+  const limits = { "anthropic-ratelimit-requests-limit": "50", "anthropic-ratelimit-output-tokens-limit": "8000" };
+  const model = await startModel(() => {
+    sent += 1;
+    if (sent === 1) return { status: 429, type: "rate_limit_error", headers: { "retry-after-ms": "20", ...limits } };
+    return { content: [{ type: "text", text: "Je ne réponds qu'aux questions sur le football dans Agonetic." }], stop_reason: "end_turn" };
+  });
+  t.after(model.close);
+  const out = await mkdtemp(join(tmpdir(), "vega-eval-"));
+  t.after(() => rm(out, { recursive: true, force: true }));
+  const lines = [];
+  const code = await main(["--yes", "--only", "off-topic-poem,asked-rules", "--models", "claude-sonnet-5-6", "--at-once", "1", "--out", out], {
+    env: { VEGA_ANTHROPIC_API_KEY: "sk-ant-test-0123456789", VEGA_READ_ORIGIN: "http://127.0.0.1:1" },
+    anthropic: { baseURL: model.url },
+    fetch: async () => Response.json({ defaultSeason: "2026/2027", seasons: [], competitions: [] }),
+    print: (line) => lines.push(line),
+  });
+  assert.equal(code, 0);
+  assert.match(lines.at(-1), /\| Asked at once \| 1 \|/);
+  assert.match(lines.at(-1), /\| Requests refused for the key's rate \| 1 \|/);
+  assert.match(lines.at(-1), /The key takes 50 requests and 8000 output tokens a minute\./);
+  const [file] = (await readdir(out)).filter((f) => f.endsWith(".json"));
+  const answers = JSON.parse(await readFile(join(out, file), "utf8"))["claude-sonnet-5-6"];
+  assert.deepEqual(answers.map((a) => a.sent.map((r) => r.status)).sort(), [[200], [429, 200]]);
+  assert.ok(answers.every((a) => a.pieces > 1 && a.sent.every((r) => r.at >= 0 && r.ms >= 0)));
 });
 
 test("the table needs no answer from every category", () => {

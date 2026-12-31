@@ -56,7 +56,7 @@ export const fiche_club = {
         : null,
       derniers_matchs: played.slice(0, 5).map(fixtureOf),
       prochains_matchs: coming.slice(0, 5).map(fixtureOf),
-      power_ranking: power && clean({ rang: power.rank, score: power.score, elo: power.elo, evolution_elo: power.eloChange }),
+      power_ranking: power && clean({ rang: power.rank, score: power.score, elo: power.elo, variation_elo_depuis_le_debut_de_saison: power.eloChange }),
       page: pages.club(club, saison || label !== known.defaultSeason ? label : null),
     });
   },

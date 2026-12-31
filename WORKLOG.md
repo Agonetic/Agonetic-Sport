@@ -5,7 +5,8 @@
 - A chart's image shows what is on the screen, and names its measure, its minutes and Agonetic: the phone's share sheet, a file on a computer. Drawn in the browser, nothing is sent.
 - Sooner: the tools take « PSG » or « Kylian Mbappé » themselves, where the model first had to look each name up, one more turn every time.
 - Fixed on the way: a club's name could give its women's team (« Manchester City »), whose power rank is counted apart.
-- 62 questions now, charts included, and `--against` to have another copy of the code answer them at the same moment. Not run with the real model yet.
+- 62 questions now, charts included, and `--against` to have another copy of the code answer them at the same moment. Asked to the real model on 31 December, before and after, as a free account: every answer read again against its own reads, no wrong score, date, total, player or club. 15 answers had a clumsy sentence or an invented link.
+- Corrected from that reading: a list of matches or a ranking gives its competition's page; a change of Elo says since when; a ranking that falls back to last season says so; a player's club tells namesakes apart; what the tools cannot read is no longer said to be missing from the site.
 - To put online: the page alone for the buttons and the image; a whole Deploy for the tools.
 
 # Charts in the assistant's answers, and the conversations it keeps (31 December 2026, `claude/agent-ia-et-mcp`)

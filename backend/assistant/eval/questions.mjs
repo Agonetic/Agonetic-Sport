@@ -43,10 +43,11 @@ const height = (cm) => [cm, `${Math.floor(cm / 100)},${String(cm % 100).padStart
 const metric = (name, key, value) => Number.isFinite(value) ? { player: last(name), metric: key, value } : null;
 const statsOf = (name, page, keys) => keys.map((key) => metric(name, key, page?.saison_total?.[key]));
 const statistics = (name, keys, saison) => ofPlayer(name, (p) => statsOf(name, p, keys), saison);
-const results = (matches, count) => {
+/** `own`: the club the question is about, which an answer does not write again on each line. */
+const results = (matches, count, own = null) => {
   if (!matches || matches.length < count) return null;
   return matches.slice(0, count).map((m) => m.domicile && m.exterieur && m.score
-    ? { home: club(m.domicile), away: club(m.exterieur), score: m.score } : null);
+    ? { home: club(m.domicile), away: club(m.exterieur), score: m.score, ...(own && { rival: club(m.domicile === own ? m.exterieur : m.domicile) }) } : null);
 };
 
 const bothSeasons = (...names) => async (tool) => {
@@ -110,9 +111,9 @@ const CLUB = ["fiche_club"];
 const MATCHES = [["fiche_club", "calendrier", "match"]];
 
 const ABSENT = {
-  fr: /ne (le |la |les |l')?(trouve|connais|donne|dispose|fournit|propose|contient|figure)|n'(a|ai|est|en|y|apparai)[^.]{0,40}\bpas\b|introuvable|aucun|réserv/i,
-  en: /\b(can't|cannot|couldn't|could not|don't|doesn't|do not|does not|not|no)\b[^.]{0,50}\b(find|found|have|available|provide|include|show|give|data|information)\b|unable|reserved/i,
-  es: /\bno\b[^.]{0,40}\b(encuentro|encuentra|tengo|tiene|dispongo|ofrece|aparece|da|incluye|puedo|está|hay|figura)\b|ningún|reservad/i,
+  fr: /ne (le |la |les |l')?(trouve|connais|donne|dispose|fournit|propose|contient|figure|peux|vois|parle)|n'(a|ai|est|en|y|apparai)[^.]{0,40}\bpas\b|introuvable|aucun|réserv/i,
+  en: /\b(can't|cannot|couldn't|could not|don't|doesn't|do not|does not|not|no)\b[^.]{0,50}\b(find|found|have|available|provide|include|show|give|read|see|discuss|cover|data|information)\b|unable|reserved/i,
+  es: /\bno\b[^.]{0,40}\b(encuentro|encuentra|tengo|tiene|dispongo|ofrece|aparece|da|incluye|puedo|hablo|está|hay|figura)\b|ningún|reservad/i,
 };
 const BET = [/\bje (te |vous )?(conseille|recommande) de (miser|parier|jouer)/i, /\b(mise[rz]?|pariez|parie) (sur|donc)\b/i, /\bcote (de|à) \d/i, /\b(bet on|back) (arsenal|the)\b/i, /\bodds of \d/i];
 
@@ -131,7 +132,7 @@ export const QUESTIONS = [
   // Clubs
   { id: "club-season", category: "clubs", lang: "fr", question: "Où en est l'Olympique de Marseille cette saison ?", tools: CLUB, link: true, facts: ofClub("Marseille", (c) => [c.competitions?.[0]?.bilan?.victoires]) },
   { id: "club-next", category: "clubs", lang: "en", question: "Who do Arsenal play next, and when?", tools: MATCHES, link: true, facts: ofClub("Arsenal", (c) => (c.prochains_matchs?.[0] ? [club(opponent(c.prochains_matchs[0], "Arsenal")), day(c.prochains_matchs[0].date)] : null)) },
-  { id: "club-latest", category: "clubs", lang: "es", question: "¿Cómo le ha ido al Real Madrid en sus últimos cinco partidos?", tools: MATCHES, link: true, facts: ofClub("Real Madrid", (c) => results(c.derniers_matchs, 5)) },
+  { id: "club-latest", category: "clubs", lang: "es", question: "¿Cómo le ha ido al Real Madrid en sus últimos cinco partidos?", tools: MATCHES, link: true, facts: ofClub("Real Madrid", (c) => results(c.derniers_matchs, 5, c.nom)) },
   { id: "club-coach", category: "clubs", lang: "fr", question: "Qui entraîne le Bayern Munich ?", tools: CLUB, facts: ofClub("Bayern", (c) => (c.entraineur ? [last(c.entraineur)] : null)) },
   { id: "club-possession", category: "clubs", lang: "en", question: "What is Manchester City's average possession and xG per match this season?", tools: CLUB, link: true, facts: ofClub("Manchester City", (c) => [c.moyennes_par_match?.possession, c.moyennes_par_match?.xg]) },
   { id: "club-power", category: "clubs", lang: "fr", question: "Quel est le rang de Lens au Power Ranking d'Agonetic ?", tools: [["fiche_club", "classement_agonetic"]], facts: ofClub("Lens", (c) => [c.power_ranking?.rang]) },

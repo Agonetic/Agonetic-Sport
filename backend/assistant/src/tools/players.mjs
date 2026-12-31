@@ -56,10 +56,10 @@ export const fiche_joueur = {
   title: "Fiche d'un joueur",
   description:
     "Identité d'un joueur, ses chiffres de la saison au total et par compétition (buts, passes décisives, xG, minutes, note Agonetic sur 100), ses cinq derniers matchs et son Score Agonetic avec ses rangs.",
-  input: z.strictObject({ joueur: player, saison: season }),
-  async run({ joueur: named, saison }, { read, catalogue, today }) {
+  input: z.strictObject({ joueur: player, club: clubName.optional().describe("Son club, si la question le dit : départage les homonymes"), saison: season }),
+  async run({ joueur: named, club, saison }, { read, catalogue, today }) {
     const known = await catalogue(read);
-    const meant = await playerOf(named, saison, { read, catalogue });
+    const meant = await playerOf(named, saison, { read, catalogue }, club);
     const joueur = meant.id;
     let { label } = seasonOf(known, saison);
     const missing = read.missing("/api/read/player");
@@ -185,12 +185,13 @@ export const meilleurs_joueurs = {
     let { label } = clubSeasonOf(known, club, saison, chosen.length === 1 ? chosen[0] : null);
     const leagues = chosen.length ? chosen.map((c) => c.id).sort().join(",") : "all";
     const names = chosen.map((c) => c.name);
+    const competitionPage = () => (chosen.length === 1 ? pages.competition(chosen[0].id, saison || label !== known.defaultSeason ? label : null) : null);
     if (statistique === "forme") {
       if (poste || club || tour || du || au || number !== 1 || minutes_minimum !== 0 || ordre !== "decroissant" || base !== "total")
         throw new ToolRefusal("La forme accepte la saison, les compétitions et la limite. Elle ne propose ni page suivante ni autre filtre.");
       const { data } = await read("/api/player-form", { season: label, leagues, limit: limite });
       const line = (r) => clean({ id: r.id, nom: r.name, club: r.team?.name, poste: r.position, note_5_derniers: r.grade_last, note_5_precedents: r.grade_before, ecart: r.delta, page: pages.player(r.id, saison || label !== known.defaultSeason ? label : null) });
-      return clean({ saison: label, competitions: names, note_au: data.as_of, en_hausse: data.up.slice(0, limite).map(line), en_baisse: data.down.slice(0, limite).map(line) });
+      return clean({ saison: label, competitions: names, note_au: data.as_of, en_hausse: data.up.slice(0, limite).map(line), en_baisse: data.down.slice(0, limite).map(line), page: competitionPage() });
     }
     let started = null;
     if (tour) {
@@ -248,7 +249,8 @@ export const meilleurs_joueurs = {
       joueurs: data.players.slice(0, limite).map((r, i) =>
         clean({ rang: (number - 1) * limite + i + 1, id: r.id, nom: r.name, club: r.team, poste: r.position, [statistique]: round(r[key], 2), matchs: r.matches, minutes: r.profile?.minutes, page: pageOf(r) }),
       ),
-      remarque: started?.early ? `${started.early} match(s) du tour précédent, joués le premier jour de celui-ci ou après, sont comptés aussi.` : null,
+      remarque: [started?.instead, started?.early && `${started.early} match(s) du tour précédent, joués le premier jour de celui-ci ou après, sont comptés aussi.`].filter(Boolean).join(" "),
+      page: competitionPage(),
     });
   },
 };

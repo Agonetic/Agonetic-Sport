@@ -135,6 +135,38 @@ test("A15 a name several players share is never read for one of them", async () 
   assert.match((await run("fiche_joueur", { joueur: "Personne" })).value.erreur, /Aucun joueur de ce nom en 2026\/2027/);
 });
 
+test("A15 the club a question gives tells the namesakes apart, whatever people call it", async () => {
+  const asked = [];
+  const paris = { id: "p_aaaaa1", name: "Vitinha", rank: 0, meta: "Paris Saint-Germain" };
+  const others = [{ id: "p_aaaaa2", name: "Vítinha", rank: 0, meta: "Genoa" }, { id: "p_aaaaa3", name: "Vitinha", rank: 0, meta: "" }];
+  // The one asked for is not among the first the search lists: it is asked again with his club.
+  const instead = (listed) => (url) => {
+    if (url.pathname !== "/api/search") return null;
+    asked.push(url.searchParams.get("q"));
+    return json({ players: url.searchParams.get("q") === "Vitinha" ? listed : [paris], clubs: [], playersHasMore: listed.length < 3 });
+  };
+  const ask = (club, listed = [...others, paris]) => run("fiche_joueur", { joueur: "Vitinha", club }, { instead: instead(listed) });
+  for (const club of ["Paris Saint-Germain FC", "Paris Saint-Germain", "PSG"]) assert.equal((await ask(club)).value.id, "p_aaaaa1", club);
+  assert.equal((await ask("Porto")).ok, false, "a club none of them plays for names nobody");
+  asked.length = 0;
+  assert.equal((await ask("PSG", others)).value.id, "p_aaaaa1");
+  assert.deepEqual(asked, ["Vitinha", "Vitinha Paris Saint-Germain"]);
+});
+
+test("A19 a list of matches and a ranking give the page of their competition: the model made one up", async () => {
+  const page = "/competitions/?id=l_3FJFUl";
+  for (const [name, input] of [["calendrier", {}], ["meilleurs_joueurs", { statistique: "buts" }], ["meilleurs_joueurs", { statistique: "forme" }]]) {
+    const one = (await run(name, name === "calendrier" ? { ...input, competition: "Ligue 1" } : { ...input, competitions: ["Ligue 1"] })).value;
+    assert.equal(one.page, page, name);
+    assert.equal((await run(name, name === "calendrier" ? { club: "Paris" } : input)).value.page, undefined, name);
+  }
+});
+
+test("A20 a figure that means nothing alone says what it is", async () => {
+  const club = (await run("classement_agonetic", { liste: "clubs" })).value.lignes[0];
+  assert.ok("variation_elo_depuis_le_debut_de_saison" in club, JSON.stringify(club));
+});
+
 test("A16 the men's club is meant unless the question says otherwise: the women's have a ranking of their own", async () => {
   const listed = [["t_women1", "Chelsea FC Women", "Women's Super League", 1], ["t_men001", "Chelsea FC", "Premier League", 16]];
   const instead = (url) => {
@@ -597,12 +629,14 @@ test("a cup from one of its rounds: the day it began, the last season that reach
     return { ...out, query: asked.findLast((a) => a.path === "/api/read/players")?.query };
   };
   const quarters = await ask({ a_partir_du_tour: "quarts", minutes_minimum: 34 }, { isDrawn: true });
-  assert.deepEqual([quarters.value.saison, quarters.value.du, quarters.value.remarque], ["2025/2026", "2026-07-09", undefined]);
+  assert.deepEqual([quarters.value.saison, quarters.value.du], ["2025/2026", "2026-07-09"]);
+  assert.equal(quarters.value.remarque, "Aucun match joué en 2026/2027 pour les quarts de finale : la saison lue est 2025/2026.");
+  assert.equal((await ask({ a_partir_du_tour: "quarts", saison: "2025/2026" })).value.remarque, undefined, "the season asked needs no word");
   assert.deepEqual(["season", "from", "to", "minTotalMinutes", "depth"].map((key) => quarters.query.get(key)), ["2025/2026", "2026-07-09", null, "34", "full"]);
   assert.deepEqual([quarters.chart.scope, quarters.chart.round, quarters.chart.minutes], [["Ligue 1", "2025/2026"], "quarts", 34]);
   assert.match(quarters.value.joueurs[0].page, /season=2025\/2026/);
   // A round that starts the day the one before ends: dates cannot tell them apart, and the answer says so.
-  assert.match((await ask({ a_partir_du_tour: "huitiemes" })).value.remarque, /^1 match/);
+  assert.match((await ask({ a_partir_du_tour: "huitiemes" })).value.remarque, /1 match/);
   const coming = await ask({ a_partir_du_tour: "quarts", saison: "2026/2027" });
   assert.deepEqual([coming.ok, coming.query], [false, undefined]);
   assert.match(coming.value.erreur, /quarts de finale de Ligue 1 en 2026\/2027/);

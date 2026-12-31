@@ -122,6 +122,8 @@ FOREIGN_KIND = {
 
 def _periods_conflict(row, existing):
     """Compare complete reports before filling any gaps in an owned result."""
+    if row.get("home_penalty_score") is not None and row["home_penalty_score"] == row.get("away_penalty_score"):
+        return True
     for i, side in enumerate(("home", "away")):
         values = {}
         for phase, prior in zip(SCORE_PHASES, existing[i::2], strict=True):
@@ -2159,7 +2161,8 @@ class Store:
                                 ex_hs, ex_as, ex_hht, ex_aht, ex_h90, ex_a90, ex_het, ex_aet, ex_hpen, ex_apen = ex_scores
                                 from .panna.reconcile import _aet_scores_compatible
 
-                                allow_aet_advance = _aet_scores_compatible(
+                                decider = row.get("home_score_et") is not None or row.get("home_penalty_score") is not None
+                                allow_aet_advance = decider and _aet_scores_compatible(
                                     row.get("home_score"), row.get("away_score"),
                                     ex_hs, ex_as,
                                     pa_hht=row.get("home_score_ht"), pa_aht=row.get("away_score_ht"),

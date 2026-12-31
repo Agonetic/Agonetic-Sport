@@ -1889,6 +1889,8 @@ def _aet_scores_compatible(
         return False
     if (pa_het is not None or pa_aet is not None) and (pa_het, pa_aet) != (pa_hs, pa_as):
         return False
+    if (pa_hpen is not None or pa_apen is not None) and (pa_hpen is None or pa_apen is None or pa_hpen == pa_apen):
+        return False
     if pa_hs < opta_hs or pa_as < opta_as or (pa_hs + pa_as) <= (opta_hs + opta_as):
         return False
     if (pa_hht is not None and opta_hht is not None and pa_hht != opta_hht) or (

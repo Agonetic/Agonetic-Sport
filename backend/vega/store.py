@@ -153,14 +153,17 @@ def _terminal_periods(row, previous=()):
         for field in SCORE_FIELDS[2:]:
             row.pop(field, None)
     else:
-        # A bad half-time does not discredit an otherwise complete later report.
+        # A bad half or a tied running tally cannot discredit the other periods.
+        if row.get("home_penalty_score") == row.get("away_penalty_score"):
+            for field in SCORE_FIELDS[8:]:
+                row.pop(field, None)
+        without_half = tuple(row.get(k) if k not in SCORE_FIELDS[2:4] else None for k in SCORE_FIELDS)
+        if not consistent(without_half):
+            for field in SCORE_FIELDS[4:]:
+                row.pop(field, None)
         if not consistent(tuple(row.get(k) for k in SCORE_FIELDS)):
-            if not consistent(tuple(row.get(k) if k not in SCORE_FIELDS[2:4] else None for k in SCORE_FIELDS)):
-                for field in SCORE_FIELDS[4:]:
-                    row.pop(field, None)
-            if not consistent(tuple(row.get(k) for k in SCORE_FIELDS)):
-                for field in SCORE_FIELDS[2:4]:
-                    row.pop(field, None)
+            for field in SCORE_FIELDS[2:4]:
+                row.pop(field, None)
     if previous:
         for field, value in zip(SCORE_FIELDS, previous, strict=True):
             if value is not None and (field in SCORE_FIELDS[4:] or (awarded and field in SCORE_FIELDS[2:4])):

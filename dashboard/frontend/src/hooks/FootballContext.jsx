@@ -11,6 +11,7 @@ import React, {
   useRef,
   useState,
   useEffect,
+  useLayoutEffect,
 } from "react";
 import {
   filterAppearances,
@@ -388,11 +389,13 @@ export function FootballProvider({
             ...receivedManifest,
             value: {
               ...expandManifest(receivedManifest.value),
+              // Actor keys are chosen during render, before the link can hold its generation.
+              explicitPublication: Boolean(requestedVersion),
               ...(depth && { depth }),
             },
           }
         : receivedManifest,
-    [receivedManifest, depth],
+    [receivedManifest, depth, requestedVersion],
   );
   const catalogueManifest = manifest.value;
   // Background refresh never unpins an explicitly requested representation.
@@ -474,7 +477,7 @@ export function FootballProvider({
   // A versioned link (?v=) holds its publication: its reads are never recovered at
   // another one (compact-reads.js).
   const explicitGeneration = requestedVersion ? actorGeneration : "";
-  useEffect(
+  useLayoutEffect(
     () => holdExplicitPublication(explicitGeneration),
     [explicitGeneration],
   );

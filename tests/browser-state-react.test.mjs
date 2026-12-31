@@ -434,7 +434,7 @@ test("readable storage overrides a request fallback before commit, including rec
   });
 });
 
-async function providers() {
+async function providers({ pinnedManifest, currentManifest } = {}) {
   const manifest = {
     storage: "aws-relational",
     defaultSeason: season,
@@ -502,10 +502,12 @@ async function providers() {
         loading: false,
         value:
           key === "manifest"
-            ? manifest
-            : key.startsWith("status:")
-              ? true
-              : empty,
+            ? currentManifest ? { ...manifest, ...currentManifest } : manifest
+            : pinnedManifest && key === "manifest:" + pinnedManifest.publicationVersion
+              ? { ...manifest, ...pinnedManifest }
+              : key.startsWith("status:")
+                ? true
+                : empty,
         revalidate: refresh,
         retry() {},
       }),
@@ -671,4 +673,30 @@ test("actual Football keeps its request preferences and season on a failed first
       assert.equal(f.session.writes.length, 0);
     });
   }
+});
+
+test("Football keeps the link's actor pin on the first render, before effects run", async () => {
+  const { actorReadParams } = await import("../dashboard/frontend/src/services/actor-reads.js");
+  const manifest = {
+    publicationVersion: "41",
+    capabilities: { versionedReads: { player: true } },
+  };
+  const p = await providers({ pinnedManifest: manifest, currentManifest: manifest });
+  await withBrowser(async (f) => {
+    f.view.location = new URL("https://site.test/?v=41");
+    const seen = [];
+    function Profile() {
+      const current = p.useFootball();
+      seen.push(actorReadParams(current.manifest, "player", { id: "p_aaaaaa", season }));
+      return null;
+    }
+    await f.render(h(p.FootballProvider, null, h(Profile)));
+    assert.equal(seen[0].generation, "41");
+    assert.ok(!seen[0].versioned);
+    seen.length = 0;
+    f.view.location = new URL("https://site.test/");
+    await f.render(h(p.FootballProvider, null, h(Profile)));
+    assert.equal(seen[0].generation, "41");
+    assert.equal(seen[0].versioned, 1, "leaving the link restores ordinary caching");
+  });
 });

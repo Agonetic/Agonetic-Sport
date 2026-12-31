@@ -197,3 +197,32 @@ test("the compact directory isolates explicit publications in both directions", 
   const after = await draw("after");
   assert.deepEqual({pinned, after}, {pinned: ["grey", "pinned"], after: ["grey", "error"]});
 });
+
+test("P7: the player's calendar has no previous figures on the first render of a link", async (t) => {
+  const load = tree({
+    "services/compact-reads.js": {
+      compactQuery: (params) => JSON.stringify(params),
+      compactGeneration: (manifest) => manifest.publicationVersion,
+      readCompactPages: async (_kind, params) => (await setImmediate(), params),
+      mergeActorPages: ({ generation }) => ({ meta: {}, generation }),
+    },
+  });
+  const actor = load("hooks/useActorRead.js").default;
+  const { actorReadParams } = load("services/actor-reads.js");
+  const seen = [];
+  function Calendar({ manifest }) {
+    const params = actorReadParams(manifest, "club", { id: "t_aaaaaa", season: "2027/2028" });
+    const read = actor(manifest, "club", params);
+    seen.push(read.value?.generation ?? "grey");
+    return null;
+  }
+  const page = await mount(t);
+  const draw = async (manifest) => {
+    seen.length = 0;
+    await page.render(h(Calendar, { manifest }));
+    for (let i = 0; i < 8; i++) await page.act(() => setImmediate());
+    return [...new Set(seen)];
+  };
+  assert.deepEqual(await draw({ publicationVersion: "40" }), ["grey", "40"]);
+  assert.deepEqual(await draw({ publicationVersion: "41", explicitPublication: true }), ["grey", "41"]);
+});

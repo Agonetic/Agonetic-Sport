@@ -47,8 +47,8 @@ async function panel(t) {
   return {
     answers,
     /** What the panel says for a player, once the site holds this publication. */
-    async shows(id, publication, of = season) {
-      Object.assign(f, { season: of, manifest: { publicationVersion: publication } });
+    async shows(id, publication, of = season, explicitPublication = false) {
+      Object.assign(f, { season: of, manifest: { publicationVersion: publication, explicitPublication } });
       await view.render(players(id));
       const html = view.html();
       return /(\d+) min/.exec(html)?.[1] ?? (html.includes('role="status"') ? "loading" : html);
@@ -85,4 +85,14 @@ test("AW3: another player, or another season, never shows the figures of the one
   assert.equal(await page.shows("p_b", "42"), "loading");
   page.answers["42:p_b"] = "HTTP 503";
   assert.match(await page.shows("p_b", "42"), /role="?|errors|button/);
+});
+
+test("AW4: a pinned award panel cannot borrow or lend figures during a refresh", async (t) => {
+  const page = await panel(t);
+  page.answers["41:p_a"] = figures("p_a", 90);
+  assert.equal(await page.shows("p_a", "41"), "90");
+  assert.equal(await page.shows("p_a", "42", season, true), "loading");
+  page.answers["42:p_a"] = figures("p_a", 180);
+  assert.equal(await page.shows("p_a", "42", season, true), "180");
+  assert.equal(await page.shows("p_a", "43"), "loading");
 });

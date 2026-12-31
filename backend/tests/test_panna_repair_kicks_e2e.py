@@ -690,9 +690,8 @@ class RepairKicks(OptaFilesCase):
     def test_an_identical_shot_file_can_lose_seconds_without_losing_the_confirmed_decision(self):
         mid = self.held_equaliser()
         self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
-        self.db.execute("""UPDATE core.shots SET period='penalties'
-            WHERE season_id=2026 AND match_id=%s AND provider_shot_key IN ('104','107')""", (mid,))
         self.publish_scores()
+        self.assertEqual(self.apply(self.command("--dry-run"))["updated"], 2)
         expected = {4: "second_half", 5: "second_half", **dict.fromkeys(range(101,108), "penalties")}
         for missing in ({101}, {104}, {5}, set(expected)):
             with self.subTest(missing=missing):
@@ -741,11 +740,39 @@ class RepairKicks(OptaFilesCase):
         for case in ("cup-a", "cup-b", "cup-c"):
             mid = conversion_match(self, case)
             score, _, file, _ = conversions(case)
-            self.db.execute("""UPDATE core.shots SET period='penalties'
+            self.db.execute("""UPDATE core.shots SET period='penalties', second=NULL
                            WHERE season_id=2026 AND match_id=%s AND minute>=121""", (mid,))
             expected = {k: v[1] for k, v in self.shots(mid).items()}
             self.assertEqual(list(expected.values()).count("penalties"), sum(score))
-            for order in (file[::-1], file[::2] + file[1::2]):
+            for order in (file[::-1], file[::2] + file[1::2], [(*r[:3], None, *r[4:]) for r in file[::-1]]):
                 with self.subTest(case=case, first=order[0][1]):
                     self.sync(shots=order)
                     self.assertEqual({k: v[1] for k, v in self.shots(mid).items()}, expected)
+
+    def test_a_linked_in_play_penalty_can_lose_seconds_too(self):
+        mid = self.held_actions(102, 104)
+        self.db.execute("UPDATE core.matches SET match_date=CURRENT_DATE-2 WHERE id=%s", (mid,))
+        self.publish_scores()
+        self.assertEqual(self.apply(self.command("--dry-run"), limit=3)["updated"], 3)
+        self.sync(shots=[(*r[:3], None, *r[4:]) for r in self.file[::-1]])
+        self.assertEqual({k: v[1] for k, v in self.shots(mid).items()},
+                         {4: "second_half", 5: "second_half", **dict.fromkeys(range(101,108), "penalties")})
+
+    def test_ordinary_shots_by_the_same_disputed_taker_keep_their_verified_credit_and_half(self):
+        mid = self.match("clock", score=(0, 0), days=2)
+        rows = [("clock", 701, 45, 28, A, "a3", SAVED), ("clock", 702, 66, 4, A, "a3", SAVED)]
+        self.sync(shots=rows)
+        self.db.execute("UPDATE core.shots SET period='first_half' WHERE season_id=2026 AND minute=45")
+        for i, (_, key, minute, second, side, actor, kind) in enumerate(rows, 1):
+            self.db.execute("""INSERT INTO core.match_actions(season_id, match_id, ordinal,
+                event_id, team_id, source_player_key, minute, second, type_code, period_code, x, y)
+                VALUES (2026,%s,%s,%s,%s,%s,%s,%s,%s,%s,90,50)""",
+                (mid, i, key, self.team[side], actor, minute, second, kind, i))
+        self.db.execute("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,candidate_entity_ids)
+                           VALUES ('player','opta','a3','N','AMBIGUOUS',ARRAY[%s]::int[])""", (self.player["a3"],))
+        prior = """SELECT provider_shot_key,player_id,period::text FROM core.shots
+                   WHERE season_id=2026 AND match_id=%s ORDER BY provider_shot_key"""
+        expected = [("701", self.player["a3"], "first_half"), ("702", self.player["a3"], "second_half")]
+        self.assertEqual(self.db.execute(prior, (mid,)).fetchall(), expected)
+        self.sync(shots=[(*s[:3], None, *s[4:]) for s in rows[::-1]])
+        self.assertEqual(self.db.execute(prior, (mid,)).fetchall(), expected)

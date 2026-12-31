@@ -12,8 +12,17 @@ import re
 from urllib.parse import urlparse
 
 from ..archive_regulation import _distinct, _pair
+from .archive_sides import _alias
 
 BOOK = Path(__file__).resolve().parents[1] / "sources/data/reviewed_archive_decisions.json"
+
+
+class DisputedOrder(ValueError):
+    """Holding just the dated row would corrupt its neighbours' positions."""
+
+
+def aliases(sheet):
+    return [_alias(sheet["country"], sheet[side]) for side in ("home", "away")]
 
 
 def _valid(sheet):
@@ -105,11 +114,12 @@ def reordered(records, key, new_date):
 def project(conn, season, matches, rows, provider_of):
     book = reviewed()
     candidates = {m["key"]: i for i, m in enumerate(matches) if m["key"] in book}
-    if not candidates:
+    moved = {k for k, s in book.items() if s["season"] == season and s["date"] != s["verified"]["date"]}
+    if not candidates and not moved:
         return matches, rows, set()
     stored = dict(conn.execute("""SELECT archive_key, match_date::text FROM core.matches
                      WHERE season_id=%s AND archive_key=ANY(%s) AND archive_key IS NOT NULL""",
-                               (season, list(candidates))).fetchall())
+                               (season, sorted(moved | set(candidates)))).fetchall())
     held = set(stored)
     matches = list(matches)
     for key, index in candidates.items():
@@ -138,4 +148,8 @@ def project(conn, season, matches, rows, provider_of):
         rows[index] = dict(row, **fields(sheet))
         matches[index] = dict(match, date=day, goals=[
             dict(goal, minute=proof[-1]) for goal, proof in zip(match.get("goals") or [], sheet["goals"])])
+    for key in moved & held:
+        if (key not in candidates or stored[key] != book[key]["date"]
+                or matches[candidates[key]].get("date") != stored[key]):
+            raise DisputedOrder(f"{key}: the corrected archive order cannot be verified")
     return matches, rows, held

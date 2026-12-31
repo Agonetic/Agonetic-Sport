@@ -5,8 +5,9 @@ import re
 
 import psycopg
 
-from .archive_decision_proof import fields, reordered, reviewed
+from .archive_decision_proof import aliases, fields, reordered, reviewed
 from .archive_regulation import _SHEETS, _digest
+from .archive_sides import _LINKS
 from .missing_shot_periods import _LOCK
 
 
@@ -69,11 +70,13 @@ def _events(row, sheet, corrected=False):
         yield [i, minute, int(minute), player, row[5 if side == "home" else 6], home, away, False]
 
 
-def _reason(row, sheet, context, events):
+def _reason(row, sheet, context, events, bindings):
     (_, _, _, _, _, home, away, ht, at, hr, ar, status, source, edition, day, h, a, fh, fa, eh, ea,
      ph, pa, undated, pens, protected) = row
     if protected or not context or context[-1]:
         return "protected"
+    if [bindings.get(k) for k in aliases(sheet)] != [home, away]:
+        return "identity"
     if (home == away or undated is not None or pens is not None or status != "finished"
             or (source, edition, h, a) != tuple(sheet[x] for x in ("provider", "edition", "home", "away"))
             or (context[0], context[1] or "") != (sheet["country"], sheet["round"])
@@ -86,9 +89,11 @@ def _reason(row, sheet, context, events):
         return "known"
     # Formerly unparsed return legs can still have an empty extra period
     # after the two sides were repaired. Require the exact first-leg evidence.
+    known_clock = (any(g[0] != g[-1] for g in sheet["goals"]) and [hr, ar] == t["regulation"])
     if (day != sheet["date"] or [fh, fa] != sheet["final"]
             or ([eh, ea] != sheet["final"] and not ("first_leg" in sheet and eh is None and ea is None))
-            or [ph, pa] != (sheet["kicks"] or [None, None]) or hr is not None or ar is not None):
+            or [ph, pa] != (sheet["kicks"] or [None, None])
+            or ((hr is not None or ar is not None) and not known_clock)):
         return "changed"
     if events != list(_events(row, sheet)):
         return "changed_goals"
@@ -100,6 +105,10 @@ def _plan(conn, lock):
                         ([sheet["season"] for sheet in book.values()], list(book))).fetchall()
     context = {mid: data for mid, *data in conn.execute(
         _CONTEXT + (" FOR SHARE OF h,a" if lock else ""), ([r[0] for r in rows],))}
+    teams = sorted({team for row in rows for team in row[5:7] if team is not None})
+    links = conn.execute(_LINKS + (" FOR SHARE OF p,t" if lock else ""), (teams,)).fetchall()
+    current = {r[1] for r in links if r[4] != "vega" and r[2] and not r[-1]}
+    bindings = {r[0]: r[1] for r in links if r[4] == "vega" and not r[-1] and (r[2] or r[1] in current)}
     seasons = defaultdict(list)
     for row in rows:
         seasons[row[2]].append(row[0])
@@ -113,7 +122,7 @@ def _plan(conn, lock):
     for row in rows:
         mid, key = row[0], row[4]
         sheet = book[key]
-        reason = _reason(row, sheet, context.get(mid), events[mid])
+        reason = _reason(row, sheet, context.get(mid), events[mid], bindings)
         if reason:
             held[reason] += 1
             continue
@@ -181,7 +190,7 @@ def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
         with conn.transaction():
             conn.execute("SET LOCAL lock_timeout='2s'")
             if dry_run:
-                conn.execute("SET TRANSACTION READ ONLY")
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             elif not conn.execute(f"""SELECT pg_try_advisory_xact_lock({_LOCK})
                                     AND pg_try_advisory_xact_lock(hashtext('vega.archives.apply'))""").fetchone()[0]:
                 return {"status": "locked"}

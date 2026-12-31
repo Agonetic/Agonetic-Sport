@@ -658,7 +658,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
             matches = archive_attestations.project(matches, historic)
         rows = [match_row(m) for m in matches]
         matches, rows, unverified = archive_decision_proof.project(conn, start, matches, rows, provider_of)
-    except ArchiveError as error:
+    except (ArchiveError, archive_decision_proof.DisputedOrder) as error:
         out["refused"] = str(error)
         return out
     wrote = False
@@ -764,7 +764,10 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         if not reason and known and key in archive_decision_proof.reviewed():
             # Never create a new club or change a stored identity on the
             # strength of a file position. Only the explicit repair can write.
-            if (key in unverified or before["row"]["home_team_name"] != match.get("team1")
+            aliases = archive_decision_proof.aliases(archive_decision_proof.reviewed()[key])
+            if (key in unverified or None in known[3:5] or known[3] == known[4]
+                    or [loader._key("team", k) for k in aliases] != list(known[3:5])
+                    or before["row"]["home_team_name"] != match.get("team1")
                     or before["row"]["away_team_name"] != match.get("team2")
                     or before["row"]["competition_season_id"] != str(edition_id)):
                 reason = "fixture_change"

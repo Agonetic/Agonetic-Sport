@@ -205,6 +205,8 @@ jobs:
         run: bun run build
         working-directory: dashboard
         env:
+          # Only publication needs live standings for the prebuilt home pages.
+          VEGA_HOMES_AHEAD: "0"
           NEXT_PUBLIC_API_ORIGIN: https://dngp6kh9jx2bl.cloudfront.net
       - name: Next.js bundle size budgets
         run: python3 tests/support/bundle_budget.py dashboard/frontend/.next

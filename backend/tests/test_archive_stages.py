@@ -51,10 +51,14 @@ class ArchiveStagesTest(unittest.TestCase):
         with self.db.transaction():
             x("""TRUNCATE core.matches,core.rounds,core.competition_seasons,core.competitions,core.provider_ids,
                  core.teams,ops.resource_versions,ops.archive_removals RESTART IDENTITY CASCADE""")
-            store = Store(self.db)
             x("""INSERT INTO ops.archive_removals(kind,id,season_id,archive_key)
                  VALUES ('match',544473,1996,'g:eng-league-cup:1996-09-24:454')""")
-            for mid, sid, eid, key, country, day, rnd, pos, home, away, goals, _ in CASES:
+        self.seed(CASES)
+
+    def seed(self, cases):
+        x, store = self.x, Store(self.db)
+        with self.db.transaction():
+            for mid, sid, eid, key, country, day, rnd, pos, home, away, goals, _ in cases:
                 store.season(f"{sid}/{sid+1}")
                 x("INSERT INTO core.competitions(id,name) VALUES (%s,%s) ON CONFLICT DO NOTHING", (eid, edition(key)))
                 x("""INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label,archive_key,
@@ -284,6 +288,36 @@ class ArchiveStagesTest(unittest.TestCase):
                     competitions=[dict(id=k, name="Cup", country="Angleterre") for k in (edition, twin["competitionId"])])
         with self.db.transaction():
             out = archives._season(self.db, "1996/1997", data, archives.provider_of, {}, {}, write=True)
-        self.assertIsNone(out["refused"])
-        self.assertEqual(next(r for r in out["matches"] if r["key"] == key)["class"], "held")
-        self.assertEqual(self.snapshot()[:6], old[:6])
+        self.assertIn("retired goal-only sheet", out["refused"])
+        self.assertEqual(self.snapshot(), old)
+
+    def test_official_counts_supersede_only_the_disputed_kicks(self):
+        # The goal headers print 2-4, 4-5, 7-6 and 6-7. The first is confirmed
+        # and three are contradicted by the federation or the UEFA report.
+        cases = (
+            (568480, 2000, 3076, "g:fra-coupe-de-france:2001-01-20:1668", "France", "2001-01-20", None, 3140,
+             (9941, "FC Libourne-Saint-Seurin", "FC Libourne-Saint-Seurin", True),
+             (5233, "Grenoble Foot 38", "Grenoble Foot 38", True),
+             ((12, "Gabriel Radojicic", 0, 1), (42, "Javier Delgado", 1, 1), (67, "Jean-Pascal Yao", 1, 2),
+              (73, "Régis Castant", 2, 2)), (2, 4)),
+            (606573, 2005, 3237, "g:fra-coupe-de-france:2006-01-07:1875", "France", "2006-01-07", None, 3408,
+             (6070, "AS Cannes", "AS Cannes", True), (10351, "RCO Agde", "RCO Agde", True),
+             ((23, "Mickaël Poté", 1, 0), (80, "Eric Gamet", 1, 1)), (3, 4)),
+            (638064, 2009, 4817, "g:fra-coupe-de-france:2010-01-09:2089", "France", "2010-01-09", None, 3609,
+             (9664, "Vannes OC", "Vannes OC", True), (4938, "ESTAC Troyes", "Espérance Sportive Troyes Aube Champagne", True),
+             ((112, "Claudio Beauvue", 0, 1), (117, "Laurent Macquet", 1, 1)), (8, 7)),
+            (645899, 2010, 4846, "g:fra-coupe-de-france:2011-01-08:1762", "France", "2011-01-08", None, 3575,
+             (8952, "US Créteil-Lusitanos", "US Créteil-Lusitanos", True), (490, "OGC Nice", "OGC Nice Côte d'Azur", True),
+             ((5, "Jean-Michel Lesage", 1, 0), (18, "Eric Mouloungui", 1, 1)), (5, 6)),
+        )
+        self.seed(cases)
+        before = self.snapshot()
+        plan = self.cli("--dry-run")
+        self.assertEqual(self.cli("--plan-sha256", plan["plan_sha256"], "--at-most", "9")["updated"], 9)
+        self.assertEqual(self.snapshot()[1:-1], before[1:-1])
+        for mid, *_, goals, kicks in cases:
+            with self.subTest(mid=mid):
+                self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,
+                                           away_score_et,home_penalty_score,away_penalty_score,decided_on_penalties
+                                           FROM api.archive_matches WHERE match_id=%s""", (mid,)).fetchone(),
+                                 (*goals[-1][2:], None, None, None, None, *kicks, True))

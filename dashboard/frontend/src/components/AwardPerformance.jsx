@@ -13,6 +13,7 @@ import { actorReadParams } from "../services/actor-reads.js";
 import { usePlayerPower } from "../services/ballon-dor.js";
 import { awardPlayerSummary } from "../services/award-player-summary.js";
 import { matchGrade10 } from "../services/grades.js";
+import DotLoader from "./DotLoader.jsx";
 import { Media } from "./UI.jsx";
 import { KeeperShots, RoleAxes } from "./PowerPlayerAnalysis.jsx";
 import { Panel, fmt } from "./RatingBoard.jsx";
@@ -296,7 +297,7 @@ export default function AwardPerformance({ players, keeper, before }) {
           </span>
         ) : resources.some((r) => !r.value) ? (
           <span className="rb-sub" role="status">
-            {t("ui.loading")}
+            <DotLoader>{t("ui.loading")}</DotLoader>
           </span>
         ) : resources.every((r) => !r.value.count) ? (
           <span className="rb-sub">{t("metrics.empty")}</span>

@@ -2494,6 +2494,59 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual((label, self.watch("m_llllll")[0]), ("2024/2025", "final"))
         self.assertEqual(self.db.execute("SELECT count(*) FROM ops.parse_failures").fetchone()[0], 0)
 
+    def test_an_excluded_country_disclosed_only_by_the_league_profile(self):
+        league = {"id": "l_newJPN", "name": "New Cup"}
+        self._profile_day(league)
+
+    def test_an_existing_empty_profile_does_not_override_a_new_country(self):
+        league = {"id": "l_newJPN", "name": "New Cup"}
+        self.db.execute("""WITH c AS (INSERT INTO core.competitions(name) VALUES ('New Cup') RETURNING id)
+                           INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                           SELECT 'competition','pitchapi','l_newJPN',id FROM c""")
+        self._profile_day(league, empty=True)
+
+    def _profile_day(self, league, empty=False):
+        kick = self.now + timedelta(hours=5)
+        gone = dict(match("m_jjjjjj", kick, "not_started"), league=league,
+                    home_team={"id": "t_jjjjjj", "name": "Far"}, away_team={"id": "t_kkkkkk", "name": "Near"})
+        del gone["season"]
+        self.calendar(match("m_aaaaaa", kick, "not_started"), gone)
+        self.api.routes["/leagues/" + league["id"]] = dict(league, country_code="JPN", season="2026")
+        self.at(self.now)
+        self.drain()
+        self.assertTrue(self.mid("m_aaaaaa"))
+        self.assertFalse(self.db.execute("SELECT 1 FROM core.provider_ids WHERE provider_key=ANY(%s)",
+                         (([] if empty else ["l_newJPN"]) + ["m_jjjjjj", "t_jjjjjj", "t_kkkkkk"],)).fetchone())
+        if empty:
+            self.assertFalse(self.db.execute("""SELECT 1 FROM core.competition_seasons s JOIN core.competitions c
+                                              ON c.id=s.competition_id WHERE c.name='New Cup'""").fetchone())
+        self.assertFalse(any(c in self.api.calls for c in ("/teams/t_jjjjjj", "/teams/t_kkkkkk")))
+
+    def test_a_new_league_from_an_excluded_country_is_not_written(self):
+        # The user removed some leagues (18 Nov 2026, scope.REMOVED); PitchAPI's day calendar
+        # and catalogue still list them. Nothing of them is written: no competition, edition,
+        # match, watch or team seen only there, and neither their league nor their teams are read.
+        removed = {"id": "l_newJPN", "name": "J. League", "country_code": "JPN"}
+        far, near = {"id": "t_jjjjjj", "name": "Far FC"}, {"id": "t_kkkkkk", "name": "Near FC"}
+        self.assertNotIn(removed["id"], scope.REMOVED)
+        kick = self.now + timedelta(hours=5)
+        gone = dict(match("m_jjjjjj", kick, "not_started"), league=removed, home_team=far, away_team=near)
+        del gone["season"]  # as /date gives it: the edition is read from the league's profile
+        self.calendar(match("m_aaaaaa", kick, "not_started"), gone)
+        self.api.routes["/leagues"] = {"leagues": [dict(LIGUE1, seasons=["2025/2026"]), dict(removed, seasons=["2026"])]}
+        self.api.routes["/leagues/" + removed["id"]] = dict(removed, season="2026")
+        self.at(self.now)
+        self.drain()
+        self.at(self.now)
+        self.drain()
+        self.assertTrue(self.mid("m_aaaaaa"))
+        keys = [r[0] for r in self.db.execute("SELECT provider_key FROM core.provider_ids WHERE provider='pitchapi'")]
+        for key in ("l_newJPN", "m_jjjjjj", "t_jjjjjj", "t_kkkkkk"):
+            self.assertNotIn(key, keys)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM core.competitions WHERE name='J. League'").fetchone()[0], 0)
+        self.assertNotIn("/leagues/" + removed["id"], self.api.calls)
+        self.assertFalse([c for c in self.api.calls if c in ("/teams/t_jjjjjj", "/teams/t_kkkkkk")])
+
     def test_a_removed_league_is_neither_collected_nor_kept(self):
         # The user removed some leagues (18 Nov 2026, scope.REMOVED); PitchAPI's day calendar
         # and catalogue still list them. Nothing of them is written: no competition, edition,
@@ -2528,8 +2581,8 @@ class WorkerTest(unittest.TestCase):
         far, near = {"id": "t_jjjjjj", "name": "Far FC"}, {"id": "t_kkkkkk", "name": "Near FC"}
         other = {"id": "p_jjjjjj", "name": "Player Seen There Only"}
         start = self.now
-        before = scope.REMOVED
-        scope.REMOVED = {}
+        before = scope.REMOVED, scope.EXCLUDED_COUNTRIES
+        scope.REMOVED, scope.EXCLUDED_COUNTRIES = {}, frozenset()
         try:
             played, coming = start - timedelta(hours=3), start + timedelta(hours=30)
             self.calendar(
@@ -2554,7 +2607,7 @@ class WorkerTest(unittest.TestCase):
             self.drain()
             self.worker.calculate()
         finally:
-            scope.REMOVED = before
+            scope.REMOVED, scope.EXCLUDED_COUNTRIES = before
         x = self.db.execute
         comp = x("SELECT entity_id FROM core.provider_ids WHERE entity_type='competition' AND provider_key='l_2ApGa4'").fetchone()[0]
         editions = [r[0] for r in x("SELECT id FROM core.competition_seasons WHERE competition_id=%s", (comp,))]

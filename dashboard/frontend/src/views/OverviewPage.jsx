@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import React, {
   lazy,
+  startTransition,
   Suspense,
   useEffect,
   useMemo,
@@ -13,12 +14,12 @@ import React, {
   useState,
 } from "react";
 import Layout from "../components/Layout.jsx";
-import { useFootball } from "../hooks/FootballContext.jsx";
+import { FootballDataContext, useFootball } from "../hooks/FootballContext.jsx";
 import { useResearch } from "../hooks/ResearchContext.jsx";
 import { useResourceBootstrap } from "../services/resource-bootstrap.js";
 import { mirrorHomeState } from "../services/home-bootstrap-preferences.js";
 import { AsyncState, Empty } from "../components/UI.jsx";
-import { useI18n } from "../i18n/I18nProvider.jsx";
+import { I18nContext, useI18n } from "../i18n/I18nProvider.jsx";
 import HomeSkeleton from "../components/HomeSkeleton.jsx";
 import { useHydrated } from "../hooks/useStaticRender.js";
 import useCompactRead from "../hooks/useCompactRead.js";
@@ -55,6 +56,10 @@ import {
 } from "../components/HomeMatchday.jsx";
 import { AlsoShone, PlayerOfTheWeek } from "../components/HomePlayers.jsx";
 import { BallonDorTeaser, NextMatches } from "../components/HomeSeason.jsx";
+// Drawn in the document of every home, so their code comes with it: loaded apart, it arrived after a first update of
+// the page, and React blanked the served cards to draw them again.
+import SeasonTables from "../components/HomeSeasonTables.jsx";
+import TitleRace from "../components/HomeTitleRace.jsx";
 import { useBallonDorRanking } from "../services/ballon-dor.js";
 import { competitionIndex } from "../services/competition-identity.js";
 import { europeFocusIds } from "../../../shared/competition-scope.js";
@@ -64,8 +69,6 @@ import {
   weekPeriodLabel,
 } from "../services/home-insights.js";
 
-const SeasonTables = lazy(() => import("../components/HomeSeasonTables.jsx"));
-const TitleRace = lazy(() => import("../components/HomeTitleRace.jsx"));
 const YourPlayers = lazy(() => import("../components/HomeYourPlayers.jsx"));
 const BallonDorRace = lazy(() => import("../components/HomeAwardRace.jsx"));
 
@@ -80,9 +83,10 @@ function useClock(active) {
   const bootstrap = useResourceBootstrap();
   const [now, setNow] = useState(() => bootstrap?.now || Date.now());
   useEffect(() => {
-    const update = () => setNow(Date.now());
+    // Transitions: the cards take the new time between two gestures, never while the page starts.
+    const update = () => startTransition(() => setNow(Date.now()));
     // A kept page is drawn with the time it was made, hours ago maybe: a match in play is still to come on it.
-    setNow((drawn) => (Date.now() - drawn < 60_000 ? drawn : Date.now()));
+    if (Date.now() - now >= 60_000) update();
     const timer = active ? window.setInterval(update, 60_000) : null;
     document.addEventListener("visibilitychange", update);
     return () => {
@@ -140,9 +144,36 @@ function homeScope(f, focusIds) {
   return { ids: focusIds, chosen: false };
 }
 
+/**
+ * The shared state the cards are drawn with, kept until something they show changes. While the page starts, it is
+ * written again several times with the same content; each time the whole home was drawn again, in one blocking task.
+ * The players' address holds the season and every filter an address carries.
+ */
+function useCardsState(f) {
+  return useMemo(
+    () => f,
+    [
+      f.manifest?.seasons,
+      f.href("/joueurs/"),
+      JSON.stringify(f.preferences),
+      f.performanceData,
+      f.compactPerformanceAvailable,
+      f.setPlayer,
+    ],
+  );
+}
+
 export default function OverviewPage() {
-  const f = useFootball(),
-    { t } = useI18n(),
+  const live = useFootball(),
+    f = useCardsState(live),
+    { refreshManifest } = live,
+    i18n = useI18n(),
+    { t, td } = i18n,
+    // The same for the texts. Those that come after the page (the shots' words) count once they are other words.
+    words = useMemo(
+      () => i18n,
+      [i18n.lang, i18n.messages, td("chart.body.rightFoot")],
+    ),
     research = useResearch(),
     params = useSearchParams();
   const isArchivedSeason =
@@ -151,7 +182,7 @@ export default function OverviewPage() {
       f.season < f.manifest.defaultSeason) ||
     Boolean(params.get("v"));
   const now = useClock(!isArchivedSeason);
-  const scope = homeScope(f, europeFocusIds(f.manifest)),
+  const scope = useMemo(() => homeScope(f, europeFocusIds(f.manifest)), [f]),
     scopeKey = compactScope(scope.ids ? [...scope.ids] : null),
     archived =
       archiveSeason(f.season, f.manifest.defaultSeason, now) ||
@@ -195,7 +226,7 @@ export default function OverviewPage() {
       versionedHome ? { ...common, versioned: 1 } : common,
       {
         clock: versionedHome ? parisDay(now) : Math.floor(now / 300_000),
-        refreshManifest: f.refreshManifest,
+        refreshManifest,
       },
     ),
     personal = useCompactRead(
@@ -206,7 +237,7 @@ export default function OverviewPage() {
           favourites.personalTeams || favourites.personalPlayers,
         ),
         clock: Math.floor(now / 300_000),
-        refreshManifest: f.refreshManifest,
+        refreshManifest,
       },
     );
   // Keep SSR hydration key stable on parisDay(now), while letting an open visible tab
@@ -236,7 +267,7 @@ export default function OverviewPage() {
         !archived &&
         supportsCompactRead(f.manifest, "home-local"),
       clock: versionedLocal ? parisDay(now) : Math.floor(now / 300_000),
-      refreshManifest: f.refreshManifest,
+      refreshManifest,
     },
   );
   // While a newly chosen country's read loads, « À l'affiche » keeps the last country's choice
@@ -258,7 +289,7 @@ export default function OverviewPage() {
     return () => clearTimeout(timer);
   }, [summary.refreshError, retrySummary]);
   useEffect(() => {
-    if (!f.preferencesReady || !research?.ready) return;
+    if (!live.preferencesReady || !research?.ready) return;
     mirrorHomeState({
       preferences: f.preferences,
       season: f.season,
@@ -270,7 +301,7 @@ export default function OverviewPage() {
     if ((summary.value && !summary.loading) || summary.error)
       delete document.documentElement.dataset.homeBootstrapMismatch;
   }, [
-    f.preferencesReady,
+    live.preferencesReady,
     research?.ready,
     f.preferences,
     f.season,
@@ -287,11 +318,34 @@ export default function OverviewPage() {
         ? false
         : Boolean(summary.value?.data?.raceOpen);
   const compactRanking = useBallonDorRanking(f.season, compactRaceOpen);
-  // Keep a single <Layout> mounted across season/filter loading, error, and ready states
-  // so header, navigation, and HomeSettings never unmount on scope changes.
-  const renderReady = (value) => {
-    const data = value.data,
-      currentWeek = fixtureWeek(parisDay(now)),
+  // The visitor's favourites (every list; on the server, the home cookie's): effects 1, 2, 5.
+  const followed = useMemo(
+    () => favouriteSets(research?.data.lists),
+    [entries.map((entry) => entry.kind + entry.id).join()],
+  );
+  // « Course au titre » can open on a followed club's country, which the page's first manifest may leave out.
+  const lacksCountry =
+    Boolean(summary.value?.data) &&
+    !summary.loading &&
+    !summary.error &&
+    slimManifestLacks(f.manifest, {
+      clubs: followed.order.clubs,
+    });
+  useEffect(() => {
+    if (!lacksCountry) return undefined;
+    const read = () => void refreshManifest().catch(() => {});
+    if (typeof window.requestIdleCallback !== "function") {
+      const timer = setTimeout(read, 1500);
+      return () => clearTimeout(timer);
+    }
+    const id = window.requestIdleCallback(read, { timeout: 2500 });
+    return () => window.cancelIdleCallback(id);
+  }, [lacksCountry, refreshManifest]);
+  const data = summary.value?.data,
+    mine = personal.value?.data;
+  const content = useMemo(() => {
+    if (!data) return null;
+    const currentWeek = fixtureWeek(parisDay(now)),
       hasPeriodContent = Boolean(
         data.results?.length ||
         data.featured ||
@@ -319,7 +373,6 @@ export default function OverviewPage() {
         f.competitions,
         data.competitions || [],
       ),
-      mine = personal.value?.data,
       tickerLeagues = localLeagues(
         country,
         competitions.values(),
@@ -356,53 +409,71 @@ export default function OverviewPage() {
             window: data.billboardWindow,
           };
     return (
-      <OverviewContent
-        f={f}
-        scope={scope}
-        scopeKey={scopeKey}
-        competitions={competitions}
-        archived={archived}
-        now={now}
-        country={country}
-        countryLeagues={tickerLeagues}
-        model={{
-          ...data,
-          matchWeek,
-          results,
-          internationals: validPeriod ? data.internationals || [] : [],
-          ranks,
-          featured: validPeriod ? data.featured : null,
-          bestOfFeatured: validPeriod ? data.bestOfFeatured : null,
-          potw,
-          others,
-          performances: [potw, ...others].filter(Boolean),
-          matchIndex: new Map(
-            [...results, ...(data.otherMatches || [])].map((match) => [
-              match.id,
-              match,
-            ]),
-          ),
-          win: validPeriod ? data.win : null,
-          tables: data.tables || [],
-          highlights,
-          tickerUpcoming,
-          yourPlayers: mine?.yourPlayers || [],
-          streakNext: data.streakNext?.time >= now ? data.streakNext : null,
-          leaders: data.leaders || {
-            goals: [],
-            assists: [],
-            clinical: [],
-            wasteful: [],
-          },
-          defences: data.defences || [],
-          defence: data.defences?.[0],
-          progressValue: data.seasonProgress,
-          ranking: compactRanking,
-          raceOpen: compactRaceOpen,
-        }}
-      />
+      <I18nContext.Provider value={words}>
+        <FootballDataContext.Provider value={f}>
+          <OverviewContent
+            f={f}
+            favourites={followed}
+            scope={scope}
+            scopeKey={scopeKey}
+            competitions={competitions}
+            archived={archived}
+            now={now}
+            country={country}
+            countryLeagues={tickerLeagues}
+            model={{
+              ...data,
+              matchWeek,
+              results,
+              internationals: validPeriod ? data.internationals || [] : [],
+              ranks,
+              featured: validPeriod ? data.featured : null,
+              bestOfFeatured: validPeriod ? data.bestOfFeatured : null,
+              potw,
+              others,
+              matchIndex: new Map(
+                [...results, ...(data.otherMatches || [])].map((match) => [
+                  match.id,
+                  match,
+                ]),
+              ),
+              win: validPeriod ? data.win : null,
+              tables: data.tables || [],
+              highlights,
+              tickerUpcoming,
+              yourPlayers: mine?.yourPlayers || [],
+              streakNext: data.streakNext?.time >= now ? data.streakNext : null,
+              leaders: data.leaders || {
+                goals: [],
+                assists: [],
+                clinical: [],
+                wasteful: [],
+              },
+              defences: data.defences || [],
+              ranking: compactRanking,
+              raceOpen: compactRaceOpen,
+            }}
+          />
+        </FootballDataContext.Provider>
+      </I18nContext.Provider>
     );
-  };
+  }, [
+    data,
+    mine,
+    f,
+    words,
+    followed,
+    scope,
+    archived,
+    now,
+    country,
+    answered,
+    shownLocal,
+    compactRanking,
+    compactRaceOpen,
+  ]);
+  // Keep a single <Layout> mounted across season/filter loading, error, and ready states
+  // so header, navigation, and HomeSettings never unmount on scope changes.
   return (
     <Layout
       path="/"
@@ -424,7 +495,7 @@ export default function OverviewPage() {
               )}
             </div>
             <div className="home-toolbar-filters">
-              <HomeSettings f={f} />
+              <HomeSettings />
             </div>
           </div>
           <AsyncState
@@ -435,9 +506,7 @@ export default function OverviewPage() {
           </AsyncState>
         </>
       ) : (
-        <AsyncState resource={summary} loading={<HomeSkeleton />}>
-          {renderReady}
-        </AsyncState>
+        content
       )}
     </Layout>
   );
@@ -445,6 +514,7 @@ export default function OverviewPage() {
 
 function OverviewContent({
   f,
+  favourites,
   scope,
   scopeKey,
   competitions,
@@ -455,27 +525,6 @@ function OverviewContent({
   countryLeagues = null,
 }) {
   const { lang, t } = useI18n();
-  // The visitor's favourites (every list; on the server, the home cookie's): effects 1, 2, 5.
-  const research = useResearch();
-  const favourites = useMemo(
-    () => favouriteSets(research?.data.lists),
-    [research?.data.lists],
-  );
-  // « Course au titre » can open on a followed club's country, which the page's first manifest may leave out.
-  const { refreshManifest } = f;
-  const lacksCountry = slimManifestLacks(f.manifest, {
-    clubs: favourites.order.clubs,
-  });
-  useEffect(() => {
-    if (!lacksCountry) return undefined;
-    const read = () => void refreshManifest().catch(() => {});
-    if (typeof window.requestIdleCallback !== "function") {
-      const timer = setTimeout(read, 1500);
-      return () => clearTimeout(timer);
-    }
-    const id = window.requestIdleCallback(read, { timeout: 2500 });
-    return () => window.cancelIdleCallback(id);
-  }, [lacksCountry, refreshManifest]);
   const {
     matchWeek,
     results,
@@ -491,16 +540,14 @@ function OverviewContent({
     potwRecent,
     others,
     matchIndex,
-    performances,
     leaders,
     streak,
     defences,
-    defence,
     win,
     streakNext,
     raceOpen,
     ranking,
-    progressValue,
+    seasonProgress,
     hasSeasonPlayers,
     yourPlayers,
     tickerUpcoming = null,
@@ -518,7 +565,7 @@ function OverviewContent({
         <div className="home-toolbar">
           <h1 className="sr-only">{t("nav.home")}</h1>
           <div className="home-toolbar-filters">
-            <HomeSettings f={f} />
+            <HomeSettings />
           </div>
         </div>
         <Empty>
@@ -547,6 +594,7 @@ function OverviewContent({
     clubCountries: f.manifest?.clubCountries,
     country,
   });
+  const defence = defences[0];
   const hasWeekSummary = Boolean(potw || win);
   const hasFinishing =
     leaders.clinical.length > 0 || leaders.wasteful.length > 0;
@@ -569,7 +617,7 @@ function OverviewContent({
           </div>
         )}
         <div className="home-toolbar-filters">
-          <HomeSettings f={f} />
+          <HomeSettings />
         </div>
       </div>
       {!results.length &&
@@ -581,7 +629,7 @@ function OverviewContent({
             {t("home.noMatchesWeek")}
           </p>
         )}
-      {results.length > 0 && !performances.length && (
+      {results.length > 0 && !potw && !others.length && (
         <p className="home-meta" role="status">
           {t("home.noEligibleGrade")}
         </p>
@@ -683,7 +731,7 @@ function OverviewContent({
               <BallonDorRace ranking={ranking} />
             </Suspense>
           ) : (
-            <BallonDorTeaser progress={progressValue} raceOpen={raceOpen} />
+            <BallonDorTeaser progress={seasonProgress} raceOpen={raceOpen} />
           )}
         </div>
         {yourPlayers?.length > 0 && (

@@ -15,6 +15,17 @@
  *   POST   /account/checkout           { plan, interval } -> { url, hasTrial } of the payment page (section 13)
  *   POST   /account/portal             { url } of the customer portal; { plan, interval }: on that change
  *   POST   /account/withdrawal         the 14 days: refunds and stops (section 14)
+ *   GET    /account/assistant          the share of its assistant's week used (section 18)
+ *   GET    /account/conversations      its conversations with the assistant, the last one used first (section 19)
+ *   POST   /account/conversations/open    { id } -> { id, title, updatedAt, turns }
+ *   POST   /account/conversations/delete  { id }
+ *   GET    /account/alerts             { level, max, alerts }: what it asked Agon to watch (section 22)
+ *   POST   /account/alerts/delete      { id }
+ *   GET    /account/keys               the personal keys of the MCP server, never their text, and the applications let in
+ *   POST   /account/keys               { name } -> { key, ... }: its text, given this once
+ *   POST   /account/keys/revoke        { id }
+ *   POST   /account/apps               { clientId, name, host } -> { isNew }: an application let in on /autoriser (section 20)
+ *   POST   /account/apps/remove        { clientId }: closed to it from its next request
  *   DELETE /account                    AWS rows, then the Neon user
  * Without a session, signed by their sender instead: POST /account/stripe (section 14), POST /account/auth-mail (section 15).
  */
@@ -27,6 +38,13 @@ import { BillingError, stripeFromEnv } from "./stripe.mjs";
 import { LANGUAGES } from "./billing-texts.mjs";
 import { mailerFromEnv, siteOf, TERMS } from "./mails.mjs";
 import { createAuthMails } from "./auth-mails.mjs";
+import { isKeyName } from "./assistant-store.mjs";
+import { isConversationId } from "./conversation-store.mjs";
+import { isAlertId } from "./alert-store.mjs";
+import { createAddressSeal } from "./alert-address.mjs";
+import { createAlertRun } from "./alert-run.mjs";
+import { createKey } from "./keys.mjs";
+import { isApp, isClientId } from "./apps.mjs";
 
 /** The largest body of a PUT, decoded. A Function URL takes 6 MB; 4 MiB in base64 is 5.6 MB. */
 export const MAX_BODY = 4 * 1024 * 1024;
@@ -41,10 +59,20 @@ const ROUTES = {
   "/account/portal": { POST: "portal" },
   "/account/withdrawal": { POST: "withdraw" },
   "/account/preferences": { GET: "getPreferences", PUT: "putPreferences" },
+  "/account/assistant": { GET: "getAssistant" },
+  "/account/conversations": { GET: "listConversations" },
+  "/account/conversations/open": { POST: "openConversation" },
+  "/account/conversations/delete": { POST: "deleteConversation" },
+  "/account/alerts": { GET: "listAlerts" },
+  "/account/alerts/delete": { POST: "deleteAlert" },
+  "/account/keys": { GET: "listKeys", POST: "createKey" },
+  "/account/keys/revoke": { POST: "revokeKey" },
+  "/account/apps": { POST: "allowApp" },
+  "/account/apps/remove": { POST: "removeApp" },
   "/account/export": { GET: "export" },
   "/account": { DELETE: "erase" },
 };
-const WITH_BODY = new Set(["putPreferences", "checkout", "openMatch"]);
+const WITH_BODY = new Set(["putPreferences", "checkout", "openMatch", "createKey", "revokeKey", "allowApp", "removeApp", "openConversation", "deleteConversation", "deleteAlert"]);
 /** Stripe's calls: no session, a signature on the body instead (stripe.mjs). */
 export const WEBHOOK = "/account/stripe";
 /** Neon Auth's calls: a code or a link to send (auth-mails.mjs). */
@@ -56,7 +84,16 @@ const isOrder = (value) => isOf(["plan", "interval", "locale", "terms"], value);
 /** The change a person asks the portal for. */
 const isChange = (value) => isOf(["plan", "interval"], value);
 const isMatch = (value) => value !== null && typeof value === "object" && Object.keys(value).join() === "match" && typeof value.match === "string" && MATCH_ID.test(value.match);
-const SHAPES = { checkout: isOrder, portal: isChange, openMatch: isMatch };
+/** The one field of a key's request. */
+const isOnly = (key, isValid) => (value) => value !== null && typeof value === "object" && Object.keys(value).length === 1 && isValid(value[key]);
+const isNewKey = isOnly("name", isKeyName);
+const isKeyId = isOnly("id", (id) => typeof id === "string" && /^[a-f0-9]{12}$/.test(id));
+const isConversation = isOnly("id", isConversationId);
+const isAlert = isOnly("id", isAlertId);
+const isNewApp = (value) => value !== null && typeof value === "object" && Object.keys(value).length === 3 && isApp(value);
+const isRemovedApp = isOnly("clientId", isClientId);
+/** The bodies that are a handful of names, by command: the preference document is checked apart (contract.mjs). */
+const SHAPES = { checkout: isOrder, portal: isChange, openMatch: isMatch, createKey: isNewKey, revokeKey: isKeyId, allowApp: isNewApp, removeApp: isRemovedApp, openConversation: isConversation, deleteConversation: isConversation, deleteAlert: isAlert };
 // A revision as If-Match gives it: digits, or an entity tag's quotes around them.
 const REVISION = /^("?)([1-9][0-9]{0,15})\1$/;
 const JSON_TYPE = /^application\/json\s*(;.*)?$/i;
@@ -86,6 +123,10 @@ const CODES = {
   SIGNATURE_INVALID: [400, false, "Signature invalide."],
   NO_CUSTOMER: [409, false, "Aucun abonnement à gérer."],
   PAYMENTS_FAILED: [502, true, "Le service de paiement n'a pas répondu. Réessayez."],
+  LEVEL_REQUIRED: [403, false, "Offre insuffisante."],
+  KEYS_LIMIT: [409, false, "Nombre maximal de clés atteint : supprimez-en une."],
+  APPS_LIMIT: [409, false, "Nombre maximal d'applications atteint : déconnectez-en une."],
+  CONVERSATION_GONE: [404, false, "Conversation introuvable."],
   DELETION_UNAVAILABLE: [503, false, "La suppression du compte n'est pas encore disponible."],
   IDENTITY_DELETE_FAILED: [502, true, "Vos données Agonetic sont effacées ; la suppression de l'identifiant de connexion a échoué. Réessayez."],
   MAIL_UNAVAILABLE: [503, true, "L'e-mail n'est pas parti. Réessayez."],
@@ -128,10 +169,11 @@ function failure(code, headers = {}, { message, path, retry, extra } = {}) {
 /**
  * `verifier`: createSessionVerifier; `origins`: the site origins allowed by CORS; `keyring`: the
  * pass keys (pass.mjs); `store`: createStoreClient; `neon`: { deleteUser } or null (deletion
- * then fails closed); `billing`: the payment provider (stripe.mjs) or null (payments not open: section 13); `authMails`: createAuthMails, or null (no such route); `clock`: whole seconds; `log`: one line per request.
+ * then fails closed); `runAlerts`: createAlertRun, or null (the hourly check then does nothing); `billing`: the payment provider (stripe.mjs) or null (payments not open: section 13); `authMails`: createAuthMails, or null (no such route); `clock`: whole seconds; `log`: one line per request.
  */
-export function createFront({ verifier, origins, keyring, store, neon = null, billing = null, authMails = null, clock = () => Math.floor(Date.now() / 1000), log = () => {} }) {
+export function createFront({ verifier, origins, keyring, store, neon = null, billing = null, authMails = null, runAlerts = null, clock = () => Math.floor(Date.now() / 1000), log = () => {} }) {
   const allowed = new Set(origins);
+  const seal = createAddressSeal(keyring);
 
   /** The provider's page, or a refusal that says nothing of its error (B5). */
   async function paymentPage(ask, note) {
@@ -207,14 +249,34 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
     },
     getPreferences: async (accountId) => reply(200, await store.call("getPreferences", { accountId })),
     putPreferences: async (accountId, input) => reply(200, await store.call("putPreferences", { accountId, ...input })),
+    getAssistant: async (accountId) => reply(200, await store.call("getAssistant", { accountId })),
+    listConversations: async (accountId) => reply(200, await store.call("listConversations", { accountId })),
+    openConversation: async (accountId, { id }) => reply(200, await store.call("openConversation", { accountId, conversationId: id })),
+    deleteConversation: async (accountId, { id }) => reply(200, await store.call("deleteConversation", { accountId, conversationId: id })),
+    async listAlerts(accountId, _input, { email }) {
+      const held = await store.call("listAlerts", { accountId });
+      // The address may have changed since, or have been sealed by a key about to go: the session's takes its place.
+      if (held.alerts.length && email) await store.call("moveAlerts", { accountId, sealed: seal.seal(accountId, email) });
+      return reply(200, held);
+    },
+    deleteAlert: async (accountId, { id }) => reply(200, await store.call("deleteAlert", { accountId, alertId: id })),
+    listKeys: async (accountId) => reply(200, await store.call("listMcpKeys", { accountId })),
+    async createKey(accountId, { name }) {
+      const { text, keyId, secretHash } = createKey();
+      return reply(201, { ...(await store.call("createMcpKey", { accountId, keyId, secretHash, name })), key: text });
+    },
+    revokeKey: async (accountId, { id }) => reply(200, await store.call("revokeMcpKey", { accountId, keyId: id })),
+    allowApp: async (accountId, app) => reply(200, await store.call("allowApp", { accountId, ...app })),
+    removeApp: async (accountId, { clientId }) => reply(200, await store.call("removeApp", { accountId, clientId })),
     async export(accountId) {
-      const held = await store.call("export", { accountId });
+      const { alerts: { sealed, ...alerts }, ...held } = await store.call("export", { accountId });
       const body = {
         format: "vega-account-export",
         v: 1,
         exportedAt: new Date(clock() * 1000).toISOString(),
-        identity: "Your e-mail address, name and sign-in methods are held by Neon Auth, not by Agonetic's servers; this export holds everything Agonetic's servers keep about your account.",
+        identity: "Your e-mail address, name and sign-in methods are held by Neon Auth, not by Agonetic's servers, which keep your address only while you have an alert; this export holds everything Agonetic's servers keep about your account.",
         ...held,
+        alerts: { ...(sealed && { address: seal.open(accountId, sealed) }), ...alerts },
       };
       return reply(200, body, { "content-disposition": 'attachment; filename="agonetic-account-export.json"' });
     },
@@ -357,7 +419,7 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
       if (error instanceof StoreUnavailable) return failure("STORE_UNAVAILABLE", cors);
       if (error instanceof StoreRefusal) {
         note.reason = Object.hasOwn(CODES, error.code) ? error.code : "STORE_REFUSED";
-        if (["ACCOUNT_ERASED", "SUBSCRIPTION_ACTIVE"].includes(error.code)) return failure(error.code, cors);
+        if (["ACCOUNT_ERASED", "SUBSCRIPTION_ACTIVE", "LEVEL_REQUIRED", "KEYS_LIMIT", "APPS_LIMIT", "CONVERSATION_GONE"].includes(error.code)) return failure(error.code, cors);
         if (error.code === "WEEKLY_USED") return failure("WEEKLY_USED", cors, { extra: { until: error.details.until ?? null } });
         if (error.code === "STALE") return failure("STALE", cors, { extra: { revision: error.details.revision ?? null } });
         if (error.code.startsWith("CONTRACT_") && CODES[error.code]) return failure(error.code, cors, { message: error.message });
@@ -370,8 +432,11 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
 
   return async function handler(event) {
     const started = Date.now();
-    // The daily rule of the stack: AWS alone can send an event without a request (a Function URL always adds one).
-    if (event?.source === "aws.events" && !event.requestContext) return billing ? billing.daily() : null;
+    // The two rules of the stack: AWS alone can send an event without a request (a Function URL always adds one).
+    if (event?.source === "aws.events" && !event.requestContext) {
+      if (event.run === "alerts") return runAlerts ? runAlerts() : null;
+      return billing ? billing.daily() : null;
+    }
     const note = { route: "unmatched" };
     const out = await serve(event, note);
     // Only failure() constructs error responses. Its public code is safe when
@@ -400,7 +465,7 @@ function originsOf(text) {
 }
 
 /** VEGA_PASS_KEYS: `name:base64url,name:base64url`; VEGA_PASS_KEY_CURRENT: the name that signs. */
-function keyringOf(env) {
+export function keyringOf(env) {
   const keys = {};
   for (const pair of (env.VEGA_PASS_KEYS ?? "").split(",").filter(Boolean)) {
     const [name, value, ...rest] = pair.trim().split(":");
@@ -413,7 +478,7 @@ function keyringOf(env) {
 /**
  * The front from its environment (the Lambda entry). A missing or invalid setting makes every
  * request answer 503 NOT_CONFIGURED, and the cold start logs the names of the faulty settings
- * (never their values). `deps`: { invoke, fetchJwks, neon, neonFetch, billing, stripeFetch, mailFetch, clock, log } for tests.
+ * (never their values). `deps`: { invoke, fetchJwks, neon, neonFetch, billing, stripeFetch, mailFetch, readFetch, clock, log } for tests.
  */
 export function createFrontFromEnv(env, deps = {}) {
   const log = deps.log ?? (() => {});
@@ -457,6 +522,15 @@ export function createFrontFromEnv(env, deps = {}) {
   }
   const clock = deps.clock ?? (() => Math.floor(Date.now() / 1000));
   const authMails = createAuthMails({ verifier, mailer, site: siteOf(env), clock, log });
+  // The hourly check closes alone too: the alerts stay listed, and what they find waits.
+  let runAlerts = null;
+  if (env.VEGA_READ_ORIGIN) {
+    try {
+      runAlerts = createAlertRun({ store, origin: env.VEGA_READ_ORIGIN, keyring, seal: createAddressSeal(keyring), mailer, site: siteOf(env), now: () => clock() * 1000, log, ...(deps.readFetch && { fetch: deps.readFetch }) });
+    } catch (error) {
+      log(JSON.stringify({ configuration: "alerts closed", problem: error.message }));
+    }
+  }
   if (!neon) log(JSON.stringify({ configuration: "no Neon API key: DELETE /account answers 503 DELETION_UNAVAILABLE" }));
-  return createFront({ verifier, origins, keyring, store, neon, billing, authMails, clock, log });
+  return createFront({ verifier, origins, keyring, store, neon, billing, authMails, runAlerts, clock, log });
 }

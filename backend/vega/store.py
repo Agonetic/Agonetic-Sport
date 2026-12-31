@@ -13,7 +13,7 @@ import psycopg
 from psycopg import sql
 
 from . import joined_details, ml_observations
-from .league_meetings import ReviewedMeetings
+from .league_meetings import ReviewedMeetings, permits_event_refresh, published_goal_keys
 from .normalize import NormalizedFamily, number
 from .period_scores import SCORE_FIELDS, SCORE_PHASES, consistent
 from .seasons import LAST_ARCHIVE_SEASON, season_id, sporting_season
@@ -144,6 +144,27 @@ def _keep_pitch_periods(row, existing):
     if lost_decider or not consistent(new):
         for field in SCORE_FIELDS:
             row.pop(field, None)
+
+
+def cancellation_day(row):
+    """If the two dates disagree, neither can withdraw a result played after the earlier date."""
+    if row.get("status") != "canceled":
+        return None
+    day, kickoff = row.get("match_date"), row.get("kickoff_at")
+    if isinstance(day, datetime):
+        day = day.date()
+    elif isinstance(day, str):
+        day = date.fromisoformat(day[:10])
+    if isinstance(kickoff, datetime):
+        utc = kickoff.astimezone(timezone.utc).date()
+        return min(day, utc) if day else utc
+    return day
+
+
+def obsolete_cancellation(status, day, stored_status, stored_day):
+    """Cancel the old date without withdrawing the result of a later replay."""
+    return (status == "canceled" and stored_status in COUNTED_STATUSES
+            and day is not None and stored_day is not None and day < stored_day)
 
 
 def _pitch_restart(row, current, day):
@@ -1368,7 +1389,7 @@ class Store:
                 fields["name"] = ref.natural_name
         return grouped
 
-    def references(self, batch):
+    def references(self, batch, *, reviewed_match=None):
         grouped = self._reference_fields(batch.references)
         items = sorted(grouped.items())
         # Acquire per-key advisory locks in sorted (kind, key) order first, then pre-lock existing
@@ -1413,6 +1434,8 @@ class Store:
                     (resolved_ids,),
                 )
                 locked[kind] = set(resolved_ids)
+        if reviewed_match and not permits_event_refresh(self.conn, *reviewed_match, batch):
+            raise StoreError("PARTIAL_AFTER_REVIEW")
         known = self._known_references(items, locked)
         for (kind, key), fields in items:
             if (kind, key) not in known:
@@ -1705,16 +1728,16 @@ class Store:
                     raise StoreError("UNEXPECTED_REFERENCE_TABLE")
             self._flush_versions()
 
-    def _defer_to_summary(self, rows, bound_keys):
+    def _summary_days(self, bound_keys):
         """Once /matches/{id} has given a final result, calendars no longer rewrite it.
 
         A calendar can be staler than the match endpoint: without this, a day's
         calendar would put back the score that the +24 h correction just fixed.
         """
-        final = {
-            key
-            for (key,) in self.conn.execute(
-                """SELECT p.provider_key FROM core.provider_ids p
+        return dict(
+            self.conn.execute(
+                """SELECT p.provider_key, coalesce(m.match_date, (m.kickoff_at AT TIME ZONE 'UTC')::date)
+                   FROM core.provider_ids p
                    JOIN core.matches m ON m.id = p.entity_id
                    JOIN ops.family_state f ON f.match_id = m.id AND f.family = 'summary'
                    LEFT JOIN ops.independent_fixture_results r ON r.match_key = p.provider_key
@@ -1723,11 +1746,7 @@ class Store:
                      AND p.provider_key = ANY(%s) AND m.status = 'finished'""",
                 (sorted(bound_keys),),
             )
-        }
-        return [
-            {k: v for k, v in row.items() if k not in SUMMARY_FIELDS} if row["id"] in final else row
-            for row in rows
-        ]
+        )
 
     def save_matches(self, batch, competition_season_id, *, family="summary"):
         """Catalogue/summary match anchors, with explicit season identity."""
@@ -1826,10 +1845,16 @@ class Store:
             round_ids = {}
             # Defer after locking known fixtures. Keep the unmodified calendar
             # as evidence for reviewed metadata, never as a replacement result.
-            sources = (self._defer_to_summary(raw_sources, bound_keys)
-                       if bound_keys and family in ("calendar", "league_matches") else raw_sources)
-            for orig_idx, source in enumerate(sources):
+            summary_days = (
+                self._summary_days(bound_keys) if bound_keys and family in ("calendar", "league_matches") else {}
+            )
+            for orig_idx, source in enumerate(raw_sources):
                 key = source["id"]
+                if key in summary_days:
+                    # Check before stripping the status. A stale cancellation must not move the replay.
+                    if obsolete_cancellation(source.get("status"), cancellation_day(source), "finished", summary_days[key]):
+                        continue
+                    source = {k: v for k, v in source.items() if k not in SUMMARY_FIELDS}
                 if (
                     source.get("provider_season") is not None
                     and source["provider_season"] != label
@@ -1989,6 +2014,10 @@ class Store:
                     if matched_mid is None:
                         matched_mid = self._match_opta_only_match(competition_season_id, sid, row)
                         if matched_mid in reserved:
+                            # The same calendar gives the played fixture its own exact key.
+                            # An unbound cancellation cannot claim it or create a second match.
+                            if row.get("status") == "canceled":
+                                continue
                             matched_mid = None
                     if matched_mid is not None:
                         if reviewed and matched_mid in reviewed.ids and sheet is None:
@@ -1999,9 +2028,13 @@ class Store:
                         locked = self.conn.execute(
                             """SELECT status::text, home_score, away_score, home_score_ht, away_score_ht,
                                       home_score_90, away_score_90, home_score_et, away_score_et,
-                                      home_penalty_score, away_penalty_score FROM core.matches WHERE id=%s FOR UPDATE""",
+                                      home_penalty_score, away_penalty_score, match_date FROM core.matches WHERE id=%s FOR UPDATE""",
                             (matched_mid,),
                         ).fetchone()
+                        if locked:
+                            locked, match_day = locked[:-1], locked[-1]
+                            if obsolete_cancellation(row.get("status"), cancellation_day(row), locked[0], match_day):
+                                continue
                         active = self.conn.execute(
                             """SELECT bool_or(is_current) FROM core.provider_ids
                                WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s""",
@@ -2064,6 +2097,8 @@ class Store:
                         if locked:
                             cur_status = locked[1]
                             incoming_status = row.get("status")
+                            if obsolete_cancellation(incoming_status, cancellation_day(row), cur_status, locked[2]):
+                                continue
                             row_day = row.get("match_date")
                             if isinstance(row_day, datetime):
                                 row_day = row_day.date()
@@ -2112,10 +2147,12 @@ class Store:
                     current = self.conn.execute(
                         """SELECT competition_season_id,season_id,home_team_id,away_team_id,source::text,match_date,status::text,first_finished_at,
                                   home_score,away_score,home_score_ht,away_score_ht,home_score_90,away_score_90,
-                                  home_score_et,away_score_et,home_penalty_score,away_penalty_score
+                                  home_score_et,away_score_et,home_penalty_score,away_penalty_score,
+                                  (kickoff_at AT TIME ZONE 'UTC')::date
                            FROM core.matches WHERE id=%s FOR UPDATE""",
                         (mid,),
                     ).fetchone()
+                    current, kickoff_day = current[:-1], current[-1]
                     live_date, live_status = current[5], current[6]
                     incoming_day = row.get("match_date")
                     if isinstance(incoming_day, datetime):
@@ -2126,6 +2163,9 @@ class Store:
                         except ValueError:
                             incoming_day = None
                     incoming_status = row.get("status")
+                    if obsolete_cancellation(incoming_status, cancellation_day(row), live_status, live_date or kickoff_day):
+                        ids_out[orig_idx] = mid
+                        continue
                     if (incoming_status == "finished" and live_status not in COUNTED_STATUSES
                             and row.get("home_score") is None):
                         # Do not freeze a provisional total as the final result.
@@ -2133,10 +2173,13 @@ class Store:
                         continue
                     # The reviewed sheet owns the fixture and its scores until that decision is retired.
                     # A later calendar may supply other details, but a completed stale result is still stale.
-                    if current[4] == "vega" and live_status in ("finished", "awarded") and (decided := self.conn.execute(
+                    reviewed_matchday = (current[4] == "open_matchday" and self._has_provenance
+                                         and mid in published_goal_keys(self.conn, [mid]))
+                    if (current[4] == "vega" or reviewed_matchday) and live_status in ("finished", "awarded") and (decided := self.conn.execute(
                         """SELECT m.home_score,m.away_score,m.has_playoff FROM core.provider_ids p JOIN core.matches m ON m.id=p.entity_id
-                           WHERE p.entity_type='match' AND p.provider='vega' AND p.entity_id=%s
-                             AND p.is_current AND p.provider_key LIKE 'league-sheet:%%'""", (mid,)
+                           WHERE p.entity_type='match' AND p.provider=%s AND p.entity_id=%s
+                             AND p.is_current AND (p.provider='open_matchday' OR p.provider_key LIKE 'league-sheet:%%')""",
+                        (current[4], mid)
                     ).fetchone()):
                         reported = raw_sources[orig_idx]
                         if (reported.get("status") != live_status
@@ -2651,7 +2694,8 @@ class Store:
                 ("pitchapi:match:" + key,),
             )
             match_row = self.conn.execute(
-                "SELECT season_id,competition_season_id,home_team_id,away_team_id,status::text FROM core.matches WHERE id=%s FOR UPDATE",
+                """SELECT season_id,competition_season_id,home_team_id,away_team_id,status::text,source::text
+                   FROM core.matches WHERE id=%s FOR UPDATE""",
                 (mid,),
             ).fetchone()
             if match_row is None:
@@ -2660,7 +2704,7 @@ class Store:
 
                     ack(self.conn, *lease)
                 return False
-            sid, eid, home, away, status = match_row
+            sid, eid, home, away, status, source = match_row
             # PN-52: Re-verify BOTH Opta family ownership AND current PitchAPI key UNDER the parent match lock
             # (handles concurrent Opta takeover and key demotion even when provider_key was not passed explicitly).
             if self._family_owned_by_opta(mid, family):
@@ -2687,7 +2731,8 @@ class Store:
                 # rows of an accepted answer: refused, the rows kept; the failure path makes the family due again
                 # (FAILURE_MODES.md §37, E02d). A first empty answer is written as before.
                 raise StoreError("EMPTY_AFTER_OBSERVATION")
-            self.references(batch)
+            review = (sid, mid) if source in ("vega", "open_matchday") and family == "events" else None
+            self.references(batch, reviewed_match=review)
             self._unknown(family, batch)
             fingerprint = digest(batch)
             prior = self.conn.execute(
@@ -2713,6 +2758,7 @@ class Store:
                 or prior[0] is None
                 or bytes(prior[0]) != fingerprint
                 or (self._has_provenance and batch.coverage == "ok" and prior_prov == "opta")
+                or (family == "events" and prior_prov == "vega")
             )
             if (changed and family == "shots" and prior_prov == "pitchapi" and batch.coverage == "ok"
                     and prior and prior[0] is not None and prior[1] == "ok"

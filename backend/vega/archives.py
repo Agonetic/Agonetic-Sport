@@ -39,11 +39,13 @@ import sys
 import tempfile
 
 from . import scope
+from .panna import archive_cup_legs
 from .store import Store
 
 from . import archive_attestations, archive_regulation
-from .panna import archive_austria
-from .panna import archive_beneficiaries, archive_cup_finals, archive_cup_ties, archive_decision_proof, archive_goal_pairs, archive_knockouts, archive_sides, archive_stages
+from .panna import (archive_austria, archive_beneficiaries, archive_cup_finals, archive_cup_ties, archive_decision_proof,
+                    archive_goal_order, archive_goal_pairs, archive_knockouts, archive_repeated_goals, archive_sides, archive_stages)
+from .panna.archive_plans import ArchiveError, canonical, store_plan, _stored
 
 LAST_ARCHIVE_SEASON = 2020
 # After LAST_ARCHIVE_SEASON, each archive competition names the PitchAPI competition that
@@ -105,10 +107,13 @@ def code_manifest():
                  HERE / "panna/archive_beneficiaries.py", archive_beneficiaries.BOOK,
                  HERE / "panna/archive_cup_ties.py", archive_cup_ties.BOOK,
                  HERE / "panna/archive_cup_finals.py", archive_cup_finals.BOOK,
+                 HERE / "panna/archive_cup_legs.py", archive_cup_legs.BOOK,
                  HERE / "panna/archive_club_proof.py",
                  HERE / "panna/archive_knockouts.py", archive_knockouts.BOOK,
                  HERE / "panna/archive_goal_pairs.py", archive_goal_pairs.BOOK,
                  HERE / "panna/archive_stages.py", archive_stages.BOOK, HERE / "panna/archive_stage_proof.py",
+                 HERE / "panna/archive_goal_order.py", archive_goal_order.BOOK,
+                 HERE / "panna/archive_plans.py", HERE / "panna/archive_repeated_goals.py", archive_repeated_goals.BOOK,
                  HERE / "panna/archive_decision_proof.py", HERE / "panna/archive_decisions.py",
                  HERE / "panna/archive_regulation.py", archive_decision_proof.BOOK):
         files[f"vega/{path.resolve().relative_to(HERE)}"] = path
@@ -157,8 +162,8 @@ QUARANTINE = {
 }
 
 
-class ArchiveError(RuntimeError):
-    pass
+def _protected_sequences():
+    return archive_repeated_goals.protected_keys() | archive_goal_order.decisions().keys()
 
 
 def twin_keep():
@@ -171,8 +176,10 @@ def twin_keep():
                 if part and part.get("key"):
                     out[part["key"]] = "ledger"
     out.update(dict.fromkeys(QUARANTINE, "quarantine"))
+    out.update(dict.fromkeys(archive_cup_legs.book()["sheets"], "reviewed_cup_leg"))
     out.update(dict.fromkeys(archive_goal_pairs.protected_keys(), "reviewed_goal_pair"))
     out.update(dict.fromkeys(archive_austria.protected_keys(), "reviewed_archive_edition"))
+    out.update(dict.fromkeys(_protected_sequences(), "reviewed_goal_sequence"))
     return out
 
 
@@ -529,8 +536,10 @@ class Loader:
         holds these matches or their goals (FAILURE_MODES.md §23)."""
         competitions, matches = data["competitions"], data["matches"]
         # The archives of the leagues the user removed (scope.py) are not loaded.
-        competitions = [c for c in competitions if family(c["id"]) not in scope.REMOVED_ARCHIVES]
-        matches = [m for m in matches if family(m["competitionId"]) not in scope.REMOVED_ARCHIVES]
+        competitions = [c for c in competitions if family(c["id"]) not in scope.REMOVED_ARCHIVES
+                        and not scope.excluded(c.get("country_code") or c.get("country"))]
+        permitted = {c["id"] for c in competitions}
+        matches = [m for m in matches if m["competitionId"] in permitted]
         if int(label[:4]) <= LAST_ARCHIVE_SEASON:
             return competitions, matches, set()
         ours = self.uncovered(label, competitions)
@@ -574,7 +583,9 @@ class Loader:
         fixture; otherwise it is held. A quarantined key is never removed; an edition goes only with all its matches."""
         start = int(label[:4])
         keep, kept = {m["key"] for m in matches} | set(QUARANTINE), {c["id"] for c in competitions}
+        keep.update(archive_cup_legs.book()["sheets"])
         keep.update(archive_goal_pairs.protected_keys())
+        keep.update(_protected_sequences())
         candidates, held, refused, twins = [], [], [], []
         absorbed = absorbed or {}
         for key, mid, edition in self.conn.execute(
@@ -750,6 +761,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         "SELECT competition_season_id, name, id FROM core.rounds WHERE competition_season_id = ANY(%s)", (known_ids,)).fetchall()}
     stored = goals_stored = events_stored = columns = None
     paired_goals = archive_goal_pairs.protected_keys()
+    sequences = archive_repeated_goals.protected_keys()
+    verified_orders = None
     for position, (match, row) in enumerate(zip(matches, rows)):
         key, edition_id = match["key"], editions[match["competitionId"]]
         if stored is None:
@@ -767,13 +780,14 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                 if event[0] == "goal":
                     goals_stored[match_id].append(tuple(event[EVENT_COLUMNS.index(c)] for c in GOAL_COLUMNS))
         known = stored.get(key)
+        leg = archive_cup_legs.book()["sheets"].get(key)
         cup_final = known and archive_cup_finals.book()["sheets"].get(key)
         stage = known and archive_stages.book()["sheets"].get(key)
         round_id = None
-        if match.get("round") and key not in paired_goals:
+        if match.get("round") and key not in paired_goals and key not in sequences:
             round_id = rounds.get((edition_id, match["round"]))
             if round_id is None:
-                if write and not stage and not cup_final:
+                if write and not stage and not cup_final and not leg:
                     round_id = rounds[(edition_id, match["round"])] = conn.execute(
                         """INSERT INTO core.rounds(competition_season_id, name) VALUES (%s,%s)
                            ON CONFLICT (competition_season_id, name) DO UPDATE SET name=EXCLUDED.name RETURNING id""",
@@ -801,6 +815,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         # Keep both keys before side resolution can create or reassign a club.
         if not reason and key in paired_goals:
             reason = "reviewed_goal_pair"
+        if not reason and key in sequences:
+            reason = "reviewed_goal_sequence"
         if not reason and key.startswith("g:") and key not in historical:
             existing = known and goal_rows(match, known[3], known[4])
             reason = archive_sides.replay_hold(match, before, loader, edition_id,
@@ -817,16 +833,26 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                     or before["row"]["away_team_name"] != match.get("team2")
                     or before["row"]["competition_season_id"] != str(edition_id)):
                 reason = "fixture_change"
-        if not reason and stage:
+        if not reason and leg and (not known or not archive_cup_legs.source_matches(leg, match, known, loader)):
+            reason = "reviewed_cup_leg"
+        if not reason and stage and known[2] > stage.revision and key in archive_goal_order.decisions():
+            if verified_orders is None:
+                # The loader projection omits annotations and external keys.
+                # Check the signed sheets once for this season before skipping.
+                verified_orders = archive_goal_order.verified_replays(conn, stored.keys())
+            if known[0] not in verified_orders:
+                reason = "reviewed_goal_sequence"
+        if not reason and (stage or leg):
             # Verify against the stored owners before Loader.side can create a
             # club. Only the bounded command can publish the reviewed phases.
             values = candidate_values(match, row, edition_id, start, round_id, known[3], known[4],
                                       before["row"]["archive_position"], provider_of)
             incoming = [[_pg_text(v) for v in g] for g in goal_rows(match, known[3], known[4])]
-            if archive_stages.same_replay(stage, known, before, {k: _pg_text(v) for k, v in values.items()},
-                                          incoming, match.get("country")):
+            clubs = archive_cup_legs.book()["clubs"] if leg else None
+            if archive_stages.same_replay(leg or stage, known, before, {k: _pg_text(v) for k, v in values.items()},
+                                          incoming, match.get("country"), clubs=clubs):
                 continue
-            reason = "reviewed_stages"
+            reason = "reviewed_cup_leg" if leg else "reviewed_stages"
         if not reason and cup_final:
             # Compare before binding a club. A replay may supply the old
             # regulation total even after publication of the result.
@@ -1331,10 +1357,6 @@ def plan(conn, sources, seasons=None):
     return result
 
 
-def canonical(value):
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-
-
 def _overall(outcomes):
     values = list(outcomes.values())
     if values and all(v == "applied" for v in values):
@@ -1442,22 +1464,6 @@ def psycopg_errors():
     import psycopg
 
     return psycopg.errors
-
-
-def store_plan(conn, approved):
-    """Keep a plan's exact canonical bytes in ops.archive_plans under their SHA-256 (migration 134); returns it."""
-    body = canonical(approved) + "\n"
-    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    with conn.transaction():
-        conn.execute("INSERT INTO ops.archive_plans(sha256, plan) VALUES (%s, %s) ON CONFLICT (sha256) DO NOTHING", (digest, body))
-    return digest
-
-
-def _stored(conn, digest):
-    row = conn.execute("SELECT plan, applied_at FROM ops.archive_plans WHERE sha256 = %s", (digest,)).fetchone()
-    if row is None or hashlib.sha256(row[0].encode("utf-8")).hexdigest() != digest:
-        raise ArchiveError(f"no stored plan {digest}")
-    return json.loads(row[0]), row[1]
 
 
 def apply_stored(conn, sources, digest, seasons=None):

@@ -6,7 +6,8 @@
  */
 import React from "react";
 import Link from "next/link";
-import { Loader2, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
+import DotLoader from "../DotLoader.jsx";
 import { Media } from "../UI.jsx";
 
 function buildEventChips(p) {
@@ -46,8 +47,7 @@ export default function FantasyLivePane({
       <div className="fc-pane">
         <section className="fc-panel">
           <p className="fantasy-standings-loading">
-            <Loader2 size={14} className="account-spin" aria-hidden="true" />
-            <span>{t("fantasyClub.loading")}</span>
+            <DotLoader>{t("fantasyClub.loading")}</DotLoader>
           </p>
         </section>
       </div>
@@ -189,11 +189,11 @@ export default function FantasyLivePane({
               disabled={loading}
               onClick={onRefresh}
             >
-              <RefreshCw
-                size={12}
-                className={loading ? "account-spin" : undefined}
-                aria-hidden="true"
-              />
+              {loading ? (
+                <DotLoader />
+              ) : (
+                <RefreshCw size={12} aria-hidden="true" />
+              )}
               <span>{t("fantasyClub.live.refresh")}</span>
             </button>
           )}

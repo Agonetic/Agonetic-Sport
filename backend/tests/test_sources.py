@@ -1710,7 +1710,7 @@ class UefaTest(unittest.TestCase):
         from vega.sources import open_matchday
 
         db = self.slow_base()
-        folders = [f"{country}_CUP_test-cup" for country in ("ALB", "AND", "ARM", "AUT", "AZE", "BEL", "BIH", "BUL", "CRO", "CYP", "CZE", "DEN")]
+        folders = [f"{country}_CUP_test-cup" for country in ("ALB", "AND", "ARM", "AUT", "AZE", "BEL", "BIH", "BUL", "CRO", "CZE", "DEN", "ENG")]
         summary = {"season": "2627", "generated_utc": "x", "leagues": [{"folder": f, "league": f, "results": 1, "fixtures": 0, "errors": []} for f in folders]}
         broken, asked = {}, []
 

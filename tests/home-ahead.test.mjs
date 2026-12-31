@@ -188,6 +188,7 @@ test("a home made hours ago is drawn with its own time, then with the visitor's 
     filters: { league: "all" },
     preferences: { favoriteLeagueIds: [] },
     manifest: { defaultSeason: "2027/2028" },
+    href: (path) => path,
   };
   // What the page imports and this test does not look at gives nothing.
   const nothing = new Proxy({}, { get: () => () => null });
@@ -196,6 +197,9 @@ test("a home made hours ago is drawn with its own time, then with the visitor's 
     "../hooks/FootballContext.jsx": { useFootball: () => football },
     "../services/resource-bootstrap.js": {
       useResourceBootstrap: () => ({ now: made, visitorCountry: "FR" }),
+    },
+    "../services/preference-effects.js": {
+      favouriteSets: () => ({ order: {} }),
     },
     "../hooks/useCompactRead.js": {
       __esModule: true,

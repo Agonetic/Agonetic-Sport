@@ -918,7 +918,6 @@ export default {
   "report.winProbCaption": "Вероятности",
   "report.minuteCol": "Минута",
   "legal.toc": "Содержание",
-  "notFound.sparkLogoAria": "Зажечь искру логотипа Agonetic",
   "notFound.title": "Серия пенальти",
   "notFound.lead":
     "Эта страница в офсайде. У вас {shots} ударов, чтобы переиграть вратаря.",

@@ -811,8 +811,16 @@ export default function MatchHead({
         const penalties = navPenalties(match);
         const sameGoals =
           m.home.score === nextHomeScore && m.away.score === nextAwayScore;
+        // Never promote an in-progress tally to a final shoot-out at handoff.
+        const inherit =
+          sameGoals &&
+          (nextStatus !== "finished" ||
+            (m.status === "finished" &&
+              m.home.id === match.home?.id &&
+              m.away.id === match.away?.id &&
+              m.penalties?.[0] !== m.penalties?.[1]));
         const nextPenalties =
-          penalties === undefined && sameGoals ? m.penalties : penalties;
+          penalties === undefined && inherit ? m.penalties : penalties;
         const nextHomeXg = Number.isFinite(match.home?.xg)
           ? match.home.xg
           : m.home.xg;
@@ -916,6 +924,15 @@ export default function MatchHead({
   }, [match.id]);
   const name = match.league || competition?.name || t("ui.competition");
   const compact = Boolean(renderBanner);
+  // Reuse the same corrected score as the match picker.
+  const final =
+    compact && match.status === "finished"
+      ? allMatches.find((m) => m.id === match.id)
+      : null;
+  const finalPenalties =
+    final?.penalties && final.penalties[0] !== final.penalties[1]
+      ? final.penalties
+      : null;
   // The match says its round itself: written before the season's list is there, which only adds the picker.
   const own = String(match.roundName ?? "").trim();
   const round = position
@@ -993,7 +1010,7 @@ export default function MatchHead({
           inplayModel={f.manifest?.inplayModel}
         />
       )}
-      {renderBanner?.(picker)}
+      {renderBanner?.(picker, finalPenalties)}
       {open && position && (
         <Picker
           title={`${name} · ${season}`}

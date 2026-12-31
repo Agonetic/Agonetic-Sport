@@ -295,27 +295,5 @@
     ],
     "sources": ["https://www.fotbal.cz/souteze/mol-cup-olomouc-vyhrala-v-unicove-4-2-po-prodlouzeni/a16951","https://sport.ceskatelevize.cz/clanek/fotbal/cesky-pohar/unicov-v-poharu-trapil-favorita-ale-chytil-v-prodlouzeni-vystrelil-olomouci-postup-25052"],
     "indexed_only": ["Fédération tchèque de football","ČT Sport"]
-  },
-  {
-    "match": "pp92cpsz2mq7487qyg63del0",
-    "competition": "Svenska_Cupen",
-    "season": "2021-2022",
-    "date": "2021-06-30",
-    "clubs": ["b0lgbm8lvo34rtmzew50inyll","bzr0l852mgatvtht5oe7gamap"],
-    "half": [1,0],
-    "regular": [1,1],
-    "final": [4,2],
-    "penalties": null,
-    "own": ["away","ag1po53cfnv3autlvnsdgi3h0",100,0],
-    "goals": [
-      ["home","5mcyu3uxjy5q3s1gq8gpoaxn9",24,0,"first_half"],
-      ["away","46k0vf6vml8ah8t5illmm8tn8",82,0,"second_half"],
-      ["away","ag1po53cfnv3autlvnsdgi3h0",100,0,"extra_time"],
-      ["home","5mcyu3uxjy5q3s1gq8gpoaxn9",104,0,"extra_time"],
-      ["away","cu9utc42drlu1h9jal62zm9sk",115,0,"extra_time"],
-      ["home","5mcyu3uxjy5q3s1gq8gpoaxn9",122,0,"extra_time"]
-    ],
-    "sources": ["https://www.svenskfotboll.se/492ba4/globalassets/distrikt/blekinge/dokument/om-oss/arsberattelse/bff---arsberattelse-2021.pdf#page=11","https://www.sahadan.com/mac/rappe-goif-vs-solvesborgs-goif/pp92cpsz2mq7487qyg63del0","https://www.soccerpunter.com/live-odds/18125770/Raeppe-vs-Solvesborg","https://www.live-result.com/football/matches/match1095389_Raeppe_GOIF-Soelvesborgs_GOIF-online","https://en.wikipedia.org/wiki/2021%E2%80%9322_Svenska_Cupen","https://tribuna.com/fr/match/102126378/"],
-    "indexed_only": ["Blekinge Fotbollförbund","Sahadan","SoccerPunter","Live-Result","Tribuna"]
   }
 ]

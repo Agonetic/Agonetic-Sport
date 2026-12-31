@@ -108,7 +108,7 @@ async function open(t, { endpoints = false, fallback, minutes = 113, feed = null
     "../services/match-preview.js": { useCompetitionTable: (_, enabled) => (say.preview = enabled, null), tableRow: () => null, place: String, countdown: () => null },
     "../services/match-reserve.js": { holdsOverviewRest: () => false, useHoldWindow: () => false, winProbabilityKey: (id) => "match-win-probability:" + id },
     "../services/match-grades.js": { useMatchGrades: () => new Map(), leadingPlayers: () => [], playerOf: () => null },
-    "../services/forecasts.js": { useMatchWinProbability: () => null },
+    "../services/forecasts.js": { useMatchWinProbability: () => say.outcome ?? null },
     "./MatchSummary.jsx": { __esModule: true, default: component("MatchSummary"), SummaryBanner: component("SummaryBanner"), useSummaryReview: (match, on) => (on ? {} : null) },
   }));
   const football = {
@@ -175,6 +175,8 @@ async function open(t, { endpoints = false, fallback, minutes = 113, feed = null
       await wait(1);
     },
     note: () => text("scoreboard-shootout"),
+    bannerNote: (pair) => all((e) => e.type?.default?.name === "MatchNav" || e.type?.name === "MatchNav")[0]
+      .props.renderBanner(null, pair).props.afterNote,
     mounts: () => mounts,
     preview: () => say.preview,
     /** What a visitor sees: the view, the score, the state in words, and the feed's blocks. */
@@ -593,4 +595,16 @@ test("a delayed retry does not extend the provisional score probe", async (t) =>
   assert.deepEqual([tries, page.say.probing], [1, false]);
   await page.wait(2);
   assert.deepEqual([tries, page.seen().score], [2, "3 – 1"]);
+});
+
+test("a finished match keeps the shoot-out in its banner when no goal minutes were reported", async (t) => {
+  const base = baseOf("finished");
+  base.away.score = 2;
+  const page = await open(t, { minutes: 24 * 60, base });
+  assert.equal(page.bannerNote(null), null);
+  assert.match(page.bannerNote([4, 5]), /4–5/);
+  await page.tell({ outcome: { penalties: [3, 0] } });
+  assert.match(page.bannerNote([4, 5]), /3–0/);
+  await page.tell({ outcome: { extraTime: true, penalties: null } });
+  assert.doesNotMatch(page.bannerNote([4, 5]), /4–5/);
 });

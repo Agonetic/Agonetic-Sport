@@ -42,6 +42,8 @@ each address, as before: a player's page is never older than it was, only faster
 - **B7.** A block asks for the club's calendar or a season before while the one answer is on its way: it waits for it (PP-8).
 - **B8.** The block that asks before the page's code has said that the answer is expected: it would ask by itself. The page says so as it is drawn, before
   any of its blocks reads (seen in a browser on 30 December: without that, the six reads of a page opened by its address were made).
+- **B9.** A slow phone asks for the last blocks seconds after the answer has come, which no browser may keep (max-age=0): they take their parts for thirty
+  seconds, those of the same opening (PP-9; seen on 31 December: his seasons with a national team were asked for again, two reads of 0.4 s).
 
 ## C. When a kept page is served
 

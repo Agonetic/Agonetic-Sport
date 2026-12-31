@@ -134,6 +134,10 @@ def reviewed_goal_keys():
     return frozenset(k for _, k in _goal_names())
 
 
+def has_reviewed_goal_period(owner, key):
+    return _goal_names().get((owner, key), {}).get("period_verified") is True
+
+
 @cache
 def reviewed_goal_owners():
     return frozenset(owner for owner, _ in _goal_names())
@@ -178,7 +182,7 @@ def reviewed_goal_period(fixture, key, row, raw, *, anchored=False):
     if anchored and second is None:
         second = _goal_names().get((fixture[0], key), {}).get("second")
     r = _reviewed_goal(fixture, key, row.team, row.minute, second, row.own, row.x, row.y)
-    if not r or not r.get("period_verified"):
+    if not r or not has_reviewed_goal_period(fixture[0], key):
         return None
     return r["period"] if _agrees(r, goal_action(raw, key), row.team, row.minute, second) else None
 

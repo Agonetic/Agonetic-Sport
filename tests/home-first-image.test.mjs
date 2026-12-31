@@ -1,6 +1,5 @@
-// The home's largest image on a phone: the two crests of the match of the week. The home's content comes hidden in its
-// HTML until the last of it has arrived, and an image asked for lazily waits for that: the crests came last. Asked for at
-// once, they are there when the content shows; behind the styles (`priority="low"`), or the first paint waits for them.
+// Only the two unique score crests should be requested eagerly. Their large
+// decorative copies are themselves LCP candidates and use the same URLs.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { React, compile, defaultI18nContext, renderToStaticMarkup, src } from "./support/render-component.mjs";
@@ -36,7 +35,7 @@ const { MatchOfTheWeek } = await compile("components/HomeMatchday.jsx", {
 test("the two crests of the match of the week are asked for at once, and nothing else of its card", () => {
   const match = { id: "m", date: "2026-12-05", league: "L", home: { id: "a", name: "A", score: 1 }, away: { id: "b", name: "B", score: 0 } };
   renderToStaticMarkup(React.createElement(MatchOfTheWeek, { match, ranks: new Map() }));
-  assert.deepEqual(asked.filter(([, , first]) => first), [["crest home-crest-lg", "A", "low"], ["crest home-crest-lg", "B", "low"]]);
+  assert.deepEqual(asked.filter(([, , first]) => first), [["", "A", true], ["", "B", true], ["crest home-crest-lg", "A", "low"], ["crest home-crest-lg", "B", "low"]]);
   assert.ok(asked.length > 2, "the card draws other images");
 });
 

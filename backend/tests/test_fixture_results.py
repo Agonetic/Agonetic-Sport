@@ -62,6 +62,48 @@ class FixtureResults(unittest.TestCase):
         batch = normalize_family("date" if family == "calendar" else family, data, collector_received_at=received)
         return fixture_results.capture(self.db, batch, family=family)
 
+    def test_calendar_cannot_move_a_confirmed_summary_back_to_its_cancelled_date(self):
+        api = FakeApi()
+        client = PitchClient("pk_test_synthetic", interval=0, retries=0, transport=api)
+        collector = worker.Worker(self.store, client)
+        day = self.now.date()
+
+        def calendar(row):
+            api.routes["/date/" + day.isoformat()] = {"matches": [row]}
+            enqueue(self.db, "score", "calendar", target_date=day)
+            collector.calendar(claim(self.db, "score", family="calendar"))
+
+        calendar(self.row)
+        mid = self.sql("SELECT id FROM core.matches").fetchone()[0]
+        api.routes["/matches/" + KEY] = dict(self.row, score_home=3)
+        enqueue(self.db, "score", "summary", entity_type="match", entity_id=mid)
+        collector.summary(claim(self.db, "score", family="summary"))
+
+        def stored():
+            return self.sql("SELECT match_date,kickoff_at,status,home_score,away_score FROM core.matches").fetchall()
+
+        old = match(KEY, datetime(2025, 11, 18, 19, tzinfo=timezone.utc), "canceled")
+        before, proof = stored(), self.ledger()
+        self.assertEqual(before[0][2:], ("finished", 3, 0))
+        for packet in (old, dict(old, date=None), dict(old, date=self.row["date"]), old):
+            calendar(packet)
+            self.assertEqual(stored(), before)
+            self.assertEqual(self.ledger(), proof)
+
+    def test_a_withdrawal_of_the_original_date_does_not_replace_the_independent_result(self):
+        self.save(self.row, family="summary")
+        proof = self.ledger()
+        old = match(KEY, datetime(2025, 11, 18, 19, tzinfo=timezone.utc), "canceled")
+        for i, family in enumerate(("calendar", "summary", "league_matches"), 1):
+            for packet in (old, dict(old, date=None), dict(old, date=self.row["date"])):
+                self.save(packet, family=family, delta=i)
+                self.assertEqual(self.ledger(), proof)
+        self.save(dict(self.row, status="canceled"), family="summary", delta=5)
+        self.assertEqual(self.sql(f"SELECT status,match_date FROM {TABLE}").fetchall(), [("withdrawn", None)])
+        withdrawn = self.ledger()
+        self.save(dict(self.row, status="canceled"), family="summary", delta=6)
+        self.assertEqual(self.ledger(), withdrawn)
+
     def test_collector_calendar_summary_and_league_use_payload_before_overwrite(self):
         api = FakeApi()
         client = PitchClient("pk_test_synthetic", interval=0, retries=0, transport=api)

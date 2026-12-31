@@ -1,3 +1,114 @@
+# The alert's e-mail becomes a poster (31 December 2026, `claude/affiche-alertes`)
+
+- Question (owner): the aired e-mail was « un peu trop basique et simplette ». Two directions drawn on a real player, « l'affiche » chosen.
+- It opens on one player: his face in the dots of our symbol behind his ten last matches, his club's colour on the last five, his two averages, and what changed the most in his play (« gagne maintenant 55 % de ses duels, contre 41 % avant »), counted on the same ten matches. The others come under him.
+- The four kinds of alert and the eight languages have it. Without a photo, without a picture, the same e-mail with its figures.
+- The site draws the picture (`/api/alert-image`): its address holds file names and ten numbers, nothing somebody could forge a text with. No new table, no migration, no model.
+- Tried on tonight's real players in Ligue 2, and on the crests of its 18 clubs. Not seen yet: a real e-mail in a mailbox, and how each e-mail program draws it.
+- To put online: the site's part on `main` first or together, since e-mail programs cannot read a picture on the beta, then a Deploy.
+
+# Agon goes further, the server half (31 December 2026, `claude/agon-serveur-5-points`)
+
+- Question (owner): « permettre à Agon de faire des trucs sympas et poussés », then « lance les 5 points alors ». The pages stay on `claude/agent-ia-et-mcp` (#654), shown on the private beta alone.
+- Find a player: a new read of the API (`/api/read/players/scout`), several statistics at once, each placed among the players of the same position. Reserved to Plus, like the figures it reads. Who looks like him, and a comparison of two to six.
+- Why a club concedes, scores or wins less: its figures against its championship and its season before, the gap in goals shared out among its causes.
+- « Et si… ? »: the end of a season played again 10,000 times with the results asked, and a transfer by the site's own two reads. Nothing new in the base.
+- A match prepared: a page under a drawn address, open to whoever has it. It holds only what everybody reads for free; having one written asks for Plus. $0.045 to $0.050 each. Account migration 013.
+- Alerts: « préviens-moi quand… », looked at every hour, 5 in Plus and 20 in Pro, three e-mails a day at most. The reader's address is kept enciphered while one alert lives. Account migration 014, a new hourly rule on AWS.
+- Also: match hours in the reader's time zone; a long list starts over when the data moves on between two pages, where it failed for up to a minute; a birth date taken from the linked profile when ours is missing (migration 341, a view).
+- Agon's own tools are in a file the MCP server never loads: its package had gone past its limit.
+- To put online: a whole Deploy, then the pages on the beta. Nothing changes on the public site.
+
+# Our logo in Claude and ChatGPT (31 December 2026, `claude/logo-plugins`)
+
+- Question (owner): « on met logo de agonetic » in place of the « M » beside the tool's name in Claude.
+- That place is not ours to fill: Claude asks Google's favicon service for the domain of the server's address (claude.com/docs names that service; its two last names are what the reports of others show). Read there: our logo for `agonetic.com`, nothing for AWS's domain, where the private beta's server lives. So it comes with our own address, at the opening.
+- What the server can give, it gives now: its logo, written in its own card, which Claude shows on our chart in the side panel and in full screen. It is the small drawing of the favicon, readable at 24 pixels.
+- ChatGPT takes a picture in the form that adds a server by hand (PNG, 10 KB at most), and the listing's logo from its store.
+- Not seen yet in either application. To put online: a Deploy.
+
+# The plugin's first real try: Claude drew its own chart (31 December 2026, `claude/graphique-annonce`)
+
+- Question (owner): the plugin is connected in Claude on the beta, check it. Sign-in and five calls went through, no error. « Montre-moi les meilleurs buteurs de Ligue 1 en graphique » gave the right figures in a chart drawn by Claude, not ours.
+- The log: after the call Claude asked for the tools, then for the list of resources, and never for the chart's page. The list was empty, since the specification lets a server leave such a page out of it.
+- Now the list names the page, the server says that it draws, and each result names the page again. The site's address leaves the server's own card: nothing read it, and the author of another connector saw Claude stop drawing with it (modelcontextprotocol/ext-apps, issue 671).
+- Not seen yet: that Claude then opens the page. A `resources/read` in the log after a `tools/call` tells.
+- To put online: a Deploy; nothing of the site.
+
+# Agon, the server half: names linked, favourites known, questions to go on with (31 December 2026, `claude/assistant-outils`)
+
+- Question (owner): the assistant, now « Agon », knows the favourite clubs and players, proposes two or three questions after an answer, opens the page of what it names, and shows its reads as it goes. The page is on `claude/agent-ia-et-mcp` (PR 654); a Deploy runs from main alone.
+- Names: linked by the server from what the tools gave, the first time each is written; nothing when a name means two pages.
+- Reads: each one is announced, then closed with the names it found.
+- Favourites: the account hands over five clubs, three national teams and ten players at most with the question.
+- The 62 questions asked again one at a time: one false (a list cut among equals), four awkward, corrected in the tools and the rules. One reader waits 3.8 s (median).
+- Not seen yet: the real model with the favourites, the questions to go on with and the new rules.
+- To put online: a whole Deploy, with the plugins' part below. Seen on the private beta alone.
+
+# The plugins sign in with the account, the server half (31 December 2026, `claude/assistant-outils`)
+
+- Question (owner): official plugins for Claude, ChatGPT and Gemini, free with any account, that a person picks and signs in to. The pages and `plugins/` are on `claude/agent-ia-et-mcp` (PR 654).
+- The applications an account let in are a list of its own (migration 012, one new table). The list decides: a token of an application that is not on it opens nothing, since Neon keeps a refresh token good after its agreement is erased.
+- Five questions ready to pick, and the site's chart shown inside Claude and ChatGPT. It travels beside the figures, so the model reads no more than before. `src/mcp/chart-view.mjs` is written by `src/mcp/view/build.mjs`, which reads the site's pages of PR 654 and stays there.
+- The private beta stands behind Vercel's sign-in, which no application passes: there the server is reached at its function's own address, and the Deploy now accepts it.
+- To put online: a whole Deploy, everything still off for the public; then the beta's pages; then Neon's OAuth server, on the owner's word.
+
+# Fewer turns before an answer, and what 62 questions to the real model showed (31 December 2026, `claude/assistant-outils`)
+
+- Question (owner): are the assistant's figures right, with charts too, and can it answer sooner? The pages are on `claude/agent-ia-et-mcp` (PR 654); a Deploy runs from main alone.
+- Asked to the real model, before and after, as a free account: every answer read again against its own reads, no wrong score, date, total, player or club. 15 answers had a clumsy sentence or an invented link.
+- Sooner: the tools take « PSG », « Kylian Mbappé » or « España » themselves, where the model first had to look each name up. 2.0 turns with the model instead of 2.5, 11% cheaper.
+- Corrected: a list of matches or a ranking gives its competition's page; a change of Elo says since when; a ranking that falls back to last season says so; a player's club tells namesakes apart; « Manchester City » no longer gives the women's team; what the tools cannot read is no longer said to be missing from the site.
+- To put online: a whole Deploy. Seen on the private beta alone; the public site shows neither the assistant nor the MCP server.
+
+# The beta follows a push, not the clock (31 December 2026, `claude/beta-suit-main`)
+
+- Seen: `beta.yml` was to run every hour at :17. GitHub started none of its first four hours (14:17 to 17:17 UTC); only the runs asked by hand worked. GitHub's documentation says that a schedule can be late or dropped, and the other scheduled workflow of this repository, set at 08:00 UTC on 26 December, ran at 14:38.
+- Done: a push that changes the site on `main` starts the merge. It waits until an hour after `beta` last moved, so that Vercel bills one build an hour at most, and takes everything that came meanwhile. The schedule stays as a net.
+- To verify: the first run that a push starts.
+
+# Charts in the assistant's answers, and the conversations it keeps: the server half (31 December 2026, `claude/assistant-semaine`)
+
+- Question (owner): an interactive chart when the question suits one, and one's past conversations on the side as at OpenAI. The pages are on `claude/agent-ia-et-mcp` (PR 654); a Deploy runs from main alone.
+- Charts: drawn from the rows a tool read, none of their figures written by the model. The rankings of players take a first round and a least number of minutes.
+- Conversations: kept by the account when an answer ends (migration 011, two new tables), 200 at most, listed, opened and deleted through the account API; they leave with the account and are in its export. Without a name given by the page, nothing is kept.
+- To put online: a whole Deploy, then the page on the beta. The other way round, the assistant refuses every question.
+
+# The assistant's week, counted in what it costs (31 December 2026, `claude/assistant-semaine`)
+
+- Question (owner): a weekly limit as at OpenAI or Anthropic, counted in the cost of use and not in questions, with a circle that shows the share used.
+- Done: the account's week starts on Monday (UTC). Each answer adds what its tokens cost at the model's price; an open question holds an ordinary one's cost, so that several sent together do not pass as one; a failed one costs nothing, five times a day at most.
+- Amounts (owner, 31 December): a dollar a month in Plus and three in Pro, so $0.23 and $0.69 a week, about 25 and 75 ordinary questions ($9.17 for 1,000, measured on 25 December). One line each in `dashboard/shared/assistant-plans.js`.
+- The site is told a share and a day, never an amount.
+- Migration `010_assistant_cost.sql`: one column with a default, on a table that only the beta fills.
+- To put online: a whole Deploy. Until the beta's page follows, it shows no count.
+
+# The waiting signs come from Dot Matrix (31 December 2026, `claude/loaders-dotmatrix`)
+
+- Question (owner): for the assistant and any other loader of the site, those of https://dotmatrix.zzzzshawn.cloud only.
+- Done: one component, `DotLoader.jsx`. Their « Twin Orbit » for a page that opens (it replaces the logo that breathed, and its game of the mouse); their « Core Spiral » in the buttons that turned (fantasy, account) and before the blocks that only said « Chargement… ». The assistant's own is on `claude/loaders-assistant`.
+- Brought in as plain CSS, 25 dots that change opacity alone: their React version draws again at each step, and the JavaScript budget has some 300 bytes left. Same timings, same order of the dots. Still without motion under `prefers-reduced-motion`.
+- Their licence is their own: a product may use them, nobody may offer them again as components. The notice stays in `DotLoader.module.css`.
+- Not touched: the grey shapes of the pages (skeletons), which Dot Matrix does not have, and the dots of a live match, which are no wait.
+- Fixed on the way: under the mouse, « Actualiser » of the fantasy page was dark on dark.
+
+# The assistant's server, switched off (31 December 2026, `claude/assistant-serveur`)
+
+- Choice (owner, 31 Dec, on a card): the assistant goes on the private beta first, on the same AWS, invisible on the public site. A Deploy runs from main alone, so its server half comes to main without the pages; these, the plugins and their notes stay on `claude/agent-ia-et-mcp` (PR 654).
+- In it: `backend/assistant` (assistant and MCP server), the account's counts and keys (migrations 006 and 008, four new tables), `account-ai.yaml` and its step of the Deploy.
+- Off by default: without `/vega/v2/assistant-deploy` and `/vega/v2/mcp-deploy`, a Deploy adds the four empty tables and no function. The steps to open are in `backend/assistant/DEPLOYMENT.md`; on the beta, `ASSISTANT_API_ORIGIN` goes to the branch `beta` alone.
+- The site reads the same answers as before. What the assistant asks more of the read API is asked for by name: `playedFor` and `measured` (players), `team=club` (search). A player's full page gains one field, `teamIsNational`, which no page reads.
+- To put online: a whole Deploy, which stops the worker and the backfill during its migrations. Not during matches, nor between 01:00 and 02:30 UTC.
+
+# A private beta of the site (31 December 2026, `claude/beta-privee`)
+
+- Question (owner): the public version on app.agonetic.com, and a beta where the code of future versions goes, for us alone. Fixes and speed go straight to the public site and the beta follows; a new design, the assistant or the MCP go to the beta first.
+- Done: the branch `beta`, built by Vercel and shown on beta.agonetic.com. `beta.yml` merges `main` into it each hour. How to put work there: AGENTS.md, « The beta ».
+- Access: Vercel's own protection covers a domain tied to a branch. Without its cookie every address answers a redirect to its sign-in: pages, texts, images and API (read in a browser, cookies left out). A read-only seat of the team is enough to enter.
+- Payments: the proposal said « test mode ». They are refused instead: Stripe's key lives in the account API on AWS, which the beta shares with the public site, so a purchase there would have charged a real card.
+- Vercel, branch `beta` only: `VEGA_PAYWALL=on` (the locks of the public site), `VERCEL_PREVIEW_FEEDBACK_ENABLED=0` (no toolbar). Neon Auth trusts the new address. The feedback button is hidden there: its mail settings are production's alone.
+- Trap: `beta` points at a commit Vercel has never seen, always a merge commit. The same commit on two branches is built for the first alone.
+
 # A player's page in one light answer (30 December 2026, `claude/player-pages`)
 
 - Question (owner, 29 and 30 Dec): every page in 2 to 3 s at most, whatever the crowd; then test live matches, clubs and players. A simulation said that live matches and clubs hold, and that more than one player's page in two would miss a block.
@@ -238,7 +349,6 @@ Recheck `/api/rankings/leagues` after the worker's next daily pass (NB I 12 club
 - Known limits, not fixed: one address serves the 8 languages, so Google indexes the English rendering only (hreflang needs a URL per language: the user's decision); 6 competitions where the standings wording and the page's data-driven table disagree; teams of the past keep their English name in 6 languages; a server-side guard so a page without its own details pack never uses another's (main has no such page today).
 - Next action: the user's go to push to `main`, and their review of the keyboard-focus contact sheets.
 
-
 # Hyphenated seasons refused by the Read API (15 December 2026, `claude/season-dash-20261215`)
 
 - Goal (user, 15 Dec): after a survey of what to improve (« Qu'est ce qu'on peut améliorer sur Vega ? »), « Oui, corrige » on the season format the API refuses.
@@ -250,7 +360,6 @@ Recheck `/api/rankings/leagues` after the worker's next daily pass (NB I 12 club
 - Linear: not consulted (the user's rule for this folder).
 - Shipping: pull request VegaInteligence/Vega-Sport#518, opened on the user's go (« Oui, pousse »); its CI was green on `93c2632b13` and it carried no Codex review. To be merged on the user's second go (« Oui, fusionne ») once the run of this line's own commit is green.
 - Next action: after the merge, the same three leagues' pages rechecked in production (reported in the session).
-
 
 # Match page layout shift (15 December 2026, `claude/match-cls-20261215`)
 
@@ -274,7 +383,6 @@ Recheck `/api/rankings/leagues` after the worker's next daily pass (NB I 12 club
 - Shipping the correction: on the user's go (« Oui, envoie »), pushed and opened as a pull request to main, to be merged once its CI is green and any Codex review is handled.
 - Next action: after the deploy, the six pages in production with the 5 s delay (reported in the session).
 
-
 # Played matches without their win-probability curve (16 December 2026, `claude/live-curve-20261216`)
 
 - Goal (user, 15 Dec): « Le but c'est de bosser un max sur le modèle de prédiction »; of the two first jobs proposed, « Courbes manquantes » (16 Dec).
@@ -290,7 +398,6 @@ Recheck `/api/rankings/leagues` after the worker's next daily pass (NB I 12 club
 - Linear: not consulted (the user's rule for this folder).
 - Shipping: on the user's go (« Oui, pousse », 16 Dec), pushed and opened as pull request #528 to main. Not merged: the merge waits for a green CI, any Codex review handled, and the user's go.
 - Next action: read #528's CI and any Codex review; after the merge and the read API's deploy, read the 98 matches again in production.
-
 
 # Past odds: a free collection and a private trial (24 December 2026, `claude/past-odds-trial`)
 

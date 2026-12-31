@@ -22,7 +22,7 @@ from ..seasons import SPRINTS
 from ..sources import alias_seed, normalize, team_name_key
 from ..sources.curated import CLUB_ALIASES
 from ..sources.identity import NATION_SPELLINGS, club_parts
-from ..store import FAMILY_TABLES, dirty_scope_order
+from ..store import FAMILY_TABLES, dirty_scope_order, obsolete_cancellation
 from .catalog import COMPETITIONS, competition_meta, parse_date, resolve_season_id, safe_smallint, safe_str
 from .halves import seat_events, uncredit_own_goals
 from .identity_guard import guarded_repair
@@ -2334,9 +2334,11 @@ def reconcile_matches(
             stats["skipped_quarantined_team"] += 1
             continue
         if htid == atid:
+            # There is no candidate match here. A club id in that list
+            # would quarantine an unrelated fixture with the same number.
             record_review(
                 conn, "match", "opta", opta_mid, f"{fx['home_team']} vs {fx['away_team']}",
-                [htid], "SELF_MATCH", context=f"date={fx['match_date']} comp={fx['competition']}"
+                [], "SELF_MATCH", context=f"date={fx['match_date']} comp={fx['competition']} club={htid}"
             )
             stats["quarantined_match"] += 1
             continue
@@ -2609,7 +2611,18 @@ def reconcile_matches(
                     and (home, away) == (as_, hs)):
                 p1_proposals[opta_mid] = [(0, mid, season)]
             continue
-        pool = [c for c in by_teams.get((htid, atid), ()) if c[0] not in opta_linked_mids and c[0] not in reserved]
+        meetings = by_teams.get((htid, atid), ())
+        if status == "canceled":
+            # A different row may already have the exact key. Check before excluding
+            # claimed matches, or a stale cancellation becomes a second fixture on replay.
+            days = [(day, state) for _, _, ed, day, _, _, state in meetings if ed == ed_id and day]
+            if (not any(day == mday for day, _ in days)
+                    and any((day - mday).days <= 2 and obsolete_cancellation(status, mday, state, day)
+                            for day, state in days)):
+                stats["quarantined_match"] += 1
+                quarantined_opta_mids.add(opta_mid)
+                continue
+        pool = [c for c in meetings if c[0] not in opta_linked_mids and c[0] not in reserved]
         cands = [
             (abs((mday - em_day).days), mid, m_sid)
             for mid, m_sid, em_ed_id, em_day, em_hs, em_as, _em_st in pool
@@ -2829,6 +2842,12 @@ def reconcile_matches(
                  AND entity_id IS NULL""",
             {"keys": sorted(fresh)},
         )}
+    # A missing score is compatible with any result in the nearby-date search.
+    # Do not let a cancelled fixture acquire the replay's key or its detail imports.
+    for key, mid in new_links:
+        item = prepared_by_key[key]
+        if obsolete_cancellation(item["status"], item["mday"], *existing_rows[mid][:2]):
+            on_hold.add(key)
     if on_hold:
         stats["quarantined_match"] += len(on_hold)
         stats["matched_existing"] -= sum(k in on_hold for k, _ in new_links)
@@ -2900,6 +2919,16 @@ def reconcile_matches(
                             stats["quarantined_match"] += 1
                             quarantined_opta_mids.add(k)
                 existing_rows.update(locked_rows(need_load_mids))
+
+    # A date-less played fixture can still have an authoritative kickoff. Read just
+    # those exceptional rows together, without changing ordinary calendar matching.
+    undated = {linked[key][0] for key, item in prepared_by_key.items()
+               if item["status"] == "canceled" and key in linked and key not in alias_opta_keys
+               and existing_rows[linked[key][0]][1] is None}
+    kickoff_days = dict(conn.execute(
+        "SELECT id, (kickoff_at AT TIME ZONE 'UTC')::date FROM core.matches WHERE id=ANY(%s)",
+        (sorted(undated),),
+    )) if undated else {}
 
     # Pass 4: Build updates & inserts from confirmed links (historical Opta aliases resolve only, NEVER overwrite!)
     # Preload competition/round metadata for any PitchAPI-backed finished match with a potential AET score gap so
@@ -3001,6 +3030,8 @@ def reconcile_matches(
             # Keep the link for detail imports, but a preliminary report has no authority
             # over the actual venue, attendance, referee or final result.
             if cur[0] in ("finished", "awarded") and status in ("not_started", "postponed", "suspended", "in_play"):
+                continue
+            if obsolete_cancellation(status, mday, cur[0], cur[1] or kickoff_days.get(vega_mid)):
                 continue
             is_lifecycle_rewind = cur[0] == "in_play" and status in ("not_started", "postponed", "suspended")
             eff_status = cur[0] if is_lifecycle_rewind else status

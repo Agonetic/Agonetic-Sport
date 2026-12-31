@@ -174,6 +174,14 @@ class ImportTest(unittest.TestCase):
                         WHERE cs.archive_key = '2015-16/en.1' GROUP BY 1 ORDER BY 1""").fetchall()
         self.assertEqual(editions, [("2015/2016", 1), ("2016/2017", 1)])
 
+    def test_country_filter_covers_an_unlisted_archive_family(self):
+        data = {"competitions": [{"id": "future/other/2010", "country": "Suède", "name": "Division"}],
+                "matches": [{"key": "r:future/other/2010:0", "competitionId": "future/other/2010",
+                             "date": "2010-09-11", "team1": "Far", "team2": "Near", "score": [2, 1]}]}
+        with self.db.transaction(force_rollback=True):
+            written(self.db, "2010/2011", data, "engsoccerdata")
+            self.assertFalse(self.db.execute("SELECT id FROM core.competition_seasons WHERE archive_key='future/other/2010'").fetchall())
+
     def test_a_removed_archive_is_not_loaded_and_what_was_loaded_goes(self):
         # The user removed Scotland's second to fourth tiers (18 Nov 2026, scope.REMOVED_ARCHIVES):
         # engsoccerdata still has them. Loaded before the removal, they go with the purge; the

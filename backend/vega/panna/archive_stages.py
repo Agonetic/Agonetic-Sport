@@ -10,7 +10,7 @@ from . import archive_beneficiaries, archive_knockouts, archive_stage_proof
 
 
 BOOK = Path(__file__).resolve().parents[1] / "sources/data/reviewed_archive_stages.json"
-_PROOF = "b706549f0db2931c2a6759b59a27e7155d963ddf734b49c391d4e4b1d53a51c1"
+_PROOF = "3ec923239d01584215a797886e67f12ee1b543c19908f431df21ebe6c29b294f"
 
 
 class Periods(NamedTuple):
@@ -144,7 +144,9 @@ def _propose(row, sheet, goals):
 
 
 def _plan(conn, *, lock):
-    return archive_stage_proof.plan(conn, lock=lock, book=book(), proof=_PROOF, propose=_propose)
+    from . import archive_goal_order
+    return archive_stage_proof.plan(conn, lock=lock, book=book(), proof=_PROOF, propose=_propose,
+                                    check=archive_goal_order.stage_check, reordered=archive_goal_order.decisions())
 
 
 def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
@@ -152,11 +154,14 @@ def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None):
                                      at_most=at_most, plan_sha256=plan_sha256)
 
 
-def same_replay(sheet, known, before, candidate, goals, country):
+def same_replay(sheet, known, before, candidate, goals, country, *, clubs=None):
     """Recognize identical facts before any club binding or event write."""
     from .archive_sides import _alias
 
     mid, _, rev, home, away = known
+    if clubs is None and rev == sheet.revision + 2:
+        from .archive_goal_order import replay
+        sheet, goals = replay(sheet, before, goals, home, away)
     if (mid != sheet.mid or rev not in (sheet.revision, sheet.revision + 1)
             or not home or not away or home == away or len(goals) != len(sheet.lines)
             or goals != before["goals"] or len(goals) != len(before["events"])):
@@ -164,7 +169,7 @@ def same_replay(sheet, known, before, candidate, goals, country):
     stored = before["row"]
     for side, owner in (("home", home), ("away", away)):
         alias = _alias(country, stored[side + "_team_name"])
-        binding = book()["clubs"].get(alias)
+        binding = (book()["clubs"] if clubs is None else clubs).get(alias)
         if not binding or binding[0] != owner:
             return False
     expected = sheet.phases if rev == sheet.revision + 1 else (None,) * 6

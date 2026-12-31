@@ -33,12 +33,44 @@ CASES = (
 )
 
 
+# The original zero-clock lists are grouped by club. Each row gives the
+# original home scorers, away scorers, observed order and score at 90.
+ORDER = (
+    (516189, 1990, 2842, "leaguecup", 111, "1990-10-09", 3941, 516179, 383,
+     (5183, "Portsmouth", "Portsmouth FC", False), (5188, "Cardiff City", "Cardiff City FC", True),
+     ("Colin Clarke", "Colin Clarke", "Warren Neill"), ("Cohen Griffith",), (0, 3, 1, 2), (1, 1)),
+    (521222, 1991, 2861, "leaguecup", 96, "1991-10-09", 3859, 521186, 474,
+     (785, "Brighton & Hove Albion", "Brighton & Hove Albion FC", True), (711, "Brentford", "Brentford FC", False),
+     ("John Byrne", "John Byrne", "Robert Codner", "Raphael Meade"), ("Richard Cadette", "Dean Holdsworth"),
+     (0, 2, 4, 3, 1, 5), (4, 1)),
+    (521253, 1991, 2861, "leaguecup", 90, "1991-10-08", 3890, 521226, 456,
+     (611, "AFC Bournemouth", "AFC Bournemouth", True), (5194, "Middlesbrough", "Middlesbrough FC", False),
+     ("Jimmy Quinn",), ("John Hendrie", "Gary Parkinson"), (1, 0, 2), (1, 1)),
+    (525568, 1992, 2876, "leaguecup", 89, "1992-10-06", 2844, 525549, 381,
+     (5190, "Blackburn Rovers", "Blackburn Rovers FC", True), (935, "Huddersfield Town", "Huddersfield Town FC", True),
+     ("Alan Shearer", "Alan Shearer", "Roy Wegerle", "Mike Newell"), ("Gary Barnett", "Iwan Roberts", "Simon Ireland"),
+     (0, 2, 4, 5, 6, 1, 3), (3, 3)),
+    (529302, 1993, 2890, "leaguecup", 103, "1993-10-06", 2703, 529277, 406,
+     (5202, "Millwall", "Millwall FC", False), (5196, "Watford", "Watford FC", False),
+     ("Richard Huxford", "Bruce Murray", "Jamie Moralee", "Etienne Verveer"),
+     ("Gary Porter", "Lee Nogan", "Andy Hessenthaler"), (4, 5, 0, 1, 6, 2, 3), (3, 3)),
+    (529346, 1993, 2890, "leaguecup", 109, "1993-10-05", 2747, 529336, 392,
+     (948, "Peterborough United", "Peterborough United FC", True), (983, "Barnsley", "Barnsley FC", False),
+     ("Tony Philliskirk", "John McGlashan", "Darren Oliver"), ("Ian Bryson",), (0, 3, 1, 2), (1, 1)),
+    (532465, 1994, 2906, "facup", 115, "1995-01-18", 2131, None, None,
+     (5187, "Stoke City", "Stoke City FC", True), (5201, "Bristol City", "Bristol City FC", True),
+     ("Keith Scott",), ("Junior Bent", "Ian Baird", "Brian Tinnion"), (0, 1, 2, 3), (1, 1)),
+)
+
+
 def edition(key):
     return key.rsplit(":", 2)[0] if key.startswith("g:") else key[2:].rsplit(":", 1)[0]
 
 
 @unittest.skipUnless(DSN, "requires a disposable local archive corrections DB")
-class ArchiveStagesTest(unittest.TestCase):
+class ArchiveStageFixture(unittest.TestCase):
+    cases = CASES
+
     @classmethod
     def setUpClass(cls):
         if not is_disposable_local_dsn(DSN, exact=("vega_v2_archive_corrections_test",)):
@@ -53,7 +85,7 @@ class ArchiveStagesTest(unittest.TestCase):
                  core.teams,ops.resource_versions,ops.archive_removals RESTART IDENTITY CASCADE""")
             x("""INSERT INTO ops.archive_removals(kind,id,season_id,archive_key)
                  VALUES ('match',544473,1996,'g:eng-league-cup:1996-09-24:454')""")
-        self.seed(CASES)
+        self.seed(self.cases)
 
     def seed(self, cases):
         x, store = self.x, Store(self.db)
@@ -65,7 +97,8 @@ class ArchiveStagesTest(unittest.TestCase):
                              archive_name,archive_country,archive_position)
                      VALUES (%s,%s,%s,%s,%s,'Cup',%s,0) ON CONFLICT DO NOTHING""",
                   (eid, eid, sid, f"{sid}/{sid+1}", edition(key), country))
-                rid = rnd and x("INSERT INTO core.rounds(competition_season_id,name) VALUES (%s,%s) RETURNING id",
+                rid = rnd and x("""INSERT INTO core.rounds(competition_season_id,name) VALUES (%s,%s)
+                                    ON CONFLICT(competition_season_id,name) DO UPDATE SET name=EXCLUDED.name RETURNING id""",
                                 (eid, rnd)).fetchone()[0]
                 for team, label, name, current in (home, away):
                     alias = f"archive:{archives.normalize(country)}:{archives.normalize(label)}"
@@ -88,11 +121,11 @@ class ArchiveStagesTest(unittest.TestCase):
                       (sid, mid, seq, home[0] if h > last else away[0], str(minute), minute, player, h, a))
                     last = h
 
-    def cli(self, *args, status="ok"):
+    def cli(self, *args, status="ok", mode="repair-archive-stages"):
         options = "-c%20role%3Dvega_collect"
         if "--dry-run" in args:
             options += "%20-c%20default_transaction_read_only%3Don"
-        result = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-archive-stages", *args],
+        result = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", mode, *args],
                                 env=dict(os.environ, V2_DATABASE_URL=DSN + "?options=" + options),
                                 capture_output=True, timeout=40, text=True)
         self.assertNotIn(DSN, result.stdout + result.stderr)
@@ -106,9 +139,9 @@ class ArchiveStagesTest(unittest.TestCase):
                 for table in ("core.matches", "core.match_events", "core.teams", "core.provider_ids",
                               "core.rounds", "ops.archive_removals", "ops.resource_versions")]
 
-    def replay(self, sid, change=None):
+    def replay(self, sid, change=None, cases=CASES):
         rows = []
-        for mid, season, _, key, country, day, rnd, _, home, away, goals, _ in CASES:
+        for mid, season, _, key, country, day, rnd, _, home, away, goals, _ in cases:
             if sid != season:
                 continue
             events, last = [], 0
@@ -130,6 +163,140 @@ class ArchiveStagesTest(unittest.TestCase):
         self.assertIsNone(result["refused"])
         return result
 
+
+class ArchiveGoalOrderTest(ArchiveStageFixture):
+    cases = ()
+
+    def seed_order(self):
+        cases = []
+        for mid, sid, eid, cup, n, day, pos, former, line, home, away, hs, vs, _, _ in ORDER:
+            goals = [(0, player, i+1, 0) for i, player in enumerate(hs)]
+            goals.extend((0, player, len(hs), i+1) for i, player in enumerate(vs))
+            key = f"r:engsoccerdata/{cup}/all/{sid}:{n}"
+            cases.append((mid, sid, eid, key, "Angleterre", day, "2" if former else "3", pos, home, away, goals, None))
+            if former:
+                self.x("""INSERT INTO ops.archive_removals(kind,id,season_id,archive_key)
+                          VALUES ('match',%s,%s,%s)""", (former, sid, f"g:eng-league-cup:{day}:{line}"))
+        self.seed(cases)
+        for mid, *_, former, line, home, away, hs, vs, order, regular in ORDER:
+            self.x("""UPDATE core.matches SET revision=%s,home_score_et=home_score,away_score_et=away_score
+                      WHERE id=%s""", (4 if former else 2, mid))
+        return cases
+
+    def order_cli(self, *args, **kwargs):
+        return self.cli(*args, mode="repair-archive-goal-order", **kwargs)
+
+    def test_a_fresh_import_can_still_install_the_original_fixture(self):
+        cases = self.seed_order()
+        self.x("DELETE FROM core.matches WHERE id=516189")
+        self.assertTrue(self.replay(1990, cases=cases)["wrote"])
+        self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90
+                                  FROM core.matches WHERE archive_key=%s""", (cases[0][3],)).fetchone(),
+                         (3, 1, None, None))
+        self.assertEqual(self.order_cli("--dry-run")["absent"], 1)
+
+    def test_both_recognized_orders_are_quiet_but_an_unrelated_permutation_is_held(self):
+        cases = self.seed_order()
+        self.assertEqual(self.replay(1990, cases=cases)["matches"], [])
+        self.assertEqual(self.cli("--dry-run")["known"], 7)
+        plan = self.order_cli("--dry-run")
+        self.order_cli("--at-most", "7", "--plan-sha256", plan["plan_sha256"])
+        before = self.snapshot()
+        self.assertEqual(self.cli("--dry-run")["known"], 7)
+        for sid in sorted({c[1] for c in cases}):
+            self.assertEqual(self.replay(sid, cases=cases)["matches"], [])
+
+        def reorder(match, positions):
+            goals = match["goals"]
+            score = [0, 0]
+            match["goals"] = []
+            for idx in positions:
+                goal = goals[idx]
+                score[goal["side"] == "away"] += 1
+                match["goals"].append(dict(goal, score=list(score)))
+
+        self.assertEqual(self.replay(1990, lambda m: reorder(m, (0, 3, 1, 2)), cases)["matches"], [])
+        drift = self.replay(1990, lambda m: reorder(m, (3, 0, 1, 2)), cases)
+        self.assertEqual(drift["matches"][0]["class"], "held")
+        self.assertEqual(before, self.snapshot())
+
+    def test_confirmed_90_and_goal_order_publish_together_and_survive_replay(self):
+        cases = self.seed_order()
+        before = self.snapshot()
+        plan = self.order_cli("--dry-run")
+        self.assertEqual((plan["matches"], plan["known"], plan["held"]), (7, 0, {}))
+        self.order_cli("--at-most", "6", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
+        self.assertEqual(self.snapshot(), before)
+        ok = self.order_cli("--at-most", "7", "--plan-sha256", plan["plan_sha256"])
+        self.assertEqual(ok["updated"], 7)
+        after = self.snapshot()
+        self.assertEqual(after[2:-1], before[2:-1])
+        self.assertEqual(sorted(r[1]["resource_id"] for r in after[-1]), [1990, 1991, 1992, 1993, 1994])
+        with self.db.transaction():
+            self.x("SET LOCAL ROLE vega_read")
+            for mid, sid, *_, home, away, hs, vs, order, regular in ORDER:
+                result = self.x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,
+                                          away_score_et FROM api.archive_matches WHERE match_id=%s""", (mid,)).fetchone()
+                self.assertEqual(result, (len(hs), len(vs), *regular, len(hs), len(vs)))
+                rows = self.x("""SELECT seq,minute,team,player,score_home,score_away FROM api.archive_goals
+                                 WHERE season_id=%s AND match_id=%s ORDER BY seq""", (sid, mid)).fetchall()
+                expected, score = [], [0, 0]
+                for i, j in enumerate(order):
+                    side = int(j >= len(hs))
+                    score[side] += 1
+                    expected.append((i, "0", (home, away)[side][1], (hs + vs)[j], *score))
+                self.assertEqual(rows, expected)
+                self.assertEqual(rows[sum(regular)-1][-2:], regular)
+        for sid in sorted({c[1] for c in cases}):
+            self.assertFalse(self.replay(sid, cases=cases)["wrote"])
+        self.assertFalse(self.replay(1990, lambda m: m.update(team1="Unrelated", round="Wrong"), cases)["wrote"])
+        self.order_cli("--at-most", "7", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
+        repeat = self.order_cli("--dry-run")
+        self.assertEqual((repeat["matches"], repeat["known"]), (0, 7))
+        self.assertEqual(self.snapshot(), after)
+
+    def test_reviewed_order_requires_the_whole_original_sheet_and_both_owners(self):
+        self.seed_order()
+        plan = self.order_cli("--dry-run")
+        self.x("UPDATE core.match_events SET player_name='Changed' WHERE season_id=1990 AND match_id=516189 AND seq=0")
+        self.x("UPDATE core.matches SET home_score_90=2 WHERE id=521222")
+        self.x("UPDATE core.matches SET computed_extra_time=ARRAY[1,2]::smallint[] WHERE id=521253")
+        self.x("UPDATE core.match_events SET minute=80 WHERE season_id=1992 AND match_id=525568 AND seq=1")
+        self.x("UPDATE core.teams SET name='Different' WHERE id=5202")
+        self.x("DELETE FROM ops.archive_removals WHERE id=529336")
+        self.x("UPDATE core.matches SET revision=revision+1 WHERE id=532465")
+        before = self.snapshot()
+        self.order_cli("--at-most", "7", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
+        held = self.order_cli("--dry-run")
+        self.assertEqual((held["matches"], sum(held["held"].values())), (0, 7))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_import_must_report_drift_even_when_the_file_matches_the_changed_database(self):
+        cases = self.seed_order()
+        plan = self.order_cli("--dry-run")
+        self.order_cli("--at-most", "7", "--plan-sha256", plan["plan_sha256"])
+        for column, sql in (
+            ("scorer", "UPDATE core.match_events SET player_name='Changed' WHERE season_id=1990 AND match_id=516189 AND seq=0"),
+            ("flag", "UPDATE core.match_events SET is_penalty=true WHERE season_id=1990 AND match_id=516189 AND seq=0"),
+            ("owner", "DELETE FROM core.provider_ids WHERE provider='opta' AND entity_id=5183"),
+        ):
+            with self.subTest(column=column), self.db.transaction(force_rollback=True):
+                self.assertEqual(self.x(sql).rowcount, 1)
+
+                def corrected(match):
+                    goals = match["goals"]
+                    match["goals"] = [dict(goals[i], score=score) for i, score in
+                                      zip((0, 3, 1, 2), ([1, 0], [1, 1], [2, 1], [3, 1]))]
+                    if column == "scorer":
+                        match["goals"][0]["player"] = "Changed"
+
+                before = self.snapshot()
+                result = self.replay(1990, corrected, cases)
+                self.assertEqual([r["class"] for r in result["matches"]], ["held"])
+                self.assertEqual(self.snapshot(), before)
+
+
+class ArchiveStagesTest(ArchiveStageFixture):
     def test_reload_drift_cannot_create_clubs_or_change_goals_even_before_the_command(self):
         old = self.snapshot()
         for sid, mutate in ((1996, lambda m: m.update(team1="Unrelated FC", round="New")),
@@ -215,6 +382,72 @@ class ArchiveStagesTest(unittest.TestCase):
                   FOR EACH ROW WHEN (NEW.id=514652) EXECUTE FUNCTION core.stage_test_drift()""")
         self.cli("--plan-sha256", plan["plan_sha256"], "--at-most", "5", status="plan_changed")
         self.assertEqual(self.snapshot(), before)
+
+    def linked_cups(self):
+        self.seed((
+            (732964, 2021, 6597, "g:fra-coupe-de-france:2021-11-14:2198", "France", "2021-11-14", None, 1087,
+             (12794, "RC Champigneulles", "RC Champigneulles", True),
+             (12650, "FC Soleil Bischheim", "FC Soleil Bischheim", True),
+             ((12, "Justin Umbdenstock", 1, 0), (43, "Lucas Molter", 1, 1)), (1, 1, None, None, 2, 4)),
+            (734286, 2022, 6605, "g:esp-copa-del-rey:2022-11-13:1481", "Espagne", "2022-11-13", None, 720,
+             (4531, "Coruxo FC", "Coruxo FC", True), (515, "CD Eldense", "CD Eldense", True),
+             ((3, "Chiqui", 1, 0), (90, "Chris Montes", 1, 1), (113, "Clemente", 1, 2), (120, "Toni", 2, 2)),
+             (1, 1, 2, 2, 2, 4)),
+        ))
+        self.x("DELETE FROM ops.identity_baseline_keys WHERE provider='fbref'")
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+                 ('match','fbref','035f2712',732964),('team','fbref','d8a93eb9',12794),
+                 ('team','fbref','0af85f95',12650),('match','fbref','6fd365a8',734286),
+                 ('team','fbref','dd03f618',4531),('team','fbref','fa36ed9b',515)""")
+        self.x("""INSERT INTO ops.identity_baseline_keys
+                  SELECT entity_type,provider,provider_key,entity_id,true,false,false
+                  FROM core.provider_ids WHERE provider='fbref'""")
+
+    def test_registered_cups_read_back_their_own_deciders_without_retiming_goals(self):
+        self.linked_cups()
+        before = self.snapshot()
+        plan = self.cli("--dry-run")
+        self.assertEqual((plan["matches"], plan["held"]), (7, {}))
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(self.cli("--at-most", "7", "--plan-sha256", plan["plan_sha256"])["updated"], 7)
+        after = self.snapshot()
+        self.assertEqual(before[1:-1], after[1:-1])
+        with self.db.transaction():
+            self.x("SET LOCAL ROLE vega_read")
+            self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90,
+                     home_score_et,away_score_et,home_penalty_score,away_penalty_score
+                     FROM api.archive_matches WHERE match_id IN (732964,734286) ORDER BY match_id""").fetchall(),
+                             [(1, 1, 1, 1, None, None, 2, 4), (2, 2, 1, 1, 2, 2, 2, 4)])
+        again = self.cli("--dry-run")
+        self.assertEqual((again["known"], again["matches"]), (7, 0))
+        self.assertEqual(self.snapshot(), after)
+
+    def test_changed_bindings_or_live_dependencies_stop_the_archival_write(self):
+        self.linked_cups()
+        plan = self.cli("--dry-run")
+        self.assertEqual(plan["matches"], 7)
+        self.x("UPDATE core.provider_ids SET entity_id=944 WHERE provider='fbref' AND provider_key='fa36ed9b'")
+        self.x("UPDATE ops.identity_baseline_keys SET withheld=true WHERE provider_key='035f2712'")
+        before = self.snapshot()
+        self.cli("--at-most", "7", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
+        self.assertEqual(self.cli("--dry-run")["matches"], 5)
+        self.assertEqual(before, self.snapshot())
+        self.x("UPDATE core.provider_ids SET entity_id=515 WHERE provider='fbref' AND provider_key='fa36ed9b'")
+        self.x("UPDATE ops.identity_baseline_keys SET withheld=false WHERE provider_key='035f2712'")
+        self.x("INSERT INTO core.match_coverage(season_id,match_id) VALUES(2021,732964)")
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                  VALUES('match','opta','retired',734286,false)""")
+        self.assertEqual(self.cli("--dry-run")["matches"], 5)
+
+    def test_retired_removed_or_rewritten_match_binding_is_not_a_new_approval(self):
+        self.linked_cups()
+        plan = self.cli("--dry-run")
+        self.assertEqual(plan["matches"], 7)
+        self.x("UPDATE core.provider_ids SET is_current=true WHERE provider_key='035f2712'")
+        self.cli("--at-most", "7", "--plan-sha256", plan["plan_sha256"], status="plan_changed")
+        self.x("DELETE FROM core.provider_ids WHERE provider_key='035f2712'")
+        self.x("UPDATE ops.identity_baseline_keys SET is_current=false WHERE provider_key='dd03f618'")
+        self.assertEqual(self.cli("--dry-run")["matches"], 5)
 
     def test_scoped_plan_and_no_cross_season_scan(self):
         plan = self.cli("--dry-run")

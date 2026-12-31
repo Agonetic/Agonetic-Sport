@@ -457,3 +457,126 @@ Written on 29 December 2026. A free account opens the whole analysis of one matc
 | W6 | The pass opens another match, or Pro. | At the edge as in `gate.mjs`: what is under `/api/matches/{id}/`, at level 2, for that id alone. |
 | W7 | The pass outlives the week. | It ends with the week when that comes first. |
 | W8 | The pass of a subscriber names a match and is read as a free account's. | It names none. |
+
+## 18. The assistant's questions and the MCP server's keys (`src/assistant-store.mjs`, `src/keys.mjs`, `test/assistant.test.mjs`)
+
+Written on 25 Dec 2026, changed on 30 Dec (the assistant for paid plans alone, the MCP server for every account) and on 31 Dec (the assistant's
+week, counted in what the model costs). The quotas are `dashboard/shared/assistant-plans.js`. The two functions that spend them are
+`backend/assistant` (its own `FAILURE_MODES.md`).
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| Q1 | A free account asks the assistant. | Refused with the plan that opens it; nothing is written. |
+| Q2 | The week's cost is passed, by short questions or by long ones. | Refused before the model is called, with the Monday it opens again (UTC). The last question may go over: its cost is known at its end. |
+| Q3 | Questions sent together all pass before any has cost anything. | Each open one holds an ordinary question's cost (`QUESTION_HELD`), counted in one transaction under the account's lock. |
+| Q4 | The model or the network fails: the question is lost. | Given back. Its tokens stay counted, its cost does not. |
+| Q7 | Questions made to fail, one after the other, spend our money for free. | Those that cost something are given back five times a day at most. |
+| Q5 | A lost reply is sent again, or one account closes another's question. | One receipt a question: only its own account closes it, and only the first result counts. |
+| Q6 | One account reads another's count. | The account is the session's, never a field of the request. The answer is a share, never an amount. |
+| Q9 | The question carries the account's thousands of favourites, or a list that the site would not write stops it. | Five clubs, three national teams and ten players at most, each checked; what does not read is left out. |
+| P1 | A key leaks from the base, the list, the export or a log. | Only its SHA-256 is held, and it is never given out. The text is shown once. |
+| P2 | Keys made by the hundred, or with a name that hides something. | Every account may make one, five at most, a visible name. |
+| P3 | A revoked key still opens; a key revoked by somebody else. | It stops at the next call; only its own account revokes it. |
+| P4 | A key's public half guessed. | The same refusal as a key that never was; compared in constant time. |
+| P5 | Calls beyond the hour or the month. | Refused and not counted. |
+| P6 | The plan ends. | The keys stay, at the level and the limits the account has now. |
+| P7 | The account is deleted. | Counts and keys go with it. |
+| P8 | A malformed command. | Refused before any statement. |
+
+A reservation and its daily counters commit together. The account's own receipt (`sql/008`) holds the day and the
+outcome, with no question or answer text. A lost settlement reply can be retried with that receipt without
+repeating a credit or token charge. A function killed before sending any settlement leaves the question
+open: it keeps an ordinary question's cost, and its tokens are unknown.
+
+## 19. The assistant's conversations (`src/conversation-store.mjs`, `sql/011_assistant_conversations.sql`, `test/conversations.test.mjs`)
+
+Written on 31 December 2026: a person finds a conversation again and goes on with it (the owner's request). Until then
+nothing of what was asked or answered was kept. The assistant writes a turn once its answer has ended; the page lists,
+opens and deletes. The question's receipt (`sql/008`) names the turn and still holds no text.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| V1 | Somebody reads, continues or deletes another account's conversation by its name. | The account is the session's, and every statement carries it: the same `404 CONVERSATION_GONE` as for a name that never was. Two accounts may choose the same name. |
+| V2 | A lost reply is sent again: the turn is there twice. | Its receipt is its key: kept once, and said kept. |
+| V3 | A conversation deleted in one window comes back because it goes on in another. | Only a first question makes a conversation; a later one whose conversation is gone is answered and not kept. |
+| V4 | The base grows without end; an export passes what a function may answer (6 MB). | 200 conversations and 3 MB an account: past either, the one left alone the longest goes first, never the one in use. |
+| V5 | The plan ends, and the person can no longer read or erase what they wrote. | Reading and deleting ask no plan. |
+| V6 | The conversations stay after the account, or are missing from its export. | They go with it, and the export holds them whole. |
+| V7 | A malformed command, half of an emoji, a NUL the base refuses. | Refused before any statement. |
+| V8 | A title of a thousand characters or of several lines. | The first question on one line, 80 characters, cut between two. |
+| V9 | A log keeps a title, a question or a conversation's name. | Never: the route and the status, as everywhere. |
+
+## 20. The applications an account let in (`src/apps.mjs`, `sql/012_connected_applications.sql`, `test/apps.test.mjs`)
+
+Written on 31 December 2026: a person sees which AI reads with their account, and ends it (the owner's request). Neon Auth's
+OAuth server cannot do it: its agreement erased, it goes on renewing the application's tokens. So the account holds its
+own list, written when the person accepts on `/autoriser`, and the MCP server refuses a token whose application is not in it.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| A1 | A token made by the sign-in server opens the data although its person never accepted here. | Refused (`APP_UNKNOWN`) until the application is in the list. |
+| A2 | Disconnected, an application goes on reading with the token it holds, or with one it renews. | Refused at its next request, whatever the token, until the person accepts it again. The keys and the other applications go on. |
+| A3 | Somebody disconnects another account's application. | The account is the session's, never a field of the request. |
+| A4 | The list does not say which is which. | Its name, the site it sends back to (none for an application of the device), the day it was let in, the last day used. Accepted twice, it is there once. |
+| A5 | Applications by the thousand. | 30 an account, and the person is told before anything is agreed to. |
+| A6 | A name that hides something, a field too long, missing or unknown. | Refused before any statement. |
+| A7 | The account is deleted, or exported. | They go with it; the export holds them; a deleted account lets nothing in. |
+| A8 | A log keeps an application, its site or an account. | Never. |
+
+What stays at Neon after « Déconnecter »: the application's own right to renew its token, which opens nothing here. The site
+also erases Neon's agreement, so that an application that comes back asks again (`forgetOthers`,
+`dashboard/frontend/src/services/authorize.js`).
+
+## 21. The match dossiers (`src/dossier-store.mjs`, `sql/013_match_dossiers.sql`, `test/dossiers.test.mjs`)
+
+Written on 31 December 2026: Agon writes the dossier of a match to come, and its page is shared by its link (the owner's
+request). It is the one thing of this schema that anyone may read: it belongs to nobody.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| D1 | A shared dossier says who asked for it, or what they typed. | Neither is ever sent to the store: the row holds a match, a language, a hash of the figures and the page's content. An erased account leaves nothing here to erase. |
+| D2 | Somebody finds the dossiers one after the other. | The link is a random UUID, and no command lists them. |
+| D3 | A lost reply is sent again: two dossiers, or a shared one that changes under its readers. | The identifier is the assistant's own: the first row stays, never replaced. |
+| D4 | The same match is written, and paid, for each person who asks. | The same match, language and figures within 24 hours give the dossier already there. |
+| D5 | A malformed command, an account's name slipped in, half of an emoji, a NUL, a content without end. | Refused before any statement; 80,000 characters at most. |
+| D6 | A link that never was. | `DOSSIER_GONE`, the same for every one. |
+| D7 | The base grows without end. | Each new one costs its reader's week of AI (about 15 KB kept for 2 cents spent): the quota bounds it. |
+
+## 22. The alerts a person asks Agon for (`src/alert-*.mjs`, `sql/014_alerts.sql`, `test/alerts.test.mjs`, `test/alert-watch.test.mjs`, `test/alert-story.test.mjs`, `tests/alert-poster.test.mjs`)
+
+Written on 31 December 2026: « préviens-moi quand un jeune explose en Ligue 2 » (the owner's request). Agon makes the alert in
+the conversation; every hour the account API reads the public data with a pass at the account's own level, and writes to the
+person when somebody new meets the condition. No model reads or writes anything here: an alert costs nothing of the week.
+The rules it can hold are `src/alert-rules.mjs`; the numbers that say « explose » and « s'impose » are `RISE` and `STARTER`.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| L1 | The base leaks, and with it the addresses the alerts write to. | The address is sealed with the pass key, which the base never sees, and for its account alone: moved to another row, it does not open. It goes with the last alert. |
+| L2 | A free account, or one with too many, makes one more. | Refused with the plan that opens it, or with the most it may hold (5, 20, 50). The same alert asked twice is there once. |
+| L3 | Somebody reads or stops another account's alert. | The account is the session's, and every statement carries it: the same answer as for one that never was. |
+| L4 | The same news twice, or everybody who was there already on the first day. | A find is written once a player and season, or once a match. Those true when the alert is made are kept as known and never sent. |
+| L5 | A busy evening spends the hundred e-mails a day that the sign-in codes share. | One e-mail an account an hour, three a day, thirty for all. The rest waits for the next day; none is lost. |
+| L6 | The plan ends, and the e-mails go on; it comes back, and the alerts are gone. | They sleep, listed and erasable, and wake with the plan. |
+| L7 | They stay after the account, or are missing from its export. | They go with it; the export holds them, and the address they write to. |
+| L8 | A player back from an injury, or good for years, « explodes ». | High enough now, and higher by enough than before, on real minutes. |
+| L9 | A player of unknown age passes for a youngster. | Never. The person is told how many could not be judged. |
+| L10 | A league that follows the calendar year is read in the wrong season. | Each is read in the season it is in. |
+| L11 | An e-mail about a match whose figures are not there, or of a month ago. | Finished, its figures arrived, ten days old at most. |
+| L12 | A language lacks a line, or calls a statistic otherwise than the site. | A test compares the eight languages with the site's own words. |
+| L13 | An account with five alerts gets five e-mails; a check cut in the middle sends twice. | One e-mail holds all that is owed. It is marked once the sender took it, and its key is its content: sent again, the sender drops it. |
+| L14 | The sender is down or refuses. | Still owed, the same e-mail an hour later. An address no key opens any more is counted, left, and written again at the person's next visit. |
+| L15 | The read API is down, slow, or half answers. | An alert half read finds nothing and keeps its turn: nobody is said found or gone on a failure. The check stops by itself before its function does. |
+| L16 | Anybody starts the check from the web, or one schedule starts the work of the other. | Only the event of its own AWS rule starts it. |
+| L17 | The check breaks for days in silence. | It says so in one line that the « left undone » alarm counts. The line holds counts, never an address, an account or a title. |
+| L18 | Agon is closed where the reader is (Russia), or their plan ended, and the e-mails cannot be stopped. | The alerts are listed and deleted in « Mon compte », Assistants IA, where the e-mails lead, whatever the country and the plan. |
+| L19 | The e-mail says little of the player: a name and two figures (the owner's word for it, « trop basique »). | It opens on whoever of the first alert gained the most: his face in dots behind his ten last matches, his club's colour on those that count, his two halves, what changed the most in his play. The others come under him. |
+| L20 | The site cannot draw the picture, is slow, or a read fails. | The e-mail leaves without it and says nothing of columns that are not there. Reads and picture have 8 s together. The hour's line counts those (`plain`). |
+| L21 | An e-mail left, the base did not hear it, and its picture changed since: Resend refuses the second text under the same key. | That refusal means that the first one left: it counts as sent, and is not asked again. |
+| L22 | Somebody writes an address of the picture of their own, to have us say something of a player or to make the site work. | The address holds file names and ten numbers: no name, no text. One spelling a picture, any other refused before anything is read, so the CDN keeps one copy. |
+| L23 | A dark-skinned player turned white or could not be read, in one ink or on a night background; a yellow club's figure cannot be read on the paper. | Each dot keeps the photo's own colour, on paper, in dark mode too. The club's colour has a contrast of 3 at least; a yellow gives way to the crest's next colour, or to the ink. |
+| L24 | A title or a name with a tag in it, a very long name, a player without a photo. | Text, always. A long name is drawn smaller. Without a photo, the columns alone; without ten matches, the photo alone; without both, no picture. |
+
+**What it does not do.** It knows no transfer, injury, club or coming match. A condition is looked at every hour, so a
+player who meets it and loses it within the hour is not seen. The link « Gérer mes alertes » (`ALERTS_PAGE`,
+`src/alert-mails.mjs`) opens the private beta until Agon is public (`backend/assistant/DEPLOYMENT.md`).
+The picture is read from the public site (`/api/alert-image`), never from the beta, which asks an e-mail program to sign in.

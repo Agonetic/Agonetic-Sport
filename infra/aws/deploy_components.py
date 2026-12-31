@@ -15,6 +15,7 @@ back safely to `all`.
 """
 import argparse
 from fnmatch import fnmatchcase
+from functools import lru_cache
 import hashlib
 from pathlib import Path
 import re
@@ -54,6 +55,8 @@ FORCE_ALL_EXACT = {
     "infra/aws/live-index.mjs",
     "infra/aws/transport.mjs",
     "infra/aws/account.yaml",
+    "infra/aws/account-ai.yaml",
+    "backend/ci/changed_suites.py",  # shared runtime dependency discovery
     "infra/aws/deploy-roles.yaml",
     "infra/aws/budget.yaml",
     "infra/aws/package_api.py",
@@ -68,6 +71,7 @@ FORCE_ALL_EXACT = {
 FORCE_ALL_PREFIXES = (
     "backend/sql/",
     "backend/account/",
+    "backend/assistant/",
     "backend/panna/sql/",
     "backend/vega/live/",
     "backend/archives/",
@@ -171,10 +175,29 @@ def in_worker_image(path, patterns):
     return False
 
 
+@lru_cache(maxsize=1)
+def assistant_inputs():
+    """Use the packaging checks' import graph, including country aliases and shared football helpers."""
+    root = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(root / "backend/ci"))
+    try:
+        from changed_suites import assistant_dashboard_inputs
+        return assistant_dashboard_inputs(root)
+    except (ImportError, OSError):
+        # A standalone copy of the selector may lack the helper. Fail safe on dashboard changes.
+        return None
+    finally:
+        sys.path.pop(0)
+
+
 def classify_path(path, patterns):
     """Classify one repo-relative path into {'all'} | subset of {'api', 'worker', 'alerts'} | set()."""
     if path in FORCE_ALL_EXACT or any(path.startswith(p) for p in FORCE_ALL_PREFIXES):
         return {"all"}
+    if path.startswith("dashboard/"):
+        inputs = assistant_inputs()
+        if inputs is None or path in inputs:
+            return {"all"}
     comps = set()
     if path in ALERTS_EXACT:
         comps.add("alerts")

@@ -15,7 +15,7 @@ import re
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
-from . import halves
+from . import cup_overlap, halves
 from .reviewed_own_goals import confirmed_owners
 from ..period_scores import consistent
 from ..sources.historical_league_results import _confirmed_clubs
@@ -87,7 +87,10 @@ def _correction(r):
 def reports():
     records = {}
     pitch_keys = set()
-    for r in json.loads(_SOURCE.read_text()):
+    regular_book = json.loads(_SOURCE.read_text())
+    if any("overlap" in r for r in regular_book):
+        raise ValueError("Cup overlaps require independently reviewed evidence")
+    for r in [*regular_book, *cup_overlap.sheets()]:
         key = r["match"]
         if (key in records or not key or not r["sources"] or len(set(r["clubs"])) != 2 or len(r["clubs"]) != 2
                 or not all(_reference(url) for url in r["sources"])):
@@ -146,7 +149,8 @@ def _same(r, row):
     # They do not necessarily share a competition id with the regular Opta schedule.
     return (r and row[2:9] == (r["season"], date.fromisoformat(r["date"]), *r["clubs"],
                                r.get("archive"), r.get("cup"), r.get("fixture"))
-            and (bool(r.get("archive") or r.get("cup")) or row[9] == r["competition"]))
+            and ((bool(r.get("archive") or r.get("cup")) and "overlap" not in r)
+                 or row[9] == r["competition"]))
 
 
 def _published(conn, rows, stored=None):
@@ -159,12 +163,12 @@ def _published(conn, rows, stored=None):
         scores = stored[row[1]] if stored is not None else tuple(zip(row[10::2], row[11::2]))
         if sheet["result"] != scores:
             continue
-        if "pitch" in sheet:
+        if "pitch" in sheet or "overlap" in sheet:
             shared[row[0]] = sheet
         else:
             accepted.add(row[1])
     if shared:
-        # The second link, provenance and period evidence must still be valid on replay.
+        # The exact fixture and undisputed owners must still agree on replay.
         accepted.update(c.mid for c in _plan(conn, shared, False)[0] if c.before == c.sheet["result"])
     return accepted
 
@@ -297,7 +301,8 @@ def _plan(conn, book, lock):
     clubs = {("team", p) for row in rows for p in row[4:6]}
     owners = confirmed_owners(conn, clubs | {("match", row[0]) for row in rows}
                               | {("competition", row[9]) for row in rows if row[9]})
-    verified = _confirmed_clubs(conn) if clubs - owners.keys() else set()
+    verified = _confirmed_clubs(conn) if clubs - owners.keys() and any(
+        "overlap" not in sheet for sheet in book.values()) else set()
     linked = _shared_fixtures(conn, rows, book, lock)
     counts = Counter(row[0] for row in rows)
     changes, held = [], {}
@@ -314,8 +319,9 @@ def _plan(conn, book, lock):
         elif shared and (mid not in linked or computed is not None or decider is not None):
             held[key] = "protected"
         elif (owners.get(("match", key)) != mid
-              or (not (r.get("archive") or r.get("cup")) and owners.get(("competition", row[9])) != comp)
-              or any(owners.get(("team", p)) != t and (shared or (p, t) not in verified)
+              or ((not (r.get("archive") or r.get("cup")) or "overlap" in r and row[9] is not None)
+                  and owners.get(("competition", row[9])) != comp)
+              or any(owners.get(("team", p)) != t and (shared or "overlap" in r or (p, t) not in verified)
                      for p, t in zip(r["clubs"], (h, a)))):
             held[key] = "identity"
         elif ((ht is None) != (at is None)
@@ -323,12 +329,15 @@ def _plan(conn, book, lock):
               or (decider and penalties == _NONE)
               or scores not in (r["before"], r["result"]) or (computed is not None and tuple(computed) != scores[3])):
             held[key] = "score"
-        elif scores != r["result"] or computed is not None or not r.get("archive"):
+        elif scores != r["result"] or computed is not None or not r.get("archive") or "overlap" in r:
             # A later file can replace only the list of goals. Recheck that list even if
             # the result is still right, without publishing an unchanged match.
             # Bind the receipt to the exact prior sheets without changing the report catalogue.
             sheet = r | {"retired": linked[mid]} if linked.get(mid) else r
             changes.append(Change(key, mid, sid, ed, h, a, rev, computed, (ht, at), decider, scores, sheet))
+    if overlaps := [c for c in changes if "overlap" in c.sheet]:
+        changes = [c for c in changes if "overlap" not in c.sheet]
+        changes.extend(cup_overlap.verify(conn, overlaps, held, lock))
     return sorted(changes), held, len(book) - len(counts)
 
 
@@ -425,7 +434,9 @@ def _apply(conn, changes, events):
             tuple(map(list, zip(*[(c.mid, c.revision, *c.sheet["result"][2]) for c in shared]))))
         if changed.rowcount != len(shared):
             raise RuntimeError("The reviewed duration scope changed")
-    if ordinary := [c for c in changes if "pitch" not in c.sheet]:
+    if overlaps := [c for c in changes if "overlap" in c.sheet]:
+        cup_overlap.write(conn, overlaps)
+    if ordinary := [c for c in changes if "pitch" not in c.sheet and "overlap" not in c.sheet]:
         _write_scores(conn, ordinary)
     for sid, matches in events.items():
         halves._write_events(conn, sid, matches)
@@ -446,7 +457,7 @@ def _apply(conn, changes, events):
     store._flush_versions()
 
 
-def repair(conn, *, dry_run, at_most, plan_sha256, key):
+def repair(conn, *, dry_run, at_most, plan_sha256, key, overlap=False):
     """Preview and apply the exact reviewed changes together, including any event corrections."""
     report = dict(status="ok", dry_run=dry_run, matches=0, updated=0)
     if (dry_run and (at_most is not None or plan_sha256 is not None)
@@ -454,9 +465,12 @@ def repair(conn, *, dry_run, at_most, plan_sha256, key):
                                 or not re.fullmatch("[a-f0-9]{64}", plan_sha256 or ""))):
         return report | {"status": "invalid_scope"}
     try:
-        book = reports()
-    except (ValueError, KeyError, TypeError, AttributeError):
+        # The operations share replay checks, never the scope of a write.
+        book = {k: r for k, r in reports().items() if ("overlap" in r) == overlap}
+    except (ValueError, KeyError, TypeError, AttributeError, OSError):
         return report | {"status": "invalid_evidence"}
+    if overlap and not dry_run and at_most > len(book):
+        return report | {"status": "invalid_scope"}
     if key is not None:
         if key not in book:
             return report | {"status": "not_found"}

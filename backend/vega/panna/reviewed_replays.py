@@ -1,10 +1,11 @@
-"""Protect the published events and shots when Opta replays a reviewed cup result."""
+"""Protect published evidence when Opta replays a reviewed result."""
 
 from collections import Counter, defaultdict
 from typing import NamedTuple
 
 from . import reviewed_own_goals, reviewed_results
 from .catalog import safe_str
+from ..league_meetings import published_goal_keys
 
 
 class Sheet(NamedTuple):
@@ -29,11 +30,17 @@ class Replays:
         picked = {mid: (sid, key) for sid, mid, key, *_ in keys}
         applied = reviewed_results.applied(conn, [m for m, (_, k) in picked.items() if k in self.book])
         signed = {m for m in picked if own_reviews.get(m)}
-        archives = {m for m, in conn.execute(
-            "SELECT id FROM core.matches WHERE id=ANY(%s) AND archive_key IS NOT NULL", (sorted(picked),))}
+        # A newly attached Opta key cannot reproduce the printed name, added time
+        # or running score of a league report. Apply this to regular and repair reads.
+        sources = conn.execute(
+            """SELECT id,archive_key IS NOT NULL,source IN ('vega','open_matchday') FROM core.matches
+               WHERE id=ANY(%s) AND (archive_key IS NOT NULL OR source IN ('vega','open_matchday'))""",
+            (sorted(picked),)).fetchall()
+        archives = {mid for mid, archive, _ in sources if archive}
+        reports = published_goal_keys(conn, [mid for mid, _, own in sources if own])
         mids = sorted(applied | signed | archives)
         if not mids:
-            return {}
+            return dict.fromkeys(reports)
         actors = {mid: self.actors.get(picked[mid][1], ()) for mid in mids}
         names = {("player", key) for items in actors.values() for key, _ in items}
         owners = reviewed_own_goals.confirmed_owners(conn, names)
@@ -65,7 +72,7 @@ class Replays:
         for mid in archives - applied - signed:
             if sheets[mid] is not None:
                 del sheets[mid]
-        return sheets
+        return sheets | dict.fromkeys(reports)
 
 
 def within_scores(goals, facts):

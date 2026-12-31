@@ -194,6 +194,9 @@ export const terms = {
           </p>
           <ul className="legal-sources">
             <li>PitchAPI</li>
+            <li>
+              Buteurs du championnat d’Islande — Denis Polsinelli et RSSSF
+            </li>
             <li>Transfermarkt</li>
             <li>football-data.co.uk</li>
             <li>UEFA et FIFA (données publiées)</li>

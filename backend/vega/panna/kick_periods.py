@@ -8,15 +8,16 @@ from typing import NamedTuple
 
 import psycopg
 
+from . import shot_clock_proof
 from .halves import Row, _by_season, _stored_actions, facts_of
 from .ingest import (_bump_matches_tx, _drain_shots_agg_pending, _journal_shots_agg_tx,
                      _lock_and_verify_current_opta_matches, _opta_team_map)
 from .missing_shot_periods import _LOCK, _OWNERS, _can_refresh_shot_xg, _pending
-from .native_identity import _identity_holds
+from .native_identity import _identity_holds, sealed_candidate_clubs
 from .ownership import _scan_opta_shots_for_omids
 from .reviewed_own_goals import confirmed_owners
-from .shoot_outs import confirmed_conversions, confirmed_periods, conversion_owners
-from .shot_names import _asset, _same_position
+from .shoot_outs import attested_kicks, confirmed_conversions, confirmed_periods, conversion_owners
+from .shot_names import _asset, _same_block_marker, _same_position
 
 SHOTS_SQL = """SELECT match_id, shot_no, provider_shot_key, team_id, player_id, reported_player_key, minute,
                       second, period::text, situation::text, outcome::text, x, y, is_blocked, is_own_goal
@@ -49,9 +50,9 @@ def _owners(conn, scope, *, lock=False):
                 yield sid, mid, owner
 
 
-def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta_events=False):
+def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta_events=False, clock_links=None):
     """Match the entire file by key, then read the provider's order independently of shot_no."""
-    rows, keys, credits = [], [], {}
+    rows, keys, credits, takers = [], [], {}, {}
     stored = {s[1]: s for s in shots}
     if not shots or len(stored) != len(shots) or stored.keys() != {s[2] for s in source} or len(shots) != len(source):
         return []
@@ -61,28 +62,40 @@ def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta
         if (team not in (facts.home, facts.away) or teams.get(club) != team or ("team", club, team) not in links
                 or confirmed.get(("team", club)) != team
                 or (clock, result, how) != (minute, outcome, situation) or None in (clock, result)
-                or second is not None and second != sec or bool(og) != own or bool(saved) != blocked
+                or second is not None and second != sec or bool(og) != own or not _same_block_marker(saved, blocked)
                 or not _same_position(sx, x) or not _same_position(sy, y)
                 or label is not None and label != actor
                 or player is not None and ("player", actor, player) not in links):
             return []
         rows.append(Row("shot", minute, sec, team, player, period, how == "penalty", outcome == "goal", own, outcome, x, y))
         keys.append(key)
+        # The complete shot file and the raw action may agree on an external
+        # key even when neither row has a player profile. Do not assign one.
+        if actor:
+            takers[key] = actor
         if player is not None and minute >= 90 and outcome == "goal" and not own:
-            credits.setdefault((player, minute), set()).add((team, actor))
+            credits.setdefault((player, minute), []).append(len(rows) - 1)
+    clubs = [s[3] for s in source]
+    played = (raw.played_goal_clocks(rows, keys, takers, facts, events, clock_links, clubs=clubs)
+              if raw and opta_events else {})
+    if raw and not raw.agrees_on_decision(rows, keys, takers, played, clubs=clubs):
+        return []
     goals = {}
     for player, minute, phase, club, own in events:
         if player is not None and not own and club in (facts.home, facts.away):
             k = player, minute
             if k in credits and (phase == "first_half" or phase == "extra_time" and not facts.extra
-                                 or any(team != club or confirmed.get(("player", actor)) != player
-                                        for team, actor in credits[k])):
+                                 or any(rows[i].team != club or (
+                                     confirmed.get(("player", source[i][6])) != player
+                                     and (len(credits[k]) != 1 or keys[i] not in played)) for i in credits[k])):
                 return []
             goals[k] = None if k in goals else phase
-    phases = confirmed_periods(rows, facts, goals, keys, raw)
-    conversions = not phases and opta_events
+    clocks = raw.kick_clocks(rows, keys, takers, facts) if raw else {}
+    phases = confirmed_periods(rows, facts, goals, keys, raw, clocks=clocks, played_clocks=played,
+                               takers=takers, clubs=clubs, verified_score=opta_events)
+    conversions = not phases and opta_events and not played
     if conversions:
-        phases = confirmed_conversions(rows, facts, events, keys, raw)
+        phases = confirmed_conversions(rows, facts, events, keys, raw, clocks=clocks)
         if phases and any(source[i][6] is not None and rows[i].player is None for i in phases):
             return []
     if not phases:
@@ -92,12 +105,13 @@ def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta
         return []
     if any(phase == "extra_time" and not facts.extra for phase in phases.values()):
         return []
-    # The independent file has to end with these very kicks in this order.
-    if any((rows[i].minute, rows[i].second) >= (rows[j].minute, rows[j].second) for i, j in zip(kicks, kicks[1:])):
+    # Only a complete, explicitly marked decision can override a clock conflict.
+    if (any((rows[i].minute, rows[i].second) >= (rows[j].minute, rows[j].second) for i, j in zip(kicks, kicks[1:]))
+            and (conversions or not opta_events or not attested_kicks(rows, kicks, keys, raw, facts, takers, clubs))):
         return []
     changes = []
     for i, row in enumerate(rows):
-        if row.period == "penalties" and i not in phases:
+        if row.period == "penalties" and phases.get(i) is None:
             return []
         target = phases.get(i)
         if target is None or target == row.period:
@@ -108,8 +122,25 @@ def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta
     return changes
 
 
+def _candidate_clubs(conn, keys):
+    """Keep PN-201 limited to the sealed, still current club. Never confirm a player this way."""
+    sealed = sealed_candidate_clubs(conn)
+    if not sealed:
+        return {}
+    return {("team", key): team for key, team in conn.execute(
+        """SELECT k.provider_key,k.entity_id FROM ops.identity_live_keys k
+           JOIN core.teams t ON t.id=k.entity_id AND t.merged_into IS NULL
+           WHERE k.entity_type='team' AND k.provider='opta' AND k.provider_key=ANY(%s::text[])
+             AND k.is_current AND k.withheld AND NOT k.redirected
+             AND NOT EXISTS (SELECT 1 FROM ops.identity_corrected_keys c
+               WHERE (c.entity_type,c.provider,c.provider_key)=(k.entity_type,k.provider,k.provider_key)
+               AND c.entity_id IS DISTINCT FROM k.entity_id)""", (sorted(keys),))
+        if (key, team) in sealed}
+
+
 def _plan(conn, owners, files, *, lock=False):
     teams = _opta_team_map(conn)
+    candidates = None
     for sid, mids in _by_season(owners).items():
         for offset in range(0, len(mids), 50):
             batch = mids[offset:offset+50]
@@ -132,14 +163,31 @@ def _plan(conn, owners, files, *, lock=False):
             needed.update(("player", s[6]) for mid in batch for s in files[owners[sid, mid][0]]
                           if s[6] and s[5] is not None and s[5] >= 90 and s[14] == "goal")
             confirmed = confirmed_owners(conn, needed)
+            missing = {key for kind, key in needed - confirmed.keys() if kind == "team"}
+            if missing:
+                if candidates is None:
+                    candidates = _candidate_clubs(conn, {s[3] for rows in files.values() for s in rows if s[3]})
+                confirmed.update((("team", key), candidates["team", key]) for key in missing
+                                 if ("team", key) in candidates)
             independent = conversion_owners(conn, {m for (_, m), r in raw.items() if r.kick_keys}, lock=lock)
+            clock_links = shot_clock_proof.bindings(conn, (
+                c for (_, m), r in raw.items() if m in independent
+                for c in r.unlinked_clocks.values() if c.kind == 16 and c.minute >= 90), lock=lock)
             for mid in batch:
                 owner = owners[sid, mid]
                 actions = raw.get((sid, mid))
                 moves = _changes(facts[mid], shots[mid], events[mid], files[owner[0]], actions, links, teams, confirmed,
-                                 opta_events=mid in independent)
+                                 opta_events=mid in independent, clock_links=clock_links)
                 if moves:
                     relevant = [(s[1], actions.shots[s[1]]) for s in shots[mid] if actions and s[1] in actions.shots]
+                    if actions and actions.unlinked_kicks:
+                        relevant.extend(sorted(actions.unlinked_kicks.items()))
+                    if actions and actions.unlinked_clocks:
+                        relevant.extend(sorted(actions.unlinked_clocks.items()))
+                    if actions and actions.kick_clubs:
+                        relevant.extend(sorted(actions.kick_clubs.items()))
+                    if actions and actions.linked_kick_sources:
+                        relevant.extend(sorted(actions.linked_kick_sources.items()))
                     proof = _digest([owner, facts[mid], shots[mid], events[mid], relevant])
                     yield Change(sid, mid, owner[0], proof, moves)
 
@@ -186,6 +234,8 @@ def repair(conn, *, calc_conn=None, path=None, dry_run=False, at_most=None, plan
     if not conn.execute(f"SELECT pg_try_advisory_lock({_LOCK})").fetchone()[0]:
         return report | {"status": "locked"}
     try:
+        if _pending(conn, periods_only=True):
+            return report | {"status": "pending_calculations"}
         scope = _by_season(conn.execute(
             """SELECT season_id,id FROM core.matches WHERE status='finished' AND computed_shootout IS NULL
                AND home_penalty_score IS NOT NULL AND away_penalty_score IS NOT NULL

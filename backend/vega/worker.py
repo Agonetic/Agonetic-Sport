@@ -2042,7 +2042,32 @@ class Worker:
     def calendar(self, job):
         day = job["target_date"]
         result = self.fetch("calendar", "/date/" + day.isoformat(), {"status": "all"}, job=job)
-        batch = normalize_family("date", _held(result.data, "matches"), collector_received_at=response_receipt(result))
+        data = _held(result.data, "matches")
+        # A match-day can give only a league key. Establish its country
+        # before normalisation creates references for either of its clubs.
+        matches = data.get("matches") if isinstance(data, dict) else None
+        if isinstance(matches, list):
+            blocked = set()
+            unseen = {scope.league_key(m) for m in matches if not scope.league_country(m)}
+            for key in sorted(k for k in unseen if isinstance(k, str) and k):
+                known = self.conn.execute(
+                    """SELECT c.country_code FROM core.provider_ids p
+                       JOIN core.competitions c ON c.id=p.entity_id WHERE p.entity_type='competition'
+                       AND p.provider='pitchapi' AND p.provider_key=%s AND p.is_current""", (key,)
+                ).fetchone()
+                if known and known[0]:
+                    if scope.excluded(known[0]):
+                        blocked.add(key)
+                    continue
+                profile = self.fetch("league", "/leagues/" + key).data
+                if scope.league_key(profile) != key:
+                    raise StoreError("CALENDAR_IDENTITY_MISMATCH")
+                if not scope.kept([profile]):
+                    blocked.add(key)
+                else:
+                    self.store.save_references(normalize_family("league", profile), family="league")
+            data = dict(data, matches=[m for m in matches if scope.league_key(m) not in blocked])
+        batch = normalize_family("date", data, collector_received_at=response_receipt(result))
         self.hydrate(batch)
         self.ensure_editions(batch)
         self._save_calendar(batch, job, family="calendar")
@@ -3036,6 +3061,17 @@ def read_source(argv):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    if any(arg.startswith("--country-") for arg in argv):
+        if argv != ["--country-plan"] and not (len(argv) == 2 and argv[0] == "--country-withdraw"):
+            parser.error("use --country-plan or --country-withdraw SHA256 alone")
+        try:
+            result = scope.operate(None if len(argv) == 1 else argv[1])
+        except Exception as error:
+            result = dict(status="error", code=type(error).__name__, sqlstate=getattr(error, "sqlstate", None),
+                          table=getattr(getattr(error, "diag", None), "table_name", None),
+                          line=error.__traceback__.tb_next.tb_lineno if error.__traceback__.tb_next else None)
+        print(json.dumps({"event": "country_scope", **result}), flush=True)
+        return int(result["status"] != "ok")
     parser.add_argument("--retry-standings", metavar="SCOPE", help="retry one failed, due SportScore table or sportscore_ids")
     if any(arg.startswith("--retry-standings") for arg in argv):
         try:

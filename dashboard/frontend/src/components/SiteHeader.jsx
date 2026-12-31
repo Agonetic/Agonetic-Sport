@@ -196,7 +196,7 @@ function PhoneSearch() {
 }
 
 /** Whether the page has scrolled, and the page's heading once it lies under the bar (the bar shows it). */
-function useCondensed(header, path) {
+function useCondensed(header, path, visits) {
   const [state, setState] = useState({ scrolled: false, title: "" });
   useEffect(() => {
     const phone = window.matchMedia(PHONE);
@@ -219,9 +219,10 @@ function useCondensed(header, path) {
       const anchorSelector = heading?.dataset.phoneAnchor;
       const anchor =
         (anchorSelector && document.querySelector(anchorSelector)) || heading;
-      const bottom = header.current?.getBoundingClientRect().bottom || 0;
       const under =
-        Boolean(anchor) && anchor.getBoundingClientRect().bottom <= bottom;
+        Boolean(anchor) &&
+        anchor.getBoundingClientRect().bottom <=
+          (header.current?.getBoundingClientRect().bottom || 0);
       // A page may name itself differently on a phone (data-phone-title: the calendar is « Matchs » there).
       const title = under
         ? (heading.dataset.phoneTitle || heading.textContent)
@@ -259,7 +260,10 @@ function useCondensed(header, path) {
       syncObserver();
       schedule();
     };
-    measure();
+    // Recording the initial address triggers another render. Wait for it
+    // to measure once, with a frame fallback if the address isn't ready.
+    if (visits) measure();
+    else schedule();
     syncObserver();
     window.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", schedule);
@@ -271,7 +275,7 @@ function useCondensed(header, path) {
       window.removeEventListener("resize", schedule);
       phone.removeEventListener("change", onPhoneChange);
     };
-  }, [header, path]);
+  }, [header, path, visits]);
   return state;
 }
 /** The search opened beside the track (§ 76.1): the field takes 380 px from its icon leftwards; where that would
@@ -374,7 +378,7 @@ export default function SiteHeader({ path, href }) {
   const header = useRef(null);
   const room = useSearchRoom(header);
   const phone = usePhoneTab();
-  const condensed = useCondensed(header, `${phone.path}|${phone.visits}`);
+  const condensed = useCondensed(header, phone.path, phone.visits);
   useSecondaryNavTakeover(
     header,
     `${path}|${pageIdentity(phone.visitUrl || phone.path || path)}`,

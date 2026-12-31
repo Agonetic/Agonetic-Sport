@@ -161,7 +161,7 @@ test("PR-7 a reader that leaves leaves its part", () => {
 });
 
 test("PR-6 settled parts respect max-age zero, Age and the shared-cache distinction", async () => {
-  for (const [control, age, elapsed] of [["public, max-age=0, s-maxage=15", 0, 1], ["max-age=300", 289, 12_000], ["private, no-store", 0, 1]]) {
+  for (const [control, age, elapsed] of [["public, max-age=0, s-maxage=15", 0, 1], ["max-age=300", 289, 12_000], ["private, no-store", 0, 1], ["private, no-store", -30, 1]]) {
     await browser(async ({ asked, clock }) => {
       expectMatchPage(manifest, MATCH);
       const both = await Promise.all([read(parts[1]), read(parts[2])]);

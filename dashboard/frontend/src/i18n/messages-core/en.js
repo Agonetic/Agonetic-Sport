@@ -905,7 +905,6 @@ export default {
   "report.winProbCaption": "Probabilities",
   "report.minuteCol": "Minute",
   "legal.toc": "Contents",
-  "notFound.sparkLogoAria": "Sparkle the Agonetic logo",
   "notFound.title": "Penalty shoot-out",
   "notFound.lead":
     "This page is offside. You have {shots} shots to beat the keeper.",

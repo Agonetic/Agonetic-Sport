@@ -32,22 +32,30 @@ const sliderFee = (fee) => fee.map((v) => round(v, 4));
 const sliderLogit = (z) => round(z, 3);
 const share = (v) => Math.min(100, Math.round(100 * v));
 
-const READS = ["api.signing_models", "api.signing_runs", "api.signing_players", "api.signing_clubs", "api.signing_arrivals"];
+const READS = ["api.signing_models", "api.signing_runs", "api.signing_players", "api.signing_clubs", "api.signing_arrivals",
+  "api.signing_price_candidates"];
 const SPEC = { family: "signing", reads: [...READS, "api.internal_id"], ttl: 600 };
 
 const PLAYER_ROW = `SELECT p.* FROM api.signing_players p WHERE p.player_key = api.internal_id('player', $1)`;
 /** The dearest player of each club outside the five leagues, the dearest of them first: he is the example. `among`: of whom. */
 const IDEAS = 9;
+const outside = "NOT r.data->'league' <@ (SELECT jsonb_agg(DISTINCT c.data->'league') FROM api.signing_clubs c)";
+const keyAndPrice = `SELECT r.player_key, r.team_key, r.market_value_eur, r.data->>'elo' AS elo
+  FROM api.signing_players r WHERE ${outside}`;
+// The view returns every contender for the top nine clubs, including ties,
+// or no rows. In the latter case use all eligible players in this snapshot.
+const possibleRows = `WITH checked AS MATERIALIZED (
+    SELECT player_key, team_key, market_value_eur, elo FROM api.signing_price_candidates
+  )
+  SELECT * FROM checked
+  UNION ALL
+  SELECT all_rows.* FROM (${keyAndPrice} OFFSET 0) all_rows
+  WHERE NOT EXISTS (SELECT FROM checked)`;
 const ideaRows = (among) => {
-  // On a stale shortlist, project the keys and prices before sorting. Without
-  // the boundary even the team join can carry every profile to a disk sort.
-  const fields = among ? "r.*" : "r.player_key, r.team_key, r.market_value_eur, r.data->>'elo' AS elo";
+  const rows = among ? `SELECT r.* FROM api.signing_players r WHERE ${among}${outside}` : possibleRows;
   const order = `x.market_value_eur DESC NULLS LAST, (${among ? "x.data->>'elo'" : "x.elo"})::float8 DESC, x.player_key`;
   const ranked = `SELECT x.* FROM (
-    SELECT DISTINCT ON (p.team_key) p.* FROM (
-      SELECT ${fields} FROM api.signing_players r
-      WHERE ${among}NOT r.data->'league' <@ (SELECT jsonb_agg(DISTINCT c.data->'league') FROM api.signing_clubs c)
-      ${among ? "" : "OFFSET 0"}) p
+    SELECT DISTINCT ON (p.team_key) p.* FROM (${rows}) p
     ORDER BY p.team_key, p.market_value_eur DESC NULLS LAST, p.player_key) x
   ORDER BY ${order} LIMIT ${IDEAS}`;
   return among ? ranked : `SELECT p.* FROM (${ranked}) x

@@ -319,7 +319,17 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "330_disputed_starters.sql",
          "331_player_goal_figures.sql",
          "332_fetch_provider_retry.sql",
-         "333_current_collection_progress.sql"]
+         "333_current_collection_progress.sql",
+         "334_league_score_sheets.sql",
+         "335_country_rosters.sql",
+         "336_reviewed_league_goals.sql",
+         "337_archive_scoreless_decisions.sql",
+         "338_signing_price_samples.sql",
+         "339_signing_price_range.sql",
+         "340_signing_price_candidates.sql",
+         # A player's page without a birth date takes the one of the profile he is linked to (view only).
+         "341_linked_birth_dates.sql",
+         "342_matchday_goal_reports.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603

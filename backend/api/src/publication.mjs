@@ -166,17 +166,22 @@ export function scopeVersion(read, shape, scope, now, options) {
  * more value the read is made from, with the same `values`, read in the same statement (a
  * club's forecasts, GH139); without it, the version is the one before it.
  */
-export async function editionsVersion(read, key, source, values, now, { extra = null, returnMeta = null } = {}) {
-  const [row] = await read(
-    `SELECT coalesce(json_agg(json_build_array(e.id,coalesce(v.version,0),p.retrieved_at,p.match_count,
+export function editionValidator(key, source, now, { extra = null, returnMeta = null } = {}) {
+  const sql = `SELECT coalesce(json_agg(json_build_array(e.id,coalesce(v.version,0),p.retrieved_at,p.match_count,
         p.finished_count,p.collected_count,p.team_count) ORDER BY e.id),'[]'::json) AS editions${extra ? `,(${extra}) AS extra` : ""}${returnMeta ? `,${returnMeta}` : ""}
      FROM (${source}) e
      LEFT JOIN api.versions v ON v.resource_kind='competition_season' AND v.resource_id=e.id
-     LEFT JOIN api.editions p ON p.competition_season_id=e.id`,
-    values,
-  );
-  const version = sha([...key, row?.editions ?? [], Math.floor(now / DAY), ...(extra ? [row?.extra ?? null] : [])]).slice(0, 16);
-  return returnMeta ? { version, row } : version;
+     LEFT JOIN api.editions p ON p.competition_season_id=e.id`;
+  // The same validator can be used alone or in the statement that builds the answer.
+  const versionOf = (row) => sha([...key, row?.editions ?? [], Math.floor(now / DAY), ...(extra ? [row?.extra ?? null] : [])]).slice(0, 16);
+  return { sql, versionOf };
+}
+
+export async function editionsVersion(read, key, source, values, now, options) {
+  const { sql, versionOf } = editionValidator(key, source, now, options);
+  const [row] = await read(sql, values);
+  const version = versionOf(row);
+  return options?.returnMeta ? { version, row } : version;
 }
 
 /**

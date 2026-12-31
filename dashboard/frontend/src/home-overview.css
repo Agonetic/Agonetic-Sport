@@ -1676,6 +1676,7 @@ html[data-theme="light"]
     }
     .home-tick-top {
       gap: 3px;
+      min-height: 24px;
       font-size: 9px;
     }
     .home-toolbar:has(~ .ticker-controls) .home-toolbar-filters {

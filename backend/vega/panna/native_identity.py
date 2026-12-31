@@ -66,6 +66,18 @@ def _identity_holds(conn, kind):
     return NativeHolds(blocked_keys, blocked_entities, provider_keys)
 
 
+def withheld_opta_matches(conn):
+    """Include the current owner of a held Opta key, even for an action-only replay."""
+    holds = _identity_holds(conn, "match")
+    blocked = set(holds.blocked_entities)
+    if holds.blocked_keys:
+        blocked.update(mid for mid, in conn.execute(
+            """SELECT entity_id FROM core.provider_ids WHERE entity_type='match'
+               AND provider='opta' AND is_current AND provider_key=ANY(%s::text[])""",
+            (sorted(holds.blocked_keys),)))
+    return blocked
+
+
 def undisputed_keys(conn, kind):
     """The current Opta keys that nothing disputes, neither themselves nor their owner. An open question about another key holds
     back every club it names, and the sealed registry withholds the keys these clubs had that day: they are no evidence for a
@@ -84,6 +96,28 @@ def undisputed_keys(conn, kind):
            EXCEPT SELECT provider_key FROM ops.identity_corrected_keys WHERE entity_type=%(kind)s AND provider='opta' AND entity_id IS NULL
            EXCEPT SELECT provider_key FROM ops.native_identity_candidates
                   WHERE entity_type=%(kind)s AND reason='contradictory_lineup'""", {"kind": kind})}
+
+
+def sealed_candidate_clubs(conn):
+    """A different, unresolved claim can name the club as a candidate (PN-201).
+
+    Only the same Opta key and owner as the sealed registry can still supply results.
+    A club that owns any disputed key, including a retired alias, stays out.
+    """
+    confirmed = undisputed_keys(conn, "team")
+    return {(key, tid) for key, tid in conn.execute("""
+        SELECT b.provider_key,b.entity_id FROM ops.identity_baseline_keys b
+        JOIN core.provider_ids p USING(entity_type,provider,provider_key,entity_id)
+        WHERE b.entity_type='team' AND b.provider='opta' AND b.is_current AND p.is_current
+          AND b.withheld AND NOT b.redirected
+          AND EXISTS (SELECT 1 FROM ops.identity_review r WHERE r.entity_type='team'
+                      AND r.status='pending' AND b.entity_id=ANY(r.candidate_entity_ids))
+          AND NOT EXISTS (SELECT 1 FROM ops.identity_review r WHERE r.entity_type='team'
+                          AND r.status='pending' AND r.resolved_entity_id=b.entity_id)
+          AND NOT EXISTS (SELECT 1 FROM core.provider_ids a
+                          JOIN ops.identity_guard_blocks g USING(entity_type,provider,provider_key)
+                          WHERE a.entity_type='team' AND a.entity_id=b.entity_id)
+        """) if key in confirmed}
 
 
 def pitch_team_spellings(conn, ids):

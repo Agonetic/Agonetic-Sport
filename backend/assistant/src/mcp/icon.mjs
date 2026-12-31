@@ -1,0 +1,14 @@
+/**
+ * Our logo, for the applications that read it from the server. Claude shows it on our chart, in its side panel and in full
+ * screen; it wants it written here, not at an address: a PNG of 64 to 128 pixels, under 10 KB (claude.com/docs, "Declare an app
+ * icon for Claude"). Beside the name of a tool, Claude shows the icon of the address's domain instead (FAILURE_MODES.md, M34).
+ *
+ * `dashboard/frontend/public/branding/agonetic/favicon.svg` at 128 pixels, 64 colours.
+ */
+export const ICONS = [
+  {
+    src: "data:image/png;base64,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",
+    mimeType: "image/png",
+    sizes: ["128x128"],
+  },
+];

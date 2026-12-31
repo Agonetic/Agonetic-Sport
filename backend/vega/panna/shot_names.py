@@ -106,6 +106,12 @@ def _same_position(a, b):
     return a == b or a is not None and b is not None and abs(a - b) <= 0.00011
 
 
+def _same_block_marker(stored, reported):
+    # Older imports wrote False for an absent marker. This compatibility is
+    # one-way, only for matching evidence. Never rewrite the stored flag.
+    return stored == reported or (reported is None and stored is False)
+
+
 def _plan(conn, candidates, source, *, lock=False):
     # A provider key re-assigned to another team or left behind by a merger is not proof.
     team_map = _opta_team_map(conn)
@@ -122,7 +128,8 @@ def _plan(conn, candidates, source, *, lock=False):
         if ((club, s.team) not in current or team_map.get(club) != s.team or s.minute != minute
                 or s.second is not None and s.second != sec or s.outcome != outcome
                 or s.actor is not None and s.actor != taker
-                or s.blocked != blocked or s.own != own or not _same_position(s.x, x) or not _same_position(s.y, y)):
+                or not _same_block_marker(s.blocked, blocked) or s.own != own
+                or not _same_position(s.x, x) or not _same_position(s.y, y)):
             continue
         name, reviewed = taker_label((club, taker, label), s.fixture, s.key, s.team, minute, sec, s.period,
                                      outcome, own, x, y, action=s.action)

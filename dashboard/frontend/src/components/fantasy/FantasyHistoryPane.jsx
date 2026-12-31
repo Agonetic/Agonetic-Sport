@@ -11,10 +11,10 @@ import {
   ArrowUp,
   ChevronsUp,
   Crown,
-  Loader2,
   Shuffle,
   Zap,
 } from "lucide-react";
+import DotLoader from "../DotLoader.jsx";
 import { number } from "../../services/format.js";
 
 const CHIP_ICONS = {
@@ -75,8 +75,7 @@ export default function FantasyHistoryPane({
       <div className="fc-pane">
         <section className="fc-panel">
           <p className="fantasy-standings-loading">
-            <Loader2 size={14} className="account-spin" aria-hidden="true" />
-            <span>{t("fantasyClub.history.loading")}</span>
+            <DotLoader>{t("fantasyClub.history.loading")}</DotLoader>
           </p>
         </section>
       </div>

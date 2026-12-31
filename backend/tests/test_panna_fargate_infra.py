@@ -34,6 +34,16 @@ def _block(text: str, name: str) -> str:
 
 
 class PannaFargateInfraTest(unittest.TestCase):
+    def test_worker_image_does_not_ship_excluded_country_result_files(self):
+        import json
+        from vega import scope
+        for manifest in (ROOT / "backend/vega/sources/data").glob("*.json"):
+            rows = json.loads(manifest.read_text())
+            if isinstance(rows, list):
+                with self.subTest(file=manifest.name):
+                    self.assertFalse({x["competition"] for x in rows if isinstance(x, dict)
+                                      and scope.excluded_opta(x.get("competition"))})
+
     def test_PN27_PN28_fargate_task_uses_ephemeral_storage_and_vega_collect(self):
         text = WORKER_YAML.read_text()
         task = _block(text, "PannaSyncTask")
@@ -245,6 +255,29 @@ class PannaDownloadRecoveryTest(unittest.TestCase):
                     panna_sync._materialize_with_metadata_retry(asset, Path(td))
                 self.assertEqual(fetch.call_count, attempts)
                 self.assertEqual(list(Path(td).iterdir()), [])
+
+    def test_new_competition_is_filtered_by_verified_release_country(self):
+        import hashlib
+        import json
+        from vega.panna.catalog import discover_github_assets
+        country_file = json.dumps({"competitions": {
+            "Future_Cup": {"country": "Sweden", "type": "domestic_cup"},
+            "UCL": {"country": "Europe", "type": "cup"},
+        }}).encode()
+        release = json.dumps({"assets": [
+            {"name": "opta-catalog.json", "size": len(country_file), "digest": "sha256:" + hashlib.sha256(country_file).hexdigest()},
+            {"name": "events_Future_Cup.parquet"}, {"name": "events_UCL.parquet"},
+            {"name": "opta_fixtures.parquet"}, {"name": "squads.parquet"},
+        ]}).encode()
+        with patch("urllib.request.urlopen", side_effect=[_FakeHTTPResponse(release), _FakeHTTPResponse(country_file)]) as fetch:
+            found = {a["name"]: a for a in discover_github_assets(token="test", releases=("opta-latest",))}
+        self.assertEqual(set(found), {"events_UCL.parquet", "opta_fixtures.parquet", "squads.parquet"})
+        for name in ("opta_fixtures.parquet", "squads.parquet"):
+            self.assertEqual(found[name]["countries"]["Future_Cup"], "Sweden")
+        self.assertFalse(fetch.call_args.args[0].has_header("Authorization"))
+        with patch("urllib.request.urlopen", side_effect=[_FakeHTTPResponse(release), _FakeHTTPResponse(b"{}")]):
+            with self.assertRaisesRegex(ValueError, "catalog"):
+                discover_github_assets(releases=("opta-latest",))
 
     def test_catalog_retry_is_per_tag(self):
         from vega.panna.catalog import discover_github_assets

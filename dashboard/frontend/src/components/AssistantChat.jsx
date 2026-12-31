@@ -28,6 +28,7 @@ import {
   ConversationsPanel,
   Plus,
 } from "./AssistantConversations.jsx";
+import DotLoader from "./DotLoader.jsx";
 import s from "./AssistantChat.module.css";
 
 const HERE = "/assistant";
@@ -125,8 +126,8 @@ function Turn({ turn, copy, onRetry, last }) {
     <article className={s.turn} data-last={last || undefined}>
       <h2>{turn.question}</h2>
       {running && !answer ? (
-        <p className={s.step} data-running="">
-          {step ? named(step) : copy.thinking}
+        <p className={s.step}>
+          <DotLoader>{step ? named(step) : copy.thinking}</DotLoader>
         </p>
       ) : (
         read.length > 0 && <p className={s.step}>{read.join(" · ")}</p>

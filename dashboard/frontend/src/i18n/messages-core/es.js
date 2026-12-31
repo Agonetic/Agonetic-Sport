@@ -919,7 +919,6 @@ export default {
   "report.winProbCaption": "Probabilidades",
   "report.minuteCol": "Minuto",
   "legal.toc": "Índice",
-  "notFound.sparkLogoAria": "Hacer brillar el logotipo de Agonetic",
   "notFound.title": "Tanda de penaltis",
   "notFound.lead":
     "Esta página está en fuera de juego. Tienes {shots} tiros para batir al portero.",

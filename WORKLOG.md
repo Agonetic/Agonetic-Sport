@@ -16,6 +16,15 @@
 - Migration `010_assistant_cost.sql`: one column with a default, on a table that only the beta fills.
 - To put online: a whole Deploy. Until the beta's page follows, it shows no count.
 
+# The waiting signs come from Dot Matrix (31 December 2026, `claude/loaders-dotmatrix`)
+
+- Question (owner): for the assistant and any other loader of the site, those of https://dotmatrix.zzzzshawn.cloud only.
+- Done: one component, `DotLoader.jsx`. Their « Twin Orbit » for a page that opens (it replaces the logo that breathed, and its game of the mouse); their « Core Spiral » in the buttons that turned (fantasy, account) and before the blocks that only said « Chargement… ». The assistant's own is on `claude/loaders-assistant`.
+- Brought in as plain CSS, 25 dots that change opacity alone: their React version draws again at each step, and the JavaScript budget has some 300 bytes left. Same timings, same order of the dots. Still without motion under `prefers-reduced-motion`.
+- Their licence is their own: a product may use them, nobody may offer them again as components. The notice stays in `DotLoader.module.css`.
+- Not touched: the grey shapes of the pages (skeletons), which Dot Matrix does not have, and the dots of a live match, which are no wait.
+- Fixed on the way: under the mouse, « Actualiser » of the fantasy page was dark on dark.
+
 # The assistant and the MCP server (25 to 30 December 2026, `claude/agent-ia-et-mcp`)
 
 ## Goal

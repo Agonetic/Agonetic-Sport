@@ -16,6 +16,7 @@ import {
   keptRequest,
   requestOf,
 } from "../services/authorize.js";
+import DotLoader from "./DotLoader.jsx";
 import s from "./Authorize.module.css";
 
 /** One call of Neon's: its data, or an error thrown. A good answer to `continue` and `consent` leaves the page. */
@@ -88,7 +89,7 @@ export default function Authorize({ copy, entering = false }) {
   if (entering || !name)
     return (
       <p className={s.end} role="status">
-        {copy.loading}
+        <DotLoader>{copy.loading}</DotLoader>
       </p>
     );
   const { scopes, returns } = request;

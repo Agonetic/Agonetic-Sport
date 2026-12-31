@@ -49,16 +49,9 @@ def _values(day, h, a, options):
     return values
 
 
-def _external_warning(conn, tid, opta, appearances, pin):
-    """Review of an unrelated feed is never evidence for a new identity.
-
-    Only allow publication for a participant already in ten or more of the
-    fingerprinted native results. Check the original sealed owner and the
-    exact outstanding third-party alert. No provider mapping is changed.
-    """
-    if not pin or appearances < 10 or pin[0] != opta or pin[1] not in ("transfermarkt", "uefa"):
-        return False
-    if not conn.execute(
+def _sealed_owner(conn, tid, opta):
+    """The original current key, with no later contradiction or retirement."""
+    return conn.execute(
         """
         SELECT 1 FROM ops.identity_baseline_keys b
         WHERE b.entity_type='team' AND b.provider='opta' AND b.provider_key=%s AND b.entity_id=%s
@@ -75,7 +68,39 @@ def _external_warning(conn, tid, opta, appearances, pin):
               AND k.provider='opta' AND k.provider_key=b.provider_key AND k.entity_id IS NULL)
         """,
         (opta, tid),
-    ).fetchone():
+    ).fetchone() is not None
+
+
+def _confirmed_external(conn, tid, pin, lock):
+    """Both keys must still belong to the exact club the operator confirmed."""
+    opta, provider, key = pin
+    if provider not in ("transfermarkt", "uefa") or not _sealed_owner(conn, tid, opta):
+        return False
+    return conn.execute(
+        """
+        SELECT 1 FROM ops.identity_review r
+        JOIN core.provider_ids p USING(entity_type,provider,provider_key)
+        JOIN core.provider_ids o ON o.entity_type=p.entity_type AND o.entity_id=p.entity_id
+        WHERE r.entity_type='team' AND r.provider=%s AND r.provider_key=%s
+          AND r.status='linked' AND r.resolved_entity_id=%s
+          AND p.is_current AND p.entity_id=r.resolved_entity_id
+          AND o.provider='opta' AND o.provider_key=%s AND o.is_current
+          AND NOT EXISTS (SELECT 1 FROM ops.native_identity_conflicts c WHERE c.entity_type='team'
+              AND c.provider=p.provider AND c.provider_key=p.provider_key)
+          AND NOT EXISTS (SELECT 1 FROM ops.native_identity_additions a WHERE a.entity_type='team'
+              AND a.provider=p.provider AND a.provider_key=p.provider_key AND a.retired_at IS NOT NULL)
+          AND NOT EXISTS (SELECT 1 FROM ops.identity_corrected_keys k WHERE k.entity_type='team'
+              AND k.provider=p.provider AND k.provider_key=p.provider_key AND k.entity_id IS NULL)
+        """ + (" FOR SHARE OF p,o,r" if lock else ""),
+        (provider, key, tid, opta),
+    ).fetchone() is not None
+
+
+def _external_warning(conn, tid, opta, appearances, pin):
+    """An outstanding third-party alert only permits a known participant in a sealed calendar."""
+    if not pin or appearances < 10 or pin[0] != opta or pin[1] not in ("transfermarkt", "uefa"):
+        return False
+    if not _sealed_owner(conn, tid, opta):
         return False
     alerts = conn.execute(
         """
@@ -134,7 +159,14 @@ def _roster(conn, review, ed, appearances, holds, lock):
     for tid in {i for r in review["results"] for i in r[1:3]}:
         key = team.get(tid)
         require(key and (appearances[tid] >= 3 or tid == (review.get("guest") or [None])[0]), "unregistered side")
-        if holds["club"].blocked(key, tid) and (key, tid) not in holds["confirmed"]:
+        resolved = review.get("resolved_external", {}).get(str(tid))
+        if resolved:
+            require(
+                appearances[tid] >= 10 and resolved[0] == key and tid not in holds["club"].blocked_entities
+                and _confirmed_external(conn, tid, resolved, lock),
+                "unconfirmed side",
+            )
+        elif holds["club"].blocked(key, tid) and (key, tid) not in holds["confirmed"]:
             pin = review.get("external", {}).get(str(tid))
             require(_external_warning(conn, tid, key, appearances[tid], pin), "unconfirmed side")
     return guest

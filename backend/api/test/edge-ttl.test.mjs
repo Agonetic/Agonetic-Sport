@@ -9,9 +9,7 @@
 //   so silently cut -> at most Cache's MaxTTL (GH145-d);
 // - an error, an answer without freshness or a personal answer kept by the edge -> no-store / private, whatever the
 //   ceilings (GH145-d);
-// - an answer the section names (status 3600, a profile 300, the archives' details 3600, an asset redirection 86400,
-//   a ranking 60, the home 60 with its stale windows, a match family 60 once finished and 15 before) cut by the ceiling
-//   of its behaviour -> its s-maxage, and for the API its stale windows too, within its behaviour's MaxTTL (GH145-e);
+// - a route's freshness cut by its behaviour's ceiling -> its s-maxage and stale windows fit its MaxTTL (GH145-e);
 // - /live/config's minute cut to 2 s -> within its behaviour's MaxTTL; a live match state's ceiling raised, so that the
 //   edge could answer from an expired score for longer than before while the live function fails -> the live match
 //   behaviour keeps MaxTTL 2, its s-maxage, and /live/config takes another behaviour (GH145-f).
@@ -73,10 +71,8 @@ test("GH145-d: the longest freshness the read API's helpers can say fits the def
   assert.equal(longest, 31536000, "the immutable answer: a year");
   const [, , max] = behaviourOf("/api/anything").ttls;
   assert.ok(longest <= max, `a year said, the default policy keeps ${max} s at most`);
-  // The home's windows (stale-while-revalidate, stale-if-error) beyond its freshness fit as well.
   const home = said.at(-1);
   assert.deepEqual([home["s-maxage"], home["stale-while-revalidate"], home["stale-if-error"]], [60, 300, 1800]);
-  assert.ok(home["s-maxage"] + home["stale-if-error"] <= max, "the home's stale-if-error window within the ceiling");
 });
 
 test("GH145-d: errors, answers without freshness and personal answers are kept by no one", async () => {

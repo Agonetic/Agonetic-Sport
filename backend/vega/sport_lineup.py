@@ -15,7 +15,7 @@ from .sport_feed import encode
 from .sport_stream import checked, preview_request
 
 WINDOW = timedelta(hours=2)
-KEEPER = 11  # the public API's goalkeeper position
+KEEPER_POSITIONS = (0, 11)
 LETTERS = str.maketrans(
     {"ß": "ss", "ø": "o", "ł": "l", "đ": "d", "ð": "d", "æ": "ae", "œ": "oe", "þ": "th", "ı": "i"}
 )
@@ -62,23 +62,31 @@ def same(a, b):
 
 
 def variant(name, known):
-    """The known surname, spelled the same or nearly so. Only for two players in one shirt."""
-    surname = (tokens(known) or [""])[-1]
-    return any(
-        w == surname
-        or min(len(w), len(surname)) > 3
-        and SequenceMatcher(None, w, surname).ratio() > 0.85
-        for w in tokens(name)
-    )
+    """Allow a surname variant in the same shirt while respecting full given names."""
+    words = tokens(known)
+    if not words:
+        return False
+    *given, surname = words
+    for word in tokens(name):
+        if word == surname or (
+            min(len(word), len(surname)) > 3 and SequenceMatcher(None, word, surname).ratio() > 0.85
+        ):
+            if all(len(w) == 1 for w in given) or same(name, " ".join([*given, word])):
+                return True
+    return False
 
 
 def identify(name, shirt, squad):
     """One Opta player of the club, or None. A shirt separates namesakes and proves nothing alone."""
-    worn = {k for k, seat in squad.items() if str(seat[1]) == str(shirt)}
     hits = [k for k, seat in squad.items() if same(name, seat[0])]
-    if len(hits) > 1:
+    if len(hits) == 1:
+        return hits[0]
+    if shirt is None or not str(shirt).strip():
+        return None
+    worn = {k for k, seat in squad.items() if seat[1] is not None and str(seat[1]) == str(shirt)}
+    if hits:
         hits = [k for k in hits if k in worn]
-    if not hits and shirt is not None:
+    else:
         hits = [k for k in worn if variant(name, squad[k][0])]
     return hits[0] if len(hits) == 1 else None
 
@@ -89,7 +97,7 @@ def eleven(side, squad):
         raise LineupGap("unconfirmed")
     if len(starters) != 11:
         raise LineupGap("incomplete")
-    if sum(p["position_id"] == KEEPER for p in starters) != 1:
+    if sum(p["position_id"] in KEEPER_POSITIONS for p in starters) != 1:
         raise LineupGap("goalkeeper")
     ids = [identify(p["name"], p["shirt_number"], squad) for p in starters]
     if None in ids or len(set(ids)) != 11:
@@ -97,7 +105,7 @@ def eleven(side, squad):
     result = []
     for p, k in zip(starters, ids):
         role = squad[k][2]
-        if p["position_id"] == KEEPER:
+        if p["position_id"] in KEEPER_POSITIONS:
             role = "Goalkeeper"
         elif role in ("Substitute", "Goalkeeper"):
             # No outfield start this season. The pitch runs from the own goal at 0.
@@ -140,13 +148,9 @@ def forecast(m, row, state, payload, invoke, clock):
     out = checked(invoke, "matchnet", "preview", request)
     if out["method"] != "rolling_xi":
         raise ValueError("the scorer ignored the line-up")
-    grid = validate_score_grid(out["grid"], expected_size=17)
-    wdl = [0.0, 0.0, 0.0]
-    for home, cells in enumerate(grid):
-        for away, p in enumerate(cells):
-            wdl[1 + (away > home) - (home > away)] += p
+    markets = derive_grid_markets(validate_score_grid(out["grid"], expected_size=17))
+    wdl = [markets["p_home"], markets["p_draw"], markets["p_away"]]
     issued = clock()
     if issued >= start:
         return None
-    over = derive_grid_markets(grid)["p_over_25"]
-    return dict(key=key, wdl=wdl, over=over, issued=issued.isoformat())
+    return dict(key=key, wdl=wdl, over=markets["p_over_25"], issued=issued.isoformat())

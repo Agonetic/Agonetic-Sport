@@ -1008,6 +1008,184 @@ class TwoSources(Base):
             self.assertReloaded(match)
         self.assertEqual(self.one("SELECT xg FROM core.shots WHERE season_id=%s AND match_id=%s", SEASON, match), 0.25)
 
+    def test_event_repair_keeps_joined_clock_evidence_during_preview_and_rewrite(self):
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import events_file
+        from vega.panna import ingest
+        match, account, home, person, _ = self.reloaded()
+        with TemporaryDirectory() as root:
+            path = Path(root) / "opta_events.parquet"
+            card = account, "yellow_card", 52, 6, home, person, None
+            events_file(path, [card])
+            ingest.load_events(self.db, path)
+            self.assertReloaded(match)
+            self.x("""INSERT INTO ops.family_provenance(match_id, family, provider) VALUES (%s,'events','opta')
+                      ON CONFLICT (match_id,family) DO UPDATE SET provider='opta'""", match)
+            with self.subTest("unchanged"):
+                for dry in (True, False, False):
+                    done = ingest.repair_opta_events(self.db, path, dry_run=dry)
+                    self.assertEqual(done["matches_needing_repair"], 0)
+                    self.assertReloaded(match)
+            events_file(path, [card, (account, "yellow_card", 74, 0, home, person, None)])
+            self.assertEqual(ingest.repair_opta_events(self.db, path, dry_run=True)["matches_needing_repair"], 1)
+            for changed in (1, 0):
+                self.assertEqual(ingest.repair_opta_events(self.db, path)["matches_repaired"], changed)
+                self.assertEqual(self.x("""SELECT minute, period, minute_added FROM core.match_events
+                                          WHERE season_id=%s AND match_id=%s ORDER BY seq""", SEASON, match).fetchall(),
+                                 [(52, "first_half", 7), (74, "second_half", None)])
+
+            # The second card was withdrawn and the first card moved.
+            events_file(path, [(account, "yellow_card", 36, 6, home, person, None)])
+            self.assertEqual(ingest.repair_opta_events(self.db, path)["matches_repaired"], 1)
+            self.assertEqual(self.x("""SELECT minute, period, minute_added FROM core.match_events
+                                      WHERE season_id=%s AND match_id=%s""", SEASON, match).fetchall(),
+                             [(36, "first_half", None)])
+
+    def test_shot_repairs_preserve_only_compatible_joined_details(self):
+        from tempfile import TemporaryDirectory
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from test_panna_halves_e2e import shots_file, SAVED
+        from vega.panna import ingest
+        match, account, home, person, _ = self.reloaded()
+
+        def observed():
+            return self.x("""SELECT goal_crossed_y, situation FROM core.shots WHERE season_id=%s AND match_id=%s""",
+                          SEASON, match).fetchall()
+
+        with TemporaryDirectory() as root:
+            path = Path(root) / "opta_shot_events.parquet"
+            shots_file(path, [(account, 51, 52, 6, home, person, SAVED, None)])
+            self.x("UPDATE core.shots SET situation='from_corner' WHERE season_id=%s AND match_id=%s", SEASON, match)
+            ingest.load_shot_events(self.db, path)
+            self.assertEqual(observed(), [(31, "from_corner")])
+            for repair in (ingest.repair_shot_coords, ingest.repair_shot_situations):
+                with self.subTest(repair.__name__):
+                    counts = [repair(self.db, path, calc_conn=self.db, dry_run=dry)["rows_updated"] for dry in (True, False, False)]
+                    self.assertEqual((counts, observed()), ([0, 0, 0], [(31, "from_corner")]))
+            shots_file(path, [(account, 51, 52, 6, home, person, SAVED, "OpenPlay")])
+            data = pq.read_table(path)
+            for name in ("goalmouth_y", "goalmouth_z"):
+                data = data.set_column(data.schema.get_field_index(name), name, pa.array([0.0]))
+            pq.write_table(data, path)
+            for repair in (ingest.repair_shot_coords, ingest.repair_shot_situations):
+                self.assertEqual(repair(self.db, path, calc_conn=self.db)["rows_updated"], 1)
+            self.assertEqual(observed(), [(None, "regular_play")])
+
+
+    def test_shot_repairs_require_one_matching_observation_before_carrying_a_measurement(self):
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import shots_file, SAVED
+        from vega.panna import ingest
+        match, account, home, person, _ = self.reloaded()
+        with TemporaryDirectory() as root:
+            path = Path(root) / "opta_shot_events.parquet"
+            original = (account, 51, 52, 6, home, person, SAVED, None)
+            shots_file(path, [original])
+            ingest.load_shot_events(self.db, path)
+            for reason, cases in (
+                ("other second", [(account, 51, 52, 7, home, person, SAVED, None)]),
+                ("unknown player", [(account, 51, 52, 6, home, "changed", SAVED, None)]),
+                ("ambiguous", [original, (account, 52, 52, 6, home, person, SAVED, None)]),
+            ):
+                with self.subTest(reason):
+                    self.x("""UPDATE core.shots SET situation='from_corner', goal_crossed_y=31
+                              WHERE season_id=%s AND match_id=%s""", SEASON, match)
+                    shots_file(path, cases)
+                    for repair in (ingest.repair_shot_coords, ingest.repair_shot_situations):
+                        counts = [repair(self.db, path, calc_conn=self.db, dry_run=dry)["rows_updated"]
+                                  for dry in (True, False, False)]
+                        self.assertEqual(counts, [1, 1, 0])
+                    self.assertEqual(self.x("""SELECT goal_crossed_y, situation FROM core.shots
+                                              WHERE season_id=%s AND match_id=%s""", SEASON, match).fetchall(),
+                                     [(None, None)])
+
+    def test_retired_shot_repair_keys_must_agree_and_never_override_a_live_key(self):
+        from tempfile import TemporaryDirectory
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna import ingest
+        match = self.match(self.edition, self.home, self.away, date(SEASON, 12, 3))
+        first = self.key("match", "opta", match, current=False)
+        second = self.key("match", "opta", match, current=False)
+        self.x("""INSERT INTO core.shots (season_id, match_id, team_id, shot_no, provider_shot_key, x, situation)
+                  VALUES (%s,%s,%s,1,'51',15,'from_corner'), (%s,%s,%s,2,'s_52',25,'from_corner')""",
+               SEASON, match, self.home, SEASON, match, self.home)
+
+        with TemporaryDirectory() as root:
+            path = Path(root) / "opta_shot_events.parquet"
+
+            def write(rows):
+                pq.write_table(pa.Table.from_pylist([
+                    dict(match_id=account, event_id=key, x=x, y=50, goalmouth_y=None, goalmouth_z=None, situation=sit)
+                    for account, key, x, sit in rows]), path)
+
+            def check(expected):
+                for repair in (ingest.repair_shot_coords, ingest.repair_shot_situations):
+                    counts = [repair(self.db, path, calc_conn=self.db, dry_run=dry, chunk_size=1)["rows_updated"]
+                              for dry in (True, False, False)]
+                    self.assertEqual(counts, [expected, expected, 0])
+
+            write([(first, "51", 90, "OpenPlay"), (second, "51", 50, "Penalty"), (first, "s_52", 80, "OpenPlay")])
+            check(0)
+            self.assertEqual(self.one("""SELECT count(*) FROM ops.identity_review
+                                        WHERE provider_key IN (%s, %s) AND status='pending'""",
+                                      f"retired_shot_coord_conflict:{match}", f"retired_shot_situation_conflict:{match}"), 2)
+            write([(first, "51", 90, "OpenPlay"), (second, "51", 90, "OpenPlay"), (first, "s_52", 80, "OpenPlay")])
+            check(1)
+            live = self.key("match", "opta", match)
+            write([(first, "51", 50, "Penalty")])
+            check(0)
+            write([(first, "51", 30, "Penalty"), (live, "51", 90, "OpenPlay")])
+            check(0)
+            self.assertEqual(self.x("""SELECT provider_shot_key, situation FROM core.shots
+                                      WHERE season_id=%s AND match_id=%s ORDER BY shot_no""", SEASON, match).fetchall(),
+                             [("51", "regular_play"), ("s_52", "from_corner")])
+
+    def test_numeric_shot_repair_reads_only_the_requested_season_and_clears_orphan_zeros_once(self):
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import shots_file, SAVED
+        from vega.panna import ingest
+        match, account, home, person, _ = self.reloaded()
+        self.x("""INSERT INTO core.shots(season_id, match_id, team_id, shot_no, provider_shot_key, x, y)
+                  VALUES (%s,%s,%s,2,'52',0,0), (%s,%s,%s,3,'s_53',0,0)""",
+               SEASON, match, self.home, SEASON, match, self.home)
+        for sql, args, before in (
+            (ingest._KEYED_SHOT_MATCHES, ([match], SEASON),
+             "SELECT DISTINCT match_id FROM core.shots WHERE provider_shot_key ~ '^[0-9]+$'"),
+            (ingest._SHOT_SENTINELS, ([SEASON],),
+             """SELECT season_id, match_id, provider_shot_key FROM core.shots WHERE provider_shot_key ~ '^[0-9]+$'
+                AND ((x=0 AND y=0) OR (goal_crossed_y=0 AND goal_crossed_z=0))"""),
+        ):
+            delta = f"""WITH expected AS ({before}), actual AS ({sql})
+                        (TABLE expected EXCEPT ALL TABLE actual) UNION ALL (TABLE actual EXCEPT ALL TABLE expected)"""
+            self.assertEqual(self.x(delta, *args).fetchall(), [])
+            stack = [self.one("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args)[0]["Plan"]]
+            scanned = set()
+            while stack:
+                node = stack.pop()
+                self.assertEqual(node["Temp Written Blocks"], 0)
+                if relation := node.get("Relation Name"):
+                    scanned.add(relation)
+                    self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 3)
+                stack.extend(node.get("Plans", []))
+            self.assertEqual(scanned, {f"shots_s{SEASON}"})
+
+        def state():
+            return self.x("""SELECT provider_shot_key, x, y, xmin, updated_at FROM core.shots
+                             WHERE season_id=%s AND match_id=%s ORDER BY shot_no""", SEASON, match).fetchall()
+
+        with TemporaryDirectory() as root:
+            path = Path(root) / "opta_shot_events.parquet"
+            shots_file(path, [("unrelated", 51, 52, 6, home, person, SAVED)])
+            for dry in (True, False):
+                counts = ingest.repair_shot_coords(self.db, path, calc_conn=self.db, dry_run=dry)
+                self.assertEqual((counts["rows_updated"], counts["sentinel_zeros_nulled"]), (1, 1))
+            once = state()
+            self.assertEqual([r[:3] for r in once[1:]], [("52", None, None), ("s_53", 0, 0)])
+            self.assertEqual(ingest.repair_shot_coords(self.db, path, calc_conn=self.db)["rows_updated"], 0)
+            self.assertEqual(state(), once)
+
     def test_manual_replay_keeps_the_same_merged_details_as_a_normal_import(self):
         from tempfile import TemporaryDirectory
         from test_panna_halves_e2e import shots_file, events_file, SAVED

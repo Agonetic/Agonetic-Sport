@@ -428,6 +428,45 @@ class ExtraTimeTest(CupFilesCase):
         self.assertEqual(self.db.execute("SELECT * FROM ops.match_watch WHERE match_id=%s", (mid,)).fetchone(), watch)
         self.assertEqual(self.db.execute("SELECT count(*) FROM ops.dirty_scopes").fetchone()[0], 0)
 
+    def test_event_repair_revisits_the_score_when_the_extra_time_winner_is_withdrawn_or_restored(self):
+        from test_panna_halves_e2e import events_file
+        from vega.panna.ingest import repair_opta_events
+
+        mid = self.match("om", score=(1, 1))
+        self.sync(fixtures=[self.file_row("om", (1, 1))], events=self.EVENTS, figures=self.FIGURES)
+        self.assertEqual(self.scores(mid), self.WON)
+        path = self.dir / "opta_events.parquet"
+        for rows, expected in (([*self.EVENTS[:2], card("om", 118)], self.as_filed(1, 1)), (self.EVENTS, self.WON)):
+            events_file(path, rows)
+            self.db.execute("DELETE FROM ops.dirty_scopes")
+            before = self.state(mid)
+            self.assertEqual(repair_opta_events(self.db, path, dry_run=True)["matches_needing_repair"], 1)
+            self.assertEqual(self.state(mid), before)
+            self.assertEqual(repair_opta_events(self.db, path)["matches_repaired"], 1)
+            self.assertEqual(self.scores(mid), expected)
+            self.assertEqual(self.state(mid)[2], [before[2][0] + 1])
+            self.assertEqual({t for t, in self.db.execute(
+                "SELECT team_id FROM ops.dirty_scopes WHERE scope_kind='team_season'")}, set(self.team.values()))
+            self.db.execute("DELETE FROM ops.dirty_scopes")
+            saved = self.state(mid)
+            self.assertEqual(repair_opta_events(self.db, path)["matches_repaired"], 0)
+            self.assertEqual(self.state(mid), saved)
+            self.assertEqual(self.db.execute("SELECT count(*) FROM ops.dirty_scopes").fetchone()[0], 0)
+
+    def test_event_repair_keeps_a_supplied_shoot_out_when_the_file_has_no_kicks(self):
+        from test_panna_halves_e2e import events_file
+        from vega.panna.ingest import repair_opta_events
+
+        mid = self.match("om", score=(1, 1), home_score_90=1, away_score_90=1, home_score_et=1, away_score_et=1,
+                         home_penalty_score=5, away_penalty_score=4)
+        path = self.dir / "opta_events.parquet"
+        events_file(path, self.EVENTS[:2])
+        for changed in (1, 0):
+            self.assertEqual(repair_opta_events(self.db, path)["matches_repaired"], changed)
+            self.assertEqual(self.scores(mid), ((1, 1), (1, 1), (1, 1)))
+            self.assertEqual(self.db.execute("""SELECT home_penalty_score, away_penalty_score, computed_shootout
+                                                FROM core.matches WHERE id=%s""", (mid,)).fetchone(), (5, 4, None))
+
     def test_a_correction_of_the_source_is_followed(self):
         """PN-153: the file's score changes; then the goal of extra time disappears."""
         mid = self.match("om", score=(1, 1))

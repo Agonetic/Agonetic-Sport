@@ -1729,6 +1729,42 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
             finally:
                 locker.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
 
+    def test_event_repair_releases_the_session_lock_even_when_cleanup_fails(self):
+        from vega.panna import catalog, ingest, sync
+
+        self._reset()
+        asset = {"release_tag": "opta-latest", "name": "opta_events.parquet"}
+        locks = "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid()"
+        before = self.db.execute(locks).fetchone()
+        with tempfile.TemporaryDirectory() as root:
+            tmp = _write_parquet(Path(root) / "download.tmp", {"match_id": []})
+            with (patch.object(catalog, "discover_github_assets", return_value=[asset]),
+                  patch.object(sync, "_materialize_ephemeral", return_value=(tmp, True, "", 0)),
+                  patch.object(Path, "unlink", side_effect=PermissionError("read only"))):
+                for dry in (True, False):
+                    with self.assertRaisesRegex(PermissionError, "read only"):
+                        ingest.repair_opta_events(self.db, scratch_dir=Path(root), dry_run=dry)
+                    self.assertEqual(self.db.execute(locks).fetchone(), before)
+
+    def test_shot_repair_retains_local_files_and_cleans_failed_downloads(self):
+        from vega.panna import catalog, ingest, sync
+
+        self._reset()
+        asset = {"release_tag": "opta-latest", "name": "opta_shot_events.parquet"}
+        with tempfile.TemporaryDirectory() as root, patch.object(catalog, "discover_github_assets", return_value=[asset]):
+            for repair in (ingest.repair_shot_coords, ingest.repair_shot_situations):
+                with self.subTest(repair.__name__):
+                    local = _write_parquet(Path(root) / asset["name"], {"match_id": []})
+                    with self.assertRaisesRegex(ValueError, "MISSING_REQUIRED_COLUMNS"):
+                        repair(self.db, local, dry_run=True)
+                    self.assertTrue(local.exists())
+                    download = _write_parquet(Path(root) / "download.tmp", {"match_id": []})
+                    with patch.object(sync, "_materialize_ephemeral", return_value=(download, True, "", 0)):
+                        with self.assertRaisesRegex(ValueError, "MISSING_REQUIRED_COLUMNS"):
+                            repair(self.db, scratch_dir=Path(root), dry_run=True)
+                    self.assertFalse(download.exists())
+                    self.assertTrue(local.exists())
+
     def test_r1_p0_p1_repair_opta_events_download_guards_schema_and_old_player_versions(self):
         """R1 P0/P1/P2: repair_opta_events without path uses catalog+sync (no .github_release), protects retired PitchAPI & archive matches, validates schema, marks provenance, bumps old assist player version."""
         from vega.panna import catalog as panna_catalog

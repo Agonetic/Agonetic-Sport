@@ -2,6 +2,7 @@
 
 from array import array
 from collections import Counter, defaultdict
+from contextlib import contextmanager, ExitStack
 from datetime import timedelta
 from functools import wraps
 import json
@@ -41,7 +42,7 @@ from .catalog import (
 )
 from . import reviewed_own_goals, reviewed_replays, reviewed_results
 from .extra_time import settle_extra_time
-from .halves import ACTIONS, KeptHalves, Row, credit_own_goals, facts_of, order_halves
+from .halves import ACTIONS, KeptHalves, Row, _without_raw, credit_own_goals, facts_of, order_halves
 from .shot_evidence import goal_action, prior_credits, same_credit, shot_outcome as _map_shot_outcome, taker_label
 from .reconcile import (
     FixtureCoverage,
@@ -236,9 +237,6 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
 
     `cols` begins with season_id, match_id and the number of the row in the match. Returns the rows written and the
     matches changed. Every column but `updated_at` is compared, those that `rows` do not give (NULL) included."""
-    rows = list({r[:3]: r for r in rows}.values())  # the last of two rows of one number, as an upsert keeps
-    if not rows:
-        return 0, set()
     cols, rows = joined_details.supplement(conn, target_table, cols, rows, rejects_joined_shot=rejects_joined_shot)
     if target_table == "shots" and "is_blocked" in cols:
         # A missing flag can be filled from the joined feed before applying
@@ -582,8 +580,6 @@ def _mark_present_in_partitioned_table(
     ).format(tbl=sql.Identifier(table))
     for sid, mids in unseen_by_sid.items():
         mid_list = sorted(mids)
-        if not mid_list:
-            continue
         present = {int(r[0]) for r in conn.execute(q, (mid_list, int(sid))).fetchall()}
         for mid in mid_list:
             checked_present[mid] = mid in present
@@ -1501,6 +1497,14 @@ def _with_kept_halves(evs: list[tuple], kept: KeptHalves, vmid: int) -> list[tup
     return normalize_opta_own_goal_teams(ordered, facts.home, facts.away, *facts.final)
 
 
+_EVENT_FIELDS = ["season_id", "match_id", "seq", "team_id", "event_type", "minute", "period",
+                 "player_id", "related_player_id", "is_own_goal", "is_penalty"]
+
+
+def _event_rows(sid, vmid, ordered):
+    return [(sid, vmid, seq, *event[2:10]) for seq, event in enumerate(ordered[:32767], start=1)]
+
+
 @_again_after_deadlock
 def load_events(
     conn,
@@ -1559,20 +1563,14 @@ def load_events(
                 if evs is None or not reviewed_replays.permits(sheets, vmid, evs, kept.facts.get(vmid)):
                     continue
                 touched.add((vmid, sid))
-                for seq, (_, _, vtid, ev_type, minute, period, pid, rel, is_og, is_pen, _ev_id) in enumerate(evs, start=1):
-                    if seq > 32767:
-                        break
-                    rows.append((sid, vmid, seq, vtid, ev_type, minute, period, pid, rel, is_og, is_pen))
+                rows.extend(_event_rows(sid, vmid, evs))
             rows = joined_details.preserve_played_lists(conn, "events", rows, touched)
             if rows:
                 stat_observations.record_opta(conn, "events", ((r[1], r) for r in rows))
                 marked = _mark_family_opta(conn, touched, ("events",))
                 event_players: set[int] = set()
                 count, changed = _replace_matches(
-                    conn, "match_events",
-                    ["season_id", "match_id", "seq", "team_id", "event_type", "minute", "period",
-                     "player_id", "related_player_id", "is_own_goal", "is_penalty"],
-                    rows, event_players=event_players,
+                    conn, "match_events", _EVENT_FIELDS, rows, event_players=event_players,
                 )
                 written += count
                 changed |= marked
@@ -1680,8 +1678,6 @@ _SHOTS_AGG_PENDING_TAG = "_shots_agg_pending"
 
 def _record_shots_agg_pending_tx(cur, asset_name: str, sid_mids: list[tuple[int, int]]) -> None:
     clean = sorted({(int(s), int(m)) for s, m in sid_mids})
-    if not clean:
-        return
     payload = json.dumps({"sid_mids": [[s, m] for s, m in clean]}, separators=(",", ":"))
     cur.execute(
         """INSERT INTO ops.panna_sync_state(release_tag, asset_name, status, checkpoint, updated_at)
@@ -1866,8 +1862,6 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200) -> 
 
 def _bump_shots_invalidation_tx(conn, touched_sid_mids: list[tuple[int, int]], *, asset_prefix: str = "shots") -> None:
     """Bump core.matches.revision, queue ops.dirty_scopes (before ops.resource_versions!), and journal agg.shot_xg purge (PN-80)."""
-    if not touched_sid_mids:
-        return
     mids = {int(m) for _s, m in touched_sid_mids}
     _bump_matches_tx(conn, mids, calculate=mids)
     _journal_shots_agg_tx(conn, touched_sid_mids, asset_prefix=asset_prefix)
@@ -2215,6 +2209,223 @@ def _merge_shot_repairs(items, repeated):
     return values, sorted(conflicts)
 
 
+_KEYED_SHOT_MATCHES = """
+    SELECT m.id FROM unnest(%s::integer[]) AS m(id)
+    CROSS JOIN LATERAL (
+        SELECT 1 FROM core.shots s
+        WHERE s.season_id=%s::smallint AND s.match_id=m.id AND s.provider_shot_key ~ '^[0-9]+$'
+        LIMIT 1
+    ) AS found"""
+
+_SHOT_SENTINELS = """
+    SELECT season_id, match_id, provider_shot_key
+    FROM core.shots
+    WHERE season_id=ANY(%s::smallint[]) AND provider_shot_key ~ '^[0-9]+$'
+      AND ((x=0 AND y=0) OR (goal_crossed_y=0 AND goal_crossed_z=0))"""
+
+
+def _clear_shot_sentinels(conn, pairs):
+    by_season = defaultdict(set)
+    for sid, mid in pairs:
+        by_season[sid].add(mid)
+    changed = []
+    for sid, mids in sorted(by_season.items()):
+        changed.extend(conn.execute(
+            """UPDATE core.shots
+               SET x = CASE WHEN x=0 AND y=0 THEN NULL ELSE x END,
+                   y = CASE WHEN x=0 AND y=0 THEN NULL ELSE y END,
+                   goal_crossed_y = CASE WHEN goal_crossed_y=0 AND goal_crossed_z=0 THEN NULL ELSE goal_crossed_y END,
+                   goal_crossed_z = CASE WHEN goal_crossed_y=0 AND goal_crossed_z=0 THEN NULL ELSE goal_crossed_z END,
+                   updated_at = now()
+               WHERE season_id=%s AND match_id=ANY(%s) AND provider_shot_key ~ '^[0-9]+$'
+                 AND ((x=0 AND y=0) OR (goal_crossed_y=0 AND goal_crossed_z=0))
+               RETURNING season_id, match_id""", (sid, sorted(mids)),
+        ).fetchall())
+    return changed
+
+
+def _shot_repair_chunks(conn, path, summary, chunk_size, *, coords):
+    """Keep all active and retired observations of one match in the same repair."""
+    match_map, retired_keys = _opta_match_map_with_status(conn)
+    by_season = defaultdict(set)
+    for mid, sid in match_map.values():
+        by_season[sid].add(mid)
+    keyed = {mid for sid, mids in by_season.items()
+             for mid, in conn.execute(_KEYED_SHOT_MATCHES, (sorted(mids), sid))}
+    current = {mid for key, (mid, _) in match_map.items() if key not in retired_keys}
+    pf = pq.ParquetFile(path)
+    schema = set(pf.schema_arrow.names)
+    axes = ("x", "y", "goalmouth_y", "goalmouth_z")
+    required = {"match_id", "event_id", *(axes if coords else ("situation",))}
+    if missing := sorted(required - schema):
+        raise ValueError(f"MISSING_REQUIRED_COLUMNS: opta_shot_events missing {missing}")
+    # Narrow historical files can repair their own fields, but a key alone
+    # cannot prove that the linked provider measured the same attempt.
+    joined = set()
+    if {"team_id", "player_id", "minute"} <= schema and {"type_id", "is_goal"} & schema:
+        joined = joined_details.joined_matches(conn, "shots", keyed & current)
+    if joined:
+        teams = _opta_team_map(conn)
+        players = _opta_player_map(conn)
+        required |= schema & {"team_id", "player_id", "minute", "second", "is_goal", "is_own_goal",
+                              "type_id", "situation", *axes}
+    pending = defaultdict(dict)
+    observations = defaultdict(list)
+    for batch in pf.iter_batches(batch_size=BATCH_SIZE, columns=sorted(required)):
+        cols = batch.to_pydict()
+        for i, raw_match in enumerate(cols["match_id"]):
+            omid = safe_str(raw_match)
+            if not omid or omid not in match_map:
+                continue
+            mid, sid = match_map[omid]
+            retired = omid in retired_keys
+            if mid not in keyed or (retired and mid in current):
+                continue
+            key = _norm_shot_event_id(cols["event_id"][i])
+            retain = mid in joined and not retired
+            if not retain and (not key or not key.isdigit()):
+                continue
+            if coords or retain:
+                raw = tuple(safe_real(cols[c][i]) if c in cols else None for c in axes)
+                point = normalize_opta_shot_coords(*raw)
+            if not coords or retain:
+                situation = safe_str(cols["situation"][i]) if "situation" in cols else None
+                mapped = _map_situation(situation)
+            if retain:
+                outcome = _map_shot_outcome(
+                    bool("is_goal" in cols and cols["is_goal"][i]),
+                    safe_smallint(cols["type_id"][i]) if "type_id" in cols else None,
+                )
+                shot = Row("shot", safe_smallint(cols["minute"][i]),
+                           safe_smallint(cols["second"][i]) if "second" in cols else None,
+                           teams.get(safe_str(cols["team_id"][i]) or ""),
+                           players.get(safe_str(cols["player_id"][i]) or ""),
+                           penalty=mapped == "penalty", goal=outcome == "goal",
+                           own=bool("is_own_goal" in cols and cols["is_own_goal"][i]),
+                           outcome=outcome, x=point[0], y=point[1])
+                # Count even attempts without a usable id when checking uniqueness.
+                observations[sid, mid, omid].append((key, shot, point, raw, situation))
+            if key and key.isdigit():
+                values = pending[sid, mid].setdefault((omid, retired), {})
+                value = point if coords else (mapped,)
+                values[key] = value if key not in values else _REPEATED_SHOT
+
+    ordered = sorted(pending, key=lambda pair: (pair[1], pair[0]))
+    summary["matches_scanned"] = len(ordered)
+    step = max(1, int(chunk_size))
+    for start in range(0, len(ordered), step):
+        # The chunk remains intact through every transaction retry.
+        chunk = {pair: pending.pop(pair) for pair in ordered[start:start + step]}
+        evidence = {(*pair, key): observations.pop((*pair, key)) for pair, sources in chunk.items()
+                    for key, _ in sources if (*pair, key) in observations}
+        yield start, chunk, evidence
+
+
+def _keep_repair_details(conn, active, targets, *, coords, lock):
+    """Supplement only missing measurements of the same uniquely identified numeric shot."""
+    pairs = {(sid, mid) for sid, mid, _ in active}
+    known = joined_details.previous(conn, "shots", pairs, lock=lock)
+    if not known:
+        return
+    incoming = {mid: [(key, shot) for key, shot, *_ in shots] for (_, mid, _), shots in active.items()}
+    kept = KeptHalves(conn, pairs, "shots", incoming_shots=incoming)
+    book = reviewed_results.reports()
+    kept.fixed_duration = reviewed_results.applied(conn, [m for _, m, o in active if o in book])
+    rows = []
+    missing = []
+    for (sid, mid, _), shots in active.items():
+        told = {} if mid in kept.attested else order_halves(
+            [(key, shot.minute, shot.second) for key, shot in incoming[mid]]
+        )
+        for (key, shot, point, raw, situation), half in zip(shots, kept.shots(mid, incoming[mid])):
+            row = dict(match_id=mid, provider_shot_key=key, minute=shot.minute, second=shot.second,
+                       period=half or told.get(key), team_id=shot.team, player_id=shot.player, outcome=shot.outcome,
+                       is_own_goal=shot.own, x=shot.x, y=shot.y, goal_crossed_y=point[2], goal_crossed_z=point[3])
+            rows.append(row)
+            if key in targets[sid, mid]:
+                missing.append((targets[sid, mid], key, row, raw, situation))
+
+    def rejected(row, old):
+        return old["provider_shot_key"] != row["provider_shot_key"] or kept.rejects_joined_shot(row, old)
+
+    joined_details.enrich(conn, "shots", known, rows, rejects_joined_shot=rejected)
+    for values, key, row, raw, situation in missing:
+        if coords:
+            # Explicit (0,0) sentinels and invalid coordinates are corrections.
+            xy, goal = values[key][:2], values[key][2:]
+            if raw[:2] == xy == (None, None):
+                xy = row["x"], row["y"]
+            goal = tuple(row[c] if v is None and old is None else old for c, v, old in zip(
+                ("goal_crossed_y", "goal_crossed_z"), raw[2:], goal
+            ))
+            if xy == (0, 0):
+                xy = (None, None)
+            if goal == (0, 0):
+                goal = (None, None)
+            values[key] = xy + goal
+        elif not situation and "situation" in row:
+            values[key] = (row["situation"],)
+
+
+def _shot_repair_targets(conn, chunk, evidence, *, coords, lock):
+    """Resolve current keys first. Retired keys must all agree on each measurement."""
+    if lock:
+        mids = sorted({mid for _, mid in chunk})
+        conn.execute("SELECT id FROM core.matches WHERE id=ANY(%s) ORDER BY id FOR NO KEY UPDATE", (mids,))
+        live = set(conn.execute(
+            """SELECT entity_id, provider_key, NOT is_current FROM core.provider_ids p
+               WHERE entity_type='match' AND provider='opta' AND entity_id=ANY(%s)
+                 AND (is_current OR NOT EXISTS (
+                     SELECT 1 FROM core.provider_ids c
+                     WHERE c.entity_type='match' AND c.provider='opta' AND c.entity_id=p.entity_id AND c.is_current
+                 ))""", (mids,),
+        ).fetchall())
+    repeated = _stored_shot_duplicates(conn, chunk)
+    targets = {}
+    active = {}
+    for (sid, mid), sources in chunk.items():
+        items = []
+        for (omid, retired), keyed in sorted(sources.items()):
+            if lock and (mid, omid, retired) not in live:
+                continue
+            items.append((omid, retired, keyed))
+            if (sid, mid, omid) in evidence:
+                active[sid, mid, omid] = evidence[sid, mid, omid]
+        targets[sid, mid], conflicts = _merge_shot_repairs(items, repeated[sid, mid])
+        if lock and conflicts:
+            kind = "coord" if coords else "situation"
+            record_review(
+                conn, "match", "opta", f"retired_shot_{kind}_conflict:{mid}", f"match:{mid}",
+                [mid], f"CONFLICTING_RETIRED_SHOT_{kind.upper()}",
+                context=f"season={sid};event_ids={','.join(sorted(conflicts)[:10])}"[:500],
+            )
+    if active:
+        _keep_repair_details(conn, active, targets, coords=coords, lock=lock)
+    return [(sid, mid, key, *value) for (sid, mid), keyed in targets.items() for key, value in keyed.items()]
+
+
+@contextmanager
+def _shot_repair_file(path, scratch_dir, prefix):
+    if path is not None:
+        yield path
+        return
+    from .catalog import classify_asset, discover_github_assets
+    from .sync import _materialize_ephemeral
+
+    token = os.environ.get("GITHUB_TOKEN")
+    assets = discover_github_assets(token=token, releases=("opta-latest",))
+    target = next((a for a in assets if classify_asset(a["release_tag"], a["name"]) == "opta_shot_events"), None)
+    if target is None:
+        raise RuntimeError("MISSING_PANNADATA_ASSET: opta_shot_events")
+    with ExitStack() as cleanup:
+        if scratch_dir is None:
+            scratch_dir = cleanup.enter_context(tempfile.TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True))
+        path, temporary, _, _ = _materialize_ephemeral(target, Path(scratch_dir), token=token)
+        if temporary:
+            cleanup.callback(path.unlink, missing_ok=True)
+        yield path
+
+
 def repair_shot_coords(
     conn,
     opta_shot_events_path: Path | None = None,
@@ -2230,8 +2441,6 @@ def repair_shot_coords(
     105x68m transform via `normalize_opta_shot_coords`, and updates ONLY Opta-keyed (`^[0-9]+$`) rows
     where stored values `IS DISTINCT FROM` target values — guaranteeing 0 double-scaling across retries!
     """
-    from .catalog import classify_asset, discover_github_assets
-    from .sync import _materialize_ephemeral
 
     summary = {
         "status": "ok",
@@ -2242,106 +2451,18 @@ def repair_shot_coords(
         "sentinel_zeros_nulled": 0,
         "agg_shot_xg_purged": 0,
     }
-    temp_path: Path | None = None
-    ephemeral_scratch: Path | None = None
-    try:
-        if opta_shot_events_path is None:
-            scratch = Path(scratch_dir) if scratch_dir else Path(tempfile.mkdtemp(prefix="vega-panna-shots-"))
-            if scratch_dir is None:
-                ephemeral_scratch = scratch
-            token = os.environ.get("GITHUB_TOKEN")
-            assets = discover_github_assets(token=token, releases=("opta-latest",))
-            target = next((a for a in assets if classify_asset(a["release_tag"], a["name"]) == "opta_shot_events"), None)
-            if target is None:
-                raise RuntimeError("MISSING_PANNADATA_ASSET: opta_shot_events")
-            mat = _materialize_ephemeral(target, scratch, token=token)
-            opta_shot_events_path = mat[0]
-            if mat[1]:
-                temp_path = mat[0]
-
-        match_map, retired_match_keys = _opta_match_map_with_status(conn)
-        # P2-4 + P0-5: Restrict in-memory coordinate map to Opta matches that actually hold Opta-keyed shots in DB,
-        # and strictly separate current vs retired-only Opta match keys (verifying is_current under lock!).
-        mids_with_opta_shots = {
-            int(r[0])
-            for r in conn.execute(
-                "SELECT DISTINCT match_id FROM core.shots WHERE provider_shot_key ~ '^[0-9]+$'"
-            ).fetchall()
-        }
-        mids_with_current_key = {vmid for k, (vmid, _sid) in match_map.items() if k not in retired_match_keys}
-
-        pf = pq.ParquetFile(Path(opta_shot_events_path))
-        schema_names = set(pf.schema_arrow.names)
-        req_cols = {"match_id", "event_id", "x", "y", "goalmouth_y", "goalmouth_z"}
-        missing_cols = sorted(req_cols - schema_names)
-        if missing_cols:
-            raise ValueError(f"MISSING_REQUIRED_COLUMNS: opta_shot_events missing {missing_cols}")
-        want_cols = ["match_id", "event_id", "x", "y", "goalmouth_y", "goalmouth_z"]
-
-        coords_by_smo = defaultdict(dict)
-        for batch in pf.iter_batches(batch_size=BATCH_SIZE, columns=want_cols):
-            cols = batch.to_pydict()
-            n = batch.num_rows
-            for i in range(n):
-                omid = safe_str(cols["match_id"][i])
-                if not omid or omid not in match_map:
-                    continue
-                vmid, sid = match_map[omid]
-                if int(vmid) not in mids_with_opta_shots:
-                    continue
-                is_ret = omid in retired_match_keys
-                if is_ret and vmid in mids_with_current_key:
-                    # Retired duplicate key MUST NEVER collide with a match that has a current Opta key!
-                    continue
-                ev_id = _norm_shot_event_id(cols["event_id"][i])
-                if not ev_id or not ev_id.isdigit():
-                    continue
-                raw_x = safe_real(cols["x"][i])
-                raw_y = safe_real(cols["y"][i])
-                raw_gy = safe_real(cols["goalmouth_y"][i])
-                raw_gz = safe_real(cols["goalmouth_z"][i])
-                norm_c = normalize_opta_shot_coords(raw_x, raw_y, raw_gy, raw_gz)
-                events = coords_by_smo[int(sid), int(vmid), omid, is_ret]
-                events[ev_id] = norm_c if ev_id not in events else _REPEATED_SHOT
-
-        # R2-P1-3b: Group ALL Opta keys for each (season_id, match_id) together so multi-retired-key matches are
-        # ALWAYS evaluated atomically in the same chunk (quarantining conflicting retired coords instead of overwriting)!
-        entries_by_sm: dict[tuple[int, int], list[tuple[str, bool]]] = defaultdict(list)
-        for sid_k, vmid_k, omid_k, is_ret_k in sorted(coords_by_smo.keys(), key=lambda x: (x[1], x[0], x[3], x[2])):
-            entries_by_sm[(sid_k, vmid_k)].append((omid_k, is_ret_k))
-        ordered_sms = sorted(entries_by_sm.keys(), key=lambda x: (x[1], x[0]))
-        summary["matches_scanned"] = len(ordered_sms)
+    with _shot_repair_file(opta_shot_events_path, scratch_dir, "vega-panna-shots-") as path:
         dry_counted_keys: set[tuple[int, int, str]] = set()
         dry_updated_sms: set[tuple[int, int]] = set()
-
-        for start in range(0, len(ordered_sms), max(1, int(chunk_size))):
-            chunk_sms = ordered_sms[start:start + max(1, int(chunk_size))]
-            chunk_mids = sorted({m for _s, m in chunk_sms})
-            chunk_entries = [(s, m, o, r) for s, m in chunk_sms for o, r in entries_by_sm[(s, m)]]
-
+        for start, chunk, evidence in _shot_repair_chunks(
+            conn, path, summary, chunk_size, coords=True,
+        ):
             if dry_run:
-                repeated = _stored_shot_duplicates(conn, chunk_sms)
-                u_sids: list[int] = []
-                u_mids: list[int] = []
-                u_keys: list[str] = []
-                u_x: list[float | None] = []
-                u_y: list[float | None] = []
-                u_gy: list[float | None] = []
-                u_gz: list[float | None] = []
-                for sid, vmid in chunk_sms:
-                    sm_items = [(o, r, coords_by_smo.pop((sid, vmid, o, r), {})) for o, r in entries_by_sm[(sid, vmid)]]
-                    safe_map, _confs = _merge_shot_repairs(sm_items, repeated[sid, vmid])
-                    for ev_id, (nx, ny, ngy, ngz) in safe_map.items():
-                        u_sids.append(sid)
-                        u_mids.append(vmid)
-                        u_keys.append(ev_id)
-                        u_x.append(nx)
-                        u_y.append(ny)
-                        u_gy.append(ngy)
-                        u_gz.append(ngz)
-                        dry_counted_keys.add((sid, vmid, ev_id))
-                if not u_keys:
+                targets = _shot_repair_targets(conn, chunk, evidence, coords=True, lock=False)
+                if not targets:
                     continue
+                dry_counted_keys.update(row[:3] for row in targets)
+                u_sids, u_mids, u_keys, u_x, u_y, u_gy, u_gz = map(list, zip(*targets))
                 diff_rows = conn.execute(
                     """SELECT s.season_id, s.match_id, count(*)::int
                        FROM core.shots s
@@ -2360,78 +2481,11 @@ def repair_shot_coords(
                 summary["rows_updated"] += sum(int(r[2]) for r in diff_rows)
                 continue
 
-            def _apply_coord_chunk(c_sms=chunk_sms, c_mids=chunk_mids, c_entries=chunk_entries):
-                conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE", (c_mids,))
-                repeated = _stored_shot_duplicates(conn, c_sms)
-                cur_pairs = sorted({(o, m) for _s, m, o, r in c_entries if not r})
-                live_cur_pairs: set[tuple[str, int]] = set()
-                if cur_pairs:
-                    live_cur_pairs = {
-                        (r[0], int(r[1]))
-                        for r in conn.execute(
-                            """SELECT u.omid, u.vmid
-                               FROM unnest(%s::text[], %s::integer[]) AS u(omid, vmid)
-                               WHERE EXISTS (
-                                 SELECT 1 FROM core.provider_ids pi
-                                 WHERE pi.entity_type = 'match' AND pi.provider = 'opta'
-                                   AND pi.provider_key = u.omid AND pi.entity_id = u.vmid AND pi.is_current
-                               )""",
-                            ([o for o, _m in cur_pairs], [m for _o, m in cur_pairs]),
-                        ).fetchall()
-                    }
-                ret_pairs = sorted({(o, m) for _s, m, o, r in c_entries if r})
-                live_ret_pairs: set[tuple[str, int]] = set()
-                if ret_pairs:
-                    live_ret_pairs = {
-                        (r[0], int(r[1]))
-                        for r in conn.execute(
-                            """SELECT u.omid, u.vmid
-                               FROM unnest(%s::text[], %s::integer[]) AS u(omid, vmid)
-                               WHERE EXISTS (
-                                 SELECT 1 FROM core.provider_ids pi
-                                 WHERE pi.entity_type = 'match' AND pi.provider = 'opta'
-                                   AND pi.provider_key = u.omid AND pi.entity_id = u.vmid AND NOT pi.is_current
-                               ) AND NOT EXISTS (
-                                 SELECT 1 FROM core.provider_ids pc
-                                 WHERE pc.entity_type = 'match' AND pc.provider = 'opta'
-                                   AND pc.entity_id = u.vmid AND pc.is_current
-                               )""",
-                            ([o for o, _m in ret_pairs], [m for _o, m in ret_pairs]),
-                        ).fetchall()
-                    }
-
-                u_sids, u_mids, u_keys, u_x, u_y, u_gy, u_gz = [], [], [], [], [], [], []
-                verified_mids: set[int] = set()
-                for sid, vmid in c_sms:
-                    live_sm_items = []
-                    for omid, is_ret in entries_by_sm[(sid, vmid)]:
-                        # PN-85: Never pop before tx commits so deadlock retries keep full chunk data!
-                        ev_map = coords_by_smo.get((sid, vmid, omid, is_ret), {})
-                        if (not is_ret and (omid, vmid) in live_cur_pairs) or (is_ret and (omid, vmid) in live_ret_pairs):
-                            live_sm_items.append((omid, is_ret, ev_map))
-                    if not live_sm_items:
-                        continue
-                    safe_map, conf_evs = _merge_shot_repairs(live_sm_items, repeated[sid, vmid])
-                    if conf_evs:
-                        record_review(
-                            conn, "match", "opta", f"retired_shot_coord_conflict:{vmid}", f"match:{vmid}",
-                            [vmid], "CONFLICTING_RETIRED_SHOT_COORD",
-                            context=f"season={sid};event_ids={','.join(conf_evs[:10])}"[:500],
-                        )
-                    if not safe_map:
-                        continue
-                    verified_mids.add(vmid)
-                    for ev_id, (nx, ny, ngy, ngz) in safe_map.items():
-                        u_sids.append(sid)
-                        u_mids.append(vmid)
-                        u_keys.append(ev_id)
-                        u_x.append(nx)
-                        u_y.append(ny)
-                        u_gy.append(ngy)
-                        u_gz.append(ngz)
-                if not u_keys:
+            def _apply_coord_chunk():
+                targets = _shot_repair_targets(conn, chunk, evidence, coords=True, lock=True)
+                if not targets:
                     return 0, 0, 0
-
+                u_sids, u_mids, u_keys, u_x, u_y, u_gy, u_gz = map(list, zip(*targets))
                 changed_sms = conn.execute(
                     """UPDATE core.shots s
                        SET x = v.nx,
@@ -2451,19 +2505,7 @@ def repair_shot_coords(
                     (u_sids, u_mids, u_keys, u_x, u_y, u_gy, u_gz),
                 ).fetchall()
                 # Also null any remaining Opta (0,0) pitch OR goalmouth sentinels on verified matches!
-                zero_sms = conn.execute(
-                    """UPDATE core.shots
-                       SET x = CASE WHEN x = 0 AND y = 0 THEN NULL ELSE x END,
-                           y = CASE WHEN x = 0 AND y = 0 THEN NULL ELSE y END,
-                           goal_crossed_y = CASE WHEN goal_crossed_y = 0 AND goal_crossed_z = 0 THEN NULL ELSE goal_crossed_y END,
-                           goal_crossed_z = CASE WHEN goal_crossed_y = 0 AND goal_crossed_z = 0 THEN NULL ELSE goal_crossed_z END,
-                           updated_at = now()
-                       WHERE match_id = ANY(%s)
-                         AND provider_shot_key ~ '^[0-9]+$'
-                         AND ((x = 0 AND y = 0) OR (goal_crossed_y = 0 AND goal_crossed_z = 0))
-                       RETURNING season_id, match_id""",
-                    (sorted(verified_mids),),
-                ).fetchall()
+                zero_sms = _clear_shot_sentinels(conn, zip(u_sids, u_mids))
                 touched_sm = sorted({(int(s), int(m)) for s, m in (*changed_sms, *zero_sms)})
                 if touched_sm:
                     _bump_shots_invalidation_tx(conn, touched_sm, asset_prefix="repair_shot_coords")
@@ -2472,22 +2514,17 @@ def repair_shot_coords(
             c_rows, c_zeros, c_matches = _run_tx_with_retry(
                 conn, _apply_coord_chunk, label=f"repair_shot_coords:{start}",
             )
-            for sid, vmid in chunk_sms:
-                for omid, is_ret in entries_by_sm[(sid, vmid)]:
-                    coords_by_smo.pop((sid, vmid, omid, is_ret), None)
             if c_matches:
                 summary["rows_updated"] += c_rows
                 summary["sentinel_zeros_nulled"] += c_zeros
                 summary["matches_updated"] += c_matches
 
-        # Final sweep for any Opta-keyed (0,0) pitch OR goalmouth sentinel shots absent from opta_shot_events.parquet
-        orphan_zero_rows = conn.execute(
-            """SELECT season_id, match_id, provider_shot_key
-               FROM core.shots
-               WHERE provider_shot_key ~ '^[0-9]+$'
-                 AND ((x = 0 AND y = 0) OR (goal_crossed_y = 0 AND goal_crossed_z = 0))
-               ORDER BY match_id, season_id"""
-        ).fetchall()
+        # Sweep shots absent from the file once per partition. The seasons
+        # through 2020 share the archive in core.ensure_season_partitions.
+        partitions = conn.execute("SELECT array_agg(id) FROM core.seasons GROUP BY greatest(id, 2020)").fetchall()
+        orphan_zero_rows = [
+            row for seasons, in partitions for row in conn.execute(_SHOT_SENTINELS, (seasons,))
+        ]
         if orphan_zero_rows:
             if dry_run:
                 # P2-4 + R2-P2-2a: Exclude rows already counted in Parquet pass AND count orphan-zero matches!
@@ -2497,25 +2534,13 @@ def repair_shot_coords(
                 summary["rows_updated"] += len(rem_zeros)
                 summary["matches_updated"] += len(rem_zero_sms)
             else:
-                orphan_zero_mids = sorted({int(r[1]) for r in orphan_zero_rows})
-                for start in range(0, len(orphan_zero_mids), max(1, int(chunk_size))):
-                    zmids = orphan_zero_mids[start:start + max(1, int(chunk_size))]
-
-                    def _apply_zero_chunk(zmids_=zmids):
-                        conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE", (zmids_,))
-                        z_sms = conn.execute(
-                            """UPDATE core.shots
-                               SET x = CASE WHEN x = 0 AND y = 0 THEN NULL ELSE x END,
-                                   y = CASE WHEN x = 0 AND y = 0 THEN NULL ELSE y END,
-                                   goal_crossed_y = CASE WHEN goal_crossed_y = 0 AND goal_crossed_z = 0 THEN NULL ELSE goal_crossed_y END,
-                                   goal_crossed_z = CASE WHEN goal_crossed_y = 0 AND goal_crossed_z = 0 THEN NULL ELSE goal_crossed_z END,
-                                   updated_at = now()
-                               WHERE match_id = ANY(%s)
-                                 AND provider_shot_key ~ '^[0-9]+$'
-                                 AND ((x = 0 AND y = 0) OR (goal_crossed_y = 0 AND goal_crossed_z = 0))
-                               RETURNING season_id, match_id""",
-                            (zmids_,),
-                        ).fetchall()
+                orphan_matches = sorted({(sid, mid) for sid, mid, _ in orphan_zero_rows})
+                step = max(1, int(chunk_size))
+                for start in range(0, len(orphan_matches), step):
+                    def _apply_zero_chunk(pairs=orphan_matches[start:start + step]):
+                        conn.execute("SELECT id FROM core.matches WHERE id=ANY(%s) ORDER BY id FOR NO KEY UPDATE",
+                                     (sorted(mid for _, mid in pairs),))
+                        z_sms = _clear_shot_sentinels(conn, pairs)
                         touched_z = sorted({(int(s), int(m)) for s, m in z_sms})
                         if touched_z:
                             _bump_shots_invalidation_tx(conn, touched_z, asset_prefix="repair_shot_zeros")
@@ -2532,13 +2557,6 @@ def repair_shot_coords(
         if not dry_run:
             summary["agg_shot_xg_purged"] = _drain_shots_agg_pending(conn, calc_conn=calc_conn)
         return summary
-    finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
-        if ephemeral_scratch is not None:
-            import shutil
-
-            shutil.rmtree(ephemeral_scratch, ignore_errors=True)
 
 
 def repair_shot_situations(
@@ -2558,8 +2576,6 @@ def repair_shot_situations(
     bumps `core.matches.revision` + queues `ops.dirty_scopes` + invalidates stale `agg.shot_xg` via
     `_drain_shots_agg_pending`. 100% idempotent (2nd run reports 0 updates).
     """
-    from .catalog import classify_asset, discover_github_assets
-    from .sync import _materialize_ephemeral
 
     summary = {
         "status": "ok",
@@ -2569,89 +2585,15 @@ def repair_shot_situations(
         "rows_updated": 0,
         "agg_shot_xg_purged": 0,
     }
-    temp_path: Path | None = None
-    ephemeral_scratch: Path | None = None
-    try:
-        if opta_shot_events_path is None:
-            scratch = Path(scratch_dir) if scratch_dir else Path(tempfile.mkdtemp(prefix="vega-panna-shot-sit-"))
-            if scratch_dir is None:
-                ephemeral_scratch = scratch
-            token = os.environ.get("GITHUB_TOKEN")
-            assets = discover_github_assets(token=token, releases=("opta-latest",))
-            target = next((a for a in assets if classify_asset(a["release_tag"], a["name"]) == "opta_shot_events"), None)
-            if target is None:
-                raise RuntimeError("MISSING_PANNADATA_ASSET: opta_shot_events")
-            mat = _materialize_ephemeral(target, scratch, token=token)
-            opta_shot_events_path = mat[0]
-            if mat[1]:
-                temp_path = mat[0]
-
-        match_map, retired_match_keys = _opta_match_map_with_status(conn)
-        mids_with_opta_shots = {
-            int(r[0])
-            for r in conn.execute(
-                "SELECT DISTINCT match_id FROM core.shots WHERE provider_shot_key ~ '^[0-9]+$'"
-            ).fetchall()
-        }
-        mids_with_current_key = {vmid for k, (vmid, _sid) in match_map.items() if k not in retired_match_keys}
-
-        pf = pq.ParquetFile(Path(opta_shot_events_path))
-        schema_names = set(pf.schema_arrow.names)
-        req_cols = {"match_id", "event_id", "situation"}
-        missing_cols = sorted(req_cols - schema_names)
-        if missing_cols:
-            raise ValueError(f"MISSING_REQUIRED_COLUMNS: opta_shot_events missing {missing_cols}")
-        want_cols = ["match_id", "event_id", "situation"]
-
-        sits_by_smo = defaultdict(dict)
-        for batch in pf.iter_batches(batch_size=BATCH_SIZE, columns=want_cols):
-            cols = batch.to_pydict()
-            n = batch.num_rows
-            for i in range(n):
-                omid = safe_str(cols["match_id"][i])
-                if not omid or omid not in match_map:
-                    continue
-                vmid, sid = match_map[omid]
-                if int(vmid) not in mids_with_opta_shots:
-                    continue
-                is_ret = omid in retired_match_keys
-                if is_ret and vmid in mids_with_current_key:
-                    continue
-                ev_id = _norm_shot_event_id(cols["event_id"][i])
-                if not ev_id or not ev_id.isdigit():
-                    continue
-                exp_sit = _map_situation(safe_str(cols["situation"][i]))
-                events = sits_by_smo[int(sid), int(vmid), omid, is_ret]
-                events[ev_id] = exp_sit if ev_id not in events else _REPEATED_SHOT
-
-        entries_by_sm: dict[tuple[int, int], list[tuple[str, bool]]] = defaultdict(list)
-        for sid_k, vmid_k, omid_k, is_ret_k in sorted(sits_by_smo.keys(), key=lambda x: (x[1], x[0], x[3], x[2])):
-            entries_by_sm[(sid_k, vmid_k)].append((omid_k, is_ret_k))
-        ordered_sms = sorted(entries_by_sm.keys(), key=lambda x: (x[1], x[0]))
-        summary["matches_scanned"] = len(ordered_sms)
-
-        step = max(1, int(chunk_size))
-        for start in range(0, len(ordered_sms), step):
-            chunk_sms = ordered_sms[start:start + step]
-            chunk_mids = sorted({m for _s, m in chunk_sms})
-            chunk_entries = [(s, m, o, r) for s, m in chunk_sms for o, r in entries_by_sm[(s, m)]]
-
+    with _shot_repair_file(opta_shot_events_path, scratch_dir, "vega-panna-shot-sit-") as path:
+        for start, chunk, evidence in _shot_repair_chunks(
+            conn, path, summary, chunk_size, coords=False,
+        ):
             if dry_run:
-                repeated = _stored_shot_duplicates(conn, chunk_sms)
-                u_sids: list[int] = []
-                u_mids: list[int] = []
-                u_keys: list[str] = []
-                u_sits: list[str | None] = []
-                for sid, vmid in chunk_sms:
-                    sm_items = [(o, r, sits_by_smo.pop((sid, vmid, o, r), {})) for o, r in entries_by_sm[(sid, vmid)]]
-                    safe_map, _confs = _merge_shot_repairs(sm_items, repeated[sid, vmid])
-                    for ev_id, exp_sit in safe_map.items():
-                        u_sids.append(sid)
-                        u_mids.append(vmid)
-                        u_keys.append(ev_id)
-                        u_sits.append(exp_sit)
-                if not u_keys:
+                targets = _shot_repair_targets(conn, chunk, evidence, coords=False, lock=False)
+                if not targets:
                     continue
+                u_sids, u_mids, u_keys, u_sits = map(list, zip(*targets))
                 diff_rows = conn.execute(
                     """SELECT s.season_id, s.match_id, count(*)::int
                        FROM core.shots s
@@ -2667,75 +2609,11 @@ def repair_shot_situations(
                 summary["rows_updated"] += sum(int(r[2]) for r in diff_rows)
                 continue
 
-            def _apply_sit_chunk(c_sms=chunk_sms, c_mids=chunk_mids, c_entries=chunk_entries):
-                conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE", (c_mids,))
-                repeated = _stored_shot_duplicates(conn, c_sms)
-                cur_pairs = sorted({(o, m) for _s, m, o, r in c_entries if not r})
-                live_cur_pairs: set[tuple[str, int]] = set()
-                if cur_pairs:
-                    live_cur_pairs = {
-                        (r[0], int(r[1]))
-                        for r in conn.execute(
-                            """SELECT u.omid, u.vmid
-                               FROM unnest(%s::text[], %s::integer[]) AS u(omid, vmid)
-                               WHERE EXISTS (
-                                 SELECT 1 FROM core.provider_ids pi
-                                 WHERE pi.entity_type = 'match' AND pi.provider = 'opta'
-                                   AND pi.provider_key = u.omid AND pi.entity_id = u.vmid AND pi.is_current
-                               )""",
-                            ([o for o, _m in cur_pairs], [m for _o, m in cur_pairs]),
-                        ).fetchall()
-                    }
-                ret_pairs = sorted({(o, m) for _s, m, o, r in c_entries if r})
-                live_ret_pairs: set[tuple[str, int]] = set()
-                if ret_pairs:
-                    live_ret_pairs = {
-                        (r[0], int(r[1]))
-                        for r in conn.execute(
-                            """SELECT u.omid, u.vmid
-                               FROM unnest(%s::text[], %s::integer[]) AS u(omid, vmid)
-                               WHERE EXISTS (
-                                 SELECT 1 FROM core.provider_ids pi
-                                 WHERE pi.entity_type = 'match' AND pi.provider = 'opta'
-                                   AND pi.provider_key = u.omid AND pi.entity_id = u.vmid AND NOT pi.is_current
-                               ) AND NOT EXISTS (
-                                 SELECT 1 FROM core.provider_ids pc
-                                 WHERE pc.entity_type = 'match' AND pc.provider = 'opta'
-                                   AND pc.entity_id = u.vmid AND pc.is_current
-                               )""",
-                            ([o for o, _m in ret_pairs], [m for _o, m in ret_pairs]),
-                        ).fetchall()
-                    }
-
-                u_sids: list[int] = []
-                u_mids: list[int] = []
-                u_keys: list[str] = []
-                u_sits: list[str | None] = []
-                for sid, vmid in c_sms:
-                    live_sm_items = []
-                    for omid, is_ret in entries_by_sm[(sid, vmid)]:
-                        ev_map = sits_by_smo.get((sid, vmid, omid, is_ret), {})
-                        if (not is_ret and (omid, vmid) in live_cur_pairs) or (is_ret and (omid, vmid) in live_ret_pairs):
-                            live_sm_items.append((omid, is_ret, ev_map))
-                    if not live_sm_items:
-                        continue
-                    safe_map, conf_evs = _merge_shot_repairs(live_sm_items, repeated[sid, vmid])
-                    if conf_evs:
-                        record_review(
-                            conn, "match", "opta", f"retired_shot_situation_conflict:{vmid}", f"match:{vmid}",
-                            [vmid], "CONFLICTING_RETIRED_SHOT_SITUATION",
-                            context=f"season={sid};event_ids={','.join(conf_evs[:10])}"[:500],
-                        )
-                    if not safe_map:
-                        continue
-                    for ev_id, exp_sit in safe_map.items():
-                        u_sids.append(sid)
-                        u_mids.append(vmid)
-                        u_keys.append(ev_id)
-                        u_sits.append(exp_sit)
-                if not u_keys:
+            def _apply_sit_chunk():
+                targets = _shot_repair_targets(conn, chunk, evidence, coords=False, lock=True)
+                if not targets:
                     return 0, 0
-
+                u_sids, u_mids, u_keys, u_sits = map(list, zip(*targets))
                 changed_sms = conn.execute(
                     """UPDATE core.shots s
                        SET situation = v.exp_sit::core.shot_situation,
@@ -2758,9 +2636,6 @@ def repair_shot_situations(
             c_rows, c_matches = _run_tx_with_retry(
                 conn, _apply_sit_chunk, label=f"repair_shot_situations:{start}",
             )
-            for sid, vmid in chunk_sms:
-                for omid, is_ret in entries_by_sm[(sid, vmid)]:
-                    sits_by_smo.pop((sid, vmid, omid, is_ret), None)
             if c_matches:
                 summary["rows_updated"] += c_rows
                 summary["matches_updated"] += c_matches
@@ -2768,13 +2643,6 @@ def repair_shot_situations(
         if not dry_run:
             summary["agg_shot_xg_purged"] = _drain_shots_agg_pending(conn, calc_conn=calc_conn)
         return summary
-    finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
-        if ephemeral_scratch is not None:
-            import shutil
-
-            shutil.rmtree(ephemeral_scratch, ignore_errors=True)
 
 
 def load_shot_aggregates(
@@ -2832,6 +2700,7 @@ def load_shot_aggregates(
                     rows,
                     ["season_id", "match_id", "player_id"],
                     returning_col=("season_id", "match_id"),
+                    return_rowcount=True,
                     changed_out=changed,
                 )
                 _publish_matches_tx(conn, changed)
@@ -3483,6 +3352,88 @@ def load_player_stats(
     return total_rows, written
 
 
+# Renew every played row's timestamp, but publish only changes to measured
+# figures. Clearing an outfield placeholder is not a new keeper measurement.
+_PLAYER_XMETRICS = """
+WITH latest AS (
+  SELECT DISTINCT ON (match_id, player_id) *
+  FROM pg_temp._panna_xm_pms
+  WHERE season_id=%(sid)s
+  ORDER BY match_id, player_id, _stage_ord DESC
+), evidence AS (
+  SELECT d.*,
+         (fp.provider='opta' AND NOT EXISTS (
+            SELECT 1 FROM core.provider_ids pa
+            WHERE pa.entity_type='match' AND pa.provider='pitchapi' AND pa.is_current AND pa.entity_id=d.match_id
+         )) AS opta_owned,
+         (lp.position_id=11 OR s.position_id=11
+          OR lower(od.position)='goalkeeper' OR lower(od.sub_position)='goalkeeper'
+          OR (coalesce(lp.position_id, s.position_id)=0
+              AND coalesce(s.position_id,0) IN (0,11) AND coalesce(pl.position_id,0) IN (0,11))
+          OR (coalesce(lp.position_id, s.position_id) IS NULL AND (
+                pl.position_id IN (0,11) OR EXISTS (
+                  SELECT 1 FROM core.seasons hist
+                  WHERE EXISTS (
+                    SELECT 1 FROM core.lineup_players prior
+                    WHERE prior.season_id=hist.id AND prior.player_id=d.player_id AND prior.position_id=11
+                  )
+                )
+              ))
+          OR greatest(s.saves, s.diving_saves, s.high_claims, s.punches, s.saves_inside_box,
+                      s.sweeper_actions, s.penalties_saved, s.shootout_penalties_saved, d.xgot_faced)>0
+          OR d.goals_prevented<>0) AS keeper,
+         (coalesce(s.saves,0)=0 AND coalesce(s.diving_saves,0)=0 AND coalesce(s.high_claims,0)=0
+          AND coalesce(s.punches,0)=0 AND coalesce(s.saves_inside_box,0)=0 AND coalesce(s.sweeper_actions,0)=0
+          AND coalesce(s.penalties_saved,0)=0 AND coalesce(s.shootout_penalties_saved,0)=0
+          AND coalesce(s.xgot_faced,0)=0 AND coalesce(s.goals_prevented,0)=0) AS empty_keeper_stats
+  FROM latest d
+  JOIN core.matches m ON m.id=d.match_id
+  JOIN core.player_match_stats s
+    ON s.season_id=%(sid)s AND s.match_id=d.match_id AND s.player_id=d.player_id
+  LEFT JOIN ops.family_provenance fp ON fp.match_id=d.match_id AND fp.family='player_stats'
+  LEFT JOIN core.lineup_players lp
+    ON lp.season_id=%(sid)s AND lp.match_id=d.match_id AND lp.player_id=d.player_id
+  LEFT JOIN LATERAL (
+    SELECT o.position, o.sub_position FROM core.opta_lineup_details o
+    WHERE o.season_id=%(sid)s AND o.match_id=d.match_id AND o.player_id=d.player_id
+      AND (m.source='opta' OR EXISTS (
+        SELECT 1 FROM core.provider_ids p
+        WHERE p.entity_type='match' AND p.provider='opta' AND p.is_current AND p.entity_id=d.match_id
+      ))
+    LIMIT 1
+  ) od ON true
+  LEFT JOIN core.players pl ON pl.id=d.player_id
+  WHERE s.minutes_played>0
+), patched AS (
+  UPDATE core.player_match_stats t
+  SET xg=CASE WHEN v.opta_owned THEN coalesce(v.xg, t.xg) ELSE coalesce(t.xg, v.xg) END,
+      npxg=CASE WHEN v.opta_owned THEN coalesce(v.npxg, t.npxg) ELSE coalesce(t.npxg, v.npxg) END,
+      xgot=CASE WHEN v.opta_owned THEN coalesce(v.xgot, t.xgot) ELSE coalesce(t.xgot, v.xgot) END,
+      xa=CASE WHEN v.opta_owned THEN coalesce(v.xa, t.xa) ELSE coalesce(t.xa, v.xa) END,
+      goals_prevented=CASE
+        WHEN v.keeper AND v.opta_owned THEN coalesce(v.goals_prevented, t.goals_prevented)
+        WHEN v.keeper THEN coalesce(t.goals_prevented, v.goals_prevented)
+        WHEN v.opta_owned AND v.empty_keeper_stats THEN NULL
+        ELSE t.goals_prevented END,
+      xgot_faced=CASE
+        WHEN v.keeper AND v.opta_owned THEN coalesce(v.xgot_faced, t.xgot_faced)
+        WHEN v.keeper THEN coalesce(t.xgot_faced, v.xgot_faced)
+        WHEN v.opta_owned AND v.empty_keeper_stats THEN NULL
+        ELSE t.xgot_faced END,
+      updated_at=now()
+  FROM evidence v
+  WHERE t.season_id=%(sid)s AND t.match_id=v.match_id AND t.player_id=v.player_id AND t.minutes_played>0
+  RETURNING WITH (OLD AS prev, NEW AS curr)
+    curr.season_id, curr.match_id,
+    (prev.xg, prev.npxg, prev.xgot, prev.xa, prev.goals_prevented, prev.xgot_faced)
+      IS DISTINCT FROM
+    (curr.xg, curr.npxg, curr.xgot, curr.xa, coalesce(curr.goals_prevented, prev.goals_prevented),
+     coalesce(curr.xgot_faced, prev.xgot_faced)) AS changed
+)
+SELECT DISTINCT season_id, match_id FROM patched WHERE changed
+"""
+
+
 @_again_after_deadlock
 def load_xmetrics(
     conn,
@@ -3581,6 +3532,7 @@ def load_xmetrics(
                     xm_rows,
                     ["season_id", "match_id", "player_id"],
                     returning_col=("season_id", "match_id"),
+                    return_rowcount=True,
                     changed_out=changed,
                 )
                 with conn.cursor() as cur:
@@ -3604,136 +3556,8 @@ def load_xmetrics(
                     ) as copy:
                         for sid_, vmid_, _vtid, vpid_, xg_, npxg_, xgot_, xa_, gsaa_, xgot_f_ in pms_patch:
                             copy.write_row((sid_, vmid_, vpid_, xg_, npxg_, xgot_, xa_, gsaa_, xgot_f_))
-                    # PN-39 + Codex #310 + GH #379: UPDATE ONLY existing played core.player_match_stats rows (never insert phantom bench rows).
-                    # Refresh revised Opta metrics on Opta-owned matches; preserve calibrated non-NULL PitchAPI metrics on PitchAPI matches.
-                    # Never write Opta's 0.0 goals_prevented / xgot_faced sentinels onto outfield players.
-                    # The matches where a played player's figures are about to move: what follows writes them all, equal or not.
-                    # (An outfield player's 0.0 that becomes NULL shows nothing, and is not counted.)
-                    changed.update(cur.execute(
-                        """SELECT DISTINCT t.season_id, t.match_id
-                           FROM (SELECT DISTINCT ON (season_id, match_id, player_id) * FROM pg_temp._panna_xm_pms
-                                 ORDER BY season_id, match_id, player_id, _stage_ord DESC) v
-                           JOIN core.player_match_stats t ON t.season_id = v.season_id AND t.match_id = v.match_id AND t.player_id = v.player_id
-                           CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM ops.family_provenance fp WHERE fp.match_id = v.match_id
-                                                                AND fp.family = 'player_stats' AND fp.provider = 'opta')
-                                               AND NOT EXISTS (SELECT 1 FROM core.provider_ids pa WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi'
-                                                                 AND pa.is_current AND pa.entity_id = v.match_id) AS opta) o
-                           CROSS JOIN LATERAL (VALUES (v.xg, t.xg), (v.npxg, t.npxg), (v.xgot, t.xgot), (v.xa, t.xa),
-                                                      (nullif(v.goals_prevented, 0), t.goals_prevented), (nullif(v.xgot_faced, 0), t.xgot_faced)) x(given, stored)
-                           WHERE t.minutes_played > 0 AND x.given IS NOT NULL AND x.given IS DISTINCT FROM x.stored AND (o.opta OR x.stored IS NULL)"""
-                    ).fetchall())
-                    cur.execute(
-                        """UPDATE core.player_match_stats t
-                           SET xg = CASE WHEN v.opta_owned THEN coalesce(v.xg, t.xg) ELSE coalesce(t.xg, v.xg) END,
-                               npxg = CASE WHEN v.opta_owned THEN coalesce(v.npxg, t.npxg) ELSE coalesce(t.npxg, v.npxg) END,
-                               xgot = CASE WHEN v.opta_owned THEN coalesce(v.xgot, t.xgot) ELSE coalesce(t.xgot, v.xgot) END,
-                               xa = CASE WHEN v.opta_owned THEN coalesce(v.xa, t.xa) ELSE coalesce(t.xa, v.xa) END,
-                               goals_prevented = CASE
-                                 WHEN (
-                                   v.is_gk_row
-                                   OR coalesce(t.saves, 0) > 0
-                                   OR coalesce(t.diving_saves, 0) > 0
-                                   OR coalesce(t.high_claims, 0) > 0
-                                   OR coalesce(t.punches, 0) > 0
-                                   OR coalesce(t.saves_inside_box, 0) > 0
-                                   OR coalesce(t.sweeper_actions, 0) > 0
-                                   OR coalesce(t.penalties_saved, 0) > 0
-                                   OR coalesce(t.shootout_penalties_saved, 0) > 0
-                                   OR coalesce(v.xgot_faced, 0) > 0
-                                   OR coalesce(v.goals_prevented, 0) <> 0
-                                 ) THEN CASE WHEN v.opta_owned THEN coalesce(v.goals_prevented, t.goals_prevented) ELSE coalesce(t.goals_prevented, v.goals_prevented) END
-                                 WHEN v.opta_owned
-                                   AND coalesce(t.saves, 0) = 0
-                                   AND coalesce(t.diving_saves, 0) = 0
-                                   AND coalesce(t.high_claims, 0) = 0
-                                   AND coalesce(t.punches, 0) = 0
-                                   AND coalesce(t.saves_inside_box, 0) = 0
-                                   AND coalesce(t.sweeper_actions, 0) = 0
-                                   AND coalesce(t.penalties_saved, 0) = 0
-                                   AND coalesce(t.shootout_penalties_saved, 0) = 0
-                                   AND coalesce(t.xgot_faced, 0) = 0
-                                   AND coalesce(t.goals_prevented, 0) = 0
-                                 THEN NULL
-                                 ELSE t.goals_prevented
-                               END,
-                               xgot_faced = CASE
-                                 WHEN (
-                                   v.is_gk_row
-                                   OR coalesce(t.saves, 0) > 0
-                                   OR coalesce(t.diving_saves, 0) > 0
-                                   OR coalesce(t.high_claims, 0) > 0
-                                   OR coalesce(t.punches, 0) > 0
-                                   OR coalesce(t.saves_inside_box, 0) > 0
-                                   OR coalesce(t.sweeper_actions, 0) > 0
-                                   OR coalesce(t.penalties_saved, 0) > 0
-                                   OR coalesce(t.shootout_penalties_saved, 0) > 0
-                                   OR coalesce(v.xgot_faced, 0) > 0
-                                   OR coalesce(v.goals_prevented, 0) <> 0
-                                 ) THEN CASE WHEN v.opta_owned THEN coalesce(v.xgot_faced, t.xgot_faced) ELSE coalesce(t.xgot_faced, v.xgot_faced) END
-                                 WHEN v.opta_owned
-                                   AND coalesce(t.saves, 0) = 0
-                                   AND coalesce(t.diving_saves, 0) = 0
-                                   AND coalesce(t.high_claims, 0) = 0
-                                   AND coalesce(t.punches, 0) = 0
-                                   AND coalesce(t.saves_inside_box, 0) = 0
-                                   AND coalesce(t.sweeper_actions, 0) = 0
-                                   AND coalesce(t.penalties_saved, 0) = 0
-                                   AND coalesce(t.shootout_penalties_saved, 0) = 0
-                                   AND coalesce(t.xgot_faced, 0) = 0
-                                   AND coalesce(t.goals_prevented, 0) = 0
-                                 THEN NULL
-                                 ELSE t.xgot_faced
-                               END,
-                               updated_at = now()
-                           FROM (
-                             SELECT d.*,
-                                    (
-                                      coalesce(lp.position_id, -1) = 11
-                                      OR coalesce(pms0.position_id, -1) = 11
-                                      OR lower(coalesce(old.position, '')) = 'goalkeeper'
-                                      OR lower(coalesce(old.sub_position, '')) = 'goalkeeper'
-                                      OR (
-                                        coalesce(lp.position_id, pms0.position_id, -1) = 0
-                                        AND NOT (pms0.position_id IS NOT NULL AND pms0.position_id NOT IN (0, 11))
-                                        AND NOT (pl.position_id IS NOT NULL AND pl.position_id NOT IN (0, 11))
-                                      )
-                                      OR (
-                                        coalesce(lp.position_id, pms0.position_id) IS NULL
-                                        AND (
-                                          coalesce(pl.position_id, -1) IN (0, 11)
-                                          OR EXISTS (
-                                            SELECT 1 FROM core.lineup_players lp2
-                                            WHERE lp2.player_id = d.player_id AND lp2.position_id = 11
-                                          )
-                                        )
-                                      )
-                                    ) AS is_gk_row,
-                                    (fp.provider = 'opta' AND NOT EXISTS (
-                                      SELECT 1 FROM core.provider_ids pa
-                                      WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi'
-                                        AND pa.is_current AND pa.entity_id = d.match_id
-                                    )) AS opta_owned
-                             FROM (
-                               SELECT DISTINCT ON (season_id, match_id, player_id) *
-                               FROM pg_temp._panna_xm_pms
-                               ORDER BY season_id, match_id, player_id, _stage_ord DESC
-                             ) d
-                             JOIN core.player_match_stats pms0
-                               ON pms0.season_id = d.season_id AND pms0.match_id = d.match_id AND pms0.player_id = d.player_id
-                             LEFT JOIN ops.family_provenance fp
-                               ON fp.match_id = d.match_id AND fp.family = 'player_stats'
-                             LEFT JOIN core.lineup_players lp
-                               ON lp.season_id = d.season_id AND lp.match_id = d.match_id AND lp.player_id = d.player_id
-                             LEFT JOIN core.opta_lineup_details old
-                               ON old.season_id = d.season_id AND old.match_id = d.match_id AND old.player_id = d.player_id
-                             LEFT JOIN core.players pl
-                               ON pl.id = d.player_id
-                           ) v
-                           WHERE t.season_id = v.season_id
-                             AND t.match_id = v.match_id
-                             AND t.player_id = v.player_id
-                             AND t.minutes_played > 0"""
-                    )
+                    for sid in sorted({row[0] for row in pms_patch}):
+                        changed.update(cur.execute(_PLAYER_XMETRICS, {"sid": sid}).fetchall())
                 _publish_matches_tx(conn, changed)
 
     team_xg: dict[tuple[int, int, int], list[float | None]] = {}
@@ -3754,199 +3578,154 @@ def load_xmetrics(
     for sm in sorted(touched_xm_matches.keys()):
         by_touched_vmid[sm[1]].append(sm)
 
-    sorted_xg_vmids = sorted(set(by_xg_vmid.keys()) | set(by_touched_vmid.keys()))
-    if sorted_xg_vmids:
-        for chunk_start in range(0, len(sorted_xg_vmids), 500):
-            chunk_vmids = sorted_xg_vmids[chunk_start:chunk_start + 500]
-            chunk_items = [item for vmid in chunk_vmids for item in by_xg_vmid.get(vmid, ())]
-            chunk_touched = [sm for vmid in chunk_vmids for sm in by_touched_vmid.get(vmid, ())]
-            chunk_omid_pairs = (
-                {(omid, tk[1]) for tk, _v in chunk_items for omid in team_xg_omids.get(tk, ())}
-                | {(omid, sm[1]) for sm in chunk_touched for omid in touched_xm_matches.get(sm, ())}
-            )
-            with conn.transaction():
-                live_tx_pairs = _lock_and_verify_current_opta_matches(conn, chunk_omid_pairs)
-                # PN-82 / OP-05: Mirror player_match_stats's opta_owned guard on team_match_stats so
-                # calibrated PitchAPI team xg/npxg/xgot are NEVER overwritten on PitchAPI-linked matches!
-                opta_owned_mids = {
+    sorted_xg_vmids = sorted(by_touched_vmid)
+    for chunk_start in range(0, len(sorted_xg_vmids), 500):
+        chunk_vmids = sorted_xg_vmids[chunk_start:chunk_start + 500]
+        chunk_items = [item for vmid in chunk_vmids for item in by_xg_vmid.get(vmid, ())]
+        chunk_touched = [sm for vmid in chunk_vmids for sm in by_touched_vmid[vmid]]
+        chunk_omid_pairs = {(omid, sm[1]) for sm in chunk_touched for omid in touched_xm_matches[sm]}
+        with conn.transaction():
+            live_tx_pairs = _lock_and_verify_current_opta_matches(conn, chunk_omid_pairs)
+            # PN-82 / OP-05: Mirror player_match_stats's opta_owned guard on team_match_stats so
+            # calibrated PitchAPI team xg/npxg/xgot are NEVER overwritten on PitchAPI-linked matches!
+            opta_owned_mids = {
+                int(r[0])
+                for r in conn.execute(
+                    """SELECT fp.match_id
+                       FROM ops.family_provenance fp
+                       WHERE fp.match_id = ANY(%s)
+                         AND fp.family = 'team_stats'
+                         AND fp.provider = 'opta'
+                         AND NOT EXISTS (
+                           SELECT 1 FROM core.provider_ids pa
+                           WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi'
+                             AND pa.is_current AND pa.entity_id = fp.match_id
+                         )""",
+                    (chunk_vmids,),
+                ).fetchall()
+            }
+            opta_rows = []
+            pitch_preserve_rows = []
+            for (sid, vmid, vtid), v in chunk_items:
+                if not any((omid, vmid) in live_tx_pairs for omid in team_xg_omids.get((sid, vmid, vtid), ())):
+                    continue
+                row_tup = (sid, vmid, vtid, "all", v[0], v[1], v[2])
+                if vmid in opta_owned_mids:
+                    opta_rows.append(row_tup)
+                else:
+                    pitch_preserve_rows.append(row_tup)
+            upsert_changed_mids: set[int] = set()
+            if opta_rows:
+                _copy_upsert(
+                    conn, "team_match_stats",
+                    ["season_id", "match_id", "team_id", "period", "xg", "npxg", "xgot"],
+                    opta_rows,
+                    ["season_id", "match_id", "team_id", "period"],
+                    coalesce_update=True,
+                    returning_col="match_id",
+                    changed_out=upsert_changed_mids,
+                )
+            if pitch_preserve_rows:
+                _copy_upsert(
+                    conn, "team_match_stats",
+                    ["season_id", "match_id", "team_id", "period", "xg", "npxg", "xgot"],
+                    pitch_preserve_rows,
+                    ["season_id", "match_id", "team_id", "period"],
+                    preserve_cols={"xg", "npxg", "xgot"},
+                    returning_col="match_id",
+                    changed_out=upsert_changed_mids,
+                )
+            # R6-P1-1 + R6-P1-2 + R7-P1-2: Unified crash-idempotent Opta-only stale-team xG reconciliation
+            # across every touched Opta-owned match: for any column with 0 non-NULL core.opta_player_xmetrics
+            # rows, converge xg/xgot to the exact core.shots sum (or NULL if no shots, untouched when already
+            # equal within 1e-4!) and reset npxg to NULL! Never touches PitchAPI-linked matches.
+            reconciled_mids: set[int] = set()
+            live_opta_touched = [
+                (sid, vmid)
+                for sid, vmid in chunk_touched
+                if vmid in opta_owned_mids
+                and any((omid, vmid) in live_tx_pairs for omid in touched_xm_matches.get((sid, vmid), ()))
+            ]
+            if live_opta_touched:
+                # R8-P1-2: Reconcile NULL -> known shot sums too!
+                reconciled_mids = {
                     int(r[0])
                     for r in conn.execute(
-                        """SELECT fp.match_id
-                           FROM ops.family_provenance fp
-                           WHERE fp.match_id = ANY(%s)
-                             AND fp.family = 'team_stats'
-                             AND fp.provider = 'opta'
-                             AND NOT EXISTS (
-                               SELECT 1 FROM core.provider_ids pa
-                               WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi'
-                                 AND pa.is_current AND pa.entity_id = fp.match_id
-                             )""",
-                        (chunk_vmids,),
+                        """WITH targets AS (
+                             SELECT k.season_id, k.match_id
+                             FROM unnest(%s::smallint[], %s::integer[]) AS k(season_id, match_id)
+                           ),
+                           base AS (
+                             SELECT t.season_id, t.match_id, t.team_id, t.xg, t.npxg, t.xgot,
+                                    EXISTS (
+                                      SELECT 1 FROM core.opta_player_xmetrics ox
+                                      WHERE ox.season_id = t.season_id AND ox.match_id = t.match_id
+                                        AND ox.team_id = t.team_id AND ox.xg IS NOT NULL
+                                    ) AS has_ox_xg,
+                                    EXISTS (
+                                      SELECT 1 FROM core.opta_player_xmetrics ox
+                                      WHERE ox.season_id = t.season_id AND ox.match_id = t.match_id
+                                        AND ox.team_id = t.team_id AND ox.npxg IS NOT NULL
+                                    ) AS has_ox_npxg,
+                                    EXISTS (
+                                      SELECT 1 FROM core.opta_player_xmetrics ox
+                                      WHERE ox.season_id = t.season_id AND ox.match_id = t.match_id
+                                        AND ox.team_id = t.team_id AND ox.xgot IS NOT NULL
+                                    ) AS has_ox_xgot,
+                                    (
+                                      SELECT sum(sh.xg)::real FROM core.shots sh  -- PN-138: no shoot-out kick
+                                      WHERE sh.season_id = t.season_id AND sh.match_id = t.match_id
+                                        AND sh.period IS DISTINCT FROM 'penalties'
+                                        AND sh.team_id = t.team_id AND sh.xg IS NOT NULL
+                                    ) AS sh_xg,
+                                    (
+                                      SELECT sum(sh.xgot)::real FROM core.shots sh
+                                      WHERE sh.season_id = t.season_id AND sh.match_id = t.match_id
+                                        AND sh.period IS DISTINCT FROM 'penalties'
+                                        AND sh.team_id = t.team_id AND sh.xgot IS NOT NULL
+                                    ) AS sh_xgot
+                             FROM core.team_match_stats t
+                             JOIN targets k ON k.season_id = t.season_id AND k.match_id = t.match_id
+                             WHERE t.period = 'all'
+                           ),
+                           flags AS (
+                             SELECT season_id, match_id, team_id, sh_xg, sh_xgot,
+                                    (NOT has_ox_xg AND (
+                                      ((xg IS NULL) <> (sh_xg IS NULL))
+                                      OR (xg IS NOT NULL AND sh_xg IS NOT NULL AND abs(xg - sh_xg) > 1e-4)
+                                    )) AS fix_xg,
+                                    (NOT has_ox_npxg AND npxg IS NOT NULL) AS fix_npxg,
+                                    (NOT has_ox_xgot AND (
+                                      ((xgot IS NULL) <> (sh_xgot IS NULL))
+                                      OR (xgot IS NOT NULL AND sh_xgot IS NOT NULL AND abs(xgot - sh_xgot) > 1e-4)
+                                    )) AS fix_xgot
+                             FROM base
+                           )
+                           UPDATE core.team_match_stats t
+                           SET xg = CASE WHEN f.fix_xg THEN f.sh_xg ELSE t.xg END,
+                               npxg = CASE WHEN f.fix_npxg THEN NULL ELSE t.npxg END,
+                               xgot = CASE WHEN f.fix_xgot THEN f.sh_xgot ELSE t.xgot END,
+                               updated_at = now()
+                           FROM flags f
+                           WHERE t.season_id = f.season_id
+                             AND t.match_id = f.match_id
+                             AND t.team_id = f.team_id
+                             AND t.period = 'all'
+                             AND (f.fix_xg OR f.fix_npxg OR f.fix_xgot)
+                           RETURNING t.match_id""",
+                        (
+                            [k[0] for k in live_opta_touched],
+                            [k[1] for k in live_opta_touched],
+                        ),
                     ).fetchall()
                 }
-                opta_rows = []
-                pitch_preserve_rows = []
-                for (sid, vmid, vtid), v in chunk_items:
-                    if not any((omid, vmid) in live_tx_pairs for omid in team_xg_omids.get((sid, vmid, vtid), ())):
-                        continue
-                    row_tup = (sid, vmid, vtid, "all", v[0], v[1], v[2])
-                    if vmid in opta_owned_mids:
-                        opta_rows.append(row_tup)
-                    else:
-                        pitch_preserve_rows.append(row_tup)
-                upsert_changed_mids: set[int] = set()
-                if opta_rows:
-                    _copy_upsert(
-                        conn, "team_match_stats",
-                        ["season_id", "match_id", "team_id", "period", "xg", "npxg", "xgot"],
-                        opta_rows,
-                        ["season_id", "match_id", "team_id", "period"],
-                        coalesce_update=True,
-                        returning_col="match_id",
-                        changed_out=upsert_changed_mids,
-                    )
-                if pitch_preserve_rows:
-                    _copy_upsert(
-                        conn, "team_match_stats",
-                        ["season_id", "match_id", "team_id", "period", "xg", "npxg", "xgot"],
-                        pitch_preserve_rows,
-                        ["season_id", "match_id", "team_id", "period"],
-                        preserve_cols={"xg", "npxg", "xgot"},
-                        returning_col="match_id",
-                        changed_out=upsert_changed_mids,
-                    )
-                # R6-P1-1 + R6-P1-2 + R7-P1-2: Unified crash-idempotent Opta-only stale-team xG reconciliation
-                # across every touched Opta-owned match: for any column with 0 non-NULL core.opta_player_xmetrics
-                # rows, converge xg/xgot to the exact core.shots sum (or NULL if no shots, untouched when already
-                # equal within 1e-4!) and reset npxg to NULL! Never touches PitchAPI-linked matches.
-                reconciled_mids: set[int] = set()
-                live_opta_touched = [
-                    (sid, vmid)
-                    for sid, vmid in chunk_touched
-                    if vmid in opta_owned_mids
-                    and any((omid, vmid) in live_tx_pairs for omid in touched_xm_matches.get((sid, vmid), ()))
-                ]
-                if live_opta_touched:
-                    # R8-P1-2: Reconcile NULL -> known shot sums too!
-                    reconciled_mids = {
-                        int(r[0])
-                        for r in conn.execute(
-                            """WITH targets AS (
-                                 SELECT k.season_id, k.match_id
-                                 FROM unnest(%s::smallint[], %s::integer[]) AS k(season_id, match_id)
-                               ),
-                               base AS (
-                                 SELECT t.season_id, t.match_id, t.team_id, t.xg, t.npxg, t.xgot,
-                                        EXISTS (
-                                          SELECT 1 FROM core.opta_player_xmetrics ox
-                                          WHERE ox.season_id = t.season_id AND ox.match_id = t.match_id
-                                            AND ox.team_id = t.team_id AND ox.xg IS NOT NULL
-                                        ) AS has_ox_xg,
-                                        EXISTS (
-                                          SELECT 1 FROM core.opta_player_xmetrics ox
-                                          WHERE ox.season_id = t.season_id AND ox.match_id = t.match_id
-                                            AND ox.team_id = t.team_id AND ox.npxg IS NOT NULL
-                                        ) AS has_ox_npxg,
-                                        EXISTS (
-                                          SELECT 1 FROM core.opta_player_xmetrics ox
-                                          WHERE ox.season_id = t.season_id AND ox.match_id = t.match_id
-                                            AND ox.team_id = t.team_id AND ox.xgot IS NOT NULL
-                                        ) AS has_ox_xgot,
-                                        (
-                                          SELECT sum(sh.xg)::real FROM core.shots sh  -- PN-138: no shoot-out kick
-                                          WHERE sh.season_id = t.season_id AND sh.match_id = t.match_id
-                                            AND sh.period IS DISTINCT FROM 'penalties'
-                                            AND sh.team_id = t.team_id AND sh.xg IS NOT NULL
-                                        ) AS sh_xg,
-                                        (
-                                          SELECT sum(sh.xgot)::real FROM core.shots sh
-                                          WHERE sh.season_id = t.season_id AND sh.match_id = t.match_id
-                                            AND sh.period IS DISTINCT FROM 'penalties'
-                                            AND sh.team_id = t.team_id AND sh.xgot IS NOT NULL
-                                        ) AS sh_xgot
-                                 FROM core.team_match_stats t
-                                 JOIN targets k ON k.season_id = t.season_id AND k.match_id = t.match_id
-                                 WHERE t.period = 'all'
-                               ),
-                               flags AS (
-                                 SELECT season_id, match_id, team_id, sh_xg, sh_xgot,
-                                        (NOT has_ox_xg AND (
-                                          ((xg IS NULL) <> (sh_xg IS NULL))
-                                          OR (xg IS NOT NULL AND sh_xg IS NOT NULL AND abs(xg - sh_xg) > 1e-4)
-                                        )) AS fix_xg,
-                                        (NOT has_ox_npxg AND npxg IS NOT NULL) AS fix_npxg,
-                                        (NOT has_ox_xgot AND (
-                                          ((xgot IS NULL) <> (sh_xgot IS NULL))
-                                          OR (xgot IS NOT NULL AND sh_xgot IS NOT NULL AND abs(xgot - sh_xgot) > 1e-4)
-                                        )) AS fix_xgot
-                                 FROM base
-                               )
-                               UPDATE core.team_match_stats t
-                               SET xg = CASE WHEN f.fix_xg THEN f.sh_xg ELSE t.xg END,
-                                   npxg = CASE WHEN f.fix_npxg THEN NULL ELSE t.npxg END,
-                                   xgot = CASE WHEN f.fix_xgot THEN f.sh_xgot ELSE t.xgot END,
-                                   updated_at = now()
-                               FROM flags f
-                               WHERE t.season_id = f.season_id
-                                 AND t.match_id = f.match_id
-                                 AND t.team_id = f.team_id
-                                 AND t.period = 'all'
-                                 AND (f.fix_xg OR f.fix_npxg OR f.fix_xgot)
-                               RETURNING t.match_id""",
-                            (
-                                [k[0] for k in live_opta_touched],
-                                [k[1] for k in live_opta_touched],
-                            ),
-                        ).fetchall()
-                    }
-                # R8-P1-3 + R9-P1-2: Whenever EITHER team_match_stats upsert (Opta OR PitchAPI NULL->filled)
-                # OR shot reconciliation actually modifies a row, bump core.matches.revision, enqueue
-                # 'team_season' for BOTH participating clubs (ordered (ed, tid)), and bump ops.resource_versions!
-                # Identical / preserved no-op replays produce an empty set -> 0 invalidation writes!
-                changed_tms_mids = sorted({int(m) for m in upsert_changed_mids} | reconciled_mids)
-                if changed_tms_mids:
-                    conn.execute(
-                        "SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE",
-                        (changed_tms_mids,),
-                    )
-                    conn.execute(
-                        "UPDATE core.matches SET revision = revision + 1, updated_at = now() WHERE id = ANY(%s)",
-                        (changed_tms_mids,),
-                    )
-                    rec_meta = conn.execute(
-                        """SELECT competition_season_id, home_team_id, away_team_id
-                           FROM core.matches
-                           WHERE id = ANY(%s) AND competition_season_id IS NOT NULL""",
-                        (changed_tms_mids,),
-                    ).fetchall()
-                    rec_eds = sorted({int(r[0]) for r in rec_meta})
-                    rec_team_ed_pairs = sorted({
-                        (int(ed), int(tid))
-                        for ed, htid, atid in rec_meta
-                        for tid in (htid, atid)
-                        if tid is not None
-                    })
-                    if rec_team_ed_pairs:
-                        conn.execute(
-                            """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
-                               SELECT 'team_season'::ops.scope_kind, NULL::integer, u.tid, u.ed
-                               FROM unnest(%s::integer[], %s::integer[]) AS u(ed, tid)
-                               ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id) DO UPDATE
-                               SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
-                            ([ed for ed, _ in rec_team_ed_pairs], [tid for _, tid in rec_team_ed_pairs]),
-                        )
-                    ver_pairs = sorted(
-                        {("home", 1)}
-                        | {("match", m) for m in changed_tms_mids}
-                        | {("competition_season", e) for e in rec_eds}
-                    )
-                    conn.execute(
-                        """INSERT INTO ops.resource_versions(resource_kind, resource_id)
-                           SELECT k::ops.resource_kind, i FROM unnest(%s::text[], %s::integer[]) AS t(k, i)
-                           ON CONFLICT (resource_kind, resource_id) DO UPDATE
-                           SET version = ops.resource_versions.version + 1, updated_at = now()""",
-                        ([k for k, _ in ver_pairs], [i for _, i in ver_pairs]),
-                    )
+            changed_tms_mids = {int(m) for m in upsert_changed_mids} | reconciled_mids
+            if changed_tms_mids:
+                conn.execute(
+                    "SELECT id FROM core.matches WHERE id=ANY(%s) ORDER BY id FOR NO KEY UPDATE",
+                    (sorted(changed_tms_mids),),
+                )
+                _bump_matches_tx(conn, changed_tms_mids, calculate=changed_tms_mids)
     return total_rows, written
 
 
@@ -3966,12 +3745,8 @@ def _copy_actions(conn, table: str, rows: list[tuple]) -> None:
 
 def _same_actions(conn, rows: list[tuple], pairs: set[tuple[int, int]]) -> set[tuple[int, int]]:
     """Of the matches `pairs` of (season, match), those whose actions among `rows` are all stored as they are."""
-    by_sid: dict[int, set[int]] = defaultdict(set)
-    for sid, mid in pairs:
-        by_sid[sid].add(mid)
-    stored: dict[int, bool] = {}
-    _mark_present_in_partitioned_table(conn, "match_actions", by_sid, stored)
-    known = {(sid, mid) for sid, mid in pairs if stored.get(mid)}
+    missing = _without_raw(conn, pairs)
+    known = {pair for pair in pairs if pair[1] not in missing}
     if not known:
         return set()
     conn.execute("DROP TABLE IF EXISTS pg_temp._panna_actions")
@@ -5675,27 +5450,25 @@ def repair_opta_events(
                 kept = KeptHalves(conn, [(k[0], k[1]) for k in chunk_keys], "match_events", incoming_goals=observed_goals)
                 sheets = replays.sheets(conn, chunk_keys, kept.own_reviews, lock=False)
                 kept.fixed_duration = {m for m, sheet in sheets.items() if sheet and sheet.result}
-                diff_entries: list[tuple[int, int, str, int | None, list[tuple], set[int]]] = []
+                proposed = {}
                 for key in chunk_keys:
                     sid, vmid, omid, ed_id = key
                     raw_evs = by_match.pop(key)
                     evs_sorted = _with_kept_halves(raw_evs, kept, vmid)
                     if evs_sorted is None or not reviewed_replays.permits(sheets, vmid, evs_sorted, kept.facts.get(vmid)):
                         continue
-                    evs_sorted = evs_sorted[:32767]
-                    want_sig = [
-                        (vtid, ev_type, minute, period, pid, rel, bool(is_og), bool(is_pen))
-                        for _, _, vtid, ev_type, minute, period, pid, rel, is_og, is_pen, _eid in evs_sorted
-                    ]
-                    cur_sig = existing_by_sm.get((sid, vmid), [])
-                    if want_sig != cur_sig:
-                        old_pids: set[int] = set()
-                        for _vt, _et, _mn, _pr, opid, orel, _og, _pn in cur_sig:
-                            if opid is not None:
-                                old_pids.add(int(opid))
-                            if orel is not None:
-                                old_pids.add(int(orel))
-                        diff_entries.append((sid, vmid, omid, ed_id, evs_sorted, old_pids))
+                    proposed[key] = _event_rows(sid, vmid, evs_sorted)
+                # Compare the same periods as a normal reload. Retain the original
+                # proposals so _replace_matches rechecks the evidence under lock.
+                _, preview = joined_details.supplement(
+                    conn, "match_events", _EVENT_FIELDS,
+                    [row for rows in proposed.values() for row in rows], lock=False,
+                )
+                wanted = defaultdict(list)
+                for row in preview:
+                    wanted[row[:2]].append(row[3:11])
+                diff_entries = [(*key, rows) for key, rows in proposed.items()
+                                if wanted[key[:2]] != existing_by_sm[key[:2]]]
 
                 if not diff_entries:
                     continue
@@ -5704,7 +5477,7 @@ def repair_opta_events(
                     continue
 
                 def _apply_chunk(_diff=diff_entries):
-                    lock_mids = sorted({m for _s, m, _o, _ed, _evs, _op in _diff})
+                    lock_mids = sorted({entry[1] for entry in _diff})
                     rows_to_ins = []
                     repaired_sm: list[tuple[int, int]] = []
                     event_players: set[int] = set()
@@ -5750,33 +5523,23 @@ def repair_opta_events(
                         ).fetchall()
                     }
                     skipped_live = 0
-                    for sid, vmid, omid, _, evs_sorted, old_pids in _diff:
+                    for sid, vmid, omid, _, rows in _diff:
                         if ((omid, vmid) not in live_ok
                                 or locked_sheets.get(vmid, ()) != sheets.get(vmid, ())
                                 or vmid in reviewed and confirmed.get(vmid) != kept.own_reviews[vmid]):
                             skipped_live += 1
                             continue
                         repaired_sm.append((sid, vmid))
-                        event_players.update(old_pids)
-                        for seq, (_, _, vtid, ev_type, minute, period, pid, rel, is_og, is_pen, _eid) in enumerate(evs_sorted, start=1):
-                            if pid is not None:
-                                event_players.add(int(pid))
-                            if rel is not None:
-                                event_players.add(int(rel))
-                            rows_to_ins.append((sid, vmid, vtid, seq, ev_type, minute, period, pid, rel, is_og, is_pen))
+                        rows_to_ins.extend(rows)
                     if repaired_sm:
-                        _mark_family_opta(conn, {(vmid, sid) for sid, vmid in repaired_sm}, ("events",))
-                        _bulk_delete_by_season_match(conn, "match_events", repaired_sm)
-                        w_cnt = _copy_upsert(
-                            conn, "match_events",
-                            ["season_id", "match_id", "team_id", "seq", "event_type", "minute", "period",
-                             "player_id", "related_player_id", "is_own_goal", "is_penalty"],
-                            rows_to_ins,
-                            ["season_id", "match_id", "seq"],
-                            return_rowcount=True,
+                        marked = _mark_family_opta(conn, {(vmid, sid) for sid, vmid in repaired_sm}, ("events",))
+                        w_cnt, changed = _replace_matches(
+                            conn, "match_events", _EVENT_FIELDS, rows_to_ins, event_players=event_players,
                         )
-                        _publish_matches_tx(conn, set(repaired_sm), event_players=event_players)
-                        return len(repaired_sm), w_cnt, skipped_live
+                        settle_extra_time(conn, {(s, m) for s, m in changed if m not in kept.own_reviews},
+                                          changed_out=changed)
+                        _publish_matches_tx(conn, changed | marked, event_players=event_players)
+                        return len(changed), w_cnt, skipped_live
                     return 0, 0, skipped_live
 
                 m_cnt, r_cnt, sk_cnt = _run_tx_with_retry(conn, _apply_chunk, label=f"repair_opta_events:{wave_start}:{chunk_start}")
@@ -5786,15 +5549,17 @@ def repair_opta_events(
             by_match.clear()
         return summary
     finally:
-        for p in temp_cleanup:
-            p.unlink(missing_ok=True)
-        if ephemeral_scratch is not None:
-            shutil.rmtree(ephemeral_scratch, ignore_errors=True)
-        if got_lock and not getattr(conn, "closed", False):
-            try:
-                conn.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
-            except Exception:
-                pass
+        try:
+            for p in temp_cleanup:
+                p.unlink(missing_ok=True)
+            if ephemeral_scratch is not None:
+                shutil.rmtree(ephemeral_scratch, ignore_errors=True)
+        finally:
+            if got_lock and not getattr(conn, "closed", False):
+                try:
+                    conn.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
+                except Exception:
+                    pass
 
 
 def pin_opta_calendar(conn, fixtures, *, asset_sha256, published, competitions=None):

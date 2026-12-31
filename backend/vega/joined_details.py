@@ -51,11 +51,11 @@ def _reused_ids(values):
     return {entry for entry, count in counts.items() if count > 1}
 
 
-def previous(conn, table, pairs):
-    """Joined matches, including later links with a verified weekly observation."""
-    if table not in _FIELDS or not pairs:
-        return {}
-    joined = {mid for mid, in conn.execute(
+def joined_matches(conn, table, mids):
+    """Only matches where multiple providers can contribute this family."""
+    if not mids:
+        return set()
+    return {mid for mid, in conn.execute(
         """SELECT DISTINCT p.entity_id FROM core.provider_ids p
            WHERE p.entity_type='match' AND p.provider='opta' AND p.is_current AND p.entity_id=ANY(%s)
              AND EXISTS (SELECT 1 FROM core.provider_ids k WHERE k.entity_type='match'
@@ -64,7 +64,14 @@ def previous(conn, table, pairs):
                               OR EXISTS (SELECT 1 FROM ops.match_observations o WHERE o.match_id=p.entity_id
                                   AND o.provider='pitchapi' AND o.provider_key=k.provider_key
                                   AND o.family=%s AND o.good_at IS NOT NULL)))""",
-        (sorted({mid for _, mid in pairs}), "shots" if table=="shots" else "events")).fetchall()}
+        (sorted(mids), "shots" if table == "shots" else "events")).fetchall()}
+
+
+def previous(conn, table, pairs, *, lock=True):
+    """Joined matches, including later links with a verified weekly observation."""
+    if table not in _FIELDS or not pairs:
+        return {}
+    joined = joined_matches(conn, table, {mid for _, mid in pairs})
     by_season = defaultdict(list)
     for sid, mid in pairs:
         if mid in joined:
@@ -75,7 +82,8 @@ def previous(conn, table, pairs):
     else:
         fields += ("provider_shot_key",)
     query = sql.SQL("""SELECT match_id, team_id, player_id, minute, {kind}, {details} FROM core.{table}
-                       WHERE season_id=%s AND match_id=ANY(%s) ORDER BY match_id, {number} FOR UPDATE""").format(
+                       WHERE season_id=%s AND match_id=ANY(%s) ORDER BY match_id, {number}{lock}""").format(
+        lock=sql.SQL(" FOR UPDATE" if lock else ""),
         table=sql.Identifier(table),
         kind=sql.Identifier("outcome" if table == "shots" else "event_type"),
         number=sql.Identifier("shot_no" if table == "shots" else "seq"),
@@ -158,9 +166,9 @@ def enrich(conn, table, known, rows, *, rejects_joined_shot=None):
         _restore_goal_scores(conn, rows, scores)
 
 
-def supplement(conn, table, columns, rows, *, rejects_joined_shot=None):
+def supplement(conn, table, columns, rows, *, rejects_joined_shot=None, lock=True):
     """Adapt the fixed-column batches the file loaders use. Leave ordinary files untouched."""
-    known = previous(conn, table, {r[:2] for r in rows})
+    known = previous(conn, table, {r[:2] for r in rows}, lock=lock)
     if not known:
         return columns, rows
     selected = {key[0] for key in known}

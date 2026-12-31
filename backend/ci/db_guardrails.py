@@ -1514,10 +1514,7 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
     "backend/vega/panna/identity_cli.py": {"W3": ("faee1561f25d671d",)},  # list_identity_reviews
     "backend/vega/panna/ingest.py": {
         "W3": (
-            "94881a97a7106fd5", "0eddafcdb259f1e7",  # repair_shot_coords
-            "04fb96e613cacc52",  # repair_shot_situations
             "0295f840098f85b8",  # load_player_stats
-            "aee258e551173b90",  # load_xmetrics
             "ca24fd3d93f2c545",  # _match_player_index
             "18a00aee52f431a7",  # load_fbref_asset
             "4a6580eec48d6a5d", "aa1ac39b1f4c8e56",  # load_understat_asset
@@ -1526,7 +1523,6 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
             "76997329d5aa6f4f",  # _reconcile_players_two_pass
             "d8f131c37bd3f757", "f68f804baa340763",  # load_lineups._write_lineups_batch
             "d4646fef208aa5c8",  # load_events
-            "aee258e551173b90",  # load_xmetrics
             "aa1ac39b1f4c8e56",  # load_understat_asset
         ),
     },

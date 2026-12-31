@@ -16,6 +16,7 @@ import { createMatchPageRoute } from "./routes/match-page.mjs";
 import { createPlayerPageRoute } from "./routes/player-page.mjs";
 import { createProfileRoute } from "./routes/profiles.mjs";
 import { createPlayerFormRoute } from "./routes/player-form.mjs";
+import { createScoutRoute } from "./routes/scout.mjs";
 import { createPartitionRoute } from "./routes/partition.mjs";
 import { createReferenceRoute } from "./routes/reference.mjs";
 import { createPresenceRoute } from "./routes/presence.mjs";
@@ -74,7 +75,7 @@ export function createHandler({ read: query, mediaBase = null, clock = Date.now,
   // and matchdays keep their own one-statement validators (GH137, GH137M), the standings, the cup editions and the
   // transfers their content tags (GH137A-o).
   const versioned = createDataVersions(read, { ...versions, mediaBase });
-  const routes = [createSystemRoute(read, clock), createOpsRoute(read, { key: opsKey, clock }), createClubReadRoute(read, clock), createPlayerReadRoute(read, { clock }), createMatchRoute(read, { clock }), createMatchPageRoute((req) => answer(req), read, { key: opsKey, clock }), createPlayerPageRoute((req) => answer(req), read, { key: opsKey, clock }), createMatchDetailRoute(read, { versioned, clock }), createProfileRoute(read, { versioned }), createPlayerFormRoute(read, { versioned }), createPartitionRoute(read), createReferenceRoute(read), createPresenceRoute(read), createPerformanceRoute(read), createActorRoute(read, { clock }), createHomeReadRoute(read, clock), createHomeSnapshotRoute(read, { key: opsKey, clock }), createHomeFavouritesRoute(read, clock), createHomeLocalRoute(read, clock), createSearchRoute(read), createArchiveRoute(read, { versioned }), createRankingRoute(read, { versioned, clock }), createSigningRoute(read, { versioned }), createSupportRoute(read, { mediaBase, versioned }), createCupRoute(read, { versioned }), createEuropeRoute(read, { clock }), createNationRoute(read, { versioned }), createWorldCupRoute(read, { versioned }), createLeagueHistoryRoute(read)];
+  const routes = [createSystemRoute(read, clock), createOpsRoute(read, { key: opsKey, clock }), createClubReadRoute(read, clock), createPlayerReadRoute(read, { clock }), createMatchRoute(read, { clock }), createMatchPageRoute((req) => answer(req), read, { key: opsKey, clock }), createPlayerPageRoute((req) => answer(req), read, { key: opsKey, clock }), createMatchDetailRoute(read, { versioned, clock }), createProfileRoute(read, { versioned }), createPlayerFormRoute(read, { versioned }), createScoutRoute(read, { versioned }), createPartitionRoute(read), createReferenceRoute(read), createPresenceRoute(read), createPerformanceRoute(read), createActorRoute(read, { clock }), createHomeReadRoute(read, clock), createHomeSnapshotRoute(read, { key: opsKey, clock }), createHomeFavouritesRoute(read, clock), createHomeLocalRoute(read, clock), createSearchRoute(read), createArchiveRoute(read, { versioned }), createRankingRoute(read, { versioned, clock }), createSigningRoute(read, { versioned }), createSupportRoute(read, { mediaBase, versioned }), createCupRoute(read, { versioned }), createEuropeRoute(read, { clock }), createNationRoute(read, { versioned }), createWorldCupRoute(read, { versioned }), createLeagueHistoryRoute(read)];
   async function route(req) {
     const url = new URL(req.url),
       path = url.pathname;

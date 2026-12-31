@@ -48,17 +48,29 @@ export const MATCHES = calendar().map(([h, a], i) => {
 export const startOf = (rows = MATCHES) =>
   seasonStart(rows.map((m) => ({ id: m.id, date: m.date, status: m.status, rates: m.rates, home: { id: m.home_team.id, score: m.score_home }, away: { id: m.away_team.id, score: m.score_away } })));
 
-const start = startOf();
-const { before } = replaySeason(start, { seed: 5 });
-export const PROJECTION = {
-  season: "2026/2027",
-  model: { version: "forecast-v4" },
-  teams: CLUBS.map(({ id, name, imageUrl }) => {
-    const i = start.index.get(id);
-    const { points, places } = before.get(id);
-    return { id, name, imageUrl, played: start.played[i], points: start.points[i], projectedPoints: Math.round(points * 10) / 10 + 0.1, place: places.indexOf(Math.max(...places)) + 1, places };
-  }).sort((a, b) => b.projectedPoints - a.projectedPoints),
-};
+export function withResults(count) {
+  const scores = [[0, 1], [0, 2], [1, 1], [1, 0], [1, 1], [2, 0], [0, 1], [1, 1], [2, 0], [1, 1], [0, 2], [1, 1]];
+  return MATCHES.map((m, i) => {
+    const score = i - PLAYED < count && scores[i - PLAYED];
+    return score ? { ...m, status: "finished", score_home: score[0], score_away: score[1] } : m;
+  });
+}
+
+export function projectionOf(rows, offset = 0, seed = 5) {
+  const start = startOf(rows);
+  const { before } = replaySeason(start, { seed });
+  return {
+    season: "2026/2027",
+    model: { version: "forecast-v4" },
+    teams: CLUBS.map(({ id, name, imageUrl }) => {
+      const i = start.index.get(id);
+      const { points, places } = before.get(id);
+      const next = start.left[i] ? { matches: Math.min(start.left[i], 5) } : null;
+      return { id, name, imageUrl, played: start.played[i], points: start.points[i], next, projectedPoints: Math.round(points * 10) / 10 + offset, place: places.indexOf(Math.max(...places)) + 1, places };
+    }).sort((a, b) => b.projectedPoints - a.projectedPoints),
+  };
+}
+export const PROJECTION = projectionOf(MATCHES, 0.1);
 
 /** Two strikers a club, a keeper, and one of another role. */
 const ROSTERS = Object.fromEntries(
@@ -119,7 +131,11 @@ export const SEASON_ANSWERS = {
   "/api/read/player": (q) => {
     if (!q.get("player")?.startsWith("p_wtf")) return undefined;
     const { id: teamId, name: team } = teamOf(q.get("player"));
-    return { data: { fixtures: [MATCHES[0]], appearances: [{ matchId: MATCHES[0].id, date: "2026-10-03", team, teamId, minutes: 90 }, { matchId: "m_nation", date: "2026-11-15", team: "Germany", teamId: "t_german", teamIsNational: true }], matches: [] } };
+    const club = { matchId: MATCHES[0].id, date: "2026-10-03", team, teamId, minutes: 90 };
+    const nation = { matchId: "m_nation", date: "2026-11-15", team: "Germany", teamId: "t_german", minutes: 90 };
+    // As in the player read, only the full detail distinguishes a national team.
+    if (q.get("detail") === "full") nation.teamIsNational = true;
+    return { data: { fixtures: [MATCHES[0]], appearances: [club, nation], matches: [] } };
   },
   "/api/forecasts/swap": swap,
   "/api/forecasts/signing": (q) => (q.get("player") === SIGNING.player.id ? SIGNING : { player: null, ideas: [] }),

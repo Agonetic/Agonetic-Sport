@@ -37,12 +37,14 @@ section 18.
 
 | # | What can go wrong | Expected outcome |
 |---|---|---|
-| U1 | A question is answered without being counted, or read above the reader's plan. | It is taken from the quota before the model is called, and closed with its tokens. The reads carry the level the store gave. |
-| U2 | No question is left. | `429 QUOTA_REACHED` with the limit reached, the plan and the day it opens again. Nothing is spent. |
+| U1 | A question is answered without being counted, or read above the reader's plan. | It is opened on the account's week before the model is called, and closed at its cost. The reads carry the level the store gave. |
+| U2 | The week is used up. | `429 QUOTA_REACHED` with the plan and the Monday it opens again. Nothing is spent. |
 | U3 | The store does not answer, or the account was erased. | `503 STORE_UNAVAILABLE`, `410`: never an open door. |
-| U4 | Nothing was answered: the model's service failed, was too long, or declined. | The question is given back, and the reader sees it in `left`. Past five in a day that cost something, it counts, and `refunded: false` says so. |
-| U5 | The store fails while the question is closed. | Tried twice. `left` never says given back what was not, and the log says `closed: false`. |
+| U4 | Nothing was answered: the model's service failed, was too long, or declined. | The question is given back, and the reader sees it in `used`. Past five in a day that cost something, it counts, and `refunded: false` says so. |
+| U5 | The store fails while the question is closed. | Tried twice. `used` never says given back what was not, and the log says `closed: false`. |
 | U6 | The reader leaves midway. | The model is stopped. The question stays counted once the model was asked: asking and leaving would be free otherwise. Left before that, it is given back. |
+| U8 | The reader stops each answer just before its end: the API says what a turn wrote at its end alone. | A cut answer counts as an ordinary one at least (`QUESTION_HELD`). |
+| U9 | The model is changed for one whose price is not known here, and its questions count for nothing. | A model without a price in `src/agent/cost.mjs` closes the assistant, and the cold start says so. |
 | U7 | The current season cannot be read. | The model answers without being told it: its tools take the current one by themselves. |
 
 Not held by a test: Lambda does not tell a function that its reader left, so there U6 only stops at the end of the

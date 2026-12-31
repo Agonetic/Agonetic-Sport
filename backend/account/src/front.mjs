@@ -15,7 +15,7 @@
  *   POST   /account/checkout           { plan, interval } -> { url, hasTrial } of the payment page (section 13)
  *   POST   /account/portal             { url } of the customer portal; { plan, interval }: on that change
  *   POST   /account/withdrawal         the 14 days: refunds and stops (section 14)
- *   GET    /account/assistant          the questions left to the assistant (section 18)
+ *   GET    /account/assistant          the share of its assistant's week used (section 18)
  *   GET    /account/keys               the personal keys of the MCP server, never their text
  *   POST   /account/keys               { name } -> { key, ... }: its text, given this once
  *   POST   /account/keys/revoke        { id }

@@ -383,8 +383,7 @@ def _event_plan(conn, changes, *, lock):
     return plan
 
 
-def _apply(conn, changes, events):
-    store = Store(conn)
+def _write_scores(conn, changes):
     pairs = [sum(c.sheet["result"], ()) for c in changes]
     changed = conn.execute(
         """UPDATE core.matches m SET home_score=q.h,away_score=q.a,home_score_90=q.h90,away_score_90=q.a90,
@@ -396,6 +395,23 @@ def _apply(conn, changes, events):
         ([c.mid for c in changes], *map(list, zip(*pairs))))
     if changed.rowcount != len(changes):
         raise RuntimeError("The reviewed result scope changed")
+
+
+def _apply(conn, changes, events):
+    store = Store(conn)
+    if shared := [c for c in changes if "pitch" in c.sheet]:
+        # A duration correction cannot write the published score, shoot-out or provenance columns.
+        changed = conn.execute(
+            """UPDATE core.matches m SET home_score_et=q.h,away_score_et=q.a,
+                      revision=revision+1,updated_at=now()
+               FROM unnest(%s::integer[],%s::bigint[],%s::smallint[],%s::smallint[]) AS q(id,rev,h,a)
+               WHERE m.id=q.id AND m.revision=q.rev
+                 AND (m.home_score_et,m.away_score_et) IS DISTINCT FROM (q.h,q.a)""",
+            tuple(map(list, zip(*[(c.mid, c.revision, *c.sheet["result"][2]) for c in shared]))))
+        if changed.rowcount != len(shared):
+            raise RuntimeError("The reviewed duration scope changed")
+    if ordinary := [c for c in changes if "pitch" not in c.sheet]:
+        _write_scores(conn, ordinary)
     for sid, matches in events.items():
         halves._write_events(conn, sid, matches)
     for c in changes:

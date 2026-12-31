@@ -722,7 +722,7 @@ class WikidataReplayTest(WriterReplay):
     """40r–40w: Wikidata clubs, stadiums and player facts, by sources.run_due under vega_collect."""
 
     CLUB = {"sourceUrl": "https://www.wikidata.org/entity/Q483020", "fetchedAt": "2026-11-19T08:00:00.000Z", "stadium": "Parc des Princes",
-            "stadiumId": "Q172287", "stadiumAlias": "Parc", "coach": {"name": "Luis Enrique", "photo": None}, "founded": "1970"}
+            "stadiumId": "Q172287", "stadiumAlias": "Parc", "coach": {"sourceUrl": "http://www.wikidata.org/entity/Q9001", "name": "Luis Enrique", "photo": None}, "founded": "1970"}
     STADIUM = {"id": "Q172287", "sourceUrl": "https://www.wikidata.org/wiki/Q172287", "fetchedAt": "2026-11-19T08:00:00.000Z",
                "capacity": 47929, "capacityAsOf": "2019", "opened": "1897-07-18", "created": None, "coordinates": {"lat": 48.84, "lon": 2.25}}
 
@@ -780,7 +780,7 @@ class WikidataReplayTest(WriterReplay):
         self.assertEqual((founded, open_tenures), (1970, 1))
         # 44s: a later answer naming another coach closes the open tenure that day and opens his.
         succeeded = later + wikidata.CLUB_PERIOD + timedelta(days=1)
-        self.run_with(self.answers(club=dict(self.CLUB, founded="1970", coach={"name": "Arne Slot", "photo": None})), succeeded)
+        self.run_with(self.answers(club=dict(self.CLUB, founded="1970", coach={"sourceUrl": "http://www.wikidata.org/entity/Q9002", "name": "Arne Slot", "photo": None})), succeeded)
         tenures = self.x("""SELECT c.name, t.start_date, t.end_date FROM core.team_coach_tenures t JOIN core.coaches c ON c.id = t.coach_id
                             WHERE t.team_id = 1 ORDER BY t.start_date, c.name""").fetchall()
         self.assertEqual(tenures, [("Luis Enrique", NOW.date(), succeeded.date()), ("Arne Slot", succeeded.date(), None)])

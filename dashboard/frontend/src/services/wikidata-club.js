@@ -175,7 +175,7 @@ export async function fetchWikidataClub(
       rows.some((row) => row.stadiumAlias?.value === "San Siro")
         ? "San Siro"
         : null,
-    coach: coach ? { name: coach.name, photo } : null,
+    coach: coach ? { sourceUrl: coach.id, name: coach.name, photo } : null,
     founded,
   };
 }

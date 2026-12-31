@@ -24,6 +24,8 @@ import AssistantAnswer from "./AssistantAnswer.jsx";
 import s from "./AssistantChat.module.css";
 
 const HERE = "/assistant";
+/** The share of the week from which its ring is red, in %. */
+const WEEK_LOW = 90;
 
 /** The account's week ({ level, used, resetsOn }: a share in %, a Monday), or null when that could not be read. */
 const fetchAssistant = () =>
@@ -39,10 +41,51 @@ function Arrow() {
   );
 }
 
-/** The share of the week used: a circle that fills, and the same in words. */
-function Week({ used, children }) {
+/** The share of the week used: a small ring, red near its end. A mouse over it, a tap or the keyboard's focus says
+ * the figure and when the week starts again. */
+function Week({ used, share, reset }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const node = useRef(null);
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    // A finger has no way out of the ring: a touch elsewhere closes it (Hint.jsx).
+    const leave = (event) => {
+      if (
+        event.key
+          ? event.key === "Escape"
+          : !node.current?.contains(event.target)
+      )
+        setIsOpen(false);
+    };
+    document.addEventListener("pointerdown", leave);
+    document.addEventListener("keydown", leave);
+    return () => {
+      document.removeEventListener("pointerdown", leave);
+      document.removeEventListener("keydown", leave);
+    };
+  }, [isOpen]);
+  const hover = (value) => (event) =>
+    event.pointerType === "mouse" && setIsOpen(value);
   return (
-    <span className={s.week}>
+    <button
+      ref={node}
+      type="button"
+      className={s.week}
+      data-low={used >= WEEK_LOW || undefined}
+      aria-label={`${share}. ${reset}`}
+      onPointerEnter={hover(true)}
+      onPointerLeave={hover(false)}
+      onFocus={(event) =>
+        event.currentTarget.matches(":focus-visible") && setIsOpen(true)
+      }
+      onBlur={() => setIsOpen(false)}
+      // A click's `detail` is 0 from the keyboard, whose focus opened it already.
+      onClick={(event) =>
+        event.nativeEvent.pointerType !== "mouse" &&
+        event.detail > 0 &&
+        setIsOpen(!isOpen)
+      }
+    >
       <svg viewBox="0 0 20 20" aria-hidden="true">
         <circle cx="10" cy="10" r="8" />
         {used > 0 && (
@@ -55,8 +98,13 @@ function Week({ used, children }) {
           />
         )}
       </svg>
-      {children}
-    </span>
+      {isOpen && (
+        <span role="tooltip">
+          {share}
+          <small>{reset}</small>
+        </span>
+      )}
+    </button>
   );
 }
 
@@ -227,10 +275,15 @@ export default function AssistantChat({ copy }) {
   const isOffered =
     status === "signed-out" || Boolean(quota && !(level >= ASSISTANT_LEVEL));
   // The week starts on a Monday at midnight UTC: said at the reader's own hour, which may be a Sunday's.
-  const reset = (parts) =>
-    new Intl.DateTimeFormat(locale, { weekday: "long", ...parts }).format(
-      new Date(`${resetsOn}T00:00:00Z`),
-    );
+  const reset =
+    resetsOn &&
+    new Intl.DateTimeFormat(locale, {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(new Date(`${resetsOn}T00:00:00Z`));
   const isEmpty = turns.length === 0;
 
   return (
@@ -296,16 +349,7 @@ export default function AssistantChat({ copy }) {
           </div>
         ) : spent && !isRunning ? (
           <div className={s.closed} role="status">
-            <p>
-              {say("spent", {
-                date: reset({
-                  day: "numeric",
-                  month: "long",
-                  hour: "2-digit",
-                  minute: "2-digit",
-                }),
-              })}
-            </p>
+            <p>{say("spent", { date: reset })}</p>
             {paywallMode() && !(level >= LEVELS.pro) && (
               <Link
                 prefetch={false}
@@ -345,6 +389,17 @@ export default function AssistantChat({ copy }) {
                 if (!isRunning) ask(text);
               }}
             />
+            {used >= 0 && (
+              <Week
+                used={used}
+                share={say("week", {
+                  share: new Intl.NumberFormat(locale, {
+                    style: "percent",
+                  }).format(used / 100),
+                })}
+                reset={say("reset", { date: reset })}
+              />
+            )}
             <button
               type="submit"
               aria-label={isRunning ? copy.stop : copy.send}
@@ -373,19 +428,7 @@ export default function AssistantChat({ copy }) {
             ))}
           </ul>
         )}
-        <p className={s.made}>
-          {copy.made}
-          {used >= 0 && !isOffered && status === "signed-in" && (
-            <Week used={used}>
-              {say("week", {
-                share: new Intl.NumberFormat(locale, {
-                  style: "percent",
-                }).format(used / 100),
-                day: reset(),
-              })}
-            </Week>
-          )}
-        </p>
+        <p className={s.made}>{copy.made}</p>
       </div>
     </div>
   );

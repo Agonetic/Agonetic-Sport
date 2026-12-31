@@ -23,7 +23,11 @@ try {
     [1280, "Mes propres mots", "Une suggestion"],
     [390, "", "Une suggestion"],
   ]) {
-    const page = await browser.newPage({ viewport: { width, height: 844 } });
+    const isPhone = width < 640;
+    const page = await browser.newPage({
+      viewport: { width, height: 844 },
+      hasTouch: isPhone,
+    });
     const account = accountStandIn();
     account.state.session = true;
     const asked = [];
@@ -88,12 +92,29 @@ try {
     assert.deepEqual(asked, []);
     await page.locator("main form button[type=submit]").click();
     await page.getByText("Réponse simulée").waitFor();
-    const week = page.locator("main form ~ p span", { hasText: "7" });
+    // The week: a ring alone, its figures over the field for a mouse, the keyboard or a finger.
+    const week = page.locator("main form button[type=button]");
+    const figures = page.getByRole("tooltip");
     await week.waitFor();
     assert.equal(
       await week.locator("circle").last().getAttribute("stroke-dasharray"),
       "7 100",
     );
+    const ways = isPhone
+      ? [[() => week.tap(), () => field.tap()]]
+      : [
+          [() => week.hover(), () => page.mouse.move(0, 0)],
+          [() => field.press("Tab"), () => page.keyboard.press("Escape")],
+        ];
+    for (const [open, shut] of ways) {
+      assert.equal(await figures.count(), 0);
+      await open();
+      assert.match(await figures.innerText(), /7\s%[^]*4 janvier/);
+      const box = await figures.boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= width, "in the screen");
+      await shut();
+      await figures.waitFor({ state: "detached" });
+    }
     await page.reload();
     await page.getByText("Réponse simulée").waitFor();
     assert.deepEqual(asked, [expected]);

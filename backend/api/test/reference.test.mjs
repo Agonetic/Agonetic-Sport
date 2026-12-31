@@ -46,14 +46,17 @@ test("standings: a league that splits, from its matches", { skip }, async () => 
       INSERT INTO core.competitions(id,name,country_code,kind) VALUES (286,'Cyprus First','CYP','league');
       INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (9286,286,2025,'2025-2026');
       INSERT INTO core.teams(id,name) SELECT 92860+g,'Cyprus '||g FROM generate_series(1,8) g;`);
-    const n = 8, games = [];
-    for (let leg = 0; leg < 2; leg += 1)
-      for (let r = 0; r < n - 1; r += 1) {
-        const order = [0, ...Array.from({ length: n - 1 }, (_, i) => 1 + ((i + r) % (n - 1)))];
-        for (let i = 0; i < n / 2; i += 1) games.push([leg * (n - 1) + r, leg ? order[n - 1 - i] : order[i], leg ? order[i] : order[n - 1 - i]]);
-      }
-    for (const [h, a] of [[0, 1], [2, 3], [4, 5], [0, 2], [1, 4], [3, 5]]) games.push([15, h, a]);
-    games.push([16, 6, 7]);
+    const games = [];
+    for (const [n, start, offset] of [[8, 0, 0], [6, 14, 0], [2, 14, 6]]) {
+      for (let leg = 0; leg < 2; leg += 1)
+        for (let r = 0; r < n - 1; r += 1) {
+          const order = [0, ...Array.from({ length: n - 1 }, (_, i) => 1 + ((i + r) % (n - 1)))];
+          for (let i = 0; i < n / 2; i += 1) {
+            const pair = [offset + order[i], offset + order[n - 1 - i]];
+            games.push([start + leg * (n - 1) + r, ...(leg ? pair.reverse() : pair)]);
+          }
+        }
+    }
     // The lower number wins, at home and away.
     for (const [week, h, a] of games)
       await db.query(

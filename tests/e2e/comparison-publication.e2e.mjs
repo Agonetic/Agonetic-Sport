@@ -141,59 +141,88 @@ for (const loading of [true, false]) {
 
 // A profile response has its own version. It can be served from cache
 // even after the publication in a shared link has changed.
-for (const stale of [false, true]) {
-  test(
-    stale
-      ? "a link replaces only mismatched profiles at its own publication"
-      : "a current link keeps the lightweight profiles",
-    async (t) => {
-      const page = await browser.newPage({ locale: "fr" });
-      t.after(() => page.close());
-      const manifest = await page.request.get(
-        new URL("/api/dashboard/manifest", url).href,
-      );
-      assert.ok(manifest.ok());
-      const { publicationVersion } = await manifest.json();
-      assert.ok(publicationVersion);
-      const link = new URL(url);
-      link.searchParams.set("v", publicationVersion);
-      const light = [],
-        pinned = [];
-      await page.route("**/*", async (route) => {
-        const target = new URL(route.request().url());
-        if (target.hostname !== url.hostname) return route.abort();
-        const q = target.searchParams;
-        if (target.pathname === "/api/read/players" && q.has("whole")) {
-          if (q.get("detail") !== "profile") {
-            pinned.push(q);
-          } else {
-            light.push(q);
-            if (stale && light.length === 1) {
-              const response = await route.fetch();
-              const json = await response.json();
+for (const [scenario, title] of Object.entries({
+  current: "a current link keeps the lightweight profiles",
+  stale: "a link replaces only mismatched profiles at its own publication",
+  changed: "a version change between pages can lead to stale profiles on retry",
+  conflict: "an inconsistent pinned list cannot appear on the chart",
+})) {
+  test(title, async (t) => {
+    const page = await browser.newPage({ locale: "fr" });
+    t.after(() => page.close());
+    const manifest = await page.request.get(
+      new URL("/api/dashboard/manifest", url).href,
+    );
+    assert.ok(manifest.ok());
+    const { publicationVersion } = await manifest.json();
+    assert.ok(publicationVersion);
+    const link = new URL(url);
+    link.searchParams.set("v", publicationVersion);
+    const light = [],
+      pinned = [];
+    await page.route("**/*", async (route) => {
+      const target = new URL(route.request().url());
+      if (target.hostname !== url.hostname) return route.abort();
+      const q = target.searchParams;
+      if (target.pathname === "/api/read/players" && q.has("whole")) {
+        if (q.get("detail") !== "profile") {
+          pinned.push(q);
+          if (scenario === "conflict") {
+            const response = await route.fetch();
+            const json = await response.json();
+            json.meta.generation = "other";
+            return route.fulfill({ response, json });
+          }
+        } else {
+          light.push(q);
+          const affected = light.filter(
+            (r) => r.get("group") === light[0].get("group"),
+          );
+          if (scenario !== "current" && affected.at(-1) === q) {
+            if (scenario === "changed" && affected.length === 2)
+              return route.fulfill({
+                status: 409,
+                json: { error: { code: "PUBLICATION_CHANGED" } },
+              });
+            const response = await route.fetch();
+            const json = await response.json();
+            if (scenario === "changed" && affected.length === 1) {
+              // Advertise a second page, then refuse it under this selection version.
+              const limit = json.data.players.length;
+              Object.assign(json.pagination, {
+                limit,
+                total: limit + 1,
+                pages: 2,
+              });
+            } else {
               json.pagination.generation = json.meta.generation = "other";
               for (const row of json.data.players)
                 row.profile.name = "Wrong publication";
-              return route.fulfill({ response, json });
             }
+            return route.fulfill({ response, json });
           }
         }
-        await route.continue();
-      });
-      await page.goto(link.href, { waitUntil: "domcontentloaded" });
-      await page.locator("[data-comparison-row]").first().waitFor();
-      assert.ok(light.length > 0);
-      assert.ok(light.every((q) => !q.has("generation")));
-      assert.ok(
-        !(await page.locator("body").innerText()).includes("Wrong publication"),
-      );
-      if (!stale) return assert.equal(pinned.length, 0);
-      assert.ok(pinned.length > 0);
-      for (const q of pinned) {
-        assert.equal(q.get("generation"), String(publicationVersion));
-        assert.equal(q.get("group"), light[0].get("group"));
-        assert.ok(!q.has("detail") && !q.has("v"));
       }
-    },
-  );
+      await route.continue();
+    });
+    await page.goto(link.href, { waitUntil: "domcontentloaded" });
+    const rows = page.locator("[data-comparison-row]");
+    const warning = page.locator('[role="alert"].notice-warning');
+    await rows.or(warning).first().waitFor();
+    assert.equal((await rows.count()) > 0, scenario !== "conflict");
+    if (scenario === "changed")
+      assert.ok(light.some((q) => q.has("v") && q.get("page") === "2"));
+    assert.ok(light.length > 0);
+    assert.ok(light.every((q) => !q.has("generation")));
+    assert.ok(
+      !(await page.locator("body").innerText()).includes("Wrong publication"),
+    );
+    if (scenario === "current") return assert.equal(pinned.length, 0);
+    assert.ok(pinned.length > 0);
+    for (const q of pinned) {
+      assert.equal(q.get("generation"), String(publicationVersion));
+      assert.equal(q.get("group"), light[0].get("group"));
+      assert.ok(!q.has("detail") && !q.has("v"));
+    }
+  });
 }

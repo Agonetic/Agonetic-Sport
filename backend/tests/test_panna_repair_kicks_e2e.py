@@ -6,10 +6,118 @@ import subprocess
 import sys
 
 from test_panna_halves_e2e import A, DSN, H, GOAL, SAVED, OptaFilesCase, shots_file
-from test_panna_kick_periods_e2e import series
+from test_panna_kick_periods_e2e import conversion_match, conversions, series
 
 
 class RepairKicks(OptaFilesCase):
+    def test_a_minute_only_file_and_an_event_clock_require_the_same_scorers_and_one_convention(self):
+        owner = "clock"
+        mid = self.match(owner, days=8, score=(2, 2), home_score_90=2, away_score_90=2, home_score_et=2,
+                         away_score_et=2, home_penalty_score=6, away_penalty_score=7)
+        game = [(2636726491, 64, 6, A, "a1"), (2636726541, 76, 42, A, "a2"),
+                (2636726379, 88, 23, H, "h1"), (2636726453, 91, 41, H, "h2")]
+        kicks = [2636726739, 2636726951, 2636727021, 2636727105, 2636728283, 2636728397, 2636728473,
+                 2636728557, 2636728647, 2636728695, 2636728761, 2636728841, 2636728945]
+        file = [(owner, key, m+1, 0, t, actor, GOAL) for key, m, _, t, actor in game]
+        file.extend((owner, k, 121+i, 0, (A, H)[i%2], ("a1", "h2", "a2", "h1", "a3", "h3")[i%6], GOAL, "Penalty")
+                    for i, k in enumerate(kicks))
+        raw = [(owner, k, GOAL, 5 if k in kicks else 2, m, s, t, actor) for _, k, m, s, t, actor, *_ in file]
+        self.sync(shots=file, raw=raw, events=[(owner, "goal", m, s, t, p, None) for _, m, s, t, p in game])
+        self.replace(file)
+        self.db.execute("""UPDATE core.shots SET period='extra_time' WHERE season_id=2026 AND match_id=%s
+                           AND provider_shot_key='2636728397'""", (mid,))
+        plan = self.command("--dry-run")
+        self.assertEqual(plan["moves"], [["2636728397", "extra_time", "penalties"]])
+        for sql in [
+            "UPDATE core.match_events SET minute=65 WHERE minute=64",
+            "UPDATE core.match_events SET player_id=NULL WHERE minute=64",
+            "UPDATE core.match_events SET player_id=(SELECT max(id) FROM core.players) WHERE minute=64",
+            "UPDATE core.match_actions SET player_id=NULL WHERE event_id=2636728397",
+        ]:
+            with self.subTest(sql=sql), self.db.transaction(force_rollback=True):
+                from vega.panna.kick_periods import repair
+
+                self.assertEqual(self.db.execute(sql).rowcount, 1)
+                result = repair(self.db, path=self.dir / "opta_shot_events.parquet", dry_run=True)
+                self.assertEqual(result["shots"], 0)
+        self.assertEqual(self.apply(plan)["updated"], 1)
+        self.assertEqual(self.shots(mid)[2636726453][1], "second_half")
+
+    def test_repair_only_conversions_with_a_matching_raw_action_and_independent_game_goals(self):
+        files, keys, matches = [], [], []
+        for case in ("cup-a", "cup-b", "cup-c"):
+            mid = conversion_match(self, case)
+            _, _, shots, raw = conversions(case)
+            files.extend(shots)
+            keys.extend(str(k) for _, k, *_ in raw)
+            matches.append(mid)
+        self.replace(files)
+        self.db.execute("""UPDATE core.shots SET period=CASE WHEN match_id=%s THEN 'extra_time'::core.period
+            ELSE 'second_half' END, second=NULL WHERE season_id=2026 AND minute>=121""", (matches[-1],))
+        before = self.state()
+        observations = [self.unchanged_fields(mid) for mid in matches]
+        def scorecards():
+            return self.db.execute("""SELECT to_jsonb(m) - 'revision' - 'updated_at', revision
+                FROM core.matches m ORDER BY id""").fetchall()
+        published = scorecards()
+        plan = self.command("--dry-run")
+        self.assertEqual(self.state(), before)
+        self.assertEqual((plan["matches"], plan["shots"], plan["periods"]), (3, 19, {"penalties": 19}))
+        self.assertCountEqual([k for k, _, _ in plan["moves"]], keys)
+        self.assertEqual(self.apply(plan, limit=19)["updated"], 19)
+        self.assertEqual(self.state()[2:4], before[2:4])
+        self.assertEqual(scorecards(), [(card, version + 1) for card, version in published])
+        self.assertEqual([self.unchanged_fields(mid) for mid in matches], observations)
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+
+    def test_missing_or_conflicting_proof_keeps_the_whole_conversions_sheet_out_of_the_plan(self):
+        mid = conversion_match(self, "cup-a")
+        self.replace(conversions("cup-a")[2])
+        self.db.execute("""UPDATE core.shots SET period='second_half'
+                           WHERE season_id=2026 AND match_id=%s AND minute>=121""", (mid,))
+        plan = self.command("--dry-run")
+        self.assertEqual(plan["shots"], 7)
+        for sql in [
+            "UPDATE core.matches SET away_penalty_score=5",
+            "UPDATE core.matches SET home_score_90=0",
+            "UPDATE core.matches SET away_score_90=NULL",
+            "UPDATE core.matches SET source='pitchapi'",
+            "UPDATE core.matches SET status='awarded'",
+            "UPDATE core.matches SET computed_shootout=ARRAY[3,4]::smallint[]",
+            "UPDATE core.matches SET home_penalty_score=NULL,away_penalty_score=NULL",
+            "UPDATE core.match_actions SET period_code=2 WHERE event_id=2670660737",
+            "UPDATE core.match_actions SET second=1 WHERE event_id=2670660737",
+            "UPDATE core.match_actions SET type_code=13 WHERE event_id=2670660737",
+            "UPDATE core.match_actions SET team_id=(SELECT away_team_id FROM core.matches) WHERE event_id=2670660737",
+            "DELETE FROM core.match_actions WHERE event_id=2670660737",
+            "UPDATE core.match_actions SET player_id=(SELECT min(id) FROM core.players) WHERE event_id=2670660737",
+            "UPDATE core.match_actions SET event_id=2670660801 WHERE event_id=2670660737",
+            "UPDATE core.shots SET is_own_goal=true WHERE provider_shot_key='2670660737'",
+            "DELETE FROM core.match_events WHERE minute=50",
+            "UPDATE core.match_events SET period='penalties' WHERE minute=50",
+            "UPDATE core.match_events SET minute=121 WHERE minute=50",
+            "UPDATE core.match_events SET team_id=(SELECT home_team_id FROM core.matches) WHERE minute=50",
+            "UPDATE ops.family_provenance SET provider='pitchapi' WHERE family='events'",
+            "UPDATE ops.family_provenance SET provider='pitchapi' WHERE family='shots'",
+        ]:
+            with self.subTest(sql=sql), self.db.transaction(force_rollback=True):
+                from vega.panna.kick_periods import repair
+
+                self.assertGreater(self.db.execute(sql).rowcount, 0)
+                result = repair(self.db, path=self.dir / "opta_shot_events.parquet", dry_run=True)
+                self.assertEqual(result["shots"], 0)
+
+    def test_a_late_save_cannot_be_ignored_to_make_an_apparent_conversions_only_list(self):
+        mid = conversion_match(self, "cup-a")
+        _, _, file, _ = conversions("cup-a")
+        file.insert(2, ("cup-a", 400, 120, 25, H, "h1", SAVED, "Penalty"))
+        self.sync(shots=file)
+        self.replace(file)
+        self.db.execute("""UPDATE core.shots SET period='second_half'
+                           WHERE season_id=2026 AND match_id=%s AND minute>=120""", (mid,))
+        self.assertIn(400, self.shots(mid))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+
     def command(self, *args, status="ok"):
         env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
                    V2_CALC_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_calc")

@@ -15,7 +15,7 @@ from .missing_shot_periods import _LOCK, _OWNERS, _can_refresh_shot_xg, _pending
 from .native_identity import _identity_holds
 from .ownership import _scan_opta_shots_for_omids
 from .reviewed_own_goals import confirmed_owners
-from .shoot_outs import confirmed_periods
+from .shoot_outs import confirmed_conversions, confirmed_periods, conversion_owners
 from .shot_names import _asset, _same_position
 
 SHOTS_SQL = """SELECT match_id, shot_no, provider_shot_key, team_id, player_id, reported_player_key, minute,
@@ -49,7 +49,7 @@ def _owners(conn, scope, *, lock=False):
                 yield sid, mid, owner
 
 
-def _changes(facts, shots, events, source, raw, links, teams, confirmed):
+def _changes(facts, shots, events, source, raw, links, teams, confirmed, *, opta_events=False):
     """Match the entire file by key, then read the provider's order independently of shot_no."""
     rows, keys, credits = [], [], {}
     stored = {s[1]: s for s in shots}
@@ -80,10 +80,15 @@ def _changes(facts, shots, events, source, raw, links, teams, confirmed):
                 return []
             goals[k] = None if k in goals else phase
     phases = confirmed_periods(rows, facts, goals, keys, raw)
+    conversions = not phases and opta_events
+    if conversions:
+        phases = confirmed_conversions(rows, facts, events, keys, raw)
+        if phases and any(source[i][6] is not None and rows[i].player is None for i in phases):
+            return []
     if not phases:
         return []
     kicks = [i for i in sorted(phases) if phases[i] == "penalties"]
-    if len(kicks) < 6 or kicks != list(range(len(rows) - len(kicks), len(rows))):
+    if (not conversions and len(kicks) < 6) or kicks != list(range(len(rows) - len(kicks), len(rows))):
         return []
     if any(phase == "extra_time" and not facts.extra for phase in phases.values()):
         return []
@@ -127,10 +132,12 @@ def _plan(conn, owners, files, *, lock=False):
             needed.update(("player", s[6]) for mid in batch for s in files[owners[sid, mid][0]]
                           if s[6] and s[5] is not None and s[5] >= 90 and s[14] == "goal")
             confirmed = confirmed_owners(conn, needed)
+            independent = conversion_owners(conn, {m for (_, m), r in raw.items() if r.kick_keys}, lock=lock)
             for mid in batch:
                 owner = owners[sid, mid]
                 actions = raw.get((sid, mid))
-                moves = _changes(facts[mid], shots[mid], events[mid], files[owner[0]], actions, links, teams, confirmed)
+                moves = _changes(facts[mid], shots[mid], events[mid], files[owner[0]], actions, links, teams, confirmed,
+                                 opta_events=mid in independent)
                 if moves:
                     relevant = [(s[1], actions.shots[s[1]]) for s in shots[mid] if actions and s[1] in actions.shots]
                     proof = _digest([owner, facts[mid], shots[mid], events[mid], relevant])

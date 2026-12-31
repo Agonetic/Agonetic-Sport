@@ -15,7 +15,8 @@ from .catalog import safe_bigint, safe_real, safe_smallint, safe_str
 from .own_goals import Evidence, other_side, own_goals
 from .shot_evidence import (PERIODS, has_review, recheck_taker, reviewed_fixtures, reviewed_goal_keys,
                             reviewed_goal_period, reviewed_period, shot_outcome, supported_period)
-from .shoot_outs import confirmed_periods, played_extra_time, rebound_periods
+from .shoot_outs import (confirmed_conversions, confirmed_periods, conversion_owners,
+                        played_extra_time, rebound_periods)
 
 ACTIONS = {13: "shot", 14: "shot", 15: "shot", 16: "goal", 17: "card", 18: "substitution", 19: "substitution"}
 EVENTS = {"goal": "goal", "substitution": "substitution", "yellow_card": "card", "second_yellow": "card", "red_card": "card"}
@@ -206,9 +207,11 @@ def _kicks(rows: list[Row]) -> set[int]:
 
 
 def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None = None, last: int | None = None,
-                 *, keys=None, raw=None, previous=None) -> list[str | None]:
+                 *, keys=None, raw=None, previous=None, game_goals=None) -> list[str | None]:
     """The periods of all the shots of a match. `goals`: {(player, minute): half} of its goal events; `last`: their last minute."""
     phases = confirmed_periods(rows, facts, goals, keys, raw, previous=previous)
+    if phases is None and game_goals:
+        phases = confirmed_conversions(rows, facts, game_goals, keys, raw, by_clock=previous is not None)
     if phases is None:
         phases = dict.fromkeys(_kicks(rows), "penalties")
         if phases:
@@ -399,6 +402,7 @@ class KeptHalves:
         self.reviewed = {}
         self.fixed_duration = set()
         self.goals: dict[int, dict] = defaultdict(dict)
+        self.game_goals: dict[int, list] = defaultdict(list)
         self.last: dict[int, int] = {}
         self.extra: dict[int, list[tuple]] = defaultdict(list)
         self.evidence: dict[int, Evidence] = {}
@@ -432,14 +436,18 @@ class KeptHalves:
                     keys.update(key for mid, key in self.known if mid in wanted)
                     for (_, mid), raw in _stored_actions(conn, sid, missing, keys).items():
                         self.raw_shots[mid] = raw
-                for mid, kind, minute, player, period in conn.execute(
-                    """SELECT match_id, event_type::text, minute, player_id, period::text
+                independent = conversion_owners(conn, {m for m in missing if m in self.raw_shots
+                                                      and self.raw_shots[m].kick_keys and self.facts[m].shoot_out})
+                for mid, kind, minute, player, period, team, own in conn.execute(
+                    """SELECT match_id, event_type::text, minute, player_id, period::text, team_id, is_own_goal
                        FROM core.match_events
                        WHERE season_id = %s AND match_id = ANY(%s) AND minute IS NOT NULL AND period IS DISTINCT FROM 'penalties'""",
                     (sid, mids)).fetchall():
                     self.last[mid] = max(minute, self.last.get(mid, 0))
                     if kind == "goal":
                         self.goals[mid][(player, minute)] = period
+                        if mid in independent:
+                            self.game_goals[mid].append((player, minute, period, team, own))
                 continue
             self.evidence.update(_own_goal_evidence(conn, sid, mids))
             self.reports.update(match_reports.load(conn, sid, mids))
@@ -553,7 +561,7 @@ class KeptHalves:
         return settle_shots([row._replace(period=self._shot_period(mid, key, row) if keys[key] == 1 else None)
                              for key, row in rows], self.facts.get(mid, Facts()),
                             self.goals.get(mid, {}), extra=extra, last=self.last.get(mid),
-                            keys=[key for key, _ in rows], raw=raw)
+                            keys=[key for key, _ in rows], raw=raw, game_goals=self.game_goals.get(mid))
 
 
 class Event(NamedTuple):
@@ -850,6 +858,7 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
     reports = match_reports.load(conn, sid, mids)
     own_reviews = reviewed_own_goals.load(conn, events, facts)
     confirmed = reviewed_results.applied(conn, mids)
+    independent = conversion_owners(conn, {m for m in mids if facts[m].shoot_out and halves[sid, m].kick_keys})
     review_keys = reviewed_goal_keys()
     reviewed = reviewed_fixtures(conn, [m for m, attempts in shots.items() if any(s[1] in review_keys for s in attempts)], None)
     event_writes, shot_writes, calculate, kicks, players = {}, [], set(), set(), set()
@@ -906,8 +915,10 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
             if new.kind == "goal" or "penalties" in (old.period, new.period):
                 calculate.add(mid)
         goals = {(r.player, r.minute): half for r, half in zip(rows, settled) if r.kind == "goal"}
+        played = [(e.player, e.minute, e.period, e.team, e.own) for e in stored
+                  if e.kind == "goal" and e.period != "penalties"] if mid in independent else None
         phases = settle_shots(taken, facts[mid], goals, extra, keys=[s[1] for s in shots[mid]], raw=raw,
-                              previous=[s[4] for s in shots[mid]])
+                              previous=[s[4] for s in shots[mid]], game_goals=played)
         for stored_shot, shot, period in zip(shots[mid], taken, phases):
             no, key, player, _minute, old, *_, name, review = stored_shot
             if reviewed_only and (not review or "penalties" in (old, period)):

@@ -186,6 +186,17 @@ const config = {
     turbopackChunking: { minChunkSize: 7_000, maxMergeChunkSize: 6_100 },
   },
   devIndicators: false,
+  // Each icon from its own file. By the package's index, every icon used counts for four modules instead of two, and
+  // past 5,000 modules the bundler numbers them on six digits: about 900 bytes more on every page.
+  modularizeImports: {
+    "lucide-react": {
+      transform: {
+        Grid2X2: "lucide-react/icons/grid-2x2",
+        "(\\w+)2": "lucide-react/icons/{{ kebabCase memberMatches.[1] }}-2",
+        "*": "lucide-react/icons/{{ kebabCase member }}",
+      },
+    },
+  },
   outputFileTracingRoot: path.resolve(directory, "../.."),
   turbopack: {
     root: path.resolve(directory, "../.."),

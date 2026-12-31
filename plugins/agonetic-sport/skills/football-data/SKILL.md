@@ -21,13 +21,17 @@ The Agonetic Sport server has read-only tools. Their names and their answers are
 | The chances of a match to come | `prevision_match` |
 | How a season may end | `prevision_saison` |
 | The Ballon d'Or race as Agonetic computes it | `ballon_or` |
+| A player to find on several criteria, or to replace another | `chercher_joueurs` |
+| Players who resemble another | `joueurs_ressemblants` |
+| Two to six players side by side | `comparer_joueurs` |
+| Why a club concedes, scores or wins more or less than the others | `analyser_club` |
 | What if a club wins or loses its next matches? | `simuler_saison` |
 | What if a player moved to another club, or was missing? | `simuler_transfert` |
 
 ## Working through a question
 
 1. Give the tools the full name of the player or club (`Kylian Mbappé`, `Marseille`). When several share it, the tool lists them: call again with the identifier of the right one, or ask the person which one they mean.
-2. Ask for the one thing the question needs. To compare two players, read each one once.
+2. Ask for the one thing the question needs. To compare players, one call to `comparer_joueurs`; when the account does not open it, read each one once.
 3. Give the figures as the tools give them, with the season they belong to. Each answer carries its page on the website (`page`), which is its source.
 
 ## What the answers do not say

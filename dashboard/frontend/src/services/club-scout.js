@@ -9,7 +9,7 @@
  * wear a « Données fictives » badge.
  */
 import { clubGround } from "./club-season.js";
-import { shotOnTarget } from "./match-shots.js";
+import { shotOnTarget } from "./shot.js";
 import {
   matchChances,
   rankExpectedPoints,
@@ -42,7 +42,7 @@ import {
   shouldFilterUefaLeaguePhase,
 } from "./club-league.js";
 import { deductionsOf } from "./points-deducted.js";
-import { SPORTSCORE_LEAGUES } from "./sportscore-standings.js";
+import { OFFICIAL_LEAGUES } from "./official-leagues.js";
 import {
   clubMatchIndex,
   clubSquad,
@@ -231,7 +231,7 @@ export function leagueCohort(league, publication) {
 
 /** A missing or unverified answer is distinct from a confirmed absence of sanctions. */
 async function readDeductions(league, season, sanctioned) {
-  if (!SPORTSCORE_LEAGUES[league]) return new Map();
+  if (!OFFICIAL_LEAGUES.has(league)) return new Map();
   try {
     const response = await publicApiFetch(
       apiUrl(

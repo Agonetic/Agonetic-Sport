@@ -340,7 +340,7 @@ class AlertsTest(unittest.TestCase):
         # actions and stays on the vega-v2 CloudWatch Dashboard.
         # The account's alarms live in its own stack, beside the log group their filters read: they import the topic.
         # The spend guard's too: the owner's stack, deployed after the alerts.
-        imported = dict.fromkeys(("account.yaml", "guard.yaml"), "[!ImportValue vega-v2-alerts-topic]")
+        imported = dict.fromkeys(("account.yaml", "guard.yaml", "account-ai.yaml"), "[!ImportValue vega-v2-alerts-topic]")
         seen_warning = set()
         names = []
         for name, body in templates().items():

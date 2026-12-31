@@ -1,0 +1,56 @@
+/**
+ * An application asks for a person's agreement (/autoriser): the request Neon Auth hands to the page, in the page's own
+ * query, signed and good for ten minutes. It goes back to Neon unchanged. While the person signs in, on /connexion, it
+ * waits in this tab: a return path is too short for it. Tests: tests/authorize.test.mjs; docs/COMPTES_SITE.md section 18.
+ */
+export const AUTHORIZE_PATH = "/autoriser";
+/** Where Neon sends somebody it does not know: they sign in, then the request goes on. */
+export const ENTER_PATH = "/autoriser/connexion";
+const KEY = "vega.authorize";
+
+/** What a request says, or null when it is not one or its time is over. */
+export function requestOf(search, now = Date.now()) {
+  const query = String(search ?? "").replace(/^\?/, "");
+  const params = new URLSearchParams(query);
+  const until = Number(params.get("exp")) * 1000;
+  if (!params.get("sig") || !params.get("client_id") || !(until > now))
+    return null;
+  return {
+    query,
+    clientId: params.get("client_id"),
+    scopes: new Set((params.get("scope") ?? "").split(/\s+/).filter(Boolean)),
+    returns: returnOf(params.get("redirect_uri")),
+  };
+}
+
+/** Where the person goes back to: a site's host, « local » for an application of the device, or null. */
+export function returnOf(address) {
+  try {
+    const { protocol, hostname, host } = new URL(address);
+    if (["localhost", "127.0.0.1", "[::1]"].includes(hostname)) return "local";
+    return /^https?:$/.test(protocol) ? host : "local";
+  } catch {
+    return null;
+  }
+}
+
+const storage = () => {
+  try {
+    return globalThis.sessionStorage ?? null;
+  } catch {
+    return null;
+  }
+};
+export function keepRequest(query) {
+  try {
+    storage()?.setItem(KEY, query);
+  } catch {}
+}
+/** The request kept: the page can be reloaded until its time is over (`requestOf`). */
+export function keptRequest() {
+  try {
+    return storage()?.getItem(KEY) ?? "";
+  } catch {
+    return "";
+  }
+}

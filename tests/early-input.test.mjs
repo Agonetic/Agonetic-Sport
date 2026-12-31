@@ -151,7 +151,7 @@ test("EI-6 a button without a state is answered once, and not when what is writt
 });
 
 test("EI-7 on a page where one pays, signs in or sends, a button without a state is not kept", () => {
-  for (const [at, want] of [["/offres", 0], ["/en/offres/", 0], ["/compte", 0], ["/ru/connexion", 0], ["/retractation", 0], ["/rapport", 0], ["/joueurs", 1], ["/clubs", 1]]) {
+  for (const [at, want] of [["/offres", 0], ["/en/offres/", 0], ["/compte", 0], ["/ru/connexion", 0], ["/retractation", 0], ["/rapport", 0], ["/assistant", 0], ["/de/assistant/", 0], ["/autoriser", 0], ["/es/autoriser/connexion", 0], ["/joueurs", 1], ["/clubs", 1]]) {
     const p = page([["Two", {}]]);
     p.window.location.pathname = at;
     p.tap("Two");
@@ -163,6 +163,8 @@ test("EI-7 on a page where one pays, signs in or sends, a button without a state
 const WRITERS = {
   "components/AccountEntry.jsx": "drawn once the session is read, never by the server",
   "components/AccountParts.jsx": "closed page",
+  "components/account/AccountKeys.jsx": "closed page",
+  "components/AssistantChat.jsx": "closed page",
   "components/account/AccountFantasySection.jsx": "closed page",
   "components/PlanChoice.jsx": "closed page",
   "components/PlanOrder.jsx": "closed page",
@@ -173,6 +175,7 @@ const WRITERS = {
   "components/ResearchUI.jsx": "favourite",
   "components/PageFeedback.jsx": "form",
   "components/ShotZones.jsx": "mark",
+  "components/CopyButton.jsx": "mark",
   "components/WikiExplorer.jsx": "mark",
 };
 test("EI-8 every file that pays, signs out, sends, copies or leaves the site is known, and closed to early taps", () => {
@@ -185,6 +188,6 @@ test("EI-8 every file that pays, signs out, sends, copies or leaves the site is 
     if (why === "mark") for (const part of text.split("<button").slice(1)) if (/clipboard|onCopyLink|handleCopy/.test(part.split("</button>")[0])) assert.match(part.split(">")[0] + part.split("</button>")[0], /data-no-early-tap/, name);
     if (why === "form") assert.match(text, /<form\b[\s\S]*onSubmit/, name);
   }
-  for (const name of ["offres", "compte", "connexion", "retractation", "rapport"]) assert.match(`/${name}`, new RegExp(CLOSED));
+  for (const name of ["offres", "compte", "connexion", "retractation", "rapport", "assistant", "autoriser"]) assert.match(`/${name}`, new RegExp(CLOSED));
   assert.match(NEVER, /dialog/);
 });

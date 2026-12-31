@@ -1,0 +1,89 @@
+/* The agreement given to an application (/autoriser): a statement, what it opens, two buttons. No frame. */
+.page,
+.end {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 72px 0 88px;
+}
+.page :where(h1, h2, p, ul) {
+  margin: 0;
+}
+.page h1:not(:empty) {
+  color: var(--ink-strong);
+  font-size: 48px;
+  font-weight: 480;
+  letter-spacing: -0.04em;
+  line-height: 1.05;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.page p,
+.end {
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.55;
+}
+.page p {
+  margin-top: 14px;
+  overflow-wrap: anywhere;
+}
+.page h2 {
+  margin-top: 36px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.page ul {
+  padding: 4px 0 0;
+  list-style: none;
+}
+.page li {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+  color: var(--ink-strong);
+  font-size: 17px;
+  line-height: 1.4;
+}
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 28px;
+}
+.pill {
+  height: 40px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--pill-quiet);
+  color: var(--pill-quiet-ink);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pill:hover {
+  background: var(--pill-quiet-hover);
+}
+.page .main {
+  background: var(--pill-fill);
+  color: var(--pill-ink);
+}
+.pill:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.pill:focus-visible {
+  outline: 2px solid var(--pill-focus);
+  outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .page,
+  .end {
+    padding: 40px 0 56px;
+  }
+  /* Over the phone's 22px page titles (phone-density.css), as the legal pages. */
+  :root .page.page h1:not(:empty) {
+    font-size: 34px;
+    letter-spacing: -0.03em;
+    line-height: 1.1;
+  }
+}

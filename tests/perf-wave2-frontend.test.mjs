@@ -655,6 +655,7 @@ test("FM-W2.9: proxy.js routes default-state vega.home.v1 and Header Logo focus=
   const { compile } = await import("./support/render-component.mjs");
   const i18nConfig = await import("../dashboard/frontend/src/i18n/config.js");
   const homePrefs = await import("../dashboard/frontend/src/services/home-bootstrap-preferences.js");
+  const accountSwitch = await import("../dashboard/frontend/src/services/account-switch.js");
   const NextResponseMock = {
     next: () => ({ headers: new Headers(), cookies: { set: () => {} } }),
     redirect: (url, status = 307) => ({
@@ -672,6 +673,7 @@ test("FM-W2.9: proxy.js routes default-state vega.home.v1 and Header Logo focus=
     "next/server": { NextResponse: NextResponseMock },
     "./src/i18n/config.js": i18nConfig,
     "./src/services/home-bootstrap-preferences.js": homePrefs,
+    "./src/services/account-switch.js": accountSwitch,
     "./src/services/player-matches-page.js": await import("../dashboard/frontend/src/services/player-matches-page.js"),
     "./src/services/view-pages.js": await import("../dashboard/frontend/src/services/view-pages.js"),
   });

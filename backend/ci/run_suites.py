@@ -310,15 +310,16 @@ def plan(target):
             ([python, "backend/ci/python_suites.py", target], ROOT)]
     if target in api_suites.names():
         commands = [([python, "backend/ci/api_suites.py", target], ROOT)]
-        if target in ("api", "api-1"):  # as in ci.yml, the account's suites go with the first part
-            commands.append((["npm", "test", "--prefix", "backend/account"], ROOT))
+        if target in ("api", "api-1"):  # as in ci.yml, both account-backed suites go with the first part
+            for package in ("backend/account", "backend/assistant"):
+                commands.append((["npm", "test", "--prefix", package], ROOT))
         return test_databases.selected("api", part=target), commands
     path = Path(target)
     if path.suffix == ".py" and path.is_file():
         return bases(path), [([python, "-m", "unittest", "-v", path.stem], ROOT)]
     if path.name.endswith(".test.mjs") and path.is_file():
         folder = path.resolve().parents[1]
-        named = test_databases.API_KEYS if folder == ROOT / "backend/api" else {"VEGA_V2_ACCOUNT_TEST_DSN"}
+        named = test_databases.API_KEYS if folder in (ROOT / "backend/api", ROOT / "backend/assistant") else {"VEGA_V2_ACCOUNT_TEST_DSN"}
         return {k: v for k, v in test_databases.SUITES.items() if k in named}, [
             (["node", "--test", "--test-concurrency=1", str(path.resolve())], folder)]
     module = ROOT / "backend/tests" / f"{target.partition('.')[0]}.py"

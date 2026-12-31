@@ -11,7 +11,7 @@ import { nationalFlagCode } from "../services/national-flags.js";
 import { clubLabel } from "../services/club-names.js";
 import { normalizeText, number, seasonLabel } from "../services/format.js";
 import { useResource, json } from "../services/resources.js";
-import { SPORTSCORE_LEAGUES } from "../services/sportscore-standings.js";
+import { OFFICIAL_LEAGUES } from "../services/official-leagues.js";
 import { hasUefaStandings } from "../services/uefa-standings.js";
 import { cupWorkerSnapshot } from "../services/cup-worker-client.js";
 import { WORLD_CUP_ID } from "../services/cup-catalog.js";
@@ -531,11 +531,11 @@ function usePublishedStandings(competition, season, served) {
   const servedSeason = served && !cup;
   const expectTable =
     servedSeason &&
-    (Boolean(SPORTSCORE_LEAGUES[competition.id]) ||
+    (OFFICIAL_LEAGUES.has(competition.id) ||
       SIMPLE_LEAGUES.has(competition.id));
   const enabled =
     historicUefa ||
-    (current && Boolean(SPORTSCORE_LEAGUES[competition.id])) ||
+    (current && OFFICIAL_LEAGUES.has(competition.id)) ||
     servedSeason;
   const read = useResource(
     standingsKey(competition.id, season, f.manifest),

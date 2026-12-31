@@ -12,6 +12,7 @@ import {
   HOME_STATE_COOKIE,
   decodeHomeState,
 } from "./src/services/home-bootstrap-preferences.js";
+import { MCP_PATHS, mcpOn } from "./src/services/account-switch.js";
 import {
   playerMatchesQuery,
   playerMatchesSegment,
@@ -22,6 +23,9 @@ const INTERNAL_PREFIX = "/loc";
 const PUBLIC_ROUTES = new Set([
   "/",
   "/archives",
+  "/assistant",
+  "/autoriser",
+  "/autoriser/connexion",
   "/classement-joueurs",
   "/clubs",
   "/competitions",
@@ -39,6 +43,7 @@ const PUBLIC_ROUTES = new Set([
   "/matchs",
   "/nations",
   "/offres",
+  "/plugins",
   "/power-ranking",
   "/rapport",
   "/retractation",
@@ -178,6 +183,12 @@ function resolveInternalTarget(
 export function proxy(request) {
   const pathname = request.nextUrl?.pathname || "/";
   const cleanPath = pathname === "/" ? "/" : pathname.replace(/\/+$/, "");
+
+  // The MCP server's requests: no page, no language (src/server/mcp-proxy.js).
+  if (mcpOn() && MCP_PATHS.includes(cleanPath)) return NextResponse.next();
+  // OpenAI's proof of the domain, a 404 without its setting (app/.well-known/openai-apps-challenge).
+  if (cleanPath === "/.well-known/openai-apps-challenge")
+    return NextResponse.next();
 
   // Never expose internal `/loc/<lang>/...` URLs externally.
   if (

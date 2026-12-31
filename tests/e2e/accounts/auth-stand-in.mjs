@@ -6,6 +6,9 @@
 // No e-mail leaves: the codes go to `outbox` ({ email, otp, type }), which the E2E reads as the person's mailbox.
 // `requireVerification` (off by default, as Neon's branch was until this work): sign-in refused until the address
 // is confirmed, a code sent at sign-up, none at sign-in, a session opened by the confirmation.
+// `oauth` ({ loginPage, consentPage, resource }; off by default, as Neon's branch): the OAuth server Neon Auth gives an
+// MCP server, that is Better Auth's own oauthProvider plugin, any client registering itself. It is a second instance on
+// the same base, because its tokens carry this server's address as `iss`, and the site's session carries ISSUER.
 //
 //   node tests/e2e/accounts/auth-stand-in.mjs     (AUTH_PORT=4100 SITE_ORIGIN=http://127.0.0.1:3100
 //                                                  AUTH_DSN=postgresql://vega_test:local-only@127.0.0.1:5432/vega_site_auth_e2e)
@@ -30,6 +33,7 @@ export async function startAuthStandIn({
   siteOrigin = process.env.SITE_ORIGIN || "http://127.0.0.1:3100",
   dsn = process.env.AUTH_DSN || "postgresql://vega_test:local-only@127.0.0.1:5432/vega_site_auth_e2e",
   requireVerification = false,
+  oauth = null,
   log = () => {},
 } = {}) {
   const { default: pg } = await load("pg", requireAccount);
@@ -76,10 +80,33 @@ export async function startAuthStandIn({
     ],
     logger: { level: "error", log: (level, message) => log(`[auth ${level}] ${message}`) },
   };
+  let oauthOptions = null;
+  if (oauth) {
+    const { oauthProvider } = await load("@better-auth/oauth-provider");
+    oauthOptions = {
+      ...options,
+      plugins: [
+        jwt({
+          jwks: { keyPairConfig: { alg: "EdDSA", crv: "Ed25519" }, jwksPath: "/.well-known/jwks.json" },
+          jwt: { issuer: `http://127.0.0.1:${port}${BASE_PATH}` },
+        }),
+        oauthProvider({
+          loginPage: oauth.loginPage,
+          consentPage: oauth.consentPage,
+          allowDynamicClientRegistration: true,
+          allowUnauthenticatedClientRegistration: true,
+          resources: [oauth.resource],
+          clientRegistrationDefaultResources: [oauth.resource],
+        }),
+      ],
+    };
+    const { runMigrations } = await getMigrations(oauthOptions);
+    await runMigrations();
+  }
   const { runMigrations } = await getMigrations(options);
   await runMigrations();
-  const auth = betterAuth(options);
-  const handler = toNodeHandler(auth);
+  const handler = toNodeHandler(betterAuth(options));
+  const oauthHandler = oauth && toNodeHandler(betterAuth(oauthOptions));
   const requests = [];
   const server = http.createServer((req, res) => {
     // The path only: never a body, a cookie or an address.
@@ -92,10 +119,12 @@ export async function startAuthStandIn({
       res.end(JSON.stringify({ code: "VERIFICATION_NOT_FOUND", message: "Verification not found" }));
       return;
     }
+    if (oauth && /\/oauth2\/|\/\.well-known\/(?:oauth-|openid-)/.test(url.pathname)) return void oauthHandler(req, res);
     handler(req, res);
   });
   await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
   return {
+    /** Also the `iss` of the OAuth server's tokens. */
     url: `http://127.0.0.1:${port}${BASE_PATH}`,
     jwksUrl: `http://127.0.0.1:${port}${BASE_PATH}/.well-known/jwks.json`,
     requests,

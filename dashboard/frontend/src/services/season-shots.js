@@ -1,4 +1,4 @@
-import { shotOnTarget } from "./match-shots.js";
+import { shotOnTarget } from "./shot.js";
 
 export function shotOutcome(s) {
   if (s.isOwnGoal) return "Contre son camp";

@@ -1,0 +1,21 @@
+{
+  "name": "agonetic-sport",
+  "displayName": "Agonetic Sport",
+  "version": "1.0.0",
+  "description": "Football data and season projections in your AI: players, clubs, matches, standings and rankings from Agonetic Sport, with your own account.",
+  "author": {
+    "name": "Agonetic",
+    "url": "https://agonetic.com"
+  },
+  "homepage": "https://app.agonetic.com/plugins",
+  "license": "MIT",
+  "keywords": [
+    "football",
+    "soccer",
+    "sports-data",
+    "statistics",
+    "standings",
+    "fixtures"
+  ],
+  "privacyPolicyUrl": "https://app.agonetic.com/confidentialite"
+}

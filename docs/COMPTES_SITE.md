@@ -12,7 +12,7 @@ Contract and seam: [PREFERENCES_UTILISATEUR.md](PREFERENCES_UTILISATEUR.md). Acc
 
 | Piece | File | Role |
 | --- | --- | --- |
-| Switch | `src/services/account-switch.js` | `accountFeatures(env)`: `{ auth, sync }` from the environment; `accountsOn()`, `accountSyncOn()`: the same, frozen into the bundle at build time by `next.config.mjs`. |
+| Switch | `src/services/account-switch.js` | `accountFeatures(env)`: `{ auth, sync, assistant, mcp }` from the environment; `accountsOn()`, `accountSyncOn()`, `assistantOn()`, `mcpOn()`: the same, frozen into the bundle at build time by `next.config.mjs`. |
 | Neon server | `src/server/neon-auth.js` | `createNeonAuth` once, or null when the switch is off. |
 | Auth route | `app/api/auth/[...path]/route.js` | Neon's handler (`auth.handler()`); 404 when off. |
 | Account route | `app/api/account/[[...path]]/route.js`, `src/server/account-proxy.js` | Same-origin relay of the account routes (section 2), the Neon JWT added server-side. |
@@ -22,8 +22,8 @@ Contract and seam: [PREFERENCES_UTILISATEUR.md](PREFERENCES_UTILISATEUR.md). Acc
 | Screens | `src/views/SignInPage.jsx` (`src/components/SignInScene.jsx`, `ClubChoice.jsx`), `src/views/AccountPage.jsx` (`src/components/AccountLetter.jsx`, `AccountParts.jsx`, `src/components/account/`, `src/services/account-page.js`, `followed.js`), `src/components/AccountEntry.jsx`, `src/components/AccountSync.jsx` | `/connexion`, `/compte`, the header entry and its menu, the adapter's mounting point (beside `PreferencesSync`). |
 
 Environment, server side only: `NEON_AUTH_BASE_URL`, `NEON_AUTH_COOKIE_SECRET` (32 characters or more),
-`ACCOUNT_API_ORIGIN` (the account front's Function URL origin, no path). The browser never sees them; it gets
-two booleans at build time.
+`ACCOUNT_API_ORIGIN` (the account front's Function URL origin, no path), and for section 16 `ASSISTANT_API_ORIGIN` and
+`VEGA_MCP_ORIGIN`. The browser never sees them; it gets one boolean for each at build time.
 
 ## 1. The switch (`tests/account-switch.test.mjs`)
 
@@ -457,6 +457,71 @@ server refuses them.
 - A club's figures over the season, which its public matches add up to; the opponent's card of « Style collectif ».
 - The limits of the lists: a list is what a person wrote, not our data.
 - The reserved figures of a season, for who adds up a player's matches one by one: a match's own page keeps every figure of that match.
+
+## 17. The assistant and the keys of the MCP server (`tests/assistant-proxy.test.mjs`, `tests/assistant-page.test.mjs`, `tests/mcp-proxy.test.mjs`)
+
+Both live in `backend/assistant` (its README holds the contract). The site adds nothing to them but the session and the words:
+
+- `ASSISTANT_API_ORIGIN`: `/assistant` (`src/views/AssistantPage.jsx`, `src/components/AssistantChat.jsx`), its entry in the
+  header, its row on `/offres`, and `POST /api/assistant` (`src/server/assistant-proxy.js`), which adds the Neon JWT and lets
+  the answer's events through as they come.
+- `VEGA_MCP_ORIGIN`: `/mcp` and `/.well-known/oauth-protected-resource` (`/mcp`), relayed to that origin by
+  `src/server/mcp-proxy.js`, « Assistants IA » in the settings (`src/components/account/AccountKeys.jsx`) and its row on `/offres`.
+
+Each needs the accounts too. Absent, none of it exists: 404, no entry, no row, and nothing about it in `/confidentialite`. Both
+are frozen at build time: a change of either takes a new deployment. The numbers shown are those of
+`dashboard/shared/assistant-plans.js`, which the store counts with.
+
+| # | What can go wrong | Expected outcome |
+| --- | --- | --- |
+| R1 | Off, somebody posts to `/api/assistant`. | 404. |
+| R2 | Another site posts a question on the person's behalf, with their cookies. | Refused before the session is read: same origin and JSON only, `POST` only, no query. |
+| R3 | A huge body, whatever length it declares. | Refused past 128 KB. |
+| R4 | Signed out, or Neon out of reach. | `SESSION_REQUIRED`, or `AUTH_UNAVAILABLE`. The JWT goes up to the assistant, never down to the browser. |
+| R5 | The answer is held back and comes all at once. | Each event passes as it is written (`no-transform`). |
+| R6 | The person leaves or stops, and the answer goes on being written and paid. | The assistant's own request is closed at once. |
+| R7 | A refusal loses its reason. | Status and details as given: which limit, and when it opens again. |
+| R8 | The assistant is down, or something else answers in its place. | `ASSISTANT_UNREACHABLE`, to be tried again; what answered is never shown. |
+| R9 | A long answer is cut by the wait allowed to a refusal. | 20 seconds to accept a question; the answer then takes its time. |
+| T1 | An answer carries a link or HTML of somebody else's making. | Only an address starting with a single `/` is a link; the rest is text, never HTML. |
+| T3 | Half a link or half a table shows while it is written. | Shown once whole. |
+| C1 | The network cuts an event, or a letter, in two. | Put back together. |
+| C2 | The answer ends without its last event. | An error, with « Réessayer ». |
+| C3 | The conversation told again grows without end. | The last six answered turns, 4,000 characters each. |
+| C4 | The limit reached is not said, or its date is wrong. | The limit, and the day it opens again (midnight UTC, in the person's time). |
+| C5 | The next person on this browser reads the conversation. | Kept in `sessionStorage` (`vega.assistant`), for this tab, and forgotten at sign-out. |
+| M1 | `/mcp` is taken for a page, and redirected to a language. | Passed on untouched while it is on; 404 while it is off. |
+| M2 | The site's cookies leave for the MCP server with a client's request. | Only the bearer, the origin and the protocol's headers go up. |
+| M3 | A Function URL renames `WWW-Authenticate`: an OAuth client no longer finds where to sign in. | The answer leaves the site with its own name. |
+| M4 M5 | The server is off, down or too long, or the body is huge. | 404, 502, 413 at 64 KB, in the protocol's own form. |
+| K1 | A key is lost once the page is closed. | Said beside it: readable once. The account keeps its print alone, so another one is made. |
+| K2 | A key is revoked by mistake. | Asked twice, with what it changes. |
+| L1 L2 | A language lacks a text, or a tool of the assistant has no name. | Checked for the 8. |
+
+## 18. Agonetic in the person's own AI: `/plugins` and `/autoriser` (`tests/authorize.test.mjs`, `tests/plugins.test.mjs`, E2E `tests/e2e/accounts/plugin.e2e.mjs`)
+
+With `VEGA_MCP_ORIGIN` too, and 404 without it. The person picks Agonetic Sport in Claude, ChatGPT or Gemini, the
+application opens the site, they sign in, accept, and are back in it. No key, no setting. The plugins themselves and
+what each store asks are `plugins/README.md`; the server behind them is `backend/assistant`.
+
+- `/plugins` (`src/views/PluginsPage.jsx`, `dashboard/shared/plugins.js`): one line an application, public, in the 8
+  languages. An application whose store lists us sends to its page there (`listing`).
+- `/autoriser/connexion`, then `/autoriser` (`src/views/AuthorizePage.jsx`, `src/components/Authorize.jsx`): the login and
+  consent pages of Neon Auth's OAuth server. Neon signs the request, checks the answer and gives the token; the site
+  holds none of it. Neither page is indexed, and their address goes to nobody (`no-referrer`).
+- `/.well-known/openai-apps-challenge`: the proof that the domain is ours, from `OPENAI_APPS_CHALLENGE`.
+
+| # | What can go wrong | Expected outcome |
+| --- | --- | --- |
+| R1 | The page is opened without a request, or with an old or unsigned one. | « Cette demande n'est plus valable ». Neon checks the signature again when the person answers. |
+| R2 | An application calls itself « Claude » and is not. | The page says the site the person goes back to, read from the request, and to accept only what they just started. |
+| R3 | Signing in, creating an account or Google lose the request on the way. | Kept in this tab (`vega.authorize`), read once. |
+| O2 | The application asks for a name or an e-mail. | It does not by default; one that does has each of them written on the page. |
+| O7 O8 | The person refuses. | The application is told, and reads nothing. |
+| O10 | The site's own session is sent to the MCP server. | Refused: a token is made for that server alone. |
+| O12 | The plugin gives a free account what Plus opens. | Each read is judged at the account's plan of the moment, as on the site. |
+| P1 | A language lacks a text. | Checked for the 8. |
+| P4 | OpenAI's proof is served empty, or its setting shown elsewhere. | The value alone, as text; 404 without it. |
 
 ## Not covered here
 

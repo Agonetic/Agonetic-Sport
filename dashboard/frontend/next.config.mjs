@@ -13,7 +13,7 @@ const config = {
   poweredByHeader: false,
   // The site never uses next/image: its resizing address, /_next/image, stays shut (each new size asked there is billed).
   images: { unoptimized: true },
-  // Accounts (VI-38): two flags frozen into the bundle, never a setting's value (account-switch.js).
+  // Accounts (VI-38): flags frozen into the bundle, never a setting's value (account-switch.js).
   env: {
     ...buildFlags(),
     NEXT_PUBLIC_VEGA_FEEDBACK: feedbackConfigured() ? "1" : "",

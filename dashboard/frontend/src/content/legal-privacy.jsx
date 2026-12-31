@@ -13,11 +13,14 @@ import {
   legalRefs,
 } from "../components/Legal.jsx";
 import { SITE_URL } from "../brand-config.js";
+import { assistantOn, mcpOn } from "../services/account-switch.js";
 
 const Ref = legalRefs(() => privacy.sections);
 const Name = () => <LegalPublisher />;
 const Address = () => <LegalField name="publisherAddress" before=", " />;
 const Email = () => <LegalField name="contactEmail" />;
+/** What is said only while the feature is on (services/account-switch.js). */
+const when = (isOn, ...entries) => (isOn ? entries : []);
 
 export const privacy = {
   path: "/confidentialite",
@@ -319,6 +322,80 @@ export const privacy = {
         </>
       ),
     },
+    ...when(assistantOn() || mcpOn(), {
+      id: "assistant",
+      title: "Avec l'assistant et les clés d'accès",
+      short: "Assistant",
+      body: (
+        <>
+          {assistantOn() && (
+            <>
+              <p>
+                L'assistant est facultatif et demande un compte. Ses réponses
+                sont écrites par une intelligence artificielle, Claude, de
+                l'entreprise américaine Anthropic. Quand vous posez une
+                question, le site lui envoie votre question, les six derniers
+                échanges de la conversation au plus, la langue du site et les
+                données de football utiles à la réponse. Il ne lui envoie ni
+                votre nom, ni votre adresse e-mail, ni votre identifiant.
+              </p>
+              <p>
+                Agonetic Sport ne garde ni vos questions ni les réponses. La
+                conversation reste dans l'onglet ouvert de votre navigateur.
+                Anthropic efface ce qu'elle reçoit sous 30 jours, sauf si la loi
+                ou la lutte contre les abus lui demande de le garder plus
+                longtemps. N'écrivez pas de données personnelles dans vos
+                questions.
+              </p>
+            </>
+          )}
+          <LegalTable
+            caption="Données de l'assistant et des clés d'accès"
+            columns={["Donnée", "Pourquoi", "Où", "Durée"]}
+            nowrap={[2]}
+            rows={[
+              ...when(assistantOn(), [
+                "Nombre de questions par jour et quantité de texte traitée",
+                "Appliquer les limites de votre offre, suivre les coûts",
+                "AWS",
+                "Jusqu'à la suppression du compte",
+              ]),
+              ...when(
+                mcpOn(),
+                [
+                  "Clés d'accès : nom donné, date de création, jour de la dernière utilisation et empreinte, jamais la clé elle-même",
+                  "Ouvrir les données à l'assistant que vous avez choisi",
+                  "AWS",
+                  "Jusqu'à la révocation de la clé ou la suppression du compte",
+                ],
+                [
+                  "Applications que vous avez autorisées (Claude, ChatGPT, Gemini) : leur nom, la date et votre accord",
+                  "Leur ouvrir les données de votre offre, avec votre compte",
+                  "Neon",
+                  "Jusqu'à la suppression du compte",
+                ],
+                [
+                  "Nombre d'appels par heure",
+                  "Appliquer les limites de votre offre",
+                  "AWS",
+                  "Jusqu'à la suppression du compte",
+                ],
+              ),
+            ]}
+          />
+          {mcpOn() && (
+            <p>
+              Quand vous ajoutez Agonetic Sport à Claude, ChatGPT, Gemini ou une
+              autre application, c'est elle qui interroge le site, avec votre
+              accord ou avec votre clé. Agonetic Sport reçoit ce qu'elle cherche
+              (un joueur, un club, un match), jamais votre conversation, et n'en
+              garde que le nombre d'appels. Ce que vous écrivez à cette
+              application relève de ses propres règles.
+            </p>
+          )}
+        </>
+      ),
+    }),
     {
       id: "e-mails",
       title: "E-mails envoyés",
@@ -386,6 +463,11 @@ export const privacy = {
                 "Paiement des abonnements, factures, espace client, lutte contre la fraude",
                 "États-Unis et Irlande",
               ],
+              ...when(assistantOn(), [
+                "Anthropic",
+                "Réponses de l'assistant, si vous l'utilisez",
+                "États-Unis",
+              ]),
               [
                 "unpkg et OpenFreeMap",
                 "Carte 3D du stade, quand vous l'ouvrez sur une fiche club",
@@ -394,10 +476,10 @@ export const privacy = {
             ]}
           />
           <p>
-            Vercel, Neon, Amazon Web Services, Resend et Stripe sont des
-            entreprises américaines, et vos données sont traitées aux
-            États-Unis. Chacune publie ses propres engagements en matière de
-            protection des données.
+            Vercel, Neon, Amazon Web Services, Resend
+            {assistantOn() ? ", Anthropic" : ""} et Stripe sont des entreprises
+            américaines, et vos données sont traitées aux États-Unis. Chacune
+            publie ses propres engagements en matière de protection des données.
           </p>
           <p>
             Les images de clubs et de joueurs viennent de nos propres serveurs.
@@ -613,6 +695,18 @@ export const privacy = {
                 "Filtres, saisons, pages visitées, onglet en cours",
                 "Fermeture de l'onglet",
               ],
+              ...when(assistantOn(), [
+                <code>vega.assistant</code>,
+                "Stockage de session",
+                "Conversation avec l'assistant",
+                "Déconnexion ou fermeture de l'onglet",
+              ]),
+              ...when(mcpOn(), [
+                <code>vega.authorize</code>,
+                "Stockage de session",
+                "Demande d'une application, le temps de vous connecter",
+                "Connexion faite ou fermeture de l'onglet",
+              ]),
               [
                 <code>vega.signin-step</code>,
                 "Stockage de session",

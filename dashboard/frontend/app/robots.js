@@ -7,7 +7,14 @@ export default function robots() {
         userAgent: "*",
         // The share images are the one address under /api/ that a social network has to read.
         allow: ["/", "/api/og"],
-        disallow: ["/api/", "/compte", "/connexion", "/rapport", "/data/"],
+        disallow: [
+          "/api/",
+          "/compte",
+          "/connexion",
+          "/autoriser",
+          "/rapport",
+          "/data/",
+        ],
       },
     ],
     sitemap: `${SITE_URL}/sitemap.xml`,

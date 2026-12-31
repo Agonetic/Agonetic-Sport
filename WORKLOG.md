@@ -1,3 +1,32 @@
+# The assistant and the MCP server (25 to 30 December 2026, `claude/agent-ia-et-mcp`)
+
+## Goal
+A reader asks Agonetic's data in their own words: on the site (assistant, a paid plan), or in the Claude, ChatGPT or Gemini they already use (plugin, any account).
+
+## Decisions
+- One folder, `backend/assistant`: twelve reading tools shared by two functions, so that the site goes on when either stops.
+- A tool reads the public API with a pass at the reader's own level: the gate refuses it what it refuses a browser.
+- Quotas in one file, `dashboard/shared/assistant-plans.js`: 50 questions a month in Plus, 150 in Pro, none for a free account; the MCP server for every account, more calls as the plan rises.
+- The plugin holds no code and no key: the server's address, a skill, a listing (`plugins/`). The person signs in with their account, on Neon Auth's OAuth server, and agrees on `/autoriser`.
+- No question and no answer is kept by Agonetic: counts alone. The conversation lives in the browser's tab.
+- Left out of every tool: odds, market values, contracts, football-data.co.uk's archives. The MCP server also drops what a licence does not let us redistribute.
+- Off by default: two SSM switches, two site variables, and Neon Auth's OAuth server. Merging changes nothing for visitors.
+- The new pages went over the site's JavaScript budget. The build copies a small module into every chunk that needs it, so three of them (a shot's reading, a league's docked points, the leagues with a table) are named in `src/shared-modules.js`, and `shared/inplay.js`, needed by live matches alone, no longer is: the site's total is 7 KB under its budget with the new pages in it.
+
+## Checks
+Suites of the three parts, a production build of the site with both on, fifty questions read by eye on three models (`eval/`), and the whole sign-in of an application on one machine: a real OAuth server, a real MCP client, free, Plus and Pro accounts (`tests/e2e/accounts/plugin.e2e.mjs`). Nothing has met AWS, Neon's own OAuth server nor a store.
+
+## Next
+`backend/assistant/DEPLOYMENT.md` then `plugins/README.md`: the Anthropic key and its cap, PitchAPI's written agreement before the MCP server opens, Neon's OAuth server, the stores.
+
+# The assistant's server, switched off (31 December 2026, `claude/assistant-serveur`)
+
+- Choice (owner, 31 Dec, on a card): the assistant goes on the private beta first, on the same AWS, invisible on the public site. A Deploy runs from main alone, so its server half comes to main without the pages; these, the plugins and their notes stay on `claude/agent-ia-et-mcp` (PR 654).
+- In it: `backend/assistant` (assistant and MCP server), the account's counts and keys (migrations 006 and 008, four new tables), `account-ai.yaml` and its step of the Deploy.
+- Off by default: without `/vega/v2/assistant-deploy` and `/vega/v2/mcp-deploy`, a Deploy adds the four empty tables and no function. The steps to open are in `backend/assistant/DEPLOYMENT.md`; on the beta, `ASSISTANT_API_ORIGIN` goes to the branch `beta` alone.
+- The site reads the same answers as before. What the assistant asks more of the read API is asked for by name: `playedFor` and `measured` (players), `team=club` (search). A player's full page gains one field, `teamIsNational`, which no page reads.
+- To put online: a whole Deploy, which stops the worker and the backfill during its migrations. Not during matches, nor between 01:00 and 02:30 UTC.
+
 # A private beta of the site (31 December 2026, `claude/beta-privee`)
 
 - Question (owner): the public version on app.agonetic.com, and a beta where the code of future versions goes, for us alone. Fixes and speed go straight to the public site and the beta follows; a new design, the assistant or the MCP go to the beta first.

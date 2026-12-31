@@ -4,7 +4,7 @@
  */
 import { shotPosition, shotSituation } from "./season-shots.js";
 
-import { shotOnTarget, shotPeriod } from "./match-shots.js";
+import { shotOnTarget, shotPeriod } from "./shot.js";
 
 const ORDER = {
   FirstHalf: 1,

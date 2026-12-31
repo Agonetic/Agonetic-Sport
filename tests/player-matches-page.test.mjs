@@ -22,6 +22,7 @@ const { proxy } = await compile("../proxy.js", {
   "./src/i18n/config.js": i18nConfig,
   "./src/services/home-bootstrap-preferences.js": homePrefs,
   "./src/services/player-matches-page.js": playerMatchesPage,
+  "./src/services/account-switch.js": await import("../dashboard/frontend/src/services/account-switch.js"),
   "./src/services/view-pages.js": viewPages,
 });
 

@@ -429,3 +429,9 @@ sender is meant for tests ([production checklist](https://neon.com/docs/auth/pro
 **The limits.** Resend's free plan sends 100 e-mails a day, up to 00:00 UTC, all kinds together. An alarm rings at 80, and
 another when a code is refused (`infra/aws/README.md`, Alerts). The site adds its language to the browser's name it
 forwards to Neon (`dashboard/frontend/src/server/auth-language.js`), the only field of the webhook it can write in.
+
+## 9. The assistant and the MCP server
+
+Two functions of their own that count at this store: stack `vega-v2-account-ai`, two switches, both off by default. How to
+open, change and stop them: `backend/assistant/DEPLOYMENT.md`. They need `/vega/v2/account-deploy` `on`; pausing the account
+(`off`) while one of them is `on` stops every whole Deploy at the preflight, so turn them off first.

@@ -21,7 +21,8 @@ import { WORLD_CUP_ID } from "../services/competition-artwork.js";
 import { useResource } from "../services/resources.js";
 import { loadMatchNav } from "../services/match-nav.js";
 import { shiftDay } from "../services/fixtures.js";
-import { calendarForm, OFFICIAL_LEAGUES } from "../services/calendar-form.js";
+import { calendarForm } from "../services/calendar-form.js";
+import { OFFICIAL_LEAGUES } from "../services/official-leagues.js";
 import {
   matchForecastReading,
   share,

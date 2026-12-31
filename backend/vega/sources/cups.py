@@ -367,6 +367,31 @@ def _numbered(conn, provider, before, rows):
     return out
 
 
+def _reviewed_sides(conn, before, rows, edition):
+    """Keep the corrected club on its exact cup fixture, never on a global spelling."""
+    decisions = {(mid, side): target for mid, side, target in conn.execute(
+        "SELECT match_id,side,to_team FROM core.team_side_corrections WHERE match_id=ANY(%s::int[])",
+        (sorted(m["id"] for m in before.values()),))}
+    for key, new in rows:
+        old = before.get(key)
+        if not old:
+            continue
+        for side in ("home", "away"):
+            target = decisions.get((old["id"], side))
+            if target is None:
+                continue
+            other = "away" if side == "home" else "home"
+            opponent = conn.execute("""SELECT entity_id FROM core.provider_ids
+                WHERE entity_type='team' AND provider='openfootball' AND provider_key=%s FOR SHARE""",
+                (new[other + "_key"],)).fetchone()
+            if (old["competition_season_id"] != edition or old[side + "_team_id"] != target
+                    or old[other + "_team_id"] == target or opponent != (old[other + "_team_id"],)
+                    or (old["home_team_name"], old["away_team_name"], old["match_date"]) != (new["home"], new["away"], new["date"])
+                    or any(old[k] != new[k] for k in ("status", "home_score", "away_score"))):
+                raise SourceError("SHARED_MATCH", f"{key}: reviewed club or fixture changed")
+            new[side + "_existing_id"] = target
+
+
 def save(conn, kind, competition, season, body, now):
     """Write one edition from its source body; returns the matches added, changed or removed.
 
@@ -459,6 +484,8 @@ def save(conn, kind, competition, season, body, now):
     before.update(elsewhere)
     for former, key in renumbered.items():
         before[key] = snapshot.rekey(conn, provider, before[key], former, key)
+    if kind == "open-cups" and before:
+        _reviewed_sides(conn, before, rows, edition)
     changes, keep = 0, set()
     # The internationals rename no side (§50): the Nations League edition names the same keys in French.
     rename = (kind, competition) != ("nations-results", "internationals")

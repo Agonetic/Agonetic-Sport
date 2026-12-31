@@ -84,6 +84,17 @@ def replay_hold(match, before, loader, edition_id, incoming):
     if (row and not row["away_team_name"] and row["home_team_id"] is not None
             and " vs. " in (row["home_team_name"] or "")):
         return "unreviewed_sides"
+    if row:
+        # A reviewed match can have a different owner than its name key.
+        # The identity job deliberately leaves that key alone while any
+        # related correction is held. Do not reassign the goals by that key.
+        if not hasattr(loader, "corrected_sides"):
+            loader.corrected_sides = {k for (k,) in loader.conn.execute("""
+                SELECT m.archive_key FROM core.team_side_corrections c
+                JOIN core.matches m ON m.id=c.match_id AND m.season_id=c.season_id
+                WHERE c.season_id=%s AND m.archive_key IS NOT NULL""", (int(row["season_id"]),))}
+        if key in loader.corrected_sides:
+            return "reviewed_sides"
     book = _book()
     if key in book["held"]:
         return "unreviewed_sides"

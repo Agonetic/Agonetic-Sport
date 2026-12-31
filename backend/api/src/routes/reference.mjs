@@ -12,6 +12,7 @@
  */
 import { createHash } from "node:crypto";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
+import { KEPT_PLAN } from "../publication.mjs";
 import { playedInGroups, groupTables, ongoingCalendar, checksRoster } from "../group-tables.mjs";
 import { SPLIT_LEAGUES, clubsOf, settled, splitTables } from "../split-tables.mjs";
 import { checkedGoals, historicalTable } from "../standings-history.mjs";
@@ -112,6 +113,7 @@ export async function standingsBody(read, competition, season) {
        ELSE 0 END,
        r.group_name NULLS FIRST,r.position,r.name`,
     [competition, season ?? null],
+    KEPT_PLAN,
   );
   if (!rows.length) missing();
   const tables = new Map();

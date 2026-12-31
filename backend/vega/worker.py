@@ -71,7 +71,6 @@ WHISTLE_WAIT, WHISTLE_ATTEMPTS = 600, 24
 # Past MAX_ATTEMPTS a try is one request of this many seconds, not four of thirty: every other match waits while it runs, and
 # the provider can hang for a few matches alone.
 LATE_TIMEOUT = 10
-SUMMARY_FIELDS = ("status", "home_score", "away_score", "home_penalty_score", "away_penalty_score")
 LEASE_SECONDS = 300
 # Reading ahead (--ahead-interval, Worker._read_ahead): the match data the queue holds next is asked for while the worker
 # writes what came before, and none that would start more than AHEAD_WAIT seconds from now. It begins with 2 requests at
@@ -2003,34 +2002,10 @@ class Worker:
                             self.results[(family, str(error))] += 1
             ack(self.conn, job["id"], job["lease_token"], now=now)
 
-    def _defer_to_summary(self, rows):
-        """Once /matches/{id} has given a final result, calendars no longer rewrite it.
-
-        A calendar can be staler than the match endpoint: without this, a day's
-        calendar would put back the score that the +24 h correction just fixed.
-        """
-        final = {
-            key
-            for (key,) in self.conn.execute(
-                """SELECT p.provider_key FROM core.provider_ids p
-                   JOIN core.matches m ON m.id = p.entity_id
-                   JOIN ops.family_state f ON f.match_id = m.id AND f.family = 'summary'
-                   LEFT JOIN ops.independent_fixture_results r ON r.match_key = p.provider_key
-                   WHERE p.entity_type = 'match' AND p.provider = 'pitchapi'
-                     AND (f.status = 'ok' OR (r.family = 'summary' AND r.status = 'finished' AND r.match_date=m.match_date))
-                     AND p.provider_key = ANY(%s) AND m.status = 'finished'""",
-                ([row["id"] for row in rows],),
-            )
-        }
-        return [
-            {k: v for k, v in row.items() if k not in SUMMARY_FIELDS} if row["id"] in final else row
-            for row in rows
-        ]
-
     def _save_group(self, competition, season, rows, family, now, received_at=None):
         edition = self._edition_for(competition, season, rows)
         ids = self.store.save_matches(
-            NormalizedFamily(rows={"core.matches": self._defer_to_summary(rows)}, collector_received_at=received_at),
+            NormalizedFamily(rows={"core.matches": rows}, collector_received_at=received_at),
             edition, family=family
         )
         today = now.date()

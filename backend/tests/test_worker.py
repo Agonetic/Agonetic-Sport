@@ -1536,8 +1536,8 @@ class WorkerTest(unittest.TestCase):
             self.assertEqual(self.db.execute("SELECT home_score, away_score FROM core.matches WHERE id=%s", (mid,)).fetchone(), (2, 1))
         # A previous live response is not proof of a confirmed final score.
         self.db.execute("DELETE FROM ops.independent_fixture_results WHERE match_key=%s", (key,))
-        late = {"id": key, "status": "finished", "away_score": 2}
-        self.assertEqual(self.worker._defer_to_summary([late]), [late])
+        calendar()
+        self.assertEqual(self.db.execute("SELECT home_score, away_score FROM core.matches WHERE id=%s", (mid,)).fetchone(), (2, 0))
 
     def test_match_lifecycle_from_calendar_to_correction(self):
         start = self.now

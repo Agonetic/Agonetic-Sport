@@ -300,6 +300,64 @@ class StoreTest(unittest.TestCase):
                                      FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
                                  (1, 1, None, None, None, None))
 
+    def _fresh_pair(self):
+        from vega.normalize import NormalizedFamily
+
+        self._opta_calendar()
+        return NormalizedFamily(rows={"core.matches": [
+            dict(id=key, match_date=date(2026, 1, 3), status="not_started",
+                 home_team_id=self.a["id"], away_team_id=self.b["id"])
+            for key in ("m_000002", "m_000001")
+        ]})
+
+    def test_two_fresh_fixture_keys_need_one_insert_and_no_relock(self):
+        from unittest.mock import patch
+
+        pair = self._fresh_pair()
+        with patch.object(self.store, "_save_matches_once", wraps=self.store._save_matches_once) as attempt:
+            first, second = self.store.save_matches(pair, self.edition)
+        self.assertEqual(first, second)
+        self.assertEqual(attempt.call_count, 1)
+        self.assertEqual(self.db.execute("""SELECT provider_key, is_current FROM core.provider_ids
+                              WHERE entity_type='match' AND entity_id=%s ORDER BY provider_key""", (first,)).fetchall(),
+                         [("m_000001", True), ("m_000002", False)])
+
+    def test_a_late_match_outside_the_lock_set_never_disables_the_final_retry_check(self):
+        from unittest.mock import patch
+        from vega.store import StoreError
+
+        pair = self._fresh_pair()
+        pair.rows["core.matches"].pop()
+        # A concurrent match appears after every initial probe, including the last retry.
+        late = iter(value for i in range(6) for value in (None, 4000 + i))
+        with patch.object(self.store, "_match_opta_only_match", side_effect=lambda *args: next(late)):
+            with self.assertRaisesRegex(StoreError, "MATCH_LOCK_ORDER_RETRY_EXHAUSTED"):
+                self.store.save_matches(pair, self.edition)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches").fetchone()[0], 0)
+
+    def test_capture_setup_fault_preserves_the_main_write_and_restores_timeouts(self):
+        from unittest.mock import Mock, patch
+
+        batch = self._fresh_pair()
+        batch.rows["core.matches"].pop()
+        proxy = Mock(wraps=self.db)
+        proxy.closed = False
+        def fail_setup(query, *args, **kwargs):
+            if isinstance(query, str) and query.startswith("SET LOCAL lock_timeout='100ms'"):
+                return self.db.execute("SELECT 1 / 0")
+            return self.db.execute(query, *args, **kwargs)
+        proxy.execute.side_effect = fail_setup
+        with self.db.transaction():
+            self.db.execute("SET LOCAL lock_timeout='2s'; SET LOCAL statement_timeout='5s'")
+            with patch.object(self.store, "conn", proxy), self.assertLogs("vega.store", level="WARNING"):
+                mid, = self.store.save_matches(batch, self.edition)
+            self.assertEqual(self.db.execute("SELECT current_setting('lock_timeout'), current_setting('statement_timeout')").fetchone(),
+                             ("2s", "5s"))
+        self.assertEqual(self.db.execute("SELECT status FROM core.matches WHERE id=%s", (mid,)).fetchone(), ("not_started",))
+        self.assertFalse(self.db.execute("SELECT 1 FROM ml_shadow.fixture_schedule_revisions WHERE match_id=%s", (mid,)).fetchone())
+        self.store.save_matches(batch, self.edition)
+        self.assertTrue(self.db.execute("SELECT 1 FROM ml_shadow.fixture_schedule_revisions WHERE match_id=%s", (mid,)).fetchone())
+
     def test_new_reversed_calendar_key_cannot_take_the_first_leg_or_create_a_duplicate(self):
         fixture = self._opta_calendar()
         fixture("2026-01-03", (1, 2), reverse=True)

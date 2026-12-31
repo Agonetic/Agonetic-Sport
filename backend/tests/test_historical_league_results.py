@@ -566,6 +566,34 @@ with psycopg.connect(os.environ["VEGA_V2_SOURCES_TEST_DSN"]) as db:
         self.assertEqual(self.x("""SELECT provider_key FROM core.provider_ids WHERE provider='pitchapi'
                                 AND entity_type='match' AND entity_id=%s""", (mid,)).fetchall(), [("m_cccccc",)])
 
+    def test_a_matching_calendar_after_a_summary_can_complete_a_reviewed_round_only(self):
+        from datetime import datetime, timezone
+        from vega.normalize import normalize_family
+        from vega.worker import Worker
+
+        self.command("--at-most", "5")
+        self.pitch_teams()
+        key = "m_aaaaaa"
+        mid, = self.pitch_page([(key, "07-22", "A", "B", 2, 1)])
+        self.x("""INSERT INTO ops.family_state(match_id,family,status,last_success_at) VALUES(%s,'summary','ok',now())
+                  ON CONFLICT (match_id,family) DO UPDATE SET status='ok', last_success_at=now()""", (mid,))
+        worker = Worker(Store(self.db), None)
+        def replay(away_score, day="22", away="B"):
+            batch = normalize_family("summary", {
+                "id": key, "status": "finished", "score_home": 2, "score_away": away_score, "round_name": "12",
+                "date": f"{self.year}-07-{day}", "home_team": {"id": "t_00000A", "name": "Club A"},
+                "away_team": {"id": "t_00000" + away, "name": "Club " + away},
+            }, match_id=key)
+            with self.db.transaction():
+                worker._save_group(None, None, batch.rows["core.matches"], "calendar", datetime.now(timezone.utc))
+            return self.x("SELECT round_name,score_home,score_away FROM api.fixtures WHERE match_id=%s", (mid,)).fetchone()
+        self.assertEqual(replay(0), (None, 2, 1))
+        self.assertEqual(replay(1, day="23"), (None, 2, 1))
+        self.assertEqual(replay(1, away="C"), (None, 2, 1))
+        self.assertEqual(replay(1), ("12", 2, 1))
+        self.assertEqual(replay(1), ("12", 2, 1))
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+
     def test_a_fresh_summary_cannot_remove_a_league_win_from_the_table(self):
         from vega import calculator
         self.command("--at-most", "5")

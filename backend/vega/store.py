@@ -43,6 +43,7 @@ CALCULATED = {
 }
 # The statuses whose matches the aggregates count (calculator.py, models.py): nothing of another match moves a figure.
 COUNTED_STATUSES = ("finished", "awarded")
+SUMMARY_FIELDS = ("status", "home_score", "away_score", "home_penalty_score", "away_penalty_score")
 # The tables that say who played a match: at the final whistle these players' seasons count it.
 PLAYED = ("player_match_stats", "player_match_advanced", "lineup_players")
 # Cells of core.matches that no edition aggregate reads: often filled hours after the final whistle.
@@ -446,8 +447,7 @@ class Store:
                  AND has_table_privilege(c.oid,'SELECT')"""
         ).fetchone()[0]
 
-    @contextlib.contextmanager
-    def _observation_savepoint(self, family):
+    def _capture_observation(self, family, write):
         """Keep fixture ordering under the existing lock, but isolate shadow errors and contention."""
         try:
             with self.conn.transaction():
@@ -455,7 +455,7 @@ class Store:
                     "SELECT current_setting('lock_timeout'), current_setting('statement_timeout')"
                 ).fetchone()
                 self.conn.execute("SET LOCAL lock_timeout='100ms'; SET LOCAL statement_timeout='500ms'")
-                yield
+                write()
                 self.conn.execute(
                     "SELECT set_config('lock_timeout',%s,true), set_config('statement_timeout',%s,true)",
                     (old_lock, old_statement),
@@ -478,18 +478,12 @@ class Store:
             # One statement covers a whole lineup, even on a fingerprint hit.
             if frame["player_spellings"]:
                 self._write_spellings(frame["player_spellings"])
-        except BaseException:
+        finally:
             self._cache_stack.pop()
-            raise
-        else:
-            self._cache_stack.pop()
-            if self._cache_stack:
-                parent = self._cache_stack[-1]
-                parent["resolve"].update(frame["resolve"])
-                parent["key_current"].update(frame["key_current"])
-                parent["countries"].update(frame["countries"])
-                parent["assets"].update(frame["assets"])
-                parent["opta"].update(frame["opta"])
+        if self._cache_stack:
+            parent = self._cache_stack[-1]
+            for bucket in ("resolve", "key_current", "countries", "assets", "opta"):
+                parent[bucket].update(frame[bucket])
 
     def _cache_get(self, bucket, key):
         for frame in reversed(self._cache_stack):
@@ -1789,23 +1783,46 @@ class Store:
                     raise StoreError("UNEXPECTED_REFERENCE_TABLE")
             self._flush_versions()
 
+    def _defer_to_summary(self, rows, bound_keys):
+        """Once /matches/{id} has given a final result, calendars no longer rewrite it.
+
+        A calendar can be staler than the match endpoint: without this, a day's
+        calendar would put back the score that the +24 h correction just fixed.
+        """
+        final = {
+            key
+            for (key,) in self.conn.execute(
+                """SELECT p.provider_key FROM core.provider_ids p
+                   JOIN core.matches m ON m.id = p.entity_id
+                   JOIN ops.family_state f ON f.match_id = m.id AND f.family = 'summary'
+                   LEFT JOIN ops.independent_fixture_results r ON r.match_key = p.provider_key
+                   WHERE p.entity_type = 'match' AND p.provider = 'pitchapi'
+                     AND (f.status = 'ok' OR (r.family = 'summary' AND r.status = 'finished' AND r.match_date=m.match_date))
+                     AND p.provider_key = ANY(%s) AND m.status = 'finished'""",
+                (sorted(bound_keys),),
+            )
+        }
+        return [
+            {k: v for k, v in row.items() if k not in SUMMARY_FIELDS} if row["id"] in final else row
+            for row in rows
+        ]
+
     def save_matches(self, batch, competition_season_id, *, family="summary"):
         """Catalogue/summary match anchors, with explicit season identity."""
         extra_lock_mids = set()
-        for attempt in range(6):
+        for _ in range(6):
             try:
                 return self._save_matches_once(
                     batch,
                     competition_season_id,
                     family=family,
                     extra_lock_mids=extra_lock_mids,
-                    can_relock=(attempt < 5),
                 )
             except _RelockMatches as relock:
                 extra_lock_mids = relock.mids
         raise StoreError("MATCH_LOCK_ORDER_RETRY_EXHAUSTED")
 
-    def _save_matches_once(self, batch, competition_season_id, *, family="summary", extra_lock_mids=(), can_relock=True):
+    def _save_matches_once(self, batch, competition_season_id, *, family="summary", extra_lock_mids=()):
         with self.conn.transaction(), self._tx_cache():
             self._versions.clear()
             self._dirty_queue.clear()
@@ -1831,12 +1848,12 @@ class Store:
             ).fetchone()
             locked_mids = set()
             reviewed = None
+            bound_keys = set()
             if match_keys:
                 # Astra R4 P1-2 + R5 P1-1: Resolve BOTH existing provider-key bindings AND natural-match
                 # candidates (Opta-only & existing PitchAPI duplicates) BEFORE acquiring ANY core.matches row lock,
                 # then lock the complete ascending numeric ID set (ORDER BY id FOR UPDATE)!
                 resolved_mids = set(extra_lock_mids)
-                bound_keys = set()
                 for pkey, mid_b in self.conn.execute(
                     """SELECT p.provider_key, m.id
                        FROM core.matches m
@@ -1884,18 +1901,20 @@ class Store:
                         if pm is not None:
                             resolved_mids.add(pm[0])
                 if resolved_mids:
-                    sorted_mids = sorted(resolved_mids)
-                    self.conn.execute(
+                    locked_mids = {mid for (mid,) in self.conn.execute(
                         "SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
-                        (sorted_mids,),
-                    )
-                    locked_mids = set(sorted_mids)
+                        (sorted(resolved_mids),),
+                    )}
             self.references(batch)
             prepared = []
             # One edition and one attempt only. The first occurrence locks the round until
             # commit, so later fixtures can reuse its id without rewriting the same name.
             round_ids = {}
-            for orig_idx, source in enumerate(raw_sources):
+            # Defer after locking known fixtures. Keep the unmodified calendar
+            # as evidence for reviewed metadata, never as a replacement result.
+            sources = (self._defer_to_summary(raw_sources, bound_keys)
+                       if bound_keys and family in ("calendar", "league_matches") else raw_sources)
+            for orig_idx, source in enumerate(sources):
                 key = source["id"]
                 if (
                     source.get("provider_season") is not None
@@ -1956,23 +1975,21 @@ class Store:
                 ).fetchone()
                 prepared.append((orig_idx, key, row, source, existing_key))
 
-            # Astra R6 lock_alias #2 + Claude R6 P2: If self.references(batch) or concurrent commits exposed ANY
-            # existing match NOT already prelocked BEFORE references(), restart from the top of the transaction BEFORE
-            # locking any core.matches row while holding entity/advisory locks from references()!
-            if can_relock:
-                post_ref_mids = set()
-                for _orig_idx, _key, row, _source, existing_key in prepared:
-                    if existing_key is not None:
-                        post_ref_mids.add(existing_key[0])
-                    else:
-                        om = self._match_opta_only_match(competition_season_id, sid, row)
-                        if om is not None:
-                            post_ref_mids.add(om)
-                        pm = self._match_existing_pitchapi_match(competition_season_id, sid, row)
-                        if pm is not None:
-                            post_ref_mids.add(pm[0])
-                if post_ref_mids - locked_mids:
-                    raise _RelockMatches(locked_mids | post_ref_mids)
+            # References or concurrent aliases may expose another match. Reacquire
+            # all existing match locks in ID order before taking any reference locks.
+            post_ref_mids = set()
+            for _orig_idx, _key, row, _source, existing_key in prepared:
+                if existing_key is not None:
+                    post_ref_mids.add(existing_key[0])
+                else:
+                    om = self._match_opta_only_match(competition_season_id, sid, row)
+                    if om is not None:
+                        post_ref_mids.add(om)
+                    pm = self._match_existing_pitchapi_match(competition_season_id, sid, row)
+                    if pm is not None:
+                        post_ref_mids.add(pm[0])
+            if post_ref_mids - locked_mids:
+                raise _RelockMatches(locked_mids | post_ref_mids)
 
             # Deterministic same-batch ordering: existing current DB keys first, then smallest new key (order-independent!).
             prepared.sort(key=lambda item: (0 if (item[4] and item[4][1]) else (1 if item[4] else 2), item[1], item[0]))
@@ -1987,9 +2004,8 @@ class Store:
                 ).fetchone()
                 if key_row is not None:
                     mid = key_row[0]
-                    if can_relock and mid not in locked_mids:
+                    if mid not in locked_mids:
                         raise _RelockMatches(locked_mids | {mid})
-                    locked_mids.add(mid)
                     is_current_key = bool(key_row[1])
                     if not is_current_key:
                         # PN-48: Historical alias keys resolve cleanly without overwriting canonical match — EXCEPT
@@ -2063,7 +2079,7 @@ class Store:
                     if matched_mid is not None:
                         if reviewed and matched_mid in reviewed.ids and sheet is None:
                             raise StoreError("MATCH_KEY_CONFLICT")
-                        if can_relock and matched_mid not in locked_mids:
+                        if matched_mid not in locked_mids:
                             raise _RelockMatches(locked_mids | {matched_mid})
                         # Lock the candidate Opta match and atomically claim its PitchAPI slot so concurrent keys cannot collide.
                         locked = self.conn.execute(
@@ -2072,7 +2088,6 @@ class Store:
                                       home_penalty_score, away_penalty_score FROM core.matches WHERE id=%s FOR UPDATE""",
                             (matched_mid,),
                         ).fetchone()
-                        locked_mids.add(matched_mid)
                         active = self.conn.execute(
                             """SELECT bool_or(is_current) FROM core.provider_ids
                                WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s""",
@@ -2125,14 +2140,13 @@ class Store:
                         matched_mid, existing_status = pa_match
                         if reviewed and matched_mid in reviewed.ids:
                             raise StoreError("MATCH_KEY_CONFLICT")
-                        if can_relock and matched_mid not in locked_mids:
+                        if matched_mid not in locked_mids:
                             raise _RelockMatches(locked_mids | {matched_mid})
                         # Lock parent match row first (honoring 151_snapshot_match_ownership.sql).
                         locked = self.conn.execute(
                             "SELECT id, status::text, match_date FROM core.matches WHERE id=%s FOR UPDATE",
                             (matched_mid,),
                         ).fetchone()
-                        locked_mids.add(matched_mid)
                         if locked:
                             cur_status = locked[1]
                             incoming_status = row.get("status")
@@ -2210,7 +2224,9 @@ class Store:
                            WHERE p.entity_type='match' AND p.provider='vega' AND p.entity_id=%s
                              AND p.is_current AND p.provider_key LIKE 'league-sheet:%%'""", (mid,)
                     ).fetchone()):
-                        if (incoming_status != live_status or (row.get("home_score"), row.get("away_score")) != decided[:2]
+                        reported = raw_sources[orig_idx]
+                        if (reported.get("status") != live_status
+                                or (reported.get("home_score"), reported.get("away_score")) != decided[:2]
                                 or current[:4] != (competition_season_id, sid, row.get("home_team_id"), row.get("away_team_id"))
                                 or incoming_day is not None and incoming_day != live_date):
                             ids_out[orig_idx] = mid
@@ -2467,6 +2483,8 @@ class Store:
                         ),
                         list(row.values()),
                     ).fetchone()[0]
+                    # A second key on this page may resolve to our own insert.
+                    locked_mids.add(mid)
                     self.conn.execute(
                         "INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('match','pitchapi',%s,%s)",
                         (key, mid),
@@ -2557,10 +2575,13 @@ class Store:
                 mids = sorted({mid for mid in ids_out if mid is not None})
                 size = ml_observations.SCHEDULE_BATCH_LIMIT
                 received_at = getattr(batch, "collector_received_at", None)
-                with self._observation_savepoint(family):
+
+                def capture_page():
                     for start in range(0, len(mids), size):
                         ml_observations.capture_schedule_batch(
                             self.conn, match_ids=mids[start:start + size], received_at=received_at)
+
+                self._capture_observation(family, capture_page)
             return ids_out
 
     PRE_MATCH_FAMILIES = ("lineups", "h2h")
@@ -2671,6 +2692,15 @@ class Store:
                     return True
         return False
 
+    def _check_match_lease(self, lease, family, mid):
+        if lease and not self.conn.execute(
+            """SELECT id FROM ops.fetch_jobs
+               WHERE id=%s AND lease_token=%s AND state='leased' AND lease_until>clock_timestamp()
+                 AND family=%s AND entity_type='match' AND entity_id=%s FOR UPDATE""",
+            (*lease, family, mid),
+        ).fetchone():
+            raise StoreError("LEASE_LOST")
+
     def save_family(self, mid, family, batch, *, lease=None, provider_key=None):
         if family not in FAMILY_TABLES or batch.coverage not in ("ok", "unavailable"):
             raise StoreError("INVALID_FAMILY")
@@ -2684,13 +2714,7 @@ class Store:
         with self.conn.transaction(), self._tx_cache():
             self._versions.clear()
             self._dirty_queue.clear()
-            if lease:
-                job_id, token = lease
-                if not self.conn.execute(
-                    "SELECT id FROM ops.fetch_jobs WHERE id=%s AND lease_token=%s AND state='leased' AND lease_until>clock_timestamp() AND family=%s AND entity_type='match' AND entity_id=%s FOR UPDATE",
-                    (job_id, token, family, mid),
-                ).fetchone():
-                    raise StoreError("LEASE_LOST")
+            self._check_match_lease(lease, family, mid)
             # PN-07: Opta owns this family on this match -> keep Opta's rows intact and ack the lease cleanly.
             if self._family_owned_by_opta(mid, family):
                 if lease:
@@ -2698,10 +2722,9 @@ class Store:
 
                     ack(self.conn, *lease)
                 return False
-            key_row = self.conn.execute(
-                "SELECT provider_key FROM core.provider_ids WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s AND is_current",
-                (mid,),
-            ).fetchone()
+            key_query = """SELECT provider_key FROM core.provider_ids
+                           WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s AND is_current"""
+            key_row = self.conn.execute(key_query, (mid,)).fetchone()
             if key_row is None or (provider_key is not None and key_row[0] != provider_key):
                 if lease:
                     from .jobs import ack
@@ -2726,20 +2749,14 @@ class Store:
             sid, eid, home, away, status = match_row
             # PN-52: Re-verify BOTH Opta family ownership AND current PitchAPI key UNDER the parent match lock
             # (handles concurrent Opta takeover and key demotion even when provider_key was not passed explicitly).
-            for frame in self._cache_stack:
-                frame["opta"].pop(("family", mid, family), None)
             if self._family_owned_by_opta(mid, family):
                 if lease:
                     from .jobs import ack
 
                     ack(self.conn, *lease)
                 return False
-            expected_key = provider_key if provider_key is not None else key
-            live_key = self.conn.execute(
-                "SELECT provider_key FROM core.provider_ids WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s AND is_current",
-                (mid,),
-            ).fetchone()
-            if live_key is None or live_key[0] != expected_key:
+            live_key = self.conn.execute(key_query, (mid,)).fetchone()
+            if live_key is None or live_key[0] != key:
                 if lease:
                     from .jobs import ack
 
@@ -2863,11 +2880,13 @@ class Store:
             # HTTP metadata and a withdrawal may change without any core diff.
             # Resolve raw provider keys with the same transaction cache as _row.
             if self._has_ml_observations and family == "lineups":
-                with self._observation_savepoint(family):
-                    ml_observations.capture_match_lineup_snapshot(
+                self._capture_observation(
+                    family,
+                    lambda: ml_observations.capture_match_lineup_snapshot(
                         self.conn, season_id=sid, match_id=mid, home_team_id=home, away_team_id=away,
                         batch=batch, resolve=self.resolve, received_at=receipt,
-                    )
+                    ),
+                )
             return changed
 
     def _note_missing(self, mid, family, reason):
@@ -2892,14 +2911,7 @@ class Store:
         if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", code):
             code = "INGESTION_ERROR"
         with self.conn.transaction():
-            if (
-                lease
-                and not self.conn.execute(
-                    "SELECT id FROM ops.fetch_jobs WHERE id=%s AND lease_token=%s AND state='leased' AND lease_until>clock_timestamp() AND family=%s AND entity_type='match' AND entity_id=%s FOR UPDATE",
-                    (*lease, family, mid),
-                ).fetchone()
-            ):
-                raise StoreError("LEASE_LOST")
+            self._check_match_lease(lease, family, mid)
             self.conn.execute(
                 "SELECT id FROM core.matches WHERE id=%s FOR UPDATE", (mid,)
             )
@@ -2922,7 +2934,8 @@ class Store:
                         """INSERT INTO ops.missing_match_data(match_id,family,reason,requests)
                            SELECT m.id,%s,'error',0 FROM core.matches m
                            LEFT JOIN core.match_coverage c ON c.season_id=m.season_id AND c.match_id=m.id
-                           WHERE m.id=%s AND m.status='finished' AND c.{} IS DISTINCT FROM 'ok' ON CONFLICT DO NOTHING"""
+                           WHERE m.id=%s AND m.status='finished' AND c.{} IS DISTINCT FROM 'ok'
+                           ON CONFLICT(match_id,family) DO UPDATE SET reason='error', next_request_at=NULL, last_request_at=now()"""
                     ).format(sql.Identifier(family)),
                     (family, mid),
                 )

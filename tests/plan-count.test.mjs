@@ -22,6 +22,7 @@ async function draw(name, props, { level, match = null, weekly = null, tl = text
     "../services/plan-access.js": plans,
     "../services/reserved-analysis.js": { askAnalysis: () => {} },
     "../services/resources.js": { download: () => {} },
+    "../services/visitor-offer.js": await import("../dashboard/frontend/src/services/visitor-offer.js"),
     "./UI.jsx": { Missing: () => null, Skeleton: () => null },
   });
   return renderToStaticMarkup(React.createElement(parts[name], props)).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");

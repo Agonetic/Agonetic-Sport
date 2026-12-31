@@ -14,6 +14,7 @@ pass signed at the reader's level, so the gate that refuses a reserved read to a
 |---|---|
 | `src/tools` | The twelve tools, the API client, the names people use turned into identifiers |
 | `src/agent` | The model loop, the prompt, the HTTP handler of the assistant |
+| `src/dossier` | The match dossier: its figures, its words, the tool that makes it (Agon's alone) |
 | `src/mcp` | The MCP handler, its key and token checks, the questions ready to pick (`prompts.mjs`), the charts (`charts.mjs`) |
 | `lambda` | The two entries |
 | `eval` | Fifty questions and their checks, to choose a model on facts |
@@ -64,6 +65,12 @@ A comment line (`: …`) keeps the connection open. Nothing after `done` or `err
 
 The codes of `error`: `ASSISTANT_BUSY`, `ASSISTANT_TIMEOUT`, `ASSISTANT_NO_ANSWER` (`retry: true`), `ASSISTANT_UNAVAILABLE`
 (our key or our request: `retry: false`), `INTERNAL`. A question lasts 140 seconds at most, and twelve reads.
+
+## A match dossier
+
+`GET /assistant/dossiers/<id>`, no session: `{ "ok": true, "data": { "id", "match", "lang", "madeAt", "content" } }`, or `404 DOSSIER_GONE`.
+`content` is what the site's page `/dossiers/<id>` draws (`src/dossier/facts.mjs`) with its `words`. It never changes. The tool
+`dossier_match` writes it when a reader asks Agon to prepare a match, and the answer holds its link.
 
 ## On this computer
 

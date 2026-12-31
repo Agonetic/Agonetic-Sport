@@ -200,3 +200,25 @@ section 19. Tests: `test/assistant-handler.test.mjs`.
 | H3 | A failed or declined question fills the list with nothing. | Kept only when something was answered. Stopped by the reader, up to where it stopped. |
 | H4 | A page that knows nothing of conversations (published before this function, or a program). | Without a name, nothing is kept, and nothing else changes. |
 | H5 | The page is published before this function, whose older version refuses the new field. | The function goes first (`DEPLOYMENT.md`). |
+
+## 10. The match dossier
+
+« Prépare-moi Brest – Marseille »: Agon writes a page of the site that anyone may open by its link (`dossier_match`, one of
+`OWN_TOOLS`). The figures are read (`src/dossier/facts.mjs`), a second call to the model writes from them (`write.mjs`), the
+whole is kept (`tool.mjs`; `backend/account/FAILURE_MODES.md`, section 21) and read back by `GET /assistant/dossiers/<id>`.
+Tests: `test/dossier.test.mjs`, `test/assistant-handler.test.mjs`. What it costs: `eval/dossiers.mjs`.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| D1 | The page and its text give two figures for one thing; a shootout counts as shots. | One read makes both: `content` for the page, `told` for the model. A shootout is left out. |
+| D2 | A text says who is injured, from Transfermarkt's list, or puts an absent player forward. | The model never sees that list. An absent player is not a key player; the page shows the site's own list, as it is that day. |
+| D3 | A Pro reader's dossier shows a paid figure to whoever has its link. | It is made of public reads alone, whatever the plan (a test holds each address to it). |
+| D4 | The match has begun; the clubs have no season here; the forecast or the table is missing. | Refused in words; a missing half leaves its part out. |
+| D5 | The model makes up a figure, computes one, or gives a club the other's; it writes a link, Markdown, an emoji. | Each text is read before anyone sees it: a figure is in the data, and in a sentence that names one club, that club's or the match's. Figures in letters are not seen: the instructions refuse them. |
+| D6 | What the reader typed ends up on a page others open. | The writing call has the instructions and the figures, nothing of the question. |
+| D7 | One text does not pass. | Sent back once with the reason; still wrong, its part keeps its drawing and has no text. |
+| D8 | The model refuses, is cut, or gives no valid title; the API is down. | No dossier, and Agon says so. What was spent counts. |
+| D9 | The same match is paid for each reader who asks; a dossier with yesterday's figures. | The same figures, language, model and instructions within a day: read, for nothing. Another figure: a new one, and the old link stays as it was. |
+| D10 | « Prépare-moi toute la journée » empties a week. | One new dossier a question. |
+| D11 | Another application has dossiers written at our expense. | The MCP server does not have the tool. |
+| D12 | The public read says who asked, tells one identifier from another, or takes the copies the questions need. | Match, language, day and content alone; `404` for any other address. The site keeps each one for a day, since none ever changes. |

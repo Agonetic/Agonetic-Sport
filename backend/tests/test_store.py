@@ -62,6 +62,49 @@ class StoreTest(unittest.TestCase):
         cls.db.execute("DROP SCHEMA IF EXISTS ops,agg,core CASCADE")
         cls.db.close()
 
+    def test_competitions_do_not_match_on_empty_transliterations(self):
+        x = self.db.execute
+        x("INSERT INTO core.countries(code) VALUES ('JPN')")
+        x("INSERT INTO core.competitions(id,name,country_code,kind) VALUES(91,'東京大学','JPN','league')")
+        x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+             VALUES ('competition','opta','tokyouniv',91)""")
+        for name, same in (("大阪工業", False), ("東京大学", True)):
+            with self.subTest(name=name), self.db.transaction(force_rollback=True):
+                league = {"id": "l_000001", "name": name, "country_code": "JPN", "season": "2026"}
+                self.Store(self.db).save_references(self.normalize("leagues", {"leagues": [league]}))
+                linked = x("""SELECT entity_id FROM core.provider_ids WHERE entity_type='competition'
+                              AND provider='pitchapi' AND provider_key='l_000001'""").fetchone()[0]
+                self.assertEqual(linked == 91, same)
+                self.assertEqual(x("SELECT name FROM core.competitions WHERE id=91").fetchone()[0], "東京大学")
+
+    def test_accepted_events_still_protect_an_edition_after_transport_failure(self):
+        from vega.store import StoreError
+
+        x = self.db.execute
+        for key in ("l_123456", "l_abcdef"):
+            self.store.save_references(self.normalize("league", {
+                "id": key, "name": "League " + key, "country_code": "FRA", "season": "2025/2026",
+            }))
+        first, second = [ed for ed, in x("SELECT id FROM core.competition_seasons ORDER BY id")]
+
+        def save(edition):
+            match = {"id": "m_123456", "home_team": {"id": "t_123456", "name": "Home"},
+                     "away_team": {"id": "t_abcdef", "name": "Away"}, "date": "2026-01-01",
+                     "status": "finished", "score_home": 1, "score_away": 0, "season": "2025/2026",
+                     "league": {"id": "l_123456" if edition == first else "l_abcdef"}}
+            return self.store.save_matches(self.normalize("summary", match, match_id=match["id"]), edition)[0]
+
+        mid = save(first)
+        goal = {"event_type": "Goal", "minute": 67, "score_home": 1, "score_away": 0, "team_id": "t_123456"}
+        self.store.save_family(mid, "events", self.normalize("events", {"events": [goal]}, match_id="m_123456"))
+        coverage = x("SELECT events FROM core.match_coverage WHERE match_id=%s", (mid,)).fetchone()
+        self.store.record_failure(mid, "events", "TRANSPORT_ERROR")
+        with self.assertRaisesRegex(StoreError, "MATCH_SEASON_CHANGED"):
+            save(second)
+        self.assertEqual(x("SELECT competition_season_id FROM core.matches WHERE id=%s", (mid,)).fetchone(), (first,))
+        self.assertEqual(x("SELECT events FROM core.match_coverage WHERE match_id=%s", (mid,)).fetchone(), coverage)
+        self.assertEqual(x("SELECT count(*) FROM core.match_events WHERE match_id=%s AND season_id=2025", (mid,)).fetchone(), (1,))
+
     def _opta_calendar(self):
         x = self.db.execute
         self.store.save_references(self.normalize("league", {

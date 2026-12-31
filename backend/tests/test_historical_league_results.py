@@ -499,6 +499,9 @@ with psycopg.connect(os.environ["VEGA_V2_SOURCES_TEST_DSN"]) as db:
             with self.assertRaisesRegex(StoreError, "MATCH_KEY_CONFLICT"):
                 replay(*args)
         self.assertEqual(replay("m_cccccc", (2, 1)), [mid])
+        # A second key with a contradictory score must not create another meeting.
+        with self.assertRaisesRegex(StoreError, "MATCH_KEY_CONFLICT"):
+            replay("m_eeeeee", (3, 1))
         self.assertEqual(replay("m_cccccc", (2, 1)), [mid])
         self.assertEqual(replay("m_dddddd", (2, 1)), [mid])
         self.assertEqual(replay("m_dddddd", (2, 1)), [mid])

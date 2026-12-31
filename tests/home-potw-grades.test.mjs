@@ -6,6 +6,7 @@ import { React, compile, renderToStaticMarkup, src } from "./support/render-comp
 const { number } = await src("services/format.js");
 const grades = await src("services/grades.js");
 const stub = {
+  "../hooks/useImageIntent.js": { __esModule: true, ...(await src("hooks/useImageIntent.js")) },
   "next/link": { __esModule: true, default: ({ prefetch, ...props }) => React.createElement("a", props) },
   "./Icon.jsx": { __esModule: true, default: () => null },
   "./UI.jsx": { Media: () => null },
@@ -33,7 +34,7 @@ test("the recent grades of the player of the week, under the bars and in the bub
     match: { id: `m_${n}`, date: `2026-12-0${n}`, home: { id: "a", name: "A", score: 1 }, away: { id: "b", name: "B", score: 0 } } });
   const recent = [day(1, 62.4), day(2, 84.3)];
   const html = renderToStaticMarkup(React.createElement(PlayerOfTheWeek, { performance: { ...recent[1], name: "Joueur", team: "A" }, match: recent[1].match, recent }));
-  const bars = [...html.matchAll(/<b>([^<]*)<\/b><i/g)].map((m) => m[1]);
+  const bars = [...html.matchAll(/<b>([^<]*)<\/b>\s*<i/g)].map((m) => m[1]);
   assert.deepEqual(bars, ["6,2", "8,4"], "under the bars");
 
   const bar = listed.find((props) => props?.className === "home-potw-bar" && props["aria-label"].includes("8,4"));

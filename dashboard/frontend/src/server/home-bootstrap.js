@@ -9,7 +9,12 @@ import { archiveSeason } from "../services/home-insights.js";
 import { API_ORIGIN } from "../api-origin.js";
 import { edgeKeyHeaders } from "./api-edge-key.js";
 import { runWithDeadline } from "./bootstrap-deadline.js";
-import { KEPT_GRACE_MS, pageReader, pageReads } from "./page-read.js";
+import {
+  KEPT_GRACE_MS,
+  pageReader,
+  pageReads,
+  responseTime,
+} from "./page-read.js";
 import { officialTable, pointsTaken } from "./points-taken.js";
 import { currentSeason } from "./report-data.js";
 import {
@@ -32,19 +37,73 @@ let lastDefaultEuropeScope = "";
 
 const quiet = (promise) => promise.catch(() => null);
 
+// Only the positions are needed by ClubPlace. A missing team leaves the usual
+// browser read enabled. Keep the stages so split leagues use the same ordering.
+function seedPlaces(result, featured, table, at) {
+  const { season, leagueId: competition } = featured;
+  if (table.season !== season || !Array.isArray(table.tables)) return;
+  const tables = table.tables
+    .filter((entry) => !entry?.incomplete && Array.isArray(entry?.rows))
+    .map(({ stage, rows }) => ({
+      ...(stage && { stage }),
+      rows: rows
+        .filter((r) => r?.id && Number.isFinite(r.position))
+        .map(({ id, position }) => ({ id, position })),
+    }));
+  const places = new Set(tables.flatMap((t) => t.rows.map((r) => r.id)));
+  if (!places.has(featured.home?.id) || !places.has(featured.away?.id)) return;
+  const key =
+    "home-competition-table:/api/standings?" +
+    new URLSearchParams({ competition, season });
+  result.resources[key] = { tables };
+  result.resourceTimes = { ...result.resourceTimes, [key]: at };
+  result.resourceUntil = { ...result.resourceUntil, [key]: at + 60_000 };
+}
+
 /**
  * The points each of these leagues took from its clubs, `{ league: { club: points } }`, for the home's cards: none for a
  * league without an official table. One whose table does not say them within `ms` is left out: the browser reads it
  * (hooks/usePointsTaken.js).
  */
-async function takenByLeague(fetchJson, leagues, season, current, ms) {
+async function takenByLeague(
+  fetchJson,
+  leagues,
+  season,
+  current,
+  ms,
+  featured,
+  result,
+  at,
+) {
   const answers = await Promise.all(
     leagues.map(async (id) => {
+      const showPlaces =
+        id === featured?.leagueId && season === featured?.season;
+      let stamp = at;
       const table = officialTable(fetchJson, id, season, {
         current,
-        revalidate: TABLES_READ_S,
+        revalidate: showPlaces ? 60 : TABLES_READ_S,
+        // Let a quick renewal beat a stale fallback without holding the page
+        // for the full table request. Leave the other leagues on the fast path.
+        waitMs: showPlaces ? Math.max(0, Math.min(30, ms)) : undefined,
+        onHeaders: showPlaces
+          ? (headers, fetchedAt = at) => {
+              stamp = responseTime(headers, fetchedAt, at);
+            }
+          : undefined,
       });
-      const taken = await pointsTaken(table, ms);
+      let fresh;
+      const taken = await pointsTaken(
+        table,
+        ms,
+        showPlaces
+          ? (body) => {
+              fresh = body;
+            }
+          : undefined,
+      );
+      if (showPlaces && fresh && taken && at - stamp < 60_000)
+        seedPlaces(result, featured, fresh, stamp);
       return [id, taken && Object.fromEntries(taken)];
     }),
   );
@@ -317,6 +376,9 @@ export async function prepareHomeBootstrap(
             (effectiveTimeout || BOOTSTRAP_BUDGET_MS) * TABLES_WAIT,
             leftMs(),
           ),
+          summary.data.featured,
+          result,
+          madeAt(),
         ),
       };
       return result;

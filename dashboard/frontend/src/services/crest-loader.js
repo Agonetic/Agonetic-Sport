@@ -24,9 +24,20 @@ export function crestTarget(resolved) {
 function extractCanvasColours(source, width, height, documentImpl) {
   if (!width || !height || !documentImpl) return { ok: false };
   try {
-    const canvas = documentImpl.createElement("canvas");
-    canvas.width = canvas.height = SIDE;
-    const context = canvas.getContext("2d", { willReadFrequently: true });
+    // Sampling the palette should not stall the page's rendering surface.
+    const options = { willReadFrequently: true };
+    let context;
+    try {
+      if (globalThis.OffscreenCanvas)
+        context = new OffscreenCanvas(SIDE, SIDE).getContext("2d", options);
+    } catch {
+      // Some engines expose the constructor without 2D support.
+    }
+    if (!context) {
+      const canvas = documentImpl.createElement("canvas");
+      canvas.width = canvas.height = SIDE;
+      context = canvas.getContext("2d", options);
+    }
     if (!context) return { ok: false };
     const scale = Math.min(SIDE / width, SIDE / height) || 1;
     const w = width * scale;

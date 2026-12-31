@@ -114,6 +114,7 @@ function Finishing({ leaders, scopeIds, favourites = null }) {
       <Link
         prefetch={false}
         className="inline-link home-trend-more"
+        aria-label={`${t("nav.allPlayers")} · ${t(mode === "clinical" ? "home.finishingClinical" : "home.finishingWasteful")}`}
         href={playerLeaderboardHref(f, mode, scopeIds)}
       >
         {t("nav.allPlayers")} <Icon name="arrow" />
@@ -190,6 +191,7 @@ function SeasonScorers({ leaders, scopeIds, favourites = null }) {
       <Link
         prefetch={false}
         className="inline-link home-trend-more"
+        aria-label={`${t("nav.allPlayers")} · ${heading}`}
         href={playerLeaderboardHref(f, mode, scopeIds)}
       >
         {t("nav.allPlayers")} <Icon name="arrow" />

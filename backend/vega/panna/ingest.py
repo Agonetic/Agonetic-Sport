@@ -593,8 +593,6 @@ def _probe_batch_settled_presence(
     candidate_settled: set[int],
     checked_present: dict[int, bool],
 ) -> None:
-    if not candidate_settled:
-        return
     unseen_by_sid: dict[int, set[int]] = defaultdict(set)
     for raw in raw_match_ids:
         omid = safe_str(raw)
@@ -1120,11 +1118,12 @@ def load_lineups(
     written = 0
     coach_cache: dict[str, int] = {}
 
-    for batch in pf.iter_batches(batch_size=BATCH_SIZE):
-        total_rows += batch.num_rows
-        batch = _only_matches(batch, match_map.__contains__)
-        cols = batch.to_pydict()
-        n = batch.num_rows
+    superseded, _, _ = _player_stat_plan(pf, match_map, team_map, pmap, family="lineups")
+    for read, batch in _appearance_batches(pf, match_map, superseded):
+        total_rows += read
+        if not batch.num_rows:
+            continue
+        cols, n = batch.to_pydict(), batch.num_rows
         obs = []
         for i in range(n):
             omid = safe_str(cols["match_id"][i])
@@ -1145,7 +1144,6 @@ def load_lineups(
                 "season_id": sid,
                 "vega_team_id": vtid,
                 "player_id": opid,
-                "player_name": safe_str(cols["player_name"][i]) if "player_name" in cols else None,
                 "position": pos_val,
                 "position_side": safe_str(cols["position_side"][i]) if "position_side" in cols else None,
                 "sub_position": safe_str(cols["sub_position"][i]) if "sub_position" in cols else None,
@@ -1234,6 +1232,7 @@ def load_lineups(
                 changed_out=changed,
             )
             # PN-38: Preserve PitchAPI fine-grained tactical position_id (and pitch_x/pitch_y).
+            written_players = set()
             _copy_upsert(
                 conn, "lineup_players",
                 ["season_id", "match_id", "team_id", "player_id", "is_starter", "shirt_number", "position_id", "is_captain", "lineup_order"],
@@ -1241,8 +1240,8 @@ def load_lineups(
                 ["season_id", "match_id", "player_id"],
                 coalesce_update=True,
                 preserve_cols={"position_id"},
-                returning_col=("season_id", "match_id"),
-                changed_out=changed,
+                returning_col=("season_id", "match_id", "player_id"),
+                changed_out=written_players,
             )
             det_cols = [
                 "season_id", "match_id", "team_id", "player_id", "position", "position_side", "sub_position",
@@ -1255,9 +1254,10 @@ def load_lineups(
                 det_cols,
                 det_rows,
                 ["season_id", "match_id", "player_id"],
-                returning_col=("season_id", "match_id"),
-                changed_out=changed,
+                returning_col=("season_id", "match_id", "player_id"),
+                changed_out=written_players,
             )
+            changed.update(row[:2] for row in written_players)
             # P1-8 + PN-92B: Handle teams split across batch boundaries AND prune stale pre-match PitchAPI forecast
             # rows lacking opta_lineup_details (when zero facts) + normalize all remaining non-XI rows via LEFT JOIN!
             touched_keys = sorted(lineups_rows.keys())
@@ -1418,7 +1418,7 @@ def load_lineups(
                 if corrected:
                     changed |= crowded
             _publish_matches_tx(conn, changed)
-            return len(lp_rows), attempt_coaches
+            return len(written_players), attempt_coaches
 
         batch_written, committed_coaches = _run_tx_with_retry(
             conn, _write_lineups_batch, label=f"load_lineups:{total_rows}",
@@ -2761,50 +2761,71 @@ def _protect_pending_minutes(conn, match_map, pmap):
     return {key: pair for key, pair in match_map.items() if pair[0] not in protected}
 
 
-def _player_stat_plan(pf, match_map, team_map, pmap):
+def _appearance_batches(pf, match_map, superseded=None, *, select_batch=None, columns=None):
+    """The same match filter in both passes. Count every input row, even an earlier version of a player."""
+    offset = 0
+    for raw in pf.iter_batches(batch_size=BATCH_SIZE, columns=columns):
+        batch = select_batch(raw) if select_batch else _only_matches(raw, match_map.__contains__)
+        if superseded is not None:
+            stale = superseded[offset:offset + batch.num_rows]
+            offset += batch.num_rows
+            if 1 in stale:
+                batch = batch.filter([not flag for flag in stale])
+        yield raw.num_rows, batch
+
+
+def _player_stat_plan(pf, match_map, team_map, pmap, *, family="player_stats", select_batch=None):
     """Select the final appearance per player before computing coverage or any team total.
 
     Both scans use the same match filter. Offsets count those rows, regardless of record batch boundaries.
     Only the narrow first pass needs a row index. Release it before reading the full stats columns.
     """
-    fields = ("match_id", "team_id", "player_id", "minsPlayed", "touches", "progressiveCarries", "successfulFinalThirdEntries")
+    stats = family == "player_stats"
+    fields = ("match_id", "player_id")
+    if family != "xmetrics":
+        fields += ("team_id",)
+    if stats:
+        fields += ("minsPlayed", "touches", "progressiveCarries", "successfulFinalThirdEntries")
     columns = [field for field in fields if field in pf.schema_arrow.names]
     superseded = bytearray(pf.metadata.num_rows)
     carries, entries = set(), set()
-    if "team_id" not in columns or "player_id" not in columns:
+    if "player_id" not in columns or (family != "xmetrics" and "team_id" not in columns):
         return superseded, carries, entries
 
     # A match has only a few dozen players. Keep references to the mapped IDs and compact
     # row offsets, not a tuple and a dictionary entry for each of millions of appearances.
     last = defaultdict(lambda: ([], array("I")))
-    has_carry, has_entry = bytearray(len(superseded)), bytearray(len(superseded))
+    if stats:
+        has_carry, has_entry = bytearray(len(superseded)), bytearray(len(superseded))
     start = 0
-    for batch in pf.iter_batches(batch_size=BATCH_SIZE, columns=columns):
-        batch = _only_matches(batch, match_map.__contains__)
+    for _, batch in _appearance_batches(pf, match_map, select_batch=select_batch, columns=columns):
         if not batch.num_rows:
             continue
         data = batch.to_pydict()
         for i in range(batch.num_rows):
-            if not team_map.get(safe_str(data["team_id"][i]) or ""):
+            if family != "xmetrics" and not team_map.get(safe_str(data["team_id"][i]) or ""):
                 continue
             player = safe_str(data["player_id"][i])
             if not player:
                 continue
             mid, _ = match_map[safe_str(data["match_id"][i])]
-            prog = "progressiveCarries" in data and (safe_smallint(data["progressiveCarries"][i]) or 0) > 0
-            third = "successfulFinalThirdEntries" in data and (safe_smallint(data["successfulFinalThirdEntries"][i]) or 0) > 0
             pid = pmap.get(player)
-            minutes = safe_smallint(data["minsPlayed"][i]) if "minsPlayed" in data else None
-            if not pid or ((minutes or 0) <= 0 and ("touches" not in data or safe_smallint(data["touches"][i]) is None)):
-                # Evidence of coverage does not require the player to have a public identity.
-                if prog:
-                    carries.add(mid)
-                if third:
-                    entries.add(mid)
+            offset = start + i
+            if stats:
+                prog = "progressiveCarries" in data and (safe_smallint(data["progressiveCarries"][i]) or 0) > 0
+                third = "successfulFinalThirdEntries" in data and (safe_smallint(data["successfulFinalThirdEntries"][i]) or 0) > 0
+                minutes = safe_smallint(data["minsPlayed"][i]) if "minsPlayed" in data else None
+                if not pid or ((minutes or 0) <= 0 and ("touches" not in data or safe_smallint(data["touches"][i]) is None)):
+                    # Evidence of coverage does not require the player to have a public identity.
+                    if prog:
+                        carries.add(mid)
+                    if third:
+                        entries.add(mid)
+                    continue
+                has_carry[offset], has_entry[offset] = prog, third
+            elif not pid:
                 continue
             players, offsets = last[mid]
-            offset = start + i
-            has_carry[offset], has_entry[offset] = prog, third
             if pid in players:
                 slot = players.index(pid)
                 superseded[offsets[slot]] = 1
@@ -2813,6 +2834,8 @@ def _player_stat_plan(pf, match_map, team_map, pmap):
                 players.append(pid)
                 offsets.append(offset)
         start += batch.num_rows
+    if not stats:
+        return superseded, carries, entries
     for mid, (_, offsets) in last.items():
         if any(has_carry[i] for i in offsets):
             carries.add(mid)
@@ -2898,18 +2921,13 @@ def load_player_stats(
     team_formations: dict[tuple[int, int, int], str] = {}
 
     superseded, match_has_prog_carries, match_has_f3_entries = _player_stat_plan(pf, match_map, team_map, pmap)
-    offset = 0
-    for batch in pf.iter_batches(batch_size=BATCH_SIZE):
-        total_rows += batch.num_rows
-        batch = _only_matches(batch, match_map.__contains__)
+    for read, batch in _appearance_batches(pf, match_map, superseded):
+        total_rows += read
         if not batch.num_rows:
             continue
         cols, n = batch.to_pydict(), batch.num_rows
-        first, offset = offset, offset + n
         eligible_idx = []
         for i in range(n):
-            if superseded[first + i]:
-                continue
             omid = safe_str(cols["match_id"][i])
             vmid, sid = match_map[omid]
             vtid = team_map.get(safe_str(cols["team_id"][i]) or "") if "team_id" in cols else None
@@ -3122,14 +3140,14 @@ def load_player_stats(
             if not pms_rows:
                 return 0, batch_team_agg, batch_team_agg_omids, batch_team_formations
             # PN-38 + PC-3 (GH #401): Preserve PitchAPI fine-grained tactical position_id and calibrated passes_into_final_third
-            changed: set[tuple[int, int]] = set()
+            written_players = set()
             _copy_upsert(
                 conn, "player_match_stats", pms_target_cols, pms_rows,
                 ["season_id", "match_id", "player_id"],
                 coalesce_update=True,
                 preserve_cols={"position_id", "passes_into_final_third"},
-                returning_col=("season_id", "match_id"),
-                changed_out=changed,
+                returning_col=("season_id", "match_id", "player_id"),
+                changed_out=written_players,
             )
             # Codex PR#405-T2: Allow Opta re-ingestion to refresh passes_into_final_third on Opta-only matches
             # (where no current PitchAPI match link exists) so inferred zeros are not frozen forever.
@@ -3144,7 +3162,7 @@ def load_player_stats(
                     if row[f3_idx] is not None
                 ]
                 if f3_updates:
-                    changed.update(conn.execute(
+                    written_players.update(conn.execute(
                         """UPDATE core.player_match_stats s
                            SET passes_into_final_third = u.val,
                                updated_at = now()
@@ -3158,7 +3176,7 @@ def load_player_stats(
                                WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi'
                                  AND pa.is_current AND pa.entity_id = s.match_id
                              )
-                           RETURNING s.season_id, s.match_id""",
+                           RETURNING s.season_id, s.match_id, s.player_id""",
                         (
                             [u[0] for u in f3_updates],
                             [u[1] for u in f3_updates],
@@ -3169,7 +3187,7 @@ def load_player_stats(
             # GH #379: Self-heal any pre-existing polluted GK columns on Opta-owned non-GK rows during re-runs.
             if non_gk_keys:
                 sorted_ngk = sorted(non_gk_keys)
-                changed.update(conn.execute(
+                written_players.update(conn.execute(
                     """UPDATE core.player_match_stats s
                        SET saves = NULL,
                            saves_inside_box = NULL,
@@ -3213,7 +3231,7 @@ def load_player_stats(
                            OR s.sweeper_actions IS NOT NULL
                            OR s.penalties_saved IS NOT NULL
                          )
-                       RETURNING s.season_id, s.match_id""",
+                       RETURNING s.season_id, s.match_id, s.player_id""",
                     (
                         [k[0] for k in sorted_ngk],
                         [k[1] for k in sorted_ngk],
@@ -3226,20 +3244,20 @@ def load_player_stats(
                     ["season_id", "match_id", "team_id", "player_id", *(sn for _, sn in extra_pairs)],
                     extra_rows,
                     ["season_id", "match_id", "player_id"],
-                    returning_col=("season_id", "match_id"),
-                    changed_out=changed,
+                    returning_col=("season_id", "match_id", "player_id"),
+                    changed_out=written_players,
                 )
             if adv_rows:
                 _copy_upsert(conn, "player_match_advanced", adv_target_cols, adv_rows, ["season_id", "match_id", "player_id"],
-                             coalesce_update=True, returning_col=("season_id", "match_id"), changed_out=changed)
-            changed |= _mark_family_opta(conn, pms_touched, ("player_stats",), observations=(pms_target_cols, pms_rows))
+                             coalesce_update=True, returning_col=("season_id", "match_id", "player_id"), changed_out=written_players)
+            changed = _mark_family_opta(conn, pms_touched, ("player_stats",), observations=(pms_target_cols, pms_rows))
             if adv_touched:
                 changed |= _mark_family_opta(conn, adv_touched, ("advanced_players",), observations=(adv_target_cols, adv_rows))
             # PN-91 (P1 #6): Synchronize opta_lineup_details.minutes_played STRICTLY from rows in THIS Opta batch
             # that affirmatively had minsPlayed > 0 (NEVER joining unrelated teammates' pre-existing phantom PMS rows!)
             if pms_pos_mins:
                 pos_items = sorted(pms_pos_mins.items())
-                changed.update(conn.execute(
+                written_players.update(conn.execute(
                     """UPDATE core.opta_lineup_details o
                        SET minutes_played = u.mins, updated_at = now()
                        FROM unnest(%s::smallint[], %s::integer[], %s::integer[], %s::smallint[]) AS u(sid, mid, pid, mins)
@@ -3247,7 +3265,7 @@ def load_player_stats(
                          AND o.match_id = u.mid
                          AND o.player_id = u.pid
                          AND o.minutes_played = 0
-                       RETURNING o.season_id, o.match_id""",
+                       RETURNING o.season_id, o.match_id, o.player_id""",
                     (
                         [k[0] for k, _m in pos_items],
                         [k[1] for k, _m in pos_items],
@@ -3257,8 +3275,9 @@ def load_player_stats(
                 ).fetchall())
             # Astra P2: Bump the versions of the changed matches, their players and home inside write tx so conditional
             # scouting GETs never serve stale 304 ETags after real daily stats ingest!
+            changed.update(row[:2] for row in written_players)
             _publish_matches_tx(conn, changed)
-            return len(pms_rows), batch_team_agg, batch_team_agg_omids, batch_team_formations
+            return len(written_players), batch_team_agg, batch_team_agg_omids, batch_team_formations
 
         batch_writ, b_team_agg, b_team_omids, b_team_fms = _run_tx_with_retry(
             conn, _write_pms_batch, label=f"load_player_stats:{total_rows}",
@@ -3473,15 +3492,17 @@ def load_xmetrics(
     team_xg_omids: dict[tuple[int, int, int], set[str]] = defaultdict(set)
     touched_xm_matches: dict[tuple[int, int], set[str]] = defaultdict(set)
 
-    for batch in pf.iter_batches(batch_size=BATCH_SIZE):
-        n = batch.num_rows
-        total_rows += n
+    def current_rows(batch):
         if candidate_settled:
-            raw_mids = _match_keys(batch)
-            _probe_batch_settled_presence(conn, "opta_player_xmetrics", raw_mids, match_map, candidate_settled, checked_present)
-            if not any((omid := safe_str(m)) and omid in match_map and not checked_present.get(match_map[omid][0]) for m in raw_mids):
-                continue
-        batch = _only_matches(batch, lambda key: key in match_map and not checked_present.get(match_map[key][0]))
+            _probe_batch_settled_presence(conn, "opta_player_xmetrics", _match_keys(batch), match_map,
+                                          candidate_settled, checked_present)
+        return _only_matches(batch, lambda key: key in match_map and not checked_present.get(match_map[key][0]))
+
+    superseded, _, _ = _player_stat_plan(pf, match_map, team_map, player_map, family="xmetrics", select_batch=current_rows)
+    for read, batch in _appearance_batches(pf, match_map, superseded, select_batch=current_rows):
+        total_rows += read
+        if not batch.num_rows:
+            continue
         cols, n = batch.to_pydict(), batch.num_rows
         raw_xm = []
         for i in range(n):

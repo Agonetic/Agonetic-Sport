@@ -347,6 +347,59 @@ class UnchangedFilesTest(OptaFilesCase):
         self.assertEqual(self.facts(self.m1, self.m2), facts)
         self.assertEqual(self.published(), published)
 
+    def test_an_unchanged_appearance_counts_once_only_when_one_of_its_rows_changes(self):
+        from test_panna_halves_e2e import figures_file, lineups_file
+        from vega.panna.sync import run_sync
+
+        # A lineup player has independent detail and starter rows.
+        for name, write, rows, correction in (
+            ("opta_lineups.parquet", lineups_file, LINEUPS, ("m1", H, "h1", True, 1, 25)),
+            ("opta_player_stats.parquet", figures_file, FIGURES, ("m1", H, "h1", 2, 0)),
+        ):
+            edited = changed(rows, correction[:3], correction)
+            for batch, expected in ((rows, 8), (rows, 0), (edited, 1), (edited, 0)):
+                with self.subTest(asset=name, expected=expected):
+                    path = write(self.dir / name, batch)
+                    asset = dict(release_tag="opta-latest", name=name, path=str(path), size=path.stat().st_size)
+                    before = self.rows(self.m1, self.m2)
+                    done = run_sync(self.db, assets=[asset], scratch_dir=self.dir / "scratch", force=True)
+                    self.assertEqual(done["status"], "ok", done)
+                    if not expected:
+                        self.assertEqual(self.rows(self.m1, self.m2), before)
+                    stored = self.db.execute("""SELECT rows_processed, rows_written FROM ops.panna_sync_state
+                                                WHERE release_tag='opta-latest' AND asset_name=%s""", (name,)).fetchone()
+                    self.assertEqual((stored, done["rows_written"]), ((8, expected), expected))
+
+    def test_a_final_correction_in_another_batch_does_not_republish_on_replay(self):
+        from test_panna_halves_e2e import figures_file, lineups_file, xmetrics_file
+        from vega.panna import ingest
+        for write, read, earlier, final in (
+            (lineups_file, lambda p: ingest.load_lineups(self.db, p, {}, set()),
+             (True, 1, 90), (False, None, 15)),
+            (figures_file, lambda p: ingest.load_player_stats(self.db, p, {}, set()), (0, 0), (3, 0)),
+            (xmetrics_file, lambda p: ingest.load_xmetrics(self.db, p), (0.25, 0.1), (0.85, 0.3)),
+        ):
+            path = write(self.dir / "corrections.parquet", [
+                ("m1", H, "h1", *earlier), ("unknown", H, "h1", *earlier),
+                ("m2", H, "h2", *earlier), ("m1", H, "h1", *final)])
+            with self.subTest(asset=write.__name__), mock.patch.object(ingest, "BATCH_SIZE", 2):
+                read(path)
+                self.db.execute("DELETE FROM ops.dirty_scopes")
+                before = self.published()
+                # Metrics refresh played rows' timestamps, even when the measures stay the same.
+                refreshed = ("player_match_stats",) if write is xmetrics_file else ()
+                prior = self.rows(self.m1, self.m2, but=refreshed)
+                self.assertEqual(read(path), (4, 0))
+                self.assertEqual(self.rows(self.m1, self.m2, but=refreshed), prior)
+                self.assert_published(before)
+                self.assertEqual(self.published(), before)
+        self.assertEqual(self.db.execute(
+            """SELECT d.minutes_played, s.goals, x.xg
+               FROM core.opta_lineup_details d JOIN core.player_match_stats s USING (season_id,match_id,player_id)
+               JOIN core.opta_player_xmetrics x USING (season_id,match_id,player_id)
+               WHERE d.season_id=2026 AND d.match_id=%s AND d.player_id=%s""",
+            (self.m1, self.player["h1"])).fetchone(), (15, 3, 0.85))
+
     def test_a_row_twice_in_a_file_is_not_published_every_night(self):
         """N6: the last one counts, tonight and tomorrow."""
         twice = {"figures": [*FIGURES, ("m1", H, "h2", 0, 1)], "xmetrics": [*XMETRICS, ("m1", H, "h1", 0.9, 0.8)],

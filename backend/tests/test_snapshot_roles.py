@@ -282,6 +282,18 @@ class CupPeriodsTest(RolesBase):
         self.assertEqual(self.public()[1], scores)
         self.assertEqual(self.public(before["etag"])[0]["conditional"], 304)
 
+    def test_a_new_half_time_cannot_exceed_an_omitted_regulation_score(self):
+        body = copy.deepcopy(EDITIONS["euro:2024"])
+        scope = self.match(body, "England", "Switzerland")["score"]
+        scope.update(ft=[0, 0], ht=[0, 0])
+        self.assertEqual(self.euro(body, 0), "ok")
+        before, scores = self.public()
+        del scope["ft"]
+        scope["ht"] = [1, 0]
+        self.assertEqual(self.euro(body, 2), "PERIODS_CONFLICT")
+        self.assertEqual(self.public()[1], scores)
+        self.assertEqual(self.public(before["etag"])[0]["conditional"], 304)
+
 
 class OpenMatchdayRolesTest(RolesBase):
     """35p–35s: a fixture moved, ambiguous moves, withdrawals with what holds them, a late match version."""

@@ -549,6 +549,36 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(self.db.execute("SELECT provider_key FROM core.provider_ids WHERE entity_type='match'").fetchall(),
                              [(current["id"],)])
 
+    def test_grouped_pitch_calendar_reserves_the_replay_without_creating_a_cancelled_duplicate(self):
+        fixture = self._opta_calendar()
+        mid = fixture("2026-05-14", (2, 1), reverse=True)
+        old = self._away_first("m_008318", "2026-05-13", (None, None), status="canceled")
+        real = self._away_first("m_008319", "2026-05-14", (2, 1))
+        for rows, expected in (([old, real], [None, mid]), ([real, old], [mid, None])):
+            batch = self.normalize("league_matches", {"matches": rows})
+            self.assertEqual(self.store.save_matches(batch, self.edition, family="league_matches"), expected)
+            self.assertEqual(self.db.execute("SELECT id FROM core.matches").fetchall(), [(mid,)])
+            self.assertEqual(self.db.execute("SELECT provider_key FROM core.provider_ids WHERE entity_type='match' AND provider='pitchapi'").fetchall(),
+                             [(real["id"],)])
+
+    def test_pitch_can_report_the_replay_under_the_previously_cancelled_key(self):
+        fixture = self._opta_calendar()
+        mid = fixture("2026-05-14", (2, 1), reverse=True)
+        old = self._away_first("m_008322", "2026-05-13", (None, None), status="canceled")
+        real = self._away_first(old["id"], "2026-05-14", (2, 1))
+        self.assertEqual(self.store.save_matches(self.normalize("summary", old), self.edition), [None])
+        self.assertEqual(self.store.save_matches(self.normalize("summary", real), self.edition), [mid])
+
+    def test_pitch_cancelled_and_played_keys_are_independent_of_sorting(self):
+        fixture = self._opta_calendar()
+        mid = fixture("2026-05-14", (2, 1), reverse=True)
+        old = self._away_first("m_008329", "2026-05-13", (None, None), status="canceled")
+        real = self._away_first("m_008328", "2026-05-14", (2, 1))
+        batch = self.normalize("league_matches", {"matches": [real, old]})
+        self.assertEqual(self.store.save_matches(batch, self.edition, family="league_matches"), [mid, None])
+        self.assertEqual(self.db.execute("SELECT id FROM core.matches").fetchall(), [(mid,)])
+        self.assertFalse(self.db.execute("SELECT 1 FROM ops.identity_review WHERE entity_type='match'").fetchall())
+
     def test_a_cancelled_old_pitch_date_cannot_replace_the_only_known_kickoff(self):
         self._opta_calendar()
         body = self._away_first("m_008314", "2026-05-14", (2, 1))

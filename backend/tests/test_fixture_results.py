@@ -100,6 +100,9 @@ class FixtureResults(unittest.TestCase):
                 self.assertEqual(self.ledger(), proof)
         self.save(dict(self.row, status="canceled"), family="summary", delta=5)
         self.assertEqual(self.sql(f"SELECT status,match_date FROM {TABLE}").fetchall(), [("withdrawn", None)])
+        withdrawn = self.ledger()
+        self.save(dict(self.row, status="canceled"), family="summary", delta=6)
+        self.assertEqual(self.ledger(), withdrawn)
 
     def test_collector_calendar_summary_and_league_use_payload_before_overwrite(self):
         api = FakeApi()

@@ -79,6 +79,35 @@ class ReconciledResults(CupFilesCase):
         links, _ = self.reconcile(self.fixture("real"))
         self.assertEqual(links["real"][0], mid)
 
+    def test_grouped_opta_calendar_does_not_create_a_cancelled_duplicate_of_the_replay(self):
+        mid = self.pitch_game("current", score=(2, 1))
+        stale = self.fixture("old", score=(None, None), days=11, status="Cancelled")
+        real = self.fixture("real")
+        for batch in ((stale, real), (real, stale), (stale,)):
+            links, stats = self.reconcile(*batch)
+            self.assertNotIn("old", links)
+            self.assertEqual((stats["quarantined_match"], stats["created"]), (1, 0))
+            self.assertEqual(self.db.execute("SELECT id FROM core.matches").fetchall(), [(mid,)])
+            self.assertEqual(self.db.execute("SELECT provider_key FROM core.provider_ids WHERE entity_type='match' AND provider='opta'").fetchall(),
+                             [("real",)])
+
+    def test_the_same_opta_key_can_supply_the_corrected_match_after_a_cancelled_date(self):
+        mid = self.pitch_game("current", score=(2, 1))
+        stale = self.fixture("replay", score=(None, None), days=11, status="Cancelled")
+        links, _ = self.reconcile(stale)
+        self.assertNotIn("replay", links)
+        links, _ = self.reconcile(self.fixture("replay"))
+        self.assertEqual(links["replay"][0], mid)
+
+    def test_an_existing_opta_link_cannot_be_duplicated_by_a_late_cancellation(self):
+        mid = self.pitch_game("current", score=(2, 1))
+        real = self.fixture("real")
+        stale = self.fixture("stale", score=(None, None), days=11, status="Cancelled")
+        for batch in ((real,), (real, stale), (stale,)):
+            links, _ = self.reconcile(*batch)
+            self.assertNotIn("stale", links)
+            self.assertEqual(self.db.execute("SELECT id FROM core.matches").fetchall(), [(mid,)])
+
     def test_a_retired_key_cannot_supply_a_new_summary(self):
         from vega.store import connect_local
         mid = self.match("old", score=(None, None), status="not_started")

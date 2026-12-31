@@ -109,6 +109,16 @@ class ParseTest(unittest.TestCase):
         self.assertIsNone(match("SD Eibar", "espagne"))  # reviewed, but a club the base does not hold
         self.assertIsNone(match("Olympique Lyonnaise", "france"))  # a spelling nobody reviewed
 
+    def test_empty_comparison_keys_cannot_identify_clubs_or_nations(self):
+        with self.subTest(case="cup"):
+            self.assertIsNone(identity.match_team({("", False): {(1, "JPN")}}, "大阪 (JPN)", False, None))
+        with self.subTest(case="nation"):
+            self.assertIsNone(identity.match_team({("", True): {(1, "JPN")}}, "中国", True, None))
+        with self.subTest(case="archive"):
+            self.assertEqual(identity._archive_match(({("japon", ""): {1}}, {}), "大阪", "japon"), (None, False))
+        with self.subTest(case="twins"):
+            self.assertEqual(identity.nation_twins([(1, "日本", "openfootball"), (2, "中国", "openligadb")]), [])
+
     def test_club_world_cup_spellings(self):
         # "Name (XXX)": the club of that name in that country, or of its reviewed spelling.
         pitch = {("chelsea", False): {(1, "ENG")}, ("alain", False): {(2, "UAE"), (3, "KSA")}, ("realmadrid", False): {(4, "ESP")},
@@ -588,6 +598,26 @@ class SourceIdentityTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT name FROM core.teams WHERE id = 2").fetchone()[0], "Germany")
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.teams").fetchone()[0], teams)
         self.assertEqual(self.db.execute("SELECT count(*), count(DISTINCT match_id) FROM api.cup_matches").fetchone(), (3, 3))
+
+    def test_two_different_clubs_with_no_latin_letters_keep_their_own_games(self):
+        from vega.sources import cups
+
+        with self.db.transaction(force_rollback=True):
+            x = self.db.execute
+            x("INSERT INTO core.countries(code) VALUES ('JPN') ON CONFLICT DO NOTHING")
+            tokyo = x("INSERT INTO core.teams(name, country_code) VALUES ('東京','JPN') RETURNING id").fetchone()[0]
+            x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team','pitchapi','t_tokyo1',%s)", (tokyo,))
+            body = {"name": "Club World Cup 2025", "season": "2025",
+                    "source": {"name": "OpenFootball", "url": "https://github.com/openfootball/club-world-cup"},
+                    "matches": [{"round": "Final", "date": "2025-07-13", "team1": "大阪 (JPN)",
+                                 "team2": "Test United (AUS)", "score": {"ft": [1, 0]}}]}
+            cups.save(self.db, "open-cups", "club-world-cup", "2025", body, NOW)
+            osaka = x("SELECT id FROM core.teams WHERE name='大阪 (JPN)'").fetchone()[0]
+            for _ in range(2):
+                identity.run(self.db, None, "teams", NOW)
+                self.assertEqual(x("SELECT home_team_id FROM core.matches WHERE match_date='2025-07-13' AND home_team_id IN (%s,%s)",
+                                   (tokyo, osaka)).fetchall(), [(osaka,)])
+                self.assertEqual(x("SELECT merged_into FROM core.teams WHERE id=%s", (osaka,)).fetchone(), (None,))
 
     def test_world_cup_of_clubs_teams_merge_into_their_clubs(self):
         from vega.sources import cups

@@ -443,7 +443,11 @@ class TestME7DatabaseAndViewsE2E(unittest.TestCase):
                 if "Relation Name" in node:
                     scans.add(node["Relation Name"])
                     self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 2)
-            self.assertEqual(scans, {"match_events_s2025", "matches"})
+                    # The common event view also looks up a report by season and match.
+                    # No report may supply or hide a dismissal.
+                    if node["Relation Name"] == "match_goal_reports":
+                        self.assertEqual(node["Actual Rows"], 0)
+            self.assertEqual(scans, {"match_events_s2025", "matches", "match_goal_reports"})
 
     def test_me2a_me7d_inplay_events_and_finished_guards_in_sql(self):
         x = self.db.execute

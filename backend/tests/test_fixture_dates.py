@@ -209,6 +209,23 @@ class CupDates(Base):
         repair_duplicate_entities(self.db, dry_run=False)
         self.assertEqual({m: self.snapshot(m) for m in before}, before)
 
+    def test_return_losing_its_period_evidence_after_planning_stays_separate(self):
+        self.cup()
+        other = self.played("pitchapi", (1, 1), -7)
+        same = self.played("pitchapi", (2, 2), extra=True)
+        duplicate = self.played("opta", (1, 1))
+        self.lineups(self.clubs, same, duplicate)
+        execute = reconcile._execute_match_merges
+
+        def correction(*args, **kwargs):
+            self.x("UPDATE core.matches SET home_score_90=NULL, away_score_90=NULL WHERE id=%s", same)
+            return execute(*args, **kwargs)
+
+        with patch.object(reconcile, "_execute_match_merges", correction):
+            result = repair_duplicate_entities(self.db, dry_run=False)
+        self.assertEqual((result["matches_found"], result["matches_merged"]), (1, 0))
+        self.assertEqual(self.ids(self.ed), {other, same, duplicate})
+
     def test_repair_reserves_both_ends_even_without_lineup_proof(self):
         self.cup()
         clubs = self.clubs

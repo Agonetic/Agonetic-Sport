@@ -9,7 +9,7 @@
  * --models a,b   --effort low   --only category-or-id,…   --out folder (the table, and every answer to read)
  *
  * VEGA_READ_ORIGIN: the read API with the real season (CloudFront, or a replay). While its paywall is on, VEGA_PASS_KEYS
- * and VEGA_PASS_KEY_CURRENT too. No quota is counted: this never goes through the account store.
+ * and VEGA_PASS_KEY_CURRENT too, or VEGA_EVAL_FREE=1: every question a free account's, what a plan opens not judged. No quota is counted: this never goes through the account store.
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -48,8 +48,8 @@ const middle = (values, share = 0.5) => [...values].sort((a, b) => a - b)[Math.m
 const seconds = (ms) => (ms / 1000).toFixed(1);
 
 /** One question to one model: its answer, its faults, its cost and its times. */
-export async function ask(question, { client, model, effort, api, catalogue, today, code = HERE, held = catalogue }) {
-  const { level = 2 } = question;
+export async function ask(question, { client, model, effort, api, catalogue, today, code = HERE, held = catalogue, isFree = false }) {
+  const level = isFree ? 1 : (question.level ?? 2);
   const read = api.reader({ accountId: "eval", level });
   const season = (await held(read)).defaultSeason;
   let answer = "",
@@ -88,8 +88,8 @@ export async function ask(question, { client, model, effort, api, catalogue, tod
     },
   });
   const ended = Date.now();
-  // The facts after the answer, with a founder's pass: a match may end in between, so a miss is worth a look.
-  const whole = api.reader({ accountId: "eval", level: 4 });
+  // The facts after the answer, with the widest pass there is: a match may end in between, so a miss is worth a look.
+  const whole = api.reader({ accountId: "eval", level: isFree ? 1 : 4 });
   const facts = await question.facts?.(async (name, input) => (await runTool(name, input, { read: whole, catalogue, today, redistributes: false })).value).catch(() => null);
   const said = { ...outcome, answer, charts };
   const sources = JSON.stringify([question.question, question.history ?? [], reads, charts, today, season]);
@@ -194,7 +194,7 @@ export async function main(argv, { env = process.env, print = console.log, anthr
   const api = createLocalApi(env.VEGA_READ_ORIGIN, { env, ...(ask_ && { fetch: ask_ }) });
   const runs = {};
   for (const model of models) {
-    const setting = { client, model, effort, api, catalogue: createCatalogue(), today };
+    const setting = { client, model, effort, api, catalogue: createCatalogue(), today, isFree: Boolean(env.VEGA_EVAL_FREE) };
     const arms = [...(before ? [[`${model}, before`, { ...setting, code: before, held: before.createCatalogue() }]] : []), [model, setting]];
     await Promise.all(arms.map(async ([name, one]) => (runs[name] = await series(questions, one))));
     for (const [name] of arms) print(`${name}: ${passed(runs[name])}, ${unjudgedCount(runs[name])} unjudged, $${runs[name].reduce((sum, a) => sum + a.dollars, 0).toFixed(2)}`);

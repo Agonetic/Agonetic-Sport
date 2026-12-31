@@ -428,6 +428,7 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
         before, api = all_data(), self.api(season)
         preview = self.regulation_command("--dry-run")
         self.assertEqual(preview["matches"], 1, preview)
+        self.assertEqual((preview["dry_run"], preview["updated"]), (True, 0))
         token = preview["plan_sha256"]
         self.regulation_command(status="invalid_scope")
         self.regulation_command("--dry-run", "--at-most", "1", status="invalid_scope")
@@ -443,6 +444,7 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
                   - 'updated_at' - 'revision' AS fields FROM core.matches m""")
         applied = self.regulation_command("--plan-sha256", current["plan_sha256"], "--at-most", "1")
         self.assertEqual(applied["matches"], 1)
+        self.assertEqual(applied, current | {"dry_run": False, "updated": 1})
         self.assertEqual(self.x("""SELECT home_score,away_score,home_score_90,away_score_90 FROM api.archive_matches
                                    WHERE match_id=%s""", (mid,)).fetchone(), (2, 2, 2, 1))
         after = self.api(season)

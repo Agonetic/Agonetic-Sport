@@ -453,6 +453,30 @@ class Split(Base):
         for player in (self.gone, self.stays):
             self.plays(third, player, 20)
 
+    def test_split_keeps_first_grade_and_closed_round_for_surviving_player(self):
+        self.mislinked()
+        run = self.one("INSERT INTO agg.power_runs(kind, season_id, method_version) VALUES ('elo', 2026, 'test') RETURNING id")
+        self.x("""INSERT INTO agg.player_match_grades(season_id, match_id, player_id, award_season, z, first_z,
+                                                      role, minutes, run_id)
+                  VALUES (2026, %s, %s, 2026, 1.6, 1.3, 'ST', 90, %s)""", self.told, self.stays, run)
+        self.x("""INSERT INTO agg.league_rounds(competition_season_id,round_key,season_id,label,window_start,window_end,
+                         matches,played,excused,last_match_at,status,closed_at)
+                  VALUES (%s,'R1',2026,'First','2026-09-20','2026-09-21',1,1,0,'2026-09-20','closed',now())""", self.league_)
+        self.x("""INSERT INTO agg.round_teams(competition_season_id,round_key,slot,line,slot_role,formation,
+                         player_id,team_id,match_id,season_id,role,minutes,z)
+                  VALUES (%s,'R1',1,3,'midfielder','442',%s,%s,%s,2026,'midfielder',90,1.3)""", self.league_, self.stays, self.home, self.told)
+
+        def frozen():
+            return (self.x("SELECT player_id,match_id,first_z FROM agg.player_match_grades").fetchall(),
+                    self.x("SELECT player_id,match_id,z FROM agg.round_teams").fetchall())
+
+        held = frozen()
+        for expected in (1, 0):
+            with self.subTest(splits=expected):
+                self.assertEqual(self.repair()["unhijack_repaired"], expected)
+                self.assertEqual(self.merged(), {self.gone: self.stays})
+                self.assertEqual(frozen(), held)
+
     def test_an_unrelated_appearance_cannot_hide_a_positive_shirt_conflict(self):
         self.key("player", "opta", self.stays, "displaced")
         self.plays(self.tie, self.stays, 20)

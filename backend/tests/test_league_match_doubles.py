@@ -1049,6 +1049,47 @@ class TwoSources(Base):
                                                      model_version, kickoff_at, first_computed_at, computed_at)
                   VALUES (%s, 2026, 0.45, 0.25, 0.30, 1.5, 1.2, -0.02, 1550, 1500, 0.1, 0.0, 'v2', '2026-12-03T02:00Z', '2026-12-02T12:00Z', '2026-12-03T01:00Z')""", match)
 
+    def _manual_pair(self, ours, theirs, explicit=False):
+        from vega.panna import identity_cli, reconcile
+        with psycopg.connect(DSN, autocommit=True) as calc:
+            calc.execute("SET ROLE vega_calc")
+            self.x("SET ROLE vega_collect")
+            try:
+                if explicit:
+                    return identity_cli.repair_match_pairs(self.db, pairs=[(theirs, ours)], calc_conn=calc)
+                return reconcile.repair_duplicate_entities(self.db, calc_conn=calc)
+            finally:
+                self.x("RESET ROLE")
+
+    def test_manual_match_cleanup_joins_only_corroborated_goals_and_shots(self):
+        ours, theirs = self.final()
+        players = self.players("A", "B", "C", "D")
+        self.told(ours, players, 12, saves=1)
+        self.told(theirs, players, 11, xg=0.4)
+        for _ in range(2):
+            self._manual_pair(ours, theirs)
+            self.assertGone(theirs, ours)
+            self.assertEqual([self.count(t, ours) for t in ("match_events", "shots")], [3, 3])
+            self.assertEqual(self.one("SELECT count(*) FROM core.player_match_stats WHERE season_id=%s AND match_id=%s AND xg IS NOT NULL AND saves=1", SEASON, ours), 4)
+
+    def test_manual_match_cleanup_holds_conflicting_goal_times(self):
+        ours, theirs = self.final()
+        players = self.players("A", "B", "C", "D")
+        self.told(ours, players, 12)
+        self.told(theirs, players, 11)
+        self.x("UPDATE core.match_events SET minute=80 WHERE season_id=%s AND match_id=%s AND minute=11", SEASON, theirs)
+        self._manual_pair(ours, theirs)
+        self.assertEqual(self.ids(self.edition), {ours, theirs})
+
+    def test_manual_match_selection_does_not_publish_six_goals_for_a_two_one(self):
+        ours, theirs = self.final()
+        players = self.players("A", "B", "C", "D")
+        self.told(ours, players, 12)
+        self.told(theirs, players, 11)
+        self._manual_pair(ours, theirs, explicit=True)
+        self.assertGone(theirs, ours)
+        self.assertEqual([self.count(t, ours) for t in ("match_events", "shots")], [3, 3])
+
     def _both_forecasts(self):
         keeper, other = self.final()
         self.forecast(other)

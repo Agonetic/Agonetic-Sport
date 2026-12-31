@@ -8744,6 +8744,14 @@ def _execute_match_merges(
                             continue
                     elif d_mid not in pitch_only or (rule == "moved_known_once" and c_mid not in opta):
                         continue
+                # A fixture ID or a date proves no more about individual goals
+                # than the nightly pairing. Compare both reports before moving events.
+                if rule == "one_match_two_sources" or (
+                    rule in {"date_2d", "score_14d", "explicit_match_pair", "regular_edition_tier5"}
+                    and d_st in ("finished", "awarded") and c_st in ("finished", "awarded")
+                ):
+                    details_by_loser[d_mid] = {}
+                if (rule in league_rules and recheck_league is not None) or d_mid in details_by_loser:
                     if any((row[4], row[11], row[12], *row[7:11], *row[13:19], row[19], row[3]) !=
                            (rec[8], rec[9], rec[13], *rec[6:8], *rec[11:13], *rec[14:20], rec[10], rec[20])
                            for row, rec in ((live_matches[d_mid], d_rec), (live_matches[c_mid], c_rec))):
@@ -8967,8 +8975,7 @@ def _execute_match_merges(
                     }
                 for item in verified_pairs:
                     d_mid, c_mid, sid, rule, d_rec, c_rec = item
-                    if rule == "one_match_two_sources":
-                        details_by_loser[d_mid] = {}
+                    if d_mid in details_by_loser:
                         if _league_coverage_conflict(cur, d_rec, c_rec, lock=True, plan=details_by_loser[d_mid]):
                             continue
                         if recheck_league and league_pairs.get((rule, d_mid, c_mid)) != details_by_loser[d_mid]:
@@ -9295,7 +9302,7 @@ def _execute_match_merges(
                 )
                 promote_loser_pitch_key = bool(rule.startswith("pitch_") and not is_ghost_rule and is_live_progression and d_mid in pitch)
                 eff_adopt_opta = bool(adopt_opta_date and (d_mid in opta_only))
-                if rule == "one_match_two_sources":
+                if d_mid in details_by_loser:
                     _align_match_details(cur, sid, d_mid, c_mid, details_by_loser[d_mid])
                 if is_ghost_rule:
                     if rule in _PREPARED_GHOST_RULES:

@@ -1,0 +1,215 @@
+# OpenFootball/euro, 88d150a6c8db43925ea327b87e990f653c999b11 (CC0-1.0). Match lines only.
+= 1960
+▪ Semi-finals
+July 6
+20:00    France  v Yugoslavia   4-5            @ Parc des Princes, Paris
+20:30    Czechoslovakia  v Soviet Union  0-3    @ Stade Vélodrome, Marseille
+▪ Third place play-off
+July 9
+21:30     Czechoslovakia   v France  2-0       @ Stade Vélodrome, Marseille
+▪ Final
+July 10
+20:30    Soviet Union   v Yugoslavia  2-1 a.e.t.  @ Parc des Princes, Paris
+= 1964
+▪ Semi-finals
+June 17
+20:00      Spain v Hungary    2-1 a.e.t.     @ Santiago Bernabéu, Madrid
+22:30      Denmark   v Soviet Union   0-3    @ Camp Nou, Barcelona
+▪ Third place play-off
+June 20
+20:00     Hungary  v Denmark  3-1 a.e.t.     @ Camp Nou, Barcelona
+▪ Final
+June 21
+18:30     Spain   v Soviet Union  2-1     @ Santiago Bernabéu, Madrid
+= 1968
+▪ Semi-finals
+June 5
+18:00      Italy   v Soviet Union   0-0 a.e.t.   @ Stadio San Paolo, Naples
+21:15     Yugoslavia   v England   1-0       @ Stadio Comunale, Florence
+▪ Third place play-off
+June 8
+15:00   England    v Soviet Union  2-0     @ Stadio Olimpico, Rome
+▪ Final
+June 8
+21:15    Italy   v Yugoslavia   1-1 a.e.t.   @ Stadio Olimpico, Rome
+▪ Final, Replay
+June 10
+21:15   Italy   v Yugoslavia   2-0      @ Stadio Olimpico, Rome
+= 1976
+▪ Semi-finals
+June 16 20:15 @ Zagreb, Maksimir Stadion
+Czechoslovakia   3-1 a.e.t.  Netherlands
+June 17 20:15 @ Beograd, Crvena zvezda
+West Germany     4-2 a.e.t.  Yugoslavia
+▪ Third place play-off
+June 19 20:15 @ Zagreb, Maksimir Stadion
+Netherlands      3-2 a.e.t.   Yugoslavia
+▪ Final
+June 20 20:15 @ Beograd, Crvena zvezda
+Czechoslovakia   2-2 a.e.t., 5-3 pen.  West Germany
+= 1984
+▪ Group 1
+France           1-0 Denmark
+Belgium          2-0 Yugoslavia
+France           5-0 Belgium
+Denmark          5-0 Yugoslavia
+France           3-2 Yugoslavia
+Denmark          3-2 Belgium
+▪ Group 2
+West Germany     0-0 Portugal
+Spain            1-1 Romania
+West Germany     2-1 Romania
+Portugal         1-1 Spain
+West Germany     0-1 Spain
+Portugal         1-0 Romania
+▪ Semi-finals
+June 23 20:00    France           3-2 a.e.t.            Portugal  @ Marseille
+June 24 20:00    Spain            1-1 a.e.t., 5-4 pen.  Denmark   @ Lyon
+▪ Final
+June 27 20:00 @ Paris
+France           2-0 Spain
+= 1992
+▪ Group 1
+Sweden           1-1 France
+Denmark          0-0 England
+France           0-0 England
+Sweden           1-0 Denmark
+Sweden           2-1 England
+France           1-2 Denmark
+▪ Group 2
+Netherlands      1-0 Scotland
+Germany          1-1 CIS
+Germany          2-0 Scotland
+Netherlands      0-0 CIS
+Scotland         3-0 CIS
+Netherlands      3-1 Germany
+▪ Semi-finals
+June 21 20:15   Sweden           2-3                   Germany   @ Stockholm
+June 22 20:15   Netherlands      2-2 a.e.t., 4-5 pen.  Denmark   @ Göteborg
+▪ Final
+June 26 20:15 @ Göteborg
+Denmark          2-0 Germany
+= 1996
+▪ Group A
+June 8   @ London            England          1-1 Switzerland
+June 10  @ Birmingham        Netherlands      0-0 Scotland
+June 13  @ Birmingham        Switzerland      0-2 Netherlands
+June 15  @ London            Scotland         0-2 England
+June 18  @ Birmingham        Scotland         1-0 Switzerland
+June 18  @ London            Netherlands      1-4 England
+▪ Group B
+June 9   @ Leeds             Spain            1-1 Bulgaria
+June 10  @ Newcastle         Romania          0-1 France
+June 13  @ Newcastle         Bulgaria         1-0 Romania
+June 15  @ Leeds             France           1-1 Spain
+June 18  @ Newcastle         France           3-1 Bulgaria
+June 18  @ Leeds             Romania          1-2 Spain
+▪ Group C
+June 9   @ Manchester        Germany          2-0 Czech Republic
+June 11  @ Liverpool         Italy            2-1 Russia
+June 14  @ Liverpool         Czech Republic   2-1 Italy
+June 16  @ Manchester        Russia           0-3 Germany
+June 19  @ Liverpool         Russia           3-3 Czech Republic
+June 19  @ Manchester        Italy            0-0 Germany
+▪ Group D
+June 9   @ Sheffield         Denmark          1-1 Portugal
+June 11  @ Nottingham        Turkey           0-1 Croatia
+June 14  @ Nottingham        Portugal         1-0 Turkey
+June 16  @ Sheffield         Denmark          0-3 Croatia
+June 19  @ Nottingham        Croatia          0-3 Portugal
+June 19  @ Sheffield         Denmark          3-0 Turkey
+▪ Quarter-finals
+June 22 15:00 @ London
+England          0-0 Spain           (aet, 4-2 pen)
+June 22 18:30 @ Liverpool
+France           0-0 Netherlands     (aet, 5-4 pen)
+June 23 15:00 @ Manchester
+Germany          2-1 Croatia
+June 23 18:30 @ Birmingham
+Portugal         0-1 Czech Republic
+▪ Semi-finals
+June 26 16:00 @ Manchester
+France           0-0 Czech Republic   (aet, 5-6 pen)
+June 26 19:30 @ London
+England          1-1 Germany          (aet, 5-6 pen)
+▪ Final
+June 30 19:00 @ London
+Germany          2-1 Czech Republic   (aet/gg)
+= 2000
+▪ Group A
+June 12 18:00 @ Liège       Germany            1-1 Romania
+20:45 @ Eindhoven   Portugal           3-2 England
+June 17 18:00 @ Arnhem      Romania            0-1 Portugal
+20:45 @ Charleroi   England            1-0 Germany
+June 20 20:45 @ Charleroi   England            2-3 Romania
+20:45 @ Rotterdam   Portugal           3-0 Germany
+▪ Group B
+June 10 20:45 @ Brussel     Belgium            2-1 Sweden
+June 11 14:30 @ Arnhem      Turkey             1-2 Italy
+June 14 20:45 @ Bruxelles   Italy              2-0 Belgium
+June 15 20:45 @ Eindhoven   Sweden             0-0 Turkey
+June 19 20:45 @ Brussel     Turkey             2-0 Belgium
+20:45 @ Eindhoven   Italy              2-1 Sweden
+▪ Group C
+June 13 18:00 @ Rotterdam   Spain              0-1 Norway
+20:45 @ Charleroi   Yugoslavia         3-3 Slovenia
+June 18 18:00 @ Amsterdam   Slovenia           1-2 Spain
+20:45 @ Liège       Norway             0-1 Yugoslavia
+June 21 18:00 @ Brugge      Yugoslavia         3-4 Spain
+18:00 @ Arnhem      Slovenia           0-0 Norway
+▪ Group D
+June 11 18:00 @ Brugge      France             3-0 Denmark
+20:45 @ Amsterdam   Netherlands        1-0 Czech Republic
+June 16 18:00 @ Brugge      Czech Republic     1-2 France
+20:45 @ Rotterdam   Denmark            0-3 Netherlands
+June 21 20:45 @ Amsterdam   France             2-3 Netherlands
+20:45 @ Liège       Denmark            0-2 Czech Republic
+▪ Quarter-finals
+June 24 18:00 @ Amsterdam   Portugal           2-0 Turkey
+20:45 @ Bruxelles   Italy              2-0 Romania
+June 25 18:00 @ Rotterdam   Netherlands        6-1 Yugoslavia
+20:45 @ Brugge      France             2-1 Spain
+▪ Semi-finals
+June 28 20:45 @ Brussel     Portugal           1-2 France                  (aet/gg)
+June 29 18:00 @ Amsterdam   Italy              0-0 Netherlands             (aet, 3-1 pen)
+▪ Final
+July 2 20:00 @ Rotterdam   France             2-1 Italy                   (aet/gg)
+= 2004
+▪ Group A
+June 12   Portugal           1-2 Greece
+Spain              1-0 Russia
+June 16   Greece             1-1 Spain
+Russia             0-2 Portugal
+June 20   Spain              0-1 Portugal
+Russia             2-1 Greece
+▪ Group B
+June 13   Switzerland        0-0 Croatia
+France             2-1 England
+June 17   England            3-0 Switzerland
+Croatia            2-2 France
+June 21   Croatia            2-4 England
+Switzerland        1-3 France
+▪ Group C
+June 14   Denmark            0-0 Italy
+Sweden             5-0 Bulgaria
+June 18   Bulgaria           0-2 Denmark
+Italy              1-1 Sweden
+June 22   Italy              2-1 Bulgaria
+Denmark            2-2 Sweden
+▪ Group D
+June 15   Germany            1-1 Netherlands
+Czech Republic     2-1 Latvia
+June 19   Germany            0-0 Latvia
+Netherlands        2-3 Czech Republic
+June 23   Netherlands        3-0 Latvia
+Germany            1-2 Czech Republic
+▪ Quarter-finals
+June 24 19:45  Portugal           2-2 England      (aet, 6-5 pen)  @ Estádio da Luz, Lisbon
+June 25 19:45  France             0-1 Greece                       @ Estádio José Alvalade, Lisbon
+June 26 19:45  Sweden             0-0 Netherlands  (aet, 4-5 pen)  @ Estádio Algarve, Faro/Loulé
+June 27 19:45  Czech Republic     3-0 Denmark                      @ Estádio do Dragão, Porto
+▪ Semi-finals
+June 30 19:45   Portugal           2-1 Netherlands                 @ Estádio José Alvalade, Lisbon
+July 1 19:45   Greece             1-0 Czech Republic   (aet/sg)    @ Estádio do Dragão, Porto
+▪ Final
+July 4 19:45   Portugal           0-1 Greece     @ Estádio da Luz, Lisbon

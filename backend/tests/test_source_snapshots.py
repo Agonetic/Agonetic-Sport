@@ -1076,6 +1076,143 @@ class CupPublishedPhasesTest(SnapshotDatabase):
             self.assertEqual(self.matches(key), old)
         self.assertEqual(count, 22)
 
+    # Frozen OpenFootball text -> real bridge -> scheduled source -> PostgreSQL -> public cup route.
+    # This independent list is in file order, including the goalless coin toss and the first, drawn
+    # final in 1968, all three golden goals, the silver goal and ten shoot-outs.
+    EURO_90 = {
+        "1960": [(1, 1)],
+        "1964": [(1, 1), (1, 1)],
+        "1968": [(0, 0), (1, 1)],
+        "1976": [(1, 1), (2, 2), (2, 2), (2, 2)],
+        "1984": [(1, 1), (1, 1)],
+        "1992": [(2, 2)],
+        "1996": [(0, 0), (0, 0), (0, 0), (1, 1), (1, 1)],
+        "2000": [(1, 1), (0, 0), (1, 1)],
+        "2004": [(1, 1), (0, 0), (0, 0)],
+    }
+
+    def euro(self, year):
+        raw = (FIXTURE.parent / "euro-history.txt").read_text()
+        text = raw.split(f"= {year}\n")[1].split("\n= ")[0]
+        with self.serving({f"euro:{year}": text}):
+            body = cups.bridge("projection", "open-cups", f"competition=euro&season={year}")["body"]
+        return text, body
+
+    def read_euro(self, key, text, at):
+        self.x("SET ROLE vega_collect")
+        try:
+            return self.read_cup(key, text, at)
+        finally:
+            self.x("RESET ROLE")
+
+    def test_euro_regulation_new_installs_replay_existing_23_and_leave_the_other_117_alone(self):
+        # The old digest already describes the entire official file. A digest hit must not skip the
+        # first repair. A re-read must not write even one match twice, or rename a nation.
+        total = changed = 0
+        for year, regular in self.EURO_90.items():
+            key = f"euro:{year}"
+            text, body = self.euro(year)
+            self.assertEqual(self.read_euro(key, text, NOW), "ok")
+            fresh = self.matches(key)
+            native = cups.match_rows("open-cups", "euro", year, body)
+            edition = self.edition(key)[0]
+            self.x("UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL WHERE competition_season_id=%s AND home_score_et IS NOT NULL", (edition,))
+            self.x("UPDATE core.competition_seasons SET cup_digest=%s WHERE id=%s", (cups.rows_digest(body["name"], native), edition))
+            before = self.matches(key)
+            # The modern display names differ in the stored editions. The historical team keys still agree.
+            self.x("UPDATE core.teams SET name='Czechia' WHERE name='Czech Republic'")
+            self.x("UPDATE core.teams SET name='Türkiye' WHERE name='Turkey'")
+            teams = self.x("SELECT id,name,xmin::text FROM core.teams ORDER BY id").fetchall()
+            self.assertEqual(self.read_euro(key, text, NOW + timedelta(days=1)), "ok")
+            after = self.matches(key)
+            self.assertEqual(list(after), list(before))
+            self.assertEqual(self.x("SELECT id,name,xmin::text FROM core.teams ORDER BY id").fetchall(), teams)
+            reviewed = iter(regular)
+            response = self.edition_response("euro", year)["matches"]
+            self.assertEqual(len(response), len(native))
+            for (provider_key, row), published in zip(native, response):
+                total += 1
+                source = body["matches"][row["position"]]
+                self.assertEqual((published["team1"], published["team2"]), (source["team1"], source["team2"]))
+                score = source["score"]
+                old, new = before[provider_key], after[provider_key]
+                if "et" not in score:
+                    self.assertEqual(old, new)
+                    self.assertEqual(published["score"], score)
+                    continue
+                self.assertNotIn("ft", score)
+                ft = next(reviewed)
+                self.assertEqual(new[5:7], ft, provider_key)
+                self.assertEqual(fresh[provider_key][5:7], ft)
+                self.assertEqual(new[:5] + new[7:13], old[:5] + old[7:13])
+                self.assertEqual(new[13], old[13] + 1)
+                self.assertEqual(published["score"], dict(score, ft=list(ft)))
+                changed += 1
+            self.assertIsNone(next(reviewed, None))
+            self.assertEqual(self.run_record("openfootball", f"open-cups:{key}")[2], len(regular))
+            version = self.x("SELECT version FROM ops.resource_versions WHERE resource_kind='competition_season' AND resource_id=%s", (edition,)).fetchone()
+            self.assertIsNotNone(version)
+            self.assertEqual(self.read_euro(key, text, NOW + timedelta(days=2)), "ok")
+            self.assertEqual(self.matches(key), after)
+            self.assertEqual(self.run_record("openfootball", f"open-cups:{key}")[2], 0)
+            self.assertEqual(self.x("SELECT version FROM ops.resource_versions WHERE resource_kind='competition_season' AND resource_id=%s",
+                                    (edition,)).fetchone(), version)
+        self.assertEqual((total, changed), (140, 23))
+
+    def test_euro_regulation_stops_on_a_changed_source_or_stored_match(self):
+        # Never absorb a new key, changed day, different sides, unknown FT, different ET, missing
+        # shoot-out, duplicate or unreviewed edition alongside a correction. Refuse on the last row
+        # after the first rows have passed, without a partial write on earlier matches.
+        year = "1976"
+        key = f"euro:{year}"
+        text, body = self.euro(year)
+        self.assertEqual(self.read_euro(key, text, NOW), "ok")
+        edition = self.edition(key)[0]
+        self.x("UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL WHERE competition_season_id=%s", (edition,))
+        self.x("UPDATE core.competition_seasons SET cup_digest=%s WHERE id=%s",
+               (cups.rows_digest(body["name"], cups.match_rows("open-cups", "euro", year, body)), edition))
+        for i, (old, new) in enumerate((("June 20", "June 21"), ("Czechoslovakia", "Other"), ("5-3 pen.", "3-5 pen."),
+                                        ("2-2 a.e.t.", "2-2 a.e.t. (1-1)"), ("4-2 a.e.t.", "3-2 a.e.t.")), 1):
+            with self.subTest(changed=old):
+                before = self.matches(key), self.edition(key)
+                self.assertEqual(self.read_euro(key, text.replace(old, new), NOW + timedelta(days=i)), "PERIODS_CONFLICT")
+                self.assertEqual((self.matches(key), self.edition(key)), before)
+        last = self.x("SELECT id FROM core.matches WHERE competition_season_id=%s ORDER BY archive_position DESC LIMIT 1", (edition,)).fetchone()[0]
+        for field in ("home_team_name='Other'", "match_date=match_date+1", "home_team_id=away_team_id",
+                      "home_score_90=1,away_score_90=1", "home_penalty_score=3,away_penalty_score=5",
+                      "home_score_et=1,away_score_et=1", "status='not_started'", "match_number=10"):
+            with self.subTest(stored=field), self.db.transaction(force_rollback=True):
+                self.x(f"UPDATE core.matches SET {field} WHERE id=%s", (last,))
+                before = self.matches(key), self.edition(key)
+                with self.assertRaises(SourceError):
+                    cups.save(self.db, "open-cups", "euro", year, body, NOW + timedelta(days=9))
+                self.assertEqual((self.matches(key), self.edition(key)), before)
+        for sql in ("UPDATE core.provider_ids SET is_current=false WHERE entity_type='match' AND entity_id=%s",
+                    "INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('match','opta','fixture',%s)",
+                    "UPDATE core.matches SET date_unverified=true WHERE id=%s",
+                    "UPDATE core.competition_seasons SET cup_digest='unreviewed' WHERE id=(SELECT competition_season_id FROM core.matches WHERE id=%s)"):
+            with self.subTest(sql=sql), self.db.transaction(force_rollback=True):
+                self.x(sql, (last,))
+                before = self.matches(key), self.edition(key)
+                with self.assertRaises(SourceError):
+                    cups.save(self.db, "open-cups", "euro", year, body, NOW + timedelta(days=9))
+                self.assertEqual((self.matches(key), self.edition(key)), before)
+        for change in ({"source": {}}, {"source": {"url": "https://example.invalid/euro"}}, {"season": "1972"}, {"matches": body["matches"] + body["matches"][-1:]}):
+            with self.db.transaction(force_rollback=True), self.assertRaises(SourceError):
+                cups.save(self.db, "open-cups", "euro", year, dict(body, **change), NOW + timedelta(days=10))
+
+    def test_euro_regulation_does_not_change_another_competition_or_unreviewed_year(self):
+        text, body = self.euro("1976")
+        with self.db.transaction():
+            cups.save(self.db, "open-cups", "world-cup-history", "1976", body, NOW)
+            cups.save(self.db, "open-cups", "euro", "1980", body, NOW)
+        other = ("world-cup-history:1976", "euro:1980")
+        controls = [self.matches(k) for k in other]
+        self.assertTrue(all(row[5:7] == (None, None) for rows in controls for row in rows.values()))
+        self.assertEqual(self.read_euro("euro:1976", text, NOW), "ok")
+        self.assertEqual([self.matches(k) for k in other], controls)
+        self.assertEqual([m[5:7] for m in self.matches("euro:1976").values()], self.EURO_90["1976"])
+
 
 if __name__ == "__main__":
     unittest.main()

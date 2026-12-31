@@ -146,6 +146,15 @@ class ShotClocks(OptaFilesCase):
                                    WHERE season_id=2026 AND match_id=%s AND provider_shot_key='101'""",
                                 (self.mid,)).fetchone(), (None, None, None, None))
 
+    def test_an_active_player_key_that_moved_since_the_seal_cannot_attest_a_legacy_shot(self):
+        self.cup()
+        self.missing()
+        self.x("""INSERT INTO ops.identity_baseline_keys(entity_type,provider,provider_key,entity_id,is_current,withheld,redirected)
+                  VALUES ('player','opta','h1',%s,true,true,false)""", (self.player["a1"],))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.x("UPDATE ops.identity_baseline_keys SET entity_id=%s WHERE provider_key='h1'", (self.player["h1"],))
+        self.assertEqual(self.command("--dry-run")["shots"], 2)
+
     def test_disputed_inputs_and_kicks_stay_out_of_a_clock_only_repair(self):
         self.cup()
         self.missing()

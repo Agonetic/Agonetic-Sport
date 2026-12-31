@@ -316,3 +316,81 @@ test("the phone transfers the same map without a main canvas pixel write", async
   }
   assert.equal(versions[0].writes, 0);
 });
+
+// Phones reserve the banner height on the body. The results and all
+// their children don't have to inherit each change to that height.
+test("only the phone page edge needs the consent height, including after a resize", async (t) => {
+  const page = await browser.newPage({
+    viewport: { width: 412, height: 823 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  t.after(() => page.close());
+  await page.goto(home);
+  await page.locator(".consent").waitFor();
+  const states = [];
+  for (const width of [412, 1280, 390]) {
+    const phone = width <= 640;
+    await page.setViewportSize({ width, height: 823 });
+    await page.waitForFunction((phone) => {
+      const height = document.querySelector(".consent").offsetHeight;
+      const style = getComputedStyle(
+        phone ? document.body : document.querySelector(".site-footer"),
+      );
+      const space = parseFloat(phone ? style.paddingBottom : style.marginTop);
+      return Math.abs(space - height - (phone ? 12 : 32)) < 1;
+    }, phone);
+    if (!phone) {
+      states.push(
+        await page
+          .locator(".home-tick")
+          .first()
+          .evaluate((tick) => ({
+            height:
+              parseFloat(
+                getComputedStyle(tick).getPropertyValue("--consent-h"),
+              ) || 0,
+            reads: 0,
+          })),
+      );
+      continue;
+    }
+    states.push(
+      await page.evaluate(() => {
+        const fixture = getComputedStyle(document.querySelector(".home-tick"));
+        const footer = document.querySelector(".site-footer");
+        let reads = 0;
+        const rect = footer.getBoundingClientRect;
+        footer.getBoundingClientRect = function () {
+          reads++;
+          return rect.call(this);
+        };
+        window.dispatchEvent(new Event("scroll"));
+        delete footer.getBoundingClientRect;
+        return {
+          height: parseFloat(fixture.getPropertyValue("--consent-h")) || 0,
+          reads,
+        };
+      }),
+    );
+  }
+  await page.setViewportSize({ width: 1280, height: 823 });
+  await page.goto(new URL("/confidentialite", home).href);
+  await page.locator(".consent").waitFor();
+  await page.waitForFunction(() => {
+    const toc = document.querySelector(".legal-toc");
+    const banner = document.querySelector(".consent");
+    return (
+      banner &&
+      toc &&
+      Math.abs(
+        parseFloat(getComputedStyle(toc).getPropertyValue("--consent-h")) -
+          banner.offsetHeight,
+      ) < 1
+    );
+  });
+  assert.deepEqual(
+    states,
+    Array.from({ length: 3 }, () => ({ height: 0, reads: 0 })),
+  );
+});

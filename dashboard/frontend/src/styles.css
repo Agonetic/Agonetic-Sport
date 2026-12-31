@@ -2159,17 +2159,6 @@ input[type="date"] {
   border-top: 1px solid var(--border);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .account-spin {
-    animation: account-spin 0.85s linear infinite;
-  }
-}
-@keyframes account-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* Skeleton lines: the shape of what is loading, never a spinner or a « Chargement… » text. */
 .skeleton-line {
   display: block;

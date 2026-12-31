@@ -424,6 +424,34 @@ class ChecksumPreflightTest(unittest.TestCase):
         self.assertIn("MIGRATIONS_UNKNOWN", mixed)
         self.assertIn("MIGRATION_CHECKSUM_CHANGED 231_match_forecast_terms.sql", mixed)
 
+    def test_online_upgrade_with_change_tracking_already_installed_by_an_earlier_read(self):
+        self.db = self.enterContext(deployment_db())
+        self.addCleanup(self.db.execute, "DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
+        previous = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copytree(ROOT / "vega", previous / "vega", ignore=shutil.ignore_patterns("__pycache__"))
+        (previous / "sql").mkdir()
+        for path in (ROOT / "sql").glob("*.sql"):
+            if path.name < "343":
+                shutil.copyfile(path, previous / "sql" / path.name)
+        migrate(previous)
+        x = self.db.execute
+        # 337 already reads the identity ledger through the archive decisions.
+        # A clean database built in one pass misses the intermediate tracking sweep.
+        self.assertTrue(x("""SELECT EXISTS (SELECT 1 FROM ops.data_sources
+            WHERE source = 'ops.reep_links' AND relation = 'api.archive_scoreless_decisions')""").fetchone()[0])
+        triggers = """SELECT tgname, tgenabled, pg_get_triggerdef(oid) FROM pg_trigger
+            WHERE tgrelid = 'ops.reep_links'::regclass AND NOT tgisinternal ORDER BY tgname"""
+        before = x(triggers).fetchall()
+        self.assertEqual(len([r for r in before if r[0].startswith("vega_change_")]), 4)
+        for _ in range(2):
+            done = run_cli(ROOT, "--online")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual(x(triggers).fetchall(), before)
+            self.assertTrue(x("""SELECT EXISTS (SELECT 1 FROM ops.data_sources
+                WHERE source = 'ops.reep_links' AND relation = 'api.player_profiles')""").fetchone()[0])
+        self.assertIn("migrations applied=0 ", done.stdout)
+        self.verify(ROOT, 0, "unknown=0 changed=0 pending=0")
+
     def test_verify_cannot_be_combined_with_apply(self):
         for args in (("--online", "--verify-checksums"), ("--verify-checksums", "--online")):
             with self.subTest(args=args):

@@ -99,8 +99,9 @@ export function anchorTicker(nav) {
   return left;
 }
 // Run as the server's HTML is parsed. Inside a boundary React streams hidden, the strip has no width yet: it waits
-// for the reveal (a DOM move, seen by a mutation observer before the next frame is painted).
-const ANCHOR_SCRIPT = `(function(n,a){if(n.clientWidth)return a(n);var o=new MutationObserver(function(){if(n.clientWidth){o.disconnect();a(n)}});o.observe(document,{childList:true,subtree:true});setTimeout(function(){o.disconnect()},30000)})(document.currentScript.parentNode.previousElementSibling,${anchorTicker})`;
+// for the reveal (a DOM move, seen by a mutation observer before the next frame is painted). `closest` comes first: a
+// width asked for while hidden lays the page out for nothing, at each piece of HTML received.
+const ANCHOR_SCRIPT = `(function(n,a){function w(){return !n.closest("[hidden]")&&n.clientWidth}if(w())return a(n);var o=new MutationObserver(function(){if(w()){o.disconnect();a(n)}});o.observe(document,{childList:true,subtree:true});setTimeout(function(){o.disconnect()},30000)})(document.currentScript.parentNode.previousElementSibling,${anchorTicker})`;
 
 /**
  * The strip (doc "Accueil", « Le bandeau »; home-insights.js, scoreboardTicker). Results only: the week's scores,
@@ -1072,6 +1073,38 @@ function ShotReader({ chosen, match, onPlayer, onStep, onLog }) {
   );
 }
 
+/**
+ * A team's place in the match's competition (FAILURE_MODES § 68): the served rank when it is that competition's, else
+ * the competition's table for the match's season; never another competition's rank. Its own read, which does not draw
+ * the match again.
+ */
+function ClubPlace({ id, match, served, name }) {
+  const { lang } = useI18n(),
+    { leagueId, season } = match,
+    own = served && served.leagueId === leagueId,
+    url =
+      "/api/standings?" +
+      new URLSearchParams({
+        competition: leagueId || "",
+        ...(season && { season: String(season) }),
+      }),
+    { value } = useResource(
+      "home-competition-table:" + url,
+      () => json(url),
+      Boolean(leagueId) && !own,
+    ),
+    place = own
+      ? served.rank
+      : preferredOverallTables(value?.tables)
+          .map((table) => table.rows?.find((row) => row.id === id)?.position)
+          .find(Number.isFinite);
+  return place == null ? null : (
+    <small>
+      {ordinal(place, lang)} · {shortCompetition(leagueId, name)}
+    </small>
+  );
+}
+
 /** The match of the week told by its data: score, expected goals over time, shots and key figures. */
 export function MatchOfTheWeek({
   match,
@@ -1117,37 +1150,6 @@ export function MatchOfTheWeek({
     );
   // Each team in its crest's colour, as on the match page (FAILURE_MODES § 66).
   const teamColours = useCrestColours(h, a, { charts: false });
-  // Each team's place in the match's competition (FAILURE_MODES § 68): the served rank when it is that competition's,
-  // else the competition's table for the match's season; never another competition's rank.
-  const leagueId = match.leagueId;
-  const served = (t) => {
-    const rank = ranks.get(t.id);
-    return rank && rank.leagueId === leagueId ? rank : null;
-  };
-  const elsewhere = Boolean(leagueId) && (!served(h) || !served(a));
-  const standingsUrl =
-    "/api/standings?" +
-    new URLSearchParams({
-      competition: leagueId || "",
-      ...(match.season && { season: String(match.season) }),
-    });
-  const competitionTable = useResource(
-    "home-competition-table:" + standingsUrl,
-    () => json(standingsUrl),
-    elsewhere,
-  );
-  const rankOf = (t) => {
-    const own = served(t);
-    if (own) return own;
-    for (const table of preferredOverallTables(
-      competitionTable.value?.tables,
-    )) {
-      const row = table.rows?.find((item) => item.id === t.id);
-      if (row && Number.isFinite(row.position))
-        return { rank: row.position, form: [] };
-    }
-    return null;
-  };
   const [statsOpen, setStatsOpen] = useState(true);
   const halfTime = halfTimeScore(rows);
   const scorers = (side) =>
@@ -1174,36 +1176,33 @@ export function MatchOfTheWeek({
           </button>
         </React.Fragment>
       ));
-  const team = (club, side) => {
-    const rank = rankOf(club);
-    return (
-      <div className={`home-score-team is-${side}`}>
-        <Link
-          className={`home-match-side is-${side}`}
-          href={f.href("/clubs/", { id: club.id })}
-          prefetch={false}
-        >
-          {/* On a phone, the largest image of the home's first screen. Asked for first, it delayed the first paint. */}
-          <Media
-            name={club.name}
-            url={club.imageUrl}
-            className="crest home-crest-lg"
-            priority="low"
+  const team = (club, side) => (
+    <div className={`home-score-team is-${side}`}>
+      <Link
+        className={`home-match-side is-${side}`}
+        href={f.href("/clubs/", { id: club.id })}
+        prefetch={false}
+      >
+        {/* On a phone, the largest image of the home's first screen. Asked for first, it delayed the first paint. */}
+        <Media
+          name={club.name}
+          url={club.imageUrl}
+          className="crest home-crest-lg"
+          priority="low"
+        />
+        <span>
+          <strong title={club.name}>{clubLabel(club.name)}</strong>
+          <ClubPlace
+            id={club.id}
+            match={match}
+            served={ranks.get(club.id)}
+            name={competition?.name || match.league}
           />
-          <span>
-            <strong title={club.name}>{clubLabel(club.name)}</strong>
-            {rank && (
-              <small>
-                {ordinal(rank.rank, lang)} ·{" "}
-                {shortCompetition(leagueId, competition?.name || match.league)}
-              </small>
-            )}
-          </span>
-        </Link>
-        <span className="home-goal-names">{scorers(side)}</span>
-      </div>
-    );
-  };
+        </span>
+      </Link>
+      <span className="home-goal-names">{scorers(side)}</span>
+    </div>
+  );
   const hasShots = timeline.events.length > 0;
   const text = verdict(match, t);
   return (
@@ -1217,7 +1216,10 @@ export function MatchOfTheWeek({
           {t("home.motwKicker")}
           {period?.current === false && t("common.archivesSuffix")}
         </Kicker>
-        <span className="home-meta" data-league={shortCompetition(leagueId)}>
+        <span
+          className="home-meta"
+          data-league={shortCompetition(match.leagueId)}
+        >
           <Media
             name={competition?.name || match.league}
             url={competition?.imageUrl}

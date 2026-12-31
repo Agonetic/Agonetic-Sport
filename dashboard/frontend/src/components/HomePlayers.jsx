@@ -82,19 +82,10 @@ function RecentMatch({ row: r }) {
   );
 }
 
-/** Poster-style card of the week's best performance, with its recent form and season. */
-export function PlayerOfTheWeek({
-  performance,
-  match,
-  competition,
-  matchIndex,
-  season,
-  recent = [],
-  period,
-}) {
+/** His last grades, one bar a match. Its own read and its own bubble, which do not draw the player's card again. */
+function RecentForm({ performance: p, recent, matchIndex, match }) {
   const f = useFootballData(),
-    { lang, t } = useI18n(),
-    p = performance;
+    { lang, t } = useI18n();
   const bubble = useHoverBubble({ width: 260 });
   // The week's matches are on the page; an older one is read from its summary.
   // Compact home records have an appearance id (match:player), legacy records a matchId.
@@ -132,12 +123,100 @@ export function PlayerOfTheWeek({
   const form = appearances.map((r) =>
     r.match ? r : { ...r, match: known.get(r.matchId) || null },
   );
-  if (!p) return null;
   const formDate = new Intl.DateTimeFormat(languageMeta(lang).locale, {
     day: "numeric",
     month: "short",
     timeZone: "UTC",
   });
+  if (form.length < 2) return null;
+  return (
+    <div className="home-potw-form">
+      <div className="home-plot-head">
+        <b>{t("home.recentForm")}</b>
+        <span>{t("home.formGrades", { count: form.length })}</span>
+      </div>
+      <ol>
+        {form.map((r) => {
+          const day = matchDay(r.match || r);
+          const clubId = r.teamId || p.teamId;
+          const opponent =
+            r.match?.home?.id === clubId
+              ? r.match.away
+              : r.match?.away?.id === clubId
+                ? r.match.home
+                : null;
+          const body = (
+            <>
+              <b>{number(matchGrade10(r.grade), 1)}</b>
+              <i
+                className={r.id === p.id ? "is-current" : ""}
+                style={{
+                  "--grade": Math.max(8, r.grade),
+                }}
+              />
+              <time dateTime={day || undefined}>
+                {opponent?.imageUrl && (
+                  <Media
+                    kind="club"
+                    size={16}
+                    name={opponent.name}
+                    url={opponent.imageUrl}
+                    defer
+                  />
+                )}
+                {day ? formDate.format(new Date(day + "T12:00:00Z")) : "—"}
+              </time>
+            </>
+          );
+          // Hovered, focused or touched: which match the grade was.
+          const show = (event) =>
+            bubble.show(event.currentTarget, <RecentMatch row={r} />);
+          const hover = {
+            onMouseEnter: show,
+            onFocus: show,
+            onMouseLeave: bubble.hide,
+            onBlur: bubble.hide,
+            "aria-label": recentLabel(r, lang, t),
+          };
+          return (
+            <li key={r.id}>
+              {r.match ? (
+                <Link
+                  className="home-potw-bar"
+                  href={matchHref(f, r.match)}
+                  prefetch={false}
+                  {...hover}
+                >
+                  {body}
+                </Link>
+              ) : (
+                <span className="home-potw-bar" tabIndex={0} {...hover}>
+                  {body}
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+      {bubble.bubble}
+    </div>
+  );
+}
+
+/** Poster-style card of the week's best performance, with its recent form and season. */
+export function PlayerOfTheWeek({
+  performance,
+  match,
+  competition,
+  matchIndex,
+  season,
+  recent = [],
+  period,
+}) {
+  const f = useFootballData(),
+    { lang, t } = useI18n(),
+    p = performance;
+  if (!p) return null;
   const duels = (p.duelsWon || 0) + (p.duelsLost || 0);
   const club = [match?.home, match?.away].find(
     (team) => team?.id && team.id === p.teamId,
@@ -290,78 +369,12 @@ export function PlayerOfTheWeek({
           <dd>{number(p.minutes)}′</dd>
         </div>
       </dl>
-      {form.length > 1 && (
-        <div className="home-potw-form">
-          <div className="home-plot-head">
-            <b>{t("home.recentForm")}</b>
-            <span>{t("home.formGrades", { count: form.length })}</span>
-          </div>
-          <ol>
-            {form.map((r) => {
-              const day = matchDay(r.match || r);
-              const clubId = r.teamId || p.teamId;
-              const opponent =
-                r.match?.home?.id === clubId
-                  ? r.match.away
-                  : r.match?.away?.id === clubId
-                    ? r.match.home
-                    : null;
-              const body = (
-                <>
-                  <b>{number(matchGrade10(r.grade), 1)}</b>
-                  <i
-                    className={r.id === p.id ? "is-current" : ""}
-                    style={{
-                      "--grade": Math.max(8, r.grade),
-                    }}
-                  />
-                  <time dateTime={day || undefined}>
-                    {opponent?.imageUrl && (
-                      <Media
-                        kind="club"
-                        size={16}
-                        name={opponent.name}
-                        url={opponent.imageUrl}
-                        afterCode="phone"
-                      />
-                    )}
-                    {day ? formDate.format(new Date(day + "T12:00:00Z")) : "—"}
-                  </time>
-                </>
-              );
-              // Hovered, focused or touched: which match the grade was.
-              const show = (event) =>
-                bubble.show(event.currentTarget, <RecentMatch row={r} />);
-              const hover = {
-                onMouseEnter: show,
-                onFocus: show,
-                onMouseLeave: bubble.hide,
-                onBlur: bubble.hide,
-                "aria-label": recentLabel(r, lang, t),
-              };
-              return (
-                <li key={r.id}>
-                  {r.match ? (
-                    <Link
-                      className="home-potw-bar"
-                      href={matchHref(f, r.match)}
-                      prefetch={false}
-                      {...hover}
-                    >
-                      {body}
-                    </Link>
-                  ) : (
-                    <span className="home-potw-bar" tabIndex={0} {...hover}>
-                      {body}
-                    </span>
-                  )}
-                </li>
-              );
-            })}
-          </ol>
-          {bubble.bubble}
-        </div>
-      )}
+      <RecentForm
+        performance={p}
+        recent={recent}
+        matchIndex={matchIndex}
+        match={match}
+      />
       {season && (
         <p className="home-potw-season">
           <span>{t("home.seasonLabel")}</span>

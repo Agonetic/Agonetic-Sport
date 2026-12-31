@@ -615,10 +615,10 @@ const styles = /* CSS */ `
     font-style: normal;
   }
   .home-race-row .home-form i.home-form-W {
-    color: var(--home-win);
+    color: light-dark(#126340, #58d4a0);
   }
   .home-race-row .home-form i.home-form-L {
-    color: light-dark(#a33737, #ef9292);
+    color: light-dark(#9e3434, #ef9292);
   }
 }
 @container (max-width:740px) {

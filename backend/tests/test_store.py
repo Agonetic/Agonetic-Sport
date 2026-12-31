@@ -435,9 +435,12 @@ class StoreTest(unittest.TestCase):
                 body.update(score_penalty_home=kicks[0], score_penalty_away=kicks[1])
             with self.subTest(state=state, score=score):
                 mid, = save(body, **parts)
+                version = x("SELECT revision FROM core.matches WHERE id=%s", (mid,)).fetchone()
+                self.assertEqual(save(body, **parts), [mid])
                 self.assertEqual(x("""SELECT home_score,away_score,home_score_et,away_score_et,home_penalty_score,
                                       away_penalty_score FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
                                  (*score, *expected))
+                self.assertEqual(x("SELECT revision FROM core.matches WHERE id=%s", (mid,)).fetchone(), version)
                 if expected[0] is not None:
                     self.assertEqual(x("""SELECT home_score_90,away_score_90,home_score_ht,away_score_ht
                                           FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
@@ -507,6 +510,11 @@ class StoreTest(unittest.TestCase):
             with self.subTest(change=change), self.db.transaction(force_rollback=True):
                 self.store.save_matches(self.normalize("summary", dict(body, home_team=self.a, away_team=self.b, **change)),
                                         self.edition)
+                self.assertEqual(result(), before)
+        for field in ("home_team", "away_team"):
+            with self.subTest(field=field), self.db.transaction(force_rollback=True):
+                other = dict(body, **{field: {"id": "t_776680", "name": "Third club"}})
+                self.store.save_matches(self.normalize("summary", other), self.edition)
                 self.assertEqual(result(), before)
 
     def test_a_pitch_only_match_keeps_its_phases_on_a_stale_or_incomplete_replay(self):

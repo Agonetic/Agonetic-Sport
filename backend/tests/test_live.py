@@ -47,6 +47,110 @@ FEED = {
 
 
 class PureTest(unittest.TestCase):
+    def test_a_store_error_never_replays_a_write_with_weaker_conditions(self):
+        for action in ("match", "ingestor", "watermarks"):
+            with self.subTest(action=action):
+                calls = []
+
+                def write(*args, **conditions):
+                    calls.append(conditions)
+                    if len(calls) == 1:
+                        raise TypeError("inside write")
+                    return True
+
+                store = SimpleNamespace(lease=write, touch_watermarks=write)
+                worker = Ingestor(None, None, store, None, clock=lambda: KICKOFF, owner="live")
+                state = {"match": "10", "revision": 8, "lease_owner": "live"}
+                with self.assertRaisesRegex(TypeError, "inside write"):
+                    if action == "match":
+                        worker._lease_match("10")
+                    elif action == "ingestor":
+                        worker._renew_ingestor_lease()
+                    else:
+                        worker._persist_watermarks(state, {"last_fetched_at": KICKOFF}, KICKOFF)
+                self.assertEqual(len(calls), 1)
+                if action == "watermarks":
+                    self.assertEqual(calls[0], {"prev_revision": 8, "prev_last_fetched_at": None,
+                                                "owner": "live", "now": KICKOFF.timestamp()})
+                    self.assertNotIn("last_fetched_at", state)
+                else:
+                    self.assertTrue(calls[0]["retry_conflict"])
+
+    def test_store_options_follow_the_declared_contract(self):
+        calls = []
+
+        def touch(match, fields, *, owner, now, prev_revision):
+            calls.append((owner, now, prev_revision))
+            return True
+
+        store = SimpleNamespace(lease=lambda match, owner, until, now: True, touch_watermarks=touch)
+        worker = Ingestor(None, None, store, None, clock=lambda: KICKOFF, owner="live")
+        self.assertTrue(worker._lease_match("10"))
+        state = {"match": "10", "revision": 8, "lease_owner": "live"}
+        self.assertTrue(worker._persist_watermarks(state, {"last_fetched_at": KICKOFF}, KICKOFF))
+        self.assertEqual(calls, [("live", KICKOFF.timestamp(), 8)])
+
+    def test_a_partial_comparison_cannot_close_a_scorer_discrepancy(self):
+        state = dict(home_score=1, away_score=0, status="finished")
+        core = dict(score=(1, 0), events=True, status="finished", goals=[(4, 11, 7)])
+        goal = dict(event_type="goal", minute=11, player_id="p_old")
+        names = {("player", 7): "p_final"}
+        kicks = dict(core, penalty_score=(5, 4), goals=[(4, 11, 7), (4, 121, 7)])
+        audit = None
+        for n, (view, players) in enumerate(((core, names), (None, {}), (kicks, {}), (core, {}), (core, names))):
+            comparison = handoff.evaluate_comparison(state, [goal], view, players)
+            audit = handoff.merge_audit_history(audit, comparison, check_key=str(n), now_iso=str(n))
+            self.assertIn("goal:1:scorer", audit["active_mismatches"])
+            self.assertEqual(len(audit["mismatch_history"]), 1)
+        comparison = handoff.evaluate_comparison(state, [dict(goal, player_id="p_final")], core, names)
+        audit = handoff.merge_audit_history(audit, comparison, check_key="6", now_iso="6")
+        self.assertEqual(audit["active_mismatches"], {})
+        self.assertEqual([x["status"] for x in audit["mismatch_history"]], ["detected", "resolved"])
+
+    def _live_frames(self, explicit, frames):
+        from vega.live.model import Snapshot
+
+        state = dict(match="m_game", provider="pitchapi", provider_match="m_game", match_id=20, revision=0, generation=1,
+                     status="scheduled", expires_at=int(KICKOFF.timestamp() + 10000), home_team="t_home", away_team="t_away",
+                     next_seq=1, kickoff_at=KICKOFF.isoformat())
+        store = MemoryStore()
+        store.put_state(state)
+        adapter = SimpleNamespace(name="pitchapi", provider="pitchapi", explicit_cancellations=explicit)
+        worker = Ingestor(None, adapter, store, MemoryPublisher(), clock=lambda: now, owner="live", log=lambda _: None)
+        for key in ("p_home", "p_away", "p_changed"):
+            worker._player_cache[("pitchapi", key)] = (key, KICKOFF.timestamp() + 900)
+        for i, frame in enumerate(frames, 1):
+            now = KICKOFF + timedelta(seconds=15 * i)
+            snap = Snapshot(status="in_play", home_score=1, away_score=1, fetched_at=now, **frame)
+            worker._apply_snapshot(state, snap, now)
+            yield store.get_state(state["match"]), store.events(state["match"])
+
+    def test_partial_player_data_does_not_replace_a_confirmed_identifier(self):
+        from dataclasses import replace
+        home = Event("g1", "goal", 25, "home", period="first_half", player_key="p_home", player_name="A. Striker")
+        away = Event("g2", "goal", 22, "away", period="first_half", player_key="p_away", player_name="X. Fwd")
+        for explicit in (False, True):
+            with self.subTest(explicit=explicit):
+                frames = [dict(minute=25, period="first_half", events=(goal, away)) for goal in
+                          (home, replace(home, player_key=None), replace(home, player_key="p_changed"))]
+                ids = [next(e["player_id"] for e in events if e["team_id"] == "t_home" and not e.get("removed"))
+                       for _, events in self._live_frames(explicit, frames)]
+                self.assertEqual(ids, ["p_home", "p_home", "p_changed"])
+
+    def test_cancelling_the_only_scored_kick_resets_only_a_derived_tally(self):
+        from dataclasses import replace
+        regular = (Event("g1", "goal", 25, "home", period="first_half"),
+                   Event("g2", "goal", 22, "away", period="first_half"))
+        kick = Event("k1", "penalty_goal", 120, "home", period="penalties")
+        first = dict(minute=120, period="penalties", events=(*regular, kick))
+        cancelled = dict(first, events=(*regular, replace(kick, is_cancelled=True)))
+        for supplied in (False, True):
+            with self.subTest(supplied=supplied):
+                start = dict(first, home_penalty_score=1, away_penalty_score=0) if supplied else first
+                scores = [(s.get("home_penalty_score"), s.get("away_penalty_score"))
+                          for s, _ in self._live_frames(True, [start, cancelled, cancelled])]
+                self.assertEqual(scores, [(1, 0), (int(supplied), 0), (int(supplied), 0)])
+
     def test_typed_values(self):
         with self.assertRaises(LiveError):
             Event(provider_event_id="x", event_type="tackle", minute=3, side="home")
@@ -163,6 +267,25 @@ class IngestorTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
         cls.db.close()
+
+    def test_skipped_events_preserve_the_scorer_until_the_identity_agrees(self):
+        execute = self.db.execute
+        state = dict(home_score=1, away_score=0, status="finished")
+        core = dict(score=(1, 0), events=True, status="finished", goals=[(4, 11, 7)])
+        goal = dict(event_type="goal", minute=11, player_id="p_old")
+        names = {("player", 7): "p_final"}
+
+        def compare(view, live, players):
+            comparison = handoff.evaluate_comparison(state, [live], view, players)
+            return handoff._apply_discrepancies_tx(self.db, 11, "pitchapi", comparison, KICKOFF)
+
+        compare(dict(core, score=(2, 0)), goal, names)
+        self.assertEqual(compare(dict(core, events=False), goal, names), [("score", "1-0", "2-0")])
+        self.assertEqual(compare(core, goal, {}), [])
+        self.assertEqual(execute("SELECT field FROM ops.live_discrepancies WHERE match_id=11").fetchall(),
+                         [("goal:1:scorer",)])
+        self.assertEqual(compare(core, dict(goal, player_id="p_final"), names), [("goal:1:scorer", "p_old", "p_final")])
+        self.assertEqual(execute("SELECT field FROM ops.live_discrepancies WHERE match_id=11").fetchall(), [])
 
     def test_feed_then_hand_over_to_core(self):
         x = self.db.execute

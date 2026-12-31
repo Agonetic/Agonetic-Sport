@@ -370,6 +370,20 @@ REVOKE ALL ON FUNCTION ops.trg_guard() FROM PUBLIC;
         good_fn_grant = "-- vega:online\nSET LOCAL lock_timeout='3s';\nGRANT EXECUTE ON FUNCTION core.tactical_slot(smallint, text, smallint) TO vega_read;\n"
         self.assertEqual(db_guardrails.check_migration_text("backend/sql/225_fn_grant.sql", good_fn_grant), [])
 
+    @unittest.skipUnless(psycopg, "rendering composed SQL requires psycopg")
+    def test_shot_merge_reads_and_writes_stay_in_one_season(self):
+        from vega.panna.shot_merges import SHOTS, UNDERSTAT_SHOTS
+
+        for table, passes in (("shots", SHOTS), ("understat_shots", UNDERSTAT_SHOTS)):
+            for name, query in passes._asdict().items():
+                with self.subTest(table=table, step=name):
+                    rendered = query.as_string().replace('"', "")
+                    references = rendered.count("core." + table)
+                    self.assertGreater(references, 0)
+                    self.assertEqual(rendered.count("season_id = %s"), references)
+                    self.assertEqual(rendered.count("match_id = %s"), references)
+                    self.assertEqual(db_guardrails.check_calc_sql_text("backend/vega/panna/shot_merges.py", f"query = {rendered!r}"), [])
+
     def test_07_worker_sql_rules_w1_to_w6_catch_regressions(self):
         # W1: unscoped agg view join + agg.match_scoring missing scope predicates
         bad_w1 = 'TEAM_SQL = "SELECT * FROM core.matches m LEFT JOIN agg.team_match_stats_enriched e ON e.match_id = m.id"'

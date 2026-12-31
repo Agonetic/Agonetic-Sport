@@ -1587,6 +1587,53 @@ class TwoSources(Base):
             self.assertEqual(self.settle()["merged"], 0)
         self.assertEqual(self.ids(self.edition), {ours, theirs})
 
+    def test_duplicates_keep_only_one_counterpart_per_shot_in_both_tables(self):
+        day = date(SEASON, 12, 3)
+        ours, theirs = [self.match(self.edition, self.home, self.away, day) for _ in range(2)]
+        # Matching keys at 11, a key from the retiring copy at 22 and
+        # details from an unkeyed row at 33 all complete one shot each.
+        kept = [(1, 11, "a", None), (2, 22, None, 0.25), (3, 33, "c", None),
+                (4, 44, "d", 0.5), (5, 55, "e", 0.625),
+                (6, 66, "f", 0.75), (7, 66, "g", 0.875), (32767, 77, "h", 1.0)]
+        incoming = [(1, 11, "a", 0.125), (2, 22, "b", None), (3, 33, None, 0.375),
+                    (4, 44, "d", 0.25), (5, 55, "e", None), (6, 55, None, None),
+                    (7, 66, None, None), (8, 77, "h", 1.0)]
+        for mid, shots in ((ours, kept), (theirs, incoming)):
+            for no, minute, key, xg in shots:
+                # The last two shots disagree only about the second / last action.
+                late = minute == 77 and mid == theirs
+                self.x("""INSERT INTO core.shots(season_id, match_id, shot_no, minute, provider_shot_key, xg, second, updated_at)
+                          VALUES (%s,%s,%s,%s,%s,%s,%s,'epoch')""", SEASON, mid, no, minute, key, xg, 9 if late else 6)
+                self.x("""INSERT INTO core.understat_shots(season_id, match_id, shot_no, minute, understat_shot_id, xg, last_action)
+                          VALUES (%s,%s,%s,%s,%s,%s,%s)""", SEASON, mid, no, minute, key, xg, "rebound" if late else "pass")
+
+        self._manual_pair(ours, theirs)
+        self.assertGone(theirs, ours)
+        # 44 has conflicting xG. The keeper at 55 is reserved for its keyed
+        # counterpart. Both rows at 66 could cover the unkeyed shot. The
+        # conflict at 77 must survive even when the last shot slot is in use.
+        expected = [(1, 11, "a", 0.125), (2, 22, "b", 0.25), (3, 33, "c", 0.375), *kept[3:-1],
+                    (8, 44, "d", 0.25), (9, 55, None, None), (10, 66, None, None),
+                    (11, 77, "h", 1.0), kept[-1]]
+        for table, field in (("shots", "provider_shot_key"), ("understat_shots", "understat_shot_id")):
+            with self.subTest(table):
+                self.assertEqual(self.x(f"""SELECT shot_no, minute, {field}, xg FROM core.{table}
+                                            WHERE season_id=%s AND match_id=%s ORDER BY shot_no""", SEASON, ours).fetchall(), expected)
+                self.assertEqual(self.count(table, theirs), 0)
+        self.assertEqual(self.x("""SELECT shot_no FROM core.shots WHERE season_id=%s AND match_id=%s
+                                 AND updated_at > 'epoch' ORDER BY shot_no""", SEASON, ours).fetchall(),
+                         [(1,), (2,), (3,), (5,)])
+
+        def stamps():
+            return (self.x("""SELECT shot_no, xmin::text, updated_at FROM core.shots WHERE season_id=%s AND match_id=%s
+                               ORDER BY shot_no""", SEASON, ours).fetchall(),
+                    self.x("""SELECT shot_no, xmin::text FROM core.understat_shots WHERE season_id=%s AND match_id=%s
+                               ORDER BY shot_no""", SEASON, ours).fetchall())
+
+        before = stamps()
+        self._manual_pair(ours, theirs)
+        self.assertEqual(stamps(), before)
+
     def test_pitch_duplicates_do_not_orphan_a_video_measurement_when_the_shot_moves(self):
         day = date(SEASON, 12, 3)
         ours, other = [self.match(self.edition, self.home, self.away, day) for _ in range(2)]

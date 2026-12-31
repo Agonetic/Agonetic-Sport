@@ -14,7 +14,7 @@ pass signed at the reader's level, so the gate that refuses a reserved read to a
 |---|---|
 | `src/tools` | The twelve tools, the API client, the names people use turned into identifiers |
 | `src/agent` | The model loop, the prompt, the HTTP handler of the assistant |
-| `src/mcp` | The MCP handler, its key and token checks |
+| `src/mcp` | The MCP handler, its key and token checks, the questions ready to pick (`prompts.mjs`), the charts (`charts.mjs`) |
 | `lambda` | The two entries |
 | `eval` | Fifty questions and their checks, to choose a model on facts |
 
@@ -114,6 +114,13 @@ The draft selected Sonnet 5.6 from that comparison. These figures alone cannot e
 
 A read the plan does not open says « hors de l'offre de ce compte », without the plan that would: a store refuses a
 plugin that recommends one. The site's assistant does name it.
+
+A token opens the server only for an application its account let in on `/autoriser`; « Déconnecter », in « Mon compte », ends
+it at the next request, whatever its token still says (`backend/account/FAILURE_MODES.md`, section 20).
+
+**The charts.** A ranking comes with the site's own chart, which Claude and ChatGPT show in the conversation (MCP Apps, the
+specification of 2026-01-26). Their page is `src/mcp/view/`, built from the site's chart and its words in the 8 languages into
+`src/mcp/chart-view.mjs`, which is committed. After a change of either: `node backend/assistant/src/mcp/view/build.mjs`.
 
 ## The settings
 

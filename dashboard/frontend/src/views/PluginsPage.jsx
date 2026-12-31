@@ -14,7 +14,9 @@ import "../legal.css";
 import s from "./PluginsPage.module.css";
 
 export const PLUGINS_PATH = "/plugins";
-export const MCP_ADDRESS = `${SITE_URL}/mcp`;
+// On the private beta, the server's own (services/account-switch.js, buildFlags).
+export const MCP_ADDRESS =
+  process.env.NEXT_PUBLIC_VEGA_MCP_ADDRESS || `${SITE_URL}/mcp`;
 
 export function pluginsMetadata(lang = DEFAULT_LANGUAGE) {
   const { title, metaDescription } = pluginsCopy(lang);

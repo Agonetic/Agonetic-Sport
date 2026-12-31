@@ -505,3 +505,10 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - « S'il signe là » needed nothing more: its example takes 0.25 s since the short list kept on 29 December, 2.8 s before.
 - Left out: longer copies of a list (older figures, and the « rechargez la première page » error lasts as long as the copy), and rewriting the big groups' reads (less than half of their time).
 - To put online: a Deploy of the worker, which stops the live scores for some minutes. Not during matches.
+
+# The plugins sign in with the account (31 December 2026, `claude/connexion-plugins`)
+
+- « Mon compte » lists the applications the account let in, each with « Déconnecter ». The list decides: a token of an application that is not on it opens nothing, since Neon keeps a refresh token good after its agreement is erased.
+- Five questions ready to pick in Claude, « Prépare-moi le match de ce soir » first, and the site's chart shown inside Claude and ChatGPT. Their rules allow it. The chart travels beside the figures, so the model reads no more than before.
+- The private beta stands behind Vercel's sign-in, which no application passes: there the server is reached at its function's own address, and the Deploy now accepts it.
+- To put online: a Deploy (one empty table, everything still off for the public), then the beta's site, then Neon's OAuth server, which touches the live sign-in: hugo's agreement first.

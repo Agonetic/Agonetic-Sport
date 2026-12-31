@@ -53,6 +53,7 @@ const COPY = {
       },
       askTitle: "Des questions pour commencer",
       examples: [
+        "Prépare-moi le match de ce soir",
         "Qui marque le plus en Ligue 1 cette saison ?",
         "Quelles chances Arsenal a-t-il d’être champion ?",
         "Compare Ousmane Dembélé et Bukayo Saka",
@@ -142,6 +143,7 @@ const COPY = {
       },
       askTitle: "Questions to start with",
       examples: [
+        "Get me ready for tonight’s match",
         "Who has scored the most in Ligue 1 this season?",
         "What are Arsenal’s chances of winning the title?",
         "Compare Ousmane Dembélé and Bukayo Saka",
@@ -231,6 +233,7 @@ const COPY = {
       },
       askTitle: "Preguntas para empezar",
       examples: [
+        "Prepárame el partido de esta noche",
         "¿Quién marca más en la Ligue 1 esta temporada?",
         "¿Qué opciones tiene el Arsenal de ser campeón?",
         "Compara a Ousmane Dembélé y Bukayo Saka",
@@ -319,6 +322,7 @@ const COPY = {
       },
       askTitle: "Fragen für den Anfang",
       examples: [
+        "Bereite mich auf das Spiel heute Abend vor",
         "Wer trifft diese Saison in der Ligue 1 am häufigsten?",
         "Welche Titelchancen hat Arsenal?",
         "Vergleiche Ousmane Dembélé und Bukayo Saka",
@@ -408,6 +412,7 @@ const COPY = {
       },
       askTitle: "Domande per cominciare",
       examples: [
+        "Preparami alla partita di stasera",
         "Chi segna di più in Ligue 1 in questa stagione?",
         "Che probabilità ha l’Arsenal di vincere il titolo?",
         "Confronta Ousmane Dembélé e Bukayo Saka",
@@ -496,6 +501,7 @@ const COPY = {
       },
       askTitle: "Vragen om mee te beginnen",
       examples: [
+        "Bereid me voor op de wedstrijd van vanavond",
         "Wie scoort dit seizoen het meest in de Ligue 1?",
         "Hoe groot is de kans dat Arsenal kampioen wordt?",
         "Vergelijk Ousmane Dembélé en Bukayo Saka",
@@ -584,6 +590,7 @@ const COPY = {
       },
       askTitle: "Perguntas para começar",
       examples: [
+        "Prepare-me para o jogo de hoje à noite",
         "Quem mais marca na Ligue 1 nesta temporada?",
         "Quais as chances de o Arsenal ser campeão?",
         "Compare Ousmane Dembélé e Bukayo Saka",
@@ -672,6 +679,7 @@ const COPY = {
       },
       askTitle: "Вопросы для начала",
       examples: [
+        "Подготовь меня к сегодняшнему матчу",
         "Кто забивает больше всех в Лиге 1 в этом сезоне?",
         "Каковы шансы «Арсенала» стать чемпионом?",
         "Сравни Усмана Дембеле и Букайо Сака",

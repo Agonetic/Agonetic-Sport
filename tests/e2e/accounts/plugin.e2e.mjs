@@ -10,6 +10,8 @@
 //
 //   node tests/e2e/accounts/plugin.e2e.mjs <evidence dir>, on a site built and started with NEON_AUTH_BASE_URL,
 //   NEON_AUTH_COOKIE_SECRET, ACCOUNT_API_ORIGIN as run.sh does, and VEGA_MCP_ORIGIN=http://127.0.0.1:4300
+//   VEGA_E2E_OWN_ADDRESS=1: the application is given the function's own address, as on the private beta, whose site stands
+//   behind Vercel's sign-in (backend/assistant/FAILURE_MODES.md, M32)
 import http from "node:http";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -32,7 +34,7 @@ const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT || "p
 const OUT = path.resolve(process.argv[2] ?? "outputs/plugin-e2e");
 mkdirSync(OUT, { recursive: true });
 const SITE = "http://127.0.0.1:3100";
-const ADDRESS = `${SITE}/mcp`;
+const ADDRESS = `${process.env.VEGA_E2E_OWN_ADDRESS ? "http://127.0.0.1:4300" : SITE}/mcp`;
 const CALLBACK = "http://127.0.0.1:4400/callback";
 const PASSWORD = "mot-de-passe-de-test-1";
 
@@ -78,7 +80,9 @@ const mcp = await listen(4300, async (req, res) => {
   for await (const chunk of req) chunks.push(chunk);
   const body = Buffer.concat(chunks);
   const out = await serve({ version: "2.0", rawPath: new URL(req.url, "http://x").pathname, headers: req.headers, requestContext: { http: { method: req.method } }, ...(body.length && { body: body.toString("base64"), isBase64Encoded: true }) });
-  res.writeHead(out.statusCode, out.headers);
+  // As a Function URL does on a 401: the site's relay gives the header its name back, the function's own address does not.
+  const { "www-authenticate": challenge, ...headers } = out.headers;
+  res.writeHead(out.statusCode, { ...headers, ...(challenge && { "x-amzn-Remapped-WWW-Authenticate": challenge }) });
   res.end(out.body);
 });
 const callback = await listen(4400, (req, res) => res.end("<h1>application</h1>"));
@@ -190,6 +194,14 @@ try {
     const player = await said(client, "fiche_joueur", { joueur: "p_aaaaa1" });
     const forecast = await said(client, "prevision_match", { match: "m_aaaaa3" });
     seen[plan] = { tools: tools.length, forecast: forecast.value };
+    if (level === 1) {
+      const { prompts } = await client.listPrompts();
+      const { messages } = await client.getPrompt({ name: "preparer_match", arguments: {} });
+      record("O17", "questions come with it, ready to pick", prompts.length === 5 && /ce soir/.test(prompts[0].title) && /calendrier/.test(messages[0].content.text), { prompts: prompts.map(({ title }) => title), messages });
+      const best = await client.callTool({ name: "meilleurs_joueurs", arguments: { statistique: "buts", competitions: ["Ligue 1"] } });
+      const view = await client.readResource({ uri: tools.find(({ name }) => name === "meilleurs_joueurs")._meta.ui.resourceUri });
+      record("O18", "and the chart of a ranking, with its page", best._meta?.["agonetic/chart"]?.rows.length > 1 && view.contents[0].mimeType === "text/html;profile=mcp-app", best._meta);
+    }
     record(`O6 ${plan}`, "the tools answer at the plan's level", tools.length === 12 && !player.isError && !forecast.isError && ("buts_attendus" in forecast.value) === level > 1 && /hors de l'offre/.test(forecast.value.reserve ?? "") === (level === 1), forecast.value);
     await client.close();
 
@@ -219,6 +231,34 @@ try {
       const jwt = await page.evaluate(async () => (await (await fetch("/api/auth/token")).json()).token);
       const asked = await fetch(ADDRESS, { method: "POST", headers: { authorization: `Bearer ${jwt}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
       record("O10", "the site's session does not open the server", jwt?.split(".").length === 3 && asked.status === 401, { status: asked.status, form: typeof jwt });
+
+      // « Mon compte » says what reads with the account, and ends it.
+      await page.goto(`${SITE}/compte#assistants`);
+      const line = page.locator(".settings-key").filter({ has: page.getByText("Claude", { exact: true }) });
+      const button = line.getByRole("button", { name: "Déconnecter", exact: true });
+      await button.scrollIntoViewIfNeeded();
+      const listed = await line.innerText();
+      record("O15", "the account lists the application it let in, and not the one it refused", /Utilisée le/.test(listed) && (await button.count()) === 1 && (await page.getByText("ChatGPT", { exact: true }).count()) === 0, listed);
+      await page.screenshot({ path: path.join(OUT, "mon-compte.png") });
+      await button.click();
+      const warned = await line.innerText();
+      await page.screenshot({ path: path.join(OUT, "mon-compte-confirmer.png") });
+      await button.click();
+      await line.waitFor({ state: "detached" });
+      // The token held is still good for Neon: it is the account that no longer lets the application in.
+      const kept = app.kept.tokens.access_token;
+      const cut = await fetch(ADDRESS, { method: "POST", headers: { authorization: `Bearer ${kept}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+      record("O16", "disconnected, its next request is refused though its token has not ended", /tout de suite/.test(warned) && cut.status === 401, { warned, status: cut.status });
+      const returning = application("Claude");
+      returning.kept.client = app.kept.client;
+      const asking = await connect(returning);
+      await page.goto(returning.kept.url.href);
+      await page.waitForURL(`${SITE}/autoriser?**`);
+      await page.locator("main").getByRole("button", { name: "Autoriser", exact: true }).click();
+      await asking.transport.finishAuth(await back(page));
+      const comeback = await connect(returning);
+      record("O16", "coming back, it asks for the agreement again, then reads", !comeback.error && (await comeback.client.listTools()).tools.length === 12, String(comeback.error));
+      await comeback.client?.close();
 
       await page.goto(`${SITE}/autoriser?client_id=x&exp=1&sig=x`);
       await page.locator("main").getByRole("alert").waitFor();

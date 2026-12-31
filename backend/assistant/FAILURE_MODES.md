@@ -129,12 +129,22 @@ since no tool writes, and each read is still judged by the gate.
 | M22 | An answer, a refusal or a tool's description names, compares or recommends a paid plan: ChatGPT's rules refuse the plugin. The application asks for a name and an e-mail it has no use for. | « Hors de l'offre de ce compte », and nothing more. The metadata lists one scope, `openid`; the client adds `offline_access` to stay connected. |
 | M23 | The paywall is off while the server is on: the reserved figures would answer a free account. | The Deploy refuses (`test_assistant_deploy.py`). Turned off later by an `api` Deploy, nothing stops it (`DEPLOYMENT.md`). |
 | M24 | A person let in the wrong application, or no longer wants one. | « Mon compte » lists them, each with « Déconnecter »: its next request is `401`, and the application asks to sign in again. A token of an application the account never let in is refused the same way (`backend/account/FAILURE_MODES.md`, section 20). |
+| M25 | A person does not know what to ask. | Five questions ready to pick (`src/mcp/prompts.mjs`), filled in or not. Reading them counts no call. |
+| M26 | A ready question names a tool that no longer exists, or asks for a bet or a plan. | A test holds each one to the tools, and to the words the stores refuse. |
+| M27 | The chart of a read weighs on the model, or the model reads two versions of the same figures. | The chart travels in the result's `_meta`, which the application hands to the page alone; the figures the model reads are unchanged. |
+| M28 | The chart shows what the account's plan does not open. | It is made from the same read, at the same level: a figure kept back is in neither. |
+| M29 | The page of the charts loads or sends something, or an application keeps the page of an older version. | One document, nothing outside itself, and it asks for no permission. Its address holds its version; an older address gives the page of today. |
+| M30 | A chart in a language, or on a statistic, that has no words. | The site's own words, in the 8 languages; `tests/chart-view.test.mjs` refuses a page older than its sources. |
+| M31 | In the application, the page is cut, keeps an empty frame, or opens an address by itself. | It says its height at each change, takes none when there is nothing to draw, follows the application's language, light or dark, and asks it to open the site's pages (`tests/e2e/mcp-chart.e2e.mjs`, with the official bridge). |
+| M32 | The private beta: its site stands behind Vercel's sign-in, which no application passes. | The address given is the function's own, and the Deploy accepts that one beside the site's. The pages a tool names stay the public site's. |
 
-The whole sign-in, from the address alone to the first figure, runs in `tests/e2e/accounts/plugin.e2e.mjs` on Better Auth's
-own OAuth server. Neon's, and the real applications, are not covered before the opening.
+The whole sign-in, from the address alone to the first figure, then « Déconnecter » and coming back, runs in
+`tests/e2e/accounts/plugin.e2e.mjs` on Better Auth's own OAuth server, at the site's address and at the function's own.
+Neon's, and the real applications, are not covered before the opening.
 
-Not held by a test: a Function URL is reported to rename `WWW-Authenticate` to `x-amzn-Remapped-WWW-Authenticate` on a
-`401`. The site's relay of `/mcp` gives it its name back (`dashboard/frontend/src/server/mcp-proxy.js`).
+A Function URL is reported to rename `WWW-Authenticate` to `x-amzn-Remapped-WWW-Authenticate` on a `401`. The site's relay
+of `/mcp` gives it its name back (`dashboard/frontend/src/server/mcp-proxy.js`). At the function's own address (M32) a client
+finds the sign-in without it, at the metadata's usual path: played by the same rehearsal, not seen on AWS.
 
 ## 6. What the tools never give
 

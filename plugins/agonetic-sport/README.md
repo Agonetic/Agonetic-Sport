@@ -8,8 +8,8 @@ Add the plugin, then sign in with your Agonetic Sport account when your applicat
 
 Then ask, for example:
 
+- Get me ready for tonight's match
 - Who has scored the most in Ligue 1 this season?
-- When is Arsenal playing next, and how have both teams been doing?
 - Compare Ousmane Dembélé and Bukayo Saka this season
 
 You read what your account opens on the website. Projections are statistical estimates, not betting advice.

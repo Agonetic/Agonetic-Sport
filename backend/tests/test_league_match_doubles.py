@@ -117,6 +117,34 @@ class Base(unittest.TestCase):
         return done
 
 
+class KnockoutTimes(Base):
+    def test_only_a_regulation_result_can_be_the_baseline_for_another_feeds_extra_time(self):
+        from vega.panna.reconcile import repair_duplicate_entities
+
+        ed, teams = self.league("Final Cup", 2, kind="cup")
+        squads = [(team, self.one("INSERT INTO core.players(name) VALUES (%s) RETURNING id", f"Player {team} {num}"))
+                  for team in teams for num in range(6)]
+        good = []
+        for day, (old_extra, new_extra) in enumerate([
+            (None, (2, 2)), ((1, 1), None), ((1, None), None), (None, (3, 3)),
+        ], 1):
+            date_played = date(SEASON, 3, day)
+            a = self.match(ed, *teams, date_played, score=(1, 1), by="opta", ht=(0, 0))
+            b = self.match(ed, *teams, date_played, score=(2, 2), ht=(0, 0))
+            if old_extra is None and new_extra == (2, 2):
+                good.append((a, b))
+            for mid, pair in [(a, old_extra), (b, new_extra)]:
+                if pair:
+                    self.x("UPDATE core.matches SET home_score_et=%s, away_score_et=%s WHERE id=%s", *pair, mid)
+                for team, player in squads:
+                    self.x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter)
+                              VALUES (%s, %s, %s, %s, true)""", SEASON, mid, team, player)
+        before = self.state()
+        proposed = repair_duplicate_entities(self.db, dry_run=True)
+        self.assertEqual(self.state(), before)
+        self.assertEqual([(p["dup_mid"], p["canon_mid"]) for p in proposed["sample_matches"]], good)
+
+
 class ReplacedTies(Base):
     """The correction to a domestic cup draw must never withdraw a recorded result."""
 

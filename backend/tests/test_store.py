@@ -171,6 +171,31 @@ class StoreTest(unittest.TestCase):
                                      home_penalty_score,away_penalty_score FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
                          (1, 1, None, None, 1, 1, None, None))
 
+    def test_a_compatible_shootout_never_imports_a_contradictory_period_alongside_it(self):
+        fixture = self._opta_calendar()
+        x = self.db.execute
+        for n, (old, incoming) in enumerate([
+            ((None, None, None, None), dict(home_score_et=3, away_score_et=3)),
+            ((None, None, 1, 1), dict(home_score_et=2, away_score_et=2)),
+            ((0, None, 1, 1), dict(home_score_90=1, away_score_90=1)),
+            ((0, 0, 1, 1), dict(home_score_ht=1, away_score_ht=0)),
+            ((None, None, 1, 1), dict(home_score_90=2, away_score_90=1)),
+        ]):
+            key, day = f"m_00430{n}", f"2026-03-{15+n:02d}"
+            mid = fixture(day, (1, 1), key=key)
+            x("""UPDATE core.matches SET home_score_90=%s,away_score_90=%s,home_score_et=%s,away_score_et=%s
+                 WHERE id=%s""", (*old, mid))
+            request = dict(self._away_first(key, day, (1, 1), score_penalty_home=4, score_penalty_away=3),
+                           home_team=self.a, away_team=self.b)
+            with self.subTest(old=old, incoming=incoming):
+                batch = self.normalize("summary", request)
+                batch.rows["core.matches"][0].update(incoming)
+                self.store.save_matches(batch, self.edition)
+                self.assertEqual(x("""SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,away_score_et,
+                                             home_score_ht,away_score_ht,home_penalty_score,away_penalty_score
+                                      FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
+                                 (1, 1, *old, None, None, None, None))
+
     def test_new_reversed_calendar_key_cannot_take_the_first_leg_or_create_a_duplicate(self):
         fixture = self._opta_calendar()
         fixture("2026-01-03", (1, 2), reverse=True)

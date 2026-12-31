@@ -1994,6 +1994,35 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                              WHERE match_id=%s AND player_id=%s""", (mid, ids[-1])).fetchone(), (15,))
             self.assertEqual(self._grades(mid), [(ids[-1], 1.25, 1.25)])
 
+    def test_lineup_retry_rescores_only_its_own_interrupted_shootout_replay(self):
+        from vega import xg
+        from vega.panna.ingest import _publish_shot_changes_tx, _SHOTS_AGG_PENDING_TAG
+        from vega.panna.missing_shot_periods import _pending
+
+        _, team, mid, ids, files, _ = self._over11(slots=True)
+        self.assertEqual(self._repair_lineup(files)["rows_flipped"], 1)
+        self.db.execute("""INSERT INTO core.shots(season_id, match_id, shot_no, team_id, player_id, x, y, outcome, period)
+             VALUES (2025,%s,1,%s,%s,90,50,'goal','extra_time'),(2025,%s,2,%s,%s,90,50,'goal','penalties')""",
+                        (mid,team,ids[0],mid,team,ids[1]))
+        x = self.calc_db.execute
+        model = x(f"""INSERT INTO agg.xg_models(version,shots,goals,penalty,{','.join(xg.TERMS)})
+                      VALUES (%s,100,10,0.75,{','.join('0' for _ in xg.TERMS)}) RETURNING id""",
+                  (xg.MODEL_VERSION,)).fetchone()[0]
+        x("INSERT INTO agg.shot_xg VALUES (2025,%s,2,0.75,%s)", (mid, model))
+        pair = {(2025,mid)}
+        for source in ("load_shots","replay_shots"):
+            with self.db.transaction():
+                _publish_shot_changes_tx(self.db, pair, pair, set(), asset_prefix=source, period_changes=pair)
+        self.assertTrue(_pending(self.db, periods_only=True))
+        self.assertEqual(self._repair_lineup({**files, "calc_conn": None})["status"], "incomplete")
+        self.assertEqual(self._repair_lineup(files)["status"], "ok")
+        self.assertEqual(x("SELECT shot_no,xg FROM agg.shot_xg WHERE season_id=2025 AND match_id=%s", (mid,)).fetchall(),
+                         [(1,0.5)])
+        self.assertEqual(self.db.execute("""SELECT split_part(asset_name, ':', 1) FROM ops.panna_sync_state
+                                      WHERE release_tag=%s AND status='pending'""", (_SHOTS_AGG_PENDING_TAG,)).fetchall(),
+                         [("load_shots",)])
+        self.assertTrue(_pending(self.db, periods_only=True))
+
     def test_idle_lineup_repair_completes_an_interrupted_shot_replay(self):
         from vega import xg
         from vega.panna.ingest import _journal_shots_agg_tx, _SHOTS_AGG_PENDING_TAG

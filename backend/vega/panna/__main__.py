@@ -276,7 +276,7 @@ def main(argv=None) -> int:
             "repair-duplicate-players", "repair-player-ownership", "repair-entities",
             "repair-incompatible-merges", "unmerge-false-positives",
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
-            "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-kick-periods", "repair-shot-clocks",
+            "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-kick-periods", "repair-shootout-xg", "repair-shot-clocks",
             "repair-league-results", "link-league-archives", "restore-season-results", "restore-league-goals", "recover-league-reports", "align-league-fixtures", "repair-shot-names",
             "repair-reviewed-results", "repair-cup-overlap",
             "settle-match-reports", "settle-namesakes", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
@@ -403,9 +403,15 @@ def main(argv=None) -> int:
             summary = repair(conn, dry_run=args.dry_run, at_most=args.at_most, plan_sha256=args.plan_sha256)
         print(json.dumps(summary))
         return 0 if summary["status"] == "ok" else 1
-    if args.mode == "repair-kick-periods":
-        from .kick_periods import repair
-        allowed = {"--mode", "--database-url", "--calc-database-url", "--opta-shot-events", "--dry-run", "--at-most", "--plan-sha256"}
+    if args.mode in ("repair-kick-periods", "repair-shootout-xg"):
+        allowed = {"--mode", "--database-url", "--calc-database-url", "--dry-run", "--at-most", "--plan-sha256"}
+        if args.mode == "repair-kick-periods":
+            from .kick_periods import repair
+            allowed.add("--opta-shot-events")
+            source = {"path": args.opta_shot_events}
+        else:
+            from .shootout_xg import repair
+            source = {}
         options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
         if not set(options) <= allowed or len(set(options)) != len(options):
             print(json.dumps({"status": "invalid_scope"}))
@@ -413,7 +419,7 @@ def main(argv=None) -> int:
         calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
         with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
             with _LazyCalcConn(calc_url) if calc_url else nullcontext() as calc_conn:
-                summary = repair(conn, calc_conn=calc_conn, path=args.opta_shot_events, dry_run=args.dry_run,
+                summary = repair(conn, calc_conn=calc_conn, **source, dry_run=args.dry_run,
                                  at_most=args.at_most, plan_sha256=args.plan_sha256)
         print(json.dumps(summary))
         return 0 if summary["status"] == "ok" else 1

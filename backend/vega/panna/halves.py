@@ -1222,6 +1222,7 @@ def repair_opta_halves(conn, paths: list[Path] | None = None, *, events_path: Pa
 
     from .catalog import classify_asset, discover_github_assets
     from .ingest import _opta_match_map_with_status, _opta_player_map, _opta_team_map
+    from .missing_shot_periods import _pending
     from .sync import _materialize_ephemeral
 
     if scratch_dir is not None:
@@ -1230,6 +1231,8 @@ def repair_opta_halves(conn, paths: list[Path] | None = None, *, events_path: Pa
     if not conn.execute(f"SELECT pg_try_advisory_lock({lock})").fetchone()[0]:
         return {"status": "skipped_locked", "dry_run": dry_run}
     try:
+        if _pending(conn, periods_only=True):
+            return {"status": "pending_calculations", "dry_run": dry_run}
         match_map, retired = _opta_match_map_with_status(conn)
         match_map = {key: pair for key, pair in match_map.items() if key not in retired}
         teams, players = _opta_team_map(conn), _opta_player_map(conn)
@@ -1266,7 +1269,8 @@ def repair_opta_halves(conn, paths: list[Path] | None = None, *, events_path: Pa
             pairs = {pair for pair in rest if pair[1] in bare}
             changes = _changes_at_the_break(Path(events_path), match_map, players, teams, pairs) if events_path and pairs else {}
             settle({pair: changes.get(pair) or RawHalves(whole=False) for pair in pairs})
-        return {"status": "ok", "dry_run": dry_run, "matches_read": len(read) + len(rest),
+        status = "incomplete" if not dry_run and _pending(conn, periods_only=True) else "ok"
+        return {"status": status, "dry_run": dry_run, "matches_read": len(read) + len(rest),
                 "from_stored_actions": sum(map(len, lost.values())), **total}
     finally:
         if not conn.closed:

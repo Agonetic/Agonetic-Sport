@@ -207,16 +207,25 @@ def _copy_missing_names(conn, sid, mids, names):
     """).format(**names), {"sid": sid, "mids": mids})
 
 
-def _replace_shot_labels(conn, sid, mids, names):
+def _replace_shot_labels(conn, sid, mids, names, period_changes):
     """A spelling change cannot replace the shots, purge xG or invalidate any player's figures."""
-    only = [mid for mid, in conn.execute(sql.SQL("""
-        SELECT s.match_id FROM {s} s
+    changes = conn.execute(sql.SQL("""
+        SELECT s.match_id, bool_and(({old_facts}) IS NOT DISTINCT FROM ({new_facts})),
+               bool_and(s.provider_shot_key IS NOT NULL AND
+                 (t.provider_shot_key,t.team_id,t.minute,t.x,t.y,t.body_part,t.situation,t.outcome,t.is_own_goal)
+                 IS NOT DISTINCT FROM
+                 (s.provider_shot_key,s.team_id,s.minute,s.x,s.y,s.body_part,s.situation,s.outcome,s.is_own_goal))
+               AND bool_or((s.period IS NOT DISTINCT FROM 'penalties') <> (t.period IS NOT DISTINCT FROM 'penalties'))
+        FROM {s} s
         LEFT JOIN {t} t ON t.season_id = %(sid)s AND t.match_id = s.match_id AND t.shot_no = s.shot_no
         WHERE s.season_id = %(sid)s AND s.match_id = ANY(%(mids)s)
-        GROUP BY s.match_id HAVING bool_and(({old_facts}) IS NOT DISTINCT FROM ({new_facts}))
-          AND count(*) = (SELECT count(*) FROM {t} t WHERE t.season_id = %(sid)s AND t.match_id = s.match_id)
+        GROUP BY s.match_id
+        HAVING count(*) = (SELECT count(*) FROM {t} t WHERE t.season_id = %(sid)s AND t.match_id = s.match_id)
         ORDER BY s.match_id
-    """).format(**names), {"sid": sid, "mids": mids})]
+    """).format(**names), {"sid": sid, "mids": mids}).fetchall()
+    only = [mid for mid, same, _ in changes if same]
+    if period_changes is not None:
+        period_changes.update((sid, mid) for mid, _, rescore in changes if rescore)
     if not only:
         return set(), 0
     count = conn.execute(sql.SQL("""
@@ -231,7 +240,7 @@ def _replace_shot_labels(conn, sid, mids, names):
 
 
 def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple], *,
-                     rejects_joined_shot=None, labels_only=None, preserve_missing_names=False,
+                     rejects_joined_shot=None, labels_only=None, period_changes=None, preserve_missing_names=False,
                      event_players: set[int] | None = None) -> tuple[int, set[tuple[int, int]]]:
     """Give each (season, match) of `rows` exactly these rows, and leave alone a match that has them already.
 
@@ -277,7 +286,7 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
                   OR n.given <> (SELECT count(*) FROM {t} t WHERE t.season_id = %(sid)s AND t.match_id = n.match_id)
                ORDER BY n.match_id""").format(**names), {"sid": sid}).fetchall()]
         if mids and labels_only is not None:
-            labels, count = _replace_shot_labels(conn, sid, mids, names)
+            labels, count = _replace_shot_labels(conn, sid, mids, names, period_changes)
             labels_only.update((sid, mid) for mid in labels)
             written += count
             mids = [mid for mid in mids if mid not in labels]
@@ -1671,6 +1680,7 @@ def load_events(
 
 
 _SHOTS_AGG_PENDING_TAG = "_shots_agg_pending"
+_PERIOD_JOURNALS = ("kick_periods", "missing_periods", "halves", "reload_periods")
 
 
 def _record_shots_agg_pending_tx(cur, asset_name: str, sid_mids: list[tuple[int, int]]) -> None:
@@ -1739,7 +1749,7 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
             data = json.loads(ckpt)
         except ValueError:
             continue
-        periods_only = aname.partition(":")[0] in {"kick_periods", "missing_periods", "halves"}
+        periods_only = aname.partition(":")[0] in _PERIOD_JOURNALS
         for pair in data.get("sid_mids") or ():
             if isinstance(pair, (list, tuple)) and len(pair) == 2:
                 (period_changes if periods_only else sid_mids).add((int(pair[0]), int(pair[1])))
@@ -1944,7 +1954,8 @@ def _publish_matches_tx(conn, changed: set[tuple[int, int]], *, event_players: s
     _bump_matches_tx(conn, mids, calculate=mids, players=players, events=event_players is not None)
 
 
-def _publish_shot_changes_tx(conn, pairs, changed, labels_only, *, asset_prefix, marked=(), players=None):
+def _publish_shot_changes_tx(conn, pairs, changed, labels_only, *, asset_prefix, marked=(), players=None,
+                             period_changes=frozenset()):
     """The new shots can prove a score or change the side credited for an own goal."""
     facts = changed.union(marked)
     settle_extra_time(conn, pairs, changed_out=facts)
@@ -1953,8 +1964,10 @@ def _publish_shot_changes_tx(conn, pairs, changed, labels_only, *, asset_prefix,
     _publish_matches_tx(conn, facts, event_players=players)
     if labels_only - facts:
         _bump_matches_tx(conn, {mid for _, mid in labels_only - facts}, calculate=set())
-    if changed:
-        _journal_shots_agg_tx(conn, sorted(changed), asset_prefix=asset_prefix)
+    if changed - period_changes:
+        _journal_shots_agg_tx(conn, sorted(changed - period_changes), asset_prefix=asset_prefix)
+    if changed & period_changes:
+        _journal_shots_agg_tx(conn, sorted(changed & period_changes), asset_prefix="reload_periods")
 
 
 def _map_body_part(raw: str | None) -> str | None:
@@ -2179,7 +2192,7 @@ def load_shot_events(
             # Names and report provenance are presentation metadata, not new statistical evidence.
             stat_observations.record_opta(conn, "shots", ((r[1], r[:-3]) for r in rows))
             marked = _mark_family_opta(conn, touched, ("shots",))
-            labels_only = set()
+            labels_only, period_changes = set(), set()
             cnt, changed = _replace_matches(
                 conn, "shots",
                 ["season_id", "match_id", "shot_no", "team_id", "provider_shot_key", "period", "minute",
@@ -2187,10 +2200,10 @@ def load_shot_events(
                  "outcome", "situation", "body_part", "is_blocked", "is_own_goal", "second",
                  "reported_player_name", "reviewed_scorer", "reported_player_key"],
                 rows, rejects_joined_shot=kept.rejects_joined_shot,
-                labels_only=labels_only, preserve_missing_names="player_name" not in pf.schema_arrow.names,
+                labels_only=labels_only, period_changes=period_changes, preserve_missing_names="player_name" not in pf.schema_arrow.names,
             )
             _publish_shot_changes_tx(conn, {(sid, mid) for mid, sid in touched}, changed, labels_only,
-                                     marked=marked, asset_prefix="load_shots")
+                                     marked=marked, asset_prefix="load_shots", period_changes=period_changes)
             return cnt
 
         written += _run_tx_with_retry(conn, _write_shots_chunk, label=f"load_shot_events:{chunk_start}")

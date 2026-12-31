@@ -117,13 +117,23 @@ def _refresh_sql(*, matches):
     # A match repair reports stale rows removed. The daily task counts shots scored.
     scores = _scores("s.season_id = %(season)s::smallint AND s.match_id = ANY(%(matches)s::integer[])") if matches else _SCORES
     guard = "AND x.match_id = ANY(%(matches)s::integer[])" if matches else ""
+    # A match page may have been cached between the period update and this
+    # separate calculation. Republish only the changed matches in the same commit.
+    changed = """),
+notified AS (
+  INSERT INTO ops.resource_versions(resource_kind, resource_id)
+  SELECT 'match', match_id FROM (SELECT match_id FROM removed UNION SELECT match_id FROM published) d
+  ORDER BY match_id
+  ON CONFLICT (resource_kind, resource_id) DO UPDATE
+    SET version = ops.resource_versions.version + 1, updated_at = now()
+""" if matches else ""
     return f"""
 WITH scores(season_id, match_id, shot_no, xg, model_id) AS NOT MATERIALIZED ({scores}),
 removed AS (
   DELETE FROM agg.shot_xg x
   WHERE x.season_id = %(season)s::smallint {guard}
     AND NOT EXISTS (SELECT 1 FROM scores s WHERE (s.season_id, s.match_id, s.shot_no) = (x.season_id, x.match_id, x.shot_no))
-  {"RETURNING 1" if matches else ""}
+  {"RETURNING x.match_id" if matches else ""}
 ), published AS (
   MERGE INTO agg.shot_xg x USING scores s
   ON (x.season_id, x.match_id, x.shot_no) = (s.season_id, s.match_id, s.shot_no)
@@ -132,7 +142,8 @@ removed AS (
   WHEN NOT MATCHED THEN
     INSERT (season_id, match_id, shot_no, xg, model_id)
     VALUES (s.season_id, s.match_id, s.shot_no, s.xg, s.model_id)
-)
+  {"RETURNING x.match_id" if matches else ""}
+{changed})
 SELECT count(*) FROM {"removed" if matches else "scores"}
 """
 

@@ -42,12 +42,23 @@ export function officialTable(
 }
 
 /** By club, the points taken by `table` (officialTable). Null when no answer says it within `ms`. */
-export async function pointsTaken(table, ms) {
+export async function pointsTaken(table, ms, onFresh) {
   if (!table) return new Map();
+  // A kept answer may carry deductions for a day, but not the current positions.
+  let kept = false;
   return within(
-    table({ now: true, sure: true, keptS: TAKEN_S }).then((body) =>
-      body === undefined ? null : deductionsOf(body),
-    ),
+    table({
+      now: true,
+      sure: true,
+      keptS: TAKEN_S,
+      onAt: () => {
+        kept = true;
+      },
+    }).then((body) => {
+      if (body === undefined) return null;
+      if (!kept && body) onFresh?.(body);
+      return deductionsOf(body);
+    }),
     Math.max(LOOK_MS, ms),
   );
 }

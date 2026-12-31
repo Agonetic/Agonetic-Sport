@@ -5,14 +5,14 @@ then has its own row of the same match, and the table counts both. The proof is 
 after Opta's import and before the matches held twice, `identity_cli.rotate_team_key` joins the two records and their matches in
 one transaction; this module says which records are one club, and asks again for a past table that still counts the rows that left."""
 
-from collections import defaultdict
+from collections import defaultdict, deque
 import json
 
 import psycopg
 
 from ..calculator import LEAGUE_ROUND, COUNTS, playoffs_in, queue_edition, undercounted_tables, weeks
 from . import fixture_doubles
-from .identity_cli import rotate_team_key
+from .identity_cli import rotate_dependent_clubs, rotate_team_key
 
 DAYS = 3  # on which both records have the same match, in one edition (CD-1): the records of two clubs share one at most
 AT_MOST = 10  # clubs joined in one run (CD-11): six the first time
@@ -104,14 +104,38 @@ def find_club_doubles(conn):
                                 WHERE (m.home_team_id = ANY(%s) OR m.away_team_id = ANY(%s)) AND t.club = ANY(%s) GROUP BY 1""", (clubs, clubs, clubs)).fetchall())
     ordered = [tuple(sorted(pair, key=lambda club: (club in keyed, many.get(club, 0), -club))) for pair in sorted(pairs)]
     # An opponent may have two records too (CD-6): the two rows of their own match name four.
-    one, played, out = {gone: stays for gone, stays in ordered}, _played(conn, clubs), []
-    for gone, stays in ordered:
-        sides = [{day: {(one.get(opponent, opponent), at_home) for _, opponent, at_home, _ in games} for day, games in played[club].items()} for club in (gone, stays)]
-        meet = any(opponent == stays for games in played[gone].values() for _, opponent, _, _ in games)
-        if meet or any(sides[0][day] != sides[1][day] for day in sides[0].keys() & sides[1].keys()):
-            continue  # CD-2: two clubs
-        out.append((gone, stays, {frozenset((mine[0], other[0])) for day in sides[0].keys() & sides[1].keys() for mine in played[gone][day] for other in played[stays][day]}))
-    return out
+    played = _played(conn, clubs)
+    while True:
+        one, out = dict(ordered), []
+        for gone, stays in ordered:
+            sides = [{day: {(one.get(opponent, opponent), at_home) for _, opponent, at_home, _ in games}
+                      for day, games in played[club].items()} for club in (gone, stays)]
+            meet = any(opponent == stays for games in played[gone].values() for _, opponent, _, _ in games)
+            shared = sides[0].keys() & sides[1].keys()
+            if meet or any(sides[0][day] != sides[1][day] for day in shared):
+                continue  # CD-2: two clubs
+            out.append((gone, stays, {frozenset((mine[0], other[0])) for day in shared
+                                      for mine in played[gone][day] for other in played[stays][day]}))
+        if len(out) == len(ordered):
+            return out
+        # A refused opponent no longer explains two different games on one day.
+        ordered = [(gone, stays) for gone, stays, _ in out]
+
+
+def _club_groups(found, said):
+    """Pairs sharing a duplicate fixture depend on each other, including chains of opponents."""
+    groups = []
+    for i, (_, _, matches) in enumerate(found):
+        shared, members = set(matches), [i]
+        separate = []
+        for games, indices in groups:
+            if shared.isdisjoint(games):
+                separate.append((games, indices))
+            else:
+                shared.update(games)
+                members.extend(indices)
+        groups = [*separate, (shared, members)]
+    return [[said[i] for i in sorted(indices)] for _, indices in sorted(groups, key=lambda group: min(group[1]))]
 
 
 def settle_club_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None):
@@ -126,11 +150,37 @@ def settle_club_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None):
     status = "too_many" if too_many else "ok"
     projected = {}
     pending = [] if dry_run or too_many else conn.execute(
-        "SELECT retired, survivor, fixtures FROM ops.club_merge_cleanup ORDER BY retired"
+        "SELECT retired, survivor FROM ops.club_merge_cleanup ORDER BY retired"
     ).fetchall()
-    retries = [{"gone": retired, "stays": survivor, "fixtures": fixtures} for retired, survivor, fixtures in pending]
-    for pair in () if too_many else [*retries, *said]:
-        resume = "fixtures" in pair
+    work = deque(([{"gone": retired, "stays": survivor}], True) for retired, survivor in pending)
+    if not too_many:
+        work.extend((group, False) for group in _club_groups(found, said))
+    while work:
+        group, resume = work.popleft()
+        if len(group) > 1:
+            try:
+                outcome, plans = rotate_dependent_clubs(
+                    conn, calc, [(p["gone"], p["stays"]) for p in group], dry_run=dry_run,
+                )
+            except (ValueError, RuntimeError, psycopg.Error) as error:
+                if isinstance(error, psycopg.Error):
+                    status = "incomplete"
+                held.extend(p | {"why": f"{type(error).__name__}: {error}"[:300]} for p in group)
+                continue
+            if outcome != "ok":
+                status = outcome
+                if status == "incomplete":
+                    held.extend(p | {"why": "CLEANUP_PENDING"} for p in group)
+                break
+            for member, fixtures in zip(group, plans, strict=True):
+                member["matches"] = len(fixtures)
+                matches += len(fixtures)
+            if not dry_run:
+                joined.extend(group)
+                # Resume each committed receipt through the ordinary retry path.
+                work.extendleft(([p], True) for p in reversed(group))
+            continue
+        pair, = group
         try:
             done = rotate_team_key(conn, canon_id=pair["stays"], dup_id=pair["gone"], promote_dup_key=False, two_sources=True,
                                    allow_loser_forecasts=True, calc_conn=calc_conn, dry_run=dry_run, projected_teams=projected)
@@ -155,19 +205,23 @@ def settle_club_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None):
                 if not resume and "merged_pairs" not in done:
                     break
                 continue
-            fixtures = pair["fixtures"] if resume else done.get("merged_pairs", ())
-            for gone, stays, season in fixtures:
-                fixture_doubles.leave_unnamed_players(conn, calc, gone, stays, season)
-            conn.execute("DELETE FROM ops.club_merge_cleanup WHERE retired=%s AND survivor=%s", (pair["gone"], pair["stays"]))
+            # A concurrent rotation may have committed after the initial scan.
+            # Consume its actual fixtures atomically with the match reviews.
+            with conn.transaction():
+                receipt = conn.execute("DELETE FROM ops.club_merge_cleanup WHERE retired=%s AND survivor=%s RETURNING fixtures",
+                                       (pair["gone"], pair["stays"])).fetchone()
+                if receipt:
+                    for gone, stays, season in receipt[0]:
+                        fixture_doubles.leave_unnamed_players(conn, calc, gone, stays, season)
         except (ValueError, RuntimeError, psycopg.Error) as error:
             # An exception after commit must still report the joined club.
             committed = conn.execute("SELECT fixtures FROM ops.club_merge_cleanup WHERE retired=%s AND survivor=%s",
                                      (pair["gone"], pair["stays"])).fetchone()
-            if committed:
+            if committed or isinstance(error, psycopg.Error):
                 status = "incomplete"
-                if not resume and pair not in joined:
-                    joined.append(pair)
-                    matches += len(committed[0])
+            if committed and not resume and pair not in joined:
+                joined.append(pair)
+                matches += len(committed[0])
             held.append(pair | {"why": f"{type(error).__name__}: {error}"[:300]})
     tables = [] if too_many or status == "locked" else tables_late(calc)
     if not dry_run:

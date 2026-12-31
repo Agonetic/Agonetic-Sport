@@ -2816,12 +2816,17 @@ def reconcile_matches(
     if native:
         on_hold = (fresh & native.blocked_keys) | {k for k, mid in new_links if mid in native.blocked_entities}
     elif fresh:
-        # A lost claim leaves the target occupied on retry, not permission to insert a second match.
+        # Replaying a different calendar cannot reverse an approved withdrawal.
+        # Only the latest correction counts, so a later reassignment still works.
         on_hold = {key for key, in conn.execute(
             """SELECT provider_key FROM ops.identity_review
-               WHERE entity_type='match' AND provider='opta' AND provider_key=ANY(%s)
-                 AND status='pending' AND reason='MATCH_LINK_CONFLICT'""",
-            (sorted(fresh),),
+               WHERE entity_type='match' AND provider='opta' AND provider_key=ANY(%(keys)s)
+                 AND status='pending' AND reason='MATCH_LINK_CONFLICT'
+               UNION ALL
+               SELECT provider_key FROM ops.identity_corrected_keys
+               WHERE entity_type='match' AND provider='opta' AND provider_key=ANY(%(keys)s)
+                 AND entity_id IS NULL""",
+            {"keys": sorted(fresh)},
         )}
     if on_hold:
         stats["quarantined_match"] += len(on_hold)

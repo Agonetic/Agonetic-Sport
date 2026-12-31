@@ -215,6 +215,65 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             ("El Fenomeno", "other"),
         )
 
+    def test_a_manual_alias_survives_removal_from_the_curated_list(self):
+        from vega.panna.identity_cli import manage_entity_alias
+        from vega.sources import curated
+
+        self._reset()
+        x = self.db.execute
+        x("SET ROLE vega_collect")
+        self.addCleanup(x, "RESET ROLE")
+        x("INSERT INTO core.players(id,name) VALUES (41,'Cristiano')")
+        x("""INSERT INTO core.entity_names(entity_type,entity_id,kind,name,normalized,source)
+             VALUES ('player',41,'alias','CR7','cr7','vega'), ('player',41,'alias','R7','r7','vega'),
+                    ('player',41,'alias','Old','old','vega')""")
+        args = dict(entity_type="player", target_id=41, add_names=["CR7", "r7"], name_kind="alias")
+        manage_entity_alias(self.db, **args)
+        self.assertEqual(manage_entity_alias(self.db, **args)["names_added"], [])
+        with patch.object(curated, "PLAYER_ALIASES", {}):
+            curated.run(self.db, None, "player_aliases", None)
+        self.assertEqual(x("SELECT name,source FROM core.entity_names ORDER BY normalized").fetchall(),
+                         [("CR7", "other"), ("r7", "other")])
+
+    def test_a_club_rename_preserves_non_latin_names_and_dates(self):
+        from vega.panna.identity_cli import manage_entity_alias
+
+        self._reset()
+        x = self.db.execute
+        x("SET ROLE vega_collect")
+        self.addCleanup(x, "RESET ROLE")
+        x("INSERT INTO core.teams(id,name) VALUES (31,'東京')")
+        args = dict(entity_type="team", target_id=31, rename_to="大阪", valid_to="2026-03-01")
+        manage_entity_alias(self.db, dry_run=True, **args)
+        self.assertEqual(x("SELECT name FROM core.teams").fetchall(), [("東京",)])
+        manage_entity_alias(self.db, **args)
+        self.assertEqual(x("SELECT name,normalized,kind,valid_to FROM core.entity_names").fetchall(),
+                         [("東京", "東京", "historical", date(2026, 3, 1))])
+        manage_entity_alias(self.db, entity_type="team", target_id=31, add_names=["京都", "札幌"], name_kind="alias")
+        self.assertCountEqual(x("SELECT normalized FROM core.entity_names WHERE kind='alias'").fetchall(), [("京都",), ("札幌",)])
+        with self.assertRaises(ValueError):
+            manage_entity_alias(self.db, entity_type="team", target_id=31, add_names=["?!"])
+
+    def test_review_count_and_page_share_a_snapshot(self):
+        from vega.panna.identity_cli import list_identity_reviews
+        from vega.panna.reconcile import record_review
+
+        self._reset()
+        execute = type(self.db).execute
+        with psycopg.connect(DSN, autocommit=True) as concurrent:
+            concurrent.execute("SET ROLE vega_collect")
+
+            def interleave(conn, query, params=None, **kw):
+                result = execute(conn, query, params, **kw)
+                if conn is self.db and "FROM ops.identity_review" in str(query):
+                    record_review(concurrent, "team", "opta", "club", "Club", [], "NO_MATCH")
+                return result
+
+            with patch.object(type(self.db), "execute", interleave):
+                page = list_identity_reviews(self.db)
+        self.assertEqual((page["total_matching"], page["returned"]), (0, 0))
+        self.assertEqual(list_identity_reviews(self.db)["returned"], 1)
+
     def test_operator_cannot_replace_a_concurrent_key_owner_or_create_from_a_stale_review(self):
         from vega.panna.identity_cli import manage_entity_alias, resolve_identity_review
         from vega.panna.reconcile import record_review

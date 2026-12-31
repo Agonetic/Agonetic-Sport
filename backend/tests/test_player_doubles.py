@@ -318,6 +318,16 @@ class Nightly(Base):
             self.assertEqual((code, json.loads(out)["merged"]), (0, 0), out)
             self._cleared(2)
 
+    def test_an_unavailable_guard_reports_the_operator_action(self):
+        self.x("ALTER TABLE core.provider_ids DISABLE TRIGGER legacy_identity_preservation")
+        try:
+            code, result = self.night()
+        finally:
+            self.x("ALTER TABLE core.provider_ids ENABLE TRIGGER legacy_identity_preservation")
+        self.assertEqual((code, result["status"], result["errors"], self.merged()), (1, "partial", 1, {}))
+        self.assertEqual(result["player_doubles"]["status"], "identity_guard_unavailable")
+        self.assertIn("identity migration", result["player_doubles"]["action"])
+
     def test_pd10_after_the_import(self):
         with patch("vega.panna.player_doubles.AT_MOST", 0):
             code, result = self.night()

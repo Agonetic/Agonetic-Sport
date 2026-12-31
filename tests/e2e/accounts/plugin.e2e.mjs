@@ -6,12 +6,16 @@
 // Real: the site and its two pages, its /mcp relay, the MCP server (backend/assistant), the account store on a local
 // PostgreSQL, the shipped access rules, and Better Auth's OAuth server, the one Neon Auth runs (auth-stand-in.mjs).
 // Played: the read API's figures (backend/assistant/test/fixtures/api.mjs), behind the real gate.
-// Not covered: a client known by its metadata document (CIMD), which Better Auth's plugin alone does not offer.
+// Not covered: a client known by its metadata document (CIMD), which Better Auth's plugin alone does not offer; O19 plays
+// it, on a real Neon Auth.
 //
 //   node tests/e2e/accounts/plugin.e2e.mjs <evidence dir>, on a site built and started with NEON_AUTH_BASE_URL,
 //   NEON_AUTH_COOKIE_SECRET, ACCOUNT_API_ORIGIN as run.sh does, and VEGA_MCP_ORIGIN=http://127.0.0.1:4300
 //   VEGA_E2E_OWN_ADDRESS=1: the application is given the function's own address, as on the private beta, whose site stands
 //   behind Vercel's sign-in (backend/assistant/FAILURE_MODES.md, M32)
+//   VEGA_E2E_NEON_AUTH_URL=<its Auth URL>: a real Neon Auth in the stand-in's place. A throwaway project, never the live
+//   one: accounts are made in it. The site and NEON_AUTH_BASE_URL then go by VEGA_E2E_SITE=http://localhost:3100, the one
+//   host Neon lets through without https, and the OAuth server names that site's two pages and ADDRESS, registration on.
 import http from "node:http";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -33,19 +37,24 @@ const { Client, StreamableHTTPClientTransport } = await import(pathToFileURL(req
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT || "playwright");
 const OUT = path.resolve(process.argv[2] ?? "outputs/plugin-e2e");
 mkdirSync(OUT, { recursive: true });
-const SITE = "http://127.0.0.1:3100";
+const SITE = process.env.VEGA_E2E_SITE || "http://127.0.0.1:3100";
+const NEON = process.env.VEGA_E2E_NEON_AUTH_URL;
 const ADDRESS = `${process.env.VEGA_E2E_OWN_ADDRESS ? "http://127.0.0.1:4300" : SITE}/mcp`;
 const CALLBACK = "http://127.0.0.1:4400/callback";
+/** The document Claude Code goes by: a public client, back on this device whatever the port. */
+const CLAUDE_CODE = "https://claude.ai/oauth/claude-code-client-metadata";
 const PASSWORD = "mot-de-passe-de-test-1";
 
 const steps = [];
 const record = (id, name, ok, actual) => {
   steps.push({ id, name, ok: Boolean(ok), actual });
-  console.log(`${ok ? "ok " : "NOT OK"} ${id} ${name}${ok ? "" : `: ${JSON.stringify(actual)}`}`);
+  console.log(`${ok ? "ok " : "NOT OK"} ${id} ${name}${ok ? "" : `: ${String(JSON.stringify(actual)).slice(0, 900)}`}`);
 };
 
-const auth = await startAuthStandIn({ port: 4100, siteOrigin: SITE, oauth: { loginPage: `${SITE}/autoriser/connexion`, consentPage: `${SITE}/autoriser`, resource: ADDRESS }, log: console.log });
-const api = await startAccountApiStandIn({ port: 4200, authUrl: "https://auth.stand-in.test/neondb/auth", jwksUrl: auth.jwksUrl });
+const auth = NEON
+  ? { url: NEON, jwksUrl: `${NEON}/.well-known/jwks.json`, close: async () => {} }
+  : await startAuthStandIn({ port: 4100, siteOrigin: SITE, oauth: { loginPage: `${SITE}/autoriser/connexion`, consentPage: `${SITE}/autoriser`, resource: ADDRESS }, log: console.log });
+const api = await startAccountApiStandIn({ port: 4200, authUrl: NEON || "https://auth.stand-in.test/neondb/auth", jwksUrl: auth.jwksUrl, siteOrigin: SITE });
 
 // The MCP server behind its Function URL's adapter, reading the played API through the real gate.
 const keyring = createKeyring({ current: "p1", keys: { p1: Buffer.alloc(32, 7) } });
@@ -88,10 +97,11 @@ const mcp = await listen(4300, async (req, res) => {
 const callback = await listen(4400, (req, res) => res.end("<h1>application</h1>"));
 
 /** An application, as the SDK asks for one: it holds what it is given and hands the browser an address. */
-function application(name) {
+function application(name, clientMetadataUrl) {
   const kept = { state: `${name}-state` };
   return {
     kept,
+    clientMetadataUrl,
     redirectUrl: CALLBACK,
     clientMetadata: { client_name: name, redirect_uris: [CALLBACK], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" },
     state: () => kept.state,
@@ -146,10 +156,11 @@ const grant = async (id, level) => {
 
 let failure = null;
 try {
+  const run = NEON ? `-${Date.now()}` : "";
   const PEOPLE = [
-    { plan: "gratuit", level: 1, email: "gratuit@example.test" },
-    { plan: "Plus", level: 2, email: "plus@example.test" },
-    { plan: "Pro", level: 3, email: "pro@example.test" },
+    { plan: "gratuit", level: 1, email: `gratuit${run}@example.test` },
+    { plan: "Plus", level: 2, email: `plus${run}@example.test` },
+    { plan: "Pro", level: 3, email: `pro${run}@example.test` },
   ];
   for (const person of PEOPLE) {
     person.id = await signUp(person.email);
@@ -259,6 +270,23 @@ try {
       const comeback = await connect(returning);
       record("O16", "coming back, it asks for the agreement again, then reads", !comeback.error && (await comeback.client.listTools()).tools.length === 12, String(comeback.error));
       await comeback.client?.close();
+
+      if (NEON) {
+        // Named by its own document, without registering: the way of Claude today.
+        const known = application("ignored", CLAUDE_CODE);
+        const arriving = await connect(known);
+        await page.goto(known.kept.url.href);
+        await page.waitForURL(`${SITE}/autoriser?**`);
+        await page.locator("main").getByRole("button", { name: "Autoriser", exact: true }).waitFor();
+        const shown = await page.locator("main").innerText();
+        await page.screenshot({ path: path.join(OUT, "autoriser-claude-code.png") });
+        await page.locator("main").getByRole("button", { name: "Autoriser", exact: true }).click();
+        await arriving.transport.finishAuth(await back(page));
+        const reading = await connect(known);
+        const count = reading.error ? 0 : (await reading.client.listTools()).tools.length;
+        record("O19", "an application known by its document is named by it, and reads", known.kept.client.client_id === CLAUDE_CODE && /Claude Code/.test(shown) && count === 12, { client: known.kept.client, shown, error: String(reading.error) });
+        await reading.client?.close();
+      }
 
       await page.goto(`${SITE}/autoriser?client_id=x&exp=1&sig=x`);
       await page.locator("main").getByRole("alert").waitFor();

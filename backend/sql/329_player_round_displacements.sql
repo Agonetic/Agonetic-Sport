@@ -12,6 +12,10 @@ CREATE TABLE ops.player_round_displacements (
   ordinal smallint NOT NULL,
   PRIMARY KEY (snapshot, competition_season_id, round_key, canonical_id, displaced_id, ordinal)
 );
+CREATE TRIGGER archive_removed_competition_season_id
+  BEFORE INSERT OR UPDATE OF competition_season_id ON ops.player_round_displacements
+  FOR EACH ROW EXECUTE FUNCTION ops.reject_removed_archive_reference('edition', 'competition_season_id');
+
 REVOKE ALL ON ops.player_round_displacements FROM vega_collect;
 GRANT SELECT, DELETE ON ops.player_round_displacements TO vega_collect;
 GRANT INSERT ON ops.player_round_displacements TO vega_calc;

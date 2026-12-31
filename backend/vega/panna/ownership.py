@@ -12302,6 +12302,7 @@ def repair_false_dob_merges(
         for sid_r, mid_r, tid_r, pid_r, okey_r, omid_r in conn.execute(
             f"""SELECT o.season_id, o.match_id, o.team_id, o.player_id, {okey_sel}, pi.provider_key
                 FROM core.opta_lineup_details o
+                JOIN core.matches m ON m.id = o.match_id AND m.season_id = o.season_id AND m.source = 'opta'
                 JOIN core.provider_ids pi
                   ON pi.entity_type = 'match' AND pi.provider = 'opta'
                  AND pi.entity_id = o.match_id AND pi.is_current
@@ -12369,25 +12370,25 @@ def repair_false_dob_merges(
         merged_teams.clear()
 
         raw_okeys_by_omid: dict[str, set[str]] = defaultdict(set)
-        raw_okeys_by_omid_vtid: dict[tuple[str, int], dict[str, str]] = defaultdict(dict)
+        raw_okeys_by_omid_vtid: dict[tuple[str, int], set[str]] = defaultdict(set)
         for n, cols in _iter_parquet_filtered_batches(
-            lu_p_dm, target_omids, ("match_id", "team_id", "player_id", "player_name"),
+            lu_p_dm, target_omids, ("match_id", "team_id", "player_id"),
         ):
             for i in range(n):
                 omid = safe_str(cols["match_id"][i])
                 if not omid or omid not in target_omids:
                     continue
                 opid = safe_str(cols["player_id"][i])
-                otid = safe_str(cols["team_id"][i])
-                if not opid or not otid:
+                if not opid:
                     continue
+                # Even an unknown team can establish that the other player also appeared.
                 raw_okeys_by_omid[omid].add(opid)
-                vtid = opta_teams.get(otid)
+                vtid = opta_teams.get(safe_str(cols["team_id"][i]))
                 if vtid is not None:
-                    raw_okeys_by_omid_vtid[(omid, vtid)][opid] = safe_str(cols["player_name"][i]) if "player_name" in cols else ""
+                    raw_okeys_by_omid_vtid[(omid, vtid)].add(opid)
 
         seen_okeys = {pk for pks in raw_okeys_by_omid.values() for pk in pks}
-        bio_by_okey: dict[str, dict] = {}
+        bio_by_okey: dict[str, dict | None] = {}
         if seen_okeys:
             bcols = [c for c in ("player_id", "player_name", "first_name", "last_name", "dob") if c in pl_cols_avail]
             for batch in pl_pf.iter_batches(batch_size=100_000, columns=bcols):
@@ -12400,11 +12401,16 @@ def repair_false_dob_merges(
                     ln = safe_str(d["last_name"][i]) if "last_name" in d else None
                     pn = safe_str(d["player_name"][i]) if "player_name" in d else None
                     full = f"{fn} {ln}".strip() if (fn and ln) else None
-                    bio_by_okey[pk] = {
+                    bio = {
                         "player_name": pn,
                         "full_name": full,
                         "dob": parse_date(d["dob"][i]) if "dob" in d else None,
                     }
+                    # Conflicting bios have no authoritative ordering. An equal repeat is harmless.
+                    if pk not in bio_by_okey:
+                        bio_by_okey[pk] = bio
+                    elif bio_by_okey[pk] != bio:
+                        bio_by_okey[pk] = None
 
         # Check ALL owners (current AND historical, active OR merged) for any candidate Opta key (P0 #5)!
         all_owners_by_okey: dict[str, set[int]] = defaultdict(set)
@@ -12452,11 +12458,8 @@ def repair_false_dob_merges(
                 # If survivor's own current Opta key appears ANYWHERE in this match -> NEVER move!
                 if om_all & s_cur_oks:
                     continue
-                tm_map = raw_okeys_by_omid_vtid.get((omid_s, tid_i), {})
                 hits: list[str] = []
-                for cand_ok, _disp_nm in tm_map.items():
-                    if cand_ok in s_cur_oks:
-                        continue
+                for cand_ok in raw_okeys_by_omid_vtid.get((omid_s, tid_i), ()):
                     # P1-3: If row is already affirmatively stamped with a non-NULL Opta key, require exact match!
                     if okey_s is not None and cand_ok != okey_s:
                         continue
@@ -12491,8 +12494,10 @@ def repair_false_dob_merges(
             raw_plans.append({
                 "lid": lid_i,
                 "lname": lname,
+                "ldob": ldob,
                 "sid_p": sid_pi,
                 "sname": sname,
+                "sdob": sdob,
                 "loser_okey": loser_okey,
                 "s_cur_oks": set(s_cur_oks),
                 "matches": sorted(set(match_triples), key=lambda x: (x[1], x[0])),
@@ -12561,39 +12566,36 @@ def repair_false_dob_merges(
                             (mids_p,),
                         ).fetchall()
                     }
-                    p_state = dict(
-                        cur.execute(
-                            "SELECT id, merged_into FROM core.players WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE",
-                            (lock_pids,),
-                        ).fetchall()
-                    )
-                    if p_state.get(lid_i) != sid_pi or p_state.get(sid_pi) is not None:
-                        continue
-                    # Re-check loser_okey ownership across ALL rows (current + historical!) & lid_i's own current key (P0 #5)
-                    key_owners_live = cur.execute(
-                        """SELECT entity_id, is_current
-                           FROM core.provider_ids
-                           WHERE entity_type = 'player' AND provider = 'opta' AND provider_key = %s""",
-                        (loser_okey,),
+                    players = cur.execute(
+                        """SELECT id, merged_into, name, birth_date FROM core.players
+                           WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE""",
+                        (lock_pids,),
                     ).fetchall()
-                    if any(int(eid) not in (lid_i, sid_pi) for eid, _ic in key_owners_live):
+                    if players != sorted([
+                        (lid_i, sid_pi, plan["lname"], plan["ldob"]),
+                        (sid_pi, None, plan["sname"], plan["sdob"]),
+                    ]):
                         continue
-                    if any(int(eid) == sid_pi and bool(ic) for eid, ic in key_owners_live):
+                    keys = cur.execute(
+                        """SELECT entity_id, provider_key, is_current
+                           FROM core.provider_ids
+                           WHERE entity_type = 'player' AND provider = 'opta'
+                             AND (provider_key = %s OR (entity_id = ANY(%s) AND is_current))
+                           ORDER BY provider_key FOR UPDATE""",
+                        (loser_okey, lock_pids),
+                    ).fetchall()
+                    if any(pid not in lock_pids for pid, _, _ in keys):
                         continue
-                    if cur.execute(
-                        """SELECT EXISTS (
-                             SELECT 1 FROM core.provider_ids
-                             WHERE entity_type = 'player' AND provider = 'opta'
-                               AND entity_id = %s AND is_current AND provider_key <> %s
-                           )""",
-                        (lid_i, loser_okey),
-                    ).fetchone()[0]:
+                    if any(pid == lid_i and active and key != loser_okey for pid, key, active in keys):
                         continue
+                    if {key for pid, key, active in keys if pid == sid_pi and active} != plan["s_cur_oks"]:
+                        continue
+                    other_aliases = _load_player_opta_aliases(cur, [sid_pi]).get(sid_pi, set()) - {loser_okey}
 
                     # Filter movable matches BEFORE mutating core.players or core.provider_ids (P0 #5 + P1 #2 + P1-3)!
                     movable_triples: list[tuple[int, int, int]] = []
                     for s_yr, mid_i, tid_i, omid_s in m_triples:
-                        if mid_i not in m_ed_map:
+                        if mid_i not in m_ed_map or other_aliases & raw_okeys_by_omid[omid_s]:
                             continue
                         # P1-3: Re-verify mid_i still holds is_current Opta match key omid_s under lock!
                         if not cur.execute(
@@ -12610,14 +12612,15 @@ def repair_false_dob_merges(
                             (s_yr, mid_i, lid_i),
                         ).fetchone()[0]:
                             continue
-                        old_r = cur.execute(
-                            f"SELECT {okey_sel} FROM core.opta_lineup_details o WHERE o.season_id=%s AND o.match_id=%s AND o.player_id=%s",
-                            (s_yr, mid_i, sid_pi),
-                        ).fetchone()
-                        if old_r is None:
-                            continue
-                        # P1-3: Reject ANY non-NULL opta_player_key other than loser_okey!
-                        if old_r[0] is not None and str(old_r[0]) != loser_okey:
+                        if not cur.execute(
+                            f"""SELECT 1 FROM core.matches m
+                                JOIN core.opta_lineup_details o
+                                  ON m.id = o.match_id AND m.season_id = o.season_id AND m.source = 'opta'
+                                WHERE o.season_id=%s AND o.match_id=%s AND o.player_id=%s AND o.team_id=%s
+                                  AND ({okey_sel} IS NULL OR {okey_sel}=%s)
+                                FOR NO KEY UPDATE OF o""",
+                            (s_yr, mid_i, sid_pi, tid_i, loser_okey),
+                        ).fetchone():
                             continue
                         movable_triples.append((s_yr, mid_i, tid_i))
                     if not movable_triples:

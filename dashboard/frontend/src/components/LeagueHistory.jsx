@@ -2,9 +2,8 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { AsyncState, Empty, Media } from "./UI.jsx";
-import { Term } from "./Hint.jsx";
 import SelectPill from "./SelectPill.jsx";
-import { ZoneLegend } from "./CompetitionStandings.jsx";
+import { StandingsHead, ZoneLegend } from "./CompetitionStandings.jsx";
 import { ZONES } from "../services/standings-zones.js";
 import { number } from "../services/format.js";
 import { matchdayLabel } from "../services/league-history.js";
@@ -40,17 +39,6 @@ function Club({ club, className, crestAfter = false }) {
   );
 }
 
-const STANDING_COLS = [
-  ["Pts", "competitions.colPts"],
-  ["J", "competitions.colPlayed"],
-  ["G", "competitions.colWon"],
-  ["N", "competitions.colDrawn"],
-  ["D", "competitions.colLost"],
-  ["BP", "competitions.colGF"],
-  ["BC", "competitions.colGA"],
-  ["Diff.", "competitions.colGD"],
-];
-
 function Table({ rows }) {
   const { t, td } = useI18n();
   const zones = rows.map((r) => r.zone);
@@ -72,19 +60,7 @@ function Table({ rows }) {
           <caption className="sr-only">
             {t("competitions.standingsTab")}
           </caption>
-          <thead>
-            <tr>
-              <th scope="col">#</th>
-              <th scope="col">
-                <Term label="Équipe">{t("report.teamCol")}</Term>
-              </th>
-              {STANDING_COLS.map(([canonical, key]) => (
-                <th scope="col" key={canonical}>
-                  <Term label={canonical}>{t(key)}</Term>
-                </th>
-              ))}
-            </tr>
-          </thead>
+          <StandingsHead team={t("report.teamCol")} />
           <tbody>
             {rows.map((r) => {
               const diff = r.goalsFor - r.goalsAgainst;

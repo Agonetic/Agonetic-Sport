@@ -233,6 +233,34 @@ function useMatchRange(compact, teams, rows = [], clubs = []) {
   };
 }
 
+export function StandingsHead({ team }) {
+  const { t } = useI18n();
+  return (
+    <thead>
+      <tr>
+        <th scope="col">#</th>
+        <th scope="col">
+          <Term label="Équipe">{team}</Term>
+        </th>
+        {[
+          ["Pts", "competitions.colPts"],
+          ["J", "competitions.colPlayed"],
+          ["G", "competitions.colWon"],
+          ["N", "competitions.colDrawn"],
+          ["D", "competitions.colLost"],
+          ["BP", "competitions.colGF"],
+          ["BC", "competitions.colGA"],
+          ["Diff.", "competitions.colGD"],
+        ].map(([label, key]) => (
+          <th scope="col" key={key}>
+            <Term label={label}>{t(key)}</Term>
+          </th>
+        ))}
+      </tr>
+    </thead>
+  );
+}
+
 function ResultStandings({
   compact,
   matches,
@@ -279,38 +307,7 @@ function ResultStandings({
           <caption className="sr-only">
             {t("competitions.standingsDerivedCaption")}
           </caption>
-          <thead>
-            <tr>
-              <th scope="col">#</th>
-              <th scope="col">
-                <Term label="Équipe">{t("calendar.team")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="Pts">{t("competitions.colPts")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="J">{t("competitions.colPlayed")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="G">{t("competitions.colWon")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="N">{t("competitions.colDrawn")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="D">{t("competitions.colLost")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="BP">{t("competitions.colGF")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="BC">{t("competitions.colGA")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="Diff.">{t("competitions.colGD")}</Term>
-              </th>
-            </tr>
-          </thead>
+          <StandingsHead team={t("calendar.team")} />
           <tbody>
             {table.rows.map(
               (row, index) =>
@@ -448,42 +445,11 @@ function SportscoreTable({
                 ? t("competitions.standingsNamedCaption", { name: tableTitle })
                 : t("competitions.standingsTab")}
           </caption>
-          <thead>
-            <tr>
-              <th scope="col">#</th>
-              <th scope="col">
-                <Term label="Équipe">{t("calendar.team")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="Pts">{t("competitions.colPts")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="J">{t("competitions.colPlayed")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="G">{t("competitions.colWon")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="N">{t("competitions.colDrawn")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="D">{t("competitions.colLost")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="BP">{t("competitions.colGF")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="BC">{t("competitions.colGA")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="Diff.">{t("competitions.colGD")}</Term>
-              </th>
-            </tr>
-          </thead>
+          <StandingsHead team={t("calendar.team")} />
           <tbody>
             {table.rows.map((row, i) => {
               if (!range.visible(i)) return null;
-              const key = normalizeText(row.name).replace(/[^a-z0-9]/g, "");
+              const key = teamKey(row.name);
               const club = clubs[i];
               const identity = (
                 <>
@@ -649,11 +615,12 @@ export default function CompetitionStandings({
     () => standingsPhaseGroups(whole || published),
     [whole, published],
   );
+  const split = external.value?.format === "split";
   const readable =
     Boolean(published?.length) &&
     (!derived ||
       Boolean(whole) ||
-      external.value.format === "split" ||
+      split ||
       plainLeagueTable(competition, published, season));
   useEffect(() => {
     if (
@@ -687,31 +654,40 @@ export default function CompetitionStandings({
   if (enabled && incomplete)
     return <Empty>{t("competitions.noSeasonStandings")}</Empty>;
   if (enabled && readable) {
-    const tooOld = (
-      <IfOld resource={standingsKey(competition.id, season, f.manifest)}>
-        <StandingsTableSkeleton label={t("competitions.loadingStandings")} />
-      </IfOld>
-    );
     const activePhase =
       (phaseLayout.hasPhases &&
         phaseLayout.phases.find((phase) => phase.stage === selectedStage)) ||
       phaseLayout.phases[0];
     const tables = activePhase?.tables || [];
-    if (
-      renderLeague &&
-      !phaseLayout.hasPhases &&
-      tables.length === 1 &&
-      tables[0].rows.length
-    ) {
-      const { zones } = standingZones(tables[0].rows, {
+    const single = !phaseLayout.hasPhases && tables.length === 1 && tables[0];
+    // A replacement stage can be the only table of a season. Its name
+    // distinguishes those standings from the full league calendar.
+    const heading = (
+      <>
+        <IfOld resource={standingsKey(competition.id, season, f.manifest)}>
+          <StandingsTableSkeleton label={t("competitions.loadingStandings")} />
+        </IfOld>
+        {derived &&
+          split &&
+          single &&
+          single.name &&
+          single.name !== competition.name && (
+            <div className="standings-group">
+              <h3>{localizeStandingsGroup(single.name, t)}</h3>
+            </div>
+          )}
+      </>
+    );
+    if (renderLeague && single && single.rows.length) {
+      const { zones } = standingZones(single.rows, {
         european: places?.places || [],
         competitionId: competition.id,
         fates,
       });
       return (
         <>
-          {tooOld}
-          {renderLeague(tables[0].rows, derived, linkClub, zones)}
+          {heading}
+          {renderLeague(single.rows, derived, linkClub, zones)}
         </>
       );
     }
@@ -724,7 +700,7 @@ export default function CompetitionStandings({
       ) / 2;
     return (
       <div className="competition-standings">
-        {tooOld}
+        {heading}
         {phaseLayout.hasPhases && (
           <div
             className="segmented-control standings-phases"

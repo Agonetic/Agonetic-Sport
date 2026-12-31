@@ -218,7 +218,7 @@ test("a match page asks for the served table and does not load the season's fixt
       },
       "../services/season-snapshot-fixtures.js": { seasonSnapshotFixtures: async () => undefined },
       "../services/format.js": { seasonLabel: String },
-      "../services/competition-selector.js": { competitionLabel: (c) => c.name },
+      "../i18n/countries.js": { competitionLabel: (c) => c.name },
       "./CompetitionStandings.jsx": {
         __esModule: true,
         default: (received) => {

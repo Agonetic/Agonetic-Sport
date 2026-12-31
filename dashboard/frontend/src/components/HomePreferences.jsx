@@ -6,12 +6,14 @@ import { inEuropeFocus } from "../../../shared/competition-scope.js";
 import { twinOf } from "../../../shared/league-twins.js";
 import {
   competitionCountryLabel,
-  competitionLabel,
   orderedCompetitions,
 } from "../services/competition-selector.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
-import { localizeCompetitionCountry } from "../i18n/countries.js";
+import {
+  competitionLabel,
+  localizeCompetitionCountry,
+} from "../i18n/countries.js";
 
 /**
  * The choice being made in a competitions picker (the home's settings panel, the account's window): the chosen ids,
@@ -91,7 +93,7 @@ export const draftCount = (draft, t) => {
 
 /** The competitions the home follows: every competition of the manifest, the ids in force and their name. */
 export function useHomeCompetitions(f) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const competitions = useMemo(() => {
     const byId = new Map();
     for (const season of f.manifest?.seasons || [])
@@ -135,6 +137,7 @@ export function useHomeCompetitions(f) {
               competitions.find((c) => c.id === effectiveIds[0]) || {
                 name: t("home.oneCompetition"),
               },
+              lang,
             )
           : effectiveIds.length
             ? t("home.nCompetitions", { count: effectiveIds.length })

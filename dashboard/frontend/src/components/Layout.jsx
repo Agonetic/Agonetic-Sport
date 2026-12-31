@@ -26,12 +26,9 @@ import { CompetitionPicker, EUROPE_SCOPE } from "./CompetitionPicker.jsx";
 import SeasonFilter from "./SeasonFilter.jsx";
 import SelectPill from "./SelectPill.jsx";
 import { PLAYER_RANKINGS } from "../services/player-leaderboard.js";
-import {
-  competitionLabel,
-  orderedCompetitions,
-} from "../services/competition-selector.js";
+import { orderedCompetitions } from "../services/competition-selector.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-import { localizeCompetitionCountry } from "../i18n/countries.js";
+import { competitionLabel } from "../i18n/countries.js";
 import { localizeMetricLabel, localizePositionBucket } from "../i18n/domain.js";
 /**
  * The list filter keeps its own text so fast typing is never overwritten by
@@ -304,9 +301,7 @@ export function Filters({
                 }
               >
                 <span className="scope-dot" />
-                {lang === "fr"
-                  ? competitionLabel(selected)
-                  : `${selected.name} · ${localizeCompetitionCountry(selected, lang)}`}
+                {competitionLabel(selected, lang)}
                 <Icon name="close" />
               </button>
             )}

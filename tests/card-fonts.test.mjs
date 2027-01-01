@@ -24,10 +24,6 @@ const { ImageResponse } = createRequire(
 )("next/og");
 const FONTS = path.join(root, "dashboard/frontend/src/server/fonts");
 const shared = {
-  "node:fs/promises": {
-    readFile: (file) => readFile(path.join(FONTS, path.basename(file))),
-  },
-  "node:path": path,
   "../brand-mark.js": brandMark,
   "../brand-config.js": brandConfig,
   "../services/format.js": format,
@@ -55,9 +51,14 @@ const SEO = {
   club: { name: "KS Raków Częstochowa", league: "Ekstraklasa", country: "PL" },
   match: { homeName: "Győri ETO FC", awayName: "ŠK Slovan Bratislava", homeScore: 1, awayScore: 0, date: "2026-12-20", league: "NB I" },
 };
-const share = await compile("../app/api/og/route.jsx", {
+const fontsWith = (reader) => compile("server/card-fonts.js", {
+  "node:fs/promises": reader,
+  "node:path": path,
+});
+const shareRoute = async (reader, ImageResponse = Drawing) => compile("../app/api/og/route.jsx", {
   ...shared,
-  "next/og": { ImageResponse: Drawing },
+  "../../../src/server/card-fonts.js": await fontsWith(reader),
+  "next/og": { ImageResponse },
   "../../../src/server/entity-bootstrap.js": {
     resolveEntityId,
     prepareEntityBootstrap: async (kind) => ({ entityReady: { season: "2026/2027", seo: SEO[kind] } }),
@@ -74,9 +75,10 @@ const match = reportData.buildMatchReport({
     home_team: { id: "t_aaaaa1", name: "Győri ETO FC" }, away_team: { id: "t_aaaaa2", name: "ŠK Slovan Bratislava" } } },
   forecast: { forecast: { home: 0.5, draw: 0.3, away: 0.2 } },
 });
-const image = await compile("../app/api/rapport/image/route.jsx", {
+const imageRoute = async (reader, ImageResponse = Drawing) => compile("../app/api/rapport/image/route.jsx", {
   ...shared,
-  "next/og": { ImageResponse: Drawing },
+  "../../../../src/server/card-fonts.js": await fontsWith(reader),
+  "next/og": { ImageResponse },
   "../../../../src/server/report-data.js": { ...reportData, sharedReport: async () => match },
   "../../../../src/server/report-cards.jsx": reportCards,
   "../../../../src/i18n/cards-server.js": cardsServer,
@@ -84,6 +86,10 @@ const image = await compile("../app/api/rapport/image/route.jsx", {
   "../../../../src/server/safe-card-image.js": noPicture,
   "../../../../src/services/reports.js": reports,
 });
+
+const localFonts = { readFile: (file) => readFile(path.join(FONTS, path.basename(file))) };
+const share = await shareRoute(localFonts);
+const image = await imageRoute(localFonts);
 
 let asked = [];
 const real = { fetch: globalThis.fetch, error: console.error };
@@ -120,6 +126,39 @@ async function checkAlphabet() {
   assert.ok(letters.size > 100 && letters.has("я") && letters.has("ã"));
   await draw([...letters].join(""), 400);
   assert.deepEqual(asked, []);
+}
+
+for (const [route, url] of [
+  [shareRoute, address.shareImageUrl("player", "p_aaaaa1", "2026/2027", "fr")],
+  [imageRoute, reports.reportImageUrl("m_aaaaa1", 1, undefined, "fr")],
+]) {
+  test(route.name + " retries failed font reads and shares only the successful load", async () => {
+    let ready = false;
+    const reads = [];
+    const { GET } = await route({
+      async readFile(file) {
+        reads.push(file);
+        if (!ready || !file.includes(path.join("frontend", "src", "server", "fonts"))) throw new Error("unavailable");
+        return Buffer.from("font");
+      },
+    }, class extends Response {
+      constructor(_, options) {
+        super("PNG");
+        assert.equal(options.fonts.length, 6);
+      }
+    });
+    const request = () => GET(new Request("https://site.test" + url));
+    const failure = await request();
+    assert.equal(failure.status, 502);
+    assert.match(failure.headers.get("cache-control"), /no-store/);
+    ready = true;
+    reads.length = 0;
+    const pair = await Promise.all([request(), request()]);
+    assert.deepEqual(pair.map((r) => r.status), [200, 200]);
+    assert.equal((await request()).status, 200);
+    assert.equal(reads.length, 12);
+    assert.equal(new Set(reads).size, 12);
+  });
 }
 
 test("CF-1 CF-3 CF-4 share cards draw rare names and bold letters without a call outside", async () => {

@@ -19,6 +19,43 @@ for (const width of [412, 1350]) {
     isMobile: width === 412,
     hasTouch: width === 412,
   };
+  test(`a fresh ${width}px visitor gets translated shots without a second strip`, async (t) => {
+    const p = await browser.newPage(options);
+    t.after(() => p.close());
+    // A previous visitor can have opened a match on this server. Their
+    // detailed glossary must not change the HTML a fresh client hydrates.
+    const document = await p.request.get(home);
+    const href = (await document.text()).match(/href="(\/matchs\?[^"]+)"/)?.[1];
+    assert.ok(href, "use a week with a featured match");
+    const match = await p.request.get(
+      new URL(href.replaceAll("&amp;", "&"), home).href,
+    );
+    assert.equal(match.status(), 200);
+    const errors = [];
+    p.on("pageerror", (e) => errors.push(e.message));
+    await p.route("**/i18n/details/**", (r) => r.abort());
+    await p.addInitScript(() => {
+      new MutationObserver(() => {
+        window.firstStrip ??= window.document.querySelector(".home-ticker");
+        window.firstBody ||=
+          window.document.querySelector(".home-shot-body")?.textContent;
+      }).observe(window.document, { subtree: true, childList: true });
+    });
+    await p.goto(home, { waitUntil: "networkidle" });
+    await p.locator(".home-ticker[data-watch]").waitFor();
+    const state = await p.evaluate(() => ({
+      retained:
+        window.firstStrip === window.document.querySelector(".home-ticker"),
+      initial: window.firstBody,
+      current: window.document.querySelector(".home-shot-body")?.textContent,
+      text: window.document.querySelector(".home-motw").textContent,
+    }));
+    assert.deepEqual(errors, []);
+    assert.ok(state.retained, "the initial match strip was replaced");
+    assert.ok(state.initial, "use a featured shot with a known body part");
+    assert.equal(state.current, state.initial);
+    assert.doesNotMatch(state.text, /chart\.(body|sit)\./);
+  });
   test(`the whole strip stays accessible before and after scrolling at ${width}px`, async (t) => {
     const p = await browser.newPage(options);
     t.after(() => p.close());

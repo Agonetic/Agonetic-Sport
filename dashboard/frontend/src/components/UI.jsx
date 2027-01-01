@@ -180,17 +180,6 @@ function MediaSource({
           {mediaInitials(name, { person })}
         </span>
       ) : null}
-      {media && src && src === direct && (
-        <link
-          rel="preload"
-          as="image"
-          href={src}
-          media={media}
-          fetchPriority="high"
-          crossOrigin={sampleColours ? "anonymous" : undefined}
-          referrerPolicy="no-referrer"
-        />
-      )}
       {src ? (
         <MediaImage
           direct={src === direct}
@@ -228,6 +217,17 @@ function MediaSource({
           }}
         />
       ) : null}
+      {media && src && src === direct && (
+        <link
+          rel="preload"
+          as="image"
+          href={src}
+          media={media}
+          fetchPriority="high"
+          crossOrigin={sampleColours ? "anonymous" : undefined}
+          referrerPolicy="no-referrer"
+        />
+      )}
     </span>
   );
 }

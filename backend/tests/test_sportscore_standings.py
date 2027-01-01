@@ -85,6 +85,26 @@ class SportScoreWriterQualificationTest(SportScoreDatabase):
         return replay.play(sources, sportscore, self.db, CASES[0], {"at": T0 + hours * H},
                            lambda url: replay.widget(body, replay.slug_of(url)))
 
+    def test_postponed_fixtures_cannot_validate_an_old_table_at_the_start_of_an_edition(self):
+        edition = replay.ids(1)["editions"][replay.CURRENT]
+        x = self.db.execute
+        x("UPDATE core.matches SET status='canceled' WHERE competition_season_id=%s", (edition,))
+        for stage, slot in (("regular", None), ("playoff", ("playoffs", "Final"))):
+            with self.subTest(stage=stage), self.db.transaction(force_rollback=True):
+                round_id = x("INSERT INTO core.rounds(competition_season_id,name,stage) VALUES(%s,'1',%s) RETURNING id",
+                             (edition, stage)).fetchone()[0]
+                match = x("""INSERT INTO core.matches(competition_season_id,season_id,round_id,source,status,
+                                  kickoff_at,match_date,home_team_id,away_team_id)
+                             SELECT id, season_id, %s, 'pitchapi','postponed',%s,%s,101,102
+                             FROM core.competition_seasons WHERE id=%s RETURNING id""",
+                          (round_id, T0-H, T0.date(), edition)).fetchone()[0]
+                fresh = {(slot, team): {"played": sportscore.SLACK + 1} for team in (101, 102)}
+                with self.assertRaisesRegex(SourceError, "WRONG_EDITION"):
+                    sportscore.qualify(self.db, edition, fresh, {}, T0)
+                for status in ("in_play", "suspended"):
+                    x("UPDATE core.matches SET status=%s WHERE id=%s", (status, match))
+                    sportscore.qualify(self.db, edition, fresh, {}, T0)
+
     def read(self):
         return self.db.execute("""SELECT s.team_id,s.team_name,s.played,s.won,s.drawn,s.lost,s.points,s.source,r.version
                                   FROM api.standings s JOIN ops.resource_versions r

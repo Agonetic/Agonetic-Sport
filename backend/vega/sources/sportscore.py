@@ -16,7 +16,6 @@ table keeps its rows and its date, and the scope is tried again at the content o
 of the previous or next edition is wrong-season evidence (WRONG_EDITION); a name nothing
 designates is missing evidence (UNMATCHED_TEAMS). No row is ever given to a team by elimination.
 The first table also needs the league roster or positive evidence of the native group phase.
-The writer reads and replaces SportScore's rows without a stage only (OWN).
 
 Each accepted row keeps its basis: the club's results Agonetic counted when it was observed
 (core.table_results, migration 138). api.standings serves SportScore's table, and no other
@@ -173,17 +172,15 @@ CONTENT_REFUSALS = frozenset({
 })
 # The matches of rounds Agonetic's table counts that the edition has kicked off by an instant, per club. Opta gives a day
 # without an hour: such a match counts from that day.
-KICKED_OFF = """SELECT x.team_id, count(*) FROM core.matches m LEFT JOIN core.rounds r ON r.id = m.round_id
+_KICKED_OFF = """SELECT x.team_id, count(*) FROM core.matches m LEFT JOIN core.rounds r ON r.id = m.round_id
   CROSS JOIN LATERAL (VALUES (m.home_team_id), (m.away_team_id)) AS x(team_id)
-  WHERE m.competition_season_id = %s AND coalesce(m.kickoff_at, m.match_date::timestamptz) <= %s AND m.status <> 'canceled' AND x.team_id IS NOT NULL
-    AND coalesce(r.stage, 'regular') IN ('regular', 'group')
+  WHERE m.competition_season_id = %s AND coalesce(m.kickoff_at, m.match_date::timestamptz) <= %s
+    AND m.status NOT IN ('canceled', 'postponed') AND x.team_id IS NOT NULL
+    AND coalesce(r.stage, 'regular') IN ({stages})
   GROUP BY x.team_id"""
+KICKED_OFF = _KICKED_OFF.format(stages="'regular', 'group'")
 # Same check including split/playoff rounds for multi-phase editions carrying stage='playoffs' rows (GH #440 P1 #4).
-KICKED_OFF_WITH_PLAYOFFS = """SELECT x.team_id, count(*) FROM core.matches m LEFT JOIN core.rounds r ON r.id = m.round_id
-  CROSS JOIN LATERAL (VALUES (m.home_team_id), (m.away_team_id)) AS x(team_id)
-  WHERE m.competition_season_id = %s AND coalesce(m.kickoff_at, m.match_date::timestamptz) <= %s AND m.status <> 'canceled' AND x.team_id IS NOT NULL
-    AND coalesce(r.stage, 'regular') IN ('regular', 'group', 'playoff')
-  GROUP BY x.team_id"""
+KICKED_OFF_WITH_PLAYOFFS = _KICKED_OFF.format(stages="'regular', 'group', 'playoff'")
 # A row stored before 138 has no basis: it is behind once a counted match finished after it.
 # api.standings applies the same rule to such rows.
 FINISHED_SINCE = """SELECT EXISTS (
@@ -383,23 +380,17 @@ def _verify_clausura_rows(matches, teams, ap_rows, cl_rows):
     nonzero = [r for r in cl_rows if r["played"] > 0]
     if not nonzero:
         # Pre-MD1 empty Clausura table: all clubs must be clean zero rows.
-        return all(
-            all(r[f] in (None, 0) for f in ("played", "won", "drawn", "lost", "goals_for", "goals_against", "points"))
-            for r in cl_rows
-        )
+        return all(r[f] in (None, 0) for r in cl_rows for f in (*RESULTS, "points"))
 
     # 1) Total finished matches per club must support both Apertura + Clausura played counts (>= 75% of nonzero clubs).
-    total_played = Counter()
     per_team_ts = defaultdict(list)
     for ts, h, a, _, _ in matches:
-        total_played[h] += 1
-        total_played[a] += 1
         per_team_ts[h].append(ts)
         per_team_ts[a].append(ts)
 
     ap_limits = {teams[r["name"]]: r["played"] for r in ap_rows}
     cl_limits = {teams[r["name"]]: r["played"] for r in cl_rows}
-    enough_total = sum(1 for r in nonzero if total_played[teams[r["name"]]] >= ap_limits[teams[r["name"]]] + r["played"])
+    enough_total = sum(1 for r in nonzero if len(per_team_ts[teams[r["name"]]]) >= ap_limits[teams[r["name"]]] + r["played"])
     min_cl_hits = max(2, (len(nonzero) * 3 + 3) // 4)
     if enough_total < min_cl_hits:
         return False

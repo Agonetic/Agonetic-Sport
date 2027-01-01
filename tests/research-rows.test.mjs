@@ -1,101 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { defaultI18nContext, React } from "./support/render-component.mjs";
-import { mount, tree } from "./support/render-tree.mjs";
+import { savedLists } from "./support/research-lists.mjs";
 
-const h = React.createElement;
 const player = { kind: "players", id: "p_1", name: "One", season: "2028/2029" };
 const other = { kind: "players", id: "p_2", name: "Two" };
 const club = { kind: "clubs", id: "t_1", name: "Club" };
 const main = { id: "main", name: "First", entries: [player, other, club] };
 
-async function saved(t, lists = [main], activeList = "main") {
-  const page = await mount(t);
-  let raw = JSON.stringify({ version: 1, activeList, lists });
-  window.localStorage = {
-    getItem: () => raw,
-    setItem: (_, value) => (raw = value),
-  };
-  const links = [],
-    builds = [],
-    bookmarks = [],
-    media = [],
-    feedback = [];
-  const Football = React.createContext(null);
-  const Language = React.createContext(defaultI18nContext);
-  const load = tree({
-    react: {
-      ...React,
-      createElement(type, props, ...children) {
-        if (props?.className?.startsWith("research-bookmark"))
-          bookmarks.push(props);
-        return h(type, props, ...children);
-      },
-    },
-    "hooks/FootballContext.jsx": {
-      useFootball: () => React.useContext(Football),
-    },
-    "i18n/I18nProvider.jsx": { useI18n: () => React.useContext(Language) },
-    "next/link": {
-      __esModule: true,
-      default(props) {
-        links.push(props);
-        return props.children;
-      },
-    },
-    "components/UI.jsx": { Media: (props) => (media.push(props), null) },
-    "components/Icon.jsx": { __esModule: true, default: () => null },
-    "components/PageFeedback.jsx": {
-      __esModule: true,
-      default: (props) => (feedback.push(props), null),
-    },
-  });
-  const { ResearchProvider, useResearch } = load("hooks/ResearchContext.jsx");
-  const { ResearchLists } = load("components/ResearchUI.jsx");
-  let current;
-  function Probe() {
-    current = useResearch();
-    return null;
-  }
-  const route =
-    (query = "focus=all") =>
-    (path, params) => {
-      if (params.id) builds.push(params.id);
-      return path + "?" + new URLSearchParams(params) + "&" + query;
-    };
-  let context = { season: "2029/2030", href: route() };
-  const show = async (kind = "players", patch, lang = defaultI18nContext) => {
-    context = { ...context, ...patch };
-    await page.render(
-      h(
-        Language.Provider,
-        { value: lang },
-        h(
-          Football.Provider,
-          { value: context },
-          h(ResearchProvider, null, h(Probe), h(ResearchLists, { kind })),
-        ),
-      ),
-    );
-  };
-  return {
-    show,
-    route,
-    links,
-    builds,
-    bookmarks,
-    media,
-    feedback,
-    reset() {
-      for (const seen of [links, builds, bookmarks, media, feedback])
-        seen.length = 0;
-    },
-    current: () => current,
-    act: page.act,
-    update: (patch) =>
-      page.act(() => current.update((data) => ({ ...data, ...patch }))),
-  };
-}
+const saved = (t, lists = [main], activeList) =>
+  savedLists(t, lists, { activeList });
 
 test("unrelated updates, a renewed URL builder and removing a neighbour leave unchanged saved rows alone", async (t) => {
   const { show, route, reset, links, builds, bookmarks, media, current, act } =

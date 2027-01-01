@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
 import { compile, defaultI18nStub, DotLoader, React, renderToStaticMarkup, root, src } from "./support/render-component.mjs";
 import { lateReads, openPage, says } from "./support/drive-component.mjs";
 import { mount, tree } from "./support/render-tree.mjs";
@@ -200,6 +201,43 @@ const [FPL, OTHER] = [leagues.FANTASY_BY_ID.fpl, Object.values(leagues.FANTASY_B
 const SQUADS = { fpl: team("fpl", "7", { leagues: [A] }), [OTHER.id]: team(OTHER.id, "8", { leagues: [B] }) };
 const FOOTBALL = { season: "2026/2027", manifest: {}, data: {}, href: String };
 const RESEARCH = { data: { lists: [] } }, NO_READ = {};
+
+test("the MPG dashboard separates the Agonetic rating from the adjusted expectation", async (t) => {
+  const { default: en } = await src("i18n/messages-extra/en.js");
+  const mpg = team("mpg", "1", { players: [{ name: "Player", position: "M", vegaPlayerId: "p_1", vegaTeamId: "t_1" }] });
+  const players = [{ playerId: "p_1", matches: 1, minutes: 90, grade: 40, goals: 1 }];
+  const { view } = await dashboard(t, {
+    tab: "squad",
+    stubs: {
+      "../hooks/useFantasySquads.js": byDefault(() => ({ squads: { mpg } })),
+      "../hooks/FootballContext.jsx": { useFootballData: () => ({ ...FOOTBALL, compactMode: true }) },
+      "../hooks/useCompactRead.js": byDefault(() => ({ value: { data: { players } } })),
+      "../i18n/I18nProvider.jsx": { useI18n: () => ({ lang: "en", t: (key) => en[key] || key }) },
+    },
+  });
+  const html = view.html();
+  assert.match(html, /4[.,]00/);
+  assert.match(html, /3[.,]55/);
+  assert.doesNotMatch(html, /5\.0 floor|Real goal = \+1|Rotaldo/);
+});
+
+for (const lang of SUPPORTED_LANGUAGES) {
+  test(lang + " MPG rules give the score's fallback and expected adjustments per match", async () => {
+    const { default: texts } = await src("i18n/messages-extra/" + lang + ".js");
+    const [grade, goal, assist, bounds] = scoring.rulesetForProvider("mpg").criteriaKeys.map(key => texts["fantasyClub.criteria." + key]);
+    const score = (change) => scoring.scoreFantasyPlayer("mpg", {}, { matches: 1, minutes: 90, grade: 40, ...change });
+    const number = (label) => Number(label.match(/\d+[.,]\d+/)?.[0].replace(",", "."));
+    assert.equal(number(grade), score({ grade: null }).perMatch);
+    for (const [label, event] of [[goal, "goals"], [assist, "assists"]]) {
+      const { perMatch, expectedPerMatch } = score({ [event]: 1 });
+      assert.equal(perMatch, score({}).perMatch);
+      assert.equal(expectedPerMatch, perMatch - number(label));
+    }
+    assert.deepEqual(bounds.match(/\d+(?:[.,]\d+)?/g).map(v => Number(v.replace(",", "."))),
+      [score({ goals: 30 }).expectedPerMatch, score({ xg: 30 }).expectedPerMatch]);
+    assert.match(texts["fantasyClub.rank.privateNotice"], /\{league\}/);
+  });
+}
 
 test("the live points of the team left behind do not come under the team shown", async (t) => {
   const points = lateReads();

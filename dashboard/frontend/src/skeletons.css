@@ -42,16 +42,26 @@
   height: var(--media-40, 40px);
   border-radius: 10px;
 }
-.competition-skeleton-bar {
-  width: 366px;
+.competition-skeleton-bar,
+.competition-skeleton-views,
+.home-skeleton-settings,
+.ranking-skeleton-bar,
+.ranking-skeleton-views,
+.players-skeleton-bar,
+.players-skeleton-tabs,
+.players-skeleton-search {
   max-width: 100%;
   height: 40px;
+}
+.competition-skeleton-bar {
+  width: 366px;
 }
 .competition-skeleton-views {
   width: 373px;
-  max-width: 100%;
-  height: 40px;
 }
+.ranking-skeleton-card,
+.ranking-skeleton-board,
+.players-skeleton-card,
 .competition-skeleton-table,
 .competition-skeleton-card {
   min-width: 0;
@@ -107,7 +117,8 @@
 }
 
 /* ------------------------------------------------------------------------------------------------------- match */
-.match-skeleton {
+.match-skeleton,
+.home-skeleton {
   display: grid;
   gap: 16px;
   min-width: 0;
@@ -155,7 +166,8 @@
   border-radius: 22px;
   background: var(--veil);
 }
-.match-skeleton-tick-team {
+.match-skeleton-tick-team,
+.home-skeleton-tick-team {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -262,7 +274,8 @@
   align-items: center;
   gap: 14px;
 }
-.match-skeleton-card-body > span:last-child {
+.match-skeleton-card-body > span:last-child,
+.home-skeleton-player > span:last-child {
   display: grid;
   flex: 1;
   gap: 10px;
@@ -304,7 +317,7 @@
     justify-content: center;
     gap: 8px;
   }
-  .match-skeleton-team .match-skeleton-team-text,
+  .match-skeleton-team:not(.is-away) .match-skeleton-team-text,
   .match-skeleton-team.is-away .match-skeleton-team-text {
     order: 0;
     justify-items: center;
@@ -340,17 +353,9 @@
   .match-skeleton-cards {
     grid-template-columns: minmax(0, 1fr);
   }
-  .match-skeleton-chart {
-    height: 180px;
-  }
 }
 
 /* -------------------------------------------------------------------------------------------------------- home */
-.home-skeleton {
-  display: grid;
-  gap: 16px;
-  min-width: 0;
-}
 .home-skeleton-toolbar {
   display: flex;
   justify-content: space-between;
@@ -360,8 +365,6 @@
 }
 .home-skeleton-settings {
   width: 347px;
-  max-width: 100%;
-  height: 40px;
 }
 .home-skeleton-ticker {
   display: flex;
@@ -382,11 +385,6 @@
   padding: 0 16px;
   border-radius: 22px;
   background: var(--veil);
-}
-.home-skeleton-tick-team {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 .home-skeleton-dot {
   flex: 0 0 16px;
@@ -448,11 +446,6 @@
   align-items: center;
   gap: 16px;
 }
-.home-skeleton-player > span:last-child {
-  display: grid;
-  flex: 1;
-  gap: 10px;
-}
 .home-skeleton-face {
   flex: 0 0 96px;
   height: 96px;
@@ -474,6 +467,7 @@
     flex-basis: 172px;
     height: 73px;
   }
+  .match-skeleton-chart,
   .home-skeleton-chart {
     height: 180px;
   }
@@ -495,13 +489,11 @@
   flex-wrap: wrap;
   gap: 12px 16px;
 }
-.ranking-skeleton-bar,
-.players-skeleton-bar {
+.ranking-skeleton-bar {
   width: 150px;
-  max-width: 100%;
-  height: 40px;
 }
-.ranking-skeleton-bar.is-wide {
+.ranking-skeleton-bar.is-wide,
+.players-skeleton-search {
   width: 320px;
 }
 .players-skeleton-bar {
@@ -510,22 +502,14 @@
 .players-skeleton-bar.is-wide {
   width: 590px;
 }
-.ranking-skeleton-views,
-.players-skeleton-tabs {
+.ranking-skeleton-views {
   width: 160px;
-  max-width: 100%;
-  height: 40px;
 }
 .players-skeleton-tabs {
   width: 330px;
 }
 .players-skeleton--player .players-skeleton-tabs {
   width: 740px;
-}
-.players-skeleton-search {
-  width: 320px;
-  max-width: 100%;
-  height: 40px;
 }
 .players-skeleton-back {
   width: 104px;
@@ -541,13 +525,6 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
-}
-.ranking-skeleton-card,
-.ranking-skeleton-board,
-.players-skeleton-card {
-  min-width: 0;
-  border-radius: 22px;
-  background: var(--veil);
 }
 .ranking-skeleton-card {
   display: flex;

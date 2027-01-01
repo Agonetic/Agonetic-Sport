@@ -12,7 +12,6 @@
   .report-head {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    align-items: center;
   }
   .report-head > :first-child {
     justify-self: start;
@@ -20,7 +19,7 @@
   }
   .report-head[data-stuck="true"] > :first-child {
     opacity: 0;
-    pointer-events: none;
+    visibility: hidden;
   }
   .report-head > .segmented-control {
     grid-column: 2;

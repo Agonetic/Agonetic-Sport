@@ -1,7 +1,5 @@
 /* Agonetic-Sport · Fantasy club (/clubs?clubsView=fantasy) + 1-click importer (/compte#fantasy)
-   Redesigned via Claude Opus 5.5 xhigh in Agonetic-Sport's native veil + pill language
-   (filter-bar.css / team-pages.css): border:0, 22px --veil panels, 16px --veil-2 tiles,
-   999px pills, --veil-line hairlines as the only separators. */
+   Shares the filter and team page styles. */
 
 /* ── Tokens ───────────────────────────────────────────────────────────── */
 .fc-root,
@@ -246,6 +244,7 @@ html[data-theme="light"] :is(.fc-root, .fs-root) {
   align-items: center;
   gap: 8px;
 }
+.fantasy-standings-global,
 .fantasy-club-rules {
   display: flex;
   flex-wrap: wrap;
@@ -388,13 +387,7 @@ html[data-theme="light"] :is(.fc-root, .fs-root) {
   background: var(--pill-quiet);
   color: var(--pill-quiet-ink);
 }
-.fc-tab:is(
-  [aria-selected="true"],
-  [aria-pressed="true"],
-  [aria-current="page"],
-  [aria-current="true"],
-  .is-active
-) {
+.fc-tab[aria-selected="true"] {
   background: var(--pill-fill);
   color: var(--pill-ink);
   box-shadow: none;
@@ -403,13 +396,10 @@ html[data-theme="light"] :is(.fc-root, .fs-root) {
   height: 18px;
   padding: 0 6px;
   font-size: 10.5px;
+}
+.fc-tab[aria-selected="true"] .fc-pill {
   background: color-mix(in srgb, currentColor 14%, transparent);
   color: inherit;
-}
-.fc-tabs--sm .fc-tab {
-  height: 26px;
-  padding: 0 11px;
-  font-size: 12px;
 }
 
 /* ── Primitives ───────────────────────────────────────────────────────── */
@@ -445,10 +435,6 @@ button.fc-pill:hover {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11.5px;
   letter-spacing: 0.02em;
-}
-.fc-pill--solid {
-  background: var(--pill-fill);
-  color: var(--pill-ink);
 }
 .fc-pill:is([data-tone], .is-pos, .is-warn, .is-neg) {
   background: color-mix(in srgb, var(--fc-tone) 16%, transparent);
@@ -600,14 +586,15 @@ button.fc-pill:hover {
   transform: scale(0.97);
 }
 .fc-btn[aria-pressed="true"],
-.fc-btn--accent {
+.fc-btn--accent,
+.fc-btn--accent:hover {
   background: var(--pill-fill);
   color: var(--pill-ink);
 }
 .fc-btn--accent:hover {
-  background: var(--pill-fill);
   opacity: 0.88;
 }
+.fc-tabs--sm .fc-tab,
 .fc-btn--sm {
   height: 26px;
   padding: 0 11px;
@@ -616,9 +603,6 @@ button.fc-pill:hover {
 .fc-btn--icon {
   width: var(--pill-h);
   padding: 0;
-}
-.fc-btn--sm.fc-btn--icon {
-  width: 26px;
 }
 .fc-btn:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.45;
@@ -810,6 +794,7 @@ button.fc-pill:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.fantasy-standings-refresh,
 .fantasy-club-table-head {
   display: flex;
   flex-wrap: wrap;
@@ -864,12 +849,6 @@ button.fc-pill:hover {
   justify-content: space-between;
   gap: 10px 16px;
 }
-.fantasy-standings-global {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 10px;
-}
 .fantasy-standings-global-rank strong {
   font-size: 18px;
   color: var(--ink-strong);
@@ -880,13 +859,6 @@ button.fc-pill:hover {
   color: var(--fc-mute);
   font-size: 13px;
   margin: 0;
-}
-.fantasy-standings-refresh {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
 }
 .fantasy-standings-loading {
   display: inline-flex;
@@ -1107,8 +1079,7 @@ button.fantasy-mini-league:not([aria-pressed="true"]):hover:not(:disabled) {
 .fc-split[data-open] {
   grid-template-columns: minmax(0, 1fr) minmax(320px, 420px);
 }
-.fc-split[data-open] .fc-hide-split,
-.fc-split:not([data-open]) .fc-drawer {
+.fc-split[data-open] .fc-hide-split {
   display: none;
 }
 .fc-scrim {
@@ -1436,10 +1407,6 @@ tr.fc-drawer-row > td {
 }
 
 /* ── 1-click importer (/compte#fantasy) ───────────────────────────────── */
-.fs-root {
-  display: grid;
-  gap: 12px;
-}
 .fs-import {
   display: grid;
   gap: 12px;
@@ -1485,6 +1452,7 @@ tr.fc-drawer-row > td {
   transition: transform 0.12s;
 }
 .fs-bm:hover {
+  color: var(--pill-ink);
   transform: translateY(-1px);
 }
 .fs-bm:active {
@@ -1549,9 +1517,7 @@ tr.fc-drawer-row > td {
     padding-left: 0;
     border-left: 0;
   }
-  .fc-panel {
-    padding: 16px;
-  }
+  .fc-panel,
   .fs-import {
     padding: 16px;
   }
@@ -1588,14 +1554,9 @@ tr.fc-drawer-row > td {
     backdrop-filter: blur(2px);
     animation: fc-fade 0.2s ease backwards;
   }
-  .fc-split:not([data-open]) .fc-scrim,
-  .fc-scrim[hidden] {
-    display: none;
-  }
   .fc-drawer[data-sheet] {
     position: fixed;
     inset: auto 0 0;
-    top: auto;
     z-index: 81;
     max-height: 88dvh;
     border-radius: 22px 22px 0 0;

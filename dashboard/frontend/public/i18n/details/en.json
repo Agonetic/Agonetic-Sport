@@ -3156,5 +3156,6 @@
   "match.goalTimesMissing": "Goal times are unavailable.",
   "analysis.player.unclassifiedShots": "The sample includes shots with an unknown situation. These may include penalties.",
   "player.peers.A": "forwards",
-  "player.proj.roleGap": "The selected player’s role index minus the role index of the player in this row. Both scores are rounded before subtraction."
+  "player.proj.roleGap": "The selected player’s role index minus the role index of the player in this row. Both scores are rounded before subtraction.",
+  "cup.seriesAria": "Best-of-three series scores in displayed team order"
 }

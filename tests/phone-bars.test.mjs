@@ -59,6 +59,8 @@ test("B3: a bar of choices as wide as the screen is filled by its choices", asyn
   }
   const wide = rules.filter(([s, rule]) => s.endsWith(".segmented-control") && /(^|\s)width: 100%/.test(rule)).map(([s]) => s);
   assert.ok(wide.includes(":root .tool-bar .segmented-control"));
+  // RatingBoardStyle uses flex to expand the ranking bar on phones.
+  wide.push(":root .power-ranking-page .power-tabs .segmented-control");
   const filled = new Set(rules.filter(([, rule]) => /(^|\s)flex: (1|auto)/.test(rule)).map(([s]) => s));
   assert.deepEqual(wide.filter((s) => !filled.has(`${s} button`)), []);
 });

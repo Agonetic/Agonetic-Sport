@@ -1148,14 +1148,20 @@ _OTHER_ACTIONS = """SELECT match_id, event_id FROM core.match_actions
                     WHERE season_id = %s AND match_id = ANY(%s) AND event_id = ANY(%s::bigint[])
                       AND (type_code IS NULL OR type_code <> ALL(%s))"""
 
-_EXTRA_PLAY = """SELECT mid FROM unnest(%s::integer[]) m(mid)
+# Opta keeps the original period on deleted events (43) and events removed
+# after review (84). Neither those nor an untyped row can establish play.
+ACTIVE_ACTION = "a.type_code NOT IN (43, 84)"
+EXTRA_ACTION = f"a.period_code IN (3, 4) AND {ACTIVE_ACTION}"
+
+_EXTRA_PLAY = f"""SELECT mid FROM unnest(%s::integer[]) m(mid)
                  CROSS JOIN LATERAL (
                      SELECT 1 FROM core.match_actions a
-                     WHERE a.season_id = %s AND a.match_id = m.mid AND a.period_code IN (3,4) LIMIT 1
+                     WHERE a.season_id = %s AND a.match_id = m.mid AND {EXTRA_ACTION} LIMIT 1
                  ) played"""
 
 
-def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, reviewed_only=False) -> tuple[set[int], set[int], set[int], set[int]]:
+def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, reviewed_only=False,
+                       withdrawal=False) -> tuple[set[int], set[int], set[int], set[int]]:
     """Settle the stored events and shots of a chunk: (changed matches, to calculate again, with changed kicks, players)."""
     from . import reviewed_results
 
@@ -1194,6 +1200,20 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
     reports = match_reports.load(conn, sid, mids)
     own_reviews = reviewed_own_goals.load(conn, events, facts)
     confirmed = reviewed_results.applied(conn, mids)
+    if not reviewed_only and not withdrawal:
+        from .extra_time import settle_extra_time
+
+        # A stored deduction can otherwise keep its own late events in extra
+        # time forever. Check the withdrawal against all independent evidence
+        # before reseating those events, using the same gates as the final write.
+        check = [(sid, m) for m in mids if facts[m].extra and not facts[m].shoot_out
+                 and facts[m].final[0] is not None and facts[m].final[0] == facts[m].final[1]
+                 and facts[m].at_90 == facts[m].final and not halves[sid, m].extra
+                 and m not in confirmed and m not in own_reviews]
+        withdrawn = set()
+        settle_extra_time(conn, check, dry_run=True, changed_out=withdrawn, withdrawals_only=True)
+        for _, mid in withdrawn:
+            facts[mid] = facts[mid]._replace(extra=False)
     independent = conversion_owners(conn, {m for m in mids if facts[m].shoot_out and halves[sid, m].kick_keys})
     review_keys = reviewed_goal_keys()
     reviewed = reviewed_fixtures(conn, [m for m, attempts in shots.items() if any(s[1] in review_keys for s in attempts)], None)
@@ -1204,6 +1224,11 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
         counts = Counter((EVENTS.get(e.kind), team, e.minute) for e, team in zip(stored, teams))
         codes = [raw.event(e.kind, team, e.player, e.related, e.minute, counts) for e, team in zip(stored, teams)]
         rows = [Row(e.kind, e.minute, None, team, e.player, PERIODS.get(code), own=bool(e.own)) for e, team, code in zip(stored, teams, codes)]
+        if raw.extra is None and facts[mid].extra:
+            # A different match's repair may leave only opening passes here.
+            # Keep a previously confirmed late card unless its proof was withdrawn.
+            rows = [r._replace(period=e.period) if r.period is None and r.kind != "goal" and e.period == "extra_time"
+                    else r for r, e in zip(rows, stored)]
         keys = Counter(shot[1] for shot in shots[mid])
         taken, takers, clubs = [], {}, []
         for _no, key, player, minute, old, situation, outcome, team, x, y, second, own, label, blocked, _, _review in shots[mid]:
@@ -1251,6 +1276,8 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
         if extra is None:
             late = _kicks(taken)
             extra = went_to_extra_time([*(r.minute for r in rows), *(r.minute for i, r in enumerate(taken) if i not in late)], facts[mid])
+        if withdrawal and extra is True:
+            extra = None
         if mid in confirmed:
             extra = facts[mid].extra
         match = _seat_goals(own_reviews, mid, rows, facts[mid], evidence[mid], extra)
@@ -1284,6 +1311,8 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
                               clock_links=clock_links, clubs=clubs)
         for stored_shot, shot, period in zip(shots[mid], taken, phases):
             no, key, player, _minute, old, *_, name, review = stored_shot
+            if withdrawal and (old != "extra_time" or period == "penalties"):
+                continue
             if reviewed_only and (not review or "penalties" in (old, period)):
                 continue
             label = name
@@ -1309,19 +1338,30 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
                    WHERE s.season_id = %s AND s.match_id = n.mid AND s.shot_no = n.shot_no""",
                 (*map(list, zip(*shot_writes)), sid))
     changed = set(event_writes) | {w[0] for w in shot_writes}
-    if not reviewed_only:
+    if not reviewed_only and not withdrawal:
         # The action file arrives after events and shots. Even a pass can prove
         # that a level match went to extra time without another goal (PN-194).
-        from .extra_time import settle_extra_time
-
         tied = [(sid, mid) for mid, f in facts.items() if f.final[0] is not None and f.final[0] == f.final[1]
                 and not f.extra and not f.shoot_out and mid not in own_reviews and mid not in confirmed and mid not in kicks]
         scores = set()
         settle_extra_time(conn, tied, dry_run=dry_run, changed_out=scores,
+                          witnessed={mid for _, mid in tied if halves[sid, mid].extra},
                           projected=event_writes if dry_run else None)
         changed.update(mid for _, mid in scores)
         calculate.update(mid for _, mid in scores)
     return changed, calculate | kicks, kicks, players
+
+
+def revisit_withdrawn_periods(conn, sid, mids):
+    """Recheck the timeline in the same transaction as a withdrawn duration.
+
+    The score writer already holds the matches and publishes their changes.
+    Never infer another result or reclassify a shoot-out during this pass.
+    """
+    raw = _stored_actions(conn, sid, mids)
+    for mid in mids:
+        raw.setdefault((sid, mid), RawHalves(whole=False))
+    _settle_match_rows(conn, sid, mids, raw, facts_of(conn, mids), False, Counter(), withdrawal=True)
 
 
 def recheck_replayed_goals(conn, sid, mid):

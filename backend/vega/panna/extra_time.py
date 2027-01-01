@@ -7,7 +7,7 @@ score, the others come after it. A match they do not prove keeps the file's scor
 from collections import Counter
 from typing import NamedTuple
 
-from .halves import (Row, _by_season, _events, _last_shots, _own_goal_evidence, _without_raw, credit_own_goals, event_rank, facts_of,
+from .halves import (EXTRA_ACTION, Row, _by_season, _events, _last_shots, _own_goal_evidence, _without_raw, credit_own_goals, event_rank, facts_of,
                      seat_events, went_to_extra_time)
 from .own_goals import _by_figures, _named
 from .shoot_outs import kicks_by_match, played_extra_time, score_from_kicks
@@ -121,12 +121,16 @@ _ALONE = """m.source = 'opta' AND NOT EXISTS (
 # The 90-minute score alone does not establish who supplied the shoot-out (PN-192).
 _TO_READ = f"""SELECT m.id, m.home_score, m.away_score, m.home_score_90, m.away_score_90, m.home_score_et, m.away_score_et,
      m.home_penalty_score, m.away_penalty_score,
+     CASE WHEN m.computed_extra_time IS NOT NULL AND raw.extra IS NULL
+          THEN EXISTS (SELECT 1 FROM core.match_actions a WHERE a.season_id = %(sid)s AND a.match_id = m.id
+                       AND a.period_code IN (3, 4) AND a.type_code IN (43, 84)) END AS withdrawn,
+     m.computed_extra_time = ARRAY[m.home_score_90, m.away_score_90, m.home_score_et, m.away_score_et] AS inferred,
      m.computed_shootout = ARRAY[m.home_penalty_score, m.away_penalty_score] AS still_computed, raw.extra
    FROM core.matches m
    JOIN ops.family_provenance p ON p.match_id = m.id AND p.family = 'events' AND p.provider = 'opta'
    LEFT JOIN LATERAL (
      SELECT true AS extra FROM core.match_actions a
-     WHERE m.home_score = m.away_score AND a.season_id = %(sid)s AND a.match_id = m.id AND a.period_code IN (3, 4)
+     WHERE m.home_score = m.away_score AND a.season_id = %(sid)s AND a.match_id = m.id AND {EXTRA_ACTION}
      LIMIT 1
    ) raw ON true
    WHERE m.id = ANY(%(mids)s) AND m.season_id = %(sid)s AND m.status = 'finished' AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
@@ -164,7 +168,8 @@ def _shoot_outs(conn, sid: int, mids, facts) -> dict[int, ShootOut]:
     return out
 
 
-def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | None = None, projected=None) -> Counter:
+def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | None = None, projected=None,
+                      witnessed=(), withdrawals_only=False) -> Counter:
     """Deduce the scores of the matches `pairs` of (season, match) from their stored goals, then what reads them: own
     goals, halves, order (PN-155). Call it with the matches locked. Counts: matches changed, goals of extra time added,
     shoot-out scores and goalless extra times among them, matches with goals left out of a score that nothing explains.
@@ -177,10 +182,17 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
     found: Counter = Counter(matches=0, goals=0, goalless=0, shoot_outs=0, unproven=0)
     moved: set[tuple[int, int]] = set()
     for sid, mids in _by_season(pairs).items():
-        extra_ids = [mid for mid, edits in (projected or {}).items() if any(new.period == "extra_time" for _, new in edits)]
+        extra_ids = [mid for mid in mids if mid in witnessed or any(
+            new.period == "extra_time" for _, new in (projected or {}).get(mid, ()))]
         read = conn.execute(_TO_READ, {"sid": sid, "mids": mids, "projected": extra_ids}).fetchall()
         stored = {mid: (tuple(row[:2]), tuple(row[2:4]), tuple(row[4:6]), tuple(row[6:8])) for mid, *row in read}
-        supplied = {mid for mid, *_, same, _ in read if not same and stored[mid][3] != (None, None)}
+        level = {mid for mid, (final, regular, extra, _) in stored.items()
+                 if final == regular == extra and final[0] == final[1]}
+        withdrawn = {mid for mid, *_, removed, inferred, _, _ in read if removed and inferred and mid in level}
+        reported = {mid for mid, *_, inferred, _, _ in read if not inferred and mid in level}
+        if withdrawals_only:
+            stored = {mid: stored[mid] for mid in withdrawn}
+        supplied = {mid for mid, *_, same, _ in read if mid in stored and not same and stored[mid][3] != (None, None)}
         raw_extra = {mid for mid, *_, played in read if played}
         if not stored:
             continue
@@ -204,14 +216,23 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
                 [*([] if kicks.held else [last.get(mid)]), *minutes], facts[mid])
             score = after_extra_time(rows, facts[mid], evidence[mid], kicks, went)
             regular, none, before = tuple(facts[mid].at_90), (None, None), stored[mid]
+            # A card may have been seated by the clock alone. Its inferred
+            # period cannot turn an ambiguous minute into proof of play.
             if score is None and goalless_extra_time(
                     rows, facts[mid], evidence[mid], kicks, max((m for m in (last.get(mid), *minutes) if m is not None), default=0),
-                    event_extra or mid in raw_extra):
+                    mid in raw_extra or mid in witnessed):
                 score = regular
             home, away = facts[mid].home, facts[mid].away
             if score and (evidence[mid].side_total(home, away) > score[0] or evidence[mid].side_total(away, home) > score[1]):
                 score = None  # a goal the events do not have
             given = before[3] if mid in supplied else None
+            if withdrawals_only and (score or kicks.held):
+                continue
+            backed = mid in reported or (mid in level and event_extra and before[3] == none and mid not in withdrawn)
+            if not score and backed and played_extra_time(kicks.first) is not False:
+                # The earlier proof may be in a separate repair file. Missing
+                # actions or an untimed kick cannot retract that duration.
+                score = regular
             if given and before[1] != none and not score:
                 continue  # no new evidence about extra time, retain the supplied score line
             if (not given and kicks.held and before[3] == none
@@ -254,7 +275,13 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
                WHERE m.id = n.id""",
             (list(changed), *map(list, zip(*(sum(new, ()) for new in changed.values()))),
              [mid not in supplied and None not in new[3] for mid, new in changed.items()]))
-        seat_events(conn, sid, list(changed), appended=False)
+        lost = [mid for mid in changed if mid in withdrawn and changed[mid][2] == none]
+        if lost:
+            from .halves import revisit_withdrawn_periods
+
+            revisit_withdrawn_periods(conn, sid, lost)
+        if remaining := [mid for mid in changed if mid not in withdrawn or changed[mid][2] != none]:
+            seat_events(conn, sid, remaining, appended=False)
         moved.update((sid, mid) for mid in changed)
     if changed_out is not None:
         changed_out |= moved

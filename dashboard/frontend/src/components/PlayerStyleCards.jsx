@@ -4,7 +4,8 @@
 import React from "react";
 import { Skeleton } from "./UI.jsx";
 import useVisibleIntent from "../hooks/useVisibleIntent.js";
-import { FoldCard } from "./PlayerCareerCards.jsx";
+import { useCardFold } from "./PhoneFold.jsx";
+import { Term } from "./Hint.jsx";
 import { usePlayerStyle } from "../services/profile-blocks.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeStyleReadings } from "../i18n/details-client.js";
@@ -18,35 +19,43 @@ export function PlayStyleCard({ id, season }) {
   );
   const style = usePlayerStyle(id, season, visible);
   const { lines } = localizeStyleReadings(style.value, td, locale);
+  const title = td("player.style.title");
+  const text = td("player.style.sub");
+  const fold = useCardFold(true, title);
   return (
-    <FoldCard
-      title={td("player.style.title")}
-      term="Profil de jeu"
-      text={td("player.style.sub")}
-      sectionRef={ref}
-      className={s.styleCard}
-    >
-      {!visible || style.loading ? (
-        <Skeleton label={td("player.style.loading")} lines={3} />
-      ) : style.error ? (
-        <p className={s.note} role="alert">
-          {td("player.style.unavailable")}{" "}
-          <button type="button" className={s.retry} onClick={style.retry}>
-            {t("errors.retry")}
-          </button>
-        </p>
-      ) : lines.length ? (
-        <div className={s.styleLines}>
-          {lines.map((line) => (
-            <div key={line.key}>
-              <strong>{line.title}</strong>
-              <p>{line.text}</p>
-            </div>
-          ))}
+    <section className={`${s.card} ${s.styleCard}`} ref={ref} {...fold.section}>
+      <div className={s.cardHead} {...fold.head}>
+        <div>
+          <h3>
+            <Term label="Profil de jeu">{title}</Term>
+          </h3>
+          {text && <p className={fold.part}>{text}</p>}
         </div>
-      ) : (
-        <p className={s.note}>{td("player.style.notEnough")}</p>
+        {fold.button}
+      </div>
+      {fold.wrap(
+        !visible || style.loading ? (
+          <Skeleton label={td("player.style.loading")} lines={3} />
+        ) : style.error ? (
+          <p className={s.note} role="alert">
+            {td("player.style.unavailable")}{" "}
+            <button type="button" className={s.retry} onClick={style.retry}>
+              {t("errors.retry")}
+            </button>
+          </p>
+        ) : lines.length ? (
+          <div className={s.styleLines}>
+            {lines.map((line) => (
+              <div key={line.key}>
+                <strong>{line.title}</strong>
+                <p>{line.text}</p>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className={s.note}>{td("player.style.notEnough")}</p>
+        ),
       )}
-    </FoldCard>
+    </section>
   );
 }

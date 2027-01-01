@@ -1063,8 +1063,15 @@ class CupPublishedPhasesTest(SnapshotDatabase):
         edition = self.edition(key)[0]
         self.x("""UPDATE core.matches SET home_score_90=home_score_et,away_score_90=away_score_et,
                   home_score_ht=NULL,away_score_ht=NULL WHERE competition_season_id=%s""", (edition,))
-        self.x("UPDATE core.competition_seasons SET cup_digest=%s WHERE id=%s",
-               ("7f05223c0bd1706c04a0ee429fcc1976f33eb30d87b52a393a93fb0331095eb8", edition))
+        with self.serving({key: text}):
+            body = cups.bridge("projection", "open-cups", "competition=club-world-cup&season=2021")["body"]
+        for game in body["matches"]:
+            game["score"].pop("ht")
+            if "et" in game["score"]:
+                game["score"]["ft"] = game["score"]["et"]
+        # 85567cb42 used [name, matches, reader version] for the check on a later pass.
+        old = json.dumps([body["name"], body["matches"], 2], sort_keys=True, ensure_ascii=False)
+        self.x("UPDATE core.competition_seasons SET cup_digest=%s WHERE id=%s", (hashlib.sha256(old.encode()).hexdigest(), edition))
         return key, text, edition
 
     def test_restore_the_regulation_draw_on_a_previously_imported_club_final(self):
@@ -1077,7 +1084,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
         before = self.matches(key)
         self.assertEqual(len(before), 8)
         self.assertIsNotNone(publish(self.db, NOW, force=True))
-        self.assertEqual(self.read_cup(key, text, NOW + timedelta(days=1)), "ok")
+        self.assertEqual(self.collect_edition(key, text, NOW + timedelta(days=1)), "ok")
         self.assertEqual(self.edition(key)[0], edition)
         self.assertEqual(teams, self.x("SELECT id,name,xmin::text FROM core.teams ORDER BY id").fetchall())
         self.assertIsNotNone(publish(self.db, NOW + timedelta(days=1), force=True))
@@ -1085,6 +1092,8 @@ class CupPublishedPhasesTest(SnapshotDatabase):
         self.assertEqual(list(before), list(after))
         for ref, row in after.items():
             self.assertEqual(row[:5], before[ref][:5])  # parent, order, status, result
+            if row[9] is None:
+                self.assertEqual(row[5:7], before[ref][5:7])
             self.assertEqual(row[9:13], before[ref][9:13])  # extra time and shoot-out
             self.assertEqual(row[-3], before[ref][-3] + 1)
         published = self.edition_response("club-world-cup", "2021")["matches"]
@@ -1097,6 +1106,15 @@ class CupPublishedPhasesTest(SnapshotDatabase):
         self.assertEqual(self.read_cup(key, text.replace("(1-1, 0-0)", "(2-1, 0-0)"),
                                       NOW + timedelta(days=3)), "PERIODS_CONFLICT")
         self.assertEqual(self.matches(key), after)
+
+    def test_club_final_review_rejects_an_extra_parent_without_an_active_openfootball_key(self):
+        key, text, edition = self.legacy_club_final()
+        self.x("""INSERT INTO core.matches(competition_season_id,season_id,status,source,match_date)
+                  SELECT id,season_id,'not_started','opta',DATE '2022-02-13' FROM core.competition_seasons WHERE id=%s""",
+               (edition,))
+        before = self.matches(key), self.edition(key)
+        self.assertEqual(self.collect_edition(key, text, NOW + timedelta(days=1)), "PERIODS_CONFLICT")
+        self.assertEqual((self.matches(key), self.edition(key)), before)
 
     def test_club_final_review_cannot_authorize_another_change(self):
         key, text, edition = self.legacy_club_final()
@@ -1174,7 +1192,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
             body = cups.bridge("projection", "open-cups", f"competition=euro&season={year}")["body"]
         return text, body
 
-    def read_euro(self, key, text, at):
+    def collect_edition(self, key, text, at):
         self.x("SET ROLE vega_collect")
         try:
             return self.read_cup(key, text, at)
@@ -1188,7 +1206,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
         for year, regular in self.EURO_90.items():
             key = f"euro:{year}"
             text, body = self.euro(year)
-            self.assertEqual(self.read_euro(key, text, NOW), "ok")
+            self.assertEqual(self.collect_edition(key, text, NOW), "ok")
             fresh = self.matches(key)
             native = cups.match_rows("open-cups", "euro", year, body)
             edition = self.edition(key)[0]
@@ -1199,7 +1217,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
             self.x("UPDATE core.teams SET name='Czechia' WHERE name='Czech Republic'")
             self.x("UPDATE core.teams SET name='Türkiye' WHERE name='Turkey'")
             teams = self.x("SELECT id,name,xmin::text FROM core.teams ORDER BY id").fetchall()
-            self.assertEqual(self.read_euro(key, text, NOW + timedelta(days=1)), "ok")
+            self.assertEqual(self.collect_edition(key, text, NOW + timedelta(days=1)), "ok")
             after = self.matches(key)
             self.assertEqual(list(after), list(before))
             self.assertEqual(self.x("SELECT id,name,xmin::text FROM core.teams ORDER BY id").fetchall(), teams)
@@ -1228,7 +1246,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
             self.assertEqual(self.run_record("openfootball", f"open-cups:{key}")[2], len(regular))
             version = self.x("SELECT version FROM ops.resource_versions WHERE resource_kind='competition_season' AND resource_id=%s", (edition,)).fetchone()
             self.assertIsNotNone(version)
-            self.assertEqual(self.read_euro(key, text, NOW + timedelta(days=2)), "ok")
+            self.assertEqual(self.collect_edition(key, text, NOW + timedelta(days=2)), "ok")
             self.assertEqual(self.matches(key), after)
             self.assertEqual(self.run_record("openfootball", f"open-cups:{key}")[2], 0)
             self.assertEqual(self.x("SELECT version FROM ops.resource_versions WHERE resource_kind='competition_season' AND resource_id=%s",
@@ -1242,7 +1260,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
         year = "1976"
         key = f"euro:{year}"
         text, body = self.euro(year)
-        self.assertEqual(self.read_euro(key, text, NOW), "ok")
+        self.assertEqual(self.collect_edition(key, text, NOW), "ok")
         edition = self.edition(key)[0]
         self.x("UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL WHERE competition_season_id=%s", (edition,))
         self.x("UPDATE core.competition_seasons SET cup_digest=%s WHERE id=%s",
@@ -1251,7 +1269,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
                                         ("2-2 a.e.t.", "2-2 a.e.t. (1-1)"), ("4-2 a.e.t.", "3-2 a.e.t.")), 1):
             with self.subTest(changed=old):
                 before = self.matches(key), self.edition(key)
-                self.assertEqual(self.read_euro(key, text.replace(old, new), NOW + timedelta(days=i)), "PERIODS_CONFLICT")
+                self.assertEqual(self.collect_edition(key, text.replace(old, new), NOW + timedelta(days=i)), "PERIODS_CONFLICT")
                 self.assertEqual((self.matches(key), self.edition(key)), before)
         last = self.x("SELECT id FROM core.matches WHERE competition_season_id=%s ORDER BY archive_position DESC LIMIT 1", (edition,)).fetchone()[0]
         for field in ("home_team_name='Other'", "match_date=match_date+1", "home_team_id=away_team_id",
@@ -1285,7 +1303,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
         other = ("world-cup-history:1976", "euro:1980")
         controls = [self.matches(k) for k in other]
         self.assertTrue(all(row[5:7] == (None, None) for rows in controls for row in rows.values()))
-        self.assertEqual(self.read_euro("euro:1976", text, NOW), "ok")
+        self.assertEqual(self.collect_edition("euro:1976", text, NOW), "ok")
         self.assertEqual([self.matches(k) for k in other], controls)
         self.assertEqual([m[5:7] for m in self.matches("euro:1976").values()], self.EURO_90["1976"])
 

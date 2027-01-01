@@ -6,6 +6,7 @@ Run with:
     python3 -m unittest backend/tests/test_live_pitchapi_e2e.py
 """
 
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -34,6 +35,14 @@ DSN = os.environ.get("VEGA_V2_LIVE_TEST_DSN")
 NODE = shutil.which("node")
 KICKOFF = datetime(2026, 12, 5, 19, 0, tzinfo=timezone.utc)
 
+_PITCH_ENV = {
+    "V2_LIVE_PROVIDER": "pitchapi",
+    "V2_DATABASE_URL": "postgresql://fake",
+    "V2_LIVE_STATE_TABLE": "s",
+    "V2_LIVE_EVENTS_TABLE": "e",
+    "V2_LIVE_STATS_TABLE": "t",
+    "PITCHAPI_API_KEY": "pk_test_123456",
+}
 
 def _iso(dt):
     return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -77,21 +86,13 @@ def _snap_payload(
     return body
 
 
-def _run_live_mjs(state, events, stats, *, path="/live/matches/m_live01", now_ms=None, config=None, race_states=None):
+def _run_live_mjs(state, events, stats, *, path="/live/matches/m_live01", now_ms=None, config=None):
     """Run the real backend/api/src/live.mjs handler in Node against supplied DynamoDB rows."""
     script = r"""
 import { createLiveHandler } from "./backend/api/src/live.mjs";
 const input = JSON.parse(process.env.LIVE_INPUT);
-let idx = 0;
 const read = {
-  state: async (id) => {
-    if (input.race_states) {
-      const s = input.race_states[Math.min(idx, input.race_states.length - 1)];
-      idx++;
-      return s;
-    }
-    return input.state && input.state.match === id ? input.state : null;
-  },
+  state: async (id) => input.state && input.state.match === id ? input.state : null,
   events: async (id) => (input.events || []).filter((e) => e.match === id),
   stats: async (id) => (input.stats || []).filter((s) => s.match === id),
 };
@@ -115,7 +116,6 @@ process.stdout.write(JSON.stringify({
         "path": path,
         "now_ms": now_ms or int((KICKOFF + timedelta(minutes=60)).timestamp() * 1000),
         "config": config or {},
-        "race_states": race_states,
     }
     proc = subprocess.run(
         [NODE, "--input-type=module", "-e", script],
@@ -444,7 +444,6 @@ class PitchApiLivePureContractTest(unittest.TestCase):
 
     def test_PL16_PL17_fenced_store_staging_and_owner_before_db(self):
         import boto3
-        from botocore.stub import Stubber
         from vega.live import ingestor as ing_mod
         from vega.live.store import INGESTOR, DynamoStore, LeaseLostError, MemoryStore
 
@@ -463,13 +462,10 @@ class PitchApiLivePureContractTest(unittest.TestCase):
             )
 
         # 2. >95-event cold start uses staged transactions (staging=True -> staging=False) never exceeding 100 tx actions.
-        tx_sizes = []
-        orig_write = mem.write_round
         big_events = [
             {"match": "m_dup001", "seq": i, "revision": 1, "event_type": "yellow_card", "expires_at": 2000}
             for i in range(1, 105)
         ]
-        # Test DynamoStore with stubber verifying <=100 items per TransactWriteItems + ConditionCheck on INGESTOR.
         client = boto3.client("dynamodb", region_name="us-east-2", aws_access_key_id="x", aws_secret_access_key="y")
         dstore = DynamoStore({"state": "s", "events": "e", "stats": "t"}, client=client)
         recorded_tx = []
@@ -518,13 +514,8 @@ class PitchApiLivePureContractTest(unittest.TestCase):
         rc = run_cli(ing_mod.main,
             ["--once"],
             env={
-                "V2_LIVE_PROVIDER": "pitchapi",
-                "V2_DATABASE_URL": "postgresql://fake",
-                "V2_LIVE_STATE_TABLE": "s",
-                "V2_LIVE_EVENTS_TABLE": "e",
-                "V2_LIVE_STATS_TABLE": "t",
+                **_PITCH_ENV,
                 "V2_LIVE_EVENTS_HTTP": "abc.appsync-api.us-east-2.amazonaws.com",
-                "PITCHAPI_API_KEY": "pk_test_123456",
             },
             store_factory=lambda *_: fake_store,
             connect_fn=lambda *a, **kw: db_connects.__setitem__(0, db_connects[0] + 1),
@@ -537,7 +528,7 @@ class PitchApiLivePureContractTest(unittest.TestCase):
         if NODE:
             st = {"match": "m_live01", "revision": 5, "status": "in_play", "kickoff_at": _iso(KICKOFF), "expires_at": int((KICKOFF + timedelta(hours=4)).timestamp())}
             ev = [{"match": "m_live01", "seq": 1, "revision": 6, "event_type": "goal", "minute": 10, "expires_at": 0}]
-            res = _run_live_mjs(st, ev, [], race_states=[st, st, st, st], config={"exposure": "public", "provider": "pitchapi"})
+            res = _run_live_mjs(st, ev, [], config={"exposure": "public", "provider": "pitchapi"})
             self.assertEqual(res["status"], 503)
             self.assertEqual(res["headers"]["cache-control"], "no-store")
             self.assertEqual(res["headers"]["retry-after"], "1")
@@ -548,7 +539,20 @@ class PitchApiLivePureContractTest(unittest.TestCase):
         from vega.live.store import MemoryStore
         from vega.pitchapi import PitchClient
 
-        now = {"t": datetime(2026, 12, 5, 19, 0, 0, tzinfo=timezone.utc)}
+        now = {"t": KICKOFF}
+
+        def adapter(transport, *, store=None, pool_maxsize=4, resolve=False, daily_budget=0, **options):
+            client = PitchClient("pk_test_123456", interval=0, retries=0, transport=transport, pool_maxsize=pool_maxsize)
+            source = PitchApiLiveAdapter(
+                client=client,
+                store=MemoryStore() if store is None else store,
+                clock=lambda: now["t"],
+                daily_budget=daily_budget,
+                **options,
+            )
+            if resolve:
+                source._resolve_team = lambda k: {"t_lyon01": 1, "t_psg001": 2}.get(k)
+            return source
 
         def make_fix(idx):
             return Fixture(
@@ -571,20 +575,15 @@ class PitchApiLivePureContractTest(unittest.TestCase):
             mid = req.full_url.split("/matches/")[1].split("/")[0]
             return 200, {}, json.dumps({"data": _snap_payload(mid, fetched_at=now["t"])}).encode()
 
-        c1 = PitchClient("pk_test_123456", interval=0, retries=0, transport=ok_no_headers)
-        a1 = PitchApiLiveAdapter(client=c1, store=store, clock=lambda: now["t"], daily_budget=2, quota_reserve=3000, max_rpm=50)
-        a1._resolve_team = lambda k: {"t_lyon01": 1, "t_psg001": 2}.get(k)
+        a1 = adapter(ok_no_headers, store=store, daily_budget=2, quota_reserve=3000, max_rpm=50, resolve=True)
         self.assertIsNotNone(a1.poll(make_fix(1)))
         self.assertIsNotNone(a1.poll(make_fix(2)))
         # Simulate restart with fresh adapter instance sharing the same DynamoDB store!
-        c2 = PitchClient("pk_test_123456", interval=0, retries=0, transport=ok_no_headers)
-        a2 = PitchApiLiveAdapter(client=c2, store=store, clock=lambda: now["t"], daily_budget=2, quota_reserve=3000, max_rpm=50)
-        a2._resolve_team = lambda k: {"t_lyon01": 1, "t_psg001": 2}.get(k)
+        a2 = adapter(ok_no_headers, store=store, daily_budget=2, quota_reserve=3000, max_rpm=50, resolve=True)
         self.assertIsNone(a2.poll(make_fix(3)), "durable UTC-day budget must persist across restarts")
         self.assertEqual(calls[0], 2)
 
         # X-Quota-Remaining <= reserve pauses until now + X-Quota-Reset (relative seconds crossing UTC midnight!).
-        store2 = MemoryStore()
         now["t"] = datetime(2026, 12, 5, 23, 55, 0, tzinfo=timezone.utc)
         q_calls = [0]
 
@@ -597,14 +596,7 @@ class PitchApiLivePureContractTest(unittest.TestCase):
                 json.dumps({"data": _snap_payload(mid, fetched_at=now["t"])}).encode(),
             )
 
-        a_q = PitchApiLiveAdapter(
-            client=PitchClient("pk_test_123456", interval=0, retries=0, transport=low_quota),
-            store=store2,
-            clock=lambda: now["t"],
-            daily_budget=4000,
-            quota_reserve=3000,
-        )
-        a_q._resolve_team = lambda k: {"t_lyon01": 1, "t_psg001": 2}.get(k)
+        a_q = adapter(low_quota, daily_budget=4000, quota_reserve=3000, resolve=True)
         self.assertIsNotNone(a_q.poll(make_fix(1)))
         self.assertIsNone(a_q.poll(make_fix(2)), "remaining <= reserve must pause immediately")
         self.assertEqual(q_calls[0], 1)
@@ -623,14 +615,7 @@ class PitchApiLivePureContractTest(unittest.TestCase):
                 return 200, {}, json.dumps({"data": _snap_payload(mid, fetched_at=now["t"])}).encode()
             return 503, {}, b'{"error":{"code":"LIVE_UNAVAILABLE"}}'
 
-        a_503 = PitchApiLiveAdapter(
-            client=PitchClient("pk_test_123456", interval=0, retries=0, transport=storm_transport),
-            store=MemoryStore(),
-            clock=lambda: now["t"],
-            daily_budget=0,
-            max_rpm=500,
-        )
-        a_503._resolve_team = lambda k: {"t_lyon01": 1, "t_psg001": 2}.get(k)
+        a_503 = adapter(storm_transport, max_rpm=500, resolve=True)
         for i in range(1, 31):
             f = Fixture(key=f"m_0000{i:02d}", kickoff_at=kick, home="H", away="A", home_key="t_lyon01", away_key="t_psg001", home_canon_id=1, away_canon_id=2)
             self.assertIsNone(a_503.poll(f))
@@ -645,34 +630,23 @@ class PitchApiLivePureContractTest(unittest.TestCase):
         # PL-21: 429 RATE_LIMIT_EXCEEDED embargo + restart-safe 10s per-match floor + 4-worker pool.
         now["t"] = datetime(2026, 12, 5, 19, 20, 0, tzinfo=timezone.utc)
         st_recent = {"match": "m_000001", "provider_match": "m_000001", "status": "in_play", "kickoff_at": _iso(kick), "last_polled_at": _iso(now["t"] - timedelta(seconds=5)), "detail_viewed_at": now["t"].timestamp()}
-        a_floor = PitchApiLiveAdapter(
-            client=PitchClient("pk_test_123456", interval=0, retries=0, transport=ok_no_headers),
-            store=MemoryStore(),
-            clock=lambda: now["t"],
-            daily_budget=0,
-            max_rpm=50,
-            poll_interval=10,
-        )
+        a_floor = adapter(ok_no_headers, max_rpm=50, poll_interval=10)
         self.assertFalse(a_floor.poll_due(st_recent, now["t"]), "restart-safe 10s per-match floor must block <10s poll")
         self.assertTrue(a_floor.poll_due(st_recent, now["t"] + timedelta(seconds=6)))
 
-        c_429 = PitchClient(
-            "pk_test_123456",
-            interval=0,
-            retries=0,
-            transport=lambda *_: (429, {"Retry-After": "20"}, b'{"error":{"code":"RATE_LIMIT_EXCEEDED"}}'),
+        a_429 = adapter(
+            lambda *_: (429, {"Retry-After": "20"}, b'{"error":{"code":"RATE_LIMIT_EXCEEDED"}}'),
+            max_rpm=50,
         )
-        a_429 = PitchApiLiveAdapter(client=c_429, store=MemoryStore(), clock=lambda: now["t"], daily_budget=0, max_rpm=50)
         self.assertIsNone(a_429.poll(make_fix(1)))
         self.assertGreaterEqual(a_429._embargo_until, now["t"] + timedelta(seconds=20))
 
         # PL-21 concurrent 4-worker HTTP pool + max_rpm rolling bucket on 40 matches (deterministic concurrency barrier, no flaky wall-clock threshold).
-        import threading
-
         concurrent_calls = []
         inflight = {"cur": 0, "max": 0}
         inflight_lock = threading.Lock()
-        first_wave_barrier = threading.Barrier(4, timeout=3.0)
+        first_wave_complete = threading.Event()
+        first_wave_barrier = threading.Barrier(4, action=first_wave_complete.set, timeout=3.0)
 
         def concurrent_transport(req, timeout):
             mid = req.full_url.split("/matches/")[1].split("/")[0]
@@ -680,60 +654,39 @@ class PitchApiLivePureContractTest(unittest.TestCase):
                 inflight["cur"] += 1
                 inflight["max"] = max(inflight["max"], inflight["cur"])
                 idx_call = len(concurrent_calls)
-            if idx_call < 4:
-                try:
-                    first_wave_barrier.wait()
-                except threading.BrokenBarrierError:
-                    pass
+                concurrent_calls.append(mid)
             try:
-                with inflight_lock:
-                    concurrent_calls.append(mid)
+                if idx_call < 4:
+                    first_wave_barrier.wait()
                 return 200, {}, json.dumps({"data": _snap_payload(mid, fetched_at=now["t"])}).encode()
             finally:
                 with inflight_lock:
                     inflight["cur"] -= 1
 
-        a_pool = PitchApiLiveAdapter(
-            client=PitchClient("pk_test_123456", interval=0, retries=0, transport=concurrent_transport, pool_maxsize=8),
-            store=MemoryStore(),
-            clock=lambda: now["t"],
-            daily_budget=0,
-            max_rpm=12,
-            max_workers=4,
-        )
-        a_pool._resolve_team = lambda k: {"t_lyon01": 1, "t_psg001": 2}.get(k)
+        a_pool = adapter(concurrent_transport, pool_maxsize=8, max_rpm=12, max_workers=4, resolve=True)
         forty = [({"match": f"m_{i:06d}", "provider_match": f"m_{i:06d}"}, make_fix(i)) for i in range(1, 41)]
         # PL-68: smooth token-bucket pacer caps instant burst at max(8, ceil(max_rpm/6)) = 8 at t=0,
         # then refills the remaining 4 tokens over 20 s to reach the exact 12/min ceiling (never > 12 in 60 s).
-        batch_out = a_pool.poll_batch(forty, now["t"])
-        self.assertEqual(len(batch_out), 8, "PL-68 smooth token bucket must cap instant burst at burst_cap=8")
-        now["t"] += timedelta(seconds=20)
-        batch_out2 = a_pool.poll_batch(forty[8:], now["t"])
-        a_pool.close()
+        try:
+            batch_out = a_pool.poll_batch(forty, now["t"])
+            self.assertTrue(first_wave_complete.is_set(), "all four workers must reach the first request together")
+            self.assertEqual(len(batch_out), 8, "PL-68 smooth token bucket must cap instant burst at burst_cap=8")
+            now["t"] += timedelta(seconds=20)
+            batch_out2 = a_pool.poll_batch(forty[8:], now["t"])
+        finally:
+            a_pool.close()
         self.assertEqual(len(batch_out) + len(batch_out2), 12, "rolling 60s RPM bucket must cap 40 matches at max_rpm=12")
         self.assertEqual(len(concurrent_calls), 12)
-        self.assertGreaterEqual(inflight["max"], 2, "4-worker pool must dispatch concurrently")
-        self.assertLessEqual(inflight["max"], 4, "4-worker pool must never exceed max_workers=4")
+        self.assertEqual(inflight["max"], 4)
 
         # PL-22: 401 UNAUTHORIZED raises AuthFailedError; 403 PLAN_UPGRADE_REQUIRED opens global breaker at >=3 matches.
-        a_401 = PitchApiLiveAdapter(
-            client=PitchClient("pk_test_123456", interval=0, retries=0, transport=lambda *_: (401, {}, b'{"error":{"code":"UNAUTHORIZED"}}')),
-            store=MemoryStore(),
-            clock=lambda: now["t"],
-            daily_budget=0,
-        )
+        a_401 = adapter(lambda *_: (401, {}, b'{"error":{"code":"UNAUTHORIZED"}}'))
         with self.assertRaises(AuthFailedError):
             a_401.poll(make_fix(1))
         self.assertTrue(a_401.auth_failed)
 
         logs_403 = []
-        a_403 = PitchApiLiveAdapter(
-            client=PitchClient("pk_test_123456", interval=0, retries=0, transport=lambda *_: (403, {}, b'{"error":{"code":"PLAN_UPGRADE_REQUIRED"}}')),
-            store=MemoryStore(),
-            clock=lambda: now["t"],
-            daily_budget=0,
-            log=logs_403.append,
-        )
+        a_403 = adapter(lambda *_: (403, {}, b'{"error":{"code":"PLAN_UPGRADE_REQUIRED"}}'), log=logs_403.append)
         a_403.poll(make_fix(1))
         self.assertIsNone(a_403._plan_breaker_until)
         a_403.poll(make_fix(2))
@@ -747,8 +700,7 @@ class PitchApiLivePureContractTest(unittest.TestCase):
         from vega.live.adapters import LiveAdapter
         from vega.live.broadcast import MemoryPublisher
         from vega.live.ingestor import Ingestor, ScheduleGuard
-        from vega.live.model import Snapshot
-        from vega.live.store import INGESTOR, MemoryStore
+        from vega.live.store import MemoryStore
 
         # PL-23: psycopg.OperationalError must NOT be swallowed by per-match handling.
         class BoomDbAdapter(LiveAdapter):
@@ -786,32 +738,19 @@ class PitchApiLivePureContractTest(unittest.TestCase):
             ing.step()
 
         # PL-28: ScheduleGuard stops on State == DISABLED and on changed TaskDefinitionArn, releasing lease.
-        responses = iter([
-            {"State": "ENABLED", "Target": {"EcsParameters": {"TaskDefinitionArn": "arn:td:1"}}},
-            {"State": "DISABLED", "Target": {"EcsParameters": {"TaskDefinitionArn": "arn:td:1"}}},
-        ])
+        def schedule(state, task):
+            return {"State": state, "Target": {"EcsParameters": {"TaskDefinitionArn": task}}}
 
-        class FakeScheduler:
-            def get_schedule(self, Name):
-                return next(responses)
-
-        guard = ScheduleGuard("vega-v2-live-ingestor", client=FakeScheduler(), interval=30.0)
-        t0 = datetime(2026, 12, 5, 19, 0, tzinfo=timezone.utc)
-        self.assertIsNone(guard.check(t0))
-        self.assertEqual(guard.check(t0 + timedelta(seconds=31)), "schedule_disabled")
-
-        td_responses = iter([
-            {"State": "ENABLED", "Target": {"EcsParameters": {"TaskDefinitionArn": "arn:td:1"}}},
-            {"State": "ENABLED", "Target": {"EcsParameters": {"TaskDefinitionArn": "arn:td:2"}}},
-        ])
-
-        class FakeTdScheduler:
-            def get_schedule(self, Name):
-                return next(td_responses)
-
-        guard2 = ScheduleGuard("vega-v2-live-ingestor", client=FakeTdScheduler(), interval=30.0)
-        self.assertIsNone(guard2.check(t0))
-        self.assertEqual(guard2.check(t0 + timedelta(seconds=31)), "task_def_changed")
+        for state, task, reason in (
+            ("DISABLED", "arn:td:1", "schedule_disabled"),
+            ("ENABLED", "arn:td:2", "task_def_changed"),
+        ):
+            with self.subTest(reason=reason):
+                responses = iter([schedule("ENABLED", "arn:td:1"), schedule(state, task)])
+                client = SimpleNamespace(get_schedule=lambda Name: next(responses))
+                guard = ScheduleGuard("vega-v2-live-ingestor", client=client, interval=30.0)
+                self.assertIsNone(guard.check(KICKOFF))
+                self.assertEqual(guard.check(KICKOFF + timedelta(seconds=31)), reason)
 
     def test_PL29_infra_live_yaml_deploy_components_and_alerts_contract(self):
         live_yaml = (REPO / "infra/aws/live.yaml").read_text()
@@ -885,10 +824,8 @@ class PitchApiLivePureContractTest(unittest.TestCase):
 
     def test_R2_P0_default_connect_factory_startup_reconnect_query_canceled_and_shadow_appsync(self):
         import psycopg
-        from unittest.mock import patch
         from vega.live import ingestor as ing_mod
         from vega.live.adapters import LiveAdapter
-        from vega.live.broadcast import MemoryPublisher
         from vega.live.store import INGESTOR, MemoryStore
 
         # P0-01: Default _connect_live_db() calls worker.connect(..., connect_timeout=5, options="-c statement_timeout=5000") cleanly!
@@ -932,14 +869,9 @@ class PitchApiLivePureContractTest(unittest.TestCase):
             rc = run_cli(ing_mod.main,
                 ["--once"],
                 env={
-                    "V2_LIVE_PROVIDER": "pitchapi",
+                    **_PITCH_ENV,
                     "V2_LIVE_EXPOSURE": "off",
-                    "V2_DATABASE_URL": "postgresql://fake",
-                    "V2_LIVE_STATE_TABLE": "s",
-                    "V2_LIVE_EVENTS_TABLE": "e",
-                    "V2_LIVE_STATS_TABLE": "t",
                     "V2_LIVE_EVENTS_HTTP": "abc.appsync-api.us-east-2.amazonaws.com",
-                    "PITCHAPI_API_KEY": "pk_test_123456",
                 },
                 store_factory=lambda *_: fake_store,
                 connect_fn=flaky_connect,
@@ -954,15 +886,10 @@ class PitchApiLivePureContractTest(unittest.TestCase):
             run_cli(ing_mod.main,
                 ["--once"],
                 env={
-                    "V2_LIVE_PROVIDER": "pitchapi",
+                    **_PITCH_ENV,
                     "V2_LIVE_EXPOSURE": "off",
                     "V2_LIVE_MAX_RPM": "12.5",
-                    "V2_DATABASE_URL": "postgresql://fake",
-                    "V2_LIVE_STATE_TABLE": "s",
-                    "V2_LIVE_EVENTS_TABLE": "e",
-                    "V2_LIVE_STATS_TABLE": "t",
                     "V2_LIVE_EVENTS_HTTP": "",
-                    "PITCHAPI_API_KEY": "pk_test_123456",
                 },
                 store_factory=lambda *_: bad_store,
                 connect_fn=lambda *_: FakeConn(),
@@ -1000,14 +927,9 @@ class PitchApiLivePureContractTest(unittest.TestCase):
             rc_shadow = run_cli(ing_mod.main,
                 ["--once"],
                 env={
-                    "V2_LIVE_PROVIDER": "pitchapi",
+                    **_PITCH_ENV,
                     "V2_LIVE_EXPOSURE": "off",
-                    "V2_DATABASE_URL": "postgresql://fake",
-                    "V2_LIVE_STATE_TABLE": "s",
-                    "V2_LIVE_EVENTS_TABLE": "e",
-                    "V2_LIVE_STATS_TABLE": "t",
                     "V2_LIVE_EVENTS_HTTP": "abc.appsync-api.us-east-2.amazonaws.com",
-                    "PITCHAPI_API_KEY": "pk_test_123456",
                 },
                 store_factory=lambda *_: shadow_store,
                 connect_fn=lambda *_: FakeConn(),
@@ -1035,13 +957,8 @@ class PitchApiLivePureContractTest(unittest.TestCase):
             rc_q = run_cli(ing_mod.main,
                 ["--until-idle"],
                 env={
-                    "V2_LIVE_PROVIDER": "pitchapi",
+                    **_PITCH_ENV,
                     "V2_LIVE_EXPOSURE": "off",
-                    "V2_DATABASE_URL": "postgresql://fake",
-                    "V2_LIVE_STATE_TABLE": "s",
-                    "V2_LIVE_EVENTS_TABLE": "e",
-                    "V2_LIVE_STATS_TABLE": "t",
-                    "PITCHAPI_API_KEY": "pk_test_123456",
                 },
                 store_factory=lambda *_: q_store,
                 connect_fn=lambda *_: q_conn,
@@ -1156,7 +1073,7 @@ class PitchApiLivePureContractTest(unittest.TestCase):
     def test_TrackA_PL31_PL32_PL34_PL35_pitchapi_live_p1_and_p2_contracts(self):
         from vega.live.broadcast import MemoryPublisher
         from vega.live.ingestor import Ingestor
-        from vega.live.model import Fixture, Snapshot
+        from vega.live.model import Fixture
         from vega.live.pitchapi_adapter import AuthFailedError, PitchApiLiveAdapter, normalize_live_snapshot
         from vega.live.store import INGESTOR, MatchFenceError, MemoryStore
         from vega.pitchapi import PitchClient, PitchError
@@ -1311,17 +1228,14 @@ class PitchApiLivePureContractTest(unittest.TestCase):
                     "expires_at": int((KICKOFF + timedelta(hours=72)).timestamp()),
                 }
                 st_fail.put_state(orig_item)
-                caller_state = dict(orig_item)
+                caller_state = deepcopy(orig_item)
                 ad_f = PitchApiLiveAdapter(client=PitchClient("pk_test_123456", interval=0, retries=0, transport=lambda *_: (200, {}, b'{"data":{}}')), store=st_fail, clock=lambda: t_f, daily_budget=0)
                 ing_f = Ingestor(None, ad_f, st_fail, MemoryPublisher(), clock=lambda: t_f, owner="o-mut", log=lambda _: None)
                 ing_f._has_ingestor_lease = True
                 with self.assertRaises(MatchFenceError):
                     getattr(ing_f, method_name)(caller_state, t_f)
                 ad_f.close()
-                self.assertEqual(caller_state["revision"], 3, f"{method_name} must NOT mutate revision before write_round commits")
-                self.assertEqual(caller_state["status"], "in_play", f"{method_name} must NOT mutate status before write_round commits")
-                self.assertFalse(caller_state.get("live_finalized"), f"{method_name} must NOT mutate live_finalized before write_round commits")
-                self.assertFalse(caller_state.get("forced_finish"), f"{method_name} must NOT mutate forced_finish before write_round commits")
+                self.assertEqual(caller_state, orig_item, f"{method_name} mutated caller state before write_round committed")
 
 
 @unittest.skipUnless(DSN, "requires VEGA_V2_LIVE_TEST_DSN")
@@ -2571,14 +2485,11 @@ class Lot1LiveHardeningContractTest(unittest.TestCase):
         st = MemoryStore()
         # Hold lease briefly so rollover waits until right after lease_deadline expires, then releases for final confirmation!
         owner_old = "incumbent-pl59"
-        t_start = time.monotonic()
         st.lease(INGESTOR, owner_old, time.time() + 60.0, time.time())
-        release_calls = [0]
         orig_lease = st.lease
 
         def _flaky_lease(match, owner, until, now_ts, **kw):
             if match == INGESTOR and owner != owner_old:
-                release_calls[0] += 1
                 if kw.get("retry_conflict"):
                     # Post-loop confirm succeeds RIGHT AFTER lease_deadline expired!
                     st.release_lease(INGESTOR, owner_old)
@@ -2688,24 +2599,14 @@ class Lot1LiveHardeningContractTest(unittest.TestCase):
         import io
         from botocore.exceptions import ClientError
         from vega.live import ingestor as ing_mod
-        from vega.live.store import INGESTOR, MemoryStore
-
-        st = MemoryStore()
-        orig_get = st.get_state
+        from vega.live.store import MemoryStore
 
         class BrokenStepStore(MemoryStore):
-            def __init__(self):
-                super().__init__()
-                self.fail_reads = False
-
             def states(self):
-                if self.fail_reads:
-                    raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "throttled"}}, "Scan")
-                return super().states()
+                raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "throttled"}}, "Scan")
 
         bst = BrokenStepStore()
         with empty_replay() as feed_path, patch.object(ing_mod, "DB_RECONNECT_MAX_SECONDS", 0.0):
-            bst.fail_reads = True
             env = {
                 "V2_LIVE_STATE_TABLE": "t_state",
                 "V2_LIVE_EVENTS_TABLE": "t_events",

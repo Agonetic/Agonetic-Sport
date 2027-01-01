@@ -271,7 +271,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--mode",
         choices=(
-            "sync", "dated-player-backfill", "backfill", "identity", "dry-run", "status", "review", "resolve-reviews",
+            "sync", "dated-player-backfill", "refresh-archive-goal-counts", "backfill", "identity", "dry-run", "status", "review", "resolve-reviews",
             "resolve-item", "entity-alias", "unhijack-team", "repair-match-pairs", "repair-fixture-doubles", "repair-club-doubles", "repair-player-doubles", "rotate-team-key",
             "repair-duplicate-players", "repair-player-ownership", "repair-entities",
             "repair-incompatible-merges", "unmerge-false-positives",
@@ -361,6 +361,21 @@ def main(argv=None) -> int:
     parser.add_argument("--allow-loser-forecasts", action="store_true", help="Transfer/deduplicate retained loser forecast logs before merging in --mode repair-match-pairs or --mode rotate-team-key")
     parser.add_argument("--keep-canon-key", action="store_true", help="Keep --canon-id's current provider key instead of promoting --dup-id's key in --mode rotate-team-key")
     args = parser.parse_args(argv)
+
+    if args.mode == "refresh-archive-goal-counts":
+        from .archive_goal_counts import refresh
+
+        allowed = {"--mode", "--season", "--calc-database-url", "--dry-run", "--at-most", "--plan-sha256"}
+        options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
+        url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
+        if not url or not set(options) <= allowed or len(set(options)) != len(options):
+            print(json.dumps({"status": "invalid_scope"}))
+            return 1
+        with psycopg.connect(url, autocommit=True, **CONNECTION) as calc:
+            result = refresh(calc, season=args.season, dry_run=args.dry_run,
+                             at_most=args.at_most, plan_sha256=args.plan_sha256)
+        print(json.dumps(result))
+        return int(result["status"] != "ok")
 
     if args.mode == "resolve-reviews" and args.dry_run:
         print("--mode resolve-reviews does not support --dry-run. Use --mode review to inspect pending items.", file=sys.stderr)

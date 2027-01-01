@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit, urlunsplit
 
 import deploy_fakes
@@ -910,8 +911,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assertEqual(rotated.tasks(), [(["--online"], 0)])
         self.assertEqual(rotated.built(), [])
         self.assertEqual(rotated.state["services"]["worker"]["replacements"], started.state["services"]["worker"]["replacements"] + 1)
-        target = urlsplit(sibling(self.db_name))
-        with psycopg.connect(urlunsplit(target._replace(netloc=f"vega_v2_collect:{new}@{target.hostname}:{target.port}")), autocommit=True) as c:
+        with psycopg.connect(sibling(self.db_name), user="vega_v2_collect", password=new, autocommit=True) as c:
             self.assertEqual(c.execute("SELECT current_user").fetchone()[0], "vega_v2_collect")
 
     # --- GH202-e: the checks of step 11b, run for real -------------------------------------------------------------
@@ -1715,15 +1715,13 @@ class Wave2DeployPackageAndSsmTest(unittest.TestCase):
             fake_bin = td / "bin"
             fake_bin.mkdir()
             aws_log = td / "aws_calls.log"
-            fake_aws = fake_bin / "aws"
-            fake_aws.write_text(
-                f"#!{sys.executable}\n"
+            deploy_fakes.python_launcher(
+                fake_bin / "aws", sys.executable,
                 "import os, sys\n"
                 "with open(os.environ['AWS_LOG'], 'a') as f: f.write(' '.join(sys.argv[1:]) + '\\n')\n"
                 "if os.environ.get('AWS_DENIED') in sys.argv: sys.exit('An error occurred (AccessDeniedException) when calling the GetParameter operation: no')\n"
-                "print('3\\t2026-11-09T13:19:28.216000+00:00')\n"
+                "print('3\\t2026-11-09T13:19:28.216000+00:00')\n",
             )
-            fake_aws.chmod(0o755)
             # Helper bash snippet sourcing deploy.sh helper block via VEGA_V2_SOURCE_HELPERS=1.
             runner = (
                 f'set -euo pipefail; VEGA_V2_SOURCE_HELPERS=1 source "{SOURCE / "infra/aws/deploy.sh"}"; '
@@ -1805,6 +1803,21 @@ class Wave2DeployPackageAndSsmTest(unittest.TestCase):
 
 
 class DeployFakesDaemonTest(unittest.TestCase):
+    def test_python_launchers_preserve_paths_and_arguments_with_spaces(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="deploy user's ")))
+        python = root / "my python"
+        python.symlink_to(sys.executable)
+        with patch.object(deploy_fakes, "_ensure_daemon", return_value=(None, None)):
+            tools = deploy_fakes.install(root / "test bin", str(python))
+        log = root / "calls"
+        env = {"FAKE_STATE": str(root / "state"), "FAKE_LOG": str(log)}
+        args = ["a b", "a'b", "$HOME", ""]
+        for tool, status in (("python3", 99), ("node", 0), ("npm", 0)):
+            with self.subTest(tool=tool):
+                done = subprocess.run([tools / tool, *args], env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode, status, done.stderr)
+                self.assertEqual(json.loads(log.read_text().splitlines()[-1]), {"tool": tool, "argv": args})
+
     def test_wait_live_ingestor_stopped_fails_closed_on_timeout_and_cli_error(self):
         # Committed test for wait_ecs_family_stopped() + wait_live_ingestor_stopped() extracted directly from infra/aws/deploy.sh (Astra P1-06).
         deploy_text = (SOURCE / "infra/aws/deploy.sh").read_text(encoding="utf-8")
@@ -1882,6 +1895,8 @@ class DeployFakesDaemonTest(unittest.TestCase):
         p1_2_script = f"""set -euo pipefail
 {fn_body}
 ITER=0
+# Each poll advances the scenario one second, independent of Python startup time.
+date() {{ echo "$ITER"; }}
 call() {{
   if [ "$1 $2" = "ecs list-tasks" ]; then
     case " $* " in
@@ -1896,6 +1911,7 @@ call() {{
   return 0
 }}
 wait_ecs_family_stopped vega-v2-daily 4 0 "daily task" nohold
+echo "$ITER"
 """
         aged_out_ok = subprocess.run(
             ["bash", "-c", p1_2_script],
@@ -1905,6 +1921,7 @@ wait_ecs_family_stopped vega-v2-daily 4 0 "daily task" nohold
             timeout=15,
         )
         self.assertEqual(aged_out_ok.returncode, 0, f"Claude R4 P1-2: aged-out STOPPED task T0 while T1 stops must succeed: {aged_out_ok.stderr}")
+        self.assertEqual(aged_out_ok.stdout, "5\n", "three active polls, the stop, and the final re-list")
 
         # 7. Claude R4 P1-2: Task T1 ever seen in RUNNING turning MISSING MUST STILL fail closed (exit 1)!
         running_missing_script = f"""set -euo pipefail
@@ -1943,24 +1960,21 @@ wait_ecs_family_stopped vega-v2-daily 1 0 "daily task" nohold
         m_block = re.search(r"  if \[ -z \"\$\{LIVE_PROVIDER:-\}\" \]; then\n(.*?)\n  fi\nfi\nif \[ \"\$COMPONENTS\" = all \]; then", deploy_text, re.S)
         self.assertIsNotNone(m_block, "alerts-only WatchLive lookup block missing from deploy.sh")
         block = "if [ -z \"${LIVE_PROVIDER:-}\" ]; then\n" + m_block.group(1) + "\nfi\n"
-        # 1. describe-stacks exits 255 (transient/access error) -> MUST exit non-zero (NEVER set WatchLive=false)!
-        fail_script = f"set -euo pipefail\n{m_call.group(0)}\naws() {{ echo 'Throttling' >&2; return 255; }}\nLIVE_PROVIDER=\n{block}echo \"LP=$LIVE_PROVIDER\"\n"
-        res_fail = subprocess.run(["bash", "-c", fail_script], capture_output=True, text=True, timeout=10)
+
+        def lookup(reply):
+            script = (f"set -euo pipefail\n{m_call.group(0)}\naws() {{ {reply}; }}\n"
+                      f'LIVE_PROVIDER=\n{block}echo "LP=$LIVE_PROVIDER"\n')
+            return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
+
+        res_fail = lookup("echo 'Throttling' >&2; return 255")
         self.assertNotEqual(res_fail.returncode, 0, f"describe-stacks error must abort alerts-only deploy, got stdout={res_fail.stdout!r}")
-        # 2. describe-stacks returns true -> preserves LIVE_PROVIDER=deployed (WatchLive=true)!
-        ok_script = f"set -euo pipefail\n{m_call.group(0)}\naws() {{ echo 'true'; }}\nLIVE_PROVIDER=\n{block}echo \"LP=$LIVE_PROVIDER\"\n"
-        res_ok = subprocess.run(["bash", "-c", ok_script], capture_output=True, text=True, timeout=10)
+        res_ok = lookup("echo 'true'")
         self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
-        self.assertIn("LP=deployed", res_ok.stdout)
-        # 3. describe-stacks returns ValidationError does not exist -> allowed (first install, WatchLive=false)!
-        absent_script = (
-            f"set -euo pipefail\n{m_call.group(0)}\n"
-            "aws() { echo 'An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id vega-v2-alerts does not exist' >&2; return 255; }\n"
-            f"LIVE_PROVIDER=\n{block}echo \"LP=$LIVE_PROVIDER\"\n"
-        )
-        res_absent = subprocess.run(["bash", "-c", absent_script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(res_ok.stdout, "LP=deployed\n")
+        res_absent = lookup("echo 'An error occurred (ValidationError) when calling the DescribeStacks operation: "
+                            "Stack with id vega-v2-alerts does not exist' >&2; return 255")
         self.assertEqual(res_absent.returncode, 0, res_absent.stderr)
-        self.assertIn("LP=", res_absent.stdout)
+        self.assertEqual(res_absent.stdout, "LP=\n")
 
     def test_paused_daemon_request_aborts_when_client_is_killed(self):
         # Codex P2 on PR #301: when a paused client shim is SIGKILLed, the daemon must abort without

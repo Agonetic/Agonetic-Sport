@@ -100,6 +100,25 @@ def expected_row(m):
 class ScoreRulesTest(unittest.TestCase):
     """19a–19i: one rule for every OpenFootball score encoding (no database)."""
 
+    @unittest.skipUnless(NODE, "requires node")
+    def test_preload_requires_the_competitions_own_json_filename(self):
+        probe = """
+globalThis.fetch = undefined;
+await import(process.argv[1]);
+for (const [repo, year] of [["worldcup", 1962], ["euro", 2024]]) {
+  for (const file of ["worldcup", "euro"]) {
+    const url = `https://raw.githubusercontent.com/openfootball/${repo}.json/master/${year}/${file}.json`;
+    console.log((await fetch(url)).status);
+  }
+}
+"""
+        done = subprocess.run(
+            [NODE, "--input-type=module", "-e", probe, PRELOAD.as_uri()],
+            env={"VEGA_TEST_OPENFOOTBALL": str(FIXTURE)}, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.splitlines(), ["200", "404", "404", "200"])
+
     def test_19a_to_19f_each_encoding_is_stored_as_the_source_says(self):
         none = (None,) * 10
         cases = {

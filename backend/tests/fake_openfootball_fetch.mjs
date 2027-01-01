@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 
 const { editions } = JSON.parse(readFileSync(process.env.VEGA_TEST_OPENFOOTBALL, "utf8"));
-const FILE = /^https:\/\/raw\.githubusercontent\.com\/openfootball\/(worldcup|euro)\.json\/master\/(\d{4})\/(?:worldcup|euro)\.json$/;
+const FILE = /^https:\/\/raw\.githubusercontent\.com\/openfootball\/(worldcup|euro)\.json\/master\/(\d{4})\/\1\.json$/;
 
 globalThis.fetch = async (url) => {
   const euro = /^https:\/\/raw\.githubusercontent\.com\/openfootball\/euro\/88d150a6c8db43925ea327b87e990f653c999b11\/(\d{4})--[a-z-]+\/euro\.txt$/.exec(String(url));

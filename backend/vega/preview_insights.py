@@ -170,7 +170,8 @@ needed_opp_matches AS MATERIALIZED (
   WHERE opp_team_id IS NOT NULL
 ),
 picked_pms AS MATERIALIZED (
-  SELECT ps.match_id, ps.team_id, ps.player_id, ps.position_id, ps.goals, ps.assists, ps.xg, ps.xa
+  SELECT ps.match_id, ps.team_id, ps.player_id, ps.position_id, ps.goals, ps.assists,
+    coalesce(ps.xg, CASE WHEN ps.total_shots = 0 AND ps.xa IS NOT NULL THEN 0 END) AS xg, ps.xa
   FROM core.player_match_stats ps
   WHERE ps.season_id = %(sid)s
     AND ps.match_id = ANY(ARRAY(SELECT match_id FROM needed_opp_matches))

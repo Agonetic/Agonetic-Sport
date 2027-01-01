@@ -327,6 +327,54 @@ class PreviewPositionsTest(unittest.TestCase):
                  WHERE competition_season_id=1 AND team_id IN (1,2)""")
             self.assertEqual(self.preview(), published)
 
+    def test_a_league_with_two_groups_never_publishes_a_combined_position(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            self.assertTrue(self.preview()["by_team"])
+            x("""INSERT INTO core.standings_official(competition_season_id,team_id,group_name,position,played,won,drawn,lost,
+                                                     goals_for,goals_against,points,source,as_of)
+                 SELECT competition_season_id,team_id,CASE WHEN team_id < 3 THEN 'A' ELSE 'B' END,
+                        1 + (team_id - 1) % 2,played,won,drawn,lost,goals_for,goals_against,points,'sportscore',now()
+                 FROM agg.standings WHERE competition_season_id=1""")
+            self.assertEqual(self.preview(), {"sides": {}, "by_team": {}})
+
+    def test_a_measured_nonshooter_keeps_his_expected_assists_in_both_preview_paths(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status,
+                     home_team_id, away_team_id, home_score, away_score, match_date)
+                 VALUES (9,1,2025,'pitchapi','finished',1,2,0,0,'2025-08-31')""")
+            x("INSERT INTO core.players(id,name) VALUES (101,'Creator'),(102,'Shooter')")
+            x("""INSERT INTO agg.player_season_stats(season_id,competition_season_id,team_id,player_id,appearances,starts,minutes)
+                 VALUES (2025,1,1,101,2,2,180)""")
+            x("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,position_id,minutes_played,
+                                                       total_shots,touches,xg,xa)
+                 VALUES (2025,1,1,101,65,90,1,45,0.8,0.2),(2025,9,1,101,65,90,0,45,null,0.6),
+                        (2025,1,1,102,95,90,2,38,0.2,0),(2025,9,1,102,95,90,2,38,0.2,0)""")
+
+            def read():
+                bundle = x("SELECT api.match_preview_bundle(7)").fetchone()[0]
+                side = [r for r in bundle["defensive_weak_spots"] if r["side"] == "home"]
+                player, = [r for r in bundle["players"] if r["side"] == "away"]
+                return (round(sum(r["xa"] for r in side), 2), player["vs_xgi_minutes"],
+                        round(player["vs_xg"] + player["vs_xa"], 2))
+
+            for shots, xg, xa, wanted in (
+                (0, 0, 0.6, (0.8, 180, 1.6)),
+                (1, None, 0.6, (0.2, 90, 1.0)),
+                (None, None, 0.6, (0.2, 90, 1.0)),
+                (0, None, None, (0.2, 90, 1.0)),
+                (0, None, 0.6, (0.8, 180, 1.6)),
+            ):
+                x("""UPDATE core.player_match_stats SET total_shots=%s,xg=%s,xa=%s
+                     WHERE season_id=2025 AND match_id=9 AND player_id=101""", (shots, xg, xa))
+                x("DELETE FROM agg.team_conceded_by_position WHERE competition_season_id=1")
+                with self.subTest(shots=shots, xg=xg, xa=xa, source="fallback"):
+                    self.assertEqual(read(), wanted)
+                preview_insights.refresh_competition_season(self.db, 1, 2025)
+                with self.subTest(shots=shots, xg=xg, xa=xa, source="calculator"):
+                    self.assertEqual(read(), wanted)
+
     def test_upcoming_game_uses_the_served_table_for_deductions_and_conflicts(self):
         x = self.db.execute
         with self.db.transaction(force_rollback=True):

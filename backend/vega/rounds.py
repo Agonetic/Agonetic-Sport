@@ -722,14 +722,20 @@ def race_after(conn, edition, key, season):
     ]
 
 
+CLOSED_MATCHES = """
+SELECT rm.match_id
+FROM agg.league_rounds target
+JOIN agg.league_rounds r ON r.competition_season_id = target.competition_season_id
+  AND r.window_start <= target.window_start AND (r.status <> 'open' OR r.round_key = target.round_key)
+JOIN agg.league_round_matches rm ON rm.competition_season_id = r.competition_season_id AND rm.round_key = r.round_key
+JOIN core.matches m ON m.id = rm.match_id AND m.season_id = r.season_id AND m.status = 'finished'
+WHERE target.competition_season_id = %s AND target.round_key = %s
+  AND (target.closed_at IS NULL OR coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC') < target.closed_at)"""
+
+
 def closed_matches(conn, edition, key):
-    """The matches of an edition's closed (or amended) rounds up to round `key`, and of it."""
-    return {m for (m,) in conn.execute(
-        """SELECT rm.match_id FROM agg.league_round_matches rm JOIN agg.league_rounds r
-             ON r.competition_season_id = rm.competition_season_id AND r.round_key = rm.round_key
-           WHERE rm.competition_season_id = %s AND (r.status <> 'open' OR r.round_key = %s)
-             AND r.window_start <= (SELECT window_start FROM agg.league_rounds WHERE competition_season_id = %s AND round_key = %s)""",
-        (edition, key, edition, key)).fetchall()}
+    """Played results through this closure. Later amendments enter the next snapshot."""
+    return {m for (m,) in conn.execute(CLOSED_MATCHES, (edition, key)).fetchall()}
 
 
 def open_league_matches(conn, season, now=None):

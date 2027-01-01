@@ -163,7 +163,7 @@ function useCardsState(f) {
   );
 }
 
-export default function OverviewPage() {
+export default function OverviewPage({ firstCardsId } = {}) {
   const live = useFootball(),
     f = useCardsState(live),
     { refreshManifest } = live,
@@ -409,6 +409,7 @@ export default function OverviewPage() {
       <I18nContext.Provider value={words}>
         <FootballDataContext.Provider value={f}>
           <OverviewContent
+            firstCardsId={firstCardsId}
             f={f}
             favourites={followed}
             scope={scope}
@@ -510,6 +511,7 @@ export default function OverviewPage() {
 }
 
 function OverviewContent({
+  firstCardsId,
   f,
   favourites,
   scope,
@@ -657,6 +659,14 @@ function OverviewContent({
             />
           </div>
         )}
+        {hasWeekSummary && firstCardsId && (
+          <link
+            rel="expect"
+            href={`#${firstCardsId}`}
+            blocking="render"
+            media="(min-width: 980px) and (scripting: enabled)"
+          />
+        )}
         {hasWeekSummary && (
           <div
             className={`home-stack ${featured ? "home-span-4" : "home-span-12"}`}
@@ -676,6 +686,7 @@ function OverviewContent({
               competition={win && competitions.get(leagueOf(win.match))}
               period={matchWeek}
             />
+            {firstCardsId && <span hidden id={firstCardsId} />}
           </div>
         )}
         {tables.length > 0 && (

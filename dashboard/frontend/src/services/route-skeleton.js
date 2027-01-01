@@ -58,6 +58,21 @@ export const routeSkeletonScript = `try{var r=${JSON.stringify(ROUTE_SKELETONS)}
  * See docs/audits/2026-12-27/FAILURE_MODES_HOME_FIRST.md.
  */
 function revealPage() {
+  // A saved week with a player or weekly figure hints that the two cards
+  // belong in the same wide frame. Filtered weeks have no such hint.
+  const cards = document.head?.querySelector(
+    'link[rel="expect"][href="#home-first-cards"]',
+  );
+  if (cards && window.matchMedia?.(cards.media).matches) {
+    // Let the header paint if the stream stops before the marker.
+    setTimeout(() => {
+      if (
+        document.readyState === "loading" &&
+        !document.getElementById("home-first-cards")
+      )
+        cards.remove();
+    }, 100);
+  }
   let drawn = false;
   let waiting = false;
   // A tab can become hidden between scheduling and painting. Its frame

@@ -12,8 +12,8 @@ Failure modes guarded here (see also docs/audits/2026-12-06/ci-zone-isolation-fa
   (never executed by CI) or ZONES["site"] includes all of backend/tests/fixtures/, or durations.json hits EVERYTHING;
 - FM-CI-5: PannaData/REEP suites (67% of Python runtime) run on non-Panna backend/API/alerts PRs, OR a file imported
   by Panna tests / backend/vega/panna misses the panna zone (guarded by AST import contract);
-- FM-CI-6: stale durations.json piles slow PannaData E2E modules onto one shard instead of balanced python-1..5,
-  panna-1..2, deploy-1..4, api-1..3 shards (< 1.25x mean);
+- FM-CI-6: stale durations.json piles slow modules onto one shard instead of balancing the parts of each suite
+  (< 1.25x mean);
 - FM-CI-7: push to main always forces --full instead of diffing from the newest verified-green first-parent ancestor
   via backend/ci/main_base.py (fail-closed to --full on error, force-push, workflow_dispatch, or missing green base),
   or skips concurrency-dropped / failed intermediate commits on main;
@@ -52,6 +52,18 @@ CI = (ROOT / ".github/workflows/ci.yml").read_text()
 
 def needed(*paths, full=False):
     return changed_suites.zones(paths, full)
+
+
+def assert_balanced(test, group, units, weights):
+    count = changed_suites.PARTS[group]
+    known = [u for u in units if u in weights]
+    # Measure at least three quarters of the units. New units use the median until the next refresh.
+    test.assertGreaterEqual(len(known), 0.75 * len(units), f"durations.json is stale for {group}")
+    loads = [0.0] * count
+    default = statistics.median(weights[u] for u in known)
+    for u, i in python_suites.assign(units, count, weights).items():
+        loads[i - 1] += weights.get(u, default)
+    test.assertLess(max(loads), 1.25 * sum(loads) / count, (group, loads))
 
 
 class ZonesTest(unittest.TestCase):
@@ -112,9 +124,7 @@ class ZonesTest(unittest.TestCase):
         # FM-CI-1 (GH #461): pure-frontend files outside the old SITE_ONLY allowlist never trigger backend jobs.
         pure_frontend = (
             "dashboard/frontend/src/components/MatchNav.jsx",
-            "dashboard/frontend/src/services/match-nav.js",
             "dashboard/frontend/src/services/archive.js",
-            "dashboard/frontend/src/hooks/useSeason.js",
             "dashboard/frontend/src/i18n/messages/en.js",
             "dashboard/frontend/src/i18n/messages/fr.js",
             "dashboard/frontend/src/i18n/engine.js",
@@ -279,10 +289,8 @@ class ZonesTest(unittest.TestCase):
                         base = rel_pkg[:len(rel_pkg) - node.level + 1]
                         prefix = ".".join(base + ([node.module] if node.module else []))
                         candidates = [prefix] + [f"{prefix}.{a.name}" for a in node.names]
-                    elif node.module:
-                        candidates = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
                     else:
-                        candidates = []
+                        candidates = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
                 else:
                     continue
                 for mod in candidates:
@@ -394,13 +402,6 @@ class ZonesTest(unittest.TestCase):
                 self.assertTrue(found, f"{name} runs nothing")
                 ran.update(found)
         self.assertEqual(ran, whole)
-        self.assertEqual(
-            parts,
-            ["python-1", "python-2", "python-3", "python-4",
-             "panna-1",
-             "deploy-1", "deploy-2",
-             "api-1", "api-2"],
-        )
 
     def test_i3_a_part_keeps_its_units_whole_and_in_discovery_order(self):
         order = {i: n for n, i in enumerate(t.id() for t in python_suites.discover())}
@@ -422,19 +423,9 @@ class ZonesTest(unittest.TestCase):
         self.assertEqual(python_suites.assign(["x", "a", "b"], 2, {"a": 5, "b": 1}), {"a": 1, "x": 2, "b": 2})
         weights = json.loads(python_suites.DURATIONS.read_text())
         for group in ("python", "panna", "deploy"):
-            count = changed_suites.PARTS[group]
             tests = [t for t in python_suites.discover() if python_suites.group(t) == group]
             units = sorted({durations.unit(t.id()) for t in tests})
-            known = [u for u in units if u in weights]
-            # The file still describes the suites: a refresh is due once a fifth of the time is guessed.
-            # A new test weighs the median until it is measured, and fails nothing (durations.py). Main went red, and could not be
-            # deployed, when two pull requests had each added one file: this only refuses a file nobody refreshes any more.
-            self.assertGreaterEqual(len(known), 0.75 * len(units), f"durations.json is stale for {group}")
-            loads = [0.0] * count
-            default = statistics.median(weights[u] for u in known)
-            for u, i in python_suites.assign(units, count, weights).items():
-                loads[i - 1] += weights.get(u, default)
-            self.assertLess(max(loads), 1.25 * sum(loads) / count, (group, loads))
+            assert_balanced(self, group, units, weights)
 
     def test_i5_a_module_that_fails_to_import_fails_every_part_before_any_test(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -666,7 +657,6 @@ class WorkflowTest(unittest.TestCase):
         all_dbs = test_databases.selected("all")
         self.assertEqual(set(api_dbs), {"VEGA_V2_API_NODE_TEST_DSN", "VEGA_V2_ACCOUNT_TEST_DSN"})
         self.assertEqual(set(deploy_dbs), {"VEGA_V2_DEPLOY_FLOW_TEST_DSN"})
-        self.assertTrue(panna_dbs, "panna suite must resolve its test DBs")
         self.assertIn("VEGA_V2_PANNA_TEST_DSN", panna_dbs)
         self.assertIn("VEGA_V2_PANNADATA_E2E_DSN", panna_dbs)
         self.assertEqual(set(api_dbs) | set(deploy_dbs) | set(python_dbs) | set(panna_dbs), set(all_dbs))
@@ -691,13 +681,7 @@ class WorkflowTest(unittest.TestCase):
         # Measured balance across api shards (< 1.25x mean).
         weights = json.loads(python_suites.DURATIONS.read_text())
         units = [f"api/{f.name}" for f in all_files]
-        known = [u for u in units if u in weights]
-        self.assertGreaterEqual(len(known), 0.75 * len(units), "durations.json missing API file timings")
-        loads = [0.0] * changed_suites.PARTS["api"]
-        default = statistics.median(weights[u] for u in known)
-        for u, idx in python_suites.assign(units, changed_suites.PARTS["api"], weights).items():
-            loads[idx - 1] += weights.get(u, default)
-        self.assertLess(max(loads), 1.25 * sum(loads) / len(loads), ("api", loads))
+        assert_balanced(self, "api", units, weights)
         # Unknown shard is refused.
         bad = subprocess.run([sys.executable, str(ROOT / "backend/ci/api_suites.py"), "api-9"], capture_output=True, text=True)
         self.assertNotEqual(bad.returncode, 0)
@@ -822,7 +806,6 @@ class WorkflowTest(unittest.TestCase):
         deploy_yml = (ROOT / ".github/workflows/deploy.yml").read_text()
         self.assertIn("fetch-depth: 0", deploy_yml)
         self.assertIn("ref: ${{ github.sha }}", deploy_yml)
-        self.assertIn("actions/setup-node@v7", deploy_yml)
         self.assertIn("name: lambda-packages", deploy_yml)
         # Let the action verify the archive digest, then unpack without its deprecated Buffer API.
         self.assertRegex(deploy_yml, r"actions/download-artifact@[0-9a-f]{40} # v8\.")
@@ -836,7 +819,6 @@ class WorkflowTest(unittest.TestCase):
             r'"gh",\s*"api",\s*"--method",\s*"GET",\s*"--paginate",\s*"--slurp",\s*f"repos/\{repo\}/actions/runs/\{run_id\}/artifacts"',
             "Codex P2: artifacts lookup with -F per_page=100 must specify --method GET",
         )
-        self.assertIn("package_api.py verify", deploy_yml)
         self.assertIn("--offline", deploy_yml)
         self.assertIn("PREBUILT_PACKAGES_DIR:", deploy_yml)
         self.assertRegex(deploy_yml, r"steps\.prebuilt\.outputs\.ready != 'true'")

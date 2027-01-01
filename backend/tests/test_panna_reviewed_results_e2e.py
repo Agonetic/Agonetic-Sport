@@ -131,6 +131,32 @@ raise SystemExit(__main__.main(sys.argv[2:]))
     def apply(self, preview, *args, **kw):
         return self.command("--at-most", str(preview["matches"]), "--plan-sha256", preview["plan"], *args, **kw)
 
+    def test_sparse_cups_publish_the_reported_decision_without_inventing_goals_or_attempts(self):
+        cases = [
+            ("Scottish_Cup", "5uu2o6cbbrtuy93xlqz85p0yc", "1pfs7n9b5nyvmvgeu0hacit4j", "1w6jr3ipy7sg44wgrsm2t79jm",
+             2023, "2023-09-23", (3, 4, 3, 3, 3, 4, None, None)),
+            ("Copa_del_Rey", "18312sg79axb4r9n1okyo0wt0", "k1mfveh471rposd4niqherz9", "bspcy82morq2i1o4xqgzb763k",
+             2023, "2023-10-12", (0, 0, 0, 0, 0, 0, 4, 2)),
+            ("Taca_da_Liga", "e2bri3v71mt2rz8iecqa32luc", "4q3s76lhr7sjib1a40ipix0sa", "cmbqc74mshg77ra7mywec2a6b",
+             2021, "2021-08-01", (0, 0, 0, 0, None, None, 0, 3)),
+        ]
+        expected = {}
+        for cup, key, h, a, season, day, final in cases:
+            mid, ed, *_ = self.game((key, h, a, season, day, final[2:4] + (None,) * 6))
+            self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                      SELECT 'competition','opta',%s,competition_id FROM core.competition_seasons WHERE id=%s""",
+                   (cup, ed))
+            expected[mid] = final
+        before = self.snapshot()
+        plan = self.command("--dry-run")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(plan["matches"], len(cases))
+        self.assertEqual(plan["phases"], dict(final=1, regular=3, extra=2, penalties=2))
+        self.assertEqual(self.apply(plan)["updated"], len(cases))
+        self.assertEqual({m: self.read(m) for m in expected}, expected)
+        self.assertEqual(self.snapshot()[1:4], before[1:4])
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+
     def dual(self, case):
         mid, ed, h, a = self.game(case)
         comp, = self.x("SELECT competition_id FROM core.competition_seasons WHERE id=%s", (ed,)).fetchone()

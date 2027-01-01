@@ -10,12 +10,11 @@ import AccountArt from "./AccountArt.jsx";
 import { Media } from "./UI.jsx";
 import { useFootball } from "../hooks/FootballContext.jsx";
 import { useResearch } from "../hooks/ResearchContext.jsx";
-import { useHomeCompetitions } from "./HomePreferences.jsx";
-import { inEuropeFocus } from "../../../shared/competition-scope.js";
 import {
-  competitionCountryLabel,
-  countryLabel,
-} from "../services/competition-selector.js";
+  useHomeCompetitions,
+  useCompetitionDraft,
+} from "./HomePreferences.jsx";
+import { countryLabel } from "../services/competition-selector.js";
 import { nationName } from "../services/nations.js";
 import { completeOnboarding } from "../services/account-state.js";
 import {
@@ -154,15 +153,25 @@ export default function AccountOnboardingDialog() {
   const [step, setStep] = useState(0);
   const [teamTab, setTeamTab] = useState("clubs");
   const [clubKnown, setClubKnown] = useState(null);
-  const [compQuery, setCompQuery] = useState("");
   const [teamQuery, setTeamQuery] = useState("");
   const [playerQuery, setPlayerQuery] = useState("");
 
   // Competitions draft: untouched until user interacts so skipping or finishing without touching keeps existing scope.
   const [compTouched, setCompTouched] = useState(false);
-  const [selectedLeagues, setSelectedLeagues] = useState(
-    () => new Set(f.preferences?.favoriteLeagueIds || []),
+  const draft = useCompetitionDraft(
+    competitions,
+    f.preferences?.favoriteLeagueIds || [],
+    f.allCatalog,
   );
+  const {
+    selected: selectedLeagues,
+    setSelected: setSelectedLeagues,
+    query: compQuery,
+    setQuery: setCompQuery,
+    visible: visibleCompetitions,
+    europe: europeIds,
+  } = draft;
+  const isEurope = selectedLeagues.size > 0 && draft.isEurope;
 
   // Selected clubs, nations, players keyed by id → normalized item.
   const [pickedClubs, setPickedClubs] = useState(() => new Map());
@@ -217,45 +226,6 @@ export default function AccountOnboardingDialog() {
     };
   }, []);
 
-  // Competitions catalog & Europe preset.
-  const detailedCompetitions = useMemo(() => {
-    const catalog = f?.allCatalog || [];
-    const byId = new Map(catalog.map((item) => [item.id, item]));
-    const byName = new Map();
-    for (const item of catalog)
-      byName.set(item.name, byName.has(item.name) ? null : item);
-    return competitions.map((competition) => {
-      const metadata = byId.get(competition.id) || byName.get(competition.name);
-      return metadata ? { ...metadata, ...competition } : competition;
-    });
-  }, [competitions, f?.allCatalog]);
-
-  const europeIds = useMemo(
-    () => detailedCompetitions.filter(inEuropeFocus).map((c) => c.id),
-    [detailedCompetitions],
-  );
-  const isEurope =
-    selectedLeagues.size > 0 &&
-    selectedLeagues.size === europeIds.length &&
-    europeIds.every((id) => selectedLeagues.has(id));
-
-  const visibleCompetitions = useMemo(() => {
-    const needle = normalizeText(compQuery).trim();
-    if (!needle) return detailedCompetitions;
-    return detailedCompetitions.filter((c) =>
-      normalizeText(
-        [
-          c.name,
-          c.country,
-          competitionCountryLabel(c),
-          localizeCompetitionCountry(c, lang),
-        ]
-          .filter(Boolean)
-          .join(" "),
-      ).includes(needle),
-    );
-  }, [detailedCompetitions, compQuery, lang]);
-
   // Visible nations: localize names and filter locally.
   const localizedNations = useMemo(
     () =>
@@ -294,12 +264,7 @@ export default function AccountOnboardingDialog() {
 
   const toggleLeague = (id) => {
     setCompTouched(true);
-    setSelectedLeagues((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    draft.toggle(id);
   };
 
   const toggleMapItem = (setter, item) => {
@@ -434,6 +399,37 @@ export default function AccountOnboardingDialog() {
     return () => document.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy]);
+
+  function tile(item, selected, onClick, detail, name = item.name) {
+    const player = item.kind === "players";
+    return (
+      <button
+        key={item.id}
+        type="button"
+        className="onb-tile"
+        disabled={busy}
+        data-id={item.id}
+        aria-pressed={selected}
+        onClick={onClick}
+      >
+        <Media
+          name={name}
+          url={item.imageUrl}
+          kind={player ? "player" : "club"}
+          size={player ? 32 : 28}
+        />
+        <span className="onb-tile-text">
+          <strong>{name}</strong>
+          {detail}
+        </span>
+        {selected && (
+          <span className="onb-check" aria-hidden="true">
+            <Check size={11} strokeWidth={2.8} />
+          </span>
+        )}
+      </button>
+    );
+  }
 
   const progressBars = (lightOnNight = false) => (
     <div
@@ -614,38 +610,14 @@ export default function AccountOnboardingDialog() {
                   role="group"
                   aria-label={t("nav.competitions")}
                 >
-                  {visibleCompetitions.map((competition) => {
-                    const selected = selectedLeagues.has(competition.id);
-                    return (
-                      <button
-                        key={competition.id}
-                        type="button"
-                        className="onb-tile"
-                        disabled={busy}
-                        data-id={competition.id}
-                        aria-pressed={selected}
-                        onClick={() => toggleLeague(competition.id)}
-                      >
-                        <Media
-                          name={competition.name}
-                          url={competition.imageUrl}
-                          kind="club"
-                          size={28}
-                        />
-                        <span className="onb-tile-text">
-                          <strong>{competition.name}</strong>
-                          <small>
-                            {localizeCompetitionCountry(competition, lang)}
-                          </small>
-                        </span>
-                        {selected && (
-                          <span className="onb-check" aria-hidden="true">
-                            <Check size={11} strokeWidth={2.8} />
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
+                  {visibleCompetitions.map((c) =>
+                    tile(
+                      c,
+                      selectedLeagues.has(c.id),
+                      () => toggleLeague(c.id),
+                      <small>{localizeCompetitionCountry(c, lang)}</small>,
+                    ),
+                  )}
                   {!visibleCompetitions.length && (
                     <p className="onb-empty">{t("ui.noCompetitionFound")}</p>
                   )}
@@ -705,40 +677,18 @@ export default function AccountOnboardingDialog() {
                 >
                   {teamTab === "clubs" ? (
                     <>
-                      {visibleClubs.map((club) => {
-                        const selected = pickedClubs.has(club.id);
-                        return (
-                          <button
-                            key={club.id}
-                            type="button"
-                            className="onb-tile"
-                            disabled={busy}
-                            data-id={club.id}
-                            aria-pressed={selected}
-                            onClick={() => toggleMapItem(setPickedClubs, club)}
-                          >
-                            <Media
-                              name={club.name}
-                              url={club.imageUrl}
-                              kind="club"
-                              size={28}
-                            />
-                            <span className="onb-tile-text">
-                              <strong>{club.name}</strong>
-                              {club.subtitle && (
-                                <small>
-                                  {formatClubSubtitle(club.subtitle, lang)}
-                                </small>
-                              )}
-                            </span>
-                            {selected && (
-                              <span className="onb-check" aria-hidden="true">
-                                <Check size={11} strokeWidth={2.8} />
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
+                      {visibleClubs.map((item) =>
+                        tile(
+                          item,
+                          pickedClubs.has(item.id),
+                          () => toggleMapItem(setPickedClubs, item),
+                          item.subtitle && (
+                            <small>
+                              {formatClubSubtitle(item.subtitle, lang)}
+                            </small>
+                          ),
+                        ),
+                      )}
                       {!visibleClubs.length && (
                         <p className="onb-empty">
                           {searchingClubs || !suggestedClubs
@@ -749,40 +699,15 @@ export default function AccountOnboardingDialog() {
                     </>
                   ) : (
                     <>
-                      {visibleNations.map((nation) => {
-                        const selected = pickedNations.has(nation.id);
-                        return (
-                          <button
-                            key={nation.id}
-                            type="button"
-                            className="onb-tile"
-                            disabled={busy}
-                            data-id={nation.id}
-                            aria-pressed={selected}
-                            onClick={() =>
-                              toggleMapItem(setPickedNations, nation)
-                            }
-                          >
-                            <Media
-                              name={nation.displayName}
-                              url={nation.imageUrl}
-                              kind="club"
-                              size={28}
-                            />
-                            <span className="onb-tile-text">
-                              <strong>{nation.displayName}</strong>
-                              {nation.subtitle && (
-                                <small>{nation.subtitle}</small>
-                              )}
-                            </span>
-                            {selected && (
-                              <span className="onb-check" aria-hidden="true">
-                                <Check size={11} strokeWidth={2.8} />
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
+                      {visibleNations.map((item) =>
+                        tile(
+                          item,
+                          pickedNations.has(item.id),
+                          () => toggleMapItem(setPickedNations, item),
+                          item.subtitle && <small>{item.subtitle}</small>,
+                          item.displayName,
+                        ),
+                      )}
                       {!visibleNations.length && (
                         <p className="onb-empty">
                           {!suggestedNations
@@ -818,36 +743,14 @@ export default function AccountOnboardingDialog() {
                   role="group"
                   aria-label={t("nav.players")}
                 >
-                  {visiblePlayers.map((player) => {
-                    const selected = pickedPlayers.has(player.id);
-                    return (
-                      <button
-                        key={player.id}
-                        type="button"
-                        className="onb-tile"
-                        disabled={busy}
-                        data-id={player.id}
-                        aria-pressed={selected}
-                        onClick={() => toggleMapItem(setPickedPlayers, player)}
-                      >
-                        <Media
-                          name={player.name}
-                          url={player.imageUrl}
-                          kind="player"
-                          size={32}
-                        />
-                        <span className="onb-tile-text">
-                          <strong>{player.name}</strong>
-                          {player.subtitle && <small>{player.subtitle}</small>}
-                        </span>
-                        {selected && (
-                          <span className="onb-check" aria-hidden="true">
-                            <Check size={11} strokeWidth={2.8} />
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
+                  {visiblePlayers.map((item) =>
+                    tile(
+                      item,
+                      pickedPlayers.has(item.id),
+                      () => toggleMapItem(setPickedPlayers, item),
+                      item.subtitle && <small>{item.subtitle}</small>,
+                    ),
+                  )}
                   {!visiblePlayers.length && (
                     <p className="onb-empty">
                       {searchingPlayers || !suggestedPlayers

@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 import hashlib
@@ -131,6 +132,19 @@ class ReleaseFixture(unittest.TestCase):
     def admit(self, manifest=None, **options):
         inputs = dict(expected_manifest_sha256=self.trusted, bundle_path=self.bundle, artifact_paths=self.paths)
         return registry.admit_release(self.db, manifest or self.manifest, **(inputs | options))
+
+
+class LedgerReleaseFixture(ReleaseFixture):
+    @contextmanager
+    def role(self, group):
+        with self.db.transaction():
+            self.db.execute(f"SET LOCAL ROLE vega_ml_{group}")
+            yield self.db
+
+    def now(self):
+        from template_base import database_now
+
+        return database_now(self.db)
 
 
 class GateAOfflineValidationTest(ReleaseFixture):

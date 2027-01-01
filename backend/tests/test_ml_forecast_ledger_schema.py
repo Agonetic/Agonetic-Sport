@@ -339,11 +339,7 @@ class MlForecastLedgerSchemaPgTest(ReleaseFixture):
                         self.issue(data, recovery)
             self.assertFalse(self.x("SELECT FROM ml_shadow.forecast_issues WHERE opportunity_id=%s", (opp,)).fetchall())
 
-        mid = next(MATCH_IDS)
-        opp = self.opportunity(mid=mid)
-        self.lineup(mid, 100)
-        self.lineup(mid, 200)
-        data = self.confirmed(opp)
+        data = self._confirmed_candidate()
         home = dict(admissible=True, observation_id=data["home_xi_observation_id"],
                     payload_sha256=self.x("SELECT payload_sha256 FROM ml_shadow.lineup_observations "
                                           "WHERE observation_id=%s", (data["home_xi_observation_id"],)).fetchone()[0])
@@ -377,11 +373,8 @@ class MlForecastLedgerSchemaPgTest(ReleaseFixture):
                                     (data["issue_id"],)).fetchall())
 
     def test_only_the_snapshot_map_effective_at_publication_and_cutoff_is_admissible(self):
-        mid = next(MATCH_IDS)
-        opp = self.opportunity(mid=mid)
-        self.lineup(mid, 100)
-        self.lineup(mid, 200)
-        candidate = self.confirmed(opp)
+        candidate = self._confirmed_candidate()
+        opp = candidate["opportunity_id"]
         for case in ("unbound", "future", "post-publication", "expired", "valid"):
             digest = hashlib.sha256(uuid4().bytes).digest()
             if case != "unbound":
@@ -416,11 +409,8 @@ class MlForecastLedgerSchemaPgTest(ReleaseFixture):
         # No rejection was persisted before the outage. Subsequent deletion,
         # reactivation or reassignment must not erase a gap at publication.
         # Conversely a retirement after publication preserves the original.
-        mid = next(MATCH_IDS)
-        opp = self.opportunity(mid=mid)
-        self.lineup(mid, 100)
-        self.lineup(mid, 200)
-        data = self.confirmed(opp)
+        data = self._confirmed_candidate()
+        opp = data["opportunity_id"]
         where = " WHERE entity_type='player' AND provider='opta' AND entity_id=100"
         for case in ("delete", "reactivate", "reassign", "late"):
             with self.subTest(case=case), self.db.transaction(force_rollback=True):

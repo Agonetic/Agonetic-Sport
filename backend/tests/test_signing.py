@@ -381,6 +381,30 @@ class Database(unittest.TestCase):
                     signing.refresh_ideas(self.db)
                     self.assertEqual(self.one("SELECT xmin,ctid FROM agg.signing_models"), written)
 
+    def test_only_effective_disputes_invalidate_the_saved_market_list(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            signing.daily(self.db, TODAY)
+            first, second = self.ideas()[:2]
+            row = """INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+                       release_sha256,direction,anchor_tier,anchor_provider,anchor_key,status)
+                     VALUES (%s,%s,'key',%s,'r','s',repeat('0',64),'forward','tier0a','opta','o','quarantined')"""
+            x(row, ("team", "transfermarkt", first))
+            x(row, ("player", "opta", first))
+            self.assertTrue(self.ideas())
+            for action, args in (
+                (row, ("player", "transfermarkt", first)),
+                ("UPDATE ops.reep_links SET entity_id=%s WHERE target_provider='transfermarkt' AND entity_type='player'", (second,)),
+                ("UPDATE ops.reep_links SET target_key='key-2' WHERE target_provider='transfermarkt' AND entity_type='player'", ()),
+            ):
+                with self.subTest(action=action):
+                    x(action, args)
+                    self.assertFalse(self.ideas())
+                    signing.refresh_ideas(self.db)
+                    self.assertTrue(self.ideas())
+                    x("UPDATE ops.reep_links SET status_reason='manual_review' WHERE target_provider='transfermarkt'")
+                    self.assertTrue(self.ideas())
+
     def test_the_whole_calculation_and_its_rhythm(self):
         fitted, players, clubs = signing.daily(self.db, TODAY)
         self.assertGreaterEqual(fitted, SMALL["MIN_FIT"])

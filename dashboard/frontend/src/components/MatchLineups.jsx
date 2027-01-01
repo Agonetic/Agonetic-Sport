@@ -34,10 +34,11 @@ import {
 } from "../services/match-tabs.js";
 import { liveEventsToLineupEvents } from "../services/match-live.js";
 import { number } from "../services/format.js";
-import { GRADE_HIGH, matchGrade10 } from "../services/grades.js";
+import { matchGrade10 } from "../services/grades.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
 import { formatShortIsoDate } from "../i18n/formatters.js";
+import { matchGradeClass } from "./match-grade.js";
 import s from "./MatchTabs.module.css";
 import tip from "./HoverCard.module.css";
 import o from "./MatchPlayerOpen.module.css";
@@ -71,14 +72,6 @@ const shortName = (name) => {
     ? parts.slice(-2).join(" ")
     : parts.at(-1);
 };
-const gradeTone = (grade) =>
-  grade == null
-    ? ""
-    : grade >= GRADE_HIGH
-      ? s.gradeHigh
-      : grade < 45
-        ? s.gradeLow
-        : "";
 
 const STATE_KEYS = {
   official: "match.lineupOfficial",
@@ -228,7 +221,7 @@ function PlayerLine({ p, row }) {
       <p className={tip.bubbleHead}>
         {p.name}
         {p.grade != null && (
-          <span className={`${s.grade} ${gradeTone(p.grade)}`}>
+          <span className={`${s.grade} ${matchGradeClass(p.grade)}`}>
             {number(matchGrade10(p.grade), 1)}
           </span>
         )}
@@ -327,7 +320,7 @@ function Marker({
           </span>
         )}
         {metric === "grade" && p.grade != null && (
-          <span className={`${s.markerGrade} ${gradeTone(p.grade)}`}>
+          <span className={`${s.markerGrade} ${matchGradeClass(p.grade)}`}>
             {number(matchGrade10(p.grade), 1)}
           </span>
         )}
@@ -607,7 +600,7 @@ function SideBench({
                 </small>
               </span>
               {p.grade != null ? (
-                <span className={`${s.grade} ${gradeTone(p.grade)}`}>
+                <span className={`${s.grade} ${matchGradeClass(p.grade)}`}>
                   {number(matchGrade10(p.grade), 1)}
                 </span>
               ) : (
@@ -796,6 +789,16 @@ export default function MatchLineups({
   const metric = fields.some(([key]) => key === choice)
     ? choice
     : fields[0]?.[0] || "grade";
+  const heading = (side) => {
+    const { name } = match[side];
+    const shape = sides[side]?.formation;
+    return (
+      <div className={s.lineupSide} data-side={side}>
+        <h3>{metrics ? clubLabel(name) : name}</h3>
+        {shape && <span className={s.sideFormation}>{formation(shape)}</span>}
+      </div>
+    );
+  };
   const happened = ["home", "away"].some((side) =>
     (sides[side]?.starters || []).some(
       (p) => p.goals.length || p.ownGoals.length || p.cards.length || p.off,
@@ -811,16 +814,7 @@ export default function MatchLineups({
         <div className={o.pitchCol}>
           {!before && (
             <div className={s.lineupHead} data-formation="">
-              <div className={s.lineupSide} data-side="home">
-                <h3>
-                  {metrics ? clubLabel(match.home.name) : match.home.name}
-                </h3>
-                {sides.home?.formation && (
-                  <span className={s.sideFormation}>
-                    {formation(sides.home.formation)}
-                  </span>
-                )}
-              </div>
+              {heading("home")}
               {happened && (
                 <div className={s.legend}>
                   <span>⚽ {td("match.legendGoal")}</span>
@@ -831,16 +825,7 @@ export default function MatchLineups({
                   <span className={s.off}>▼ {td("match.legendSubOff")}</span>
                 </div>
               )}
-              <div className={s.lineupSide} data-side="away">
-                <h3>
-                  {metrics ? clubLabel(match.away.name) : match.away.name}
-                </h3>
-                {sides.away?.formation && (
-                  <span className={s.sideFormation}>
-                    {formation(sides.away.formation)}
-                  </span>
-                )}
-              </div>
+              {heading("away")}
             </div>
           )}
           {fieldsAwaited && (
@@ -907,26 +892,19 @@ export default function MatchLineups({
           </div>
         </div>
         <div className={o.benches}>
-          <SideBench
-            side="home"
-            team={match.home}
-            data={sides.home}
-            before={before}
-            absent={absentOf("home")}
-            onOpen={open}
-            hrefOf={playerHref}
-            badgesForPlayer={fantasy.badgesForPlayer}
-          />
-          <SideBench
-            side="away"
-            team={match.away}
-            data={sides.away}
-            before={before}
-            absent={absentOf("away")}
-            onOpen={open}
-            hrefOf={playerHref}
-            badgesForPlayer={fantasy.badgesForPlayer}
-          />
+          {["home", "away"].map((side) => (
+            <SideBench
+              key={side}
+              side={side}
+              team={match[side]}
+              data={sides[side]}
+              before={before}
+              absent={absentOf(side)}
+              onOpen={open}
+              hrefOf={playerHref}
+              badgesForPlayer={fantasy.badgesForPlayer}
+            />
+          ))}
         </div>
       </div>
       {bubble.bubble}

@@ -95,18 +95,43 @@ const row = (index, xpts) => ({
   chances: { win: 0.8, draw: 0.1, loss: 0.1, xpts },
 });
 
-test("zero expected points and zero earned points keep both paths finite", () => {
+function race(rows) {
   const { PointsRaceLines } = tree({
     "i18n/I18nProvider.jsx": defaultI18nStub,
     "hooks/useBoxWidth.js": () => [null, 390],
     "components/ClubScoutUI.jsx": { fmtNum: String },
   })("components/PointsRace.jsx");
-  const html = renderToStaticMarkup(
-    React.createElement(PointsRaceLines, { rows: [row(1, 0), row(2, 0)] }),
-  );
+  return renderToStaticMarkup(React.createElement(PointsRaceLines, { rows }));
+}
+
+test("zero expected points and zero earned points keep both paths finite", () => {
+  const html = race([row(1, 0), row(2, 0)]);
   assert.match(html, /viewBox="0 0 390 240"/);
   assert.ok((html.match(/<path /g) || []).length >= 2);
   assert.doesNotMatch(html, /NaN|Infinity/);
+});
+
+test("close finishes keep points, xPts and their gap legible in order at both edges", () => {
+  for (const xpts of [1, 0, 1.01, 0.99, 2.1]) {
+    const html = race(
+      Array.from({ length: 6 }, (_, i) => ({
+        ...row(i + 1, xpts),
+        points: xpts ? 1 : 0,
+      })),
+    );
+    const labels = [
+      ...html.matchAll(
+        /<text[^>]+ y="([^"]+)" class="end(?:Points|Xpts|GapUp|GapDown)"/g,
+      ),
+    ].map(([, y]) => Number(y));
+    assert.equal(labels.length, 3);
+    const [points, expected, gap] = labels;
+    const [top, bottom] = xpts > 1 ? [expected, points] : [points, expected];
+    assert.ok(
+      top >= 14 && bottom <= 216 && gap - top >= 18 && bottom - gap >= 18,
+      labels.join(" / "),
+    );
+  }
 });
 
 test("the observed points line and its label stay inside even a remote tail of the replay", async (t) => {

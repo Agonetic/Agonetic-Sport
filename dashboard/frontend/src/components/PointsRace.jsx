@@ -55,6 +55,18 @@ export function PointsRaceLines({ rows, height = 240 }) {
     data.map((d, i) => `${i ? "L" : "M"}${x(i)},${y(d[key])}`).join("");
   const last = data.at(-1);
   const ahead = last.gap >= 0;
+  const gap = Math.min(
+    height - m.b - 18,
+    Math.max(m.t + 18, y((last.points + last.xpts) / 2) + 4),
+  );
+  const high = Math.min(
+    gap - 18,
+    Math.max(m.t, y(Math.max(last.points, last.xpts)) - 2),
+  );
+  const low = Math.max(
+    gap + 18,
+    Math.min(height - m.b, y(Math.min(last.points, last.xpts)) + 12),
+  );
   const a = active == null ? null : data[active];
   return (
     <figure ref={ref} className={s.figure}>
@@ -147,23 +159,15 @@ export function PointsRaceLines({ rows, height = 240 }) {
           />
         )}
         {/* Direct labels at the end: no legend to decode. */}
-        <text
-          x={x(n - 1) + 8}
-          y={y(last.points) + (ahead ? -2 : 10)}
-          className={s.endPoints}
-        >
+        <text x={x(n - 1) + 8} y={ahead ? high : low} className={s.endPoints}>
           {last.points} {t("common.pts")}
         </text>
-        <text
-          x={x(n - 1) + 8}
-          y={y(last.xpts) + (ahead ? 12 : -2)}
-          className={s.endXpts}
-        >
+        <text x={x(n - 1) + 8} y={ahead ? low : high} className={s.endXpts}>
           {fmtNum(last.xpts, 1)} xPts
         </text>
         <text
           x={x(n - 1) + 8}
-          y={(y(last.points) + y(last.xpts)) / 2 + 4}
+          y={gap}
           className={ahead ? s.endGapUp : s.endGapDown}
         >
           {fmtNum(last.gap, 1, true)}

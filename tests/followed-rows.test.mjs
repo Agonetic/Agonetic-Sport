@@ -182,7 +182,7 @@ async function expanded(t, players, readNotes, highlights = followed.highlights)
       useClubSeason: () => assert.fail("no club here"),
       useNear,
       usePlayerNotes: readNotes,
-      useSuggestions: () => [],
+      useSuggestions: () => ({ value: [] }),
       useUpcoming: () => ({ matches: [], settled: true }),
     },
     "../../services/followed.js": { ...followed, highlights },

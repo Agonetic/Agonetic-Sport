@@ -159,7 +159,11 @@ function Thread({ report, season, lang }) {
             <figure key={url} className="report-image">
               <img
                 src={url}
-                alt={t("report.imageAlt", { title: slideTitle, index: i + 1 })}
+                alt={t("report.imageAlt", {
+                  title: slideTitle,
+                  index: i + 1,
+                  total: images.length,
+                })}
                 loading={i < 2 ? "eager" : "lazy"}
                 width={1080}
                 height={1350}

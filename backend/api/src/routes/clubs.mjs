@@ -16,11 +16,13 @@
  * (api.power_clubs: rank, Elo, Elo change, matches), or null.
  */
 import { reject, validateParams } from "../http.mjs";
+import { clubNames } from "../../../../dashboard/shared/club-aliases.js";
 import { formatClubPower, REFERENCE_LEVEL_SQL } from "./rankings.mjs";
 import {
   bindValue,
   finiteSql,
   foldSql,
+  foldText,
   likeText,
   normalizedSql,
   parseReadScope,
@@ -44,7 +46,14 @@ const TEAM_METRICS = {
 const ELO_RUN = "SELECT max(r.id) FROM api.power_run_times r WHERE r.kind='elo' AND r.status='published'";
 const SORTS = ["name", "count", "matches", "points", "goalsFor", "goalsAgainst"];
 
-const emptyResult = () => ({ matches: 0, wins: 0, draws: 0, losses: 0, points: 0, goalsFor: 0, goalsAgainst: 0, cleanSheets: 0 });
+// A displayed name may not occur in the registered one (e.g. Wolves).
+// Match the source inside legal prefixes and suffixes such as Stade Rennais FC.
+const aliases = Object.entries(clubNames).filter(([name, label]) => !foldText(name).includes(foldText(label)));
+function clubPatterns(query) {
+  const q = foldText(query);
+  const names = aliases.filter(([, label]) => foldText(label).includes(q)).map(([name]) => name);
+  return [query, ...names].map(name => `%${likeText(name)}%`);
+}
 
 const RECORD_SQL = `jsonb_build_object(
  'matches',coalesce(sum(e.rec_played),0)::int,
@@ -92,7 +101,7 @@ export function clubReadQuery(filters, params, editions) {
     ? ` AND EXISTS(SELECT 1 FROM publication WHERE generation=${b(params.get("generation"))})`
     : "";
   const where = [filters.analysis ? "(c.record->>'matches')::int>0" : "c.count>0"];
-  if (filters.q) where.push(`${foldSql("c.name")} LIKE ${b(`%${likeText(filters.q)}%`)}`);
+  if (filters.q) where.push(`${foldSql("c.name")} LIKE ANY(${b(clubPatterns(filters.q))}::text[])`);
   if (filters.country !== "all") where.push(`c.country=${b(filters.country)}`);
   if (filters.competition !== "all") where.push(`c.competition_counts ? ${b(filters.competition)}`);
   const order =
@@ -221,7 +230,7 @@ export function clubReadRecord(row, analysis) {
   if (!analysis) return base;
   return {
     ...base,
-    ...(row.record || emptyResult()),
+    ...row.record,
     stats: Object.fromEntries(Object.entries(row.stats || {}).filter(([, value]) => value.count > 0)),
   };
 }

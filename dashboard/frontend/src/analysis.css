@@ -48,7 +48,8 @@
 button.filter-input-wrap:focus-visible {
   background: var(--pill-quiet-hover);
 }
-:is(.filter-panel, .clubs-toolbar) :focus-visible {
+.filter-panel :focus-visible:where(:not(.filter-chip, .filter-reset-button)),
+.clubs-toolbar :focus-visible {
   outline: none;
   box-shadow: none;
 }
@@ -225,35 +226,6 @@ select optgroup {
   border-top: 1px solid var(--border);
   background: var(--surface);
   flex-shrink: 0;
-}
-/* Competition focus: a toggle that lives with the other filters. */
-.competition-scope-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  height: var(--control-h);
-  padding: 0 12px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--muted);
-  font-size: var(--text-md);
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    border-color 0.15s,
-    background 0.15s,
-    color 0.15s;
-}
-.competition-scope-button .icon {
-  width: 15px;
-  height: 15px;
-}
-.competition-scope-button:hover {
-  border-color: var(--muted-light);
-  color: var(--ink);
 }
 /* Advanced filters of the players page: a toggle in the filter row and a
    panel of extra criteria below it. */

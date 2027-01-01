@@ -1,6 +1,11 @@
 import "../match-pills.css";
 import "../competitions-pills.css";
 import { nationalFlagCode } from "../services/national-flags.js";
+import {
+  readSheets,
+  reviewedCandidate,
+  withReviewedSheet,
+} from "../services/reviewed-score-sheets.js";
 import BackLink from "./BackLink.jsx";
 import { ANY_SCORE, LiveFirstPlace, LiveFirstScript } from "./LiveFirst.jsx";
 import { FINAL_SPAN_MS } from "../services/live-first.js";
@@ -283,7 +288,13 @@ function MatchStatistics({ match, review }) {
     const periods = (payload?.periods || []).filter((p) => p.groups?.length),
       selected = periods.find((p) => p.period === period) || periods[0],
       groups = groupedStats(
-        selected ? periodStats(selected) : measuredStats(match.stats),
+        selected
+          ? periodStats(selected)
+          : match.archive?.cards
+            ? Object.entries(match.archive.cards).map(
+                ([key, [home, away]]) => ({ key, home, away }),
+              )
+            : measuredStats(match.stats),
       ),
       possession = groups.find((g) => g.title === "Possession")?.rows[0],
       sections = groups.filter((g) => g.title !== "Possession");
@@ -293,7 +304,7 @@ function MatchStatistics({ match, review }) {
           <Empty>{td("match.teamStatsEmpty")}</Empty>
         </Card>
       );
-    return (
+    const board = (
       <section className="stats-board" aria-label={td("match.teamStatsAria")}>
         <header className="stats-board-head">
           {[match.home, match.away].map((team, i) => (
@@ -339,6 +350,11 @@ function MatchStatistics({ match, review }) {
           ))}
         </div>
       </section>
+    );
+    return !selected && match.archive?.cards ? (
+      <Card title={td("match.teamStatsTitle")}>{board}</Card>
+    ) : (
+      board
     );
   };
   if (resource.error && match.stats?.length)
@@ -804,12 +820,17 @@ export default function MatchDetail({ match: initialMatch }) {
   // The base has the score and not yet the details: the page stays as it was at the whistle, but for « Terminé ».
   const held = liveWindow && !settled && coreScore && feedAhead(feed, core);
   const live = useMemo(() => (held ? heldFeed(feed) : feed), [held, feed]);
+  const sheets = useResource(
+    "reviewed-score-sheets",
+    readSheets,
+    !held && reviewedCandidate(core),
+  );
   const match = useMemo(
     () =>
       held && core.status === "finished"
         ? { ...core, status: "in_play" }
-        : core,
-    [held, core],
+        : withReviewedSheet(core, sheets.value),
+    [held, core, sheets.value],
   );
   const running = liveRunning(live);
   const activelyLive = running && !liveOver;

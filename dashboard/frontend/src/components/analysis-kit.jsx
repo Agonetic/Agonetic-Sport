@@ -120,6 +120,8 @@ export function ticks(from, to, count = 5) {
     out.push(+(k * step).toFixed(10));
   return out;
 }
+export const tickLabel = (v, format = fmt) =>
+  format(v, v.toFixed(10).split(".")[1].replace(/0+$/, "").length);
 export const Crest = ({ team }) => (
   <Media
     className="crest"
@@ -146,24 +148,25 @@ export const Three = ({ chances, digits = 0, bare = false }) => (
 
 /** The chance of each score: the first side's goals downwards, the other's across. */
 export function Scores({ goals, rho }) {
-  const grid = scoreGrid(goals[0], goals[1], rho, 5),
+  const labels = [0, 1, 2, 3, 4, "5+"],
+    grid = scoreGrid(goals[0], goals[1], rho, labels.length - 1),
     top = Math.max(...grid.flat());
   return (
     <div className="an-cells" data-scores="">
       <em />
-      {[0, 1, 2, 3, 4, "5+"].map((v) => (
+      {labels.map((v) => (
         <em key={v}>{v}</em>
       ))}
       {grid.map((row, i) => (
         <React.Fragment key={i}>
-          <em>{i === 5 ? "5+" : i}</em>
+          <em>{labels[i]}</em>
           {row.map((p, j) => (
             <span
               key={j}
               data-side={i > j ? "a" : i < j ? "b" : undefined}
               data-top={p === top || undefined}
               style={{ "--p": (p / top).toFixed(3) }}
-              data-tip={`${i}–${j}\n${percent(p, 1)}`}
+              data-tip={`${labels[i]}–${labels[j]}\n${percent(p, 1)}`}
             >
               {p >= 0.01 ? fmt(100 * p, 0) : ""}
             </span>

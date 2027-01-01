@@ -345,7 +345,9 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "356_league_move_inputs.sql",
          "357_signing_link_decisions.sql",
          "358_disputed_player_facts.sql",
-         "359_match_period_scores.sql", "360_cup_current_match_key.sql"]
+         "359_match_period_scores.sql", "360_cup_current_match_key.sql",
+         "361_preview_coverage_and_groups.sql",
+         "362_market_price_receipt.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -445,6 +447,12 @@ class ChecksumPreflightTest(unittest.TestCase):
                 shutil.copyfile(path, previous / "sql" / path.name)
         migrate(previous)
         x = self.db.execute
+        # A private quote may already have replaced earlier prices. The upgrade
+        # cannot infer their dates or rewrite the last one still held.
+        held = x("""INSERT INTO core.market_odds(match_id,season_id,kickoff_at,home,draw,away,bookmakers,goals_bookmakers,
+                      fetched_at,quoted_edition_id,quoted_home_id,quoted_away_id,quoted_kickoff_at)
+                    VALUES (9609,2026,'2027-01-05 15:00Z',2,3,4,1,0,'2027-01-01 09:00Z',9601,9602,9603,'2027-01-05 15:00Z')
+                    RETURNING xmin,fetched_at""").fetchone()
         # 337 already reads the identity ledger through the archive decisions.
         # A clean database built in one pass misses the intermediate tracking sweep.
         self.assertTrue(x("""SELECT EXISTS (SELECT 1 FROM ops.data_sources
@@ -469,6 +477,13 @@ class ChecksumPreflightTest(unittest.TestCase):
                 WHERE source = 'ops.reep_links' AND relation = 'api.player_profiles')""").fetchone()[0])
         self.assertIn("migrations applied=0 ", done.stdout)
         self.verify(ROOT, 0, "unknown=0 changed=0 pending=0")
+        self.assertEqual(x("SELECT xmin,fetched_at,earliest_retained_at FROM core.market_odds WHERE match_id=9609").fetchone(),
+                         (*held, None))
+        with self.db.transaction(force_rollback=True):
+            x("SET LOCAL ROLE vega_collect")
+            receipt = x("""UPDATE core.market_odds SET fetched_at=fetched_at+interval '1 day'
+                           WHERE match_id=9609 RETURNING earliest_retained_at""").fetchone()
+            self.assertEqual(receipt, (held[1],))
 
     def test_verify_cannot_be_combined_with_apply(self):
         for args in (("--online", "--verify-checksums"), ("--verify-checksums", "--online")):

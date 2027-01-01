@@ -42,6 +42,12 @@ test("two clubs of one table keep two names", () => {
   ]) assert.notEqual(clubLabel(a), clubLabel(b));
 });
 
+test("CSKA 1948 keeps its year with and without the legal prefix", () => {
+  for (const name of ["FK CSKA 1948 Sofia", "CSKA 1948 Sofia", "CSKA 1948"])
+    assert.equal(clubLabel(name), "CSKA 1948");
+  assert.equal(clubLabel("PFK CSKA Sofia"), "CSKA Sofia");
+});
+
 test("a name already short is not cut again", () => {
   for (const source of [...Object.keys(LIGUE_1), "Vitória SC Guimarães", "Ascoli Calcio 1898 FC", "AS FC Buzău"])
     assert.equal(clubLabel(clubLabel(source)), clubLabel(source));

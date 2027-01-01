@@ -199,7 +199,7 @@ LEFT JOIN st USING (player_id, team_id)
 ORDER BY k.player_id, k.team_id
 ON CONFLICT (player_id, team_id, competition_season_id) DO UPDATE SET
   {", ".join(f"{c} = EXCLUDED.{c}" for c in columns)}, updated_at = now()
-WHERE {_distinct_guard("target", columns)}
+WHERE ({_distinct_guard("target", columns)})
 """
     # A row stays while one finished match of the edition still holds its statistics.
     # Lock doomed rows in ascending PK order (player_id, team_id, competition_season_id) before DELETE (PN-71).
@@ -415,7 +415,7 @@ GROUP BY side.team_id
 ORDER BY side.team_id
 ON CONFLICT (team_id, competition_season_id) DO UPDATE SET
   {", ".join(f"{c} = EXCLUDED.{c}" for c in [*fixed, *cols])}, updated_at = now()
-WHERE {_distinct_guard("target", [*fixed, *cols])}
+WHERE ({_distinct_guard("target", [*fixed, *cols])})
 """
     stale = """
 DELETE FROM agg.team_season_stats t
@@ -428,7 +428,21 @@ WHERE t.competition_season_id = %(cs)s AND (%(all)s OR t.team_id = ANY(%(teams)s
 
 
 PLAYER_SQL, PLAYER_STALE_SQL = _player_sql()
+# Changes to measurement rules can bring in players whose older appearances
+# are no longer in core. Only a direct correction may remove those appearances.
+_PLAYER_WITH_PEERS_SQL = PLAYER_SQL + """
+  AND ((target.player_id, target.team_id) IN (SELECT player_id, team_id FROM scope)
+       OR (EXCLUDED.appearances >= target.appearances AND EXCLUDED.minutes >= target.minutes))
+"""
+
 TEAM_SQL, TEAM_STALE_SQL = _team_sql()
+# Check the actual upsert against the saved coverage in the same statement.
+# A peer missing the new odds can keep using the edition-wide fallback. Only
+# explicitly requested corrections may shrink its results or its measured set.
+_TEAM_WITH_PEERS_SQL = TEAM_SQL + """
+  AND (target.team_id = ANY(%(requested)s::integer[])
+       OR (EXCLUDED.matches >= target.matches AND EXCLUDED.xpts_matches >= target.xpts_matches))
+"""
 
 # `playoffs`: the matches playoffs_in finds, of the editions the statement reads.
 COUNTS = f"({_BY_ROUND}) AND m.id <> ALL(%(playoffs)s::integer[])"
@@ -604,6 +618,30 @@ def queue_played_editions(conn, season):
     ).rowcount
 
 
+def _refresh_match_zeros(conn, cs, sid, *, full=False):
+    """Report changed support on old matches. A new match alone needs only its own players."""
+    fingerprints = """SELECT match_id, md5(z::text) FROM agg.match_zeros z
+                      WHERE z.competition_season_id = %s AND z.season_id = %s"""
+    before = None if full else conn.execute(fingerprints, (cs, sid)).fetchall()
+    changed = conn.execute("SELECT agg.refresh_match_zeros(%s)", (cs,)).fetchone()[0]
+    if not before or not changed:
+        return False
+    after = dict(conn.execute(fingerprints, (cs, sid)).fetchall())
+    return any(after.get(mid) != old for mid, old in before)
+
+
+def refresh_daily_player_list(conn, cs, sid):
+    """Keep the list and the season sums on the same measurement rules (068)."""
+    with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(92002, %s)", (cs,))
+        if _refresh_match_zeros(conn, cs, sid):
+            # A later scoped pass will no longer see the change. Update the sums now,
+            # without a full edition pass that would retire rows or replace the table.
+            conn.execute(_PLAYER_WITH_PEERS_SQL, {"cs": cs, "sid": sid, "all": True, "players": [], "teams": []})
+            conn.execute("SELECT agg.refresh_performance_distribution(%s)", (cs,))
+        conn.execute("SELECT agg.refresh_player_list(%s)", (cs,))
+
+
 def _refresh_competition_season_locked(conn, cs, sid, *, players, teams, table_teams, defer_rollups):
     # Guard against runaway full-table regressions saturating RDS I/O for 10+ minutes.
     if getattr(getattr(conn, "info", None), "transaction_status", None) == pq.TransactionStatus.INTRANS:
@@ -616,34 +654,16 @@ def _refresh_competition_season_locked(conn, cs, sid, *, players, teams, table_t
     }
     team_args = {"cs": cs, "sid": sid, "all": teams is None, "teams": sorted(teams or [])}
     if full or pairs:
-        # The blanks that are zeros (068): the edition's matches first, the sums read them.
-        # In incremental mode, if edition-wide metric support flipped and mutated any previously
-        # existing match_zeros row, expand PLAYER_SQL to all players in the edition (while still
-        # skipping STANDINGS_SQL).
-        prev_zeros = (
-            conn.execute(
-                "SELECT match_id, md5(z::text) FROM agg.match_zeros z WHERE z.competition_season_id = %s AND z.season_id = %s",
-                (cs, sid),
-            ).fetchall()
-            if (not full and pairs)
-            else None
-        )
-        zeros_changed = conn.execute("SELECT agg.refresh_match_zeros(%s)", (cs,)).fetchone()[0]
-        if prev_zeros and zeros_changed:
-            after_zeros = dict(
-                conn.execute(
-                    "SELECT match_id, md5(z::text) FROM agg.match_zeros z WHERE z.competition_season_id = %s AND z.season_id = %s",
-                    (cs, sid),
-                ).fetchall()
-            )
-            if any(after_zeros.get(mid) != h for mid, h in prev_zeros):
-                player_args["all"] = True
-        conn.execute(PLAYER_SQL, player_args)
+        if _refresh_match_zeros(conn, cs, sid, full=full):
+            conn.execute(_PLAYER_WITH_PEERS_SQL, player_args | {"all": True})
+        else:
+            conn.execute(PLAYER_SQL, player_args)
+        # Wider measurement coverage does not widen the deletion scope.
         conn.execute(PLAYER_STALE_SQL, player_args)
     if full or teams:
         # On the first club pass after upgrading, fill the published odds for
         # measured peers too. Leave stale-row deletion and dirty scopes alone.
-        refresh_args = team_args
+        team_sql, refresh_args = TEAM_SQL, team_args
         if not full:
             missing = conn.execute(
                 """SELECT team_id FROM agg.team_season_stats
@@ -651,9 +671,12 @@ def _refresh_competition_season_locked(conn, cs, sid, *, players, teams, table_t
                      AND xpts_matches > 0 AND (xw_total IS NULL OR xd_total IS NULL)""",
                 team_args,
             ).fetchall()
-            if missing:
-                refresh_args = team_args | {"teams": sorted(set(teams) | {t for t, in missing})}
-        conn.execute(TEAM_SQL, refresh_args)
+            requested = set(team_args["teams"])
+            peers = {t for t, in missing} - requested
+            if peers:
+                team_sql = _TEAM_WITH_PEERS_SQL
+                refresh_args = team_args | {"teams": sorted(requested | peers), "requested": team_args["teams"]}
+        conn.execute(team_sql, refresh_args)
         conn.execute(TEAM_STALE_SQL, team_args)
     if full:
         make_table(conn, cs)
@@ -775,7 +798,7 @@ def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
     edition of 800 scopes was recomputed twice, the second time for nothing when the first was complete.
     """
     claimed = conn.execute(
-        """SELECT id, scope_kind, player_id, team_id, competition_season_id, revision
+        """SELECT id, scope_kind, competition_season_id
            FROM ops.dirty_scopes WHERE scope_kind IN ('player_season','team_season','competition_season')
              AND competition_season_id = ANY(ARRAY(
                SELECT o.competition_season_id FROM ops.dirty_scopes o
@@ -785,41 +808,45 @@ def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
         (limit,),
     ).fetchall()
     by_edition = {}
-    for row in claimed:
-        _, kind, player, team, cs, _ = row
-        work = by_edition.setdefault(cs, {"players": set(), "teams": set(), "full": False, "rows": []})
-        work["rows"].append(row)
-        if kind == "competition_season":
-            work["full"] = True
-        elif kind == "player_season":
-            work["players"].add((player, team))
-        else:
-            work["teams"].add(team)
+    for ident, kind, cs in claimed:
+        by_edition.setdefault(cs, {})[ident] = kind
     processed, whole, started, failures = 0, 0, time.monotonic(), []
     # The clubs of the matches just played first; past WHOLE_PASSES_FOR the editions to take whole stay queued for the
     # next call, so that a match that ends during the night's round of them (queue_played_editions) does not wait for all,
     # nor when its own edition is in that round. Then the longest asked for: by number, the last ones could wait for ever.
     def turn(item):
-        return item[1]["full"], not item[1]["teams"], min(row[0] for row in item[1]["rows"])
+        kinds = item[1].values()
+        return "competition_season" in kinds, "team_season" not in kinds, min(item[1])
 
-    for cs, work in sorted(by_edition.items(), key=turn):
+    for cs, marks in sorted(by_edition.items(), key=turn):
         # One or two that fail do not take the turn of the next; three, and the database itself is in trouble.
-        if work["full"] and (whole or len(failures) > 2) and time.monotonic() - started > WHOLE_PASSES_FOR:
+        if "competition_season" in marks.values() and (whole or len(failures) > 2) and time.monotonic() - started > WHOLE_PASSES_FOR:
             break
-        defer = deferred_rollups is not None and not work["full"] and bool(work["players"])
         with apart(failures), conn.transaction():
             if not conn.execute("SELECT pg_try_advisory_xact_lock(92002, %s)", (cs,)).fetchone()[0]:
                 continue
-            if work["full"]:
+            # Another worker may have finished between the initial read and this lock.
+            # Read the surviving marks and their current revisions without locking out Store.
+            rows = conn.execute(
+                """SELECT id, scope_kind, player_id, team_id, revision FROM ops.dirty_scopes
+                   WHERE competition_season_id = %s AND id = ANY(%s)""", (cs, list(marks)),
+            ).fetchall()
+            if not rows:
+                continue
+            full = any(kind == "competition_season" for _, kind, *_ in rows)
+            players = {(p, t) for _, kind, p, t, _ in rows if kind == "player_season"}
+            teams = {t for _, kind, _, t, _ in rows if kind == "team_season"}
+            defer = deferred_rollups is not None and not full and bool(players)
+            if full:
                 refresh_competition_season(conn, cs, _locked=True, defer_rollups=False)
                 conn.execute("DELETE FROM ops.deferred_edition_rollups WHERE competition_season_id = %s", (cs,))
             else:
                 refresh_competition_season(
                     conn,
                     cs,
-                    players=work["players"],
-                    teams=work["teams"] | {t for _, t in work["players"]},
-                    table_teams=work["teams"],
+                    players=players,
+                    teams=teams | {t for _, t in players},
+                    table_teams=teams,
                     _locked=True,
                     defer_rollups=defer,
                 )
@@ -832,18 +859,18 @@ def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
                         (cs,),
                     )
             # In the collector's order of marking (store.dirty_scope_order), never oldest first.
-            work["rows"].sort(key=lambda row: dirty_scope_order(row[1], row[2], row[3]))
+            rows.sort(key=lambda row: dirty_scope_order(row[1], row[2], row[3]))
             # Cleared only if no newer correction arrived meanwhile.
             _write_in_order(
                 conn, "DELETE FROM ops.dirty_scopes WHERE id=%s AND revision=%s",
-                ((ident, revision) for ident, _, _, _, _, revision in work["rows"]),
+                ((ident, revision) for ident, _, _, _, revision in rows),
             )
             # The edition's cohorts (its league, Europe) are recalculated next, debounced.
             from .models import mark_cohorts
 
             mark_cohorts(conn, cs)
-            published = {("competition_season", cs)} | {("team", t) for t in work["teams"]} | {
-                ("player", p) for p, _ in work["players"]
+            published = {("competition_season", cs)} | {("team", t) for t in teams} | {
+                ("player", p) for p, _ in players
             }
             _write_in_order(
                 conn,
@@ -852,14 +879,14 @@ def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
                    DO UPDATE SET version=ops.resource_versions.version+1,published_at=now(),updated_at=now()""",
                 sorted(published),
             )
-            processed += len(work["rows"])
-            whole += work["full"]
+            processed += len(rows)
+            whole += full
             if deferred_rollups is not None:
                 if defer:
                     ts = time.monotonic() if now is None else now
                     first_seen, _ = deferred_rollups.get(cs, (ts, ts))
                     deferred_rollups[cs] = (first_seen, ts)
-                elif work["full"]:
+                elif full:
                     deferred_rollups.pop(cs, None)
     # The appearance queue has independent invalidations (e.g. grade
     # corrections). Drain it even without edition work, preserving the

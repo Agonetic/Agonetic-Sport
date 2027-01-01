@@ -409,16 +409,16 @@ def stadium_plans(conn):
     return written, unmatched
 
 
-# The country a spelling of CLUB_ALIASES was reviewed for, when several clubs bear its name: « Barcelona » is the
-# Spanish club, never Ecuador's Barcelona SC (VI-21, 19 Nov 2026; FAILURE_MODES.md §39). A name several clubs bear
-# without an entry here gives its spelling to none of them.
+# « Barcelona » means the Spanish club, never Ecuador's Barcelona SC (VI-21, 19 Nov 2026; FAILURE_MODES.md §39).
+# A name several clubs bear without an entry here gives its spelling to none of them.
 CLUB_ALIAS_COUNTRIES = alias_seed.mapping("club_alias_countries")
 
 
 def club_aliases(conn):
     """The reviewed spelling of each club named as a key, written as its alias (FAILURE_MODES.md §39). A name one
-    club bears: that club. A name several bear: the one of the country reviewed for it (CLUB_ALIAS_COUNTRIES), and the
-    other clubs of that name lose the alias if they held it; with no reviewed country, or not exactly one club of that
+    club bears: that club unless its known country contradicts the review. A name several bear: the one of the country
+    reviewed for it (CLUB_ALIAS_COUNTRIES), and the other clubs of that name lose the alias if they held it.
+    With no reviewed country for a shared name, or not exactly one club of that
     country, nothing is written or removed (each club keeps what it holds), the name is counted unmatched and logged
     for review. The alias replaces a source spelling of the same form on the club (UEFA's « FC Barcelona » on FC
     Barcelona): the identity pass reads aliases, not source spellings."""
@@ -430,14 +430,16 @@ def club_aliases(conn):
             "SELECT id, country_code FROM core.teams WHERE name = %s AND is_national IS NOT TRUE AND merged_into IS NULL ORDER BY id",
             (name,),
         ).fetchall()
-        if len(clubs) > 1:
-            country = CLUB_ALIAS_COUNTRIES.get(name)
+        if not clubs:
+            continue
+        country = CLUB_ALIAS_COUNTRIES.get(name)
+        if len(clubs) > 1 or (country and clubs[0][1] not in (None, country)):
             chosen = [team for team, code in clubs if country and code == country]
             if len(chosen) != 1:
                 # Not reviewed for these clubs: what each holds stays (39l); taking the alias from the club that
                 # resolves by it would make the next cup import create a second club.
                 unmatched += 1
-                print(f"club alias {name!r} shared by {len(clubs)} clubs without a reviewed country: unchanged", flush=True)
+                print(f"club alias {name!r} has no unique reviewed owner ({len(clubs)} found), unchanged", flush=True)
                 continue
             others = [team for team, _ in clubs if team not in chosen]
             written += conn.execute(

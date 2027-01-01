@@ -291,7 +291,7 @@ export default {
   "ranking.nationsCount": "{count} Teams",
   "ranking.atThisPosition": " auf dieser Position",
   "ranking.playersFallbackNote":
-    "Alle Spieler dieser Saison, geordnet nach ihrem Agonetic-Wert",
+    "Bis zu 30 Spieler dieser Saison mit dem höchsten Agonetic-Score",
   "ranking.playerScoreHint":
     "Agonetic-Wert von 100: Leistung bereinigt um das Wettbewerbsniveau. Zu Saisonbeginn fließt die Vorsaison noch leicht ein.",
   "ranking.context": "Kontext",
@@ -840,7 +840,7 @@ export default {
   "report.copied": "Text kopiert",
   "report.copyText": "Text kopieren",
   "report.downloadAll": "Alle herunterladen",
-  "report.imageAlt": "{title}, Bild {index} von 6",
+  "report.imageAlt": "{title}, Bild {index} von {total}",
   "report.download": "Herunterladen",
   "report.printPdf": "Drucken oder als PDF speichern",
   "report.generatedFooter":

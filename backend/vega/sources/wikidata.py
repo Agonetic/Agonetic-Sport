@@ -27,7 +27,7 @@ BRIDGE_CHUNK = 5
 CLUB_PERIOD = timedelta(days=7)
 STADIUM_PERIOD = timedelta(days=30)
 PORTRAIT_PERIOD = timedelta(days=30)
-LOOKUP_VERSION = 3  # coach-portrait-source.mjs on main
+LOOKUP_VERSION = 4  # Retry unresolved lookups with exact coach labels and Commons titles.
 BRIDGE = Path(os.environ.get("VEGA_SOURCE_BRIDGE", Path(__file__).resolve().parents[3] / "backend/sources/bridge.mjs"))
 QID = re.compile(r"^https?://www\.wikidata\.org/entity/(Q[1-9]\d{0,11})$")
 PARTIAL = re.compile(r"^\d{4}(-\d{2}(-\d{2})?)?$")
@@ -101,6 +101,9 @@ def _coach(conn, coach):
         )
     photo = coach.get("photo")
     if photo and photo.get("url"):
+        if owner:
+            # Lock the coach before the shared asset, as the portrait refresh does.
+            conn.execute("SELECT id FROM core.coaches WHERE id=%s FOR NO KEY UPDATE", (ident,))
         conn.execute("UPDATE core.coaches SET photo_asset_id=%s, updated_at=now() WHERE id=%s", (_asset(conn, "photo", photo), ident))
     return ident
 
@@ -385,14 +388,18 @@ def _portraits(conn, now, prepared=None):
     written = 0
     with conn.transaction():
         for coach, name in rows:
+            # The fetch runs outside this transaction. Keep corrections made while it ran.
+            current = conn.execute(
+                """UPDATE core.coaches SET portrait_checked_at=%s, portrait_lookup_version=%s, updated_at=now()
+                   WHERE id=%s AND name=%s AND photo_asset_id IS NULL""",
+                (now, LOOKUP_VERSION, coach, name),
+            )
+            if not current.rowcount:
+                continue
             photo = found.get(name)
             if photo and photo.get("url"):
                 conn.execute("UPDATE core.coaches SET photo_asset_id=%s WHERE id=%s", (_asset(conn, "photo", photo), coach))
                 written += 1
-            conn.execute(
-                "UPDATE core.coaches SET portrait_checked_at=%s, portrait_lookup_version=%s, updated_at=now() WHERE id=%s",
-                (now, LOOKUP_VERSION, coach),
-            )
     return written, len(rows) - written
 
 

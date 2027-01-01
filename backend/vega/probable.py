@@ -48,7 +48,7 @@ through; the tables, the route and the site read `method` from the rows.
 """
 
 from collections import Counter, defaultdict, namedtuple
-from datetime import timedelta
+from datetime import date, timedelta
 from hashlib import sha256
 from math import exp, hypot
 
@@ -56,6 +56,7 @@ from .forecast import LEAGUE_PHASE_CUPS
 from .lineup import year_of
 from .panna.catalog import opta_position_id
 from .power import award_year, role_of
+from .rounds import assign as minimum_cost_assignment
 from .transfermarkt_disputes import DISPUTED
 
 METHOD = "probable-v3"  # the method the worker's step writes
@@ -240,16 +241,23 @@ def guess(entries, wts, main_role, gone=frozenset(), score=None, base=None):
     return xi, rep
 
 
+def _episode_key(episode):
+    """Among eligible episodes starting together, display the longest known absence, then break ties by kind and label."""
+    label = episode.get("label")
+    return (episode["start"], episode.get("remaining") or 0, episode.get("end") or date.min,
+            episode.get("kind") or "", label is not None, label or "")
+
+
 def injury_absence(episodes, last_app, day):
     """The episode that keeps a player out on `day`: an injury or illness started on or before
     the match day and on or after his last appearance for his club (None: he never appeared),
     provided he has not already appeared on `day` itself (preventing retrospective lookahead
-    leakage when Transfermarkt dates an in-match injury to the match day). Its end is not read."""
+    leakage when Transfermarkt dates an in-match injury to the match day). Its end does not affect eligibility."""
     out = [
         e for e in episodes
         if e["start"] <= day and (last_app is None or (last_app < day and last_app <= e["start"]))
     ]
-    return max(out, key=lambda e: e["start"]) if out else None
+    return max(out, key=_episode_key, default=None)
 
 
 def bench_absence(episodes, last_sheet, day):
@@ -371,46 +379,10 @@ def labels(formation, spots):
 
 
 def assign(val):
-    """The assignment that maximises Σ val[i][j], one column per row, each column once (rows <= columns): [each row's
-    column]. The Hungarian method, O(n² m), as the study's."""
-    n = len(val)
-    if not n:
+    """Maximise the slots' total worth, choosing a distinct column per row (rows ≤ columns)."""
+    if not len(val):
         return []
-    m = len(val[0])
-    inf = float("inf")
-    u, v, p, way = [0.0] * (n + 1), [0.0] * (m + 1), [0] * (m + 1), [0] * (m + 1)
-    for i in range(1, n + 1):
-        p[0], j0 = i, 0
-        minv, used = [inf] * (m + 1), [False] * (m + 1)
-        while True:
-            used[j0] = True
-            i0, delta, j1 = p[j0], inf, 0
-            row, ui = val[i0 - 1], u[i0]
-            for j in range(1, m + 1):
-                if not used[j]:
-                    cur = -row[j - 1] - ui - v[j]
-                    if cur < minv[j]:
-                        minv[j], way[j] = cur, j0
-                    if minv[j] < delta:
-                        delta, j1 = minv[j], j
-            for j in range(m + 1):
-                if used[j]:
-                    u[p[j]] += delta
-                    v[j] -= delta
-                else:
-                    minv[j] -= delta
-            j0 = j1
-            if p[j0] == 0:
-                break
-        while j0:
-            j1 = way[j0]
-            p[j0] = p[j1]
-            j0 = j1
-    out = [None] * n
-    for j in range(1, m + 1):
-        if p[j]:
-            out[p[j] - 1] = j - 1
-    return out
+    return minimum_cost_assignment([[-worth for worth in row] for row in val])
 
 
 class RoleShares:
@@ -694,7 +666,7 @@ def _digest(*parts):
 
 
 def _hashed(row, rows):
-    """The rows of one table for one match, hashed: how many, and their texts under two seeds (bit_xor: in any order)."""
+    """The selected rows, hashed: how many, and their texts under two seeds (bit_xor: in any order)."""
     return f"""(SELECT count(*) AS n, bit_xor(hashtextextended(t, 0)) AS a, bit_xor(hashtextextended(t, 1)) AS b
      FROM (SELECT ROW({row})::text AS t FROM {rows} OFFSET 0) r)"""
 
@@ -995,7 +967,7 @@ def _sides(targets, histories, facts, today, method):
         for p in tracked - gone:
             applies = [s for s in facts.suspensions.get(p, ()) if suspension_applies(s, t.competition_id, t.day, today)]
             if applies:
-                absent[p] = max(applies, key=lambda s: s["start"])
+                absent[p] = max(applies, key=_episode_key)
                 continue
             if p in came:
                 episode = injury_absence(facts.injuries.get(p, ()), facts.last_app.get((t.team_id, p)), t.day)
@@ -1020,16 +992,15 @@ def compute(conn, now, method=METHOD):
     return _sides(targets, histories, _facts(conn, now, targets, _scope(histories)), now.date(), method)
 
 
+PUBLISHED_SIDES = """
+SELECT match_id, team_id, season_id, side, method, basis_lineups, basis_from, basis_to, formation
+FROM agg.match_probable_lineups"""
+PUBLISHED_PLAYERS = _hashed("p.*", "agg.match_probable_lineup_players p")
+
+
 def _output_integrity(conn):
-    """Verify both agg.match_probable_lineups (including method) and child player rows."""
-    sides = set(conn.execute("SELECT match_id, team_id, method FROM agg.match_probable_lineups").fetchall())
-    player_sig = conn.execute(
-        """SELECT count(*),
-             coalesce(bit_xor(hashtext(match_id::text || ':' || team_id::text || ':' || player_id::text || ':'
-               || role || ':' || ord::text)), 0)
-           FROM agg.match_probable_lineup_players"""
-    ).fetchone()
-    return sides, player_sig
+    """Another worker may have changed any published detail. Only computed_at advances on a cache hit."""
+    return set(conn.execute(PUBLISHED_SIDES).fetchall()), conn.execute(PUBLISHED_PLAYERS).fetchone()
 
 
 def refresh(conn, now, method=METHOD):

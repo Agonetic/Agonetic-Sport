@@ -590,10 +590,7 @@ def refresh_daily(conn, season, *, elo=True, global_models=True, started_at=None
 
         returns.refresh(conn, datetime.now(timezone.utc).date())
     for (edition,) in editions:
-        with conn.transaction():
-            # The blanks that are zeros (068) first: the list's rows read them.
-            conn.execute("SELECT agg.refresh_match_zeros(%s)", (edition,))
-            conn.execute("SELECT agg.refresh_player_list(%s)", (edition,))
+        calculator.refresh_daily_player_list(conn, edition, season)
     if rejected is not None:
         raise rejected
     record_daily_pass(conn, season, started_at=read_at)

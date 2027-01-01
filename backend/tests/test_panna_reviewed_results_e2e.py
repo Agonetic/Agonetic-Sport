@@ -6,7 +6,7 @@ import subprocess
 import sys
 import unittest
 
-from template_base import fresh, is_disposable_local_dsn
+from template_base import fresh, is_disposable_local_dsn, role_dsn
 from test_panna_halves_e2e import DSN
 
 # Public results from the reviewed reports. Local row identities intentionally differ from production.
@@ -109,9 +109,7 @@ class ReviewedResults(unittest.TestCase):
             ("ops.dirty_scopes", "competition_season_id,scope_kind,team_id,player_id"))]
 
     def command(self, *args, status="ok", mode="repair-reviewed-results"):
-        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect")
-        if "--dry-run" in args:
-            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        env = dict(os.environ, V2_DATABASE_URL=role_dsn(DSN, dry_run="--dry-run" in args))
         cmd = [sys.executable, "-m", "vega.panna"]
         if hasattr(self, "source"):
             script = """from vega.panna import reviewed_results, __main__
@@ -478,8 +476,7 @@ raise SystemExit(__main__.main(["--mode", "repair-cup-overlap", "--dry-run"]))
             path = Path(work) / "claims.json"
             path.write_text('{"complete":false}')
             proc = subprocess.run([sys.executable, "-c", script, str(path)], capture_output=True,
-                                  env=dict(os.environ, V2_DATABASE_URL=DSN+"?options=-c%20role%3Dvega_collect",
-                                           PGOPTIONS="-c default_transaction_read_only=on"),
+                                  env=dict(os.environ, V2_DATABASE_URL=role_dsn(DSN, dry_run=True)),
                                   text=True, timeout=30)
             self.assertEqual(proc.returncode, 1)
             self.assertEqual(json.loads(proc.stdout)["status"], "invalid_evidence")
@@ -1090,8 +1087,7 @@ raise SystemExit(__main__.main(["--mode", "repair-reviewed-results", "--dry-run"
                 with self.subTest(entry=entry):
                     path.write_text(json.dumps([entry]))
                     proc = subprocess.run([sys.executable, "-c", script, str(path)], capture_output=True,
-                                          env=dict(os.environ, V2_DATABASE_URL=DSN+"?options=-c%20role%3Dvega_collect",
-                                                   PGOPTIONS="-c default_transaction_read_only=on"),
+                                          env=dict(os.environ, V2_DATABASE_URL=role_dsn(DSN, dry_run=True)),
                                           text=True, timeout=30)
                     self.assertEqual(proc.returncode, 0 if entry == row else 1)
                     self.assertEqual(json.loads(proc.stdout)["status"], "ok" if entry == row else "invalid_evidence")

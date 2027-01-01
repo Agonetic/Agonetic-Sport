@@ -711,6 +711,7 @@ function OverviewContent({
             fallback={<div className="home-span-12" aria-hidden="true" />}
           >
             <SeasonTables
+              tables={tables}
               hasFinishing={hasFinishing}
               hasScorers={hasScorers}
               leaders={leaders}

@@ -268,6 +268,127 @@ class CalculatorTest(LeagueFixture):
         )
 
 
+class ScopedRebuildTest(LeagueFixture):
+    def test_upgrading_a_peers_odds_must_preserve_its_history(self):
+        from vega.calculator import refresh_competition_season
+
+        x = self.db.execute
+        for gap in (None, "fixture", "xg"):
+            with self.subTest(gap=gap), self.db.transaction(force_rollback=True):
+                refresh_competition_season(self.db, 1)
+                cols = ("matches", "points", "xpts_matches", "xpts", "xw_total", "xd_total", "xl_total")
+                complete = self.team(1, *cols)
+                self.assertEqual(complete[:3], (3, 6, 2))
+                self.assertNotIn(None, complete)
+                x("""UPDATE agg.team_season_stats SET xw_total=NULL, xd_total=NULL, xl_total=NULL
+                     WHERE competition_season_id=1 AND team_id=1""")
+                if gap == "fixture":
+                    x("DELETE FROM core.matches WHERE season_id=2025 AND id=5")
+                elif gap == "xg":
+                    x("UPDATE core.team_match_stats SET xg=NULL WHERE season_id=2025 AND match_id=3")
+                old = self.team(1, *cols, "xmin", "ctid")
+                x("SET LOCAL ROLE vega_calc")
+                refresh_competition_season(self.db, 1, teams=[2])
+                current = self.team(1, *cols, "xmin", "ctid")
+                if gap:
+                    self.assertEqual(current, old)
+                else:
+                    self.assertEqual(current[:-2], complete)
+                refresh_competition_season(self.db, 1, teams=[2])
+                self.assertEqual(self.team(1, *cols, "xmin", "ctid"), current)
+                # A correction explicitly targeting the club is still authoritative.
+                if gap:
+                    refresh_competition_season(self.db, 1, teams=[1])
+                    self.assertEqual(self.team(1, "matches", "xpts_matches"), (2, 2) if gap == "fixture" else (3, 1))
+
+    def test_automatic_support_changes_must_not_erase_an_unrelated_appearance(self):
+        from vega import calculator
+
+        for daily, gone in ((True, False), (False, False), (False, True)):
+            with self.subTest(daily=daily, gone=gone), self.db.transaction(force_rollback=True):
+                x = self.db.execute
+                x("UPDATE core.player_match_stats SET touches=20 WHERE season_id=2025")
+                calculator.refresh_competition_season(self.db, 1)
+                cols = ("appearances", "minutes", "xmin", "ctid")
+                before = self.player(10, *cols)
+                self.assertEqual(before[:2], (2, 135))
+                x("DELETE FROM core.player_match_stats WHERE season_id=2025 AND player_id=10 AND (%s OR match_id=3)", (gone,))
+                x("""UPDATE core.player_match_stats SET big_chances_created=1, minutes_played=%s
+                     WHERE season_id=2025 AND match_id=1 AND player_id=11""", (90 if daily else 70,))
+                x("SET LOCAL ROLE vega_calc")
+                if daily:
+                    calculator.refresh_daily_player_list(self.db, 1, 2025)
+                else:
+                    calculator.refresh_competition_season(self.db, 1, players=[(11, 2)], teams=[])
+                self.assertEqual(self.player(11, "big_chances_created_n", "minutes"), (1, 90 if daily else 70))
+                self.assertEqual(self.player(10, *cols), before)
+                # A direct player correction or a full rebuild may remove the prior appearance.
+                if gone:
+                    calculator.refresh_competition_season(self.db, 1)
+                    self.assertIsNone(self.player(10, *cols))
+                else:
+                    calculator.refresh_competition_season(self.db, 1, players=[(10, 1)], teams=[])
+                    self.assertEqual(self.player(10, *cols)[:2], (1, 90))
+
+    def test_coverage_guards_preserve_complete_results_and_skip_noops(self):
+        from vega import calculator
+
+        common = {"cs": 1, "sid": 2025}
+        for table, sql, args, reset in (
+            ("team_season_stats", calculator._TEAM_WITH_PEERS_SQL,
+             {"all": False, "teams": [1, 2, 3], "requested": [2]}, "xw_total=NULL"),
+            ("player_season_stats", calculator._PLAYER_WITH_PEERS_SQL,
+             {"all": True, "players": [], "teams": []}, "minutes=0"),
+        ):
+            with self.subTest(table=table), self.db.transaction(force_rollback=True):
+                x = self.db.execute
+                calculator.refresh_competition_season(self.db, 1)
+                saved = f"SELECT to_jsonb(s)-'updated_at' FROM agg.{table} s WHERE competition_season_id=1"
+                x("CREATE TEMP TABLE expected ON COMMIT DROP AS " + saved)
+                x(f"UPDATE agg.{table} SET {reset} WHERE competition_season_id=1")
+                plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, common | args).fetchone()[0][0]["Plan"]
+                self.assertEqual(plan["Temp Written Blocks"], 0)
+                nodes = [plan]
+                while nodes:
+                    node = nodes.pop()
+                    nodes.extend(node.get("Plans", []))
+                    name = node.get("Relation Name", "")
+                    if node["Actual Loops"] and re.search(r"_s[0-9]{4}$", name):
+                        self.assertTrue(name.endswith("_s2025"), name)
+                        scanned = node["Actual Rows"] + node.get("Rows Removed by Filter", 0)
+                        self.assertLessEqual(scanned * node["Actual Loops"], 50, name)
+                for a, b in ((saved, "TABLE expected"), ("TABLE expected", saved)):
+                    self.assertEqual(x(f"({a}) EXCEPT ALL ({b})").fetchall(), [])
+                marks = f"SELECT xmin, ctid, updated_at FROM agg.{table} WHERE competition_season_id=1 ORDER BY ctid"
+                before = x(marks).fetchall()
+                self.assertEqual(x(sql, common | args).rowcount, 0)
+                self.assertEqual(x(marks).fetchall(), before)
+
+    def test_a_worker_that_finished_before_the_lock_already_published_the_edition(self):
+        from vega import calculator
+        from vega.store import connect_local
+
+        db = self.db
+        db.execute("INSERT INTO ops.dirty_scopes(scope_kind, competition_season_id) VALUES('competition_season', 1)")
+        published = "SELECT version FROM ops.resource_versions WHERE resource_kind='competition_season' AND resource_id=1"
+        versions = []
+        with connect_local(DSN) as other:
+            class Interleave:
+                def __getattr__(self, attr):
+                    return getattr(db, attr)
+
+                def execute(self, query, params=None, **kwargs):
+                    if not versions and "pg_try_advisory_xact_lock(92002" in query:
+                        count = calculator.process_dirty(other)
+                        versions.append((count, other.execute(published).fetchone()[0]))
+                    return db.execute(query, params, **kwargs)
+
+            resumed = calculator.process_dirty(Interleave())
+        self.assertEqual(versions, [(1, db.execute(published).fetchone()[0])])
+        self.assertEqual(resumed, 0)
+        self.assertEqual(calculator.process_dirty(db), 0)
+
+
 class ApiViewTest(LeagueFixture):
     """The api views read the same hand-built league after a full refresh."""
 

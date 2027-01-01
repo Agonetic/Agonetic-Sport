@@ -76,9 +76,11 @@ function Feedback({ error, children }) {
 function localizeSyncError(
   code,
   t,
+  provider,
   fallbackKey = "account.fantasy.syncFailed",
 ) {
-  if (code === "INVALID_ID") return t("account.fantasy.invalidId");
+  if (code === "INVALID_ID")
+    return t("account.fantasy.invalidId", { example: provider.placeholder });
   if (code === "TEAM_NOT_FOUND") return t("account.fantasy.teamNotFound");
   if (code === "PICKS_UNAVAILABLE")
     return t("account.fantasy.picksUnavailable");
@@ -383,7 +385,9 @@ function SquadImportBuilder({
     });
     setImporting(false);
     if (!res.ok) {
-      setError(localizeSyncError(res.code, t, "account.fantasy.pasteFailed"));
+      setError(
+        localizeSyncError(res.code, t, provider, "account.fantasy.pasteFailed"),
+      );
       return;
     }
     const matched = res.players.filter((p) => p.matched);
@@ -750,7 +754,7 @@ function FantasyProviderRow({
     const res = await fantasy.syncLive(provider.id, id, { subTeamId });
     if (res.cancelled) return;
     if (!res.ok) {
-      setError(localizeSyncError(res.code, t));
+      setError(localizeSyncError(res.code, t, provider));
       return;
     }
     if (res.needsTeamSelection) {
@@ -775,7 +779,7 @@ function FantasyProviderRow({
     setSavedMsg("");
     const res = fantasy.saveLink(provider.id, draft);
     if (!res.ok) {
-      setError(t("account.fantasy.invalidId"));
+      setError(localizeSyncError("INVALID_ID", t, provider));
       return;
     }
     setDraft(res.id);
@@ -1035,7 +1039,7 @@ function FantasyProviderRow({
                   }),
                 );
               } else {
-                setError(t("account.fantasy.invalidId"));
+                setError(localizeSyncError("INVALID_ID", t, provider));
               }
             }}
             t={t}
@@ -1095,7 +1099,12 @@ export default function AccountFantasySection({ page }) {
       if (!res.ok) {
         setImportBanner({
           ...banner,
-          error: localizeSyncError(res.code, t, "account.fantasy.pasteFailed"),
+          error: localizeSyncError(
+            res.code,
+            t,
+            FANTASY_BY_ID[providerId],
+            "account.fantasy.pasteFailed",
+          ),
           retry: true,
         });
         return;
@@ -1119,7 +1128,10 @@ export default function AccountFantasySection({ page }) {
         return;
       }
       if (!saved.ok) {
-        setImportBanner({ ...banner, error: t("account.fantasy.invalidId") });
+        setImportBanner({
+          ...banner,
+          error: localizeSyncError("INVALID_ID", t, FANTASY_BY_ID[providerId]),
+        });
         return;
       }
       setImportBanner({ ...banner, done: true, matched: matched.length });

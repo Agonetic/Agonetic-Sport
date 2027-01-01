@@ -188,8 +188,7 @@ export default {
   "account.fantasy.findIdAnswer":
     "Sign in at fantasy.premierleague.com, open the Points tab and copy the number in the URL (…/entry/21918/event/…), or paste the full URL directly here.",
   "account.fantasy.teamPlaceholder": "Team ID, e.g. {example}",
-  "account.fantasy.invalidId":
-    "Invalid ID (use letters, numbers, dots, underscores or dashes).",
+  "account.fantasy.invalidId": "Invalid ID. Example for this league: {example}",
   "account.fantasy.savedStatus": "Team ID saved.",
   "account.fantasy.linkedBadge": "Linked",
   "account.fantasy.syncReadyBadge": "Sync ready",

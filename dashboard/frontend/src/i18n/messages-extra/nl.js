@@ -193,7 +193,7 @@ export default {
     "Log in op fantasy.premierleague.com, open het tabblad Points en kopieer het nummer in de URL (…/entry/21918/event/…), of plak de volledige URL hier.",
   "account.fantasy.teamPlaceholder": "Team-ID, bijv. {example}",
   "account.fantasy.invalidId":
-    "Ongeldig ID (gebruik letters, cijfers, punten of koppeltekens).",
+    "Ongeldig ID. Voorbeeld voor deze competitie: {example}",
   "account.fantasy.savedStatus": "ID opgeslagen.",
   "account.fantasy.linkedBadge": "Gekoppeld",
   "account.fantasy.syncReadyBadge": "Sync klaar",

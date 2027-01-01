@@ -181,6 +181,36 @@ test("search cuts a name into words at the characters that cut the terms", () =>
   assert.deepEqual([...WORD_SEPARATORS].sort(), separators.sort());
 });
 
+test("the full directory matches displayed and official club names before counting and paging", { skip }, async () => {
+  const keys = ["t_aaaaa3", "t_aaaaa4"];
+  const { rows } = await owner.query("SELECT team_id,name FROM api.team_keys WHERE public_id=ANY($1::text[]) ORDER BY public_id", [keys]);
+  const rename = (index, name) => owner.query("UPDATE core.teams SET name=$2 WHERE id=$1", [rows[index].team_id, name]);
+  const page = async (q, analysis = 0, page = 1) => {
+    const url = `/api/read/clubs?leagues=all&season=2025/2026&limit=1&page=${page}&analysis=${analysis}&q=${encodeURIComponent(q)}`;
+    const { response, body } = await get(url);
+    assert.equal(response.status, 200);
+    return [body.pagination.total, ...body.data.clubs.map(c => c.id)];
+  };
+  try {
+    for (const [official, shown] of [
+      ["Manchester City", "Man City"], ["Wolverhampton Wanderers", "Wolves"],
+      ["Association Jeunesse Auxerroise", "Auxerre"], ["Stade Rennais FC", "Rennes"],
+    ]) {
+      await rename(0, official);
+      assert.deepEqual(await page(shown), [1, keys[0]], shown);
+      assert.deepEqual(await page(shown.slice(1).toUpperCase(), 1), [1, keys[0]], shown);
+      assert.deepEqual(await page(official), [1, keys[0]], official);
+    }
+    await rename(1, "Rennes Academy");
+    assert.deepEqual(await page("Rennes", 1, 1), [2, keys[1]]);
+    assert.deepEqual(await page("Rennes", 1, 2), [2, keys[0]]);
+    assert.deepEqual(await page("%"), [0]);
+    assert.deepEqual(await page("_"), [0]);
+  } finally {
+    for (const [index, row] of rows.entries()) await rename(index, row.name);
+  }
+});
+
 test("search: team=club names a player's last club, and the search without it keeps his last team", { skip }, async () => {
   const path = "/api/search?season=2025%2F2026&q=kante", club = path + "&team=club", metas = (body) => body.players.map((p) => p.meta);
   const before = await get(path);

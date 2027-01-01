@@ -104,7 +104,7 @@ async function run([engine, width, height, lang = "fr"]) {
         errors.push(m.text().slice(0, 200));
     });
     const server = await standIn(page);
-    const $ = (selector) => page.locator(selector);
+    const $ = (selector, options) => page.locator(selector, options);
     const tap = async (selector) => {
       const target =
         typeof selector === "string" ? $(selector).first() : selector;
@@ -707,7 +707,7 @@ async function run([engine, width, height, lang = "fr"]) {
           ],
         },
       ];
-      const { context, page, server, $, go, whole } = await visit({
+      const { context, server, $, go, whole } = await visit({
         seed: {
           "vega.account.hint.v1": 1,
           "statarena.research.v1": {
@@ -729,7 +729,6 @@ async function run([engine, width, height, lang = "fr"]) {
       await $("#follow-nations", { hasText: "France" }).waitFor();
       await whole("inconnu");
       await context.close();
-      void page;
     }
     // ---------------------------------------------------------------- withdrawing
     {

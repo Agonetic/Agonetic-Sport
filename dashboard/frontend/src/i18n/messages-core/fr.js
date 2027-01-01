@@ -292,7 +292,7 @@ export default {
   "ranking.nationsCount": "{count} sélections",
   "ranking.atThisPosition": " à ce poste",
   "ranking.playersFallbackNote":
-    "Tous les joueurs qui ont joué cette saison, classés par leur score Agonetic",
+    "Jusqu’à 30 joueurs ayant les meilleurs scores Agonetic de la saison",
   "ranking.playerScoreHint":
     "Score Agonetic sur 100 : ce qu’il apporte, corrigé du niveau où il joue. En début de saison, sa saison précédente compte encore un peu.",
   "ranking.context": "Contexte",
@@ -838,7 +838,7 @@ export default {
   "report.copied": "Texte copié",
   "report.copyText": "Copier le texte",
   "report.downloadAll": "Tout télécharger",
-  "report.imageAlt": "{title}, image {index} sur 6",
+  "report.imageAlt": "{title}, image {index} sur {total}",
   "report.download": "Télécharger",
   "report.printPdf": "Imprimer ou enregistrer en PDF",
   "report.generatedFooter":

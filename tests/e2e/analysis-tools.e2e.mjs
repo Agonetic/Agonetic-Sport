@@ -1,27 +1,15 @@
 // The analysis tools on their pages (docs/FAILURE_MODES_TOOLS.md), on real data.
 //   node tests/e2e/analysis-tools.e2e.mjs [origin] [output] [engine-width-lang] [tools|ways]
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { onToolScreens } from "./support/analysis-page.mjs";
 import { standInForSwaps } from "./support/swap-stand-in.mjs";
-import { mkdir } from "node:fs/promises";
-const { chromium, webkit } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || "playwright-core");
 const [root = "http://127.0.0.1:3313", out = "dashboard/outputs/analysis-tools", only = "", part = ""] = process.argv.slice(2);
-await mkdir(out, { recursive: true });
 const Q = "season=2026%2F2027&focus=europe", number = (t) => parseFloat(t.replace(/[^\d,.−+-]/g, "").replace("−", "-").replace(",", "."));
 
-async function run([engine, width, height, lang = "fr"]) {
-  const name = `${engine.name()}-${width}-${lang}`, phone = width < 600, errors = [], browser = await engine.launch();
-  const context = await browser.newContext({ viewport: { width, height }, locale: lang, colorScheme: width === 390 ? "light" : "dark", ...(phone ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}) });
-  await context.addCookies([{ name: "vega.lang", value: lang, url: root }]);
-  await context.addInitScript(() => localStorage.setItem("vega.consent.v1", JSON.stringify({ measurement: false, at: new Date().toISOString() })));
-  const page = await context.newPage(), $ = (s) => page.locator(s), tap = (s) => (phone ? $(s).first().tap() : $(s).first().click());
-  page.setDefaultTimeout(25000);
+await onToolScreens(root, out, only, async ({ page, $, tap, open, name, phone, lang }) => {
   await standInForSwaps(page);
-  page.on("pageerror", (e) => !/due to access control checks/.test(e.message) && errors.push(e.message.slice(0, 200)));
-  page.on("console", (m) => m.type() === "error" && /hydrat|unique.*key|TypeError|ReferenceError/i.test(m.text()) && errors.push(m.text().slice(0, 200)));
   // The browser's own address: Playwright's copy is late when a page rewrites it.
   const asked = (key) => page.evaluate((k) => new URLSearchParams(location.search).get(k), key);
-  const open = async (path, wait) => { await page.goto(root + path, { waitUntil: "domcontentloaded" }); await $(wait).first().waitFor(); };
   const slide = (s, v) => $(s).first().evaluate((n, value) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(n, value); n.dispatchEvent(new Event("input", { bubbles: true })); }, String(v));
   const whole = async (state) => {
     await page.waitForTimeout(300);
@@ -190,22 +178,12 @@ async function run([engine, width, height, lang = "fr"]) {
     if (!phone) {
       const gap = await page.evaluate(() => document.querySelector(".ps-identity .player-actions").getBoundingClientRect().top - document.querySelector(".ps-identity").getBoundingClientRect().top);
       assert.ok(gap >= 8, `${name}: the actions touch the banner's edge (${gap})`);
-    }
-    if (!phone) {
       await open("/power-ranking", ".rb-small tbody td");
-      const [start, low, peak, current] = (await $(".rb-small").first().locator("tbody td").allInnerTexts()).map((v) => number(v.replace(/\s/g, "").replace(lang === "en" ? "," : "_", "")));
+      const group = new Intl.NumberFormat(lang).formatToParts(10000).find((p) => p.type === "group")?.value ?? "";
+      const [start, low, peak, current] = (await $(".rb-small").first().locator("tbody td").allInnerTexts()).map((v) => number(v.replaceAll(group, "")));
       assert.ok(low <= start && low <= current && peak >= start && peak >= current, `${name}: ${[start, low, peak, current]}`);
     }
   };
-  try {
-    if (part !== "ways") await tools();
-    if (part !== "tools") await ways();
-    assert.deepEqual(errors, [], name);
-    return `ok ${name} ${part}`;
-  } finally {
-    await browser.close();
-  }
-}
-const SCREENS = [[chromium, 1440, 900], [webkit, 390, 844], [webkit, 320, 640], [chromium, 1100, 760, "en"], [webkit, 1440, 900], [chromium, 1440, 900, "de"], [webkit, 390, 844, "ru"]];
-const wanted = SCREENS.filter(([e, w, , l = "fr"]) => !only || only === `${e.name()}-${w}-${l}`);
-for (const screen of wanted) console.log(await run(screen));
+  if (part !== "ways") await tools();
+  if (part !== "tools") await ways();
+});

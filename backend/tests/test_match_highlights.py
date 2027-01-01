@@ -1,5 +1,6 @@
 """Unit and contract tests for official YouTube match highlights (219_match_highlights.sql, vega/highlights.py)."""
 
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
@@ -712,8 +713,6 @@ class FetcherTest(unittest.TestCase):
         self.assertGreater(found, 100)
 
     def test_refresh_keeps_covered_fixtures_in_ambiguity_guard_and_honors_time_budget(self):
-        from unittest.mock import patch
-
         earlier = _fixture(
             match_id=701,
             competition_key=highlights_catalog.PREMIER_LEAGUE,
@@ -745,17 +744,11 @@ class FetcherTest(unittest.TestCase):
             def fetchone(self):
                 return None
 
-        class FakeTx:
-            def __enter__(self):
-                return self
-            def __exit__(self, *args):
-                return False
-
         class FakeConn:
             def __init__(self):
                 self.inserts = []
             def transaction(self):
-                return FakeTx()
+                return nullcontext()
             def execute(self, sql, params=None):
                 if "INSERT INTO core.match_highlights" in sql:
                     self.inserts.append(params)
@@ -1087,6 +1080,11 @@ class LookTest(unittest.TestCase):
         self.tick(5)
         mid, _ = self.kept()[0]
         self.db.execute("RESET ROLE")
+        # Set up a page the keeper can retain after the simulated video clock has finished.
+        self.db.execute("SELECT core.ensure_season_partitions(season_id) FROM core.matches WHERE id = %s", (mid,))
+        self.db.execute("UPDATE core.matches SET kickoff_at = now() - interval '1 day' WHERE id = %s", (mid,))
+        self.db.execute("""INSERT INTO core.match_coverage(season_id, match_id, events)
+                           SELECT season_id, id, 'ok' FROM core.matches WHERE id = %s""", (mid,))
         mark = lambda: stamps(self.db, [mid])[mid][3]
         original = mark()
         self.db.execute("UPDATE core.match_highlights SET region_allowed='{FR}'")

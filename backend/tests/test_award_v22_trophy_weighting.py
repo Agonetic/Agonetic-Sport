@@ -528,6 +528,31 @@ class AwardV22PostgresTest(unittest.TestCase):
             "WHERE id = (SELECT max(id) FROM agg.award_runs WHERE season_id = 2024 AND version = %s)",
             (award.AWARD_VERSION,),
         )
+        # Publication alone cannot make a missing reference usable. In particular,
+        # JSON array containment would incorrectly accept reversed scale bounds.
+        current = award.settings()
+        for label, change in (
+            ("individual", {"replacement_rate": -12.0}),
+            ("fair play", {"card_prior_minutes": -1}),
+            ("bounds", {"gk_vor_scale_bounds": current["gk_vor_scale_bounds"][::-1]}),
+            ("empty", None),
+        ):
+            with self.subTest(reference=label), self.db.transaction(force_rollback=True):
+                if change is None:
+                    x("UPDATE agg.award_runs SET spreads='{}' WHERE season_id=2024 AND status='published'")
+                else:
+                    x("UPDATE agg.award_runs SET settings=%s WHERE season_id=2024 AND status='published'",
+                      (Jsonb(current | change),))
+                self.assertEqual(award.reference_spreads(self.db, 2025, 2024), {})
+                self.assertNotIn(2025, award.stale(self.db))
+                self.assertNotIn(2025, award.upgradeable(self.db))
+        # A compatible reference is still useful if only its trophy settings differ.
+        with self.db.transaction(force_rollback=True):
+            x("UPDATE agg.award_runs SET settings=%s WHERE season_id=2024 AND status='published'",
+              (Jsonb(current | {"cup_value": 0.21}),))
+            self.assertTrue(award.reference_spreads(self.db, 2025, 2024))
+            self.assertIn(2025, award.stale(self.db))
+            self.assertIn(2025, award.upgradeable(self.db))
         self.assertEqual(award.stale(self.db), [2025])
         self.assertEqual(award.upgradeable(self.db), [2025])
         self.assertEqual(award.reread(self.db, 2025), 1)

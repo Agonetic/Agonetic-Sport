@@ -73,8 +73,12 @@ const [
 ] = process.argv.slice(2);
 await mkdir(out, { recursive: true });
 
-const TRIES = Math.max(1, Number(process.env.HOME_SOFTNAV_TRIES || 6));
-const PARALLEL = Math.max(1, Number(process.env.HOME_SOFTNAV_PARALLEL || 3));
+const TRIES = Number(process.env.HOME_SOFTNAV_TRIES || 6);
+const PARALLEL = Number(process.env.HOME_SOFTNAV_PARALLEL || 3);
+for (const [option, count] of Object.entries({ TRIES, PARALLEL })) {
+  if (!Number.isSafeInteger(count) || count < 1)
+    throw new Error(`HOME_SOFTNAV_${option} must be a positive integer`);
+}
 const ONLY = (process.env.HOME_SOFTNAV_ONLY || "").split(",").map((s) => s.trim()).filter(Boolean);
 const ids = { player: process.env.ENTITY_PLAYER || "p_2ud1kC", club: process.env.ENTITY_CLUB || "t_4XayA9" };
 const WAIT_BEFORE_LINK = 2000;
@@ -118,7 +122,7 @@ function internal(route) {
 }
 
 // The cells: H1-H6 to the home, E1 to an entity's page.
-const homeCells = [];
+const homeCells = [], entityCells = [];
 for (const doc of ["vercel", "start"]) {
   for (const device of ["desktop", "phone"]) {
     const link = device === "desktop" ? LINKS.brand : LINKS.tab;
@@ -131,15 +135,16 @@ for (const doc of ["vercel", "start"]) {
     );
   }
   homeCells.push({ id: `H5-wiki-slow-manifest-desktop-${doc}`, start: "/wiki", device: "desktop", doc, link: LINKS.brand, holdManifest: HOLD_MANIFEST });
+  entityCells.push(
+    { id: `E1-wiki-to-player-desktop-${doc}`, start: "/wiki", device: "desktop", doc, push: `/joueurs?id=${ids.player}`, entity: "player" },
+    { id: `E1-wiki-to-club-desktop-${doc}`, start: "/wiki", device: "desktop", doc, push: `/clubs?id=${ids.club}`, entity: "club" },
+  );
 }
-const entityCells = [
-  { id: "E1-wiki-to-player-desktop-start", start: "/wiki", device: "desktop", doc: "start", push: `/joueurs?id=${ids.player}`, entity: "player" },
-  { id: "E1-wiki-to-club-desktop-start", start: "/wiki", device: "desktop", doc: "start", push: `/clubs?id=${ids.club}`, entity: "club" },
-];
 const cells = [...homeCells, ...entityCells]
   .map((cell) => ({ target: cell.push ? new URL(cell.push, base).pathname : "/", ...cell }))
   .filter((cell) => !ONLY.length || ONLY.some((prefix) => cell.id.startsWith(prefix)))
   .sort((a, b) => a.id.localeCompare(b.id));
+if (!cells.length) throw new Error(`HOME_SOFTNAV_ONLY matches no cases: ${ONLY.join(", ")}`);
 
 const browser = await chromium.launch();
 const engine = browser.version();

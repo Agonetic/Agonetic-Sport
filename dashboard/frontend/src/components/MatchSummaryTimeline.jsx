@@ -32,6 +32,9 @@ function Event({ row }) {
       <span className="ms-event-who">
         {row.score && <b>{row.score}</b>}
         <strong>{row.player || "—"}</strong>
+        {row.archived && row.penalty && (
+          <small>{td("chart.sit.penalty")}</small>
+        )}
         {row.ownGoal && <small>{td("match.wcm.ownGoal")}</small>}
         {row.other && (
           <small>{td("match.forPlayer", { name: row.other })}</small>
@@ -41,7 +44,7 @@ function Event({ row }) {
   );
 }
 
-export default function MatchSummaryTimeline({ match, timeline }) {
+export default function MatchSummaryTimeline({ match, timeline, archived }) {
   const { t, td } = useI18n();
   if (!timeline)
     return (
@@ -51,9 +54,16 @@ export default function MatchSummaryTimeline({ match, timeline }) {
         lines={6}
       />
     );
-  const { rows, halfTime } = timeline;
+  // Scorers without reliable times are already on the score. Do not
+  // fabricate a chronology, a running score or a half-time result.
+  if (archived?.some((goal) => goal.minute == null))
+    return <p className="ms-empty">{td("match.goalTimesMissing")}</p>;
+  const { halfTime } = timeline;
+  const rows = archived?.length ? archived : timeline.rows;
   if (!rows.length) return <p className="ms-empty">{td("match.noEvents")}</p>;
-  const second = rows.findIndex((row) => placeOf(row) !== "first"),
+  const second = archived?.length
+      ? -1
+      : rows.findIndex((row) => placeOf(row) !== "first"),
     extra = rows.findIndex((row) => row.extra);
   const parts = [
     { rows: rows.slice(0, second < 0 ? undefined : second) },

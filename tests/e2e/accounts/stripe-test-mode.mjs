@@ -16,7 +16,7 @@
 // erases the accounts of the one before, never the subscriptions at Stripe: withdraw or cancel before stopping.
 import { execFileSync, spawn } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
-import { mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import https from "node:https";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -53,8 +53,10 @@ async function forwardEvents({ secretKey, secret, to, fetch, say }) {
     return (await response.json()).data;
   };
   let last = (await read({ limit: 1 }))[0]?.id;
+  let timer, stopped = false;
   const turn = async () => {
     for (const event of (await read({ ending_before: last })).reverse()) {
+      if (stopped) return;
       const body = JSON.stringify(event), at = Math.floor(Date.now() / 1000);
       const signature = `t=${at},v1=${createHmac("sha256", secret).update(`${at}.${body}`).digest("hex")}`;
       const { status } = await globalThis.fetch(to, { method: "POST", headers: { "content-type": "application/json", "stripe-signature": signature }, body });
@@ -63,13 +65,15 @@ async function forwardEvents({ secretKey, secret, to, fetch, say }) {
       last = event.id;
     }
   };
-  let timer;
   const loop = async () => {
     await turn().catch((error) => say(error.message));
-    timer = setTimeout(loop, 2000);
+    if (!stopped) timer = setTimeout(loop, 2000);
   };
   loop();
-  return () => clearTimeout(timer);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
 }
 
 export async function startStripeTest({ secretKey, folder, pg, isBuilt = false, isLive = false, data = API_ORIGIN, stripeFetch = globalThis.fetch, say = console.log }) {
@@ -89,49 +93,52 @@ export async function startStripeTest({ secretKey, folder, pg, isBuilt = false, 
       return true;
     },
   };
-  const gate = await startGate({ data });
-  const auth = await startAuthStandIn({ dsn: `${pg}/vega_site_auth_e2e` });
-  const api = await startAccountApiStandIn({
-    dsn: `${pg}/vega_site_account_e2e`,
-    authUrl: "https://auth.stand-in.test/neondb/auth",
-    jwksUrl: auth.jwksUrl,
-    // Only Stripe's own calls go through `stripeFetch`: the terms are read on the site, without its https address.
-    billing: (store) =>
-      createStripeBilling({
-        secretKey,
-        webhookSecret: secret,
-        store,
-        mailer,
-        site: isLive ? HTTPS : SITE,
-        log: say,
-        fetch: (url, options) => (String(url).startsWith("https://api.stripe.com/") ? stripeFetch(url, options) : globalThis.fetch(String(url).replace(HTTPS, SITE), options)),
-      }),
-  });
-  const stopEvents = await forwardEvents({ secretKey, secret, to: api.origin + WEBHOOK, fetch: stripeFetch, say });
-
-  const env = {
-    ...process.env,
-    NEXT_TELEMETRY_DISABLED: "1",
-    NEXT_PUBLIC_API_ORIGIN: gate.origin,
-    ACCOUNT_API_ORIGIN: api.origin,
-    NEON_AUTH_BASE_URL: auth.url,
-    NEON_AUTH_COOKIE_SECRET: randomBytes(32).toString("hex"),
-    VEGA_PAYWALL: "on",
-  };
-  const next = (name, ...args) => {
-    const log = openSync(path.join(folder, `${name}.log`), "w");
-    return spawn(process.execPath, ["node_modules/next/dist/bin/next", ...args], { cwd: DASHBOARD, env, stdio: ["ignore", log, log] });
-  };
-  let site, back;
+  let site, back, gate, auth, api, stopEvents;
   const stop = async () => {
-    stopEvents();
+    stopEvents?.();
     back?.close();
     site?.kill();
-    gate.close();
-    await api.close();
-    await auth.close();
+    gate?.close();
+    await Promise.all([api?.close(), auth?.close()]);
   };
   try {
+    gate = await startGate({ data });
+    auth = await startAuthStandIn({ dsn: `${pg}/vega_site_auth_e2e` });
+    api = await startAccountApiStandIn({
+      dsn: `${pg}/vega_site_account_e2e`,
+      authUrl: "https://auth.stand-in.test/neondb/auth",
+      jwksUrl: auth.jwksUrl,
+      // Only Stripe's own calls go through `stripeFetch`: the terms are read on the site, without its https address.
+      billing: (store) =>
+        createStripeBilling({
+          secretKey,
+          webhookSecret: secret,
+          store,
+          mailer,
+          site: isLive ? HTTPS : SITE,
+          log: say,
+          fetch: (url, options) => (String(url).startsWith("https://api.stripe.com/") ? stripeFetch(url, options) : globalThis.fetch(String(url).replace(HTTPS, SITE), options)),
+        }),
+    });
+    stopEvents = await forwardEvents({ secretKey, secret, to: api.origin + WEBHOOK, fetch: stripeFetch, say });
+
+    const env = {
+      ...process.env,
+      NEXT_TELEMETRY_DISABLED: "1",
+      NEXT_PUBLIC_API_ORIGIN: gate.origin,
+      ACCOUNT_API_ORIGIN: api.origin,
+      NEON_AUTH_BASE_URL: auth.url,
+      NEON_AUTH_COOKIE_SECRET: randomBytes(32).toString("hex"),
+      VEGA_PAYWALL: "on",
+    };
+    const next = (name, ...args) => {
+      const log = openSync(path.join(folder, `${name}.log`), "w");
+      try {
+        return spawn(process.execPath, ["node_modules/next/dist/bin/next", ...args], { cwd: DASHBOARD, env, stdio: ["ignore", log, log] });
+      } finally {
+        closeSync(log);
+      }
+    };
     if (isLive) back = await startHttps(folder);
     if (!isBuilt) {
       say("building the site");
@@ -144,7 +151,7 @@ export async function startStripeTest({ secretKey, folder, pg, isBuilt = false, 
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
   } catch (error) {
-    await stop();
+    await stop().catch((failure) => say(failure.message));
     throw error;
   }
   say(`ready: ${isLive ? HTTPS : SITE}/offres`);

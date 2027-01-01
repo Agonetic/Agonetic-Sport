@@ -26,22 +26,25 @@ export function parseOpenCupText(
   text,
   startYear,
   roundNames = {},
-  { calendar = false, halfTime = false } = {},
+  { calendar = false, halfTime = false, timeSlots = false } = {},
 ) {
   if (typeof text !== "string" || !Number.isInteger(startYear))
     throw new Error("Invalid cup archive");
   let day = "",
     round = "",
+    slot = "",
     candidates = 0;
   const matches = [];
   for (const line of text.split(/\r?\n/)) {
     const stage = line.match(/^\s*▪\s*(.+?)\s*$/);
     if (stage) {
       round = roundNames[stage[1]] || stage[1];
+      slot = "";
       continue;
     }
     const foundDate = line.match(DATE);
     if (foundDate) {
+      slot = "";
       const month =
         MONTHS[
           foundDate[1][0].toUpperCase() + foundDate[1].slice(1).toLowerCase()
@@ -68,6 +71,7 @@ export function parseOpenCupText(
         /^\s*(?:(\d{1,2}:\d{2})\s+)?(.+?)\s+v\s+(.+?)\s*$/i,
       );
       if (!pending) throw new Error("Unrecognized cup match");
+      slot = pending[1] || slot;
       matches.push({
         round,
         date: day,
@@ -78,6 +82,8 @@ export function parseOpenCupText(
     }
     const first = [Number(row[4]), Number(row[5])],
       tail = row[6] || "";
+    // Indented matches without a clock share the preceding time on that day.
+    slot = row[1] || slot;
     // After « a.e.t. », the brackets give the 90 minutes then the half time: « 2-1 a.e.t. (1-1, 0-0) ».
     // The score after extra time is never the 90 minutes' too; without brackets they stay unknown.
     const bracketed = (text) => text.match(/\(([^)]*)\)/)?.[1].match(PAIR);
@@ -117,6 +123,7 @@ export function parseOpenCupText(
       date: day,
       team1: row[2].trim(),
       team2: row[3].trim(),
+      ...(timeSlots && slot && { slot }),
       score,
     });
   }

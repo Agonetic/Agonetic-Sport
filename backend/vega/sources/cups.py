@@ -290,6 +290,7 @@ def known_phases(before, rows):
         # draw as ft alone in that case. Retain the owner's duplicate 90 pair
         # only when both the played result and the shoot-out still agree.
         if (m["home_score_et"] is None and old["home_score_et"] is None
+                and m["home_score_90"] is None and m["away_score_90"] is None
                 and m["home_penalty_score"] is not None
                 and all(old[s + "_score_90"] == old[s + "_score"] == m[s + "_score"]
                         and old[s + "_penalty_score"] == m[s + "_penalty_score"] for s in ("home", "away"))):
@@ -429,6 +430,15 @@ def save(conn, kind, competition, season, body, now):
                                                     f"{', '.join(numbers)}" + (f" (and {len(twice) - 1} more)" if len(twice) > 1 else ""))
     digest = rows_digest(body.get("name"), rows)
     stored = conn.execute("SELECT id, cup_digest, cup_name FROM core.competition_seasons WHERE cup_key=%s", (cup_key,)).fetchone()
+    # Keep untouched editions on their existing digest. For a new observation
+    # bind the late slots too, so a change of time has to pass the guard again.
+    if (kind == "open-cups" and (body.get("source") or {}).get("url") == "https://github.com/openfootball/south-america"
+            and (not stored or stored[1] != digest)):
+        for _, row in rows:
+            slot = body["matches"][row["position"]].get("slot")
+            if isinstance(slot, str) and re.fullmatch(r"2[1-3]:[0-5]\d", slot):
+                row["late_slot"] = True
+        digest = rows_digest(body.get("name"), rows)
     # Only the historical OpenFootball projection can supply the native edition behind this review.
     review = (euro_regulation.reviews().get(season) if kind == "open-cups" and competition == "euro"
               and season in EURO_HISTORY_YEARS and (stored or "source" in body) else None)
@@ -497,6 +507,14 @@ def save(conn, kind, competition, season, body, now):
         before[key] = snapshot.rekey(conn, provider, before[key], former, key)
     if kind == "open-cups" and before:
         _reviewed_sides(conn, before, rows, edition)
+    # Another key on the owner's day must not create a second match even
+    # when a club is now spelt differently or the two sides were reversed.
+    shared = {
+        (old["match_date"], frozenset((old["home_team_id"], old["away_team_id"]))): key
+        for key, old in before.items()
+        if kind == "open-cups" and old["status"] == "finished" and old["source"] == "opta"
+        and any(owner == "opta" and active for owner, _, active in old["keys"])
+    }
     changes, keep = 0, set()
     # The internationals rename no side (§50): the Nations League edition names the same keys in French.
     rename = (kind, competition) != ("nations-results", "internationals")
@@ -519,10 +537,12 @@ def save(conn, kind, competition, season, body, now):
             # The exact OpenFootball key already contains its original day
             # and both clubs. Late games may have the next UTC date in Opta.
             # Never match by proximity, move a fixture or excuse a changed key.
-            if (kind == "open-cups" and previous["source"] == "opta" and m["date"]
+            if (m.get("late_slot") and previous["source"] == "opta" and m["date"]
                     and ["openfootball", key, True] in previous["keys"]
                     and previous["match_date"] == (date.fromisoformat(m["date"]) + timedelta(days=1)).isoformat()):
                 values["match_date"] = previous["match_date"]
+        if shared and shared.get((values["match_date"], frozenset((home, away))), key) != key:
+            raise SourceError("SHARED_MATCH", f"{key}: a second key names the owner's fixture")
         _, outcome = snapshot.write(conn, provider, key, values, previous)
         changes += outcome in ("inserted", "updated")
         keep.add(key)
@@ -551,7 +571,10 @@ def _query(scope):
     kind, competition, season = scope.split(":", 2)
     if (kind, competition, season) not in EDITIONS:
         raise ValueError(scope)
-    return kind, competition, season, urlencode({"competition": competition, "season": season})
+    params = {"competition": competition, "season": season}
+    if kind == "open-cups" and competition in ("copa-libertadores", "copa-sudamericana"):
+        params["slots"] = "1"
+    return kind, competition, season, urlencode(params)
 
 
 # The sources whose editions read one file: International Results' editions all read results.csv (3.76 MB), and its

@@ -604,6 +604,79 @@ class Postgres(CliFixture, ReleaseFixture):
                     latest_observation_at=cutoff, latest_available_at=cutoff,
                     **evidence(dict(history_through=end.isoformat(), latest=cutoff.isoformat(), completed=[])))
 
+    def test_recover_native_before_mirror_keeps_the_snapshot_id_and_both_clocks(self):
+        system = mn.MATCHNET_V51_SYSTEM_ID
+        for n, mode in enumerate(("custom", "separate", "deterministic")):
+            with self.subTest(mode=mode):
+                ko = self.now() + timedelta(hours=48, minutes=1)
+                oid = self.schedule(992441 + n, ko, "J2")
+                args = self.args(oid, ko, "J2")
+                if mode != "custom":
+                    args["input_snapshot_id"] = ml_ledger.deterministic_snapshot_id(
+                        oid, system, args["latest_available_at"].isoformat())
+                if mode == "separate":
+                    args["latest_observation_at"] -= timedelta(microseconds=500)
+                with patch.object(self.adapter, "features_sha256", side_effect=ConnectionError), self.assertRaises(ConnectionError):
+                    mn.issue_matchnet_v51_challenger(self.writer, **args)
+                with self.writer.transaction():
+                    opp = ml_ledger._opportunity(self.writer, dict(opportunity_id=oid, system_id=system))
+                self.assertFalse(opp["closed"])
+                stamp = ml_archive.read_staging(self.archive, mn._stage_key(opp))["native"]["record"]["issued"]
+                result = mn.recover_native_publication(
+                    self.writer, opportunity=opp, **{k: args[k] for k in ("verifier_conn", "adapter", "ledger", "archive")})
+                self.assertEqual(result["status"], "issued")
+                stored = self.db.execute("""SELECT input_snapshot_id, latest_observation_at, latest_available_at, issued_at
+                                            FROM ml_shadow.forecast_issues WHERE issue_id=%s""", (result["issue_id"],)).fetchone()
+                self.assertEqual(stored, (args["input_snapshot_id"], args["latest_observation_at"],
+                                          args["latest_available_at"], datetime.fromisoformat(stamp)))
+                self.assertEqual(mn.issue_matchnet_v51_challenger(self.writer, **args)["status"], "duplicate_noop")
+        self.assertEqual(self.calls.count("issue"), 3)
+
+    def test_recover_native_requires_an_unambiguous_precommit_before_staging_had_ids(self):
+        register = ml_ledger.register_forecast_input
+        stage = ml_archive.write_staging
+        for n, mode in enumerate(("bound", "legacy", "ambiguous", "local")):
+            with self.subTest(mode=mode):
+                ko = self.now() + timedelta(hours=48, minutes=1)
+                oid = self.schedule(992451 + n, ko, "J2")
+                args = self.args(oid, ko, "J2")
+
+                def precommit(conn, **binding):
+                    if mode in ("bound", "ambiguous"):
+                        register(conn, **dict(binding, input_snapshot_id=uuid4()))
+                    return register(conn, **binding)
+
+                def interrupted(archive, key, payload):
+                    if mode == "local":
+                        raise ConnectionError
+                    if mode in ("legacy", "ambiguous"):
+                        payload.pop("input_snapshot_id", None)
+                    stage(archive, key, payload)
+                    raise ConnectionError
+
+                with (patch.object(ml_ledger, "register_forecast_input", precommit),
+                      patch.object(ml_archive, "write_staging", interrupted), self.assertRaises(ConnectionError)):
+                    mn.issue_matchnet_v51_challenger(self.writer, **args)
+                with self.writer.transaction():
+                    opp = ml_ledger._opportunity(self.writer, dict(opportunity_id=oid, system_id=mn.MATCHNET_V51_SYSTEM_ID))
+                key = mn._stage_key(opp)
+                original = self.archive.read(key) if mode != "local" else None
+                recovery = {k: args[k] for k in ("verifier_conn", "adapter", "ledger", "archive")}
+                if mode == "ambiguous":
+                    with self.assertRaisesRegex(ml_archive.ArchiveIntegrityError, "Ambiguous"):
+                        mn.recover_native_publication(self.writer, opportunity=opp, **recovery)
+                    self.assertIsNone(self.db.execute("SELECT FROM ml_shadow.forecast_issues WHERE opportunity_id=%s",
+                                                      (oid,)).fetchone())
+                else:
+                    result = mn.recover_native_publication(self.writer, opportunity=opp, **recovery)
+                    self.assertEqual(result["status"], "issued")
+                    self.assertEqual(mn.issue_matchnet_v51_challenger(self.writer, **args)["status"], "duplicate_noop")
+                if original:
+                    self.assertEqual(self.archive.read(key), original)
+                if mode in ("bound", "local"):
+                    self.assertEqual(ml_archive.read_staging(self.archive, key)["input_snapshot_id"], str(args["input_snapshot_id"]))
+        self.assertEqual(self.calls.count("issue"), 4)
+
     def test_j2_original_stamp_mirror_recovery_t60_miss_late_xi_and_plan(self):
         mid = 990101
         ko = self.now() + timedelta(hours=48, minutes=1)

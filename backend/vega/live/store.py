@@ -104,15 +104,19 @@ def _is_meta_key(key):
     return (
         key == INGESTOR
         or key == QUOTA_ACCOUNT_KEY
-        or (
-            isinstance(key, str)
-            and (
-                key.startswith(QUOTA_PREFIX)
-                or key.startswith(BACKUP_PREFIX)
-                or key.startswith(HANDOFF_AUDIT_PREFIX)
-            )
-        )
+        or (isinstance(key, str) and key.startswith((QUOTA_PREFIX, BACKUP_PREFIX, HANDOFF_AUDIT_PREFIX)))
     )
+
+
+def _record_view(views, key, item, now):
+    if not isinstance(key, str) or not key.startswith(VIEW_PREFIX):
+        return
+    if (item.get("expires_at") or 0) <= now:
+        return
+    target = item.get("target") or key[len(VIEW_PREFIX):]
+    viewed_at = item.get("detail_viewed_at")
+    if target and isinstance(viewed_at, (int, float)) and not isinstance(viewed_at, bool):
+        views[target] = float(viewed_at)
 
 
 def _utc_day_end_ts(utc_day):
@@ -397,7 +401,64 @@ def _classify_tx_cancel(error, *, lease_index=0, cond_index=None, match_fence_in
     raise error
 
 
-class MemoryStore:
+def _admission(acct, read_day, utc_day, budget, now, reserve, inflight):
+    if acct is not None:
+        paused_until = acct.get("provider_paused_until") or 0
+        if paused_until > now:
+            return False, dict(acct)
+    key = f"{QUOTA_PREFIX}{utc_day}"
+    item = read_day(key)
+    if item is not None:
+        rem = item.get("provider_remaining")
+        # R4-P2-3 / R10-P1-1: cap block deadline with min(provider_reset_at or UTC day end, provider_remaining_until).
+        block_until = _quota_block_until(utc_day, item)
+        if rem is not None and (rem - max(0, int(inflight))) <= reserve and block_until > now:
+            return False, dict(item)
+        if budget > 0 and item.get("live_calls", 0) >= budget:
+            return False, dict(item)
+    return True, dict(item) if item else {"match": key, "live_calls": 0}
+
+
+class _LiveStore:
+    def delete_scheduled_state(self, match, *, owner=None, revision=None, now=None):
+        return self._delete_state(match, "scheduled", owner, revision, now)
+
+    def delete_unplayed_abandoned_state(self, match, *, owner=None, revision=None, now=None):
+        """Conditionally remove a finalized, scoreless abandoned row when core returns to active/scheduled (PL-82)."""
+        return self._delete_state(match, "abandoned", owner, revision, now)
+
+    def record_handoff_funnel(
+        self,
+        provider,
+        utc_day,
+        match,
+        *,
+        eligible,
+        compared,
+        matched,
+        mismatched,
+        skipped_reasons=(),
+        mismatch_count=0,
+        resolved_count=0,
+        now=None,
+        check_seq=None,
+        resolved_by_seq=None,
+    ):
+        key = f"{HANDOFF_AUDIT_PREFIX}{provider}#{utc_day}"
+        now_ts = int(time.time() if now is None else now)
+
+        def merge(existing):
+            return _merge_handoff_funnel_doc(
+                existing, key, provider, utc_day, match,
+                eligible=eligible, compared=compared, matched=matched, mismatched=mismatched,
+                skipped_reasons=skipped_reasons, mismatch_count=mismatch_count, resolved_count=resolved_count,
+                now=now_ts, check_seq=check_seq, resolved_by_seq=resolved_by_seq,
+            )
+
+        return self._save_handoff(key, merge)
+
+
+class MemoryStore(_LiveStore):
     """The same interface in memory (tests, dry runs)."""
 
     def __init__(self):
@@ -425,15 +486,8 @@ class MemoryStore:
     def detail_views(self, *, now=None):
         now_ts = time.time() if now is None else float(now)
         out = {}
-        for k, v in self.tables[STATE].items():
-            if not (isinstance(k, str) and k.startswith(VIEW_PREFIX)):
-                continue
-            if (v.get("expires_at") or 0) <= now_ts:
-                continue
-            target = v.get("target") or k[len(VIEW_PREFIX):]
-            viewed_at = v.get("detail_viewed_at")
-            if target and isinstance(viewed_at, (int, float)) and not isinstance(viewed_at, bool):
-                out[target] = float(viewed_at)
+        for key, item in self.tables[STATE].items():
+            _record_view(out, key, item, now_ts)
         return out
 
     def states_and_views(self, *, now=None):
@@ -455,25 +509,13 @@ class MemoryStore:
         self.tables[STATE][item["match"]] = dict(item)
         return True
 
-    def delete_scheduled_state(self, match, *, owner=None, revision=None, now=None):
+    def _delete_state(self, match, status, owner, revision, now):
         if owner is not None:
             self._check_ingestor_lease(owner, 0 if now is None else now)
         existing = self.tables[STATE].get(match)
-        if existing is None or existing.get("status") != "scheduled":
+        if existing is None or existing.get("status") != status:
             return False
-        if revision is not None and existing.get("revision", 0) != revision:
-            return False
-        del self.tables[STATE][match]
-        return True
-
-    def delete_unplayed_abandoned_state(self, match, *, owner=None, revision=None, now=None):
-        """Conditionally remove a finalized, scoreless abandoned row when core returns to active/scheduled (PL-82)."""
-        if owner is not None:
-            self._check_ingestor_lease(owner, 0 if now is None else now)
-        existing = self.tables[STATE].get(match)
-        if existing is None or existing.get("status") != "abandoned":
-            return False
-        if existing.get("home_score") is not None or existing.get("away_score") is not None:
+        if status == "abandoned" and (existing.get("home_score") is not None or existing.get("away_score") is not None):
             return False
         if revision is not None and existing.get("revision", 0) != revision:
             return False
@@ -874,21 +916,7 @@ class MemoryStore:
     def can_consume_daily_quota(self, utc_day, budget, *, now, reserve=0, inflight=0):
         """Read-only durable quota check (zero mutation / zero charge — Claude R4 P2-6, PL-46)."""
         acct = self.tables[STATE].get(QUOTA_ACCOUNT_KEY)
-        if acct is not None:
-            paused_until = acct.get("provider_paused_until") or 0
-            if paused_until > now:
-                return False, dict(acct)
-        key = f"{QUOTA_PREFIX}{utc_day}"
-        item = self.tables[STATE].get(key)
-        if item is not None:
-            rem = item.get("provider_remaining")
-            # R4-P2-3 / R10-P1-1: cap block deadline with min(provider_reset_at or UTC day end, provider_remaining_until).
-            block_until = _quota_block_until(utc_day, item)
-            if rem is not None and (rem - max(0, int(inflight))) <= reserve and block_until > now:
-                return False, dict(item)
-            if budget > 0 and item.get("live_calls", 0) >= budget:
-                return False, dict(item)
-        return True, dict(item) if item else {"match": key, "live_calls": 0}
+        return _admission(acct, self.tables[STATE].get, utc_day, budget, now, reserve, inflight)
 
     def consume_daily_quota(self, utc_day, budget, *, now, reserve=0, skip_reads=False):
         if not skip_reads:
@@ -1021,47 +1049,13 @@ class MemoryStore:
         item["expires_at"] = int(now_f + 48 * 3600)
         return dict(item)
 
-    def record_handoff_funnel(
-        self,
-        provider,
-        utc_day,
-        match,
-        *,
-        eligible,
-        compared,
-        matched,
-        mismatched,
-        skipped_reasons=(),
-        mismatch_count=0,
-        resolved_count=0,
-        now=None,
-        check_seq=None,
-        resolved_by_seq=None,
-    ):
-        key = f"{HANDOFF_AUDIT_PREFIX}{provider}#{utc_day}"
-        now_ts = int(time.time() if now is None else now)
-        doc = _merge_handoff_funnel_doc(
-            self.tables[STATE].get(key),
-            key,
-            provider,
-            utc_day,
-            match,
-            eligible=eligible,
-            compared=compared,
-            matched=matched,
-            mismatched=mismatched,
-            skipped_reasons=skipped_reasons,
-            mismatch_count=mismatch_count,
-            resolved_count=resolved_count,
-            now=now_ts,
-            check_seq=check_seq,
-            resolved_by_seq=resolved_by_seq,
-        )
+    def _save_handoff(self, key, merge):
+        doc = merge(self.tables[STATE].get(key))
         self.tables[STATE][key] = doc
         return dict(doc)
 
 
-class DynamoStore:
+class DynamoStore(_LiveStore):
     """The live tables in DynamoDB (infra/aws/live.yaml)."""
 
     def __init__(self, names, client=None):
@@ -1106,18 +1100,23 @@ class DynamoStore:
             }
         }
 
-    def _query(self, table, match):
-        items, start = [], None
+    def _pages(self, fetch, **args):
         while True:
-            args = {"TableName": self.names[table], "KeyConditionExpression": "#m = :m", "ConsistentRead": True,
-                    "ExpressionAttributeNames": {"#m": "match"}, "ExpressionAttributeValues": {":m": {"S": match}}}
-            if start:
-                args["ExclusiveStartKey"] = start
-            page = self.client.query(**args)
-            items += [self._plain(i) for i in page.get("Items", [])]
+            page = fetch(**args)
+            for item in page.get("Items", []):
+                yield self._plain(item)
+            # Even an empty filtered page can have a continuation.
             start = page.get("LastEvaluatedKey")
             if not start:
-                return items
+                return
+            args["ExclusiveStartKey"] = start
+
+    def _query(self, table, match):
+        return list(self._pages(
+            self.client.query, TableName=self.names[table], ConsistentRead=True,
+            KeyConditionExpression="#m = :m", ExpressionAttributeNames={"#m": "match"},
+            ExpressionAttributeValues={":m": {"S": match}},
+        ))
 
     def get_state(self, match):
         item = self.client.get_item(TableName=self.names[STATE], Key={"match": {"S": match}}, ConsistentRead=True).get("Item")
@@ -1125,58 +1124,26 @@ class DynamoStore:
 
     def states_and_views(self, *, now=None):
         now_ts = time.time() if now is None else float(now)
-        items, start = [], None
-        while True:
-            args = {"TableName": self.names[STATE], "ConsistentRead": True}
-            if start:
-                args["ExclusiveStartKey"] = start
-            page = self.client.scan(**args)
-            items += [self._plain(i) for i in page.get("Items", [])]
-            start = page.get("LastEvaluatedKey")
-            if not start:
-                break
         states_out = []
         views_out = {}
-        for item in items:
+        for item in self._pages(self.client.scan, TableName=self.names[STATE], ConsistentRead=True):
             key = item.get("match")
-            if isinstance(key, str) and key.startswith(VIEW_PREFIX):
-                if (item.get("expires_at") or 0) > now_ts:
-                    target = item.get("target") or key[len(VIEW_PREFIX):]
-                    viewed_at = item.get("detail_viewed_at")
-                    if target and isinstance(viewed_at, (int, float)) and not isinstance(viewed_at, bool):
-                        views_out[target] = float(viewed_at)
-            elif not _is_meta_key(key):
+            if _is_meta_key(key):
+                _record_view(views_out, key, item, now_ts)
+            else:
                 states_out.append(item)
         return states_out, views_out
 
     def detail_views(self, *, now=None):
         now_ts = time.time() if now is None else float(now)
         out = {}
-        start = None
-        while True:
-            args = {
-                "TableName": self.names[STATE],
-                "FilterExpression": "begins_with(#m, :vp)",
-                "ExpressionAttributeNames": {"#m": "match"},
-                "ExpressionAttributeValues": {":vp": {"S": VIEW_PREFIX}},
-            }
-            if start:
-                args["ExclusiveStartKey"] = start
-            page = self.client.scan(**args)
-            for raw in page.get("Items", []):
-                item = self._plain(raw)
-                key = item.get("match")
-                if not (isinstance(key, str) and key.startswith(VIEW_PREFIX)):
-                    continue
-                if (item.get("expires_at") or 0) <= now_ts:
-                    continue
-                target = item.get("target") or key[len(VIEW_PREFIX):]
-                viewed_at = item.get("detail_viewed_at")
-                if target and isinstance(viewed_at, (int, float)) and not isinstance(viewed_at, bool):
-                    out[target] = float(viewed_at)
-            start = page.get("LastEvaluatedKey")
-            if not start:
-                return out
+        for item in self._pages(
+            self.client.scan, TableName=self.names[STATE],
+            FilterExpression="begins_with(#m, :vp)", ExpressionAttributeNames={"#m": "match"},
+            ExpressionAttributeValues={":vp": {"S": VIEW_PREFIX}},
+        ):
+            _record_view(out, item.get("match"), item, now_ts)
+        return out
 
     def put_state(self, item, *, owner=None, now=None):
         item = _strip_ephemeral(item)
@@ -1207,77 +1174,31 @@ class DynamoStore:
                     return False
             raise
 
-    def delete_scheduled_state(self, match, *, owner=None, revision=None, now=None):
+    def _delete_state(self, match, status, owner, revision, now):
         from botocore.exceptions import ClientError
 
-        cond = "#s = :sched"
-        names = {"#s": "status"}
-        vals = {":sched": {"S": "scheduled"}}
+        if status == "abandoned":
+            cond = "#s = :ab AND attribute_not_exists(home_score) AND attribute_not_exists(away_score)"
+            vals = {":ab": {"S": status}}
+        else:
+            cond = "#s = :sched"
+            vals = {":sched": {"S": status}}
         if revision is not None:
             cond += " AND revision = :rev"
             vals[":rev"] = {"N": str(int(revision))}
-        delete_op = {
-            "Delete": {
-                "TableName": self.names[STATE],
-                "Key": {"match": {"S": match}},
-                "ConditionExpression": cond,
-                "ExpressionAttributeNames": names,
-                "ExpressionAttributeValues": vals,
-            }
+        args = {
+            "TableName": self.names[STATE],
+            "Key": {"match": {"S": match}},
+            "ConditionExpression": cond,
+            "ExpressionAttributeNames": {"#s": "status"},
+            "ExpressionAttributeValues": vals,
         }
         try:
             if owner is not None:
-                tx = [self._ingestor_check(owner, 0 if now is None else now), delete_op]
+                tx = [self._ingestor_check(owner, 0 if now is None else now), {"Delete": args}]
                 self._transact_write_with_retry(tx)
             else:
-                self.client.delete_item(
-                    TableName=self.names[STATE],
-                    Key={"match": {"S": match}},
-                    ConditionExpression=cond,
-                    ExpressionAttributeNames=names,
-                    ExpressionAttributeValues=vals,
-                )
-            return True
-        except ClientError as error:
-            code = error.response.get("Error", {}).get("Code")
-            if code == "TransactionCanceledException":
-                if _classify_tx_cancel(error, lease_index=0, cond_index=1) == "condition_failed":
-                    return False
-            if code == "ConditionalCheckFailedException":
-                return False
-            raise
-
-    def delete_unplayed_abandoned_state(self, match, *, owner=None, revision=None, now=None):
-        """Conditionally remove a finalized, scoreless abandoned row when core returns to active/scheduled (PL-82)."""
-        from botocore.exceptions import ClientError
-
-        cond = "#s = :ab AND attribute_not_exists(home_score) AND attribute_not_exists(away_score)"
-        names = {"#s": "status"}
-        vals = {":ab": {"S": "abandoned"}}
-        if revision is not None:
-            cond += " AND revision = :rev"
-            vals[":rev"] = {"N": str(int(revision))}
-        delete_op = {
-            "Delete": {
-                "TableName": self.names[STATE],
-                "Key": {"match": {"S": match}},
-                "ConditionExpression": cond,
-                "ExpressionAttributeNames": names,
-                "ExpressionAttributeValues": vals,
-            }
-        }
-        try:
-            if owner is not None:
-                tx = [self._ingestor_check(owner, 0 if now is None else now), delete_op]
-                self._transact_write_with_retry(tx)
-            else:
-                self.client.delete_item(
-                    TableName=self.names[STATE],
-                    Key={"match": {"S": match}},
-                    ConditionExpression=cond,
-                    ExpressionAttributeNames=names,
-                    ExpressionAttributeValues=vals,
-                )
+                self.client.delete_item(**args)
             return True
         except ClientError as error:
             code = error.response.get("Error", {}).get("Code")
@@ -2082,21 +2003,7 @@ class DynamoStore:
     def can_consume_daily_quota(self, utc_day, budget, *, now, reserve=0, inflight=0):
         """Read-only durable quota check (zero mutation / zero charge — Claude R4 P2-6, PL-46)."""
         acct = self.get_quota_account()
-        if acct is not None:
-            paused_until = acct.get("provider_paused_until") or 0
-            if paused_until > now:
-                return False, acct
-        key = f"{QUOTA_PREFIX}{utc_day}"
-        existing = self.get_state(key)
-        if existing is not None:
-            rem = existing.get("provider_remaining")
-            # R4-P2-3 / R10-P1-1: cap block deadline with min(provider_reset_at or UTC day end, provider_remaining_until).
-            block_until = _quota_block_until(utc_day, existing)
-            if rem is not None and (rem - max(0, int(inflight))) <= reserve and block_until > now:
-                return False, existing
-            if budget > 0 and existing.get("live_calls", 0) >= budget:
-                return False, existing
-        return True, existing or {"match": key, "live_calls": 0}
+        return _admission(acct, self.get_state, utc_day, budget, now, reserve, inflight)
 
     def consume_daily_quota(self, utc_day, budget, *, now, reserve=0, skip_reads=False):
         from botocore.exceptions import ClientError
@@ -2587,47 +2494,13 @@ class DynamoStore:
 
         return _try_update(base_sets, base_vals)
 
-    def record_handoff_funnel(
-        self,
-        provider,
-        utc_day,
-        match,
-        *,
-        eligible,
-        compared,
-        matched,
-        mismatched,
-        skipped_reasons=(),
-        mismatch_count=0,
-        resolved_count=0,
-        now=None,
-        check_seq=None,
-        resolved_by_seq=None,
-    ):
+    def _save_handoff(self, key, merge):
         from botocore.exceptions import ClientError
 
-        key = f"{HANDOFF_AUDIT_PREFIX}{provider}#{utc_day}"
-        now_ts = int(time.time() if now is None else now)
         for attempt in range(3):
             existing = self.get_state(key)
             prev_rev = int(existing.get("audit_rev", 0) or 0) if existing else None
-            doc = _merge_handoff_funnel_doc(
-                existing,
-                key,
-                provider,
-                utc_day,
-                match,
-                eligible=eligible,
-                compared=compared,
-                matched=matched,
-                mismatched=mismatched,
-                skipped_reasons=skipped_reasons,
-                mismatch_count=mismatch_count,
-                resolved_count=resolved_count,
-                now=now_ts,
-                check_seq=check_seq,
-                resolved_by_seq=resolved_by_seq,
-            )
+            doc = merge(existing)
             args = {"TableName": self.names[STATE], "Item": self._item(doc)}
             if prev_rev is None:
                 args["ConditionExpression"] = "attribute_not_exists(#m)"
@@ -2642,4 +2515,3 @@ class DynamoStore:
                 if error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException" and attempt < 2:
                     continue
                 raise
-        return self.get_state(key) or {"match": key}

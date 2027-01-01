@@ -150,7 +150,8 @@
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
 }
-.player-career-overview-grid > .player-career-panel {
+.player-career-overview-grid > .player-career-panel,
+.player-career-overview-grid > section:last-child {
   padding: 0;
   border: 0;
   background: transparent;
@@ -158,11 +159,6 @@
 .player-career-overview-grid > .player-career-panel h4 {
   color: var(--ink-strong);
   font-size: var(--text-lg);
-}
-.player-career-overview-grid > section:last-child {
-  padding: 0;
-  border: 0;
-  background: transparent;
 }
 .player-career-panel {
   min-width: 0;

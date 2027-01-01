@@ -102,10 +102,7 @@
 }
 
 /* Outweighs global input:not([type="checkbox"]):not([type="radio"]) rules in styles.css across all states. */
-.wiki-page .wiki-search-pill input[type="search"].wiki-search-input,
-.wiki-page
-  .wiki-search-pill
-  input[type="search"].wiki-search-input:is(:hover, :focus, :focus-visible) {
+.wiki-page .wiki-search-pill input[type="search"].wiki-search-input {
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -267,22 +264,20 @@
   font-size: 13px;
   font-weight: 450;
 }
-.wiki-quick-list {
+.wiki-quick-list,
+.wiki-related-list {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
-.wiki-quick-pill {
+.wiki-quick-pill,
+.wiki-related-pill {
   display: inline-flex;
   align-items: center;
-  height: 30px;
-  padding: 0 12px;
   border: 0;
   border-radius: 999px;
   background: var(--pill-quiet);
-  color: var(--pill-quiet-ink);
   font: inherit;
-  font-size: 12.5px;
   font-weight: 480;
   cursor: pointer;
   transition:
@@ -290,11 +285,19 @@
     color 0.15s ease,
     transform 0.12s ease;
 }
-.wiki-quick-pill:hover {
+.wiki-quick-pill {
+  height: 30px;
+  padding: 0 12px;
+  color: var(--pill-quiet-ink);
+  font-size: 12.5px;
+}
+.wiki-quick-pill:hover,
+.wiki-related-pill:hover {
   background: var(--pill-quiet-hover);
   color: var(--ink-strong);
 }
-.wiki-quick-pill:active {
+.wiki-quick-pill:active,
+.wiki-related-pill:active {
   transform: scale(0.97);
 }
 
@@ -593,35 +596,11 @@
   font-size: 12.5px;
   line-height: 1.45;
 }
-.wiki-related-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
 .wiki-related-pill {
-  display: inline-flex;
-  align-items: center;
   height: 26px;
   padding: 0 10px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--pill-quiet);
   color: var(--muted);
-  font: inherit;
   font-size: 12px;
-  font-weight: 480;
-  cursor: pointer;
-  transition:
-    background-color 0.15s ease,
-    color 0.15s ease,
-    transform 0.12s ease;
-}
-.wiki-related-pill:hover {
-  background: var(--pill-quiet-hover);
-  color: var(--ink-strong);
-}
-.wiki-related-pill:active {
-  transform: scale(0.97);
 }
 
 /* Monochrome rounded search highlight */
@@ -758,10 +737,7 @@
   .wiki-search-pill {
     height: 42px;
   }
-  .wiki-page .wiki-search-pill input[type="search"].wiki-search-input,
-  .wiki-page
-    .wiki-search-pill
-    input[type="search"].wiki-search-input:is(:hover, :focus, :focus-visible) {
+  .wiki-page .wiki-search-pill input[type="search"].wiki-search-input {
     font-size: 14px;
     padding: 0 42px 0 42px;
   }

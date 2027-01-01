@@ -762,7 +762,8 @@ WHERE u.player_id = ANY(%s) AND u.source = 'transfermarkt' AND u.absent_since IS
 LATEST_CLUBS = f"""
 WITH recent AS MATERIALIZED (
   SELECT m.id, m.season_id, {_AT} AS at, {_DAY} AS day FROM core.matches m
-  WHERE m.season_id >= %(first)s AND {_DAY} >= %(oldest)s AND {_AT} < %(now)s)
+  WHERE m.season_id >= %(first)s AND {_DAY} >= %(oldest)s AND {_AT} < %(now)s
+    AND m.status IN ('in_play', 'suspended', 'finished'))
 SELECT DISTINCT ON (lp.player_id) lp.player_id, coalesce(t.merged_into, t.id) AS team_id
 FROM recent r
 JOIN core.lineup_players lp ON lp.season_id = r.season_id AND lp.match_id = r.id

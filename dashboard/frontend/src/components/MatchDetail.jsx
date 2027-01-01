@@ -351,7 +351,9 @@ function MatchStatistics({ match, review }) {
       </section>
     );
     return !selected && match.archive?.cards ? (
-      <Card title={td("match.teamStatsTitle")}>{board}</Card>
+      <Card title={td("match.teamStatsTitle")} className="reviewed-cards">
+        {board}
+      </Card>
     ) : (
       board
     );

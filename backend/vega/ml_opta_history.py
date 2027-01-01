@@ -16,7 +16,9 @@ from .ml_registry import compute_manifest_sha256 as digest
 # q154 for is_assisted. q154 can be assigned retrospectively. This version
 # reproduces that design only on independently verified *completed* matches.
 # Never use it on the target or in live pre-shot xG (quarantined by #501).
-DESIGN_VERSION = "matchnet-v4-history-q29-q154-v1"
+# v2 keeps the geometric fit but assigns shots before rounding and handles
+# dismissals of substitutes withdrawn within the same change group.
+DESIGN_VERSION = "matchnet-v4-history-q29-q154-v2"
 _HISTORICAL_ASSIST = frozenset({"29", "154"})
 
 
@@ -121,7 +123,7 @@ def completed(match, available, squads, actions, config):
         else:
             shots.append((t, side, kind == 16, _shot(event, q, weights), "9" in q))
 
-    stints, marks = [], []
+    stints, marks, boundaries = [], [], []
     previous = 0.0
 
     def finish(at):
@@ -143,6 +145,7 @@ def completed(match, available, squads, actions, config):
                 }
             )
         stints.append(st)
+        boundaries.append(at)
         marks.append([0.0, 0.0])
         previous = at
 
@@ -159,7 +162,11 @@ def completed(match, available, squads, actions, config):
         if not group:
             continue
         finish(at)
-        for _, enters, side, player, kind in sorted(group, key=lambda c: c[1]):
+        # Process departures before entries. On an exact clock tie, a player
+        # listed as leaving has already left when his dismissal is recorded.
+        for _, enters, side, player, kind in sorted(group, key=lambda c: (c[1], c[0], c[4] == 17)):
+            if kind == 17 and player in withdrawn[side]:
+                continue
             if enters:
                 bench[side].remove(player)
                 active[side].add(player)
@@ -171,7 +178,8 @@ def completed(match, available, squads, actions, config):
                     withdrawn[side].add(player)
     finish(end)
     for t, side, goal, mark, penalty in shots:
-        i = next((i for i, st in enumerate(stints) if t <= st["t1"] + 0.0001), len(stints) - 1)
+        # A shot at the exact change time belongs to the ending lineup.
+        i = next((i for i, end_at in enumerate(boundaries) if t <= end_at), len(stints) - 1)
         stints[i][side + "g"] += int(goal)
         if mark is not None:
             stints[i][side + "_shots"] += 1

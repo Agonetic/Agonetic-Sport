@@ -486,16 +486,15 @@ ENDED_TIMES = 3  # a cup tie can end three times (90 minutes, extra time, shoot-
 
 def publish(conn, now, *, force=False, every=None):
     """Advance the publication when a resource changed since the last one, at most every
-    PUBLISH_EVERY (`every`; or now, with force): the generation is the sum of the resource
-    versions at that moment, so it only grows. Returns the new generation, or None."""
+    PUBLISH_EVERY (`every`; or now, with force). The generation is the sum of the resource
+    versions before refreshing editions. Returns the new generation, or None."""
     args = {"now": now, "force": force, "every": PUBLISH_EVERY if every is None else every}
-    totals = "(SELECT ops.version_total() AS total) v"
-    due = "p.source_version <> v.total AND (%(force)s OR p.published_at <= %(now)s - %(every)s)"
+    due = "(%(force)s OR p.published_at <= %(now)s - %(every)s)"
     with conn.transaction():
-        if conn.execute(f"SELECT 1 FROM ops.publication p, {totals} WHERE {due}", args).fetchone() is None:
+        if conn.execute(f"SELECT 1 FROM ops.publication p WHERE p.source_version <> ops.version_total() AND {due}", args).fetchone() is None:
             return None
-        # Fold append-only version deltas back into ops.version_totals without blocking concurrent writers (#175).
-        conn.execute("SELECT ops.compact_version_totals()")
+        # A writer can commit after the edition marks are taken. Leave its delta for the next publication.
+        args["total"] = conn.execute("SELECT ops.compact_version_totals()").fetchone()[0]
         # Serialize ops.refresh_editions() against calc_loop's ops.drain_dirty_editions() (lock 92004, PERF-WRK-3).
         conn.execute("SELECT pg_advisory_xact_lock(92004)")
         # The editions the reads and the manifest list (agg.editions, 045), as of this generation.
@@ -509,7 +508,8 @@ def publish(conn, now, *, force=False, every=None):
             if dirty:
                 conn.execute("SELECT ops.refresh_editions(%s::integer[])", (dirty,))
         row = conn.execute(
-            f"UPDATE ops.publication p SET generation = v.total, source_version = v.total, published_at = %(now)s FROM {totals} WHERE {due} RETURNING p.generation",
+            f"""UPDATE ops.publication p SET generation = %(total)s, source_version = %(total)s, published_at = %(now)s
+                WHERE p.source_version <> %(total)s AND {due} RETURNING p.generation""",
             args,
         ).fetchone()
     return row[0] if row else None

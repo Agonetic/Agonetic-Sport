@@ -535,6 +535,50 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(publish(self.db, self.now + PUBLISH_EVERY), start + 4)
         self.assertEqual(generation(), start + 4)
 
+    def test_a_fixture_committed_after_the_edition_refresh_still_needs_publication(self):
+        x = self.db.execute
+        with self.db.transaction():
+            Store(self.db).season("2025/2026")
+            x("INSERT INTO core.competitions(id,name) VALUES (900,'League')")
+            x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (900,900,2025,'2025/2026')")
+            x("INSERT INTO core.teams(id,name) VALUES (900,'A'),(901,'B')")
+        fixture = """INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,match_date)
+                     VALUES (%s,900,2025,'pitchapi','not_started',900,901,%s)"""
+        bump = """INSERT INTO ops.resource_versions(resource_kind, resource_id, version) VALUES (%s,900,1)
+                  ON CONFLICT (resource_kind, resource_id) DO UPDATE SET version=ops.resource_versions.version+1"""
+        x(fixture, (900, "2025-08-03"))
+        x(bump, ("competition_season",))
+        publish(self.db, self.now, force=True)
+        x(bump, ("team",))
+        before = x("SELECT ops.version_total()").fetchone()[0]
+
+        def late_commit(sql, *args):
+            if sql.startswith("UPDATE ops.publication"):
+                with connect_local(DSN) as writer, writer.transaction():
+                    writer.execute("SET LOCAL lock_timeout='3s'")
+                    writer.execute(fixture, (901, "2025-08-10"))
+                    writer.execute(bump, ("competition_season",))
+            return x(sql, *args)
+
+        def manifest():
+            with self.db.transaction():
+                x("SET LOCAL ROLE vega_read")
+                return x("""SELECT generation,match_count FROM api.publication,api.editions
+                            WHERE competition_season_id=900""").fetchone()
+
+        publisher = unittest.mock.Mock(wraps=self.db)
+        publisher.execute.side_effect = late_commit
+        now = self.now + PUBLISH_EVERY
+        publish(publisher, now)
+        after = x("SELECT ops.version_total()").fetchone()[0]
+        self.assertGreater(after, before)
+        self.assertEqual(manifest(), (before, 1))
+        # A calculator can refresh the edition before the next publication. The old validator must still expire.
+        x("SELECT ops.drain_dirty_editions()")
+        self.assertEqual(publish(self.db, now + PUBLISH_EVERY), after)
+        self.assertEqual(manifest(), (after, 2))
+        self.assertIsNone(publish(self.db, now + PUBLISH_EVERY, force=True))
+
     def match_day(self, minutes, matches, pieces=(), *, requests=None):
         """The worker's loop for `minutes` of a clock of its own, published at its start, something else changing all the
         time: the publications as (second, matches final and in the tables, player grades asked for since the last).

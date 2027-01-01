@@ -133,6 +133,22 @@ def xmetrics_file(path, rows):
         ("xa", num), ("competition", text), ("season", text)])
 
 
+class ReviewedPeriods(unittest.TestCase):
+    def test_an_unknown_side_cannot_identify_a_reviewed_attempt(self):
+        from vega.panna.shot_evidence import _reviews, reviewed_period
+
+        reviews = _reviews()
+        self.assertTrue(reviews)
+        for (match, key), (day, score, shot) in reviews.items():
+            fixture = match, 1, 2, date.fromisoformat(day), *score
+            side = 1 if shot["side"] == "home" else 2
+            attempt = 3, shot["minute"], shot["outcome"], shot["x"], shot["y"], shot["second"]
+            self.assertEqual(reviewed_period(fixture, key, side, *attempt), shot["period"])
+            missing = list(fixture)
+            missing[side] = None
+            self.assertIsNone(reviewed_period(missing, key, None, *attempt))
+
+
 @unittest.skipUnless(DSN and psycopg and pq, "VEGA_V2_PANNADATA_E2E_DSN not set")
 class OptaFilesCase(unittest.TestCase):
     """A base with two clubs and their players, and one nightly sync of made files (also test_panna_own_goals_e2e)."""

@@ -5,7 +5,7 @@
 // that a reload or the « back » button forgets, a control that changes nothing, a text missing
 // from a language, a page wider than a phone, and a hydration error.
 import assert from "node:assert/strict";
-import { onScreens, SCREENS } from "./support/analysis-page.mjs";
+import { onScreens, EXTENDED_SCREENS } from "./support/analysis-page.mjs";
 const [
   ,
   ,
@@ -14,11 +14,6 @@ const [
 ] = process.argv;
 const season = { season: "2026/2027", focus: "europe" };
 
-const screens = [
-  ...SCREENS,
-  [SCREENS[0][0], 1440, "ru"],
-  [SCREENS[2][0], 390, "de"],
-];
 await onScreens(
   root,
   out,
@@ -90,5 +85,5 @@ await onScreens(
     await $("[data-swap]").first().waitFor();
     await snap("player");
   },
-  screens,
+  EXTENDED_SCREENS,
 );

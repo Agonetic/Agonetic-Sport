@@ -23,6 +23,7 @@ const measure=()=>{const out=[],seen=new Set();const vis=n=>{const s=getComputed
  return out};
 
 const list = Object.entries(PAGES).filter(([group]) => !groups || groups.split(",").includes(group)).flatMap(([, pages]) => Object.entries(pages));
+assert.ok(list.length, `No pages selected for ${groups}`);
 const browser = await chromium.launch(), context = await browser.newContext({ viewport: { width: +width, height: 900 }, locale: "fr", colorScheme: "dark" }), found = [], unread = [];
 await context.addCookies([{ name: "vega.lang", value: "fr", url: root }]);
 await context.addInitScript(() => localStorage.setItem("vega.consent.v1", JSON.stringify({ measurement: false, at: new Date().toISOString() })));
@@ -31,9 +32,14 @@ await Promise.all(Array.from({ length: 5 }, async () => {
   for (let next; (next = list.shift()); ) {
     const [name, path] = next, page = await context.newPage();
     try {
-      await page.goto(root + path, { waitUntil: "domcontentloaded" });
+      const response = await page.goto(root + path, { waitUntil: "domcontentloaded" });
+      assert.ok(response?.ok(), `${path} returned ${response?.status() ?? "no document"}`);
       await page.waitForLoadState("networkidle", { timeout: 9000 }).catch(() => {});
-      await page.waitForFunction(() => !document.querySelector("main .skeleton, main [data-page-loading]"), null, { timeout: 9000 }).catch(() => {});
+      await page.waitForFunction(() => {
+        const main = document.querySelector("main");
+        return main?.offsetWidth && main.offsetHeight && main.innerText.trim() &&
+          !document.querySelector("main .skeleton, main [data-page-loading], main .tool-failed");
+      }, null, { timeout: 9000 });
       await page.waitForTimeout(900);
       for (const g of await page.evaluate(measure)) found.push(`${name}: ${g.gap} px under « ${g.txt || g.at} », ${g.w} px wide`);
     } catch (error) {

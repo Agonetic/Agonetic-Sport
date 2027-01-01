@@ -3294,5 +3294,6 @@
   "match.network.estimated": "Получатели определены предположительно по действиям в матче.",
   "match.network.traces": "Карта передач",
   "match.network.passer": "Все пасующие",
-  "match.network.success": "{successful} из {total} точных · Точками отмечены неточные передачи"
+  "match.network.success": "{successful} из {total} точных · Точками отмечены неточные передачи",
+  "match.goalTimesMissing": "Минуты голов неизвестны."
 }

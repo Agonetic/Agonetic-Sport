@@ -3152,5 +3152,6 @@
   "match.network.estimated": "Ontvangers geschat op basis van wedstrijdacties.",
   "match.network.traces": "Passkaart",
   "match.network.passer": "Alle passers",
-  "match.network.success": "{successful} van {total} geslaagd · Stippen markeren mislukte passes"
+  "match.network.success": "{successful} van {total} geslaagd · Stippen markeren mislukte passes",
+  "match.goalTimesMissing": "De doelpuntminuten zijn niet beschikbaar."
 }

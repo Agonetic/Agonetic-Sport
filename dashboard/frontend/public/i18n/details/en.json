@@ -3152,5 +3152,6 @@
   "match.network.estimated": "Recipients estimated from match events.",
   "match.network.traces": "Pass map",
   "match.network.passer": "All passers",
-  "match.network.success": "{successful} completed out of {total} · Dots mark missed passes"
+  "match.network.success": "{successful} completed out of {total} · Dots mark missed passes",
+  "match.goalTimesMissing": "Goal times are unavailable."
 }

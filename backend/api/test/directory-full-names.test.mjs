@@ -102,6 +102,25 @@ for (const [name, cases] of Object.entries(FOUND))
     }
   });
 
+test("A disputed alias cannot reject a plausible search until both owners are clear", { skip }, async () => {
+  const player = id.benjamin;
+  const link = String(900000 + Object.keys(PEOPLE).indexOf("benjamin"));
+  try {
+    assert.deepEqual(who((await ask("bruno whitel")).players), []);
+    for (const [providerKey, ownerId] of [["retired", player], [link, id.jean]]) {
+      await owner.query(`INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+          release_sha256,direction,anchor_tier,anchor_provider,anchor_key,status)
+        VALUES ('player','transfermarkt',$1,$2,'prior','release',repeat('0',64),'forward','tier0a','opta','o','quarantined')`,
+        [providerKey, ownerId]);
+      assert.deepEqual(who((await ask("bruno whitel")).players), ["benjamin"]);
+      await owner.query("UPDATE ops.reep_links SET status='superseded' WHERE target_provider='transfermarkt' AND target_key=$1", [providerKey]);
+      assert.deepEqual(who((await ask("bruno whitel")).players), []);
+    }
+  } finally {
+    await owner.query("DELETE FROM ops.reep_links WHERE target_provider='transfermarkt' AND target_key IN ($1,'retired')", [link]);
+  }
+});
+
 test("A6: a club's name is the club's", { skip }, async () => {
   const { players } = await ask("stade vermeil");
   assert.ok(players.length > 0);

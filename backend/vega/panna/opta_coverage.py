@@ -4,6 +4,7 @@ Count current keys, not provider rows or name matches. The registry has a unique
 current key per (type, entity, provider). Provenance records describe direct
 claims only. Upstream attributes may themselves be derived from other sources.
 """
+from .native_identity import _identity_holds
 from .reep import _has_reep_links_table, _load_entity_guard_state
 
 TARGETS = {
@@ -18,10 +19,11 @@ CURRENT = """SELECT entity_id, provider::text, provider_key FROM core.provider_i
 
 def _cohort(conn, kind, targets):
     guard = _load_entity_guard_state(conn, kind)
+    holds = _identity_holds(conn, kind)
 
     def lineage(eid, provider, key):
         pair = provider, key
-        if eid in guard.blocked_entity_ids or pair in guard.ignored_review_keys:
+        if eid in guard.blocked_entity_ids or eid in holds.blocked_entities or pair in holds.provider_keys:
             return "withheld"
         return "reep" if pair in guard.reep_created_keys else "unattributed_to_reep"
 

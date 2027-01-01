@@ -21,7 +21,7 @@
 //  S8 The API's own routes accept every address the sitemap asks (S1's cause, caught before it ships).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { requireLocal } from "./support/compile.mjs";
 import {
   READ_TIMEOUT_MS,
   RUN_TIMEOUT_MS,
@@ -294,8 +294,7 @@ test("S1-S6: the route publishes every list, throws to keep the published sitema
   assert.deepEqual(logged, []);
 
   // The build, the same failure: published without the players' first page, and said.
-  const require = createRequire(new URL("../dashboard/package.json", import.meta.url));
-  process.env.NEXT_PHASE = require("next/constants").PHASE_PRODUCTION_BUILD;
+  process.env.NEXT_PHASE = requireLocal("next/constants").PHASE_PRODUCTION_BUILD;
   const built = await urls();
   assert.ok(!built.includes("/joueurs?id=p_2e0FPo") && built.includes("/joueurs?id=p_3aBcDe") && built.includes("/clubs?id=t_0tnX1I"));
   assert.deepEqual(logged, [

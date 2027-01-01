@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { archiveSeason, matchDay, weekPeriodLabel, xgTimeline } from "../dashboard/frontend/src/services/home-insights.js";
+import { archiveSeason, homeShotReview, matchDay, weekPeriodLabel, xgTimeline } from "../dashboard/frontend/src/services/home-insights.js";
 
 const L1 = "l_3FJFUl";
 const match = (id, leagueId, date, home, away, hs, as, extra = {}) => ({
@@ -26,6 +26,29 @@ test("a match belongs to the Paris day of its kick-off, and a week says its firs
   assert.equal(matchDay({ date: "2026-11-01", timeUtc: "2026-11-01T23:30:00Z" }), "2026-11-02");
   assert.equal(matchDay({ date: "2026-11-01" }), "2026-11-01");
   assert.match(weekPeriodLabel({ start: "2026-05-18", end: "2026-05-24" }), /18.*24.*mai.*2026/);
+});
+
+test("home and match shots use the same situations, feet and outcome on both payloads", () => {
+  const game = match("m", L1, "2031-12-01", "h", "a", 1, 0, {
+    shots: [
+      {shotType:"right_foot", situation:"from_corner", type:"saved"},
+      {shotType:"left_foot", situation:"regular_play", type:"saved", isOnTarget:false},
+      {shotType:"header", situation:"penalty", isGoal:true},
+      {bodyPart:"OtherBodyParts", situation:"FastBreak", type:"AttemptSaved"},
+      {shotType:"unknown",situation:"unknown"},
+    ].map((shot,i) => ({...shot, teamId:"h", minute:12+i, xg:0.1})),
+  });
+  const { rows, timeline } = homeShotReview(game, String, String);
+  assert.deepEqual(rows.map(({ body, situation, outcome }) => [body,situation,outcome]),[
+    ["chart.body.rightFoot","chart.sit.corner","home.shotSaved"],
+    ["chart.body.leftFoot","chart.sit.regularPlay","home.shotBlocked"],
+    ["chart.body.header","chart.sit.penalty","common.goal"],
+    ["chart.body.other","chart.sit.fastBreak","home.shotSaved"],
+    ["","","—"],
+  ]);
+  assert.equal(timeline.goals[0].penalty,true);
+  assert.equal(xgTimeline(game).goals[0].penalty,true);
+  assert.ok(homeShotReview(game).rows[0].situation);
 });
 
 test("expected goals accumulate per team and an own goal counts for the other side", () => {

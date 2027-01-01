@@ -19,7 +19,8 @@ USER_AGENT = "Agonetic/1.0 (https://github.com/Agonetic/Agonetic-Sport)"
 WIKIDATA = "https://www.wikidata.org/w/api.php"
 WIKIPEDIA = "https://en.wikipedia.org/w/api.php"
 SEASON = re.compile(r"\b(?:18|19|20)\d{2}(?:\s*[–—−/-]\s*(?:\d{4}|\d{2}))?\b")
-PLACEMENT = re.compile(r"\b(?:runner[ -]?up|runners[ -]?up|second place|third place|silver medal|bronze medal)\b", re.I)
+PLACEMENT = re.compile(r"\b(?:runners?[ ‐‑–—-]?up|second place|third place|silver medal|bronze medal)\b", re.I)
+VOID_ELEMENTS = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 IGNORED_AWARD = re.compile(
     r"\b(?:man of the match|player of the match|player of the (?:month|week)|"
     r"team of the (?:year|season|month|week)|squad of the (?:year|season)|"
@@ -145,6 +146,10 @@ class HonoursHTML(HTMLParser):
         self.items = []
 
     def handle_starttag(self, tag, attrs):
+        if tag in VOID_ELEMENTS:
+            if tag == "br":
+                self.handle_data(" ")
+            return
         attrs = dict(attrs)
         if self.suppressed:
             self.suppressed += 1
@@ -162,6 +167,8 @@ class HonoursHTML(HTMLParser):
             self.item = []
 
     def handle_endtag(self, tag):
+        if tag in VOID_ELEMENTS:  # HTMLParser also sends an end tag for <br/>.
+            return
         if self.suppressed:
             self.suppressed -= 1
             return
@@ -199,11 +206,15 @@ def parse_honours(html):
         name, seasons_text = (part.strip() for part in item.split(":", 1))
         if not name or PLACEMENT.search(name):
             continue
-        # A list may contain winners and runners-up in the same bullet.
-        seasons_text = re.split(r";\s*(?:runner[ -]?up|runners[ -]?up|second place|third place|silver medal|bronze medal)\s*:", seasons_text, flags=re.I)[0]
         individual = normalized(team) in {"individual", "individual awards", "individual honours"}
         if individual and IGNORED_AWARD.search(name):
             continue
+        if placement := PLACEMENT.search(seasons_text):
+            # A trailing qualifier can refer to an earlier year. Retry rather than
+            # replace an existing list with wins we cannot distinguish.
+            if not seasons_text[placement.end():].lstrip().startswith(":"):
+                raise ValueError("Ambiguous Wikipedia honours placement")
+            seasons_text = seasons_text[:placement.start()]
         seasons = []
         for value in SEASON.findall(seasons_text):
             season = re.sub(r"\s*[—−/-]\s*", "–", value).replace(" ", "")
@@ -233,11 +244,14 @@ def collect_player(name, observations):
     if not section:
         return None
     parsed = api(WIKIPEDIA, action="parse", page=title, section=section["index"], prop="text|revid").get("parse", {})
+    revision = parsed.get("revid")
+    if type(revision) is not int or revision <= 0:
+        raise ValueError("Invalid Wikipedia revision")
     text = parsed.get("text", {}).get("*")
     if not isinstance(text, str) or not (rows := parse_honours(text)):
         raise ValueError("Unreadable Wikipedia honours section")
     return {"available": True, "source": "Wikipédia", "identitySourceUrl": "https://www.wikidata.org/wiki/" + qid,
             "sourceUrl": "https://en.wikipedia.org/w/index.php?title=" + quote(title.replace(" ", "_"))
-                         + "&oldid=" + str(parsed.get("revid")) + "#Honours",
-            "revision": parsed.get("revid"), "fetchedAt": datetime.now(timezone.utc).isoformat(),
+                         + "&oldid=" + str(revision) + "#Honours",
+            "revision": revision, "fetchedAt": datetime.now(timezone.utc).isoformat(),
             "honours": rows}

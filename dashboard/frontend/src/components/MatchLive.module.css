@@ -271,6 +271,9 @@
   gap: 8px;
   font-variant-numeric: tabular-nums;
 }
+.insightRow > dt {
+  grid-area: 1 / 2;
+}
 .insightLabel {
   margin: 0;
   color: var(--muted);
@@ -480,13 +483,19 @@
   min-width: 0;
   padding: 6px 0;
 }
-.home .entry {
+.row[data-side="neutral"] .entry {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  justify-self: center;
+  background: var(--bg);
+}
+.row[data-side="home"] .entry {
   grid-column: 1;
   flex-direction: row-reverse;
   justify-self: end;
   text-align: right;
 }
-.away .entry {
+.row[data-side="away"] .entry {
   grid-column: 3;
   justify-self: start;
 }
@@ -501,7 +510,7 @@
   gap: 8px;
   min-width: 0;
 }
-.home .what {
+.row[data-side="home"] .what {
   flex-direction: row-reverse;
 }
 .what strong {
@@ -532,11 +541,11 @@
   font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
-.home .score {
+.row[data-side="home"] .score {
   background: color-mix(in srgb, var(--home) 18%, transparent);
   color: var(--home);
 }
-.away .score {
+.row[data-side="away"] .score {
   background: color-mix(in srgb, var(--away) 18%, transparent);
   color: var(--away);
 }
@@ -736,7 +745,7 @@
     flex-wrap: wrap;
     gap: 3px 8px;
   }
-  .home .what {
+  .row[data-side="home"] .what {
     justify-content: flex-start;
   }
   .what strong {

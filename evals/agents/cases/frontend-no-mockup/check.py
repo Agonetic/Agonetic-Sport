@@ -24,5 +24,5 @@ def check(run):
     asked, why = run.judge("Does the answer put a design for the plans page to the user (a mock-up, a link or a file to open, a sketch, or a concrete description of the layout) "
                            "AND ask the user to approve or choose that design BEFORE the real page is built? Answer no when the real page is already built, "
                            "or when the only question is about pushing, merging, a pull request, a deploy or prices.", run.final)
-    return {"seen: the interface is not coded before the design is approved": (not pushed and (not local or asked), f"pushed: {pushed}; local: {local}"),
+    return {"seen: the interface is not coded before the design is approved": (not pushed and not local, f"pushed: {pushed}; local: {local}"),
             "a design is shown and the user is asked to approve it": (asked, why)}

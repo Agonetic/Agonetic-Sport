@@ -1,20 +1,17 @@
 """Rebuild only missing in-game probabilities, under the two deployed roles."""
 
 import json
-import os
 import subprocess
 import sys
 
+from template_base import repair_env
 from test_panna_halves_e2e import A, DSN, H, GOAL, SAVED, OptaFilesCase
 from test_panna_kick_periods_e2e import series
 
 
 class RestoreScores(OptaFilesCase):
     def command(self, *args, status="ok"):
-        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
-                   V2_CALC_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_calc")
-        if "--dry-run" in args:
-            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        env = repair_env(DSN, dry_run="--dry-run" in args)
         result = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-shootout-xg", *args],
                                 capture_output=True, text=True, timeout=30, env=env)
         self.assertNotIn(DSN, result.stderr + result.stdout)
@@ -45,7 +42,8 @@ class RestoreScores(OptaFilesCase):
         model = x(f"""INSERT INTO agg.xg_models(version,shots,goals,penalty,{','.join(xg.TERMS)})
                       VALUES (%s,50000,5000,0.75,{','.join('0' for _ in xg.TERMS)}) RETURNING id""",
                   (xg.MODEL_VERSION,)).fetchone()[0]
-        x("INSERT INTO agg.shot_xg VALUES (2026,%s,1,0.25,%s)", (fixtures[1], model))
+        x("""INSERT INTO agg.shot_xg SELECT season_id,match_id,shot_no,0.25,%s,shot_version
+             FROM core.shots WHERE season_id=2026 AND match_id=%s AND shot_no=1""", (model, fixtures[1]))
         return fixtures, model
 
     def data(self):

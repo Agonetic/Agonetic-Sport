@@ -39,6 +39,8 @@ function subscriptionId(type, object) {
 
 const API = "https://api.stripe.com/v1/";
 const DAY = 86_400;
+// Hash the actual confirmation lines, including translated summaries. jsonb can reorder an object's keys.
+const editionOf = (lines) => createHash("sha256").update(JSON.stringify(lines, ["heading", "text"])).digest("hex");
 /** A signature older than this is refused: a captured event cannot be sent again later. */
 export const TOLERANCE = 300;
 /** Statuses that hold a contract. `incomplete` is a first payment never finished: Stripe drops it in a day. */
@@ -559,13 +561,30 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     return { sub, next, isOurs: await record(sub, readAt, next) };
   }
 
-  /** The terms a subscription accepted, as the site shows them now: lines, or null. */
-  async function termsOf(sub) {
+  /** The terms as the site shows them now: lines, or null. */
+  async function publishedTerms(sub) {
     const lang = languageOf(sub);
     return withTimeout(timeoutMs, async (signal) => {
       const response = await fetch(termsUrl(sub, site), { headers: { accept: "text/html", "accept-language": lang }, signal });
       return response.ok ? termsLines(await response.text(), { hasSummary: lang !== "fr" }) : null;
     }).catch(() => null);
+  }
+
+  async function confirmationTerms(sub, note) {
+    const edition = sub.metadata?.vega_edition ?? sub.metadata?.vega_mail_terms;
+    if (edition === "unavailable") return null;
+    const saved = edition && await store.call("getTerms", { edition }).catch(() => null);
+    // The daily run can still send during a store outage, but never with a different edition.
+    const lines = saved ?? await publishedTerms(sub);
+    if (!lines) return null;
+    const current = editionOf(lines);
+    if (edition) return current === edition ? lines : null;
+    // Older orders have no checkout edition. Keep the first copy used for delivery distinct from one recorded at purchase.
+    await store.call("keepTerms", { edition: current, lines }).catch((error) => {
+      if (!(error instanceof StoreUnavailable)) throw error;
+    });
+    await note({ vega_mail_terms: current });
+    return lines;
   }
 
   /** Sends what a subscription is owed. A failure is left to the daily run. */
@@ -578,7 +597,7 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     let silent = state !== null && state !== sub.metadata?.vega_mail_state && !owed.some(({ mark }) => mark === "state") ? { vega_mail_state: state } : null;
     let sent = 0;
     for (const { kind, mark = kind, stamp } of owed) {
-      const terms = kind === "confirm" ? await termsOf(sub) : [];
+      const terms = kind === "confirm" ? await confirmationTerms(sub, note) : [];
       // Two days of tries for a confirmation with its terms; then their address alone, rather than no confirmation.
       const isLast = now() - sub.start_date > 2 * DAY;
       if (!terms) log(JSON.stringify({ alert: "the terms could not be read", subscription: sub.id, terms: termsUrl(sub, site), sent: isLast }));
@@ -598,7 +617,11 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
   return {
     /** The payment page: { url, hasTrial }. The site compares `hasTrial` with what it showed. */
     async checkout({ accountId, email = null, plan, interval, locale, terms }) {
-      const [customer, price] = await Promise.all([customerOf(accountId, locale, email), priceOf(plan, interval)]);
+      const metadata = { vega_account: accountId, vega_lang: locale, vega_terms: terms };
+      const [customer, price, lines] = await Promise.all([customerOf(accountId, locale, email), priceOf(plan, interval), publishedTerms({ metadata })]);
+      // Pin the edition before handing out a payment page. A page missing now cannot be identified by a later read.
+      metadata.vega_edition = lines ? editionOf(lines) : "unavailable";
+      if (lines) await store.call("keepTerms", { edition: metadata.vega_edition, lines });
       // Two tabs would be two subscriptions.
       await closePages(customer);
       const held = await checkoutHistory(customer);
@@ -606,7 +629,7 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
       const hasTrial = plan === "plus" && TRIAL_DAYS > 0 && held.length === 0 && !(await hadTrial(email, customer).catch(() => false));
       // Checkout list responses contain session metadata, not the line items
       // or subscription terms. Include everything the caller consented to.
-      const offer = JSON.stringify([price, plan, interval, locale, terms, hasTrial ? TRIAL_DAYS : 0]);
+      const offer = JSON.stringify([price, plan, interval, locale, terms, hasTrial ? TRIAL_DAYS : 0, metadata.vega_edition]);
       const mine = await call("POST", "checkout/sessions", {
         mode: "subscription",
         metadata: { vega_offer: offer },
@@ -621,7 +644,7 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
         adaptive_pricing: { enabled: false },
         consent_collection: { terms_of_service: "required" },
         custom_text: { terms_of_service_acceptance: { message: CONSENT[locale].replace("{url}", site + TERMS[terms]) } },
-        subscription_data: { metadata: { vega_account: accountId, vega_lang: locale, vega_terms: terms }, ...(hasTrial && { trial_period_days: TRIAL_DAYS }) },
+        subscription_data: { metadata, ...(hasTrial && { trial_period_days: TRIAL_DAYS }) },
       });
       // Two orders at the same instant did not see each other above: only equivalent orders can share the last page.
       const [last = mine, ...others] = (await openPages(customer).catch(() => [])).sort((a, b) => b.created - a.created || (a.id < b.id ? 1 : -1));

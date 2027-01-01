@@ -66,7 +66,7 @@ export const adapt = (route) => async (event) => {
     typeof path !== "string"
   )
     return fail(400, "Invalid request");
-  if (method === "OPTIONS") return { ...fail(204, ""), body: "" };
+  if (method === "OPTIONS") return fail(204, "");
   if (!["GET", "HEAD"].includes(method))
     return fail(405, "Method not allowed", { allow: "GET, HEAD, OPTIONS" });
   let request;
@@ -103,7 +103,8 @@ export const adapt = (route) => async (event) => {
   delete headers["cdn-cache-control"];
   headers["cache-control"] = edgeCacheControl(headers["cache-control"]);
   // A reserved read kept by the browser is not served again once the pass is gone (signed out, plan ended).
-  headers.vary = "X-Vega-Pass";
+  // HEAD and 304 must keep the same variants, even without a body to measure.
+  headers.vary = "X-Vega-Pass, Accept-Encoding";
   const out = {
     statusCode: res.status,
     headers,
@@ -141,23 +142,15 @@ export const adapt = (route) => async (event) => {
   }
   if (encoding) {
     headers["content-length"] = String(bytes.length);
-    headers.vary += ", Accept-Encoding";
     if (headers.etag && !headers.etag.startsWith("W/"))
       headers.etag = "W/" + headers.etag;
   }
   if (bytes.length > limit)
     return fail(502, "Response exceeds transport limit");
   out.isBase64Encoded = !textual || Boolean(headers["content-encoding"]);
-  out.body = bytes.toString(out.isBase64Encoded ? "base64" : "utf8");
   const maxEnvelope = limit - 1024;
-  const envelopeBase = Buffer.byteLength(
-    JSON.stringify({
-      statusCode: out.statusCode,
-      headers: out.headers,
-      body: "",
-      isBase64Encoded: out.isBase64Encoded,
-    }),
-  );
+  const envelopeBase = Buffer.byteLength(JSON.stringify(out));
+  out.body = bytes.toString(out.isBase64Encoded ? "base64" : "utf8");
   const bodyEncodedBytes = out.isBase64Encoded
     ? out.body.length
     : envelopeBase + out.body.length * 6 <= maxEnvelope

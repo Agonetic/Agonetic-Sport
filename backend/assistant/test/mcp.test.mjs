@@ -1,5 +1,6 @@
 // The MCP server behind a real HTTP port, driven by a real client and by hand, on a store and a read API played here.
 // Failure modes: FAILURE_MODES.md, section 5 (M). The real store: mcp-store.e2e.test.mjs.
+import { readFile } from "node:fs/promises";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -130,7 +131,7 @@ test("M6 the quota is told to the model in the call's answer; the rest goes on",
     const store = { calls: held.calls, call: (command, fields) => (fields.calls ? Promise.reject(new StoreRefusal("QUOTA_REACHED", "", details)) : held.call(command, fields)) };
     const { connect, asked } = await setup({ store });
     const client = await connect();
-    assert.equal((await client.listTools()).tools.length, 12);
+    assert.equal((await client.listTools()).tools.length, Object.keys(TOOLS).length);
     const result = await client.callTool({ name: "ballon_or", arguments: {} });
     assert.equal(result.isError, true);
     assert.match(said(result).erreur, words);
@@ -172,6 +173,24 @@ const oauth = (key, state = {}) =>
       return json(key.jwks);
     },
   });
+
+test("M35 the server loads neither the model's client nor what only Agon has", async () => {
+  /** Every file and package that `entry` loads, near or far. */
+  const loadedBy = async (entry) => {
+    const [seen, todo] = [new Set(), [new URL(entry, import.meta.url)]];
+    for (const url of todo) {
+      if (seen.has(url.href)) continue;
+      seen.add(url.href);
+      if (!/\.m?js$/.test(url.pathname)) continue;
+      const code = await readFile(url, "utf8");
+      for (const [, from] of code.matchAll(/^(?:import|export)\b[^;"']*["']([^"']+)["']/gm)) from.startsWith(".") ? todo.push(new URL(from, url)) : seen.add(from);
+    }
+    return [...seen];
+  };
+  const isAgons = (name) => /@anthropic-ai|\/src\/(?:agent|dossier)\//.test(name);
+  assert.ok((await loadedBy("../lambda/assistant-index.mjs")).some(isAgons));
+  assert.deepEqual((await loadedBy("../lambda/mcp-index.mjs")).filter(isAgons), []);
+});
 
 test("M9 an issuer set: its metadata, its tokens, and the keys still", async () => {
   const key = issuerKey();

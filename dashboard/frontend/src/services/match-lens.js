@@ -3,17 +3,18 @@
 export const sides = ["home", "away"];
 export const sum = (items, key) =>
   items.reduce((a, e) => a + (Number.isFinite(e[key]) ? e[key] : 0), 0);
+const threat = (items, key) =>
+  items.some((e) => e[key] === null) ? null : sum(items, key);
 export const bySide = (events, side) => events.filter((e) => e.side === side);
 export const limits = [0, 45, 90, 105, 120];
-export function clock({ at, period }) {
+// The event clock runs on past the end of a half before it resets at the interval.
+export function stepMinute({ at, period }) {
   const end = limits[period];
   const minute = Math.floor(at / 60);
-  return (
-    (minute > end ? `${end}+${minute - end}` : minute) +
-    ":" +
-    String(at % 60).padStart(2, "0")
-  );
+  return minute > end ? `${end}+${minute - end}` : minute;
 }
+export const clock = (step) =>
+  `${stepMinute(step)}:${String(step.at % 60).padStart(2, "0")}`;
 const cell = (x, y) =>
   Math.min(11, Math.floor(x * 0.12)) + 12 * Math.min(7, Math.floor(y * 0.08));
 const box = (x, y) =>
@@ -97,8 +98,9 @@ export function eventLens(pack) {
   const byId = new Map(pack.finishes.map((f) => [f.id, f.row]));
   let h = 0,
     a = 0;
+  const score = () => (h === a ? "draw" : h > a ? "home" : "away");
   const actions = pack.actions.map((e, i) => {
-    const state = h === a ? "draw" : h > a ? "home" : "away";
+    const state = score();
     // Keep the action on the defender's side, credit the opponent and
     // exclude the event from attempts, xG and positive finishing value.
     const finish = byId.get(e.id);
@@ -115,7 +117,10 @@ export function eventLens(pack) {
     const value = pack.surface?.[cell(e.x, e.y)];
     const gain =
       moved && pack.surface ? pack.surface[cell(e.ex, e.ey)] - value : null;
-    const positive = gain === null ? null : Math.max(0, gain);
+    const loss =
+      e.kind === "loss" ||
+      (pass && !e.complete) ||
+      (e.kind === "dribble" && !e.ok);
     const win = success.has(e.kind) && e.ok;
     const next = pack.actions[i + 1];
     // No receiver field. Only retain a nearby touch within the same move.
@@ -136,21 +141,13 @@ export function eventLens(pack) {
       pass,
       moved,
       gain,
-      xt: positive,
+      xt: pack.surface ? Math.max(0, gain ?? 0) : null,
       win,
       to,
       receiver: receiver?.player,
       progress: moved && !e.restart && (e.ex - e.x) * 1.05 >= 10,
-      loss:
-        e.kind === "loss" ||
-        (pass && !e.complete) ||
-        (e.kind === "dribble" && !e.ok),
-      lost:
-        e.kind === "loss" ||
-        (pass && !e.complete) ||
-        (e.kind === "dribble" && !e.ok)
-          ? value
-          : 0,
+      loss,
+      lost: pack.surface ? (loss ? value : 0) : null,
       entry: moved && !e.restart && !box(e.x, e.y) && box(e.ex, e.ey),
       tilt: moved && !e.restart && third(e.x) && third(e.ex),
       xg: shot?.shotXg,
@@ -164,13 +161,31 @@ export function eventLens(pack) {
   const markers = [
     ...pack.markers
       .filter((e) => e.period >= 1 && e.period <= 4 && Number.isFinite(e.at))
-      .map((e) => ({ ...e, minute: stamp(e) })),
+      .map((e) => {
+        // Cards and substitutions follow actions at the same clock reading.
+        const last = actions.findLastIndex(
+          (a) => a.period < e.period || (a.period === e.period && a.at <= e.at),
+        );
+        return {
+          ...e,
+          minute: stamp(e),
+          state: actions[last + 1]?.state ?? score(),
+        };
+      }),
     ...actions
       .filter((e) => e.goal)
       .map((e) => ({ ...e, kind: "goal", side: e.beneficiary })),
   ];
   const finishes = pack.finishes.filter((f) => !f.row.ownGoal);
-  return { ...pack, actions, length, added, markers, finishes };
+  return {
+    ...pack,
+    surface: pack.surface ?? null,
+    actions,
+    length,
+    added,
+    markers,
+    finishes,
+  };
 }
 
 export function windowOf(lens, range) {
@@ -218,6 +233,7 @@ export function windowOf(lens, range) {
     const duration = end.at - start.at;
     const distance = ((end.moved ? end.ex : end.x) - start.x) * 1.05;
     const shots = own.filter((e) => e.shot);
+    const xt = threat(own, "xt");
     attacks.push({
       side,
       start,
@@ -227,25 +243,13 @@ export function windowOf(lens, range) {
       duration,
       distance,
       speed: duration > 0 ? distance / duration : null,
-      xt: sum(own, "xt"),
+      xt,
       xg: sum(shots, "xg"),
       dangerous:
         !shotChains.has(start.chain) &&
-        (own.some((e) => e.entry || box(e.x, e.y)) || sum(own, "xt") >= 0.03),
+        (own.some((e) => e.entry || box(e.x, e.y)) || xt >= 0.03),
     });
   }
-  const markers = lens.markers.filter((m) => {
-    if (m.kind === "goal") return visible.has(m.seq);
-    const last = lens.actions.findLast(
-      (e) => e.period === m.period && e.at <= m.at,
-    );
-    return keep({
-      ...m,
-      state: last?.goal
-        ? lens.actions[last.seq + 1]?.state
-        : (last?.state ?? "draw"),
-    });
-  });
   return {
     ...lens,
     mode,
@@ -255,7 +259,7 @@ export function windowOf(lens, range) {
     rows,
     counts,
     attacks,
-    markers,
+    markers: lens.markers.filter(keep),
     lo: mode === "second" ? 45 : mode === "custom" ? lo : 0,
     hi:
       mode === "first"
@@ -281,12 +285,12 @@ export function windowStats(actions) {
     xg: sum(actions, "xg"),
     passes: actions.filter((e) => e.moved).length,
     tilt: actions.filter((e) => e.tilt).length,
-    xt: sum(actions, "xt"),
+    xt: threat(actions, "xt"),
     entries: actions.filter((e) => e.entry).length,
     wins: successful.length,
     high: successful.filter((e) => e.x >= 200 / 3).length,
     losses: actions.filter((e) => e.loss).length,
-    lost: sum(actions, "lost"),
+    lost: threat(actions, "lost"),
     possessions,
   };
 }
@@ -414,7 +418,7 @@ export function passing(view, match, network, progress) {
         xt: 0,
       };
       pair.passes++;
-      pair.xt += e.xt ?? 0;
+      pair.xt = pair.xt == null || e.xt == null ? null : pair.xt + e.xt;
       if (e.progress) pair.progress++;
       pairs.set(key, pair);
       for (const [player, x, y] of [

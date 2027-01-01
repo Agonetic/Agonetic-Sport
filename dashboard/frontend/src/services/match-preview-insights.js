@@ -5,6 +5,7 @@
  * when unavailable) and exposes pure computation helpers shared by MatchPreview, MatchupTactique,
  * MatchKeyPlayers, and MatchStyleSection.
  */
+import { optionalData } from "./resource-cache.js";
 import { json } from "./resources.js";
 import { useHalves } from "../hooks/useHalves.js";
 import { publicInsights } from "./public-half.js";
@@ -38,12 +39,13 @@ export function useMatchPreviewInsights(matchId, enabled = true) {
     "matchStyle",
     (depth) => [
       `preview-insights:${matchId || "none"}${depth && ":" + depth}`,
-      () =>
+      ({ signal } = {}) =>
         json(
           `/api/matches/${encodeURIComponent(matchId)}/preview${depth && `?depth=${depth}`}`,
+          { signal },
         )
           .then((body) => body?.data ?? null)
-          .catch(() => null),
+          .catch(optionalData),
     ],
     publicInsights,
     on,
@@ -105,7 +107,8 @@ export function topAbsentStars(clubs, absents, limit = 2) {
         : isNumber(p.grade)
           ? p.grade
           : -1;
-      if (rankScore < 0) continue;
+      if (rankScore < 0 || found.some((star) => star.profile.id === p.id))
+        continue;
       found.push({
         side,
         name: a.player.name,

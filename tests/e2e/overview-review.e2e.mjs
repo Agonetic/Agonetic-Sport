@@ -2,6 +2,8 @@
 // PLAYWRIGHT_CORE=... node tests/e2e/overview-review.e2e.mjs URL OUTPUT
 // Set EXPECT_LOGIN=1 on an account-enabled build to check the signed-out
 // header, login page and return URL. No credentials are entered.
+// EXPECT_PAYWALL=1 on a signed-out paywalled build requires an account
+// offer instead of a saved bookmark. The default checks local lists.
 // EXPECT_AWARD=1 additionally exercises the open standings and personal list
 // against a season with a published award or fallback ranking.
 // Regressions covered here: a pin lost after hovering the chart, wrong goal
@@ -491,13 +493,15 @@ try {
       const star = p.locator(".home-potw .research-bookmark");
       if (await star.count()) {
         const previous = await star.getAttribute("aria-pressed");
-        for (const state of [previous === "false", previous === "true"]) {
+        assert.equal(previous, "false");
+        await star.click();
+        if (process.env.EXPECT_PAYWALL === "1") {
+          await p.locator('.research-toast a[href*="/connexion"]').waitFor();
+          assert.equal(await star.getAttribute("aria-pressed"), "false");
+        } else {
+          await p.locator('.home-potw .research-bookmark[aria-pressed="true"]').waitFor();
           await star.click();
-          await p
-            .locator(
-              '.home-potw .research-bookmark[aria-pressed="' + state + '"]',
-            )
-            .waitFor();
+          await p.locator('.home-potw .research-bookmark[aria-pressed="false"]').waitFor();
         }
       }
       if (process.env.EXPECT_LOGIN === "1") {
@@ -524,10 +528,17 @@ try {
         assert.equal(await p.locator(".home-pod").count(), 3);
         const follow = p.locator('.home-star[aria-pressed="false"]');
         await follow.click();
-        await p.locator(".home-list-row").first().waitFor();
-        await snap("award");
-        await p.locator('.home-star[aria-pressed="true"]').click();
-        await p.locator(".home-list").waitFor({ state: "detached" });
+        if (process.env.EXPECT_PAYWALL === "1") {
+          await p.locator('.research-toast a[href*="/connexion"]').waitFor();
+          assert.equal(await p.locator('.home-star[aria-pressed="true"]').count(), 0);
+          assert.equal(await p.locator(".home-list-row").count(), 0);
+          await snap("award-offer");
+        } else {
+          await p.locator(".home-list-row").first().waitFor();
+          await snap("award");
+          await p.locator('.home-star[aria-pressed="true"]').click();
+          await p.locator(".home-list").waitFor({ state: "detached" });
+        }
       }
       console.log(
         width,

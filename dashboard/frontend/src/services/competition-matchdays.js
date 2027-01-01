@@ -1,8 +1,22 @@
+import {
+  sharedMidnights,
+  upcomingCompetitionMatches,
+} from "./competition-matches.js";
+
+const DAY_MS = 86_400_000;
+
 function instant(match) {
   const value = match.time_utc || match.timeUtc || match.date;
   if (!value) return null;
   const time = Date.parse(value);
   return Number.isFinite(time) ? time : null;
+}
+
+function sortGroup(group) {
+  group.matches.sort(
+    (a, b) => (instant(a) ?? Infinity) - (instant(b) ?? Infinity),
+  );
+  group.firstTime = instant(group.matches[0]) ?? Infinity;
 }
 
 export function roundLabel(name, playoff = false) {
@@ -42,7 +56,7 @@ export function matchdayGroups(matches, rounds) {
     // The base names a league phase's round « 3 » or « League Stage - Round 3 »: one round,
     // named by its number, labelled as the league phase when one of its rows says so (§ 64).
     const stage = /^League Stage - Round (\d+)$/i.exec(raw);
-    const name = stage ? String(Number(stage[1])) : raw;
+    const name = (stage?.[1] || raw).replace(/^0+(?=\d+$)/, "");
     const key = name
       ? `${round.playoff ? "playoff" : "regular"}:${name}`
       : "unknown";
@@ -59,13 +73,7 @@ export function matchdayGroups(matches, rounds) {
     group.matches.push(match);
   }
   const groups = [...grouped.values()];
-  for (const group of groups) {
-    group.matches.sort(
-      (a, b) => (instant(a) ?? Infinity) - (instant(b) ?? Infinity),
-    );
-    group.firstTime =
-      group.matches.map(instant).find((time) => time != null) ?? Infinity;
-  }
+  for (const group of groups) sortGroup(group);
   groups.sort((a, b) => {
     if (a.key === "unknown" || b.key === "unknown")
       return a.key === "unknown" ? 1 : -1;
@@ -82,57 +90,39 @@ export function defaultMatchday(
   now = Date.now(),
 ) {
   if (preferred === "not_started") {
-    let next = null;
-    let nearest = Infinity;
-    for (const group of groups) {
-      for (const match of group.matches) {
-        const time = instant(match);
-        if (
-          (match.status === "not_started" || match.finished === false) &&
-          time != null &&
-          time >= now &&
-          time < nearest
-        ) {
-          nearest = time;
-          next = group.key;
-        }
-      }
-    }
-    if (next) return next;
+    const [next] = upcomingCompetitionMatches(
+      groups.flatMap((group) => group.matches),
+      now,
+    );
+    if (next) return groups.find((group) => group.matches.includes(next)).key;
   }
   const known = groups.filter((group) => group.key !== "unknown");
-  let selected = null;
+  let pickedGroup = null;
   let latest = -Infinity;
   for (const group of known) {
     for (const match of group.matches) {
-      if (
-        (match.status === "finished" || match.finished === true) &&
-        instant(match) != null &&
-        instant(match) > latest
-      ) {
-        latest = instant(match);
-        selected = group.key;
+      if (!isPlayed(match)) continue;
+      const time = instant(match);
+      if (time != null && time > latest) {
+        latest = time;
+        pickedGroup = group;
       }
     }
   }
   // GH #409: guard against a sparse future advance round (e.g. LaLiga J23 played early in Dec while rest is in Feb)
   // hijacking the default schedule away from an actively in-progress earlier matchday (e.g. J15).
-  const DAY_MS = 86_400_000;
-  const pickedGroup = selected ? known.find((g) => g.key === selected) : null;
   if (
     pickedGroup &&
     !pickedGroup.playoff &&
     /^\d+$/.test(pickedGroup.name || "")
   ) {
-    const pickedPlayed = pickedGroup.matches.filter(isPlayed).length;
     const pickedRemaining = pickedGroup.matches.filter((m) => !isPlayed(m));
     const earliestRemaining = pickedRemaining
       .map(instant)
       .filter((t) => t != null)
       .reduce((min, t) => (t < min ? t : min), Infinity);
     const sparseAdvance =
-      pickedRemaining.length > 0 &&
-      pickedPlayed * 2 < pickedGroup.matches.length &&
+      pickedRemaining.length * 2 > pickedGroup.matches.length &&
       earliestRemaining > now + 21 * DAY_MS;
     if (sparseAdvance) {
       const isOpenFixture = (m) =>
@@ -174,7 +164,7 @@ export function defaultMatchday(
       if (activeKey || fallbackKey) return activeKey || fallbackKey;
     }
   }
-  return selected || known[0]?.key || groups[0]?.key || null;
+  return pickedGroup?.key || known[0]?.key || groups[0]?.key || null;
 }
 
 const isPlayed = (match) =>
@@ -233,9 +223,6 @@ export function withNextMatchday(groups, now = Date.now()) {
   ];
 }
 
-const WEEK_DAY_MS = 86_400_000;
-const MIDNIGHT_UTC_RE = /T00:00(:00(\.0+)?)?Z$/;
-
 function weekStartInfo(match, unsetMidnightTimes = null) {
   const rawExplicit = match.time_utc || match.timeUtc;
   const isUnsetMidnight =
@@ -270,8 +257,8 @@ function weekStartInfo(match, unsetMidnightTimes = null) {
     0,
   );
   const daysSinceTuesday = (d.getUTCDay() - 2 + 7) % 7;
-  start -= daysSinceTuesday * WEEK_DAY_MS;
-  if (start > ms) start -= 7 * WEEK_DAY_MS;
+  start -= daysSinceTuesday * DAY_MS;
+  if (start > ms) start -= 7 * DAY_MS;
   const s = new Date(start);
   const y = String(s.getUTCFullYear()).padStart(4, "0");
   const m = String(s.getUTCMonth() + 1).padStart(2, "0");
@@ -296,19 +283,10 @@ export function withWeeklyMatchdays(groups) {
   }
   const unknown = groups[0];
   const matches = unknown.matches || [];
-  // Mirror match-nav.js:withoutUnsetTimes() so Competition and Match pages place
-  // unset-time fixtures (5+ fixtures sharing midnight UTC) into the exact same week.
-  const midnightCounts = new Map();
-  for (const match of matches) {
-    const raw = match.time_utc || match.timeUtc;
-    if (raw && MIDNIGHT_UTC_RE.test(raw)) {
-      midnightCounts.set(raw, (midnightCounts.get(raw) || 0) + 1);
-    }
-  }
-  const unsetMidnightTimes = new Set();
-  for (const [ts, count] of midnightCounts) {
-    if (count >= 5) unsetMidnightTimes.add(ts);
-  }
+  const unsetMidnightTimes = sharedMidnights(
+    matches,
+    (m) => m.time_utc || m.timeUtc,
+  );
   const byWeek = new Map();
   const undated = [];
   for (const match of matches) {
@@ -332,13 +310,7 @@ export function withWeeklyMatchdays(groups) {
   }
   if (!byWeek.size) return groups;
   const out = [...byWeek.values()].sort((a, b) => a.name.localeCompare(b.name));
-  for (const group of out) {
-    group.matches.sort(
-      (a, b) => (instant(a) ?? Infinity) - (instant(b) ?? Infinity),
-    );
-    group.firstTime =
-      group.matches.map(instant).find((time) => time != null) ?? Infinity;
-  }
+  for (const group of out) sortGroup(group);
   if (undated.length) {
     out.push({
       ...unknown,

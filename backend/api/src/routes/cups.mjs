@@ -75,24 +75,36 @@ const collectedId = (r) => (r.detail_collected && r.match_public_id ? { id: r.ma
 const isResult = (r) => r.status === "finished" || (r.status === "awarded" && r.home_score != null && r.away_score != null);
 const RESULT_SQL = "(t.status='finished' OR (t.status='awarded' AND t.home_score IS NOT NULL AND t.away_score IS NOT NULL))";
 
+function decisionOf(r) {
+  const valid = (n) => Number.isInteger(n) && n >= 0;
+  if (r.status !== "finished" || !valid(r.home_score) || !valid(r.away_score)) return {};
+  // A return leg can be won on the pitch and still need kicks to settle the aggregate.
+  const penalties = pair(r.home_penalty_score, r.away_penalty_score);
+  const regulation = pair(r.home_score_90, r.away_score_90);
+  // An increase over a confirmed regulation score also proves extra time.
+  // Never infer it from the kicks or silently replace a contradictory period.
+  const extra = r.home_score_et == null && r.away_score_et == null && regulation &&
+    (regulation[0] < r.home_score || regulation[1] < r.away_score)
+    ? [r.home_score, r.away_score] : pair(r.home_score_et, r.away_score_et);
+  const playedExtra = extra && extra[0] === r.home_score && extra[1] === r.away_score &&
+    (!regulation || regulation.every((goals, i) => valid(goals) && goals <= extra[i]));
+  return {
+    ...(penalties && penalties[0] !== penalties[1] && penalties.every(valid) && { penalties }),
+    ...(playedExtra && { extra_time: extra, ...(regulation && { regulation }) }),
+  };
+}
+
 /** A row of main's catalogue tables (the source's CSV line), from typed facts; a fixture with its forecast. */
 export function tableRow(r, f) {
   const row = { gw: text(r.gw), away: r.away, date: r.date ?? "", home: r.home, time: "" };
   if (!isResult(r)) return { ...row, ...(f && { forecast: forecastOf(f) }), ...ownSides(r), ...collectedId(r) };
-  // A return leg can be won on the pitch and still need kicks to settle the aggregate.
-  const penalties = r.status === "finished" && pair(r.home_penalty_score, r.away_penalty_score);
-  const extra = r.status === "finished" && pair(r.home_score_et, r.away_score_et);
-  const regulation = pair(r.home_score_90, r.away_score_90);
-  const playedExtra = extra && extra[0] === r.home_score && extra[1] === r.away_score &&
-    (!regulation || regulation.every((goals, i) => goals <= extra[i]));
   const sides = {};
   for (const side of ["home", "away"])
     for (const k of ["shots", "target", "fouls", "corners", "yellow", "red", "corners_1h", "corners_2h"]) sides[`${side}_${k}`] = text(r[`${side}_${k}`]);
   return {
     ...row, source: "", ft_away: text(r.away_score), ft_home: text(r.home_score), ht_away: text(r.away_score_ht), ht_home: text(r.home_score_ht),
     ft_result: outcome(r.home_score, r.away_score), ht_result: outcome(r.home_score_ht, r.away_score_ht), goal_minutes: "", ...sides, ...ownSides(r), ...collectedId(r),
-    ...(penalties && penalties[0] !== penalties[1] && penalties.every((n) => Number.isInteger(n) && n >= 0) && { penalties }),
-    ...(playedExtra && { extra_time: extra, ...(regulation && { regulation }) }),
+    ...decisionOf(r),
     ...(r.status === "awarded" && { status: "awarded" }),
   };
 }
@@ -158,9 +170,9 @@ const openCupMatch = (m) => {
   };
 };
 
-const notes = (m) => [
-  ...(pair(m.home_score_et, m.away_score_et) ? ["après prolongation"] : []),
-  ...(pair(m.home_penalty_score, m.away_penalty_score) ? [`tirs au but ${m.home_penalty_score} – ${m.away_penalty_score}`] : []),
+const notes = (extra, penalties) => [
+  ...(extra ? ["après prolongation"] : []),
+  ...(penalties ? [`tirs au but ${penalties[0]} – ${penalties[1]}`] : []),
 ];
 
 const openLigaMatch = (competition, season) => (m) => {
@@ -173,24 +185,39 @@ const openLigaMatch = (competition, season) => (m) => {
     score: finished ? pair(m.home_score, m.away_score) : null,
     penalties: finished ? pair(m.home_penalty_score, m.away_penalty_score) : null,
     ...(Object.keys(periods).length && { periods }),
-    notes: notes(m), status: finished ? "finished" : "scheduled",
+    notes: notes(pair(m.home_score_et, m.away_score_et), pair(m.home_penalty_score, m.away_penalty_score)),
+    status: finished ? "finished" : "scheduled",
     roundName: competition === "germany-cup" ? GERMAN_ROUND_NAMES[m.round] ?? "" : "",
     round: m.round ?? "",
     group: competition === "nations-league" && m.group_name != null ? Number(m.group_name) : null,
   };
 };
 
+// The final is cumulative. Only a game with no extra time can use it for the 90-minute score.
+function internationalResult(m, includeNotes = false) {
+  const score = pair(m.home_score, m.away_score);
+  const { extra_time: et, penalties: p, regulation } = decisionOf(m);
+  if (!et && !p) return { score };
+  const ft = et ? regulation : score;
+  return {
+    score,
+    periods: { ...(ft && { ft }), ...(et && { et }), ...(p && { p }) },
+    ...(includeNotes && { notes: notes(et, p) }),
+    ...(p && { penalties: p }),
+  };
+}
+
 // A tournament of the other confederations (International Results): no league or group, its neutral grounds.
 const tournamentMatch = (competition) => (m) => ({
   ...collectedId(m),
   key: `${competition}:${m.key}`, date: m.date ?? "", home: m.home, away: m.away, homeId: m.home_key, awayId: m.away_key,
-  score: pair(m.home_score, m.away_score), status: "finished", neutral: m.is_neutral,
+  ...internationalResult(m), status: "finished", neutral: m.is_neutral,
 });
 
 const nationsMatch = (m) => ({
   ...collectedId(m),
   key: `nations:${m.key}`, date: m.date ?? "", home: m.home, away: m.away, homeId: m.home_key, awayId: m.away_key,
-  score: pair(m.home_score, m.away_score), status: "finished",
+  ...internationalResult(m, true), status: "finished",
   league: m.group_name?.[0] ?? null, group: m.group_name ? Number(m.group_name.slice(1)) : null, round: m.round ?? "",
 });
 

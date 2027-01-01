@@ -37,6 +37,20 @@ A pass holds 115 MB there, and takes 0.4 s from the disk, 0.3 s from memory.
   rows that were no longer in memory.
 - **LR7.** A fourth table joins the lists and nobody adds it here: the wait returns without a sign. The test compares with the tables named in `routes/players.mjs`.
 
+## Sorting a group by name
+
+The order needs the folded name, the displayed name and the current public ID. A photo URL is only needed when the
+page is formatted. Carrying it through the total and both sorts let large position groups spill to disk, even with
+the list rows already in memory. Look it up in the same statement, on the selected players, after the last sort.
+Putting it just after LIMIT still made the last sort spill with long URLs.
+
+On local PostgreSQL 18 with five competitions, 36,000 players and 120,000 photos, one group of 24,685 players went
+from 1,077 temporary blocks to zero for a page of 3,000. This is a reproduction of unnecessary work. The production
+timeout log identifies the query shape and does not establish that its execution used the same plan.
+
+Run `python3 backend/ci/run_suites.py backend/api/test/players-comparison.test.mjs` to check the plan with long
+URLs and verify the identity and photo of every player through the last page, including ties and missing photos.
+
 ## Not covered
 
 - What a big group costs once its rows are in memory (1 to 2 s): 2,600 to 12,000 players, of whom the base writes one record each. Rewriting the

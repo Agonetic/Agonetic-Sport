@@ -1,20 +1,17 @@
 """Replay the operator's command against stored Opta shots and actions, on a disposable PostgreSQL 18."""
 
 import json
-import os
 import subprocess
 import sys
 from datetime import date
 
+from template_base import repair_env
 from test_panna_halves_e2e import A, DSN, H, MISS, SAVED, OptaFilesCase
 
 
 class MissingShotPeriods(OptaFilesCase):
     def command(self, *args, status="ok"):
-        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
-                   V2_CALC_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_calc")
-        if "--dry-run" in args:
-            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        env = repair_env(DSN, dry_run="--dry-run" in args)
         result = subprocess.run(
             [sys.executable, "-m", "vega.panna", "--mode", "repair-missing-shot-periods", *args],
             env=env, capture_output=True, text=True, timeout=30)

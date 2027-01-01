@@ -386,8 +386,8 @@ test mode (`DEPLOYMENT.md`, section 7).
 | M1, M2 | An e-mail sent twice, or never. | Each is stamped on the subscription; one that failed goes with the daily run (08:00 UTC). It never stops a plan from opening. |
 | M3 | A reminder the law asks for is missed, or goes to somebody who left. | Trial 3 days before, year 35 days before, month every half year. |
 | M4 | A text missing in a language. | Checked for the 8. |
-| M5 | The confirmation only links to the terms: a page that can change is not a durable medium (CJEU, C-49/11). | The e-mail carries their whole text, of the version accepted, read on the site when it is sent. |
-| M6 | The site does not give the terms, or its page changed shape. | The confirmation waits for the next daily runs, with an alert in the log; after two days it goes with their address alone. |
+| M5 | A page can change before delivery, and a link alone is not a durable medium (CJEU, C-49/11). | Checkout saves the public text in `account.sale_terms` and records its edition on the subscription. Confirmations and retries carry that text in full. An order predating the archive has only its regional address, so retries use the first available copy. |
+| M6 | Checkout could not read the page, or the edition is unavailable. | If the archive is unavailable, the page can supply only an exact match to the recorded edition. Without a verified copy, the confirmation waits for the next daily runs with an alert in the log. After two days it goes with the address alone. |
 | M7, M8 | A change of plan, made or planned, or a cancellation taken back, is not told. | One e-mail each. A subscription sold before these mails existed is noted in silence. |
 | M9 | A payment is refused and nobody says so. | One e-mail per period, and one when Stripe gives up. None when the person had cancelled. |
 | M10 | The reminder names the price of today when a change is planned. | It names the plan and the price it renews into. |
@@ -526,3 +526,60 @@ own list, written when the person accepts on `/autoriser`, and the MCP server re
 What stays at Neon after « Déconnecter »: the application's own right to renew its token, which opens nothing here. The site
 also erases Neon's agreement, so that an application that comes back asks again (`forgetOthers`,
 `dashboard/frontend/src/services/authorize.js`).
+
+## 21. The match dossiers (`src/dossier-store.mjs`, `sql/013_match_dossiers.sql`, `test/dossiers.test.mjs`)
+
+Written on 31 December 2026: Agon writes the dossier of a match to come, and its page is shared by its link (the owner's
+request). It is the one thing of this schema that anyone may read: it belongs to nobody.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| D1 | A shared dossier says who asked for it, or what they typed. | Neither is ever sent to the store: the row holds a match, a language, a hash of the figures and the page's content. An erased account leaves nothing here to erase. |
+| D2 | Somebody finds the dossiers one after the other. | The link is a random UUID, and no command lists them. |
+| D3 | A lost reply is sent again: two dossiers, or a shared one that changes under its readers. | The identifier is the assistant's own: the first row stays, never replaced. |
+| D4 | The same match is written, and paid, for each person who asks. | The same match, language and figures within 24 hours give the dossier already there. |
+| D5 | A malformed command, an account's name slipped in, half of an emoji, a NUL, a content without end. | Refused before any statement; 80,000 characters at most. |
+| D6 | A link that never was. | `DOSSIER_GONE`, the same for every one. |
+| D7 | The base grows without end. | Each new one costs its reader's week of AI (about 15 KB kept for 2 cents spent): the quota bounds it. |
+
+## 22. The alerts a person asks Agon for (`src/alert-*.mjs`, `sql/014_alerts.sql`, `sql/015_alert_deliveries.sql`, `test/alerts.test.mjs`, `test/alert-growth.test.mjs`, `test/alert-watch.test.mjs`, `test/alert-story.test.mjs`, `tests/alert-poster.test.mjs`)
+
+Written on 31 December 2026: « préviens-moi quand un jeune explose en Ligue 2 » (the owner's request). Agon makes the alert in
+the conversation; every hour the account API reads the public data with a pass at the account's own level, and writes to the
+person when somebody new meets the condition. No model reads or writes anything here: an alert costs nothing of the week.
+The rules it can hold are `src/alert-rules.mjs`; the numbers that say « explose » and « s'impose » are `RISE` and `STARTER`.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| L1 | The base leaks, and with it the addresses the alerts write to. | The address is sealed with the pass key, which the base never sees, and for its account alone: moved to another row, it does not open. It goes with the last alert. |
+| L2 | A free account, or one with too many, makes one more. | Refused with the plan that opens it, or with the most it may hold (5, 20, 50). The same alert asked twice is there once. |
+| L3 | Somebody reads or stops another account's alert. | The account is the session's, and every statement carries it: the same answer as for one that never was. |
+| L4 | The same news twice, or everybody who was there already on the first day. | A find is written once a player and season, or once a match. Those true when the alert is made are kept as known and never sent. |
+| L5 | A busy evening spends the hundred e-mails a day that the sign-in codes share. | One e-mail per account per hour, three per rolling day, thirty for all. Count from confirmation, including a late retry. Deleting an alert keeps its count. Account erasure removes the account link. The hourly run clears counts after 24 hours. |
+| L6 | The plan ends, and the e-mails go on; it comes back, and the alerts are gone. | They sleep, listed and erasable, and wake with the plan. |
+| L7 | They stay after the account, or are missing from its export. | They go with it; the export holds them, and the address they write to. |
+| L8 | A player back from an injury, or good for years, « explodes ». | High enough now, and higher by enough than before, on real minutes. |
+| L9 | A player of unknown age passes for a youngster. | Never. The person is told how many could not be judged. Without an age condition the check reads no profiles. The e-mail uses ages available for the named players while it prepares the picture and checks the address. |
+| L10 | A league that follows the calendar year is read in the wrong season. | Each is read in the season it is in. |
+| L11 | An e-mail about a match whose figures are not there, or of a month ago. | Finished, its figures arrived, ten days old at most. |
+| L12 | A language lacks a line, or calls a statistic otherwise than the site. | A test compares the eight languages with the site's own words. |
+| L13 | An account with five alerts gets five e-mails; a check cut in the middle sends twice. | The oldest 1,000 finds at most share a reserved delivery. A retry uses its saved key and surviving finds. New arrivals wait for another e-mail. |
+| L14 | The sender refuses. | A definite first refusal releases the place and the finds remain owed. A refused retry cannot rule out an earlier success. An address no key opens any more is counted, left, and written again at the person's next visit. |
+| L15 | The read API is down, slow, or half answers. | A growing rule follows qualifying players across pages of the same publication. A partial read records nothing and the queue advances. Slow reads stop before the mail phase. |
+| L16 | Anybody starts the check from the web, or one schedule starts the work of the other. | Only the event of its own AWS rule starts it. |
+| L17 | The check breaks for days in silence. | It says so in one line that the « left undone » alarm counts. The line holds counts, never an address, an account or a title. |
+| L18 | Agon is closed where the reader is (Russia), or their plan ended, and the e-mails cannot be stopped. | The alerts are listed and deleted in « Mon compte », Assistants IA, where the e-mails lead, whatever the country and the plan. |
+| L19 | The e-mail says little of the player: a name and two figures (the owner's word for it, « trop basique »). | It opens on whoever of the first alert gained the most: his face in dots behind his ten last matches, his club's colour on those that count, his two halves, what changed the most in his play. The others come under him. |
+| L20 | The site cannot draw the picture, is slow, or a read fails. | The e-mail leaves without it and says nothing of columns that are not there. Reads and picture have 8 s together. The hour's line counts those (`plain`). |
+| L21 | An e-mail left, the base did not hear it, and its picture changed since: Resend refuses the second text under the same key. | That refusal means that the first one left: it counts as sent, and is not asked again. |
+| L22 | Somebody writes an address of the picture of their own, to have us say something of a player or to make the site work. | The address holds file names and ten numbers: no name, no text. One spelling a picture, any other refused before anything is read, so the CDN keeps one copy. |
+| L23 | A dark-skinned player turned white or could not be read, in one ink or on a night background; a yellow club's figure cannot be read on the paper. | Each dot keeps the photo's own colour, on paper, in dark mode too. The club's colour has a contrast of 3 at least; a yellow gives way to the crest's next colour, or to the ink. |
+| L24 | A title or a name with a tag in it, a very long name, a player without a photo. | Text, always. A long name is drawn smaller. Without a photo, the columns alone; without ten matches, the photo alone; without both, no picture. |
+| L25 | A person deletes an alert, changes address or loses their plan as the poster is drawn. | Check the recipient, plan and batch again just before dispatch. |
+| L26 | The sender may have accepted an e-mail and its key is about to expire. | Leave one full invocation before the 24-hour limit. If still unknown at expiry, stop retries, count unresolved deliveries in the alarm and flag the finds in the export without claiming a mailing date. A message that never left may then be missed. Keep a place for a day from the last possible attempt. |
+| L27 | The previous store records a send after the migration snapshot. | Count each newly acknowledged batch once, even if its alert is then deleted. The previous runner saved no key before sending. If its acknowledgement was lost, there is no record to distinguish an accepted e-mail from an unsent one across the upgrade. |
+
+**What it does not do.** It knows no transfer, injury, club or coming match. A condition is looked at every hour, so a
+player who meets it and loses it within the hour is not seen. The link « Gérer mes alertes » (`ALERTS_PAGE`,
+`src/alert-mails.mjs`) opens the private beta until Agon is public (`backend/assistant/DEPLOYMENT.md`).
+The picture is read from the public site (`/api/alert-image`), never from the beta, which asks an e-mail program to sign in.

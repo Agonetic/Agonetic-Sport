@@ -7,12 +7,13 @@ import { Grade, Media, Skeleton } from "./UI.jsx";
 import { useCardFold } from "./PhoneFold.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useBoxWidth from "../hooks/useBoxWidth.js";
-import { PercentileBar } from "./PlayerScoutCharts.jsx";
+import { nearestIndex, PercentileBar } from "./PlayerScoutCharts.jsx";
 import { RankingTrigger } from "./RankingDialog.jsx";
 import { Hint, Term } from "./Hint.jsx";
 import { explain } from "../services/glossary.js";
 import { clubLabel } from "../services/club-names.js";
 import {
+  median,
   METRICS,
   SITUATION_LABELS,
   STYLE_AXES,
@@ -112,13 +113,6 @@ export function ClubEmptySeason({ dossier, played = 0, children }) {
   );
 }
 
-/**
- * Plain images: the site's reveal deadline would freeze Media elements that
- * mount after a long read into their initials. The source goes through the
- * site's checked resolver, as Media's does: an Agonetic reference is read through
- * /api/assets, never from its reserved host; a refused one shows the initials.
- * A failure belongs to its source: a new url is a new attempt, as Media's (VI-30).
- */
 /** The club pages' image is the site's Media (lazy, queued, decoded before it shows). */
 export function Picture({
   name = "",
@@ -141,19 +135,8 @@ export function Picture({
   );
 }
 
-export const Crest = ({
-  club,
-  className = "crest",
-  label,
-  priority = false,
-}) => (
-  <Picture
-    name={club?.name || ""}
-    url={club?.imageUrl}
-    className={className}
-    label={label}
-    priority={priority}
-  />
+export const Crest = ({ club, ...props }) => (
+  <Picture {...props} name={club?.name || ""} url={club?.imageUrl} />
 );
 
 /** `fold`: on a phone the card shows closed, its heading alone (PhoneFold). */
@@ -308,6 +291,8 @@ export function MetricTable({ dossier, keys, club = dossier.self, caption }) {
               rank = club.ranks?.[key];
             const label = localizeClubMetricLabel(key, td, metric.label);
             const info = localizeClubMetricInfo(key, td, metric.info);
+            const format = (value) =>
+              formatClubMetric(metric, value, locale, { total: metric.total });
             return (
               <tr key={key}>
                 <th scope="row">
@@ -317,20 +302,9 @@ export function MetricTable({ dossier, keys, club = dossier.self, caption }) {
                   </RankingTrigger>
                   <Info text={info} label={metric.label} name={label} />
                 </th>
-                <td>
-                  {formatClubMetric(metric, club.values[key], locale, {
-                    total: metric.total,
-                  })}
-                </td>
+                <td>{format(club.values[key])}</td>
                 <td className={s.muted}>
-                  {formatClubMetric(
-                    metric,
-                    dossier.stats[key]?.median,
-                    locale,
-                    {
-                      total: metric.total,
-                    },
-                  )}
+                  {format(dossier.stats[key]?.median)}
                 </td>
                 <td>{rank ? `${ordinal(rank, lang)} / ${total}` : "—"}</td>
                 <td>
@@ -358,6 +332,17 @@ export function MetricTable({ dossier, keys, club = dossier.self, caption }) {
 
 /* --------------------------------------------------------- phase bars */
 
+export function PhaseRank({ clubs, phase, value }) {
+  const { td, lang } = useI18n();
+  if (value == null) return td("club.unranked");
+  const rank =
+    1 + clubs.filter((club) => (club.phases[phase.key] ?? -1) > value).length;
+  return td("shared.rankOfTotal", {
+    rank: ordinal(rank, lang),
+    total: clubs.length,
+  });
+}
+
 export function PhaseBars({
   dossier,
   phases,
@@ -366,18 +351,11 @@ export function PhaseBars({
 }) {
   const { td, lang } = useI18n();
   const glossary = useGlossary(lang);
-  const total = dossier.clubs.length;
   return (
     <div className={s.phases}>
       {phases.map((phase) => {
         const value = club.phases?.[phase.key];
         const name = localizeClubPhase(phase.key, td, phase.label);
-        const rank =
-          value == null
-            ? null
-            : 1 +
-              dossier.clubs.filter((c) => (c.phases[phase.key] ?? -1) > value)
-                .length;
         return (
           <div className={s.phase} key={phase.key}>
             <span>
@@ -386,12 +364,7 @@ export function PhaseBars({
               </RankingTrigger>
               <Hint text={explain(phase.label, glossary)} label={name} />
               <small>
-                {rank
-                  ? td("shared.rankOfTotal", {
-                      rank: ordinal(rank, lang),
-                      total,
-                    })
-                  : td("club.unranked")}
+                <PhaseRank clubs={dossier.clubs} phase={phase} value={value} />
               </small>
             </span>
             {value == null ? <span /> : <PercentileBar value={value} />}
@@ -421,7 +394,7 @@ export function MirrorBars({ dossier, rows, club = dossier.self }) {
         <span>{td("club.opponents")}</span>
         <span />
       </div>
-      {rows.map(({ label, own, opp, digits = 1, unit = "" }) => {
+      {rows.map(({ label, own, opp, digits = 1 }) => {
         const ownValue = club.values[own],
           oppValue = club.values[opp];
         const all = values
@@ -434,10 +407,7 @@ export function MirrorBars({ dossier, rows, club = dossier.self }) {
           `${Math.max(0, Math.min(100, (100 * (v || 0)) / max))}%`;
         return (
           <div className={s.mirrorRow} key={label}>
-            <span>
-              {fmtNum(ownValue, digits, false, locale)}
-              {unit}
-            </span>
+            <span>{fmtNum(ownValue, digits, false, locale)}</span>
             <span className={s.mirrorTrack} data-side="own">
               <i style={{ width: pct(ownValue) }} />
               {ownMedian != null && (
@@ -457,10 +427,7 @@ export function MirrorBars({ dossier, rows, club = dossier.self }) {
                 />
               )}
             </span>
-            <span>
-              {fmtNum(oppValue, digits, false, locale)}
-              {unit}
-            </span>
+            <span>{fmtNum(oppValue, digits, false, locale)}</span>
           </div>
         );
       })}
@@ -471,17 +438,35 @@ export function MirrorBars({ dossier, rows, club = dossier.self }) {
 
 /* --------------------------------------------------------- league plot */
 
+export function StylePlot({ dossier }) {
+  const { td } = useI18n();
+  return (
+    <LeaguePlot
+      dossier={dossier}
+      x="possession"
+      y="ppda"
+      invertY
+      fill
+      yLabel={td("club.style.ppdaAxis")}
+      quadrants={[
+        [td("club.style.qPressNoBall"), "top-left"],
+        [td("club.style.qDomPress"), "top-right"],
+        [td("club.style.qLowBlock"), "bottom-left"],
+        [td("club.style.qPatientPoss"), "bottom-right"],
+      ]}
+    />
+  );
+}
+
 /** Every league club placed on two indicators, crests as marks. */
 export function LeaguePlot({
   dossier,
   x,
   y,
   invertY = false,
-  invertX = false,
   xLabel,
   yLabel,
   quadrants = [],
-  highlight = [],
   ratio,
   fill = false,
 }) {
@@ -492,8 +477,10 @@ export function LeaguePlot({
   const resolvedYLabel =
     yLabel || localizeClubMetricLabel(y, td, METRICS[y].label);
   const clubs = dossier.clubs.filter(
-    (c) => c.values[x] != null && c.values[y] != null,
+    (c) => Number.isFinite(c.values[x]) && Number.isFinite(c.values[y]),
   );
+  if (!clubs.length)
+    return <p className={s.muted}>{td("club.facts.noData")}</p>;
   const xs = clubs.map((c) => c.values[x]),
     ys = clubs.map((c) => c.values[y]);
   const pad = (lo, hi) => (hi - lo || 1) * 0.1;
@@ -504,7 +491,7 @@ export function LeaguePlot({
   const m = { l: 8, r: 3, t: 4, b: 10 };
   const px = (v) => {
     const t = (v - x0) / (x1 - x0);
-    return m.l + (invertX ? 1 - t : t) * (100 - m.l - m.r);
+    return m.l + t * (100 - m.l - m.r);
   };
   const py = (v) => {
     const t = (v - y0) / (y1 - y0);
@@ -513,6 +500,21 @@ export function LeaguePlot({
   const mx = dossier.stats[x]?.median,
     my = dossier.stats[y]?.median;
   const ticks = (lo, hi) => [0.15, 0.5, 0.85].map((t) => lo + (hi - lo) * t);
+  const guide = (axis, value, median = false) => {
+    const vertical = axis === "x";
+    const p = vertical ? px(value) : py(value);
+    return (
+      <line
+        key={axis + (median ? "median" : value)}
+        x1={vertical ? p : m.l}
+        x2={vertical ? p : 100 - m.r}
+        y1={vertical ? m.t : p}
+        y2={vertical ? 100 - m.b : p}
+        className={median ? s.plotMedian : s.plotGrid}
+        vectorEffect="non-scaling-stroke"
+      />
+    );
+  };
   return (
     <div
       className={fill ? `${s.plot} ${s.plotFill}` : s.plot}
@@ -520,60 +522,19 @@ export function LeaguePlot({
       onMouseLeave={() => setHover(null)}
     >
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-        {ticks(x0, x1).map((v) => (
-          <line
-            key={`x${v}`}
-            x1={px(v)}
-            x2={px(v)}
-            y1={m.t}
-            y2={100 - m.b}
-            className={s.plotGrid}
-            vectorEffect="non-scaling-stroke"
-          />
-        ))}
-        {ticks(y0, y1).map((v) => (
-          <line
-            key={`y${v}`}
-            y1={py(v)}
-            y2={py(v)}
-            x1={m.l}
-            x2={100 - m.r}
-            className={s.plotGrid}
-            vectorEffect="non-scaling-stroke"
-          />
-        ))}
-        {mx != null && (
-          <line
-            x1={px(mx)}
-            x2={px(mx)}
-            y1={m.t}
-            y2={100 - m.b}
-            className={s.plotMedian}
-            vectorEffect="non-scaling-stroke"
-          />
-        )}
-        {my != null && (
-          <line
-            y1={py(my)}
-            y2={py(my)}
-            x1={m.l}
-            x2={100 - m.r}
-            className={s.plotMedian}
-            vectorEffect="non-scaling-stroke"
-          />
-        )}
+        {ticks(x0, x1).map((v) => guide("x", v))}
+        {ticks(y0, y1).map((v) => guide("y", v))}
+        {mx != null && guide("x", mx, true)}
+        {my != null && guide("y", my, true)}
       </svg>
       {ticks(x0, x1).map((v) => (
         <span
           key={`xl${v}`}
           className={s.plotAxis}
           style={{
-            position: "absolute",
             left: `${px(v)}%`,
             top: `${100 - m.b + 2}%`,
             transform: "translateX(-50%)",
-            fontSize: 11,
-            color: "var(--muted)",
           }}
         >
           {fmtNum(v, METRICS[x].digits, false, locale)}
@@ -582,36 +543,30 @@ export function LeaguePlot({
       {ticks(y0, y1).map((v) => (
         <span
           key={`yl${v}`}
+          className={s.plotAxis}
           style={{
-            position: "absolute",
             left: 0,
             top: `${py(v)}%`,
             transform: "translateY(-50%)",
-            fontSize: 11,
-            color: "var(--muted)",
           }}
         >
           {fmtNum(v, METRICS[y].digits, false, locale)}
         </span>
       ))}
       <span
+        className={s.plotAxis}
         style={{
-          position: "absolute",
           right: `${m.r}%`,
           bottom: 0,
-          fontSize: 11,
-          color: "var(--muted)",
         }}
       >
-        {resolvedXLabel} {invertX ? "←" : "→"}
+        {resolvedXLabel} →
       </span>
       <span
+        className={s.plotAxis}
         style={{
-          position: "absolute",
           left: `${m.l + 1}%`,
           top: 0,
-          fontSize: 11,
-          color: "var(--muted)",
         }}
       >
         {invertY ? "↓" : "↑"} {resolvedYLabel}
@@ -640,7 +595,7 @@ export function LeaguePlot({
           className={s.plotDot}
           // Every club shows its crest (user, 20 Nov 2026); a large referential draws them smaller.
           data-dense={clubs.length > 30 || undefined}
-          data-self={club.id === dossier.id || highlight.includes(club.id)}
+          data-self={club.id === dossier.id}
           style={{
             left: `${px(club.values[x])}%`,
             top: `${py(club.values[y])}%`,
@@ -654,7 +609,7 @@ export function LeaguePlot({
           <Crest club={club} />
         </span>
       ))}
-      {hover && (
+      {clubs.includes(hover) && (
         <div
           className={s.plotTip}
           style={{
@@ -705,12 +660,6 @@ export function spectrumScale(values) {
     ticks.push(Math.round(k * step * 1e6) / 1e6);
   return ticks;
 }
-
-const median = (values) => {
-  const v = [...values].sort((a, b) => a - b),
-    m = v.length >> 1;
-  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
-};
 
 export function StyleSpectrum({
   dossier,
@@ -991,8 +940,8 @@ export function XgTrend({ rows, previous, window = 5 }) {
   const pure = means.findIndex((v) => v && v.n === window && !v.fromPrev);
   const split = pure < 0 ? usable.length - 1 : pure;
   const leadKind =
-    !means[0] || split === 0 ? null : prevSeason ? "previous" : "partial";
-  const peak = Math.max(0.5, ...xg, ...xga);
+    !means[0] || pure === 0 ? null : prevSeason ? "previous" : "partial";
+  const peak = Math.max(0.5, ...xg, ...xga, ...meanFor, ...meanAgainst);
   let step = peak > 2.5 ? 1 : 0.5;
   if (peak / step > 6) step *= 2;
   const top = Math.max(Math.ceil(peak / step) * step, peak * 1.04);
@@ -1059,12 +1008,7 @@ export function XgTrend({ rows, previous, window = 5 }) {
   }
   const pick = (event) => {
     const box = event.currentTarget.getBoundingClientRect();
-    const vx = event.clientX - box.left;
-    let best = 0;
-    days.forEach((d, i) => {
-      if (Math.abs(x(d) - vx) < Math.abs(x(days[best]) - vx)) best = i;
-    });
-    setActive(best);
+    setActive(nearestIndex(days, x, event.clientX - box.left));
   };
   const row = active == null ? null : usable[active];
   return (
@@ -1155,7 +1099,7 @@ export function XgTrend({ rows, previous, window = 5 }) {
               opacity={gap.faint ? 0.08 : 0.2}
             />
           ))}
-          {active != null && (
+          {row && (
             <line
               x1={x(days[active])}
               x2={x(days[active])}
@@ -1169,24 +1113,21 @@ export function XgTrend({ rows, previous, window = 5 }) {
               key={r.match.id ?? i}
               opacity={active == null || active === i ? 1 : 0.6}
             >
-              <circle
-                data-dot="against"
-                data-match={r.match.id}
-                cx={x(days[i])}
-                cy={y(r.opp.xg)}
-                r={active === i ? 4.5 : 3}
-                fill={AGAINST}
-                fillOpacity={active === i ? 1 : 0.55}
-              />
-              <circle
-                data-dot="for"
-                data-match={r.match.id}
-                cx={x(days[i])}
-                cy={y(r.own.xg)}
-                r={active === i ? 4.5 : 3}
-                fill={FOR}
-                fillOpacity={active === i ? 1 : 0.55}
-              />
+              {[
+                ["against", r.opp.xg, AGAINST],
+                ["for", r.own.xg, FOR],
+              ].map(([side, value, color]) => (
+                <circle
+                  key={side}
+                  data-dot={side}
+                  data-match={r.match.id}
+                  cx={x(days[i])}
+                  cy={y(value)}
+                  r={active === i ? 4.5 : 3}
+                  fill={color}
+                  fillOpacity={active === i ? 1 : 0.55}
+                />
+              ))}
             </g>
           ))}
           {known.length > 1 &&
@@ -1464,6 +1405,8 @@ const OUTCOME_KEY = {
 
 /** A shot's mark radius in pixels, by its xG: the same on every screen, so the key holds. */
 const shotRadius = (xg) => 2 + Math.sqrt(Math.max(0, xg)) * 17;
+const located = (shot) => Number.isFinite(shot.x) && Number.isFinite(shot.y);
+const withinPitch = (shot) => shot.x <= 40;
 
 /** Half pitch for a whole season of team shots, drawn at its measured width: goals filled in the
  * side's colour, saved shots filled grey, the others hollow; size by xG; a dashed arc at the
@@ -1471,15 +1414,17 @@ const shotRadius = (xg) => 2 + Math.sqrt(Math.max(0, xg)) * 17;
 function TeamShotMap({ side, title, shots, goalColor, depth }) {
   const { td, locale } = useI18n();
   const [ref, measured] = useBoxWidth(560);
-  const [active, setActive] = useState(null);
+  const [selected, setActive] = useState(null);
   const clip = useId();
   const w = Math.min(measured, 600);
-  const near = shots.filter((shot) => shot.x <= 40);
+  const points = shots.filter(located);
+  const near = points.filter(withinPitch);
+  const active = near.includes(selected) ? selected : null;
   const dist = (shot) => Math.hypot(shot.x, shot.y - 34);
   const total = sumKnown(shots.map((shot) => shot.xg));
   const goals = shots.filter((shot) => shot.outcome === "goal").length;
-  const meanDist = shots.length
-    ? shots.reduce((sum, shot) => sum + dist(shot), 0) / shots.length
+  const meanDist = points.length
+    ? points.reduce((sum, shot) => sum + dist(shot), 0) / points.length
     : null;
   const k = w / 68;
   const top = 2.6 * k;
@@ -1490,13 +1435,11 @@ function TeamShotMap({ side, title, shots, goalColor, depth }) {
     shotX = (shot) => X(68 - Math.min(68, Math.max(0, shot.y))),
     Y = (out) => top + out * k;
   const radius = (shot) => (Number.isFinite(shot.xg) ? shotRadius(shot.xg) : 2);
-  const kind = (shot) =>
-    shot.outcome === "goal"
-      ? "goal"
-      : shot.outcome === "saved"
-        ? "saved"
-        : "miss";
-  const order = { miss: 0, saved: 1, goal: 2 };
+  const kind = ({ outcome }) =>
+    outcome === "off" || outcome === "blocked"
+      ? "miss"
+      : (outcome ?? "unknown");
+  const order = { unknown: 0, miss: 1, saved: 2, goal: 3 };
   const drawn = [...near].sort(
     (a, b) =>
       order[kind(a)] - order[kind(b)] ||
@@ -1546,7 +1489,15 @@ function TeamShotMap({ side, title, shots, goalColor, depth }) {
   const arcLabel = meanDist != null && meanDist < depth - 1;
   return (
     <div data-shotmap={side} className={s.shotMap}>
-      <strong className={s.shotTitle}>{title}</strong>
+      <strong className={s.shotTitle}>
+        {title}
+        {near.length < shots.length && (
+          <small>
+            {" "}
+            · {near.length} / {shots.length} (≤ 40 m)
+          </small>
+        )}
+      </strong>
       <dl className={s.shotFigures}>
         {figures.map(([key, label, value]) => (
           <div key={key} data-figure={key}>
@@ -1639,39 +1590,44 @@ function TeamShotMap({ side, title, shots, goalColor, depth }) {
           )}
           {drawn.map((shot) => {
             const mark = kind(shot);
-            const unknown = !Number.isFinite(shot.xg);
-            const common = {
-              "data-mark": mark,
-              cx: shotX(shot),
-              cy: Y(shot.x),
-              r: radius(shot),
-              strokeDasharray: unknown ? "2 2" : undefined,
-            };
-            return mark === "goal" ? (
+            const cx = shotX(shot),
+              cy = Y(shot.x),
+              r = radius(shot);
+            const key = shot.markId ?? shot.id;
+            const dash = Number.isFinite(shot.xg) ? undefined : "2 2";
+            if (mark === "unknown")
+              return (
+                <rect
+                  key={key}
+                  data-mark={mark}
+                  x={cx - r}
+                  y={cy - r}
+                  width={2 * r}
+                  height={2 * r}
+                  fill="none"
+                  stroke="var(--muted)"
+                  strokeDasharray={dash}
+                />
+              );
+            return (
               <circle
-                key={shot.id}
-                {...common}
-                fill={goalColor}
-                stroke="var(--mq-pitch)"
-                strokeWidth="1.5"
-              />
-            ) : mark === "saved" ? (
-              <circle
-                key={shot.id}
-                {...common}
-                fill="var(--muted-light)"
-                fillOpacity="0.45"
-                stroke="var(--mq-pitch)"
-                strokeWidth="1"
-              />
-            ) : (
-              <circle
-                key={shot.id}
-                {...common}
-                fill="none"
-                stroke="var(--muted)"
-                strokeOpacity="0.6"
-                strokeWidth="1"
+                key={key}
+                data-mark={mark}
+                cx={cx}
+                cy={cy}
+                r={r}
+                fill={
+                  mark === "goal"
+                    ? goalColor
+                    : mark === "saved"
+                      ? "var(--muted-light)"
+                      : "none"
+                }
+                fillOpacity={mark === "saved" ? 0.45 : undefined}
+                stroke={mark === "miss" ? "var(--muted)" : "var(--mq-pitch)"}
+                strokeOpacity={mark === "miss" ? 0.6 : undefined}
+                strokeWidth={mark === "goal" ? 1.5 : 1}
+                strokeDasharray={dash}
               />
             );
           })}
@@ -1733,17 +1689,47 @@ function TeamShotMap({ side, title, shots, goalColor, depth }) {
   );
 }
 
+export function DetailPending({ state, lines = 4 }) {
+  const { td } = useI18n();
+  return state?.status === "error" ? (
+    <ClubLoading state={state} compact />
+  ) : (
+    <Skeleton label={td("club.loading.club")} lines={lines} />
+  );
+}
+
+export function ShotMapCard({ dossier, detailState }) {
+  const { td } = useI18n();
+  return (
+    <Card
+      title={td("club.matches.shotMapsTitle")}
+      term="Cartes des tirs"
+      text={td("club.matches.allComps")}
+    >
+      {dossier.detailed === false ? (
+        <DetailPending state={detailState} />
+      ) : (
+        <ShotPair profile={dossier.shotsAll} />
+      )}
+    </Card>
+  );
+}
+
 export function ShotPair({ profile, own, against }) {
   const { td, locale } = useI18n();
+  if (profile.matches === 0)
+    return <p className={s.muted}>{td("match.shotsUnavailable")}</p>;
   const ownTitle = own || td("club.shots.clubOwn");
   const againstTitle = against || td("club.shots.conceded");
   // One depth for both halves, fitted to the farthest shot drawn: the two maps compare.
-  const far = [...profile.mapFor, ...profile.mapAgainst]
-    .map((shot) => shot.x)
-    .filter((x) => x <= 40);
+  const drawn = [...profile.mapFor, ...profile.mapAgainst]
+    .filter(located)
+    .filter(withinPitch);
+  const far = drawn.map((shot) => shot.x);
   const depth = Math.min(40, Math.max(28, Math.ceil(Math.max(0, ...far) + 2)));
   return (
     <div className={s.shotPair}>
+      {localizePartOf(profile.matches, profile.totalMatches, td)}
       <div className={s.pitchPair}>
         <TeamShotMap
           side="for"
@@ -1785,6 +1771,9 @@ export function ShotPair({ profile, own, against }) {
         <span>
           <i className={s.legendRing} /> {td("club.shots.legendOffBlocked")}
         </span>
+        {drawn.some((shot) => !shot.outcome) && (
+          <span>□ {td("chart.outcomeLabel")} —</span>
+        )}
         <span>
           <i className={s.legendDash} /> {td("club.shots.legendAvgDist")}
         </span>
@@ -1806,9 +1795,14 @@ export function ShotPair({ profile, own, against }) {
 
 export function SituationTable({ profile }) {
   const { td, locale } = useI18n();
+  if (profile.matches === 0)
+    return <p className={s.muted}>{td("match.shotsUnavailable")}</p>;
   const keys = Object.keys(SITUATION_LABELS);
+  if (profile.unclassified.for.shots || profile.unclassified.against.shots)
+    keys.push("unclassified");
   return (
     <div className={s.tableScroll}>
+      {localizePartOf(profile.matches, profile.totalMatches, td)}
       <table className={s.table}>
         <caption className="sr-only">{td("club.sitTable.caption")}</caption>
         <thead>
@@ -1842,14 +1836,20 @@ export function SituationTable({ profile }) {
           {keys.map((key) => (
             <tr key={key}>
               <th scope="row">
-                {localizeSituationKey(key, td, SITUATION_LABELS[key])}
+                {SITUATION_LABELS[key]
+                  ? localizeSituationKey(key, td, SITUATION_LABELS[key])
+                  : "—"}
               </th>
-              <td>{profile.for[key].shots}</td>
-              <td>{fmtNum(profile.for[key].xg, 1, false, locale)}</td>
-              <td>{profile.for[key].goals}</td>
-              <td>{profile.against[key].shots}</td>
-              <td>{fmtNum(profile.against[key].xg, 1, false, locale)}</td>
-              <td>{profile.against[key].goals}</td>
+              {["for", "against"].map((side) => {
+                const bucket = profile[side][key] ?? profile.unclassified[side];
+                return (
+                  <React.Fragment key={side}>
+                    <td>{bucket.shots}</td>
+                    <td>{fmtNum(bucket.xg, 1, false, locale)}</td>
+                    <td>{bucket.goals}</td>
+                  </React.Fragment>
+                );
+              })}
             </tr>
           ))}
         </tbody>
@@ -1886,7 +1886,7 @@ export function MatchRowLink({ match, className, children }) {
   );
 }
 
-export function MatchRows({ rows, limit = 99, competitionName = true }) {
+export function MatchRows({ rows, limit, competitionName = true }) {
   const { td, lang, locale } = useI18n();
   const max = Math.max(
     1,
@@ -1961,13 +1961,11 @@ export function MatchRows({ rows, limit = 99, competitionName = true }) {
 /* ----------------------------------------------------------------- squad */
 
 /** `mark(playerId)`: what stands beside a player's name (the squad tab: his absence's mark), or nothing. */
-export function SquadTable({ dossier, mark = null, limit = 30 }) {
+export function SquadTable({ dossier, mark = null }) {
   const f = useFootballData();
   const { t, td, lang, locale } = useI18n();
-  const possible = dossier.allRecord.matches * 90 || 1;
-  const rows = dossier.squad.profiles
-    .filter((p) => p.minutes > 0)
-    .slice(0, limit);
+  const { possibleMinutes, profiles } = dossier.squad;
+  const rows = profiles.filter((p) => p.minutes > 0);
   const pctSep = lang === "fr" ? " %" : "%";
   return (
     <div className={s.tableScroll}>
@@ -1988,7 +1986,7 @@ export function SquadTable({ dossier, mark = null, limit = 30 }) {
               <Term label="Minutes">{td("club.squadTable.minutes")}</Term>
             </th>
             <th scope="col">
-              <Term label="Part du temps">
+              <Term label="Participation">
                 {td("club.squadTable.timeShare")}
               </Term>
             </th>
@@ -2008,9 +2006,14 @@ export function SquadTable({ dossier, mark = null, limit = 30 }) {
         </thead>
         <tbody>
           {rows.map((player) => {
-            const share = (100 * player.minutes) / possible;
-            const xg = player.stats.xg?.sum ?? null,
-              xa = player.stats.xa?.sum ?? null;
+            const share =
+              player.minutes <= possibleMinutes
+                ? (100 * player.minutes) / possibleMinutes
+                : null;
+            const sum = (key) =>
+              player.stats[key]?.count === player.matches
+                ? player.stats[key].sum
+                : null;
             return (
               <tr key={player.id}>
                 <th scope="row">
@@ -2042,24 +2045,22 @@ export function SquadTable({ dossier, mark = null, limit = 30 }) {
                 <td>{player.knownStarts ? player.starts : "—"}</td>
                 <td>{fmtNum(player.minutes, 0, false, locale)}</td>
                 <td>
-                  <span className={s.share}>
-                    <span>
-                      <i style={{ width: `${Math.min(100, share)}%` }} />
+                  {share == null ? (
+                    "—"
+                  ) : (
+                    <span className={s.share}>
+                      <span>
+                        <i style={{ width: `${share}%` }} />
+                      </span>
+                      {fmtNum(share, 0, false, locale)}
+                      {pctSep}
                     </span>
-                    {fmtNum(share, 0, false, locale)}
-                    {pctSep}
-                  </span>
+                  )}
                 </td>
+                <td>{fmtNum(sum("goals"), 0, false, locale)}</td>
+                <td>{fmtNum(sum("assists"), 0, false, locale)}</td>
                 <td>
-                  {fmtNum(player.stats.goals?.sum ?? null, 0, false, locale)}
-                </td>
-                <td>
-                  {fmtNum(player.stats.assists?.sum ?? null, 0, false, locale)}
-                </td>
-                <td>
-                  {xg == null && xa == null
-                    ? "—"
-                    : fmtNum((xg || 0) + (xa || 0), 1, false, locale)}
+                  {fmtNum(sumKnown([sum("xg"), sum("xa")]), 1, false, locale)}
                 </td>
                 <td>
                   {player.score == null ? (
@@ -2083,8 +2084,22 @@ export function SquadTable({ dossier, mark = null, limit = 30 }) {
 /* --------------------------------------------------------- league table */
 
 /** A table's club: a link to its page, except the club the page is about. */
-function ClubCell({ club, self, children }) {
+function ClubCell({ club, self, position, withLeague = false }) {
   const f = useFootballData();
+  const children = (
+    <>
+      <span className={s.muted} style={{ width: 18, textAlign: "right" }}>
+        {position}
+      </span>
+      <Crest club={club} />
+      <span title={club.name}>
+        {clubLabel(club.name)}
+        {withLeague && (
+          <small className={s.muted}> · {club.league?.name}</small>
+        )}
+      </span>
+    </>
+  );
   if (self || !club.id) return <span className={s.clubCell}>{children}</span>;
   return (
     <Link
@@ -2156,7 +2171,7 @@ export function LeagueTable({ dossier, sort = "points", compact = false }) {
             {!compact && (
               <th scope="col">
                 <Term label="Diff. xG / match">
-                  {td("club.leagueTable.diffXg")}
+                  {td("club.kpi.diffXgMatch")}
                 </Term>
               </th>
             )}
@@ -2178,16 +2193,11 @@ export function LeagueTable({ dossier, sort = "points", compact = false }) {
             return (
               <tr key={club.id} data-self={club.id === dossier.id}>
                 <th scope="row">
-                  <ClubCell club={club} self={club.id === dossier.id}>
-                    <span
-                      className={s.muted}
-                      style={{ width: 18, textAlign: "right" }}
-                    >
-                      {i + 1}
-                    </span>
-                    <Crest club={club} />
-                    <span title={club.name}>{clubLabel(club.name)}</span>
-                  </ClubCell>
+                  <ClubCell
+                    club={club}
+                    self={club.id === dossier.id}
+                    position={i + 1}
+                  />
                 </th>
                 <td className={s.muted}>
                   {sort === "xpts" ? club.position : club.xptsPosition}
@@ -2243,7 +2253,7 @@ export function LeagueTable({ dossier, sort = "points", compact = false }) {
                         : undefined
                     }
                   >
-                    {fmtNum(xg.delta, 1, true, locale)}
+                    {fmtNum(xg.perMatch, 1, true, locale)}
                   </td>
                 )}
               </tr>
@@ -2313,19 +2323,12 @@ export function ExpectedGapTable({ dossier }) {
             return (
               <tr key={club.id} data-self={club.id === dossier.id}>
                 <th scope="row">
-                  <ClubCell club={club} self={club.id === dossier.id}>
-                    <span
-                      className={s.muted}
-                      style={{ width: 18, textAlign: "right" }}
-                    >
-                      {i + 1}
-                    </span>
-                    <Crest club={club} />
-                    <span title={club.name}>
-                      {clubLabel(club.name)}
-                      <small className={s.muted}> · {club.league?.name}</small>
-                    </span>
-                  </ClubCell>
+                  <ClubCell
+                    club={club}
+                    self={club.id === dossier.id}
+                    position={i + 1}
+                    withLeague
+                  />
                 </th>
                 <td className={s.muted}>
                   {club.leaguePosition

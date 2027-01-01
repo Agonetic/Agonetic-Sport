@@ -278,6 +278,20 @@ class TestME7DatabaseAndViewsE2E(unittest.TestCase):
             self.assertIsNone(x("SELECT squad_value_eur FROM api.club_squad(2024::smallint, 1)").fetchone())
             self.assertEqual(x("SELECT squad_value_eur, read_on FROM api.club_squad(2025::smallint, 1)").fetchone(), cur)
 
+        with self.db.transaction(force_rollback=True):
+            x("UPDATE core.players SET birth_date=NULL WHERE id=101")
+            x("INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played) VALUES (2024,501,1,101,45)")
+            x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('player','transfermarkt','80601',101)")
+            x("INSERT INTO core.provider_players(provider,provider_key,birth_date,read_on) VALUES ('transfermarkt','80601','2007-01-01','2025-06-01')")
+            profile = "SELECT average_age, squad_size, squad_value_eur FROM api.club_squad(2024::smallint, 1)"
+            self.assertEqual(x(profile).fetchone(), (22, 2, 45000000))
+            x("""INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+                     release_sha256,direction,anchor_tier,anchor_provider,anchor_key,status)
+                 VALUES ('player','transfermarkt','80600',101,'r1','v1',repeat('a',64),'forward','tier0a','pitchapi','p_aaaab1','quarantined'),
+                        ('team','transfermarkt','old-club',1,'r2','v1',repeat('a',64),'forward','tier0a','pitchapi','t_aaaaa1','quarantined')""")
+            self.assertIsNone(x("SELECT * FROM api.club_squad(2025::smallint, 1)").fetchone())
+            self.assertEqual(x(profile).fetchone(), (26, 2, 45000000))
+
     def squad_plan(self, season, club):
         """The plan of api.club_squad's statement, as the planner sees it with its two arguments, and all its nodes."""
         body = self.db.execute("SELECT prosrc FROM pg_proc WHERE oid = 'api.club_squad(smallint, integer)'::regprocedure").fetchone()[0]
@@ -443,7 +457,11 @@ class TestME7DatabaseAndViewsE2E(unittest.TestCase):
                 if "Relation Name" in node:
                     scans.add(node["Relation Name"])
                     self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 2)
-            self.assertEqual(scans, {"match_events_s2025", "matches"})
+                    # The common event view also looks up a report by season and match.
+                    # No report may supply or hide a dismissal.
+                    if node["Relation Name"] == "match_goal_reports":
+                        self.assertEqual(node["Actual Rows"], 0)
+            self.assertEqual(scans, {"match_events_s2025", "matches", "match_goal_reports"})
 
     def test_me2a_me7d_inplay_events_and_finished_guards_in_sql(self):
         x = self.db.execute

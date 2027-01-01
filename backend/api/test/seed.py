@@ -3,15 +3,15 @@
 import datetime
 import hashlib
 import sys
+import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import tempfile
+BACKEND = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(BACKEND / "tests"))
 
 from template_base import clone, migrations_key
 
-BACKEND = Path(__file__).resolve().parents[2]
 REPO_ROOT = BACKEND.parent
 SEED_INPUT_FILES = (
     Path(__file__).resolve(),
@@ -19,8 +19,10 @@ SEED_INPUT_FILES = (
     BACKEND / "tests/cup_samples.py",
     BACKEND / "tests/template_base.py",
     BACKEND / "tests/test_open_matchday.py",
+    BACKEND / "tests/fixtures/openligadb/dfb-2025.json",
 )
 SEED_INPUT_DIRS = (
+    (BACKEND / "tests/fixtures/open_matchday", (".csv", ".json")),
     (BACKEND / "vega", (".py", ".mjs", ".js", ".json")),
     (BACKEND / "archives", (".py", ".mjs", ".js", ".json")),
     (BACKEND / "sources", (".py", ".mjs", ".js", ".json")),
@@ -56,7 +58,7 @@ def seed_key():
     return h.hexdigest()[:16]
 
 TEAMS = {1: ("t_aaaaa1", "Olympique Été", "FRA"), 2: ("t_aaaaa2", "Racing Club", "FRA"), 3: ("t_aaaaa3", "Stade Nord", None), 4: ("t_aaaaa4", "Union Sud", "FRA")}
-# Players: (id, key, name, team); stats per match: (match, minutes, level, goals, xg, shots, passes ok/att, position, starter, saves, prevented),
+# Players: id -> (key, name). Stats: (player, match, team, minutes, level, goals, xg, shots, passes ok/att, position, starter, saves, prevented),
 # the level giving the match's Agonetic grade below: z = 3 (level − 7).
 PLAYERS = {101: ("p_aaaab1", "Élie Durand"), 102: ("p_aaaab2", "Marc Petit"), 103: ("p_aaaab3", "Hugo Sud"), 104: ("p_aaaab4", "Cristiano Test")}
 STATS = [

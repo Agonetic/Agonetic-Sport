@@ -1,11 +1,13 @@
 // A percentage's own record (docs/FAILURE_MODES_TOOLS.md, FR-9): all a match page needs of it.
+import { previewChances } from "./cup-matches.js";
 const NEARBY = 5,
   ENOUGH = 100;
 /** By whole percentage: how many chances were said within five points of it, and came true. */
 export function trackTable(list) {
   const table = Array.from({ length: 101 }, () => [0, 0]);
-  for (const m of list)
-    m.chances.forEach((p, i) => {
+  for (const m of list) {
+    const [home, draw, away] = m.chances;
+    previewChances({ home, draw, away }).forEach((p, i) => {
       const at = Math.round(100 * p);
       for (
         let k = Math.max(0, at - NEARBY);
@@ -16,6 +18,7 @@ export function trackTable(list) {
         table[k][1] += +(m.result === i);
       }
     });
+  }
   return table;
 }
 

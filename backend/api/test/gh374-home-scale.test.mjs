@@ -59,6 +59,33 @@ test("GH374-budget: /api/read/home runs <= 2 queries on cold miss and 1 query on
   assert.equal(params[2][0], 2026);
 });
 
+test("the pinned home revalidates in one statement and reloads in two", async () => {
+  const snapshot = { generation: "7", published_at: "2026-12-06T00:00:00Z", partition_count: 1 };
+  let reads = 0;
+  const route = createHomeReadRoute(async sql => {
+    reads++;
+    return [sql.includes("/*vega:v2:home*/") ? { ...snapshot, records: {} } :
+      { ...snapshot, editions: [], extra: [], season_id: 2026, ids: [1] }];
+  }, () => Date.parse("2026-12-06T12:00:00Z"));
+  const path = "/api/read/home";
+  const url = new URL("https://api.test" + path + "?season=2026/2027&leagues=l_3FJFUl&generation=7");
+  const request = async (method, tag) => {
+    reads = 0;
+    const result = await route(new Request(url, { method, headers: tag ? { "if-none-match": tag } : {} }), path, url.searchParams);
+    return [result.status, reads, result.headers.get("etag")];
+  };
+  const [status, count, etag] = await request("GET");
+  assert.deepEqual([status, count], [200, 2]);
+  assert.ok(etag);
+  assert.deepEqual(await request("GET", etag), [304, 1, etag]);
+  assert.deepEqual(await request("HEAD"), [200, 1, etag]);
+  assert.deepEqual(await request("GET", 'W/"old"'), [200, 2, etag]);
+  snapshot.partition_count++;
+  const [changed, queries, next] = await request("GET", etag);
+  assert.deepEqual([changed, queries], [200, 2]);
+  assert.notEqual(next, etag);
+});
+
 test("GH374-2: /api/read/home parity across scopes, archive, dirty fallback, UCL raceOpen, empty scope and generation fence", { skip }, async () => {
   const baseAll = await get("/api/read/home?season=2025/2026&leagues=all");
   assert.equal(baseAll.response.status, 200);

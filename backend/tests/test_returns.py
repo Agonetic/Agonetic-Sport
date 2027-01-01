@@ -62,6 +62,8 @@ class StepsTest(unittest.TestCase):
 
     def test_a_player_is_coming_back_while_his_return_is_recent(self):
         seq = played(range(8)) + [(WEEK[14], 1, 30), (WEEK[15], 1, 60)]
+        self.assertIsNone(returns.current(seq, CLUBS, WEEK[13]))
+        self.assertEqual(returns.current(seq, CLUBS, WEEK[14])["minutes_back"], 30)
         # Between match 15 and match 16: two club matches since return, mean 45.0 min.
         state = returns.current(seq, CLUBS, WEEK[15] + timedelta(days=1))
         self.assertEqual((state["days"], state["missed"], state["bucket"], state["matches_back"], state["minutes_back"], state["usual"]),

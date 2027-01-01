@@ -16,6 +16,7 @@ import {
   spaced,
   sheet,
   readCandidates,
+  SIGNING_MINUTES,
 } from "../../services/signing.js";
 import { usePlayerSwapRead } from "../../services/player-swap.js";
 import { again } from "../../services/again.js";
@@ -26,6 +27,7 @@ import {
 import { json, useResource } from "../../services/resources.js";
 import SelectPill from "../SelectPill.jsx";
 import ToolView, { ToolFailed } from "../ToolView.jsx";
+import Range from "./Range.jsx";
 import { Empty, Skeleton } from "../UI.jsx";
 import {
   Block,
@@ -37,11 +39,11 @@ import {
   path,
   scale,
   signed,
+  tickLabel,
   ticks,
   toneOf,
 } from "../analysis-kit.jsx";
 
-const LEAST = 450;
 /** Only the strongest clubs' players: a weak league flatters a score (SG-6). */
 const STRONGEST = 100;
 const SHAPE = {
@@ -54,7 +56,7 @@ const SHAPE = {
 function useSquad(season, club) {
   return useResource(
     `tool-squad:${season}:${club}`,
-    () =>
+    ({ signal }) =>
       again(() =>
         json(
           "/api/read/club?" +
@@ -66,6 +68,7 @@ function useSquad(season, club) {
               detail: "full",
               limit: "100",
             }),
+          { signal },
         ),
       ).then((body) => {
         const players = new Map(),
@@ -84,7 +87,7 @@ function useSquad(season, club) {
           players.set(a.playerId, p);
         }
         return [...players.values()]
-          .filter((p) => p.minutes >= LEAST)
+          .filter((p) => p.minutes >= SIGNING_MINUTES)
           .sort((a, b) => b.minutes - a.minutes);
       }),
     Boolean(season && club),
@@ -105,7 +108,10 @@ function useSheets(ids) {
             ({ data }) => {
               out[id] = sheet(data);
             },
-            () => failed++,
+            () => {
+              out[id] = null;
+              failed++;
+            },
           ),
         ),
       );
@@ -119,10 +125,10 @@ function useSheets(ids) {
 }
 
 /** Only Recruter knows a whole shortlist for the same outgoing player. */
-function useCandidates(season, out, ids) {
-  const together = ids.length > 1 && !ids.includes(out);
+function useCandidates(season, club, out, ids) {
+  const together = ids.length > 1;
   const group = useResource(
-    `tool-candidates:${season}:${out}:${ids.join(",")}`,
+    `tool-candidates:${season}:${club}:${out}:${ids.join(",")}`,
     ({ signal }) =>
       readCandidates(season, out, ids, (url) =>
         again(() => json(url, { signal })),
@@ -133,10 +139,21 @@ function useCandidates(season, out, ids) {
   const individual = separate ? ids : [];
   const swapping = usePlayerSwapRead(season, out, individual);
   const reading = useSheets(individual);
+  const swaps = separate
+    ? swapping.value?.filter((a) => a?.club?.id === club)
+    : group.value?.swaps;
   return {
-    swaps: separate ? swapping.value : group.value?.swaps,
+    swaps,
     sheets: separate ? reading.value : group.value?.sheets,
     reads: separate ? [swapping, reading] : [group],
+    missing:
+      separate &&
+      swaps?.some(
+        (a) =>
+          Number.isFinite(a.estimate?.pointsPerSeason) &&
+          reading.value?.[a.in.id] === null,
+      ) &&
+      reading,
   };
 }
 
@@ -195,7 +212,7 @@ function Market({ rows, within, budget, picked, onPick, best }) {
                   y2={y(v)}
                 />
                 <text x="34" y={y(v) + 4} textAnchor="end">
-                  {signed(v, v % 1 ? 1 : 0)}
+                  {tickLabel(v, signed)}
                 </text>
               </g>
             ))}
@@ -227,7 +244,7 @@ function Market({ rows, within, budget, picked, onPick, best }) {
                 y={h - 8}
                 textAnchor={v ? "middle" : "start"}
               >
-                {fmt(v, 0)} M€
+                {tickLabel(v)} M€
               </text>
             ))}
           </>
@@ -250,7 +267,8 @@ function SigningTool({ club }) {
       // Opens on the weakest link of the usual eleven.
       squad.value?.slice(0, 11).sort((a, b) => a.score - b.score)[0] ||
       null;
-  // Any answer of the model says which role it reads him in.
+  // The grouped estimates omit the club. Only request them after an individual
+  // answer confirms the model still places the outgoing player here.
   const probing = usePlayerSwapRead(
     f.season,
     leaving?.id || "",
@@ -262,11 +280,11 @@ function SigningTool({ club }) {
       : [],
   );
   const probe = probing.value,
-    role = probe?.find((a) => a?.role)?.role || "",
+    role = probe?.find((a) => a?.club?.id === club && a.role)?.role || "",
     ranking = useWholeRanking(role ? f.season : "", { role }),
     strong = useClubRanking(f.season);
   const candidates = useMemo(() => {
-    if (strong.loading) return [];
+    if (!role || strong.loading) return [];
     const known = new Set(
       (strong.value || []).slice(0, STRONGEST).map((c) => c.teamId),
     );
@@ -274,14 +292,16 @@ function SigningTool({ club }) {
       (ranking.value?.rows || []).filter(
         (r) =>
           !r.provisional &&
+          r.playerId !== leaving?.id &&
           r.teamId !== club &&
           (!known.size || known.has(r.teamId)),
       ),
       20,
     );
-  }, [ranking.value, club, strong.loading, strong.value]);
-  const { swaps, sheets, reads } = useCandidates(
+  }, [ranking.value, club, leaving?.id, role, strong.loading, strong.value]);
+  const { swaps, sheets, reads, missing } = useCandidates(
     f.season,
+    club,
     leaving?.id || "",
     candidates.map((r) => r.playerId),
   );
@@ -312,6 +332,7 @@ function SigningTool({ club }) {
       .filter((r) => r && Number.isFinite(r.value))
       .sort((a, b) => b.gain - a.gain);
   }, [swaps, sheets, candidates]);
+  if (!rows?.length && missing) broken.push(missing);
   const within = affordable(rows || [], { budget, age }),
     best = frontier(within),
     top = within[0],
@@ -320,7 +341,7 @@ function SigningTool({ club }) {
     squad.loading ||
     strong.loading ||
     (role && ranking.loading) ||
-    (leaving && (probe === undefined || (role && !rows)));
+    (leaving && (probe === undefined || (candidates.length > 0 && !rows)));
   return (
     <>
       <div className="tool-bar">
@@ -332,41 +353,28 @@ function SigningTool({ club }) {
             onChange={(joueur) => patch({ joueur })}
           />
         )}
-        <label className="tool-range">
-          <span>
-            {tl("signing.budget")} <b>{fmt(budget, 0)} M€</b>
-          </span>
-          <input
-            type="range"
-            min="5"
-            max="200"
-            step="5"
-            value={budget}
-            style={{ "--v": `${((budget - 5) / 195) * 100}%` }}
-            onChange={(e) => patch({ budget: +e.target.value })}
-          />
-        </label>
-        <label className="tool-range">
-          <span>
-            {tl("signing.age")}{" "}
-            <b>
-              {age >= AGES.most
-                ? tl("signing.anyAge")
-                : tl("signing.years", { age })}
-            </b>
-          </span>
-          <input
-            type="range"
-            min={AGES.least}
-            max={AGES.most}
-            step="1"
-            value={age}
-            style={{
-              "--v": `${((age - AGES.least) / (AGES.most - AGES.least)) * 100}%`,
-            }}
-            onChange={(e) => patch({ age: +e.target.value })}
-          />
-        </label>
+        <Range
+          label={tl("signing.budget")}
+          text={`${fmt(budget, 0)} M€`}
+          min={5}
+          max={200}
+          step={5}
+          value={budget}
+          onChange={(budget) => patch({ budget })}
+        />
+        <Range
+          label={tl("signing.age")}
+          text={
+            age >= AGES.most
+              ? tl("signing.anyAge")
+              : tl("signing.years", { age })
+          }
+          min={AGES.least}
+          max={AGES.most}
+          step={1}
+          value={age}
+          onChange={(age) => patch({ age })}
+        />
       </div>
       {broken.length ? (
         <ToolFailed onRetry={() => broken.forEach((read) => read.retry())} />

@@ -71,23 +71,18 @@ class AssignmentTest(unittest.TestCase):
         roles = (["goalkeeper"] * 2 + ["centre_back"] * 4 + ["full_back"] * 3 + ["defensive_midfielder"] * 3
                  + ["central_midfielder"] * 3 + ["winger"] * 2 + ["centre_forward"] * 3)
         candidates = [(i, role, 90, 0.1 * (i % 7)) for i, role in enumerate(roles)]
-        # Three outstanding forwards and few wingers: two forwards up front pay more than wingers.
+        # Two outstanding forwards and few wingers.
         candidates += [(100, "centre_forward", 90, 3.0), (101, "centre_forward", 90, 2.9)]
         formation, total, slots = rounds.team_of_round(candidates)
         self.assertEqual(len(slots), 11)
         self.assertEqual(len({s[3][0] for s in slots}), 11)
         self.assertTrue(all(s[3][1] in rounds.SLOT_ROLES[s[2]] for s in slots))
-        self.assertIn(formation, ("4-4-2", "3-5-2"))
+        self.assertEqual(formation, "3-5-2")
         self.assertIn(100, {s[3][0] for s in slots})
         self.assertIn(101, {s[3][0] for s in slots})
-        # The best formation: no other one reaches its total.
-        for other in rounds.FORMATIONS:
-            pool = [c for c in candidates if c[2] >= 60]
-            slots_other = rounds.formation_slots(other)
-            costs = [[-c[3] if c[1] in rounds.SLOT_ROLES[slot] else 1e6 for c in pool] for _, _, slot in slots_other]
-            picked = rounds.assign(costs)
-            if all(costs[i][j] < 1e6 for i, j in enumerate(picked)):
-                self.assertLessEqual(sum(pool[j][3] for j in picked), total + 1e-9)
+        # Keeper .1, three centre backs 1.2, wing backs .7, midfield 1.5, forwards 5.9.
+        self.assertAlmostEqual(total, 9.4)
+        self.assertAlmostEqual(total, sum(slot[3][3] for slot in slots))
         # Players of fewer than 60 minutes are left out unless nothing else fills a team.
         short = [(i, role, 30, z) for i, role, _, z in candidates]
         self.assertIsNone(rounds.team_of_round(short))
@@ -124,6 +119,22 @@ class HeldMatchesTest(unittest.TestCase):
 class UnlabelledPeersAndAmendmentTest(unittest.TestCase):
     """Prevent premature round closure when PitchAPI leaves upcoming matchweek fixtures
     with round_id IS NULL, and ensure amended rounds refresh season projections."""
+
+    def test_only_the_same_fixture_in_the_same_matchweek_replaces_a_postponement(self):
+        sat = datetime(2026, 12, 5, 15, tzinfo=timezone.utc)
+        sun = sat + timedelta(days=1)
+        mon = sat + timedelta(days=2)
+        rows = [(1, 1, 13, "13", "finished", sat, 1, 2),
+                (1, 2, None, None, "postponed", sun, 3, 4)]
+        for home, away, expected in ((3, 4, [("not_started", mon)]), (4, 3, []), (3, 5, [])):
+            fixtures = rows + [(1, 3, None, None, "not_started", mon, home, away)]
+            self.assertEqual(rounds.pending_round_matches(fixtures, rounds.season_rounds(fixtures)).get((1, "r13"), []), expected)
+        # Two rounds can feature the same ordered pair. Monday is closest to Tuesday's round.
+        fixtures = rows + [(1, 3, None, None, "not_started", mon, 3, 4),
+                           (1, 4, 14, "14", "finished", mon + timedelta(days=1), 1, 2),
+                           (1, 5, None, None, "not_started", mon, 3, 5)]
+        self.assertEqual(rounds.pending_round_matches(fixtures, rounds.season_rounds(fixtures)),
+                         {(1, "r14"): [("not_started", mon)]})
 
     def test_unlabelled_sunday_matches_hold_saturday_round_open(self):
         sat = datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc)
@@ -288,8 +299,6 @@ class UnlabelledPeersAndAmendmentTest(unittest.TestCase):
                     return type("C", (), {"fetchall": lambda _self: [(2026, sun + timedelta(hours=3))]})()
                 if "FROM agg.league_rounds WHERE season_id" in s:
                     return type("C", (), {"fetchall": lambda _self: [tuple(known_row)]})()
-                if "FROM agg.league_round_matches" in s or "FROM agg.round_season_race" in s:
-                    return type("C", (), {"fetchall": lambda _self: []})()
                 if "UPDATE agg.league_rounds" in s:
                     updates.append((s, params))
                     # Apply amendment to in-memory state so a second call verifies idempotency.

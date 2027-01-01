@@ -35,7 +35,7 @@ from datetime import date, timedelta
 import io
 import re
 
-from . import MAX_SILENT, SILENT, SourceError, failure, failure_once, fixture_identity, open_matchday_history, opta_leagues, same_match, snapshot
+from . import MAX_SILENT, SILENT, SourceError, failure, failure_once, fixture_identity, open_matchday_history, open_matchday_periods, opta_leagues, same_match, snapshot
 from .cups import _round, _team
 from .. import match_reports
 from ..scope import excluded_folder
@@ -92,7 +92,6 @@ PERIODS = (("all", ""), ("first_half", "_1h"), ("second_half", "_2h"))
 PARTLY_READ = "PARTLY_READ"
 # The columns each file must have for its rows to name a match (and a result its score).
 HEADERS = {"results": {"date", "home", "away", "ft_home", "ft_away"}, "fixtures": {"date", "home", "away"}}
-DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 # The source's country codes the base writes otherwise (core.countries, PitchAPI's teams).
@@ -115,6 +114,13 @@ def _int(value):
 
 def _count(value):
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _valid_day(value):
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
 
 
 def season_label(code):
@@ -150,11 +156,12 @@ def read_files(get, league, code, folder):
     return out["results"], out["fixtures"]
 
 
-def candidate(folder, season, results, fixtures, label, report=None):
+def candidate(folder, season, results, fixtures, label, report=None, *, undated=None):
     """{provider key: row} of the snapshot, results first then fixtures, in source order.
 
     A result row names both sides, its day and its two goals (INVALID_RESULT_ROW otherwise); a
-    fixture row without them names no match and is skipped. A fixture with the key of a result is
+    fixture without a valid day is skipped, but its clubs and round can still rule out a
+    withdrawal (see _pending_fixtures). A fixture with the key of a result is
     that result. Rows of one key otherwise make one match, from the last of them (as before). A result
     contradicting an organizer's attested final takes that final, the contradiction added to `report`
     (open_matchday_history.final_score, FAILURE_MODES.md §41)."""
@@ -164,10 +171,13 @@ def candidate(folder, season, results, fixtures, label, report=None):
         for item in items:
             home, away, day = (item.get("home") or "").strip(), (item.get("away") or "").strip(), (item.get("date") or "").strip()
             home, away = SPELLINGS.get(home, home), SPELLINGS.get(away, away)
+            stage = (item.get("gw") or "").strip() or None
             goals = (_int(item.get("ft_home")), _int(item.get("ft_away"))) if status == "finished" else (None, None)
-            if not home or not away or not DAY.fullmatch(day):
+            if not home or not away or not _valid_day(day):
                 if status == "finished":
                     raise SourceError("INVALID_RESULT_ROW", f"{label}: a result without its sides or day: {dict(item)}")
+                if home and away and undated is not None:
+                    undated[home, away].add(stage)
                 continue
             if status == "finished" and None in goals:
                 raise SourceError("INVALID_RESULT_ROW", f"{label}: {day} {home}–{away} without its goals: {item.get('ft_home')!r}–{item.get('ft_away')!r}")
@@ -176,7 +186,7 @@ def candidate(folder, season, results, fixtures, label, report=None):
                 goals = open_matchday_history.final_score(key, goals, attestations[key], report)
             half = (_int(item.get("ht_home")), _int(item.get("ht_away")))
             row = {
-                "status": status, "home": home, "away": away, "date": day, "round": (item.get("gw") or "").strip() or None,
+                "status": status, "home": home, "away": away, "date": day, "round": stage,
                 "home_score": goals[0], "away_score": goals[1],
                 "home_score_ht": half[0] if None not in half else None, "away_score_ht": half[1] if None not in half else None,
                 "stats": _row_stats(item),
@@ -185,19 +195,34 @@ def candidate(folder, season, results, fixtures, label, report=None):
                 continue  # a fixture still listed after its result: the result is the match
             out.pop(key, None)
             out[key] = row
+    return out
+
+
+def _drop_stale_fixtures(out):
     # The fixture file may still carry yesterday's listing beside the final.
     # Require the same round, both sides and an unambiguous pair. Results win
     # regardless of which locator was already in the database.
     rounds = defaultdict(list)
+    missing = {}
     for key, row in out.items():
         if row["round"]:
             rounds[row["home"], row["away"], row["round"]].append(key)
+        else:
+            missing[row["home"], row["away"], date.fromisoformat(row["date"]).toordinal()] = row
+    if missing:
+        for row in out.values():
+            day = date.fromisoformat(row["date"]).toordinal()
+            for shift in (-1, 1):
+                other = missing.get((row["home"], row["away"], day + shift))
+                if other and other["status"] != row["status"]:
+                    final, fixture = (row, other) if row["status"] == "finished" else (other, row)
+                    raise SourceError("AMBIGUOUS_RESCHEDULE", f"{row['home']}–{row['away']}: fixture {fixture['date']}, "
+                                      f"result {final['date']} {final['home_score']}-{final['away_score']}, missing round")
     for group in rounds.values():
         if len(group) == 2:
             a, b = group
             if out[a]["status"] != out[b]["status"] and _adjacent(out[a]["date"], out[b]["date"]):
                 del out[b if out[a]["status"] == "finished" else a]
-    return out
 
 
 def _adjacent(a, b):
@@ -239,6 +264,43 @@ def _write_stats(conn, season, match, row, home, away):
             [season, match, team, period, *columns.values()],
         ).rowcount
     return bool(changed)
+
+
+def _pending_fixtures(conn, before, snap, undated):
+    """Keep a stored fixture when the files still list it without a usable date.
+
+    Compare only leaving and arriving rows. An unchanged tie between the same clubs
+    cannot supply the missing date. A distinct round can identify the other leg.
+    """
+    leaving = defaultdict(set)
+    if undated:
+        for key, m in before.items():
+            teams = m["home_team_name"], m["away_team_name"]
+            if teams in undated and key not in snap and m["status"] == "not_started":
+                leaving[teams].add(key)
+    if not leaving:
+        return set()
+    ids = sorted({before[k]["round_id"] for keys in leaving.values() for k in keys if before[k]["round_id"]})
+    rounds = dict(conn.execute("SELECT id, name FROM core.rounds WHERE id = ANY(%s)", (ids,))) if ids else {}
+    arriving = defaultdict(list)
+    for key, row in snap.items():
+        if key not in before:
+            arriving[row["home"], row["away"]].append(row["round"])
+    pending = set()
+    for teams, keys in leaving.items():
+        dated = arriving[teams]
+        overlap = False
+        for key in keys:
+            stage = rounds.get(before[key]["round_id"])
+            if stage and None not in undated[teams] and stage not in undated[teams]:
+                continue
+            if dated and (not stage or None in dated or stage in dated):
+                overlap = True  # a unique valid reschedule takes precedence
+            else:
+                pending.add(key)
+        if overlap and (len(keys - pending) != 1 or len(dated) != 1):
+            raise SourceError("INVALID_FIXTURE_DATE", f"Cannot distinguish the dated and undated ties of {teams[0]}–{teams[1]}")
+    return pending
 
 
 def reschedules(conn, before, snap, preserved):
@@ -302,14 +364,10 @@ def _of_opta(conn, folder, edition, league, before, snap, cup_key):
     return before, theirs, set(kept)
 
 
-def _window_start(snap):
-    return min((row["date"] for row in snap.values() if row["status"] == "finished"), default="")
-
-
 def _refuse_truncated(cup_key, stored, snap, named):
     """Refuse the files that name none of the results of `stored`, or lack more than LACKING of them inside their window."""
     results = {k: m for k, m in stored.items() if m["status"] == "finished"}
-    start = _window_start(snap)
+    start = min((row["date"] for row in snap.values() if row["status"] == "finished"), default="")
     window = [k for k, m in results.items() if (m["match_date"] or "") >= start]
     gone = sorted(k for k in window if k not in named)
     if results and (named.isdisjoint(results) or len(gone) > max(LACKING[0], LACKING[1] * len(window))):
@@ -343,17 +401,20 @@ def _respelt(folder, season, snap, before, clubs, shown):
                 continue
         if k not in out:
             out[k] = row
+    # The result and the old listing can first agree on the clubs after a rename.
+    _drop_stale_fixtures(out)
     # Two rows of the files under two names, neither stored.
     new = {k: clubs.of_file(row) for k, row in out.items() if k not in keys}
     for k, other in same_match.find(new, {k: clubs.of_file(row) for k, row in out.items()}, set(out), strangers).items():
         if k in out and other in out and (other in keys or list(out).index(other) < list(out).index(k)):
             twice += out.pop(k)["status"] == "finished"
-    return out, twice
+    return out, twice, names
 
 
 def _apart(conn, folder, season, edition, before, snap, attested, cup_key):
     """Tell each row of the files apart (docs/audits/2026-12-25/FAILURE_MODES_FROZEN_CUPS.md): a dict of
-    `rows`: the rows under the names the base has; `twice`: the results of the files that were a match already given;
+    `rows`: the rows under the names the base has; `names`: unambiguous renames established by those rows;
+    `twice`: the results of the files that were a match already given;
     `before`: the stored matches left to the files; `theirs`: {key in the files: key stored} of the rows not to write;
     `opta`: {key: match} Opta holds in the edition; `beside`: {key of a match of the source: (it, the key of the same one that stays)};
     `finals`: {key of a match of Opta's: its reviewed score}; `differ`: what to trace of the ties whose two scores differ."""
@@ -361,13 +422,16 @@ def _apart(conn, folder, season, edition, before, snap, attested, cup_key):
     lone = {k: m for k, m in opta.items() if m["id"] not in mine}
     teams = {m[f"{side}_team_id"] for m in (*before.values(), *lone.values()) for side in ("home", "away")} - {None}
     clubs = same_match.Clubs(conn, {row[side] for row in snap.values() for side in ("home", "away")}, teams)
-    rows, twice = _respelt(folder, season, snap, before, clubs, {k: m for k, m in lone.items() if m["home_team_name"] and m["away_team_name"]})
+    rows, twice, names = _respelt(folder, season, snap, before, clubs, {k: m for k, m in lone.items() if m["home_team_name"] and m["away_team_name"]})
     before, held = opta_leagues.split(before)
-    theirs = opta_leagues.told(None, held, before, rows)
+    of_file = {k: clubs.of_file(row) for k, row in rows.items()}
+    # Once a duplicate has left the base, its key is free. The same-clubs
+    # fallback must still respect the other round listed in these files.
+    theirs = {k: target for k, target in opta_leagues.told(None, held, before, rows).items()
+              if target not in of_file or not same_match.different_rounds(of_file[k], of_file[target])}
     keys = {name: stored for stored, m in before.items() for provider, name, _ in m["keys"] if provider == "open_matchday"}
     others, beside = held | lone, {}
     # One match the source gave under two names: the one that says more stays, then the one the files still have, then the first.
-    of_file = {k: clubs.of_file(row) for k, row in rows.items()}
     views = {k: dict(clubs.of_base(m), round=m["round_id"]) for k, m in before.items()}
     for k, view in of_file.items():
         if keys.get(k) in views:
@@ -378,12 +442,14 @@ def _apart(conn, folder, season, edition, before, snap, attested, cup_key):
         if k in before and other in before and (views[k]["score"] is None or views[k]["score"] == views[other]["score"]) and first(other) < first(k):
             beside[k] = (before.pop(k), other)
     of_opta = {k: clubs.of_base(m) for k, m in others.items()}
+    for k, match in held.items():
+        of_opta[k]["round"] = match["round_id"]
     alone = {k: of_opta[k] for k in lone}
     theirs.update(same_match.find({k: view for k, view in of_file.items() if k not in theirs and k not in keys}, alone, set(theirs.values())))
     # The source's own match beside Opta's goes when it says nothing more.
     done, mine = set(theirs.values()) | {other for _, other in beside.values()}, {k: views[k] for k in before}
     finals, differ = {}, []
-    for k, other in (same_match.find(mine, {k: of_opta[k] for k in held}, done, set()) | same_match.find(mine, alone, done)).items():
+    for k, other in same_match.find(mine, of_opta, done, shared=held).items():
         final = open_matchday_history.reviewed_final(k, others[other])
         if final:
             finals[other] = final
@@ -424,7 +490,8 @@ def _apart(conn, folder, season, edition, before, snap, attested, cup_key):
     # An attested result stays wherever its day, and one whose withdrawal is reviewed goes.
     results = {k: m for k, m in (held | before).items() if k not in attested and ("open_matchday", k) not in snapshot.RETRACTIONS}
     _refuse_truncated(cup_key, results, rows, theirs.keys() | rows.keys() | set(theirs.values()))
-    return {"rows": rows, "twice": twice, "before": before, "theirs": theirs, "opta": others, "beside": beside, "finals": finals, "differ": differ}
+    return {"rows": rows, "names": names, "twice": twice, "before": before, "theirs": theirs,
+            "opta": others, "beside": beside, "finals": finals, "differ": differ}
 
 
 def _show(conn, m, home, away, round_id, place, final=None):
@@ -479,7 +546,8 @@ def save(conn, folder, name, season, results, fixtures, now, *, declared_results
         raise SourceError("INVALID_SEASON")
     cup_key = f"open-matchday:{folder}:{season}"
     report = [] if report is None else report
-    snap = candidate(folder, season, results, fixtures, cup_key, report)
+    undated = defaultdict(set)
+    snap = candidate(folder, season, results, fixtures, cup_key, report, undated=undated)
     # One writer of the edition at a time, from its first read (FAILURE_MODES.md §35).
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (cup_key,))
     stored = conn.execute("SELECT id FROM core.competition_seasons WHERE cup_key = %s", (cup_key,)).fetchone()
@@ -488,6 +556,14 @@ def save(conn, folder, name, season, results, fixtures, now, *, declared_results
     league = opta_leagues.edition(conn, COPIES_OPTA.get(folder), label)
     if league is not None:
         before.update(snapshot.stored(conn, "open_matchday", league))
+    reviewed = open_matchday_periods.protected(before)
+    try:
+        _drop_stale_fixtures(snap)
+    except SourceError:
+        # A retired key can look like an ambiguous change of date. Report the
+        # known conflict first, with the retired keys from the snapshot.
+        snapshot.elsewhere(conn, "open_matchday", stored and stored[0], snap.keys() - before.keys())
+        raise
     attested = open_matchday_history.for_edition(folder, season)
     whole, kept, opta, beside, every, finals = snap, set(), {}, {}, {}, {}
     if folder in COPIES_OPTA:
@@ -495,6 +571,11 @@ def save(conn, folder, name, season, results, fixtures, now, *, declared_results
     else:
         every = dict(before)
         told = _apart(conn, folder, season, stored and stored[0], before, snap, attested, cup_key)
+        if undated and (names := told["names"]):
+            renamed = defaultdict(set)
+            for (home, away), stages in undated.items():
+                renamed[names.get(home, home), names.get(away, away)].update(stages)
+            undated = renamed
         whole, before, theirs, opta, beside, finals = (told[part] for part in ("rows", "before", "theirs", "opta", "beside", "finals"))
         report.extend(told["differ"])
         every.update(opta)
@@ -510,7 +591,10 @@ def save(conn, folder, name, season, results, fixtures, now, *, declared_results
     status = {key: row["status"] for key, row in snap.items()}
     status.update(dict.fromkeys(preserved, "finished"))
     snapshot.guard("open_matchday", before, status, cup_key)
-    moved, ambiguous = reschedules(conn, before, snap, preserved)
+    pending = _pending_fixtures(conn, before, snap, undated)
+    status.update(dict.fromkeys(pending, "not_started"))
+    report.extend(("INVALID_FIXTURE_DATE", f"{key} kept until its fixture has a valid date") for key in sorted(pending))
+    moved, ambiguous = reschedules(conn, before, snap, preserved | pending)
     for old, new in moved.items():
         before[new] = snapshot.rekey(conn, "open_matchday", before.pop(old), old, new)
     for (home, away), olds, news in ambiguous:
@@ -542,10 +626,12 @@ def save(conn, folder, name, season, results, fixtures, now, *, declared_results
     ).fetchone()[0]
     elsewhere = snapshot.elsewhere(conn, "open_matchday", edition, [key for key in snap if key not in before])
     snapshot.guard("open_matchday", elsewhere, status, cup_key)
+    open_matchday_periods.guard_replay(conn, cup_key, reviewed, before, snap, elsewhere)
     before.update(elsewhere)
     changes = 0
     # Of a copied league, the results that left the window go to the league: the place they had is free.
     reserved = {before[key]["archive_position"] for key in (preserved if league is None else kept)}
+    reserved.update(before[key]["archive_position"] for key in pending)
     position = 0
     for key, row in whole.items():
         if key in theirs:
@@ -718,6 +804,8 @@ def prepare(conn, get, scope, now):
     season, code = season_label(summary.get("season")), summary["season"]
     wanted = []
     for league in summary["leagues"]:
+        if not isinstance(league, dict):
+            raise SourceError("INVALID_RESPONSE")
         folder = str(league.get("folder") or "").split("/")[-1]
         if not FOLDER.fullmatch(folder) or folder.split("_", 1)[0] not in EUROPE:
             continue

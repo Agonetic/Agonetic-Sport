@@ -10,6 +10,7 @@ from datetime import date, timedelta
 from typing import NamedTuple
 
 from . import scope
+from .transfermarkt_disputes import DISPUTED
 
 LOCK = "hashtextextended('vega_v2_panna_sync', 0)"
 KINDS = {"GOAL": "goal", "CARD": "card", "SUBSTITUTE": "substitution", "SHOOTOUT": "kick"}
@@ -131,10 +132,13 @@ def _minutes(record) -> int:
 
 def parse_games(data) -> list[Game]:
     """The finished games of /competition/{code}/fixtures or /club/{id}/fixtures; ValueError when its form changed."""
-    if not isinstance(data, dict) or not isinstance(data.get("fixtures", data.get("games")), list):
+    days = data.get("fixtures", [data]) if isinstance(data, dict) else None
+    if not isinstance(days, list) or any(not isinstance(day, dict) or not isinstance(day.get("games"), list) for day in days):
         raise ValueError("no fixtures")
     out = []
-    for game in data["games"] if "fixtures" not in data else [g for day in data["fixtures"] for g in day["games"]]:
+    for game in (g for day in days for g in day["games"]):
+        if not isinstance(game, dict):
+            raise ValueError("not a game")
         if not game.get("isFinished"):
             continue
         try:
@@ -271,35 +275,51 @@ def own_goals(rows, actions, facts) -> set[int]:
     return out
 
 
-# Reports keep the order in the provider's game. Resolve both sides together:
-# one missing link, a quarantine or a single disagreement cannot establish a swap.
-_CLUBS = """
+# A game can still name a retired key. Conversely the team under review can
+# already have a different key. Neither may be inferred again from scores.
+_TEAM_DISPUTES = DISPUTED + """, held_teams AS (
+    SELECT entity_id AS team FROM disputed WHERE entity_type='team'
+), held_clubs AS (
+    SELECT provider_key AS club FROM disputed_keys WHERE entity_type='team'
+    UNION ALL
+    SELECT i.provider_key FROM held_teams d JOIN core.provider_ids i
+      ON i.entity_type='team' AND i.provider='transfermarkt' AND i.is_current AND i.entity_id=d.team
+)"""
+_HELD_GAME = "(g.home_club IN (SELECT club FROM held_clubs) OR g.away_club IN (SELECT club FROM held_clubs))"
+_CLEAR_PAIR = f"""(m.home_team_id IN (SELECT team FROM held_teams) OR m.away_team_id IN (SELECT team FROM held_teams)
+                    OR {_HELD_GAME}) IS NOT TRUE"""
+_CURRENT_CLUBS = """
     SELECT entity_id AS team, provider_key AS club FROM core.provider_ids i
     WHERE entity_type = 'team' AND provider = 'transfermarkt' AND is_current
-      AND NOT EXISTS (SELECT 1 FROM ops.provider_links l WHERE l.entity_type = 'team' AND l.provider = 'transfermarkt'
-                      AND l.provider_key = i.provider_key AND l.quarantined_at IS NOT NULL)"""
+      AND NOT EXISTS (SELECT 1 FROM held_teams d WHERE d.team=i.entity_id)"""
+_CLUBS = _TEAM_DISPUTES + _CURRENT_CLUBS  # also used by league_fixture_order
 _CROSS_LINKS = """
     LEFT JOIN clubs h ON h.team=m.home_team_id AND h.club=g.away_club
-    LEFT JOIN clubs a ON a.team=m.away_team_id AND a.club=g.home_club
-    LEFT JOIN ops.provider_links qh ON qh.entity_type='team' AND qh.provider='transfermarkt'
-         AND qh.provider_key=g.home_club AND qh.quarantined_at IS NOT NULL
-    LEFT JOIN ops.provider_links qa ON qa.entity_type='team' AND qa.provider='transfermarkt'
-         AND qa.provider_key=g.away_club AND qa.quarantined_at IS NOT NULL"""
+    LEFT JOIN clubs a ON a.team=m.away_team_id AND a.club=g.home_club"""
+# Both crossed links prove a swap. No crossed links preserve the recorded
+# order, even for an empty report. Leave an uncertain report pending for retry.
+_ELIGIBLE_REPORTS = f"""{_TEAM_DISPUTES}, clubs AS NOT MATERIALIZED ({_CURRENT_CLUBS})
+    SELECT p.match_id, p.season_id, p.applied_at, h.team<>a.team AS flipped
+    FROM ops.match_reports p
+    JOIN core.matches m ON m.id=p.match_id AND m.season_id=p.season_id
+    LEFT JOIN ops.provider_games g ON g.game_key=p.game_key {_CROSS_LINKS}
+    WHERE (h.team IS NULL)=(a.team IS NULL) AND {_CLEAR_PAIR}"""
 
 
 def load(conn, sid: int, mids) -> dict[int, list[Action]]:
     """Read the reports in the order of the current fixtures, leaving raw actions intact."""
     out: dict[int, list[Action]] = defaultdict(list)
+    # Check the report's own score before flipping sides. Its stored total, like these goals, excludes kicks (PN-174).
     for mid, *row in conn.execute(
-        f"""WITH clubs AS NOT MATERIALIZED ({_CLUBS}), sides AS (
-              SELECT m.id,h.team<>a.team AS flipped,
-                     (h.team IS NULL)<>(a.team IS NULL) OR qh.provider_key IS NOT NULL OR qa.provider_key IS NOT NULL AS unsure
-              FROM ops.provider_games g JOIN core.matches m ON m.id=g.match_id {_CROSS_LINKS}
-              WHERE m.season_id=%(sid)s AND m.id=ANY(%(mids)s))
-            SELECT r.match_id, r.kind, CASE WHEN f.flipped THEN NOT r.home ELSE r.home END,
+        f"""SELECT r.match_id, r.kind, CASE WHEN f.flipped THEN NOT r.home ELSE r.home END,
                    r.minute, r.added, r.own_goal, r.scored, r.player_key
-            FROM ops.match_report_actions r LEFT JOIN sides f ON f.id=r.match_id
-            WHERE r.season_id=%(sid)s AND r.match_id=ANY(%(mids)s) AND f.unsure IS NOT TRUE ORDER BY r.match_id, r.n""",
+            FROM ops.match_report_actions r JOIN ({_ELIGIBLE_REPORTS}
+                AND p.season_id=%(sid)s AND p.match_id=ANY(%(mids)s)
+                AND (p.home_score, p.away_score) = (
+                    SELECT count(*) FILTER (WHERE a.home), count(*) FILTER (WHERE NOT a.home)
+                    FROM ops.match_report_actions a
+                    WHERE a.season_id=p.season_id AND a.match_id=p.match_id AND a.kind='goal')) f USING (season_id, match_id)
+            WHERE r.season_id=%(sid)s AND r.match_id=ANY(%(mids)s) ORDER BY r.match_id, r.n""",
         {"sid": sid, "mids": list(mids)}).fetchall():
         out[mid].append(Action(*row))
     return out
@@ -350,7 +370,9 @@ def _queue(conn, now, kind: str, keys, current: int, sid: int) -> int:
 
 
 def _queue_reports(conn, now, current: int, sid: int, mids) -> int:
-    keys = [key for key, in conn.execute("SELECT game_key FROM ops.provider_games WHERE match_id = ANY(%s)", (list(mids),)).fetchall()]
+    keys = [key for key, in conn.execute(
+        f"""{_TEAM_DISPUTES} SELECT g.game_key FROM ops.provider_games g JOIN core.matches m ON m.id=g.match_id
+            WHERE g.match_id=ANY(%s) AND {_CLEAR_PAIR}""", (list(mids),)).fetchall()]
     return _queue(conn, now, "report", keys, current, sid)
 
 
@@ -369,12 +391,12 @@ def _at_their_clubs(conn, wanted: dict[int, tuple[set[str], set[int]]]) -> set[s
         return set()
     out = set()
     for mid, day, first, second in conn.execute(
-        f"""WITH requested AS MATERIALIZED (
+        f"""{_TEAM_DISPUTES}, requested AS MATERIALIZED (
              SELECT m.id, m.match_date, m.home_team_id, m.away_team_id FROM core.matches m
              WHERE m.id = ANY(%s) AND NOT EXISTS (SELECT 1 FROM ops.provider_games g WHERE g.match_id = m.id)),
            wanted AS (
              SELECT home_team_id AS team FROM requested UNION SELECT away_team_id FROM requested),
-           clubs AS NOT MATERIALIZED ({_CLUBS}), known AS (
+           clubs AS NOT MATERIALIZED ({_CURRENT_CLUBS}), known AS (
              SELECT team,club FROM clubs JOIN wanted USING(team)
              UNION
              SELECT w.team,CASE WHEN m.home_team_id=w.team THEN g.home_club ELSE g.away_club END
@@ -383,7 +405,7 @@ def _at_their_clubs(conn, wanted: dict[int, tuple[set[str], set[int]]]) -> set[s
                  UNION ALL
                  SELECT id,home_team_id,away_team_id FROM core.matches WHERE away_team_id=w.team) m
              JOIN ops.provider_games g ON g.match_id=m.id {_CROSS_LINKS}
-             WHERE h.team IS NULL AND a.team IS NULL AND qh.provider_key IS NULL AND qa.provider_key IS NULL),
+             WHERE h.team IS NULL AND a.team IS NULL AND {_CLEAR_PAIR}),
            one AS (SELECT team, min(club) AS club FROM known GROUP BY team HAVING count(DISTINCT club) = 1)
            SELECT m.id, m.match_date, h.club, a.club FROM requested m
            LEFT JOIN one h ON h.team = m.home_team_id LEFT JOIN one a ON a.team = m.away_team_id""", (missing,)).fetchall():
@@ -484,13 +506,20 @@ def write_games(conn, code: str, year: int, games: list[Game], now, current: int
              AND EXISTS (SELECT 1 FROM core.provider_ids o WHERE o.entity_type = 'match' AND o.entity_id = m.id AND o.provider = 'opta' AND o.is_current)
              AND NOT EXISTS (SELECT 1 FROM core.archive_match_attestations a WHERE a.match_id = m.id)""",
         (ours, code.isdigit(), min(g.day for g in games) - timedelta(days=1), max(g.day for g in games) + timedelta(days=1))).fetchall()
-    clubs = dict(conn.execute(
-        """SELECT i.entity_id, i.provider_key FROM core.provider_ids i
-           WHERE i.entity_type = 'team' AND i.provider = 'transfermarkt' AND i.is_current AND i.entity_id = ANY(%s)
-             AND NOT EXISTS (SELECT 1 FROM ops.provider_links l WHERE l.entity_type = 'team' AND l.provider = 'transfermarkt'
-                             AND l.provider_key = i.provider_key AND l.quarantined_at IS NOT NULL)""",
-        (list({t for m in matches for t in m[2:4]}),)).fetchall())
-    linked = pair(games, [m[:6] for m in matches], clubs)
+    # Exclude disputed sides before voting. Dropping their direct links alone
+    # would let the opponent or a run of matching results put them back.
+    teams = list({t for m in matches for t in m[2:4]})
+    keys = list({c for g in games for c in (g.home, g.away)})
+    # A refreshed list can name new clubs. The upsert preserves the original
+    # ones for write_report, so check both versions before making a link.
+    held_teams, held_clubs, held_games = map(set, conn.execute(
+        f"""{_TEAM_DISPUTES} SELECT ARRAY(SELECT team FROM held_teams WHERE team=ANY(%s)),
+                                    ARRAY(SELECT club FROM held_clubs WHERE club=ANY(%s)),
+                                    ARRAY(SELECT game_key FROM ops.provider_games g WHERE game_key=ANY(%s) AND {_HELD_GAME})""",
+        (teams, keys, [g.key for g in games])).fetchone())
+    clubs = dict(conn.execute(_CLUBS + " AND i.entity_id=ANY(%s)", (teams,)).fetchall())
+    linked = pair([g for g in games if g.key not in held_games and g.home not in held_clubs and g.away not in held_clubs],
+                  [m[:6] for m in matches if m[2] not in held_teams and m[3] not in held_teams], clubs)
     conn.execute(
         """UPDATE ops.provider_games g SET match_id = n.mid FROM unnest(%s::text[], %s::integer[]) n(key, mid)
            WHERE g.game_key = n.key AND g.match_id IS NULL AND NOT EXISTS (SELECT 1 FROM ops.provider_games o WHERE o.match_id = n.mid)""",
@@ -525,8 +554,27 @@ def write_report(conn, key: str, report: Report) -> int:
 # Applying the reports that came since the last sync (PN-177) -----------------
 
 
+_GOAL_SHOT = """s.match_id = e.match_id AND e.event_type = 'goal' AND s.outcome = 'goal'
+                AND s.player_id = e.player_id AND s.minute = e.minute AND s.period IS NULL"""
+
+
+def _preview_shots(conn, sid, mids, changed):
+    """A goal can move to another seat. Its old sequence still identifies it before the write."""
+    known = {(mid, old.seq): new.period is not None for mid, rows in changed.items() for old, new in rows if old.kind == "goal"}
+    pairs = conn.execute(
+        f"""SELECT s.match_id, s.shot_no, e.seq, e.period IS NOT NULL
+            FROM core.shots s JOIN core.match_events e ON {_GOAL_SHOT}
+            WHERE s.season_id = %(sid)s AND s.match_id = ANY(%(mids)s)
+              AND e.season_id = %(sid)s AND e.match_id = ANY(%(mids)s)""",
+        {"sid": sid, "mids": mids})
+    # UPDATE counts each shot once even when several goals match. Unchanged goals still contribute.
+    return len({(mid, no) for mid, no, seq, seated in pairs if known.get((mid, seq), seated)})
+
+
 def apply_reports(conn, *, dry_run: bool = False, chunk_size: int = 500) -> dict[str, int]:
     """Settle the stored events of the matches whose report has not been used yet. The caller holds the sync's lock."""
+    from psycopg.errors import SerializationFailure
+
     from .panna.halves import facts_of, seat_events
     from .panna.ingest import _bump_matches_tx
     from .panna.reconcile import _run_tx_with_retry
@@ -534,32 +582,43 @@ def apply_reports(conn, *, dry_run: bool = False, chunk_size: int = 500) -> dict
     total: Counter = Counter(reports=0, matches=0, events=0, shots=0)
     waiting = defaultdict(list)
     for sid, mid in conn.execute(
-        """SELECT r.season_id, r.match_id FROM ops.match_reports r JOIN core.matches m ON m.id = r.match_id AND m.season_id = r.season_id
-           WHERE r.applied_at IS NULL ORDER BY 1, 2""").fetchall():
+        f"""SELECT season_id, match_id FROM ({_ELIGIBLE_REPORTS} AND p.applied_at IS NULL) r ORDER BY 1, 2""").fetchall():
         waiting[sid].append(mid)
     for sid, all_mids in waiting.items():
         for start in range(0, len(all_mids), chunk_size):
             chunk = all_mids[start:start + chunk_size]
 
-            def _apply(sid=sid, chunk=chunk) -> Counter:
-                facts = facts_of(conn, chunk, lock=not dry_run)
+            def _apply(sid=sid, selected=chunk) -> Counter:
+                # The queue is a snapshot. Decisions can change before a batch
+                # starts, and an empty report is different from a withheld one.
+                facts = facts_of(conn, selected, lock=not dry_run)
+                eligible = f"""SELECT match_id FROM ({_ELIGIBLE_REPORTS}
+                               AND p.applied_at IS NULL AND p.season_id=%s AND p.match_id=ANY(%s)) r"""
+                chunk = sorted(mid for mid, in conn.execute(eligible, (sid, selected)))
+                if not chunk:
+                    return Counter()
                 changed = {mid: match.changes for mid, match in seat_events(conn, sid, chunk, facts=facts, appended=False, dry_run=dry_run).items()
                            if match.changes}
                 found = Counter(reports=len(chunk), matches=len(changed),
                                 events=sum(old.period != new.period for rows in changed.values() for old, new in rows))
                 if dry_run:
+                    found["shots"] = _preview_shots(conn, sid, chunk, changed)
                     return found
                 found["shots"] = conn.execute(
-                    """UPDATE core.shots s SET period = e.period, updated_at = now()
+                    f"""UPDATE core.shots s SET period = e.period, updated_at = now()
                        FROM core.match_events e
-                       WHERE e.season_id = %(sid)s AND e.match_id = ANY(%(mids)s) AND e.event_type = 'goal' AND e.period IS NOT NULL
-                         AND s.season_id = %(sid)s AND s.match_id = ANY(%(mids)s) AND s.match_id = e.match_id AND s.outcome = 'goal'
-                         AND s.player_id = e.player_id AND s.minute = e.minute AND s.period IS NULL""",
+                       WHERE e.season_id = %(sid)s AND e.match_id = ANY(%(mids)s) AND e.period IS NOT NULL
+                         AND s.season_id = %(sid)s AND s.match_id = ANY(%(mids)s) AND {_GOAL_SHOT}""",
                     {"sid": sid, "mids": chunk}).rowcount
                 if changed:
                     _bump_matches_tx(conn, set(changed), calculate={mid for mid, rows in changed.items() if any(new.kind == "goal" for _o, new in rows)},
                                      players={p for rows in changed.values() for old, _new in rows for p in (old.player, old.related) if p is not None})
-                conn.execute("UPDATE ops.match_reports SET applied_at = now() WHERE match_id = ANY(%s)", (chunk,))
+                # A decision committed while reading events must leave the entire
+                # batch pending. The existing bounded retry reselects eligible rows.
+                saved = conn.execute(f"""UPDATE ops.match_reports SET applied_at=now()
+                                         WHERE applied_at IS NULL AND match_id IN ({eligible})""", (sid, chunk))
+                if saved.rowcount != len(chunk):
+                    raise SerializationFailure("match report eligibility changed")
                 return found
 
             total.update(_run_tx_with_retry(conn, _apply, label=f"apply_match_reports:{sid}:{start}"))

@@ -62,6 +62,15 @@ const check = (id, expected, actual, pass) => {
   results.push({ id, expected, actual, pass: Boolean(pass) });
   console.log(`${pass ? "PASS" : "FAIL"} ${id} — ${expected}\n      ${JSON.stringify(actual).slice(0, 900)}`);
 };
+const skipClock = (id, actual) => {
+  const reason = "the served HTML had no match to come";
+  inputs[id.toLowerCase()] = `skipped: ${reason}`;
+  results.push({ id, actual, skipped: reason });
+  console.log(`SKIP ${id} — ${reason}`);
+};
+const upcomingAt = (html, row) => html.upcoming.some(
+  (r) => r.id === row.id && Date.parse(r.kickoff) === Date.parse(row.kickoff),
+);
 const DAY_MS = 86400000;
 const shiftDay = (day, n) => new Date(Date.parse(`${day}T12:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 
@@ -289,19 +298,19 @@ try {
   {
     const row = first.upcoming.find((r) => !first.createdAt || Date.parse(r.kickoff) > Date.parse(first.createdAt));
     if (!row) {
-      check("H6", "a match to come in the served HTML (skipped: none to come)", first, true);
-      inputs.h6 = "skipped: the served HTML had no match to come";
+      skipClock("H6", first);
     } else {
       const clock = new Date(Date.parse(row.kickoff) + 20 * 60000).toISOString();
       const page = await newPage("clock-kickoff", { clock, liveOff: true });
       const html = await load(page, `/matchs?day=${first.day}`);
       const drawn = await read(page);
       const state = drawn.states[row.id] || null;
+      const servedUpcoming = html.day === first.day && upcomingAt(html, row);
       check(
         "H6",
         "/matchs with the browser's clock 20 min after a kick-off the HTML shows to come: no error; that row live",
-        { row, clock, servedUpcoming: html.upcoming.some((r) => r.id === row.id), state, errors: page.__errors },
-        page.__errors.length === 0 && state === "live",
+        { row, clock, servedUpcoming, state, errors: page.__errors },
+        servedUpcoming && page.__errors.length === 0 && state === "live",
       );
       await page.context().close();
     }
@@ -311,8 +320,7 @@ try {
   {
     const row = first.upcoming.find((r) => !first.createdAt || Date.parse(r.kickoff) > Date.parse(first.createdAt));
     if (!row) {
-      check("H9", "a match to come in the served HTML (skipped: none to come)", first, true);
-      inputs.h9 = "skipped: the served HTML had no match to come";
+      skipClock("H9", first);
     } else {
       const clock = new Date(Date.parse(row.kickoff) + 20 * 60000).toISOString();
       const day = shiftDay(first.day, -7);
@@ -323,11 +331,12 @@ try {
       });
       const html = await load(page, `/matchs?season=2026%2F2027&focus=europe&day=${day}`);
       const drawn = await read(page);
+      const servedUpcoming = html.day === first.day && upcomingAt(html, row);
       check(
         "H9",
         "clock 20 min after a kick-off of the served day, /matchs?…&day=<served − 7>: no GET /live/config while it loads; no error",
-        { row, clock, requested: day, served: html.day, current: drawn.current, liveReads, errors: page.__errors },
-        page.__errors.length === 0 && drawn.current === day && liveReads.length === 0,
+        { row, clock, servedUpcoming, requested: day, served: html.day, current: drawn.current, liveReads, errors: page.__errors },
+        servedUpcoming && page.__errors.length === 0 && drawn.current === day && liveReads.length === 0,
       );
       await page.context().close();
     }
@@ -353,7 +362,9 @@ try {
 } finally {
   check("X1", "no page error and no console error in the whole run (#418, #423, #425 included)", consoleLog, consoleLog.length === 0);
   await browser.close();
-  const failed = results.filter((r) => !r.pass);
+  const ran = results.filter((r) => !r.skipped);
+  const failed = ran.filter((r) => !r.pass);
+  const summary = `${ran.length - failed.length}/${ran.length} checks passed, ${results.length - ran.length} skipped`;
   await writeFile(
     path.join(out, "evidence.json"),
     JSON.stringify(
@@ -370,7 +381,7 @@ try {
         },
         inputs,
         rerun: `PLAYWRIGHT_CORE=<playwright-core> node tests/e2e/matchs-hydration.e2e.mjs ${base} ${out}`,
-        summary: `${results.length - failed.length}/${results.length} checks passed`,
+        summary,
         results,
         console: consoleLog,
       },
@@ -378,6 +389,6 @@ try {
       1,
     ),
   );
-  console.log(`${results.length - failed.length}/${results.length} passed — ${out}`);
+  console.log(`${summary} — ${out}`);
   process.exitCode = failed.length ? 1 : 0;
 }

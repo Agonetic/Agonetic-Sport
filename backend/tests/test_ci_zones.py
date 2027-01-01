@@ -113,9 +113,10 @@ class ZonesTest(unittest.TestCase):
                 self.assertTrue({"site", "python", "panna", "deploy", "image"} <= zones, zones)
 
     def test_a2b_club_projection_inputs_run_the_same_model_suites_as_the_worker(self):
-        # The Panna competition tests also import vega.forecast at startup.
+        # The Panna competition tests also import vega.forecast at startup. The assistant replays a season with the site's
+        # own model (services/analysis-models.js), hence its suites and its package.
         projections = needed("dashboard/shared/club-projections.json")
-        self.assertEqual(projections, needed("backend/vega/forecast.py") | {"site", "deploy"})
+        self.assertEqual(projections, needed("backend/vega/forecast.py") | {"site", "deploy", "api", "package"})
 
     def test_a3_pure_ui_services_and_hooks_run_only_the_site(self):
         for path in ("dashboard/frontend/src/services/match-nav.js", "dashboard/frontend/src/services/home-upcoming.js",
@@ -190,6 +191,36 @@ class ZonesTest(unittest.TestCase):
                 lines = changed_suites.outputs(needed(*paths))
                 for part in ("api-1", "api-2"):
                     self.assertIn(part, lines)
+
+    def test_built_fixture_names_are_site_inputs(self):
+        for file in ("players", "shots"):
+            self.assertIn("site", needed(f"backend/tests/fixtures/match_m_08LEIz/{file}.json"))
+
+    def test_runtime_programs_used_by_the_api_seed(self):
+        for path in ("backend/vega/elo_v2.py", "backend/archives/edition.mjs",
+                     "backend/vega/sources/wikidata.py", "backend/vega/sources/player_facts.py",
+                     "backend/archives/builders/build_openfootball_history.py",
+                     "backend/archives/builders/build_historical_goals.py",
+                     "dashboard/shared/archive.js", "dashboard/shared/archive-text.js"):
+            with self.subTest(path=path):
+                self.assertIn("api", needed(path))
+        self.assertNotIn("api", needed("backend/archives/builders/build_scottish_history.py"))
+
+    def test_missing_seed_module_is_still_an_api_input(self):
+        with tempfile.TemporaryDirectory() as repo:
+            seed = Path(repo, "backend/api/test/seed.py")
+            seed.parent.mkdir(parents=True)
+            seed.write_text("from vega import worker\nfrom vega.sources import cups\n")
+            module = Path(repo, "backend/vega/worker.py")
+            module.parent.mkdir(parents=True)
+            module.write_text("from . import calculator\n")
+            for name in ("worker", "calculator", "sources/__init__", "sources/cups"):
+                path = f"backend/vega/{name}.py"
+                with self.subTest(path=path):
+                    self.assertIn("api", changed_suites.zones([path], root=Path(repo)))
+            module.unlink()
+            changed_suites.api_seed_modules.cache_clear()
+            self.assertIn("api", changed_suites.zones(["backend/vega/worker.py"], root=Path(repo)))
 
     def test_h3_only_the_local_agent_settings_are_exempt(self):
         self.assertEqual(needed(".claude/settings.json"), set())
@@ -619,6 +650,15 @@ class MainBaseTest(unittest.TestCase):
         done, _ = self.run_helper([q1, q2])
         self.assertEqual(done.returncode, 0)
         self.assertEqual(done.stdout.strip(), self.sha_a)
+
+    def test_malformed_run_invalidates_the_page(self):
+        green = self.ci_run(21, self.sha_b)
+        for recent, checked in ((page(green), [page(green), page(None)]), (page(green, None), [page(green)])):
+            with self.subTest(recent=recent):
+                done, _ = self.run_helper([{"stdout": json.dumps(answer), "stderr": "", "code": 0}
+                                           for answer in (recent, checked)])
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(done.stdout.strip(), "")
 
     def test_mb5_api_failure_malformed_json_or_no_green_ancestor_fails_closed_to_empty(self):
         for name, ans, env in (

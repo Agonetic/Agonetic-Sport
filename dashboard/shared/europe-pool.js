@@ -8,7 +8,7 @@
  */
 import { matchChances, rankExpectedPoints } from "./match-outcome.js";
 
-export const EUROPE_STATS = {
+export const CLUB_STATS = {
   xg: "expected_goals",
   npxg: "expected_goals_non_penalty",
   xgOpen: "expected_goals_open_play",
@@ -17,7 +17,9 @@ export const EUROPE_STATS = {
   shots: "total_shots",
   sot: "ShotsOnTarget",
   shotsIn: "shots_inside_box",
+  shotsOut: "shots_outside_box",
   bigChances: "big_chance",
+  bigMissed: "big_chance_missed_title",
   possession: "BallPossesion",
   passes: "passes",
   passesAccurate: "accurate_passes",
@@ -26,14 +28,20 @@ export const EUROPE_STATS = {
   longBalls: "long_balls_accurate",
   crosses: "accurate_crosses",
   touchesBox: "touches_opp_box",
+  dribbles: "dribbles_succeeded",
   duels: "duel_won",
+  groundDuels: "ground_duels_won",
   aerials: "aerials_won",
   tackles: "matchstats.headers.tackles",
   interceptions: "interceptions",
+  clearances: "clearances",
+  blocks: "shot_blocks",
   fouls: "fouls",
   yellow: "yellow_cards",
   red: "red_cards",
   corners: "corners",
+  offsides: "Offsides",
+  saves: "keeper_saves",
   distance: "physical_metrics_distance_covered",
   running: "physical_metrics_running",
   sprinting: "physical_metrics_sprinting",
@@ -41,11 +49,34 @@ export const EUROPE_STATS = {
   sprints: "physical_metrics_number_of_sprints",
 };
 
+// The summary reads only the statistics used by club indicators. The match
+// endpoint and the detailed club profile also expose individual counts.
+const detailOnly = new Set([
+  "bigMissed",
+  "blocks",
+  "clearances",
+  "dribbles",
+  "groundDuels",
+  "offsides",
+  "saves",
+  "shotsOut",
+]);
+export const EUROPE_STATS = Object.fromEntries(
+  Object.entries(CLUB_STATS).filter(([name]) => !detailOnly.has(name)),
+);
+
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
 const num = (v) => (finite(v) ? v : null);
 const count = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
 const known = (...values) => values.every(finite);
 
+/**
+ * The match's own goals, as every match record carries them on each side (`ownGoalsFor`, the
+ * opponent's own goals in that side's score: api.match_scoring, VI-23 stage 8, FAILURE_MODES §17):
+ * classified by the server from the goal events, whose team is the side credited. Null unless both
+ * sides are known: the shot list never classifies a goal (production stores no FALSE on a goal
+ * shot), and a « no goal, no own goal » rule would pick matches by their outcome.
+ */
 function scoringOf(row) {
   const ownGoalsFor = count(row.match?.[row.side]?.ownGoalsFor);
   const ownGoalsAgainst = count(row.opponent?.ownGoalsFor);
@@ -54,6 +85,11 @@ function scoringOf(row) {
     : { ownGoalsFor, ownGoalsAgainst };
 }
 
+/**
+ * The club's penalty attempts, as the server counts them on the match's complete shot set
+ * reconciled with its statistics, its score and its goal events (`penaltyAttempts`, stage 8,
+ * §17): null when unknown — equal xG and non-penalty xG establish nothing (finding 15e).
+ */
 function penaltiesOf(row) {
   return count(row.match?.[row.side]?.penaltyAttempts);
 }
@@ -112,6 +148,12 @@ const share = (key) =>
       : null,
   );
 
+/**
+ * Every club indicator. `better`: 1 when higher is better, -1 when lower is better, 0 for a
+ * style indicator with no good or bad side. Each reads its own inputs only and stands on the
+ * matches that know all of them (`count`): a missing input is never a 0, and an xG the
+ * indicator does not read gates nothing (VI-23 B6, finding 8).
+ */
 export const POOL_METRICS = {
   ppm: { better: 1, ...meanOf((x) => x.points) },
   xpts: { better: 1, ...meanOf((x) => x.xpts) },
@@ -245,7 +287,7 @@ export const POOL_METRICS = {
   sprints: { better: 0, ...meanOf(own("sprints")) },
 };
 
-const SHOT_METRICS = ["xgPerShot", "finishing", "keeper", "conversion"];
+export const SHOT_METRICS = ["xgPerShot", "finishing", "keeper", "conversion"];
 const PHYSICAL_METRICS = [
   "distance",
   "running",
@@ -254,7 +296,7 @@ const PHYSICAL_METRICS = [
   "sprints",
 ];
 const MIN_MEASURED = 5;
-const POOL_PHASES = [
+export const POOL_PHASES = [
   { key: "attack", keys: ["xg", "bigChances", "touchesBox", "xgPerShot"] },
   {
     key: "defence",
@@ -266,7 +308,8 @@ const POOL_PHASES = [
   { key: "finishing", keys: ["finishing", "keeper"] },
 ];
 
-function centile(values, value, better = 1) {
+/** Share of `values` under `value`, from 0 to 100, ties for a half; turned over where less is `better` (-1). */
+export function centile(values, value, better = 1) {
   if (value == null || values.length < 5) return null;
   let below = 0;
   let equal = 0;
@@ -277,7 +320,7 @@ function centile(values, value, better = 1) {
   return better === -1 ? 100 - raw : raw;
 }
 
-function median(values) {
+export function median(values) {
   if (!values.length) return null;
   const s = [...values].sort((a, b) => a - b);
   const m = Math.floor(s.length / 2);
@@ -316,7 +359,7 @@ function statsOf(match) {
   return sides;
 }
 
-function teamRows(matches, clubId, leagueId) {
+export function finishedClubMatches(matches, clubId, leagueId) {
   return matches
     .filter(
       (m) =>
@@ -331,34 +374,44 @@ function teamRows(matches, clubId, leagueId) {
     )
     .sort((a, b) =>
       String(a.timeUtc || a.date).localeCompare(String(b.timeUtc || b.date)),
-    )
-    .map((m) => {
-      const side = m.home.id === clubId ? "home" : "away";
-      const other = side === "home" ? "away" : "home";
-      const stats =
-        m.coverage?.teamStatsReliable !== false && m.stats?.length
-          ? statsOf(m)
-          : null;
-      const gf = m[side].score;
-      const ga = m[other].score;
-      const ownStats = stats ? stats[side] : null;
-      const oppStats = stats ? stats[other] : null;
-      return {
-        match: m,
-        side,
-        opponent: m[other],
-        gf,
-        ga,
-        result: gf > ga ? "V" : gf === ga ? "N" : "D",
-        points: gf > ga ? 3 : gf === ga ? 1 : 0,
-        own: ownStats,
-        opp: oppStats,
-        xpts: matchChances(m, side, ownStats?.xg, oppStats?.xg)?.xpts ?? null,
-      };
-    });
+    );
 }
 
-function pairedFields(rows) {
+/** One row a finished match of a club: its score, and both sides' statistics by name (EUROPE_STATS). */
+export function teamRows(matches, clubId, leagueId) {
+  return finishedClubMatches(matches, clubId, leagueId).map((m) => {
+    const side = m.home.id === clubId ? "home" : "away";
+    const other = side === "home" ? "away" : "home";
+    const stats =
+      m.coverage?.teamStatsReliable !== false && m.stats?.length
+        ? statsOf(m)
+        : null;
+    const gf = m[side].score;
+    const ga = m[other].score;
+    const ownStats = stats ? stats[side] : null;
+    const oppStats = stats ? stats[other] : null;
+    return {
+      match: m,
+      side,
+      opponent: m[other],
+      gf,
+      ga,
+      result: gf > ga ? "V" : gf === ga ? "N" : "D",
+      points: gf > ga ? 3 : gf === ga ? 1 : 0,
+      own: ownStats,
+      opp: oppStats,
+      xpts: matchChances(m, side, ownStats?.xg, oppStats?.xg)?.xpts ?? null,
+    };
+  });
+}
+
+/**
+ * Actual and expected points on the same matches, those whose xPts is known; the xG for and
+ * against on the matches that know both (VI-23 B6, finding 9 and N5). Unknown without such a
+ * match. A consumer reads these, not record.points − xptsTotal nor values.xg − values.xga, whose
+ * terms stand on different matches.
+ */
+export function pairedFields(rows) {
   const points = rows.filter((row) => finite(row.xpts));
   const xg = rows.filter((row) => finite(row.own?.xg) && finite(row.opp?.xg));
   const actual = points.reduce((t, row) => t + row.points, 0);
@@ -379,7 +432,7 @@ function pairedFields(rows) {
   };
 }
 
-function recordOf(rows) {
+export function recordOf(rows) {
   const r = { matches: rows.length, w: 0, d: 0, l: 0, gf: 0, ga: 0, points: 0 };
   for (const row of rows) {
     r[row.result === "V" ? "w" : row.result === "N" ? "d" : "l"]++;
@@ -390,7 +443,7 @@ function recordOf(rows) {
   return r;
 }
 
-function valuesOf(rows) {
+export function valuesOf(rows) {
   return Object.fromEntries(
     Object.entries(POOL_METRICS).map(([key, metric]) => [
       key,
@@ -399,7 +452,7 @@ function valuesOf(rows) {
   );
 }
 
-function coverageOf(rows) {
+export function coverageOf(rows) {
   return Object.fromEntries(
     Object.entries(POOL_METRICS).map(([key, metric]) => [
       key,
@@ -408,7 +461,12 @@ function coverageOf(rows) {
   );
 }
 
-function rankCohort(clubs, { perMatch = false } = {}) {
+/**
+ * Positions, centiles, ranks and Agonetic indices of a pool of clubs. One league
+ * ranks on totals; a mixed pool (several leagues, or a club from another
+ * league) ranks per match, since clubs have not played the same games.
+ */
+export function rankCohort(clubs, { perMatch = false } = {}) {
   const per = (club, value) =>
     perMatch ? value / (club.record.matches || 1) : value;
   clubs.sort(

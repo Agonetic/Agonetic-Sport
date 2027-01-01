@@ -4,15 +4,10 @@ import unittest
 from math import exp
 
 from vega import lineup
-
-
-def poisson(rng, mean):
-    limit, k, p = exp(-mean), 0, 1.0
-    while True:
-        p *= rng.random()
-        if p <= limit:
-            return k
-        k += 1
+if __package__:
+    from .score_draws import poisson_draw as poisson
+else:
+    from score_draws import poisson_draw as poisson
 
 
 class LineupTest(unittest.TestCase):

@@ -179,19 +179,33 @@ def league_zones(conn):
             (key,),
         ).fetchone()
         teams = int(rule.get("teams") or 0)
-        if not edition or edition[1] != teams or teams < 2:
+        if not edition:
             unmatched += 1
             continue
-        conn.execute("DELETE FROM core.competition_zones WHERE competition_season_id = %s AND source = 'vega'", (edition[0],))
+        eligible = edition[1] == teams and teams >= 2
+        if not eligible:
+            unmatched += 1
+        retired = []
         up, up_po, down_po, down = (int(rule.get(k) or 0) for k in ("promotion", "promotionPlayoff", "relegationPlayoff", "relegation"))
         for zone, first, last in (("promotion", 1, up), ("promotion_playoff", up + 1, up + up_po),
                                   ("relegation_playoff", teams - down - down_po + 1, teams - down), ("relegation", teams - down + 1, teams)):
-            if last >= first >= 1:
-                conn.execute(
-                    "INSERT INTO core.competition_zones(competition_season_id, zone, position_from, position_to, source) VALUES (%s,%s,%s,%s,'vega')",
-                    (edition[0], zone, first, last),
-                )
-                written += 1
+            if not eligible or not last >= first >= 1:
+                retired.append(zone)
+                continue
+            written += conn.execute(
+                """INSERT INTO core.competition_zones AS z(competition_season_id, zone, position_from, position_to, source)
+                   VALUES (%s,%s,%s,%s,'vega')
+                   ON CONFLICT (competition_season_id, zone) DO UPDATE SET
+                     position_from=EXCLUDED.position_from, position_to=EXCLUDED.position_to, updated_at=now()
+                   WHERE z.source='vega' AND (z.position_from, z.position_to)
+                     IS DISTINCT FROM (EXCLUDED.position_from, EXCLUDED.position_to)""",
+                (edition[0], zone, first, last),
+            ).rowcount
+        if retired:
+            written += conn.execute(
+                """DELETE FROM core.competition_zones WHERE competition_season_id=%s AND source='vega'
+                     AND zone=ANY(%s::core.zone_kind[])""", (edition[0], retired),
+            ).rowcount
     return written, unmatched
 
 
@@ -294,11 +308,10 @@ def cup_logos(conn):
                     if not found:
                         continue
                     asset = found[0]
-                conn.execute(
+                written += conn.execute(
                     "UPDATE core.competitions SET logo_asset_id = %s, updated_at = now() WHERE id = %s AND logo_asset_id IS NULL",
                     (asset, row[0]),
-                )
-                written += 1
+                ).rowcount
                 continue
             if asset is None:
                 # One asset per image, whatever the number of competitions it is the logo of.
@@ -308,8 +321,10 @@ def cup_logos(conn):
                 ).fetchone()[0]
                 conn.execute("UPDATE core.assets SET author = %s, updated_at = now() WHERE id = %s AND author IS DISTINCT FROM %s",
                              (logo.get("source"), asset, logo.get("source")))
-            conn.execute("UPDATE core.competitions SET logo_asset_id = %s, updated_at = now() WHERE id = %s AND logo_asset_id IS DISTINCT FROM %s", (asset, row[0], asset))
-            written += 1
+            written += conn.execute(
+                "UPDATE core.competitions SET logo_asset_id = %s, updated_at = now() WHERE id = %s AND logo_asset_id IS DISTINCT FROM %s",
+                (asset, row[0], asset),
+            ).rowcount
     return written, unmatched
 
 
@@ -325,7 +340,12 @@ def sportscore_ids(conn):
     """Seed missing competition keys. Never move a slug or replace a retained key."""
     from . import SourceError
     from .sportscore import LEAGUES
+    from ..seasons import SPRINTS
 
+    # A short season can have its own standings without having a second
+    # provider identity. The league retains its address across seasons.
+    shared = {sprint.key for league, sprint in SPRINTS.items()
+              if league in LEAGUES and LEAGUES[league] == LEAGUES.get(sprint.key)}
     written = unmatched = 0
     for key, slug in sorted(LEAGUES.items()):
         row = conn.execute(
@@ -334,6 +354,8 @@ def sportscore_ids(conn):
         ).fetchone()
         if not row:
             unmatched += 1
+            continue
+        if key in shared:
             continue
         owner, = row
         routes = [slug, *FORMER_WIDGET_SLUGS.get(key, ())]
@@ -387,16 +409,16 @@ def stadium_plans(conn):
     return written, unmatched
 
 
-# The country a spelling of CLUB_ALIASES was reviewed for, when several clubs bear its name: « Barcelona » is the
-# Spanish club, never Ecuador's Barcelona SC (VI-21, 19 Nov 2026; FAILURE_MODES.md §39). A name several clubs bear
-# without an entry here gives its spelling to none of them.
+# « Barcelona » means the Spanish club, never Ecuador's Barcelona SC (VI-21, 19 Nov 2026; FAILURE_MODES.md §39).
+# A name several clubs bear without an entry here gives its spelling to none of them.
 CLUB_ALIAS_COUNTRIES = alias_seed.mapping("club_alias_countries")
 
 
 def club_aliases(conn):
     """The reviewed spelling of each club named as a key, written as its alias (FAILURE_MODES.md §39). A name one
-    club bears: that club. A name several bear: the one of the country reviewed for it (CLUB_ALIAS_COUNTRIES), and the
-    other clubs of that name lose the alias if they held it; with no reviewed country, or not exactly one club of that
+    club bears: that club unless its known country contradicts the review. A name several bear: the one of the country
+    reviewed for it (CLUB_ALIAS_COUNTRIES), and the other clubs of that name lose the alias if they held it.
+    With no reviewed country for a shared name, or not exactly one club of that
     country, nothing is written or removed (each club keeps what it holds), the name is counted unmatched and logged
     for review. The alias replaces a source spelling of the same form on the club (UEFA's « FC Barcelona » on FC
     Barcelona): the identity pass reads aliases, not source spellings."""
@@ -408,14 +430,16 @@ def club_aliases(conn):
             "SELECT id, country_code FROM core.teams WHERE name = %s AND is_national IS NOT TRUE AND merged_into IS NULL ORDER BY id",
             (name,),
         ).fetchall()
-        if len(clubs) > 1:
-            country = CLUB_ALIAS_COUNTRIES.get(name)
+        if not clubs:
+            continue
+        country = CLUB_ALIAS_COUNTRIES.get(name)
+        if len(clubs) > 1 or (country and clubs[0][1] not in (None, country)):
             chosen = [team for team, code in clubs if country and code == country]
             if len(chosen) != 1:
                 # Not reviewed for these clubs: what each holds stays (39l); taking the alias from the club that
                 # resolves by it would make the next cup import create a second club.
                 unmatched += 1
-                print(f"club alias {name!r} shared by {len(clubs)} clubs without a reviewed country: unchanged", flush=True)
+                print(f"club alias {name!r} has no unique reviewed owner ({len(clubs)} found), unchanged", flush=True)
                 continue
             others = [team for team, _ in clubs if team not in chosen]
             written += conn.execute(
@@ -483,13 +507,10 @@ def run(conn, get, scope, now):
         return identity.run(conn, get, "teams", now)
     for name, handler in (("league_zones", league_zones), ("cup_logos", cup_logos), ("sportscore_ids", sportscore_ids),
                           ("country_names", country_names), ("national_teams", national_teams),
+                          ("club_aliases", club_aliases), ("stadium_plans", stadium_plans),
                           ("editorial_lists", editorial_lists), ("player_facts", player_facts)):
         if scope == name:
             return handler(conn)
-    if scope == "club_aliases":
-        return club_aliases(conn)
-    if scope == "stadium_plans":
-        return stadium_plans(conn)
     if scope != "player_aliases":
         raise ValueError(scope)
     written = unmatched = 0

@@ -27,7 +27,7 @@ BRIDGE_CHUNK = 5
 CLUB_PERIOD = timedelta(days=7)
 STADIUM_PERIOD = timedelta(days=30)
 PORTRAIT_PERIOD = timedelta(days=30)
-LOOKUP_VERSION = 3  # coach-portrait-source.mjs on main
+LOOKUP_VERSION = 4  # Retry unresolved lookups with exact coach labels and Commons titles.
 BRIDGE = Path(os.environ.get("VEGA_SOURCE_BRIDGE", Path(__file__).resolve().parents[3] / "backend/sources/bridge.mjs"))
 QID = re.compile(r"^https?://www\.wikidata\.org/entity/(Q[1-9]\d{0,11})$")
 PARTIAL = re.compile(r"^\d{4}(-\d{2}(-\d{2})?)?$")
@@ -74,13 +74,38 @@ def _entity(conn, entity_type, qid):
     return row and row[0]
 
 
-def _coach(conn, name, photo):
-    # Names are not identities (homonyms): the coach of that name already known, else a new one.
-    row = conn.execute("SELECT id FROM core.coaches WHERE name=%s ORDER BY id LIMIT 1", (name,)).fetchone()
-    coach = row[0] if row else conn.execute("INSERT INTO core.coaches(name) VALUES (%s) RETURNING id", (name,)).fetchone()[0]
+def _coach(conn, coach):
+    """Update only the coach identified by the club's current Wikidata statement."""
+    source = QID.fullmatch(str((coach or {}).get("sourceUrl") or ""))
+    if not source or not coach.get("name"):
+        return None
+    qid = source.group(1)
+    owner = conn.execute(
+        """SELECT entity_id, is_current FROM core.provider_ids
+           WHERE entity_type='coach' AND provider='wikidata' AND provider_key=%s FOR UPDATE""", (qid,)
+    ).fetchone()
+    if owner:
+        if not owner[1]:
+            return None
+        ident = owner[0]
+    else:
+        if conn.execute(
+            """SELECT 1 FROM ops.identity_corrected_keys
+               WHERE entity_type='coach' AND provider='wikidata' AND provider_key=%s""", (qid,)
+        ).fetchone():
+            return None
+        ident = conn.execute("INSERT INTO core.coaches(name) VALUES (%s) RETURNING id", (coach["name"],)).fetchone()[0]
+        conn.execute(
+            "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('coach','wikidata',%s,%s)",
+            (qid, ident),
+        )
+    photo = coach.get("photo")
     if photo and photo.get("url"):
-        conn.execute("UPDATE core.coaches SET photo_asset_id=%s, updated_at=now() WHERE id=%s", (_asset(conn, "photo", photo), coach))
-    return coach
+        if owner:
+            # Lock the coach before the shared asset, as the portrait refresh does.
+            conn.execute("SELECT id FROM core.coaches WHERE id=%s FOR NO KEY UPDATE", (ident,))
+        conn.execute("UPDATE core.coaches SET photo_asset_id=%s, updated_at=now() WHERE id=%s", (_asset(conn, "photo", photo), ident))
+    return ident
 
 
 def _locked_references(conn, kind, ident, expected):
@@ -178,8 +203,7 @@ def save_club(conn, team, club, now, *, expected=None):
              updated_at=now() WHERE id=%s""",
         (int(founded) if isinstance(founded, str) and founded.isdigit() else None, venue, club.get("fetchedAt") or now, team),
     )
-    coach = club.get("coach")
-    current = _coach(conn, coach["name"], coach.get("photo")) if coach and coach.get("name") else None
+    current = _coach(conn, club.get("coach"))
     today = now.date()
     # One open Wikidata tenure: the current coach. Another coach named closes the previous one today; an answer naming
     # none changes no tenure (a partial answer cannot be told from a departure: the tenure stays open until the next
@@ -231,8 +255,25 @@ def save_stadium(conn, venue, stadium, now):
     return True
 
 
+def _batch(conn, scope, cutoff, query):
+    """After a fully failed batch try the next page, without dating unread facts."""
+    failure = conn.execute(
+        """SELECT repeats FROM ops.source_runs
+           WHERE source='wikidata' AND scope=%s AND error_code='BRIDGE_FAILED'""", (scope,)
+    ).fetchone()
+    offset = 0
+    if failure and failure[0]:
+        count = conn.execute(f"SELECT count(*) FROM ({query}) due", (cutoff,)).fetchone()[0]
+        pages = max(1, (count + BATCH - 1) // BATCH)
+        offset = (failure[0] % pages) * BATCH
+    return conn.execute(
+        f"{query} ORDER BY wikidata_fetched_at NULLS FIRST, 1 LIMIT %s OFFSET %s", (cutoff, BATCH, offset)
+    ).fetchall()
+
+
 def _prepare_clubs(conn, now):
-    rows = conn.execute(
+    rows = _batch(
+        conn, "clubs", now - CLUB_PERIOD,
         """SELECT t.id, t.name, t.country_code, u.provider_key, w.provider_key FROM core.teams t
            LEFT JOIN core.provider_ids u ON u.entity_type='team' AND u.entity_id=t.id AND u.provider='uefa' AND u.is_current
            LEFT JOIN core.provider_ids w ON w.entity_type='team' AND w.entity_id=t.id AND w.provider='wikidata' AND w.is_current
@@ -241,10 +282,8 @@ def _prepare_clubs(conn, now):
              AND EXISTS (SELECT 1 FROM core.team_seasons ts JOIN core.competition_seasons cs ON cs.id=ts.competition_season_id
                          WHERE ts.team_id=t.id AND cs.is_current)
              AND (u.provider_key IS NOT NULL OR w.provider_key IS NOT NULL OR t.country_code ~ '^[A-Z]{3}$')
-             AND (t.wikidata_fetched_at IS NULL OR t.wikidata_fetched_at < %s)
-           ORDER BY t.wikidata_fetched_at NULLS FIRST, t.id LIMIT %s""",
-        (now - CLUB_PERIOD, BATCH),
-    ).fetchall()
+             AND (t.wikidata_fetched_at IS NULL OR t.wikidata_fetched_at < %s)""",
+    )
     if not rows:
         return {"total": 0, "items": [], "failed": 0}
     items = []
@@ -262,7 +301,7 @@ def _prepare_clubs(conn, now):
             continue
         for entry in answers:
             # A club the reader fails on does not stop the others (one failure failed the
-            # whole pass); it is not marked as read, so the next pass tries it again.
+            # whole pass). Leave its read date untouched so it stays eligible.
             if entry.get("error"):
                 failed += 1
             else:
@@ -285,13 +324,12 @@ def _clubs(conn, now, prepared=None):
 
 
 def _prepare_stadiums(conn, now):
-    rows = conn.execute(
+    rows = _batch(
+        conn, "stadiums", now - STADIUM_PERIOD,
         """SELECT v.id, w.provider_key FROM core.venues v
            JOIN core.provider_ids w ON w.entity_type='venue' AND w.entity_id=v.id AND w.provider='wikidata' AND w.is_current
-           WHERE v.wikidata_fetched_at IS NULL OR v.wikidata_fetched_at < %s
-           ORDER BY v.wikidata_fetched_at NULLS FIRST, v.id LIMIT %s""",
-        (now - STADIUM_PERIOD, BATCH),
-    ).fetchall()
+           WHERE v.wikidata_fetched_at IS NULL OR v.wikidata_fetched_at < %s""",
+    )
     if not rows:
         return []
     items = []
@@ -350,14 +388,18 @@ def _portraits(conn, now, prepared=None):
     written = 0
     with conn.transaction():
         for coach, name in rows:
+            # The fetch runs outside this transaction. Keep corrections made while it ran.
+            current = conn.execute(
+                """UPDATE core.coaches SET portrait_checked_at=%s, portrait_lookup_version=%s, updated_at=now()
+                   WHERE id=%s AND name=%s AND photo_asset_id IS NULL""",
+                (now, LOOKUP_VERSION, coach, name),
+            )
+            if not current.rowcount:
+                continue
             photo = found.get(name)
             if photo and photo.get("url"):
                 conn.execute("UPDATE core.coaches SET photo_asset_id=%s WHERE id=%s", (_asset(conn, "photo", photo), coach))
                 written += 1
-            conn.execute(
-                "UPDATE core.coaches SET portrait_checked_at=%s, portrait_lookup_version=%s, updated_at=now() WHERE id=%s",
-                (now, LOOKUP_VERSION, coach),
-            )
     return written, len(rows) - written
 
 

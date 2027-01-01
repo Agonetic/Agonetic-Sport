@@ -34,7 +34,7 @@ from .ml_matchnet_bundle import (
     verify_matchnet_bundle,
 )
 from .ml_matchnet_inputs import (
-    INJURY_FEED_THROUGH, LAG, MatchNetFiltrationError, closed, history_through, require, timestamp, utc,
+    INJURY_FEED_THROUGH, LAG, STARTER_ROLES, MatchNetFiltrationError, closed, history_through, require, timestamp, utc,
     validate_matchnet_issue_input,
 )
 
@@ -245,16 +245,6 @@ def validate_settlement(schedule):
                 and all(type(row.get(f"fallback_{h}", False)) is bool for h in LAG), "Invalid settlement")
 
 
-# Inverse of the starter slots in core.opta_position_id (212). The frozen
-# feature builder consumes the provider ID and role, not the Sport integer ID.
-_ROLES = {
-    11: "Goalkeeper", 32: "Defender", 34: "Defender", 35: "Defender", 36: "Defender", 38: "Defender",
-    51: "Wing Back", 59: "Wing Back", 64: "Defensive Midfielder", 65: "Defensive Midfielder",
-    66: "Defensive Midfielder", 72: "Midfielder", 74: "Midfielder", 75: "Midfielder", 76: "Midfielder",
-    78: "Midfielder", 85: "Attacking Midfielder", 92: "Attacking Midfielder", 98: "Attacking Midfielder",
-    102: "Striker", 105: "Striker", 108: "Striker",
-}
-
 def _database_now(conn):
     return utc(conn.execute("SELECT clock_timestamp()").fetchone()[0])
 
@@ -268,7 +258,7 @@ def _opta_xi(conn, lineup, *, cutoff=None, identity=None, retry=None):
         obs = lineup[side + "_observation"]
         starters = []
         for pid in obs["starter_ids"]:
-            position = _ROLES.get(obs["positions"][str(pid)]["position_id"])
+            position = STARTER_ROLES.get(obs["positions"][str(pid)]["position_id"])
             if not position:
                 return None
             starters.append([obs["source_player_ids"][str(pid)], position])
@@ -416,7 +406,7 @@ def issue_matchnet_v51_challenger(
     ledger = wire.opportunity_ledger(ledger, replacement)
     options = {"replacement_id": replacement} if replacement else {}
     receipt = adapter.issue(data, ledger=ledger, coverage=coverage, expected_coverage_sha256=expected_coverage_sha256, **options,
-                            stage=lambda candidate: _stage(archive, opp, candidate, provenance))
+                            stage=lambda candidate: _stage(archive, opp, candidate, provenance, sid))
     return _publish_native(verifier_conn, adapter, archive, ledger, receipt, scope, sid, bound, lineup,
                            provenance, observed, available)
 
@@ -427,11 +417,13 @@ def _stage_key(opp):
     return f"matchnet/staging/{scope['experiment_id']}/{scope['fixture']}/{scope['horizon']}{suffix}.json"
 
 
-def _stage(archive, opp, receipt, provenance):
+def _stage(archive, opp, receipt, provenance, snapshot_id):
     # This signed conditional write and read-back precede visibility in records/.
     key = _stage_key(opp)
     payload = dict(native=json.loads(receipt.wire()), coverage_sha256=provenance["coverage_sha256"],
                    opportunity_id=str(opp["opportunity_id"]))
+    if snapshot_id is not None:
+        payload["input_snapshot_id"] = str(snapshot_id)
     ml_archive.write_staging(archive, key, payload)
 
 
@@ -457,7 +449,7 @@ def _restore_stage(archive, opp, root):
     if hashlib.sha256(data).hexdigest() != digest or hashlib.sha256(coverage).hexdigest() != pin:
         raise ArchiveIntegrityError("Corrupt staged publication inputs")
     _save_proof(root, digest, json.loads(data), json.loads(coverage))
-    return _WIRE(payload["native"]) + b"\n"
+    return _WIRE(payload["native"]) + b"\n", payload
 
 
 def _publish_native(verifier_conn, adapter, archive, ledger, receipt, scope, sid, bound, lineup,
@@ -521,16 +513,19 @@ def recover_native_publication(conn, *, verifier_conn, adapter, ledger, archive,
         # complete candidate on either side of the fsync/rename boundary.
         candidates = {_local_candidate(root, p) for p in (
             _record_path(root, mid, horizon), pending.with_suffix(".ready"), pending)}
-        candidates.add(_restore_stage(archive, opportunity, root))
+        staged = _restore_stage(archive, opportunity, root)
+        if staged is not None:
+            candidates.add(staged[0])
         candidates.discard(None)
         if not candidates:
             return None
         if len(candidates) != 1:
             raise ArchiveIntegrityError("Conflicting native publications")
-        return _recover_candidate(conn, verifier_conn, adapter, root, archive, opportunity, candidates.pop())
+        return _recover_candidate(conn, verifier_conn, adapter, root, archive, opportunity, candidates.pop(),
+                                  staged[1] if staged else None)
 
 
-def _recover_candidate(conn, verifier_conn, adapter, root, archive, opportunity, raw):
+def _recover_candidate(conn, verifier_conn, adapter, root, archive, opportunity, raw, stage):
     mid, horizon = str(opportunity["match_id"]), opportunity["horizon"]
     envelope = json.loads(raw)
     record = envelope["record"]
@@ -547,21 +542,32 @@ def _recover_candidate(conn, verifier_conn, adapter, root, archive, opportunity,
         raise ArchiveIntegrityError("Changed pre-publication calendar")
     cutoff = timestamp(data["latest"])
     oid, rid = opportunity["opportunity_id"], opportunity["challenger_release_id"]
-    sid = ml_ledger.deterministic_snapshot_id(oid, MATCHNET_V51_SYSTEM_ID, data["latest"])
     scope = dict(opportunity_id=oid, system_id=MATCHNET_V51_SYSTEM_ID, release_id=rid)
     with conn.transaction():
         opp = ml_ledger._opportunity(conn, scope)
         _check_opportunity(conn, opp, rid, adapter)
-        original = conn.execute("""
-            SELECT s.identity_map_sha256,s.source_manifest_sha256,s.source_manifest_uri
+        # Native input carries max(observed, available). Restore each timestamp
+        # from the precommitted source. A local-only or older staged receipt has
+        # no snapshot ID and must match exactly one such source.
+        staged_id = ml_registry.parse_uuid(stage["input_snapshot_id"]) if stage and "input_snapshot_id" in stage else None
+        snapshots = conn.execute("""
+            SELECT s.snapshot_id, s.identity_map_sha256, s.source_manifest_sha256, s.source_manifest_uri,
+                   src.latest_event_at, src.latest_received_at
             FROM ml_shadow.input_snapshots s JOIN ml_shadow.snapshot_sources src USING(snapshot_id)
-            WHERE s.snapshot_id=%s AND s.created_at<=%s AND s.as_of=%s AND s.observation_cutoff=%s
+            WHERE (%s::uuid IS NULL OR s.snapshot_id=%s) AND s.created_at<=%s AND s.as_of=%s
               AND src.source_kind='forecast_input' AND src.source_revision=%s AND src.content_sha256=%s
-        """, (sid, stamp, cutoff, cutoff, f"{oid}/{rid}", bytes.fromhex(digest))).fetchone()
-        if not original or opp["closed"]:
+              AND src.missing_reason IS NULL AND src.latest_event_at=s.observation_cutoff
+              AND src.latest_received_at IS NOT NULL AND greatest(src.latest_event_at,src.latest_received_at)=s.as_of
+            LIMIT 2
+        """, (staged_id, staged_id, stamp, cutoff, f"{oid}/{rid}", bytes.fromhex(digest))).fetchall()
+        if not snapshots or opp["closed"]:
             raise ArchiveIntegrityError("Missing or closed pre-publication snapshot")
-        prepared = _prepare_issue(conn, opp=opp, now=_database_now(conn), available=cutoff, observed=cutoff,
-                                  identity=original[0],
+        if len(snapshots) != 1:
+            raise ArchiveIntegrityError("Ambiguous pre-publication snapshot")
+        sid, identity, manifest, uri, observed, available = snapshots[0]
+        observed, available = utc(observed), utc(available)
+        prepared = _prepare_issue(conn, opp=opp, now=_database_now(conn), available=available, observed=observed,
+                                  identity=identity,
                                   fixture=data["fixture"], completed=data["completed"],
                                   public_snapshot=data.get("public_snapshot"), coverage=coverage,
                                   expected_coverage_sha256=pin, retry=stamp)
@@ -576,12 +582,13 @@ def _recover_candidate(conn, verifier_conn, adapter, root, archive, opportunity,
         adapter.replay(ledger=replay, match_id=mid, horizon=horizon, expected_input_sha256=digest,
                        expected_receipt_sha256=receipt.receipt_sha256)
     bound = dict(**ml_ledger._scope(opp), window_open_at=opp["window_open_at"], deadline=opp["deadline"],
-                 identity_map_sha256=original[0].hex(), source_manifest_sha256=original[1].hex(),
-                 source_manifest_uri=original[2])
-    _stage(archive, opp, receipt, provenance)
+                 identity_map_sha256=identity.hex(), source_manifest_sha256=manifest.hex(), source_manifest_uri=uri)
+    # Keep historical stage bytes unchanged. For a local-only candidate,
+    # bind its ID when writing the first stage.
+    _stage(archive, opp, receipt, provenance, sid if stage is None else staged_id)
     _commit_native(root, receipt)
     return _publish_native(verifier_conn, adapter, archive, root, receipt, scope, sid, bound, prepared["lineup"],
-                           provenance, cutoff, cutoff)
+                           provenance, observed, available)
 
 
 def replay_and_verify_matchnet_issue(conn, *, adapter, archive, issue_id):

@@ -26,6 +26,9 @@ the row, the answer is read live; without the answer, each part is asked at its 
 - **B3.** An API or a site older than the other. The site asks the address only when the manifest says the API has it (`matchPage`).
 - **B4.** The HTML waits for the answer 300 ms at most, 1 s when it has nothing else to show. Past that it goes without it, and the browser asks.
 - **B5.** The HTML grows by the match's data: 281 to about 365 KB, 48 to about 68 KB on the wire.
+- **B6.** A browser can hand the HTML a stale copy while checking it in the background. At first use, validate an expired public match once
+  for all its readers, including the ones queued before the answer. If the check fails or takes more than a second, the individual addresses
+  take over. A later correction, a private answer and a player changing season keep their own freshness rules (PR-11, PR-12).
 
 ## C. What is kept, and when it is served
 

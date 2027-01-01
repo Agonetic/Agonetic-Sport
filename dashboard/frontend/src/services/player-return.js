@@ -10,8 +10,8 @@ export function usePlayerReturn(id) {
   const enabled = /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(id || "");
   const resource = useResource(
     `player-return:${id || "none"}`,
-    () =>
-      json(`/api/players/${encodeURIComponent(id)}/return`)
+    ({ signal } = {}) =>
+      json(`/api/players/${encodeURIComponent(id)}/return`, { signal })
         .then((body) => body.data || null)
         .catch((error) =>
           error?.status === 404 || /\bHTTP 404\b/.test(error?.message || "")

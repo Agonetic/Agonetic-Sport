@@ -39,9 +39,9 @@ import { assembleMatch, matchRecordColumns } from "../match-record.mjs";
 import {
   bindValue,
   checkReadGeneration,
+  editionValidator,
   editionsVersion,
   finiteSql,
-  GENERATION_SQL,
   normalizedSql,
   parseReadScope,
   peekEditions,
@@ -83,7 +83,7 @@ const LATEST_WEEK_LOOKBACK_DAYS = 3650;
 // Agonetic grade >= 70 (GRADE_HIGH, top ~7% of full matches: 100 / (1 + 10^(-z/4)) >= 70).
 const WORTH_SHOWING_GRADE_Z = 1.4719;
 // The statuses « À l'affiche » and home-local show: played, playing, to play.
-const SHOWN = "('finished','in_play','not_started')";
+const SHOWN = "('finished','in_play','suspended','not_started')";
 // Paris today, from the read's instant.
 const parisToday = (instant) => `((${instant} AT TIME ZONE 'Europe/Paris')::date)`;
 const PARIS_DAY_FMT = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit" });
@@ -1074,11 +1074,9 @@ export async function homeVersion(read, filters, now, { pinned = false, snapshot
   const held = snapshot
     ? `,(SELECT json_build_object('version',h.version,'read',h.read_at,'at',h.validated_at) FROM api.home_snapshots h WHERE h.scope_key=${bindValue(params, homeScopeKey(filters))} AND h.form=${bindValue(params, REPRESENTATION)}) AS kept`
     : "";
-  const { version, row } = await editionsVersion(
-    read,
+  const { sql, versionOf } = editionValidator(
     [`home-v4:${filters.archive ? 1 : 0}`, filters.scope.season],
     ahead ? `${editionSource} UNION ALL ${aheadSource}` : editionSource,
-    params,
     now,
     {
       extra,
@@ -1086,15 +1084,16 @@ export async function homeVersion(read, filters, now, { pinned = false, snapshot
         ahead
           ? `coalesce(json_agg(json_build_array(e.season_id,e.league_id,e.id,coalesce(p.finished_count,0)>0) ORDER BY e.id),'[]'::json) AS seasons`
           : `${seasonId} AS season_id, coalesce(array_agg(DISTINCT e.id ORDER BY e.id), '{}') AS ids`
-      }${pinned ? `,(${GENERATION_SQL}) AS generation` : ""}${held}`,
+      }${held}`,
     },
   );
-  const generation = row?.generation ?? null,
-    kept = row?.kept ?? null;
-  if (ahead) return { version, editions: twoSeasons(row?.seasons || [], ahead), generation, kept };
-  const editions = { seasonId: row?.season_id ?? null, ids: (row?.ids || []).map(Number) };
-  rememberEditions(read, filters.scope, editions, { now: () => now });
-  return { version, editions, generation, kept };
+  // A pinned home needs both the publication watermarks and the fixture version.
+  // Read them in one snapshot so a conditional hit never needs another statement.
+  const query = pinned ? `SELECT v.*,p.* FROM (${sql}) v CROSS JOIN (${publicationSql(filters.scope, params)}) p` : sql;
+  const [row] = await read(query, params);
+  const editions = ahead ? twoSeasons(row?.seasons || [], ahead) : { seasonId: row?.season_id ?? null, ids: (row?.ids || []).map(Number) };
+  if (!ahead) rememberEditions(read, filters.scope, editions, { now: () => now });
+  return { version: versionOf(row), editions, publication: pinned ? row : null, kept: row?.kept ?? null };
 }
 
 /** The key of a home's scope: the season, the competitions (sorted, parseReadScope; null, all) and the archive flag. */
@@ -1106,9 +1105,7 @@ export async function composeHome(read, filters, params, now, editions) {
   const { sql, values } = homeReadQuery(filters, params, now, editions);
   const [snapshot] = await read(sql, values);
   checkReadGeneration(params, snapshot?.generation);
-  const raw = homeReadRecord(snapshot);
-  if (raw.period) raw.period = { ...raw.period, asOf: now };
-  return { snapshot, data: presentHome(raw) };
+  return { snapshot, data: presentHome(homeReadRecord(snapshot)) };
 }
 
 /** The answer kept under a key (a home's, or europe.mjs's summary): its version and what its live read gave. Null without one, and
@@ -1155,10 +1152,10 @@ export function createHomeReadRoute(read, clock = Date.now, { graceMs = HOME_SNA
     // Both versioned and generation-pinned homes use the semantic version so kickoffs and
     // horizon crossings invalidate conditional ETags immediately without 5-min polling churn.
     const pinned = params.has("generation");
-    const { version: semVersion, editions, generation, kept } = await homeVersion(read, filters, now, { pinned, snapshot: !pinned });
+    const { version: semVersion, editions, publication, kept } = await homeVersion(read, filters, now, { pinned, snapshot: !pinned });
     // Pinned to another publication: refused on the generation the version read gave, before the home is planned
     // (publication.mjs, currentGeneration).
-    if (pinned) checkReadGeneration(params, generation);
+    if (pinned) checkReadGeneration(params, publication?.generation);
     const periodKey = versioned ? parisDateKey(now) : semVersion;
     const gateOf = (version, ttl = baseTtl, stale = HOME_STALE) => versionGate(req, params, version, { ttl, stale });
     // An older home may answer a request that holds nothing, or that same home. One that holds another, a newer one most often (the
@@ -1172,7 +1169,9 @@ export function createHomeReadRoute(read, clock = Date.now, { graceMs = HOME_SNA
     let ready = usable && (usable.version === semVersion || (!params.has("v") && since(usable.at) < graceMs && mayBeOlder(usable.version))) ? usable : null;
     let gate = versioned ? gateOf(ready ? ready.version : semVersion) : null;
     if (gate?.unchanged) return gate.unchanged;
-    const validated = versioned ? null : await readValidator(req, params, filters.scope, read, { periodKey, ttl: baseTtl, stale: HOME_STALE });
+    const validated = versioned ? null : await readValidator(req, params, filters.scope, read, {
+      periodKey, ttl: baseTtl, stale: HOME_STALE, snapshot: publication,
+    });
     if (validated) return validated;
     let answered = null,
       source = null,
@@ -1264,14 +1263,9 @@ export function homeFavouritesQuery(filters, params, now, editions) {
   const teamRows = filters.personalTeams.length > 1
     ? `SELECT id AS team_id,1 strength,'club' reason,NULL::text player_key FROM api.batch_internal_ids('team',${teams})`
     : `SELECT api.internal_id('team',k) team_id,1 strength,'club' reason,NULL::text player_key FROM unnest(${teams}) k`;
-  // The followed players' ids, given to each read of their appearances as an array (FAILURE_MODES_OPTIMISATIONS.md,
-  // GH220): both branches of api.player_appearances (statistics rows, line-up rows without them) take it at their tables
-  // (player_match_stats_player_season_match, lineup_players_player_season). Only joined to the list, the line-up branch (an
-  // anti-join) could not take the id: the view was computed for whole seasons before the join, 14.7 million buffers for
-  // one player on a base of 240 000 appearances a season, and 503 after 8 s in production (GH #220). The keys become ids
-  // in this statement (followed_players): the ids and the appearances are read in one snapshot.
-  // « Vos joueurs » of the week (GH #220 reopened, FAILURE_MODES_OPTIMISATIONS.md GH220.4): the followed players'
-  // appearances are cut to the displayed week first (your_apps), then the fixtures of those matches only are read, by
+  // GH220: resolve followed players and read api.home_player_played by player id in one snapshot.
+  // Expanding the old appearances view first cost 14.7 million buffers for one player and timed out at 8 s.
+  // Filter to the displayed week (your_week) before looking up fixtures by
   // their ids, as appearanceJson does. Joined on the appearances of the whole season, the planner rebuilt api.fixtures for
   // the season once an appearance (687 984 provider lookups for one player, 7 s a followed player on production).
   const followedRows = "a.player_id=ANY(ARRAY(SELECT y.player_id FROM followed_players y WHERE y.player_id IS NOT NULL))";

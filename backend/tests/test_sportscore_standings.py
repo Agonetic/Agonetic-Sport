@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from vega import sources
 from vega.sources import SourceError, sportscore
-from sportscore_cases import CASES, H, START, T0, replace, tables, without
+from sportscore_cases import CASES, GROUPS, GROUPS_AND_SECOND, H, START, T0, replace, tables, without
 import sportscore_replay as replay
 from prerequisites import require, required
 from template_base import fresh
@@ -74,16 +74,91 @@ class SportScoreStandingsTest(SportScoreDatabase):
         self.assertIn("Harbour United", rows[0][1])
 
 
+class SportScoreRows(unittest.TestCase):
+    def test_only_a_rows_list_can_describe_an_empty_table(self):
+        body = {"sport": "football", "competition_slug": "league", **tables((None, START), ("B", []))}
+        self.assertEqual(len(sportscore.parse(body, "league")), 1)
+        for bad in ({}, {"rows": None}, {"rows": False}):
+            body["tables"][-1] = bad
+            with self.subTest(bad=bad), self.assertRaisesRegex(SourceError, "INVALID_ROW"):
+                sportscore.parse(body, "league")
+
+    def test_new_standing_retains_known_fields_from_every_prior_table(self):
+        full = dict.fromkeys(sportscore.FIELDS, 1)
+        partial = dict(full, goals_for=None)
+        for slots in ((("A", full), ("B", partial)), (("B", partial), ("A", full))):
+            stored = {(slot, 1): row for slot, row in slots}
+            with self.subTest(order=slots[0][0]), self.assertRaisesRegex(SourceError, "MISSING_FIELD"):
+                sportscore._compare_club_rows(None, T0, 1, {("Overall", 1): partial}, stored, {1: "Elm"}, {})
+            sportscore._compare_club_rows(None, T0, 1, {("Renamed", 1): partial}, stored, {1: "Elm"}, {}, remap={"Renamed": "B"})
+
+
 class SportScoreWriterQualificationTest(SportScoreDatabase):
     def setUp(self):
-        transaction = self.db.transaction()
-        transaction.__enter__()
-        self.addCleanup(transaction.__exit__, psycopg.Rollback, psycopg.Rollback(), None)
+        self.enterContext(self.db.transaction(force_rollback=True))
 
     def write(self, rows, hours=0):
         body = tables((None, rows))
         return replay.play(sources, sportscore, self.db, CASES[0], {"at": T0 + hours * H},
                            lambda url: replay.widget(body, replay.slug_of(url)))
+
+    def test_qualifying_and_cross_group_rankings_do_not_hide_impossible_group_goals(self):
+        for case_id, groups in (("S52", GROUPS), ("S36", GROUPS_AND_SECOND)):
+            case = next(c for c in CASES if c["id"] == case_id)
+            for first in (True, False):
+                with self.subTest(case=case_id, first=first), self.db.transaction(force_rollback=True):
+                    if not first:
+                        self.assertIsNone(replay.play(sources, sportscore, self.db, case, {"at": T0},
+                                                     lambda url: replay.widget(tables(*groups), replay.slug_of(url))))
+                    name, rows = groups[0]
+                    body = tables((name, [dict(rows[0], ga=1), rows[1]]), *groups[1:])
+                    code = replay.play(sources, sportscore, self.db, case, {"at": T0 + 4 * H},
+                                       lambda url: replay.widget(body, replay.slug_of(url)))
+                    self.assertEqual(code, "INCONSISTENT_GOALS")
+
+    def test_every_restarted_table_needs_evidence_when_the_edition_is_over(self):
+        old = dict(dict.fromkeys(sportscore.FIELDS, 2), basis=(2, 0, 2, 0, 0, 0))
+        stored = {("A", 101): old, ("Overall", 101): old}
+        edition = replay.ids(1)["editions"][replay.CURRENT]
+        self.db.execute("UPDATE core.matches SET status='canceled' WHERE competition_season_id=%s", (edition,))
+        for slots in (("A", "Overall"), ("Overall", "A")):
+            fresh = {(slot, 101): dict(old, played=int(slot == "Overall")) for slot in slots}
+            with self.subTest(slots=slots), self.assertRaisesRegex(SourceError, "WRONG_EDITION"):
+                sportscore._compare_club_rows(self.db, T0, edition, fresh, stored, {101: "Aster"}, {101: (3, 0, 3, 0, 0, 0)})
+
+    def test_first_missing_score_is_reported_only_after_a_day(self):
+        edition = replay.ids(1)["editions"][replay.CURRENT]
+        x = self.db.execute
+        x("UPDATE core.matches SET status='canceled' WHERE competition_season_id=%s", (edition,))
+        mid, home, away = x("""UPDATE core.matches SET status='not_started', home_score=NULL, away_score=NULL, kickoff_at=%s
+                                 WHERE id=(SELECT min(id) FROM core.matches WHERE competition_season_id=%s)
+                                 RETURNING id, home_team_id, away_team_id""", (T0, edition)).fetchone()
+        rows = {home: {"played": 1}, away: {"played": 1}}
+        for hours, expected in ((24, []), (25, [mid]), (26, [mid])):
+            sportscore._calendar_gap(self.db, edition, rows, {}, T0 + hours * H)
+            warnings = x("""SELECT message FROM ops.parse_failures WHERE error_code='CALENDAR_BEHIND'
+                            AND competition_season_id=%s""", (edition,)).fetchall()
+            self.assertEqual([int(msg.split("stale=")[1]) for msg, in warnings], expected)
+
+    def test_postponed_fixtures_cannot_validate_an_old_table_at_the_start_of_an_edition(self):
+        edition = replay.ids(1)["editions"][replay.CURRENT]
+        x = self.db.execute
+        x("UPDATE core.matches SET status='canceled' WHERE competition_season_id=%s", (edition,))
+        for stage, slot in (("regular", None), ("playoff", ("playoffs", "Final"))):
+            with self.subTest(stage=stage), self.db.transaction(force_rollback=True):
+                round_id = x("INSERT INTO core.rounds(competition_season_id,name,stage) VALUES(%s,'1',%s) RETURNING id",
+                             (edition, stage)).fetchone()[0]
+                match = x("""INSERT INTO core.matches(competition_season_id,season_id,round_id,source,status,
+                                  kickoff_at,match_date,home_team_id,away_team_id)
+                             SELECT id, season_id, %s, 'pitchapi','postponed',%s,%s,101,102
+                             FROM core.competition_seasons WHERE id=%s RETURNING id""",
+                          (round_id, T0-H, T0.date(), edition)).fetchone()[0]
+                fresh = {(slot, team): {"played": sportscore.SLACK + 1} for team in (101, 102)}
+                with self.assertRaisesRegex(SourceError, "WRONG_EDITION"):
+                    sportscore.qualify(self.db, edition, fresh, {}, T0)
+                for status in ("in_play", "suspended"):
+                    x("UPDATE core.matches SET status=%s WHERE id=%s", (status, match))
+                    sportscore.qualify(self.db, edition, fresh, {}, T0)
 
     def read(self):
         return self.db.execute("""SELECT s.team_id,s.team_name,s.played,s.won,s.drawn,s.lost,s.points,s.source,r.version

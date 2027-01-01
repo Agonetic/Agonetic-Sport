@@ -351,6 +351,9 @@ function MatchLoad({ load, rows, group }) {
                 items={[
                   ["swatchColumn", td("player.phys.starter")],
                   ["swatchColumnOff", td("player.phys.sub")],
+                  ...(load.starts == null
+                    ? [["swatchColumnUnknown", td("absence.unknown")]]
+                    : []),
                   [
                     "swatchRest",
                     td("player.phys.shortRestLegend", {
@@ -365,10 +368,7 @@ function MatchLoad({ load, rows, group }) {
               style={{ display: "flex", flex: "auto", paddingBottom: 0 }}
             >
               <CalendarColumns
-                games={load.games.map((game) => ({
-                  ...game,
-                  value: game.minutes,
-                }))}
+                games={load.games}
                 tickLabel={(v) => (v ? `${v}′` : "0")}
                 shortRest={SHORT_REST_DAYS}
                 windowDays={LOAD_WINDOW_DAYS}

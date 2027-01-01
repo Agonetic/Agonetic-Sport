@@ -185,13 +185,16 @@ export default function GlobalSearch({
     : f?.allCompetitions?.length
       ? f.allCompetitions
       : f?.competitions || EMPTY_COMPETITIONS;
-  const competitions = useMemo(
-    () => globalCompetitionCatalog(baseCompetitions, cups.value),
-    [baseCompetitions, cups.value],
-  );
+  // Merging competitions copies and sorts each season list. Do that with the index
+  // when the field opens, including the phone sheet that starts open.
   const index = useMemo(
-    () => (armed ? buildSearchIndex(competitions) : null),
-    [armed, competitions],
+    () =>
+      armed
+        ? buildSearchIndex(
+            globalCompetitionCatalog(baseCompetitions, cups.value),
+          )
+        : null,
+    [armed, baseCompetitions, cups.value],
   );
   // Effect 7: at equal relevance, the visitor's favourite clubs and players first.
   const favourites = useFavourites();

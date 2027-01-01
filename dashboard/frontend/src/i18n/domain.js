@@ -26,6 +26,8 @@ const POSITION_BUCKET_KEYS = Object.freeze({
   central_midfielder: "ranking.position.central_midfielder",
   "milieu offensif": "metrics.position.attacking_midfielder",
   attacking_midfielder: "metrics.position.attacking_midfielder",
+  "milieu excentré": "ranking.position.wide_midfielder",
+  wide_midfielder: "ranking.position.wide_midfielder",
   ailier: "ranking.position.winger",
   "ailier / milieu offensif": "ranking.position.winger",
   winger: "ranking.position.winger",

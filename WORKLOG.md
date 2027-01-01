@@ -1,3 +1,24 @@
+# The alert's e-mail becomes a poster (31 December 2026, `claude/affiche-alertes`)
+
+- Question (owner): the aired e-mail was « un peu trop basique et simplette ». Two directions drawn on a real player, « l'affiche » chosen.
+- It opens on one player: his face in the dots of our symbol behind his ten last matches, his club's colour on the last five, his two averages, and what changed the most in his play (« gagne maintenant 55 % de ses duels, contre 41 % avant »), counted on the same ten matches. The others come under him.
+- The four kinds of alert and the eight languages have it. Without a photo, without a picture, the same e-mail with its figures.
+- The site draws the picture (`/api/alert-image`): its address holds file names and ten numbers, nothing somebody could forge a text with. No new table, no migration, no model.
+- Tried on tonight's real players in Ligue 2, and on the crests of its 18 clubs. Not seen yet: a real e-mail in a mailbox, and how each e-mail program draws it.
+- To put online: the site's part on `main` first or together, since e-mail programs cannot read a picture on the beta, then a Deploy.
+
+# Agon goes further, the server half (31 December 2026, `claude/agon-serveur-5-points`)
+
+- Question (owner): « permettre à Agon de faire des trucs sympas et poussés », then « lance les 5 points alors ». The pages stay on `claude/agent-ia-et-mcp` (#654), shown on the private beta alone.
+- Find a player: a new read of the API (`/api/read/players/scout`), several statistics at once, each placed among the players of the same position. Reserved to Plus, like the figures it reads. Who looks like him, and a comparison of two to six.
+- Why a club concedes, scores or wins less: its figures against its championship and its season before, the gap in goals shared out among its causes.
+- « Et si… ? »: the end of a season played again 10,000 times with the results asked, and a transfer by the site's own two reads. Nothing new in the base.
+- A match prepared: a page under a drawn address, open to whoever has it. It holds only what everybody reads for free; having one written asks for Plus. $0.045 to $0.050 each. Account migration 013.
+- Alerts: « préviens-moi quand… », looked at every hour, 5 in Plus and 20 in Pro, three e-mails a day at most. The reader's address is kept enciphered while one alert lives. Account migration 014, a new hourly rule on AWS.
+- Also: match hours in the reader's time zone; a long list starts over when the data moves on between two pages, where it failed for up to a minute; a birth date taken from the linked profile when ours is missing (migration 341, a view).
+- Agon's own tools are in a file the MCP server never loads: its package had gone past its limit.
+- To put online: a whole Deploy, then the pages on the beta. Nothing changes on the public site.
+
 # Our logo in Claude and ChatGPT (31 December 2026, `claude/logo-plugins`)
 
 - Question (owner): « on met logo de agonetic » in place of the « M » beside the tool's name in Claude.

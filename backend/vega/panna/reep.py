@@ -885,12 +885,12 @@ def _download_verified_file(
     raise ReepError(f"Failed downloading {dest.name}: {last_exc}") from last_exc
 
 
-def _sha256_file(path: Path) -> tuple[str, int]:
+def _sha256_file(path: Path, *, chunk_size: int = DOWNLOAD_CHUNK_BYTES) -> tuple[str, int]:
     h = hashlib.sha256()
     total = 0
     with path.open("rb") as f:
         while True:
-            chunk = f.read(DOWNLOAD_CHUNK_BYTES)
+            chunk = f.read(chunk_size)
             if not chunk:
                 break
             total += len(chunk)

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { securityHeaders } from "./security-headers.mjs";
 import { buildFlags, paywallProblem } from "./src/services/account-switch.js";
@@ -17,6 +18,15 @@ const config = {
   // Accounts (VI-38): two flags frozen into the bundle, never a setting's value (account-switch.js).
   env: {
     ...buildFlags(),
+    // Ship only the eligible IDs. The archived names and totals load on those matches alone.
+    NEXT_PUBLIC_REVIEWED_MATCHES: Object.keys(
+      JSON.parse(
+        readFileSync(
+          path.join(directory, "public/data/reviewed-score-sheets.json"),
+          "utf8",
+        ),
+      ).matches,
+    ).join(","),
     NEXT_PUBLIC_VEGA_FEEDBACK: feedbackConfigured() ? "1" : "",
     // In the address of each text file (src/i18n/text-file.js).
     NEXT_PUBLIC_TEXTS_VERSION: textsVersion(
@@ -193,10 +203,20 @@ const config = {
   // own their freshness; this does not enable new route prefetch requests.
   experimental: {
     staleTimes: { dynamic: 240 },
-    // Limit copies of shared modules across lazy views. With the default merge cap, the match
-    // and scouting pages push the site past the JS budget. This cap saves 18 KB compressed
-    // for two extra files on matches. Lowering the minimum alone costs four extra files there.
-    turbopackChunking: { minChunkSize: 7_000, maxMergeChunkSize: 6_100 },
+    // Keep small entries from paying for the styles of the match and scouting panels.
+    cssChunking: {
+      type: "graph",
+      requestCost: 24_000,
+      weightDistribution: 0.1,
+    },
+    // Balance entry requests and shared chunks against the site-wide gzip
+    // budget. Check both the home page and lazy match and scouting panels.
+    turbopackChunking: {
+      firstPageLoadPriority: 0.1,
+      requestCost: 12_000,
+      minChunkSize: 7_000,
+      maxMergeChunkSize: 5_500,
+    },
   },
   devIndicators: false,
   outputFileTracingRoot: path.resolve(directory, "../.."),

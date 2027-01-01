@@ -326,7 +326,28 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "337_archive_scoreless_decisions.sql",
          "338_signing_price_samples.sql",
          "339_signing_price_range.sql",
-         "340_signing_price_candidates.sql"]
+         "340_signing_price_candidates.sql",
+         # A player's page without a birth date takes the one of the profile he is linked to (view only).
+         "341_linked_birth_dates.sql",
+         "342_matchday_goal_reports.sql",
+         "343_nation_fixture_aliases.sql",
+         "345_disputed_transfermarkt_reads.sql",
+         "346_verified_goal_attributions.sql",
+         "347_ranking_linked_leagues.sql",
+         "348_fetch_log_utc.sql",
+         "349_league_sheet_scores.sql",
+         "350_match_absence_lookups.sql",
+         "351_match_action_own_goals.sql",
+         "352_shot_xg_version.sql",
+         "353_shot_input_version.sql",
+         "354_match_shot_scores.sql",
+         "355_preview_squad_links.sql",
+         "356_league_move_inputs.sql",
+         "357_signing_link_decisions.sql",
+         "358_disputed_player_facts.sql",
+         "359_match_period_scores.sql", "360_cup_current_match_key.sql",
+         "361_preview_coverage_and_groups.sql",
+         "362_market_price_receipt.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -415,6 +436,55 @@ class ChecksumPreflightTest(unittest.TestCase):
         self.assertIn("MIGRATIONS_UNKNOWN", mixed)
         self.assertIn("MIGRATION_CHECKSUM_CHANGED 231_match_forecast_terms.sql", mixed)
 
+    def test_online_upgrade_with_change_tracking_already_installed_by_an_earlier_read(self):
+        self.db = self.enterContext(deployment_db())
+        self.addCleanup(self.db.execute, "DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
+        previous = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copytree(ROOT / "vega", previous / "vega", ignore=shutil.ignore_patterns("__pycache__"))
+        (previous / "sql").mkdir()
+        for path in (ROOT / "sql").glob("*.sql"):
+            if path.name < "343":
+                shutil.copyfile(path, previous / "sql" / path.name)
+        migrate(previous)
+        x = self.db.execute
+        # A private quote may already have replaced earlier prices. The upgrade
+        # cannot infer their dates or rewrite the last one still held.
+        held = x("""INSERT INTO core.market_odds(match_id,season_id,kickoff_at,home,draw,away,bookmakers,goals_bookmakers,
+                      fetched_at,quoted_edition_id,quoted_home_id,quoted_away_id,quoted_kickoff_at)
+                    VALUES (9609,2026,'2027-01-05 15:00Z',2,3,4,1,0,'2027-01-01 09:00Z',9601,9602,9603,'2027-01-05 15:00Z')
+                    RETURNING xmin,fetched_at""").fetchone()
+        # 337 already reads the identity ledger through the archive decisions.
+        # A clean database built in one pass misses the intermediate tracking sweep.
+        self.assertTrue(x("""SELECT EXISTS (SELECT 1 FROM ops.data_sources
+            WHERE source = 'ops.reep_links' AND relation = 'api.archive_scoreless_decisions')""").fetchone()[0])
+        triggers = """SELECT tgname, tgenabled, pg_get_triggerdef(oid) FROM pg_trigger
+            WHERE tgrelid = 'ops.reep_links'::regclass AND NOT tgisinternal ORDER BY tgname"""
+        before = x(triggers).fetchall()
+        self.assertEqual(len([r for r in before if r[0].startswith("vega_change_")]), 4)
+        installed = None
+        for _ in range(2):
+            done = run_cli(ROOT, "--online")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            after = x(triggers).fetchall()
+            signing = {"signing_link_held", "signing_link_removed", "signing_link_decision"}
+            self.assertEqual([r for r in after if r[0] not in signing], before)
+            self.assertCountEqual([name for name, state, body in after
+                                   if name in signing and state == "O" and "ops.mark_signing_ideas()" in body], signing)
+            if installed is not None:
+                self.assertEqual(after, installed)
+            installed = after
+            self.assertTrue(x("""SELECT EXISTS (SELECT 1 FROM ops.data_sources
+                WHERE source = 'ops.reep_links' AND relation = 'api.player_profiles')""").fetchone()[0])
+        self.assertIn("migrations applied=0 ", done.stdout)
+        self.verify(ROOT, 0, "unknown=0 changed=0 pending=0")
+        self.assertEqual(x("SELECT xmin,fetched_at,earliest_retained_at FROM core.market_odds WHERE match_id=9609").fetchone(),
+                         (*held, None))
+        with self.db.transaction(force_rollback=True):
+            x("SET LOCAL ROLE vega_collect")
+            receipt = x("""UPDATE core.market_odds SET fetched_at=fetched_at+interval '1 day'
+                           WHERE match_id=9609 RETURNING earliest_retained_at""").fetchone()
+            self.assertEqual(receipt, (held[1],))
+
     def test_verify_cannot_be_combined_with_apply(self):
         for args in (("--online", "--verify-checksums"), ("--verify-checksums", "--online")):
             with self.subTest(args=args):
@@ -499,6 +569,38 @@ class DeploymentMigrationsTest(unittest.TestCase):
             round_id = x("INSERT INTO core.rounds(competition_season_id, name) VALUES (9610, 'Friendly') RETURNING id").fetchone()[0]
             x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, round_id, home_team_id, away_team_id, home_score, away_score, match_date)
                  VALUES (%s, 9610, 2026, 'international_results', 'finished', %s, %s, %s, 2, 1, '2026-10-10')""", (FRIENDLY, round_id, *NATIONS))
+            x("""INSERT INTO core.shots(season_id,match_id,shot_no,team_id,outcome,x,y)
+                 VALUES (2026,%s,1,%s,'miss',99,34)""", (FRIENDLY, NATIONS[0]))
+            model = x("""INSERT INTO agg.xg_models(version,shots,goals,intercept,angle,distance,distance_sq,angle_distance,
+                         header,other_body,from_corner,set_piece,fast_break,free_kick,throw_in,individual_play,header_distance)
+                         VALUES ('xg-v2',100,10,0,0,0,0,0,0,0,0,0,0,0,0,0,0) RETURNING id""").fetchone()[0]
+            x("INSERT INTO agg.shot_xg VALUES (2026,%s,1,0.5,%s)", (FRIENDLY, model))
+
+    def test_existing_shot_scores_remain_visible_until_the_shot_changes(self):
+        read = "SELECT vega_xg FROM api.match_shot_rows WHERE season_id=2026 AND match_id=%s"
+        self.assertEqual(self.read.execute(read, (FRIENDLY,)).fetchall(), [(0.5,)])
+        with self.db.transaction(force_rollback=True):
+            x = self.db.execute
+            x("SET LOCAL ROLE vega_collect")
+            x("UPDATE core.shots SET reported_player_name='North' WHERE season_id=2026 AND match_id=%s", (FRIENDLY,))
+            x("SET LOCAL ROLE vega_read")
+            self.assertEqual(x(read, (FRIENDLY,)).fetchall(), [(0.5,)])
+            x("SET LOCAL ROLE vega_collect")
+            x("UPDATE core.shots SET team_id=%s WHERE season_id=2026 AND match_id=%s", (NATIONS[1], FRIENDLY))
+            x("SET LOCAL ROLE vega_read")
+            self.assertEqual(x(read, (FRIENDLY,)).fetchall(), [(None,)])
+
+    def test_a_legacy_shot_cannot_take_over_an_orphaned_predictions_number(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO agg.shot_xg(season_id,match_id,shot_no,xg,model_id)
+                 SELECT season_id,match_id,2,0.1,model_id FROM agg.shot_xg
+                 WHERE season_id=2026 AND match_id=%s""", (FRIENDLY,))
+            x("SET LOCAL ROLE vega_collect")
+            x("UPDATE core.shots SET shot_no=2 WHERE season_id=2026 AND match_id=%s", (FRIENDLY,))
+            x("SET LOCAL ROLE vega_read")
+            self.assertEqual(x("""SELECT shot_no,vega_xg FROM api.match_shot_rows
+                                  WHERE season_id=2026 AND match_id=%s""", (FRIENDLY,)).fetchall(), [(2, None)])
 
     def test_48j_production_s_schema_then_the_reviewed_migrations_once(self):
         # Production's files: 160 of them (154 the last), as its migration task counted.
@@ -571,6 +673,22 @@ class DeploymentMigrationsTest(unittest.TestCase):
         # The map of what each read's version counts was made again without them (182): a reader still has a version.
         self.assertFalse(x("SELECT ops.data_tracking_stale()").fetchone()[0])
         self.assertIsNotNone(self.read.execute("SELECT api.data_version(ARRAY['api.power_players'], NULL)").fetchone()[0])
+
+    def test_disputed_reads_track_identity_updates_after_upgrade_and_replay(self):
+        triggers = self.db.execute("""SELECT tgname FROM pg_trigger
+            WHERE tgrelid = 'ops.reep_links'::regclass AND tgfoid = 'ops.mark_data_change()'::regprocedure
+              AND tgenabled = 'O' AND NOT tgisinternal""").fetchall()
+        self.assertCountEqual([row[0] for row in triggers], [
+            "vega_change_insert", "vega_change_update", "vega_change_delete", "vega_change_truncate",
+        ])
+        reads = ["api." + name for name in (
+            "player_transfer_reads", "player_injury_reads", "player_suspension_reads", "team_absences", "match_absences",
+            "club_squad", "club_age_minutes", "player_profiles", "player_replacement_facts", "player_replacement_ages",
+        )]
+        missing = self.db.execute("""SELECT unnest(%s::text[]) EXCEPT
+            SELECT relation FROM ops.data_sources WHERE source = 'ops.reep_links'""", (reads,)).fetchall()
+        self.assertEqual(missing, [])
+        self.assertIsNotNone(self.read.execute("SELECT api.data_version(%s::text[], NULL)", (reads,)).fetchone()[0])
 
     def test_54l_the_level_rows_have_their_measured_flag(self):
         # §54: 169 adds the flag to the level's rows (true until a run says otherwise) and serves it last.

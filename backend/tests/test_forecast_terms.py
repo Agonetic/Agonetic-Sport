@@ -98,7 +98,7 @@ class PublishedTermsTest(unittest.TestCase):
                 self.statements.append(s)
                 if "FROM core.matches m JOIN agg.team_elo eh" in s: return FakeCursor(observed)
                 if "th.is_national IS TRUE" in s: return FakeCursor([])
-                if "FROM core.matches m JOIN core.competition_seasons cs" in s and "WHERE m.season_id = %s" in s:
+                if sql is forecast.SEASON:
                     return FakeCursor(season_rows)
                 if "FROM agg.team_power" in s: return FakeCursor(list(elos.items()))
                 if s == "SELECT now()": return FakeCursor([(now,)])

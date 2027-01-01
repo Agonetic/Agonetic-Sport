@@ -3,11 +3,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
-import { createRequire } from "node:module";
-import { compileSource } from "./compile.mjs";
+import { compileSource, requireLocal } from "./compile.mjs";
 import { React, root } from "./render-component.mjs";
 
-const requireLocal = createRequire(path.join(root, "dashboard/package.json"));
 const src = path.join(root, "dashboard/frontend/src");
 
 // A CSS module: every class name is its key (Babel's interop reads `default`, not `__esModule`).

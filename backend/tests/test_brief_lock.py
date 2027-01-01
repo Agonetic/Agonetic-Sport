@@ -142,33 +142,62 @@ class BriefLockTest(unittest.TestCase):
         self.assertNotIn("901_brief.sql", said)
         self.assertFalse(self.has_column())
 
+    def migrate_under_load(self, clients, query):
+        """Start the migration only after each session has completed its first operation."""
+        stop = threading.Event()
+        ready = threading.Barrier(clients + 1, timeout=15)
+        failures, threads = [], []
+
+        def run(slot):
+            try:
+                with psycopg.connect(DSN, autocommit=True, prepare_threshold=None, connect_timeout=5,
+                                     options="-c statement_timeout=10000") as db:
+                    query(db, slot, 0)
+                    ready.wait()
+                    turn = 1
+                    while not stop.is_set():
+                        query(db, slot, turn)
+                        turn += 1
+            except threading.BrokenBarrierError:
+                # The main thread reports the failed startup.
+                return
+            except Exception as exc:
+                failures.append(exc)
+                ready.abort()
+
+        try:
+            for slot in range(clients):
+                thread = threading.Thread(target=run, args=(slot,), daemon=True)
+                thread.start()
+                threads.append(thread)
+            try:
+                ready.wait()
+            except threading.BrokenBarrierError:
+                self.fail(f"clients did not start: {failures}")
+            code, said = self.migrate("--online")
+        finally:
+            stop.set()
+            ready.abort()
+            for thread in threads:
+                thread.join(timeout=12)
+            self.assertFalse(any(thread.is_alive() for thread in threads), "client still running after migration")
+        self.assertEqual((code, failures), (0, []), said)
+
     def test_BL7_readers_and_writers_wait_and_none_fails(self):
         self.file("901_brief.sql", ADD + "SELECT pg_sleep(1);\n")
-        stop, failed, waits, written = threading.Event(), [], [], []
+        waits, written = [], []
 
-        def use(first):
-            with psycopg.connect(DSN, autocommit=True) as c:
-                n = first
-                while not stop.is_set():
-                    started = time.monotonic()
-                    try:
-                        c.execute("SELECT count(*) FROM ops.brief_probe").fetchone()
-                        c.execute("INSERT INTO ops.brief_probe (id) VALUES (%s)", (n,))
-                        written.append(n)
-                    except psycopg.Error as e:
-                        failed.append(str(e))
-                    waits.append(time.monotonic() - started)
-                    n += 1
-                    time.sleep(0.01)
+        def use(db, slot, turn):
+            n = (10_000, 1_000_000)[slot] + turn
+            started = time.monotonic()
+            db.execute("SELECT count(*) FROM ops.brief_probe").fetchone()
+            db.execute("INSERT INTO ops.brief_probe (id) VALUES (%s)", (n,))
+            if turn:
+                waits.append(time.monotonic() - started)
+            written.append(n)
+            time.sleep(0.01)
 
-        users = [threading.Thread(target=use, args=(first,)) for first in (10_000, 1_000_000)]
-        for u in users:
-            u.start()
-        code, said = self.migrate("--online")
-        stop.set()
-        for u in users:
-            u.join()
-        self.assertEqual((code, failed), (0, []), said)
+        self.migrate_under_load(2, use)
         self.assertGreater(max(waits), 0.8, "they waited for the lock")
         self.assertLess(max(waits), 6)
         kept = {i for (i,) in self.db.execute("SELECT id FROM ops.brief_probe WHERE id >= 10000").fetchall()}
@@ -179,25 +208,15 @@ class BriefLockTest(unittest.TestCase):
         self.db.execute("CREATE VIEW ops.brief_view AS SELECT id FROM ops.brief_probe")
         self.file("901_brief.sql", ADD)
         self.file("902_view.sql", "-- vega:online\nSET LOCAL lock_timeout = '3s';\nCREATE OR REPLACE VIEW ops.brief_view AS SELECT id, women FROM ops.brief_probe;\n")
-        stop, failed, reads = threading.Event(), [], []
+        reads = [0] * 4
 
-        def read():
-            with psycopg.connect(DSN, autocommit=True, prepare_threshold=None) as c:
-                while not stop.is_set():
-                    try:
-                        reads.append(c.execute("SELECT count(*) FROM ops.brief_view a JOIN ops.brief_view b USING (id)").fetchone())
-                    except psycopg.Error as e:
-                        failed.append(str(e))
+        def read(db, slot, turn):
+            result = db.execute("SELECT count(*) FROM ops.brief_view a JOIN ops.brief_view b USING (id)").fetchone()
+            self.assertEqual(result, (100,))
+            reads[slot] = turn + 1
 
-        users = [threading.Thread(target=read) for _ in range(4)]
-        for u in users:
-            u.start()
-        code, said = self.migrate("--online")
-        stop.set()
-        for u in users:
-            u.join()
-        self.assertEqual((code, failed), (0, []), said)
-        self.assertGreater(len(reads), 10)
+        self.migrate_under_load(len(reads), read)
+        self.assertGreater(sum(reads), 10)
         self.db.execute("SELECT women FROM ops.brief_view LIMIT 1")
 
 

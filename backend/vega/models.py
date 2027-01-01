@@ -517,8 +517,8 @@ def refresh_daily(conn, season, *, elo=True, global_models=True, started_at=None
     error stops the pass where it happens, as before, a later one included."""
     from . import calculator, power
 
-    # First: a step below that fails, night after night, leaves the date it reads (record_daily_pass) and its request.
-    # A match corrected during the calculation belongs to the next pass.
+    # Publish this cutoff only after the final recount. A failed pass remains due,
+    # and a match corrected during the calculation belongs to the next pass.
     read_at = started_at or conn.execute("SELECT clock_timestamp()").fetchone()[0]
     calculator.queue_played_editions(conn, season)
     if elo:
@@ -528,7 +528,6 @@ def refresh_daily(conn, season, *, elo=True, global_models=True, started_at=None
     if power.previous_year_changed(conn, season):
         power.refresh_players(conn, season - 1)
     power.refresh_players(conn, season)
-    record_daily_pass(conn, season, started_at=read_at)
     # The calculator keeps each edition's performance histogram (055) with its aggregates;
     # this pass recounts them all, so one missed refresh never outlives the day.
     editions = conn.execute(
@@ -591,12 +590,10 @@ def refresh_daily(conn, season, *, elo=True, global_models=True, started_at=None
 
         returns.refresh(conn, datetime.now(timezone.utc).date())
     for (edition,) in editions:
-        with conn.transaction():
-            # The blanks that are zeros (068) first: the list's rows read them.
-            conn.execute("SELECT agg.refresh_match_zeros(%s)", (edition,))
-            conn.execute("SELECT agg.refresh_player_list(%s)", (edition,))
+        calculator.refresh_daily_player_list(conn, edition, season)
     if rejected is not None:
         raise rejected
+    record_daily_pass(conn, season, started_at=read_at)
 
 
 def refresh_season(conn, season):

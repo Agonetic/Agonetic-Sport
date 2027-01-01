@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { useFootball } from "./FootballContext.jsx";
+import { useDepth } from "./useAccess.js";
 import {
   anchored,
   leaguePhaseMatches,
@@ -12,12 +13,7 @@ import {
 } from "../services/forecasts.js";
 import { loadMatchNav } from "../services/match-nav.js";
 import { inSlices, pool } from "../services/pool.js";
-import {
-  json,
-  primeHeldResource,
-  primeResource,
-  useResource,
-} from "../services/resources.js";
+import { json, primeHeldResource, useResource } from "../services/resources.js";
 import { projectionZones } from "../services/standings-zones.js";
 
 // A busy Saturday has 145 matches in 35 competitions: the first ones in the page's order.
@@ -158,11 +154,11 @@ function* stakes(league, matches, projection, targets) {
 
 /**
  * groups: the day's competitions in the page's order, [{id, entries: [{fixture, kickoff}]}].
- * Each match with its forecast before kick-off, its expected goals and what it changes in the
- * season. { matches, total, loading, error, retry }.
+ * Returns { matches, total, error, retry } with forecasts, expected goals and season stakes.
  */
 export default function useDayAnalysis(groups) {
   const f = useFootball();
+  const { open: places, depth } = useDepth("finalPlaces", f.manifest);
   const version = f.manifest?.publicationVersion || "";
   const kept = useMemo(() => {
     let room = MATCHES;
@@ -181,7 +177,7 @@ export default function useDayAnalysis(groups) {
     )
     .join();
   const resource = useResource(
-    `day-analysis:${version}:${key}`,
+    `day-analysis:${version}:${places ? depth || "legacy" : "public"}:${key}`,
     async ({ signal }) => {
       const seasons = new Map(),
         projections = new Map(),
@@ -202,7 +198,7 @@ export default function useDayAnalysis(groups) {
       await pool(
         [
           ...kept.map((group) => async () => {
-            const read = await primeResource(
+            const read = await primeHeldResource(
               `match-nav:${group.id}:${season(group)}:${version}`,
               ({ signal } = {}) =>
                 loadMatchNav(
@@ -210,16 +206,18 @@ export default function useDayAnalysis(groups) {
                   { league: group.id, season: season(group) },
                   { signal },
                 ),
+              { signal },
             ).catch(missed);
             seasons.set(group.id, read?.matches || []);
           }),
           ...kept
-            .filter((group) => open(group).length)
+            .filter((group) => places && open(group).length)
             .map((group) => async () => {
               projections.set(
                 group.id,
-                await primeResource(
-                  ...seasonProjectionResource(group.id, season(group)),
+                await primeHeldResource(
+                  ...seasonProjectionResource(group.id, season(group), depth),
+                  { signal },
                 ).catch(missed),
               );
             }),

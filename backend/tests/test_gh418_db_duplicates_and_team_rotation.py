@@ -939,6 +939,20 @@ class GH418PostgresE2ETest(unittest.TestCase):
         self.assertIsNotNone(trev)
         self.assertEqual(trev[0], "SAME_PROVIDER_TEAM_SPLIT")
         self.assertEqual(set(trev[1]), {t1, t2})
+        review = """SELECT xmin::text,updated_at FROM ops.identity_review
+                    WHERE entity_type='team' AND provider='pitchapi' AND provider_key='t_newV02'"""
+        original = self.db.execute(review).fetchone()
+        store._flag_same_provider_team_split(ed_b, 2026, [t2])
+        self.assertEqual(self.db.execute(review).fetchone(), original)
+        # Both home and away slots count exactly once in this edition.
+        params = {"edition": ed_b, "season": 2026, "team": t2, "other": t1}
+        diff = f"""WITH expected AS (VALUES (%(other)s::int,2::bigint)), actual AS ({store._SPLIT_OVERLAPS})
+                   (TABLE expected EXCEPT ALL TABLE actual) UNION ALL (TABLE actual EXCEPT ALL TABLE expected)"""
+        self.assertEqual(self.db.execute(diff, params).fetchall(), [])
+        plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + store._SPLIT_OVERLAPS, params).fetchone()[0][0]["Plan"]
+        self.assertEqual(plan["Temp Written Blocks"], 0)
+        slots, = (node for node in plan["Plans"] if node.get("Subplan Name") == "CTE slots")
+        self.assertEqual((slots["Actual Loops"], slots["Actual Rows"]), (1, 12))
         # Negative control: unrelated club t_other (months apart, finished) MUST NOT be flagged!
         self.assertIsNone(
             self.db.execute(

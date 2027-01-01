@@ -136,6 +136,12 @@ export function useSecondaryNavTakeover(headerRef, routeKey) {
       const desktop = desktopQuery.matches;
       const main = document.getElementById("main");
       const found = desktop ? findVisibleSecondaryNav(main) : null;
+      // No takeover on a phone or a page without a secondary menu. Still
+      // run the reset when the previous menu disappears or the screen narrows.
+      if (!found && !activeEl) {
+        jumped = false;
+        return;
+      }
       const headerHeight = readHeaderHeight();
       // Always compare against the unstuck floor (below header + gap) so a mid-transition
       // top value between 64 px and 8 px is never mistaken for an unstuck in-flow position.

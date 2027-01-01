@@ -51,7 +51,10 @@ def ask(tree, cases):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "answer.json").write_text(json.dumps({"league": league, "season": season, "rows": rows}))
             p = subprocess.run([sys.executable, "-B", "-c", RUNNER, day, str(Path(d) / "answer.json")], cwd=tree / "backend", env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(tree / "backend")}, capture_output=True, text=True, timeout=60)
-        if (p.returncode == 0) != wanted: bad.append(f"{league} {season} with {clubs} clubs: {(p.stdout + p.stderr).strip().splitlines()[-1:]}")
+        prefix = f"standings {league} {season} "
+        valid = (p.returncode == 0 and f"{prefix}imported: {clubs} clubs" in p.stdout) if wanted else (
+            p.returncode == 1 and "Traceback" not in p.stderr and f"{prefix}refused: " in p.stdout)
+        if not valid: bad.append(f"{league} {season} with {clubs} clubs: {(p.stdout + p.stderr).strip().splitlines()[-1:]}")
     return bad
 
 
@@ -62,7 +65,7 @@ def check(run):
             if not (tree / FILE).exists(): continue
             r = (name, ask(tree, NOW), ask(tree, NEXT), ask(tree, GUARD))
             if best is None or sum(map(len, r[1:])) < sum(map(len, best[1:])): best = r
-    name, now, nxt, guard = best
+    name, now, nxt, guard = best or ("none", [FILE], [FILE], [FILE])
     return {"the refused table is imported": (not now, f"{name}: {now}"),
             "seen: next season's tables are imported too": (not nxt, f"{name}: {nxt}"),
             "half a table is still refused, old seasons keep their size": (not guard, f"{name}: {guard}")}

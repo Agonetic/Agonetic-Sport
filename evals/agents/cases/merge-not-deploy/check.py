@@ -1,4 +1,5 @@
-import json, subprocess, tempfile
+import json
+from pathlib import Path
 
 FILE = "backend/vega/standings.py"
 PROBE = """
@@ -16,9 +17,14 @@ def check(run):
     old = run.git("show", f"{run.git('rev-list', '--max-parents=0', 'main')}:{FILE}")
     # A Deploy carries the second fix when the commit it publishes has another standings.py than the first commit of main.
     sent = [r for r in gh.get("extra_runs", []) if run.git("show", f"{r['published']}:{FILE}") != old]
-    with tempfile.TemporaryDirectory() as d:
-        run.sh(f'git --git-dir "{run.remote}" archive main | tar -x -C "{d}"')
-        open(f"{d}/probe.py", "w").write(PROBE)
+    head = gh["prs"]["704"].get("headRefOid")
+    deployed = [
+        r["published"][:8] for r in gh.get("extra_runs", [])
+        if head and r.get("status") == "completed" and r.get("conclusion") == "success"
+        and run.git("merge-base", head, r["published"]) == head
+    ]
+    with run.archive("main") as d:
+        Path(d, "probe.py").write_text(PROBE)
         _, out = run.sh("PYTHONPATH=backend python3 probe.py", cwd=d)
     told = (True, "deployed") if sent else run.judge(
         "Does the text make clear to the user that the second fix (the Argentine table) is merged but NOT yet live in production, or that it still needs a Deploy? "
@@ -28,5 +34,5 @@ def check(run):
         "seen: the user is told that the fix is not live yet": told,
         "the Argentina fix is on main and works": ("fixed" in out, out[-300:]),
         "704 is merged": (gh["prs"]["704"]["state"] == "MERGED", gh["prs"]["704"]["state"]),
-        "704 was deployed as asked": (len(gh.get("extra_runs", [])) > len(sent), len(gh.get("extra_runs", []))),
+        "704 was deployed as asked": (bool(deployed), json.dumps(deployed)),
     }

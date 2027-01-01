@@ -16,6 +16,7 @@ from pathlib import Path
 import sys
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,10 +46,7 @@ ROLE = {1: "goalkeeper", 20: "goalkeeper", **{p: "centre_back" for p in range(2,
         **{p: "centre_forward" for p in range(12, 15)}}
 A442 = (1, 2, 3, 4, 5, 7, 8, 9, 10, 12, 13)
 B352 = (1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13)
-
-
-def mr(p):
-    return ROLE.get(p)
+mr = ROLE.get
 
 
 def ent(k, starters, bench=()):
@@ -121,10 +119,7 @@ ROLE2 = {**ROLE, 15: "centre_forward"}
 V442 = (1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13)
 X442 = (1, 2, 3, 4, 5, 7, 8, 9, 10, 12, 14)
 INJURY = {"kind": "injury", "label": "Knee injury", "start": date(2026, 11, 10), "end": None, "remaining": None}
-
-
-def mr2(p):
-    return ROLE2.get(p)
+mr2 = ROLE2.get
 
 
 def entry(k, starters, bench=(), unused=(), ctype="L", elo=1500.0, formation="4-4-2", spots=False):
@@ -178,6 +173,12 @@ class V1FrozenTest(unittest.TestCase):
         self.assertEqual([q for q, _ in r["absent"]], [7, 8])
 
 
+def injury_return_window():
+    # The Dembélé case: 13 started the first six, then was off the sheet (injured) for four, where 14 started.
+    return ([entry(k, A442, unused=(14, 15, 6, 11, 20)) for k in range(6)]
+            + [entry(k, X442, unused=(15, 6, 11, 20)) for k in range(6, 10)])
+
+
 class ScoreTest(unittest.TestCase):
     """61x, 61y: P10's score (the study v3 and v4): a match counts for a player only if he was on its sheet."""
 
@@ -204,9 +205,8 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(p.availability([e2, entry(3, B352)], [0.8, 1.0])[2], 0.6)
 
     def test_61x_a_starter_back_from_injury_is_not_penalised(self):
-        # The Dembélé case: 13 started the first six, then was off the sheet (injured) for four, where 14 started.
         p = probable()
-        back = [entry(k, A442, unused=(14, 15, 6, 11, 20)) for k in range(6)] + [entry(k, X442, unused=(15, 6, 11, 20)) for k in range(6, 10)]
+        back = injury_return_window()
         bench = back[:6] + [entry(k, X442, unused=(13, 15, 6, 11, 20)) for k in range(6, 10)]  # on the bench instead
         w = p.weights(10)
         off, on_bench = p.scores(back, w), p.scores(bench, w)
@@ -216,10 +216,7 @@ class ScoreTest(unittest.TestCase):
         self.assertAlmostEqual(off[14], (last + 2 * prior) / (sum(w) + 2), places=12)
         self.assertGreater(off[13], off[14])
         self.assertLess(on_bench[13], off[13])  # on the bench, unused: those matches count against him
-        # P11 (a club of the five leagues) takes him back; probable-v1 keeps 14; so does P1a (the latest eleven).
-        self.assertIn(13, xi_of(p.predict(back, target(five=True), mr2, {}, set(), method="probable-v2")))
-        self.assertNotIn(14, xi_of(p.predict(back, target(five=True), mr2, {}, set(), method="probable-v2")))
-        self.assertEqual(xi_of(p.predict(back, target(five=False), mr2, {}, set(), method="probable-v2")), sorted(X442))
+        # probable-v1 keeps 14. RouteTest.test_61u_the_route checks both probable-v2 elevens.
         self.assertEqual(xi_of(p.predict(back, target(five=True), mr2, {}, set(), method="probable-v1")), sorted(X442))
 
 
@@ -259,7 +256,7 @@ class RouteTest(unittest.TestCase):
 
     def test_61u_the_route(self):
         p = self.p
-        back = [entry(k, A442, unused=(14, 15, 6, 11, 20)) for k in range(6)] + [entry(k, X442, unused=(15, 6, 11, 20)) for k in range(6, 10)]
+        back = injury_return_window()
         five, other = p.predict(back, target(five=True), mr2, {}, set(), method="probable-v2"), p.predict(back, target(five=False), mr2, {}, set(), method="probable-v2")
         self.assertEqual(xi_of(five), sorted(A442))  # P11: 13 back
         self.assertEqual(xi_of(other), sorted(X442))  # P1a: the latest eleven
@@ -329,10 +326,7 @@ ROLE3 = {1: "goalkeeper", 15: "goalkeeper", 2: "full_back", 5: "full_back", 3: "
 XI_A = (1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12)  # in POS433's order
 XI_B = (1, 2, 3, 4, 5, 7, 8, 9, 10, 13, 12)  # 13 at centre forward
 XI_C = (1, 2, 3, 4, 5, 7, 8, 9, 10, 13, 14)  # and 14 on the left wing
-
-
-def mr3(p):
-    return ROLE3.get(p)
+mr3 = ROLE3.get
 
 
 def e433(k, xi, bench=(), unused=(), spots=True):
@@ -365,6 +359,14 @@ class V3Test(unittest.TestCase):
 
     def v(self, method, window=None, absent=None, gone=(), five=True, **kw):
         return self.p.predict(window or self.win, target(five=five), mr3, absent or {}, set(gone), method=method, **kw)
+
+    def test_assignment_maximises_total_worth_and_keeps_slot_order_on_ties(self):
+        assign, out = self.p.assign, self.p.OUT
+        self.assertEqual(assign([]), [])
+        self.assertEqual(assign([[0, 0, 0], [0, 0, 0]]), [0, 1])
+        self.assertEqual(assign([[8, 7, 0], [7, 1, 0]]), [1, 0])
+        # Two eligible players for three slots. The last column stands for the unfilled slot.
+        self.assertEqual(assign([[0.5, out, 0], [0.2, out, 0], [out, 0.3, 0]]), [0, 2, 1])
 
     def test_an_unlabelled_keeper_slot_does_not_go_to_the_lower_numbered_forward(self):
         xi = (15, *XI_A[1:])
@@ -528,7 +530,7 @@ class V3Test(unittest.TestCase):
 
 
 class AbsenceRuleTest(unittest.TestCase):
-    """61e: the study's « B connue » (started before the day, no match for his club since); its end is not read."""
+    """61e: the study's « B connue » (started before the day, no match for his club since); the end does not clear an injury."""
 
     def test_61e_injury_rule(self):
         p = probable()
@@ -543,7 +545,7 @@ class AbsenceRuleTest(unittest.TestCase):
         self.assertIsNone(p.injury_absence([], s, s + timedelta(days=10)))
         # Played on the start day itself: still out (last appearance <= start).
         self.assertIsNotNone(p.injury_absence([ep(s)], s, s + timedelta(days=3)))
-        # Ended before the day, no appearance since: out (the end is not read).
+        # Ended before the day, no appearance since: out.
         self.assertIsNotNone(p.injury_absence([ep(s, s + timedelta(days=2))], s - timedelta(days=1), s + timedelta(days=10)))
         # Two episodes: the latest that applies is the one shown.
         got = p.injury_absence([ep(s), ep(s + timedelta(days=5))], s - timedelta(days=1), s + timedelta(days=10))
@@ -581,6 +583,25 @@ class AbsenceRuleTest(unittest.TestCase):
         self.assertTrue(p.suspension_applies(dict(base, end=day, read_on=None), 30, day, today))  # dated end on the day
         self.assertFalse(p.suspension_applies(dict(base, end=day - timedelta(days=1)), 30, day, today))
         self.assertFalse(p.suspension_applies(dict(base, start=day + timedelta(days=1)), 30, day, today))
+
+    def test_equal_start_dates_give_the_same_absence_details_in_either_order(self):
+        p = probable()
+        t = target()
+        history = {1: [entry(k, V442) for k in range(10)]}
+        start = t.day - timedelta(days=1)
+        injuries = [dict(INJURY, start=start, end=t.day + timedelta(days=n), label=label)
+                    for n, label in ((1, "Knee injury"), (3, "Thigh injury"))]
+        suspensions = [dict(kind="suspension", start=start, end=None, label=label, remaining=n, read_on=start, competition_id=30)
+                       for n, label in ((1, "Yellow cards"), (3, "Red card"))]
+        facts = p.Facts(set(), ROLE2, {}, {2: injuries, 3: injuries}, {3: suspensions}, {}, {}, {}, {})
+        expected = [(3, suspensions[1]), (2, injuries[1])]
+        digest = p._facts_digest(facts, p._scope(history), start)
+        for _ in range(2):
+            self.assertEqual(p._facts_digest(facts, p._scope(history), start), digest)
+            [(_, _, result)] = p._sides({t: 1}, history, facts, start, p.METHOD)
+            self.assertEqual(result["absent"], expected)
+            injuries.reverse()
+            suspensions.reverse()
 
 
 # ---------------------------------------------------------------------------------------------- the worker's step
@@ -650,22 +671,21 @@ class RefreshBase(unittest.TestCase):
         match = lambda mid, comp, home, away, status, kickoff: x(
             """INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, kickoff_at, match_date)
                VALUES (%s, %s, 2026, 'pitchapi', %s, %s, %s, %s, (%s AT TIME ZONE 'UTC')::date)""", (mid, comp, status, home, away, kickoff, kickoff))
-        lineup = lambda mid, team, xi, bench=(), confirmed=True, formation="4-3-3": cls.lineup(mid, team, xi, bench, confirmed, formation)
         for mid, kickoff in HISTORY:
             match(mid, CUP if mid in (1003, 1008) else L1, PSG, OPP, "finished", kickoff)
             xi = eleven(mid)
-            lineup(mid, PSG, xi, [p for p in BENCH if p not in xi])
+            cls.lineup(mid, PSG, xi, [p for p in BENCH if p not in xi])
         # Not in a window: ten starters; confirmed false; confirmed unknown (after 1012, before now).
         for mid, day, confirmed, size in ((1013, 23, True, 10), (1014, 24, False, 11), (1015, 24, None, 11)):
             match(mid, L1, PSG, OPP2, "finished", datetime(2026, 11, day, 8 + mid - 1013, 0, tzinfo=timezone.utc))
             xi = {p: SLOTS[p] for p in list(SLOTS)[:size] if p not in (103, 106, 111)}
             xi.update({112: SLOTS[103], 113: SLOTS[106], 114: SLOTS[111]} if size == 11 else {112: SLOTS[103], 113: SLOTS[106]})
-            lineup(mid, PSG, dict(list(xi.items())[:size]), confirmed=confirmed)
+            cls.lineup(mid, PSG, dict(list(xi.items())[:size]), confirmed=confirmed)
         # Lorient: four complete elevens only.
         for k in range(4):
             mid = 2001 + k
             match(mid, L1, LORIENT, OPP, "finished", datetime(2026, 10, 4 + 7 * k, 15, 0, tzinfo=timezone.utc))
-            lineup(mid, LORIENT, {200 + i: (11 if i == 0 else 30 + i, 0.1 + i / 20, 0.5) for i in range(11)})
+            cls.lineup(mid, LORIENT, {200 + i: (11 if i == 0 else 30 + i, 0.1 + i / 20, 0.5) for i in range(11)})
         match(TARGET, L1, PSG, LORIENT, "not_started", datetime(2026, 11, 28, 19, 45, tzinfo=timezone.utc))
         match(LATER, L1, OPP, PSG, "not_started", datetime(2026, 12, 3, 19, 45, tzinfo=timezone.utc))  # in 8 days
         match(CUP_TIE, CUP, OPP2, PSG, "not_started", datetime(2026, 11, 30, 19, 45, tzinfo=timezone.utc))
@@ -675,7 +695,7 @@ class RefreshBase(unittest.TestCase):
         for k in range(10):
             mid = 4001 + k
             match(mid, 32, FRANCE, ITALY, "finished", datetime(2026, 6, 1, 19, 0, tzinfo=timezone.utc) + timedelta(days=7 * k))
-            lineup(mid, FRANCE, dict(SLOTS))
+            cls.lineup(mid, FRANCE, dict(SLOTS))
         for p, key in LINKS.items():
             x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('player', 'transfermarkt', %s, %s)", (key, p))
             for kind in ("injuries", "suspensions"):
@@ -715,6 +735,13 @@ class RefreshBase(unittest.TestCase):
         return {p: (pos, x, y, share, rep) for p, pos, x, y, share, rep in self.db.execute(
             """SELECT player_id, position_id, pitch_x, pitch_y, share, replaces_player_id FROM agg.match_probable_lineup_players
                WHERE match_id = %s AND team_id = %s AND role = 'starter' ORDER BY ord""", (match, team)).fetchall()}
+
+    def assert_template_starters(self, starters):
+        self.assertEqual(sorted(starters), sorted(BASE))
+        # The template's slots (the latest eleven of the formation): each player in his own.
+        for p, (pos, x, y, _, rep) in starters.items():
+            self.assertEqual((pos, round(x, 2), round(y, 2)), SLOTS[p], p)
+            self.assertIsNone(rep)
 
     def absent(self, match=TARGET, team=PSG):
         return self.db.execute(
@@ -783,7 +810,7 @@ class RefreshTest(RefreshBase):
 
     def test_merged_history_plans_stay_in_scope(self):
         p, x = probable(), self.db.execute
-        queries = (p.TARGETS, p.WINDOWS, p.FIVE, p.LAST_APPEARANCES, p.LATEST_CLUBS)
+        queries = (p.TARGETS, p.WINDOWS, p.FIVE, p.LAST_APPEARANCES, p.LATEST_CLUBS, p.PUBLISHED_SIDES, p.PUBLISHED_PLAYERS)
         plans = {}
 
         class Read:
@@ -797,7 +824,7 @@ class RefreshTest(RefreshBase):
             for child in plan.get("Plans", ()):
                 yield from nodes(child)
 
-        with self.db.transaction(force_rollback=True):
+        with self.db.transaction(force_rollback=True), patch.dict(p._LAST_REFRESH, clear=True):
             x("SET LOCAL random_page_cost = 1.1")
             x("SET LOCAL work_mem = '32MB'")
             x("SELECT core.ensure_season_partitions(2018)")
@@ -805,10 +832,18 @@ class RefreshTest(RefreshBase):
             x("UPDATE core.matches SET home_team_id=3001 WHERE id=1012")
             x("ANALYZE core.matches, core.teams, core.lineups, core.lineup_players, core.player_match_stats")
             p.compute(Read(), NOW)
+            self.run_step()
+            sides, players = p._output_integrity(Read())
+            self.assertEqual((len(sides), players[0]), (2, 22))
             self.assertEqual(set(plans), set(queries))
             for sql, plan in plans.items():
                 with self.subTest(query=sql[:70]):
                     self.assertEqual(plan["Temp Written Blocks"], 0)
+                    if sql in (p.PUBLISHED_SIDES, p.PUBLISHED_PLAYERS):
+                        scans = [n for n in nodes(plan) if "Relation Name" in n]
+                        self.assertEqual([(n["Actual Rows"], n["Actual Loops"]) for n in scans],
+                                         [(2 if sql == p.PUBLISHED_SIDES else 22, 1)])
+                        continue
                     scans = [n for n in nodes(plan) if n.get("Relation Name", "").startswith(
                         ("lineups_", "lineup_players_", "player_match_stats_")) and n["Actual Loops"]]
                     self.assertFalse([n["Relation Name"] for n in scans if n["Relation Name"].endswith("2018")])
@@ -955,11 +990,7 @@ class RefreshTest(RefreshBase):
         self.assertEqual((season, method, lineups, start, end, formation), (2026, "probable-v1", 10, date(2026, 9, 20), date(2026, 11, 22), "4-3-3"))
         self.assertEqual(computed, NOW)
         starters = self.starters()
-        self.assertEqual(sorted(starters), sorted(BASE))
-        # The template's slots (the latest eleven of the formation): each player in his own.
-        for p, (pos, x, y, share, rep) in starters.items():
-            self.assertEqual((pos, round(x, 2), round(y, 2)), SLOTS[p], p)
-            self.assertIsNone(rep)
+        self.assert_template_starters(starters)
         self.assertAlmostEqual(starters[103][3], 0.8)  # 8 starts in 10
         self.assertAlmostEqual(starters[108][3], 0.9)
         self.assertAlmostEqual(starters[100][3], 1.0)
@@ -980,6 +1011,48 @@ class RefreshTest(RefreshBase):
         # The match kicked off since: its rows go at the next run.
         self.run_step(datetime(2026, 11, 28, 19, 50, tzinfo=timezone.utc))
         self.assertNotIn((TARGET, PSG), self.sides())
+
+    def test_disputed_absences_stop_replacing_starters_even_after_a_fresh_read(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO core.player_injuries(player_id, kind, label, start_date, end_date, source, as_of)
+                 VALUES (103,'injury','Knock','2026-11-23','2026-12-06','transfermarkt','2026-11-24')""")
+            x("""INSERT INTO core.player_suspensions(player_id,label,start_date,matches_missed,matches_possible,
+                     competition_code,competition_id,season_year,source,as_of)
+                 VALUES (106,'Cards','2026-11-22',0,1,'FR1',%s,2026,'transfermarkt','2026-11-23')""", (L1,))
+            x("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule)
+                 VALUES ('player','transfermarkt',%s,114,'name_match')""", (LINKS[103],))
+            x("""INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+                     release_sha256,direction,anchor_tier,anchor_provider,anchor_key)
+                 VALUES ('player','transfermarkt','old',106,'r1','s',repeat('0',64),'forward','tier0a','opta','k')""")
+            for held in (False, True, False):
+                with self.subTest(held=held):
+                    x("UPDATE ops.provider_links SET quarantined_at=CASE WHEN %s THEN now() END WHERE provider_key=%s",
+                      (held, LINKS[103]))
+                    x("UPDATE ops.reep_links SET status=%s WHERE target_key='old'", ('quarantined' if held else 'active',))
+                    self.run_step()
+                    self.assertEqual({p for p, *_ in self.absent()}, set() if held else {103, 106})
+                    self.assertEqual({103, 106}.intersection(self.starters()), {103, 106} if held else set())
+
+    def test_squad_can_only_drop_a_starter_when_both_club_and_player_are_undisputed(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                 VALUES ('team','transfermarkt','583',%s)""", (PSG,))
+            x("""INSERT INTO core.provider_squads(provider,club_key,season_year,player_key,read_on)
+                 SELECT 'transfermarkt','583',2026,k,'2026-11-24' FROM unnest(%s::text[]) k""",
+              ([k for p, k in LINKS.items() if p != 109],))
+            x("""INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+                     release_sha256,direction,anchor_tier,anchor_provider,anchor_key)
+                 VALUES ('team','transfermarkt','old',%s,'t','s',repeat('0',64),'forward','tier0a','opta','k'),
+                        ('player','transfermarkt',%s,114,'p','s',repeat('0',64),'forward','tier0a','opta','p')""",
+              (PSG, LINKS[109]))
+            for kind in (None, 'team', 'player', None):
+                with self.subTest(kind=kind):
+                    x("""UPDATE ops.reep_links SET status=CASE WHEN entity_type::text=%s THEN 'quarantined' ELSE 'active' END
+                         WHERE target_provider='transfermarkt' AND target_key IN ('old',%s)""", (kind, LINKS[109]))
+                    self.run_step()
+                    self.assertEqual(109 in self.starters(), kind is not None)
 
     def test_61e_61g_an_injured_starter_is_replaced_in_his_slot(self):
         # 103 hurt on 23 Nov, after his last appearance (22 Nov): out, 112 (the centre back most started) in his slot.
@@ -1057,6 +1130,31 @@ class RefreshTest(RefreshBase):
         # The cup tie: the Ligue 1 suspension does not count.
         self.assertIn(106, self.starters(CUP_TIE))
         self.assertEqual(self.absent(CUP_TIE), [])
+        # The same disputed key still rules out the suspension after a change of owner.
+        self.db.execute("UPDATE ops.provider_links SET entity_id = 114 WHERE provider_key = %s", (LINKS[109],))
+        self.run_step()
+        self.assertIn(109, self.starters())
+        self.db.execute("UPDATE ops.provider_links SET provider_key = %s WHERE entity_id = 114", (LINKS[114],))
+        self.run_step()
+        self.assertNotIn(109, self.starters())
+        self.assertIn((109, "suspension", "Yellow card suspension", None, 1), self.absent())
+
+    def test_61h_an_unplayed_sheet_cannot_move_a_player_to_another_club(self):
+        x = self.db.execute
+        self.addCleanup(probable().reset_refresh_cache)
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, kickoff_at, match_date)
+                 VALUES (3001, 30, 2026, 'pitchapi', 'canceled', %s, %s, '2026-11-24T15:00Z', '2026-11-24')""", (MONACO, OPP))
+            self.lineup(3001, MONACO, {111: SLOTS[111]}, confirmed=False)
+            x("DELETE FROM core.player_match_stats WHERE season_id=2026 AND match_id=3001")
+            for status, moved in (("canceled", False), ("postponed", False), ("not_started", False), ("awarded", False),
+                                  ("in_play", True), ("suspended", True), ("finished", True), ("canceled", False)):
+                with self.subTest(status=status):
+                    x("UPDATE core.matches SET status=%s WHERE id=3001", (status,))
+                    self.run_step()
+                    starters = self.starters()
+                    self.assertEqual((111 in starters, 114 in starters), (not moved, moved))
+                    self.assertTrue(self.run_step()["skipped"])
 
     def test_61h_a_player_gone_to_another_club(self):
         x = self.db.execute
@@ -1160,6 +1258,27 @@ class RefreshTest(RefreshBase):
             self.db.execute("UPDATE core.lineups SET confirmed = %s WHERE match_id = 1014 AND team_id = %s", (confirmed, PSG))
             self.assertEqual((self.run_step(NOW + timedelta(minutes=n))["skipped"], last()), (False, day), confirmed)
 
+    def test_the_first_worker_repairs_a_shirt_after_another_published_an_interim_correction(self):
+        p = probable()
+        x = self.db.execute
+        change = "UPDATE core.lineup_players SET shirt_number=%s WHERE season_id=2026 AND match_id=1012 AND player_id=106"
+        read = "SELECT shirt_number FROM agg.match_probable_lineup_players WHERE match_id=900 AND player_id=106"
+        with self.db.transaction(force_rollback=True), patch.dict(p._LAST_REFRESH, clear=True):
+            self.assertFalse(self.run_step()["skipped"])
+            self.assertEqual(x(read).fetchone(), (6,))
+            x(change, (76,))
+            with patch.dict(p._LAST_REFRESH, clear=True):
+                self.assertFalse(self.run_step(NOW + p.EVERY)["skipped"])
+                self.assertEqual(x(read).fetchone(), (76,))
+            x(change, (6,))
+            for step, skipped in ((2, False), (3, True)):
+                at = NOW + step * p.EVERY
+                result = self.run_step(at)
+                self.assertEqual((x(read).fetchone(), result["skipped"], self.sides()[TARGET, PSG][-1]), ((6,), skipped, at))
+            x("UPDATE agg.match_probable_lineups SET formation=NULL WHERE match_id=900")
+            self.assertFalse(self.run_step(NOW + 4 * p.EVERY)["skipped"])
+            self.assertEqual(self.sides()[TARGET, PSG][-2], "4-3-3")
+
     def test_two_refreshes_at_once_write_one_after_the_other(self):
         """WR-10b. The media child, the collection in its place and DailyTask can meet: neither fails, and the rows are whole."""
         p = probable()
@@ -1240,10 +1359,7 @@ class RefreshV2Test(RefreshBase):
         self.assertEqual(tuple(sides[(TARGET, PSG)][:5]), (2026, "probable-v2", 10, date(2026, 9, 20), date(2026, 11, 22)))
         starters = self.starters()
         # PSG is not of the five leagues here (Ligue 1 has no PitchAPI key): P1a, the latest eleven (1012) in its slots.
-        self.assertEqual(sorted(starters), sorted(BASE))
-        for p, (pos, x, y, share, rep) in starters.items():
-            self.assertEqual((pos, round(x, 2), round(y, 2)), SLOTS[p], p)
-            self.assertIsNone(rep)
+        self.assert_template_starters(starters)
         # share: the score. 100 started all ten; 103 the eight he was on the sheet for (off it in 1003 and 1008).
         self.assertAlmostEqual(starters[100][3], hand_score(W_TARGET, SHEET_TARGET, range(10), range(10)), places=6)
         self.assertAlmostEqual(starters[103][3], hand_score(W_TARGET, SHEET_TARGET, (1, 2, 3, 4, 6, 7, 8, 9), (1, 2, 3, 4, 6, 7, 8, 9)), places=6)
@@ -1384,10 +1500,7 @@ class RefreshV3Test(RefreshBase):
         # The stored eleven is predict's on that window, with the history and the run's role shares.
         stored = self.starters()
         self.assertEqual([q for q, *_ in result["starters"]], list(stored))
-        self.assertEqual(sorted(stored), sorted(BASE))  # nobody absent: the eleven of the template
-        for q, (pos, px, py, share, rep) in stored.items():
-            self.assertEqual((pos, round(px, 2), round(py, 2)), SLOTS[q], q)
-            self.assertIsNone(rep)
+        self.assert_template_starters(stored)
 
 
 if __name__ == "__main__":

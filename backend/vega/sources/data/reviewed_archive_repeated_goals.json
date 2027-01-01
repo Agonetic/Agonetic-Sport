@@ -7,6 +7,73 @@
     "tur-sueperlig.csv.gz": "f9c81382844e8324946469c1991d0cbd11265080d7614a4436c1f10508cb9d5b"
   },
   "sheets": {
+    "g:dfb-pokal:1966-02-19:309": {
+      "clubs": [
+        [
+          6889,
+          "Tasmania 1900 Berlin",
+          "Tasmania 1900 Berlin",
+          null
+        ],
+        [
+          545,
+          "1. FC Köln",
+          "1. FC Köln",
+          null
+        ]
+      ],
+      "conflict": "https://datencenter.dfb.de/datencenter/dfb-pokal/1965-1966/2/sv-tasmania-berlin-1-fc-koeln-562677",
+      "country": "Allemagne",
+      "date": "1966-02-19",
+      "disagreement": true,
+      "edition": "g:dfb-pokal",
+      "edition_id": 2446,
+      "file": "dfb-pokal.csv.gz",
+      "final": [
+        0,
+        2
+      ],
+      "goals": [
+        [
+          309,
+          "29",
+          "78cbc9d2c10fca2f73de5c4c45caa69ebec870ac4d2e3aaafeeaf8cc630ede93",
+          "a",
+          0,
+          1
+        ],
+        [
+          310,
+          "78",
+          "78cbc9d2c10fca2f73de5c4c45caa69ebec870ac4d2e3aaafeeaf8cc630ede93",
+          "a",
+          0,
+          2
+        ]
+      ],
+      "input_sha256": "1b79e8da51a238abfb18476818d55bccf0daf12d7579d2b528946491927b9bfb",
+      "keep": [
+        0,
+        1
+      ],
+      "mid": 398637,
+      "position": 1464,
+      "review": "The DFB and World Club headings show 1–2. Both timelines end at 0–2. The home club and the dated replay report confirm both Löhr goals and a 0–2 finish in Berlin. The draw with a Tasmania goal was in Cologne in January.",
+      "revision": 1,
+      "round": null,
+      "score": [
+        1,
+        2
+      ],
+      "season": 1965,
+      "shootout": null,
+      "source": "worldclub",
+      "urls": [
+        "https://www.sv-tasmania-berlin.de/tasmania-in-der-bundesliga-heute-vor-60-jahren-23/",
+        "https://www.historical-lineups.com/wp-content/uploads/2015/10/1965-66.pdf#page=2",
+        "https://www.transfermarkt.de/sc-tasmania-1900-berlin/spielplan/verein/44396/saison_id/1965"
+      ]
+    },
     "g:dfb-pokal:1976-08-08:340": {
       "clubs": [
         [
@@ -114,6 +181,7 @@
           2
         ]
       ],
+      "input_sha256": "f662234b67edbb8e44167650d4d4e9679811f599a36b2093e288e50a4cab6c48",
       "keep": [
         0,
         1,
@@ -200,6 +268,7 @@
           1
         ]
       ],
+      "input_sha256": "402d04f0a49ed9c23da666defdd7da9d29a61f6b226870a8be3d32d2cca1e104",
       "keep": [
         0,
         1,
@@ -281,6 +350,7 @@
           2
         ]
       ],
+      "input_sha256": "8501cc82664840ac2201de73d86bfba0f887fbd8f7c4028239bfaac625ddd057",
       "keep": [
         0,
         2
@@ -381,6 +451,7 @@
           2
         ]
       ],
+      "input_sha256": "707b7cb3ba0cfa17561b0556d941181e51d9246d3d7b232c0127b8f9ef1010f5",
       "keep": [
         0,
         1,
@@ -480,6 +551,7 @@
           4
         ]
       ],
+      "input_sha256": "b92cf7d819ec7b97a64e499ba8520aaeb8eb14529d635f51895e1449d9e618eb",
       "keep": [
         0,
         2,
@@ -567,6 +639,7 @@
           2
         ]
       ],
+      "input_sha256": "576a39107805537436504caa622de307d0ea06150e3e0eb14316393601be3c9f",
       "keep": [
         0,
         1,

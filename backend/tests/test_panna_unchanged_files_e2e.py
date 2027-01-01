@@ -1094,7 +1094,10 @@ class UnchangedFilesTest(OptaFilesCase):
                             mock.patch.object(calculator.dated_players, "drain"), mock.patch.object(calculator.opta_pass_links, "drain"):
                         self.assertEqual(calculator.process_dirty(self.db), 2)
                 finally:
-                    night.join(30)
+                    if night.ident is not None:
+                        night.join(30)
+                self.assertIsNotNone(night.ident, "the calculator did not start the loader")
+                self.assertFalse(night.is_alive(), "the loader did not finish within 30 seconds")
                 self.assertEqual(raised, [])
                 self.assertEqual(self.db.execute("SELECT home_score_et, away_score_et FROM core.matches WHERE id = %s", (self.m1,)).fetchone(), (2, 1))
                 moved = self.published() - published

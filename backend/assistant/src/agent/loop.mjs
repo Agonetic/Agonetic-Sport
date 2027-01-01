@@ -4,32 +4,35 @@
  * precedes it is refused by the API. Failure modes: FAILURE_MODES.md, section 3.
  */
 import Anthropic from "@anthropic-ai/sdk";
-import { TOOLS } from "../tools/index.mjs";
+import { AGENT_TOOLS } from "./tools.mjs";
 import { METRICS } from "../tools/players.mjs";
+import { costOf } from "./cost.mjs";
 import { createLinks } from "./links.mjs";
 import { createNames, ID } from "./names.mjs";
 import { createNext } from "./next.mjs";
 import { askedOf, TOOL_DEFINITIONS } from "./prompt.mjs";
 
 export const LIMITS = Object.freeze({
-  /** Tool calls a question may make. */
-  calls: 6,
+  /** Tool calls a question may make: one or two for a figure, up to this for « why » or « find me a player who ». */
+  calls: 12,
+  /** Millionths of a dollar past which a question reads nothing more and answers with what it has: a third of Plus's week. */
+  cost: 80_000,
   /** Tokens of one turn, its thinking included; doubled once when a turn is cut before its first word. */
   maxTokens: 6000,
   /** Characters of one tool's result. The largest known, a league's table, is under 6,000. */
   result: 24_000,
   /** The whole question, in milliseconds. The function's own timeout is above it. */
-  timeMs: 90_000,
+  timeMs: 140_000,
   /** Charts shown with one answer. */
   charts: 2,
   /** Turns sent again after a broken one, in the whole question. */
   retries: 1,
 });
-const LAST_WORD = "Tu as fait tes six lectures. Réponds maintenant avec ce que tu as lu, et dis ce qui manque.";
+const LAST_WORD = "Tu as assez lu pour cette question. Réponds maintenant avec ce que tu as, et dis ce qui manque.";
 
 /** What a tool call is about, in a name the reader knows, or null; `names`: those of the identifiers already read (names.mjs). */
 export function subjectOf(input, names) {
-  const asked = input.texte ?? input.joueur ?? input.club ?? input.match ?? input.selection ?? input.competition ?? input.competitions?.[0];
+  const asked = input.texte ?? input.joueur ?? input.a_la_place_de ?? input.club ?? input.match ?? input.selection ?? input.hypotheses?.[0]?.club ?? input.competition ?? input.competitions?.[0];
   if (typeof asked !== "string") return null;
   return (ID.test(asked) ? (names.get(asked) ?? null) : asked)?.slice(0, 60) ?? null;
 }
@@ -46,8 +49,8 @@ const known = (object) => Object.fromEntries(Object.entries(object ?? {}).filter
 const isOurs = (error) => error instanceof Anthropic.APIError && error.status >= 400 && error.status < 500 && ![408, 409, 429].includes(error.status);
 
 /**
- * `messages`: the earlier turns and the question; `system`: systemOf(...); `run(name, input, { isDrawn })`:
- * runTool under the reader's pass; `emit(event, data)`: `step`, `read`, `chart`, `text`, `reset` and `next` (README.md); `names`:
+ * `messages`: the earlier turns and the question; `system`: systemOf(...); `run(name, input, { isDrawn, spend })`:
+ * runTool under the reader's pass, on AGENT_TOOLS; `emit(event, data)`: `step`, `read`, `chart`, `text`, `reset` and `next` (README.md); `names`:
  * createNames, told of what the reads hold; `signal`: aborted when the reader leaves.
  *
  * Gives { stop, fault?, reason?, hasText, usage, tools, turns, models, cutLinks? } and throws nothing the outside can
@@ -136,9 +139,9 @@ export async function answerQuestion({ client, model, effort, system, messages, 
     const result = (value, isOk) => ({ type: "tool_result", tool_use_id: id, content: JSON.stringify(value), ...(!isOk && { is_error: true }) });
     calls += 1;
     const step = calls;
-    if (calls > limits.calls) return result({ erreur: "Six lectures déjà faites : répondre avec ce qui est lu." }, false);
+    if (calls > limits.calls) return result({ erreur: "Trop de lectures pour une question : répondre avec ce qui est lu." }, false);
     // The input was streamed unchecked: one the schema refuses may be a cut one, and never reaches a read.
-    const isValid = Object.hasOwn(TOOLS, name) && TOOLS[name].input.safeParse(input).success;
+    const isValid = Object.hasOwn(AGENT_TOOLS, name) && AGENT_TOOLS[name].input.safeParse(input).success;
     if (isValid) {
       tools.push(name);
       emit("step", { id: step, tool: name, subject: subjectOf(input, names), ...(METRICS[input.statistique] && { measure: METRICS[input.statistique] }) });
@@ -148,7 +151,7 @@ export async function answerQuestion({ client, model, effort, system, messages, 
     let out;
     try {
       over.throwIfAborted();
-      out = await run(name, input, { isDrawn });
+      out = await run(name, input, { isDrawn, spend: (more) => add(usage, more) });
       over.throwIfAborted();
     } catch (error) {
       if (over.aborted) throw error;
@@ -210,7 +213,7 @@ export async function answerQuestion({ client, model, effort, system, messages, 
       }
       conversation.push({ role: "assistant", content: message.content });
       if (isToldToEnd) mayRead = false;
-      if (calls >= limits.calls && !isToldToEnd) {
+      if ((calls >= limits.calls || costOf(usage, model) >= limits.cost) && !isToldToEnd) {
         isToldToEnd = true;
         results.push({ type: "text", text: LAST_WORD });
       }

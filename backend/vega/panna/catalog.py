@@ -44,6 +44,8 @@ FBREF_ASSETS = (
     "keeper.parquet",
     "shots.parquet",
 )
+FBREF_ARCHIVE = "fbref-parquet.tar.gz"
+FBREF_FILE_LIMIT = 64 * 1024**2
 UNDERSTAT_ASSETS = (
     "understat_metadata.parquet",
     "understat_roster.parquet",
@@ -710,6 +712,36 @@ def _release_countries(assets):
     return {code: row.get("country") for code, row in rows.items()}
 
 
+def _fbref_members(release, direct):
+    """Offer missing logical files only from a single pinned, same-release archive.
+
+    The tag can be republished. Include the standalone fingerprints in the
+    receipt so a new companion cannot silently reuse an old archive.
+    """
+    missing = set(FBREF_ASSETS) - {a["name"] for a in direct}
+    archives = [a for a in release.get("assets", []) if a.get("name") == FBREF_ARCHIVE]
+    if not missing or len(archives) != 1 or release.get("tag_name") != "fbref-latest":
+        return []
+    archive = archives[0]
+    expected = {}
+    for asset in [archive, *direct]:
+        name, size, digest = asset["name"], asset.get("size"), asset.get("digest")
+        limit = 512 * 1024**2 if name == FBREF_ARCHIVE else FBREF_FILE_LIMIT
+        url = f"https://github.com/{REPO}/releases/download/fbref-latest/{name}"
+        if (type(size) is not int or not 0 < size <= limit
+                or asset.get("browser_download_url") != url or asset.get("state", "uploaded") != "uploaded"
+                or not isinstance(digest, str) or not re.fullmatch("sha256:[0-9a-f]{64}", digest)):
+            return []
+        expected[name] = (size, digest)
+    stamp = hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest()
+    size, digest = expected.pop(FBREF_ARCHIVE)
+    source = dict(name=FBREF_ARCHIVE, release_tag="fbref-latest", size=size, sha256=digest,
+                  url=archive["browser_download_url"], companions=expected)
+    return [dict(release_tag="fbref-latest", name=name, size=None, sha256=None,
+                 updated_at=archive.get("updated_at"), archive=source, archive_stamp=stamp)
+            for name in missing]
+
+
 def discover_github_assets(token: str | None = None, releases: tuple[str, ...] = ("opta-latest", "fbref-latest", "understat-latest")) -> list[dict]:
     """Fetch release metadata from GitHub API and return A+B+C+D assets in dependency order."""
     headers = {"User-Agent": "vega-sport-panna-sync", "Accept": "application/vnd.github+json"}
@@ -722,6 +754,11 @@ def discover_github_assets(token: str | None = None, releases: tuple[str, ...] =
         rel = retry_download(lambda: _read_release(req))
         assets = rel.get("assets", [])
         countries = _release_countries(assets) if tag == "opta-latest" else {}
+        if tag == "fbref-latest":
+            assets = [a for a in assets if a.get("name") in FBREF_ASSETS]
+            if rel.get("tag_name", tag) != tag or len(assets) != len({a["name"] for a in assets}):
+                continue  # ambiguous release, leave the scheduled completeness alarm in place
+            found.extend(_fbref_members(rel, assets))
         for a in assets:
             name = a.get("name", "")
             if classify_asset(tag, name) is None:

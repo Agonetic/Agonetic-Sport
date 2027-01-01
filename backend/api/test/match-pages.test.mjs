@@ -71,6 +71,62 @@ function counted({ now = () => context.now, refuse = () => null } = {}) {
 const matches = () => sql("SELECT match_id AS ident, id FROM api.match_detail_fixtures WHERE status='finished' ORDER BY match_id");
 const pageOf = ({ id }) => `/api/matches/${id}/page`;
 const opsOf = ({ id }) => `/api/ops/match-pages/${id}`;
+
+test("the published result survives a missing timeline and the page follows a corrected decision", { skip }, async () => {
+  const [match] = await sql("SELECT match_id AS ident,id FROM api.match_detail_fixtures WHERE id='m_aaaaa1'");
+  const path = `/api/matches/${match.id}/summary`, ask = counted({ now: () => context.now + 30 * DAY });
+  const change = (values) => sql(`UPDATE core.matches SET
+    home_score=$2,away_score=$3,home_score_90=$4,away_score_90=$5,home_score_et=$6,away_score_et=$7,
+    home_penalty_score=$8,away_penalty_score=$9,revision=revision+1 WHERE id=$1`, [match.ident, ...values]);
+  const [{ original }] = await sql(`SELECT ARRAY[home_score,away_score,home_score_90,away_score_90,
+    home_score_et,away_score_et,home_penalty_score,away_penalty_score] AS original FROM core.matches WHERE id=$1`, [match.ident]);
+  await clear();
+  try {
+    // Two reported goals cannot explain this score. The probability timeline must remain unavailable.
+    await change([3, 3, 3, 3, 3, 3, 0, 3]);
+    const first = await ask(path), full = await ask(pageOf(match));
+    const data = JSON.parse(first.text).data.match, parts = JSON.parse(full.text).data.parts;
+    assert.equal(parts[`/api/forecasts/live?match=${match.id}`].status, 404);
+    assert.deepEqual([data.regulation, data.extraTime, data.penalties], [[3, 3], true, [0, 3]]);
+    assert.deepEqual(parts[path].body.data.match, data);
+    assert.equal((await ask(path, { "if-none-match": first.etag })).status, 304);
+    const [query] = first.statements.filter((s) => s.includes("AS fixture") && s.includes("match_detail_fixtures"));
+    const [{ "QUERY PLAN": [{ Plan }] }] = await context.reader.read("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, [match.id]);
+    assert.equal(Plan["Temp Written Blocks"], 0);
+    const pending = [Plan];
+    while (pending.length) {
+      const step = pending.pop();
+      if (step["Relation Name"] === "team_elo") assert.equal(step["Actual Loops"], 0);
+      if (step["Relation Name"] === "matches" && step["Actual Loops"]) assert.ok(step["Actual Rows"] <= 1);
+      pending.push(...(step.Plans || []));
+    }
+    assert.equal(keep(match.ident, await toKeep(match)), true);
+    const kept = await ask(pageOf(match));
+    assert.equal(kept.line.kept, "kept");
+    assert.equal(kept.text, full.text);
+    await change([0, 0, 0, 0, null, null, 3, 0]);
+    const next = await ask(path, { "if-none-match": first.etag });
+    assert.equal(next.status, 200);
+    const direct = JSON.parse(next.text).data.match;
+    assert.deepEqual([direct.regulation, direct.extraTime, direct.penalties], [[0, 0], false, [3, 0]]);
+    const updated = await ask(pageOf(match), { "if-none-match": kept.etag });
+    assert.equal(updated.status, 200);
+    assert.deepEqual(JSON.parse(updated.text).data.parts[path].body.data.match, direct);
+    await change([3, 4, 3, 3, 3, 4, null, null]);
+    const after = JSON.parse((await ask(path)).text).data.match;
+    assert.deepEqual([after.regulation, after.extraTime, after.penalties], [[3, 3], true, null]);
+    await sql("UPDATE core.matches SET status='in_play',revision=revision+1 WHERE id=$1", [match.ident]);
+    for (const id of [match.id, "m_aaaaa6"]) {
+      const m = JSON.parse((await ask(`/api/matches/${id}/summary`)).text).data.match;
+      assert.deepEqual([m.regulation, m.extraTime, m.penalties], [undefined, undefined, undefined]);
+    }
+  } finally {
+    await sql("UPDATE core.matches SET status='finished' WHERE id=$1", [match.ident]);
+    await change(original);
+    await clear();
+  }
+});
+
 /** The page read for the worker, days after the match. */
 async function toKeep(match, at = context.now + 30 * DAY) {
   const answer = await counted({ now: () => at })(opsOf(match), { "x-vega-ops-key": KEY });
@@ -124,6 +180,8 @@ test("MK-C3 a page is served while its match has not changed, and its shape is t
     "UPDATE agg.match_pages SET form='1' WHERE match_id=$1",
     "UPDATE agg.match_pages SET form='2' WHERE match_id=$1", // line-ups previously followed the provider's home flag
     "UPDATE agg.match_pages SET form='3' WHERE match_id=$1", // shoot-outs and long stoppages previously extended the curve to 120
+    "UPDATE agg.match_pages SET form='4' WHERE match_id=$1", // stale duplicate scorers and missing curves
+    "UPDATE agg.match_pages SET form='5' WHERE match_id=$1", // final decisions previously required a complete timeline
   ]) {
     await renewed();
     await sql(change, [match.ident]);
@@ -195,7 +253,117 @@ test("MK-C6 a page of another shape has another form", { skip }, async () => {
     for (const [address, part] of Object.entries(parts)) for (const name of shape(part)) names.add(address.replaceAll(match.id, "m") + name);
   }
   const digest = createHash("sha256").update([...names].sort().join("\n")).digest("hex").slice(0, 16);
-  assert.deepEqual([MATCH_PAGE_FORM, digest], ["4", "9d12cbbfa5c4f3c0"], "the answer's shape moved: raise MATCH_PAGE_FORM (match-page.mjs) and write both here");
+  assert.deepEqual([MATCH_PAGE_FORM, digest], ["6", "5f6b5a91c9f89c1e"], "the answer's shape moved: raise MATCH_PAGE_FORM (match-page.mjs) and write both here");
+});
+
+// Exercise the keeper's actual stamp against reversible changes in a single transaction.
+async function withStamps(check) {
+  const statement = worker("out = pages.STAMPS").replaceAll("%(ids)s", "$1");
+  await asOwner(async (db) => {
+    await db.query("BEGIN");
+    try {
+      const row = async (text, args) => (await db.query(text, args)).rows[0];
+      const stamp = async (id) => (await row(statement, [[id]]))?.stamp;
+      await row("UPDATE core.matches SET kickoff_at=now()-interval '1 month' WHERE status='finished'");
+      await check(row, stamp, statement);
+    } finally {
+      await db.query("ROLLBACK");
+    }
+  });
+}
+
+test("page stamps read only the requested season and match", { skip }, async () => {
+  await withStamps(async (row, stamp, statement) => {
+    const first = await stamp(1);
+    assert.ok(first);
+    assert.equal(await stamp(1), first);
+    const result = await row("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement, [[1]]);
+    const { Plan } = result["QUERY PLAN"][0];
+    assert.equal(Plan["Temp Written Blocks"], 0);
+    assert.equal(Plan["Actual Rows"], 1);
+    const partitions = new Set();
+    const pending = [Plan];
+    while (pending.length) {
+      const step = pending.pop();
+      const table = step["Relation Name"] || "";
+      if (/^(lineup_players|player_match_stats)_s/.test(table) && step["Actual Loops"]) {
+        partitions.add(table);
+        assert.ok(step["Actual Rows"] <= 60, table);
+        assert.match([step["Index Cond"], step.Filter, step["Recheck Cond"]].join(" "), /match_id/);
+      }
+      pending.push(...(step.Plans || []));
+    }
+    assert.deepEqual([...partitions].sort(), ["lineup_players_s2025", "player_match_stats_s2025"]);
+  });
+});
+
+test("a removed match cannot return to a refresh queue after the last sweep", { skip }, async () => {
+  await withStamps(async (row, stamp) => {
+    const [{ ident }] = await matches();
+    assert.ok(await stamp(ident));
+    await row("UPDATE core.matches SET kickoff_at = now() - interval '3 years' WHERE id = $1", [ident]);
+    assert.equal(await stamp(ident), undefined);
+  });
+});
+
+test("players with statistics and no lineup still update their names on a saved page", { skip }, async () => {
+  await withStamps(async (row, stamp) => {
+    const { id, player } = await row(`SELECT s.match_id id, s.player_id player FROM core.player_match_stats s
+      JOIN core.matches m ON m.season_id=s.season_id AND m.id=s.match_id WHERE m.status='finished' ORDER BY s.match_id, s.player_id LIMIT 1`);
+    await row("DELETE FROM core.lineup_players WHERE match_id=$1 AND player_id=$2", [id, player]);
+    const before = await stamp(id);
+    assert.ok(before);
+    await row("UPDATE core.players SET name = name || ' Jr' WHERE id = $1", [player]);
+    assert.notEqual(await stamp(id), before);
+  });
+});
+
+for (const [label, beforeZ, afterZ, minutes] of [
+  ["4.8 to 4.9 even when both round to 48.5 on 100", -0.10495, -0.10357, 90],
+  ["a short appearance becoming visible", 0.99999, 1, 19],
+  ["two players tying for first", 1.00001, 1, 90],
+]) {
+  test("a saved page follows " + label, { skip }, async () => {
+    await withStamps(async (row, stamp) => {
+      const { id, player } = await row(`SELECT match_id id, min(player_id) player FROM agg.player_match_grades
+        GROUP BY match_id HAVING count(*) >= 2 ORDER BY match_id LIMIT 1`);
+      await row("UPDATE agg.player_match_grades SET z=$2, minutes=90 WHERE match_id=$1", [id, minutes === 19 ? 0 : 1]);
+      const grade = (z) => row("UPDATE agg.player_match_grades SET z=$3, minutes=$4 WHERE match_id=$1 AND player_id=$2 RETURNING z", [id, player, z, minutes]);
+      assert.ok(await grade(beforeZ));
+      const before = await stamp(id);
+      assert.ok(before);
+      assert.ok(await grade(afterZ));
+      assert.notEqual(await stamp(id), before);
+    });
+  });
+}
+
+test("a near tie compares the third player with the leader of the tie", { skip }, async () => {
+  await withStamps(async (row, stamp) => {
+    const { id, players } = await row(`SELECT match_id id, array_agg(player_id ORDER BY player_id) players
+      FROM agg.player_match_grades GROUP BY match_id HAVING count(*) >= 3 ORDER BY match_id LIMIT 1`);
+    await row(`UPDATE agg.player_match_grades SET minutes=90,
+      z=CASE player_id WHEN $2 THEN 1.5e-9 WHEN $3 THEN 0.7e-9 ELSE 0 END WHERE match_id=$1`, [id, players[0], players[1]]);
+    const before = await stamp(id);
+    assert.ok(before);
+    await row("UPDATE agg.player_match_grades SET z=0.9e-9 WHERE match_id=$1 AND player_id=$2", [id, players[0]]);
+    assert.notEqual(await stamp(id), before);
+  });
+});
+
+test("a small change of model xG can flip the displayed hundredth", { skip }, async () => {
+  await withStamps(async (row, stamp) => {
+    const model = await row(`INSERT INTO agg.xg_models(version, shots, goals, penalty, intercept, angle, distance, distance_sq, angle_distance,
+       header, other_body, from_corner, set_piece, fast_break, free_kick, throw_in, individual_play, header_distance)
+      VALUES ('xg-v2', 25000, 2500, 0.78, -1.5, 1, -0.1, 0, 0, -0.3, -0.2, 0, 0, 0.1, -0.2, 0, 0, 0) RETURNING id`);
+    const shot = await row(`INSERT INTO agg.shot_xg(season_id, match_id, shot_no, xg, model_id, shot_version)
+      SELECT season_id, match_id, shot_no, 0.7649, $1, shot_version FROM core.shots WHERE season_id=2025 AND match_id=1 AND shot_no=1
+      ON CONFLICT (season_id, match_id, shot_no) DO UPDATE SET xg=excluded.xg, shot_version=excluded.shot_version RETURNING match_id`, [model.id]);
+    const before = await stamp(shot.match_id);
+    assert.ok(before);
+    await row("UPDATE agg.shot_xg SET xg=0.7650909 WHERE season_id=2025 AND match_id=1 AND shot_no=1");
+    assert.notEqual(await stamp(shot.match_id), before);
+  });
 });
 
 test("MK-D1 a match is due without a page, then when its revision, its version or its shape moves, or with age", { skip }, async () => {

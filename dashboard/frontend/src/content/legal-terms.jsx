@@ -197,6 +197,16 @@ export const terms = {
             <li>
               Buteurs du championnat d’Islande — Denis Polsinelli et RSSSF
             </li>
+            <li>
+              Buteurs, minutes, titulaires et cartons adaptés des{" "}
+              <a href="/data/league-goals-credits.txt">
+                articles des contributeurs de Wikipédia
+              </a>{" "}
+              sous licence{" "}
+              <a href="https://creativecommons.org/licenses/by-sa/4.0/">
+                CC BY-SA 4.0
+              </a>
+            </li>
             <li>Transfermarkt</li>
             <li>football-data.co.uk</li>
             <li>UEFA et FIFA (données publiées)</li>

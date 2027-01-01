@@ -15,7 +15,7 @@ import { teamRows } from "../services/club-scout.js";
 import { goalsBesideXg, pairedPoints } from "../services/club-supported.js";
 import { clubLabel } from "../services/club-names.js";
 import { fmt } from "./RatingBoard.jsx";
-import { Media, Skeleton } from "./UI.jsx";
+import { ClubCrest, Skeleton } from "./UI.jsx";
 
 function Expected({ rows, total, season }) {
   const { t, td } = useI18n();
@@ -144,8 +144,7 @@ export default function ClubDirectoryForm({ club, competition = "all" }) {
 
   // The European pool covers league + UEFA. Its exact sample takes precedence
   // over the domestic league filter used to find the club in the directory.
-  const ids = club.matchIds ?? club.rows?.map((row) => row.match.id);
-  const scope = ids && new Set(ids);
+  const scope = club.matchIds && new Set(club.matchIds);
   const matches = clubMatchIndex(source).matches.filter((m) =>
     scope
       ? scope.has(m.id)
@@ -187,12 +186,7 @@ export default function ClubDirectoryForm({ club, competition = "all" }) {
               <small>{day}</small>
               <strong>
                 {opponent.imageUrl && (
-                  <Media
-                    name={opponent.name}
-                    kind="club"
-                    url={opponent.imageUrl}
-                    initials={false}
-                  />
+                  <ClubCrest club={opponent} initials={false} />
                 )}
                 {gf}–{ga}
               </strong>

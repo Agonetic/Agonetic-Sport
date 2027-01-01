@@ -45,9 +45,25 @@ function refractionMap(width, height) {
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
-  const context = canvas.getContext("2d");
+  // Writing pixels to a document canvas can stall a phone for a frame.
+  // Transfer the finished bitmap instead when both contexts support it.
+  const options = { willReadFrequently: true };
+  const offscreen =
+    typeof OffscreenCanvas === "function" &&
+    OffscreenCanvas.prototype.transferToImageBitmap
+      ? new OffscreenCanvas(width, height)
+      : null;
+  const source = offscreen?.getContext("2d", options);
+  const target = source && canvas.getContext("bitmaprenderer");
+  const context = target ? source : canvas.getContext("2d", options);
   const image = context.createImageData(width, height);
+  const pixels = new Uint32Array(
+    image.data.buffer,
+    image.data.byteOffset,
+    width * height,
+  );
   const radius = height / 2;
+  const cap = Math.floor(radius);
   const band = 16;
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
@@ -68,9 +84,17 @@ function refractionMap(width, height) {
       image.data[i + 1] = 128 + oy * 127;
       image.data[i + 2] = 128;
       image.data[i + 3] = 255;
+      // Along the straight section every pixel has this same displacement.
+      // Copy the four channels together, preserving their clamped values.
+      if (x === cap && width > 2 * cap + 1) {
+        const first = y * width + cap;
+        pixels.fill(pixels[first], first + 1, (y + 1) * width - cap);
+        x = width - cap - 1;
+      }
     }
   }
   context.putImageData(image, 0, 0);
+  if (target) target.transferFromImageBitmap(offscreen.transferToImageBitmap());
   return canvas.toDataURL();
 }
 
@@ -130,17 +154,26 @@ export default function TabBar({ href }) {
     const glass = lens.current;
     const current = nav?.querySelector(".tabbar-item[aria-current='page']");
     if (!nav || !glass || !current || nav.classList.contains("is-mini")) return;
-    glass.style.width = `${current.offsetWidth}px`;
-    glass.style.transform = `translateX(${current.offsetLeft}px)`;
+    const width = current.offsetWidth;
+    const left = current.offsetLeft;
+    glass.style.width = `${width}px`;
+    glass.style.transform = `translateX(${left}px)`;
     if (squish && !reducedMotion()) {
-      glass.classList.remove("is-squishing");
-      void glass.offsetWidth;
+      // Only a repeat has an animation to restart.
+      if (glass.classList.contains("is-squishing")) {
+        glass.classList.remove("is-squishing");
+        void glass.offsetWidth;
+      }
       glass.classList.add("is-squishing");
     }
   }, []);
 
-  // The lens follows the current tab.
-  useLayoutEffect(() => placeLens(true), [active, placeLens]);
+  // On first mount, the observer places the lens before paint, once the
+  // width is known. A new selection moves it immediately.
+  useLayoutEffect(() => {
+    if (lens.current?.style.width || typeof ResizeObserver === "undefined")
+      placeLens(true);
+  }, [active, placeLens]);
 
   // Another page: the bar whole again.
   useEffect(() => setMini(false), [path, visits]);
@@ -198,7 +231,7 @@ export default function TabBar({ href }) {
   }, []);
 
   // The lens and the refraction follow the bar's size.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const nav = bar.current;
     if (!nav || typeof ResizeObserver === "undefined") return undefined;
     const refracting =
@@ -206,16 +239,15 @@ export default function TabBar({ href }) {
       !window.matchMedia("(prefers-reduced-transparency: reduce)").matches;
     let frame = 0;
     let built = "";
-    const update = () => {
-      placeLens(false);
+    const update = (sizeHint) => {
       if (
         !refracting ||
         nav.classList.contains("is-mini") ||
         !window.matchMedia(PHONE).matches
       )
         return;
-      const width = Math.round(nav.offsetWidth);
-      const height = Math.round(nav.offsetHeight);
+      const width = Math.round(sizeHint?.inlineSize ?? nav.offsetWidth);
+      const height = Math.round(sizeHint?.blockSize ?? nav.offsetHeight);
       const size = `${width}x${height}`;
       if (width < 100 || size === built) return;
       built = size;
@@ -225,9 +257,10 @@ export default function TabBar({ href }) {
       image.setAttribute("href", refractionMap(width, height));
       setRefract(true);
     };
-    const watch = new ResizeObserver(() => {
+    const watch = new ResizeObserver(([entry]) => {
+      placeLens(!lens.current?.style.width);
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(update);
+      frame = requestAnimationFrame(() => update(entry.borderBoxSize?.[0]));
     });
     watch.observe(nav);
     return () => {

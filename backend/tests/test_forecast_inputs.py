@@ -30,7 +30,7 @@ else:
     from template_base import fresh
 
 DSN = os.environ.get("VEGA_V2_SOURCES_TEST_DSN")
-LEAGUE, OTHER, CUP, WAFU, NATIONS, TROPHY = 1, 2, 70, 71, 72, 73
+LEAGUE, OTHER, CUP, WAFU, NATIONS, TROPHY, UNLISTED = 1, 2, 70, 71, 72, 73, 74
 FIELD = (power.FIELD_CLUBS, CUP)
 
 
@@ -137,7 +137,8 @@ class Base:
 
 COMPETITIONS = {"FROM core.competitions": [
     (LEAGUE, "Ligue 1", "league", False, "FRA"), (OTHER, "Serie A", None, False, "ITA"), (CUP, "Coupe de France", None, False, "FRA"),
-    (WAFU, "WAFU Zone A", "cup", False, None), (NATIONS, "Champions League", "league", True, None), (TROPHY, "FA Trophy", None, False, "ENG")]}
+    (WAFU, "WAFU Zone A", "cup", False, None), (NATIONS, "Champions League", "league", True, None),
+    (TROPHY, "FA Trophy", None, False, "ENG"), (UNLISTED, "Example Trophy", None, False, "ENG")]}
 
 
 class FitTest(unittest.TestCase):
@@ -159,7 +160,7 @@ class FitTest(unittest.TestCase):
 
     def refresh(self, observed, last=(), season=(), **reads):
         season = season or [(900, 5, 1, 8, False, "not_started", None, None, True, True, self.now + timedelta(days=2), False, LEAGUE, False)]
-        base = Base({"FROM core.matches m JOIN agg.team_elo eh": observed, "WHERE m.season_id = %s AND m.home_team_id": season, "SELECT now()": [(self.now,)],
+        base = Base({"FROM core.matches m JOIN agg.team_elo eh": observed, " ".join(forecast.SEASON.split()): season, "SELECT now()": [(self.now,)],
                      "FROM agg.team_power": [(n, 1500.0 - 40 * n) for n in range(1, 9)], "SELECT home_slope": last, "INSERT INTO agg.forecast_models": [(7,)],
                      **COMPETITIONS, **reads})
         with patch("vega.sources.identity.pairs", return_value=([],)), patch("vega.rounds.open_league_matches", return_value=frozenset()):
@@ -277,9 +278,9 @@ class FitTest(unittest.TestCase):
         self.assertEqual({t: own.get(t) for t in (*range(1, 9), 100, 101)}, {**dict.fromkeys(range(1, 5), LEAGUE), **dict.fromkeys(range(5, 9), OTHER), 100: None, 101: None})
         # The last four are of editions with a cup key (99g): a cup whose name no one knows for one, then a league of open-matchday's.
         pairs = [(1, 5, NATIONS, .25), (5, 1, CUP, .25), (1, 2, CUP, .5), (1, 100, CUP, .25), (100, 101, CUP, .5), (1, 5, LEAGUE, .5), (5, 6, OTHER, .5),
-                 (1, 5, TROPHY, .25), (100, 1, TROPHY, .25), (1, 2, TROPHY, .5), (1, 5, LEAGUE, .5)]
+                 (1, 5, TROPHY, .25), (1, 5, UNLISTED, .25), (100, 1, UNLISTED, .25), (1, 2, UNLISTED, .5), (1, 5, LEAGUE, .5)]
         keyed = len(pairs) - 4
-        season = [(900 + k, 5 if k < keyed else 7 if c == TROPHY else 8, h, a, False, "not_started", None, None, True, k >= keyed and c == LEAGUE,
+        season = [(900 + k, 5 if k < keyed else 7 if c == UNLISTED else 8, h, a, False, "not_started", None, None, True, k >= keyed and c == LEAGUE,
                    self.now + timedelta(days=40), k >= keyed, c, False) for k, (h, a, c, _) in enumerate(pairs)]
         elo = {**{n: 1500.0 - 40 * n for n in range(1, 9)}, 100: 1200.0, 101: 1180.0}
         phase = []
@@ -342,7 +343,7 @@ class NameTest(unittest.TestCase):
                 self.assertEqual(catalog.competition_meta(code)[2], "league", code)
 
     def test_the_cups_of_a_base(self):
-        self.assertEqual(power.cup_competitions(Base(COMPETITIONS)), {CUP, WAFU, NATIONS})
+        self.assertEqual(power.cup_competitions(Base(COMPETITIONS)), {CUP, WAFU, NATIONS, TROPHY})
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
@@ -395,6 +396,80 @@ class NightTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
         cls.db.close()
+
+    def test_uefa_knockout_keeps_awards_and_postponements_but_skips_canceled_copies(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO core.rounds(id, competition_season_id, name, stage)
+                 VALUES (901, 71, 'Semi-finals', 'knockout'), (902, 71, 'Final', 'final')""")
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id,
+                                          match_date, home_score, away_score, round_id)
+                 VALUES (901,71,2026,'pitchapi','canceled',1,2,'2027-05-01',NULL,NULL,901),
+                        (902,71,2026,'pitchapi','awarded',1,2,'2027-05-02',3,0,901),
+                        (903,71,2026,'pitchapi','postponed',2,1,'2027-05-09',NULL,NULL,901),
+                        (904,71,2026,'pitchapi','awarded',1,3,'2027-05-22',3,0,902)""")
+            result = forecast.knockout_state(x(forecast.KNOCKOUT, ([71],)).fetchall())[71]
+            self.assertEqual(result["sf"][0]["legs"], [(1, 2, 3, 0, None, None), (2, 1, None, None, None, None)])
+            self.assertTrue(forecast.cup_over(result))
+
+    def test_a_delayed_semifinal_return_is_not_a_final(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("UPDATE core.competition_seasons SET cup_key = 'open-matchday:ENG_CUP_efl-cup:2026/2027' WHERE id = 81")
+            x("INSERT INTO core.rounds(id, competition_season_id, name) VALUES (901,81,'Semi-finals')")
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id,
+                                          match_date, home_score, away_score, round_id)
+                 VALUES (901,81,2026,'pitchapi','finished',1,2,'2026-12-01',1,0,901),
+                        (902,81,2026,'pitchapi','finished',3,4,'2026-12-01',2,0,901),
+                        (903,81,2026,'pitchapi','finished',4,3,'2026-12-14',0,1,901),
+                        (904,81,2026,'pitchapi','not_started',2,1,'2026-12-22',NULL,NULL,901)""")
+            draw = lambda: forecast.knockout_round(x(forecast.CUP_MATCHES, (2026,)).fetchall())
+            self.assertNotIn(81, draw())
+            x("UPDATE core.matches SET status='not_started', home_score=NULL, away_score=NULL WHERE season_id=2026 AND id=903")
+            self.assertEqual({tie["teams"] for tie in draw()[81]}, {(1, 2), (3, 4)})
+
+    def test_uefa_league_phase_matches_are_visible_under_both_group_labels(self):
+        from vega.store import round_stage
+
+        x = self.db.execute
+        read = lambda: x(forecast.SEASON, (2026,)).fetchall()
+        with self.db.transaction(force_rollback=True):
+            held = {x("SELECT min(id) FROM core.matches WHERE competition_season_id=71").fetchone()[0]}
+            project = lambda: forecast.league_state(read(), held, phases={71: 8})
+            before = project()[71]
+            self.assertEqual(len(before[1]), 1)
+            for name in ("League phase - 3", "Phase de ligue - 3", "Qualifying 1"):
+                with self.subTest(name=name):
+                    round_id = x("INSERT INTO core.rounds(competition_season_id,name,stage) VALUES (71,%s,%s) RETURNING id",
+                                 (name, round_stage(name))).fetchone()[0]
+                    x("UPDATE core.matches SET round_id=%s WHERE competition_season_id=71", (round_id,))
+                    self.assertNotIn(71, forecast.league_state(read()))
+                    if name.startswith("Qualifying"):
+                        self.assertNotIn(71, project())
+                    else:
+                        self.assertEqual(project().get(71), before)
+
+    def test_domestic_projection_uses_the_same_knockout_week_as_the_table(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("UPDATE core.matches SET match_date='2026-09-01' WHERE competition_season_id=1")
+            read = lambda: forecast.league_state(x(forecast.SEASON, (2026,)).fetchall())[1]
+            baseline = read()
+            x("""INSERT INTO core.rounds(id, competition_season_id, name) VALUES
+                 (901,1,'Clausura - 8th Finals'), (902,1,'Clausura - Round 10')""")
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id,
+                                          match_date, home_score, away_score, round_id)
+                 VALUES (901,1,2026,'pitchapi','finished',1,2,'2026-12-01',3,1,901),
+                        (902,1,2026,'pitchapi','finished',2,1,'2026-12-08',1,0,NULL)""")
+            self.assertEqual(read(), baseline)
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id,
+                                          match_date, home_score, away_score, round_id)
+                 VALUES (903,1,2026,'pitchapi','finished',3,4,'2026-12-15',1,1,902)""")
+            table, games = read()
+            self.assertEqual(table[1][0], baseline[0][1][0])
+            self.assertEqual(table[2][0], baseline[0][2][0] + 3)
+            self.assertEqual(table[3][0], baseline[0][3][0] + 1)
+            self.assertEqual(games, baseline[1])
 
     def test_a_new_base_holds_one_dutch_cup_and_one_portuguese_cup(self):
         # 97m: open-matchday writes both first, with their country and no kind; PannaData's codes are now read as cups.

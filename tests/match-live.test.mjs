@@ -21,6 +21,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   cleanLivePlayerName,
+  effectiveLiveMinute,
   liveEvents,
   liveEventsToLineupEvents,
   liveFeed,
@@ -59,6 +60,13 @@ const ev = (seq, extra) => ({
   ...extra,
 });
 
+test("the live score follows the clock when one event already includes the added minutes", () => {
+  const early = ev(2, { minute: 92, minuteAdded: 2, period: "second_half" });
+  const late = ev(1, { minute: 90, minuteAdded: 6, period: "second_half", teamId: MATCH.away.id });
+  const line = liveEvents(baseLive({ events: [late, early], period: "second_half", score: {home: 1, away: 1} }), MATCH);
+  assert.deepEqual(line.map(e => [e.minute, e.score]), [["90+2’", "1–0"], ["90+6’", "1–1"]]);
+});
+
 const baseLive = (overrides = {}) => ({
   match: MATCH.id,
   revision: 10,
@@ -72,6 +80,26 @@ const baseLive = (overrides = {}) => ({
   events: [],
   stats: [],
   ...overrides,
+});
+
+test("the clock stops before the stale boundary without a transient extra minute", () => {
+  const updatedAt = "2030-01-01T10:00:00Z";
+  const fixture = baseLive({minute:30,period:"first_half",updatedAt});
+  const ticks = [179999,180000,180001].map(ms => effectiveLiveMinute(fixture, Date.parse(updatedAt)+ms));
+  assert.deepEqual(ticks.map(t=>[t.minute,t.stale]), [[32,false],[32,false],[32,true]]);
+});
+
+test("an unattributed goal stops inferred scores, not the published half-time or final result", () => {
+  const events=[ev(1,{minute:25,teamId:null}),ev(2,{minute:55,teamId:MATCH.away.id,period:"second_half"})];
+  const fixture = baseLive({status:"finished",minute:90,period:"second_half",events,score:{home:1,away:1}});
+  const rows = liveFeed(fixture,MATCH);
+  assert.equal(rows.find(e=>e.seq===2).score,null);
+  assert.equal(rows.find(e=>e.marker==="full_time").score,"1–1");
+  assert.equal(rows.find(e=>e.marker==="half_time").score,undefined);
+  const half = liveFeed({...fixture,status:"half_time",minute:45,period:"first_half",score:{home:1,away:0},events:events.slice(0,1)},MATCH);
+  assert.equal(half.find(e=>e.marker==="half_time").score,"1–0");
+  const cancelled = liveEvents({...fixture,events:[{...events[0],cancelled:true}, events[1]]},MATCH);
+  assert.equal(cancelled[1].score,"0–1");
 });
 
 test("M1 & M2: during ET, 90+4' stays below Prolongation (counts in 90' score) while plain 95' renders above Prolongation", () => {
@@ -403,6 +431,14 @@ test("PC3: no figure is guessed", () => {
   // The feed has a state but no score yet.
   const unscored = liveCard({ score: null });
   assert.deepEqual(livePerformance(cardRow("p_h1"), MATCH, unscored), { row: cardRow("p_h1"), match: MATCH });
+});
+
+test("a score correction to the other side invalidates stale live figures until the events agree", () => {
+  const corrected=liveCard({score:{home:1,away:2}});
+  assert.deepEqual(figuresOf("p_h1",{},corrected), [null,null]);
+  assert.deepEqual(figuresOf("p_h2",{goals:0},corrected), [0,null]);
+  const uncredited=liveCard({events:liveCard().events.map(e=>e.seq===1?{...e,teamId:null}:e)});
+  assert.deepEqual(figuresOf("p_h1",{},uncredited),[null,null]);
 });
 
 test("PC4: a shoot-out is no goal of the match", () => {

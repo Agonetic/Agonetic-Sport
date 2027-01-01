@@ -494,6 +494,43 @@ class MlShadowRegistryPgTest(RegistryPgFixture):
         self.admit(active, gate_results=passes)
         self.verify(allowed=True)
 
+    def test_input_registration_compares_a_concurrent_winner_and_all_its_sources(self):
+        self.x("SET ROLE vega_ml_writer")
+        other = self.enterContext(psycopg.connect(DSN, autocommit=True))
+        other.execute("SET ROLE vega_ml_writer")
+        source = registry.SnapshotSourceSpec("matches", "rev-42", _digest("matches"), coverage=1,
+                                             latest_received_at=_FROZEN - timedelta(minutes=6))
+        for mode in ("identical", "header", "source"):
+            with self.subTest(mode=mode):
+                snap = registry.InputSnapshotSpec(uuid4(), _FROZEN, _FROZEN - timedelta(minutes=5), _digest("idmap"),
+                                                   _digest("sources"), "s3://frozen/sources", (source,))
+                competing = snap
+                if mode == "header":
+                    competing = replace(snap, source_manifest_uri="s3://frozen/different")
+                elif mode == "source":
+                    competing = replace(snap, sources=(replace(source, source_revision="rev-43"),))
+                check = "SELECT xmin::text FROM ml_shadow.input_snapshots WHERE snapshot_id=%s"
+                winner = []
+
+                class Interleaved:
+                    def transaction(inner):
+                        return self.db.transaction()
+
+                    def execute(inner, sql, params):
+                        if "INSERT INTO ml_shadow.input_snapshots" in sql and not winner:
+                            registered = registry.register_input_snapshot(other, competing)
+                            self.assertEqual(registered["status"], "registered")
+                            winner.append(other.execute(check, (snap.snapshot_id,)).fetchone())
+                        return self.db.execute(sql, params)
+
+                if mode == "identical":
+                    self.assertEqual(registry.register_input_snapshot(Interleaved(), snap)["status"], "already_registered")
+                else:
+                    with self.assertRaises(registry.ReleaseConflictError):
+                        registry.register_input_snapshot(Interleaved(), snap)
+                self.assertEqual(self.x(check, (snap.snapshot_id,)).fetchall(), winner)
+                self.assertEqual(registry.register_input_snapshot(self.db, competing)["status"], "already_registered")
+
     def test_snapshot_sources_atomic_retry_and_noop(self):
         self.x("SET ROLE vega_ml_writer")
         sid = uuid4()

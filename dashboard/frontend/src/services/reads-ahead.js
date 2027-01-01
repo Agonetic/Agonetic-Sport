@@ -57,10 +57,37 @@ async function answerAhead(input, { method = "GET", signal } = {}) {
   return response;
 }
 
+const OPENING_MS = 1000;
+
+// A stale copy can arrive before the first block renders. Validate it
+// once for the whole opening, with the same one second budget as the HTML.
+async function openingAnswer(page, started) {
+  const check = Boolean(page.answer);
+  if (check) {
+    const early = await page.answer;
+    if (!early || page !== globalThis.window?.__vegaMatchPage) return null;
+    if (started < early.until) {
+      page.shareQueue = early.publicMatch && started < early.at;
+      page.received = early;
+      return early;
+    }
+    if (!early.publicMatch) return null;
+  }
+  const current = await askMatchPage(
+    page.url,
+    check ? OPENING_MS : PAGE_TIMEOUT_MS,
+    check,
+  );
+  page.shareQueue = current?.publicMatch;
+  page.received = current;
+  return current;
+}
+
 /** The answer to `input` in the one answer of the page (match-page-reads.js, player-page-reads.js), once, or null. */
 async function partOfPage(
   input,
   { method = "GET", signal, pageGeneration } = {},
+  queued,
 ) {
   const page = globalThis.window?.__vegaMatchPage;
   // A new season read can start before the player's blocks render again.
@@ -73,26 +100,43 @@ async function partOfPage(
   signal?.throwIfAborted();
   // Readers already waiting share even an answer with max-age=0.
   const started = Date.now();
+  const waiting =
+    queued === page &&
+    page.shareQueue &&
+    started - page.received.at < OPENING_MS;
   if (
     page.received &&
-    (started < page.received.at || started >= page.received.until)
+    (started < page.received.at || (!waiting && started >= page.received.until))
   )
     return null;
-  page.answer ||= askMatchPage(page.url, PAGE_TIMEOUT_MS);
+  if (!page.started) {
+    page.started = true;
+    page.answer = openingAnswer(page, started);
+  }
   const answer = await waited(page.answer, signal);
   signal?.throwIfAborted();
   if (page !== globalThis.window?.__vegaMatchPage) return null;
   page.received = answer;
   const held = (page.left.delete(input) || more) && answer?.parts?.[part];
-  if (!held || started > answer.until) return null;
+  if (!held || (!waiting && started > answer.until)) return null;
   // Once: whoever asks again wants the answer of now.
   delete answer.parts[part];
   return Response.json(held.body, { status: held.status });
 }
 
-export async function fetchAhead(input, options) {
+// A reader already waiting for one of the public network slots belongs
+// to this opening, even if the validation finishes before its turn.
+export function queuedFetch(input) {
+  const page = globalThis.window?.__vegaMatchPage;
+  if (!page?.left?.has(input) || page.received || page.generation)
+    return fetchAhead;
+  return (url, options) => fetchAhead(url, options, page);
+}
+
+export async function fetchAhead(input, options, queued) {
   const answer =
-    (await answerAhead(input, options)) || (await partOfPage(input, options));
+    (await answerAhead(input, options)) ||
+    (await partOfPage(input, options, queued));
   if (answer) return answer;
   options?.signal?.throwIfAborted();
   return fetch(input, options);

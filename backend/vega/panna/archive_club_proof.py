@@ -50,17 +50,22 @@ ORDER BY 1,2
 
 
 def _owners(conn, candidates, lock):
+    return _original_owners(conn, [(row[0], row[2], row[8], record) for row, record in candidates], lock)
+
+
+def _original_owners(conn, candidates, lock):
+    """Check the original combined label even after both names have been restored."""
     book = _book()
     clubs = {int(k): (v["name"], v["country"], v["keys"]) for k, v in book["clubs"].items()}
     # A legacy team has exactly one key, the original combined label.
-    for row, record in candidates:
-        alias = sides._alias("Europe", row[8])
+    for _, _, label, record in candidates:
+        alias = sides._alias("Europe", label)
         legacy = record["sheet"].legacy
-        clubs[legacy] = (row[8], None, [("vega", alias, True, legacy, True, False)])
+        clubs[legacy] = (label, None, [("vega", alias, True, legacy, True, False)])
     parents = {origin for _, _, keys in clubs.values() for _, _, _, origin, *_ in keys}
     ids = sorted(set(clubs) | parents)
     keys = {(p, k) for _, _, items in clubs.values() for p, k, *_ in items}
-    claims = {row[0]: {("vega", k) for k in sides._keys(row[2], r["sheet"])} for row, r in candidates}
+    claims = {mid: {("vega", k) for k in sides._keys(key, r["sheet"])} for mid, key, _, r in candidates}
     if 617026 in claims:
         # UEFA identifies Ethnikos by 3306. The reviewed registry had no
         # such link, so any later claim must be checked independently.
@@ -107,14 +112,14 @@ def _owners(conn, candidates, lock):
     unclaimed = {k for k in missing if k not in links and k not in blocked_keys
                  and sealed[k] == (None, None, False, None, None, False, None)}
     eligible = set()
-    for row, record in candidates:
+    for mid, _, _, record in candidates:
         expected = {*record["teams"], record["sheet"].legacy}
         if 740 in expected:
             # Both bad aliases must still be exactly the reviewed collision.
             # They are not used to select the destination.
             expected.add(707)
-        if expected <= valid and claims[row[0]] & missing <= unclaimed:
-            eligible.add(row[0])
+        if expected <= valid and claims[mid] & missing <= unclaimed:
+            eligible.add(mid)
     return eligible, [sorted(teams.items()), sorted(links.items()), sorted(sealed.items()), blocks]
 
 

@@ -197,6 +197,11 @@ export function numberedCupRounds(
   );
 }
 
+export function lineupForecast(answer) {
+  const teams = answer?.lineups;
+  return teams?.home && teams.away ? teams.forecast : null;
+}
+
 /** A match's forecast as the API gives it (VI-19): three shares (home, draw, away) that make a law, else null. */
 export function matchForecast(value) {
   if (!value || typeof value !== "object") return null;
@@ -211,6 +216,24 @@ export function matchForecast(value) {
   return total > 0.98 && total < 1.02
     ? { home: value.home, draw: value.draw, away: value.away }
     : null;
+}
+
+/** Display one rounded share without turning a non-zero chance into an impossibility or a certainty. */
+export function percentageLabel(value) {
+  if (value > 0 && value < 0.005) return "< 1";
+  if (value > 0.995 && value < 1) return "> 99";
+  return Math.round(value * 100);
+}
+
+/** The preview and its historical comparisons use the same three chances.
+ * Keep the unrounded tails for the < 1 % and > 99 % labels. */
+export function previewChances({ home, draw, away }) {
+  const total = home + draw + away;
+  const norm = [home, draw, away].map((p) => p / total);
+  if (norm.some((p) => (p > 0 && p < 0.005) || (p > 0.995 && p < 1)))
+    return norm;
+  const pct = forecastPercentages({ home, draw, away });
+  return [pct.home, pct.draw, pct.away].map((p) => p / 100);
 }
 
 /** Largest remainder for 1X2 labels. The finite live model can give exactly 1,
@@ -334,7 +357,9 @@ export function resultsAsOpenCup(matches) {
     team1: match.home,
     team2: match.away,
     round: match.round || "",
-    score: Array.isArray(match.score) ? { ft: match.score } : undefined,
+    score:
+      match.periods ??
+      (Array.isArray(match.score) ? { ft: match.score } : undefined),
     ...(match.scorers && { scorers: match.scorers }),
   }));
 }

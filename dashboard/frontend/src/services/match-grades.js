@@ -60,8 +60,10 @@ export function useMatchGrades(matchId, shouldRead = true) {
     shouldRead && /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(matchId || "");
   const resource = useResource(
     matchGradesKey(matchId),
-    () =>
-      json("/api/rankings/match?" + new URLSearchParams({ match: matchId }))
+    ({ signal } = {}) =>
+      json("/api/rankings/match?" + new URLSearchParams({ match: matchId }), {
+        signal,
+      })
         .then(gradesOf)
         // A match the ranking has not read yet (HTTP 404) has no grade.
         .catch((error) =>

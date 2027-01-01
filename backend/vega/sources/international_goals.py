@@ -71,6 +71,8 @@ def held(conn):
 
 def save(conn, body, now):
     """(goals written, goals of no held match)."""
+    from .international_decisions import scorer_list_matches
+
     goals = body.get("goals") if isinstance(body, dict) else None
     if not isinstance(goals, list) or not goals:
         raise SourceError("INVALID_SOURCE_RESPONSE")
@@ -96,6 +98,8 @@ def save(conn, body, now):
             if len(found) > 99:
                 raise Unreadable("more than 99 goals")
             rows = [typed(goal, home, away) for goal in found]
+            if not scorer_list_matches(key, rows):
+                raise Unreadable("goal list conflicts with the reviewed score")
         except Unreadable as error:
             failure_once(conn, "INVALID_GOAL", f"{SCOPE}: {key}: {error}")
             continue
@@ -123,21 +127,20 @@ def link(conn):
            FROM core.international_goals g JOIN core.matches m ON m.id = g.match_id""").fetchall()
     teams = sorted({team for *_, team in goals if team is not None})
     population = {}
-    for team, player, name, birth, first, last in conn.execute(
-            """SELECT lp.team_id, lp.player_id, p.name, p.birth_date, min(coalesce(m.match_date, m.kickoff_at::date)),
-                      max(coalesce(m.match_date, m.kickoff_at::date))
-               FROM core.lineup_players lp JOIN core.players p ON p.id = lp.player_id JOIN core.matches m ON m.id = lp.match_id
+    for team, player, name, birth, appearances in conn.execute(
+            """SELECT lp.team_id, lp.player_id, p.name, p.birth_date, array_agg(coalesce(m.match_date, m.kickoff_at::date))
+               FROM core.lineup_players lp JOIN core.players p ON p.id = lp.player_id
+               JOIN core.matches m ON lp.season_id = m.season_id AND lp.match_id = m.id
                WHERE lp.team_id = ANY(%s) GROUP BY 1, 2, 3, 4""", (teams,)).fetchall():
         key = normalize(name)
         if key:
-            population.setdefault((team, key), {})[player] = (birth, first, last)
+            population.setdefault((team, key), {})[player] = (birth, appearances)
     for match_id, position, scorer, current, day, team in goals:
         wanted = None
         candidates = population.get((team, normalize(scorer))) if scorer and day else None
         if candidates and len(candidates) == 1:
-            (player, (birth, first, last)), = candidates.items()
-            window = timedelta(days=LINK_WINDOW)
-            near = first is not None and last is not None and first - window <= day <= last + window
+            (player, (birth, appearances)), = candidates.items()
+            near = any(played is not None and abs((day - played).days) <= LINK_WINDOW for played in appearances)
             old_enough = birth is None or day >= _years_after(birth, LINK_MIN_AGE_YEARS)
             if near and old_enough:
                 wanted = player

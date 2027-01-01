@@ -26,7 +26,7 @@
  */
 import { createHash } from "node:crypto";
 import { inEuropeFocus } from "../../../../dashboard/shared/competition-scope.js";
-import { namedPlayers } from "../full-names.mjs";
+import { namedPlayers, usesFullName } from "../full-names.mjs";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { foldSql, foldText } from "../publication.mjs";
 
@@ -39,8 +39,12 @@ export const WORD_SPLIT = /[\s\-'’.]+/;
 export const WORD_SEPARATORS =
   "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff-'’.";
 // v2: players ranked by relevance (an answer kept under v1 had the prefix order). v3: those stored as "J. Last" answer their full name. v4: « bodo » finds Bodø.
-const searchTag = (version, season, needle, clubsOnly, clubTeam) =>
-  `W/"search${clubsOnly ? "-clubs" : clubTeam ? "-club-team" : ""}-v4-${createHash("sha256").update(JSON.stringify([version, season, needle])).digest("hex")}"`;
+const searchTag = (version, season, needle, clubsOnly, clubTeam, full) => {
+  // An alias can be withdrawn or restored between two catalogue publications.
+  const inputs = [version, season, needle];
+  if (!clubsOnly && usesFullName(needle)) inputs.push(full);
+  return `W/"search${clubsOnly ? "-clubs" : clubTeam ? "-club-team" : ""}-v4-${createHash("sha256").update(JSON.stringify(inputs)).digest("hex")}"`;
+};
 
 // $1 needle, $2 season, $3 %needle%, $4 needle%, $5 %term% patterns, $6 terms, $7 the
 // season's id (bound, so only that season's partitions are planned and read), $8 the
@@ -247,7 +251,7 @@ export function createSearchRoute(read) {
     // Players need a bound season id (null matches no partition). Clubs read
     // the season label and the publication directly in their one statement.
     const conditional = req.headers.get("if-none-match");
-    let seasonId;
+    let seasonId, full = [];
     if (!clubsOnly || req.method === "HEAD" || conditional) {
       const [state] = await read(
         "SELECT (SELECT generation::text FROM api.publication) AS version,(SELECT k.season_id FROM api.season_keys k WHERE k.season=$1) AS season_id",
@@ -255,14 +259,14 @@ export function createSearchRoute(read) {
       );
       if (state?.version == null) reject(503, "Catalogue indisponible.");
       seasonId = state.season_id;
+      if (!clubsOnly) full = await namedPlayers(read, needle, seasonId);
       if (req.method === "HEAD" || conditional) {
-        const etag = searchTag(state.version, season, needle, clubsOnly, clubTeam);
+        const etag = searchTag(state.version, season, needle, clubsOnly, clubTeam, full);
         if (req.method === "HEAD" || matchesEtag(conditional, etag)) return send(req, null, 200, { ...SEARCH_CACHE, etag });
       }
     }
     const escape = (value) => value.replace(/[\\%_]/g, "\\$&"), only = inWord(terms[0] ?? "");
     const base = [needle, season, `%${escape(needle)}%`, `${escape(needle)}%`];
-    const full = clubsOnly ? [] : await namedPlayers(read, needle, seasonId);
     const [row] = clubsOnly ? await read(SEARCH_CLUBS, base) : await read(clubTeam ? (full.length ? CLUB_TEAM_FULL_NAMES : CLUB_TEAM) : full.length ? SEARCH_FULL_NAMES : SEARCH, [
       ...base,
       terms.map((t) => `%${escape(t)}%`),
@@ -288,6 +292,6 @@ export function createSearchRoute(read) {
       generation: row.version,
       season,
     };
-    return send(req, body, 200, { ...SEARCH_CACHE, etag: searchTag(row.version, season, needle, clubsOnly, clubTeam) });
+    return send(req, body, 200, { ...SEARCH_CACHE, etag: searchTag(row.version, season, needle, clubsOnly, clubTeam, full) });
   };
 }

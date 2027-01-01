@@ -128,6 +128,9 @@ class Lot0LeagueLevelsV41Test(unittest.TestCase):
         # Every known domestic cup, league cup, supercup, and international tournament MUST be excluded even with kind=None.
         must_exclude = [
             "FA Cup",
+            "FA Trophy",
+            "Swiss Cup",
+            "ÖFB Cup",
             "EFL Cup",
             "Carabao Cup",
             "League Cup",
@@ -185,6 +188,7 @@ class Lot0LeagueLevelsV41Test(unittest.TestCase):
 
         # Explicit kind='league' (non-international) is always respected.
         self.assertFalse(power.is_non_league_competition("Custom Cup League", kind="league"))
+        self.assertFalse(power.is_non_league_competition("Swiss Cup", kind="league"))
         # Explicit is_international=True is always non-league.
         self.assertTrue(power.is_non_league_competition("Premier League", kind="league", is_international=True))
 
@@ -238,270 +242,216 @@ class Lot0LeagueLevelsV41Test(unittest.TestCase):
 class Lot0LivePgE2ETest(unittest.TestCase):
     """End-to-end PostgreSQL verification of migration 225 + League Levels v4.1 refresh_elo."""
 
-    def test_l0_e2e_refresh_elo_excludes_null_kind_cup_uses_current_members_and_exposes_api_views(self):
-        with psycopg.connect(DSN, autocommit=True) as probe:
-            has_schema = probe.execute("SELECT to_regclass('core.competitions') IS NOT NULL").fetchone()[0]
-        if not has_schema:
+    def setUp(self):
+        with psycopg.connect(DSN, autocommit=True) as db:
+            installed = db.execute("SELECT to_regclass('core.competitions') IS NOT NULL").fetchone()[0]
+        if installed:
+            self.db = psycopg.connect(DSN, autocommit=True)
+            self.addCleanup(self.db.close)
+        else:
             from template_base import fresh
 
-            conn = fresh(DSN)
-            own_fresh = True
-        else:
-            conn = psycopg.connect(DSN, autocommit=True)
-            own_fresh = False
-        try:
-            # Isolated synthetic IDs well above normal test ranges, cleaned up in finally
-            c_pl, c_ch, c_cup, c_wom = 98001, 98002, 98003, 98004
-            t_a, t_b, t_c, t_d, t_w1, t_w2 = 98101, 98102, 98103, 98104, 98105, 98106
-            cs_pl21, cs_ch21, cs_pl25, cs_ch25, cs_cup25, cs_w25 = 98201, 98202, 98203, 98204, 98205, 98206
-            m_ids = list(range(98301, 98309))
-            try:
-                with conn.transaction():
-                    conn.execute("INSERT INTO core.countries(code, name_fr) VALUES ('ENG', 'Angleterre'), ('FRA', 'France') ON CONFLICT DO NOTHING")
-                    conn.execute("INSERT INTO core.seasons(id, label) VALUES (2021, '2021/2022'), (2025, '2025/2026') ON CONFLICT DO NOTHING")
-                    conn.execute(
-                        """INSERT INTO core.competitions(id, name, country_code, kind, is_international, is_women, gender) VALUES
-                           (%s, 'Premier League', 'ENG', NULL, false, false, 'men'),
-                           (%s, 'Championship', 'ENG', NULL, false, false, 'men'),
-                           (%s, 'FA Cup', 'ENG', NULL, false, false, 'men'),
-                           (%s, 'Women''s Super League', 'ENG', NULL, false, true, 'women')
-                           ON CONFLICT (id) DO NOTHING""",
-                        (c_pl, c_ch, c_cup, c_wom),
-                    )
-                    conn.execute(
-                        """INSERT INTO core.teams(id, name, country_code, is_national, is_women, gender) VALUES
-                           (%s, 'Club A', 'ENG', false, false, 'men'),
-                           (%s, 'Club B', 'ENG', false, false, 'men'),
-                           (%s, 'Club C', 'ENG', false, false, 'men'),
-                           (%s, 'Club D', 'ENG', false, false, 'men'),
-                           (%s, 'Women 1', 'ENG', false, true, 'women'),
-                           (%s, 'Women 2', 'ENG', false, true, 'women')
-                           ON CONFLICT (id) DO NOTHING""",
-                        (t_a, t_b, t_c, t_d, t_w1, t_w2),
-                    )
-                    conn.execute(
-                        """INSERT INTO core.competition_seasons(id, competition_id, season_id) VALUES
-                           (%s, %s, 2021), (%s, %s, 2021),
-                           (%s, %s, 2025), (%s, %s, 2025),
-                           (%s, %s, 2025), (%s, %s, 2025)
-                           ON CONFLICT (id) DO NOTHING""",
-                        (cs_pl21, c_pl, cs_ch21, c_ch, cs_pl25, c_pl, cs_ch25, c_ch, cs_cup25, c_cup, cs_w25, c_wom),
-                    )
-                    # Matches:
-                    # 2021: A beats B in PL; C beats D in Champ
-                    # 2025: B relegated to Champ (loses twice to D), C promoted to PL (draws A),
-                    #       FA Cup (kind IS NULL!) A beats D; WSL W1 beats W2.
-                    fixtures = [
-                        (98301, cs_pl21, 2021, date(2021, 1, 10), datetime(2021, 1, 10, 15, tzinfo=timezone.utc), t_a, t_b, 3, 0),
-                        (98302, cs_ch21, 2021, date(2021, 1, 11), datetime(2021, 1, 11, 15, tzinfo=timezone.utc), t_c, t_d, 2, 0),
-                        (98303, cs_pl25, 2025, date(2025, 1, 10), datetime(2025, 1, 10, 15, tzinfo=timezone.utc), t_a, t_c, 1, 1),
-                        (98304, cs_ch25, 2025, date(2025, 1, 11), datetime(2025, 1, 11, 15, tzinfo=timezone.utc), t_d, t_b, 2, 0),
-                        (98305, cs_ch25, 2025, date(2025, 1, 18), datetime(2025, 1, 18, 15, tzinfo=timezone.utc), t_b, t_d, 0, 2),
-                        (98306, cs_cup25, 2025, date(2025, 1, 25), datetime(2025, 1, 25, 15, tzinfo=timezone.utc), t_a, t_d, 2, 1),
-                        (98307, cs_w25, 2025, date(2025, 1, 20), datetime(2025, 1, 20, 15, tzinfo=timezone.utc), t_w1, t_w2, 1, 0),
-                    ]
-                    for mid, csid, sid, mdate, ko, h, a, hs, as_ in fixtures:
-                        conn.execute(
-                            """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
-                                 home_team_id, away_team_id, home_score, away_score, source)
-                               VALUES (%s,%s,%s,%s,%s,'finished',%s,%s,%s,%s,'pitchapi')
-                               ON CONFLICT (id) DO NOTHING""",
-                            (mid, csid, sid, mdate, ko, h, a, hs, as_),
-                        )
-                    conn.execute(
-                        """INSERT INTO core.match_ties(match_id, tie_format, tie_leg, tie_key)
-                           VALUES (%s, 'single_leg', NULL, 'lot0-cup-tie')
-                           ON CONFLICT (match_id) DO NOTHING""",
-                        (98306,),
-                    )
+            self.db = fresh(DSN)
+            self.addCleanup(self.db.close)
+            self.addCleanup(self.db.execute, "DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
+        # A refresh can also update rows that predate this fixture.
+        self.enterContext(self.db.transaction(force_rollback=True))
 
-                # Execute full refresh_elo against PostgreSQL!
+    def test_l0_e2e_refresh_elo_excludes_null_kind_cup_uses_current_members_and_exposes_api_views(self):
+        conn = self.db
+        c_pl, c_ch, c_cup, c_wom = 98001, 98002, 98003, 98004
+        t_a, t_b, t_c, t_d, t_w1, t_w2 = 98101, 98102, 98103, 98104, 98105, 98106
+        cs_pl21, cs_ch21, cs_pl25, cs_ch25, cs_cup25, cs_w25 = 98201, 98202, 98203, 98204, 98205, 98206
+        conn.execute("INSERT INTO core.countries(code, name_fr) VALUES ('ENG', 'Angleterre'), ('FRA', 'France') ON CONFLICT DO NOTHING")
+        conn.execute("INSERT INTO core.seasons(id, label) VALUES (2021, '2021/2022'), (2025, '2025/2026') ON CONFLICT DO NOTHING")
+        conn.execute(
+            """INSERT INTO core.competitions(id, name, country_code, kind, is_international, is_women, gender) VALUES
+               (%s, 'Premier League', 'ENG', NULL, false, false, 'men'),
+               (%s, 'Championship', 'ENG', NULL, false, false, 'men'),
+               (%s, 'FA Cup', 'ENG', NULL, false, false, 'men'),
+               (%s, 'Women''s Super League', 'ENG', NULL, false, true, 'women')
+               ON CONFLICT (id) DO NOTHING""",
+            (c_pl, c_ch, c_cup, c_wom),
+        )
+        conn.execute(
+            """INSERT INTO core.teams(id, name, country_code, is_national, is_women, gender) VALUES
+               (%s, 'Club A', 'ENG', false, false, 'men'),
+               (%s, 'Club B', 'ENG', false, false, 'men'),
+               (%s, 'Club C', 'ENG', false, false, 'men'),
+               (%s, 'Club D', 'ENG', false, false, 'men'),
+               (%s, 'Women 1', 'ENG', false, true, 'women'),
+               (%s, 'Women 2', 'ENG', false, true, 'women')
+               ON CONFLICT (id) DO NOTHING""",
+            (t_a, t_b, t_c, t_d, t_w1, t_w2),
+        )
+        conn.execute(
+            """INSERT INTO core.competition_seasons(id, competition_id, season_id) VALUES
+               (%s, %s, 2021), (%s, %s, 2021),
+               (%s, %s, 2025), (%s, %s, 2025),
+               (%s, %s, 2025), (%s, %s, 2025)
+               ON CONFLICT (id) DO NOTHING""",
+            (cs_pl21, c_pl, cs_ch21, c_ch, cs_pl25, c_pl, cs_ch25, c_ch, cs_cup25, c_cup, cs_w25, c_wom),
+        )
+        # Matches:
+        # 2021: A beats B in PL; C beats D in Champ
+        # 2025: B relegated to Champ (loses twice to D), C promoted to PL (draws A),
+        #       FA Cup (kind IS NULL!) A beats D; WSL W1 beats W2.
+        fixtures = [
+            (98301, cs_pl21, 2021, date(2021, 1, 10), datetime(2021, 1, 10, 15, tzinfo=timezone.utc), t_a, t_b, 3, 0),
+            (98302, cs_ch21, 2021, date(2021, 1, 11), datetime(2021, 1, 11, 15, tzinfo=timezone.utc), t_c, t_d, 2, 0),
+            (98303, cs_pl25, 2025, date(2025, 1, 10), datetime(2025, 1, 10, 15, tzinfo=timezone.utc), t_a, t_c, 1, 1),
+            (98304, cs_ch25, 2025, date(2025, 1, 11), datetime(2025, 1, 11, 15, tzinfo=timezone.utc), t_d, t_b, 2, 0),
+            (98305, cs_ch25, 2025, date(2025, 1, 18), datetime(2025, 1, 18, 15, tzinfo=timezone.utc), t_b, t_d, 0, 2),
+            (98306, cs_cup25, 2025, date(2025, 1, 25), datetime(2025, 1, 25, 15, tzinfo=timezone.utc), t_a, t_d, 2, 1),
+            (98307, cs_w25, 2025, date(2025, 1, 20), datetime(2025, 1, 20, 15, tzinfo=timezone.utc), t_w1, t_w2, 1, 0),
+        ]
+        for mid, csid, sid, mdate, ko, h, a, hs, as_ in fixtures:
+            conn.execute(
+                """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
+                     home_team_id, away_team_id, home_score, away_score, source)
+                   VALUES (%s,%s,%s,%s,%s,'finished',%s,%s,%s,%s,'pitchapi')
+                   ON CONFLICT (id) DO NOTHING""",
+                (mid, csid, sid, mdate, ko, h, a, hs, as_),
+            )
+        conn.execute(
+            """INSERT INTO core.match_ties(match_id, tie_format, tie_leg, tie_key)
+               VALUES (%s, 'single_leg', NULL, 'lot0-cup-tie')
+               ON CONFLICT (match_id) DO NOTHING""",
+            (98306,),
+        )
+
+        # Execute full refresh_elo against PostgreSQL!
+        power.refresh_elo(conn)
+
+        levels = {
+            r[0]: (r[1], r[2], r[3])
+            for r in conn.execute(
+                "SELECT competition_id, level, teams, universe FROM agg.league_levels WHERE competition_id = ANY(%s)",
+                ([c_pl, c_ch, c_cup, c_wom],),
+            ).fetchall()
+        }
+        # 1. FA Cup (kind IS NULL) MUST NOT appear in agg.league_levels!
+        self.assertNotIn(c_cup, levels)
+        for alias in ("FA Trophy", "Swiss Cup", "ÖFB Cup"):
+            with self.subTest(alias=alias), conn.transaction(force_rollback=True):
+                conn.execute("UPDATE core.competitions SET name=%s WHERE id=%s", (alias, c_cup))
                 power.refresh_elo(conn)
+                self.assertFalse(conn.execute("SELECT 1 FROM agg.league_levels WHERE competition_id=%s", (c_cup,)).fetchall())
+                self.assertNotIn(c_cup, {row[0] for row in conn.execute(
+                    "SELECT competition_key FROM api.league_level_seasons WHERE season_id=2025")})
+        # 2. Women's Super League (via core.competitions.is_women=true, NOT hardcoded WOMEN!) MUST be universe='women'
+        self.assertIn(c_wom, levels)
+        self.assertEqual(levels[c_wom][2], "women")
+        # 3. PL level MUST equal mean(current Elo of A & C), NOT A & relegated B!
+        team_elo = {
+            r[0]: r[1]
+            for r in conn.execute(
+                "SELECT DISTINCT ON (team_id) team_id, elo_after FROM agg.team_elo WHERE team_id = ANY(%s) ORDER BY team_id, kickoff_at DESC, match_id DESC",
+                ([t_a, t_b, t_c, t_d],),
+            ).fetchall()
+        }
+        expected_pl = (team_elo[t_a] + team_elo[t_c]) / 2.0
+        stale_pl = (team_elo[t_a] + team_elo[t_b]) / 2.0
+        self.assertGreater(expected_pl, stale_pl + 10.0)
+        self.assertAlmostEqual(levels[c_pl][0], expected_pl, places=3)
 
-                levels = {
-                    r[0]: (r[1], r[2], r[3])
-                    for r in conn.execute(
-                        "SELECT competition_id, level, teams, universe FROM agg.league_levels WHERE competition_id = ANY(%s)",
-                        ([c_pl, c_ch, c_cup, c_wom],),
-                    ).fetchall()
-                }
-                # 1. FA Cup (kind IS NULL) MUST NOT appear in agg.league_levels!
-                self.assertNotIn(c_cup, levels)
-                # 2. Women's Super League (via core.competitions.is_women=true, NOT hardcoded WOMEN!) MUST be universe='women'
-                self.assertIn(c_wom, levels)
-                self.assertEqual(levels[c_wom][2], "women")
-                # 3. PL level MUST equal mean(current Elo of A & C), NOT A & relegated B!
-                team_elo = {
-                    r[0]: r[1]
-                    for r in conn.execute(
-                        "SELECT DISTINCT ON (team_id) team_id, elo_after FROM agg.team_elo WHERE team_id = ANY(%s) ORDER BY team_id, kickoff_at DESC, match_id DESC",
-                        ([t_a, t_b, t_c, t_d],),
-                    ).fetchall()
-                }
-                expected_pl = (team_elo[t_a] + team_elo[t_c]) / 2.0
-                stale_pl = (team_elo[t_a] + team_elo[t_b]) / 2.0
-                self.assertGreater(expected_pl, stale_pl + 10.0)
-                self.assertAlmostEqual(levels[c_pl][0], expected_pl, places=3)
-
-                # 4. api.league_level_seasons exposes opening_level and api.round_season_race exposes v11 columns!
-                season_row = conn.execute(
-                    "SELECT level, opening_level FROM api.league_level_seasons WHERE competition_key = %s AND season_id = 2025",
-                    (c_pl,),
-                ).fetchone()
-                self.assertIsNotNone(season_row)
-                self.assertIsNotNone(season_row[1])
-                cols = [d.name for d in conn.execute("SELECT * FROM api.round_season_race LIMIT 0").description]
-                for col in ("level", "score", "role", "engine_version", "ref_version", "cutoff_at"):
-                    self.assertIn(col, cols)
-            finally:
-                with conn.transaction():
-                    conn.execute("DELETE FROM agg.league_level_seasons WHERE competition_id = ANY(%s)", ([c_pl, c_ch, c_cup, c_wom],))
-                    conn.execute("DELETE FROM agg.league_levels WHERE competition_id = ANY(%s)", ([c_pl, c_ch, c_cup, c_wom],))
-                    conn.execute("DELETE FROM agg.team_power WHERE team_id = ANY(%s)", ([t_a, t_b, t_c, t_d, t_w1, t_w2],))
-                    conn.execute("DELETE FROM agg.team_elo WHERE match_id = ANY(%s)", (m_ids,))
-                    conn.execute("DELETE FROM core.matches WHERE id = ANY(%s)", (m_ids,))
-                    conn.execute("DELETE FROM core.competition_seasons WHERE id = ANY(%s)", ([cs_pl21, cs_ch21, cs_pl25, cs_ch25, cs_cup25, cs_w25],))
-                    conn.execute("DELETE FROM core.teams WHERE id = ANY(%s)", ([t_a, t_b, t_c, t_d, t_w1, t_w2],))
-                    conn.execute("DELETE FROM core.competitions WHERE id = ANY(%s)", ([c_pl, c_ch, c_cup, c_wom],))
-        finally:
-            if own_fresh:
-                conn.execute("DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
-            conn.close()
+        # 4. api.league_level_seasons exposes opening_level and api.round_season_race exposes v11 columns!
+        season_row = conn.execute(
+            "SELECT level, opening_level FROM api.league_level_seasons WHERE competition_key = %s AND season_id = 2025",
+            (c_pl,),
+        ).fetchone()
+        self.assertIsNotNone(season_row)
+        self.assertIsNotNone(season_row[1])
+        cols = [d.name for d in conn.execute("SELECT * FROM api.round_season_race LIMIT 0").description]
+        for col in ("level", "score", "role", "engine_version", "ref_version", "cutoff_at"):
+            self.assertIn(col, cols)
 
     def test_l0_8_e2e_a_season_barely_begun_is_read_on_the_league_s_clubs(self):
         """L0-8 through refresh_elo and the API views: four clubs play the league's 2021 season, two of them its only
         2025 match so far. The league stays read on its four clubs; the 2025 row says the same and has no opening level."""
-        with psycopg.connect(DSN, autocommit=True) as probe:
-            has_schema = probe.execute("SELECT to_regclass('core.competitions') IS NOT NULL").fetchone()[0]
-        if not has_schema:
-            from template_base import fresh
-
-            conn = fresh(DSN)
-            own_fresh = True
-        else:
-            conn = psycopg.connect(DSN, autocommit=True)
-            own_fresh = False
+        conn = self.db
         league, clubs, editions, games = 98501, [98511, 98512, 98513, 98514], [98521, 98522], [98531, 98532, 98533]
-        try:
-            try:
-                with conn.transaction():
-                    conn.execute("INSERT INTO core.countries(code, name_fr) VALUES ('ENG', 'Angleterre') ON CONFLICT DO NOTHING")
-                    conn.execute("INSERT INTO core.seasons(id, label) VALUES (2021, '2021/2022'), (2025, '2025/2026') ON CONFLICT DO NOTHING")
-                    conn.execute(
-                        "INSERT INTO core.competitions(id, name, country_code, kind, is_international, is_women, gender) "
-                        "VALUES (%s, 'League Two', 'ENG', NULL, false, false, 'men')", (league,))
-                    for club in clubs:
-                        conn.execute(
-                            "INSERT INTO core.teams(id, name, country_code, is_national, is_women, gender) VALUES (%s, %s, 'ENG', false, false, 'men')",
-                            (club, f"Club {club}"))
-                    conn.execute("INSERT INTO core.competition_seasons(id, competition_id, season_id) VALUES (%s, %s, 2021), (%s, %s, 2025)",
-                                 (editions[0], league, editions[1], league))
-                    fixtures = [
-                        (games[0], editions[0], 2021, datetime(2021, 9, 10, 15, tzinfo=timezone.utc), clubs[0], clubs[2], 3, 0),
-                        (games[1], editions[0], 2021, datetime(2021, 9, 11, 15, tzinfo=timezone.utc), clubs[1], clubs[3], 2, 0),
-                        (games[2], editions[1], 2025, datetime(2025, 8, 8, 19, tzinfo=timezone.utc), clubs[0], clubs[1], 1, 0),
-                    ]
-                    for mid, edition, season, kickoff, home, away, hs, as_ in fixtures:
-                        conn.execute(
-                            """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
-                                 home_team_id, away_team_id, home_score, away_score, source)
-                               VALUES (%s,%s,%s,%s,%s,'finished',%s,%s,%s,%s,'pitchapi')""",
-                            (mid, edition, season, kickoff.date(), kickoff, home, away, hs, as_))
+        conn.execute("INSERT INTO core.countries(code, name_fr) VALUES ('ENG', 'Angleterre') ON CONFLICT DO NOTHING")
+        conn.execute("INSERT INTO core.seasons(id, label) VALUES (2021, '2021/2022'), (2025, '2025/2026') ON CONFLICT DO NOTHING")
+        conn.execute(
+            "INSERT INTO core.competitions(id, name, country_code, kind, is_international, is_women, gender) "
+            "VALUES (%s, 'League Two', 'ENG', NULL, false, false, 'men')", (league,))
+        for club in clubs:
+            conn.execute(
+                "INSERT INTO core.teams(id, name, country_code, is_national, is_women, gender) VALUES (%s, %s, 'ENG', false, false, 'men')",
+                (club, f"Club {club}"))
+        conn.execute("INSERT INTO core.competition_seasons(id, competition_id, season_id) VALUES (%s, %s, 2021), (%s, %s, 2025)",
+                     (editions[0], league, editions[1], league))
+        fixtures = [
+            (games[0], editions[0], 2021, datetime(2021, 9, 10, 15, tzinfo=timezone.utc), clubs[0], clubs[2], 3, 0),
+            (games[1], editions[0], 2021, datetime(2021, 9, 11, 15, tzinfo=timezone.utc), clubs[1], clubs[3], 2, 0),
+            (games[2], editions[1], 2025, datetime(2025, 8, 8, 19, tzinfo=timezone.utc), clubs[0], clubs[1], 1, 0),
+        ]
+        for mid, edition, season, kickoff, home, away, hs, as_ in fixtures:
+            conn.execute(
+                """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
+                     home_team_id, away_team_id, home_score, away_score, source)
+                   VALUES (%s,%s,%s,%s,%s,'finished',%s,%s,%s,%s,'pitchapi')""",
+                (mid, edition, season, kickoff.date(), kickoff, home, away, hs, as_))
 
-                power.refresh_elo(conn)
+        power.refresh_elo(conn)
 
-                elo = dict(conn.execute(
-                    "SELECT DISTINCT ON (team_id) team_id, elo_after FROM agg.team_elo WHERE team_id = ANY(%s) ORDER BY team_id, kickoff_at DESC, match_id DESC",
-                    (clubs,)).fetchall())
-                self.assertEqual(set(elo), set(clubs))
-                four = sum(elo.values()) / 4
-                two = (elo[clubs[0]] + elo[clubs[1]]) / 2
-                self.assertGreater(two, four + 5.0)  # the two that played 2025 are the two that won in 2021 (+9.3 Elo here)
-                level, teams = conn.execute("SELECT level, teams FROM agg.league_levels WHERE competition_id = %s", (league,)).fetchone()
-                self.assertEqual(teams, 4)
-                self.assertAlmostEqual(level, four, places=3)
-                rows = {season: (lvl, opening) for season, lvl, opening in conn.execute(
-                    "SELECT season_id, level, opening_level FROM api.league_level_seasons WHERE competition_key = %s", (league,)).fetchall()}
-                self.assertEqual(set(rows), {2021, 2025})
-                self.assertAlmostEqual(rows[2025][0], level, places=3)   # the season's row and the league's level agree
-                self.assertIsNone(rows[2025][1])                         # no opening level of two clubs
-                self.assertIsNotNone(rows[2021][1])
-                self.assertEqual(conn.execute(
-                    "SELECT teams FROM agg.league_level_seasons WHERE competition_id = %s AND season_id = 2025", (league,)).fetchone()[0], 4)
-            finally:
-                with conn.transaction():
-                    conn.execute("DELETE FROM agg.league_level_seasons WHERE competition_id = %s", (league,))
-                    conn.execute("DELETE FROM agg.league_levels WHERE competition_id = %s", (league,))
-                    conn.execute("DELETE FROM agg.team_power WHERE team_id = ANY(%s)", (clubs,))
-                    conn.execute("DELETE FROM agg.team_elo WHERE match_id = ANY(%s)", (games,))
-                    conn.execute("DELETE FROM core.matches WHERE id = ANY(%s)", (games,))
-                    conn.execute("DELETE FROM core.competition_seasons WHERE id = ANY(%s)", (editions,))
-                    conn.execute("DELETE FROM core.teams WHERE id = ANY(%s)", (clubs,))
-                    conn.execute("DELETE FROM core.competitions WHERE id = %s", (league,))
-        finally:
-            if own_fresh:
-                conn.execute("DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
-            conn.close()
+        elo = dict(conn.execute(
+            "SELECT DISTINCT ON (team_id) team_id, elo_after FROM agg.team_elo WHERE team_id = ANY(%s) ORDER BY team_id, kickoff_at DESC, match_id DESC",
+            (clubs,)).fetchall())
+        self.assertEqual(set(elo), set(clubs))
+        four = sum(elo.values()) / 4
+        two = (elo[clubs[0]] + elo[clubs[1]]) / 2
+        self.assertGreater(two, four + 5.0)  # the two that played 2025 are the two that won in 2021 (+9.3 Elo here)
+        level, teams = conn.execute("SELECT level, teams FROM agg.league_levels WHERE competition_id = %s", (league,)).fetchone()
+        self.assertEqual(teams, 4)
+        self.assertAlmostEqual(level, four, places=3)
+        rows = {season: (lvl, opening) for season, lvl, opening in conn.execute(
+            "SELECT season_id, level, opening_level FROM api.league_level_seasons WHERE competition_key = %s", (league,)).fetchall()}
+        self.assertEqual(set(rows), {2021, 2025})
+        self.assertAlmostEqual(rows[2025][0], level, places=3)   # the season's row and the league's level agree
+        self.assertIsNone(rows[2025][1])                         # no opening level of two clubs
+        self.assertIsNotNone(rows[2021][1])
+        self.assertEqual(conn.execute(
+            "SELECT teams FROM agg.league_level_seasons WHERE competition_id = %s AND season_id = 2025", (league,)).fetchone()[0], 4)
 
     def test_the_women_s_clubs_are_ranked_among_themselves(self):
         """272: no match joins a women's club's Elo to a men's. The best of each league is first of its own ranking, and the
         clubs' read (rankings.mjs) keeps the men's."""
-        with psycopg.connect(DSN, autocommit=True) as probe:
-            own_fresh = not probe.execute("SELECT to_regclass('core.competitions') IS NOT NULL").fetchone()[0]
-        if own_fresh:
-            from template_base import fresh
-
-            conn = fresh(DSN)
-        else:
-            conn = psycopg.connect(DSN, autocommit=True)
+        conn = self.db
         # Two leagues of two clubs, the first club of each beating the second; the league alone says which is the women's.
         leagues = {98601: ("League Six", "men", (98611, 98612)), 98602: ("Women's League Six", "women", (98621, 98622))}
         clubs = [club for *_, pair in leagues.values() for club in pair]
         games = [98641, 98642]
-        try:
-            try:
-                with conn.transaction():
-                    conn.execute("INSERT INTO core.countries(code, name_fr) VALUES ('ENG', 'Angleterre') ON CONFLICT DO NOTHING")
-                    conn.execute("INSERT INTO core.seasons(id, label) VALUES (2025, '2025/2026') ON CONFLICT DO NOTHING")
-                    for game, (league, (name, gender, pair)) in zip(games, leagues.items()):
-                        conn.execute(
-                            "INSERT INTO core.competitions(id, name, country_code, kind, is_international, is_women, gender) "
-                            "VALUES (%s, %s, 'ENG', NULL, false, %s, %s)", (league, name, gender == "women", gender))
-                        conn.execute("INSERT INTO core.competition_seasons(id, competition_id, season_id) VALUES (%s, %s, 2025)", (league + 30, league))
-                        for club in pair:
-                            conn.execute("INSERT INTO core.teams(id, name, country_code, is_national) VALUES (%s, %s, 'ENG', false)", (club, f"Club {club}"))
-                        conn.execute(
-                            """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
-                                 home_team_id, away_team_id, home_score, away_score, source)
-                               VALUES (%s, %s, 2025, '2025-09-13', '2025-09-13 15:00+00', 'finished', %s, %s, 2, 0, 'pitchapi')""",
-                            (game, league + 30, *pair))
+        conn.execute("INSERT INTO core.countries(code, name_fr) VALUES ('ENG', 'Angleterre') ON CONFLICT DO NOTHING")
+        conn.execute("INSERT INTO core.seasons(id, label) VALUES (2025, '2025/2026') ON CONFLICT DO NOTHING")
+        for game, (league, (name, gender, pair)) in zip(games, leagues.items()):
+            conn.execute(
+                "INSERT INTO core.competitions(id, name, country_code, kind, is_international, is_women, gender) "
+                "VALUES (%s, %s, 'ENG', NULL, false, %s, %s)", (league, name, gender == "women", gender))
+            conn.execute("INSERT INTO core.competition_seasons(id, competition_id, season_id) VALUES (%s, %s, 2025)", (league + 30, league))
+            for club in pair:
+                conn.execute("INSERT INTO core.teams(id, name, country_code, is_national) VALUES (%s, %s, 'ENG', false)", (club, f"Club {club}"))
+            conn.execute(
+                """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
+                     home_team_id, away_team_id, home_score, away_score, source)
+                   VALUES (%s, %s, 2025, '2025-09-13', '2025-09-13 15:00+00', 'finished', %s, %s, 2, 0, 'pitchapi')""",
+                (game, league + 30, *pair))
 
-                power.refresh_elo(conn)
+        power.refresh_elo(conn)
 
-                ranks = {team: (scope, women, rank) for team, scope, women, rank in conn.execute(
-                    "SELECT team_key, scope, women, rank FROM api.power_clubs WHERE season = '2025/2026'").fetchall()}
-                self.assertEqual({team: ranks[team][:2] for team in clubs},
-                                 {98611: ("clubs", False), 98612: ("clubs", False), 98621: ("clubs", True), 98622: ("clubs", True)})
-                self.assertEqual([ranks[club][2] for club in (98621, 98622)], [1, 2])
-                # The men's ranks go on without a hole where a women's club stood.
-                men = sorted(rank for scope, women, rank in ranks.values() if scope == "clubs" and not women)
-                self.assertEqual(men[0], 1)
-                self.assertLessEqual(men[-1], len(men))
-                self.assertEqual(
-                    {team for team, women in conn.execute("SELECT team_key, women FROM api.power_clubs_keys").fetchall() if women}, {98621, 98622})
-            finally:
-                with conn.transaction():
-                    for table, column, ids in (
-                        ("agg.league_level_seasons", "competition_id", list(leagues)), ("agg.league_levels", "competition_id", list(leagues)),
-                        ("agg.team_power", "team_id", clubs), ("agg.team_elo", "match_id", games), ("core.matches", "id", games),
-                        ("core.competition_seasons", "id", [league + 30 for league in leagues]), ("core.teams", "id", clubs),
-                        ("core.competitions", "id", list(leagues)),
-                    ):
-                        conn.execute(f"DELETE FROM {table} WHERE {column} = ANY(%s)", (ids,))
-        finally:
-            if own_fresh:
-                conn.execute("DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
-            conn.close()
+        ranks = {team: (scope, women, rank) for team, scope, women, rank in conn.execute(
+            "SELECT team_key, scope, women, rank FROM api.power_clubs WHERE season = '2025/2026'").fetchall()}
+        self.assertEqual({team: ranks[team][:2] for team in clubs},
+                         {98611: ("clubs", False), 98612: ("clubs", False), 98621: ("clubs", True), 98622: ("clubs", True)})
+        self.assertEqual([ranks[club][2] for club in (98621, 98622)], [1, 2])
+        # The men's ranks go on without a hole where a women's club stood.
+        men = sorted(rank for scope, women, rank in ranks.values() if scope == "clubs" and not women)
+        self.assertEqual(men[0], 1)
+        self.assertLessEqual(men[-1], len(men))
+        self.assertEqual(
+            {team for team, women in conn.execute("SELECT team_key, women FROM api.power_clubs_keys").fetchall() if women}, {98621, 98622})
+
 
 
 if __name__ == "__main__":

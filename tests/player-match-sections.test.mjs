@@ -15,6 +15,19 @@ const load = (families) =>
     "./MatchSections.jsx": { normalizeShots }, "./MatchAnalyses.jsx": { ZonePitch: () => null }, "./PlayerMatch.module.css": {}, "../services/match-clock.js": clock,
   });
 
+test("SH-25: a restart goal cannot precede the scorer's playing time on his chart", async () => {
+  const player = { id: "p", name: "Scorer" };
+  const events = [
+    { event_type: "substitution", minute: 46, period: null, player: { id: "other" }, sub_in_player: player },
+    { event_type: "goal", minute: 45, period: "second_half", player },
+  ];
+  const { default: Sections } = await load({ events: { events } });
+  const html = renderToStaticMarkup(React.createElement(Sections, { match: { id: "m" }, row: { playerId: player.id, starter: false } }));
+  assert.match(html, /title="46′ /);
+  assert.match(html, /title="45′ /);
+  assert.deepEqual([...html.matchAll(/left:([\d.]+)%/g)].map(m => Number(m[1])), [50, 50, 50]);
+});
+
 test("a blocked shot is not on target: each player's count is the source's", async () => {
   const shots = provider("shots");
   const { default: Sections } = await load({ shots });
@@ -57,4 +70,27 @@ test("a second yellow card and its red card are one dismissal", async () => {
   const kinds = (...events) => playerMoments(events, "p").map((m) => [m.kind, m.at]);
   assert.deepEqual(kinds(card("yellowcard", 50), card("secondyellow", 70), card("redcard", 70)), [["yellow", "50′"], ["red", "70′"]]);
   assert.deepEqual(kinds(card("redcard", 60, "other"), card("redcard", 80)), [["red", "80′"]]);
+});
+
+test("a first-half goal without a minute comes before the second-half substitution, without a kickoff marker", async () => {
+  const player = { id: "p" };
+  const events = [
+    { event_type: "substitution", player, minute: 66, period: "second_half" },
+    { event_type: "goal", player, minute: null, period: "FirstHalf" },
+  ];
+  const { default: Sections, playerMoments } = await load({ events: { events } });
+  const html = renderToStaticMarkup(React.createElement(Sections, { match: { id: "m" }, row: { playerId: "p" } }));
+  assert.equal(html.split("⚽").length - 1, 1);
+  assert.deepEqual(playerMoments(events, "p").map((m) => [m.kind, m.at]), [["goal", ""], ["off", "66′"]]);
+  assert.match(html, /title="66′ /);
+});
+
+test("shot labels keep the figure and outcome without inventing a minute", async () => {
+  const attempts = [null, 15].map((minute, id) => ({
+    id, minute, event_type: "Goal", x: 97, y: 33, expected_goals: 0.35, player: { id: "p" },
+  }));
+  const { default: Sections } = await load({ shots: { periods: [{ period: "FirstHalf", shots: attempts }] } });
+  const html = renderToStaticMarkup(React.createElement(Sections, { match: { id: "m" }, row: { playerId: "p" } }));
+  assert.match(html, /<title>0,35 xG · but<\/title>/);
+  assert.match(html, /<title>15′ · 0,35 xG · but<\/title>/);
 });

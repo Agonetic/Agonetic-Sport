@@ -356,17 +356,10 @@ def h2h_already_collected(conn, match_id):
     )
 
 
-def after_finished(conn, match_id, finished_at, *, detail_priority=0, rest_priority=None, correction_priority=0):
-    """Enqueue match detail families immediately and a correction check at +24h. FIRST_FAMILIES get `detail_priority`,
-    the others `rest_priority` (the same without it): lower, the first ones of every match that has just ended come
-    before the rest of any of them.
-
-    Call only after acknowledging the active summary job in the same transaction,
-    so its active-target uniqueness does not suppress the correction job.
-    """
-    instant = _aware(finished_at)
+def enqueue_details(conn, match_id, instant, *, detail_priority, rest_priority):
+    """First and corrected results follow the same order and retain settled head-to-head data."""
     skip_h2h = h2h_already_collected(conn, match_id)
-    detail = [
+    return [
         enqueue_or_revive(
             conn,
             "details",
@@ -379,6 +372,18 @@ def after_finished(conn, match_id, finished_at, *, detail_priority=0, rest_prior
         for family in DETAIL_FAMILIES
         if not (skip_h2h and family == "h2h")
     ]
+
+
+def after_finished(conn, match_id, finished_at, *, detail_priority=0, rest_priority=None, correction_priority=0):
+    """Enqueue match detail families immediately and a correction check at +24h. FIRST_FAMILIES get `detail_priority`,
+    the others `rest_priority` (the same without it): lower, the first ones of every match that has just ended come
+    before the rest of any of them.
+
+    Call only after acknowledging the active summary job in the same transaction,
+    so its active-target uniqueness does not suppress the correction job.
+    """
+    instant = _aware(finished_at)
+    detail = enqueue_details(conn, match_id, instant, detail_priority=detail_priority, rest_priority=rest_priority)
     correction = enqueue(
         conn,
         "score",

@@ -5,8 +5,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Analytics } from "@vercel/analytics/next";
-import { SpeedInsights } from "@vercel/speed-insights/next";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { publicPathname } from "../services/route-data.js";
 import {
@@ -28,6 +26,25 @@ const SHOWN_MS = 320;
 const EDGE = 20;
 const keepIfGranted = (event) => (granted ? event : null);
 
+// Do not ship either client until it is allowed. A late module cannot mount
+// after withdrawal and a missing optional chunk must not interrupt the page.
+function Measurement() {
+  const [Tools, setTools] = useState(null);
+  useEffect(() => {
+    let current = true;
+    import("./MeasurementTools.jsx").then(
+      (module) => {
+        if (current) setTools(() => module.default);
+      },
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, []);
+  return Tools ? <Tools beforeSend={keepIfGranted} /> : null;
+}
+
 export default function Consent() {
   const { t } = useI18n();
   // pending: not known yet (nothing loads); ask: no valid choice where one is needed; settled: measurement on or off.
@@ -40,6 +57,7 @@ export default function Consent() {
   // The side just chosen, until the bar leaves; the measurement does not wait for it.
   const [leaving, setLeaving] = useState(false);
   const asker = useRef(null);
+  const chosen = useRef(false);
   const pathname = publicPathname(usePathname());
   const card = useRef(null);
 
@@ -62,6 +80,7 @@ export default function Consent() {
     fetch(CONSENT_REGION_PATH, { cache: "no-store", signal: controller.signal })
       .then((response) => (response.ok ? response.json() : null))
       .then((body) => {
+        if (controller.signal.aborted || chosen.current) return;
         const decision = body?.consent === "none" ? "none" : "required";
         if (body?.consent === "none" || body?.consent === "required") {
           writeConsentRegion(decision);
@@ -70,7 +89,7 @@ export default function Consent() {
         else setState({ phase: "ask", measurement: false });
       })
       .catch(() => {
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted && !chosen.current)
           setState({ phase: "ask", measurement: false });
       });
     return () => controller.abort();
@@ -101,44 +120,57 @@ export default function Consent() {
   useLayoutEffect(() => {
     const root = document.documentElement;
     if (!shown || !card.current) return;
+    // A height on the document root invalidates styles throughout the page
+    // even for a non-inherited property. Start at its first consumer instead.
+    const page = document.body;
+    const banner = card.current;
+    const phone = window.matchMedia("(max-width: 640px)");
     const measure = () => {
-      const footer = document
-        .querySelector(".site-footer")
-        ?.getBoundingClientRect();
-      const height = card.current?.offsetHeight || 0,
+      // On phones the banner stays above the tabs even at the bottom.
+      const footer = phone.matches
+        ? null
+        : document.querySelector(".site-footer")?.getBoundingClientRect();
+      const height = banner.offsetHeight,
         room = window.innerHeight - height - EDGE;
       // Above the footer when it would cover it, and never off the screen: a page still empty has its footer high up.
       const lift =
         footer?.bottom > room
           ? Math.min(window.innerHeight - footer.top, room - EDGE)
           : 0;
-      root.style.setProperty("--consent-h", `${height}px`);
-      root.style.setProperty(
+      page.style.setProperty("--consent-h", `${height}px`);
+      banner.style.setProperty(
         "--consent-up",
         `${Math.max(0, Math.round(lift))}px`,
       );
     };
+    const onScroll = () => {
+      if (!phone.matches) measure();
+    };
     root.dataset.consent = "open";
-    measure();
-    window.addEventListener("scroll", measure, { passive: true });
+    window.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("resize", measure);
     const observer =
       typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
-    observer?.observe(card.current);
+    // The first observation runs after layout, before the banner is painted.
+    if (observer) observer.observe(card.current);
+    else measure();
     // The page may still be filling: the footer moves without a scroll.
-    observer?.observe(document.body);
+    observer?.observe(page);
     return () => {
       observer?.disconnect();
-      window.removeEventListener("scroll", measure);
+      window.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", measure);
       delete root.dataset.consent;
-      root.style.removeProperty("--consent-h");
-      root.style.removeProperty("--consent-up");
+      page.style.removeProperty("--consent-h");
+      banner.style.removeProperty("--consent-up");
     };
   }, [shown]);
 
   const choose = (measurement) => {
     if (leaving) return;
+    // A choice from the footer wins over a region read still in flight,
+    // including when the browser will not persist that choice.
+    chosen.current = true;
     writeConsent(measurement);
     settle(measurement);
     setLeaving(true);
@@ -198,12 +230,7 @@ export default function Consent() {
           </section>
         )}
       </div>
-      {state.phase === "settled" && state.measurement && (
-        <>
-          <SpeedInsights beforeSend={keepIfGranted} />
-          <Analytics beforeSend={keepIfGranted} />
-        </>
-      )}
+      {state.phase === "settled" && state.measurement && <Measurement />}
     </>
   );
 }

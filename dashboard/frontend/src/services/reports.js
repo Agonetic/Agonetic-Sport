@@ -1,3 +1,5 @@
+import { fixtureKickoff, parisDay } from "./fixtures.js";
+
 /**
  * A report of a player, a club or a match (/rapport/?id=…), shared by the page and the
  * server's images (src/server/report-cards.jsx): the titles, the addresses of the report
@@ -61,3 +63,28 @@ export const reportMatchTitle = (m) =>
   m.home.score == null
     ? `${m.home.name} – ${m.away.name}`
     : `${m.home.name} ${m.home.score}–${m.away.score ?? ""} ${m.away.name}`;
+
+/** A midnight placeholder has a known day but no kickoff time. */
+export const reportKickoff = (time) =>
+  /T00:00/.test(time) ? null : fixtureKickoff(time);
+
+export function reportDay({ time, date }) {
+  const at = reportKickoff(time);
+  return at == null ? date : parisDay(at);
+}
+
+export const reportStatus = (status) =>
+  ({
+    canceled: "calendar.canceled",
+    postponed: "calendar.postponed",
+    suspended: "calendar.suspended",
+    abandoned: "calendar.abandoned",
+    awarded: "calendar.awarded",
+    finished: "common.finished",
+    in_play: "common.live",
+  })[status];
+
+export function reportRound(name, numbered) {
+  const round = String(name ?? "").trim();
+  return /^\d+$/.test(round) ? numbered(round) : round;
+}

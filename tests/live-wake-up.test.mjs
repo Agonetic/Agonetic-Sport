@@ -63,6 +63,46 @@ test("a club's next match goes live although the computer slept at its opening",
     });
 });
 
+test("frequent club renders never postpone a running schedule tick", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date", "setTimeout", "setInterval"],
+    now: at("19:29") + 30000,
+  });
+  const { seen, load } = watching();
+  const { Upcoming } = load("components/ClubScoutTabs.jsx");
+  const home = team("t_a"),
+    away = team("t_b");
+  const second = {
+    id: "m_bbbbbb",
+    home,
+    away,
+    status: "not_started",
+    date: "2026-12-20",
+    timeUtc: "2026-12-20T20:00:00Z",
+  };
+  const dossier = {
+    id: home.id,
+    clubs: [home, away],
+    upcoming: [
+      {
+        ...second,
+        id: "m_aaaaaa",
+        status: "in_play",
+        timeUtc: "2026-12-20T19:00:00Z",
+      },
+      second,
+    ],
+  };
+  const page = await mount(t);
+  await page.render(h(Upcoming, { dossier }));
+  assert.deepEqual(seen.asked, ["m_aaaaaa"]);
+  for (let i = 0; i < 3; i++) {
+    await page.act(() => t.mock.timers.tick(10000));
+    await page.render(h(Upcoming, { dossier }));
+  }
+  assert.deepEqual(seen.asked, ["m_aaaaaa", "m_bbbbbb"]);
+});
+
 test("a round opened while its match is under way shows it live", async (t) => {
   t.mock.timers.enable({
     apis: ["Date", "setTimeout", "setInterval"],

@@ -42,7 +42,8 @@ export function usePlayerForm(season, leagues, trend, wanted = true) {
   const list = formList(trend);
   return useResource(
     `player-form:${enabled ? formUrl(season, leagues, list) : ""}`,
-    () => readPlayerForm(season, leagues, list),
+    ({ signal } = {}) =>
+      readPlayerForm(season, leagues, list, (url) => json(url, { signal })),
     enabled,
   );
 }

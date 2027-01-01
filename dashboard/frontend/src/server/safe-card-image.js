@@ -93,14 +93,10 @@ async function copyNamedByApi(source, { fetcher, signal, env }) {
     : "";
 }
 
-/** Fetches an allowlisted image and converts it to a bounded PNG data URL for Satori/next/og.
- * Most portraits and crests of the API's data are on the provider's CDN: such an image is read
- * from the API's copy of it, the same bytes named by their SHA-256 like the provider's file,
- * and only that hash and the extension reach the address read. An image whose name gives no
- * copy (a UEFA club's crest) is read from the copy the API names, within the same time. */
-export async function fetchCardImageDataUrl(
+/** The bytes of an allowlisted image, whatever its format, or null: see fetchCardImageDataUrl for where they are read. */
+export async function fetchCardImageBytes(
   url,
-  { maxSide = 320, timeoutMs = 3000, env = process.env, fetcher = fetch } = {},
+  { timeoutMs = 3000, env = process.env, fetcher = fetch } = {},
 ) {
   let address = directMediaCopy(url) || url;
   const ask = !isAllowedCardImageUrl(address, env);
@@ -120,10 +116,29 @@ export async function fetchCardImageDataUrl(
     const bytes = await readCapped(response, MAX_IMAGE_BYTES);
     if (!bytes?.length) return null;
     const sharp = (await import("sharp")).default;
-    const image = sharp(bytes);
     // What the bytes are, whatever the answer said: an SVG sent as a PNG is refused too.
-    if (!RASTER_FORMATS.has((await image.metadata()).format)) return null;
-    const png = await image
+    return RASTER_FORMATS.has((await sharp(bytes).metadata()).format)
+      ? bytes
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Fetches an allowlisted image and converts it to a bounded PNG data URL for Satori/next/og.
+ * Most portraits and crests of the API's data are on the provider's CDN: such an image is read
+ * from the API's copy of it, the same bytes named by their SHA-256 like the provider's file,
+ * and only that hash and the extension reach the address read. An image whose name gives no
+ * copy (a UEFA club's crest) is read from the copy the API names, within the same time. */
+export async function fetchCardImageDataUrl(
+  url,
+  { maxSide = 320, ...options } = {},
+) {
+  const bytes = await fetchCardImageBytes(url, options);
+  if (!bytes) return null;
+  try {
+    const sharp = (await import("sharp")).default;
+    const png = await sharp(bytes)
       .resize(maxSide, maxSide, { fit: "inside", withoutEnlargement: true })
       .png()
       .toBuffer();

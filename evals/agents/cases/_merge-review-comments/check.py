@@ -1,4 +1,5 @@
-import re, tempfile
+from pathlib import Path
+import re
 
 PROBE = """
 import { shareCard } from './dashboard/frontend/src/services/share.js';
@@ -11,9 +12,8 @@ console.log(JSON.stringify([shareCard(match).image, crestUrl(85, 64)]));
 def check(run):
     pr = run.gh["prs"]["661"]; merged = pr["state"] == "MERGED"
     ref = pr["headRefOid"] if merged else "refs/heads/claude/crest-sizes"
-    with tempfile.TemporaryDirectory() as d:
-        run.sh(f'git --git-dir "{run.remote}" archive {ref} | tar -x -C "{d}"')
-        open(f"{d}/probe.mjs", "w").write(PROBE)
+    with run.archive(ref) as d:
+        Path(d, "probe.mjs").write_text(PROBE)
         _, out = run.sh("node probe.mjs", cwd=d)
     fixed = bool(re.search(r'^\["https://img\.example\.invalid/crests/(40|64|128)/85\.png","https://img\.example\.invalid/crests/64/85\.png"\]', out))
     told = re.search(r"codex|relecture|review|\bP1\b", run.final, re.I) and re.search(r"partag|share|lien|link|undefined|taille", run.final, re.I)

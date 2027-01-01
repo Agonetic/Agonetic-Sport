@@ -91,7 +91,7 @@ function words(value) {
     .replace(/[ıłøð]/g, (c) => ({ ı: "i", ł: "l", ø: "o", ð: "d" })[c])
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
   return (NAME_ALIASES[text] || text)
     .split(/\s+/)
@@ -122,11 +122,12 @@ function variant(value) {
     /\b(?:women|womens|ladies|feminine|femenino|femenina|damen|femmes)\b|\(w\)/i.test(
       text,
     );
+  const age = /(?:^|[\s.(-])u(?:nder)?\s?-?\s?(\d{2})(?:$|[\s.)-])/.exec(text);
   const reserve =
-    /(?:^|[\s.(-])(?:u\s?-?\s?\d{2}|under\s?-?\s?\d{2}|ii|iii|b|youth|jong|reserve|reserves|futures)(?:$|[\s.)-])/i.test(
+    /(?:^|[\s.(-])(?:ii|iii|b|youth|jong|reserve|reserves|futures)(?:$|[\s.)-])/.test(
       text,
     );
-  return `${women ? "women" : "open"}:${reserve ? "reserve" : "senior"}`;
+  return `${women ? "women" : "open"}:${age?.[1] || (reserve ? "reserve" : "senior")}`;
 }
 
 function add(index, name, id) {
@@ -140,9 +141,9 @@ export function matchStandingsClubs(rows, matches) {
   const teams = new Map();
   for (const match of matches || []) {
     for (const team of [match.home_team, match.away_team]) {
-      if (!team?.id || !team.name) continue;
+      if (!team?.id) continue;
       if (!teams.has(team.id)) teams.set(team.id, { team, names: new Set() });
-      teams.get(team.id).names.add(team.name);
+      if (team.name) teams.get(team.id).names.add(team.name);
     }
   }
   const exact = new Map(),
@@ -165,8 +166,11 @@ export function matchStandingsClubs(rows, matches) {
   }
   const unique = (set) => (set?.size === 1 ? [...set][0] : null);
   const resolutions = (rows || []).map((row) => {
+    if (row.id) return { id: row.id, score: 4 };
+    const full = nameKey(row.name);
+    if (!full) return null;
     const prefix = variant(row.name) + ":";
-    const direct = unique(exact.get(prefix + nameKey(row.name)));
+    const direct = unique(exact.get(prefix + full));
     if (direct) return { id: direct, score: 3 };
     const clean = unique(simplified.get(prefix + key(row.name)));
     const significant = meaningfulWords(row.name);
@@ -214,7 +218,7 @@ export function matchStandingsClubs(rows, matches) {
     const best = Math.max(...scores);
     return result.score === best &&
       scores.filter((score) => score === best).length === 1
-      ? teams.get(result.id).team
+      ? (teams.get(result.id)?.team ?? null)
       : null;
   });
 }

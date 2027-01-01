@@ -353,6 +353,21 @@ test("GH137A-l: a base without the versions keeps the former tags and outcomes",
   assert.deepEqual([head.status, head.etag], [200, first.etag]);
 });
 
+async function withVersionReader(use) {
+  const client = new pg.Client({ connectionString: DSN });
+  await client.connect();
+  try {
+    await client.query("BEGIN READ ONLY");
+    await client.query("SET LOCAL ROLE vega_read");
+    await client.query("SET LOCAL search_path = api");
+    const read = async (sql, values = []) => (await client.query(sql, values)).rows;
+    return await use(client, fresh(read));
+  } finally {
+    await client.query("ROLLBACK").catch(() => {});
+    await client.end();
+  }
+}
+
 test("GH137A-n: every base table PostgreSQL reads for a route is in its declared closure, which has the triggers", { skip }, async () => {
   const sources = new Map();
   for (const r of (await owner.query("SELECT relation, source FROM ops.data_sources")).rows) {
@@ -365,28 +380,18 @@ test("GH137A-n: every base table PostgreSQL reads for a route is in its declared
      GROUP BY 1 HAVING count(DISTINCT g.tgname) = 4`)).rows.map((r) => r.t));
   for (const set of sources.values()) for (const table of set) assert.ok(triggers.has(table), `${table}: the four triggers`);
   for (const path of [...ANSWERS, ...ERRORS.map(([p]) => p)]) {
-    const client = new pg.Client({ connectionString: DSN });
-    await client.connect();
-    try {
-      await client.query("BEGIN READ ONLY");
-      await client.query("SET LOCAL ROLE vega_read");
-      await client.query("SET LOCAL search_path = api");
-      const read = async (sql, values = []) => (await client.query(sql, values)).rows;
-      const { ask, served } = fresh(read);
+    await withVersionReader(async (client, { ask, served }) => {
       await ask(path);
       await client.query("RESET ROLE");
       const seen = (await client.query(
         `SELECT DISTINCT n.nspname||'.'||c.relname AS t FROM pg_stat_xact_user_tables s
          JOIN pg_class c ON c.oid = coalesce(pg_partition_root(s.relid), s.relid) JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE s.seq_scan + coalesce(s.idx_scan, 0) > 0`)).rows.map((r) => r.t);
-      if (!served.length) continue; // a 400 before any read
+      if (!served.length) return; // a 400 before any read
       const declared = new Set(served.flatMap((s) => s.reads).flatMap((relation) => [...(sources.get(relation) || [])]));
       const outside = seen.filter((t) => !declared.has(t) && !t.startsWith("ops.data_") && t !== "ops.schema_migrations");
       assert.deepEqual(outside, [], `${path}: read outside its declared closure`);
-    } finally {
-      await client.query("ROLLBACK").catch(() => {});
-      await client.end();
-    }
+    });
   }
 });
 
@@ -514,20 +519,10 @@ test("GH137A-u: an answer over its size limit is a 413 without tag, for GET and 
 
 test("GH137A-w: a day passing without any write: another check for a route reading current_date, the same for one that does not", { skip }, async () => {
   /** The route asked through one read-only transaction in `zone`, as vega_read. */
-  const inZone = async (zone, path, headers = {}) => {
-    const client = new pg.Client({ connectionString: DSN });
-    await client.connect();
-    try {
-      await client.query("BEGIN READ ONLY");
-      await client.query("SET LOCAL ROLE vega_read");
-      await client.query("SET LOCAL search_path = api");
-      await client.query(`SET LOCAL TimeZone = '${zone}'`);
-      return await fresh(async (sql, values = []) => (await client.query(sql, values)).rows).ask(path, headers);
-    } finally {
-      await client.query("ROLLBACK").catch(() => {});
-      await client.end();
-    }
-  };
+  const inZone = (zone, path, headers = {}) => withVersionReader(async (client, { ask }) => {
+    await client.query(`SET LOCAL TimeZone = '${zone}'`);
+    return ask(path, headers);
+  });
   // Twelve hours behind and fourteen ahead of UTC: two different days, the same data.
   const dated = "/api/players/p_aaaab1", timeless = "/api/rankings/associations?year=2026";
   const west = await inZone("Etc/GMT+12", dated), east = await inZone("Etc/GMT-14", dated);
@@ -613,6 +608,20 @@ function probe({ version = "v-one", fail = null } = {}) {
   };
   return { ask };
 }
+
+test("GH137A-d: conditional reads require commas between entity tags", async () => {
+  const { ask } = probe();
+  const build = async (read) => ({ count: (await read("SELECT 1 FROM api.probe_a")).length });
+  const first = await ask(build);
+  const tag = first.etag;
+  assert.equal(first.status, 200);
+  for (const held of [`${tag}"x"`, `${tag} "x"`, `"x"${tag}`, `"x" ${tag}`]) {
+    const again = await ask(build, held);
+    assert.deepEqual([again.status, again.statements], [200, first.statements], held);
+  }
+  for (const held of ["*", tag, tag.replace(/^W\//, ""), `"x,y", ${tag}`, `${tag} , W/"x"`])
+    assert.equal((await ask(build, held)).status, 304, held);
+});
 
 test("GH137A-y, probe: the version is read with the build's first statement, once; a verified tag runs no statement of the answer", async () => {
   const { ask } = probe();

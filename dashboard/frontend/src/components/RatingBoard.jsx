@@ -164,14 +164,19 @@ export function useBoard(
   };
 }
 
-export function PageButtons({ page, total, turn, size }) {
+export function PageButtons({ page, total, turn, size, visible }) {
   const { t } = useI18n();
   const pages = Math.ceil(total / size);
   if (!total) return null;
   return (
     <nav className="rb-pager" aria-label={t("ranking.pagesAria")}>
       <span aria-live="polite">
-        {fmt(page * size + 1, 0)}–{fmt(Math.min((page + 1) * size, total), 0)} /{" "}
+        {visible.length > 0 && (
+          <>
+            {fmt(page * size + 1, 0)}–{fmt(page * size + visible.length, 0)}{" "}
+            /{" "}
+          </>
+        )}
         {fmt(total, 0)}
       </span>
       <button

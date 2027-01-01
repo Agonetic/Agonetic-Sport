@@ -98,6 +98,17 @@ class PureTest(unittest.TestCase):
         daily = 86400 / (tm.INTERVAL + tm.JITTER / 2)
         self.assertLessEqual(tm.FOCUS_CLUBS_MAX * tm.FOCUS_PLAYERS * len(tm.FOCUS_KINDS), 0.25 * daily)
 
+    def test_suspension_length_is_bounded_in_days_independently_of_match_counts(self):
+        start = date(2026, 1, 1)
+        for days, expected in ((0, 1), (1000, 1001), (1001, 1002), (32766, 32767), (32767, None),
+                               (-1, None), (True, None), ("1001", None)):
+            with self.subTest(days=days):
+                [ongoing] = tm.parse_suspensions({"absences": [absence(str(start), None, missed=1000, possible=1001, days=days)]})
+                self.assertEqual((ongoing["days"], ongoing["games"], ongoing["possible"]), (expected, 1000, None))
+                if expected is not None:
+                    [dated] = tm.parse_suspensions({"absences": [absence(str(start), str(start + timedelta(days=days)))]})
+                    self.assertEqual(ongoing["days"], dated["days"])
+
 
 @required(DSN and HAS_PSYCOPG, "requires a disposable local absences DB (VEGA_V2_ABSENCES_TEST_DSN) and psycopg")
 class AbsencesBase(unittest.TestCase):
@@ -207,6 +218,14 @@ class SuspensionsReplayTest(AbsencesBase):
         self.assertEqual(self.read({"absences": [absence("2026-11-22", None, missed=0, possible=None, competition="CL"),
                                                  absence("2026-10-01", "2026-10-04", missed=None, possible=0, competition="GB1")]}), "ok")
         self.assertEqual([f[4:8] for f in self.facts()], [(None, 0, "GB1", None), (0, None, "CL", None)])
+
+    def test_a_long_ongoing_suspension_keeps_its_duration_on_replay(self):
+        answer = {"absences": [absence("2026-03-01", None, missed=2, possible=4, days=1460)]}
+        self.assertEqual(self.read(answer), "ok")
+        self.assertEqual(self.facts()[0][2:6], (None, 1461, 2, 4))
+        accepted = self.rows()
+        self.assertEqual(self.read(answer), "ok")
+        self.assertEqual((self.rows(), self.unit()[3]), (accepted, 0))
 
     def test_59e_an_omitted_suspension_is_kept_and_marked_then_listed_again(self):
         self.assertEqual(self.read(ABSENCES), "ok")
@@ -879,7 +898,6 @@ class ServedAbsencesTest(AbsencesBase):
                     self.assertEqual(reader.read(kind, [(key, 1)]), "ok", (kind, key))
         finally:
             x("RESET ROLE")
-        # 11's suspensions read 50 days ago: no longer fresh, so 11 is not « read » (his dated episode still shows).
         x("UPDATE ops.transfermarkt_reads SET read_at = now() - interval '50 days' WHERE kind = 'suspensions' AND provider_key = '288230'")
         self.read_day = x("SELECT min(read_at)::date::text FROM ops.transfermarkt_reads WHERE provider_key = '342229'").fetchone()[0]
 

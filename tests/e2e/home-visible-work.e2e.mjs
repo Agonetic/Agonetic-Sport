@@ -19,7 +19,7 @@ for (const width of [412, 1350]) {
     isMobile: width === 412,
     hasTouch: width === 412,
   };
-  test(`distant results skip layout but stay reachable at ${width}px`, async (t) => {
+  test(`the whole strip stays accessible before and after scrolling at ${width}px`, async (t) => {
     const p = await browser.newPage(options);
     t.after(() => p.close());
     await p.goto(home, { waitUntil: "networkidle" });
@@ -43,14 +43,33 @@ for (const width of [412, 1350]) {
         anchor: within(nav.querySelector("[data-ticker-anchor]")),
         visible: visible.length,
         drawn: visible.every(drawn),
-        skipped: cards.filter((c) => !within(c) && !drawn(c)).length,
+        links: nav.querySelectorAll("a[href]").length,
       };
     });
     assert.ok(initial.anchor && initial.visible && initial.drawn);
-    assert.ok(
-      initial.skipped > 0,
-      "a long strip should skip layout for distant results",
-    );
+    const cdp = await p.context().newCDPSession(p);
+    const label = await strip.getAttribute("aria-label");
+    const readable = async () => {
+      const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+      const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+      const nav = nodes.find(
+        (n) => n.role?.value === "navigation" && n.name?.value === label,
+      );
+      assert.ok(nav);
+      const names = [];
+      const visit = (node) => {
+        if (node.role?.value === "link") names.push(node.name?.value);
+        for (const child of node.childIds || []) visit(byId.get(child));
+      };
+      visit(nav);
+      assert.equal(
+        names.filter(Boolean).length,
+        initial.links,
+        "match and club links must be announced before scrolling",
+      );
+      return names;
+    };
+    const announced = await readable();
     const links = strip.locator("a.home-tick-top");
     for (const link of [links.last(), links.first()]) {
       await link.focus();
@@ -69,6 +88,7 @@ for (const width of [412, 1350]) {
           }),
       );
       assert.ok(await link.isVisible());
+      assert.deepEqual(await readable(), announced);
       assert.equal(await strip.locator(".home-tick").count(), initial.total);
       assert.equal((await strip.boundingBox()).height, initial.height);
     }
@@ -193,7 +213,7 @@ test("the strip arrives complete and hydrates independently of the featured matc
   );
 });
 
-test("a short phone only lays out the distant title race as it approaches", async (t) => {
+test("the title race stays available to navigation on a short phone", async (t) => {
   // Keep the third card beyond Chrome's look-ahead distance. A taller
   // screen can already be close enough to lay it out on arrival.
   const height = 690;
@@ -211,7 +231,11 @@ test("a short phone only lays out the distant title race as it approaches", asyn
     drawn: el.checkVisibility({ contentVisibilityAuto: true }),
   }));
   assert.ok(initial.top > 2.5 * height, "need a week with both featured cards");
-  assert.equal(initial.drawn, false);
+  assert.equal(
+    initial.drawn,
+    true,
+    "the race controls must be reachable before scrolling",
+  );
   await race.evaluate((el) =>
     el.parentElement.scrollIntoView({ behavior: "instant" }),
   );

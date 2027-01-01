@@ -28,3 +28,4 @@ export { useDrawnView } from "./hooks/useDrawnView.js";
 export { forecastPercentages } from "./services/chances.js";
 export { fetchVisitorCountry } from "./services/visitor-country.js";
 export { cleanLivePlayerName } from "./services/live-player-name.js";
+export { default as NationalFlag } from "./components/NationalFlag.jsx";

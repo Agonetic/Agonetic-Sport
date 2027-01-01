@@ -222,9 +222,9 @@ const config = {
     // budget. Check both the home page and lazy match and scouting panels.
     turbopackChunking: {
       firstPageLoadPriority: 0.1,
-      requestCost: 10_000,
+      requestCost: 11_000,
       minChunkSize: 7_000,
-      maxMergeChunkSize: 3_600,
+      maxMergeChunkSize: 3_750,
     },
   },
   devIndicators: false,

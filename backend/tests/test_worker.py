@@ -2637,6 +2637,20 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual((label, self.watch("m_llllll")[0]), ("2024/2025", "final"))
         self.assertEqual(self.db.execute("SELECT count(*) FROM ops.parse_failures").fetchone()[0], 0)
 
+    def test_changed_summary_cannot_restore_an_excluded_league(self):
+        kick = self.now - timedelta(hours=1)
+        self.calendar(match("m_aaaaaa", kick, "in_play", (0, 0)))
+        self.api.routes["/matches/m_aaaaaa"] = dict(match("m_aaaaaa", kick, "finished", (2, 1)),
+                                                     league=dict(LIGUE1, country_code="NZL"))
+        self.at(self.now)
+        self.drain()
+        enqueue_or_revive(self.db, "score", "summary", entity_type="match", entity_id=self.mid("m_aaaaaa"), run_after=self.now)
+        self.worker.lanes = ("score",)
+        self.drain()
+        self.assertIn("/matches/m_aaaaaa", self.api.calls)
+        self.assertFalse(self.db.execute("SELECT 1 FROM core.matches WHERE home_score=2").fetchone())
+        self.assertFalse(self.db.execute("SELECT 1 FROM ops.independent_fixture_results WHERE home_score=2").fetchone())
+
     def test_an_excluded_country_disclosed_only_by_the_league_profile(self):
         league = {"id": "l_newJPN", "name": "New Cup"}
         self._profile_day(league)
@@ -2666,10 +2680,16 @@ class WorkerTest(unittest.TestCase):
         self.assertFalse(any(c in self.api.calls for c in ("/teams/t_jjjjjj", "/teams/t_kkkkkk")))
 
     def test_a_new_league_from_an_excluded_country_is_not_written(self):
+        self._excluded_day("JPN")
+
+    def test_country_blacklist_prevents_kiwi_club_and_match_requests(self):
+        self._excluded_day("NZL")
+
+    def _excluded_day(self, country):
         # The user removed some leagues (18 Nov 2026, scope.REMOVED); PitchAPI's day calendar
         # and catalogue still list them. Nothing of them is written: no competition, edition,
         # match, watch or team seen only there, and neither their league nor their teams are read.
-        removed = {"id": "l_newJPN", "name": "J. League", "country_code": "JPN"}
+        removed = {"id": "l_newJPN", "name": "J. League", "country_code": country}
         far, near = {"id": "t_jjjjjj", "name": "Far FC"}, {"id": "t_kkkkkk", "name": "Near FC"}
         self.assertNotIn(removed["id"], scope.REMOVED)
         kick = self.now + timedelta(hours=5)

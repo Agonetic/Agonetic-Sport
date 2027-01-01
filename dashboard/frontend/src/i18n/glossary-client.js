@@ -46,39 +46,17 @@ export function useGlossary(lang) {
   }));
 
   useEffect(() => {
-    if (code === DEFAULT_LANGUAGE) {
+    const show = (data) =>
       setEntry((prev) =>
-        prev.lang === code && prev.data === null
-          ? prev
-          : { lang: code, data: null },
+        prev.lang === code && prev.data === data ? prev : { lang: code, data },
       );
-      return undefined;
-    }
     const existing = getCachedGlossary(code);
-    if (existing) {
-      setEntry((prev) =>
-        prev.lang === code && prev.data === existing
-          ? prev
-          : { lang: code, data: existing },
-      );
-      return undefined;
-    }
-    // Clear any prior language's dictionary immediately so slow or failed loads
-    // fall back cleanly to default copy instead of displaying a stale language.
-    setEntry((prev) =>
-      prev.lang === code && prev.data === null
-        ? prev
-        : { lang: code, data: null },
-    );
+    show(existing);
+    if (code === DEFAULT_LANGUAGE || existing) return;
+
     let alive = true;
     loadGlossary(code).then((loaded) => {
-      if (alive) {
-        setEntry((prev) =>
-          prev.lang === code && prev.data === loaded
-            ? prev
-            : { lang: code, data: loaded },
-        );
-      }
+      if (alive) show(loaded);
     });
     return () => {
       alive = false;

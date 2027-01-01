@@ -38,6 +38,8 @@ import {
   normalizedSql,
   parseReadScope,
   pinnedGeneration,
+  playerRunColumns,
+  playerRuns,
   publicationSql,
   readPageArgs,
   readResponse,
@@ -1580,10 +1582,6 @@ const PROFILE_SHAPE = "profile-4"; // 2: fouls, fouls suffered and balls lost (1
 const DIR_SHAPE = "players-dir-5"; // 3: players found by a fuller name than the stored one (258); 4: no clinical finisher without a measured xG; 5: coreRecord
 const DAY = 86_400_000;
 
-// A daily power run can change grades without changing edition versions or
-// minute totals. Each award year writes grades for its season and the next.
-// A published ID changes even on a run with no eligible ranked players. Read
-// run metadata only, never the player-level tables to validate a response.
 // Aggregate each edition by equality. With an unresolved ANY(ed.ids) the
 // planner can read every player in a season for a single-league validator.
 const stateSql = (scopeSql, season = "ed.season_id", ids = "ed.ids") => `WITH ed AS MATERIALIZED (${scopeSql})
@@ -1595,17 +1593,15 @@ const stateSql = (scopeSql, season = "ed.season_id", ids = "ed.ids") => `WITH ed
         SELECT count(*) players,sum(r.matches) matches,sum(r.total_minutes) minutes,sum(r.unknown_matches) unknown
         FROM api.player_list_editions r WHERE r.season_id=${season} AND r.competition_season_id=e.id
       ) t) AS list,
-   (SELECT json_agg(r.id ORDER BY r.id) FROM api.power_run_times r
-     WHERE r.kind='players' AND r.status='published' AND r.season_id IN(ed.season_id,ed.season_id-1)) AS grade_runs,
-   (SELECT r.id FROM api.level_run_times r WHERE r.status='published' AND r.season_id=ed.season_id) AS level_run
+   ${playerRunColumns}
  FROM ed`;
 const PLAYER_STATE_SQL = stateSql(EDITIONS_SQL);
 
 function playerPublication(scope, values, params, editions) {
   // publicationSql binds season and league IDs first, the same $1/$2 as
   // EDITIONS_SQL. Keep the validator in the snapshot of the selection itself.
+  if (params.has("generation")) return publicationSql(scope, values, playerRuns);
   const publication = publicationSql(scope, values);
-  if (params.has("generation")) return publication;
   // Bind the resolved keys for indexed list totals. The fresh keys from ed
   // are checked against them before returning a version or a page.
   const state = stateSql(EDITIONS_SQL, `${bindValue(values, editions.seasonId)}::smallint`, `${bindValue(values, editions.ids)}::int[]`);
@@ -1705,7 +1701,7 @@ export function createPlayerReadRoute(read, { clock = Date.now } = {}) {
         if (unchanged) return unchanged;
       }
     } else {
-      const validated = await readValidator(req, params, filters.scope, read, { ttl, periodKey: async () => {
+      const validated = await readValidator(req, params, filters.scope, read, { ttl, extra: playerRuns, periodKey: async () => {
         if (usesFullName(filters.q)) {
           editions = await resolveEditions(read, filters.scope);
           filters.named = await resolveNames();

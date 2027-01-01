@@ -80,7 +80,7 @@ export function parseClubRead(params) {
 /** editions is the scope resolved to ids (resolveEditions). */
 export function clubReadQuery(filters, params, editions) {
   const values = [],
-    publication = publicationSql(filters.scope, values),
+    publication = publicationSql(filters.scope, values, params.has("generation") ? () => `(${ELO_RUN})` : null),
     b = (value) => bindValue(values, value);
   const withRecords = filters.analysis || !["name", "count"].includes(filters.sort);
   // core.matches is one table for every season: the editions' ids reach the scope's
@@ -243,7 +243,7 @@ export function createClubReadRoute(read, clock = Date.now) {
       ? versionGate(req, params, await scopeVersion(read, "clubs-v1", filters.scope, now, { extra: ELO_RUN }), { ttl })
       : null;
     if (gate?.unchanged) return gate.unchanged;
-    const validated = versioned ? null : await readValidator(req, params, filters.scope, read, { ttl });
+    const validated = versioned ? null : await readValidator(req, params, filters.scope, read, { ttl, extra: () => `(${ELO_RUN})` });
     if (validated) return validated;
     // Pinned to another publication: refused before the statement is planned (publication.mjs, currentGeneration).
     await pinnedGeneration(req, params, read);

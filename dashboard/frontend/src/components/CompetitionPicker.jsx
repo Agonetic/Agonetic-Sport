@@ -30,6 +30,21 @@ import {
 
 export const EUROPE_SCOPE = "europe";
 
+function CompetitionSearch({ query, setQuery, t }) {
+  return (
+    <label className="home-settings-search">
+      <Icon name="search" />
+      <input
+        type="search"
+        aria-label={t("ui.searchCompetitionAria")}
+        placeholder={t("ui.searchCompetitionPlaceholder")}
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+    </label>
+  );
+}
+
 function choiceLabel(competitions, value, t) {
   if (value === EUROPE_SCOPE) return t("home.top7Europe");
   return competitions.find((competition) => competition.id === value)?.name;
@@ -137,16 +152,7 @@ export function CompetitionsPane({
           </div>
         )}
         {searchable && (
-          <label className="home-settings-search">
-            <Icon name="search" />
-            <input
-              type="search"
-              aria-label={t("ui.searchCompetitionAria")}
-              placeholder={t("ui.searchCompetitionPlaceholder")}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </label>
+          <CompetitionSearch query={query} setQuery={setQuery} t={t} />
         )}
       </div>
       <div
@@ -399,16 +405,7 @@ function SwitcherPane({ lists, current, onPick }) {
             ))}
           </div>
         )}
-        <label className="home-settings-search">
-          <Icon name="search" />
-          <input
-            type="search"
-            aria-label={t("ui.searchCompetitionAria")}
-            placeholder={t("ui.searchCompetitionPlaceholder")}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </label>
+        <CompetitionSearch query={query} setQuery={setQuery} t={t} />
       </div>
       {groups ? (
         <div className="home-settings-tiles competition-switcher-groups">

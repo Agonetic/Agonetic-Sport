@@ -7,7 +7,7 @@ from test_panna_halves_e2e import A, CARD, H, MISS, events_file, figures_file, r
 class EventEvidence(CupFilesCase):
     def test_one_sync_publishes_extra_time_proven_by_a_raw_card_shot_or_pass(self):
         from vega.panna.extra_time import _TO_READ, repair_opta_extra_time
-        from vega.panna.halves import repair_opta_halves
+        from vega.panna.halves import _EXTRA_PLAY, repair_opta_halves
 
         # In a cup as in a league, 97 on its own could still be added time.
         cases = {"pass": 1, "attempt": MISS, "card": CARD, "late": 1, "league": 1}
@@ -17,20 +17,28 @@ class EventEvidence(CupFilesCase):
         events.append(card("card", 97, H, "h2"))
         raw = [(key, 100 + i, kind, 2 if key == "late" else 3, 97, 0, H, "h2")
                for i, (key, kind) in enumerate(cases.items())]
-        self.sync(events=events, shots=[shot("attempt", 101, 97, H, "h2", MISS)], raw=raw)
+        shots = [shot("attempt", 101, 97, H, "h2", MISS)]
+        shots.extend(shot(key, 200, 104, H, "h2", MISS) for key in ("pass", "league"))
+        self.sync(events=events, shots=shots, raw=raw)
         self.assertEqual(self.events(mids["card"])[-1][2], "extra_time")
         for key, mid in mids.items():
             with self.subTest(key=key):
                 self.assertEqual(self.scores(mid), self.as_filed(1, 1) if key == "late" else ((1, 1),) * 3)
-        params = dict(sid=2026, mids=list(mids.values()), extra=[m for k, m in mids.items() if k != "late"])
+                if key in ("pass", "league"):
+                    self.assertEqual(self.shots(mid)[200][1], "extra_time")
+        params = dict(sid=2026, mids=list(mids.values()), extra=[m for k, m in mids.items() if k != "late"], projected=[])
         self.assertEqual(self.db.execute(
             f"""WITH actual AS ({_TO_READ}), wanted AS (SELECT unnest(%(extra)s::int[]) AS id)
                 (SELECT id FROM actual WHERE extra EXCEPT ALL TABLE wanted)
                 UNION ALL (TABLE wanted EXCEPT ALL SELECT id FROM actual WHERE extra)""", params,
         ).fetchall(), [])
-        plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + _TO_READ, params).fetchone()[0][0]["Plan"]
-        self.assertEqual(plan["Temp Written Blocks"], 0)
-        pending = [plan]
+        args = (params["mids"], 2026)
+        self.assertCountEqual([mid for mid, in self.db.execute(_EXTRA_PLAY, args)], params["extra"])
+        pending = []
+        for query, values in ((_TO_READ, params), (_EXTRA_PLAY, args)):
+            plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, values).fetchone()[0][0]["Plan"]
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            pending.append(plan)
         while pending:
             node = pending.pop()
             name = node.get("Relation Name", "")
@@ -82,9 +90,16 @@ class EventEvidence(CupFilesCase):
         events = [(str(i), label, 45, 0, A, "a1", "a2") for i, label in enumerate(labels)]
         self.sync(events=events)
         self.assertEqual([self.events(mid)[0][2] for mid in mids], ["second_half"] * 3)
+        # A stored pass says nothing about when the coach made the change.
+        self.db.execute("""INSERT INTO core.match_actions(season_id,match_id,ordinal,type_code,period_code,minute,second)
+                           VALUES (2026,%s,0,1,1,18,0)""", (mids[1],))
         raw = raw_file(self.dir / "other.parquet", [("other", 9, CARD, 1, 20, 0, H, "h1")])
-        result = repair_opta_halves(self.db, [raw], events_path=events_file(self.dir / "events.parquet", events))
+        path = events_file(self.dir / "events.parquet", events)
+        result = repair_opta_halves(self.db, [raw], events_path=path)
         self.assertEqual((result["events"], [self.events(mid)[0][2] for mid in mids]), (0, ["second_half"] * 3))
+        self.db.execute("UPDATE core.match_events SET period=NULL WHERE season_id=2026 AND match_id=%s", (mids[1],))
+        self.assertEqual(repair_opta_halves(self.db, [raw], events_path=path)["events"], 1)
+        self.assertEqual(self.events(mids[1])[0][2], "second_half")
 
     def test_replacement_does_not_take_a_surviving_players_booking_period(self):
         from vega.panna.halves import KeptHalves
@@ -94,6 +109,28 @@ class EventEvidence(CupFilesCase):
         kept = KeptHalves(self.db, [(2026, mid)], "match_events")
         self.assertEqual(kept.event(mid, "yellow_card", 48, 0, self.player["h1"]), "first_half")
         self.assertIsNone(kept.event(mid, "yellow_card", 48, 0, self.player["h2"]))
+
+    def test_a_raw_booking_cannot_time_two_teammates(self):
+        from vega.panna.halves import repair_opta_halves
+
+        cases = {
+            "known": ({"h1": 48, "h2": 48}, "h1", {"h1": "first_half", "h2": None}),
+            "adjacent": ({"h1": 48, "h2": 49}, "h1", {"h1": "first_half", "h2": None}),
+            "anonymous": ({"h1": 48, "h2": 48}, None, {"h1": None, "h2": None}),
+            "single": ({"h1": 48}, None, {"h1": "first_half"}),
+            "rounded": ({"h1": 49}, None, {"h1": "first_half"}),
+        }
+        mids = {key: self.match(key, days=i + 2) for i, key in enumerate(cases)}
+        events = [card(key, minute, H, name) for key, (bookings, _, _) in cases.items() for name, minute in bookings.items()]
+        self.sync(events=events)
+        raw = raw_file(self.dir / "bookings.parquet", [
+            (key, 1, CARD, 1, 48, 0, H, actor) for key, (_, actor, _) in cases.items()
+        ])
+        repair_opta_halves(self.db, [raw])
+        for key, (_, _, expected) in cases.items():
+            with self.subTest(key=key):
+                self.assertEqual({name: period for _, _, period, name in self.events(mids[key])}, expected)
+        self.assertEqual(repair_opta_halves(self.db, [raw])["events"], 0)
 
     def test_the_same_match_id_can_add_and_retract_a_scorer(self):
         import pyarrow as pa
@@ -117,14 +154,58 @@ class EventEvidence(CupFilesCase):
                     self.assertEqual(load_goal_figures(self.db, path)[1], set())
                 self.assertEqual(self.db.execute("SELECT match_id FROM ops.opta_goal_figures").fetchall(), [(other,)])
 
-    def test_historical_shot_order_uses_trimmed_match_ids_in_both_passes(self):
-        from vega.panna.halves import settle_shots_by_order
+    def test_last_appearance_replaces_the_whole_goal_figure(self):
+        import pyarrow.parquet as pq
+
+        from vega.panna.goal_figures import load_goal_figures
 
         mid = self.match("345")
-        attempts = [shot("345", 21, 48, H, "h1", MISS), shot("345", 22, 46, A, "a1", MISS)]
-        self.sync(shots=attempts)
-        self.db.execute("UPDATE core.shots SET period=NULL WHERE season_id=2026 AND match_id=%s", (mid,))
-        path = shots_file(self.dir / "shots.parquet", [(" 345 ", *s[1:]) for s in attempts])
-        self.assertEqual(settle_shots_by_order(self.db, path)["shots"], 2)
-        self.assertEqual([self.shots(mid)[k][1] for k in (21, 22)], ["first_half", "second_half"])
-        self.assertEqual(settle_shots_by_order(self.db, path)["shots"], 0)
+        path = self.dir / "figures.parquet"
+        for last in ((0, 0), (0, 1), (1, 0)):
+            with self.subTest(last=last):
+                figures_file(path, [("345", H, "h1", 1, 0), (" 345 ", H, "h1", *last)])
+                pq.write_table(pq.read_table(path), path, row_group_size=1)
+                load_goal_figures(self.db, path)
+                values = self.db.execute("SELECT goals, own_goals FROM ops.opta_goal_figures WHERE match_id=%s", (mid,)).fetchall()
+                self.assertEqual(values, [last] if any(last) else [])
+                self.assertEqual(load_goal_figures(self.db, path)[1], set())
+
+    def test_a_repair_previews_the_new_card_period_in_both_directions(self):
+        from vega.panna.halves import repair_opta_halves
+
+        for period in (3, 2):
+            with self.subTest(period=period):
+                key = str(period)
+                mid = self.match(key, days=period + 2)
+                self.sync(events=[goal(key, 30, H, "h1"), goal(key, 80, A, "a1"), card(key, 97)],
+                          raw=[(key, 1, 1, 2, 88, 0, A, "a1")])
+                if period == 2:
+                    self.db.execute("UPDATE core.match_events SET period='extra_time' WHERE season_id=2026 AND match_id=%s AND minute=97", (mid,))
+                raw = raw_file(self.dir / "card.parquet", [(key, 7, CARD, period, 97, 0, H, "h4")])
+                before = self.state(mid)
+                preview = repair_opta_halves(self.db, [raw], dry_run=True)
+                self.assertEqual(self.state(mid), before)
+                applied = repair_opta_halves(self.db, [raw])
+                self.assertEqual(applied["calculated"], int(period == 3))
+                self.assertEqual(preview["calculated"], applied["calculated"])
+                self.assertEqual(self.scores(mid), ((1, 1),) * 3 if period == 3 else self.as_filed(1, 1))
+
+    def test_historical_shot_order_uses_trimmed_match_ids_in_both_passes(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        from vega.panna.halves import settle_shots_by_order
+
+        for index, key in enumerate((" 345 ", 346, 347.0)):
+            with self.subTest(key=key):
+                name = str(key).strip()
+                mid = self.match(name, days=index+3)
+                attempts = [shot(name, 21, 48, H, "h1", MISS), shot(name, 22, 46, A, "a1", MISS)]
+                self.sync(shots=attempts)
+                self.db.execute("UPDATE core.shots SET period=NULL WHERE season_id=2026 AND match_id=%s", (mid,))
+                path = shots_file(self.dir / "shots.parquet", attempts)
+                data = pq.read_table(path)
+                pq.write_table(data.set_column(0, "match_id", pa.array([key, key])), path)
+                self.assertEqual(settle_shots_by_order(self.db, path)["shots"], 2)
+                self.assertEqual([self.shots(mid)[k][1] for k in (21, 22)], ["first_half", "second_half"])
+                self.assertEqual(settle_shots_by_order(self.db, path)["shots"], 0)

@@ -289,16 +289,19 @@ def _observations(path, matched, pitch, roster):
     return obs, duplicates
 
 
-def _bios(path, samples):
+def _bios(path, samples, conflicts):
     names = {}
     for cols in _records(path, ("player_id", "player_name"), ("first_name", "last_name")):
         for i, raw in enumerate(cols["player_id"]):
             key = safe_str(raw)
-            if key in samples:
+            if key in samples and key not in conflicts:
                 display = safe_str(cols["player_name"][i])
                 first = safe_str(cols["first_name"][i]) if "first_name" in cols else None
                 last = safe_str(cols["last_name"][i]) if "last_name" in cols else None
-                names[key] = (display, f"{first} {last}" if first and last else display)
+                spelling = (display, f"{first} {last}" if first and last else display)
+                if names.setdefault(key, spelling) != spelling:
+                    conflicts.add(key)
+                    del names[key]
     return names
 
 
@@ -459,7 +462,7 @@ def validate_native(snapshot, *, fixtures_path, lineups_path, bio_path):
         pitch_named_clubs=len(snapshot.names),
     )
     samples, conflicts = _observations(lineups_path, matched, pitch, players)
-    bios = _bios(bio_path, samples)
+    bios = _bios(bio_path, samples, conflicts)
     predictions, ambiguous = _predict_players(samples, conflicts, bios, pitch, actors)
     # Reveal player labels only after the predictions have been frozen.
     report["players"] = _score(players, set(samples), predictions, ambiguous, snapshot.player_labels)

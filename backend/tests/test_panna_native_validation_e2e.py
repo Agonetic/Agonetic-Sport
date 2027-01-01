@@ -261,6 +261,18 @@ class NativeValidation(unittest.TestCase):
                 })
                 self.assertEqual(self.validate()["players"]["tested"], 1)
 
+    def test_biographies_with_a_shared_normalized_key_cannot_win_by_file_order(self):
+        self.seal()
+        self.files()
+        disputed = [("private_a", "George North"), (" private_a ", "Alice First")]
+        for rows, tested in ((disputed, 1), (disputed[::-1], 1), ([disputed[1], disputed[1]], 2)):
+            with self.subTest(rows=rows):
+                _write_parquet(self.root, "opta_players.parquet", {
+                    "player_id": [key for key, _ in rows], "player_name": [name for _, name in rows],
+                })
+                players = self.validate()["players"]
+                self.assertEqual((players["tested"], players["correct"]), (tested, tested))
+
     def test_disputed_participation_is_not_counted_as_an_independent_success(self):
         # A player with zero independent minutes must be withheld when the file
         # says they played. Ignore disputed minutes attributed to Opta itself.

@@ -136,7 +136,8 @@ _TO_READ = f"""SELECT m.id, m.home_score, m.away_score, m.home_score_90, m.away_
            (SELECT count(*) FROM core.match_events e WHERE e.season_id = %(sid)s AND e.match_id = m.id AND e.event_type = 'goal'
               AND e.period IS DISTINCT FROM 'penalties') > m.home_score + m.away_score
            OR (num_nulls(m.home_penalty_score, m.away_penalty_score) = 2 AND {_ALONE} AND (
-             raw.extra OR EXISTS (SELECT 1 FROM core.shots s WHERE s.season_id = %(sid)s AND s.match_id = m.id
+             m.id = ANY(%(projected)s::integer[]) OR raw.extra
+             OR EXISTS (SELECT 1 FROM core.shots s WHERE s.season_id = %(sid)s AND s.match_id = m.id
                        AND (s.period = 'penalties' OR (m.home_score = m.away_score AND (s.period = 'extra_time' OR s.minute >= {LATE_PLAY}))))
              OR (m.home_score = m.away_score AND EXISTS (
                SELECT 1 FROM core.match_events e WHERE e.season_id = %(sid)s AND e.match_id = m.id AND (e.period = 'extra_time' OR e.minute >= {LATE_PLAY})))))
@@ -163,7 +164,7 @@ def _shoot_outs(conn, sid: int, mids, facts) -> dict[int, ShootOut]:
     return out
 
 
-def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | None = None) -> Counter:
+def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | None = None, projected=None) -> Counter:
     """Deduce the scores of the matches `pairs` of (season, match) from their stored goals, then what reads them: own
     goals, halves, order (PN-155). Call it with the matches locked. Counts: matches changed, goals of extra time added,
     shoot-out scores and goalless extra times among them, matches with goals left out of a score that nothing explains.
@@ -176,7 +177,8 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
     found: Counter = Counter(matches=0, goals=0, goalless=0, shoot_outs=0, unproven=0)
     moved: set[tuple[int, int]] = set()
     for sid, mids in _by_season(pairs).items():
-        read = conn.execute(_TO_READ, {"sid": sid, "mids": mids}).fetchall()
+        extra_ids = [mid for mid, edits in (projected or {}).items() if any(new.period == "extra_time" for _, new in edits)]
+        read = conn.execute(_TO_READ, {"sid": sid, "mids": mids, "projected": extra_ids}).fetchall()
         stored = {mid: (tuple(row[:2]), tuple(row[2:4]), tuple(row[4:6]), tuple(row[6:8])) for mid, *row in read}
         supplied = {mid for mid, *_, same, _ in read if not same and stored[mid][3] != (None, None)}
         raw_extra = {mid for mid, *_, played in read if played}
@@ -189,6 +191,10 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
         bare, shoot_outs = _without_raw(conn, [(sid, mid) for mid in ids]), _shoot_outs(conn, sid, ids, facts)
         changed = {}
         for mid in stored:
+            if projected and mid in projected:
+                # The preview must see the same reseated rows as an actual repair.
+                seats = dict(projected[mid])
+                events[mid] = sorted((seats.get(e, e) for e in events[mid]), key=lambda e: e.seq)
             rows = [Row(e.kind, e.minute, None, e.scorer(facts[mid]), e.player,
                         None if mid in bare and e.period != "penalties" else e.period, own=bool(e.own)) for e in events[mid]]
             kicks = shoot_outs[mid]

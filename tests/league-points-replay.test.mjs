@@ -6,7 +6,8 @@ import {
   React,
   renderToStaticMarkup,
 } from "./support/render-component.mjs";
-import { tree } from "./support/render-tree.mjs";
+import { mount, tree } from "./support/render-tree.mjs";
+import { accessTo } from "../dashboard/frontend/src/services/plan-access.js";
 import {
   seasonBoard,
   seasonPath,
@@ -172,4 +173,80 @@ test("the observed points line and its label stay inside even a remote tail of t
     marker,
   );
   assert.ok(marker >= 0 && marker <= 1200, "observed marker at " + marker);
+});
+
+test("the simulator asks for a player level only while open, including after a plan change", async (t) => {
+  const page = await mount(t);
+  const reads = [];
+  let level, displayed, value;
+  const wrap = ({ children }) => children;
+  const empty = () => null;
+  const load = tree({
+    "hooks/FootballContext.jsx": { useFootballData: () => ({}) },
+    "hooks/useAccess.js": {
+      MatchOfPage: React.createContext(null),
+      useWeekly: empty,
+      useLevel: () => level,
+      useAccess: (feature) =>
+        accessTo(feature, feature === "simulator" ? level : 2),
+    },
+    "hooks/useLeagueSeason.js": () => ({}),
+    "i18n/I18nProvider.jsx": defaultI18nStub,
+    "i18n/tools.js": { useTools: () => ({ tl: String }) },
+    "services/forecasts.js": { useSeasonProjection: empty },
+    "services/resources.js": {
+      useResource: (key, read, enabled) => {
+        if (enabled) reads.push(key);
+        return { value };
+      },
+    },
+    "services/account-state.js": {},
+    "services/reserved-analysis.js": {},
+    "components/analysis-kit.jsx": { Block: wrap, Analysis: wrap },
+    "components/analysis-boards.jsx": {
+      SwapBoard: (props) => {
+        displayed = props;
+        return null;
+      },
+    },
+    "components/HomeCommon.jsx": { clubLabel: String },
+    "components/PlansLink.jsx": empty,
+    "components/SelectPill.jsx": empty,
+    "components/ToolLink.jsx": {},
+    "components/UI.jsx": { Empty: empty, Skeleton: empty },
+  });
+  const ClubAnalysis = load("components/ClubAnalysis.jsx").default;
+  const dossier = {
+    ...home,
+    season: "2026/2027",
+    leagueRows: [],
+    squad: { profiles: [{ id: "p_123456", name: "One", minutes: 270 }] },
+  };
+  async function visit(plan) {
+    level = plan;
+    reads.length = 0;
+    displayed = undefined;
+    await page.render(
+      React.createElement(ClubAnalysis, { view: "analysis", dossier }),
+    );
+    return [...reads];
+  }
+  const restricted = [];
+  for (const plan of [null, 2, "error"]) {
+    restricted.push(await visit(plan));
+    assert.equal(displayed, undefined);
+  }
+  assert.deepEqual(restricted, [[], [], []]);
+  const player = ["power-ranking:player:2026/2027:p_123456"];
+  assert.deepEqual(await visit(3), player);
+  assert.equal(displayed, undefined);
+  value = { positionKey: "winger" };
+  assert.deepEqual(await visit(3), player);
+  assert.equal(displayed.out, "p_123456");
+  assert.equal(displayed.position, "winger");
+  assert.equal(displayed.club, home.id);
+  assert.deepEqual(await visit(2), []);
+  assert.equal(displayed, undefined);
+  assert.deepEqual(await visit(3), player);
+  assert.equal(displayed.position, "winger");
 });

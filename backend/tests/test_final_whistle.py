@@ -115,14 +115,16 @@ class League(unittest.TestCase):
         return cls.one("SELECT entity_id FROM core.provider_ids WHERE entity_type='team' AND provider_key=%s", team(n))
 
     @classmethod
-    def lineups(cls, mid):
+    def eleven(cls, mid, *, out=(), bench=SQUAD, coverage="ok"):
+        """The two line-ups, the home players of `out` on the bench, `bench` players a side."""
         from vega.normalize import NormalizedFamily
 
         home, away = cls.clubs_of(mid)
-        cls.store.save_family(mid, "lineups", NormalizedFamily(rows={
+        return cls.store.save_family(mid, "lineups", NormalizedFamily(coverage=coverage, rows={} if coverage != "ok" else {
             "core.lineups": [{"team_id": team(n), "side": side, "formation": "4-3-3"} for n, side in ((home, "home"), (away, "away"))],
-            "core.lineup_players": [{"team_id": team(n), "player_id": player(n, k), "is_starter": k < 11, "position_id": 11 if k == 0 else 30 + 10 * (k // 4) + k % 4 * 2}
-                                    for n in (home, away) for k in range(SQUAD)]}))
+            "core.lineup_players": [{"team_id": team(n), "player_id": player(n, k), "is_starter": k < 11 and not (n == home and k in out),
+                                     "position_id": 11 if k == 0 else 30 + 10 * (k // 4) + k % 4 * 2}
+                                    for n in (home, away) for k in range(bench)]}))
 
     @classmethod
     def clubs_of(cls, mid):
@@ -150,7 +152,7 @@ class League(unittest.TestCase):
 
     @classmethod
     def details(cls, mid):
-        cls.lineups(mid)
+        cls.eleven(mid)
         cls.statistics(mid)
 
     @classmethod
@@ -239,7 +241,7 @@ class WhistleTest(League):
                 home, away, r = self.next_match(n)
                 if live:
                     self.save(home, away, r, 1, 0, "in_play")
-                    self.lineups(self.mid(home, away))
+                    self.eleven(self.mid(home, away))
                     self.drain()
                 before = self.table()
                 mid = self.whistle(n)
@@ -389,7 +391,7 @@ class WhistleTest(League):
 
         home, away, r = self.next_match()
         self.save(home, away, r, 0, 0, "in_play")
-        self.lineups(self.mid(home, away))
+        self.eleven(self.mid(home, away))
         self.drain()
         self.db.execute("DELETE FROM ops.dirty_scopes")
         self.db.execute("DELETE FROM ops.dirty_editions")
@@ -403,6 +405,12 @@ class WhistleTest(League):
         # Kept in the base too: a worker that restarts here still writes them.
         self.assertEqual(self.db.execute("SELECT competition_season_id FROM ops.deferred_edition_rollups").fetchall(), [(self.cs,)])
         self.assertEqual(calculator.flush_deferred_rollups(self.db, {}, force=True), 1)
+        # A separate repair consumed the marker before the original worker shut down.
+        self.assertIn(self.cs, deferred)
+        self.assertEqual(self.one(version, self.cs), before + 2)
+        self.assertEqual(calculator.flush_deferred_rollups(self.db, deferred, force=True), 0)
+        self.assertNotIn(self.cs, deferred)
+        self.assertEqual(self.one(version, self.cs), before + 2)
         self.assertSettled()
 
     def test_wr33_the_daily_pass_asks_for_the_editions_played_since_the_last_one(self):
@@ -566,17 +574,6 @@ class BeforeTheMatchTest(League):
     """The line-ups of a match to come, read up to nine times before its kick-off (planner._lineups): no figure counts them
     before the final whistle, which queues the clubs and the players they name (WR-35)."""
 
-    def eleven(self, mid, *, out=(), bench=SQUAD, coverage="ok"):
-        """The two line-ups, the home players of `out` on the bench, `bench` players a side."""
-        from vega.normalize import NormalizedFamily
-
-        home, away = self.clubs_of(mid)
-        return self.store.save_family(mid, "lineups", NormalizedFamily(coverage=coverage, rows={} if coverage != "ok" else {
-            "core.lineups": [{"team_id": team(n), "side": side, "formation": "4-3-3"} for n, side in ((home, "home"), (away, "away"))],
-            "core.lineup_players": [{"team_id": team(n), "player_id": player(n, k), "is_starter": k < 11 and not (n == home and k in out),
-                                     "position_id": 11 if k == 0 else 30 + 10 * (k // 4) + k % 4 * 2}
-                                    for n in (home, away) for k in range(bench)]}))
-
     def versions(self):
         return dict(self.db.execute("SELECT resource_kind::text || resource_id, version FROM ops.resource_versions").fetchall())
 
@@ -725,7 +722,7 @@ class RestartAndRaceTest(League):
             with self.subTest(moment=n):
                 home, away, r = self.next_match(n)
                 self.save(home, away, r, 1, 0, "in_play")
-                self.lineups(self.mid(home, away))
+                self.eleven(self.mid(home, away))
                 self.ask(home, away)
                 played = self.table()[self.club(home)]
                 self.assertGreater(calculator.process_dirty(self.interrupted(at, self.elsewhere(n))), 0)

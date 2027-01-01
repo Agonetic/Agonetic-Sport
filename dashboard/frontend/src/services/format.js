@@ -100,3 +100,12 @@ export function percent(p, digits = 0) {
   if (p < 1 && p > 1 - edge) return ">" + fmt(100 - step, digits) + " %";
   return fmt(100 * p, digits) + " %";
 }
+
+export function fantasyScore(value, ruleset) {
+  if (value == null) return "—";
+  if (ruleset.id === "kickbase_actions")
+    return Math.round(value).toLocaleString();
+  if (ruleset.id === "mpg_notes" || ruleset.id === "fantavoto")
+    return formatNumber(value, 2);
+  return formatNumber(value, 1);
+}

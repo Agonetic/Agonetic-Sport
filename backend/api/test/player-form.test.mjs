@@ -48,9 +48,8 @@ async function setup(x) {
     await x("INSERT INTO core.players(id,name) VALUES ($1,$2)", [id, name]);
     await x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('player','pitchapi',$1,$2)", [key, id]);
   }
-  // Ligue 1: twelve finished matches between clubs 1 and 2 (1–12 October 2025), match 313 not
-  // played yet; Ligue 2: ten finished matches between clubs 3 and 4 (1–10 October). Three old
-  // matches of clubs 3 and 4 in Ligue 1 (July).
+  // October 2025 has twelve finished Ligue 1 matches and the upcoming 9313.
+  // Club 3 also played ten Ligue 1 matches against club 1 in July and ten in Ligue 2 in October.
   const match = (id, edition, home, away, date, status = "finished") =>
     x(`INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date,kickoff_at)
        VALUES ($1,$2,2025,'pitchapi',$3,$4,$5,$6,$7,$8,$9)`,
@@ -78,14 +77,14 @@ async function setup(x) {
   // 204: eight graded matches only.
   for (let i = 5; i <= 12; i++) await graded(204, 2, 9300 + i, 90, i >= 8 ? 2 : 0);
   // 208: eleven matches, one of ten minutes among the last five: it does not count, so his
-  // windows are matches 302–306 and 307–312 without 310.
+  // windows are matches 9302–9306 and 9307–9312 without 9310.
   for (let i = 2; i <= 12; i++) await graded(208, 1, 9300 + i, i === 10 ? 10 : 90, i >= 7 ? 2 : 0);
   // 206: ten graded matches, all in July: too long ago.
   for (let i = 1; i <= 10; i++) await graded(206, 3, 9500 + i, 90, i > 5 ? 3 : 0);
   // 207: Ligue 2 only, rising.
   for (let i = 1; i <= 10; i++) await graded(207, 3, 9400 + i, 90, i > 5 ? 0.5 : 0);
-  // Playing time at club 1 (its last ten: 303–312): 209 absent then 90 (+450), 211 absent then
-  // two 45s (90 in the last five: below 180), 210 played for club 2 in 303 then club 1.
+  // Playing time at club 1 (its last ten: 9303–9312): 209 absent then 90 (+450), 211 absent then
+  // two 45s (90 in the last five: below 180), 210 played for club 2 in 9303 then club 1.
   for (let i = 8; i <= 12; i++) await played(209, 1, 9300 + i, 90);
   await played(209, 1, 9307, 0);
   for (let i = 11; i <= 12; i++) await played(211, 1, 9300 + i, 45);

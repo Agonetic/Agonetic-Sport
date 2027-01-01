@@ -64,10 +64,40 @@ test("search: players by name, alias and context; clubs by name and initials", {
   const sud = (await search("sud")).body;
   // A whole word of his name (rank 1), wherever it stands.
   assert.deepEqual(found(sud, "players"), [["p_aaaab3", 1]]);
-  assert.deepEqual(found(sud, "clubs"), [["t_aaaaa4", 2]]);
-  assert.deepEqual(sud.clubs[0], { kind: "clubs", id: "t_aaaaa4", name: "Union Sud", imageUrl: null, meta: "Ligue 1", outside: false, rank: 2 });
+  assert.deepEqual(sud.clubs, [{ kind: "clubs", id: "t_aaaaa4", name: "Union Sud", imageUrl: null, meta: "Ligue 1", outside: false, rank: 2 }]);
   assert.deepEqual(found((await search("us")).body, "clubs"), [["t_aaaaa4", 0]]); // Union Sud's initials
   assert.deepEqual(found((await search("olympique")).body, "clubs"), [["t_aaaaa1", 1]]);
+});
+
+test("a numbered club keeps its initials with or without the number", { skip }, async () => {
+  const key = "t_aaaaa3";
+  const { rows: [{ team_id: id, name }] } = await owner.query("SELECT team_id,name FROM api.team_keys WHERE public_id=$1", [key]);
+  const rename = (label) => owner.query("UPDATE core.teams SET name=$2 WHERE id=$1", [id, label]);
+  const check = async (q, rank) => {
+    for (const scope of ["", "&only=clubs", "&team=club"]) {
+      const { body } = await get(`/api/search?season=2025%2F2026&q=${encodeURIComponent(q)}${scope}`);
+      assert.deepEqual(found(body, "clubs").filter(([k]) => k === key), rank == null ? [] : [[key, rank]], q + scope);
+    }
+  };
+  try {
+    await rename("1. FC Union Berlin");
+    await check("Berlin", 2);
+    await check("1. fub", 0);
+    await check("1fu", 2);
+    await check("fub", 0);
+    await check("1FUB", 0);
+    await check("2fub", null);
+    await rename("1860 München");
+    await check("1860m", 0);
+    await check("1860", 1);
+    await check("munchen", 2);
+    await check("1m", null);
+    await rename("FC Union Berlin");
+    await check("fub", 0);
+    await check("1fub", null);
+  } finally {
+    await rename(name);
+  }
 });
 
 test("search: season membership, short queries, validation and 304", { skip }, async () => {
@@ -79,7 +109,11 @@ test("search: season membership, short queries, validation and 304", { skip }, a
   const first = await search("elie");
   const again = await get("/api/search?season=2025%2F2026&q=elie", { "if-none-match": first.response.headers.get("etag") });
   assert.equal(again.response.status, 304);
-  assert.match(first.response.headers.get("etag"), /^W\/"search-v4-/);
+  const tag = first.response.headers.get("etag");
+  assert.match(tag, /^W\/"search-v5-/);
+  const old = await get("/api/search?season=2025%2F2026&q=elie", { "if-none-match": tag.replace("-v5-", "-v4-") });
+  assert.equal(old.response.status, 200);
+  assert.deepEqual(old.body, first.body);
 });
 
 test("search ranks whole words of a name first, wherever they stand, then a fragment by the share of its word", { skip }, async () => {

@@ -37,7 +37,6 @@ sys.path[:0] = [sys.argv[1]]
 from vega import home_snapshots
 from vega.store import connect_local
 db = connect_local(sys.argv[2])
-db.autocommit = True
 db.execute("SET ROLE vega_calc")
 print(json.dumps([home_snapshots.write(db, answer) for answer in json.load(sys.stdin)]))
 `;

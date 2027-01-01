@@ -117,6 +117,47 @@ const load = tree({
 const render = (tool, props) => renderToStaticMarkup(React.createElement(load("components/tools/" + tool + ".jsx").default, props));
 const verdict = (past, result = match(0, 0)) => render("ForecastCheck", { past, match: result });
 
+test("CK-2 a draw tied for the lead is marked as expected in the comparison too", () => {
+  const past = answer({ start: [0.4531, 0.4531, 0.0938] });
+  const draw = defaultI18nStub.useI18n().t("filters.result.draw");
+  const html = verdict(past);
+  assert.match(html, /check.expected.draw/);
+  const row = html.match(/<tbody><tr>(.*?)<\/tr>/)[1];
+  assert.match(row, /data-right="true".*check.right/);
+  assert.ok(row.includes(`Verl / ${draw} · 0.4531`), row);
+  const second = verdict(answer({ start: [0.5254, 0.2673, 0.2073] }));
+  assert.match(second, /check.against.draw/);
+  assert.match(second.match(/<tbody><tr>(.*?)<\/tr>/)[1], /data-right="false".*check.wrong/);
+});
+
+test("CK-3 the most likely exact score excludes the ten-or-more bucket", () => {
+  const past = { ...answer({}), rates: { home: 7.0816, away: 0.2204 }, rho: 0 };
+  const { likely, over, both } = forecastCheck(past, match(0, 0));
+  assert.deepEqual(likely.score, [7, 0]);
+  const total = 7.0816 + 0.2204;
+  assert.ok(Math.abs(likely.p - Math.exp(-total) * 7.0816 ** 7 / 5040) < 1e-12);
+  assert.ok(Math.abs(over.p - (1 - Math.exp(-total) * (1 + total + total ** 2 / 2))) < 1e-12);
+  assert.ok(Math.abs(both.p - (1 - Math.exp(-7.0816)) * (1 - Math.exp(-0.2204))) < 1e-12);
+  assert.match(verdict(past), /check.score<\/th><td>7–0/);
+  const { exact } = forecastCheck(past, match(10, 0));
+  assert.ok(Math.abs(exact - Math.exp(-total) * 7.0816 ** 10 / 3628800) < 1e-12);
+});
+
+test("CK-3 a mode beyond the usual grid still has an exact probability", () => {
+  const past = { ...answer({}), rates: { home: 0.2, away: 11.4 }, rho: 0 };
+  const { likely, exact } = forecastCheck(past, match(0, 11));
+  assert.deepEqual(likely.score, [0, 11]);
+  assert.ok(Math.abs(likely.p - Math.exp(-11.6) * 11.4 ** 11 / 39916800) < 1e-12);
+  assert.equal(exact, likely.p);
+});
+
+test("CK-3 implausibly large counts cannot turn pooled scores into exact scores", () => {
+  const past = { ...answer({}), rates: { home: 1e6, away: 1 }, rho: 0 };
+  const { likely, exact } = forecastCheck(past, match(1e6, 0));
+  assert.equal(likely, null);
+  assert.equal(exact, null);
+});
+
 test("CK-6 a historical curve missing kickoff, or without valid chances, cannot stand for a forecast", () => {
   const late = answer({});
   late.points.shift();
@@ -145,6 +186,13 @@ const comparison = (vega) => render("Market", {
 test("CK-8 the three-point boundary is inclusive in decimal odds", () => {
   assert.match(comparison({ home: 0.48, draw: 0.23, away: 0.29 }), /market.more.win/);
   assert.match(comparison({ home: 0.48, draw: 0.2301, away: 0.2899 }), /market.agree/);
+});
+
+test("CK-8 the three-point lead is directional even when the home forecast is five points lower", () => {
+  const lower = comparison({ home: 0.45, draw: 0.265, away: 0.285 });
+  assert.match(lower, /market.agreeNote/);
+  assert.doesNotMatch(lower, /market.more/);
+  assert.match(comparison({ home: 0.55, draw: 0.215, away: 0.235 }), /market.more.win/);
 });
 
 test("CK-10 incomplete model chances leave the real prices and prevention text alone", () => {

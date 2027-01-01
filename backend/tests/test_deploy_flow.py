@@ -27,13 +27,27 @@ from unittest.mock import patch
 from urllib.parse import urlsplit, urlunsplit
 
 import deploy_fakes
-from deploy_repo import ROOT, SOURCE, Repo
+from deploy_repo import (
+    ROOT, SOURCE, CapturedRun, DecisionRepo, Repo, deploy_functions, docker_ready, option_values, package_bundle,
+    read_calls, run_ecs_wait, stack_parameters, write_package,
+)
 from prerequisites import required
 
 try:
     import psycopg
 except ImportError:  # pragma: no cover
     psycopg = None
+
+TEST_CERT = "-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n"
+OFFLINE_HANDLERS = {
+    "api": "export async function handler() { return { statusCode: 404 }; }\n",
+    "live": "export async function handler() { return { statusCode: 404 }; }\n",
+    "account-front": "export async function handler() { return { statusCode: 503, body: JSON.stringify({ error: { code: 'NOT_CONFIGURED' } }) }; }\n",
+    "account-store": "export async function handler() { return { ok: false, code: 'NOT_CONFIGURED' }; }\n",
+    "account-assistant": "export const handler = awslambda.streamifyResponse(async (event, out) => { const s = awslambda.HttpResponseStream.from(out, "
+                         "{ statusCode: 503 }); s.write(JSON.stringify({ error: { code: 'NOT_CONFIGURED' } })); s.end(); });\n",
+    "account-mcp": "export async function handler() { return { statusCode: 503, body: JSON.stringify({ error: { code: 'NOT_CONFIGURED' } }) }; }\n",
+}
 
 ACCOUNT = "361769570630"
 RELEASES = f"vega-v2-releases-{ACCOUNT}-us-east-2"
@@ -72,25 +86,14 @@ def redacted(value):
     return text.replace(password, "<redacted>") if password else text
 
 
-def docker_ready():
-    return bool(DOCKER) and subprocess.run([DOCKER, "info"], capture_output=True, timeout=60).returncode == 0
-
-
-READY = psycopg is not None and local(DSN) and docker_ready()
+READY = psycopg is not None and local(DSN) and docker_ready(DOCKER)
 
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-class Run:
-    def __init__(self, done, calls, state):
-        self.code, self.out, self.err, self.calls, self.state = done.returncode, done.stdout, done.stderr, calls, state
-        self.log = done.stdout + done.stderr
-
-    def aws(self, service, op):
-        return [c["argv"] for c in self.calls if c["tool"] == "aws" and c["argv"][:2] == [service, op]]
-
+class Run(CapturedRun):
     def tasks(self):
         """The migrate tasks the run started: (command, exit)."""
         return [(c["argv"][2:], c.get("exit")) for c in self.calls if c["tool"] == "ecs-task" and c["argv"][0] == "vega-v2-migrate"]
@@ -109,18 +112,10 @@ class Run:
             if c["tool"] != "aws" or "--stack-name" not in a or a[a.index("--stack-name") + 1] != "vega-v2-worker":
                 continue
             if a[:2] == ["cloudformation", "deploy"]:
-                given = {}
-                for pair in a[a.index("--parameter-overrides") + 1:]:
-                    if pair.startswith("--"):
-                        break
-                    k, _, v = pair.partition("=")
-                    given[k] = v
-                out.append((i, "deploy", given))
+                out.append((i, "deploy", stack_parameters(a)))
             elif a[:2] == ["cloudformation", "update-stack"]:
                 given = {}
-                for pair in a[a.index("--parameters") + 1:]:
-                    if pair.startswith("--"):
-                        break
+                for pair in option_values(a, "--parameters"):
                     fields = dict(item.split("=", 1) for item in pair.split(","))
                     if "ParameterValue" in fields:
                         given[fields["ParameterKey"]] = fields["ParameterValue"]
@@ -250,12 +245,11 @@ class DeployFlowTest(unittest.TestCase):
         }
         return state
 
-    def deploy(self, state, extra=None, background=False, world=None):
-        """One Deploy run. `world`: a state file two runs share (GH157.3), else the run's own copy of `state`."""
+    def deploy(self, state, extra=None, background=False):
+        """One Deploy run with its own copy of the input state."""
         tmp = Path(tempfile.mkdtemp(prefix="run-", dir=self.tmp))
-        if world is None:
-            (tmp / "state.json").write_text(json.dumps(state))
-        env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(tmp), "FAKE_STATE": str(world or tmp / "state.json"),
+        (tmp / "state.json").write_text(json.dumps(state))
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(tmp), "FAKE_STATE": str(tmp / "state.json"),
                "FAKE_LOG": str(tmp / "calls.log"), "FAKE_DOCKER_REAL": DOCKER, "FAKE_PYTHON_REAL": sys.executable, "RUNNER_TEMP": str(tmp / "runner"),
                # As the Deploy workflow sets them (deploy.yml): its worker count's default is keep (GH157-y).
                # VEGA_DEPLOY_FLOW_WORKER_COUNT: the workflow's default before the review (1), to show a test red for its own
@@ -282,8 +276,7 @@ class DeployFlowTest(unittest.TestCase):
         return self.finish(done, tmp, state, env)
 
     def finish(self, done, tmp, state, env):
-        log = (tmp / "calls.log").read_text() if (tmp / "calls.log").exists() else ""
-        calls = [json.loads(line) for line in log.splitlines()]
+        calls = read_calls(tmp)
         after = json.loads(Path(env["FAKE_STATE"]).read_text())
         EVIDENCE.mkdir(parents=True, exist_ok=True)
         runs = sorted(EVIDENCE.glob(f"{self.id()}.*.json"))
@@ -296,7 +289,7 @@ class DeployFlowTest(unittest.TestCase):
     def deployed(self, state=None, extra=None):
         """A first Deploy of this tree from production (GH157-a's first run): the base state of the other tests."""
         run = self.deploy(state or self.production_state(), extra)
-        self.assertEqual(run.code, 0, run.log)
+        self.assert_done(run)
         return run
 
     def after_first_deploy(self):
@@ -329,13 +322,13 @@ class DeployFlowTest(unittest.TestCase):
 
     def assert_done(self, run):
         self.assertEqual(run.code, 0, run.log)
-        self.assertEqual(run.out.rstrip().splitlines()[-1], "done", run.out[-2000:])
+        self.assertEqual(run.out.rstrip().splitlines()[-1:], ["done"], run.out[-2000:])
 
-    def assert_released(self, run, phase="idle"):
+    def assert_released(self, run):
         state = run.deploy_state()
         self.assertIsNotNone(state, "no Deploy state")
         self.assertIsNone(state["owner"], state)
-        self.assertEqual(state["phase"], phase, state)
+        self.assertEqual(state["phase"], "idle", state)
 
     # --- GH157-a, GH158-f: production, then the same commit ---------------------------------------------------------
 
@@ -501,10 +494,14 @@ class DeployFlowTest(unittest.TestCase):
             self.assertEqual((s["stops"], s["starts"]), (b["stops"] + 1, b["starts"] + 1), name)
         self.assert_released(run)
 
-    def test_MW9_the_deploy_goes_on_once_the_migrations_container_has_ended(self):
+    def with_unmarked_migration(self, message):
         first = self.after_first_deploy()
         self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
-        self.repo.commit("an unmarked migration")
+        self.repo.commit(message)
+        return first
+
+    def test_MW9_the_deploy_goes_on_once_the_migrations_container_has_ended(self):
+        first = self.with_unmarked_migration("an unmarked migration")
         state = first.state
         state["faults"]["deprovisioning"] = True  # ECS never says STOPPED: it still removes the task's network
         run = self.deploy(state)
@@ -617,9 +614,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assertNotIn("replaced in the background", run.out)
 
     def test_WS4_after_a_stop_the_worker_runs_before_anything_else_is_updated(self):
-        first = self.after_first_deploy()
-        self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
-        self.repo.commit("an unmarked migration")
+        first = self.with_unmarked_migration("an unmarked migration")
         run = self.deploy(first.state)
         self.assert_done(run)
         made, read = self.stack_calls(run, "vega-v2-worker")
@@ -684,9 +679,7 @@ class DeployFlowTest(unittest.TestCase):
     # --- GH157-j: known compatible, restored at once ------------------------------------------------------------------
 
     def test_GH157_j_a_failure_before_the_template_or_image_changed_restores_the_services(self):
-        first = self.after_first_deploy()
-        self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
-        self.repo.commit("unmarked")
+        first = self.with_unmarked_migration("unmarked")
         state = first.state
         state["faults"]["deploy"] = {"vega-v2-worker": "fail"}
         run = self.deploy(state)
@@ -758,9 +751,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assertEqual(run.worker_changes(), [])
 
     def test_GH157_m_sigkill_after_the_stop_then_a_new_deploy(self):
-        first = self.after_first_deploy()
-        self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
-        self.repo.commit("unmarked")
+        first = self.with_unmarked_migration("unmarked")
         state = first.state
         state["faults"]["hang_after_stop"] = 60
         process, tmp = self.deploy(state, background=True)
@@ -832,9 +823,7 @@ class DeployFlowTest(unittest.TestCase):
     # --- GH157.3 (reviews of 26 Nov 2026): one authority, takeovers of dead runs only, durable intents, counts ---------
 
     def test_GH157_w_a_migrate_task_still_running_is_waited_for_by_the_next_deploy(self):
-        first = self.after_first_deploy()
-        self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
-        self.repo.commit("unmarked")
+        first = self.with_unmarked_migration("unmarked")
         state = first.state
         state["faults"]["migrate_running"] = {"full": 3}
         run = self.deploy(state, {"MIGRATE_WAIT_ROUNDS": "1"})
@@ -1060,7 +1049,6 @@ class DeployFlowTest(unittest.TestCase):
             self.skipTest("node")
         real = {"FAKE_NODE_VERIFY_REAL": node}
         first = self.deployed(self.granted3(self.production_state()), {"DEPLOY_COMPONENTS": "all"})
-        self.assert_done(first)
         self.assertTrue({"vega-v2-live", "vega-v2-api", "vega-v2-alerts"} <= {a[a.index("--stack-name") + 1] for a in first.aws("cloudformation", "deploy")})
         image, applied = first.identity(), self.applied()
         with self.subTest("the same commit: the same image everywhere"):
@@ -1139,14 +1127,23 @@ class DeployFlowTest(unittest.TestCase):
 
     # --- VI-135 (GH #195 / GH #297): api, alerts and auto component modes (written before the implementation) --------
 
-    def assert_only_the_api(self, run):
-        aws = [c["argv"] for c in run.calls if c["tool"] == "aws"]
-        deployed = [a[a.index("--stack-name") + 1] for a in aws if a[:2] == ["cloudformation", "deploy"]]
-        self.assertEqual(deployed, ["vega-v2-waf", "vega-v2-api", "vega-v2-edge-logs"])
-        self.assertEqual([a for a in aws if a[:2] == ["cloudformation", "update-stack"]], [])
+    def api_edit(self, note, *, message=None):
+        path = "backend/api/src/routes/system.mjs"
+        self.repo.write(path, (self.repo.path / path).read_text() + f"\n// {note}\n")
+        return self.repo.commit(message or note)
+
+    def assert_no_worker_change(self, run):
+        self.assertEqual(run.aws("cloudformation", "update-stack"), [])
         self.assertEqual(run.docker("build") + run.docker("push") + run.docker("pull"), [])
         self.assertEqual(run.tasks(), [])
-        self.assertEqual([a[:2] for a in aws if a[:2] in (["ecs", "run-task"], ["ecs", "list-tasks"], ["ssm", "put-parameter"])], [])
+        self.assertEqual(run.aws("ecs", "run-task"), [])
+        self.assertEqual(run.aws("ssm", "put-parameter"), [])
+        return [a[a.index("--stack-name") + 1] for a in run.aws("cloudformation", "deploy")]
+
+    def assert_only_the_api(self, run):
+        deployed = self.assert_no_worker_change(run)
+        self.assertEqual(deployed, ["vega-v2-waf", "vega-v2-api", "vega-v2-edge-logs"])
+        self.assertEqual(run.aws("ecs", "list-tasks"), [])
         nodes = [c["argv"][0] for c in run.calls if c["tool"] == "node"]
         self.assertEqual(sorted(nodes), sorted(["infra/aws/verify-deploy.mjs", "infra/aws/smoke-public-reads.mjs", "infra/aws/smoke-favourites.mjs"]))
         verify_argv = next(c["argv"] for c in run.calls if c["tool"] == "node" and c["argv"][0] == "infra/aws/verify-deploy.mjs")
@@ -1154,19 +1151,14 @@ class DeployFlowTest(unittest.TestCase):
         self.assertNotIn("--services", verify_argv)
 
     def assert_only_the_alerts(self, run):
-        aws = [c["argv"] for c in run.calls if c["tool"] == "aws"]
-        deployed = [a[a.index("--stack-name") + 1] for a in aws if a[:2] == ["cloudformation", "deploy"]]
+        deployed = self.assert_no_worker_change(run)
         self.assertEqual(sorted(deployed), ["vega-v2-alerts", "vega-v2-alerts-edge"])
-        self.assertEqual([a for a in aws if a[:2] == ["cloudformation", "update-stack"]], [])
-        self.assertEqual(run.docker("build") + run.docker("push") + run.docker("pull"), [])
-        self.assertEqual(run.tasks(), [])
         self.assertEqual([c for c in run.calls if c["tool"] in ("npm", "node")], [])
-        self.assertEqual([a[:2] for a in aws if a[:2] in (["s3", "cp"], ["ecs", "run-task"], ["ssm", "put-parameter"])], [])
+        self.assertEqual(run.aws("s3", "cp"), [])
 
     def test_VI135_i_api_only_deploy_and_guards(self):
         first = self.after_first_deploy()  # DeployGrants=2: api mode does not need ECR pull (DeployGrants 3)
-        self.repo.write("backend/api/src/routes/system.mjs", (self.repo.path / "backend/api/src/routes/system.mjs").read_text() + "\n// VI-135 api edit\n")
-        self.repo.commit("api-only edit")
+        self.api_edit("VI-135 api edit", message="api-only edit")
         run = self.deploy(first.state, {"DEPLOY_COMPONENTS": "api", "WAF_MODE": "Count", "PITCHAPI_API_KEY_FILE": str(self.tmp / "missing")})
         self.assert_done(run)
         self.assert_only_the_api(run)
@@ -1231,7 +1223,6 @@ class DeployFlowTest(unittest.TestCase):
 
     def test_VI135_k_auto_component_selection_and_safe_fallback(self):
         first = self.deployed(self.granted3(self.production_state()), {"DEPLOY_COMPONENTS": "all"})
-        self.assert_done(first)
         state = first.state
         with self.subTest("docs-only commit is a clean no-op"):
             self.repo.write("infra/aws/README.md", (self.repo.path / "infra/aws/README.md").read_text() + "\n<!-- auto noop -->\n")
@@ -1244,8 +1235,7 @@ class DeployFlowTest(unittest.TestCase):
             self.assert_released(noop)
             state = noop.state
         with self.subTest("api-only commit selects api"):
-            self.repo.write("backend/api/src/routes/system.mjs", (self.repo.path / "backend/api/src/routes/system.mjs").read_text() + "\n// auto api\n")
-            commit_a = self.repo.commit("auto api edit")
+            commit_a = self.api_edit("auto api", message="auto api edit")
             api_run = self.deploy(state, {"DEPLOY_COMPONENTS": "auto"})
             self.assert_done(api_run)
             self.assertIn("deploy: auto: selected api", api_run.out)
@@ -1253,8 +1243,7 @@ class DeployFlowTest(unittest.TestCase):
             self.assert_released(api_run)
             state = api_run.state
         with self.subTest("failed partial deploy reverted to prior commit is reconciled by auto (Codex P2 on PR #300)"):
-            self.repo.write("backend/api/src/routes/system.mjs", (self.repo.path / "backend/api/src/routes/system.mjs").read_text() + "\n// broken api B\n")
-            self.repo.commit("broken api B")
+            self.api_edit("broken api B")
             failed_b = self.deploy(state, {"DEPLOY_COMPONENTS": "api", "FAKE_NODE_FAIL": "infra/aws/verify-deploy.mjs"})
             self.assertNotEqual(failed_b.code, 0, failed_b.log)
             self.assert_released(failed_b)
@@ -1303,8 +1292,7 @@ class DeployFlowTest(unittest.TestCase):
             self.assertIn("deploy: auto: selected all", multi_run.out)
             self.assert_released(multi_run)
         with self.subTest("failed full deploy reverted to prior commit is reconciled by auto (Codex P2 on PR #300)"):
-            self.repo.write("backend/api/src/routes/system.mjs", (self.repo.path / "backend/api/src/routes/system.mjs").read_text() + "\n// broken full\n")
-            self.repo.commit("broken full deploy")
+            self.api_edit("broken full", message="broken full deploy")
             failed_full = self.deploy(multi_run.state, {"DEPLOY_COMPONENTS": "all", "FAKE_NODE_FAIL": "infra/aws/verify-deploy.mjs"})
             self.assertNotEqual(failed_full.code, 0, failed_full.log)
             self.assert_released(failed_full)
@@ -1355,11 +1343,6 @@ class DeployFlowTest(unittest.TestCase):
     HOME_FAILS = {"FAKE_NODE_FAIL": "infra/aws/smoke-favourites.mjs"}
     READS_FAIL = {"FAKE_NODE_FAIL": "infra/aws/smoke-public-reads.mjs"}
     SERVICE_FAILS = {"FAKE_NODE_FAIL": "infra/aws/verify-deploy.mjs"}
-
-    def api_edit(self, note):
-        path = "backend/api/src/routes/system.mjs"
-        self.repo.write(path, (self.repo.path / path).read_text() + f"\n// {note}\n")
-        return self.repo.commit(note)
 
     def assert_red(self, run, says):
         self.assertEqual(run.code, 1, run.log)
@@ -1495,36 +1478,13 @@ class DeployFlowTest(unittest.TestCase):
         """D10-2/3/4 & C7-2: deploy.sh preserves relative PREBUILT_PACKAGES_DIR across git archive re-exec,
         reuses verified CI ZIPs (skipping npm ci & package_api build), falls back cleanly on commit mismatch or
         tamper, and wires WAF_PROBES safely without ever setting Mode=Block."""
-        import zipfile
         first = self.deployed(self.granted3(self.production_state()), {"DEPLOY_COMPONENTS": "all"})
-        self.assert_done(first)
         target_sha = self.repo.head
-
-        def make_bundle(root, commit, tamper=None):
-            pkgs = {}
-            for kind, extra_files in (("api", ("rds-ca.pem",)), ("live", ()), ("account-front", ()), ("account-store", ("rds-ca.pem",))):
-                folder = root / kind
-                folder.mkdir(parents=True, exist_ok=True)
-                buf_path = folder / "tmp.zip"
-                with zipfile.ZipFile(buf_path, "w", compression=zipfile.ZIP_DEFLATED) as z:
-                    z.writestr("index.mjs", f"export async function handler() {{ return {{ statusCode: 404, ok: false, code: 'NOT_CONFIGURED' }}; }}\n// {kind}\n")
-                    for f in extra_files:
-                        z.writestr(f, "-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n")
-                data = buf_path.read_bytes()
-                digest = hashlib.sha256(data).hexdigest()
-                final = folder / f"{digest}.zip"
-                buf_path.replace(final)
-                pkgs[kind] = {"filename": final.name, "path": f"{kind}/{final.name}", "sha256": digest, "size": len(data)}
-            (root / "manifest.json").write_text(json.dumps({"schema": 1, "commit": commit, "packages": pkgs}, indent=2))
-            if tamper:
-                p = root / pkgs[tamper]["path"]
-                p.write_bytes(p.read_bytes() + b"TAMPERED")
-            return pkgs
 
         # 1. Valid prebuilt bundle passed via RELATIVE path inside repo parent (survives git archive re-exec D10-4).
         rel_dir = Path("prebuilt-ok")
         abs_dir = self.repo.path / rel_dir
-        pkgs = make_bundle(abs_dir, target_sha)
+        pkgs = package_bundle(abs_dir, target_sha, certificate=TEST_CERT)
         # Note: abs_dir is untracked so git archive does not export it; deploy.sh must canonicalize before cd $export_dir.
         reused = self.deploy(first.state, {"DEPLOY_COMPONENTS": "api", "PREBUILT_PACKAGES_DIR": str(rel_dir), "WAF_PROBES": "off"})
         self.assert_done(reused)
@@ -1543,7 +1503,7 @@ class DeployFlowTest(unittest.TestCase):
 
         # 2. Commit mismatch (D10-2) -> falls back to local npm ci + package_api.py build.
         wrong_dir = self.tmp / "prebuilt-wrong-commit"
-        make_bundle(wrong_dir, "0" * 40)
+        package_bundle(wrong_dir, "0" * 40, certificate=TEST_CERT)
         mismatch = self.deploy(reused.state, {"DEPLOY_COMPONENTS": "api", "PREBUILT_PACKAGES_DIR": str(wrong_dir)})
         self.assert_done(mismatch)
         self.assertIn("building locally", mismatch.log)
@@ -1552,7 +1512,9 @@ class DeployFlowTest(unittest.TestCase):
 
         # 3. Tampered ZIP (D10-3) -> falls back to local npm ci + package_api.py build.
         tampered_dir = self.tmp / "prebuilt-tampered"
-        make_bundle(tampered_dir, target_sha, tamper="api")
+        bad = package_bundle(tampered_dir, target_sha, certificate=TEST_CERT)
+        path = tampered_dir / bad["api"]["path"]
+        path.write_bytes(path.read_bytes() + b"TAMPERED")
         tampered = self.deploy(mismatch.state, {"DEPLOY_COMPONENTS": "api", "PREBUILT_PACKAGES_DIR": str(tampered_dir)})
         self.assert_done(tampered)
         self.assertIn("building locally", tampered.log)
@@ -1571,7 +1533,6 @@ class DeployFlowTest(unittest.TestCase):
         """Blocking DDL disables PannaScheduleState, refuses to migrate while vega-v2-panna-sync is
         RUNNING or STOPPING, and restores PannaScheduleState=ENABLED once clear."""
         first = self.after_first_deploy()
-        self.assert_done(first)
         enabled = self.deploy(first.state, {"PANNA_SCHEDULE_STATE": "ENABLED"})
         self.assert_done(enabled)
         self.assertEqual(enabled.state["stacks"]["vega-v2-worker"]["parameters"]["PannaScheduleState"], "ENABLED")
@@ -1609,42 +1570,13 @@ class Wave2DeployPackageAndSsmTest(unittest.TestCase):
     """Offline tests for D10 package_api.py bundle/verify & DEP-W2-1 ssm_versions."""
 
     def test_GH203_package_api_verify_valid_offline_tamper_mismatch_and_traversal(self):
-        import zipfile
         pkg_script = str(SOURCE / "infra/aws/package_api.py")
         commit = "a" * 40
         node = shutil.which("node")
 
-        def make_valid_dir(root):
-            handlers = {
-                "api": "export async function handler() { return { statusCode: 404 }; }\n",
-                "live": "export async function handler() { return { statusCode: 404 }; }\n",
-                "account-front": "export async function handler() { return { statusCode: 503, body: JSON.stringify({ error: { code: 'NOT_CONFIGURED' } }) }; }\n",
-                "account-store": "export async function handler() { return { ok: false, code: 'NOT_CONFIGURED' }; }\n",
-                "account-assistant": "export const handler = awslambda.streamifyResponse(async (event, out) => { const s = awslambda.HttpResponseStream.from(out, "
-                                     "{ statusCode: 503 }); s.write(JSON.stringify({ error: { code: 'NOT_CONFIGURED' } })); s.end(); });\n",
-                "account-mcp": "export async function handler() { return { statusCode: 503, body: JSON.stringify({ error: { code: 'NOT_CONFIGURED' } }) }; }\n",
-            }
-            extras = {"api": ("rds-ca.pem",), "live": (), "account-front": (), "account-store": ("rds-ca.pem",), "account-assistant": (), "account-mcp": ()}
-            pkgs = {}
-            for kind, code in handlers.items():
-                d = root / kind
-                d.mkdir(parents=True, exist_ok=True)
-                tmpz = d / "release.zip"
-                with zipfile.ZipFile(tmpz, "w", compression=zipfile.ZIP_DEFLATED) as z:
-                    z.writestr("index.mjs", code)
-                    for extra in extras[kind]:
-                        z.writestr(extra, "CERT\n")
-                raw = tmpz.read_bytes()
-                digest = hashlib.sha256(raw).hexdigest()
-                final = d / f"{digest}.zip"
-                tmpz.replace(final)
-                pkgs[kind] = {"filename": final.name, "path": f"{kind}/{final.name}", "sha256": digest, "size": len(raw)}
-            (root / "manifest.json").write_text(json.dumps({"schema": 1, "commit": commit, "packages": pkgs}, indent=2))
-            return pkgs
-
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "pkgs"
-            pkgs = make_valid_dir(root)
+            pkgs = package_bundle(root, commit, handlers=OFFLINE_HANDLERS)
             # Valid all-kinds + offline check.
             cmd = [sys.executable, pkg_script, "verify", str(root), "--commit", commit] + (["--offline"] if node else [])
             ok = subprocess.run(cmd, capture_output=True, text=True)
@@ -1661,7 +1593,7 @@ class Wave2DeployPackageAndSsmTest(unittest.TestCase):
         # Path traversal refused.
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "pkgs"
-            pkgs = make_valid_dir(root)
+            pkgs = package_bundle(root, commit, handlers=OFFLINE_HANDLERS)
             escape = Path(td) / pkgs["api"]["filename"]
             shutil.copyfile(root / pkgs["api"]["path"], escape)
             m = json.loads((root / "manifest.json").read_text())
@@ -1673,16 +1605,9 @@ class Wave2DeployPackageAndSsmTest(unittest.TestCase):
         # Missing required rds-ca.pem member refused.
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "pkgs"
-            pkgs = make_valid_dir(root)
-            bad_zip = root / "api" / "tmp.zip"
-            with zipfile.ZipFile(bad_zip, "w", compression=zipfile.ZIP_DEFLATED) as z:
-                z.writestr("index.mjs", "export async function handler() { return { statusCode: 404 }; }\n")
-            raw = bad_zip.read_bytes()
-            digest = hashlib.sha256(raw).hexdigest()
-            final = root / "api" / f"{digest}.zip"
-            bad_zip.replace(final)
+            package_bundle(root, commit, handlers=OFFLINE_HANDLERS)
             m = json.loads((root / "manifest.json").read_text())
-            m["packages"]["api"] = {"filename": final.name, "path": f"api/{final.name}", "sha256": digest, "size": len(raw)}
+            m["packages"]["api"] = write_package(root, "api", OFFLINE_HANDLERS["api"])
             (root / "manifest.json").write_text(json.dumps(m))
             bad = subprocess.run([sys.executable, pkg_script, "verify", str(root), "--commit", commit, "--kind", "api"], capture_output=True, text=True)
             self.assertNotEqual(bad.returncode, 0)
@@ -1692,19 +1617,14 @@ class Wave2DeployPackageAndSsmTest(unittest.TestCase):
         if node:
             with tempfile.TemporaryDirectory() as td:
                 root = Path(td) / "pkgs"
-                pkgs = make_valid_dir(root)
-                bad_zip = root / "live" / "tmp.zip"
-                with zipfile.ZipFile(bad_zip, "w", compression=zipfile.ZIP_DEFLATED) as z:
-                    z.writestr("index.mjs", "export async function handler() { return { statusCode: 200 }; }\n")
-                raw = bad_zip.read_bytes()
-                digest = hashlib.sha256(raw).hexdigest()
-                final = root / "live" / f"{digest}.zip"
-                bad_zip.replace(final)
+                package_bundle(root, commit, handlers=OFFLINE_HANDLERS)
                 m = json.loads((root / "manifest.json").read_text())
-                m["packages"]["live"] = {"filename": final.name, "path": f"live/{final.name}", "sha256": digest, "size": len(raw)}
+                bad_handler = "export async function handler() { return { statusCode: 200 }; }\n"
+                m["packages"]["live"] = write_package(root, "live", bad_handler)
                 (root / "manifest.json").write_text(json.dumps(m))
                 bad = subprocess.run([sys.executable, pkg_script, "verify", str(root), "--commit", commit, "--kind", "live", "--offline"], capture_output=True, text=True)
                 self.assertNotEqual(bad.returncode, 0)
+                self.assertIn("live: offline handler check failed", bad.stderr)
 
     def test_DEP_W2_1_ssm_versions_get_parameter_only(self):
         """DEP-W2-1: deploy.sh ssm_versions() reads each parameter with `aws ssm get-parameter` (NEVER get-parameters nor
@@ -1749,57 +1669,16 @@ class Wave2DeployPackageAndSsmTest(unittest.TestCase):
         deploy_src = (SOURCE / "infra/aws/deploy.sh").read_text()
         self.assertIn('--waf-probes "${WAF_PROBES:-}"', deploy_src)
         with tempfile.TemporaryDirectory() as td:
-            repo = Path(td) / "repo"
-            repo.mkdir()
-            g = ["git", "-c", "init.defaultBranch=main", "-c", "user.name=T", "-c", "user.email=t@e.invalid", "-c", "commit.gpgsign=false"]
-            subprocess.run([*g, "init", "-q"], cwd=repo, check=True)
-            (repo / "backend/vega").mkdir(parents=True)
-            (repo / "backend/Dockerfile.dockerignore").write_text("*\n!backend/vega/**\n")
-            (repo / "backend/vega/sample_worker.py").write_text("# v1\n")
-            subprocess.run([*g, "add", "."], cwd=repo, check=True)
-            subprocess.run([*g, "commit", "-q", "-m", "base"], cwd=repo, check=True)
-            base_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-            git_dir = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-            script = str(SOURCE / "infra/aws/deploy_components.py")
-            default_live_sha = subprocess.run(
-                [sys.executable, script, "live-digest"],
-                cwd=repo, check=True, capture_output=True, text=True,
-            ).stdout.strip()
-            # 1. Same commit + --waf-probes off/on -> api (never none).
+            repo = DecisionRepo(Path(td) / "repo", SOURCE)
+            base = repo.commit("backend/vega/sample_worker.py", "# v1\n")
             for probes in ("off", "on"):
-                same = subprocess.run(
-                    [sys.executable, script, "decide", "--git-dir", git_dir, "--target", base_sha,
-                     "--deployed-all", base_sha, "--deployed-api", base_sha, "--deployed-worker", base_sha,
-                     "--deployed-alerts", base_sha, "--deployed-live-sha", default_live_sha,
-                     "--waf-probes", probes, "--deploy-grants", "3"],
-                    cwd=repo, capture_output=True, text=True,
-                )
-                self.assertEqual(same.returncode, 0, same.stderr)
-                self.assertIn("AUTO_COMPONENT=api", same.stdout)
-                self.assertIn(f"WAF_PROBES={probes}", same.stdout)
-            # 1b. Missing --deployed-live-sha on a legacy baseline MUST force 'all' so a kill-switch clear is never skipped (Astra P2-01)!
-            missing_digest = subprocess.run(
-                [sys.executable, script, "decide", "--git-dir", git_dir, "--target", base_sha,
-                 "--deployed-all", base_sha, "--deployed-api", base_sha, "--deployed-worker", base_sha,
-                 "--deployed-alerts", base_sha, "--deployed-live-sha", "", "--deploy-grants", "3"],
-                cwd=repo, capture_output=True, text=True,
-            )
-            self.assertEqual(missing_digest.returncode, 0, missing_digest.stderr)
-            self.assertIn("AUTO_COMPONENT=all", missing_digest.stdout)
-            # 2. Worker-only commit + --waf-probes off -> all (so both worker and WAF probes apply).
-            (repo / "backend/vega/sample_worker.py").write_text("# v2\n")
-            subprocess.run([*g, "add", "."], cwd=repo, check=True)
-            subprocess.run([*g, "commit", "-q", "-m", "worker edit"], cwd=repo, check=True)
-            worker_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-            mixed = subprocess.run(
-                [sys.executable, script, "decide", "--git-dir", git_dir, "--target", worker_sha,
-                 "--deployed-all", base_sha, "--deployed-api", base_sha, "--deployed-worker", base_sha,
-                 "--deployed-alerts", base_sha, "--deployed-live-sha", default_live_sha,
-                 "--waf-probes", "off", "--deploy-grants", "3"],
-                cwd=repo, capture_output=True, text=True,
-            )
-            self.assertEqual(mixed.returncode, 0, mixed.stderr)
-            self.assertIn("AUTO_COMPONENT=all", mixed.stdout)
+                component, said = repo.decide(base, base, "--waf-probes", probes)
+                self.assertEqual(component, "api")
+                self.assertIn(f"WAF_PROBES={probes}", said)
+            # A legacy baseline has no live digest. A full Deploy must apply a possible kill-switch clear.
+            self.assertEqual(repo.decide(base, base, legacy=True)[0], "all")
+            worker = repo.commit("backend/vega/sample_worker.py", "# v2\n")
+            self.assertEqual(repo.decide(base, worker, "--waf-probes", "off")[0], "all")
 
 
 class DeployFakesDaemonTest(unittest.TestCase):
@@ -1821,23 +1700,11 @@ class DeployFakesDaemonTest(unittest.TestCase):
     def test_wait_live_ingestor_stopped_fails_closed_on_timeout_and_cli_error(self):
         # Committed test for wait_ecs_family_stopped() + wait_live_ingestor_stopped() extracted directly from infra/aws/deploy.sh (Astra P1-06).
         deploy_text = (SOURCE / "infra/aws/deploy.sh").read_text(encoding="utf-8")
-        fns = []
-        for fn_name in ("call", "wait_ecs_family_stopped", "wait_live_ingestor_stopped"):
-            m = re.search(rf"(?m)^{fn_name}\(\) \{{.*?\n\}}", deploy_text, re.S)
-            self.assertIsNotNone(m, f"{fn_name}() missing from deploy.sh")
-            fns.append(m.group(0))
-        fn_body = "\n\n".join(fns)
-        py_bin = str(Path(sys.executable).parent)
+        fn_body = deploy_functions(deploy_text, "call", "wait_ecs_family_stopped", "wait_live_ingestor_stopped")
 
         def run_wait(fake_aws_body):
             script = f"set -euo pipefail\naws() {{\n{fake_aws_body}\n}}\n{fn_body}\nwait_live_ingestor_stopped\n"
-            return subprocess.run(
-                ["bash", "-c", script],
-                capture_output=True,
-                text=True,
-                env={"PATH": f"{py_bin}:/usr/bin:/bin", "LIVE_STOP_WAIT_SECONDS": "1", "LIVE_STOP_POLL_SECONDS": "1"},
-                timeout=15,
-            )
+            return run_ecs_wait(script, LIVE_STOP_WAIT_SECONDS="1", LIVE_STOP_POLL_SECONDS="1")
 
         # 1. Empty / None across RUNNING and STOPPED -> exits 0.
         ok = run_wait('echo "None"')
@@ -1913,13 +1780,7 @@ call() {{
 wait_ecs_family_stopped vega-v2-daily 4 0 "daily task" nohold
 echo "$ITER"
 """
-        aged_out_ok = subprocess.run(
-            ["bash", "-c", p1_2_script],
-            capture_output=True,
-            text=True,
-            env={"PATH": f"{py_bin}:/usr/bin:/bin"},
-            timeout=15,
-        )
+        aged_out_ok = run_ecs_wait(p1_2_script)
         self.assertEqual(aged_out_ok.returncode, 0, f"Claude R4 P1-2: aged-out STOPPED task T0 while T1 stops must succeed: {aged_out_ok.stderr}")
         self.assertEqual(aged_out_ok.stdout, "5\n", "three active polls, the stop, and the final re-list")
 
@@ -1942,27 +1803,20 @@ call() {{
 }}
 wait_ecs_family_stopped vega-v2-daily 1 0 "daily task" nohold
 """
-        running_missing = subprocess.run(
-            ["bash", "-c", running_missing_script],
-            capture_output=True,
-            text=True,
-            env={"PATH": f"{py_bin}:/usr/bin:/bin"},
-            timeout=15,
-        )
+        running_missing = run_ecs_wait(running_missing_script)
         self.assertNotEqual(running_missing.returncode, 0, "Claude R4 P1-2: task seen in RUNNING turning MISSING MUST fail closed")
 
     def test_alerts_only_preserves_watch_live_and_fails_closed_on_describe_error(self):
         # Astra P2-07: alerts-only deploy MUST fail closed if describe-stacks vega-v2-alerts errors (never silently WatchLive=false!).
         deploy_text = (SOURCE / "infra/aws/deploy.sh").read_text(encoding="utf-8")
-        m_call = re.search(r"(?m)^call\(\) \{.*?\n\}", deploy_text, re.S)
-        self.assertIsNotNone(m_call)
+        call = deploy_functions(deploy_text, "call")
         # Extract the alerts-only LIVE_PROVIDER preservation block inside `if [ "$COMPONENTS" = alerts ]; then ... fi`
         m_block = re.search(r"  if \[ -z \"\$\{LIVE_PROVIDER:-\}\" \]; then\n(.*?)\n  fi\nfi\nif \[ \"\$COMPONENTS\" = all \]; then", deploy_text, re.S)
         self.assertIsNotNone(m_block, "alerts-only WatchLive lookup block missing from deploy.sh")
         block = "if [ -z \"${LIVE_PROVIDER:-}\" ]; then\n" + m_block.group(1) + "\nfi\n"
 
         def lookup(reply):
-            script = (f"set -euo pipefail\n{m_call.group(0)}\naws() {{ {reply}; }}\n"
+            script = (f"set -euo pipefail\n{call}\naws() {{ {reply}; }}\n"
                       f'LIVE_PROVIDER=\n{block}echo "LP=$LIVE_PROVIDER"\n')
             return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
 

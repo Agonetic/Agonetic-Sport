@@ -6,7 +6,7 @@ const SIDES = ["home", "draw", "away"];
 export const comparableOdds = (vega, market) =>
   Boolean(matchForecast(vega) && matchForecast(market));
 
-/** The outcome Agonetic rates highest above the bookmakers, or null when they are within three points. */
+/** The outcome Agonetic rates highest above the bookmakers, or null if its lead is under three percentage points. */
 export function marketGap(vega, market) {
   if (!comparableOdds(vega, market)) return null;
   const gap = (side) => vega[side] - market[side],

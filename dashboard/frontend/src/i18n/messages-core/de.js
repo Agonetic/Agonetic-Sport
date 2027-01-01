@@ -888,7 +888,7 @@ export default {
   "report.clubPowerLine":
     "{score} / 100 · {rank} von {of} · Elo {elo} ({change})",
   "report.recordCol": "Bilanz",
-  "report.clubRecordLine": "{matches} Spiele · {wins} S, {draws} U, {losses} N",
+  "report.clubRecordLine": "{matches} · {wins} S, {draws} U, {losses} N",
   "report.clubGoalsLine": "{forGoals} erzielt, {againstGoals} kassiert",
   "report.clubXgLine": "{xgFor} für, {xgAgainst} gegen",
   "report.resultCol": "Ergebnis",

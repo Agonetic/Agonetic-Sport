@@ -11,100 +11,65 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+if __package__:
+    from .ci_fixtures import REPO, REPO_ID, fake_checkout, page, workflow_run
+else:
+    from ci_fixtures import REPO, REPO_ID, fake_checkout, page, workflow_run
 
 ROOT = Path(__file__).resolve().parents[2]
 GATE = ROOT / "infra/aws/ci/check_deploy_ci.py"
 # "workflows/deploy.yml" alone: a name that changed_suites.py can read (no leading dot), so that a change of the
 # workflow runs this module's zone too.
 WORKFLOW = ROOT / ".github" / "workflows/deploy.yml"
-REPO, REPO_ID = "Agonetic/Vega-Sport", 1441213700
 OTHER_SHA = "1" * 40
-# The fake gh and aws: each call logged as [name, *argv]; gh answers what the test wrote, aws always fails.
-FAKE = """
-import json, os, sys
-name = os.path.basename(sys.argv[0])
-with open(os.environ["FAKE_LOG"], "a") as log:
-    log.write(json.dumps([name, *sys.argv[1:]]) + "\\n")
-if name != "gh":
-    sys.exit(1)
-with open(os.environ["FAKE_GH_ANSWER"]) as fp:
-    answer = json.load(fp)
-if isinstance(answer, list):
-    idx_file = os.environ["FAKE_GH_ANSWER"] + ".idx"
-    idx = int(open(idx_file).read()) if os.path.exists(idx_file) else 0
-    item = answer[min(idx, len(answer) - 1)]
-    with open(idx_file, "w") as fp:
-        fp.write(str(idx + 1))
-    answer = item
-sys.stdout.write(answer["stdout"])
-sys.stderr.write(answer["stderr"])
-sys.exit(answer["code"])
-"""
 
 
-def page(*runs):
-    return {"total_count": len(runs), "workflow_runs": list(runs)}
+def run_gate(test, sha, answers, overrides, *, capture):
+    """Run the real gate in the fixture, independent of the calling runner's request and output."""
+    with tempfile.TemporaryDirectory() as scratch:
+        log, answer, output = Path(scratch, "calls"), Path(scratch, "answer.json"), Path(scratch, "output")
+        log.touch()
+        answer.write_text(json.dumps(answers))
+        variables = {**os.environ, "PATH": f"{test.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(log),
+                     "FAKE_GH_ANSWER": str(answer), "GITHUB_REPOSITORY": REPO, "GITHUB_REPOSITORY_ID": str(REPO_ID),
+                     "GITHUB_SHA": sha, "GITHUB_REF": "refs/heads/main", "GITHUB_SERVER_URL": "https://github.com"}
+        variables.pop("GITHUB_OUTPUT", None)
+        variables.pop("DEPLOY_COMMIT_SHA", None)
+        if capture:
+            output.touch()
+            variables["GITHUB_OUTPUT"] = str(output)
+        for name, value in overrides.items():
+            if value is None:
+                variables.pop(name, None)
+            else:
+                variables[name] = value
+        done = subprocess.run([sys.executable, str(GATE)], cwd=test.checkout, env=variables, capture_output=True,
+                              text=True, timeout=120)
+        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        outputs = output.read_text().splitlines() if capture else []
+    test.assertNotIn("Traceback", done.stderr, "a decision, not a crash")
+    return done, calls, outputs
 
 
 class GateTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.work = tempfile.TemporaryDirectory()
-        cls.checkout, cls.bin = Path(cls.work.name, "checkout"), Path(cls.work.name, "bin")
-        cls.checkout.mkdir()
-        cls.bin.mkdir()
-        git = ["git", "-c", "init.defaultBranch=main", "-c", "user.name=Gate test", "-c", "user.email=gate@example.invalid",
-               "-c", "commit.gpgsign=false"]
-        subprocess.run([*git, "init", "-q"], cwd=cls.checkout, check=True)
-        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "the commit to deploy"], cwd=cls.checkout, check=True)
-        cls.sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cls.checkout, check=True, capture_output=True,
-                                 text=True).stdout.strip()
+        _, (cls.sha,) = fake_checkout(cls, ("the commit to deploy",), author="Gate", tools=("gh", "aws"))
         cls.query = ["gh", "api", "--method", "GET", "--paginate", "--slurp",
                      f"repos/{REPO}/actions/workflows/ci.yml/runs", "-f", "branch=main", "-f", f"head_sha={cls.sha}",
                      "-F", "per_page=100"]
-        for name in ("gh", "aws"):
-            fake = cls.bin / name
-            fake.write_text(f"#!/usr/bin/env python3\n{FAKE}")
-            fake.chmod(0o755)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.work.cleanup()
 
     def ci_run(self, number, **changes):
         """A run of ci.yml with the fields of 0c8a27a8's run #574 as the API answered them, on the test's commit."""
-        found = {"id": 46147100000 + number, "run_number": number, "run_attempt": 1, "event": "push",
-                 "status": "completed", "conclusion": "success", "head_sha": self.sha, "head_branch": "main",
-                 "path": ".github/workflows/ci.yml", "repository": {"id": REPO_ID, "full_name": REPO},
-                 "head_repository": {"id": REPO_ID, "full_name": REPO}}
-        return {**found, **changes}
+        return workflow_run(46147100000, number, self.sha, **changes)
 
     def gate(self, stdout="", code=0, stderr="", *, expected_output=None, **env):
-        """The real gate in the temporary checkout, gh answering stdout, stderr and code; a variable None is unset."""
-        with tempfile.TemporaryDirectory() as scratch:
-            log, answer = Path(scratch, "calls"), Path(scratch, "answer.json")
-            log.touch()
-            answer.write_text(json.dumps({"stdout": stdout, "stderr": stderr, "code": code}))
-            variables = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(log),
-                         "FAKE_GH_ANSWER": str(answer), "GITHUB_REPOSITORY": REPO, "GITHUB_REPOSITORY_ID": str(REPO_ID),
-                         "GITHUB_SHA": self.sha, "GITHUB_REF": "refs/heads/main", "GITHUB_SERVER_URL": "https://github.com"}
-            # Keep the runner's output file out of this checkout.
-            variables.pop("GITHUB_OUTPUT", None)
-            if expected_output is not None:
-                output = Path(scratch, "github_output")
-                output.touch()
-                variables["GITHUB_OUTPUT"] = str(output)
-            for name, value in env.items():
-                if value is None:
-                    variables.pop(name, None)
-                else:
-                    variables[name] = value
-            done = subprocess.run([sys.executable, str(GATE)], cwd=self.checkout, env=variables, capture_output=True,
-                                  text=True, timeout=120)
-            calls = [json.loads(line) for line in log.read_text().splitlines()]
-            if expected_output is not None:
-                self.assertEqual(output.read_text().splitlines(), expected_output, done.stderr)
-        self.assertNotIn("Traceback", done.stderr, "a decision, not a crash")
+        answer = {"stdout": stdout, "stderr": stderr, "code": code}
+        done, calls, outputs = run_gate(self, self.sha, answer, env, capture=expected_output is not None)
+        if expected_output is not None:
+            self.assertEqual(outputs, expected_output, done.stderr)
         return done, calls
 
     def assert_refused(self, done, calls, *named, queried=True):
@@ -112,6 +77,16 @@ class GateTest(unittest.TestCase):
         for text in named:
             self.assertIn(text, done.stderr)
         self.assertEqual(calls, [self.query] if queried else [], "GH196-g: one query or none before it; never aws")
+
+    def test_gate_ignores_the_parent_runners_deploy_request_and_output_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder, "runner-output")
+            output.write_text("unchanged")
+            with patch.dict(os.environ, DEPLOY_COMMIT_SHA=OTHER_SHA, GITHUB_OUTPUT=str(output)):
+                done, calls = self.gate(json.dumps([page(self.ci_run(5))]))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(calls, [self.query])
+            self.assertEqual(output.read_text(), "unchanged")
 
     def test_GH196_a_the_newest_eligible_run_green_lets_the_deploy_go_on(self):
         run = self.ci_run
@@ -209,69 +184,19 @@ class LatestGreenAncestorTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.work = tempfile.TemporaryDirectory()
-        cls.checkout, cls.bin = Path(cls.work.name, "checkout"), Path(cls.work.name, "bin")
-        cls.checkout.mkdir()
-        cls.bin.mkdir()
-        git = ["git", "-c", "init.defaultBranch=main", "-c", "user.name=Gate test", "-c", "user.email=gate@example.invalid",
-               "-c", "commit.gpgsign=false"]
-        subprocess.run([*git, "init", "-q"], cwd=cls.checkout, check=True)
-        cls.shas = []
-        for msg in ("commit A (oldest green)", "commit B (flaky rerun)", "commit C (HEAD in_progress)"):
-            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", msg], cwd=cls.checkout, check=True)
-            cls.shas.append(
-                subprocess.run(["git", "rev-parse", "HEAD"], cwd=cls.checkout, check=True, capture_output=True, text=True).stdout.strip()
-            )
-        cls.sha_a, cls.sha_b, cls.sha_head = cls.shas
+        messages = ("commit A (oldest green)", "commit B (flaky rerun)", "commit C (HEAD in_progress)")
+        git, (cls.sha_a, cls.sha_b, cls.sha_head) = fake_checkout(cls, messages, author="Gate", tools=("gh", "aws"))
         # Create an unrelated branch commit (NOT an ancestor of main HEAD) to test explicit-SHA refusal.
         subprocess.run([*git, "checkout", "-q", "-b", "other-branch", cls.sha_a], cwd=cls.checkout, check=True)
         subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "unmerged branch commit"], cwd=cls.checkout, check=True)
         cls.sha_unmerged = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cls.checkout, check=True, capture_output=True, text=True).stdout.strip()
         subprocess.run([*git, "checkout", "-q", "main"], cwd=cls.checkout, check=True)
-        for name in ("gh", "aws"):
-            fake = cls.bin / name
-            fake.write_text(f"#!/usr/bin/env python3\n{FAKE}")
-            fake.chmod(0o755)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.work.cleanup()
 
     def ci_run(self, number, sha, **changes):
-        found = {"id": 47000000000 + number, "run_number": number, "run_attempt": 1, "event": "push",
-                 "status": "completed", "conclusion": "success", "head_sha": sha, "head_branch": "main",
-                 "path": ".github/workflows/ci.yml", "repository": {"id": REPO_ID, "full_name": REPO},
-                 "head_repository": {"id": REPO_ID, "full_name": REPO}}
-        return {**found, **changes}
+        return workflow_run(47000000000, number, sha, **changes)
 
     def run_gate(self, answers, **env):
-        with tempfile.TemporaryDirectory() as scratch:
-            log, answer_file, out_file = Path(scratch, "calls"), Path(scratch, "answer.json"), Path(scratch, "out")
-            log.touch()
-            out_file.touch()
-            answer_file.write_text(json.dumps(answers))
-            variables = {
-                **os.environ,
-                "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
-                "FAKE_LOG": str(log),
-                "FAKE_GH_ANSWER": str(answer_file),
-                "GITHUB_REPOSITORY": REPO,
-                "GITHUB_REPOSITORY_ID": str(REPO_ID),
-                "GITHUB_SHA": self.sha_head,
-                "GITHUB_REF": "refs/heads/main",
-                "GITHUB_SERVER_URL": "https://github.com",
-                "GITHUB_OUTPUT": str(out_file),
-            }
-            for k, v in env.items():
-                if v is None:
-                    variables.pop(k, None)
-                else:
-                    variables[k] = v
-            done = subprocess.run([sys.executable, str(GATE)], cwd=self.checkout, env=variables, capture_output=True, text=True, timeout=120)
-            calls = [json.loads(line) for line in log.read_text().splitlines()]
-            outputs = out_file.read_text().splitlines()
-        self.assertNotIn("Traceback", done.stderr)
-        return done, calls, outputs
+        return run_gate(self, self.sha_head, answers, env, capture=True)
 
     def test_FM_DG_2_head_in_progress_falls_back_to_newest_verified_green_ancestor(self):
         # Query 1 (HEAD): in_progress

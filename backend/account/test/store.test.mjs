@@ -23,7 +23,7 @@ after(async () => {
   await db?.end();
 });
 const one = async (sql, values) => Object.values((await db.query(sql, values)).rows[0])[0];
-const NONE = { accounts: 0, preferences: 0, stripe_customers: 0, subscriptions: 0, grants: 0, withdrawals: 0, assistant_attempts: 0, assistant_usage: 0, assistant_conversations: 0, assistant_turns: 0, alert_targets: 0, alerts: 0, alert_finds: 0, alert_deliveries: 0, mcp_apps: 0, mcp_keys: 0, mcp_usage: 0, weekly_matches: 0, erasures: 0 };
+const NONE = { accounts: 0, preferences: 0, stripe_customers: 0, subscriptions: 0, grants: 0, withdrawals: 0, assistant_attempts: 0, assistant_usage: 0, assistant_conversations: 0, assistant_turns: 0, alert_targets: 0, alerts: 0, alert_finds: 0, alert_deliveries: 0, mcp_apps: 0, mcp_keys: 0, mcp_records: 0, mcp_usage: 0, weekly_matches: 0, erasures: 0 };
 const ok = async (command) => {
   const out = await store.handle(command);
   assert.equal(out.ok, true, JSON.stringify(out).slice(0, 300));
@@ -333,6 +333,19 @@ test("W1, W2: a free account opens one match a week; the same again is the same,
   assert.equal((await ok({ command: "session", accountId: "w1" })).weekly, null);
   assert.equal((await ok({ command: "openMatch", accountId: "w1", match: B })).weekly.match, B);
   assert.equal((await rowsOf(db, "w1")).weekly_matches, 1);
+});
+
+test("a weekly choice and refusal use the same seven-day interval as PostgreSQL", { skip }, async (t) => {
+  const accountId = "weekly-clock", match = "m_aaaaa1";
+  const first = await ok({ command: "openMatch", accountId, match });
+  const now = t.mock.method(Date, "now", () => Date.parse(first.weekly.until));
+  assert.deepEqual(await ok({ command: "openMatch", accountId, match }), first);
+  assert.equal((await refusal({ command: "openMatch", accountId, match: "m_aaaaa2" }, "WEEKLY_USED")).until, first.weekly.until);
+  assert.deepEqual((await ok({ command: "session", accountId })).weekly, first.weekly);
+  now.mock.mockImplementation(() => Date.parse(first.weekly.until) - 8 * 86400000);
+  await db.query("UPDATE account.weekly_matches SET opened_at=now()-interval '7 days' WHERE account_id=$1", [accountId]);
+  assert.equal((await ok({ command: "session", accountId })).weekly, null);
+  assert.equal((await ok({ command: "openMatch", accountId, match: "m_aaaaa2" })).weekly.match, "m_aaaaa2");
 });
 
 test("W3: two matches asked at once: one opens, the other is refused", { skip }, async () => {

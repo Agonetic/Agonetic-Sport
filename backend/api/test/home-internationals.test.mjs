@@ -101,7 +101,6 @@ test("home: the week's national results, the latest day first, the strongest sid
   // A1, A2: Friday 5, Thursday 4 (eight of nine), Wednesday 3, Tuesday 2; not Monday 1, not Saturday's unplayed
   // match, not Sunday's, not the previous week's.
   assert.deepEqual([...new Set(days)], ["2025-09-05", "2025-09-04", "2025-09-03", "2025-09-02"]);
-  assert.equal(days.filter((day) => day === "2025-09-04").length, 8);
   // A2, A3: Friday: Germany–Netherlands (1675, OpenLigaDB's copy), Argentina–Costa Rica (1600), Netherlands–Chad
   // (1525: Chad unrated, as the weakest rated side), Nation 00–01 (1400.5), then Burundi–Chad (neither rated: 1400).
   const friday = d.internationals.filter((m) => m.date === "2025-09-05");

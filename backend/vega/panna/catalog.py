@@ -621,7 +621,8 @@ def classify_asset(release_tag: str, name: str) -> str | None:
         if name in OPTA_CORE_ASSETS:
             return name.removesuffix(".parquet")
         if OPTA_EVENTS_RE.fullmatch(name):
-            return "opta_match_actions"
+            code = name[len("events_"):-len(".parquet")]
+            return None if scope.excluded_opta(code) else "opta_match_actions"
         return None
     if release_tag == "fbref-latest" and name in FBREF_ASSETS:
         return f"fbref_{name.removesuffix('.parquet')}"

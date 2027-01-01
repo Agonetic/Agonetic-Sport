@@ -13,7 +13,6 @@ import { Block, Crest, fmt, percent } from "../analysis-kit.jsx";
 
 const SIDES = ["home", "draw", "away"];
 
-/** Whether the likelier of two outcomes is the one that happened. */
 function Mark({ right }) {
   const { tl } = useTools();
   const Icon = right ? Check : X;
@@ -29,16 +28,16 @@ function Mark({ right }) {
 
 function Compared({ check, name }) {
   const { tl } = useTools();
-  const { chances, actual, final, rates, over, both, likely, exact } = check,
-    top = SIDES.reduce((a, b) => (chances[b] > chances[a] ? b : a)),
+  const { chances, leaders, actual, final, rates, over, both, likely, exact } =
+      check,
     yes = (hit) => tl(hit ? "check.yes" : "check.no"),
     score = ([a, b]) => `${a}–${b}`;
   const rows = [
     [
       tl(check.extra ? "check.result90" : "check.result"),
-      `${name(top)} · ${percent(chances[top])}`,
+      `${leaders.map(name).join(" / ")} · ${percent(chances[leaders[0]])}`,
       name(actual),
-      top === actual,
+      leaders.includes(actual),
     ],
     rates && [
       tl("check.goals"),

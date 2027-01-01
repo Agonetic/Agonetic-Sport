@@ -1,3 +1,35 @@
+# The MCP server can no longer be used to copy the data (1 January 2027, `claude/mcp-anti-copie`)
+
+- Question (owner): a blocker, so that nobody has fun scraping our data through the MCP server.
+- Why the calls' limit was not one: the chart beside a ranking carried 100 players a call, so a free account's 500 calls a month could take most of a season's 15,600 players.
+- Each account is now given a number of different players, clubs and matches: 300 a day and 2,000 a month free, 800 and 4,000 in Plus, 1,500 and 6,000 in Pro. What was read already counts nothing. The chart holds 50 lines.
+- Set on a real day: 52 varied questions, charts included, were 630 records. A free account has about 25 such questions a day.
+- Counted before the answer leaves, under the account's lock. A scraper played in the tests, page after page then all at once, stops at the limit.
+- We keep a number, not what was read. The owners get an e-mail when an account is held back.
+- Trap: to a client of 2025 the request's log line is written before its tools end, so a reason put there by a tool is lost. The alarm reads a line of its own.
+- Not stopped: many accounts at once, and the site's own read API, without a limit per visitor since its firewall is off.
+- To put online: a Deploy (migration 017 of the accounts, the store, the MCP server, its alarm). The privacy page, on the beta, says it.
+
+# One art direction (1 January 2027, `claude/charte-graphique`)
+
+- Question (owner): one chart has a style, the site has ten others, the e-mails another: it does not look professional. Write somewhere that it has to stay the same everywhere.
+- What was there: about 750 colours written by hand in 91 files, seven grounds for a pitch, eight blues for « the main series », a bar from 2 to 10 px thick, two bubbles. No page said which one was right, so each new screen made its own.
+- Done: `docs/DESIGN.md` says it in one rule (colour says who we are talking about, the rest is ink or grey), `AGENTS.md` sends every session there, and a test refuses a colour written by hand.
+- Nothing changes on the site yet: the charts that do not follow the rule are named at the end of the guide, to redraw with the owner's approval.
+- Trap: the test holds a number for each file, never an exact count, and it knows the two files of the assistant that are not on `main` yet: two green pull requests merged one after the other do not turn `main` red.
+
+# A crowd on the players' and the clubs' pages (1 January 2027, `claude/kept-pages-in-a-crowd`)
+
+- Question (owner): every page in 2 to 3 s whatever the crowd. 4,100 visitors in ten seconds were sent to the public API on 1 January: the live match held, 40 % of the players' pages and 27 % of the clubs' had a hole.
+- Why: the base was asked for 28 to 32 things at once on two processors for sixteen seconds. Its average over the minute said 39 %. A player's page kept ready still cost it up to 25 ms, to check at each visit that nothing had moved.
+- Done: the calculator does that check in turns, and a visit reads one row. The clubs' seasons and the lists of the players of one position are kept ready too (`agg.kept_reads`, migration 372), at their usual addresses: nothing changes in the site.
+- The price: after a goal, a club's season may be a minute late (fifteen at most, if the calculator stops) and a player's page some minutes (thirty at most).
+- On paper, the same crowd then opens every page whole, and twice that crowd too. To be sent again once online.
+- Trap: a club's page does not name the first page in its HTML and names it in the browser. Keyed on the address as it is, the reads of the HTML would never have found theirs, without any error; the test that has the site itself write the addresses saw it.
+- A reviewer found that after a stop of the calculator, answers hours old came back for some minutes: the time is now counted from the last moment an answer was known to be right.
+- To see that it lives: the worker writes `kept reads ready clubs=… lists=… players=…` every ten minutes.
+- To put online: a full Deploy, for the worker and the API. No change of the site.
+
 # A comparison in Claude says what its figures are counted by (1 January 2027, `claude/mcp-comparaison-par-90`)
 
 - Seen on the owner's capture of Claude: « Buts » 1.09 and 0.96 on our chart, 25 and 22 in Claude's own table, and nothing that said « par 90 minutes ».

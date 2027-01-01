@@ -16,7 +16,6 @@ import {
   forecastPercentages,
   matchForecast,
   lineupForecast,
-  previewChances,
   percentageLabel,
 } from "./chances.js";
 import { clockOf, minuteOf, periodKey } from "./match-clock.js";
@@ -57,7 +56,7 @@ export function seasonProjectionResource(competitionId, season, depth = "") {
   ];
 }
 
-/** A league's projection, or null without one (a season over, a cup, a league too small). */
+/** A competition's projection, or null when none is available. */
 export function useSeasonProjection(competitionId, season) {
   return useSeasonProjectionState(competitionId, season).value;
 }
@@ -100,6 +99,8 @@ export function useMatchForecast(matchId, enabled = true) {
 /** A share as the site writes it: "—" for none, "< 1 %" below one, else a whole percentage. */
 export function share(value) {
   if (!Number.isFinite(value) || value <= 0) return "—";
+  // A standalone half percent rounds up. In a three-way split it may not get a whole point.
+  if (value >= 0.005 && value < 0.01) return "1 %";
   return `${percentageLabel(value)} %`;
 }
 
@@ -114,12 +115,6 @@ export function shareTriplet(home, draw, away, live = false) {
   }
   const total = vals[0] + vals[1] + vals[2];
   if (total <= 0) return { home: "—", draw: "—", away: "—" };
-  if (!live) {
-    const [h, d, a] = previewChances({ home, draw, away }).map((p) =>
-      p === 0 ? "0 %" : share(p),
-    );
-    return { home: h, draw: d, away: a };
-  }
   const pct = forecastPercentages({ home, draw, away }, live);
   return {
     home: `${pct.home} %`,
@@ -331,7 +326,6 @@ export function projectionRows(projection) {
   });
 }
 
-// A domestic knockout cup's rounds (124), from the round of 64 to the winner, and how the site names them.
 const KNOCKOUT_ROUNDS = [
   ["r64", "32es"],
   ["r32", "16es"],
@@ -343,14 +337,13 @@ const KNOCKOUT_ROUNDS = [
 ];
 
 /**
- * A domestic cup's projection (format "knockout"): its rows, the likeliest winner first, each with its
- * Elo and its opponent of the round in play; `current`, that round (every club still in it reaches it);
- * `rounds`, the later ones, one column each.
+ * Domestic knockout cups (124). Each club has its Elo and its opponent in the
+ * current round. Later rounds get one column each. Likeliest winners first,
+ * or strongest clubs first when the public view omits probabilities.
  */
 export function knockoutRows(projection) {
   const teams = projection?.teams || [];
   if (!teams.length) return { rows: [], current: null, rounds: [] };
-  // Without the chances, which a plan opens, the strongest first.
   const present = KNOCKOUT_ROUNDS.filter(([key]) =>
     teams.some((t) => Number(t.stages?.[key]) > 0),
   );

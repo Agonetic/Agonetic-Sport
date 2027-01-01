@@ -1453,7 +1453,8 @@ class ModelsTest(unittest.TestCase):
                 self.assertTrue(reads, table)
                 for read in reads:
                     self.assertTrue(read["Relation Name"].endswith(("2025", "2026")), read["Relation Name"])
-                    self.assertLessEqual(read["Actual Rows"] * read["Actual Loops"], 2, read)
+                    # PostgreSQL prints the rows of one loop to two decimals: 2 rows over 56 loops read 0.04, so 2.24.
+                    self.assertLessEqual((read["Actual Rows"] - 0.005) * read["Actual Loops"], 2, read)
 
             def conduct():
                 return award.read_inputs(self.db, 2025)["cards"][302]

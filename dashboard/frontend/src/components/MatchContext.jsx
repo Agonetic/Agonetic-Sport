@@ -34,8 +34,8 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
 import { localizePositionBucket } from "../i18n/domain.js";
 import {
-  formatShortDate,
   localizeHeadToHeadNote,
+  localizeMatchDate,
   localizeResultLetter,
   localizeResultWord,
   useVisitorTimeZone,
@@ -138,11 +138,7 @@ function TeamForm({ club, match, side }) {
                   title={`${localizeResultWord(form.result, t)} · ${form.match.league || ""}`}
                 >
                   <span className="context-date">
-                    {formatShortDate(
-                      form.match.timeUtc || form.match.date,
-                      locale,
-                      timeZone,
-                    )}
+                    {localizeMatchDate(form.match, locale, timeZone)}
                   </span>
                   <span className="context-venue">
                     {form.side === "home"
@@ -299,11 +295,7 @@ function Content({ match, value, kickoff }) {
       <div className="research-context">
         <strong>
           {td("match.beforeDate", {
-            date: formatShortDate(
-              match.timeUtc || match.date,
-              locale,
-              timeZone,
-            ),
+            date: localizeMatchDate(match, locale, timeZone),
           })}
         </strong>
         <span>{td("match.contextBanner", { season: value.season })}</span>

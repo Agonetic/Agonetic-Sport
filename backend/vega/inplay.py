@@ -1,21 +1,21 @@
-"""Win, draw and loss during a match: the forecast carried through its minutes.
+"""Win, draw and loss during a match.
 
-Before kick-off a match has two expected goals, λ_home and λ_away (forecast.py, from the
-two strengths). At a given minute, with a given score and the red cards shown so far:
+In regulation time v3 starts at the current goal difference. A Markov chain follows the
+possible leads and deficits minute by minute and averages the outcomes at the final whistles
+in STOPPAGE_MIX. It uses the pre-match scoring rates λ_home and λ_away from forecast.py
+and ignores the Dixon–Coles correction even at kick-off.
 
-  goals still to come, each side ~ Poisson(λ × R(minute) × a red-card factor)
+The goal profile splits each rate by quarter-hour and added time. A dismissal multiplies
+the side's rate by DOWN and its opponent's by UP, both measured after red cards. From
+STATE_FROM the leading side scores at AHEAD = 1 − t times its rate and the trailing side
+at BEHIND = 1 + t times its rate. V3 updates those factors as the lead changes. Without
+them a side ahead after the hour won less often than predicted. Applying them from kick-off
+made the first half-hour worse. The results identify one tilt t, fitted by maximizing
+the likelihood of the final outcomes given the states at STATE_MINUTES.
 
-R(minute) is the share of a match's goals scored after that minute, read from the base's
-goals by quarter-hour (and after the 90th minute); a side one player short scores DOWN
-times its rate and its opponent UP times, both measured on the base's matches after a
-red card. After STATE_FROM minutes a side ahead scores AHEAD = 1 − t times its rate and a
-side behind BEHIND = 1 + t times (version 2): without them a side ahead after the hour
-won less often than announced, and applied from the kick-off they made the first
-half-hour worse. The tilt t is the one that makes the results of the base's
-matches the most likely, read at STATE_MINUTES (one number: the results do not tell two
-free factors apart). The final score is the present score plus those goals; the low final
-scores keep the forecast's correction (Dixon and Coles), and a level score changes no
-rate, so that at kick-off the three probabilities are the forecast's own.
+In v2, each side's remaining goals follow a Poisson law with mean λ times the remaining
+profile share, adjusted for dismissals and the current score. The Dixon–Coles correction
+on low final scores recovers the pre-match probabilities at kick-off.
 
 A match that went to extra time (the caller says so) runs on to the 120th minute: its first
 90 are the same; at a minute m after the 90th the goals still to come, each side, are

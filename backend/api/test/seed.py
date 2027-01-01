@@ -157,9 +157,9 @@ def build_seed(db):
     zeros = ",".join(["0"] * 8)
     x(f"""INSERT INTO agg.player_embeddings(season_id, player_id, minutes, women, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10) VALUES
           (2025,101,900,false,0,0,{zeros}), (2025,102,800,false,3,4,{zeros}), (2025,103,700,false,6,8,{zeros}), (2025,104,600,true,0.1,0,{zeros})""")
-    # Pass network edges (079): player 101 with two team-mates over two matches.
+    # Pass network edges (079): players 101 and 102 over two matches.
     x("""INSERT INTO core.pass_network_edges(season_id, match_id, team_id, from_player_id, to_player_id, passes) VALUES
-         (2025,1,1,101,102,7), (2025,1,1,102,101,4), (2025,5,1,101,102,3), (2025,1,1,101,104,2), (2025,1,1,102,104,9)""")
+         (2025,1,1,101,102,7), (2025,1,1,102,101,4), (2025,5,1,101,102,3)""")
     for pid, mid, team, minutes, level, goals, xg, shots, ok, att, position, starter, saves, prevented in STATS:
         x(
             "INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,position_id,minutes_played,goals,xg,total_shots,accurate_passes,accurate_passes_total,saves,goals_prevented) VALUES (2025,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
@@ -342,23 +342,21 @@ def build_seed(db):
     # as now() gives them: the grid's model is found in SQL, never by a JavaScript Date (FAILURE_MODES § 81.1, 81b).
     model = x("""INSERT INTO agg.forecast_models(version,fitted_at,matches,home_base,home_slope,away_base,away_slope,rho,strength_spread,simulations)
                  VALUES ('forecast-v1','2025-09-06T03:10:00.123456Z',60000,0.26,0.93,0.32,0.91,-0.03,90,1000) RETURNING id""").fetchone()[0]
-    pending = x("SELECT id, home_team_id, away_team_id FROM core.matches WHERE status='not_started' ORDER BY id LIMIT 1").fetchone()
-    if pending:
-        x("""INSERT INTO agg.match_forecasts(match_id,season_id,home_win,draw,away_win,home_goals,away_goals,likely_home,likely_away,home_elo,away_elo,model_id)
-             VALUES (%s,2025,0.5123,0.2501,0.2376,1.62,1.04,1,0,1540,1490,%s)""", (pending[0], model))
-        # Two bookmakers' odds of that match (111): one moved since its opening line.
-        x("""INSERT INTO core.match_odds(season_id,match_id,bookmaker,title,home,draw,away,first_home,first_draw,first_away,updated_at,fetched_at)
-             VALUES (2025,%(m)s,'betclic_fr','Betclic',2.00,3.40,3.50,2.10,3.30,3.40,'2025-09-06T10:00Z','2025-09-06T10:05Z'),
-                    (2025,%(m)s,'winamax_fr','Winamax',1.95,3.35,3.60,1.95,3.35,3.60,'2025-09-06T09:00Z','2025-09-06T10:05Z')""", {"m": pending[0]})
-        x("""UPDATE core.match_odds o SET quoted_edition_id=m.competition_season_id, quoted_home_id=m.home_team_id,
-                    quoted_away_id=m.away_team_id, quoted_kickoff_at=m.kickoff_at, source_kickoff_at=m.kickoff_at
-             FROM core.matches m WHERE o.season_id=m.season_id AND o.match_id=m.id AND m.id=%s""", (pending[0],))
+    pending, = (mid for mid, game in enumerate(MATCHES, 1) if game[-1] == "not_started")
+    x("""INSERT INTO agg.match_forecasts(match_id,season_id,home_win,draw,away_win,home_goals,away_goals,likely_home,likely_away,home_elo,away_elo,model_id)
+         VALUES (%s,2025,0.5123,0.2501,0.2376,1.62,1.04,1,0,1540,1490,%s)""", (pending, model))
+    # Two bookmakers' odds of that match (111): one moved since its opening line.
+    x("""INSERT INTO core.match_odds(season_id,match_id,bookmaker,title,home,draw,away,first_home,first_draw,first_away,updated_at,fetched_at)
+         VALUES (2025,%(m)s,'betclic_fr','Betclic',2.00,3.40,3.50,2.10,3.30,3.40,'2025-09-06T10:00Z','2025-09-06T10:05Z'),
+                (2025,%(m)s,'winamax_fr','Winamax',1.95,3.35,3.60,1.95,3.35,3.60,'2025-09-06T09:00Z','2025-09-06T10:05Z')""", {"m": pending})
+    x("""UPDATE core.match_odds o SET quoted_edition_id=m.competition_season_id, quoted_home_id=m.home_team_id,
+                quoted_away_id=m.away_team_id, quoted_kickoff_at=m.kickoff_at, source_kickoff_at=m.kickoff_at
+         FROM core.matches m WHERE o.season_id=m.season_id AND o.match_id=m.id AND m.id=%s""", (pending,))
     # The same forecast read with the two confirmed line-ups (091), and a finished match that was forecast with its own.
     lineup_forecast = """INSERT INTO agg.match_lineup_forecasts(match_id, season_id, home_win, draw, away_win, home_goals, away_goals, likely_home, likely_away,
                            home_elo, away_elo, home_deviation, away_deviation, elo_per_unit, first_computed_at, computed_at)
                          VALUES (%s, 2025, 0.5642, 0.2389, 0.1969, 1.74, 0.97, 2, 0, 1540, 1490, %s, %s, 44.8, '2025-09-06T11:10:00Z', '2025-09-06T11:10:00Z')"""
-    if pending:
-        x(lineup_forecast, (pending[0], 0.31, -0.72))
+    x(lineup_forecast, (pending, 0.31, -0.72))
     x(lineup_forecast, (1, 0.2, -0.1))
     for team, played, points, projected, places in ((1, 3, 7, 71.4, {1: 0.6, 2: 0.4}), (2, 3, 4, 55.25, {1: 0.4, 2: 0.6})):
         x("INSERT INTO agg.season_projections(competition_season_id,team_id,season_id,played,points,projected_points,model_id) VALUES (1,%s,2025,%s,%s,%s,%s)",

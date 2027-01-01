@@ -200,7 +200,7 @@ SELECT c.id, pm.provider_key, c.kickoff_at,
        c.source::text, coalesce(c.is_neutral, false),
        coalesce(cs.is_current, false) AS is_current_season,
        c.core_status,
-       comp.tier, comp.kind::text, comp.country_code, pc.provider_key
+       comp.tier, comp.kind::text, comp.country_code, pc.provider_key, comp.is_international
 FROM candidates c
 JOIN core.competition_seasons cs
   ON cs.id = c.competition_season_id
@@ -246,7 +246,7 @@ SELECT m.id,
        pc.provider_key,
        m.revision,
        mc.events::text,
-       mc.team_stats::text
+       mc.team_stats::text, comp.is_international
 FROM core.matches m
 LEFT JOIN core.match_coverage mc ON mc.season_id = m.season_id AND mc.match_id = m.id
 LEFT JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
@@ -1344,6 +1344,8 @@ class PitchApiLiveAdapter(LiveAdapter):
             comp_kind = row[14] if len(row) > 14 else None
             comp_country = row[15] if len(row) > 15 else None
             comp_key = row[16] if len(row) > 16 else None
+            if comp_kind != "international" and not (len(row) > 17 and row[17]) and scope.excluded(comp_country):
+                continue
             eff_kickoff = _when(kickoff_at)
             if eff_kickoff is None:
                 self.log(f"live provider=pitchapi fixture={provider_key} match_id={match_id} outcome=skipped_null_kickoff")
@@ -1389,6 +1391,8 @@ class PitchApiLiveAdapter(LiveAdapter):
             comp_kind = row[11] if len(row) > 11 else None
             comp_country = row[12] if len(row) > 12 else None
             comp_key = row[13] if len(row) > 13 else None
+            if comp_kind != "international" and not (len(row) > 17 and row[17]) and scope.excluded(comp_country):
+                eligible = False
             out[mid] = {
                 "provider_key": pkey,
                 "status": status,

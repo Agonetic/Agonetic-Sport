@@ -74,6 +74,11 @@ The Bash tool runs `/bin/bash`, version 3.2 on a Mac: no `mapfile`, no associati
 - When the work is visible, long or risky, let a reviewer who did not do it look for what is wrong. Your own opinion of it is not a check.
 - A complaint that comes back becomes a test, or a line of that guide when no test can hold it, in the same PR as its fix.
 
+**One art direction** on the site, in the e-mails, in the shared images, in Agon and on agonetic.com: read `docs/DESIGN.md` before you draw or change anything a person sees.
+- Colour says who we are talking about (the crest's colour of a team, or of a player's club). Everything else is ink or grey.
+- Reuse the component that already draws it. Never a second style of chart, pitch, button or e-mail for the same thing, and never a colour written by hand.
+- An older screen next to yours is not proof that its style is right: the guide is.
+
 **Visible changes**: a new page, block or layout starts with a mock-up (image or static page, not the app's files) and the owner's choice. Do the invisible part meanwhile. A text, a colour the owner named or a bug fix needs no mock-up.
 
 **Go-aheads**

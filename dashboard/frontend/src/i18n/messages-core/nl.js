@@ -599,7 +599,7 @@ export default {
   "nations.recordShort": "Balans",
   "nations.resultsMinusExpectedShort": "Res. − verw.",
   "nations.colResultsMinusExpectedHint":
-    "Behaalde punten (1 voor winst, ½ voor gelijkspel) minus de vooraf verwachte Elo-punten.",
+    "Behaald resultaat (1 bij winst, ½ bij gelijkspel, 0 bij verlies) min het verwachte resultaat op basis van de Elo-ratings vóór de wedstrijd.",
   "nations.colLastMatch": "Laatste wedstrijd",
   "nations.emptySaved": "Geen opgeslagen landenteams.",
   "nations.emptyFiltered": "Geen overeenkomend landenteam.",
@@ -890,8 +890,7 @@ export default {
   "report.clubPowerLine":
     "{score} / 100 · {rank} van {of} · Elo {elo} ({change})",
   "report.recordCol": "Balans",
-  "report.clubRecordLine":
-    "{matches} wedstrijden · {wins} W, {draws} G, {losses} V",
+  "report.clubRecordLine": "{matches} · {wins} W, {draws} G, {losses} V",
   "report.clubGoalsLine": "{forGoals} voor, {againstGoals} tegen",
   "report.clubXgLine": "{xgFor} voor, {xgAgainst} tegen",
   "report.resultCol": "Resultaat",

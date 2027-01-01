@@ -1,3 +1,4 @@
+import { historicalFixture } from "./historical-matches.js";
 import { readPages } from "../season_data.js";
 import { apiUrl } from "../data-url.js";
 import { readFixturePage } from "./match-pages.js";
@@ -247,7 +248,7 @@ export async function completeFixtures(
         !day && !match.league && page.league
           ? { ...match, league: page.league }
           : match;
-      matches.set(match.id, value);
+      matches.set(match.id, historicalFixture(value, league, season));
     }
   }
   return [...matches.values()];

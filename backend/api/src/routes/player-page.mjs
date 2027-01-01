@@ -1,14 +1,13 @@
 /**
  * GET /api/players/{id}/page?season=[&first=1]: what a player's page reads when it opens, in one answer kept ready by the worker
  * (docs/audits/2026-12-30/FAILURE_MODES_PLAYER_PAGE.md; agg.player_pages, migration 316). Each part is the answer of its own
- * address, made by the same code: the page takes it as if it had asked that address. One statement, whatever the crowd: it
- * gives the row only while everything the parts are made from is as it was. A player with no such row, or whose data moved,
- * has no part here: the page asks each address itself, as it did.
+ * address, made by the same code: the page takes it as if it had asked that address. One light statement, whatever the crowd: once what
+ * the parts are made from has moved, the row is given until the worker has read it again, half an hour at most. A player with no
+ * such row has no part here: the page asks each address itself, as it did.
  */
 import { createHash } from "node:crypto";
-import { promisify } from "node:util";
-import { gunzip } from "node:zlib";
 import { reject, send, validateParams } from "../http.mjs";
+import { stillGiven, textOf } from "../kept.mjs";
 import { KEPT_PLAN } from "../publication.mjs";
 import { HOME_KEPT_HEADER } from "./home.mjs";
 import { keyMatches } from "./ops.mjs";
@@ -28,7 +27,6 @@ const KEPT_MAX_HOURS = 48;
 /** The freshest of its parts' own (the season's matches, actors.mjs). */
 const TTL = 30;
 const MAX_BYTES = 1024 * 1024;
-const open = promisify(gunzip);
 
 /**
  * The addresses in it, as the site writes them, the season's matches first. Never one that a plan reserves
@@ -115,20 +113,26 @@ async function compose(answer, url, id, season, now) {
   return { serialized: `{"data":{"parts":{${parts.join(",")}}}}` };
 }
 
+/** How long a page is given once its player's data have moved: the worker reads it again within some minutes, the best ranked first. */
+const MOVED_MINUTES = 30;
+const ROW = "id=$1 AND p.season=$2 AND p.form=$3 AND p.read_at > $5::timestamptz";
+/** Without comparing what the page is made from: the worker does, in turns (api.player_pages_kept, 372). */
+const KEPT = `SELECT p.digest, p.given, CASE WHEN NOT p.given OR p.digest = ANY($4::text[]) THEN NULL ELSE p.body END AS body
+  FROM (SELECT k.*, ${stillGiven("k", MOVED_MINUTES)} AS given FROM api.player_pages_kept k) p WHERE p.${ROW}`;
+/** With it: the page is still the player's, to the row (api.player_pages gives no other). */
+const COMPARED = `SELECT p.digest, CASE WHEN p.digest = ANY($4::text[]) THEN NULL ELSE p.body END AS body FROM api.player_pages p WHERE p.${ROW}`;
+
 /**
- * The page the worker keeps ready, while it is still the player's (api.player_pages gives no other), else null: also when the
- * base refuses this read, or does not have the table yet (a Deploy under way). Its body is not read for a visitor who holds it.
+ * The page the worker keeps ready, else null: also when the base refuses this read, or does not have the table yet (a Deploy under
+ * way). What it is made from is compared here only when the worker no longer does, or has left the page moved for too long. Its
+ * body is not read for a visitor who holds it.
  */
 async function keptPage(read, id, season, held, now) {
+  const values = [id, season, PLAYER_PAGE_FORM, held, new Date(now - KEPT_MAX_HOURS * 3_600_000).toISOString()];
   try {
-    const [row] = await read(
-      `SELECT p.digest, CASE WHEN p.digest = ANY($4::text[]) THEN NULL ELSE p.body END AS body
-       FROM api.player_pages p WHERE p.id=$1 AND p.season=$2 AND p.form=$3 AND p.read_at > $5::timestamptz`,
-      [id, season, PLAYER_PAGE_FORM, held, new Date(now - KEPT_MAX_HOURS * 3_600_000).toISOString()],
-      KEPT_PLAN,
-    );
-    if (!row) return null;
-    return { digest: row.digest, serialized: row.body && (await open(row.body, { maxOutputLength: MAX_BYTES })).toString("utf8") };
+    let [row] = await read(KEPT, values, KEPT_PLAN);
+    if (row && !row.given) [row] = await read(COMPARED, values, KEPT_PLAN);
+    return row ? { digest: row.digest, serialized: await textOf(row.body, MAX_BYTES) } : null;
   } catch (error) {
     console.error("kept player page unreadable", error.code || error.name);
     return null;

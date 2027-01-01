@@ -363,6 +363,16 @@ export function localizeRoundLabel(raw, td, locale = "fr-FR") {
   return localizeSingleStage(s, td, locale);
 }
 
+// A date without its time is the same day everywhere.
+function matchDay(match, timeZone) {
+  const kickoff = competitionKickoff(match);
+  return kickoff !== null ? zonedDay(kickoff, timeZone) : fixtureDay(match);
+}
+
+export function localizeMatchDate(match, locale, timeZone = DEFAULT_TIME_ZONE) {
+  return formatShortDate(matchDay(match, timeZone), locale, "UTC");
+}
+
 export function localizeMatchdaySummary(
   group,
   td,
@@ -371,12 +381,8 @@ export function localizeMatchdaySummary(
 ) {
   const matches = group?.matches || [];
   if (!matches.length) return "";
-  // A date without its time is the same day everywhere.
   const dated = matches
-    .map((m) => {
-      const kickoff = competitionKickoff(m);
-      return kickoff !== null ? zonedDay(kickoff, timeZone) : fixtureDay(m);
-    })
+    .map((m) => matchDay(m, timeZone))
     .filter(Boolean)
     .sort();
   let days = "";
@@ -1800,7 +1806,9 @@ export function localizeReportThread(
         assists: td(pluralKey("report.thread.assists", assistsCount), {
           count: fmt(s.totals.assists, 0),
         }),
-        matches: fmt(s.matches, 0),
+        matches: td(pluralKey("absence.matchesCount", s.matches), {
+          count: fmt(s.matches, 0),
+        }),
       }),
     );
   } else if (report.kind === "club") {

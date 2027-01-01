@@ -297,11 +297,17 @@ class PurgeUnderRolesTest(unittest.TestCase):
         self.assertEqual([self.held_state(*r) for r in (old, held)], before)
 
     def test_operator_withdrawal_only_accepts_the_exact_current_plan(self):
+        self._withdraw_archive("Suède", "SWE")
+
+    def test_withdraw_new_zealand_domestic_editions(self):
+        self._withdraw_archive("Nouvelle-Zélande", "NZL")
+
+    def _withdraw_archive(self, archive, code):
         import json
         import subprocess
         old = self.league("l_report", "2024/2025")
         kept = self.league("l_kept", "2025/2026")
-        self.x("UPDATE core.competition_seasons SET archive_country='Suède' WHERE id=%s", (old[1],))
+        self.x("UPDATE core.competition_seasons SET archive_country=%s WHERE id=%s", (archive, old[1]))
 
         def run(*args, expected=0):
             env = dict(os.environ, V2_DATABASE_URL=DSN, V2_CALC_DATABASE_URL=DSN,
@@ -326,7 +332,7 @@ class PurgeUnderRolesTest(unittest.TestCase):
                   SELECT season_id,id,competition_season_id,{','.join('false' for _ in flags)}
                   FROM core.matches WHERE competition_season_id IN (%s,%s)""", (old[1], kept[1]))
         preview = run("--country-plan")
-        self.assertEqual(preview["targets"], [{"id": old[0], "name": "l_report", "country": "SWE",
+        self.assertEqual(preview["targets"], [{"id": old[0], "name": "l_report", "country": code,
                                                "matches": 2, "editions": 1}])
         self.assertEqual(self.held_state(*old)[:4], (1, 1, 2, 2))
         self.x("UPDATE core.competitions SET name='New name' WHERE id=%s", (old[0],))
@@ -365,16 +371,22 @@ class PurgeUnderRolesTest(unittest.TestCase):
 
     def test_historical_memberships_and_snapshot_counts_use_the_same_scope_on_replay(self):
         self.x("""INSERT INTO ops.native_squad_snapshots(observed_at, asset_sha256, memberships, clubs)
-                  VALUES ('2028-01-01',repeat('0',64),3,2),('2028-01-02',repeat('1',64),1,1)""")
+                  VALUES ('2028-01-01',repeat('0',64),4,3),('2028-01-02',repeat('1',64),2,2)""")
         self.x("""INSERT INTO ops.native_squad_memberships(observed_at,player_key,club_key,league,
                         source_season,membership_type) VALUES
                         ('2028-01-01','p1','a','Allsvenskan','2027','club'),
                         ('2028-01-01','p2','b','EPL','2027','club'),
                         ('2028-01-01','p3','b','EPL','2027','club'),
-                        ('2028-01-02','p4','c','Cyprus_First','2027','club')""")
+                        ('2028-01-02','p4','c','Cyprus_First','2027','club'),
+                        ('2028-01-01','p5','d','NZ_National_League','2027','club'),
+                        ('2028-01-02','p6','e','NZ_Chatham_Cup','2027','club')""")
         grants = self.privileges()
         with self.db.transaction():
             self.x((ROOT / "sql/335_country_rosters.sql").read_text())
+        for migration in (ROOT / "sql").glob("*_nz_rosters.sql"):
+            for _ in range(2):
+                with self.db.transaction():
+                    self.x(migration.read_text())
         self.assertEqual(self.x("SELECT memberships,clubs FROM ops.native_squad_snapshots").fetchall(), [(2, 1)])
         self.assertEqual(self.x("SELECT DISTINCT league FROM ops.native_squad_memberships").fetchall(), [("EPL",)])
         self.assertEqual(self.privileges(), grants)
@@ -384,7 +396,10 @@ class PurgeUnderRolesTest(unittest.TestCase):
         from vega import match_reports
         game = match_reports.Game("133", date(2026, 5, 6), "100", "210", 1, 0, 90, False, None, "SLP")
         match_reports.write_games(self.collect, "club", 2026, [game, game._replace(key="135", code="ZYPA"),
-                                                game._replace(key="134", code="CL")],
+                                                game._replace(key="136", code="NZP1"), game._replace(key="137", code="NZNL"),
+                                                game._replace(key="139", code="NCL1"), game._replace(key="140", code="NNL1"),
+                                                game._replace(key="141", code="NSL1"),
+                                                game._replace(key="138", code="NNLP"), game._replace(key="134", code="CL")],
                                   datetime.now(timezone.utc), 2026)
         self.assertEqual(self.x("SELECT competition_code FROM ops.provider_games").fetchall(), [("CL",)])
 

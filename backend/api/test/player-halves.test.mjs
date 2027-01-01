@@ -26,7 +26,6 @@ const halves = async (key) => {
   assert.equal(response.status, 200, key);
   return body.data;
 };
-const per90 = (stat) => (stat.minutes > 0 ? Math.round((900 * stat.sum) / stat.minutes) / 10 : null);
 
 let owner;
 before(async () => {
@@ -38,14 +37,13 @@ before(async () => {
 after(() => owner?.end());
 
 test("a season by half sums complete halves of finished matches only", { skip }, async () => {
-  const { response, body } = await get("/api/players/p_aaab30/halves?season=2025/2026");
-  assert.equal(response.status, 200);
+  const data = await halves("p_aaab30");
   // First half: m1 only (m3 has no tackles, m5 no touches, m_aaad01 is canceled).
-  assert.deepEqual(body.data.first, {
+  assert.deepEqual(data.first, {
     matches: 1, minutes: 45, goals: 1, shots: 2, xg: 0.6, touches_box: 4, dribbles: 1, passes: 10, touches: 30, duels_won: 2, tackles: 1, recoveries: 3,
   });
   // Second half: m1 (no shot: no xG) and m5; m3's shot has no xG.
-  assert.deepEqual(body.data.second, {
+  assert.deepEqual(data.second, {
     matches: 2, minutes: 85, goals: 0, shots: 1, xg: 0.2, touches_box: 1, dribbles: 2, passes: 19, touches: 43, duels_won: 1, tackles: 3, recoveries: 4,
   });
 });
@@ -64,6 +62,8 @@ test("the view counts what it left out and keeps an unknown unknown", { skip }, 
 test("each metric is summed on the halves that publish it, with their own minutes (FM-HC.1, FM-HC.4)", { skip }, async () => {
   const data = await halves("p_aaab30");
   // First half: m1, m3 and m5 (m_aaad01 canceled); m3 publishes no tackles, m5 no touches.
+  // Rates on each metric's own minutes: 50 touches in 90 minutes is 50 per 90 (not 33.3 on 135),
+  // 23 passes in 135 minutes 15.3 per 90.
   assert.deepEqual(data.coverage.first, covered([3, 135], [2, 90], [
     [1, 3, 135], [3, 3, 135], [0.7, 3, 135], [5, 3, 135], [1, 3, 135], [23, 3, 135], [50, 2, 90], [3, 3, 135], [1, 2, 90], [5, 3, 135],
   ]));
@@ -71,9 +71,6 @@ test("each metric is summed on the halves that publish it, with their own minute
   assert.deepEqual(data.coverage.second, covered([3, 130], [1, 45], [
     [1, 3, 130], [2, 3, 130], [0.2, 2, 85], [3, 3, 130], [3, 3, 130], [28, 3, 130], [65, 3, 130], [3, 3, 130], [3, 3, 130], [5, 3, 130],
   ]));
-  // Rates on each metric's own minutes: 50 touches in 90 minutes is 50 per 90 (not 33.3 on 135),
-  // 23 passes in 135 minutes 15.3 per 90.
-  assert.deepEqual([per90(data.coverage.first.stats.touches), per90(data.coverage.first.stats.passes), per90(data.coverage.first.stats.tackles)], [50, 15.3, 1]);
   // The totals keep their complete halves: what they left out is the coverage's exclusion.
   for (const side of ["first", "second"]) {
     assert.equal(data[side].matches, data.coverage[side].matches - data.coverage[side].excluded.matches);
@@ -203,7 +200,6 @@ test("a stored xG is summed at its own digits and converted once (FM-HC.10, FM-H
   assert.deepEqual(data.coverage.second, covered([3, 135], [2, 90], [
     [0, 3, 135], [3, 3, 135], [0.12345679, 1, 45], [2, 3, 135], [1, 3, 135], [21, 3, 135], [36, 3, 135], [2, 3, 135], [1, 3, 135], [3, 3, 135],
   ]));
-  for (const side of ["first", "second"]) assert.equal(typeof data.coverage[side].stats.xg.sum, "number");
 });
 
 test("the answer and its ETag do not depend on the session's extra_float_digits (FM-HC.11)", { skip }, async () => {

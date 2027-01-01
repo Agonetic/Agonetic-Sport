@@ -89,7 +89,7 @@ class VerdictOnce(unittest.TestCase):
 
     def rows_and_calls(self, text):
         """The view's rows, and the most times one node of the plan of an edition's read counts that edition's results."""
-        with self.db.transaction():
+        with self.db.transaction(force_rollback=True):
             self.db.execute(text)
             self.db.execute("CREATE TEMP TABLE served ON COMMIT DROP AS SELECT * FROM api.standings")
             rows = self.db.execute("SELECT to_jsonb(s)::text FROM served s ORDER BY 1").fetchall()
@@ -97,7 +97,6 @@ class VerdictOnce(unittest.TestCase):
             late = 1001 + CASES.index((-1, None, None, False, "current"))
             plan = self.db.execute("EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM api.standings WHERE competition_season_id = %s", (late,)).fetchone()[0]
             calls = [int(n) for n in re.findall(r'"Function Name": "table_results"[\s\S]*?"Actual Loops": (\d+)', json.dumps(plan))]
-            raise psycopg.Rollback()
         return rows, calls
 
     def test_the_same_rows_and_the_question_asked_once(self):

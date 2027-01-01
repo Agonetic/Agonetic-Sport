@@ -27,6 +27,8 @@
 //     all callbacks on non-current sockets are silently ignored without throwing.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { eventTarget } from "./support/dom-host.mjs";
+import { recordingSockets } from "./support/live-socket.mjs";
 import {
   applyLive,
   forgetLiveConfig,
@@ -77,26 +79,12 @@ test("the live settings: kept for the visit when on, 30 seconds when off, never 
   assert.deepEqual(await loadLiveConfig({ origin, fetcher: answer(settings), now: 1 }), CONFIG);
   forgetLiveConfig();
   // Nothing subscribes without the settings; a refused key asks for them again.
-  let opened = 0;
-  const Counted = class {
-    constructor() {
-      opened += 1;
-    }
-  };
-  subscribeLive("m_live01", () => {}, { config: { ...CONFIG, enabled: false }, WebSocketImpl: Counted })();
-  assert.equal(opened, 0);
-  let socket = null,
-    refused = 0;
-  const Refusing = class {
-    constructor() {
-      socket = this;
-      this.readyState = 1;
-    }
-    send() {}
-    close() {}
-  };
-  const stop = subscribeLive("m_live01", () => {}, { config: CONFIG, WebSocketImpl: Refusing, onRefused: () => (refused += 1) });
-  socket.onmessage({ data: JSON.stringify({ type: "connection_error", errors: [{ errorType: "UnauthorizedException" }] }) });
+  const { sockets, Socket } = recordingSockets();
+  subscribeLive("m_live01", () => {}, { config: { ...CONFIG, enabled: false }, WebSocketImpl: Socket })();
+  assert.equal(sockets.length, 0);
+  let refused = 0;
+  const stop = subscribeLive("m_live01", () => {}, { config: CONFIG, WebSocketImpl: Socket, onRefused: () => (refused += 1) });
+  sockets[0].says({ type: "connection_error", errors: [{ errorType: "UnauthorizedException" }] });
   assert.equal(refused, 1);
   stop();
 });
@@ -125,23 +113,11 @@ test("L1 synthetic match IDs with 7..10 digits match live-client parity across w
     fetched.push(url);
     return { ok: true, status: 200, json: async () => STATE };
   };
-  const sockets = [];
-  class FakeSocket {
-    constructor(url, protocols) {
-      Object.assign(this, { url, protocols, sent: [], readyState: 1 });
-      sockets.push(this);
-    }
-    send(text) {
-      this.sent.push(JSON.parse(text));
-    }
-    close() {
-      this.closed = true;
-    }
-  }
+  const { sockets, Socket } = recordingSockets();
   for (const id of validIds) {
     assert.equal(isLiveWindow({ id, status: "not_started", timeUtc: "2025-09-20T19:00:00Z" }, KICKOFF), true, id);
     assert.deepEqual(await readLive(id, { config: CONFIG, fetcher }), STATE, id);
-    const stop = subscribeLive(id, () => {}, { config: CONFIG, WebSocketImpl: FakeSocket, onlineTarget: null });
+    const stop = subscribeLive(id, () => {}, { config: CONFIG, WebSocketImpl: Socket, onlineTarget: null });
     const sock = sockets.at(-1);
     sock.onmessage({ data: JSON.stringify({ type: "connection_ack" }) });
     assert.equal(sock.sent[0].channel, `/live/match/${id.replace(/_/g, "-")}`, id);
@@ -152,7 +128,7 @@ test("L1 synthetic match IDs with 7..10 digits match live-client parity across w
   for (const id of invalidIds) {
     assert.equal(isLiveWindow({ id, status: "not_started", timeUtc: "2025-09-20T19:00:00Z" }, KICKOFF), false, id);
     assert.equal(await readLive(id, { config: CONFIG, fetcher }), null, id);
-    subscribeLive(id, () => {}, { config: CONFIG, WebSocketImpl: FakeSocket, onlineTarget: null })();
+    subscribeLive(id, () => {}, { config: CONFIG, WebSocketImpl: Socket, onlineTarget: null })();
   }
   assert.equal(fetched.length, validIds.length);
   assert.equal(sockets.length, openedBefore);
@@ -248,21 +224,9 @@ test("a missing revision asks for the full state; another match or an older read
 });
 
 test("AppSync Events: the key in the subprotocol, init, then the match channel", () => {
-  const sockets = [];
-  class FakeSocket {
-    constructor(url, protocols) {
-      Object.assign(this, { url, protocols, sent: [], readyState: 1 });
-      sockets.push(this);
-    }
-    send(text) {
-      this.sent.push(JSON.parse(text));
-    }
-    close() {
-      this.closed = true;
-    }
-  }
+  const { sockets, Socket } = recordingSockets();
   const changes = [];
-  const stop = subscribeLive("m_live01", (c) => changes.push(c), { config: CONFIG, WebSocketImpl: FakeSocket });
+  const stop = subscribeLive("m_live01", (c) => changes.push(c), { config: CONFIG, WebSocketImpl: Socket });
   const socket = sockets[0];
   assert.equal(socket.url, `wss://${CONFIG.realtime}/event/realtime`);
   assert.equal(socket.protocols[0], "aws-appsync-event-ws");
@@ -307,50 +271,30 @@ function createFakeTimers() {
   };
 }
 
-function createOnlineTarget() {
-  const listeners = new Map();
+function liveConnection(readyState = 1) {
+  const { sockets, Socket } = recordingSockets(readyState);
+  const timers = createFakeTimers();
+  const onlineTarget = eventTarget();
   return {
-    listeners,
-    addEventListener(name, fn) {
-      if (!listeners.has(name)) listeners.set(name, new Set());
-      listeners.get(name).add(fn);
-    },
-    removeEventListener(name, fn) {
-      listeners.get(name)?.delete(fn);
-    },
-    emit(name) {
-      for (const fn of [...(listeners.get(name) || [])]) fn();
+    sockets, timers, onlineTarget,
+    options: {
+      config: CONFIG,
+      WebSocketImpl: Socket,
+      setTimer: timers.setTimer,
+      clearTimer: timers.clearTimer,
+      random: () => 1,
+      onlineTarget,
     },
   };
 }
 
 test("L4 subscribeLive backoff (1s->2s->4s->8s->15s, jittered, reset on ack), onerror+onclose dedup, onReconnect", () => {
-  const timers = createFakeTimers();
-  const onlineTarget = createOnlineTarget();
-  const sockets = [];
-  class FakeSocket {
-    constructor(url, protocols) {
-      Object.assign(this, { url, protocols, sent: [], readyState: 1, closed: false });
-      sockets.push(this);
-    }
-    send(text) {
-      this.sent.push(JSON.parse(text));
-    }
-    close() {
-      this.closed = true;
-      this.readyState = 3;
-    }
-  }
+  const { sockets, timers, options } = liveConnection();
   let reconnects = 0;
   // random = () => 1 yields the upper bound of [0.8*base, 1.0*base], exact 1000, 2000, 4000, 8000, 15000.
   const stop = subscribeLive("m_live01", () => {}, {
-    config: CONFIG,
-    WebSocketImpl: FakeSocket,
+    ...options,
     onReconnect: () => (reconnects += 1),
-    setTimer: timers.setTimer,
-    clearTimer: timers.clearTimer,
-    random: () => 1,
-    onlineTarget,
   });
   assert.equal(sockets.length, 1);
   // First connect: connection_ack must NOT fire onReconnect.
@@ -390,56 +334,22 @@ test("L4 subscribeLive backoff (1s->2s->4s->8s->15s, jittered, reset on ack), on
   stop();
 
   // Jitter check: random = () => 0 produces strictly shorter delay than random = () => 1 (and > 0).
-  const jitterTimers = createFakeTimers();
-  const jitterSockets = [];
-  class JitterSocket extends FakeSocket {
-    constructor(u, p) {
-      super(u, p);
-      jitterSockets.push(this);
-    }
-  }
-  const stopJitter = subscribeLive("m_live01", () => {}, {
-    config: CONFIG,
-    WebSocketImpl: JitterSocket,
-    setTimer: jitterTimers.setTimer,
-    clearTimer: jitterTimers.clearTimer,
-    random: () => 0,
-    onlineTarget: null,
-  });
-  jitterSockets[0].onclose();
-  const lowDelay = jitterTimers.history[0].delay;
+  const jitter = liveConnection();
+  const stopJitter = subscribeLive("m_live01", () => {}, { ...jitter.options, random: () => 0, onlineTarget: null });
+  jitter.sockets[0].onclose();
+  const lowDelay = jitter.timers.history[0].delay;
   assert.ok(lowDelay >= 750 && lowDelay < 1000, `expected jittered 1s delay in [750, 1000), got ${lowDelay}`);
   stopJitter();
 });
 
 test("L5 browser online event cancels backoff, resets schedule, reconnects immediately, and cleans up", () => {
-  const timers = createFakeTimers();
-  const onlineTarget = createOnlineTarget();
-  const sockets = [];
-  class FakeSocket {
-    constructor() {
-      Object.assign(this, { sent: [], readyState: 1, closed: false });
-      sockets.push(this);
-    }
-    send(text) {
-      this.sent.push(JSON.parse(text));
-    }
-    close() {
-      this.closed = true;
-      this.readyState = 3;
-    }
-  }
+  const { sockets, timers, onlineTarget, options } = liveConnection();
   let reconnects = 0;
   const stop = subscribeLive("m_live01", () => {}, {
-    config: CONFIG,
-    WebSocketImpl: FakeSocket,
+    ...options,
     onReconnect: () => (reconnects += 1),
-    setTimer: timers.setTimer,
-    clearTimer: timers.clearTimer,
-    random: () => 1,
-    onlineTarget,
   });
-  assert.equal(onlineTarget.listeners.get("online")?.size, 1);
+  assert.equal(onlineTarget.listenerCount("online"), 1);
 
   // P2-4a: firing "online" BEFORE the very first connection_ack replaces socket #0,
   // and socket #1's first connection_ack must NOT trigger onReconnect!
@@ -482,47 +392,27 @@ test("L5 browser online event cancels backoff, resets schedule, reconnects immed
 
   // Unsubscribe removes online listener and prevents any further reconnects.
   stop();
-  assert.equal(onlineTarget.listeners.get("online")?.size || 0, 0);
+  assert.equal(onlineTarget.listenerCount("online"), 0);
   onlineTarget.emit("online");
   assert.equal(sockets.length, 6);
 });
 
 test("L6/L7 refusal and unsubscribe never reconnect, and stale socket callbacks are completely ignored", () => {
   for (const errorType of ["connection_error", "subscribe_error", "error"]) {
-    const timers = createFakeTimers();
-    const onlineTarget = createOnlineTarget();
-    const sockets = [];
+    const { sockets, timers, onlineTarget, options } = liveConnection();
     const changes = [];
     let refused = 0;
     let reconnects = 0;
-    class FakeSocket {
-      constructor() {
-        Object.assign(this, { sent: [], readyState: 1, closed: false });
-        sockets.push(this);
-      }
-      send(text) {
-        this.sent.push(JSON.parse(text));
-      }
-      close() {
-        this.closed = true;
-        this.readyState = 3;
-      }
-    }
     const stop = subscribeLive("m_live01", (c) => changes.push(c), {
-      config: CONFIG,
-      WebSocketImpl: FakeSocket,
+      ...options,
       onRefused: () => (refused += 1),
       onReconnect: () => (reconnects += 1),
-      setTimer: timers.setTimer,
-      clearTimer: timers.clearTimer,
-      random: () => 1,
-      onlineTarget,
     });
     const sock = sockets[0];
     sock.onmessage({ data: JSON.stringify({ type: errorType }) });
     assert.equal(refused, 1, errorType);
     assert.equal(sock.closed, true, errorType);
-    assert.equal(onlineTarget.listeners.get("online")?.size || 0, 0, errorType);
+    assert.equal(onlineTarget.listenerCount("online"), 0, errorType);
     // AppSync closing the socket right after refusal must NOT schedule a reconnect.
     sock.onclose();
     sock.onerror(new Error("after-refused"));
@@ -535,34 +425,14 @@ test("L6/L7 refusal and unsubscribe never reconnect, and stale socket callbacks 
   }
 
   // Stale socket callbacks after replacement and after unsubscribe.
-  const timers = createFakeTimers();
-  const onlineTarget = createOnlineTarget();
-  const sockets = [];
+  const { sockets, timers, onlineTarget, options } = liveConnection();
   const changes = [];
   let refused = 0;
   let reconnects = 0;
-  class FakeSocket {
-    constructor() {
-      Object.assign(this, { sent: [], readyState: 1, closed: false });
-      sockets.push(this);
-    }
-    send(text) {
-      this.sent.push(JSON.parse(text));
-    }
-    close() {
-      this.closed = true;
-      this.readyState = 3;
-    }
-  }
   const stop = subscribeLive("m_live01", (c) => changes.push(c), {
-    config: CONFIG,
-    WebSocketImpl: FakeSocket,
+    ...options,
     onRefused: () => (refused += 1),
     onReconnect: () => (reconnects += 1),
-    setTimer: timers.setTimer,
-    clearTimer: timers.clearTimer,
-    random: () => 1,
-    onlineTarget,
   });
   const s1 = sockets[0];
   s1.onopen();
@@ -602,9 +472,8 @@ test("L6/L7 refusal and unsubscribe never reconnect, and stale socket callbacks 
 
 test("P1-1: stale in-flight loadLiveConfig started before forgetLiveConfig never overwrites cache or clears newer pending", async () => {
   const { origin, ...base } = CONFIG;
-  let res1, res2;
-  const p1 = new Promise((r) => (res1 = r));
-  const p2 = new Promise((r) => (res2 = r));
+  const { promise: p1, resolve: res1 } = Promise.withResolvers();
+  const { promise: p2, resolve: res2 } = Promise.withResolvers();
   let calls = 0;
   const fetcher = () => {
     calls += 1;
@@ -637,42 +506,21 @@ test("P1-1: stale in-flight loadLiveConfig started before forgetLiveConfig never
 });
 
 test("PL-63c: offline-first-load or dropped initial WebSocket triggers onReconnect on first connection_ack", () => {
-  const sockets = [];
-  class FakeWS {
-    constructor(url, protocols) {
-      this.url = url;
-      this.protocols = protocols;
-      this.readyState = 0;
-      this.sent = [];
-      sockets.push(this);
-    }
-    send(msg) { this.sent.push(JSON.parse(msg)); }
-    close() { this.readyState = 3; }
-  }
-  const timers = [];
-  const listeners = new Map();
-  const onlineTarget = {
-    addEventListener(ev, fn) { listeners.set(ev, fn); },
-    removeEventListener(ev) { listeners.delete(ev); },
-  };
+  const { sockets, timers, options } = liveConnection(0);
   let reconnects = 0;
   const stop = subscribeLive("m_123456", () => {}, {
-    config: CONFIG,
-    WebSocketImpl: FakeWS,
-    onReconnect: () => { reconnects += 1; },
-    setTimer: (fn) => { timers.push(fn); return timers.length; },
-    clearTimer: () => {},
-    onlineTarget,
+    ...options,
+    onReconnect: () => (reconnects += 1),
   });
 
   // 1) Initial attempt fails BEFORE connection_ack (simulates offline-first-load / immediate socket drop)
   assert.equal(sockets.length, 1);
   sockets[0].onclose();
   assert.equal(reconnects, 0);
-  assert.equal(timers.length, 1, "reconnect timer scheduled");
+  assert.equal(timers.scheduled.size, 1, "reconnect timer scheduled");
 
   // 2) Network recovers and retry socket receives the VERY FIRST connection_ack -> MUST call onReconnect()!
-  timers.shift()();
+  timers.fireNext();
   assert.equal(sockets.length, 2);
   sockets[1].onopen();
   sockets[1].onmessage({ data: JSON.stringify({ type: "connection_ack" }) });
@@ -680,64 +528,36 @@ test("PL-63c: offline-first-load or dropped initial WebSocket triggers onReconne
 
   // 3) Healthy first connect without prior failure must NOT call onReconnect()
   let healthyReconnects = 0;
-  const healthySockets = [];
-  class HealthyWS {
-    constructor() { this.sent = []; healthySockets.push(this); }
-    send(msg) { this.sent.push(JSON.parse(msg)); }
-    close() {}
-  }
+  const healthy = liveConnection();
   const stop2 = subscribeLive("m_123456", () => {}, {
-    config: CONFIG,
-    WebSocketImpl: HealthyWS,
-    onReconnect: () => { healthyReconnects += 1; },
-    setTimer: () => 1,
-    clearTimer: () => {},
+    ...healthy.options,
+    onReconnect: () => (healthyReconnects += 1),
   });
-  healthySockets[0].onopen();
-  healthySockets[0].onmessage({ data: JSON.stringify({ type: "connection_ack" }) });
+  healthy.sockets[0].onopen();
+  healthy.sockets[0].onmessage({ data: JSON.stringify({ type: "connection_ack" }) });
   assert.equal(healthyReconnects, 0, "healthy first connection must not double-fetch via onReconnect");
   stop();
   stop2();
 });
 
 test("L8: subscribeLive multiplexes concurrent matches over ONE shared WebSocket and deduplicates refusal config refresh", async () => {
-  const timers = createFakeTimers();
-  const onlineTarget = createOnlineTarget();
-  const sockets = [];
-  class SharedFakeSocket {
-    constructor(url, protocols) {
-      Object.assign(this, { url, protocols, sent: [], readyState: 1, closed: false });
-      sockets.push(this);
-    }
-    send(text) {
-      this.sent.push(JSON.parse(text));
-    }
-    close() {
-      this.closed = true;
-      this.readyState = 3;
-    }
-  }
+  const { sockets, timers, onlineTarget, options } = liveConnection();
   const got1 = [], got2 = [], got3 = [], got1Dup = [];
   let rec1 = 0, rec2 = 0, rec3 = 0, ref1 = 0, ref2 = 0;
 
   // 1) Two concurrent matches share ONE socket & ONE online listener!
   const stop1 = subscribeLive("m_live01", (c) => got1.push(c), {
-    config: CONFIG, WebSocketImpl: SharedFakeSocket,
+    ...options,
     onReconnect: () => (rec1 += 1), onRefused: () => (ref1 += 1),
-    setTimer: timers.setTimer, clearTimer: timers.clearTimer, random: () => 1, onlineTarget,
   });
   const stop2 = subscribeLive("m_live02", (c) => got2.push(c), {
-    config: CONFIG, WebSocketImpl: SharedFakeSocket,
+    ...options,
     onReconnect: () => (rec2 += 1), onRefused: () => (ref2 += 1),
-    setTimer: timers.setTimer, clearTimer: timers.clearTimer, random: () => 1, onlineTarget,
   });
   // A second reader of the same match shares its AppSync subscription (RD-4): no second socket, no second copy of each message.
-  const stop1Dup = subscribeLive("m_live01", (c) => got1Dup.push(c), {
-    config: CONFIG, WebSocketImpl: SharedFakeSocket,
-    setTimer: timers.setTimer, clearTimer: timers.clearTimer, random: () => 1, onlineTarget,
-  });
+  const stop1Dup = subscribeLive("m_live01", (c) => got1Dup.push(c), options);
   assert.equal(sockets.length, 1, "Multiple live cards MUST multiplex over 1 shared WebSocket");
-  assert.equal(onlineTarget.listeners.get("online")?.size, 1, "Shared connection registers 1 online listener");
+  assert.equal(onlineTarget.listenerCount("online"), 1, "Shared connection registers 1 online listener");
 
   const s0 = sockets[0];
   s0.onopen();
@@ -750,9 +570,8 @@ test("L8: subscribeLive multiplexes concurrent matches over ONE shared WebSocket
 
   // 2) Late joiner on already-acked socket subscribes immediately without opening a 2nd socket or firing onReconnect!
   const stop3 = subscribeLive("m_live03", (c) => got3.push(c), {
-    config: CONFIG, WebSocketImpl: SharedFakeSocket,
+    ...options,
     onReconnect: () => (rec3 += 1),
-    setTimer: timers.setTimer, clearTimer: timers.clearTimer, random: () => 1, onlineTarget,
   });
   assert.equal(sockets.length, 1);
   assert.equal(s0.sent.filter((m) => m.type === "subscribe").length, 3);
@@ -780,10 +599,7 @@ test("L8: subscribeLive multiplexes concurrent matches over ONE shared WebSocket
   assert.equal(got1Dup.length, 1);
   // A reader that joins a match already subscribed asks for nothing, and hears it.
   const gotLate = [];
-  const stopLate = subscribeLive("m_live01", (c) => gotLate.push(c), {
-    config: CONFIG, WebSocketImpl: SharedFakeSocket,
-    setTimer: timers.setTimer, clearTimer: timers.clearTimer, random: () => 1, onlineTarget,
-  });
+  const stopLate = subscribeLive("m_live01", (c) => gotLate.push(c), options);
   assert.equal(s0.sent.filter((m) => m.type === "subscribe").length, 3);
   s0.onmessage({ data: JSON.stringify({ type: "data", id: id1, event: JSON.stringify({ match: "m_live01", revision: 3 }) }) });
   assert.deepEqual([got1.length, gotLate.length], [3, 1]);
@@ -821,7 +637,7 @@ test("L8: subscribeLive multiplexes concurrent matches over ONE shared WebSocket
   assert.equal(ref1, 1);
   assert.equal(ref2, 1);
   assert.equal(s1.closed, true);
-  assert.equal(onlineTarget.listeners.get("online")?.size || 0, 0);
+  assert.equal(onlineTarget.listenerCount("online"), 0);
   // Both refused cards call forgetLiveConfig(initialCfg) + loadLiveConfig(...) -> ONLY ONE new /live/config request!
   forgetLiveConfig(initialCfg);
   const pA = loadLiveConfig({ origin, fetcher, now: 200 });

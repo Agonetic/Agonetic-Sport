@@ -10,15 +10,27 @@ function playable(replay) {
     !home?.id ||
     !away?.id ||
     !Array.isArray(goals) ||
-    !(points?.length > 1) ||
+    !Array.isArray(points) ||
+    points.length < 2 ||
     !points.every(
-      (p) => p?.length === 3 && p.every((v) => finite(v) && v >= 0 && v <= 1),
+      (p) =>
+        Array.isArray(p) &&
+        p.length === 3 &&
+        p.every((v) => finite(v) && v >= 0 && v <= 1) &&
+        // The builder rounds the three chances to four decimals, then rounds the last interpolated points again.
+        Math.abs(p[0] + p[1] + p[2] - 1) < 0.00025,
     ) ||
-    !goals.every((g) => g.minute > 0 && g.minute < points.length)
+    !goals.every(
+      (g) =>
+        Number.isInteger(g?.minute) &&
+        g.minute > 0 &&
+        g.minute < points.length &&
+        (g.side === "home" || g.side === "away"),
+    )
   )
     return false;
   const lead = Math.sign(goalsOf(goals, "home") - goalsOf(goals, "away"));
-  return points.at(-1)[1 - lead] === 1;
+  return points.at(-1).every((v, i) => v === Number(i === 1 - lead));
 }
 export const cleanReplays = (body) =>
   Array.isArray(body?.replays) ? body.replays.filter(playable) : [];
@@ -47,8 +59,7 @@ export function sceneAt({ goals, points }, at) {
 }
 
 /** Both sides' lines up to a minute, [[minute, chance]…], with one more point at each goal. */
-export function tracks(replay, at) {
-  const now = sceneAt(replay, at);
+export function tracks(replay, at, now = sceneAt(replay, at)) {
   const line = (i, end) => {
     const out = [];
     for (let m = 0; m <= Math.floor(now.minute); m++) {

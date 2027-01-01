@@ -38,12 +38,13 @@ const SEARCH_CACHE = { ttl: 240, maxBytes: 32 * 1024, headers: { "X-Vega-Search-
 export const WORD_SPLIT = /[\s\-'’.]+/;
 export const WORD_SEPARATORS =
   "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff-'’.";
+// v5: numbered clubs also answer their compact initials, with or without the number.
 // v2: players ranked by relevance (an answer kept under v1 had the prefix order). v3: those stored as "J. Last" answer their full name. v4: « bodo » finds Bodø.
 const searchTag = (version, season, needle, clubsOnly, clubTeam, full) => {
   // An alias can be withdrawn or restored between two catalogue publications.
   const inputs = [version, season, needle];
   if (!clubsOnly && usesFullName(needle)) inputs.push(full);
-  return `W/"search${clubsOnly ? "-clubs" : clubTeam ? "-club-team" : ""}-v4-${createHash("sha256").update(JSON.stringify(inputs)).digest("hex")}"`;
+  return `W/"search${clubsOnly ? "-clubs" : clubTeam ? "-club-team" : ""}-v5-${createHash("sha256").update(JSON.stringify(inputs)).digest("hex")}"`;
 };
 
 // $1 needle, $2 season, $3 %needle%, $4 needle%, $5 %term% patterns, $6 terms, $7 the
@@ -198,9 +199,17 @@ const playerCtes = (full, clubTeam) => {
 const searchSql = (players = "") => `/*vega:v2:search*/
 WITH ${players ? players + ", " : ""}club_names AS MATERIALIZED (
  SELECT t.team_id,t.public_id AS id,t.name,t.image_url,t.country,
- CASE WHEN t.search_key=$1 OR t.initials_key=$1 THEN 0 WHEN t.search_key LIKE $4 THEN 1 ELSE 2 END AS rank
+ CASE WHEN t.search_key=$1 OR t.initials_key=$1 OR (n.numbered AND $1 IN (n.compact,n.letters)) THEN 0
+      WHEN t.search_key LIKE $4 THEN 1 ELSE 2 END AS rank
  FROM api.team_keys t
- WHERE t.search_key LIKE $3 OR t.initials_key LIKE $4
+ -- 057 stores "1. fub" for "1. FC Union Berlin". Keep the indexed literal prefix.
+ -- The pattern-ops interval [0,:) limits the extra spellings to names starting with a digit.
+ CROSS JOIN LATERAL (VALUES (
+   t.initials_key ~>=~ '0' AND t.initials_key ~<~ ':',
+   regexp_replace(t.initials_key,'[^[:alnum:]]','','g'),
+   regexp_replace(t.initials_key,'^[^[:alpha:]]+','')
+ )) n(numbered,compact,letters)
+ WHERE t.search_key LIKE $3 OR t.initials_key LIKE $4 OR (n.numbered AND (n.compact LIKE $4 OR n.letters LIKE $4))
 ), preferred_clubs AS MATERIALIZED (
  SELECT c.* FROM club_names c WHERE c.rank<2 AND EXISTS (SELECT 1 FROM api.team_editions e WHERE e.team_id=c.team_id AND e.season=$2)
  ORDER BY c.rank,c.name,c.id LIMIT 5

@@ -40,29 +40,37 @@ export const nationLines = (players) =>
 export const fullLines = (lines) =>
   lines.map((line, i) => line.players.length === LINES[i][2]);
 
+/** Every nation with its lines, the selected one and its rank in each line. */
+export function readNationLines(nations, id) {
+  const read = nations.map((n) => {
+    const lines = nationLines(n.players),
+      has = fullLines(lines);
+    return { ...n, lines, has, full: has.every(Boolean) };
+  });
+  const own = read.find((n) => n.id === id);
+  const ranks = own
+    ? LINES.map(([key], i) => {
+        const known = read.filter((n) => n.has[i]);
+        return {
+          key,
+          rank: own.has[i]
+            ? 1 +
+              known.filter((n) => n.lines[i].score > own.lines[i].score + 1e-9)
+                .length
+            : null,
+          count: known.length,
+        };
+      })
+    : null;
+  return { read, own, ranks };
+}
+
 /**
  * One nation's rank in each line among the nations that have that line complete:
  * [{key, rank, count}], rank null when its own is not. Null without the nation.
  */
 export function lineRanks(nations, id) {
-  const read = nations.map((n) => {
-    const lines = nationLines(n.players);
-    return { id: n.id, lines, full: fullLines(lines) };
-  });
-  const own = read.find((n) => n.id === id);
-  if (!own) return null;
-  return LINES.map(([key], i) => {
-    const known = read.filter((n) => n.full[i]);
-    return {
-      key,
-      rank: own.full[i]
-        ? 1 +
-          known.filter((n) => n.lines[i].score > own.lines[i].score + 1e-9)
-            .length
-        : null,
-      count: known.length,
-    };
-  });
+  return readNationLines(nations, id).ranks;
 }
 
 /** The nations' Elo joins two scales before this date. */

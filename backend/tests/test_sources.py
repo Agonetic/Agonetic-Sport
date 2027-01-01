@@ -55,12 +55,11 @@ def no_players(url, headers=None):
 
 class FakeSource:
     def __init__(self, pages):
-        self.pages, self.calls = pages, []
+        self.pages = pages
 
     def __call__(self, url):
         query = parse_qs(urlparse(url).query)
         key = (query["coefficientType"][0], int(query["seasonYear"][0]), int(query["page"][0]))
-        self.calls.append(key)
         if key not in self.pages:
             raise SourceError("HTTP_404")
         return json.loads(json.dumps(self.pages[key]))
@@ -479,7 +478,11 @@ class UefaTest(unittest.TestCase):
         target = urlparse(DSN)
         if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
             raise RuntimeError("dedicated local sources DB required")
+        from vega.store import Store
+
         cls.db = fresh(DSN)
+        with cls.db.transaction():
+            cls.season = Store(cls.db).season("2025/2026")
         x = cls.db.execute
         x("INSERT INTO core.countries(code) VALUES ('FRA'), ('ESP')")
         x("""INSERT INTO core.teams(id, name, country_code) VALUES
@@ -606,13 +609,10 @@ class UefaTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT merged_into FROM core.teams WHERE id=%s", (celta_uefa_only,)).fetchone(), (6,))  # a pointer
 
     def test_a_club_without_country_takes_its_league_country(self):
-        from vega.store import Store
-
         x = self.db.execute
         x("INSERT INTO core.countries(code) VALUES ('UEFA') ON CONFLICT DO NOTHING")
         x("INSERT INTO core.competitions(id, name, country_code, kind) VALUES (1950, 'Ligue 1 (test)', 'FRA', 'league'), (1951, 'Champions League (test)', 'UEFA', NULL), (1952, 'Liga (test)', 'ESP', 'league')")
-        with self.db.transaction():
-            season = Store(self.db).season("2025/2026")
+        season = self.season
         x("INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label) VALUES (1950, 1950, %s, '2025/2026'), (1951, 1951, %s, '2025/2026'), (1952, 1952, %s, '2025/2026')", (season, season, season))
         # Brest last played in Europe, with Ligue 1 before that and a later canceled Spanish fixture.
         x("INSERT INTO core.teams(id, name) VALUES (60, 'Stade Brestois'), (61, 'Opponent')")
@@ -727,7 +727,6 @@ class UefaTest(unittest.TestCase):
 
     def test_fifa_editions(self):
         x = self.db.execute
-        x("INSERT INTO core.countries(code) VALUES ('FRA') ON CONFLICT DO NOTHING")
         x("INSERT INTO core.teams(id, name, country_code, is_national) VALUES (20, 'France', 'FRA', true)")
         dates = [{"id": "FRS_Male_Football_20261007", "date": "2026-10-07"}, {"id": "id14870", "date": "2025-09-18"},
                  {"id": "FRS_future", "date": "2027-01-01"}, {"id": "id2", "date": "1993-08-08"}]
@@ -784,11 +783,7 @@ class UefaTest(unittest.TestCase):
         self.assertEqual(sources.run_due(self.db, get, failed + sources.RETRY_AFTER, names={"fifa"}), {("fifa", "fifa_men:editions"): "INVALID_ROW"})
 
     def test_sportscore_official_tables(self):
-        from vega.store import Store
-
         x = self.db.execute
-        with self.db.transaction():
-            Store(self.db).season("2025/2026")
         x("INSERT INTO core.competitions(id, name, country_code, kind) VALUES (70, 'Ligue 1', 'FRA', 'league')")
         x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('competition','pitchapi','l_3FJFUl',70)")
         x("INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label, is_current) VALUES (70, 70, 2025, '2025/2026', true)")
@@ -914,11 +909,8 @@ class UefaTest(unittest.TestCase):
             self.assertEqual(x("SELECT wikidata_fetched_at FROM core.teams WHERE id=5606").fetchone(), (NOW,))
 
     def test_wikidata_restores_only_verified_club_associations_and_retains_history(self):
-        from vega.store import Store
-
         x = self.db.execute
         with self.db.transaction(force_rollback=True):
-            Store(self.db).season("2025/2026")
             x("INSERT INTO core.competitions(id, name) VALUES (5600, 'Association Test')")
             x("INSERT INTO core.competition_seasons(id,competition_id,season_id,is_current) VALUES(5600,5600,2025,true)")
             x("INSERT INTO core.teams(id, name, country_code) VALUES (5601,'First','FRA'), (5602,'Second','FRA')")
@@ -954,11 +946,8 @@ class UefaTest(unittest.TestCase):
             self.assertEqual(x("SELECT founded_year FROM core.teams WHERE id=5601").fetchone()[0], 1910)
 
     def test_wikidata_portrait_retry_only_reopens_unresolved_lineup_coaches_in_bounded_batches(self):
-        from vega.store import Store
-
         x = self.db.execute
         with self.db.transaction(force_rollback=True):
-            Store(self.db).season("2025/2026")
             x("INSERT INTO core.competitions(id, name) VALUES (7300, 'Coach League')")
             x("INSERT INTO core.competition_seasons(id, competition_id, season_id) VALUES (7300, 7300, 2025)")
             x("""INSERT INTO core.coaches(id, name, portrait_checked_at, portrait_lookup_version)
@@ -1033,11 +1022,8 @@ class UefaTest(unittest.TestCase):
                                   WHERE team_id IN (7101,7102) ORDER BY 1""").fetchall(), [(7101, True), (7102, False)])
 
     def test_wikidata_a_full_batch_of_failures_cannot_starve_the_next_batch(self):
-        from vega.store import Store
-
         x = self.db.execute
         with self.db.transaction(force_rollback=True), patch.object(wikidata, "BATCH", 2):
-            Store(self.db).season("2025/2026")
             x("INSERT INTO core.competitions(id,name) VALUES (7300,'Queue')")
             x("INSERT INTO core.competition_seasons(id,competition_id,season_id,is_current) VALUES(7300,7300,2025,true)")
             x("UPDATE core.teams SET wikidata_fetched_at=%s", (NOW,))
@@ -1067,11 +1053,7 @@ class UefaTest(unittest.TestCase):
                 self.assertEqual(x(f"SELECT id FROM core.{table} WHERE id BETWEEN 7301 AND 7305 AND wikidata_fetched_at IS NOT NULL").fetchall(), [(7305,)])
 
     def test_wikidata_clubs_stadiums_portraits_and_plans(self):
-        from vega.store import Store
-
         x = self.db.execute
-        with self.db.transaction():
-            Store(self.db).season("2025/2026")
         x("INSERT INTO core.countries(code) VALUES ('ESP') ON CONFLICT DO NOTHING")
         x("INSERT INTO core.competitions(id, name) VALUES (80, 'Liga Test')")
         x("INSERT INTO core.competition_seasons(id, competition_id, season_id, is_current) VALUES (80, 80, 2025, true)")
@@ -1139,11 +1121,8 @@ class UefaTest(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_wikidata_one_failing_club_does_not_stop_the_others(self):
-        from vega.store import Store
-
         x = self.db.execute
         with self.db.transaction(force_rollback=True):
-            Store(self.db).season("2025/2026")
             x("INSERT INTO core.countries(code) VALUES ('ESP') ON CONFLICT DO NOTHING")
             x("INSERT INTO core.competitions(id, name) VALUES (86, 'Liga Bridge')")
             x("INSERT INTO core.competition_seasons(id, competition_id, season_id, is_current) VALUES (86, 86, 2025, true)")
@@ -1222,11 +1201,7 @@ class UefaTest(unittest.TestCase):
                 self.assertEqual(stamps, {81001: NOW - player_facts.PERIOD + player_facts.RETRY, 81002: NOW})
 
     def test_wikidata_players_are_linked_inside_their_club(self):
-        from vega.store import Store
-
         x = self.db.execute
-        with self.db.transaction():
-            Store(self.db).season("2025/2026")
         x("INSERT INTO core.competitions(id, name) VALUES (87, 'Liga Joueurs')")
         x("INSERT INTO core.competition_seasons(id, competition_id, season_id, is_current) VALUES (87, 87, 2025, true)")
         x("INSERT INTO core.teams(id, name, country_code) VALUES (70, 'Club Soixante', 'FRA'), (71, 'Club En Panne', 'FRA'), (72, 'Club Sans Lien', 'FRA')")
@@ -1908,7 +1883,6 @@ class UefaTest(unittest.TestCase):
     def test_open_matchday_reads_everything_before_it_writes(self):
         """P1, P7, P12, P13: each file once, with no transaction open; a competition that cannot be read leaves the others; a
         host that stops answering is not asked fifty times, what was read is written, and the rest comes first an hour later."""
-        from vega.sources import open_matchday
 
         db = self.slow_base()
         folders = [f"{country}_CUP_test-cup" for country in ("ALB", "AND", "ARM", "AUT", "AZE", "BEL", "BIH", "BUL", "CRO", "CZE", "DEN", "ENG")]
@@ -1979,11 +1953,7 @@ class UefaTest(unittest.TestCase):
             self.assertEqual(night(start + timedelta(hours=4)), ("ok", list(range(12))))
 
     def test_player_honours(self):
-        from vega.store import Store
-
         x = self.db.execute
-        with self.db.transaction():
-            Store(self.db).season("2025/2026")
         x("INSERT INTO core.competitions(id, name) VALUES (85, 'Liga H')")
         x("INSERT INTO core.competition_seasons(id, competition_id, season_id) VALUES (85, 85, 2025)")
         x("INSERT INTO core.teams(id, name) VALUES (85, 'Inter Miami')")
@@ -2014,11 +1984,8 @@ class UefaTest(unittest.TestCase):
         self.assertEqual(x("SELECT rows_written, unmatched FROM ops.source_runs WHERE source='wikimedia'").fetchone(), (1, 1))
 
     def test_player_honours_reach_the_players_never_read(self):
-        from vega.store import Store
-
         x = self.db.execute
         with self.db.transaction(force_rollback=True):
-            Store(self.db).season("2025/2026")
             x("UPDATE core.players SET honours_checked_at = %s", (NOW,))
             x("INSERT INTO core.competitions(id, name) VALUES (86, 'Liga I')")
             x("INSERT INTO core.competition_seasons(id, competition_id, season_id) VALUES (86, 86, 2025)")

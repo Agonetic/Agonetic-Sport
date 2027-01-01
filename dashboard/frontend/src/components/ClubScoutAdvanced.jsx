@@ -283,6 +283,12 @@ export function SetPieces({ dossier, detailState }) {
     );
   }
   const p = dossier.shotsAll;
+  // An inserted club or one in a mixed pool keeps its own competition's rates.
+  const competition =
+    (dossier.referential?.inserted || dossier.referential?.multi
+      ? dossier.self.league
+      : dossier.league
+    )?.name || td("club.squad.allCompsLower");
   const fast = p.for.fastBreak,
     fastAgainst = p.against.fastBreak;
   const setFor = ["corner", "setPiece", "freeKick"].reduce(
@@ -340,6 +346,7 @@ export function SetPieces({ dossier, detailState }) {
           {p.matches > 0 && (
             <p className={c.note}>
               {td("club.adv.setShareNote", {
+                competition,
                 share: fmtNum(dossier.self.values.setShare, 0, false, locale),
                 median: fmtNum(
                   dossier.stats.setShare?.median,
@@ -366,7 +373,7 @@ export function SetPieces({ dossier, detailState }) {
         <Card
           title={td("club.adv.setPiecesForAgainstTitle")}
           term="Coups de pied arrêtés, pour et contre"
-          text={td("club.adv.inLeaguePerMatch")}
+          text={td("club.adv.inLeaguePerMatch", { competition })}
         >
           <MirrorBars
             dossier={dossier}
@@ -408,6 +415,18 @@ export function Finishing({ dossier, detailState }) {
   const finishing = seasonTotal(self, "finishing").value,
     placement = seasonTotal(self, "placement").value,
     keeper = seasonTotal(self, "keeper").value;
+  const rateRank = (key) => {
+    const rank = self.ranks[key];
+    const place =
+      rank == null
+        ? td("club.unranked")
+        : td("shared.rankOfTotal", {
+            rank: ordinal(rank, lang),
+            total: dossier.clubs.filter((c) => c.ranks[key] != null).length,
+          });
+    const rate = fmtNum(self.values[key], 2, true, locale);
+    return `${td("player.mode.perMatch")} ${rate} · ${place}`;
+  };
   return (
     <Section>
       <Kpis
@@ -415,10 +434,7 @@ export function Finishing({ dossier, detailState }) {
           [
             td("club.adv.goalsMinusXg"),
             fmtNum(finishing, 1, true, locale),
-            td("shared.rankOfTotal", {
-              rank: ordinal(self.ranks.finishing, lang),
-              total: dossier.clubs.length,
-            }),
+            rateRank("finishing"),
             toneOf(finishing),
             "Buts − xG",
           ],
@@ -432,10 +448,7 @@ export function Finishing({ dossier, detailState }) {
           [
             td("club.adv.goalsPrevented"),
             fmtNum(keeper, 1, true, locale),
-            td("shared.rankOfTotal", {
-              rank: ordinal(self.ranks.keeper, lang),
-              total: dossier.clubs.length,
-            }),
+            rateRank("keeper"),
             toneOf(keeper),
             "Buts évités (gardien)",
           ],

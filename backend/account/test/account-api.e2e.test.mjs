@@ -106,7 +106,7 @@ async function step(name, expected, method, route, { body, origin = SITE, sub = 
 
 // What a second device holds: the same site, other choices (a null theme, no country, no list entry).
 const DEVICE_B = { ...contract(), theme: null, country: null, homePriority: "location", lists: [{ id: "main", name: "Sélection du téléphone", entries: [] }], activeList: "main", views: [], comparison: [] };
-const GONE = { accounts: 0, preferences: 0, stripe_customers: 0, subscriptions: 0, grants: 0, withdrawals: 0, assistant_attempts: 0, assistant_usage: 0, assistant_conversations: 0, assistant_turns: 0, alert_targets: 0, alerts: 0, alert_finds: 0, alert_deliveries: 0, mcp_apps: 0, mcp_keys: 0, mcp_usage: 0, weekly_matches: 0, erasures: 1 };
+const GONE = { accounts: 0, preferences: 0, stripe_customers: 0, subscriptions: 0, grants: 0, withdrawals: 0, assistant_attempts: 0, assistant_usage: 0, assistant_conversations: 0, assistant_turns: 0, alert_targets: 0, alerts: 0, alert_finds: 0, alert_deliveries: 0, mcp_apps: 0, mcp_keys: 0, mcp_records: 0, mcp_usage: 0, weekly_matches: 0, erasures: 1 };
 
 function scenario(name, run) {
   test(name, { skip }, async () => {
@@ -121,37 +121,34 @@ function scenario(name, run) {
 }
 
 scenario("X10: the whole path, from the first sign-in to nothing left", async () => {
-  // 1. First sign-in: the account is created at level 1, not yet onboarded, and gets a pass.
   const signIn = await step("sign in", { status: 200, created: true, level: 1, isOnboarded: false }, "POST", "/account/session");
   assert.equal(signIn.body.created, true);
   assert.equal(signIn.body.level, 1);
   assert.equal(signIn.body.isOnboarded, false);
   assert.deepEqual(verifyPass(signIn.body.pass, keyring, NOW), { ok: true, accountId: ACCOUNT, level: 1, match: null, expiresAt: signIn.body.passExpiresAt });
 
-  // 1b. Complete onboarding: idempotent, reflected by subsequent sessions.
+  // Complete onboarding: idempotent, reflected by subsequent sessions.
   const onboarded = await step("complete onboarding", { status: 200, isOnboarded: true }, "POST", "/account/onboarding");
   assert.equal(onboarded.body.isOnboarded, true);
   assert.ok(!Number.isNaN(Date.parse(onboarded.body.onboardedAt)));
   const onboardedAgain = await step("complete onboarding again (idempotent)", { status: 200, isOnboarded: true }, "POST", "/account/onboarding");
   assert.deepEqual(onboardedAgain.body, onboarded.body);
 
-  // 2. Never saved: null, without revision.
   const empty = await step("read before any save", { status: 200, answer: { contract: null, revision: null } }, "GET", "/account/preferences");
   assert.deepEqual(empty.body, { contract: null, revision: null });
 
-  // 3. Device A writes the site's complete contract.
   const written = await step("device A writes the complete contract", { status: 200, answer: { revision: 1 } }, "PUT", "/account/preferences", { body: contract(), createOnly: true });
   assert.deepEqual(written.body, { revision: 1 });
   const raced = await step("device B also saw an empty account", { status: 409, code: "STALE", revision: 1 }, "PUT", "/account/preferences", { body: DEVICE_B, createOnly: true });
   assert.equal(raced.body.error.code, "STALE");
   assert.equal(raced.body.revision, 1);
 
-  // 4. Read back: deep-equal (C6); the keys come back in jsonb's order, which does not matter.
+  // Read back: deep-equal (C6); the keys come back in jsonb's order, which does not matter.
   const back = await step("read back", { status: 200, answer: "deep-equal to what was written, revision 1" }, "GET", "/account/preferences");
   assert.deepEqual(back.body, { contract: contract(), revision: 1 });
   back.record.keyOrderKept = JSON.stringify(back.body.contract) === JSON.stringify(contract());
 
-  // 5. Device A saves again; device B, which read revision 1, is refused, then reads and writes.
+  // Device A saves again; device B, which read revision 1, is refused, then reads and writes.
   await step("device A saves again", { status: 200, answer: { revision: 2 } }, "PUT", "/account/preferences", { body: contract({ focus: "europe" }) });
   const signInB = await step("device B signs in", { status: 200, created: false, isOnboarded: true }, "POST", "/account/session");
   assert.equal(signInB.body.isOnboarded, true);
@@ -165,7 +162,6 @@ scenario("X10: the whole path, from the first sign-in to nothing left", async ()
   const third = await step("device A reads device B's document", { status: 200, answer: "device B's document, revision 3" }, "GET", "/account/preferences");
   assert.deepEqual(third.body, { contract: DEVICE_B, revision: 3 });
 
-  // 6. Export: everything the base holds for this id, compared with the rows themselves.
   const exported = await step("export", { status: 200, answer: "every row of the account" }, "GET", "/account/export");
   assert.match(exported.out.headers["content-disposition"], /^attachment; filename="agonetic-account-export\.json"$/);
   const x = exported.body;
@@ -185,30 +181,28 @@ scenario("X10: the whole path, from the first sign-in to nothing left", async ()
   assert.equal(x.preferences.updatedAt, row.updated_at.toISOString());
   assert.deepEqual(x.stripe, { customer: null, subscriptions: [] });
 
-  // 7. Deletion without a Neon key: refused, nothing erased (X3).
-  const before = await rowsOf(db, ACCOUNT);
+  // Deletion without a Neon key: refused, nothing erased (X3).
   const closed = await step("delete without a Neon key", { status: 503, code: "DELETION_UNAVAILABLE", rows: "unchanged" }, "DELETE", "/account", { handler: frontWithoutNeon });
   assert.equal(closed.body.error.code, "DELETION_UNAVAILABLE");
-  assert.deepEqual(await rowsOf(db, ACCOUNT), before);
+  assert.deepEqual(closed.record.rows, exported.record.rows);
   assert.equal(neonCalls.length, 0);
 
-  // 8. Deletion: AWS rows first, then Neon.
+  // Deletion: AWS rows first, then Neon.
   const gone = await step("delete", { status: 200, answer: { erased: true, identityDeleted: true } }, "DELETE", "/account");
   assert.deepEqual(gone.body, { erased: true, identityDeleted: true });
   assert.deepEqual(neonCalls, [ACCOUNT]);
-  assert.deepEqual(await rowsOf(db, ACCOUNT), GONE);
+  assert.deepEqual(gone.record.rows, GONE);
 
-  // 9. Device B still holds a valid token: its next save is refused, nothing comes back (X9).
+  // Device B still holds a valid token: its next save is refused, nothing comes back (X9).
   const late = await step("device B saves after the deletion", { status: 410, code: "ACCOUNT_ERASED" }, "PUT", "/account/preferences", { body: DEVICE_B });
   assert.equal(late.body.error.code, "ACCOUNT_ERASED");
   await step("device B signs in after the deletion", { status: 410, code: "ACCOUNT_ERASED" }, "POST", "/account/session");
   await step("device B completes onboarding after the deletion", { status: 410, code: "ACCOUNT_ERASED" }, "POST", "/account/onboarding");
-  await step("export after the deletion", { status: 410, code: "ACCOUNT_ERASED" }, "GET", "/account/export");
-  assert.deepEqual(await rowsOf(db, ACCOUNT), GONE);
+  const lateExport = await step("export after the deletion", { status: 410, code: "ACCOUNT_ERASED" }, "GET", "/account/export");
+  assert.deepEqual(lateExport.record.rows, GONE);
 
-  // 10. The deletion repeated (a retry after a lost answer) succeeds.
-  await step("delete again", { status: 200 }, "DELETE", "/account");
-  assert.deepEqual(await rowsOf(db, ACCOUNT), GONE);
+  const repeated = await step("delete again", { status: 200 }, "DELETE", "/account");
+  assert.deepEqual(repeated.record.rows, GONE);
 });
 
 scenario("X2: an account the base does not hold exports as empty", async () => {
@@ -216,5 +210,5 @@ scenario("X2: an account the base does not hold exports as empty", async () => {
   assert.equal(out.body.account, null);
   assert.equal(out.body.preferences, null);
   assert.deepEqual(out.body.stripe, { customer: null, subscriptions: [] });
-  assert.deepEqual(await rowsOf(db, "never-signed-in"), { accounts: 0, preferences: 0, stripe_customers: 0, subscriptions: 0, grants: 0, withdrawals: 0, assistant_attempts: 0, assistant_usage: 0, assistant_conversations: 0, assistant_turns: 0, alert_targets: 0, alerts: 0, alert_finds: 0, alert_deliveries: 0, mcp_apps: 0, mcp_keys: 0, mcp_usage: 0, weekly_matches: 0, erasures: 0 });
+  assert.deepEqual(out.record.rows, { accounts: 0, preferences: 0, stripe_customers: 0, subscriptions: 0, grants: 0, withdrawals: 0, assistant_attempts: 0, assistant_usage: 0, assistant_conversations: 0, assistant_turns: 0, alert_targets: 0, alerts: 0, alert_finds: 0, alert_deliveries: 0, mcp_apps: 0, mcp_keys: 0, mcp_records: 0, mcp_usage: 0, weekly_matches: 0, erasures: 0 });
 });

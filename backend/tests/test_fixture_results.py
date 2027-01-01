@@ -211,6 +211,17 @@ class FixtureResults(unittest.TestCase):
         return PitchResult({"league": {"id": key, "season": label}, "matches": [self.row if row is None else row]},
                            collector_received_at=self.now)
 
+    def test_country_blocks_calendar_before_fetch_and_before_save(self):
+        response = self.response()
+        response.data["league"]["country_code"] = "SWE"
+        self.assertNotEqual(self.cli(LEAGUE, response)[0], 0)
+        self.assertFalse(self.ledger())
+        self.sql("INSERT INTO core.countries(code) VALUES ('NZL') ON CONFLICT DO NOTHING")
+        self.sql("UPDATE core.competitions SET country_code='NZL'")
+        rc, _, fetch = self.cli(LEAGUE)
+        self.assertNotEqual(rc, 0)
+        fetch.assert_not_called()
+
     def test_one_shot_scoped_idempotent_and_private(self):
         for expected in (1, 0):
             rc, report, fetch = self.cli(LEAGUE, self.response())

@@ -1,6 +1,6 @@
 // The forecasts at kick-off of every match played in five leagues since August 2025, beside the results, for
-// « Précision » (docs/FAILURE_MODES_TOOLS.md § 3). They are the first point of /api/forecasts/live: worked out with
-// the present model, not archived before the match.
+// « Précision » (docs/FAILURE_MODES_TOOLS.md § 3). A match can use a held forecast or minute zero of
+// /api/forecasts/live, which may itself use saved inputs. builtAt dates the compilation.
 //   node dashboard/scripts/build-forecast-record.mjs [held.json]
 import { existsSync, mkdtempDisposableSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -54,7 +54,11 @@ function prediction(p, v) {
 }
 
 function readMatch(id) {
-  if (held[id]?.p) return prediction(held[id].p, held[id].v);
+  if (held[id]?.p) {
+    const saved = prediction(held[id].p, held[id].v);
+    coverage.reused.push(id);
+    return saved;
+  }
   return get("/api/forecasts/live?" + new URLSearchParams({ match: id }), (live) => {
     if (live?.match !== id || !Array.isArray(live.points) || !live.model?.version) throw Error("Incomplete match response");
     const start = live.points.find((point) => point.minute === 0);
@@ -62,7 +66,7 @@ function readMatch(id) {
   }, true);
 }
 
-const coverage = { eligible: matches.size, missing: [], failed: [] };
+const coverage = { eligible: matches.size, missing: [], failed: [], reused: [] };
 const queue = matches.values();
 await Promise.all(Array.from({ length: 8 }, async () => {
   for (const match of queue) {
@@ -76,6 +80,7 @@ await Promise.all(Array.from({ length: 8 }, async () => {
 }));
 coverage.missing.sort();
 coverage.failed.sort();
+coverage.reused.sort();
 
 const clubs = new Map(), at = (team) => {
   if (!clubs.has(team.id)) clubs.set(team.id, [clubs.size, team.name]);

@@ -1,9 +1,9 @@
 """A Deploy and PannaData's switch (backend/panna/FAILURE_MODES.md GH278-ah; the wiring test_panna_infra.py pins).
 
 The real infra/aws/deploy.sh and infra/aws/ci/secrets.sh, offline, with the stateful stand-ins of test_account_deploy.py
-(deploy_fakes.py on PATH; one evidence JSON per run in its directory). SSM /vega/v2/panna-deploy absent or off: nothing
-of PannaData. On: the login's password and URL created through files before the worker stack, Panna=true on both
-worker passes and on the alerts stack, the migrate task after them. Any other value: refused before anything changes.
+(deploy_fakes.py on PATH). A missing /vega/v2/panna-deploy leaves the stack setting alone. Off sets Panna=false
+and keeps stored credentials. On prepares credentials before the worker stack and sets Panna=true on both worker
+passes and the alerts stack. Other values stop deployment before any changes.
 
   PYTHONPATH=backend:backend/tests python3 -m unittest -v test_panna_deploy
   VEGA_PANNA_DEPLOY_SCRIPT=<another deploy.sh> …   # the red run against the base commit's script
@@ -14,6 +14,7 @@ from pathlib import Path
 import unittest
 
 import test_account_deploy as accounts
+from deploy_repo import option_values
 
 SWITCH = "/vega/v2/panna-deploy"
 SCRIPT = Path(os.environ.get("VEGA_PANNA_DEPLOY_SCRIPT") or accounts.ROOT / "infra/aws/deploy.sh")
@@ -21,17 +22,8 @@ SCRIPT = Path(os.environ.get("VEGA_PANNA_DEPLOY_SCRIPT") or accounts.ROOT / "inf
 
 def overrides(run, stack):
     """The --parameter-overrides of each `cloudformation deploy` of `stack`, in order."""
-    out = []
-    for a in run.aws("cloudformation", "deploy"):
-        if a[a.index("--stack-name") + 1] != stack or "--parameter-overrides" not in a:
-            continue
-        pairs = []
-        for pair in a[a.index("--parameter-overrides") + 1:]:
-            if pair.startswith("--"):
-                break
-            pairs.append(pair)
-        out.append(pairs)
-    return out
+    return [list(option_values(a, "--parameter-overrides")) for a in run.deployments(stack)
+            if "--parameter-overrides" in a]
 
 
 class PannaDeployTest(unittest.TestCase):

@@ -1,6 +1,8 @@
-# Vega Sport et Agonetic
+# La marque Agonetic
 
-**Vega Sport** reste le nom de la plateforme dans la navigation, les titres, le manifeste et les liens de partage. **Agonetic** est son éditeur. Les fichiers graphiques proviennent du kit Agonetic 1.0 de décembre 2026.
+Cette page dit où sont les logos et comment les poser. Les couleurs, les graphiques, les e-mails et les boutons suivent une seule règle, écrite dans [DESIGN.md](../DESIGN.md).
+
+**Agonetic Sport** est le nom de la plateforme, **Agonetic** celui de l'éditeur. Les fichiers graphiques proviennent du kit Agonetic 1.0 de décembre 2026.
 
 ## Fichiers et usages
 
@@ -16,7 +18,7 @@ Les [fichiers du kit](../../dashboard/frontend/public/branding/agonetic/) sont s
 | Fiches sportives et rapports | [Logo encre intégré](../../dashboard/frontend/src/brand-mark.js) sans requête réseau au moment du rendu |
 | GitHub | [Bannière Papier](../../.github/branding/github-social-preview-1280x640.png) de 1 280 × 640 px |
 
-Le [composant de logo](../../dashboard/frontend/src/components/StatarenaLogo.jsx) suit le thème de l’application, qui peut différer du réglage système. Le nom Vega Sport reste visible à côté du logo en pied de page. L’ancienne route `/api/vega-image` reste disponible pour les installations existantes.
+Le [composant de logo](../../dashboard/frontend/src/components/StatarenaLogo.jsx) suit le thème de l’application, qui peut différer du réglage système. Le nom Agonetic Sport reste visible à côté du logo en pied de page. L’ancienne route `/api/vega-image` reste disponible pour les installations existantes.
 
 ## Interface
 

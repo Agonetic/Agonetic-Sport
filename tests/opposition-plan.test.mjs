@@ -65,6 +65,24 @@ test("matched pressure uses separate comparable and other games, falls back when
   assert.equal(short.pressure, null);
   assert.equal(short.baseline.median, 10);
 });
+test("the pressing band includes both endpoints without borrowing the next pass", () => {
+  const us = profile("a", 10, () => ({
+    ...history(), fouls: [8, 8], own_half_passes: [200, 180],
+    long_balls_accurate: [20, 40], accurate_passes: [400, 400],
+  }));
+  for (const n of [215, 216, 217, 145, 144, 143]) {
+    const them = profile("b", 10, (i) => ({
+      ...history(), own_half_passes: [i < 2 ? 180 : i === 2 ? n : 260, 90],
+      long_balls_accurate: [i < 3 ? 80 : 20, 20],
+    }));
+    const row = gamePlan({ home: us, away: them }).defence.find((r) => r.key === "long");
+    const similar = n >= 144 && n <= 216;
+    assert.equal(row.pressure, similar ? 9 : null, String(n));
+    assert.equal(row.higher, similar);
+    assert.equal(row.subject.count, similar ? 3 : 10);
+  }
+});
+
 test("no advice from flagged games, tiny samples, missing denominators or ties", () => {
   const invalid = profile("b", 10, (i) => ({
     ...history(i),

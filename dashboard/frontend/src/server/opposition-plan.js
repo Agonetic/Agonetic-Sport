@@ -4,6 +4,7 @@
  * (reserved-analyses.js). The page sends the two clubs' last matches and adds the live figures (services/match-plan.js).
  */
 import { isNumber } from "../services/format.js";
+import { strictlyAbove } from "../services/opposition.js";
 
 const other = (side) => (side === "home" ? "away" : "home");
 const valid = (value) => isNumber(value) && value >= 0;
@@ -86,9 +87,9 @@ function longBallSplit(us, them) {
   for (const game of them) {
     const faced = read(game, "press", true);
     if (!valid(faced)) continue;
-    (Math.abs(faced - press.median) <= 0.2 * press.median
-      ? similar
-      : rest
+    (strictlyAbove(Math.abs(faced - press.median), 0.2 * press.median)
+      ? rest
+      : similar
     ).push(game);
   }
   const subject = sample(similar, "long");

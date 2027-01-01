@@ -21,6 +21,12 @@ function mockJsonResponse(body, status = 200) {
   });
 }
 
+function searchResult(url, matches) {
+  const query = new URL(String(url)).searchParams.get("q") || "";
+  const result = Object.entries(matches).find(([fragment]) => query.includes(fragment));
+  return mockJsonResponse({ players: [], clubs: [], ...result?.[1] });
+}
+
 test("Pulselive live sync (FPL & Liga Portugal) matches players and resolves Agonetic club IDs", async () => {
   clearFantasyCache();
   const fetcher = async (url) => {
@@ -58,32 +64,12 @@ test("Pulselive live sync (FPL & Liga Portugal) matches players and resolves Ago
       });
     }
     if (u.includes("/api/search?")) {
-      const q = new URL(u).searchParams.get("q") || "";
-      if (q.includes("saka")) {
-        return mockJsonResponse({
-          players: [{ id: "p_402hSM", name: "B. Saka", meta: "Arsenal FC", imageUrl: "https://cdn.test/saka.webp", outside: false, rank: 1 }],
-          clubs: [],
-        });
-      }
-      if (q.includes("groß")) {
-        return mockJsonResponse({
-          players: [{ id: "p_2QcUKx", name: "P. Groß", meta: "Brighton & Hove Albion FC", imageUrl: "https://cdn.test/gross.webp", outside: false, rank: 1 }],
-          clubs: [],
-        });
-      }
-      if (q.includes("arsenal")) {
-        return mockJsonResponse({
-          players: [],
-          clubs: [{ id: "t_1gkhxH", name: "Arsenal FC" }],
-        });
-      }
-      if (q.includes("brighton")) {
-        return mockJsonResponse({
-          players: [],
-          clubs: [{ id: "t_3eV7Ev", name: "Brighton & Hove Albion FC" }],
-        });
-      }
-      return mockJsonResponse({ players: [], clubs: [] });
+      return searchResult(u, {
+        saka: { players: [{ id: "p_402hSM", name: "B. Saka", meta: "Arsenal FC", imageUrl: "https://cdn.test/saka.webp", outside: false, rank: 1 }] },
+        groß: { players: [{ id: "p_2QcUKx", name: "P. Groß", meta: "Brighton & Hove Albion FC", imageUrl: "https://cdn.test/gross.webp", outside: false, rank: 1 }] },
+        arsenal: { clubs: [{ id: "t_1gkhxH", name: "Arsenal FC" }] },
+        brighton: { clubs: [{ id: "t_3eV7Ev", name: "Brighton & Hove Albion FC" }] },
+      });
     }
     return mockJsonResponse({}, 404);
   };
@@ -129,17 +115,10 @@ test("Cartola FC live sync filters coach, falls back to previous round, and supp
       return mockJsonResponse([{ time_id: 99, slug: "meu-time-fc", nome: "Meu Time FC", nome_cartola: "Carlos" }]);
     }
     if (u.includes("/api/search?")) {
-      const q = new URL(u).searchParams.get("q") || "";
-      if (q.includes("pedro")) {
-        return mockJsonResponse({
-          players: [{ id: "p_pedro1", name: "Pedro", meta: "CR Flamengo", imageUrl: "", outside: false, rank: 0 }],
-          clubs: [],
-        });
-      }
-      if (q.includes("flamengo")) {
-        return mockJsonResponse({ players: [], clubs: [{ id: "t_fla01", name: "CR Flamengo" }] });
-      }
-      return mockJsonResponse({ players: [], clubs: [] });
+      return searchResult(u, {
+        pedro: { players: [{ id: "p_pedro1", name: "Pedro", meta: "CR Flamengo", imageUrl: "", outside: false, rank: 0 }] },
+        flamengo: { clubs: [{ id: "t_fla01", name: "CR Flamengo" }] },
+      });
     }
     return mockJsonResponse({}, 404);
   };
@@ -250,17 +229,10 @@ test("Fantrax live sync prompts for team selection when league has multiple team
       return mockJsonResponse({ fx1: { name: "Messi, Lionel", team: "Inter Miami", position: "F" } });
     }
     if (u.includes("/api/search?")) {
-      const q = new URL(u).searchParams.get("q") || "";
-      if (q.includes("messi")) {
-        return mockJsonResponse({
-          players: [{ id: "p_1mZO3B", name: "Lionel Messi", meta: "Inter Miami CF", outside: false, rank: 0 }],
-          clubs: [],
-        });
-      }
-      if (q.includes("miami")) {
-        return mockJsonResponse({ players: [], clubs: [{ id: "t_1rgPN4", name: "Inter Miami CF" }] });
-      }
-      return mockJsonResponse({ players: [], clubs: [] });
+      return searchResult(u, {
+        messi: { players: [{ id: "p_1mZO3B", name: "Lionel Messi", meta: "Inter Miami CF", outside: false, rank: 0 }] },
+        miami: { clubs: [{ id: "t_1rgPN4", name: "Inter Miami CF" }] },
+      });
     }
     return mockJsonResponse({}, 404);
   };
@@ -293,19 +265,11 @@ test("parseRosterText & resolveManualRoster import squads for USA MLS, France MP
   assert.equal(parsed[1].name, "Lamine Yamal");
   assert.equal(parsed[2].name, "Lionel Messi");
 
-  const fetcher = async (url) => {
-    const q = new URL(String(url)).searchParams.get("q") || "";
-    if (q.includes("mbappe")) {
-      return mockJsonResponse({
-        players: [{ id: "p_217YMB", name: "Kylian Mbappé", meta: "Real Madrid CF", outside: false, rank: 0 }],
-        clubs: [],
-      });
-    }
-    if (q.includes("real madrid")) {
-      return mockJsonResponse({ players: [], clubs: [{ id: "t_4NZcri", name: "Real Madrid CF" }] });
-    }
-    return mockJsonResponse({ players: [], clubs: [] });
-  };
+  const fetcher = async (url) =>
+    searchResult(url, {
+      mbappe: { players: [{ id: "p_217YMB", name: "Kylian Mbappé", meta: "Real Madrid CF", outside: false, rank: 0 }] },
+      "real madrid": { clubs: [{ id: "t_4NZcri", name: "Real Madrid CF" }] },
+    });
 
   const resolved = await resolveManualRoster(
     { providerId: "mpg", text: "1. Kylian Mbappé (C)\n2. Unknown Ghost", season: "2026/2027" },

@@ -19,15 +19,26 @@ before(async () => {
 });
 after(() => owner?.end());
 
+const bumpEdition = (id) =>
+  owner.query(
+    "INSERT INTO ops.resource_versions(resource_kind,resource_id) VALUES ('competition_season',$1) ON CONFLICT(resource_kind,resource_id) DO UPDATE SET version=ops.resource_versions.version+1",
+    [id],
+  );
+
+async function comparePublication(path) {
+  const pinned = await get(path + "&generation=7");
+  const { response, body } = await get(path);
+  assert.equal(response.status, 200, path);
+  assert.deepEqual(body.data, pinned.body.data, path);
+  assert.match(body.meta.version, /^[a-f0-9]{16}$/);
+  assert.match(response.headers.get("etag"), /^W\/"versioned-[a-f0-9]{64}"$/);
+  return { pinned, response, body };
+}
+
 test("the same answer as the publication's, with its version and its own validator", { skip }, async () => {
   for (const [path, ttl] of [[league, 30], [pool, 300]]) {
-    const pinned = await get(path + "&generation=7");
-    const { response, body } = await get(path);
-    assert.equal(response.status, 200, path);
-    assert.deepEqual(body.data, pinned.body.data, path);
-    assert.match(body.meta.version, /^[a-f0-9]{16}$/);
+    const { pinned, response } = await comparePublication(path);
     assert.equal(pinned.body.meta.version, undefined);
-    assert.match(response.headers.get("etag"), /^W\/"versioned-[a-f0-9]{64}"$/);
     assert.match(pinned.response.headers.get("etag"), /^W\/"compact-v2-/);
     // Asked again after 30 s; the publication's answer keeps its own time.
     assert.match(response.headers.get("cache-control"), /s-maxage=30\b/);
@@ -93,10 +104,7 @@ test("the version changes with the scope's editions and with the day, not with a
   }
   // A match of the league written: the league, its pool matches, and a cup's (the pool's clubs are the leagues').
   const { rows: [edition] } = await owner.query("SELECT competition_season_id AS id FROM api.edition_keys WHERE season='2025/2026' AND league_id='l_3FJFUl'");
-  await owner.query(
-    "INSERT INTO ops.resource_versions(resource_kind,resource_id) VALUES ('competition_season',$1) ON CONFLICT(resource_kind,resource_id) DO UPDATE SET version=ops.resource_versions.version+1",
-    [edition.id],
-  );
+  await bumpEdition(edition.id);
   const written = await versions();
   for (let i = 0; i < 3; i++) assert.notEqual(written[i], start[i]);
   // The edition's published counts (a collection the version missed).
@@ -154,17 +162,13 @@ const OWN = [club + "&detail=summary&limit=100", club + "&include=shots", club +
 
 test("a club's and a player's own reads: the publication's answer, validated by their own editions", { skip }, async () => {
   for (const path of OWN) {
-    const pinned = await get(path + "&generation=7");
-    const { response, body } = await get(path);
-    assert.equal(response.status, 200, path);
-    assert.deepEqual(body.data, pinned.body.data, path);
+    const { pinned, response, body } = await comparePublication(path);
     assert.deepEqual(body.pagination, pinned.body.pagination, path);
-    assert.match(body.meta.version, /^[a-f0-9]{16}$/);
-    assert.match(response.headers.get("etag"), /^W\/"versioned-[a-f0-9]{64}"$/);
     // Unchanged for whoever holds it: the version alone (actor ids cached for 60 s per #142).
     const again = await get(path, { "if-none-match": response.headers.get("etag") });
     assert.equal(again.response.status, 304, path);
-    assert.equal(queries(again.response), 1);
+    // A club's season is first looked for among those kept ready (kept-reads.mjs).
+    assert.equal(queries(again.response), path === OWN[0] ? 2 : 1, path);
   }
   // The pages after the first name the version the first gave.
   const first = (await get(club + "&include=appearances&limit=2")).body;
@@ -180,18 +184,13 @@ test("a club's and a player's own reads: the publication's answer, validated by 
 
 test("an actor's version follows the editions of his own matches, no other", { skip }, async () => {
   const versions = async () => Promise.all(OWN.map(async (path) => (await get(path)).body.meta.version));
-  const bump = (id) =>
-    owner.query(
-      "INSERT INTO ops.resource_versions(resource_kind,resource_id) VALUES ('competition_season',$1) ON CONFLICT(resource_kind,resource_id) DO UPDATE SET version=ops.resource_versions.version+1",
-      [id],
-    );
   const start = await versions();
   // A club's and a player's reads are two forms.
   assert.notEqual(start[0], start[3]);
   // An edition none of his matches is in, and the actor's own version (it advances with every season's match).
   const { rows: [edition] } = await owner.query("SELECT competition_season_id AS id FROM api.edition_keys WHERE season='2025/2026' AND league_id='l_3FJFUl'");
   const { rows: [other] } = await owner.query("SELECT max(id)+1000 AS id FROM core.competition_seasons");
-  await bump(other.id);
+  await bumpEdition(other.id);
   for (const [kind, id] of [["team", "t_aaaaa1"], ["player", "p_aaaab1"]])
     await owner.query(
       `INSERT INTO ops.resource_versions(resource_kind,resource_id) VALUES ('${kind}',api.internal_id('${kind}',$1)) ON CONFLICT(resource_kind,resource_id) DO UPDATE SET version=ops.resource_versions.version+1`,
@@ -199,17 +198,19 @@ test("an actor's version follows the editions of his own matches, no other", { s
     );
   assert.deepEqual(await versions(), start);
   // A match of his league written.
-  await bump(edition.id);
+  await bumpEdition(edition.id);
   const written = await versions();
   for (let i = 0; i < OWN.length; i++) assert.notEqual(written[i], start[i], OWN[i]);
   await owner.query("DELETE FROM ops.resource_versions WHERE resource_kind='competition_season' AND resource_id=$1", [other.id]);
 });
 
+const match = "api.internal_id('match','m_aaaaa6')";
+const M6 = "match_id=" + match;
+const sides = ["t_aaaaa2", "t_aaaaa3"].map((team) => `/api/read/club?season=2025/2026&leagues=all&team=${team}`);
+
 // GH139 (FAILURE_MODES_OPTIMISATIONS.md, written before the change): forecast.refresh rewrites agg.match_forecasts without
 // an edition's version or a publication. m_aaaaa6, t_aaaaa2 at home to t_aaaaa3, is the seed's match to come.
 test("GH139-b–e: a club's validators follow its matches to come's forecasts, no other", { skip }, async () => {
-  const M6 = "match_id=api.internal_id('match','m_aaaaa6')";
-  const sides = ["t_aaaaa2", "t_aaaaa3"].map((team) => `/api/read/club?season=2025/2026&leagues=all&team=${team}`);
   const paths = [...sides, sides[0] + "&generation=7"];
   const read = async (path, headers) => {
     const { response, body } = await get(path, headers);
@@ -257,8 +258,6 @@ test("GH139-b–e: a club's validators follow its matches to come's forecasts, n
 
 // FAILURE_MODES_REDONE.md, WR-35g: the rates found with the line-ups are written without a version either.
 test("WR-35g: a club's validators follow the rates its next match's line-ups give", { skip }, async () => {
-  const M6 = "match_id=api.internal_id('match','m_aaaaa6')";
-  const paths = ["t_aaaaa2", "t_aaaaa3"].map((team) => `/api/read/club?season=2025/2026&leagues=all&team=${team}`);
   const read = async (path, headers) => {
     const { response, body } = await get(path, headers);
     return { status: response.status, etag: response.headers.get("etag"), rates: body?.data.fixtures.find((f) => f.id === "m_aaaaa6")?.rates };
@@ -266,15 +265,15 @@ test("WR-35g: a club's validators follow the rates its next match's line-ups giv
   await owner.query(`CREATE TEMP TABLE wr35g AS SELECT * FROM agg.match_lineup_forecasts WHERE ${M6}`);
   try {
     await owner.query(`DELETE FROM agg.match_lineup_forecasts WHERE ${M6}`);
-    let held = await Promise.all(paths.map((path) => read(path)));
+    let held = await Promise.all(sides.map((path) => read(path)));
     for (const [home, away] of [[1.7, 0.92], [1.45, 1.05]]) {
       await owner.query(
         `INSERT INTO agg.match_lineup_forecasts(match_id,season_id,home_win,draw,away_win,home_goals,away_goals,likely_home,likely_away,
            home_elo,away_elo,home_deviation,away_deviation,elo_per_unit)
-         SELECT id,season_id,0.5,0.25,0.25,$1,$2,1,1,1700,1600,0.1,0.1,40 FROM core.matches WHERE id=api.internal_id('match','m_aaaaa6')
+         SELECT id,season_id,0.5,0.25,0.25,$1,$2,1,1,1700,1600,0.1,0.1,40 FROM core.matches WHERE id=${match}
          ON CONFLICT(match_id) DO UPDATE SET home_goals=EXCLUDED.home_goals,away_goals=EXCLUDED.away_goals`, [home, away]);
-      const now = await Promise.all(paths.map((path, i) => read(path, { "if-none-match": held[i].etag })));
-      for (const [i, path] of paths.entries()) {
+      const now = await Promise.all(sides.map((path, i) => read(path, { "if-none-match": held[i].etag })));
+      for (const [i, path] of sides.entries()) {
         assert.equal(now[i].status, 200, `${path}: the tag held before the line-ups`);
         assert.deepEqual(now[i].rates, { home, away }, path);
         assert.equal((await get(path, { "if-none-match": now[i].etag })).response.status, 304, path);
@@ -289,11 +288,9 @@ test("WR-35g: a club's validators follow the rates its next match's line-ups giv
 });
 
 test("club validators cover the forecast actually shown before play, live and during a suspension", { skip }, async () => {
-  const match = "api.internal_id('match','m_aaaaa6')";
-  const where = " WHERE match_id=" + match;
-  const club = "/api/read/club?season=2025/2026&leagues=all&team=";
-  const paths = ["t_aaaaa2", "t_aaaaa3"].flatMap((t) => [club + t, club + t + "&generation=7"]);
-  const controls = [club + "t_aaaaa1", paths[0] + "&played=1"];
+  const where = " WHERE " + M6;
+  const paths = sides.flatMap((path) => [path, path + "&generation=7"]);
+  const controls = [club, paths[0] + "&played=1"];
   async function ask(path, etag) {
     const { response, body } = await get(path, etag ? { "if-none-match": etag } : {});
     const fixture = body?.data.fixtures.find((f) => f.id === "m_aaaaa6");

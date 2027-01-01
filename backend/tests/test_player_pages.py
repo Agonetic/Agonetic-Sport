@@ -37,6 +37,7 @@ class Base:
         self.marks = {ident: "a" * 32 for ident in self.order}
         self.started = {2025, 2026}  # the seasons whose competitions have players
         self.pages = {}  # (season, player): (his marks when read, its form)
+        self.moved, self.turns = set(), []  # the pages known to have moved; the turns of comparisons, by the second they began
         self.compared = self.pruned = 0
 
     def night(self):
@@ -46,17 +47,22 @@ class Base:
         return sum(self.pages.get((season, ident), ("",))[0] == mark for ident, mark in self.marks.items())
 
     def patched(self):
-        def due(conn, season, form, ids):
+        def compare(conn, season, ids):
             self.compared += len(ids)
-            return [i for i in ids if self.pages.get((season, i)) != (self.marks[i], form)]
+            self.moved |= {(season, i) for i in ids if (season, i) in self.pages and self.pages[season, i][0] != self.marks[i]}
+            return self.compared
+
+        def due(conn, season, form, ids):
+            return [i for i in ids if self.pages.get((season, i), ("", ""))[1] != form or (season, i) in self.moved]
 
         def write(conn, season, ident, marked, answer):
             self.pages[season, ident] = (marked[1], answer["form"])
+            self.moved.discard((season, ident))
 
         def prune(conn, season, ids):
             self.pruned += 1
 
-        return patch.multiple(player_pages, due=due, write=write, prune=prune, players=lambda conn, season: list(self.order) if season in self.started else [],
+        return patch.multiple(player_pages, compare=compare, turned=lambda conn, began: self.turns.append(began), due=due, write=write, prune=prune, players=lambda conn, season: list(self.order) if season in self.started else [],
                               mark=lambda conn, season, ident: (f"p_v{ident:07d}", self.marks[ident]) if ident in self.marks else None)
 
 
@@ -109,7 +115,7 @@ class KeeperTest(unittest.TestCase):
         base.night()
         _, asked = self.run_for(base, self.page, 1300, on=True)
         first = next(at for at, ident in asked if ident == 1)
-        self.assertLessEqual(first, player_pages.CHUNK * player_pages.NEXT_SECONDS + 10)
+        self.assertLessEqual(first, 90)
         self.run_for(base, self.page, 6000, on=True)
         self.assertEqual(base.ready(), 3000)
 
@@ -217,12 +223,12 @@ class KeeperTest(unittest.TestCase):
         base = Base(3000)
         self.run_for(base, self.page, 6500)
         self.keeper.listed = self.clock.now
-        # Forty matches change together, then a best ranked player's.
+        # Forty matches change together, then a best ranked player's: his turn of comparison, then the end of a short queue.
         for ident in range(301, 1501):
             base.marks[ident] = "b" * 32
         self.run_for(base, self.page, 700, on=True)
         base.marks[7] = "c" * 32
-        _, asked = self.run_for(base, self.page, 200, on=True)
+        _, asked = self.run_for(base, self.page, 300, on=True)
         self.assertIn(7, [ident for _, ident in asked])
         self.run_for(base, self.page, 2400, on=True)
         self.assertEqual(base.ready(), 3000)

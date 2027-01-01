@@ -1,7 +1,6 @@
 // The client of Neon's API that deletes a user (src/neon.mjs). Failure modes:
 // FAILURE_MODES.md, section 9 (X3, X5, X6). No network: the fetch is injected.
-// The endpoint is the one Neon documents (DELETE …/projects/{p}/branches/{b}/auth/users/{id});
-// it was not called for real (no Neon project exists yet).
+// The endpoint is the one Neon documents (DELETE …/projects/{p}/branches/{b}/auth/users/{id}).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createNeonUsers, neonFromEnv } from "../src/neon.mjs";

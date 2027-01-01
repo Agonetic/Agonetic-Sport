@@ -1,13 +1,8 @@
 // node tests/e2e/nation-profile.e2e.mjs [origin] [screenshots directory]
 // Exercise France's profile with its real match history and tournament squad.
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { reviewScreens } from "./three-screens.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium, webkit, devices } = require(
-  process.env.PLAYWRIGHT_CORE || "playwright-core",
-);
 const [
   ,
   ,
@@ -18,31 +13,11 @@ const url = new URL(
   "/nations?season=2026%2F2027&focus=europe&id=t_2ysHaw",
   root,
 );
-await mkdir(dir, { recursive: true });
 
-for (const width of [1440, 390, 320]) {
-  const mobile = width < 600;
-  const browser = await (mobile ? webkit : chromium).launch();
-  try {
-    const page = await browser.newPage({
-      ...(mobile ? devices["iPhone 13"] : {}),
-      viewport: { width, height: mobile ? 844 : 960 },
-      locale: "fr",
-      colorScheme: mobile ? "light" : "dark",
-    });
-    const errors = [];
-    page.on("pageerror", (error) => errors.push(error.message));
-    await page
-      .context()
-      .addCookies([{ name: "vega.lang", value: "fr", url: root }]);
-    await page.addInitScript(() =>
-      localStorage.setItem(
-        "vega.consent.v1",
-        JSON.stringify({ measurement: false, at: new Date().toISOString() }),
-      ),
-    );
-
-    const click = (node) => (mobile ? node.tap() : node.click());
+await reviewScreens(
+  root,
+  dir,
+  async ({ page, width, click, pageErrors: errors }) => {
     const panel = page.locator("#nation-panel");
     const tab = (key) =>
       page.locator(
@@ -192,7 +167,5 @@ for (const width of [1440, 390, 320]) {
     await save("tournaments");
     assert.deepEqual(errors, []);
     console.log("PASS nation profile", width, url.searchParams.get("id"));
-  } finally {
-    await browser.close();
-  }
-}
+  },
+);

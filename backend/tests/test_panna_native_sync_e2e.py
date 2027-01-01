@@ -309,14 +309,14 @@ class NativeSync(unittest.TestCase):
 
         name = "opta_fixtures.parquet"
         fields = pq.read_table(self.assets[name]["path"]).to_pydict()
-        blocked = ("Cyprus_First", "Slovenian_Liga", "Slovenian_Cup", "Kazakhstan_Premier", "Allsvenskan", "Svenska_Cupen", "Future_Cup")
+        blocked = ("NZ_National_League", "NZ_Cup", "Cyprus_First", "Slovenian_Liga", "Slovenian_Cup", "Kazakhstan_Premier", "Allsvenskan", "Svenska_Cupen", "Future_Cup")
         for code in blocked:
             for field, column in fields.items():
                 column.append(code if field == "competition" else (code + field if field in {
                     "match_id", "home_team", "home_team_id", "away_team", "away_team_id",
                 } else column[0]))
         self.assets[name] = _asset_entry("opta-latest", _write_parquet(self.root, name, fields))
-        self.assets[name]["countries"] = {"Future_Cup": "Sweden"}
+        self.assets[name]["countries"] = {"Future_Cup": "Sweden", "NZ_Cup": "NZ"}
         for _ in range(2):
             self.load_facts()
             found = dict(self.db.execute("""SELECT provider_key, entity_type::text FROM core.provider_ids
@@ -583,6 +583,14 @@ class NativeSync(unittest.TestCase):
                                    only={"opta_fixtures", "opta_players", "opta_lineups", "opta_player_stats"})
         self.assertEqual(result["errors"], 0)
         self.db.execute("UPDATE core.matches SET updated_at=now()-interval '1 day'")
+
+    def test_explicit_excluded_events_never_download(self):
+        assets = [dict(self.assets["opta_events.parquet"], name="events_" + code + ".parquet")
+                  for code in ("NZ_Chatham_Cup", "NZ_National_League", "Allsvenskan")]
+        with patch.object(sync, "_materialize_with_metadata_retry") as read, redirect_stdout(io.StringIO()):
+            result = sync.run_sync(self.db, assets=assets, force=True)
+        read.assert_not_called()
+        self.assertEqual(result["assets_processed"], 0)
 
     def test_identical_event_files_skip_for_all_accepted_digest_formats(self):
         self.load_facts()

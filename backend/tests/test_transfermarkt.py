@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from vega import transfermarkt as tm
-from template_base import fresh, is_disposable_local_dsn
+from template_base import ResetRoleAndDropSchemas, fresh, is_disposable_local_dsn
 
 try:
     import psycopg
@@ -220,6 +220,12 @@ class FakeApi:
         return 404, {}, b""
 
 
+def _reader(conn, fetch, *, default_sleep=False, **options):
+    if not default_sleep:
+        options["sleep"] = lambda _: None
+    return tm.Reader(conn, fetch, interval=0, jitter=0, log=lambda *a, **k: None, **options)
+
+
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
 class ReaderTest(unittest.TestCase):
     @classmethod
@@ -254,21 +260,18 @@ class ReaderTest(unittest.TestCase):
         cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
         cls.db.close()
 
-    def drain(self, reader, limit=200):
-        outcomes = []
-        for _ in range(limit):
-            outcome = reader.step()
-            outcomes.append(outcome)
-            if outcome in ("idle", "paused", "gave_up"):
-                return outcomes
+    def drain(self, reader):
+        for _ in range(200):
+            if reader.step() in ("idle", "paused", "gave_up"):
+                return
         self.fail("the queue never emptied")
 
     def test_a_profiles_current_club_votes_like_a_valuation(self):
         # Three linked players whose profiles name club 244 while they play for our team 7: linked
         # before any value history is read.
-        reader = tm.Reader(self.db, FakeApi(), interval=0, jitter=0, sleep=lambda s: None, log=lambda *a, **k: None)
+        reader = _reader(self.db, FakeApi())
         x = self.db.execute
-        try:
+        with self.db.transaction(force_rollback=True):
             x("INSERT INTO core.teams(id, name, country_code) VALUES (7, 'Marseille', 'FRA')")
             x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, kickoff_at, match_date)
                  VALUES (700, 30, 2026, 'pitchapi', 'finished', 7, 2, now() - interval '3 days', current_date - 3)""")
@@ -282,31 +285,20 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(reader.link_clubs(), 1)
             self.assertEqual(x("SELECT entity_id, provider_key FROM core.provider_ids WHERE entity_type = 'team'").fetchall(), [(7, "244")])
             self.assertEqual(x("SELECT evidence FROM ops.provider_links WHERE entity_type = 'team'").fetchall(), [(3,)])
-        finally:
-            x("DELETE FROM ops.provider_links WHERE provider_key IN ('244', '70070', '70071', '70072')")
-            x("DELETE FROM core.provider_ids WHERE provider = 'transfermarkt' AND provider_key IN ('244', '70070', '70071', '70072')")
-            x("DELETE FROM core.provider_players WHERE provider_key IN ('70070', '70071', '70072')")
-            x("DELETE FROM core.provider_clubs WHERE provider_key = '244'")
-            x("DELETE FROM core.player_match_stats WHERE season_id = 2026 AND match_id = 700")
-            x("DELETE FROM core.matches WHERE id = 700")
-            x("DELETE FROM core.players WHERE id IN (70, 71, 72)")
-            x("DELETE FROM core.teams WHERE id = 7")
 
     def test_injuries_come_first_after_profiles_and_clubs(self):
         # Every player page shows them: within a priority they come before searches, values,
         # squads and transfers; a better priority still comes first.
-        reader = tm.Reader(self.db, FakeApi(), interval=0, jitter=0, sleep=lambda s: None, log=lambda *a, **k: None)
+        reader = _reader(self.db, FakeApi())
         rows = [("search", "77001:2026", 1), ("values", "77002", 1), ("transfers", "77003", 1), ("squad", "77004:2026", 1),
                 ("injuries", "77005", 1), ("injuries", "77006", 2)]
-        try:
+        with self.db.transaction(force_rollback=True):
             for kind, key, priority in rows:
                 self.db.execute("""INSERT INTO ops.transfermarkt_reads(kind, provider_key, priority, next_due_at)
                                    VALUES (%s, %s, %s, now() - interval '1 hour')""", (kind, key, priority))
             self.assertEqual(reader.next_units(), ("injuries", [("77005", 1)]))
             self.db.execute("UPDATE ops.transfermarkt_reads SET priority = 3 WHERE provider_key = '77005'")
             self.assertEqual(reader.next_units(), ("search", [("77001:2026", 1)]))
-        finally:
-            self.db.execute("DELETE FROM ops.transfermarkt_reads WHERE provider_key LIKE '7700%'")
 
     # The statement of the squads before 25 December 2026, which proposed every squad again to ON CONFLICT.
     FORMER_SQUADS = """WITH seasons AS (SELECT DISTINCT v.team, m.season_id FROM core.matches m
@@ -363,7 +355,7 @@ class ReaderTest(unittest.TestCase):
                 x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, match_date)
                      VALUES (%s, %s, %s, 'pitchapi', 'finished', %s, %s, '2026-01-01')""",
                   (94000 + n, 30 if season == 2026 else season, season, home, away if n % 7 else None))
-            reader = tm.Reader(Explained(), FakeApi(), interval=0, jitter=0, clock=lambda: now, log=lambda *a, **k: None)
+            reader = _reader(Explained(), FakeApi(), default_sleep=True, clock=lambda: now)
             former = self.FORMER_SQUADS.format(quarantine=reader._quarantine_anti_join("team", key_expr="i.provider_key", entity_expr="i.entity_id"))
             keys = None
             for share in (0, .3, .9, 1):  # nothing queued, some, almost all, all
@@ -394,7 +386,7 @@ class ReaderTest(unittest.TestCase):
                 calls.append((path, keys))
                 return 200, {}, body([player(key, f"Profile {key}", None) for key in keys])
 
-            reader = tm.Reader(self.db, fetch, interval=0, jitter=0, clock=lambda: now, log=lambda *a, **k: None)
+            reader = _reader(self.db, fetch, default_sleep=True, clock=lambda: now)
             reader.plan()
             x("UPDATE ops.transfermarkt_reads SET next_due_at=%s", (later,))
             x("""INSERT INTO core.provider_clubs(provider,provider_key,name,read_on)
@@ -458,7 +450,7 @@ class ReaderTest(unittest.TestCase):
         api = FakeApi()
         # A newly queued read must already be due at the transaction's now().
         now = self.db.execute("SELECT now()").fetchone()[0]
-        reader = tm.Reader(self.db, api, interval=0, jitter=0, sleep=lambda s: None, clock=lambda: now, log=lambda *a, **k: None)
+        reader = _reader(self.db, api, clock=lambda: now)
         q = lambda sql, *a: self.db.execute(sql, a or None).fetchall()
         # The first step plans: the snapshot's five links, each with its five units (the suspensions since §59).
         self.assertEqual(reader.step(), "planned")
@@ -544,7 +536,7 @@ class ReaderTest(unittest.TestCase):
         x = self.db.execute
         with self.db.transaction(force_rollback=True):
             now = x("SELECT now()").fetchone()[0]
-            reader = tm.Reader(self.db, FakeApi(), interval=0, jitter=0, sleep=lambda s: None, clock=lambda: now, log=lambda *a, **k: None)
+            reader = _reader(self.db, FakeApi(), clock=lambda: now)
 
             # Seed dedicated clubs & players for quarantine isolation (913 is a clean player on entity-quarantined club 92!)
             x("INSERT INTO core.teams(id, name, country_code) VALUES (91, 'Club Q Key', 'FRA'), (92, 'Club Q Entity', 'FRA'), (93, 'Club Q Reep', 'FRA'), (94, 'Club Clean', 'FRA')")
@@ -650,7 +642,7 @@ class ReaderTest(unittest.TestCase):
             for ck in ("880001", "880002"):
                 x("INSERT INTO ops.transfermarkt_reads(kind, provider_key, priority, next_due_at) VALUES ('club', %s, 9, now() - interval '10 minutes')", (ck,))
 
-            reader = tm.Reader(self.db, FakeApi(), interval=0, jitter=0, sleep=lambda s: None, clock=lambda: now, log=lambda *a, **k: None)
+            reader = _reader(self.db, FakeApi(), clock=lambda: now)
             dispatched = []
             for _ in range(tm.LOW_PRIORITY_FAIRNESS_EVERY + 2):
                 kind, units = reader.next_units()
@@ -658,16 +650,14 @@ class ReaderTest(unittest.TestCase):
                 for k, _p in units:
                     x("UPDATE ops.transfermarkt_reads SET next_due_at = now() + interval '1 day', read_at = now() WHERE kind = %s AND provider_key = %s", (kind, k))
 
-            # Priority-1 search STILL goes first (high-priority not harmed!), AND priority-9 profile batch IS dispatched within fairness window!
-            self.assertEqual(dispatched[0][0], "search")
-            p9_turns = [(i, k, u) for i, (k, u) in enumerate(dispatched) if k in ("profile", "club")]
-            self.assertTrue(p9_turns, f"priority-9 reverse TM was permanently starved by priority-1 search: {dispatched}")
-            self.assertEqual(p9_turns[0][1], "profile")
-            self.assertEqual({k for k, _p in p9_turns[0][2]}, {"990001", "990002", "990003"})
+            # The priority-9 turn comes after the full search window, then search resumes.
+            window = tm.LOW_PRIORITY_FAIRNESS_EVERY
+            self.assertEqual([kind for kind, _ in dispatched], ["search"] * window + ["profile", "search"])
+            self.assertCountEqual(dispatched[window][1], [("990001", 9), ("990002", 9), ("990003", 9)])
 
             # Cross-restart starvation guard: unread priority-9 club overdue > 24h gets 1 bounded turn on fresh Reader, then priority-1 resumes!
             x("UPDATE ops.transfermarkt_reads SET next_due_at = now() - interval '30 hours', read_at = NULL WHERE kind = 'club' AND provider_key IN ('880001', '880002')")
-            fresh_reader = tm.Reader(self.db, FakeApi(), interval=0, jitter=0, sleep=lambda s: None, clock=lambda: now, log=lambda *a, **k: None)
+            fresh_reader = _reader(self.db, FakeApi(), clock=lambda: now)
             k1, u1 = fresh_reader.next_units()
             self.assertEqual(k1, "club")
             self.assertEqual({k for k, _p in u1}, {"880001", "880002"})
@@ -679,7 +669,7 @@ class ReaderTest(unittest.TestCase):
             # Focus ALWAYS preempts both priority-1 and starved priority-9!
             x("INSERT INTO ops.transfermarkt_reads(kind, provider_key, priority, next_due_at, focus_until) VALUES ('injuries', '777777', 1, now() - interval '1 minute', now() + interval '1 day')")
             x("UPDATE ops.transfermarkt_reads SET next_due_at = now() - interval '30 hours', read_at = NULL WHERE kind = 'club' AND provider_key = '880001'")
-            focus_reader = tm.Reader(self.db, FakeApi(), interval=0, jitter=0, sleep=lambda s: None, clock=lambda: now, log=lambda *a, **k: None)
+            focus_reader = _reader(self.db, FakeApi(), clock=lambda: now)
             kf, uf = focus_reader.next_units()
             self.assertEqual((kf, uf), ("injuries", [("777777", 1)]))
 
@@ -688,7 +678,6 @@ class ReaderTest(unittest.TestCase):
         x = self.db.execute
         with self.db.transaction(force_rollback=True):
             now = x("SELECT now()").fetchone()[0]
-            x("INSERT INTO core.seasons(id, label) VALUES (2026, '2026/2027') ON CONFLICT DO NOTHING")
             x("INSERT INTO core.competitions(id, name) VALUES (96, 'P110 Q56 League') ON CONFLICT DO NOTHING")
             x("INSERT INTO core.competition_seasons(id, competition_id, season_id) VALUES (96, 96, 2026) ON CONFLICT DO NOTHING")
             x("INSERT INTO core.teams(id, name) VALUES (961, 'Q5 Key Club'), (962, 'Q5 Ent Club'), (963, 'Q5 Clean Club')")
@@ -713,7 +702,7 @@ class ReaderTest(unittest.TestCase):
                         ('transfermarkt', '9613', 2026, '96111', current_date)""")
             x("DELETE FROM ops.transfermarkt_reads")
 
-            reader = tm.Reader(self.db, FakeApi(), interval=0, jitter=0, sleep=lambda s: None, clock=lambda: now, log=lambda *a, **k: None)
+            reader = _reader(self.db, FakeApi(), clock=lambda: now)
             reader.enqueue(now)
 
             # Item #7a (Query 5): quarantined clubs '9611' & '9612' must NOT be enqueued as 'club', while clean '9613' IS enqueued!
@@ -732,7 +721,7 @@ class ReaderTest(unittest.TestCase):
             x("INSERT INTO ops.transfermarkt_reads(kind, provider_key, priority, next_due_at, read_at) VALUES ('profile', '999999', 9, now() - interval '30 hours', NULL)")
             x("INSERT INTO ops.transfermarkt_reads(kind, provider_key, priority, next_due_at, read_at) VALUES ('club', '888888', 9, now() - interval '72 hours', NULL)")
 
-            fresh_r = tm.Reader(self.db, FakeApi(), interval=0, jitter=0, sleep=lambda s: None, clock=lambda: now, log=lambda *a, **k: None)
+            fresh_r = _reader(self.db, FakeApi(), clock=lambda: now)
             k1, u1 = fresh_r.next_units()
             # Oldest unread 72h club '888888' MUST dispatch first (not starved behind profile!)
             self.assertEqual(k1, "club")
@@ -740,19 +729,18 @@ class ReaderTest(unittest.TestCase):
             x("UPDATE ops.transfermarkt_reads SET read_at = now(), next_due_at = now() + interval '1 day' WHERE kind = 'club' AND provider_key = '888888'")
 
             # Next fresh startup / fairness slice MUST include unread '999999' FIRST (never displaced by 105 already-read 48h profiles!)
-            fresh_r2 = tm.Reader(self.db, FakeApi(), interval=0, jitter=0, sleep=lambda s: None, clock=lambda: now, log=lambda *a, **k: None)
+            fresh_r2 = _reader(self.db, FakeApi(), clock=lambda: now)
             k2, u2 = fresh_r2.next_units()
             self.assertEqual(k2, "profile")
             self.assertIn("999999", [k for k, _p in u2])
             self.assertEqual(u2[0][0], "999999")
 
             # Also verify non-starved fairness slice (starved_only=False) puts unread '999999' ahead of 105 already-read profiles!
-            fresh_r3 = tm.Reader(self.db, FakeApi(), interval=0, jitter=0, sleep=lambda s: None, clock=lambda: now, log=lambda *a, **k: None)
+            fresh_r3 = _reader(self.db, FakeApi(), clock=lambda: now)
             fresh_r3._high_priority_streak = tm.LOW_PRIORITY_FAIRNESS_EVERY
             k3, u3 = fresh_r3.next_units()
             self.assertEqual(k3, "profile")
             self.assertEqual(u3[0][0], "999999")
-
 
 
 # -- §45 (FAILURE_MODES.md): the search links no reserve to a first team (E03c, E03g) --
@@ -766,10 +754,9 @@ class CuartoApi:
 
     def __init__(self, club_name=RESERVE_NAME, record="named"):
         # record: "named" (the club's record and name), "missing" (/clubs omits it), "unnamed" (a record without a name)
-        self.club_name, self.record, self.calls = club_name, record, []
+        self.club_name, self.record = club_name, record
 
     def __call__(self, path, params=()):
-        self.calls.append((path, list(params)))
         query = [v for _, v in params]
         if path == "/quick-search":
             return 200, {}, body({"result": {"clubIds": [75142] if query[0] == "Estudiantes de Río Cuarto" else []}, "totalCount": {"clubs": 1}})
@@ -782,8 +769,6 @@ class CuartoApi:
                                    "squadDetails": {"currentMarketValue": {"value": 125000}, "averageAge": 20.6, "squadSize": 27}}
                                   for k in query if k == "75142"])
         parts = urlparse(path).path.strip("/").split("/")
-        if parts[0] == "player" and parts[2] == "absence":  # §59: the suspensions unit (none here)
-            return 200, {}, body({"playerId": parts[1], "absences": [], "competitionIds": []})
         if parts[0] == "club" and parts[2] == "squad":
             members = sorted(CUARTO) if parts[1] == "75142" and query == ["2026"] else []
             return 200, {}, body({"squad": [{"playerId": int(k), "shirtNumber": 7} for k in members]})
@@ -797,7 +782,7 @@ class CuartoApi:
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
-class ReserveSearchTest(unittest.TestCase):
+class ReserveSearchTest(ResetRoleAndDropSchemas, unittest.TestCase):
     """45h-45j: Reader.read of a search, under vega_collect, for team 604 whose one candidate is a reserve."""
 
     @classmethod
@@ -821,12 +806,6 @@ class ReserveSearchTest(unittest.TestCase):
         # One of them linked already (the snapshot's way): his values and transfers are read.
         x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('player', 'transfermarkt', '1407001', 10484)")
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("RESET ROLE")
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
-
     def setUp(self):
         x = self.db.execute
         x("RESET ROLE")
@@ -842,15 +821,7 @@ class ReserveSearchTest(unittest.TestCase):
 
     def reader(self, api):
         self.db.execute("SET ROLE vega_collect")
-        return tm.Reader(
-            self.db,
-            api,
-            interval=0,
-            jitter=0,
-            sleep=lambda s: None,
-            clock=lambda: self.db.execute("SELECT now()").fetchone()[0],
-            log=lambda *a, **k: None,
-        )
+        return _reader(self.db, api, clock=lambda: self.db.execute("SELECT now()").fetchone()[0])
 
     def test_malformed_search_backs_off_then_recovers_with_an_empty_list(self):
         for result in ({}, {"result": None}, {"result": []}, {"result": "text"}, {"result": {}}, {"result": {"clubIds": None}}):
@@ -890,7 +861,9 @@ class ReserveSearchTest(unittest.TestCase):
 
     def name_club(self, name):
         self.db.execute("RESET ROLE")
-        self.db.execute("INSERT INTO core.provider_clubs(provider, provider_key, name, read_on) VALUES ('transfermarkt', '75142', %s, current_date)", (name,))
+        self.db.execute("""INSERT INTO core.provider_clubs(provider, provider_key, name, read_on)
+                           VALUES ('transfermarkt', '75142', %s, current_date)
+                           ON CONFLICT (provider, provider_key) DO UPDATE SET name = EXCLUDED.name""", (name,))
 
     def test_45h_a_reserve_found_by_the_search_is_not_linked(self):
         self.name_club(RESERVE_NAME)
@@ -907,8 +880,7 @@ class ReserveSearchTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT provider_club, team_id FROM core.player_market_values WHERE player_id = 10484").fetchall(), [("75142", None)])
         self.assertEqual(self.db.execute("SELECT to_provider_club, to_team_id FROM core.player_transfers WHERE player_id = 10484").fetchall(), [("75142", None)])
         # A second search refuses again, one conflict row.
-        self.db.execute("RESET ROLE")
-        self.db.execute("UPDATE ops.transfermarkt_reads SET next_due_at = now() WHERE kind = 'search'")
+        self.due_now()
         self.assertEqual(self.reader(CuartoApi()).read("search", [("604", 1)]), "ok")
         self.assertEqual((self.links(), self.conflicts()), ([], [("75142", 604, "reserve_side")]))
 
@@ -979,9 +951,10 @@ class ReserveSearchTest(unittest.TestCase):
                 x("INSERT INTO core.teams(id,name) SELECT 606,name FROM core.teams WHERE id=604")
                 x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,match_date)
                      VALUES (901,46,%s,'pitchapi','finished',606,605,%s)""", (year, date(year, 7, 1)))
-                api = CuartoApi()
+                api = mock.Mock(wraps=CuartoApi())
                 self.reader(api).fetch_search(606)
-                self.assertEqual([dict(params)["season"] for path, params in api.calls if path.endswith("/squad")], expected)
+                calls = (call.args for call in api.call_args_list)
+                self.assertEqual([dict(params)["season"] for path, params in calls if path.endswith("/squad")], expected)
 
 
     def unit(self):
@@ -1010,9 +983,7 @@ class ReserveSearchTest(unittest.TestCase):
                     self.assertEqual((self.links(), self.conflicts()), ([], []))
                 self.assertEqual(self.unit()[0], "CLUB_UNNAMED")
                 # 45m: the name arrives (the reserve's): the check applies, the mark goes.
-                self.db.execute("RESET ROLE")
-                self.db.execute("""INSERT INTO core.provider_clubs(provider, provider_key, name, read_on) VALUES ('transfermarkt', '75142', %s, current_date)
-                                   ON CONFLICT (provider, provider_key) DO UPDATE SET name = EXCLUDED.name""", (RESERVE_NAME,))
+                self.name_club(RESERVE_NAME)
                 self.due_now()
                 self.assertEqual(self.reader(CuartoApi()).read("search", [("604", 1)]), "ok")
                 self.assertEqual((self.links(), self.conflicts()), ([], [("75142", 604, "reserve_side")]))

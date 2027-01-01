@@ -181,7 +181,6 @@ class AwardV22TrophyWeightingTest(unittest.TestCase):
             (103, 50): {"played": 7, "matches": 7, "national": True},
         }
         deduped_tied = award.one_per_competition(tied, {101: comp_opta, 103: comp_opta}, finished_rounds={})
-        self.assertEqual(len(deduped_tied), 1)
         self.assertEqual(list(deduped_tied.keys()), [(101, 50)])
 
         # Unfinished/fixture-only preferred shell (even with scheduled fixtures) must NOT suppress a completed lower-priority copy
@@ -326,10 +325,8 @@ class AwardV22TrophyWeightingTest(unittest.TestCase):
     def test_aw22_6_real_ballon_dor_scenario_benchmarks_and_settings_versioning(self):
         strongest = 1825.8
         pl = award.honour_value(award.LEAGUE, league_rank=1, factor=award.league_factor(1825.8, strongest))
-        laliga = award.honour_value(award.LEAGUE, league_rank=1, factor=award.league_factor(1704.2, strongest))
         ligue1 = award.honour_value(award.LEAGUE, league_rank=1, factor=award.league_factor(1682.3, strongest))
         brasileirao = award.honour_value(award.LEAGUE, league_rank=1, factor=award.league_factor(1579.0, strongest))
-        fa_cup = award.honour_value(award.NATIONAL_CUP, reached="winner", factor=award.league_factor(1825.8, strongest))
         cdf = award.honour_value(award.NATIONAL_CUP, reached="winner", factor=award.league_factor(1682.3, strongest))
 
         wc = award.honour_value(award.INTERNATIONAL, reached="winner", family="world_cup")
@@ -417,7 +414,7 @@ class AwardV22PostgresTest(unittest.TestCase):
             (c_pl, pr_elo, c_l1, pr_elo, c_ned_unlinked, pr_elo),
         )
 
-        cs_l1 = x("INSERT INTO core.competition_seasons(competition_id, season_id) VALUES (%s, 2024) RETURNING id", (c_l1,)).fetchone()[0]
+        x("INSERT INTO core.competition_seasons(competition_id, season_id) VALUES (%s, 2024)", (c_l1,))
         cs_cdf = x("INSERT INTO core.competition_seasons(competition_id, season_id, cup_key) VALUES (%s, 2024, 'open-cups:france-cup:2024/2025') RETURNING id", (c_cdf,)).fetchone()[0]
         cs_tdc = x("INSERT INTO core.competition_seasons(competition_id, season_id) VALUES (%s, 2024) RETURNING id", (c_tdc,)).fetchone()[0]
         cs_eo = x("INSERT INTO core.competition_seasons(competition_id, season_id) VALUES (%s, 2024) RETURNING id", (c_euro_opta,)).fetchone()[0]
@@ -468,30 +465,27 @@ class AwardV22PostgresTest(unittest.TestCase):
             "fair_play": {"winger": [0.0, 1.0, 0.0]},
             "collective_scale": {"mode": "concave_bounded", "c": 0.85, "source": "fixed"},
         }
-        lr = x("INSERT INTO agg.level_runs(season_id, version, status, players, settings) VALUES (2024, %s, 'published', 1, %s) RETURNING id", (level.LEVEL_VERSION, Jsonb(level.SETTINGS))).fetchone()[0]
-        x("INSERT INTO agg.power_runs(season_id, kind, status, method_version, players) VALUES (2024, 'players', 'published', %s, 1)", (power.METHOD_VERSION,))
-        ar = x(
-            "INSERT INTO agg.award_runs(season_id, version, status, level_run_id, reference_season, players, settings, spreads) "
-            "VALUES (2024, %s, 'published', %s, 2024, 1, %s, %s) RETURNING id",
-            (award.AWARD_VERSION, lr, Jsonb(old_trophy_settings), Jsonb(v3_spreads)),
-        ).fetchone()[0]
-        x("""INSERT INTO agg.player_award(season_id, player_id, team_id, position, universe, eligible, linked, top_division, measured,
-               individual, collective, card_points, fair_play_minutes, fair_play, z_individual, z_collective, z_fair_play, level, score, rank, run_id)
-             VALUES (2024, %s, %s, 'winger', 'men', true, true, true, true, 15.0, 0.0, 0, 90.0, 0.0, 1.5, 0.0, 0.0, 15.0, 50.0, 1, %s)""",
-          (p1, t_fr1, ar))
 
-        # 3a. Dependent season 2025 (referencing 2024 while 2024 has old trophy settings)
-        lr25 = x("INSERT INTO agg.level_runs(season_id, version, status, players, settings) VALUES (2025, %s, 'published', 1, %s) RETURNING id", (level.LEVEL_VERSION, Jsonb(level.SETTINGS))).fetchone()[0]
-        x("INSERT INTO agg.power_runs(season_id, kind, status, method_version, players) VALUES (2025, 'players', 'published', %s, 1)", (power.METHOD_VERSION,))
-        ar25 = x(
-            "INSERT INTO agg.award_runs(season_id, version, status, level_run_id, reference_season, players, settings, spreads) "
-            "VALUES (2025, %s, 'published', %s, 2024, 1, %s, %s) RETURNING id",
-            (award.AWARD_VERSION, lr25, Jsonb(old_trophy_settings), Jsonb(v3_spreads)),
-        ).fetchone()[0]
-        x("""INSERT INTO agg.player_award(season_id, player_id, team_id, position, universe, eligible, linked, top_division, measured,
-               individual, collective, card_points, fair_play_minutes, fair_play, z_individual, z_collective, z_fair_play, level, score, rank, run_id)
-             VALUES (2025, %s, %s, 'winger', 'men', true, true, true, true, 15.0, 0.0, 0, 90.0, 0.0, 1.5, 0.0, 0.0, 15.0, 50.0, 1, %s)""",
-          (p1, t_fr1, ar25))
+        def publish(season):
+            # Both runs use 2024 as their reference, before its trophy settings are upgraded.
+            lr = x("INSERT INTO agg.level_runs(season_id, version, status, players, settings) "
+                   "VALUES (%s, %s, 'published', 1, %s) RETURNING id",
+                   (season, level.LEVEL_VERSION, Jsonb(level.SETTINGS))).fetchone()[0]
+            x("INSERT INTO agg.power_runs(season_id, kind, status, method_version, players) "
+              "VALUES (%s, 'players', 'published', %s, 1)", (season, power.METHOD_VERSION))
+            run = x(
+                "INSERT INTO agg.award_runs(season_id, version, status, level_run_id, reference_season, players, settings, spreads) "
+                "VALUES (%s, %s, 'published', %s, 2024, 1, %s, %s) RETURNING id",
+                (season, award.AWARD_VERSION, lr, Jsonb(old_trophy_settings), Jsonb(v3_spreads)),
+            ).fetchone()[0]
+            x("""INSERT INTO agg.player_award(season_id, player_id, team_id, position, universe, eligible, linked, top_division, measured,
+                   individual, collective, card_points, fair_play_minutes, fair_play, z_individual, z_collective, z_fair_play, level, score, rank, run_id)
+                 VALUES (%s, %s, %s, 'winger', 'men', true, true, true, true, 15.0, 0.0, 0, 90.0, 0.0, 1.5, 0.0, 0.0, 15.0, 50.0, 1, %s)""",
+              (season, p1, t_fr1, run))
+            return run
+
+        ar = publish(2024)
+        publish(2025)
 
         # Upgrading 2025 BEFORE 2024 must reuse compatible reference spreads -> z_individual stays 1.5 (NOT 0.0)!
         self.assertEqual(award.reread(self.db, 2025), 1)

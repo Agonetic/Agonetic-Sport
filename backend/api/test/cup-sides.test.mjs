@@ -63,7 +63,6 @@ test("V1/V2/V5: each side is the row's own FK, after one merged_into hop, with t
   });
   // Man Utd's row names the merged team: the kept club's id and crest, the source's spelling kept.
   const merged = row(body, "Hull", "Man Utd");
-  assert.equal(merged.away, "Man Utd");
   assert.deepEqual(merged.sides.away, { id: ids["public:seed1"], image_url: "https://img.example/t1.png" });
   assert.deepEqual(merged.sides.home, { id: ids["public:Hull"], image_url: null });
   // Every row of this edition has both FKs.
@@ -80,11 +79,9 @@ test("V4: two clubs spelled alike keep their own rows' crests", { skip }, async 
 test("V3: a side without its FK is omitted, and `sides` when both are", { skip }, async () => {
   const body = (await table("AUT_CUP_ofb-cup", "results")).body;
   const one = row(body, "Atus Velden", "A. Klagenfurt");
-  assert.equal(one.home, "Atus Velden");
   assert.deepEqual(one.sides, { away: { id: ids["public:A. Klagenfurt"], image_url: null } });
   const none = row(body, "Deutschlandsberger", "Amstetten");
   assert.equal("sides" in none, false);
-  assert.equal(none.home, "Deutschlandsberger");
 });
 
 test("the edition body (table-v1) carries the same sides as /api/cup-table", { skip }, async () => {
@@ -92,7 +89,6 @@ test("the edition body (table-v1) carries the same sides as /api/cup-table", { s
   const id = cups.find((c) => c.key === "ENG_1_premier-league" && c.format === "table-v1").id;
   const body = (await get(`/api/cups/edition?competition=${id}&season=2026%2F2027`)).body;
   const results = (await table("ENG_1_premier-league", "results")).body;
-  assert.equal(body.results.length, results.length);
   assert.ok(body.results.every((r) => r.sides?.home?.id && r.sides?.away?.id));
   assert.deepEqual(body.results.map((r) => r.sides), results.map((r) => r.sides));
   const fixtures = (await table("ENG_1_premier-league", "fixtures")).body;

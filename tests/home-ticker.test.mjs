@@ -206,7 +206,7 @@ test("A1 the anchor: the first tick that is not finished", () => {
 // ---------- The pre-match forecast ----------
 const ARS = { home: 0.7445, draw: 0.1633, away: 0.0922 }; // Real Madrid – PSV in the replay: 74,45 / 16,33 / 9,22
 
-test("F1 shares: whole percentages that sum to 100 (largest remainder)", () => {
+test("F1 shares use the largest remainder without erasing small chances", () => {
   assert.deepEqual(tickForecast({ forecast: ARS }), { home: 75, draw: 16, away: 9 });
   assert.deepEqual(tickForecast({ forecast: { home: 0.6743, draw: 0.1955, away: 0.1302 } }), { home: 67, draw: 20, away: 13 });
   assert.deepEqual(tickForecast({ forecast: { home: 1 / 3, draw: 1 / 3, away: 1 / 3 } }), { home: 34, draw: 33, away: 33 });
@@ -215,12 +215,35 @@ test("F1 shares: whole percentages that sum to 100 (largest remainder)", () => {
   // The record's own forecast first (it holds the pre-match one while the match is played), else the fixture's.
   assert.deepEqual(tickForecast({ forecast: null, fixture: { forecast: ARS } }), { home: 75, draw: 16, away: 9 });
   assert.deepEqual(tickForecast({ forecast: { home: 0.2, draw: 0.3, away: 0.5 }, fixture: { forecast: ARS } }), { home: 20, draw: 30, away: 50 });
+  assert.deepEqual(tickForecast({ forecast: { home: 0.995, draw: 0, away: 0.005 } }), { home: "> 99", draw: 0, away: "< 1" });
+  assert.deepEqual(tickForecast({ forecast: { home: 0.005, draw: 0.99, away: 0.005 } }), { home: "< 1", draw: 99, away: "< 1" });
+  const narrow = { home: 0.994, draw: 0.006, away: 0 };
+  const underway = { ...narrow, isLive: true };
+  assert.deepEqual(tickForecast({ forecast: narrow, live: true }), { home: 99, draw: 1, away: 0 });
+  assert.deepEqual(tickForecast({ forecast: underway }), { home: "> 99", draw: "< 1", away: 0 });
+  assert.deepEqual(tickForecast({ fixture: { forecast: underway } }), { home: "> 99", draw: "< 1", away: 0 });
+  assert.deepEqual(tickForecast({ forecast: { home: 0, draw: 0, away: 1, isLive: true } }), { home: 0, draw: 0, away: "> 99" });
+
+  const split = ([home, draw, away]) => Object.values(tickForecast({ forecast: { home, draw, away } }));
+  const checkWhole = (shares) => {
+    assert.ok(shares.every((v) => Number.isInteger(v) && v >= 0));
+    assert.equal(shares[0] + shares[1] + shares[2], 100, JSON.stringify(shares));
+  };
+  let bounded = 0;
   for (let i = 0; i < 500; i++) {
     const a = ((i * 37) % 101) / 100, b = (1 - a) * (((i * 53) % 97) / 96);
-    const s = tickForecast({ forecast: { home: a, draw: b, away: 1 - a - b } });
-    assert.equal(s.home + s.draw + s.away, 100, JSON.stringify([a, b]));
-    assert.ok([s.home, s.draw, s.away].every((v) => Number.isInteger(v) && v >= 0));
+    const chances = [a, b, 1 - a - b];
+    const labels = split(chances);
+    // In this sample all bounded cases have a positive chance below half a point.
+    if (chances.some((p) => p > 0 && p < 0.005)) {
+      bounded++;
+      assert.deepEqual(labels, chances.map((p) => p > 0 && p < 0.01 ? "< 1" : Math.round(p * 100)));
+    } else {
+      checkWhole(labels);
+    }
+    checkWhole(split(chances.map((p) => 0.94 * p + 0.02)));
   }
+  assert.equal(bounded, 18);
 });
 
 test("F2 no forecast, or a malformed one: tickForecast returns null", () => {

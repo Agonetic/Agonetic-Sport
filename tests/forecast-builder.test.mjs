@@ -77,7 +77,8 @@ test("recovered lookup, held prediction and real absences account for the comple
   const result = build(t, "retry");
   assert.equal(result.status, 0, result.log);
   assert.deepEqual(readRecord(result.record).map((m) => m.id), ["held", "ok", "uncertain"]);
-  assert.deepEqual(result.record.coverage, { eligible: 5, missing: ["missing", "not-found"], failed: [] });
+  assert.deepEqual(result.record.coverage, { eligible: 5, missing: ["missing", "not-found"], failed: [], reused: ["held"] });
+  assert.deepEqual(readRecord(result.record)[0].chances, [0.2, 0.3, 0.5]);
   assert.deepEqual(result.track, trackTable(readRecord(result.record)));
   assert.equal(result.calls.filter((id) => id === "uncertain").length, 2);
   assert.equal(result.calls.filter((id) => id === "2031/2032").length, 5);

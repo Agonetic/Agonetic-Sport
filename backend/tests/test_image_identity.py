@@ -12,19 +12,10 @@ import sys
 import tempfile
 import unittest
 
-from deploy_repo import ROOT, copy_tree
+from deploy_repo import ROOT, copy_tree, docker_ready
 from prerequisites import required
 
-DOCKER = shutil.which("docker")
-
-
-def docker_ready():
-    if not DOCKER:
-        return False
-    return subprocess.run([DOCKER, "info"], capture_output=True, timeout=60).returncode == 0
-
-
-READY = docker_ready()
+READY = docker_ready(shutil.which("docker"))
 
 
 @required(READY, "docker with a running daemon (BuildKit), for the build context")

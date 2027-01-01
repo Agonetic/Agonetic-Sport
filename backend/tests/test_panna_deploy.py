@@ -14,6 +14,7 @@ from pathlib import Path
 import unittest
 
 import test_account_deploy as accounts
+from deploy_repo import option_values
 
 SWITCH = "/vega/v2/panna-deploy"
 SCRIPT = Path(os.environ.get("VEGA_PANNA_DEPLOY_SCRIPT") or accounts.ROOT / "infra/aws/deploy.sh")
@@ -21,17 +22,8 @@ SCRIPT = Path(os.environ.get("VEGA_PANNA_DEPLOY_SCRIPT") or accounts.ROOT / "inf
 
 def overrides(run, stack):
     """The --parameter-overrides of each `cloudformation deploy` of `stack`, in order."""
-    out = []
-    for a in run.aws("cloudformation", "deploy"):
-        if a[a.index("--stack-name") + 1] != stack or "--parameter-overrides" not in a:
-            continue
-        pairs = []
-        for pair in a[a.index("--parameter-overrides") + 1:]:
-            if pair.startswith("--"):
-                break
-            pairs.append(pair)
-        out.append(pairs)
-    return out
+    return [list(option_values(a, "--parameter-overrides")) for a in run.deployments(stack)
+            if "--parameter-overrides" in a]
 
 
 class PannaDeployTest(unittest.TestCase):

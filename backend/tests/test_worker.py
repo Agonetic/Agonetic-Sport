@@ -687,16 +687,21 @@ class WorkerTest(unittest.TestCase):
         self.assertLess(seen[0], PUBLISH_EVERY.total_seconds())
         self.assertGreaterEqual(min(b - a for a, b in zip(seen, seen[1:])), PUBLISH_EVERY.total_seconds())
 
-    def test_a_just_ended_match_is_published_once_its_data_is_in_the_base(self):
+    def _finished_match_for_publication(self):
         x, now = self.db.execute, self.now
         x("INSERT INTO core.competitions(id,name) VALUES (900,'League')")
         with self.db.transaction():
             season = Store(self.db).season("2025/2026")
         x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (900,900,%s,'x')", (season,))
-        x("INSERT INTO core.teams(id,name) VALUES (900,'A'),(901,'B'),(902,'C')")
+        x("INSERT INTO core.teams(id,name) VALUES (900,'A'),(901,'B')")
         x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date,kickoff_at)
              VALUES (900,900,%s,'pitchapi','finished',900,901,1,0,%s,%s)""", (season, now.date(), now - timedelta(hours=2)))
         x("DELETE FROM ops.dirty_scopes")
+
+    def test_a_just_ended_match_is_published_once_its_data_is_in_the_base(self):
+        x, now = self.db.execute, self.now
+        self._finished_match_for_publication()
+        x("INSERT INTO core.teams(id,name) VALUES (902,'C')")
         published = lambda ago: x("UPDATE ops.publication SET published_at = %s", (now - ago,))
 
         def ended():
@@ -784,14 +789,7 @@ class WorkerTest(unittest.TestCase):
         # The editions are refreshed, then the generation is refused: neither is seen, no mark is lost, and the next turn
         # publishes both. The match does not ask again every second meanwhile.
         x, now = self.db.execute, self.now
-        x("INSERT INTO core.competitions(id,name) VALUES (900,'League')")
-        with self.db.transaction():
-            season = Store(self.db).season("2025/2026")
-        x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (900,900,%s,'x')", (season,))
-        x("INSERT INTO core.teams(id,name) VALUES (900,'A'),(901,'B')")
-        x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date,kickoff_at)
-             VALUES (900,900,%s,'pitchapi','finished',900,901,1,0,%s,%s)""", (season, now.date(), now - timedelta(hours=2)))
-        x("DELETE FROM ops.dirty_scopes")
+        self._finished_match_for_publication()
         x("INSERT INTO ops.resource_versions(resource_kind, resource_id, version) VALUES ('team', 990, 3)")
         self.assertIsNotNone(publish(self.db, now, force=True))
         x("INSERT INTO ops.resource_versions(resource_kind, resource_id, version) VALUES ('competition_season', 900, 7) ON CONFLICT (resource_kind, resource_id) DO UPDATE SET version = ops.resource_versions.version + 7")
@@ -848,14 +846,7 @@ class WorkerTest(unittest.TestCase):
 
     def test_daily_models_follow_a_backfilled_season(self):
         x = self.db.execute
-        with self.db.transaction():
-            season = Store(self.db).season("2019/2020")
-        x("INSERT INTO core.competitions(id,name) VALUES (900,'Old League')")
-        x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (900,900,%s,'2019/2020')", (season,))
-        x("INSERT INTO core.teams(id,name) VALUES (900,'A'),(901,'B')")
-        old = self.now - timedelta(days=2000)
-        x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date,kickoff_at,updated_at)
-             VALUES (900,900,%s,'pitchapi','finished',900,901,1,0,%s,%s,%s)""", (season, old.date(), old, self.now - timedelta(hours=3)))
+        season = self.due_season(updated_at=self.now - timedelta(hours=3))
         self.assertEqual(due_seasons(self.db, self.now), [season])  # never computed
         x("INSERT INTO agg.calc_runs(kind,model_version,cohort_definition,status,started_at,finished_at) VALUES ('levels','m',%s,'published',%s,%s)",
           (f"season:{season}", self.now - timedelta(hours=2), self.now - timedelta(hours=2)))
@@ -1072,16 +1063,13 @@ class WorkerTest(unittest.TestCase):
         x("""INSERT INTO agg.player_season_stats(player_id,team_id,competition_season_id,season_id,appearances,starts,minutes)
              SELECT 8000 + g, 900, 900, %s, 10, 10, 900 FROM generate_series(1, 3) g""", (season,))
         self.assertEqual(due_seasons(self.db, noon), [])  # three players are no base to learn axes from
-        minimum, embedding.MIN_PLAYERS = embedding.MIN_PLAYERS, 3
-        try:
+        with patch.object(embedding, "MIN_PLAYERS", 3):
             self.assertEqual(due_seasons(self.db, noon), [season])
             # The vectors of an older definition (VI-23 B8): due as if there were none.
             x("INSERT INTO agg.embedding_models(season_id,version,players,statistics,variance_kept) VALUES (%s,'profile-embedding-v0',3,12,0.8)", (season,))
             self.assertEqual(due_seasons(self.db, noon), [season])
             x("UPDATE agg.embedding_models SET version=%s WHERE season_id=%s", (embedding.MODEL_VERSION, season))
             self.assertEqual(due_seasons(self.db, noon), [])
-        finally:
-            embedding.MIN_PLAYERS = minimum
         # No in-play model yet, a forecast model and goal events to fit one on: a season being played is due.
         from vega import inplay
 
@@ -1090,14 +1078,11 @@ class WorkerTest(unittest.TestCase):
         x("INSERT INTO core.match_events(season_id,match_id,team_id,seq,event_type,minute) VALUES (%s,911,900,1,'goal',30)", (season,))
         self.assertEqual(due_seasons(self.db, noon), [])  # one goal event is no base to fit on
         self._training_elos(run, [911])
-        floor, inplay.MIN_FIT = inplay.MIN_FIT, 1
-        try:
+        with patch.object(inplay, "MIN_FIT", 1):
             self.assertEqual(due_seasons(self.db, noon), [season])
             x("""INSERT INTO agg.inplay_models(version,matches,goals,red_matches,q1,q2,q3,q4,q5,q6,after_90,down,up)
                  VALUES ('inplay-v1',600,1500,90,0.13,0.14,0.18,0.16,0.16,0.16,0.07,0.6,1.7)""")
             self.assertEqual(due_seasons(self.db, noon), [])
-        finally:
-            inplay.MIN_FIT = floor
         # A published player ranking and no breakout run of the present rule: due; with its run, not.
         x("UPDATE agg.breakout_runs SET version='breakout-v0' WHERE season_id=%s", (season,))
         self.assertEqual(due_seasons(self.db, noon), [season])
@@ -1132,15 +1117,12 @@ class WorkerTest(unittest.TestCase):
             self.assertFalse(any(n["Node Type"] == "ModifyTable" for n in nodes))
             self.assertEqual(due_seasons(self.db, noon), [season])
             x("DELETE FROM core.player_match_stats WHERE season_id=%s AND match_id=901", (older,))
-        appearances, worker_mod.RETURNS_MIN_APPEARANCES = worker_mod.RETURNS_MIN_APPEARANCES, 0
-        try:
+        with patch.object(worker_mod, "RETURNS_MIN_APPEARANCES", 0):
             self.assertEqual(due_seasons(self.db, noon), [season])
             x("INSERT INTO agg.return_curves(bucket,match_no,returns,minutes,usual_minutes,version) VALUES ('30_59',1,100,37,54,'returns-v1')")
             self.assertEqual(due_seasons(self.db, noon), [])
-        finally:
-            worker_mod.RETURNS_MIN_APPEARANCES = appearances
 
-    def due_season(self):
+    def due_season(self, *, updated_at=None):
         """A season with a finished match and no models yet: due at once."""
         x = self.db.execute
         with self.db.transaction():
@@ -1149,8 +1131,8 @@ class WorkerTest(unittest.TestCase):
         x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (900,900,%s,'2019/2020')", (season,))
         x("INSERT INTO core.teams(id,name) VALUES (900,'A'),(901,'B')")
         old = self.now - timedelta(days=2000)
-        x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date,kickoff_at)
-             VALUES (900,900,%s,'pitchapi','finished',900,901,1,0,%s,%s)""", (season, old.date(), old))
+        x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date,kickoff_at,updated_at)
+             VALUES (900,900,%s,'pitchapi','finished',900,901,1,0,%s,%s,COALESCE(%s, now()))""", (season, old.date(), old, updated_at))
         return season
 
     def broken(self, module, name):
@@ -1772,11 +1754,11 @@ class WorkerTest(unittest.TestCase):
 
         # Calculator: the dirty scopes of the finished match become season rows.
         self.worker.calculate()
-        goals, minutes = self.db.execute(
+        goals, appearances = self.db.execute(
             "SELECT s.goals_sum, s.appearances FROM agg.player_season_stats s JOIN core.provider_ids p ON p.entity_type='player' AND p.entity_id=s.player_id WHERE p.provider_key=%s",
             (PLAYER["id"],),
         ).fetchone()
-        self.assertEqual((goals, minutes), (2, 1))
+        self.assertEqual((goals, appearances), (2, 1))
         self.assertEqual(self.db.execute("SELECT count(*) FROM ops.dirty_scopes").fetchone()[0], 0)
 
         # A at +24 h: the provider corrected the score, details are fetched once more. What the match lacked was asked again
@@ -1827,25 +1809,29 @@ class WorkerTest(unittest.TestCase):
             self.assertNotIn(secret, text)
         self.assertIn("## Watches", text)
 
-    def test_line_ups_are_read_again_shortly_before_kick_off(self):
-        # A first read at -50 misses T-60. Replanning every minute or restarting after
-        # missed slots must not turn four extra reads into a burst of catch-up jobs.
+    def _lineup_fixture(self):
         start = self.now
         kick = start + timedelta(hours=30)
         self.calendar(match("m_bbbbbb", kick, "not_started"))
         self.api.routes.update(details("m_bbbbbb", goals=1))
-        read = lambda: sum(1 for call in self.api.calls if call == "/matches/m_bbbbbb/lineups")
+        return start, kick
 
-        def fetch():
-            # The store dates an attempt by the database's clock; the test's clock is ahead of it.
-            self.drain()
-            self.db.execute("UPDATE ops.family_state SET last_attempt_at=%s WHERE family='lineups'", (self.now,))
+    def _fetch_lineups(self):
+        # The store uses the database clock for attempts. Align it with the simulated clock.
+        self.drain()
+        self.db.execute("UPDATE ops.family_state SET last_attempt_at=%s WHERE family='lineups'", (self.now,))
+
+    def test_line_ups_are_read_again_shortly_before_kick_off(self):
+        # The first read is 30 hours out. Replanning coalesces missed slots
+        # to avoid bursts of catch-up jobs across the eight additional reads.
+        start, kick = self._lineup_fixture()
+        read = lambda: self.api.calls.count("/matches/m_bbbbbb/lineups")
 
         self.at(start)
-        fetch()
+        self._fetch_lineups()
         if not read():  # the calendar's match is watched from the round after
             self.assertEqual(self.at(start + timedelta(minutes=1))["lineups"], 1)
-            fetch()
+            self._fetch_lineups()
         self.assertEqual(read(), 1)
         steps = [(-91, 0), (-90, 1), (-89, 0), (-75, 1), (-74, 0), (-65, 1), (-64, 0),
                  (-62, 1), (-61, 0), (-60, 0),
@@ -1853,7 +1839,7 @@ class WorkerTest(unittest.TestCase):
         for minutes, due in steps:
             self.assertEqual(self.at(kick + timedelta(minutes=minutes)).get("lineups", 0), due, minutes)
             self.assertEqual(self.at(self.now).get("lineups", 0), 0)
-            fetch()
+            self._fetch_lineups()
         self.assertEqual(read(), 9)
         self.assertEqual(self.jobs("m_bbbbbb", "lineups")[0][1], "done")
 
@@ -1874,21 +1860,13 @@ class WorkerTest(unittest.TestCase):
             self.assertEqual(self.at(kick - timedelta(minutes=minutes))["lineups"], 0)
 
     def test_two_confirmed_elevens_are_not_read_again_ten_minutes_before(self):
-        start = self.now
-        kick = start + timedelta(hours=30)
-        self.calendar(match("m_bbbbbb", kick, "not_started"))
-        self.api.routes.update(details("m_bbbbbb", goals=1))
-
-        def fetch():
-            self.drain()
-            self.db.execute("UPDATE ops.family_state SET last_attempt_at=%s WHERE family='lineups'", (self.now,))
-
+        start, kick = self._lineup_fixture()
         self.at(start)
-        fetch()
+        self._fetch_lineups()
         self.at(start + timedelta(minutes=1))
-        fetch()
+        self._fetch_lineups()
         self.assertEqual(self.at(kick - timedelta(minutes=24)).get("lineups", 0), 1)
-        fetch()
+        self._fetch_lineups()
         # Both clubs have confirmed their eleven by then.
         key = self.db.execute("SELECT season_id, id, home_team_id, away_team_id FROM core.matches WHERE id = (SELECT match_id FROM ops.family_state WHERE family='lineups')").fetchone()
         self.db.execute("DELETE FROM core.lineups WHERE match_id = %s", (key[1],))
@@ -2506,6 +2484,12 @@ class WorkerTest(unittest.TestCase):
         enqueue(self.db, "score", "summary", entity_type="match", entity_id=mid, run_after=start)
         watch_before = self.watch("m_quot01")[0]
 
+        def summary_job():
+            return self.db.execute(
+                "SELECT state::text, attempts, run_after, last_error_code FROM ops.fetch_jobs WHERE family='summary' AND entity_id=%s",
+                (mid,),
+            ).fetchone()
+
         # 1. 429 DAILY_QUOTA_EXCEEDED defers summary job to now + Retry-After without burning attempts or stopping watch.
         def quota_exceeded(request, timeout):
             return (
@@ -2519,10 +2503,7 @@ class WorkerTest(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertTrue(self.worker.step())
-        row = self.db.execute(
-            "SELECT state::text, attempts, run_after, last_error_code FROM ops.fetch_jobs WHERE family='summary' AND entity_id=%s",
-            (mid,),
-        ).fetchone()
+        row = summary_job()
         self.assertEqual((row[0], row[1], row[3]), ("pending", 0, "DAILY_QUOTA_EXCEEDED"))
         self.assertEqual(row[2], start + timedelta(seconds=7200))
         self.assertEqual(self.watch("m_quot01")[0], watch_before)
@@ -2532,10 +2513,7 @@ class WorkerTest(unittest.TestCase):
 
         # 1b. planner.observe() MUST NOT shorten a provider-deferred run_after (P1-18).
         planner.observe(self.db, mid, kickoff_at=kick, status="finished", now=start + timedelta(minutes=1))
-        row_after_obs = self.db.execute(
-            "SELECT run_after FROM ops.fetch_jobs WHERE family='summary' AND entity_id=%s", (mid,)
-        ).fetchone()
-        self.assertEqual(row_after_obs[0], start + timedelta(seconds=7200))
+        self.assertEqual(summary_job()[2], start + timedelta(seconds=7200))
 
         # 1c. Process-wide provider pause blocks claiming another due job until pause_until (Fable P2-5).
         enqueue(self.db, "score", "calendar", target_date=start.date() + timedelta(days=5), run_after=start + timedelta(minutes=5))
@@ -2548,15 +2526,12 @@ class WorkerTest(unittest.TestCase):
         def suspended(request, timeout):
             return 403, {}, json.dumps({"error": {"code": "SUBSCRIPTION_SUSPENDED", "message": "billing issue"}}).encode()
 
-        self.now = start + timedelta(seconds=7200)
+        self.now = row[2]
         self.worker.client._transport = suspended
         out2 = io.StringIO()
         with contextlib.redirect_stdout(out2):
             self.assertTrue(self.worker.step())
-        row2 = self.db.execute(
-            "SELECT state::text, attempts, run_after, last_error_code FROM ops.fetch_jobs WHERE family='summary' AND entity_id=%s",
-            (mid,),
-        ).fetchone()
+        row2 = summary_job()
         self.assertEqual((row2[0], row2[1], row2[3]), ("pending", 0, "SUBSCRIPTION_SUSPENDED"))
         self.assertEqual(row2[2], self.now + timedelta(minutes=15))
         self.assertEqual(self.watch("m_quot01")[0], watch_before)
@@ -2566,31 +2541,18 @@ class WorkerTest(unittest.TestCase):
 
         # 3. Huge or tiny Retry-After clamps cleanly to [60, 86400] without OverflowError (Fable P2-5).
         self.now = row2[2]
-        self.worker.client._transport = lambda *_: (
-            429,
-            {"Retry-After": "9999999999999999"},
-            json.dumps({"error": {"code": "DAILY_QUOTA_EXCEEDED"}}).encode(),
-        )
-        self.assertTrue(self.worker.step())
-        row3 = self.db.execute(
-            "SELECT run_after FROM ops.fetch_jobs WHERE family='summary' AND entity_id=%s", (mid,)
-        ).fetchone()
-        self.assertEqual(row3[0], self.now + timedelta(seconds=86400))
-
-        self.now = row3[0]
-        self.worker.client._transport = lambda *_: (
-            429,
-            {"Retry-After": "5"},
-            json.dumps({"error": {"code": "DAILY_QUOTA_EXCEEDED"}}).encode(),
-        )
-        self.assertTrue(self.worker.step())
-        row4 = self.db.execute(
-            "SELECT run_after FROM ops.fetch_jobs WHERE family='summary' AND entity_id=%s", (mid,)
-        ).fetchone()
-        self.assertEqual(row4[0], self.now + timedelta(seconds=60))
+        for header, seconds in (("9999999999999999", 86400), ("5", 60)):
+            self.worker.client._transport = lambda *_, value=header: (
+                429,
+                {"Retry-After": value},
+                json.dumps({"error": {"code": "DAILY_QUOTA_EXCEEDED"}}).encode(),
+            )
+            self.assertTrue(self.worker.step())
+            run_after = summary_job()[2]
+            self.assertEqual(run_after, self.now + timedelta(seconds=seconds), header)
+            self.now = run_after
 
         # 4. If release() fails (lost lease token), worker logs release failure instead of claiming outcome=deferred (P1-18).
-        self.now = row4[0]
         def steal_and_quota(request, timeout):
             self.db.execute("UPDATE ops.fetch_jobs SET lease_token='00000000-0000-0000-0000-000000000001' WHERE family='summary' AND entity_id=%s", (mid,))
             return 429, {"Retry-After": "300"}, json.dumps({"error": {"code": "DAILY_QUOTA_EXCEEDED"}}).encode()
@@ -2762,9 +2724,7 @@ class WorkerTest(unittest.TestCase):
         far, near = {"id": "t_jjjjjj", "name": "Far FC"}, {"id": "t_kkkkkk", "name": "Near FC"}
         other = {"id": "p_jjjjjj", "name": "Player Seen There Only"}
         start = self.now
-        before = scope.REMOVED, scope.EXCLUDED_COUNTRIES
-        scope.REMOVED, scope.EXCLUDED_COUNTRIES = {}, frozenset()
-        try:
+        with patch.multiple(scope, REMOVED={}, EXCLUDED_COUNTRIES=frozenset()):
             played, coming = start - timedelta(hours=3), start + timedelta(hours=30)
             self.calendar(
                 match("m_aaaaaa", played, "finished", (2, 0)),
@@ -2778,8 +2738,7 @@ class WorkerTest(unittest.TestCase):
                 self.api.routes["/matches/" + key] = dict(match(key, kick, "finished", score), league=league)
                 self.api.routes.update(details(key))
             # The removed league's match is played by a player seen nowhere else.
-            players = json.loads(json.dumps(self.api.routes["/matches/m_jjjjjj/players"]).replace(PLAYER["id"], other["id"]))
-            self.api.routes["/matches/m_jjjjjj/players"] = players
+            self.api.routes["/matches/m_jjjjjj/players"][0]["player"] = dict(PLAYER, id=other["id"])
             self.api.routes["/matches/m_jjjjjj/lineups"]["home"]["starters"][0]["player_id"] = other["id"]
             self.api.routes.update({"/players/" + other["id"]: other, "/teams/" + far["id"]: far, "/teams/" + near["id"]: near})
             self.at(start)
@@ -2787,8 +2746,6 @@ class WorkerTest(unittest.TestCase):
             self.at(start)
             self.drain()
             self.worker.calculate()
-        finally:
-            scope.REMOVED, scope.EXCLUDED_COUNTRIES = before
         x = self.db.execute
         comp = x("SELECT entity_id FROM core.provider_ids WHERE entity_type='competition' AND provider_key='l_2ApGa4'").fetchone()[0]
         editions = [r[0] for r in x("SELECT id FROM core.competition_seasons WHERE competition_id=%s", (comp,))]
@@ -2851,7 +2808,6 @@ class WorkerTest(unittest.TestCase):
         # A fresh base (first deploy, 2026-11-09): the weekly catalogue waits behind live
         # work, and a past edition is unknown until the league's profile lists it.
         # PitchAPI's league profile names only the current season; the catalogue lists them all.
-        self.api.routes["/leagues/l_aaaaaa"] = dict(LIGUE1, season="2025/2026")
         self.api.routes["/leagues"] = {"leagues": [dict(LIGUE1, seasons=["2024/2025", "2025/2026"]), dict(LIGUE1, id="l_bbbbbb", seasons=["2024/2025"])]}
         backfill = Worker(self.worker.store, self.worker.client, lanes=("backfill",), clock=lambda: self.now, cohort_delay=0,
                           backfill={"first_season": 2024, "last_season": 2024, "competitions": ["l_aaaaaa"]})
@@ -2863,16 +2819,22 @@ class WorkerTest(unittest.TestCase):
         # Only the named league is written from the catalogue.
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.provider_ids WHERE provider_key = 'l_bbbbbb'").fetchone()[0], 0)
 
-    def test_backfill_run_until_idle_collects_calendar_then_details(self):
-        # The first import test (2026-11-09): the backfill stopped after the calendar, before
-        # the planner's next round could plan the finished matches' families.
-        start = self.now
-        old = [match(f"m_hist0{i}", start - timedelta(days=300 + i), "finished", (i % 3, 1), season="2024/2025") for i in range(1, 3)]
+    def _backfill_history(self, scores):
+        old = [
+            match(f"m_hist0{i}", self.now - timedelta(days=300 + i), "finished", score, season="2024/2025")
+            for i, score in enumerate(scores, 1)
+        ]
         self.api.routes["/leagues"] = {"leagues": [dict(LIGUE1, seasons=["2024/2025"])]}
         self.api.routes["/leagues/l_aaaaaa/matches"] = {"league": {"id": "l_aaaaaa", "name": "Ligue 1"}, "matches": old}
         for item in old:
             self.api.routes["/matches/" + item["id"]] = item
-            self.api.routes.update({path.replace("m_aaaaaa", item["id"]): body for path, body in details("m_aaaaaa").items()})
+            self.api.routes.update(details(item["id"]))
+
+    def test_backfill_run_until_idle_collects_calendar_then_details(self):
+        # The first import test (2026-11-09): the backfill stopped after the calendar, before
+        # the planner's next round could plan the finished matches' families.
+        start = self.now
+        self._backfill_history([(1, 1), (2, 1)])
         backfill = Worker(self.worker.store, self.worker.client, lanes=("backfill",), clock=lambda: self.now, cohort_delay=0,
                           backfill={"first_season": 2024, "last_season": 2024, "competitions": ["l_aaaaaa"]})
         done = backfill.run(until_idle=True, idle_sleep=0)
@@ -2881,12 +2843,7 @@ class WorkerTest(unittest.TestCase):
 
     def test_backfill_collects_history_without_watches(self):
         start = self.now
-        old = [match(f"m_hist0{i}", start - timedelta(days=300 + i), "finished", (i % 3, 1), season="2024/2025") for i in range(1, 4)]
-        self.api.routes["/leagues"] = {"leagues": [dict(LIGUE1, seasons=["2024/2025"])]}
-        self.api.routes["/leagues/l_aaaaaa/matches"] = {"league": {"id": "l_aaaaaa", "name": "Ligue 1"}, "matches": old}
-        for item in old:
-            self.api.routes["/matches/" + item["id"]] = item
-            self.api.routes.update({path.replace("m_aaaaaa", item["id"]): body for path, body in details("m_aaaaaa").items()})
+        self._backfill_history([(1, 1), (2, 1), (0, 1)])
         # The catalogue first (reference lane), then the backfill task alone.
         self.worker.lanes = ("reference",)
         planner.plan(self.db, start)
@@ -2916,12 +2873,7 @@ class WorkerTest(unittest.TestCase):
         # 10 November 2026: every round added 2,000 jobs whatever the lane already held,
         # 949,000 were queued at once, and each round then read all the matches for nothing.
         start = self.now
-        old = [match(f"m_hist0{i}", start - timedelta(days=300 + i), "finished", (1, 0), season="2024/2025") for i in range(1, 4)]
-        self.api.routes["/leagues"] = {"leagues": [dict(LIGUE1, seasons=["2024/2025"])]}
-        self.api.routes["/leagues/l_aaaaaa/matches"] = {"league": {"id": "l_aaaaaa", "name": "Ligue 1"}, "matches": old}
-        for item in old:
-            self.api.routes["/matches/" + item["id"]] = item
-            self.api.routes.update({path.replace("m_aaaaaa", item["id"]): body for path, body in details("m_aaaaaa").items()})
+        self._backfill_history([(1, 0)] * 3)
         scope = {"first_season": 2024, "last_season": 2024, "competitions": ["l_aaaaaa"]}
         backfill = Worker(self.worker.store, self.worker.client, lanes=("backfill",), clock=lambda: self.now, cohort_delay=0, backfill=scope)
         backfill.backfill_references()
@@ -3166,6 +3118,16 @@ class WorkerTest(unittest.TestCase):
                 ).fetchone()[0]
             )
 
+    def _mark_daily_done(self, at):
+        for step in (*worker_mod.DAILY_ONCE_STEPS, "award due"):
+            self.db.execute(
+                """INSERT INTO ops.daily_steps(step, last_success_on, last_success_at, retry_at)
+                   VALUES (%s, %s, %s, NULL)
+                   ON CONFLICT (step) DO UPDATE SET last_success_on=EXCLUDED.last_success_on,
+                     last_success_at=EXCLUDED.last_success_at, retry_at=NULL""",
+                (step, at.date(), at),
+            )
+
     def test_W11_daily_work_due_respects_daily_steps_backoff_and_ignores_probable_only(self):
         now = self.now.replace(hour=12, minute=0, second=0, microsecond=0)
         # Fresh DB: once-per-day steps have never run, so daily_work_due reports them.
@@ -3173,14 +3135,7 @@ class WorkerTest(unittest.TestCase):
         self.assertIn("scope", reasons)
 
         # Mark all once-per-day steps + award due as succeeded today; leave probable lineups untouched (stale).
-        for step in (*worker_mod.DAILY_ONCE_STEPS, "award due"):
-            self.db.execute(
-                """INSERT INTO ops.daily_steps(step, last_success_on, last_success_at, retry_at)
-                   VALUES (%s, %s, %s, NULL)
-                   ON CONFLICT (step) DO UPDATE SET last_success_on=EXCLUDED.last_success_on,
-                     last_success_at=EXCLUDED.last_success_at, retry_at=NULL""",
-                (step, now.date(), now),
-            )
+        self._mark_daily_done(now)
         # With probable lineups never run, daily_work_due MUST still be empty (probable stays in WorkerTask).
         self.assertEqual(worker_mod.daily_work_due(self.db, self.db, now, check_sources=False), [])
 
@@ -3326,25 +3281,14 @@ class WorkerTest(unittest.TestCase):
         closed_early = rounds.refresh(self.db, 2026, before_grace)
         self.assertEqual(closed_early, set())
 
-        # Mark all once-per-day steps + award due succeeded on BOTH days so ONLY rounds can be due;
-        # patch out unrelated due_seasons/elo/actions/usuals/stale_rankings so we isolate time-driven rounds.
-        def mark_daily_done(at):
-            for step in (*worker_mod.DAILY_ONCE_STEPS, "award due"):
-                self.db.execute(
-                    """INSERT INTO ops.daily_steps(step, last_success_on, last_success_at, retry_at)
-                       VALUES (%s, %s, %s, NULL)
-                       ON CONFLICT (step) DO UPDATE SET last_success_on=EXCLUDED.last_success_on,
-                         last_success_at=EXCLUDED.last_success_at, retry_at=NULL""",
-                    (step, at.date(), at),
-                )
-
+        # Only the time-driven round work can become due on either day.
         with readiness():
             # 1. Before grace period: round is open & unchanged -> NOT due (no false launch).
-            mark_daily_done(before_grace)
+            self._mark_daily_done(before_grace)
             self.assertEqual(worker_mod.daily_work_due(self.db, self.db, before_grace, check_sources=False), [])
 
             # 2. Purely elapsed time past 6h grace (zero DB mutations!) -> rounds becomes due!
-            mark_daily_done(after_grace)
+            self._mark_daily_done(after_grace)
             self.assertEqual(worker_mod.daily_work_due(self.db, self.db, after_grace, check_sources=False), ["rounds"])
 
             # 3. Persisted retry_at backoff on "rounds 2026" suppresses spin-launches until expiry.

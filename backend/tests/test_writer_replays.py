@@ -619,11 +619,11 @@ class HonoursReplayTest(WriterReplay):
                 "links": self.rows("core.provider_ids", "entity_type = 'player' AND provider = 'wikidata'")}
 
     def run_with(self, answer, at):
-        original, honours.collect = honours.collect, lambda name, observations: answer if name == "Kylian Mbappé" else None
-        try:
+        def collect(name, observations):
+            return answer if name == "Kylian Mbappé" else None
+
+        with patch.object(honours, "collect", collect):
             return sources.run_due(self.db, None, at, names={"wikimedia"})
-        finally:
-            honours.collect = original
 
     def accepted(self):
         self.as_collector()
@@ -748,11 +748,8 @@ class WikidataReplayTest(WriterReplay):
         def get(url, headers=None):
             return {"results": {"bindings": players or []}}
 
-        original, wikidata.bridge = wikidata.bridge, bridge
-        try:
+        with patch.object(wikidata, "bridge", bridge):
             return sources.run_due(self.db, get, at, names={"wikidata"})
-        finally:
-            wikidata.bridge = original
 
     def club_state(self):
         return {"team": self.rows("core.teams", "id = 1", drop=("updated_at", "wikidata_fetched_at", "wikidata_players_at")),

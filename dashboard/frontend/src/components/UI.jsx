@@ -46,6 +46,19 @@ function ImageAfterCode({ children, className, size }) {
   );
 }
 
+// Every occurrence of a featured club, including the strip and charts,
+// must reuse the mark's request, even when the feed uses a provider URL.
+const ScoreCopies = React.createContext(null);
+export function ScoreCrests({ match, children }) {
+  const home = match?.home?.imageUrl;
+  const away = match?.away?.imageUrl;
+  const copies = React.useMemo(
+    () => [directMediaCopy(home), directMediaCopy(away)],
+    [home, away],
+  );
+  return <ScoreCopies.Provider value={copies}>{children}</ScoreCopies.Provider>;
+}
+
 const MEDIA_CLASS = { player: "player-avatar", club: "crest" };
 /**
  * A crest or portrait (dashboard/frontend/AGENTS.md, « Images »). `kind`: "player" (round,
@@ -70,7 +83,6 @@ export function Media({
   priority = false,
   defer = false,
   afterCode = false,
-  sampleColours = false,
 }) {
   const person =
     kind === "player" ||
@@ -105,7 +117,6 @@ export function Media({
       initials={initials}
       priority={priority}
       later={afterCode === "phone"}
-      sampleColours={sampleColours}
     />
   );
   const Wait = defer ? NearbyImage : afterCode === true ? ImageAfterCode : null;
@@ -150,7 +161,6 @@ function MediaSource({
   initials,
   priority = false,
   later = false,
-  sampleColours,
 }) {
   const [failed, setFailed] = useState(false);
   const [missed, setMissed] = useState("");
@@ -161,9 +171,9 @@ function MediaSource({
   const [served] = useState(!hydrated);
   const source = failed ? fallbackUrl : url;
   const copy = directMediaCopy(source);
-  // Only the two sampled score crests start on the page connection.
-  // The full-size marks and team links use the same URL and CORS mode.
-  const local = sampleColours && copy && !missed;
+  const scores = React.useContext(ScoreCopies);
+  const sampleColours = copy && scores?.includes(copy);
+  const local = sampleColours && !missed;
   const direct = local ? "/api/crest" + new URL(copy).pathname : copy;
   const src = mediaImageSource(
     url,

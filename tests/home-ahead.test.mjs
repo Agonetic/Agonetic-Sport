@@ -206,7 +206,7 @@ async function homeComponent(made, read) {
   const nothing = new Proxy({}, { get: () => () => null });
   const given = {
     "../components/Layout.jsx": { __esModule: true, default: ({ children }) => children },
-    "../components/UI.jsx": { Empty: () => "empty week" },
+    "../components/UI.jsx": { ScoreCrests: ({ children }) => children, Empty: () => "empty week" },
     "../components/HomeMatchday.jsx": { HomeTicker: ({ internationals }) => internationals.map(match => match.id).join() },
     "../services/competition-identity.js": { competitionIndex: () => new Map() },
     "../services/fixtures.js": { fixtureWeek: () => ({ start: "2027-12-20" }), parisDay: () => "2027-12-26" },

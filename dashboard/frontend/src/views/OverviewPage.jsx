@@ -18,7 +18,7 @@ import { FootballDataContext, useFootball } from "../hooks/FootballContext.jsx";
 import { useResearch } from "../hooks/ResearchContext.jsx";
 import { useResourceBootstrap } from "../services/resource-bootstrap.js";
 import { mirrorHomeState } from "../services/home-bootstrap-preferences.js";
-import { AsyncState, Empty } from "../components/UI.jsx";
+import { AsyncState, Empty, ScoreCrests } from "../components/UI.jsx";
 import { I18nContext, useI18n } from "../i18n/I18nProvider.jsx";
 import HomeSkeleton from "../components/HomeSkeleton.jsx";
 import { useHydrated } from "../hooks/useStaticRender.js";
@@ -600,7 +600,7 @@ function OverviewContent({
     leaders.clinical.length > 0 || leaders.wasteful.length > 0;
   const hasScorers = leaders.goals.length > 0 || leaders.assists.length > 0;
   return (
-    <>
+    <ScoreCrests match={featured}>
       <h1 className="sr-only">{t("nav.home")}</h1>
       {/* The week's title and the season/competition filters share one row. */}
       <div className="home-toolbar">
@@ -757,6 +757,6 @@ function OverviewContent({
         )}
       </div>
       <PageFeedback entityType="overview" fallbackPath="/" />
-    </>
+    </ScoreCrests>
   );
 }

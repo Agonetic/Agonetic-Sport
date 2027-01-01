@@ -79,3 +79,37 @@ test("an unavailable local copy retries the original source for the team and its
     document.querySelector(".home-motw")?.style.getPropertyValue("--home"),
   );
 });
+
+for (const width of [390, 1350]) {
+  test(`repeated crests in the week and charts use the score download at ${width}px`, async (t) => {
+    const page = await browser.newPage({ viewport: { width, height: 844 } });
+    t.after(() => page.close());
+    const images = new Set();
+    page.on("request", (request) => {
+      if (request.resourceType() === "image") images.add(request.url());
+    });
+    await page.goto(home, { waitUntil: "networkidle" });
+    const sources = await page
+      .locator(".home-motw .score-marks img")
+      .evaluateAll((marks) => marks.map((mark) => mark.currentSrc));
+    assert.equal(sources.length, 2);
+    const files = sources.map((url) => new URL(url).pathname.split("/").pop());
+    const repeats = await page
+      .locator("img")
+      .evaluateAll(
+        (tags, files) =>
+          tags
+            .filter((tag) => files.includes(tag.src.split("/").pop()))
+            .map((tag) => tag.src),
+        files,
+      );
+    assert.ok(
+      repeats.length > 4,
+      "choose a week with the same team outside the score",
+    );
+    for (const url of [...repeats, ...images]) {
+      if (files.includes(new URL(url).pathname.split("/").pop()))
+        assert.ok(sources.includes(url), "duplicated crest at " + url);
+    }
+  });
+}

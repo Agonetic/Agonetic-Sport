@@ -1347,7 +1347,6 @@ export function MatchOfTheWeek({
           name={club.name}
           url={club.imageUrl}
           className="crest home-crest-lg"
-          sampleColours
           priority="low"
         />
         <span>
@@ -1397,7 +1396,6 @@ export function MatchOfTheWeek({
               name={team.name}
               url={team.imageUrl}
               kind="club"
-              sampleColours
               priority
               initials={false}
             />

@@ -1055,6 +1055,82 @@ class CupPublishedPhasesTest(SnapshotDatabase):
         self.assertEqual(self.matches(key), before)
         self.assertEqual(match(), approved)
 
+    def legacy_club_final(self):
+        key = "club-world-cup:2021"
+        text = (ROOT / "tests/fixtures/openfootball/openfootball-2021.txt").read_text()
+        self.assertEqual(self.read_cup(key, text, NOW), "ok")
+        # The previous reader copied the aet total twice and never read half times.
+        edition = self.edition(key)[0]
+        self.x("""UPDATE core.matches SET home_score_90=home_score_et,away_score_90=away_score_et,
+                  home_score_ht=NULL,away_score_ht=NULL WHERE competition_season_id=%s""", (edition,))
+        self.x("UPDATE core.competition_seasons SET cup_digest=%s WHERE id=%s",
+               ("7f05223c0bd1706c04a0ee429fcc1976f33eb30d87b52a393a93fb0331095eb8", edition))
+        return key, text, edition
+
+    def test_restore_the_regulation_draw_on_a_previously_imported_club_final(self):
+        from vega.worker import publish
+
+        key, text, edition = self.legacy_club_final()
+        # Source spellings can outlive a change of display name. Changing a period must never rename a club.
+        self.x("UPDATE core.teams SET name='Chelsea' WHERE name='Chelsea FC (ENG)'")
+        teams = self.x("SELECT id,name,xmin::text FROM core.teams ORDER BY id").fetchall()
+        before = self.matches(key)
+        self.assertEqual(len(before), 8)
+        self.assertIsNotNone(publish(self.db, NOW, force=True))
+        self.assertEqual(self.read_cup(key, text, NOW + timedelta(days=1)), "ok")
+        self.assertEqual(self.edition(key)[0], edition)
+        self.assertEqual(teams, self.x("SELECT id,name,xmin::text FROM core.teams ORDER BY id").fetchall())
+        self.assertIsNotNone(publish(self.db, NOW + timedelta(days=1), force=True))
+        after = self.matches(key)
+        self.assertEqual(list(before), list(after))
+        for ref, row in after.items():
+            self.assertEqual(row[:5], before[ref][:5])  # parent, order, status, result
+            self.assertEqual(row[9:13], before[ref][9:13])  # extra time and shoot-out
+            self.assertEqual(row[-3], before[ref][-3] + 1)
+        published = self.edition_response("club-world-cup", "2021")["matches"]
+        self.assertEqual([m["score"]["ht"] for m in published],
+                         [[3, 0], [0, 0], [2, 1], [3, 0], [1, 0], [0, 1], [0, 3], [0, 0]])
+        self.assertEqual(published[-1]["score"], {"ft": [1, 1], "ht": [0, 0], "et": [2, 1]})
+        self.assertEqual(self.read_cup(key, text, NOW + timedelta(days=2)), "ok")
+        self.assertEqual(self.matches(key), after)
+        self.assertIsNone(publish(self.db, NOW + timedelta(days=2), force=True))
+        self.assertEqual(self.read_cup(key, text.replace("(1-1, 0-0)", "(2-1, 0-0)"),
+                                      NOW + timedelta(days=3)), "PERIODS_CONFLICT")
+        self.assertEqual(self.matches(key), after)
+
+    def test_club_final_review_cannot_authorize_another_change(self):
+        key, text, edition = self.legacy_club_final()
+        before = self.matches(key)
+        for day, (old, new) in enumerate((
+                ("(1-1, 0-0)", "(0-0, 0-0)"), ("2-1 a.e.t.", "3-1 a.e.t."),
+                ("4-1 (3-0)", "4-1 (2-0)"), ("2-1 a.e.t. (1-1, 0-0)", "2-1 a.e.t."),
+                ("(1-1, 0-0)", "(1-1, 1-0)")), 1):
+            with self.subTest(new=new):
+                self.assertIn(old, text)
+                self.assertEqual(self.read_cup(key, text.replace(old, new), NOW + timedelta(days=day)), "PERIODS_CONFLICT")
+                self.assertEqual(self.matches(key), before)
+        self.x("""UPDATE core.matches SET home_score_90=0,away_score_90=0 WHERE
+                  competition_season_id=%s AND home_score_et IS NOT NULL""", (edition,))
+        changed = self.matches(key)
+        self.assertEqual(self.read_cup(key, text, NOW + timedelta(days=6)), "PERIODS_CONFLICT")
+        self.assertEqual(self.matches(key), changed)
+
+    def test_club_final_review_stops_on_a_changed_team_or_another_source(self):
+        key, text, edition = self.legacy_club_final()
+        self.x("""UPDATE core.provider_ids SET is_current=false
+                  WHERE entity_type='team' AND provider='openfootball' AND provider_key='name:Chelsea FC (ENG)'""")
+        before = self.matches(key)
+        self.assertEqual(self.read_cup(key, text, NOW + timedelta(days=1)), "PERIODS_CONFLICT")
+        self.assertEqual(self.matches(key), before)
+        self.x("""UPDATE core.provider_ids SET is_current=true
+                  WHERE entity_type='team' AND provider='openfootball' AND provider_key='name:Chelsea FC (ENG)'""")
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  SELECT 'match','opta','shared',id FROM core.matches
+                  WHERE competition_season_id=%s AND home_score_et IS NOT NULL""", (edition,))
+        shared = self.matches(key)
+        self.assertIn(self.read_cup(key, text, NOW + timedelta(days=2)), ("SHARED_MATCH", "PERIODS_CONFLICT"))
+        self.assertEqual(self.matches(key), shared)
+
     def test_club_world_cup_22_halves_and_edition_notification(self):
         from vega.worker import publish
 

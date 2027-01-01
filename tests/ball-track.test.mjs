@@ -33,6 +33,19 @@ test("the shot is struck when the Board shows it, towards where it ended; the aw
   assert.ok(away.at > 45, "the second half starts after the first");
 });
 
+test("an own goal starts where the preceding pass landed without a return to the passer", () => {
+  const actions = [
+    action(0, { side: "away", ex: 60, ey: 50 }),
+    action(1, { side: "away", x: 60, ex: 94, ey: 50 }),
+    action(2, { kind: "shot", chain: 2, id: "9", goal: true }),
+  ];
+  const { legs } = ballTrack(actions, [{ ...goal, ownGoal: true }], 90);
+  assert.deepEqual(legs.map(leg => leg.kind), ["pass", "pass", "shot"]);
+  assert.ok(Math.abs(legs[1].to.x - 6.3) < 1e-9);
+  assert.deepEqual(legs[2].from, legs[1].to);
+  assert.deepEqual(legs[2].to, { x: 0, y: 34 });
+});
+
 test("actions of the same second, and shots told in another order, keep the time going forward", () => {
   const same = Array.from({ length: 6 }, (_, i) => action(i, { at: 600, player: "a", ex: 51, ey: 50, ...(i > 3 && { kind: "shot", id: String(i) }) }));
   const { legs } = ballTrack(same, [{ ...goal, id: "4", at: 12 }, { ...goal, id: "5", at: 11 }], 90.6);
@@ -53,6 +66,17 @@ test("the ball moves along its leg, and playing on lasts what the legs last", ()
   }
   assert.equal(now, track.end);
   assert.ok(Math.abs(playOn(track, 0, track.legs[0].ms) - track.legs[1].at) < 1e-9);
+});
+
+test("the last pass has time to reach its destination before the board stops in added time", () => {
+  for (const minute of [91, 94]) {
+    const end = 90.6;
+    const last = action(4, { at: minute * 60, period: 2, x: 35, ex: 94, ey: 52 });
+    const late = ballTrack([...ACTIONS.slice(0, 4), last], [goal], end);
+    assert.ok(late.legs.at(-1).at < end);
+    assert.equal(ballAt(late, end).x, 94 * 1.05);
+    assert.equal(late.end, end);
+  }
 });
 
 test("a player stands where he last touched the ball, or where the pass to him lands", () => {

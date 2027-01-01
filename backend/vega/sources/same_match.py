@@ -116,11 +116,15 @@ def _same(one, other):
     return (one[1] is not None and one[1] == other[1]) or _any(lambda a, b: a == b or bool(_core(a)) and _core(a) == _core(b), one, other)
 
 
-def _rank(one, other, strangers):
-    """How surely two matches a day apart at most are one: 0 the surest, 4 by names merely alike, None two matches."""
+def different_rounds(one, other):
     # Within one version, different days and rounds can mean a replay. The
     # same fixture on the same day can be listed with two round numbers.
-    if one["day"] != other["day"] and one.get("round") and other.get("round") and one["round"] != other["round"]:
+    return one["day"] != other["day"] and one.get("round") and other.get("round") and one["round"] != other["round"]
+
+
+def _rank(one, other, strangers):
+    """How surely two matches a day apart at most are one: 0 the surest, 4 by names merely alike, None two matches."""
+    if different_rounds(one, other):
         return None
     pairs = list(zip(one["clubs"], other["clubs"]))
     same = [_same(*pair) for pair in pairs]
@@ -161,10 +165,11 @@ def _hints(match, prefixes):
                 yield side, prefix
 
 
-def find(matches, others, taken=(), strangers=None):
+def find(matches, others, taken=(), strangers=None, *, shared=()):
     """{key of `matches`: key of `others`} of those that are one match. By names merely alike, only where neither has
     another candidate, and never one of `taken` (already told by its own key). `strangers`: between two rows of the source,
-    the names its edition does not have yet; None between the source and Opta."""
+    the names its edition does not have yet, None between the source and Opta. Opta matches in `shared` also belong
+    to the source, so they use the stricter within-source rules but compete in the same ranking."""
     if not matches or not others:
         return {}
     days = defaultdict(list)
@@ -191,7 +196,7 @@ def find(matches, others, taken=(), strangers=None):
             continue
         day = one["day"].toordinal()
         ranked = sorted((rank, abs(shift), other) for shift in (0, -1, 1) for other in candidates(one, day + shift)
-                        if other != key and (rank := _rank(one, others[other], strangers)) is not None)
+                        if other != key and (rank := _rank(one, others[other], set() if other in shared else strangers)) is not None)
         if len(ranked) > 1 and ranked[0][:2] == ranked[1][:2]:
             continue  # Two equally good candidates. Their identifiers say nothing about the fixture.
         if ranked and ranked[0][0] < 4:

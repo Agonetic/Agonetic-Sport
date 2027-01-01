@@ -2,6 +2,7 @@
  * An archived World Cup match's details (GET /api/worldcup/matches…, the Fjelstul World Cup Database; mock-up
  * validated 18 Nov 2026): the reads, a tie's link to its page, and what the page derives from the events.
  */
+import { optionalData } from "./resource-cache.js";
 import { useResource, json } from "./resources.js";
 import { attachNativeMatches } from "./knockout-bracket.js";
 import { sameNationalTeam } from "./national-flags.js";
@@ -11,8 +12,8 @@ export const WORLD_CUP_MATCH_KEY = /^M-\d{4}-\d{2,3}$/;
 export function useWorldCupMatch(key) {
   return useResource(
     `worldcup-match:${key}`,
-    () =>
-      json(`/api/worldcup/matches/${encodeURIComponent(key)}`).then(
+    ({ signal } = {}) =>
+      json(`/api/worldcup/matches/${encodeURIComponent(key)}`, { signal }).then(
         (body) => body?.data ?? null,
       ),
     WORLD_CUP_MATCH_KEY.test(key || ""),
@@ -23,10 +24,12 @@ export function useWorldCupMatch(key) {
 export function useWorldCupIndex(edition, enabled = true) {
   return useResource(
     `worldcup-index:${edition}`,
-    () =>
-      json(`/api/worldcup/matches?${new URLSearchParams({ edition })}`)
+    ({ signal } = {}) =>
+      json(`/api/worldcup/matches?${new URLSearchParams({ edition })}`, {
+        signal,
+      })
         .then((body) => body?.data?.matches ?? [])
-        .catch(() => []),
+        .catch((error) => optionalData(error, [])),
     enabled && /^\d{4}$/.test(String(edition || "")),
   );
 }
@@ -39,7 +42,9 @@ export function withWorldCupKeys(matches, index) {
     home: { name: m.home },
     away: { name: m.away },
   }));
-  const attached = attachNativeMatches(matches, pages, sameNationalTeam);
+  const attached = attachNativeMatches(matches, pages, sameNationalTeam, {
+    exactDay: true,
+  });
   return attached.map((row, i) => {
     const existing = matches?.[i]?.id;
     return existing && /^m_/.test(String(existing))

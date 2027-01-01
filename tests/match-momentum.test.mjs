@@ -89,6 +89,35 @@ test("M6: a goal whose minute has no point goes to the nearest slot of its panel
   assert.deepEqual([out.goals[0].panel, out.goals[0].slot], [0, 24]);
 });
 
+test("added time after the first extra half never borrows a fractional slot from the second", () => {
+  const events = [goal(105,"ExtraFirstHalf",HOME,{minute_added:2})];
+  const slot = list=>momentumPanels(pts(list.map(m=>[m,1])),events,{homeId:HOME}).goals[0].slot;
+  assert.equal(slot([105,106,120,120.5]),105);
+  assert.equal(slot([105,105.5,106,120,120.5]),105.5);
+});
+
+test("the pressure panel places identical stoppage goals together in every period", () => {
+  const trace = pts([45,45.5,46,90,90.5,91,105,105.5,106,107,120,120.5].map(m=>[m,1]));
+  for (const [phase, end] of [["FirstHalf",45], ["SecondHalf",90], ["ExtraFirstHalf",105], ["ExtraSecondHalf",120]]) {
+    for (const event of [goal(end + 2, phase, HOME), goal(end, phase, HOME, { minute_added: 2 }), goal(end, phase, HOME, { minuteAdded: 2 })]) {
+      const { slot, label } = momentumPanels(trace, [event], { homeId: HOME }).goals[0];
+      assert.deepEqual([slot, label], [end + 0.5, end + "+2′"]);
+    }
+  }
+  // An unsplit extra-time report gives no evidence that 107 means 105+2.
+  const regular = momentumPanels(trace, [goal(107,"ExtraTime",HOME)], { homeId: HOME }).goals[0];
+  assert.deepEqual([regular.slot, regular.label], [107, "107′"]);
+});
+
+test("the pressure trace survives when old goal events cannot give the final score", () => {
+  const match={home:{id:HOME,score:1},away:{id:AWAY,score:1}};
+  const view = other => momentumPanels(pts(range(0,90)),[goal(12,"FirstHalf",HOME),goal(60,"SecondHalf",HOME,other)],{match});
+  assert.deepEqual(view({is_own_goal:true}).goals.at(-1).score,[1,1]);
+  assert.equal(view({}).panels.length,2);
+  assert.deepEqual(view({}).goals,[]);
+  assert.deepEqual(view({team_id:null}).goals,[]);
+});
+
 test("M7: the score after each goal; an own goal counts for the other side", () => {
   const out = momentumPanels(pts(range(0, 90)),
     [goal(58, "SecondHalf", AWAY), goal(22, "FirstHalf", AWAY), goal(70, "SecondHalf", AWAY, { is_own_goal: true })],

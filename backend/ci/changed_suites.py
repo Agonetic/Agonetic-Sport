@@ -64,7 +64,8 @@ PANNA_SHARED_DASHBOARD = frozenset({
 ZONES = {
     # Site tests import backend/sources/ and specific backend files (nations.mjs, live.mjs, 2 fixtures) discovered
     # automatically via named_by() over tests/*.test.mjs and tests/support/*.mjs.
-    "site": (r"dashboard/", r"tests/", r"backend/sources/", r"plugins/"),
+    "site": (r"dashboard/", r"tests/", r"backend/sources/", r"plugins/",
+             r"backend/tests/fixtures/match_m_08LEIz/(?:players|shots)\.json$"),
     # Non-Panna, non-Deploy Python suites read through the real read API (read_http.mjs), apply SQL and check
     # templates/scripts: any backend file except Node test suites, pure PannaData/REEP E2E tests, plus infra/aws/.
     "python": (
@@ -103,6 +104,7 @@ ZONES = {
     "api": (
         r"backend/api/", r"backend/account/", r"backend/assistant/", r"backend/sql/", r"infra/aws/[^/]+\.mjs$",
         r"infra/aws/(api|live|account|edge-logs)\.yaml$", r"backend/tests/fixtures/",
+        r"backend/archives/(?:edition\.mjs|builders/build_(?:openfootball_history|historical_goals)\.py)$",
         r"backend/tests/(template_base|archive_fixtures|cup_samples|test_open_matchday)\.py$",
         r"backend/ci/durations\.json$",
     ),
@@ -199,11 +201,7 @@ def named_by(path, root=ROOT):
     out = set()
     for zone, names in named(root).items():
         for n in names:
-            if "/" in n:
-                if path == n or path.endswith("/" + n):
-                    out.add(zone)
-                    break
-            elif _bare_allowed(zone, path) and (path == n or path.endswith("/" + n)):
+            if ("/" in n or _bare_allowed(zone, path)) and (path == n or path.endswith("/" + n)):
                 out.add(zone)
                 break
     return out
@@ -214,6 +212,26 @@ def note(path):
 
 
 JS_IMPORT = re.compile(r"""(?:import|export)\s+(?:[^'"]*?\s+from\s+)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)""")
+
+
+def _dashboard_imports(base, fp):
+    text = JS_COMMENT.sub("", fp.read_text(errors="ignore"))
+    for m in JS_IMPORT.finditer(text):
+        spec = m.group(1) or m.group(2)
+        if not spec or not spec.startswith("."):
+            continue
+        target = (fp.parent / spec).resolve()
+        if not target.exists():
+            for ext in (".js", ".mjs", ".json"):
+                if target.with_suffix(ext).is_file():
+                    target = target.with_suffix(ext)
+                    break
+        try:
+            rel = target.relative_to(base).as_posix()
+        except ValueError:
+            continue
+        if rel.startswith("dashboard/"):
+            yield rel
 
 
 def _resolve_dashboard_closure(base, seeds):
@@ -233,25 +251,8 @@ def _resolve_dashboard_closure(base, seeds):
         add(rel)
 
     while queue:
-        fp = queue.pop()
-        text = JS_COMMENT.sub("", fp.read_text(errors="ignore"))
-        for m in JS_IMPORT.finditer(text):
-            spec = m.group(1) or m.group(2)
-            if not spec or not spec.startswith("."):
-                continue
-            target = (fp.parent / spec).resolve()
-            if not target.exists():
-                for ext in (".js", ".mjs", ".json"):
-                    if target.with_suffix(ext).is_file():
-                        target = target.with_suffix(ext)
-                        break
-            try:
-                rel = target.relative_to(base).as_posix()
-            except ValueError:
-                continue
-            if rel.startswith("dashboard/"):
-                add(rel)
-
+        for rel in _dashboard_imports(base, queue.pop()):
+            add(rel)
     return found
 
 
@@ -264,23 +265,7 @@ def _scan_js_imports_into_dashboard(base, scan_roots):
         for fp in scan.rglob("*"):
             if not fp.is_file() or fp.suffix not in (".js", ".mjs"):
                 continue
-            text = JS_COMMENT.sub("", fp.read_text(errors="ignore"))
-            for m in JS_IMPORT.finditer(text):
-                spec = m.group(1) or m.group(2)
-                if not spec or not spec.startswith("."):
-                    continue
-                target = (fp.parent / spec).resolve()
-                if not target.exists():
-                    for ext in (".js", ".mjs", ".json"):
-                        if target.with_suffix(ext).is_file():
-                            target = target.with_suffix(ext)
-                            break
-                try:
-                    rel = target.relative_to(base).as_posix()
-                except ValueError:
-                    continue
-                if rel.startswith("dashboard/"):
-                    seeds.add(rel)
+            seeds.update(_dashboard_imports(base, fp))
     return _resolve_dashboard_closure(base, seeds)
 
 
@@ -336,6 +321,9 @@ def shared_dashboard_zones(root=ROOT):
     api_test_files = _scan_js_imports_into_dashboard(
         base, [base / "backend/api/test", base / "backend/account/test", base / "backend/assistant/test"]
     )
+    edition = base / "backend/archives/edition.mjs"
+    if edition.is_file():
+        api_test_files.update(_resolve_dashboard_closure(base, _dashboard_imports(base, edition)))
     mark(api_test_files, {"api"})
 
     return {rel: frozenset(z) for rel, z in mapping.items()}
@@ -353,12 +341,15 @@ def api_seed_modules(root=ROOT):
     seed = base / "api/test/seed.py"
     if not seed.is_file():
         return frozenset()
-    pending, visited = [seed], set()
+    # build_seed calls power.refresh_elo, which imports elo_v2 only when invoked.
+    pending, visited = [seed, base / "vega/elo_v2.py"], set()
     while pending:
         source = pending.pop()
         if source in visited:
             continue
         visited.add(source)
+        if not source.is_file():
+            continue  # keep deleted imports in the selection
         try:
             tree = ast.parse(source.read_text())
         except SyntaxError:
@@ -373,12 +364,22 @@ def api_seed_modules(root=ROOT):
             else:
                 continue
             for name in names:
-                if name.split(".")[0] != "vega":
+                parts = name.split(".")
+                if parts[0] != "vega":
+                    if source == seed and len(parts) == 1:
+                        helper = base / "tests" / f"{name}.py"
+                        if helper.is_file():
+                            pending.append(helper)
                     continue
-                path = base.joinpath(*name.split("."))
-                for candidate in (path.with_suffix(".py"), path / "__init__.py"):
-                    if candidate.is_file() and candidate not in visited:
-                        pending.append(candidate)
+                path = base.joinpath(*parts)
+                module = path.with_suffix(".py")
+                if module.is_file():
+                    pending.append(module)
+                elif path.is_dir():
+                    pending.append(path / "__init__.py")
+                elif not path.parent.with_suffix(".py").is_file():
+                    # A deleted import can have been a module or a whole package.
+                    visited.update((module, path / "__init__.py"))
     return frozenset(p.relative_to(root).as_posix() for p in visited)
 
 

@@ -499,7 +499,7 @@ function Report({ row, sort, mode, summaryRows, detail, back }) {
           {t("directory.per90")} · {info?.count ?? missing}
         </span>
       </Group>
-      {f.compactMode && cohort.loading ? (
+      {compared && cohort.loading ? (
         <Skeleton lines={6} />
       ) : cohort.error ? (
         <p role="alert">

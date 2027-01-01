@@ -310,8 +310,9 @@ class GradesOnArrivalTest(unittest.TestCase):
             self.assertGreater(len(tables), 6)
             for table in tables:
                 self.db.execute(f"CREATE TABLE core.{table}_s2024 PARTITION OF core.{table} FOR VALUES IN (2024)")
-            plan = self.db.execute("EXPLAIN (FORMAT JSON) " + self.power.SEASON_MATCHES,
+            plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + self.power.SEASON_MATCHES,
                                    {"seasons": [2025, 2026], "start": start, "end": end}).fetchone()[0][0]["Plan"]
+            self.assertEqual(plan["Temp Written Blocks"], 0)
         nodes, waiting = [], [plan]
         while waiting:
             node = waiting.pop()
@@ -453,6 +454,56 @@ class GradesOnArrivalTest(unittest.TestCase):
             before = x(versions).fetchall()
             self.assertEqual(self.step.refresh(self.db, NOW), {"matches": 0, "players": 0})
             self.assertEqual(x(versions).fetchall(), before)
+
+    def test_missing_event_coverage_cannot_turn_a_known_goal_into_zero_non_penalty_goals(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("UPDATE core.match_coverage SET events='ok' WHERE season_id=2026 AND match_id=2000")
+            x("UPDATE core.player_match_stats SET goals=NULL WHERE season_id=2026 AND match_id=%s AND player_id=1809", (self.M,))
+            x("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, player_id, event_type, period, is_penalty)
+                 VALUES(2026, %s, 18, 1, 1805, 'goal', 'first_half', true)""", (self.M,))
+            for coverage, scorer, penalty in (("ok", 1, 0), ("unavailable", None, None), ("ok", 1, 0)):
+                with self.subTest(coverage=coverage):
+                    x("UPDATE core.match_coverage SET events=%s WHERE season_id=2026 AND match_id=%s", (coverage, self.M))
+                    edition = self.step._edition_zeros(self.db, 2026, [2], {})
+                    self.assertIn("np_goals", edition[2])
+                    arrival = self.step._rows(self.db, 2026, [self.M])[self.M]
+                    self.power.restore_zeros(arrival, edition)
+                    columns, result = self.season_read(self.db, 2026)
+                    names = [name for name, _ in columns]
+                    season = [dict(zip(names, row)) for row in result]
+                    self.power.restore_zeros(season)
+                    for rows in (season, arrival):
+                        figures = {r["player_id"]: r["np_goals"] for r in rows if r["match_id"] == self.M}
+                        self.assertEqual((figures[1810], figures[1805], figures[1809]), (scorer, penalty, 0))
+
+    def test_arrival_reads_opta_positions_only_for_a_match_that_opta_covers(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, position, position_side)
+                 VALUES (2026, %s, 18, 1810, 'Defender', 'Centre')""", (self.M,))
+            query = self.power.PLAYER_MATCHES + " AND s.match_id = %s"
+            args = ([2026, 2027], *self.power.award_year(2026), self.M)
+            plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, args).fetchone()[0][0]["Plan"]
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            nodes = [plan]
+            for node in nodes:
+                nodes.extend(node.get("Plans", ()))
+                if node.get("Relation Name", "").startswith("opta_lineup_details"):
+                    self.assertEqual(node["Actual Loops"], 0)
+            for source, mixed, position in (("pitchapi", False, 93), ("opta", False, 35), ("pitchapi", True, 35)):
+                with self.subTest(source=source, mixed=mixed):
+                    x("UPDATE core.matches SET source=%s WHERE id=%s", (source, self.M))
+                    if mixed:
+                        x("""INSERT INTO core.provider_ids(entity_type, entity_id, provider, provider_key)
+                             VALUES ('match', %s, 'opta', 'mixed')""", (self.M,))
+                    arrival = self.step._rows(self.db, 2026, [self.M])[self.M]
+                    self.assertEqual([r["position_id"] for r in arrival if r["player_id"] == 1810], [position])
+                    columns, rows = self.season_read(self.db, 2026)
+                    at = {name: i for i, (name, _) in enumerate(columns)}
+                    self.assertEqual([r[at["position_id"]] for r in rows if r[at["match_id"]] == self.M and r[at["player_id"]] == 1810], [position])
+                    slots = x(self.step.YEAR_SLOTS, {"seasons": args[0], "start": args[1], "end": args[2], "players": [1810]})
+                    self.assertEqual([r[4] for r in slots if r[0] == self.M], [position])
 
     def test_edition_coverage_matches_the_runs_player_rows_without_reading_ratings(self):
         x = self.db.execute
@@ -610,6 +661,36 @@ class GradesOnArrivalTest(unittest.TestCase):
         self.assertEqual(self.step_now(), {"matches": 0, "players": 0})
         self.assertIsNone(self.arrival(self.M))
         self.db.execute("UPDATE core.lineup_players SET updated_at = %s - interval '1 minute' WHERE season_id=2026 AND match_id=%s", (self.year_run[1], self.M))
+
+    def test_ranking_records_the_previous_cells_it_read_before_a_repair(self):
+        from vega import level
+
+        x = self.calc.execute
+        digest = "SELECT agg.level_cells_digest(2025::smallint, %s)"
+        recorded = "SELECT prev_digest FROM agg.level_runs WHERE season_id = 2026 AND status = 'published'"
+        repair = "UPDATE agg.player_level_cells SET defence_sum = defence_sum + 99 WHERE season_id = 2025"
+        score = level.season_players
+
+        def repair_then_score(*args, **kwargs):
+            x(repair)
+            return score(*args, **kwargs)
+
+        with self.calc.transaction(force_rollback=True):
+            before = x(digest, (level.LEVEL_VERSION,)).fetchone()[0]
+            with mock.patch.object(level, "season_players", repair_then_score):
+                self.power.refresh_players(self.calc, 2026)
+            after = x(digest, (level.LEVEL_VERSION,)).fetchone()[0]
+            self.assertNotEqual(before, after)
+            self.assertEqual(x(recorded).fetchone()[0], before)
+            self.assertIn(2026, level.stale(self.calc))
+
+        # A fresh pass sees the same repair before it reads the previous year.
+        with self.calc.transaction(force_rollback=True):
+            x(repair)
+            self.assertIn(2026, level.stale(self.calc))
+            self.power.refresh_players(self.calc, 2026)
+            self.assertEqual(x(recorded).fetchone()[0], after)
+            self.assertNotIn(2026, level.stale(self.calc))
 
     def test_69g_a_run_that_read_before_the_rows_spares_the_step_s_grades(self):
         # The run of 25 Nov: it reads the year, the match's rows arrive, the step grades them, the run writes.

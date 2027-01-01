@@ -82,8 +82,6 @@ const TOPIC_ROWS = { passes: "network", models: "matchModels" };
 const HOME = "var(--home)",
   AWAY = "var(--away)";
 
-/* ------------------------------------------------------------- style */
-
 function Style({ groups, match }) {
   const { t, td } = useI18n();
   if (!groups) return null;
@@ -103,51 +101,39 @@ function Style({ groups, match }) {
             </p>
             {group.rows.map((row) => {
               const max = Math.max(Math.abs(row.home), Math.abs(row.away)) || 1;
-              const homeBetter = row.lower
-                ? row.home < row.away
-                : row.home > row.away;
-              const awayBetter = row.lower
-                ? row.away < row.home
-                : row.away > row.home;
+              const better = (a, b) => (row.lower ? a < b : a > b);
+              const homeBetter = better(row.home, row.away);
+              const awayBetter = better(row.away, row.home);
+              const value = (n, style, wins) => (
+                <b className={style} style={{ opacity: wins ? 1 : 0.65 }}>
+                  {number(n, row.digits || 0)}
+                  {row.unit || ""}
+                </b>
+              );
+              const bar = (n, color, wins) => (
+                <span
+                  className={color === HOME ? `${s.bar} ${s.barLeft}` : s.bar}
+                >
+                  <i
+                    style={{
+                      width: `${(Math.max(0, n) / max) * 100}%`,
+                      background: color,
+                      opacity: wins ? 1 : 0.4,
+                    }}
+                  />
+                </span>
+              );
               return (
                 <div className={s.mirrorRow} data-style-row="" key={row.label}>
-                  <b
-                    className={s.homeText}
-                    style={{ opacity: homeBetter ? 1 : 0.65 }}
-                  >
-                    {number(row.home, row.digits || 0)}
-                    {row.unit || ""}
-                  </b>
-                  <span className={`${s.bar} ${s.barLeft}`}>
-                    <i
-                      style={{
-                        width: `${(Math.max(0, row.home) / max) * 100}%`,
-                        background: HOME,
-                        opacity: homeBetter ? 1 : 0.4,
-                      }}
-                    />
-                  </span>
+                  {value(row.home, s.homeText, homeBetter)}
+                  {bar(row.home, HOME, homeBetter)}
                   <span className={s.mirrorName}>
                     <Term label={row.label} hint={row.hint}>
                       {localizeMatchStatLabel(row.label, t, td)}
                     </Term>
                   </span>
-                  <span className={s.bar}>
-                    <i
-                      style={{
-                        width: `${(Math.max(0, row.away) / max) * 100}%`,
-                        background: AWAY,
-                        opacity: awayBetter ? 1 : 0.4,
-                      }}
-                    />
-                  </span>
-                  <b
-                    className={s.awayText}
-                    style={{ opacity: awayBetter ? 1 : 0.65 }}
-                  >
-                    {number(row.away, row.digits || 0)}
-                    {row.unit || ""}
-                  </b>
+                  {bar(row.away, AWAY, awayBetter)}
+                  {value(row.away, s.awayText, awayBetter)}
                 </div>
               );
             })}
@@ -158,11 +144,15 @@ function Style({ groups, match }) {
   );
 }
 
-/* ------------------------------------------------------- action values */
-
 function Values({ match, top, images, onPlayer }) {
   const { td } = useI18n();
   const bubble = useHoverBubble({ width: 260 });
+  const line = (label, value, digits) => (
+    <div className={tip.bubbleLine}>
+      <span>{label}</span>
+      <b>{number(value, digits)}</b>
+    </div>
+  );
   if (!top.length) return null;
   const max = Math.max(...top.map((p) => p.possession_value.vaep_total), 0.01);
   return (
@@ -181,30 +171,13 @@ function Values({ match, top, images, onPlayer }) {
           const detail = (
             <>
               <p className={tip.bubbleHead}>{p.player.name}</p>
-              <div className={tip.bubbleLine}>
-                <span>{td("match.inAttack")}</span>
-                <b>{number(v.vaep_offensive, 2)}</b>
-              </div>
-              <div className={tip.bubbleLine}>
-                <span>{td("match.inDefence")}</span>
-                <b>{number(v.vaep_defensive, 2)}</b>
-              </div>
-              <div className={tip.bubbleLine}>
-                <span>{td("match.actionsLabel")}</span>
-                <b>{number(p.actions)}</b>
-              </div>
-              {p.creation?.sca != null && (
-                <div className={tip.bubbleLine}>
-                  <span>{td("match.scaLabel")}</span>
-                  <b>{number(p.creation.sca)}</b>
-                </div>
-              )}
-              {p.passing?.progressive_passes != null && (
-                <div className={tip.bubbleLine}>
-                  <span>{td("match.progPassesLabel")}</span>
-                  <b>{number(p.passing.progressive_passes)}</b>
-                </div>
-              )}
+              {line(td("match.inAttack"), v.vaep_offensive, 2)}
+              {line(td("match.inDefence"), v.vaep_defensive, 2)}
+              {line(td("match.actionsLabel"), p.actions)}
+              {p.creation?.sca != null &&
+                line(td("match.scaLabel"), p.creation.sca)}
+              {p.passing?.progressive_passes != null &&
+                line(td("match.progPassesLabel"), p.passing.progressive_passes)}
             </>
           );
           return (
@@ -267,12 +240,8 @@ function Values({ match, top, images, onPlayer }) {
   );
 }
 
-/* ---------------------------------------------------------- networks */
-
 const NW = 658,
   NH = 436;
-
-/* ------------------------------------------------------------ zones */
 
 /** The 16 × 12 activity grid (heatmaps family, the side attacking to the right) on a bare pitch. */
 export function ZonePitch({
@@ -424,19 +393,6 @@ function Zones({ match, heat, review }) {
   const { td } = useI18n();
   const [choice, setChoice] = useState({ home: "team", away: "team" });
   if (!heat?.teams?.length) return null;
-  const pick = (side) => {
-    const team = heat.teams.find((t) => t.side === side);
-    if (choice[side] === "team") return team;
-    return (
-      (heat.players || []).find(
-        (p) => p.side === side && p.player?.id === choice[side],
-      ) || team
-    );
-  };
-  const options = (side) =>
-    (heat.players || [])
-      .filter((p) => p.side === side && p.actions > 0)
-      .sort((a, b) => b.actions - a.actions);
   return (
     <Card
       title={
@@ -447,37 +403,45 @@ function Zones({ match, heat, review }) {
     >
       {!review && <p className={s.muted}>{td("match.zonesNote")}</p>}
       <div className={s.grid2}>
-        {["home", "away"].map((side) => (
-          <div key={side} className="ma-zone" data-side={side}>
-            <div className={s.zoneSelect}>
-              <span className={side === "home" ? s.homeText : s.awayText}>
-                {clubLabel(match[side].name)} →
-              </span>
-              <SelectPill
-                label={td("match.zonesOfAria", {
-                  team: side === "home" ? match.home.name : match.away.name,
-                })}
-                value={choice[side]}
-                options={[
-                  { value: "team", label: td("match.wholeTeam") },
-                  ...options(side).map((p) => ({
-                    value: p.player.id,
-                    label: `${p.player.name} · ${td("match.actionsCount", { count: p.actions })}`,
-                  })),
-                ]}
-                onChange={(val) => setChoice((c) => ({ ...c, [side]: val }))}
-              />
+        {["home", "away"].map((side) => {
+          const players = (heat.players ?? []).filter((p) => p.side === side);
+          const map =
+            (choice[side] !== "team" &&
+              players.find((p) => p.player?.id === choice[side])) ||
+            heat.teams.find((t) => t.side === side);
+          const options = players
+            .filter((p) => p.actions > 0)
+            .sort((a, b) => b.actions - a.actions);
+          return (
+            <div key={side} className="ma-zone" data-side={side}>
+              <div className={s.zoneSelect}>
+                <span className={side === "home" ? s.homeText : s.awayText}>
+                  {clubLabel(match[side].name)} →
+                </span>
+                <SelectPill
+                  label={td("match.zonesOfAria", {
+                    team: match[side].name,
+                  })}
+                  value={choice[side]}
+                  options={[
+                    { value: "team", label: td("match.wholeTeam") },
+                    ...options.map((p) => ({
+                      value: p.player.id,
+                      label: `${p.player.name} · ${td("match.actionsCount", { count: p.actions })}`,
+                    })),
+                  ]}
+                  onChange={(val) => setChoice((c) => ({ ...c, [side]: val }))}
+                />
+              </div>
+              <Zone map={map} side={side} />
+              {review && <Territory map={map} grid={heat.grid} />}
             </div>
-            <Zone map={pick(side)} side={side} />
-            {review && <Territory map={pick(side)} grid={heat.grid} />}
-          </div>
-        ))}
+          );
+        })}
       </div>
     </Card>
   );
 }
-
-/* -------------------------------------------------------------- page */
 
 function useTopic(enabled, available, pending) {
   const panel = useRef(null);
@@ -539,6 +503,9 @@ function useTopic(enabled, available, pending) {
   };
 }
 
+const rangeKey = (params) =>
+  ["id", "view", "period", "lo", "hi"].map((k) => params.get(k)).join("|");
+
 export default function MatchAnalyses({
   match,
   review,
@@ -569,7 +536,11 @@ export default function MatchAnalyses({
   const params = useSearchParams();
   // The part of the match being asked for. The address follows once the hand has stopped: Safari throws past 100
   // changes in 10 seconds, and the page went down with it (FAILURE_MODES_TOOLS.md, LK-4).
-  const [asked, setAsked] = useState(null);
+  const [delay, setDelay] = useState(null);
+  const source = rangeKey(params);
+  const asked =
+    delay?.source === source && delay.match === match.id ? delay.values : null;
+  const setAsked = (values) => setDelay({ match: match.id, source, values });
   const query = { ...Object.fromEntries(params.entries()), ...asked };
   function change(values) {
     const url = new URL(window.location.href);
@@ -580,9 +551,26 @@ export default function MatchAnalyses({
     window.history.replaceState(null, "", url);
   }
   useEffect(() => {
-    const timer = asked && setTimeout(() => change(asked), 400);
-    return () => clearTimeout(timer);
-  }, [asked]);
+    if (!delay) return;
+    if (!asked) {
+      setDelay(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (source === rangeKey(new URL(window.location.href).searchParams))
+        change(asked);
+      setDelay(null);
+    }, 400);
+    const cancel = () => {
+      clearTimeout(timer);
+      setDelay(null);
+    };
+    window.addEventListener("popstate", cancel);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("popstate", cancel);
+    };
+  }, [asked, delay, source]);
   // The first view's code comes along with the match's data, not after it.
   useEffect(() => {
     loadViews().catch(() => {});
@@ -723,8 +711,9 @@ export default function MatchAnalyses({
     () => new Map(people.map((r) => [r.id, r.imageUrl])),
     [people],
   );
+  const wait = <Skeleton label={td("match.loadingAnalyses")} lines={5} />;
   if (waiting || (!options.length && Object.values(pending).some(Boolean)))
-    return <Skeleton label={td("match.loadingAnalyses")} lines={5} />;
+    return wait;
   if (!options.length)
     return (
       <Empty>
@@ -768,52 +757,49 @@ export default function MatchAnalyses({
       {td("match.figuresAbsent")}
     </p>
   );
-  if (locked || (current in RESERVED && !has[current]))
-    return (
-      <div
-        ref={panel}
-        tabIndex={-1}
-        className={`${s.stack} ma-analyses`}
-        data-current-topic={review ? current : undefined}
-      >
-        {strip}
-        {absent}
-        {locked ? (
-          <PlanLock
-            feature="matchAnalysis"
-            title={td(topics[current])}
-            says={TOPIC_ROWS[current] || current}
-            parts={options
-              .filter((key) => key !== current)
-              .map((key) => td(topics[key]))}
-            art={TOPIC_ART[current]}
-          />
-        ) : (
-          <Missing read={failed || { value: null }} title={td(topics[current])}>
-            {awaited ? td("match.figuresAwaited") : undefined}
-          </Missing>
-        )}
-      </div>
-    );
-  return (
+  const blocked = locked || (current in RESERVED && !has[current]);
+  const shell = (body) => (
     <div
       ref={panel}
       tabIndex={-1}
       className={`${s.stack} ma-analyses`}
       data-current-topic={review ? current : undefined}
     >
-      {review && (
+      {review && !blocked && (
         <style href="vega-match-lens" precedence="match-summary">
           {lensStyles}
         </style>
       )}
-      {review && (
+      {review && !blocked && (
         <style href="vega-match-studio" precedence="match-summary">
           {studioStyles}
         </style>
       )}
       {strip}
       {absent}
+      {body}
+    </div>
+  );
+  if (blocked)
+    return shell(
+      locked ? (
+        <PlanLock
+          feature="matchAnalysis"
+          title={td(topics[current])}
+          says={TOPIC_ROWS[current] || current}
+          parts={options
+            .filter((key) => key !== current)
+            .map((key) => td(topics[key]))}
+          art={TOPIC_ART[current]}
+        />
+      ) : (
+        <Missing read={failed || { value: null }} title={td(topics[current])}>
+          {awaited ? td("match.figuresAwaited") : undefined}
+        </Missing>
+      ),
+    );
+  return shell(
+    <>
       {failed && <Missing read={failed} />}
       {review && !["models", "turns", "bench"].includes(current) && (
         <LensTools
@@ -829,9 +815,7 @@ export default function MatchAnalyses({
         />
       )}
       {current === "turns" && (
-        <Suspense
-          fallback={<Skeleton label={td("match.loadingAnalyses")} lines={5} />}
-        >
+        <Suspense fallback={wait}>
           <MatchTurns
             key={match.id}
             {...{ match, game, images }}
@@ -840,9 +824,7 @@ export default function MatchAnalyses({
         </Suspense>
       )}
       {current === "bench" && (
-        <Suspense
-          fallback={<Skeleton label={td("match.loadingAnalyses")} lines={5} />}
-        >
+        <Suspense fallback={wait}>
           <Bench key={match.id} match={match} live={past} />
         </Suspense>
       )}
@@ -887,9 +869,7 @@ export default function MatchAnalyses({
         </>
       )}
       {current === "threat" && view && (
-        <Suspense
-          fallback={<Skeleton label={td("match.loadingAnalyses")} lines={5} />}
-        >
+        <Suspense fallback={wait}>
           <MatchThreat
             {...{ match, lens, view, networks, images }}
             range={{ mode, lo: view.lo, hi: view.hi }}
@@ -993,6 +973,6 @@ export default function MatchAnalyses({
             supplement={view && <PressResults {...{ match, view }} />}
           />
         )}
-    </div>
+    </>,
   );
 }

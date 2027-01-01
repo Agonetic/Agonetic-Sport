@@ -2,30 +2,16 @@
  * The figures of the Scouting tab of a player's page: his shots, each with the score of the match at that moment,
  * what an average finisher would have scored from the same chances, and his part of his team's chances.
  */
-import { shotPosition, shotSituation } from "./season-shots.js";
+import {
+  shotPosition,
+  shotSituation,
+  shotOnTarget,
+  shotPeriod,
+  SHOOTOUT,
+} from "./match-shots.js";
+import { byPeriod, halfOf, periodRank } from "./match-clock.js";
 
-import { shotOnTarget, shotPeriod } from "./shot.js";
-
-const ORDER = {
-  FirstHalf: 1,
-  SecondHalf: 2,
-  ExtraTime: 3,
-  ExtraFirstHalf: 3,
-  ExtraSecondHalf: 4,
-  first_half_extra: 3,
-  second_half_extra: 4,
-};
 const FEET = { left_foot: "left", right_foot: "right", header: "head" };
-const time = (shot) => [
-  ORDER[shotPeriod(shot)],
-  shot.minute ?? 0,
-  shot.minuteAdded ?? 0,
-];
-const inOrder = (a, b) => {
-  const x = time(a),
-    y = time(b);
-  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
-};
 const zoneOf = ({ x, y }) => {
   const wide = Math.abs(y - 34);
   if (x >= 99.5 && wide <= 9.16) return "six";
@@ -53,10 +39,23 @@ export function scoutingGames(matches, rows, playerId) {
       const opponent = own === match.home ? match.away : match.home;
       const score = { [own.id]: 0, [opponent.id]: 0 };
       const shots = [];
-      for (const shot of (match.shots || [])
-        .filter((s) => ORDER[shotPeriod(s)])
-        .sort(inOrder)) {
+      const attemptsInOrder = (match.shots || [])
+        .filter((shot) => shotPeriod(shot) !== SHOOTOUT)
+        .sort(byPeriod);
+      const goals = attemptsInOrder.filter(
+        (shot) => shot.isGoal || shot.isOwnGoal,
+      );
+      for (const shot of attemptsInOrder) {
         if (!shot.isOwnGoal) {
+          // A known half can order a goal even when its minute is missing.
+          const uncertain = goals.some(
+            (g) =>
+              g !== shot &&
+              (!Number.isFinite(shot.minute) || !Number.isFinite(g.minute)) &&
+              (!halfOf(shot) ||
+                !halfOf(g) ||
+                periodRank(shot) === periodRank(g)),
+          );
           const at = shotPosition(shot);
           const spot = at && { x: at.x * 105, y: at.y * 68 };
           shots.push({
@@ -67,7 +66,8 @@ export function scoutingGames(matches, rows, playerId) {
             playerId: shot.playerId,
             playerName: shot.playerName,
             minute: shot.minute,
-            added: shot.minuteAdded || 0,
+            minuteAdded: shot.minuteAdded ?? shot.minute_added,
+            period: shot.period,
             spot,
             zone: spot && zoneOf(spot),
             xg:
@@ -78,7 +78,9 @@ export function scoutingGames(matches, rows, playerId) {
             framed: shotOnTarget(shot),
             body: FEET[shot.shotType] || "other",
             situation: shotSituation(shot.situation),
-            lead: Math.sign(score[own.id] - score[opponent.id]),
+            lead: uncertain
+              ? null
+              : Math.sign(score[own.id] - score[opponent.id]),
             mouth:
               Number.isFinite(shot.goalCrossedY) &&
               Number.isFinite(shot.goalCrossedZ)
@@ -96,11 +98,17 @@ export function scoutingGames(matches, rows, playerId) {
         score[own.id] === own.score && score[opponent.id] === opponent.score;
       if (!told) for (const shot of shots) shot.lead = null;
       // A player with zero attempts and a player without a shot feed are different cases.
-      const attempts = shots.filter((shot) => shot.mine).length;
+      const attempts = shots.filter((shot) => shot.mine);
+      const possibleTargets = attempts.filter((s) => s.framed !== false).length;
       const measured =
         match.coverage?.shots !== false &&
         (shots.length > 0 || row.shots === 0) &&
-        (!Number.isInteger(row.shots) || attempts === row.shots);
+        (!Number.isInteger(row.shots) || attempts.length === row.shots) &&
+        !(row.shotsOnTarget > possibleTargets) &&
+        !(possibleTargets === 0 && row.xgot > 0) &&
+        !(attempts.length === 0 && row.xg > 0) &&
+        !(row.goals > attempts.filter((s) => s.goal).length) &&
+        !(row.npxg > 0 && !attempts.some(SHOT_FILTERS.all));
       return { id: match.id, match, row, own, opponent, shots, measured };
     });
 }
@@ -127,12 +135,16 @@ export const passes = (key) =>
     ? SHOT_FILTERS.penalty
     : (shot) => shot.situation !== "penalty" && SHOT_FILTERS[key](shot);
 
-export const sumOf = (list, value) =>
-  list.reduce((total, item) => total + (value(item) || 0), 0);
+// Sum at full precision. Ignore floating-point noise at equality in both the verdict and the chart.
+const expectedGoals = (sum, goals) =>
+  Math.abs(sum - goals) < 1e-12 ? goals : sum;
 export const totalsOf = (shots) => {
   const goals = shots.filter((s) => s.goal).length,
     xg = shots.every((s) => Number.isFinite(s.xg))
-      ? sumOf(shots, (s) => s.xg)
+      ? expectedGoals(
+          shots.reduce((sum, s) => sum + s.xg, 0),
+          goals,
+        )
       : null;
   return {
     shots: shots.length,
@@ -172,11 +184,11 @@ export function averageFinisher(shots) {
 export function finishingRun(shots) {
   if (shots.some((shot) => !Number.isFinite(shot.xg))) return null;
   let chances = [1],
-    value = 0,
+    scored = 0,
     expected = 0;
   const points = [{ value: 0, low: 0, high: 0 }];
   for (const shot of shots) {
-    value += (shot.goal ? 1 : 0) - shot.xg;
+    if (shot.goal) scored++;
     expected += shot.xg;
     chances = withShot(chances, shot.xg);
     let sum = 0,
@@ -190,7 +202,12 @@ export function finishingRun(shots) {
         break;
       }
     }
-    points.push({ value, low: low - expected, high: high - expected, shot });
+    points.push({
+      value: scored - expectedGoals(expected, scored),
+      low: low - expected,
+      high: high - expected,
+      shot,
+    });
   }
   return points;
 }

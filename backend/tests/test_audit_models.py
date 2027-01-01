@@ -15,10 +15,10 @@ import re
 import sys
 import types
 import unittest
+from unittest.mock import patch
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlparse
-from template_base import fresh
+from audit_base import open_audit_database
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -29,23 +29,15 @@ except ImportError:
 DSN = os.environ.get("VEGA_V2_MODELS_TEST_DSN")
 
 
-def _connect():
-    target = urlparse(DSN)
-    if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_models_test":
-        raise RuntimeError("dedicated local models DB required")
+def _connect(add_cleanup):
     from vega.store import Store
 
-    db = fresh(DSN)
+    db = open_audit_database(DSN, "models", add_cleanup)
     with db.transaction():
         Store(db).season("2025/2026")
     db.execute("INSERT INTO core.competitions(id,name,kind) VALUES(1,'League','league')")
     db.execute("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(1,1,2025,'2025/2026')")
     return db
-
-
-def _drop(db):
-    db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-    db.close()
 
 
 START = date(2026, 1, 3)
@@ -58,8 +50,7 @@ class ReturnsClubStreamTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         x("""INSERT INTO core.teams(id,name,is_national) VALUES (501,'Club Hebdo',false),(502,'Adversaire',NULL),(503,'Autre Club',false),
              (599,'Sélection',true),(598,'Sélection Adverse',true)""")
@@ -139,6 +130,152 @@ class ReturnsClubStreamTest(unittest.TestCase):
         versions = {v for (v,) in self.db.execute("SELECT DISTINCT version FROM agg.return_curves")}
         self.assertEqual(versions, {self.returns.MODEL_VERSION})
 
+    def refresh(self, today):
+        self.db.execute("SET LOCAL ROLE vega_calc")
+        with patch.object(self.returns, "MIN_RETURNS", 1):
+            result = self.returns.refresh(self.db, today)
+        self.db.execute("RESET ROLE")
+        return result
+
+    def test_only_appearances_through_the_requested_day_reach_either_result(self):
+        with self.db.transaction(force_rollback=True):
+            self.assertEqual(self.refresh(WEEK[13]), (0, 0))
+            self.assertEqual(self.refresh(WEEK[14]), (2, 3))
+            self.assertEqual(self.db.execute("SELECT DISTINCT matches_back FROM agg.player_returns").fetchall(), [(2,)])
+
+    def test_calendar_keeps_the_same_eligible_appearances_and_scans_only_their_seasons(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("SELECT core.ensure_season_partitions(2024::smallint)")
+            x("SET LOCAL ROLE vega_calc")
+            x("SET LOCAL random_page_cost = 1.1")
+            window = {"since": WEEK[18] - self.returns.WINDOW, "today": WEEK[18]}
+            dates = x(self.returns.TEAM_DATES, window).fetchall()
+            scope = {**window, "seasons": sorted({r[0] for r in dates}), "matches": [r[1] for r in dates]}
+            previous = """SELECT s.player_id, s.match_id, s.team_id, s.minutes_played
+                FROM core.player_match_stats s
+                JOIN core.matches m ON m.id=s.match_id AND m.season_id=s.season_id AND m.status='finished'
+                JOIN core.teams t ON t.id=s.team_id AND t.is_national IS NOT TRUE
+                WHERE s.minutes_played > 0 AND coalesce(m.kickoff_at::date, m.match_date) BETWEEN %(since)s AND %(today)s"""
+            diff = f"""WITH expected AS ({previous}), got AS ({self.returns.APPEARANCES})
+                (TABLE got EXCEPT ALL TABLE expected) UNION ALL (TABLE expected EXCEPT ALL TABLE got)"""
+            self.assertEqual(x(diff, scope).fetchall(), [])
+            scans = []
+            for query in (self.returns.TEAM_DATES, self.returns.APPEARANCES, self.returns.ABSENCES):
+                plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, scope).fetchone()[0][0]["Plan"]
+                self.assertEqual(plan["Temp Written Blocks"], 0)
+                nodes = [plan]
+                for node in nodes:
+                    nodes.extend(node.get("Plans", []))
+                    if node.get("Relation Name", "").startswith("player_match_stats") and node["Actual Loops"]:
+                        scans.append((node["Relation Name"], node["Actual Loops"]))
+            self.assertEqual(scans, [("player_match_stats_s2025", 1)])
+
+    def test_a_double_header_uses_kickoff_and_keeps_each_no_show_on_its_match(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("DELETE FROM core.player_match_stats WHERE season_id=2025 AND player_id<>7004")
+            x("""UPDATE core.matches SET kickoff_at = (match_date + CASE id WHEN 5400 THEN time '09:00' ELSE time '18:00' END)
+                 AT TIME ZONE 'UTC' WHERE id IN (5014, 5400, 5015)""")
+            self.refresh(WEEK[15])
+            curve = "SELECT minutes FROM agg.return_curves ORDER BY match_no"
+            self.assertEqual(x(curve).fetchall(), [(30,), (60,), (90,)])
+            x("DELETE FROM core.player_match_stats WHERE season_id=2025 AND match_id=5400")
+            self.refresh(WEEK[15])
+            self.assertEqual(x(curve).fetchall(), [(60,), (90,)])
+            self.assertEqual(x("SELECT matches_missed, matches_back FROM agg.player_returns").fetchall(), [(7, 2)])
+            x("UPDATE core.matches SET kickoff_at=kickoff_at+interval '7 days', match_date=match_date+7 WHERE id=5400")
+            self.refresh(WEEK[15])
+            self.assertEqual(x(curve).fetchall(), [(60,), (0,), (90,)])
+
+    def test_historical_absences_require_an_undisputed_transfermarkt_identity(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO core.player_injuries(player_id, kind, start_date, end_date, source, as_of, absent_since)
+                 VALUES(7001, 'injury', %s, %s, 'transfermarkt', %s, %s), (7004, 'injury', %s, %s, 'pitchapi', %s, NULL)""",
+              (WEEK[8], WEEK[13], WEEK[14], WEEK[16], WEEK[8], WEEK[13], WEEK[14]))
+            x("""INSERT INTO core.player_suspensions(player_id, start_date, end_date, source, as_of, absent_since)
+                 VALUES(7003, %s, %s, 'transfermarkt', %s, %s)""", (WEEK[8], WEEK[13], WEEK[14], WEEK[16]))
+            x("""INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule)
+                 VALUES ('player', 'transfermarkt', '301', 7001, 'name_match'), ('player', 'transfermarkt', '303', 7003, 'name_match')""")
+            for quarantined in (False, True, False):
+                with self.subTest(quarantined=quarantined):
+                    x("UPDATE ops.provider_links SET quarantined_at = CASE WHEN %s THEN now() END", (quarantined,))
+                    self.refresh(WEEK[18])
+                    result = dict(x("SELECT player_key, absence_source FROM api.player_returns"))
+                    self.assertEqual(result, {7001: "lineup_gap" if quarantined else "injury",
+                                              7003: "lineup_gap" if quarantined else "suspension", 7004: "lineup_gap"})
+
+    def test_return_reasons_follow_retired_owners_and_reassigned_keys_in_both_ledgers(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                 VALUES ('player','transfermarkt','301',7001), ('player','transfermarkt','303',7003)""")
+            x("""INSERT INTO core.player_injuries(player_id, kind, start_date, end_date, source, as_of, absent_since)
+                 VALUES(7001,'injury',%s,%s,'transfermarkt',%s,%s)""", (WEEK[8], WEEK[13], WEEK[14], WEEK[16]))
+            x("""INSERT INTO core.player_suspensions(player_id, start_date, end_date, source, as_of, absent_since)
+                 VALUES(7003,%s,%s,'transfermarkt',%s,%s)""", (WEEK[8], WEEK[13], WEEK[14], WEEK[16]))
+            x("""INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+                    release_sha256,direction,anchor_tier,anchor_provider,anchor_key)
+                 VALUES ('player','transfermarkt','old',7001,'r1','s',repeat('0',64),'forward','tier0a','opta','k')""")
+            x("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule)
+                 VALUES ('player','transfermarkt','303',7002,'name_match')""")
+            diff = f"""WITH expected AS (
+                SELECT player_key,'injury' AS kind,start_date,end_date FROM api.player_injuries
+                UNION ALL SELECT player_key,'suspension',start_date,end_date FROM api.player_suspensions
+            ), got AS ({self.returns.ABSENCES})
+            (TABLE got EXCEPT ALL TABLE expected) UNION ALL (TABLE expected EXCEPT ALL TABLE got)"""
+            for held in (False, True, False):
+                with self.subTest(held=held):
+                    x("UPDATE ops.reep_links SET status=%s WHERE target_key='old'", ('quarantined' if held else 'superseded',))
+                    x("UPDATE ops.provider_links SET quarantined_at=CASE WHEN %s THEN now() END WHERE provider_key='303'", (held,))
+                    if held:
+                        # Even yesterday's saved return must stop claiming a cause now.
+                        x("SET LOCAL ROLE vega_read")
+                        cached = x("SELECT player_key,absence_source FROM api.player_returns").fetchall()
+                        x("RESET ROLE")
+                        self.assertEqual(dict(cached), {7001: "lineup_gap", 7003: "lineup_gap", 7004: "lineup_gap"})
+                    self.refresh(WEEK[18])
+                    self.assertEqual(dict(x("SELECT player_key,absence_source FROM api.player_returns")),
+                                     {7001: "lineup_gap" if held else "injury", 7003: "lineup_gap" if held else "suspension",
+                                      7004: "lineup_gap"})
+                    self.assertEqual(x(diff, {"since": WEEK[0], "today": WEEK[18]}).fetchall(), [])
+                    stamp = "SELECT player_id,xmin::text,ctid FROM agg.player_returns ORDER BY 1"
+                    rows = x(stamp).fetchall()
+                    self.refresh(WEEK[18])
+                    self.assertEqual(x(stamp).fetchall(), rows)
+
+    def test_return_snapshots_leave_equal_rows_untouched_and_remove_only_missing_results(self):
+        x = self.db.execute
+        players = "SELECT player_id, (xmin::text, ctid, minutes_back) FROM agg.player_returns"
+        curves = "SELECT match_no, (xmin::text, ctid, computed_at, minutes) FROM agg.return_curves"
+        with self.db.transaction(force_rollback=True):
+            before, points = dict(x(players)), dict(x(curves))
+            self.assertEqual(self.refresh(WEEK[18]), self.result)
+            self.assertEqual((dict(x(players)), dict(x(curves))), (before, points))
+            x("UPDATE core.player_match_stats SET minutes_played=66 WHERE season_id=2025 AND match_id=5014 AND player_id=7001")
+            self.refresh(WEEK[18])
+            self.assertEqual({p for p, r in x(players) if before[p] != r}, {7001})
+            self.assertEqual({k for k, r in x(curves) if points[k] != r}, {1})
+            self.assertEqual(x("SELECT minutes_back FROM agg.player_returns WHERE player_id=7001").fetchone(), (36,))
+            x("DELETE FROM core.player_match_stats WHERE season_id=2025 AND player_id=7004")
+            self.assertEqual(self.refresh(WEEK[18]), (5, 2))
+            self.assertEqual(dict(x(players)).keys(), {7001, 7003})
+            self.assertEqual(self.refresh(WEEK[0] - timedelta(days=1)), (0, 0))
+            self.assertEqual((dict(x(players)), dict(x(curves))), ({}, {}))
+
+    def test_return_computation_excludes_other_publishers_and_releases_after_failure(self):
+        lock = "SELECT pg_try_advisory_xact_lock(hashtextextended('agg.player_returns', 0))"
+        with psycopg.connect(DSN, autocommit=True) as other:
+            def interrupted(*args, **kwargs):
+                self.assertEqual(self.db.info.transaction_status, psycopg.pq.TransactionStatus.IDLE)
+                self.assertFalse(other.execute(lock).fetchone()[0])
+                raise RuntimeError("interrupted")
+
+            with patch.object(self.returns, "curve", interrupted), self.assertRaisesRegex(RuntimeError, "interrupted"):
+                self.returns.refresh(self.db, WEEK[18])
+            self.assertTrue(other.execute(lock).fetchone()[0])
+
 
 # The fourteen statistics of the synthetic players (test_models.py's own list).
 STATS = ["goals", "assists", "total_shots", "shots_on_target", "accurate_passes", "touches", "tackles", "interceptions",
@@ -151,8 +288,7 @@ class EmbeddingRefreshTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         forward = [0.5, 0.2, 3, 1.2, 20, 40, 0.5, 0.3, 0.2, 2, 3, 4, 2.5, 1.5]
         defender = [0.05, 0.05, 0.4, 0.1, 55, 70, 2.5, 2, 4.5, 6, 5, 3, 0.3, 0.3]
@@ -198,8 +334,7 @@ class EmbeddingNonFiniteRefreshTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         forward = [0.5, 0.2, 3, 1.2, 20, 40, 0.5, 0.3, 0.2, 2, 3, 4, 2.5, 1.5]
         defender = [0.05, 0.05, 0.4, 0.1, 55, 70, 2.5, 2, 4.5, 6, 5, 3, 0.3, 0.3]
@@ -247,8 +382,7 @@ class XgVersionTest(unittest.TestCase):
     def setUpClass(cls):
         from vega import xg
 
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         x("INSERT INTO core.teams(id,name) VALUES (1,'Home'),(2,'Away')")
         x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
@@ -334,8 +468,7 @@ class XgSeasonTest(unittest.TestCase):
         from vega import xg
         from vega.store import Store, connect_local
 
-        self.db = _connect()
-        self.addCleanup(_drop, self.db)
+        self.db = _connect(self.addCleanup)
         self.calc = connect_local(DSN)
         self.addCleanup(self.calc.close)
         self.calc.execute("SET ROLE vega_calc; SET work_mem = '32MB'; SET random_page_cost = 1.1; SET max_parallel_workers_per_gather=0")
@@ -489,8 +622,7 @@ class XgFailedFitTest(unittest.TestCase):
         from vega import xg
         from vega.store import Store
 
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         with cls.db.transaction():
             Store(cls.db).season("2026/2027")
@@ -621,8 +753,7 @@ class DailyPassXgRejectionTest(unittest.TestCase):
         from vega.store import Store
         from vega.worker import Worker
 
-        self.db = _connect()
-        self.addCleanup(_drop, self.db)
+        self.db = _connect(self.addCleanup)
         x = self.db.execute
         with self.db.transaction():
             Store(self.db).season("2026/2027")

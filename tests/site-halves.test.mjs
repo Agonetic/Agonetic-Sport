@@ -35,9 +35,12 @@ test("SH-2, SH-3: the half comes from the period, else from a minute that proves
 
 test("SH-1, SH-2, SH-6: the order of a match, in either spelling of the fields", () => {
   const order = [
-    { minute: 20, period: null }, { minute: 45, period: "FirstHalf", minuteAdded: 1 }, { minute: 45, period: "first_half", minute_added: 4 },
-    { minute: 46, period: null }, { minute: 52, period: "FirstHalf" }, { minute: 45, period: "SecondHalf" }, { minute: 46, period: "second_half" }, { minute: 48, period: null }, { minute: 50, period: "SecondHalf" },
-    { minute: 95, period: "SecondHalf" }, { minute: 91, period: "ExtraTime" }, { minute: 94, period: null }, { minute: 106, period: "ExtraTime" }, { minute: 107, period: "extra_second_half" }, { minute: 1, period: "Penalties" },
+    { minute: 20, period: null }, { minute: 45, period: "FirstHalf", minuteAdded: 1 },
+    // Without a period, 46 belongs with the first half, alongside 45+1 and before 45+4.
+    { minute: 46, period: null }, { minute: 45, period: "first_half", minute_added: 4 },
+    { minute: 52, period: "FirstHalf" }, { minute: 45, period: "SecondHalf" }, { minute: 46, period: "second_half" }, { minute: 48, period: null }, { minute: 50, period: "SecondHalf" },
+    { minute: 95, period: "SecondHalf" }, { minute: 91, period: "ExtraTime" }, { minute: 94, period: null }, { minute: 106, period: "ExtraTime" }, { minute: 107, period: "extra_second_half" },
+    { minute: 123, period: "extra_time" }, { minute: 120, minuteAdded: 4, period: "extra_second_half" }, { minute: 1, period: "Penalties" },
     { minute: null, period: "FirstHalf" },
   ];
   assert.deepEqual([...order].reverse().sort(byClock), order);

@@ -43,6 +43,7 @@ from .ingest import (
 from .reep import (
     REEP_RELEASE_JSON_SHA256,
     REEP_RELEASE_STAMP,
+    _sha256_file,
     build_reep_index,
     collect_db_candidate_keys,
     record_reep_attribution,
@@ -237,19 +238,6 @@ class PannaIntegrityError(RuntimeError):
     """Raised when a PannaData asset fails byte-size or SHA-256 verification (PN-83 / F06)."""
 
 
-def _hash_local_file(path: Path) -> tuple[str, int]:
-    h = hashlib.sha256()
-    size = 0
-    with path.open("rb") as fh:
-        while True:
-            chunk = fh.read(1024 * 1024)
-            if not chunk:
-                break
-            h.update(chunk)
-            size += len(chunk)
-    return h.hexdigest(), size
-
-
 def _materialize_ephemeral(
     asset: dict,
     scratch_dir: Path,
@@ -278,7 +266,7 @@ def _materialize_ephemeral(
 
     if asset.get("path"):
         local_p = Path(asset["path"])
-        actual_sha, actual_size = _hash_local_file(local_p)
+        actual_sha, actual_size = _sha256_file(local_p, chunk_size=1024 * 1024)
         if expected_size is not None and int(expected_size) > 0 and actual_size != int(expected_size):
             raise PannaIntegrityError(f"SIZE_MISMATCH:{asset.get('name')}:expected={expected_size},actual={actual_size}")
         _verify_local_sha(actual_sha)
@@ -469,28 +457,19 @@ def _asset_is_current(
 
         m_reep = _re.search(r"(?:^|[:;])reep=([^:;]+)(?:$|[:;])", checkpoint)
         ckpt_stamp = m_reep.group(1) if m_reep else None
-        if replay_external and ckpt_stamp != reep_stamp:
-            return False
-        if ckpt_stamp is not None and ckpt_stamp != reep_stamp:
+        if (replay_external or ckpt_stamp is not None) and ckpt_stamp != reep_stamp:
             return False
     if archive_stamp:
         return archived == archive_stamp and bool(_HEX_SHA256_RE.fullmatch(row[1] or ""))
-    s_clean = (sha256 or "").strip()
+    s_clean = (sha256 or "").strip().lower()
     if s_clean:
-        # R4-P1-4: Validate sha256 BEFORE checking row[1] and never fall through to timestamp
-        # equality when caller supplies a digest while stored asset_sha256 is NULL!
-        if s_clean.lower().startswith("sha256:"):
-            s_hex = s_clean.lower().removeprefix("sha256:")
-            if not _HEX_SHA256_RE.match(s_hex):
-                return False
-            if not row[1]:
-                return False
-            return row[1].strip().lower().removeprefix("sha256:") == s_hex
         if not row[1]:
             return False
-        if _HEX_SHA256_RE.match(s_clean):
-            return row[1].strip().lower().removeprefix("sha256:") == s_clean.lower()
-        return row[1] == sha256
+        digest = s_clean.removeprefix("sha256:")
+        if _HEX_SHA256_RE.fullmatch(digest):
+            return row[1].strip().lower().removeprefix("sha256:") == digest
+        # Legacy unprefixed labels are case-sensitive. An explicit digest must be valid.
+        return not s_clean.startswith("sha256:") and row[1] == sha256
     if updated_at and row[2]:
         try:
             u = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
@@ -823,7 +802,6 @@ def run_sync(
 
             local_path = None
             should_delete = False
-            verified_asset = asset
             try:
                 asset, mat = _materialize_with_metadata_retry(
                     asset,
@@ -1003,7 +981,6 @@ def run_sync(
                 if reep_projected and opta_keys_added and reep_files is not None:
                     cands = collect_db_candidate_keys(conn)
                     reep_index = checked_index(cands)
-                    opta_keys_added = False
                 details["reep_reverse_tm_staged"] = stage_reverse_transfermarkt_reads(conn, reep_index)
                 details["reep_reverse_tm_promoted"] = promote_staged_reverse_transfermarkt(conn, reep_index)
                 details["reep_stub_merge_reviews"] = generate_stub_merge_reviews(conn, reep_index)

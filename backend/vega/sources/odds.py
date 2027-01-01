@@ -22,6 +22,7 @@ An event is the match of its league that kicks off within six hours of it betwee
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 import os
+import re
 from statistics import median
 from urllib.parse import urlencode
 
@@ -141,7 +142,8 @@ def _events(body, sport, now):
         except SourceError:
             malformed = True
             continue
-        if kickoff > now:
+        # Only an explicit empty snapshot can withdraw the final bookmaker.
+        if kickoff > now and (books or event.get("bookmakers") == []):
             events.append((kickoff, home, away, books))
     if malformed and not events:
         raise SourceError("INVALID_RESPONSE")
@@ -194,12 +196,17 @@ def middle_prices(sent, home, away):
     return *result, line, *map(median, zip(*goals[line])), len(goals[line])
 
 
+def _club_words(name):
+    # F.C. and FC carry the same evidence, including when a city is shared.
+    return _tokens(re.sub(r"\b(?:[a-z]\s*\.\s*)+[a-z]\b", lambda m: normalize(m[0]), name, flags=re.I))
+
+
 def same_club(a, b):
     """Two spellings must agree on entire distinctive words and on the squad."""
     if _squad(a) != _squad(b) or any(_gender(n) not in (None, "men") for n in (a, b)):
         return False
     x, y = normalize(a), normalize(b)
-    return bool(x and y) and (x == y or ((x in y or y in x) and bool(_tokens(a) & _tokens(b))))
+    return bool(x and y) and (x == y or ((x in y or y in x) and bool(_club_words(a) & _club_words(b))))
 
 
 def coming(conn, league, now):
@@ -235,7 +242,7 @@ def _compatible(name, known):
     """Allow a local inflection or acronym, but a shared city cannot cancel contradictory club names."""
     def covers(short, long):
         initials = "".join(word[0] for word in fold(long).split())
-        left, right = _tokens(short), _tokens(long)
+        left, right = _club_words(short), _club_words(long)
         for token in left:
             if token in right or token == initials:
                 continue
@@ -266,8 +273,18 @@ def designated(names, clubs):
     for name, club in _closest(left, free, {club: _squad(next(iter(known))) for club, known in free.items()}).items():
         if any(_compatible(name, known) for known in free[club]):
             found[name] = club
+
+    def unambiguous(name, club):
+        if any(normalize(k) == normalize(name) for k in clubs[club]):
+            return True
+        # A partial alias such as Paris cannot settle Paris FC if another club
+        # shares every distinctive word, even if it is already paired elsewhere.
+        words, squad = _club_words(name), _squad(name)
+        return not any(words <= _club_words(k) and _squad(k) == squad and _gender(k) in (None, "men")
+                       for other, known in clubs.items() if other != club for k in known)
+
     twice = Counter(found.values())
-    return {name: club for name, club in found.items() if twice[club] == 1}
+    return {name: club for name, club in found.items() if twice[club] == 1 and unambiguous(name, club)}
 
 
 def match_of(matches, kickoff, home, away):
@@ -414,7 +431,7 @@ def run(conn, get, scope, now, prepared=None):
     candidates = defaultdict(list)
     for kickoff, home, away, sent in events:
         prices = middle_prices(sent, home, away)
-        if prices is None:
+        if prices is None and sent:
             continue
         sides = clubs.get(home), clubs.get(away)
         found = match_of(matches, kickoff, *sides) if None not in sides and sides[0] != sides[1] else None
@@ -432,7 +449,7 @@ def run(conn, get, scope, now, prepared=None):
         if not owner:
             unmatched += 1
             continue
-        if use == "market":
+        if use == "market" and prices is not None:
             written += write_market(conn, *found, kickoff, prices, received, owner, updated)
         if shown():
             written += write_shown(conn, *found, kickoff, books, received, owner)

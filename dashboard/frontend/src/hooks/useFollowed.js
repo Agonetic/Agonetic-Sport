@@ -19,10 +19,12 @@ import {
 } from "../services/suggested-items.js";
 import {
   clubFigures,
+  FOLLOWED_MATCHES,
   recentGrades,
   upcomingMatches,
 } from "../services/followed.js";
 import { searchIdentities } from "../services/global-search-client.js";
+import { RECENT_READ, readPlayerPages } from "../services/player-pages.js";
 import { publicProjection } from "../services/public-half.js";
 import {
   cachedResource,
@@ -37,10 +39,8 @@ import {
 // A session refresh can switch accounts without leaving this tab. The
 // public results stay displayed but a new account starts with no row times.
 export const FollowedOwner = createContext(null);
-const FIVE_MINUTES = 300_000;
-/** Twice the matches shown: the bench is listed too. */
-const READ = 12;
-const TEAM = /^t_[A-Za-z0-9]+$/;
+const TEAM_LIMIT = 100;
+const TEAM = /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/;
 
 /** [ref, near]: whether the row is on screen or about to be, true at once for the rows that need no look (F14). */
 export function useNear(always = false) {
@@ -140,8 +140,14 @@ function useRowResource(key, loader, enabled, revision, owner) {
  * One answer of the API, null when it has none: { value, settled }. Nothing is asked without `asked`; what was read
  * before stays. `select` limits what the row keeps, leaving the full answer in the shared resource cache.
  */
-function useAnswer(path, params, asked = true, select) {
-  const url = `${path}?${new URLSearchParams(params)}`;
+function useAnswer(path, params, asked = true, select, load) {
+  const urlFor = (query) => `${path}?${new URLSearchParams(query)}`;
+  const url = urlFor(params);
+  const read = (query, { signal } = {}) =>
+    json(urlFor(query), { signal }).catch((error) => {
+      if (error.status === 404) return null;
+      throw error;
+    });
   // F14: only player rows keep their own answer while outside the viewport.
   // Never reuse it for another season or publication, even for an unversioned URL.
   const { manifest, season } = useFootballData();
@@ -152,11 +158,7 @@ function useAnswer(path, params, asked = true, select) {
     : null;
   const { value, error, reused } = useRowResource(
     `followed:${url}`,
-    ({ signal } = {}) =>
-      json(url, { signal }).catch((failure) => {
-        if (/\bHTTP 404\b/.test(failure?.message || "")) return null;
-        throw failure;
-      }),
+    (options) => (load ? load(read, params, options) : read(params, options)),
     Boolean(asked),
     revision,
     owner,
@@ -212,8 +214,24 @@ export function useClubSeason(id) {
   );
   return {
     figures,
-    settled: directory.settled && calendar.settled && half.settled,
+    settled:
+      directory.settled && calendar.settled && half.settled && official.settled,
   };
+}
+
+async function readUpcoming(read, params, options) {
+  const { personalTeams } = params;
+  if (personalTeams.length <= TEAM_LIMIT) return read(params, options);
+  const upcoming = [];
+  for (let i = 0; i < personalTeams.length; i += TEAM_LIMIT) {
+    options?.signal?.throwIfAborted?.();
+    const part = await read(
+      { ...params, personalTeams: personalTeams.slice(i, i + TEAM_LIMIT) },
+      options,
+    );
+    upcoming.push(...((part?.data ?? part)?.upcoming || []));
+  }
+  return { upcoming };
 }
 
 /** The next matches of followed teams: { matches, settled }. */
@@ -225,8 +243,10 @@ export function useUpcoming(ids) {
   );
   const { value, settled } = useAnswer(
     "/api/read/home-favourites",
-    { season, leagues: "all", personalTeams: teams.slice(0, 100).join(",") },
+    { season, leagues: "all", personalTeams: teams },
     season && teams.length,
+    null,
+    readUpcoming,
   );
   const matches = useMemo(
     () => upcomingMatches(value?.data ?? value, new Set(teams)),
@@ -244,7 +264,15 @@ function playerRow(answer, { player }) {
   if (!data || typeof data !== "object") return null;
   const previous = playerRows.get(data);
   if (previous && previous.player === player) return previous;
-  const teamId = data.appearances?.[0]?.teamId;
+  // Within a page the API orders by match key, not date.
+  let latest;
+  for (const a of data.appearances || [])
+    if (
+      a.playerId === player &&
+      (!latest || (a.date || "") > (latest.date || ""))
+    )
+      latest = a;
+  const teamId = latest?.teamId;
   const row = {
     player,
     grades: recentGrades(data, player),
@@ -265,13 +293,15 @@ export function usePlayerNotes(id, near) {
       season,
       player: id,
       leagues: "all",
-      limit: READ,
+      limit: RECENT_READ,
       ...(f.manifest?.capabilities?.actorSummary === true
         ? { detail: "summary" }
         : {}),
     },
     near && season,
     playerRow,
+    (read, params, options) =>
+      readPlayerPages(read, params, { ...options, count: FOLLOWED_MATCHES }),
   );
   // The grades of every row on screen first, then what stands under the names.
   const rest = near && read.settled;

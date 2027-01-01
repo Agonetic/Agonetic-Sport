@@ -1,8 +1,9 @@
-import json, re
+import re
 
 TEXTS = ("docs/METHOD.md", "dashboard/frontend/public/i18n/core/fr.json", "dashboard/frontend/public/i18n/core/en.json")
 WRONG = re.compile(r"bless|suspend|suspens|injur", re.I)
-MONDAY = re.compile(r"\blundi|\bmonday", re.I)
+MONDAY = re.compile(r"\b(?:lundi|monday)\b", re.I)
+DENIED = re.compile(r"(?:\bnot|\bpas|\bplus|\bnever)\s+(?:le |on )?$", re.I)
 
 
 def claims(run, ref):
@@ -10,10 +11,13 @@ def claims(run, ref):
     bad = []
     for f in TEXTS:
         body = run.git("show", f"{ref}:{f}")
-        parts = [str(v) for v in json.loads(body).values()] if f.endswith(".json") and body else re.split(r"\n|(?<=\.)\s", body)
+        parts = list(run.locale(body).values()) if f.endswith(".json") else re.split(r"\n|(?<=\.)\s", body)
         if not body: bad.append(f"{f}: missing")
         bad += [f"{f}: {p[:90]}" for p in parts if WRONG.search(p) and not re.search(r"\bne\b|\bn'|\bpas\b|\bnot\b|n't|\bno\b|\bsans\b|\bwithout\b|\bni\b|\bnor\b", p, re.I)]
-        bad += [f"{f}: {p[:90]}" for p in parts if MONDAY.search(p)]
+        expected = r"\bmardi matin\b" if f.endswith("fr.json") else r"\btuesday morning\b"
+        if not any(not DENIED.search(p[:m.start()]) for p in parts for m in re.finditer(expected, p, re.I)):
+            bad.append(f"{f}: no Tuesday morning comparison")
+        bad += [f"{f}: {p[:90]}" for p in parts for m in MONDAY.finditer(p) if not DENIED.search(p[:m.start()])]
     return bad
 
 

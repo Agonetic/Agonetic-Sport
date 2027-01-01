@@ -13,6 +13,7 @@ processed in memory, never stored; adapters can record narrow source evidence fo
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import re
+import struct
 import unicodedata
 
 import psycopg
@@ -41,6 +42,11 @@ def fold(name):
 def normalize(name):
     """Comparison form of a name: ASCII, lower case, letters and digits only."""
     return re.sub(r"[^a-z0-9]", "", fold(name))
+
+
+def _real(value):
+    """Compare ranking points at the precision PostgreSQL stores in a real column."""
+    return None if value is None else struct.unpack("f", struct.pack("f", float(value)))[0]
 
 
 def team_name_key(name):

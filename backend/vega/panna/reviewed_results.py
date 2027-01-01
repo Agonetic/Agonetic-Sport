@@ -15,6 +15,8 @@ import re
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
+import psycopg
+
 from . import cup_overlap, halves
 from .reviewed_own_goals import confirmed_owners
 from ..period_scores import consistent
@@ -163,7 +165,7 @@ def _published(conn, rows, stored=None):
         scores = stored[row[1]] if stored is not None else tuple(zip(row[10::2], row[11::2]))
         if sheet["result"] != scores:
             continue
-        if "pitch" in sheet or "overlap" in sheet:
+        if "pitch" in sheet or "overlap" in sheet or "international_key" in sheet:
             shared[row[0]] = sheet
         else:
             accepted.add(row[1])
@@ -244,11 +246,18 @@ def _shared_fixtures(conn, rows, book, lock):
         (sorted(claims),)):
         families[mid].add(family)
     periods = defaultdict(set)
+    unconfirmed = set()
     for sid, mids in sorted(seasons.items()):
-        for mid, period in conn.execute(
-            """SELECT DISTINCT match_id,period_code FROM core.match_actions
-               WHERE season_id=%s::smallint AND match_id=ANY(%s) AND period_code BETWEEN 1 AND 5""", (sid, mids)):
+        # A conflicting period still blocks the decision. For an expected
+        # period at least one action must survive the provider's review.
+        for mid, period, played in conn.execute(
+            f"""SELECT a.match_id,a.period_code,bool_or({halves.ACTIVE_ACTION})
+                FROM core.match_actions a
+                WHERE a.season_id=%s::smallint AND a.match_id=ANY(%s) AND a.period_code BETWEEN 1 AND 5
+                GROUP BY a.match_id,a.period_code""", (sid, mids)):
             periods[mid].add(period)
+            if not played:
+                unconfirmed.add(mid)
     retired = defaultdict(list)
     for mid, old, result in conn.execute(
         """SELECT match_id,old_match_id,retired_result FROM core.match_redirects
@@ -271,10 +280,57 @@ def _shared_fixtures(conn, rows, book, lock):
         expected = {1, 2} if extra == _NONE else {1, 2, 3, 4}
         if penalties != _NONE:
             expected.add(5)
-        if (all(owners.get(k) == entity for k, entity in claims[mid].items())
+        if (mid not in unconfirmed and all(owners.get(k) == entity for k, entity in claims[mid].items())
                 and families[mid] == {"summary", "events", "shots"} and periods[mid] == expected):
             valid[mid] = retired[mid]
     return valid
+
+
+def _international_pairs(conn, rows, book, lock):
+    """The results feed and the detailed sheet must still name the same fixture."""
+    pairs = {r[1]: r for r in rows if "international_key" in book[r[0]]}
+    if not pairs:
+        return {}
+    ids = sorted(pairs)
+    if lock:
+        # Acquire the parents before rereading every match key in a new statement.
+        conn.execute("SELECT id FROM core.matches WHERE id=ANY(%s) ORDER BY id FOR UPDATE", (ids,))
+    claims = defaultdict(list)
+    for mid, provider, key, current, version in conn.execute(
+            """SELECT entity_id,provider::text,provider_key,is_current,xmin::text FROM core.provider_ids
+               WHERE entity_type='match' AND entity_id=ANY(%s) ORDER BY entity_id,provider,provider_key"""
+            + (" FOR SHARE" if lock else ""), (ids,)):
+        claims[mid].append((provider, key, current, version))
+    expected = {book[row[0]]["international_key"] for row in pairs.values()}
+    teams = {team for key in expected for team in key.split("|")[1:]}
+    if lock:
+        conn.execute("""SELECT entity_id FROM core.provider_ids WHERE provider='international_results'
+                        AND entity_type='team' AND provider_key=ANY(%s) ORDER BY provider_key FOR SHARE""",
+                     (sorted(teams),))
+    owners = confirmed_owners(conn, {("match", k) for k in expected} | {("team", k) for k in teams},
+                              provider="international_results")
+    archived = confirmed_owners(conn, {("match", book[r[0]]["fbref"]) for r in pairs.values()
+                                       if "fbref" in book[r[0]]}, provider="fbref")
+    confirmed = {}
+    for mid, home, away, stage, version in conn.execute(
+            """SELECT m.id,m.home_team_name,m.away_team_name,r.name,m.xmin::text
+               FROM core.matches m JOIN core.rounds r ON r.competition_season_id=m.competition_season_id AND r.id=m.round_id
+               WHERE m.id=ANY(%s) AND m.group_name IS NULL AND m.computed_extra_time IS NULL
+                 AND NOT EXISTS (SELECT FROM core.match_redirects x WHERE x.match_id=m.id)""", (ids,)):
+        row = pairs[mid]
+        sheet = book[row[0]]
+        alias = sheet["international_key"]
+        allowed = {("international_results", alias, True), ("opta", row[0], True)}
+        if "fbref" in sheet:
+            if archived.get(("match", sheet["fbref"])) != mid:
+                continue
+            allowed.add(("fbref", sheet["fbref"], True))
+        if (alias.split("|")[1:] == [home, away] and stage == sheet["international_round"]
+                and {c[:3] for c in claims[mid]} == allowed
+                and (owners.get(("match", alias)), owners.get(("team", home)), owners.get(("team", away))) ==
+                    (mid, row[12], row[13])):
+            confirmed[mid] = (version, claims[mid])
+    return confirmed
 
 
 def _plan(conn, book, lock):
@@ -304,6 +360,7 @@ def _plan(conn, book, lock):
     verified = _confirmed_clubs(conn) if clubs - owners.keys() and any(
         "overlap" not in sheet for sheet in book.values()) else set()
     linked = _shared_fixtures(conn, rows, book, lock)
+    paired = _international_pairs(conn, rows, book, lock)
     counts = Counter(row[0] for row in rows)
     changes, held = [], {}
     for row in rows:
@@ -318,6 +375,8 @@ def _plan(conn, book, lock):
             held[key] = "protected"
         elif shared and (mid not in linked or computed is not None or decider is not None):
             held[key] = "protected"
+        elif "international_key" in r and mid not in paired:
+            held[key] = "identity"
         elif (owners.get(("match", key)) != mid
               or ((not (r.get("archive") or r.get("cup")) or "overlap" in r and row[9] is not None)
                   and owners.get(("competition", row[9])) != comp)
@@ -334,6 +393,8 @@ def _plan(conn, book, lock):
             # the result is still right, without publishing an unchanged match.
             # Bind the receipt to the exact prior sheets without changing the report catalogue.
             sheet = r | {"retired": linked[mid]} if linked.get(mid) else r
+            if mid in paired:
+                sheet = sheet | {"international_claims": paired[mid]}
             changes.append(Change(key, mid, sid, ed, h, a, rev, computed, (ht, at), decider, scores, sheet))
     if overlaps := [c for c in changes if "overlap" in c.sheet]:
         changes = [c for c in changes if "overlap" not in c.sheet]
@@ -497,4 +558,14 @@ def repair(conn, *, dry_run, at_most, plan_sha256, key, overlap=False):
         if report["plan"] != plan_sha256 or not changes:
             return report | {"status": "changed"}
         _apply(conn, changes, events)
+        paired = {c.key: c for c in changes if "international_key" in c.sheet}
+        if paired:
+            after, withheld, missing = _plan(conn, {k: book[k] for k in paired}, False)
+            if (withheld or missing or len(after) != len(paired) or any(
+                    c.mid != paired[c.key].mid or c.revision != paired[c.key].revision + 1
+                    or c.before != c.sheet["result"] or c.half != paired[c.key].half
+                    or c.sheet["international_claims"][1] != paired[c.key].sheet["international_claims"][1]
+                    for c in after)):
+                raise psycopg.Rollback()
         return report | {"updated": len(changes)}
+    return report | {"status": "changed"}

@@ -58,7 +58,7 @@ def rounds():
     return out
 
 
-@unittest.skipUnless(required(psycopg is not None and DSN, "psycopg, VEGA_V2_AGG_TEST_DSN"), "PG18 required")
+@required(psycopg is not None and DSN, "psycopg, VEGA_V2_AGG_TEST_DSN")
 class League(unittest.TestCase):
     """Six clubs, seven rounds played, saved and calculated as the worker does. Each test is rolled back."""
 
@@ -179,11 +179,7 @@ class League(unittest.TestCase):
         return dict(cls.db.execute("SELECT scope_kind::text, count(*) FROM ops.dirty_scopes WHERE scope_kind <> 'cohort' GROUP BY 1").fetchall())
 
     def setUp(self):
-        if type(self) is League:
-            self.skipTest("the league itself")
-        hold = self.db.transaction(force_rollback=True)
-        hold.__enter__()
-        self.addCleanup(hold.__exit__, None, None, None)
+        self.enterContext(self.db.transaction(force_rollback=True))
         self.assertEqual(self.queued(), {})
 
     def rows(self, cs):

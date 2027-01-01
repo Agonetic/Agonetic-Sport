@@ -890,7 +890,6 @@ export default {
   "report.leagueCol": "Liga",
   "report.clubPowerLine":
     "{score} / 100 · {rank} de {of} · Elo {elo} ({change})",
-  "report.outsideTop200": "Fuera del top 200",
   "report.recordCol": "Balance",
   "report.clubRecordLine":
     "{matches} partidos · {wins} G, {draws} E, {losses} P",
@@ -903,7 +902,7 @@ export default {
   "report.seasonGradeCol": "Nota de temporada",
   "report.endOfSeasonProjection": "Proyección de fin de temporada",
   "report.projectionNote":
-    "Tras {played} partidos: {points} puntos, {position}. Puntos proyectados: {projected}.",
+    "Partidos jugados {played} · Puntos {points} · Posición {position} · Puntos proyectados {projected}",
   "report.nextMatches": "Próximos partidos",
   "report.theMatch": "El partido",
   "report.roundWord": "jornada {round}",

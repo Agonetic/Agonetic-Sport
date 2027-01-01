@@ -71,6 +71,8 @@ def held(conn):
 
 def save(conn, body, now):
     """(goals written, goals of no held match)."""
+    from .international_decisions import scorer_list_matches
+
     goals = body.get("goals") if isinstance(body, dict) else None
     if not isinstance(goals, list) or not goals:
         raise SourceError("INVALID_SOURCE_RESPONSE")
@@ -96,6 +98,8 @@ def save(conn, body, now):
             if len(found) > 99:
                 raise Unreadable("more than 99 goals")
             rows = [typed(goal, home, away) for goal in found]
+            if not scorer_list_matches(key, rows):
+                raise Unreadable("goal list conflicts with the reviewed score")
         except Unreadable as error:
             failure_once(conn, "INVALID_GOAL", f"{SCOPE}: {key}: {error}")
             continue

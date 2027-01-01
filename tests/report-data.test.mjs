@@ -403,3 +403,33 @@ test("a value is written one way: on the player's page, his report's table and i
     }
   }
 });
+
+test("a fixture with no score shows its actual status in the report", async () => {
+  for (const [status, key] of Object.entries({
+    canceled: "calendar.canceled", postponed: "calendar.postponed", awarded: "calendar.awarded",
+    not_started: "report.toBePlayed", in_play: "common.live",
+  })) {
+    const report = buildMatchReport({ id: "m_status", match: {data: {
+      status, date:"2027-03-05", time_utc:"2027-03-05T13:00:00Z", round_name: "Final",
+      home_team: {name:"North"}, away_team: {name:"South"},
+    }}}, today);
+    for (const lang of ["en","fr","es"]) {
+      const expected = pack("core",lang)[key];
+      const page = await technicalView(report, lang);
+      assert.ok(page.includes(expected), status + " " + lang + " " + expected);
+      if (lang === "en") assert.doesNotMatch(page, /Matchday Final/);
+      const caption = written(report,1,lang).join(" ");
+      if (status === "not_started") assert.match(caption,/\(Paris\)/);
+      else assert.doesNotMatch(caption,/\(Paris\)/);
+    }
+  }
+});
+
+test("one drawn opener has one match and one point, without placing the club by its forecast",async()=>{
+  const teams=["t1","t2"].map((id,i)=>({id,name:id,points:1,played:1,projectedPoints:45+i}));
+  const r=buildClubReport({id:"t1",season:"2026/2027",read:{data:{teams}},projection:{teams,model:{replays:500}}},today);
+  const page=await technicalView(r,"en");
+  assert.doesNotMatch(page,/1 matches|1 points|0th|Outside top 200/);
+  assert.match(page,/45/);
+  assert.doesNotMatch(written(r,5,"en").join(" "),/1 matchdays|#0|\{position\}|\{league\}/);
+});

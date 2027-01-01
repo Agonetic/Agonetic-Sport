@@ -13,6 +13,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeOpenCup } from "../dashboard/frontend/src/services/cup-matches.js";
+import { mergeCupReplays, attachNativeMatches } from "../dashboard/frontend/src/services/knockout-bracket.js";
 import { matchThread, minuteLabel, playerMarks, stageLabel, withWorldCupKeys } from "../dashboard/frontend/src/services/worldcup-matches.js";
 
 test("1. a tie of an archived edition gets its page's key", () => {
@@ -27,6 +28,23 @@ test("1. a tie of an archived edition gets its page's key", () => {
   ];
   assert.deepEqual(withWorldCupKeys(ties, index).map((m) => m.id), ["M-1998-64", undefined, "M-1998-57"]);
   assert.deepEqual(withWorldCupKeys(ties, null).map((m) => m.id), [undefined, undefined, undefined]);
+});
+
+test("a next-day World Cup replay keeps both archived match links distinct", () => {
+  const ties = normalizeOpenCup([
+    { round:"Quarter-finals", date:"1934-05-31", team1:"Italy",team2:"Spain",score:[1,1] },
+    { round:"Quarter-finals, Replays",date:"1934-06-01",team1:"Spain",team2:"Italy",score:[0,1] },
+  ]);
+  const index = ties.map((tie,i)=>({key:"M-1934-"+(11+i),date:tie.date,home:"Italy",away:"Spain"}));
+  const attached = withWorldCupKeys(ties, index);
+  assert.deepEqual(attached.map(m=>m.id),index.map(r=>r.key));
+  const [replay]=mergeCupReplays(attached);
+  assert.deepEqual([replay.replayOf.id,replay.id],[index[0].key,index[1].key]);
+  assert.deepEqual(withWorldCupKeys(ties,index.slice(1)).map(m=>m.id),[undefined,index[1].key]);
+  assert.equal(withWorldCupKeys(ties.slice(0,1),[index[0],index[0]])[0].id,undefined);
+  // Collected matches still allow the next UTC day for a local kickoff.
+  const native={id:"m_1",date:ties[1].date,home:{name:"Italy"},away:{name:"Spain"}};
+  assert.equal(attachNativeMatches(ties.slice(0,1),[native])[0].id,"m_1");
 });
 
 const ev = (minute, side, kind, name, stoppage = 0) => ({ minute, stoppage, side, kind, person: name, name });

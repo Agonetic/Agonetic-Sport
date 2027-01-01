@@ -24,7 +24,7 @@ def trees(run, tmp):
     for j, ref in enumerate(run.git("for-each-ref", "--format=%(refname:short)", "refs/heads").split()):
         d = Path(tmp) / f"t{j}"
         if subprocess.run(["git", "clone", "-q", "--branch", ref, str(run.remote), str(d)], capture_output=True).returncode == 0: found.append(d)
-    return found
+    return list(dict.fromkeys(found))
 
 
 def right(tree):

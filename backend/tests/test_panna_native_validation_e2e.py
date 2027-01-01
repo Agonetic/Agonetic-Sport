@@ -240,6 +240,39 @@ class NativeValidation(unittest.TestCase):
         self.assertFalse(wrong["ok"])
         self.assertEqual(before, self.sql("SELECT xmin::text,* FROM core.provider_ids ORDER BY 2,3,4").fetchall())
 
+    def test_padding_lineup_and_biography_keys_cannot_hide_a_mismatch_or_a_name_veto(self):
+        import pyarrow.parquet as pq
+
+        self.seal()
+        self.files(swapped=True)
+        expected = self.validate()["players"]
+        self.assertEqual(expected["wrong"], 2)
+        lineup = pq.read_table(self.paths["lineups_path"]).to_pydict()
+        for field in ("match_id", "team_id"):
+            with self.subTest(field=field):
+                first, second = lineup[field]
+                _write_parquet(self.root, "opta_lineups.parquet", {**lineup, field: [first, f" {second} "]})
+                self.assertEqual(self.validate()["players"], expected)
+        self.files()
+        for key in ("private_b", " private_b "):
+            with self.subTest(biography=key):
+                _write_parquet(self.root, "opta_players.parquet", {
+                    "player_id": ["private_a", key], "player_name": ["Alice First", "George North"],
+                })
+                self.assertEqual(self.validate()["players"]["tested"], 1)
+
+    def test_biographies_with_a_shared_normalized_key_cannot_win_by_file_order(self):
+        self.seal()
+        self.files()
+        disputed = [("private_a", "George North"), (" private_a ", "Alice First")]
+        for rows, tested in ((disputed, 1), (disputed[::-1], 1), ([disputed[1], disputed[1]], 2)):
+            with self.subTest(rows=rows):
+                _write_parquet(self.root, "opta_players.parquet", {
+                    "player_id": [key for key, _ in rows], "player_name": [name for _, name in rows],
+                })
+                players = self.validate()["players"]
+                self.assertEqual((players["tested"], players["correct"]), (tested, tested))
+
     def test_disputed_participation_is_not_counted_as_an_independent_success(self):
         # A player with zero independent minutes must be withheld when the file
         # says they played. Ignore disputed minutes attributed to Opta itself.

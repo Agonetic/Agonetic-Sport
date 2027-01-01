@@ -3,14 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { compileSource, requireLocal as local, root } from "./support/compile.mjs";
+import { pathToFileURL } from "node:url";
 import { resolveI18nStub, resolvePlanStub } from "./support/render-component.mjs";
-import { compileSource } from "./support/compile.mjs";
 
 process.env.NODE_ENV = "development";
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const local = createRequire(path.join(root, "dashboard/package.json"));
 const React = local("react");
 const { renderToStaticMarkup } = local("react-dom/server");
 const { createBrowserStateStore, useBrowserState } =

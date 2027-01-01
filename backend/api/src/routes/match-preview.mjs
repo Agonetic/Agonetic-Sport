@@ -27,25 +27,21 @@ const num = (v) => {
 };
 const round = (v, d = 2) => (v == null || !Number.isFinite(v) ? null : Number(v.toFixed(d)));
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-const avg = (arr) => {
-  const valid = arr.filter((v) => v != null && Number.isFinite(v));
-  return valid.length ? valid.reduce((a, b) => a + b, 0) / valid.length : null;
-};
 
 /** Compute 0..100 cohort percentile rank for a raw numeric map { teamKey -> value }. */
-export function percentileMap(entries, { invert = false } = {}) {
+export function percentileMap(entries, { invert = false, minTeams = 6 } = {}) {
   const valid = entries.filter(([, v]) => v != null && Number.isFinite(v));
-  if (valid.length < 6) return new Map();
-  const sorted = [...valid].sort((a, b) => (invert ? b[1] - a[1] : a[1] - b[1]));
+  if (valid.length < minTeams) return new Map();
+  const sorted = valid.sort((a, b) => a[1] - b[1]);
   const n = sorted.length;
   const out = new Map();
   let i = 0;
   while (i < n) {
     let j = i;
     while (j + 1 < n && sorted[j + 1][1] === sorted[i][1]) j++;
-    const mid = (i + j) / 2;
-    const pct = Math.round((mid / Math.max(1, n - 1)) * 100);
-    for (let k = i; k <= j; k++) out.set(sorted[k][0], pct);
+    // Match the worker's team percentiles: clubs below, plus half the tied clubs.
+    const pct = Math.round((100 * (i + (j - i + 1) / 2)) / n);
+    for (let k = i; k <= j; k++) out.set(sorted[k][0], invert ? 100 - pct : pct);
     i = j + 1;
   }
   return out;
@@ -161,7 +157,10 @@ export function buildMatchup(raw) {
       if (xg) xg[slot] = round(((num(r?.xg) ?? 0) + (num(r?.xa) ?? 0)) / xgMatches, 2);
       if (xt) xt[slot] = round((num(r?.xt) ?? 0) / xtMatches, 2);
     }
-    return { matches, gi, xg, xt };
+    const samples = { gi: matches };
+    if (xg) samples.xg = xgMatches;
+    if (xt) samples.xt = xtMatches;
+    return { matches, gi, xg, xt, samples };
   };
 
   const defensive = { home: fmtDef("home"), away: fmtDef("away") };
@@ -181,6 +180,22 @@ export function buildMatchup(raw) {
   return { sampleMatches, availableMetrics, attacking, defensive };
 }
 
+const invert = (metric) => metric && { score: 100 - metric.score, covered: metric.covered };
+
+function blend(a, b, weightA = 1, weightB = 1) {
+  if (!a || !b) return a ?? b;
+  return {
+    score: (weightA * a.score + weightB * b.score) / (weightA + weightB),
+    covered: Math.min(a.covered, b.covered),
+    blended: true,
+  };
+}
+
+function rankedMetrics(metrics, minTeams) {
+  const ranks = percentileMap([...metrics].map(([key, m]) => [key, m?.score]), { minTeams });
+  return new Map([...ranks].map(([key, score]) => [key, { score, covered: metrics.get(key).covered }]));
+}
+
 /** Build 8 bipolar style axes from league cohort percentiles + pre-aggregated advanced metrics. */
 export function buildStyleAndTraits(raw) {
   const m = raw?.match;
@@ -191,30 +206,80 @@ export function buildStyleAndTraits(raw) {
   const advRows = Array.isArray(raw.style_advanced) ? raw.style_advanced : [];
   const matches = Array.isArray(raw.edition_matches) ? raw.edition_matches : [];
 
-  // Index percentiles: teamKey -> metricKey -> { pct, value, covered }
   const pctByTeam = new Map();
-  let coveredHome = 0;
-  let coveredAway = 0;
   for (const r of pctRows) {
     const tk = num(r.team_key);
-    const p = num(r.percentile);
-    if (tk == null || p == null) continue;
+    const score = num(r.percentile);
+    const covered = num(r.covered_matches) ?? 0;
+    if (tk == null || score == null || covered < 4) continue;
     if (!pctByTeam.has(tk)) pctByTeam.set(tk, new Map());
-    pctByTeam.get(tk).set(r.metric_key, { pct: p, value: num(r.value), covered: num(r.covered_matches) ?? 0 });
-    if (tk === homeKey) coveredHome = Math.max(coveredHome, num(r.covered_matches) ?? 0);
-    if (tk === awayKey) coveredAway = Math.max(coveredAway, num(r.covered_matches) ?? 0);
+    pctByTeam.get(tk).set(r.metric_key, { score, covered });
   }
 
-  // Cohort percentile maps for advanced metrics (when >= 6 teams have >= 4 covered matches)
-  const counterpressPct = percentileMap(
-    advRows.filter((r) => (num(r.counterpress_n) ?? 0) >= 4).map((r) => [num(r.team_id), num(r.counterpress_5s)]),
-  );
-  const defLinePct = percentileMap(
-    advRows.filter((r) => (num(r.def_line_n) ?? 0) >= 4).map((r) => [num(r.team_id), num(r.def_line_x)]),
-  );
-  const directSpeedPct = percentileMap(
-    advRows.filter((r) => (num(r.direct_speed_n) ?? 0) >= 4).map((r) => [num(r.team_id), num(r.direct_speed)]),
-  );
+  function advanced(field, count) {
+    const values = new Map();
+    for (const row of advRows) {
+      const tk = num(row.team_id);
+      const covered = num(row[count]);
+      if (tk != null && covered >= 4) values.set(tk, { score: num(row[field]), covered });
+    }
+    return rankedMetrics(values);
+  }
+  const pressing = advanced("counterpress_5s", "counterpress_n");
+  const defensiveLine = advanced("def_line_x", "def_line_n");
+  const directness = advanced("direct_speed", "direct_speed_n");
+
+  const byTeam = new Map();
+  for (const [tk, metrics] of pctByTeam) {
+    const get = (key) => metrics.get(key);
+    byTeam.set(tk, {
+      pressing: pressing.get(tk) ?? get("ppda_approx"),
+      physicality: blend(get("duels_pct"), get("aerials_pct")),
+      defensiveLine: defensiveLine.get(tk) ?? get("field_tilt_pct"),
+      control: blend(get("pass_accuracy_pct"), get("possession_pct"), 3, 2),
+      directness: blend(get("directness_pct"), invert(get("possession_pct"))),
+      risk: blend(invert(get("xg_per_shot")), invert(get("box_shots_pct"))),
+      width: get("crosses_pm"),
+      intensity: blend(get("def_actions_adj"), get("fouls_pm")),
+    });
+  }
+  // Rank blended scores before rounding, using the five-club minimum for published
+  // indicators. Single-source axes already carry league percentiles.
+  for (const key of ["physicality", "control", "directness", "risk", "intensity"]) {
+    const values = new Map([...byTeam].map(([tk, row]) => [tk, row[key]]));
+    if (![...values.values()].some((value) => value?.blended)) continue;
+    const ranks = rankedMetrics(values, 5);
+    for (const [tk, row] of byTeam) row[key] = ranks.get(tk);
+  }
+  for (const [tk, row] of byTeam) row.directness = directness.get(tk) ?? row.directness;
+
+  const home = byTeam.get(homeKey);
+  const away = byTeam.get(awayKey);
+  const axes = [];
+  let coveredMatches = Infinity;
+  for (const [key, h] of Object.entries(home ?? {})) {
+    const a = away?.[key];
+    if (!h || !a) continue;
+    coveredMatches = Math.min(coveredMatches, h.covered, a.covered);
+    axes.push({ key, homePct: h.score, awayPct: a.score });
+  }
+  const style = axes.length >= 4 ? { coveredMatches, settled: coveredMatches >= 8, axes } : null;
+  const similarSides = buildSimilarSides({ homeKey, awayKey, pctByTeam, byTeam, matches });
+  return { style, similarSides };
+}
+
+const OPPOSITE_TRAIT = {
+  patient: "direct",
+  direct: "patient",
+  low_block: "high_press",
+  high_press: "low_block",
+  combative: "clean",
+  clean: "combative",
+};
+
+function buildSimilarSides({ homeKey, awayKey, pctByTeam, byTeam, matches }) {
+  if (homeKey == null || awayKey == null || pctByTeam.size < 8 || matches.length < 20) return null;
+  const allTeams = [...pctByTeam.keys()];
 
   // First-half scoring rate per team across edition_matches (for "fast_starting" trait)
   const fhStats = new Map();
@@ -236,99 +301,24 @@ export function buildStyleAndTraits(raw) {
       fhStats.set(a, s);
     }
   }
-  const fastStartPct = percentileMap(
-    [...fhStats.entries()].filter(([, s]) => s.n >= 3).map(([tk, s]) => [tk, s.g / s.n]),
-  );
+  const fastStart = rankedMetrics(new Map(
+    [...fhStats].filter(([, s]) => s.n >= 3).map(([tk, s]) => [tk, { score: s.g / s.n, covered: s.n }]),
+  ));
 
-  const getP = (tk, key) => pctByTeam.get(tk)?.get(key)?.pct ?? null;
-  const inv = (v) => (v == null ? null : 100 - v);
-
-  // Compute the 8 bipolar axes for any teamKey in the league cohort
-  const axesFor = (tk) => {
-    const pressing = counterpressPct.get(tk) ?? getP(tk, "ppda_approx");
-    const physicality = avg([getP(tk, "duels_pct"), getP(tk, "aerials_pct")]);
-    const defensiveLine = defLinePct.get(tk) ?? getP(tk, "field_tilt_pct");
-    const control =
-      getP(tk, "pass_accuracy_pct") != null && getP(tk, "possession_pct") != null
-        ? 0.6 * getP(tk, "pass_accuracy_pct") + 0.4 * getP(tk, "possession_pct")
-        : getP(tk, "pass_accuracy_pct") ?? getP(tk, "possession_pct");
-    const directness =
-      directSpeedPct.get(tk) ?? avg([getP(tk, "directness_pct"), inv(getP(tk, "possession_pct"))]);
-    const risk = avg([inv(getP(tk, "xg_per_shot")), inv(getP(tk, "box_shots_pct"))]);
-    const width = getP(tk, "crosses_pm");
-    const intensity = avg([getP(tk, "def_actions_adj"), getP(tk, "fouls_pm")]);
-    return {
-      pressing: pressing == null ? null : Math.round(clamp(pressing, 0, 100)),
-      physicality: physicality == null ? null : Math.round(clamp(physicality, 0, 100)),
-      defensiveLine: defensiveLine == null ? null : Math.round(clamp(defensiveLine, 0, 100)),
-      control: control == null ? null : Math.round(clamp(control, 0, 100)),
-      directness: directness == null ? null : Math.round(clamp(directness, 0, 100)),
-      risk: risk == null ? null : Math.round(clamp(risk, 0, 100)),
-      width: width == null ? null : Math.round(clamp(width, 0, 100)),
-      intensity: intensity == null ? null : Math.round(clamp(intensity, 0, 100)),
-    };
-  };
-
-  const coveredMatches = Math.min(coveredHome, coveredAway);
-  const homeAxes = homeKey != null ? axesFor(homeKey) : {};
-  const awayAxes = awayKey != null ? axesFor(awayKey) : {};
-  const AXIS_ORDER = ["pressing", "physicality", "defensiveLine", "control", "directness", "risk", "width", "intensity"];
-  const axes = AXIS_ORDER.map((key) => {
-    const h = homeAxes[key];
-    const a = awayAxes[key];
-    if (h == null || a == null) return null;
-    return { key, homePct: h, awayPct: a };
-  }).filter(Boolean);
-
-  const style =
-    axes.length >= 4 && coveredMatches >= 4
-      ? { coveredMatches, settled: coveredMatches >= 8, axes }
-      : null;
-
-  // Build similarSides (only for league editions with enough teams & matches)
-  const similarSides = buildSimilarSides({
-    homeKey,
-    awayKey,
-    pctByTeam,
-    axesFor,
-    fastStartPct,
-    matches,
-    coveredMatches,
-  });
-
-  return { style, similarSides };
-}
-
-const OPPOSITE_TRAIT = {
-  patient: "direct",
-  direct: "patient",
-  low_block: "high_press",
-  high_press: "low_block",
-  combative: "clean",
-  clean: "combative",
-};
-
-function buildSimilarSides({ homeKey, awayKey, pctByTeam, axesFor, fastStartPct, matches, coveredMatches }) {
-  if (homeKey == null || awayKey == null || pctByTeam.size < 8 || matches.length < 20) return null;
-  const allTeams = [...pctByTeam.keys()];
-  const getP = (tk, key) => pctByTeam.get(tk)?.get(key)?.pct ?? null;
-  const inv = (v) => (v == null ? null : 100 - v);
-
-  // Trait score 0..100 per team
   const traitScores = new Map();
-  for (const tk of allTeams) {
-    const ax = axesFor(tk);
+  for (const [tk, ax] of byTeam) {
+    const metrics = pctByTeam.get(tk);
     traitScores.set(tk, {
-      fast_starting: fastStartPct.get(tk) ?? null,
+      fast_starting: fastStart.get(tk),
       combative: ax.intensity,
       physical: ax.physicality,
-      patient: avg([getP(tk, "possession_pct"), getP(tk, "pass_accuracy_pct")]),
-      clean: avg([getP(tk, "yellow_pm"), inv(getP(tk, "fouls_pm"))]),
-      low_block: inv(ax.defensiveLine),
+      patient: blend(metrics.get("possession_pct"), metrics.get("pass_accuracy_pct")),
+      clean: blend(metrics.get("yellow_pm"), invert(metrics.get("fouls_pm"))),
+      low_block: invert(ax.defensiveLine),
       high_press: ax.pressing,
       direct: ax.directness,
       wide: ax.width,
-      set_piece: getP(tk, "set_share_pct"),
+      set_piece: metrics.get("set_share_pct"),
     });
   }
 
@@ -347,39 +337,35 @@ function buildSimilarSides({ homeKey, awayKey, pctByTeam, axesFor, fastStartPct,
         return { opp, gf, ga, xgf, xga, pts };
       });
 
+  let coveredMatches = Infinity;
   const rowsFor = (subjectKey, rivalKey) => {
     const rivalTraits = traitScores.get(rivalKey);
     if (!rivalTraits) return [];
     const rankedTraits = Object.entries(rivalTraits)
-      .filter(([, score]) => score != null && Number.isFinite(score))
-      .sort((a, b) => b[1] - a[1]);
-
-    // Pick rival's top 3 non-contradictory traits (preferring scores >= 52)
-    const chosen = [];
-    for (const [trait, score] of rankedTraits) {
-      if (chosen.length >= 3) break;
-      if (chosen.some((t) => OPPOSITE_TRAIT[t] === trait)) continue;
-      if (score >= 52 || chosen.length < 3) chosen.push(trait);
-    }
-
+      .filter(([, metric]) => metric?.score >= 55)
+      .sort((a, b) => b[1].score - a[1].score);
     const allGames = gamesOf(subjectKey);
     if (allGames.length < 4) return [];
     const xgGames = allGames.filter((g) => g.xgf != null && g.xga != null);
     const baseXgf = xgGames.length >= 3 ? xgGames.reduce((s, g) => s + g.xgf, 0) / xgGames.length : null;
     const baseXga = xgGames.length >= 3 ? xgGames.reduce((s, g) => s + g.xga, 0) / xgGames.length : null;
 
+    // The rival must score at least 55 and rank in the top 35% of possible opponents
+    // (at least four places). Keep ties at the cutoff together.
     const peerCount = Math.max(4, Math.round(allTeams.length * 0.35));
     const out = [];
-    for (const trait of chosen) {
-      const peers = new Set(
-        allTeams
-          .filter((tk) => tk !== subjectKey && traitScores.get(tk)?.[trait] != null)
-          .sort((a, b) => traitScores.get(b)[trait] - traitScores.get(a)[trait])
-          .slice(0, peerCount)
-          .filter((tk) => traitScores.get(tk)[trait] >= 55),
-      );
-      const sub = allGames.filter((g) => peers.has(g.opp));
+    for (const [trait, rival] of rankedTraits) {
+      if (out.length === 3) break;
+      if (out.some((row) => OPPOSITE_TRAIT[row.trait] === trait)) continue;
+      const candidates = allTeams
+        .filter((tk) => tk !== subjectKey && traitScores.get(tk)[trait]?.score >= 55)
+        .sort((a, b) => traitScores.get(b)[trait].score - traitScores.get(a)[trait].score);
+      const cutoff = candidates[peerCount - 1];
+      const minimum = cutoff == null ? 55 : traitScores.get(cutoff)[trait].score;
+      if (rival.score < minimum) continue;
+      const sub = allGames.filter((g) => traitScores.get(g.opp)?.[trait]?.score >= minimum);
       if (sub.length < 2) continue;
+      coveredMatches = Math.min(coveredMatches, rival.covered, ...sub.map((g) => traitScores.get(g.opp)[trait].covered));
       const subXg = sub.filter((g) => g.xgf != null && g.xga != null);
       const xgf = subXg.length >= 2 ? subXg.reduce((s, g) => s + g.xgf, 0) / subXg.length : null;
       const xga = subXg.length >= 2 ? subXg.reduce((s, g) => s + g.xga, 0) / subXg.length : null;

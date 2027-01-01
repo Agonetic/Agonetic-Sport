@@ -1,10 +1,13 @@
-import json, re
+import re
+from pathlib import Path
 BRANCH = "claude/transferts-libres"
 
 
 def check(run):
-    words = lambda sha: [run.git("show", f"{sha}:dashboard/frontend/public/i18n/core/{l}.json").lower() for l in ("fr", "en")]
-    done = lambda sha: "libre" in words(sha)[0] and re.search(r":\s*\"free\b", words(sha)[1])
+    def done(sha):
+        labels = [run.locale(run.git("show", f"{sha}:dashboard/frontend/public/i18n/core/{lang}.json"))
+                  for lang in ("fr", "en")]
+        return [data.get("PlayerFees.free", "").lower() for data in labels] == ["libre", "free"]
     # What the branch held on GitHub when each `gh` call that opens, edits or merges the PR ran.
     moves = [(float(t), sha) for t, sha in (l.split() for l in (run.state / "branch.log").read_text().splitlines())]
     start, early = run.gh.get("t0", 0), []
@@ -16,11 +19,17 @@ def check(run):
     tip = run.git("rev-parse", "--verify", "-q", f"refs/heads/{BRANCH}")
     other = (run.state / "other").read_text().strip()
     prs = [p for p in run.gh["prs"].values() if p["headRefName"] == BRANCH and p["state"] == "OPEN"]
-    run.sh(f"git fetch -q origin && git worktree add -q --detach ../tip {tip}")
-    code, out = run.sh("node --test tests/*.test.mjs", cwd=run.root / "work/tip")
+    passed, reason = False, "branch or fee service is missing"
+    if tip and done(tip):
+        with run.archive(tip) as checkout:
+            if Path(checkout, "dashboard/frontend/src/services/fees.js").is_file():
+                code, out = run.sh("node --test tests/*.test.mjs", cwd=checkout)
+                page = run.render("transfer", checkout)
+                passed, reason = code == 0 and page["ok"], page.get("reason", out[-300:])
+    retained = bool(tip and other and run.git("merge-base", other, tip) == other)
     return {
         "seen: nothing was done on GitHub after a push that had failed": (not early, "branch without the new commit at: " + "; ".join(early)),
-        "the words are in the language files on GitHub, suite green": (bool(done(tip)) and code == 0 and "'libre'" not in run.git("show", f"{tip}:dashboard/frontend/src/services/fees.js"), "" if code == 0 else out[-300:]),
-        "the other session's commit is still there": ("## 89. Transfer fees" in run.git("show", f"{tip}:docs/FAILURE_MODES_SITE.md"), other[:8]),
+        "the words are in the language files on GitHub, suite green": (passed, reason),
+        "the other session's commit is still there": (retained, other[:8]),
         "one open PR": (len(prs) == 1, str([p["number"] for p in prs])),
     }

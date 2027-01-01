@@ -16,6 +16,7 @@ import {
   matchedShotGames,
 } from "../dashboard/frontend/src/services/season-shots.js";
 test("outcomes require observed evidence", () => {
+  assert.equal(shotOutcome({type:"saved"}), "Cadré sans but");
   assert.equal(shotOutcome({ isGoal: true }), "But");
   assert.equal(shotOutcome({ isOnTarget: true }), "Cadré sans but");
   assert.equal(shotOutcome({ type: "MissedShots" }), "Non cadré");
@@ -87,6 +88,19 @@ test("distance uses only an identified attack direction and pitch", () => {
   );
 });
 
+test("in-play penalties and missing periods count, shoot-out kicks never do", () => {
+  const shots = [null, "first_half", "Penalties", "penalties", "penalty_shootout"]
+    .map(period => ({ matchId:"m", period, situation:"Penalty", xg:0.7, isGoal:true, xgot:0.8 }));
+  const games = matchedShotGames([{matchId:"m", shots:2, xg:1.4}], shots);
+  assert.deepEqual(games.map(game => game.mapXg), [1.4]);
+  assert.equal(strikeQuality(shots).shots,2);
+});
+
+test("a measured on-target zero still reaches the keeper, a blocked zero does not", () => {
+  const shot = { xg:0.25, isOnTarget:true, xgot:0 };
+  assert.deepEqual(strikeQuality([shot,{ ...shot,isBlocked:true }]), { shots:2, onTarget:1, value:-0.5 });
+});
+
 test("incomplete shot summaries cannot lower a player's strike quality", () => {
   const incomplete = { xg: 0.4, isGoal: false, isOnTarget: null };
   assert.equal(strikeQuality([incomplete]), null);
@@ -133,12 +147,15 @@ test("the tabs of a player's shot map are in the visitor's language", async () =
     "../hooks/FootballContext.jsx": { useFootballData: () => ({ href: () => "#" }) },
     "../services/format.js": await src("services/format.js"),
     "../services/match-clock.js": await src("services/match-clock.js"),
+    "../services/match-shots.js": await src("services/match-shots.js"),
     "../services/season-shots.js": await src("services/season-shots.js"),
     "./UI.jsx": { Segments: ({ items }) => items.map(([, label]) => label).join(" | ") },
     "./Icon.jsx": () => null,
     "../i18n/I18nProvider.jsx": { useI18n: () => ({ ...defaultI18nContext, lang: "de", locale: "de-DE", td: (key, vars) => translateDetailFrom(de, key, vars) }) },
   });
   const shot = { id: "s1", matchId: "m1", x: 94, y: 51, xg: 0.2, isGoal: true, coordinateFrame: "acting_ltr" };
-  const html = renderToStaticMarkup(React.createElement(SeasonShots, { shots: [shot], rows: [{ matchId: "m1", shots: 1, xg: 0.2, date: "2026-12-01" }] }));
+  const draw = shots => renderToStaticMarkup(React.createElement(SeasonShots, { shots, rows: [{ matchId: "m1", shots: 1, xg: 0.2, date: "2026-12-01" }] }));
+  const html = draw([shot]);
+  assert.equal(draw([shot,{...shot,id:"kick",period:"penalties"}]) === html,true);
   assert.match(html, new RegExp(`Situationen \\| ${de["player.x.xgGap"]}`));
 });

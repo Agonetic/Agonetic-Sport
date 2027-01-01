@@ -15,8 +15,8 @@ from .missing_shot_periods import _LOCK, _can_refresh_shot_xg, _pending
 _DECIDED = """m.status='finished' AND m.computed_shootout IS NULL
               AND m.home_penalty_score <> m.away_penalty_score"""
 CANDIDATES = f"""
-SELECT m.id, m.revision, m.home_penalty_score, m.away_penalty_score, q.shot_no, q.xg::real
-FROM ({xg.MATCH_SCORES}) q(season_id, match_id, shot_no, xg, model_id)
+SELECT m.id, m.revision, m.home_penalty_score, m.away_penalty_score, q.shot_no, q.xg::real, q.shot_version
+FROM ({xg.MATCH_SCORES}) q(season_id, match_id, shot_no, xg, model_id, shot_version)
 JOIN core.matches m ON m.id=q.match_id AND m.season_id=q.season_id
 WHERE {_DECIDED}
   AND EXISTS (SELECT 1 FROM core.shots k WHERE k.season_id=%(season)s::smallint
@@ -40,8 +40,8 @@ def _plan(conn, calc, model, scope, *, lock=False):
             sheets[mid].append(shot)
         digests = {mid: _digest(sheet) for mid, sheet in sheets.items()}
         args = dict(season=sid, matches=mids, model=model[0], penalty=model[2], **dict(zip(xg.TERMS, model[3:])))
-        for mid, revision, home, away, no, score in calc.execute(CANDIDATES, args):
-            yield sid, mid, owners[sid, mid], revision, home, away, digests[mid], no, score
+        for mid, revision, home, away, no, score, version in calc.execute(CANDIDATES, args):
+            yield sid, mid, owners[sid, mid], revision, home, away, digests[mid], no, score, version
 
 
 def _restore(conn, calc, model, planned):
@@ -58,11 +58,11 @@ def _restore(conn, calc, model, planned):
             return "changed"
         # Recompute no other fixture, and never update an existing calculation.
         # A concurrent publication aborts the transaction instead of replacing it.
-        values = [(sid, mid, no, score) for sid, mid, *_, no, score in planned]
+        values = [(sid, mid, no, score, version) for sid, mid, *_, no, score, version in planned]
         calc.execute("""WITH filled AS (
-              INSERT INTO agg.shot_xg(season_id,match_id,shot_no,xg,model_id)
-              SELECT sid,mid,no,value,%s FROM unnest(%s::smallint[],%s::integer[],%s::smallint[],%s::real[])
-                AS v(sid,mid,no,value) ORDER BY sid,mid,no RETURNING match_id
+              INSERT INTO agg.shot_xg(season_id,match_id,shot_no,xg,model_id,shot_version)
+              SELECT sid,mid,no,value,%s,version FROM unnest(%s::smallint[],%s::integer[],%s::smallint[],%s::real[],%s::uuid[])
+                AS v(sid,mid,no,value,version) ORDER BY sid,mid,no RETURNING match_id
             )
             INSERT INTO ops.resource_versions(resource_kind, resource_id)
             SELECT 'match',match_id FROM filled GROUP BY match_id ORDER BY match_id

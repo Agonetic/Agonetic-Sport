@@ -13,6 +13,7 @@
 // - The gap is measured on the source's shots while the curve draws Agonetic's xG.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { probabilityLines } from "../dashboard/frontend/src/services/forecasts.js";
 import {
   chanceMinute,
   creationComparison,
@@ -201,6 +202,19 @@ test("A replay needs complete modeled chances and a reconciled score, with no ow
   assert.equal(tail.matrix.length, 6);
   assert.equal(tail.matrix[5][0], 1);
 });
+test("the 120+3 winner gets the same win probability change for both clock encodings", () => {
+  const chart = probabilityLines({
+    extraTime: true,
+    points: [{ minute: 119, home: 0.11 }, { minute: 120, home: 1 }],
+    events: [{ kind: "goal", side: "home", minute: 120, added: 3 }],
+  });
+  for (const minute of [120, 123]) {
+    const goal = { id: "late", side: "home", score: "1–0", period: "extra_time", minute, minuteAdded: minute === 120 ? 3 : null };
+    const change = goalChanges([goal], chart).get(goal.id);
+    assert.deepEqual([change?.from, change?.to], [0.11, 1]);
+  }
+});
+
 test("Win probability changes match the score, minute and beneficiary without merging simultaneous events", () => {
   const { goals } = reviewShots(scored);
   const event = { side: "home", minute: 8, label: "1–0", from: 0.41, to: 0.63 };

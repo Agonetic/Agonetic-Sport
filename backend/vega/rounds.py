@@ -107,23 +107,35 @@ def round_state(matches, now, ranked_at=None, pending=()):
     HARD_CAP) without altering `played`, `excused`, or `end`.
     Closure readiness is judged on on-time matches, while `played` counts every finished
     match of the round so a postponed match played later triggers `amended`."""
-    all_kicks = sorted(k for _, k in (*matches, *pending) if k is not None)
+    return closure([(None, s, k) for s, k in matches], now, {None: ranked_at}, pending)
+
+
+def closure(matches, now, rankings, pending):
+    """Dispatch and publication wait for each on-time match's own grading run.
+
+    A round can straddle August 1, even when two matches kick off at the same instant.
+    A year whose games have all ended need not wait for the other year's last game.
+    """
+    all_kicks = sorted([k for _, _, k in matches if k is not None] + [k for _, k in pending if k is not None])
     if not all_kicks:
         return None
     median = all_kicks[(len(all_kicks) - 1) // 2]
-    on_time = [(s, k) for s, k in matches if k is None or k <= median + ON_TIME]
+    on_time = [(m, s, k) for m, s, k in matches if k is None or k <= median + ON_TIME]
     pending_on_time = [(s, k) for s, k in pending if k is None or k <= median + ON_TIME]
-    played_on_time = [k for s, k in on_time if s == "finished" and k is not None]
-    all_played = [k for s, k in matches if s == "finished" and k is not None]
+    played_on_time = [(m, k) for m, s, k in on_time if s == "finished" and k is not None]
+    all_played = [(m, k) for m, s, k in matches if s == "finished" and k is not None]
     if not all_played:
         return None
-    excused = sum(1 for s, _ in on_time if s in EXCUSED)
+    excused = sum(1 for _, s, _ in on_time if s in EXCUSED)
     done = all(
         s in OVER or s in EXCUSED or (s in ("not_started", "in_play") and k is not None and k < now - STALE)
-        for s, k in on_time
+        for _, s, k in on_time
     ) and all(k is not None and k < now - STALE for _, k in pending_on_time)
-    end = (max(played_on_time) if played_on_time else max(all_played)) + MATCH_LENGTH
-    ready = done and now >= end + GRACE and ranked_at is not None and ranked_at >= end
+    played = played_on_time or all_played
+    end = max(k for _, k in played) + MATCH_LENGTH
+    ready = done and now >= end + GRACE and all(
+        rankings.get(m) is not None and rankings[m] >= k + MATCH_LENGTH for m, k in played
+    )
     return ("closed" if ready or now >= median + HARD_CAP else "open", len(all_played), excused, end)
 
 
@@ -291,12 +303,12 @@ def season_race_enriched(rows, club_matches, *, scale=DEFAULT_RACE_SCALE):
 
 
 # The league editions of a season and their matches: (edition, match, round id, round name,
-# status, kick-off, home team id, away team id). Leagues are the rows of agg.league_levels;
+# status, kick-off, home team id, away team id, match date). Leagues are the rows of agg.league_levels;
 # the regular rounds only.
 MATCHES = """
 SELECT m.competition_season_id, m.id, m.round_id, r.name, m.status::text,
   coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC'),
-  m.home_team_id, m.away_team_id
+  m.home_team_id, m.away_team_id, m.match_date
 FROM core.matches m
 JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
 JOIN agg.league_levels l ON l.competition_id = cs.competition_id
@@ -329,9 +341,25 @@ def known_rounds(conn, season, editions):
     }
 
 
+def open_memberships(conn, season):
+    """Stored match IDs for checking whether any open round needs an update."""
+    return {
+        (e, k): tuple(ids or ())
+        for e, k, ids in conn.execute(
+            """SELECT m.competition_season_id, m.round_key, array_agg(m.match_id ORDER BY m.match_id)
+                 FROM agg.league_round_matches m
+                 JOIN agg.league_rounds r
+                   ON r.competition_season_id = m.competition_season_id AND r.round_key = m.round_key
+                WHERE r.season_id = %s AND r.status = 'open'
+                GROUP BY 1, 2""",
+            (season,),
+        ).fetchall()
+    }
+
+
 def season_rounds(rows):
     """{edition: {round key: (round id, label, [(match, status, kick-off)])}} from MATCHES'
-    rows (6-tuples or 8-tuples with team ids). An edition whose played matches carry no
+    rows (first six fields). An edition whose played matches carry no
     round is cut into weeks; in another, a match without a round (not scheduled in one yet)
     is left out of the round's match list and evaluated separately by pending_round_matches."""
     by_edition = defaultdict(list)
@@ -429,10 +457,33 @@ def pending_round_matches(rows, by_edition, *, closed_keys=frozenset()):
                 if gap <= ON_TIME:
                     candidates.append((gap, status in EXCUSED, kickoff, match, key, status, home_team, away_team))
         candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3], item[4]))
+        # A rebooked fixture supersedes a postponement only in its nearest eligible round.
+        # Keep the original reservation against other opponents and later return legs.
+        nearest, scheduled, postponed = {}, {}, {}
+        for gap, excused, _, match, key, status, home, away in candidates:
+            if match not in nearest:
+                slot = key, home, away
+                nearest[match] = slot
+                if not excused:
+                    scheduled.setdefault(slot, match)
+                elif status == "postponed":
+                    postponed.setdefault(slot, gap)
+        # A replacement inherits the earlier claim and keeps its own kick-off.
+        # At equal distance it takes priority. Other ties keep their original order.
+        reservations = {(scheduled[slot], slot[0]): gap for slot, gap in postponed.items() if slot in scheduled}
+        if reservations:
+            def priority(candidate):
+                gap, _, _, match, key, *_ = candidate
+                booked = reservations.get((match, key))
+                return (gap, True) if booked is None else (min(gap, booked), False)
+
+            candidates.sort(key=priority)
         used_matches = set()
         seen_teams = {key: set(round_teams[key]) for key in anchors}
         for _gap, _excused, kickoff, match, key, status, home_team, away_team in candidates:
             if match in used_matches:
+                continue
+            if status == "postponed" and nearest[match] in scheduled:
                 continue
             if home_team in seen_teams[key] or away_team in seen_teams[key]:
                 continue
@@ -454,6 +505,17 @@ def ranked_at(conn, season):
 
 def award_season_of(when):
     return when.year if when.month >= 8 else when.year - 1
+
+
+def match_rankings(conn, season, rows):
+    """Player grades use match_date. When only a kick-off is known, use its UTC date."""
+    runs = ranked_at(conn, season)
+    grades = {}
+    for row in rows:
+        if row[4] == "finished" and row[5] is not None:
+            day = row[8] if len(row) > 8 and row[8] is not None else row[5].astimezone(timezone.utc).date()
+            grades[row[1]] = runs.get(award_season_of(day))
+    return grades
 
 
 GRADES = """
@@ -513,22 +575,11 @@ def refresh(conn, season, now=None, *, editions=None):
         rounds = {e: by_key for e, by_key in rounds.items() if e in edition_set}
         if not rounds:
             return set()
-    runs = ranked_at(conn, season)
+    rankings = match_rankings(conn, season, raw_rows)
     known = known_rounds(conn, season, edition_set)
     closed_keys = {ek for ek, row in known.items() if row[0] != "open"}
     pending_by_round = pending_round_matches(raw_rows, rounds, closed_keys=closed_keys)
-    known_matches = {
-        (e, k): tuple(ids or ())
-        for e, k, ids in conn.execute(
-            """SELECT m.competition_season_id, m.round_key, array_agg(m.match_id ORDER BY m.match_id)
-                 FROM agg.league_round_matches m
-                 JOIN agg.league_rounds r
-                   ON r.competition_season_id = m.competition_season_id AND r.round_key = m.round_key
-                WHERE r.season_id = %s AND r.status = 'open'
-                GROUP BY 1, 2""",
-            (season,),
-        ).fetchall()
-    }
+    known_matches = open_memberships(conn, season)
     closed_now = set()
     left_open = vacated_open_rounds(known, rounds)
     if left_open:
@@ -543,14 +594,7 @@ def refresh(conn, season, now=None, *, editions=None):
         # In time order: a round's race snapshot reads the rounds closed before it.
         ordered = sorted(by_key.items(), key=lambda item: (min((k for _, _, k in item[1][2] if k), default=now), item[0]))
         for key, (round_id, label, matches) in ordered:
-            last_end = max((k for _, s, k in matches if s == "finished" and k), default=None)
-            ran = runs.get(award_season_of(last_end)) if last_end else None
-            state = round_state(
-                [(s, k) for _, s, k in matches],
-                now,
-                ran,
-                pending=pending_by_round.get((edition, key), ()),
-            )
+            state = closure(matches, now, rankings, pending_by_round.get((edition, key), ()))
             if state is None:
                 continue
             status, played, excused, end = state
@@ -565,10 +609,11 @@ def refresh(conn, season, now=None, *, editions=None):
                     and known_matches.get((edition, key), ()) == tuple(match_ids)
                 ):
                     continue
-            if before is not None and before[0] != "open" and played <= before[1]:
+            amending = before is not None and before[0] != "open"
+            if amending and played <= before[1]:
                 continue
             with conn.transaction():
-                if before is None or before[0] == "open":
+                if not amending:
                     conn.execute(
                         """INSERT INTO agg.league_rounds AS r (competition_season_id, round_key, season_id, round_id, label, window_start, window_end,
                              matches, played, excused, last_match_at, status, closed_at, revision)
@@ -581,23 +626,14 @@ def refresh(conn, season, now=None, *, editions=None):
                                  (EXCLUDED.matches, EXCLUDED.played, EXCLUDED.excused, EXCLUDED.last_match_at, EXCLUDED.status, EXCLUDED.closed_at, EXCLUDED.label, EXCLUDED.window_start, EXCLUDED.window_end)""",
                         (edition, key, season, round_id, label, w_start, w_end, len(matches), played, excused, last_match_at, status, status),
                     )
-                    # The round's matches, before its team and race read them.
-                    if before is None or known_matches.get((edition, key), ()) != tuple(match_ids):
-                        conn.execute(
-                            """INSERT INTO agg.league_round_matches(competition_season_id, round_key, match_id)
-                               SELECT %s, %s, unnest(%s::int[]) ON CONFLICT DO NOTHING""",
-                            (edition, key, match_ids),
-                        )
-                    if status == "closed":
-                        publish(conn, season, edition, key, [m for m, s, _ in matches if s == "finished"])
-                        closed_now.add(edition)
-                elif played > before[1]:
+                # The round's matches, before its team and race read them.
+                if known_matches.get((edition, key), ()) != tuple(match_ids):
                     conn.execute(
                         """INSERT INTO agg.league_round_matches(competition_season_id, round_key, match_id)
                            SELECT %s, %s, unnest(%s::int[]) ON CONFLICT DO NOTHING""",
                         (edition, key, match_ids),
                     )
-
+                if amending:
                     # A late match of a closed round was played: the data takes it, the team stays,
                     # and the edition's season projections refresh immediately.
                     amended_last = max((k for _, s, k in matches if s == "finished" and k is not None), default=last_match_at)
@@ -609,6 +645,9 @@ def refresh(conn, season, now=None, *, editions=None):
                             WHERE competition_season_id = %s AND round_key = %s""",
                         (len(matches), played, amended_last, edition, key),
                     )
+                    closed_now.add(edition)
+                elif status == "closed":
+                    publish(conn, season, edition, key, [m for m, s, _ in matches if s == "finished"])
                     closed_now.add(edition)
     withdraw_unfounded(conn, season, edition_set)
     return closed_now
@@ -700,14 +739,20 @@ def race_after(conn, edition, key, season):
     ]
 
 
+CLOSED_MATCHES = """
+SELECT rm.match_id
+FROM agg.league_rounds target
+JOIN agg.league_rounds r ON r.competition_season_id = target.competition_season_id
+  AND r.window_start <= target.window_start AND (r.status <> 'open' OR r.round_key = target.round_key)
+JOIN agg.league_round_matches rm ON rm.competition_season_id = r.competition_season_id AND rm.round_key = r.round_key
+JOIN core.matches m ON m.id = rm.match_id AND m.season_id = r.season_id AND m.status = 'finished'
+WHERE target.competition_season_id = %s AND target.round_key = %s
+  AND (target.closed_at IS NULL OR coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC') < target.closed_at)"""
+
+
 def closed_matches(conn, edition, key):
-    """The matches of an edition's closed (or amended) rounds up to round `key`, and of it."""
-    return {m for (m,) in conn.execute(
-        """SELECT rm.match_id FROM agg.league_round_matches rm JOIN agg.league_rounds r
-             ON r.competition_season_id = rm.competition_season_id AND r.round_key = rm.round_key
-           WHERE rm.competition_season_id = %s AND (r.status <> 'open' OR r.round_key = %s)
-             AND r.window_start <= (SELECT window_start FROM agg.league_rounds WHERE competition_season_id = %s AND round_key = %s)""",
-        (edition, key, edition, key)).fetchall()}
+    """Played results through this closure. Later amendments enter the next snapshot."""
+    return {m for (m,) in conn.execute(CLOSED_MATCHES, (edition, key)).fetchall()}
 
 
 def open_league_matches(conn, season, now=None):

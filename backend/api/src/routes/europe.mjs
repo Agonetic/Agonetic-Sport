@@ -35,7 +35,7 @@ import { TEAM_STAT_KEYS, teamStats } from "../team-stats.mjs";
 import { outcomeColumn, scoringColumn, sideScoring } from "../match-record.mjs";
 import { HOME_KEPT_HEADER, keptAnswer } from "./home.mjs";
 import { EUROPE_FOCUS } from "../../../../dashboard/shared/competition-scope.js";
-import { summarizeEuropeMatches } from "../../../../dashboard/shared/europe-pool.js";
+import { CLUB_STATS, summarizeEuropeMatches } from "../../../../dashboard/shared/europe-pool.js";
 import { chancesOfGoals, outcomeChances } from "../../../../dashboard/shared/match-outcome.js";
 
 export const POOL_LEAGUES = EUROPE_FOCUS.filter((c) => c.country !== "UEFA");
@@ -49,17 +49,7 @@ const MATCHES_SHAPE = "europe-matches-4";
 const SUMMARY_SHAPE = "europe-summary-4";
 const SUMMARY_STALE = { revalidate: 3600, error: 86400 };
 
-// The team statistics the club profiles rank (scripts/demo-europe-clubs.mjs, KEEP).
-const KEPT = new Set([
-  "expected_goals", "expected_goals_non_penalty", "expected_goals_open_play", "expected_goals_set_play",
-  "expected_goals_on_target", "total_shots", "ShotsOnTarget", "shots_inside_box", "shots_outside_box", "big_chance",
-  "big_chance_missed_title", "BallPossesion", "passes", "accurate_passes", "opposition_half_passes", "own_half_passes",
-  "long_balls_accurate", "accurate_crosses", "touches_opp_box", "dribbles_succeeded", "duel_won", "ground_duels_won",
-  "aerials_won", "matchstats.headers.tackles", "interceptions", "clearances", "shot_blocks", "fouls", "yellow_cards",
-  "red_cards", "corners", "Offsides", "keeper_saves",
-  "physical_metrics_distance_covered", "physical_metrics_running", "physical_metrics_sprinting",
-  "physical_metrics_walking", "physical_metrics_number_of_sprints",
-]);
+const KEPT = new Set(Object.values(CLUB_STATS));
 export const POOL_STAT_KEYS = TEAM_STAT_KEYS.filter(([key]) => KEPT.has(key));
 
 const MATCH_IDS = "ANY(ARRAY(SELECT match_id FROM f))";
@@ -150,6 +140,23 @@ const POOL_SQL = (seasonParam, leagues) => poolFrom("api.home_match_dates", "api
 /** The key of a season's summary among the answers kept ready (home-snapshots.mjs). */
 export const summaryKey = (label) => createHash("sha256").update(JSON.stringify(["europe-summary", label])).digest("hex");
 
+const strengths = (label) => `strengths AS MATERIALIZED (
+       SELECT w.team_key,w.team_id,w.elo,w.rank,w.computed_at,w.scope,w.women
+       FROM api.power_clubs w WHERE w.season_id=${SEASON_ID(label)} AND (w.scope='clubs' OR w.women))`;
+
+// Elo, the women's teams and UEFA points can change between publications.
+// The summary, pool and conditional read use the same ranking inputs.
+const RANKING_INPUTS = `(SELECT json_build_array(max(w.computed_at) FILTER (WHERE w.scope='clubs'),
+             md5(string_agg(json_build_array(w.team_key,w.team_id,w.women,w.scope,w.elo,w.rank)::text,',' ORDER BY w.team_key,w.scope)))
+       FROM strengths w),
+      (SELECT json_build_array(re.edition_id,re.edition,re.retrieved_at,coalesce(rv.version,0))
+       FROM api.ranking_editions re
+       LEFT JOIN api.versions rv ON rv.resource_kind='ranking' AND rv.resource_id=re.edition_id
+       WHERE re.kind='uefa-clubs' AND re.provider='UEFA'
+       ORDER BY re.edition DESC LIMIT 1)`;
+const rankingStamp = () => `json_build_array(${RANKING_INPUTS})`;
+const rankingCheck = (_, season) => `(WITH ${strengths(season)} SELECT ${rankingStamp()})`;
+
 // The fast check and the full read share their scope. A scheduled game counts for
 // membership. A public match key matters only once the game has finished.
 const summaryInputs = (label, leagues, seasonId, details) => `
@@ -169,9 +176,7 @@ const summaryInputs = (label, leagues, seasonId, details) => `
      game_keys AS MATERIALIZED (
        SELECT k.match_id,k.public_id FROM api.match_keys k
        WHERE k.match_id=ANY(ARRAY(SELECT match_id FROM fixtures WHERE status='finished'))),
-     strengths AS MATERIALIZED (
-       SELECT w.team_key,w.team_id,w.elo,w.rank,w.computed_at,w.scope,w.women
-       FROM api.power_clubs w WHERE w.season_id=${SEASON_ID(label)} AND (w.scope='clubs' OR w.women))`;
+     ${strengths(label)}`;
 
 // Identities can change without a new publication. Include the league of each
 // edition too: moving a key within the pool does not change the set of editions.
@@ -182,14 +187,7 @@ function summaryValidator(label, now, returnMeta) {
       (SELECT md5(string_agg(json_build_array(competition_season_id,league_id)::text,',' ORDER BY competition_season_id)) FROM selected),
       (SELECT md5(string_agg(json_build_array(k.team_id,k.public_id,k.name,k.country,k.image_url)::text,',' ORDER BY k.team_id)) FROM club_keys k),
       (SELECT md5(string_agg(k.match_id::text||'='||k.public_id,',' ORDER BY k.match_id)) FROM game_keys k),
-      (SELECT json_build_array(max(w.computed_at) FILTER (WHERE w.scope='clubs'),
-             md5(string_agg(json_build_array(w.team_key,w.team_id,w.women,w.scope,w.elo,w.rank)::text,',' ORDER BY w.team_key,w.scope)))
-       FROM strengths w),
-      (SELECT json_build_array(re.edition_id,re.edition,re.retrieved_at,coalesce(rv.version,0))
-       FROM api.ranking_editions re
-       LEFT JOIN api.versions rv ON rv.resource_kind='ranking' AND rv.resource_id=re.edition_id
-       WHERE re.kind='uefa-clubs' AND re.provider='UEFA'
-       ORDER BY re.edition DESC LIMIT 1)
+      ${RANKING_INPUTS}
     )`,
   });
 }
@@ -208,7 +206,7 @@ export async function summaryVersion(read, label, now) {
 export async function composeSummary(read, params, label, now = Date.now()) {
   const validator = summaryValidator(label, now);
   const values = [];
-  const publication = publicationSql({ season: label, leagueIds: SCOPE_IDS }, values);
+  const publication = publicationSql({ season: label, leagueIds: SCOPE_IDS }, values, rankingStamp);
   const seasonParam = bindValue(values, label);
   const leagues = bindValue(values, LEAGUE_IDS);
   const allLeagues = bindValue(values, SCOPE_IDS);
@@ -216,8 +214,8 @@ export async function composeSummary(read, params, label, now = Date.now()) {
   // have none, look the season up: a label that is no season's gives none.
   const seasonId = `${bindValue(values, Number(label.slice(0, 4)))}::smallint`;
   const [snapshot] = await read(
-    `WITH publication AS MATERIALIZED (${publication}),
-     ${summaryInputs(seasonParam, allLeagues, seasonId, true)},
+    `WITH ${summaryInputs(seasonParam, allLeagues, seasonId, true)},
+     publication AS MATERIALIZED (${publication}),
      ${poolFrom("fixtures", "selected", `e.league_id=ANY(${leagues}::text[])`)},
      uefa AS (SELECT r.internal_team_id team_id,r.points FROM api.ranking_entries r
        WHERE r.internal_team_id IS NOT NULL AND r.edition_id=(SELECT edition_id FROM api.ranking_editions
@@ -353,7 +351,9 @@ export function createEuropeRoute(read, { clock = Date.now } = {}) {
           ? versionGate(req, params, summary.version, { ttl: 300, stale: SUMMARY_STALE })
           : null;
     if (gate?.unchanged) return gate.unchanged;
-    const cached = gate ? null : await readValidator(req, params, scope, read, { ttl: 300, ...(summaryRead && { stale: SUMMARY_STALE }) });
+    const cached = gate ? null : await readValidator(req, params, scope, read, {
+      ttl: 300, ...(summaryRead && { stale: SUMMARY_STALE }), extra: matchesRead ? null : rankingCheck,
+    });
     if (cached) return cached;
     // Pinned to a publication: another one is refused on its generation alone, before the statement is planned and
     // run (publication.mjs, currentGeneration), unless readValidator has just compared it.
@@ -381,12 +381,12 @@ export function createEuropeRoute(read, { clock = Date.now } = {}) {
       return response;
     }
     const values = [];
-    const publication = publicationSql(scope, values);
+    const publication = publicationSql(scope, values, matchesRead ? null : rankingStamp);
     const seasonParam = bindValue(values, label);
     const leagues = bindValue(values, LEAGUE_IDS);
     if (!matchesRead) {
       const [snapshot] = await read(
-        `WITH publication AS MATERIALIZED (${publication}), ${POOL_SQL(seasonParam, leagues)},
+        `WITH ${strengths(seasonParam)}, publication AS MATERIALIZED (${publication}), ${POOL_SQL(seasonParam, leagues)},
          uefa AS (SELECT r.internal_team_id team_id,r.points FROM api.ranking_entries r
            WHERE r.internal_team_id IS NOT NULL AND r.edition_id=(SELECT edition_id FROM api.ranking_editions
              WHERE kind='uefa-clubs' AND provider='UEFA' ORDER BY edition DESC LIMIT 1))
@@ -395,10 +395,10 @@ export function createEuropeRoute(read, { clock = Date.now } = {}) {
               'leagueId',p.league_id,'uefaCoefficient',u.points,'level',w.elo,'levelRank',w.rank) ORDER BY p.league_id,k.name,k.public_id),'[]'::json)
             FROM pool p JOIN api.team_keys k ON k.team_id=p.team_id
             LEFT JOIN uefa u ON u.team_id=p.team_id
-            LEFT JOIN api.power_clubs w ON w.team_key=p.team_id AND w.season_id=${SEASON_ID(seasonParam)} AND w.scope='clubs') clubs,
-           (SELECT coalesce(json_object_agg(w.team_id,w.elo),'{}'::json) FROM api.power_clubs w WHERE w.season_id=${SEASON_ID(seasonParam)} AND w.scope='clubs') levels,
-           (SELECT coalesce(json_agg(w.team_id ORDER BY w.team_id),'[]'::json) FROM api.power_clubs w WHERE w.season_id=${SEASON_ID(seasonParam)} AND w.women) women,
-           (SELECT max(w.computed_at) FROM api.power_clubs w WHERE w.season_id=${SEASON_ID(seasonParam)} AND w.scope='clubs') levels_at
+            LEFT JOIN strengths w ON w.team_key=p.team_id AND w.scope='clubs') clubs,
+           (SELECT coalesce(json_object_agg(w.team_id,w.elo),'{}'::json) FROM strengths w WHERE w.scope='clubs') levels,
+           (SELECT coalesce(json_agg(w.team_id ORDER BY w.team_id),'[]'::json) FROM strengths w WHERE w.women) women,
+           (SELECT max(w.computed_at) FROM strengths w WHERE w.scope='clubs') levels_at
          FROM publication`,
         values,
       );

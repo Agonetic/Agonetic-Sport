@@ -47,6 +47,8 @@ from .shot_evidence import goal_action, prior_credits, same_credit, shot_outcome
 from .reconcile import (
     FixtureCoverage,
     _in_transaction,
+    _is_recognized_unplayed_raw,
+    _map_status,
     _name_keys,
     _names_compatible,
     _player_names_compatible,
@@ -256,7 +258,7 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
     """Give each (season, match) of `rows` exactly these rows, and leave alone a match that has them already.
 
     `cols` begins with season_id, match_id and the number of the row in the match. Returns the rows written and the
-    matches changed. Every column but `updated_at` is compared, those that `rows` do not give (NULL) included."""
+    matches changed. Compare even omitted (NULL) facts, excluding database-maintained metadata."""
     cols, rows = joined_details.supplement(conn, target_table, cols, rows, rejects_joined_shot=rejects_joined_shot)
     if target_table == "shots" and "is_blocked" in cols:
         # A missing flag can be filled from the joined feed before applying
@@ -266,7 +268,10 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
             if row[flag] is None:
                 rows[i] = (*row[:flag], False, *row[flag + 1:])
     table, stage = sql.Identifier("core", target_table), sql.Identifier("pg_temp", "_panna_matches")
-    compared = [c for c in _table_columns(conn, "core", target_table) if c != "updated_at"]
+    # The temporary copy has no trigger to stamp shots. Comparing its empty
+    # version would rewrite unchanged attempts and prevent label-only updates.
+    metadata = ("updated_at", "shot_version") if target_table == "shots" else ("updated_at",)
+    compared = [c for c in _table_columns(conn, "core", target_table) if c not in metadata]
     names = dict(t=table, s=stage, cols=sql.SQL(", ").join(map(sql.Identifier, cols)), no=sql.Identifier(cols[2]),
                  stored=sql.SQL(", ").join(sql.Identifier("t", c) for c in compared),
                  given=sql.SQL(", ").join(sql.Identifier("s", c) for c in compared))
@@ -725,6 +730,21 @@ def load_fixtures(
                 "attendance": safe_int(cols["attendance"][i], lo=0) if "attendance" in cols else None,
             })
 
+    # Compare reports before splitting editions. A repeated key can straddle two chunks.
+    first, conflicts = {}, set()
+    for fx in eligible:
+        key = fx["match_id"]
+        other = first.setdefault(key, fx)
+        if other is not fx and (
+            _map_status(fx["match_status"]) != _map_status(other["match_status"])
+            or _is_recognized_unplayed_raw(fx["match_status"]) != _is_recognized_unplayed_raw(other["match_status"])
+            or any(fx[field] != other[field] for field in (
+                "competition", "season_id", "match_date", "home_team_id", "away_team_id",
+                "home_score", "away_score", "home_score_ht", "away_score_ht"))
+        ):
+            conflicts.add(key)
+    if conflicts:
+        eligible = [fx for fx in eligible if fx["match_id"] not in conflicts]
     comp_codes = {fx["competition"] for fx in eligible if fx["competition"]}
     if identity_only:
         # A deferred checkpoint already owns the complete fixture import.
@@ -743,6 +763,9 @@ def load_fixtures(
     # complete-edition chunks (<= 25 editions per transaction) so advisory locks stay tiny and Tier 5
     # always sees complete editions without exhausting max_locks_per_transaction.
     with conn.transaction():
+        for key in sorted(conflicts):
+            record_review(conn, "match", "opta", key, key, [], "MATCH_LINK_CONFLICT",
+                          context="Conflicting fixture reports in one import")
         comp_map = reconcile_competitions(conn, comp_codes, country_cache)
         team_map, team_stats = reconcile_teams(conn, eligible, country_cache, dry_run=False, reep_index=reep_index)
 
@@ -751,7 +774,7 @@ def load_fixtures(
         by_edition[(fx["competition"], fx["season_id"])].append(fx)
     ed_keys = sorted(by_edition.keys(), key=lambda k: (k[0] or "", k[1]))
 
-    match_stats = {"matched_existing": 0, "created": 0, "skipped_quarantined_team": 0, "quarantined_match": 0, "updated": 0}
+    match_stats = {"matched_existing": 0, "created": 0, "skipped_quarantined_team": 0, "quarantined_match": len(conflicts), "updated": 0}
     coverage = FixtureCoverage()
     ed_chunk_size = 25
     for start in range(0, len(ed_keys), ed_chunk_size):
@@ -777,9 +800,10 @@ def load_fixtures(
     written = match_stats["created"] + match_stats["updated"] + match_stats["matched_existing"]
     # A full calendar cannot have fewer distinct fixtures than the matches
     # currently linked to this provider. Do not let a fragment authorize retirements.
-    unique = len({fx["match_id"] for fx in eligible})
+    covered = (not conflicts and not coverage.unresolved_draw and len(first) >= coverage.current_matches
+               and bool(written or coverage.confirmed_unchanged))
     return total_rows, written, {"eligible_fixtures": len(eligible), "teams": team_stats, "matches": match_stats,
-                                 "calendar_covered": unique >= coverage.current_matches and bool(written or coverage.confirmed_unchanged)}
+                                 "calendar_covered": covered}
 
 
 def read_players_bio_map(path: Path, *, native_identity: bool = False) -> tuple[int, list[dict], dict[str, dict]]:
@@ -1821,7 +1845,7 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
                           SELECT * FROM unnest(%(sids)s::smallint[], %(mids)s::integer[])
                         ),
                         expected AS (
-                          SELECT z.season_id, z.match_id, z.shot_no,
+                          SELECT z.season_id, z.match_id, z.shot_no, z.shot_version,
                             CASE WHEN z.penalty THEN %(penalty)s::float8 ELSE 1 / (1 + exp(-greatest(-30::float8, least(30::float8,
                               %(intercept)s::float8 + %(angle)s::float8 * z.th + %(distance)s::float8 * z.d + %(distance_sq)s::float8 * z.d * z.d / 100
                               + %(angle_distance)s::float8 * z.th * z.d / 10 + coalesce(%(log_distance)s::float8, 0) * ln(1 + z.d)
@@ -1830,7 +1854,7 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
                                   WHEN 'fast_break' THEN %(fast_break)s::float8 WHEN 'free_kick' THEN %(free_kick)s::float8
                                   WHEN 'throw_in_set_piece' THEN %(throw_in)s::float8 WHEN 'individual_play' THEN %(individual_play)s::float8 ELSE 0 END)))) END AS exp_xg
                           FROM (
-                            SELECT s.season_id, s.match_id, s.shot_no,
+                            SELECT s.season_id, s.match_id, s.shot_no, s.shot_version,
                                    s.situation IS NOT DISTINCT FROM 'penalty' AS penalty,
                                    coalesce(s.situation::text, 'regular_play') AS situation,
                                    coalesce(s.body_part::text, 'right_foot') AS body,
@@ -1841,7 +1865,7 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
                           WHERE NOT z.penalty OR %(penalty)s::float8 IS NOT NULL
                         ),
                         stored AS (
-                          SELECT sx.season_id, sx.match_id, sx.shot_no, sx.xg, sx.model_id
+                          SELECT sx.season_id, sx.match_id, sx.shot_no, sx.xg, sx.model_id, sx.shot_version
                           FROM agg.shot_xg sx
                           JOIN cand c ON c.season_id = sx.season_id AND c.match_id = sx.match_id
                         )
@@ -1853,7 +1877,8 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
                           LEFT JOIN expected ex
                             ON ex.season_id = st.season_id AND ex.match_id = st.match_id AND ex.shot_no = st.shot_no
                           WHERE st.season_id = c.season_id AND st.match_id = c.match_id
-                            AND (ex.shot_no IS NULL OR st.model_id <> %(model)s OR abs(st.xg - ex.exp_xg) > 1e-4)
+                            AND (ex.shot_no IS NULL OR st.shot_version IS DISTINCT FROM ex.shot_version
+                                 OR st.model_id <> %(model)s OR abs(st.xg - ex.exp_xg) > 1e-4)
                         ) OR EXISTS (
                           -- Missing expected shot row while stored rows exist (partial/stale)
                           SELECT 1 FROM expected ex

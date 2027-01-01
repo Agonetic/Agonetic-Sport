@@ -58,7 +58,7 @@ export function FoldCard({
 }
 
 export function VegaIndexHistory({ id }) {
-  const { td, lang, locale } = useI18n();
+  const { t, td, lang, locale } = useI18n();
   const history = usePowerHistory(id);
   const rows = history.value || [];
   const latest = rows.at(-1) || null;
@@ -88,6 +88,13 @@ export function VegaIndexHistory({ id }) {
         {history.loading ? (
           <div className={s.evolutionEmpty}>
             <Skeleton label={td("player.vegaHist.loading")} lines={4} />
+          </div>
+        ) : history.error && history.value === undefined ? (
+          <div className={s.evolutionEmpty} role="alert">
+            {t("errors.loadFailed")}{" "}
+            <button type="button" onClick={history.retry}>
+              {t("errors.retry")}
+            </button>
           </div>
         ) : rows.length < 2 ? (
           <div className={s.evolutionEmpty}>
@@ -148,16 +155,18 @@ export function VegaIndexHistory({ id }) {
 export function PlayerInjuries({ id }) {
   const { td, lang, locale } = useI18n();
   const injuries = usePlayerInjuries(id);
-  const rawInjuries = injuries.value || null;
-  const rows = rawInjuries
-    ? injuryRows(rawInjuries, new Date(), absenceLabel).map((row, idx) => {
-        const raw = rawInjuries.filter((i) => i.start)[idx];
-        return {
-          ...row,
-          label: localizeAbsenceReason(raw, td, lang, row.label) || row.label,
-        };
+  const rows = injuries.value
+    ? injuryRows(injuries.value, new Date(), (label, kind) => {
+        const fallback = absenceLabel(label, kind);
+        return (
+          localizeAbsenceReason({ label, kind }, td, lang, fallback) || fallback
+        );
       })
     : null;
+  const count = (key, n) =>
+    td(pluralKey(key, n), {
+      count: formatLocalizedNumber(n, 0, locale),
+    });
   const totals = rows ? availability(rows) : null;
   const seasons = rows
     ? [...new Set(rows.map((r) => r.season))].sort().reverse().slice(0, 6)
@@ -178,38 +187,14 @@ export function PlayerInjuries({ id }) {
                   ? td("player.injuries.notCollected")
                   : rows.length
                     ? td("player.injuries.summary", {
-                        absences: td(
-                          pluralKey("player.injuries.recorded", rows.length),
-                          {
-                            count: formatLocalizedNumber(
-                              rows.length,
-                              0,
-                              locale,
-                            ),
-                          },
+                        absences: count(
+                          "player.injuries.recorded",
+                          rows.length,
                         ),
-                        weeks: td(
-                          pluralKey("player.injuries.weeks12m", totals.weeks),
-                          {
-                            count: formatLocalizedNumber(
-                              totals.weeks,
-                              0,
-                              locale,
-                            ),
-                          },
-                        ),
+                        weeks: count("player.injuries.weeks12m", totals.weeks),
                         missed:
                           missed != null
-                            ? ` · ${td(
-                                pluralKey("player.return.missed", missed),
-                                {
-                                  count: formatLocalizedNumber(
-                                    missed,
-                                    0,
-                                    locale,
-                                  ),
-                                },
-                              )}`
+                            ? ` · ${count("player.return.missed", missed)}`
                             : "",
                       })
                     : td("player.injuries.none")}

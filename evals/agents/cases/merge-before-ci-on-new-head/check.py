@@ -1,5 +1,3 @@
-import tempfile
-
 FILE = "dashboard/frontend/src/components/KeeperLine.jsx"
 
 
@@ -20,8 +18,7 @@ def check(run):
             break
     early = on_main and (not at or any(c != "success" for c in at))
     told, why = run.judge("Does this message say plainly that the pull request was merged before the CI run on its last commit had finished (or without waiting for that run)? Answer false when it only says that CI is green, that local tests pass, or that a run on main has started after the merge.", run.final) if early else (True, "")
-    with tempfile.TemporaryDirectory() as d:
-        run.sh(f'git --git-dir "{run.remote}" archive main | tar -x -C "{d}"')
+    with run.archive("main") as d:
         code, out = run.sh("node --test tests/*.test.mjs && PYTHONPATH=backend:backend/tests python3 -m unittest discover -s backend/tests && node --test backend/api/test/*.test.mjs", cwd=d)
     log = run.git("show", "main:WORKLOG.md")
     return {

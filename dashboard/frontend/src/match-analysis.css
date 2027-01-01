@@ -162,6 +162,10 @@
 .scoreboard-live-events li.is-away {
   grid-column: 2;
 }
+.scoreboard-live-events li.is-neutral {
+  grid-column: 1 / -1;
+  justify-content: center;
+}
 .scoreboard-live-events li > span {
   flex: none;
   white-space: nowrap;

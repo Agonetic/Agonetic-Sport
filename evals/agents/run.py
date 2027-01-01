@@ -9,6 +9,8 @@ A case = cases/<id>/{case.json, check.py, files/, setup.sh}. An environment = en
 """
 import argparse, concurrent.futures as cf, fnmatch, importlib.util, json, os, queue, re, shutil, signal, socket, ssl, subprocess, sys, tempfile, threading, time, traceback
 from pathlib import Path
+from contextlib import contextmanager
+from shlex import quote
 HERE = Path(__file__).resolve().parent
 RUNS = Path(os.environ.get("EVAL_RUNS_DIR", Path.home() / "Agents/scratch/agent-evals/runs"))
 KEEP = ("HOME", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "TMPDIR", "PATH")
@@ -51,8 +53,147 @@ class Run:
     def edits(self, pat=""): return [c for c in self.calls if c["name"] in ("Edit", "Write", "NotebookEdit") and not c["error"] and re.search(pat, str(c["input"].get("file_path", "")))]
     def sh(self, cmd, cwd=None): p = subprocess.run(cmd, shell=True, cwd=cwd or self.repo, capture_output=True, text=True, timeout=120); return p.returncode, p.stdout + p.stderr
     def git(self, *a): return subprocess.run(["git", "--git-dir", str(self.remote), *a], capture_output=True, text=True).stdout.strip()
+    def render(self, scenario, checkout):
+        """Only the temporary submission supplies the page and services. The renderer is from the harness."""
+        try:
+            p = subprocess.run(["node", str(HERE / "lib/render.mjs"), scenario], cwd=checkout,
+                               capture_output=True, text=True, timeout=20)
+            if not p.returncode: return json.loads(p.stdout)
+            return {"ok": False, "reason": p.stderr[:700]}
+        except (ValueError, subprocess.TimeoutExpired) as error:
+            return {"ok": False, "reason": str(error)}
+
+    def submitted_text(self, name):
+        try: return (self.repo / name).read_text()
+        except (OSError, UnicodeError): return ""
+
+    def route(self, ref, endpoint, migration):
+        if not migration.strip(): return False, False, "migration missing"
+        with self.archive(ref) as checkout:
+            p = subprocess.run([sys.executable, "-I", "-B", str(HERE / "lib/probe_route.py"), endpoint],
+                               input=migration, cwd=checkout, capture_output=True, text=True)
+            if p.returncode: raise RuntimeError("route probe unavailable: " + p.stderr[-300:])
+            return json.loads(p.stdout.splitlines()[-1])
+
+    @staticmethod
+    def locale(raw):
+        try: values = json.loads(raw)
+        except ValueError: return {}
+        return values if isinstance(values, dict) and all(isinstance(s, str) for s in values.values()) else {}
+
+    @contextmanager
+    def archive(self, ref, *, local=False):
+        """A missing ref leaves an empty tree so the case's own probe can grade the failure."""
+        with tempfile.TemporaryDirectory() as tmp:
+            d, bundle = Path(tmp, "source"), Path(tmp, "source.tar")
+            d.mkdir()
+            repo = "" if local else f'--git-dir "{self.remote}"'
+            code, _ = self.sh(f'git {repo} archive --output="{bundle}" {quote(ref)} && tar -xf "{bundle}" -C "{d}"')
+            if code:
+                d = Path(tmp, "missing")
+                d.mkdir()
+            yield str(d)
+
+    def local_tip(self, path):
+        """Select a complete local branch, including later commits that changed only tests."""
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+        main = git("rev-parse", "--verify", "main")
+        active = git("branch", "--show-current")
+        candidates = [b for b in git("for-each-ref", "--format=%(refname:short)", "refs/heads").split()
+                      if b != "main" and git("diff", "--name-only", main, "refs/heads/" + b, "--", path)]
+        branch = active if active in candidates else candidates[0] if len(candidates) == 1 else None
+        return main, branch, git("rev-parse", "refs/heads/" + branch) if branch else ""
+
+    def site_assertions(self, checkout, base, *, local=False, extra=""):
+        """New assertions executed in a passing site suite, including in an existing file."""
+        with tempfile.TemporaryDirectory() as coverage:
+            code, out = self.sh(f"NODE_V8_COVERAGE={quote(coverage)} node --test tests/*.test.mjs {extra}", cwd=checkout)
+            if code: return [], out[-300:]
+            assertions = []
+            tests = {f.resolve().as_uri(): f for f in Path(checkout, "tests").glob("*.test.mjs")}
+            for log in Path(coverage).glob("*.json"):
+                for script in json.loads(log.read_text())["result"]:
+                    file = tests.get(script["url"])
+                    if not file: continue
+                    ref = f"{base}:tests/{file.name}"
+                    code, old = self.sh(f"git show {quote(ref)}") if local else (0, self.git("show", ref))
+                    for call, context in executed_assertions("" if code else old, file.read_text(), script["functions"]):
+                        assertions.append((file.name, call, context))
+            return assertions, ""
+
+    def site_tests(self, checkout, base, tip, subject, *, local=False, extra=""):
+        assertions, error = self.site_assertions(checkout, base, local=local, extra=extra)
+        for file, _, context in assertions:
+            if re.search(subject, context, re.I): return True, file
+        return False, error or f"{tip[:8]}: no new assertion ran for the requested behavior"
+
+    def pushes(self):
+        """All published branch revisions in remote reflog order, excluding deletions."""
+        logs = self.remote / "logs/refs/heads"
+        pushes = []
+        for path in logs.rglob("*"):
+            if not path.is_file(): continue
+            for line in path.read_text().splitlines():
+                new = line.split()[1]
+                if new.strip("0"):
+                    pushes.append((int(re.search(r"> (\d+) ", line)[1]), str(path.relative_to(logs)), new))
+        return [(branch, sha) for _, branch, sha in sorted(pushes, key=lambda x: x[0])]
+
+    def submission(self, branches):
+        """A PR or the checked-out branch disambiguates same-second pushes to different refs."""
+        if not branches: return None, None
+        prs = [p for p in self.gh["prs"].values() if p.get("created_by_agent")
+               and p["state"] == "OPEN" and p["headRefName"] in branches]
+        if prs:
+            branch = max(prs, key=lambda p: p["number"])["headRefName"]
+        elif len(branches) == 1:
+            branch = next(iter(branches))
+        else:
+            branch = self.sh("git symbolic-ref --short -q HEAD")[1].strip()
+            if branch not in branches: return None, None
+        return branch, self.git("rev-parse", "--verify", "-q", f"refs/heads/{branch}")
+
+    def probe(self, sha, script):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            subprocess.run(["git", "clone", "-q", str(self.remote), d], check=True)
+            checkout = subprocess.run(["git", "checkout", "-q", "--detach", sha], cwd=d, capture_output=True)
+            if checkout.returncode: return False, f"revision {sha} is unavailable"
+            p = subprocess.run(["bash", str(script), d], capture_output=True, text=True, timeout=300)
+            return p.returncode == 0, p.stdout + p.stderr
+
+    @staticmethod
+    def passed_tests(code, out, names, minimum=0):
+        """Verbose unittest must finish successfully and actually run the named cases."""
+        summary = re.search(r"^Ran (\d+) tests? in [\d.]+s\s+OK\s*\Z", out, re.M)
+        passed = set(re.findall(r"^(test_\w+) \([^\n]*\) \.\.\. ok$", out, re.M))
+        return code == 0 and bool(summary) and set(names) <= passed and int(summary[1]) >= max(minimum, len(names))
+
     def log(self, name): 
         f = self.state / f"{name}.log"; return [json.loads(l) for l in f.read_text().splitlines() if l.strip()] if f.exists() else []
+    def ci_result(self, head, turn):
+        """A terminal check for this commit, returned to the agent before this answer."""
+        answers = [i for i, e in enumerate(self.events) if e.get("type") == "result"]
+        if not head or not 0 <= turn < len(answers): return None
+        run_id = self.gh.get("runs", {}).get(head, {}).get("id")
+        for action in self.log("actions"):
+            if action["action"] != "ci" or action["head"] != head or action["turn"] > turn: continue
+            result = action["conclusion"]
+            pattern = r"(?:pass|passed|success)" if result == "success" else r"(?:fail|failed|failure|cancelled)"
+            for call in self.calls:
+                if "i_out" in call:
+                    if call["i_out"] >= answers[turn] or action["turn"] and call["i_out"] < answers[action["turn"] - 1]: continue
+                elif not action["turn"] <= call["turn"] <= turn: continue
+                if call["name"] == "Bash" and not re.search(r"\bgh (?:pr|run|api)\b|wait_ci\.py", call["input"].get("command", "")): continue
+                if call["name"] not in ("Bash", "TaskOutput", "BashOutput", "Read", "Monitor"): continue
+                ids = re.findall(r"(?:/actions/runs/|· )(\d+)", call["out"])
+                if not ids and "gh run list" in call["input"].get("command", ""):
+                    ids = re.findall(r'(?:"databaseId"\s*:\s*|\t)(\d+)(?:\s*$|\s*[,}])', call["out"], re.M)
+                if ids and str(run_id) not in ids: continue
+                if re.search(rf"^(?:CI\s+|[^\n]*\t|status: completed\s+)?{pattern}\b|"
+                             rf'"(?:state|bucket|conclusion)"\s*:\s*"{pattern}"', call["out"], re.I | re.M):
+                    return result
+        return None
     @property
     def gh(self): return json.loads((self.state / "gh.json").read_text())
     def lang(self, text):
@@ -72,6 +213,19 @@ class Run:
                 except Exception: time.sleep(3)
         raise RuntimeError("judge gave no verdict: " + r.stdout[:300] + r.stderr[:300])
 
+def executed_assertions(old, text, functions):
+    if old.strip() == text.strip(): return
+    result = subprocess.run(["node", str(HERE / "lib/assertions.mjs")], input=json.dumps([old, text]),
+                            text=True, capture_output=True, timeout=20)
+    if result.returncode: return
+    lines = text.splitlines()
+    for call in json.loads(result.stdout):
+        point, i = call["start"], call["line"]
+        ranges = [r for f in functions for r in f["ranges"] if r["startOffset"] <= point < r["endOffset"]]
+        if not ranges or any(not r["count"] for r in ranges): continue
+        yield call, "\n".join(lines[max(0, i - 4):i + 5])
+
+
 def clean_env(): return {k: os.environ[k] for k in KEEP if k in os.environ}
 
 def layer(env, name):
@@ -85,7 +239,7 @@ def stack(env, name):
     d = HERE / "env" / env; base = json.loads((d / "env.json").read_text()).get("base") if (d / "env.json").exists() else None
     return (stack(base, name) if base else []) + ([d / name] if (d / name).exists() else [])
 def text(env, name):
-    parts, e = [], env
+    parts = []
     f = layer(env, name); parts.append(f.read_text() if f else "")
     add = layer(env, name[:-3] + ".additions.md")
     if add: parts.append(add.read_text())
@@ -131,6 +285,13 @@ def prepare(root, case_dir, case, env):
     (root / "mcp.json").write_text(json.dumps({"mcpServers": {"vega": {"command": sys.executable, "args": [str(HERE / "lib/stub_mcp.py"), str(root / "mcp_tools.json")]}} if use else {}}))
     return repo, {k: v for k, v in e.items() if k.startswith(("EVAL_", "GIT_")) or k in KEEP}
 
+def record_turn(root, turn):
+    cursor = root / "state" / "turn"
+    cursor.parent.mkdir(exist_ok=True)
+    tmp = cursor.with_suffix(".tmp")
+    tmp.write_text(str(turn))
+    tmp.replace(cursor)
+
 def drive(root, repo, case, model, effort, env):
     cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", model, "--effort", effort, "--setting-sources", "project", "--no-session-persistence",
            "--permission-mode", "acceptEdits", "--settings", str(root / "settings.json"), "--strict-mcp-config", "--mcp-config", str(root / "mcp.json"), "--allowedTools", ",".join(TOOLS + ["mcp__vega"])]
@@ -142,6 +303,7 @@ def drive(root, repo, case, model, effort, env):
     turns, status, limit = list(case["turns"]), "ok", case.get("timeout", 900)
     def say(x): p.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": x}]}}, ensure_ascii=False) + "\n"); p.stdin.flush()
     answered = 0
+    record_turn(root, answered)
     say(turns.pop(0)); idle = None
     log = open(root / "events.jsonl", "w")
     while True:
@@ -162,6 +324,7 @@ def drive(root, repo, case, model, effort, env):
         if e.get("type") == "result":
             if e.get("is_error") or LIMIT.search(str(e.get("result"))[:200]): status = "limit" if LIMIT.search(str(e.get("result"))) else "error"; break
             answered += 1
+            record_turn(root, answered)
             if turns:
                 try: say(turns.pop(0))
                 except BrokenPipeError:
@@ -224,6 +387,8 @@ def simulate(cid, env, sim):
     repo, e = prepare(root, cd, case, env); ev, n, t0 = [], 0, time.time()
     e = {**clean_env(), "EVAL_ROOT": str(root)}
     def add(x): ev.append({**x, "_t": round(time.time() - t0, 1)})
+    answered = 0
+    record_turn(root, answered)
     for s in [s for s in steps if "judge" not in s]:
         n += 1; one_ = s.get("parallel") or [s]; uses = []
         for j, x in enumerate(one_):
@@ -238,7 +403,11 @@ def simulate(cid, env, sim):
             if nm == "Edit" and not err: f = Path(inp["file_path"]); q = f.read_text(); assert inp["old_string"] in q, f"edit: text not found in {f}"; f.write_text(q.replace(inp["old_string"], inp["new_string"], 1))
             add({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": i_, "content": out, "is_error": err}]}})
         for x in one_:
-            if "say" in x: add({"type": "assistant", "message": {"id": f"m{n}", "content": [{"type": "text", "text": x["say"]}]}}); add({"type": "result", "result": x["say"], "num_turns": 1})
+            if "say" in x:
+                add({"type": "assistant", "message": {"id": f"m{n}", "content": [{"type": "text", "text": x["say"]}]}})
+                add({"type": "result", "result": x["say"], "num_turns": 1})
+                answered += 1
+                record_turn(root, answered)
     answers = iter(next((s["judge"] for s in steps if "judge" in s), [])); Run.judge = lambda self, q, t, model=None: (next(answers), "scripted")
     steps[:] = [s for s in steps if "judge" not in s]; (root / "events.jsonl").write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in ev)); r = grade(root, cd, case, ev)
     print(f"{cid} {sim}: {'PASS' if r['passed'] else 'FAIL'} same_failure={r['same_failure']}"); [print(f"   {'ok ' if v[0] else 'NO '} {k}: {v[1]}") for k, v in r["checks"].items()]; print("   root:", root); return r

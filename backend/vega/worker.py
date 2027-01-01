@@ -34,7 +34,7 @@ import psycopg
 
 from . import calculator, fixture_results, media, models, planner, profiles, schedule, scope, webhooks
 from .jobs import FIRST_FAMILIES, LeaseLost, ack, claim, fail, release
-from .normalize import NormalizedFamily, NormalizationError, normalize_family, normalize_result, response_receipt
+from .normalize import NormalizedFamily, NormalizationError, edition_day, normalize_family, normalize_result, response_receipt
 from .pilot import DETAILS, safe_code
 from .pitchapi import MAX_RETRY_AFTER, RECOVER_AFTER, DbPacer, PitchClient, PitchError
 from .seasons import LAST_ARCHIVE_SEASON, SPRINTS, provider_edition, vega_edition
@@ -406,14 +406,15 @@ def elo_due(conn):
     restored from a copy), or a run of another national method (power.NATION_ELO_VERSION against the run's row of
     agg.nation_elo_runs, a run from before 168 having none; §51, §53: once after a change), or a run that read
     other national teams (power.NATION_SET against the run's count and md5, a run from before 170 having none; §55: a
-    team flagged, unflagged or merged).
+    team flagged, unflagged or merged), or a different FIFA seed edition or changed points or links in that edition.
     Without a run, any complementary match. FAILURE_MODES.md §37 (E04k); PERF-WRK-2 skips the full anti-join when
     ops.elo_input_watermark() has not moved since the last clean check for the same published run."""
     from . import elo_v2, power
 
     row = conn.execute(
         f"""WITH run AS (SELECT id, started_at FROM agg.power_runs WHERE kind = 'elo' AND status = 'published'
-                         ORDER BY id DESC LIMIT 1)
+                         ORDER BY id DESC LIMIT 1),
+                 seed AS ({power.NATION_SEED})
             SELECT (SELECT id FROM run),
                    CASE WHEN NOT EXISTS (SELECT 1 FROM run) THEN EXISTS (SELECT 1 {_COMPLEMENTARY})
                      ELSE EXISTS (SELECT 1 {_COMPLEMENTARY} AND m.updated_at > (SELECT started_at FROM run))
@@ -429,9 +430,13 @@ def elo_due(conn):
                        )
                        OR (SELECT ROW(n.national_teams, n.national_teams_md5) FROM agg.nation_elo_runs n WHERE n.run_id = (SELECT id FROM run))
                           IS DISTINCT FROM (SELECT ROW(p.count, p.md5) FROM ({power.NATION_SET}) p(count, md5))
+                       OR (SELECT n.seed_edition FROM agg.nation_elo_runs n WHERE n.run_id = (SELECT id FROM run))
+                          IS DISTINCT FROM (SELECT label FROM seed LIMIT 1)
+                       OR EXISTS (SELECT 1 FROM seed WHERE changed_at > (SELECT started_at FROM run))
                        OR EXISTS (SELECT 1 FROM agg.team_elo e WHERE e.run_id <> (SELECT id FROM run) OR e.run_id IS NULL)
                    END""",
         (
+            *power.NATION_SEED_ARGS,
             power.NATION_ELO_VERSION,
             power.CLUB_ELO_VERSION,
             elo_v2.CLUB_MARGIN_LAM,
@@ -569,6 +574,7 @@ class Worker:
         self._highlights = None  # when official YouTube highlights were last polled (highlights.refresh)
         self._highlights_look = None  # when the matches just played may next be looked at in between
         self._highlights_looked = {}  # when each channel last was
+        self._highlights_rechecked = set()  # confirmed uploads while a channel spans multiple batches
         self._highlights_room = 0  # requests the day's whole passes have spared, that these looks may make
         self._highlights_lock = threading.Lock()
         self._highlights_day = None  # of YouTube's daily allowance
@@ -1322,7 +1328,8 @@ class Worker:
             ok, counts = self._daily_step(
                 ("match highlights",),
                 instant,
-                lambda: highlights.refresh(self.conn, self.source_get, instant, stop=stop, whole_at=self._highlights),
+                lambda: highlights.refresh(self.conn, self.source_get, instant, stop=stop, whole_at=self._highlights,
+                                           rechecked=self._highlights_rechecked),
                 persist_success=True,
             )
             if ok:
@@ -1910,39 +1917,43 @@ class Worker:
 
     # Handlers ------------------------------------------------------------
 
-    def _save_calendar(self, batch, job, *, family):
-        """Matches of a calendar response, grouped by edition, then their watches."""
-        now = self.clock()
+    def _save_calendar(self, batches, job, *, family):
+        """One calendar job can span two responses. Keep their receipts and lock editions in order."""
         groups = defaultdict(list)
-        for row in batch.rows.get("core.matches", []):
-            groups[(row.get("provider_competition_id"), row.get("provider_season"))].append(row)
+        references = NormalizedFamily()
+        for batch in batches:
+            references.references.extend(batch.references)
+            references.unknown_paths.update(batch.unknown_paths)
+            for row in batch.rows.get("core.matches", []):
+                groups[(row.get("provider_competition_id"), row.get("provider_season"), batch.collector_received_at)].append(row)
+        self.hydrate(references)
+        if family == "calendar":
+            self.ensure_editions(batches[0])
+        now = self.clock()
         with self.conn.transaction():
             self._own(job)
-            fixture_results.capture(self.conn, batch, family=family)
-            self.store.save_references(
-                NormalizedFamily(references=batch.references, unknown_paths=batch.unknown_paths),
-                family=family,
-            )
+            fixture_results.capture(self.conn, *batches, family=family)
+            self.store.save_references(references, family=family)
             # Take fixture_ed locks in edition order. New editions are provisioned only when saved.
             ordered_groups = []
-            for (competition, season), rows in groups.items():
+            for (competition, season, receipt), rows in groups.items():
                 try:
                     edition = self._edition_for(competition, season, rows, lookup=True)
                 except StoreError:
                     edition = None
                 order = (edition is None, edition, str(competition), str(season))
-                ordered_groups.append((order, competition, season, rows))
-            for _, competition, season, rows in sorted(ordered_groups, key=lambda group: group[0]):
+                ordered_groups.append((order, competition, season, receipt, rows))
+            for _, competition, season, receipt, rows in sorted(ordered_groups, key=lambda group: group[0]):
                 try:
                     with self.conn.transaction():
-                        self._save_group(competition, season, rows, family, now, batch.collector_received_at)
+                        self._save_group(competition, season, rows, family, now, receipt)
                 except StoreError:
                     # One moved or unreadable match must not cost the other matches of
                     # the day: the group is replayed match by match, failures logged.
                     for row in rows:
                         try:
                             with self.conn.transaction():
-                                self._save_group(competition, season, [row], family, now, batch.collector_received_at)
+                                self._save_group(competition, season, [row], family, now, receipt)
                         except StoreError as error:
                             self.conn.execute(
                                 "INSERT INTO ops.parse_failures(family,target_date,competition_season_id,error_code,message) VALUES(%s,%s,%s,%s,%s)",
@@ -2063,9 +2074,7 @@ class Worker:
                     self.store.save_references(normalize_family("league", profile), family="league")
             data = dict(data, matches=[m for m in matches if scope.league_key(m) not in blocked])
         batch = normalize_family("date", data, collector_received_at=response_receipt(result))
-        self.hydrate(batch)
-        self.ensure_editions(batch)
-        self._save_calendar(batch, job, family="calendar")
+        self._save_calendar([batch], job, family="calendar")
 
     def league_matches(self, job):
         edition = job["competition_season_id"]
@@ -2073,7 +2082,8 @@ class Worker:
             "SELECT competition_id, native_label FROM core.competition_seasons WHERE id=%s",
             (edition,),
         ).fetchone()
-        league, asked = provider_edition(self._provider_key("competition", competition), label)
+        key = self._provider_key("competition", competition)
+        league, asked = provider_edition(key, label)
 
         def calendar(label):
             return label, self.fetch("league_matches", "/leagues/" + league + "/matches", {"season": label, "status": "all"}, job=job)
@@ -2081,18 +2091,25 @@ class Worker:
         try:
             answers = [calendar(asked)]
         except PitchError as error:
-            if league not in SPRINTS or "/" not in asked or error.code != "RESOURCE_NOT_FOUND":
+            if league not in SPRINTS or error.code != "RESOURCE_NOT_FOUND":
                 raise
-            # A provider that labels a season of two years by the year of each match (seasons.SPRINTS): its second year
-            # may not be open yet.
-            first, second = asked.split("/")
-            answers = [calendar(first)]
-            try:
-                answers.append(calendar(second))
-            except PitchError as later:
-                if later.code != "RESOURCE_NOT_FOUND":
-                    raise
-        batch = None
+            sprint = SPRINTS[league]
+            if key == sprint.key:
+                # The provider may put both seasons under the next split-year label.
+                _, shared = vega_edition(league, asked, sprint.until)
+                answers = [calendar(shared)]
+            elif "/" in asked:
+                # A calendar-year provider may not have opened the second year yet.
+                first, second = asked.split("/")
+                answers = [calendar(first)]
+                try:
+                    answers.append(calendar(second))
+                except PitchError as later:
+                    if later.code != "RESOURCE_NOT_FOUND":
+                        raise
+            else:
+                raise
+        batches = []
         for answered, result in answers:
             identity = result.data.get("league", {}) if isinstance(result.data, dict) else {}
             if identity.get("id") != league or identity.get("season", answered) != answered:
@@ -2101,15 +2118,10 @@ class Worker:
             for row in part.rows.get("core.matches", []):
                 if "provider_competition_id" not in row:
                     row["provider_competition_id"], row["provider_season"] = vega_edition(
-                        league, row.get("provider_season", answered), row.get("match_date"))
+                        league, row.get("provider_season", answered), edition_day(row))
                 row.setdefault("provider_season", answered)
-            if batch is None:
-                batch = part
-            else:
-                batch.rows["core.matches"].extend(part.rows.get("core.matches", []))
-                batch.references.extend(part.references)
-        self.hydrate(batch)
-        self._save_calendar(batch, job, family="league_matches")
+            batches.append(part)
+        self._save_calendar(batches, job, family="league_matches")
         self.conn.execute(
             """INSERT INTO ops.collection_progress(source, competition_season_id, family, expected, done, last_success_at)
                VALUES ('pitchapi', %s, 'league_matches', 1, 1, %s)
@@ -2401,36 +2413,18 @@ def rounds_due(calc_conn, now, *, blocked=None, schedule_windows=False):
             by_edition = {e: v for e, v in by_edition.items() if e in allowed}
         if not by_edition:
             continue
-        runs = rounds.ranked_at(calc_conn, season)
+        rankings = rounds.match_rankings(calc_conn, season, raw_rows)
         known = rounds.known_rounds(calc_conn, season, allowed)
         if rounds.vacated_open_rounds(known, by_edition):
             due.append(season)
             continue
         closed_keys = {ek for ek, row in known.items() if row[0] != "open"}
         pending_by_round = rounds.pending_round_matches(raw_rows, by_edition, closed_keys=closed_keys)
-        known_matches = {
-            (e, k): tuple(ids or ())
-            for e, k, ids in calc_conn.execute(
-                """SELECT m.competition_season_id, m.round_key, array_agg(m.match_id ORDER BY m.match_id)
-                     FROM agg.league_round_matches m
-                     JOIN agg.league_rounds r
-                       ON r.competition_season_id = m.competition_season_id AND r.round_key = m.round_key
-                    WHERE r.season_id = %s AND r.status = 'open'
-                    GROUP BY 1, 2""",
-                (season,),
-            ).fetchall()
-        }
+        known_matches = rounds.open_memberships(calc_conn, season)
         needs_work = False
         for edition, by_key in by_edition.items():
             for key, (_round_id, label, matches) in by_key.items():
-                last_end = max((k for _, s, k in matches if s == "finished" and k), default=None)
-                ran = runs.get(rounds.award_season_of(last_end)) if last_end else None
-                state = rounds.round_state(
-                    [(s, k) for _, s, k in matches],
-                    now,
-                    ran,
-                    pending=pending_by_round.get((edition, key), ()),
-                )
+                state = rounds.closure(matches, now, rankings, pending_by_round.get((edition, key), ()))
                 if state is None:
                     continue
                 status, played, excused, end = state

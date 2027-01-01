@@ -103,10 +103,10 @@ def confirmed_owners(conn, keys, *, provider="opta"):
                WHERE (c.entity_type,c.provider,c.provider_key)=(k.entity_type,k.provider,k.provider_key))
              AND NOT EXISTS (SELECT 1 FROM ops.native_identity_additions a
                WHERE (a.entity_type,a.provider,a.provider_key)=(k.entity_type,k.provider,k.provider_key)
-               AND a.retired_at IS NOT NULL)
+               AND (a.retired_at IS NOT NULL OR a.entity_id IS DISTINCT FROM k.entity_id))
              AND NOT EXISTS (SELECT 1 FROM ops.identity_corrected_keys c
                WHERE (c.entity_type,c.provider,c.provider_key)=(k.entity_type,k.provider,k.provider_key)
-               AND c.entity_id IS DISTINCT FROM k.entity_id)
+               AND (c.entity_id,c.is_current) IS DISTINCT FROM (k.entity_id,k.is_current))
              AND NOT EXISTS (SELECT 1 FROM ops.native_identity_candidates c
                WHERE k.provider='opta' AND (c.entity_type,c.provider_key)=(k.entity_type,k.provider_key)
                AND c.reason='contradictory_lineup')""", (*map(list, zip(*sorted(keys))), provider))}

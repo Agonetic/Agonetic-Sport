@@ -15,9 +15,10 @@ import { clubLabel } from "../services/club-names.js";
 import { useMatchGrades } from "../services/match-grades.js";
 import { lineupView, playerRows } from "../services/match-tabs.js";
 import { minuteOf } from "../services/match-clock.js";
+import { probabilityLines } from "../services/forecasts.js";
+import { goalChanges } from "../services/match-summary.js";
 import { settledEvents } from "../services/match-gaps.js";
 import {
-  boardClock,
   boardExtraTime,
   boardChances,
   boardEnd,
@@ -68,8 +69,6 @@ function useWords() {
   );
   return { w, number, td, ready, failed, retry };
 }
-const minuteText = ({ minute, period, added }) =>
-  `${minuteOf({ minute, period, minuteAdded: added })}′`;
 
 /** The playhead: a minute, moved by hand or by itself, held a moment at each event. On `track`, it goes at the ball's pace. */
 function usePlayhead(moments, end, track, speed) {
@@ -172,8 +171,13 @@ const Timeline = memo(function Timeline({ points, moments, end, width }) {
       const left = Math.max(x(moment.at) - room / 2, last[side] + 2);
       last[side] = left + room;
       return { moment, side, left, room };
-    })
-    .filter(({ left, room }) => left + room <= width);
+    });
+  last.home = last.away = width;
+  for (let i = marks.length - 1; i >= 0; i--) {
+    const m = marks[i];
+    m.left = Math.min(m.left, last[m.side] - m.room);
+    last[m.side] = m.left - 2;
+  }
   return (
     <svg
       width={width}
@@ -227,6 +231,7 @@ const Timeline = memo(function Timeline({ points, moments, end, width }) {
           />
         ))}
       {marks.map(({ moment, side, left, room }) => {
+        if (left < 0) return null;
         const top = side === "home" ? LANE - 25 : LANE + WAVE + 5;
         return (
           <g
@@ -584,7 +589,7 @@ function Xg({ match, moments, now, end, coverage }) {
 }
 
 /* --------------------------------------------------------- the last event */
-function Moment({ match, moment, points, photo, onPlayer }) {
+function Moment({ match, moment, changes, photo, onPlayer }) {
   const { w, number } = useWords();
   if (!moment)
     return (
@@ -596,12 +601,7 @@ function Moment({ match, moment, points, photo, onPlayer }) {
       </Tile>
     );
   const side = moment.gains || moment.side;
-  const steps = (points || []).filter(
-    (p) => p.minute === Math.floor(moment.at) - 1,
-  );
-  const before = moment.kind === "goal" && steps[0],
-    after = moment.kind === "goal" && chancesAt(points, moment.at);
-  const scale = points?.[0]?.home > 1 ? 1 : 100;
+  const change = changes.get(moment.id);
   const who = moment.kind === "change" ? moment.cameOn : null;
   const id = who?.id || moment.playerId;
   const title = {
@@ -634,7 +634,7 @@ function Moment({ match, moment, points, photo, onPlayer }) {
         />
         <span>
           <small>
-            {minuteText(moment)} · {title}
+            {minuteOf(moment)}′ · {title}
           </small>
           <strong>{who?.name || moment.name}</strong>
           <em>
@@ -643,13 +643,13 @@ function Moment({ match, moment, points, photo, onPlayer }) {
         </span>
       </button>
       <dl className={s.facts}>
-        {moment.kind === "goal" && before && after && (
+        {change && (
           <div>
             <dt>
               {w("win")} {clubLabel(match[side].name)}
             </dt>
             <dd>
-              {number(before[side] * scale)} → {number(after[side] * scale)} %
+              {number(change.from * 100)} → {number(change.to * 100)} %
             </dd>
           </div>
         )}
@@ -1016,7 +1016,7 @@ function Feed({ moments, now, onGo }) {
             data-last={m === last || undefined}
           >
             <button type="button" onClick={() => onGo(m.at)}>
-              <b>{minuteText(m)}</b>
+              <b>{minuteOf(m)}′</b>
               <i
                 data-kind={m.kind}
                 data-card={m.card}
@@ -1071,10 +1071,30 @@ export default function MatchBoard({ match, review, past }) {
     () => boardChances(past?.points, moments),
     [past?.points, moments],
   );
-  const measured =
-    !!review?.rows?.length &&
-    !moments.some((m) => m.fromEvent) &&
-    match.coverage?.shots !== false;
+  const changes = useMemo(
+    () =>
+      goalChanges(
+        moments.filter((m) => m.kind === "goal"),
+        probabilityLines(past),
+      ),
+    [moments, past],
+  );
+  // Running scores can reconcile even when a missing shot was a miss.
+  const measured = useMemo(() => {
+    if (
+      !review?.rows?.[0]?.score ||
+      review.rows.length !== review.sources.size ||
+      match.coverage?.shots === false
+    )
+      return false;
+    if (match.coverage?.teamStatsReliable === false) return true;
+    const totals = boardTotals(moments, Infinity);
+    return ["home", "away"].every(
+      (side) =>
+        !Number.isFinite(match[side].shots) ||
+        totals[side].shots === match[side].shots,
+    );
+  }, [match, review, moments]);
   const coverage = {
     shots: measured,
     xg: measured && !!review.xgModel,
@@ -1117,9 +1137,7 @@ export default function MatchBoard({ match, review, past }) {
   );
   const points = useMemo(
     () =>
-      (momentum.data?.points || [])
-        .map((p) => ({ minute: p.minute, value: p.value }))
-        .filter((p) => Number.isFinite(boardClock(p))),
+      (momentum.data?.points || []).filter((p) => Number.isFinite(p.minute)),
     [momentum.data],
   );
   const photo = useCallback(
@@ -1225,7 +1243,7 @@ export default function MatchBoard({ match, review, past }) {
         <Moment
           match={match}
           moment={now >= end ? goal || last : last}
-          points={chances}
+          changes={changes}
           photo={photo}
           onPlayer={open}
         />

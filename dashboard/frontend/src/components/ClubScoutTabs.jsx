@@ -1,8 +1,6 @@
 "use client";
 
 import { CompetitionPicker } from "./CompetitionPicker.jsx";
-/* Club profile tabs: identity rail and the overview, statistics, style,
- * matches and squad tabs (the player profile adapted to a club). */
 import React, { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Segments, Skeleton } from "./UI.jsx";
@@ -17,7 +15,6 @@ import { json, useResource } from "../services/resources.js";
 import { useClubPowerRow } from "../services/power-ranking.js";
 import {
   liveForecast,
-  share,
   shareTriplet,
   useMatchForecast,
 } from "../services/forecasts.js";
@@ -57,20 +54,20 @@ import {
 } from "../services/club-scout.js";
 import {
   Card,
-  ClubLoading,
+  DetailPending,
   Crest,
   FormStrip,
   GameState,
   GoalPeriods,
   Kpis,
-  LeaguePlot,
+  StylePlot,
   LeagueTable,
   mixedReferential,
   MatchRowLink,
   MatchRows,
   MetricTable,
   PhaseBars,
-  ShotPair,
+  ShotMapCard,
   SituationTable,
   SquadTable,
   StyleSpectrum,
@@ -93,6 +90,7 @@ import {
   seasonTotal,
 } from "../services/club-supported.js";
 import { clubSeason } from "../services/club-season.js";
+import { contributionRate } from "../services/season-player.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
 import {
@@ -747,44 +745,34 @@ export function Overview({ dossier, onTab, base = dossier, levels }) {
                 <PhaseBars dossier={dossier} phases={PHASES} />
               </div>
               <div className={s.reading}>
-                <div>
-                  <h4>{td("club.perf.strengths")}</h4>
-                  <ul>
-                    {strengths.map(({ key, centile }) => (
-                      <li key={key}>
-                        <span>
-                          {localizeClubMetricLabel(key, td, METRICS[key].label)}
-                        </span>
-                        <b>P{centile}</b>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-                <div>
-                  <h4>{td("club.perf.watchOut")}</h4>
-                  <ul>
-                    {weaknesses.map(({ key, centile }) => (
-                      <li key={key}>
-                        <span>
-                          {localizeClubMetricLabel(key, td, METRICS[key].label)}
-                        </span>
-                        <b>P{centile}</b>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
+                {[
+                  [td("club.perf.strengths"), strengths],
+                  [td("club.perf.watchOut"), weaknesses],
+                ].map(([label, metrics]) => (
+                  <div key={label}>
+                    <h4>{label}</h4>
+                    <ul>
+                      {metrics.map(({ key, centile }) => (
+                        <li key={key}>
+                          <span>
+                            {localizeClubMetricLabel(
+                              key,
+                              td,
+                              METRICS[key].label,
+                            )}
+                          </span>
+                          <b>P{centile}</b>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
               </div>
             </div>
           </div>
         )}
         <div className={s.profileTags}>
-          <div className={c.tags}>
-            {styleTags(self, td).map((tag) => (
-              <span key={tag} className={c.tag}>
-                {tag}
-              </span>
-            ))}
-          </div>
+          <div className={c.tags}>{tagSpans(styleTags(self, td))}</div>
           <button className={s.railLink} onClick={() => onTab("style")}>
             {td("club.perf.seeStyle")}
           </button>
@@ -847,23 +835,22 @@ export function Upcoming({ dossier, limit = 6, known }) {
     }
   }
   const [now, setNow] = useState(() => Date.now());
-  const liveCandidateIds = useMemo(
-    () =>
-      shown
-        .filter(
-          (m) =>
-            isLiveWindow(m, now) ||
-            isProvisionalFallbackWindow(m, now) ||
-            m.status === "in_play",
-        )
-        .map((m) => m.id),
-    [shown, now],
-  );
+  const liveCandidateIds = shown
+    .filter(
+      (m) =>
+        isLiveWindow(m, now) ||
+        isProvisionalFallbackWindow(m, now) ||
+        m.status === "in_play",
+    )
+    .map((m) => m.id);
+  const ticking = liveCandidateIds.length > 0;
   useEffect(() => {
-    if (liveCandidateIds.length) {
-      const id = window.setInterval(() => setNow(Date.now()), 30_000);
-      return () => window.clearInterval(id);
-    }
+    if (!ticking) return;
+    const id = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [ticking]);
+  useEffect(() => {
+    if (ticking) return;
     const curNow = Math.max(now, Date.now());
     // Under way since the computer slept: no wake-up is ahead.
     if (
@@ -887,11 +874,8 @@ export function Upcoming({ dossier, limit = 6, known }) {
     const delay = Math.min(3_600_000, Math.max(1_000, nextWake - curNow));
     const timer = window.setTimeout(() => setNow(Date.now()), delay);
     return () => window.clearTimeout(timer);
-  }, [liveCandidateIds.length, shown, now]);
-  const liveScores = useLiveScores(
-    liveCandidateIds,
-    liveCandidateIds.length > 0,
-  );
+  }, [ticking, shown, now]);
+  const liveScores = useLiveScores(liveCandidateIds, ticking);
   const opponentOf = (match) =>
     match.home.id === dossier.id ? match.away : match.home;
   // An opponent outside the league (Europe, cups) is placed by its club Elo among the
@@ -1094,27 +1078,28 @@ function UpcomingChances({
   const own = useMatchForecast(matchId, !carried)?.forecast;
   const forecast = matchForecast(carried ? supplied : own);
   if (!forecast) return null;
-  const pct = supplied?.isLive
-    ? shareTriplet(forecast.home, forecast.draw, forecast.away, true)
-    : null;
+  const pct = shareTriplet(
+    forecast.home,
+    forecast.draw,
+    forecast.away,
+    supplied?.isLive,
+  );
   const parts = [
     [
       "V",
       td("club.upcoming.win"),
       home ? forecast.home : forecast.away,
-      home ? pct?.home : pct?.away,
+      home ? pct.home : pct.away,
     ],
-    ["N", td("club.upcoming.draw"), forecast.draw, pct?.draw],
+    ["N", td("club.upcoming.draw"), forecast.draw, pct.draw],
     [
       "D",
       td("club.upcoming.loss"),
       home ? forecast.away : forecast.home,
-      home ? pct?.away : pct?.home,
+      home ? pct.away : pct.home,
     ],
   ];
-  const label = parts
-    .map(([, word, value, text]) => `${word} ${text ?? share(value)}`)
-    .join(", ");
+  const label = parts.map(([, word, , text]) => `${word} ${text}`).join(", ");
   return (
     <span
       className={`${c.chances}${narrow ? ` ${c.chancesNarrow}` : ""}`}
@@ -1132,9 +1117,9 @@ function UpcomingChances({
         ))}
       </span>
       <span className={c.chancesShares}>
-        {parts.map(([key, , value, text]) => (
+        {parts.map(([key, , , text]) => (
           <b key={key} data-result={key}>
-            {text ?? share(value)}
+            {text}
           </b>
         ))}
       </span>
@@ -1316,13 +1301,12 @@ function ClubGate({ dossier, block, ...gate }) {
 
 /* ------------------------------------------------------------ style */
 
-function DetailPending({ state, lines = 4 }) {
-  const { td } = useI18n();
-  if (state?.status === "error") {
-    return <ClubLoading state={state} compact />;
-  }
-  return <Skeleton label={td("club.loading.club")} lines={lines} />;
-}
+const tagSpans = (tags) =>
+  tags.map((tag) => (
+    <span key={tag} className={c.tag}>
+      {tag}
+    </span>
+  ));
 
 export function Style({ dossier, detailState }) {
   const { td, locale } = useI18n();
@@ -1338,11 +1322,7 @@ export function Style({ dossier, detailState }) {
           >
             {tags.length > 0 && (
               <div className={c.tags} style={{ marginBottom: 18 }}>
-                {tags.map((tag) => (
-                  <span key={tag} className={c.tag}>
-                    {tag}
-                  </span>
-                ))}
+                {tagSpans(tags)}
               </div>
             )}
             <StyleSpectrum dossier={dossier} />
@@ -1412,20 +1392,7 @@ export function Style({ dossier, detailState }) {
             term="Carte des styles"
             text={td("club.style.mapText")}
           >
-            <LeaguePlot
-              dossier={dossier}
-              x="possession"
-              y="ppda"
-              invertY
-              fill
-              yLabel={td("club.style.ppdaAxis")}
-              quadrants={[
-                [td("club.style.qPressNoBall"), "top-left"],
-                [td("club.style.qDomPress"), "top-right"],
-                [td("club.style.qLowBlock"), "bottom-left"],
-                [td("club.style.qPatientPoss"), "bottom-right"],
-              ]}
-            />
+            <StylePlot dossier={dossier} />
           </Card>
           <Card
             title={td("club.style.chancesTitle")}
@@ -1463,7 +1430,8 @@ export function Matches({ dossier, detailState }) {
       seen.set(row.match.leagueId, row.match.league);
     return [...seen];
   }, [dossier]);
-  const [scope, setScope] = useState("all");
+  const [selected, setScope] = useState("all");
+  const scope = comps.some(([id]) => id === selected) ? selected : "all";
   const previous = usePreviousSeasonRows(dossier.id, dossier.season);
   const rows =
     scope === "all"
@@ -1511,17 +1479,7 @@ export function Matches({ dossier, detailState }) {
       >
         <ClubSubstitutions id={dossier.id} season={dossier.season} />
       </ClubGate>
-      <Card
-        title={td("club.matches.shotMapsTitle")}
-        term="Cartes des tirs"
-        text={td("club.matches.allComps")}
-      >
-        {dossier.detailed === false ? (
-          <DetailPending state={detailState} lines={4} />
-        ) : (
-          <ShotPair profile={dossier.shotsAll} />
-        )}
-      </Card>
+      <ShotMapCard dossier={dossier} detailState={detailState} />
       <Card
         title={td("club.lastMatches.allMatches")}
         term="Tous les matchs"
@@ -1624,10 +1582,10 @@ function SquadAgeProfile({ id, season }) {
 export function Squad({ dossier, detailState }) {
   const { td, lang, locale } = useI18n();
   const squad = dossier.squad;
-  const top = [...squad.profiles]
+  const top = squad.profiles
     .map((p) => ({
       ...p,
-      ga: (p.stats.goals?.sum || 0) + (p.stats.assists?.sum || 0),
+      ga: contributionRate(p)?.count,
     }))
     .filter((p) => p.ga > 0)
     .sort((a, b) => b.ga - a.ga)
@@ -1677,7 +1635,9 @@ export function Squad({ dossier, detailState }) {
           ],
           [
             td("club.squad.top11Minutes"),
-            `${fmtNum(squad.topElevenMinuteShare, 0, false, locale)}${pctSep}`,
+            squad.topElevenMinuteShare == null
+              ? "—"
+              : `${fmtNum(squad.topElevenMinuteShare, 0, false, locale)}${pctSep}`,
             td("club.squad.concentrationNote"),
             undefined,
             "Minutes des 11 plus utilisés",
@@ -1707,23 +1667,24 @@ export function Squad({ dossier, detailState }) {
           text={td("club.squad.directContribText")}
         >
           <div className={s.contrib}>
+            {!top.length && <span>{td("club.facts.noData")}</span>}
             {top.map((p) => (
               <div key={p.id}>
                 <span>{p.name}</span>
                 <span className={s.contribBar}>
                   <i
                     style={{
-                      width: `${(100 * (p.stats.goals?.sum || 0)) / maxGa}%`,
+                      width: `${(100 * p.stats.goals.sum) / maxGa}%`,
                     }}
                   />
                   <i
                     style={{
-                      width: `${(100 * (p.stats.assists?.sum || 0)) / maxGa}%`,
+                      width: `${(100 * p.stats.assists.sum) / maxGa}%`,
                     }}
                   />
                 </span>
                 <b>
-                  {p.stats.goals?.sum || 0} + {p.stats.assists?.sum || 0}
+                  {p.stats.goals.sum} + {p.stats.assists.sum}
                 </b>
               </div>
             ))}
@@ -1766,5 +1727,3 @@ export function Squad({ dossier, detailState }) {
     </div>
   );
 }
-
-/* -------------------------------------------------------- comparison */

@@ -45,7 +45,8 @@ class RestoreScores(OptaFilesCase):
         model = x(f"""INSERT INTO agg.xg_models(version,shots,goals,penalty,{','.join(xg.TERMS)})
                       VALUES (%s,50000,5000,0.75,{','.join('0' for _ in xg.TERMS)}) RETURNING id""",
                   (xg.MODEL_VERSION,)).fetchone()[0]
-        x("INSERT INTO agg.shot_xg VALUES (2026,%s,1,0.25,%s)", (fixtures[1], model))
+        x("""INSERT INTO agg.shot_xg SELECT season_id,match_id,shot_no,0.25,%s,shot_version
+             FROM core.shots WHERE season_id=2026 AND match_id=%s AND shot_no=1""", (model, fixtures[1]))
         return fixtures, model
 
     def data(self):

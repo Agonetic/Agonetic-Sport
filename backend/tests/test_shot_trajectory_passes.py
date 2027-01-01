@@ -103,6 +103,7 @@ class ShotTrajectoryPasses(unittest.TestCase):
 
     def test_another_shot_at_the_same_number_cannot_keep_a_goals_trajectory(self):
         self.db.execute("UPDATE core.shots SET outcome='goal' WHERE season_id=2025 AND shot_no=1")
+        self.db.execute("UPDATE core.match_actions SET type_code=16 WHERE season_id=2025 AND ordinal=0")
         self.refresh()
         old = self.db.execute("""SELECT match_id, curve_label, agonetic_xgot FROM api.match_shots
                                  WHERE season_id=2025 AND shot_no=1 AND match_id IN (1,2)""").fetchall()
@@ -132,6 +133,66 @@ class ShotTrajectoryPasses(unittest.TestCase):
         self.assertEqual(self.db.execute("""SELECT curve_label, agonetic_xgot FROM api.match_shots
                                             WHERE season_id=2025 AND match_id=1 AND shot_no=1""").fetchone(),
                          ("swerve_right", None))
+
+    def test_a_missing_origin_cannot_turn_into_a_shot_from_the_penalty_spot(self):
+        x = self.db.execute
+        x("""UPDATE core.shots SET x=CASE WHEN shot_no=3 THEN 94 END,
+                                   y=CASE WHEN shot_no>1 THEN 34 END
+             WHERE season_id=2025 AND match_id=1 AND shot_no<=3""")
+        self.refresh()
+        read = """SELECT curve_label,agonetic_xgot FROM api.match_shot_rows
+                  WHERE season_id=2025 AND match_id=1 AND shot_no<=3 ORDER BY shot_no"""
+        first, second, known = x(read).fetchall()
+        self.assertEqual((first, second), (("swerve_left", None),) * 2)
+        self.assertGreater(known[1], 0)
+        x("""UPDATE core.shots SET y=NULL WHERE season_id=2025 AND match_id=1 AND shot_no=3;
+             UPDATE core.matches SET updated_at=now() WHERE id=1""")
+        self.assertEqual(self.refresh(), (1, 0))
+        self.assertEqual(x(read).fetchall(), [("swerve_left", None)] * 3)
+        self.assertEqual(self.refresh(), (0, 0))
+
+    def test_one_action_cannot_supply_a_curve_to_both_teams_or_break_a_tie(self):
+        x = self.db.execute
+        x("""UPDATE core.match_actions SET team_id=1,minute=12 WHERE season_id=2025 AND match_id=1 AND ordinal=0;
+             UPDATE core.shots SET provider_shot_key='100',team_id=shot_no,minute=12+60*(shot_no-1)
+             WHERE season_id=2025 AND match_id=1 AND shot_no<=2""")
+        self.refresh()
+        read = """SELECT curve_label,agonetic_xgot IS NOT NULL FROM api.match_shots
+                  WHERE season_id=2025 AND match_id=1 AND shot_no<=2 ORDER BY shot_no"""
+        self.assertEqual(x(read).fetchall(), [("swerve_left", True), (None, False)])
+        x("""UPDATE core.shots SET minute=12, team_id=1 WHERE season_id=2025 AND match_id=1 AND shot_no=2;
+             UPDATE core.matches SET updated_at=now() WHERE id=1""")
+        self.assertEqual(self.refresh(), (0, 1))
+        self.assertEqual(x(read).fetchall(), [(None, False)] * 2)
+        x("""UPDATE core.shots SET provider_shot_key='102' WHERE season_id=2025 AND match_id=1 AND shot_no=2;
+             INSERT INTO core.match_actions(season_id, match_id, ordinal, event_id, team_id, minute, type_code, qualifiers)
+             VALUES (2025, 1, 10, 100, 1, 12, 15, '{"121": null}')""")
+        self.assertEqual(self.refresh(), (1, 0))
+        self.assertEqual(x(read).fetchall(), [(None, False), ("swerve_left", True)])
+        self.assertEqual(self.refresh(), (0, 0))
+        # A fresh season rebuild must publish exactly the same observations as the short passes.
+        current = "SELECT to_jsonb(t)-'updated_at' FROM agg.shot_trajectories t"
+        x("CREATE TEMP TABLE incremental AS " + current)
+        x("DELETE FROM agg.shot_trajectories")
+        self.whole_at("15 days")
+        self.assertEqual(self.refresh(), (29, 0))
+        self.assertEqual(x(f"""(TABLE incremental EXCEPT ALL {current})
+                               UNION ALL ({current} EXCEPT ALL TABLE incremental)""").fetchall(), [])
+
+    def test_a_reused_action_key_cannot_override_observed_shot_details(self):
+        x = self.db.execute
+        x("""INSERT INTO core.players(id,name) VALUES(39,'Home');
+             UPDATE core.shots SET team_id=1, player_id=39, minute=12, second=21, period='first_half'
+             WHERE season_id=2025 AND shot_no=1;
+             UPDATE core.match_actions SET team_id=2 WHERE season_id=2025 AND ordinal=0 AND match_id=1;
+             UPDATE core.match_actions SET player_id=40 WHERE season_id=2025 AND ordinal=0 AND match_id=2;
+             UPDATE core.match_actions SET minute=13 WHERE season_id=2025 AND ordinal=0 AND match_id=3;
+             UPDATE core.match_actions SET second=22 WHERE season_id=2025 AND ordinal=0 AND match_id=4;
+             UPDATE core.match_actions SET period_code=2 WHERE season_id=2025 AND ordinal=0 AND match_id=5;
+             UPDATE core.match_actions SET type_code=13 WHERE season_id=2025 AND ordinal=0 AND match_id=6""")
+        self.assertEqual(self.refresh(), (24, 0))
+        self.assertEqual(x("SELECT DISTINCT shot_no FROM agg.shot_trajectories ORDER BY 1").fetchall(),
+                         [(2,), (3,), (4,), (5,)])
 
     def test_measurements_survive_withdrawn_qualifiers(self):
         self.refresh()

@@ -14,27 +14,22 @@
   text-align: right;
 }
 .curve {
+  --curve: var(--accent);
   display: block;
 }
+.falling {
+  --curve: var(--mq-neg-2, var(--muted));
+}
 .area {
-  fill: color-mix(in srgb, var(--accent) 16%, transparent);
+  fill: color-mix(in srgb, var(--curve) 16%, transparent);
 }
 .line {
   fill: none;
-  stroke: var(--accent);
+  stroke: var(--curve);
   stroke-width: 1.6;
 }
 .end {
-  fill: var(--accent);
-}
-.falling .area {
-  fill: color-mix(in srgb, var(--mq-neg-2, var(--muted)) 16%, transparent);
-}
-.falling .line {
-  stroke: var(--mq-neg-2, var(--muted));
-}
-.falling .end {
-  fill: var(--mq-neg-2, var(--muted));
+  fill: var(--curve);
 }
 .split {
   stroke: var(--border);

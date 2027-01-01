@@ -3,15 +3,11 @@
  * leading, reactions, leads lost, and the goals of each half. Kept in its own module so
  * it can be read without the page's components.
  */
-import { halfOf, placeOf } from "./match-clock.js";
+import { byClock, halfOf, periodKey, placeOf } from "./match-clock.js";
 
-const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const num = (v) => (Number.isFinite(v) ? v : null);
 
 const pointsOf = (diff) => (diff > 0 ? 3 : diff === 0 ? 1 : 0);
-
-const SHOOTOUT_PERIODS = new Set(["penalties", "Penalties"]);
-
-const PERIOD_RANK = { first: 1, second: 2, extra: 3 };
 
 /**
  * A match's goals: those among its shots or, when it has none, its goal events (`goals`), which
@@ -21,7 +17,9 @@ const goalsOf = (match) =>
   (match.shots?.length
     ? match.shots.filter((s) => s.isGoal || s.isOwnGoal)
     : match.goals || []
-  ).filter((g) => !SHOOTOUT_PERIODS.has(g.period));
+  )
+    .filter((g) => placeOf(g) !== "penalties")
+    .sort(byClock);
 
 /**
  * Goal timeline per match, kept only when it reproduces the final score and gives every goal
@@ -54,44 +52,40 @@ export function gameStates(rows, clubId) {
   for (const row of rows) {
     const rawGoals = goalsOf(row.match).map((s) => {
       const rawMinute = num(s.minute);
-      const added = Math.max(0, num(s.minuteAdded) || 0);
+      const added = Math.max(0, num(s.minuteAdded ?? s.minute_added) || 0);
       return {
         rawMinute,
         added,
-        period: s.period || null,
         mine: s.isOwnGoal ? s.teamId !== clubId : s.teamId === clubId,
         half: halfOf(s),
-        periodRank: PERIOD_RANK[placeOf(s)],
+        firstExtra: periodKey(s.period) === "extrafirsthalf",
       };
     });
     const wentEt =
-      row.match?.extraTime === true || rawGoals.some((g) => g.half === "other");
-    const goals = rawGoals
-      .map((g) => {
-        let clock = null;
-        if (g.rawMinute != null) {
-          if (g.half === "first") {
-            clock = Math.min(45, g.rawMinute);
-          } else if (g.half === "second") {
-            const m2 = g.rawMinute > 90 ? g.rawMinute : g.rawMinute + g.added;
-            clock = wentEt ? Math.min(90, m2) : m2;
-          } else if (g.half === "other") {
-            clock =
-              g.rawMinute >= 120
-                ? g.rawMinute + g.added
-                : Math.min(120, Math.max(90, g.rawMinute));
-          } else {
-            clock = g.rawMinute + g.added;
-          }
-        }
-        return { ...g, minute: clock };
-      })
-      .sort(
-        (a, b) =>
-          a.periodRank - b.periodRank ||
-          (a.rawMinute ?? -1) - (b.rawMinute ?? -1) ||
-          a.added - b.added,
+      row.match.extraTime === true ||
+      rawGoals.some((g) => g.half === "other") ||
+      row.match.shots?.some(
+        (s) => s.period && placeOf(s) === "extra" && halfOf(s) === "other",
       );
+    const goals = rawGoals.map((g) => {
+      let clock = null;
+      if (g.rawMinute != null) {
+        if (g.half === "first") {
+          clock = Math.min(45, g.rawMinute);
+        } else if (g.half === "second") {
+          const m2 = g.rawMinute > 90 ? g.rawMinute : g.rawMinute + g.added;
+          clock = wentEt ? Math.min(90, m2) : m2;
+        } else if (g.firstExtra) {
+          clock = Math.min(105, g.rawMinute);
+        } else if (g.half === "other") {
+          clock =
+            g.rawMinute === 120 ? 120 + g.added : Math.max(90, g.rawMinute);
+        } else {
+          clock = g.rawMinute + g.added;
+        }
+      }
+      return { ...g, minute: clock };
+    });
     if (
       goals.filter((g) => g.mine).length !== row.gf ||
       goals.filter((g) => !g.mine).length !== row.ga ||

@@ -82,12 +82,11 @@ class Pilot:
             endpoint = {
                 "competition": "/leagues/",
                 "team": "/teams/",
-                "player": "/players/",
             }[kind] + key
             parser = "league" if kind == "competition" else kind
             result = self.fetch(parser, endpoint)
             profile = normalize_family(parser, result.data)
-            if kind in ("team", "player"):
+            if kind == "team":
                 from .profiles import save_profile
 
                 save_profile(self.store, kind, key, profile)
@@ -149,11 +148,12 @@ class Pilot:
             reverse=True,
         )
         self.available_matches = len(matches)
-        chosen = (
-            [matches[i - 1] for i in ordinals if i <= len(matches)]
-            if ordinals
-            else matches[:max_matches]
-        )
+        if ordinals is None:
+            chosen = matches[:max_matches]
+        else:
+            if not ordinals or any(i < 1 or i > len(matches) for i in ordinals):
+                raise StoreError("ORDINAL_NOT_AVAILABLE")
+            chosen = [matches[i - 1] for i in ordinals]
         self.selected_matches = len(chosen)
         if not chosen:
             raise StoreError("NO_FINISHED_MATCH")
@@ -184,7 +184,7 @@ class Pilot:
                     else:
                         self.store.save_family(mid, family, batch, provider_key=match["id"])
                     self.writes[family].append((time.perf_counter() - start) * 1000)
-                    self.results[(family, result.coverage)] += 1
+                    self.results[(family, batch.coverage)] += 1
                 except (
                     PitchError,
                     NormalizationError,
@@ -206,7 +206,7 @@ class Pilot:
     def collect_profiles(self, limit):
         """Explicitly bounded smoke, alternating team and player profiles."""
         from .jobs import claim
-        from .profiles import save_profile, record_failure
+        from .profiles import record_failure, record_unavailable, save_profile
 
         for index in range(limit):
             kind = ("team", "player")[index % 2]
@@ -225,6 +225,10 @@ class Pilot:
                 result = self.fetch(
                     kind, "/" + kind + "s/" + key, kind=kind, ident=job["entity_id"]
                 )
+                if result.coverage == "unavailable":
+                    record_unavailable(self.store, kind, key, lease)
+                    self.results[(kind, "unavailable")] += 1
+                    continue
                 batch = normalize_family(kind, result.data)
                 start = time.perf_counter()
                 save_profile(self.store, kind, key, batch, lease)
@@ -422,7 +426,7 @@ def main(argv=None):
     try:
         ordinals = (
             [int(value) for value in args.ordinals.split(",")]
-            if args.ordinals
+            if args.ordinals is not None
             else None
         )
         if ordinals and (

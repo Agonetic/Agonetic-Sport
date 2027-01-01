@@ -13,14 +13,14 @@ from unittest.mock import patch
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
-try:
+from prerequisites import available, required
+
+READY = available("numpy", "psycopg")
+if READY:
     import numpy
     import psycopg
-except ImportError:
-    psycopg = None
-else:
     from vega import forecast, past_odds, worker
     from template_base import fresh
 
@@ -44,7 +44,7 @@ def match(day, home, away, market=None, *, goals=(1.5, 1.2), score=(1, 0), leagu
                  list(forecast.outcome(grid)), *(market or (None,) * 6))
 
 
-@unittest.skipUnless(psycopg, "requires numpy and psycopg")
+@required(READY, "requires numpy and psycopg")
 class ReadingTest(unittest.TestCase):
     def test_the_margin_goes_and_the_chances_stay(self):
         true = (0.62, 0.23, 0.15)
@@ -64,7 +64,7 @@ class ReadingTest(unittest.TestCase):
         self.assertIsNone(past_odds.implied((1.5, 1.2, 251), (None, None, None), 2.6))
 
 
-@unittest.skipUnless(psycopg, "requires numpy and psycopg")
+@required(READY, "requires numpy and psycopg")
 class CorrectionTest(unittest.TestCase):
     def test_nothing_past_nothing_corrected(self):
         at = FIRST
@@ -111,11 +111,12 @@ class CorrectionTest(unittest.TestCase):
         self.assertAlmostEqual(found[1], level - field / 2 + attack[5] + defence[2], places=9)
 
 
-@unittest.skipUnless(psycopg, "requires numpy and psycopg")
+@required(READY, "requires numpy and psycopg")
 class ReplayTest(unittest.TestCase):
-    rich = prices(2.2, 1.0)
-    season = [match(0, 1, 2, rich), match(7, 3, 1, prices(1.0, 1.9)), match(10, 2, 3, prices(1.5, 1.2)),
-              match(15, 1, 3, rich, score=(3, 1)), match(16, 2, 1, rich, score=(0, 2))]
+    if READY:
+        rich = prices(2.2, 1.0)
+        season = [match(0, 1, 2, rich), match(7, 3, 1, prices(1.0, 1.9)), match(10, 2, 3, prices(1.5, 1.2)),
+                  match(15, 1, 3, rich, score=(3, 1)), match(16, 2, 1, rich, score=(0, 2))]
 
     def test_only_the_matches_after_two_weeks_of_prices_count(self):
         self.assertEqual(len(past_odds.replay(self.season)), 2)
@@ -157,7 +158,7 @@ class ReplayTest(unittest.TestCase):
         self.assertAlmostEqual(gap - low, high - gap)
 
 
-@unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB, numpy and psycopg")
+@required(DSN and READY, "requires disposable local sources DB, numpy and psycopg")
 class ReportTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

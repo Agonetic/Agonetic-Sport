@@ -16,8 +16,7 @@ import sys
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlparse
-from template_base import fresh
+from audit_base import open_audit_database
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -28,25 +27,20 @@ except ImportError:
 DSN = os.environ.get("VEGA_V2_AGG_TEST_DSN")
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
-
-def _connect():
-    target = urlparse(DSN)
-    if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_agg_test":
-        raise RuntimeError("dedicated local agg DB required")
+if DSN and psycopg:
+    from vega import models, preview_insights
+    from vega.calculator import refresh_competition_season
     from vega.store import Store
 
-    db = fresh(DSN)
+
+def _connect(add_cleanup):
+    db = open_audit_database(DSN, "agg", add_cleanup)
     with db.transaction():
         Store(db).season("2025/2026")
     db.execute("INSERT INTO core.countries(code) VALUES ('FRA') ON CONFLICT DO NOTHING")
     db.execute("INSERT INTO core.competitions(id,name,kind,country_code) VALUES(1,'League','league','FRA')")
     db.execute("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(1,1,2025,'2025/2026')")
     return db
-
-
-def _drop(db):
-    db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-    db.close()
 
 
 def law(a, b, n=200):
@@ -70,8 +64,7 @@ class ExpectedPointsLawTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         for i, (home, away) in enumerate(cls.PAIRS, 1):
             x("INSERT INTO core.teams(id,name) VALUES(%s,%s),(%s,%s)", (100 + 2 * i, f"H{i}", 101 + 2 * i, f"A{i}"))
@@ -79,8 +72,6 @@ class ExpectedPointsLawTest(unittest.TestCase):
                  VALUES(%s,1,2025,'pitchapi','finished',%s,%s,1,1,%s)""", (i, 100 + 2 * i, 101 + 2 * i, date(2025, 9, 1) + timedelta(days=i)))
             for team, xg in ((100 + 2 * i, home), (101 + 2 * i, away)):
                 x("INSERT INTO core.team_match_stats(season_id,match_id,team_id,period,xg) VALUES(2025,%s,%s,'all',%s)", (i, team, xg))
-        from vega.calculator import refresh_competition_season
-
         refresh_competition_season(cls.db, 1)
 
     def test_2_the_law_matches_the_reference_and_its_floor(self):
@@ -178,10 +169,7 @@ class PreviewPositionsTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from vega.calculator import refresh_competition_season
-
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         x("INSERT INTO core.teams(id, name) SELECT i, 'Team ' || i FROM generate_series(1,4) i")
         for match, (home, away, a, b) in enumerate(cls.GAMES, 1):
@@ -227,9 +215,7 @@ class PreviewPositionsTest(unittest.TestCase):
             plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + current).fetchone()[0][0]["Plan"]
             self.assertEqual(plan["Temp Written Blocks"], 0)
             self.assertLess(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"], 500)
-            nodes = []
-            _walk_plan(plan, nodes)
-            for node in nodes:
+            for node in _walk_plan(plan):
                 if node["Actual Loops"] and "Relation Name" in node:
                     self.assertIn(node["Relation Name"], {"team_season_stats", "standings", "standings_official",
                                                          "teams", "competition_zones"})
@@ -237,8 +223,6 @@ class PreviewPositionsTest(unittest.TestCase):
             self.assertEqual(x(marks).fetchall(), initial)
 
     def test_incomplete_coverage_changes_the_league_denominator(self):
-        from vega.calculator import refresh_competition_season
-
         with self.db.transaction(force_rollback=True):
             def places():
                 ranking = self.preview()["by_team"]
@@ -256,8 +240,6 @@ class PreviewPositionsTest(unittest.TestCase):
             self.assertEqual(places(), [1, 2, 4, 3])
 
     def test_published_win_draw_loss_totals_match_all_measured_games_and_survive_refresh(self):
-        from vega.calculator import refresh_competition_season
-
         with self.db.transaction(force_rollback=True):
             x = self.db.execute
             # Include a known shotless draw, a game without measurements and
@@ -282,19 +264,20 @@ class PreviewPositionsTest(unittest.TestCase):
             refresh_competition_season(self.db, 1)
             self.assertEqual(x(marks).fetchall(), before)
 
-    def test_close_league_ranks_use_the_probabilities_published_for_each_game(self):
-        from vega.calculator import refresh_competition_season
+    def seed_shot_chances(self, *, identical=False):
+        for table in ("team_match_stats", "shots"):
+            self.db.execute(f"""UPDATE core.{table} SET xg=CASE
+                    WHEN match_id=1 THEN CASE WHEN team_id=1 THEN .172 ELSE .095 END
+                    WHEN match_id=2 THEN CASE WHEN team_id=3 THEN %s ELSE %s END
+                    ELSE .4 END WHERE season_id=2025""", (.172, .095) if identical else (.187, .119))
 
+    def test_close_league_ranks_use_the_probabilities_published_for_each_game(self):
         # Single shots worth .172/.095 and .187/.119 put the second host
         # just ahead on raw odds. The published odds put the first ahead.
         for gap in (False, True):
             with self.subTest(gap=gap), self.db.transaction(force_rollback=True):
                 x = self.db.execute
-                for table in ("team_match_stats", "shots"):
-                    x(f"""UPDATE core.{table} SET xg=CASE
-                            WHEN match_id=1 THEN CASE WHEN team_id=1 THEN .172 ELSE .095 END
-                            WHEN match_id=2 THEN CASE WHEN team_id=3 THEN .187 ELSE .119 END
-                            ELSE .4 END WHERE season_id=2025""")
+                self.seed_shot_chances()
                 if gap:
                     x("UPDATE core.team_match_stats SET xg=NULL WHERE season_id=2025 AND match_id IN (3,4)")
                 refresh_competition_season(self.db, 1)
@@ -310,16 +293,10 @@ class PreviewPositionsTest(unittest.TestCase):
                 })
 
     def test_partial_refresh_does_not_rank_old_and_new_totals_against_one_another(self):
-        from vega.calculator import refresh_competition_season
-
         x = self.db.execute
         for identical in (True, False):
             with self.subTest(identical=identical), self.db.transaction(force_rollback=True):
-                for table in ("team_match_stats", "shots"):
-                    x(f"""UPDATE core.{table} SET xg=CASE
-                            WHEN match_id=1 THEN CASE WHEN team_id=1 THEN .172 ELSE .095 END
-                            WHEN match_id=2 THEN CASE WHEN team_id=3 THEN %s ELSE %s END
-                            ELSE .4 END WHERE season_id=2025""", (.172, .095) if identical else (.187, .119))
+                self.seed_shot_chances(identical=identical)
                 refresh_competition_season(self.db, 1)
                 published = self.preview()
                 self.assertEqual(published["by_team"], {
@@ -340,13 +317,9 @@ class PreviewPositionsTest(unittest.TestCase):
                 self.assertEqual(self.preview(), published)
 
     def test_pending_refresh_keeps_a_single_basis_for_all_measured_clubs(self):
-        from vega.calculator import refresh_competition_season
-
         with self.db.transaction(force_rollback=True):
             x = self.db.execute
-            for table in ("team_match_stats", "shots"):
-                x(f"""UPDATE core.{table} SET xg=CASE WHEN match_id IN (1,2)
-                      THEN CASE WHEN team_id IN (1,3) THEN .172 ELSE .095 END ELSE .4 END WHERE season_id=2025""")
+            self.seed_shot_chances(identical=True)
             refresh_competition_season(self.db, 1)
             published = self.preview()
             # A transition already in progress when the read is upgraded.
@@ -355,8 +328,6 @@ class PreviewPositionsTest(unittest.TestCase):
             self.assertEqual(self.preview(), published)
 
     def test_upcoming_game_uses_the_served_table_for_deductions_and_conflicts(self):
-        from vega.calculator import refresh_competition_season
-
         x = self.db.execute
         with self.db.transaction(force_rollback=True):
             x("UPDATE core.competition_seasons SET is_current=true WHERE id=1")
@@ -396,9 +367,7 @@ class PreviewPositionsTest(unittest.TestCase):
                     plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + self.ranking()).fetchone()[0][0]["Plan"]
                     self.assertEqual(plan["Temp Written Blocks"], 0)
                     self.assertLess(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"], 1500)
-                    nodes = []
-                    _walk_plan(plan, nodes)
-                    for node in nodes:
+                    for node in _walk_plan(plan):
                         if node.get("Function Name") == "table_results":
                             self.assertLessEqual(node["Actual Loops"], 1)
                         if node["Actual Loops"] and "Relation Name" in node:
@@ -406,8 +375,6 @@ class PreviewPositionsTest(unittest.TestCase):
                             self.assertLess((node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"], 100)
 
     def test_identical_one_and_three_game_averages_compare_equal(self):
-        from vega.calculator import refresh_competition_season
-
         with self.db.transaction(force_rollback=True):
             x = self.db.execute
             x("UPDATE core.team_match_stats SET xg=CASE WHEN match_id NOT IN (4,6,7) THEN .1 END WHERE season_id=2025")
@@ -420,8 +387,6 @@ class PreviewPositionsTest(unittest.TestCase):
             self.assertEqual(self.preview()["by_team"], {f"t_v{i:07}": i for i in range(1, 5)})
 
     def test_one_and_three_identical_goal_differences_still_tie(self):
-        from vega.calculator import refresh_competition_season
-
         with self.db.transaction(force_rollback=True):
             x = self.db.execute
             for table in ("team_match_stats", "shots"):
@@ -472,8 +437,7 @@ class ServerIndicatorSupportTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         x("INSERT INTO core.teams(id,name) SELECT t, 'Club ' || t FROM generate_series(1, 5) t")
         cls.rows = {}  # (match, team) -> the statistics written, for the expected values
@@ -529,9 +493,6 @@ class ServerIndicatorSupportTest(unittest.TestCase):
                              VALUES(2025,%s,%s,%s,'first_half',%s,%s,%s,false)""",
                           (idx, team, (0 if team == home else 100) + no, 5 + no, "goal" if no < goals else "miss",
                            "penalty" if penalty else "regular_play"))
-        from vega import models
-        from vega.calculator import refresh_competition_season
-
         refresh_competition_season(cls.db, 1)
         with cls.db.transaction():
             cohorts = models.ensure_cohorts(cls.db, 1)
@@ -646,8 +607,7 @@ class OwnGoalFlagSupportTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         x("INSERT INTO core.teams(id,name) VALUES (11,'Club'),(12,'Adversaire')")
         # (match, score, events, shots): the club at home against the same opponent.
@@ -679,8 +639,6 @@ class OwnGoalFlagSupportTest(unittest.TestCase):
             for team, no, outcome, own in rows:
                 x("""INSERT INTO core.shots(season_id,match_id,team_id,shot_no,period,minute,outcome,situation,is_own_goal)
                      VALUES(2025,%s,%s,%s,'first_half',%s,%s,'regular_play',%s)""", (mid, team, no, 10 + no, outcome, own))
-        from vega.calculator import refresh_competition_season
-
         refresh_competition_season(cls.db, 1)
 
     def test_1_a_goal_event_without_its_flag_is_not_classified(self):
@@ -714,11 +672,7 @@ class PlacementSupportTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from vega import models
-        from vega.calculator import refresh_competition_season
-
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         x("INSERT INTO core.teams(id,name) VALUES (1,'Club'),(2,'Rival')")
         for mid, xg, xgot, opponent in cls.CASES:
@@ -746,10 +700,6 @@ class PlacementSupportTest(unittest.TestCase):
         self.assertTrue(math.isclose(value, 0.35, rel_tol=1e-6), value)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 @unittest.skipUnless(DSN and psycopg, "requires disposable local agg DB and psycopg")
 class MatchScoringTest(unittest.TestCase):
     """FAILURE_MODES §17 (stage 8, written before agg.match_scoring): one scoring per match, the
@@ -760,8 +710,7 @@ class MatchScoringTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
         cls.db.execute("INSERT INTO core.teams(id,name) VALUES (21,'Domicile'),(22,'Extérieur'),(23,'Tiers')")
         cls.case = {}
         cls.cases()
@@ -885,10 +834,10 @@ class MatchScoringTest(unittest.TestCase):
         self.assertEqual({names[row[0]]: row[1:] for row in api}, expected)
 
 
-def _walk_plan(node, out):
-    out.append(node)
+def _walk_plan(node):
+    yield node
     for child in node.get("Plans", ()):
-        _walk_plan(child, out)
+        yield from _walk_plan(child)
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local agg DB and psycopg")
@@ -898,10 +847,7 @@ class TeamSqlScopedPerformanceAndParityTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
-        from vega.store import Store
-
+        cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         with cls.db.transaction():
             Store(cls.db).season("2024/2025")
@@ -1016,8 +962,6 @@ class TeamSqlScopedPerformanceAndParityTest(unittest.TestCase):
                 self.assertEqual(diff_old_minus_new, [], f"old minus new mismatch for {label}")
 
     def test_1b_a_match_without_recorded_shots_has_no_count_of_big_chances(self):
-        from vega.calculator import refresh_competition_season
-
         x = self.db.execute
         with self.db.transaction(force_rollback=True):
             x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(4,2,2024,'2024/2025')")
@@ -1045,8 +989,7 @@ class TeamSqlScopedPerformanceAndParityTest(unittest.TestCase):
         ):
             with self.subTest(scope=label):
                 plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + new_select, args).fetchone()[0][0]["Plan"]
-                nodes = []
-                _walk_plan(plan, nodes)
+                nodes = list(_walk_plan(plan))
                 self.assertEqual(plan["Temp Written Blocks"], 0)
                 self.assertLess(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"], 10000)
                 self.assertFalse(any("2024" in str(n.get("Relation Name", "")) and n["Actual Loops"] for n in nodes))
@@ -1063,8 +1006,6 @@ class TeamSqlScopedPerformanceAndParityTest(unittest.TestCase):
                 )
 
     def test_3_team_sql_noop_preserves_xmin_and_updated_at(self):
-        from vega.calculator import refresh_competition_season
-
         refresh_competition_season(self.db, 1)
         before = self.db.execute(
             "SELECT team_id, xmin::text, updated_at FROM agg.team_season_stats WHERE competition_season_id=1 ORDER BY team_id"
@@ -1085,14 +1026,11 @@ class TeamSqlScopedPerformanceAndParityTest(unittest.TestCase):
         plan = self.db.execute(
             "EXPLAIN (FORMAT JSON) SELECT shots, goals, xgot FROM api.keeper_shot_totals WHERE season_id=2025"
         ).fetchone()[0][0]["Plan"]
-        nodes = []
-        _walk_plan(plan, nodes)
+        nodes = list(_walk_plan(plan))
         self.assertFalse(any(n.get("Node Type") == "CTE Scan" for n in nodes), "keeper_shot_totals must not materialize a shared CTE")
         self.assertFalse(any("2024" in str(n.get("Relation Name") or "") for n in nodes), "keeper_shot_totals must prune 2024 partition")
 
     def test_5_preview_insights_noop_preserves_updated_at_and_prunes_stale_incrementally(self):
-        from vega import preview_insights
-
         # Seed team_attacking_zones from m1 actions (team 10 has x>=66.7 actions)
         with self.db.transaction():
             preview_insights.refresh_competition_season(self.db, 1, 2025)
@@ -1126,12 +1064,9 @@ class Lot3PerfAndParityTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
 
     def test_2_preview_insights_bidirectional_parity_noop_and_opta_gating(self):
-        from vega import preview_insights
-
         x = self.db.execute
         with self.db.transaction(force_rollback=True):
             x("INSERT INTO core.competitions(id, name, kind, country_code) VALUES (20, 'PitchOnly', 'league', 'FRA')")
@@ -1395,23 +1330,26 @@ class Lot3PerfAndParityTest(unittest.TestCase):
                 "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + new_cbp_select,
                 {"cs": 20, "sid": 2025, "all": True, "teams": []},
             ).fetchone()[0][0]["Plan"]
-            nodes = []
-            _walk_plan(plan, nodes)
+            nodes = list(_walk_plan(plan))
             opta_nodes = [n for n in nodes if "opta_lineup_details" in str(n.get("Relation Name") or n.get("Index Name") or "")]
             opta_rows = sum(n.get("Actual Rows", 0) * n.get("Actual Loops", 1) for n in opta_nodes)
             self.assertEqual(opta_rows, 0, f"PitchAPI-only CONCEDED_BY_POSITION_SQL read {opta_rows} opta_lineup_details rows")
 
-            # Upstream negative assists/goals/xg/xa or heatmap cell must clamp per-row to >= 0 instead of
-            # crashing with CheckViolation (23514) or subtracting from valid sibling players in the same slot.
+            # Negative player figures must not subtract from valid teammates in the same slot.
             x("""UPDATE core.player_match_stats
                  SET assists = -1, goals = -1, xg = -0.25, xa = -0.10
                  WHERE season_id = 2025 AND match_id = 1002 AND player_id = 7004""")
-            neg_cells = [0] * 192
-            neg_cells[11 * 16 + 15] = 4
-            neg_cells[0 * 16 + 15] = -5
-            x("""UPDATE core.team_heatmaps
-                 SET cells = %s
-                 WHERE season_id = 2025 AND match_id = 1001 AND team_id = 701""", (neg_cells,))
+            # Heatmaps reject negative cells at write time. Confirm both the rejection and
+            # the contribution of the corrected map alongside match 1001's actions.
+            update = """UPDATE core.team_heatmaps SET cells = %s
+                        WHERE season_id = 2025 AND match_id = 1002 AND team_id = 701"""
+            cells = [0] * 192
+            cells[11 * 16 + 15] = 4
+            cells[15] = -5
+            with self.assertRaises(psycopg.errors.CheckViolation), self.db.transaction():
+                x(update, (cells,))
+            cells[15] = 0
+            self.assertEqual(x(update, (cells,)).rowcount, 1)
             preview_insights.refresh_competition_season(self.db, 1, 2025)
             cb_701_clamped = x(
                 """SELECT goals, assists, xg, xa
@@ -1427,14 +1365,11 @@ class Lot3PerfAndParityTest(unittest.TestCase):
                    FROM agg.team_attacking_zones
                    WHERE competition_season_id = 1 AND team_id = 701"""
             ).fetchone()
-            self.assertIsNotNone(az_701_clamped)
-            self.assertTrue(all(v >= 0 for v in az_701_clamped))
+            self.assertEqual(az_701_clamped, (5, 1, 0))
 
     def test_3_save_matches_gates_dirty_scopes_without_dropping_versions_or_dirty_editions(self):
         from datetime import datetime, timezone
         from vega.normalize import NormalizedFamily
-        from vega.store import Store
-
         x = self.db.execute
         # Sync identity sequences past explicit seed IDs from _connect() before Store inserts.
         for tbl in ("core.competitions", "core.competition_seasons", "core.teams", "core.players", "core.matches"):
@@ -1635,8 +1570,7 @@ class Lot3PerfAndParityTest(unittest.TestCase):
 
             probable._sheets_signature(Recorder(), {2025: {(2001, 801), (2001, 802)}})
             plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + asked[0][0], asked[0][1]).fetchone()[0][0]["Plan"]
-            nodes = []
-            _walk_plan(plan, nodes)
+            nodes = list(_walk_plan(plan))
             self.assertEqual(
                 sum(n.get("Temp Written Blocks", 0) for n in nodes),
                 0,
@@ -1644,8 +1578,7 @@ class Lot3PerfAndParityTest(unittest.TestCase):
             )
             for setting in ("enable_seqscan", "enable_hashjoin", "enable_mergejoin", "enable_material", "enable_memoize"):
                 x(f"SET LOCAL {setting} = off")  # as on whole seasons, where an index is the way in
-            nodes = []
-            _walk_plan(x("EXPLAIN (ANALYZE, FORMAT JSON) " + asked[0][0], asked[0][1]).fetchone()[0][0]["Plan"], nodes)
+            nodes = list(_walk_plan(x("EXPLAIN (ANALYZE, FORMAT JSON) " + asked[0][0], asked[0][1]).fetchone()[0][0]["Plan"]))
             reads = [(n["Relation Name"], n["Actual Loops"]) for n in nodes if n.get("Relation Name", "").startswith(("lineup_players", "player_match_stats", "opta_lineup"))]
             self.assertEqual(len(reads), 3, reads)
             self.assertEqual({loops for _, loops in reads}, {1}, reads)
@@ -1660,10 +1593,7 @@ class ConcededSidesTest(unittest.TestCase):
 
     def setUp(self):
         from vega.normalize import normalize_family
-        from vega.store import Store
-
-        self.db = fresh(DSN)
-        self.addCleanup(_drop, self.db)
+        self.db = open_audit_database(DSN, "agg", self.addCleanup)
         load = lambda name: json.loads((FIXTURES / "match_m_08LEIz" / f"{name}.json").read_text())
         store = Store(self.db)
         match = load("date")["matches"][0]
@@ -1683,8 +1613,6 @@ class ConcededSidesTest(unittest.TestCase):
             "SELECT slot, xg + xa FROM agg.team_conceded_by_position WHERE team_id=%s AND slot IN ('LB', 'RB')", (self.home,)).fetchall()}
 
     def check(self):
-        from vega import preview_insights
-
         self.db.execute("DELETE FROM agg.team_conceded_by_position")
         bundle = self.db.execute("SELECT api.match_preview_bundle(%s)", (self.match,)).fetchone()[0]
         self.assertEqual({r["slot"]: round(r["xg"] + r["xa"], 2) for r in bundle["defensive_weak_spots"]
@@ -1712,8 +1640,6 @@ class ConcededSidesTest(unittest.TestCase):
         self.check()
 
     def test_3_the_rows_in_place_are_corrected_by_the_migration(self):
-        from vega import preview_insights
-
         x = self.db.execute
         args = {"cs": self.edition, "sid": 2026, "all": True, "teams": []}
         former, changed = re.subn(r"CASE WHEN \(ps\.lp_position_id.*?END AS lp_pos", "ps.lp_position_id AS lp_pos",
@@ -1736,3 +1662,7 @@ class ConcededSidesTest(unittest.TestCase):
         x("UPDATE core.matches SET source = 'opta' WHERE id = %s", (self.match,))
         x(correction)
         self.assertEqual(x(rows).fetchall(), calculated)
+
+
+if __name__ == "__main__":
+    unittest.main()

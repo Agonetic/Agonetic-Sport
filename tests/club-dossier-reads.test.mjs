@@ -362,6 +362,7 @@ test("GH138-a/b: 42 fixtures, two pages: one read per page with both families, t
   const blank = fixtures.find((f) => f.detailed && !f.stats.length);
   assert.deepEqual(dossier.allRows.filter((row) => row.match.id === blank.id).map((row) => [row.own, row.opp]), [[null, null]]);
   assert.equal(dossier.shotsAll.matches, 14);
+  assert.equal(dossier.shotsAll.totalMatches, 16);
   // A match to come: no row, no statistic.
   const coming = new Set(ids(fixtures.filter((f) => f.status === "not_started")));
   assert.ok(!dossier.allRows.some((row) => coming.has(row.match.id)));

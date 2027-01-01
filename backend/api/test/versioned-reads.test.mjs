@@ -117,10 +117,13 @@ test("the version changes with the scope's editions and with the day, not with a
 
 test("the club list follows the Elo run its power comes from", { skip }, async () => {
   const clubs = "/api/read/clubs?season=2025/2026&leagues=all";
-  const elo = (body) => body.data.clubs[0].power.elo;
-  const held = await get(clubs);
-  const etag = held.response.headers.get("etag");
-  assert.equal((await get(clubs, { "if-none-match": etag })).response.status, 304);
+  const europe = "/api/clubs/europe";
+  const paths = [clubs, clubs + "&generation=7", ...["", "/summary"].flatMap(suffix =>
+    ["", "&generation=7"].map(pin => europe + suffix + "?season=2025/2026" + pin))];
+  const held = await Promise.all(paths.map(url => get(url)));
+  const headers = i => ({ "if-none-match": held[i].response.headers.get("etag") });
+  for (const [i, url] of paths.entries())
+    assert.equal((await get(url, headers(i))).response.status, 304, url);
   // A new run (power.refresh_elo), without a match written.
   const { rows: before } = await owner.query("SELECT id FROM agg.power_runs WHERE kind='elo' AND status='published'");
   const { rows: ranked } = await owner.query("SELECT season_id,team_id,elo,run_id FROM agg.team_power");
@@ -128,10 +131,16 @@ test("the club list follows the Elo run its power comes from", { skip }, async (
   const { rows: [run] } = await owner.query("INSERT INTO agg.power_runs(kind,method_version,status,finished_at) VALUES ('elo','test','published',now()) RETURNING id");
   await owner.query("UPDATE agg.team_power SET elo=elo+10,run_id=$1", [run.id]);
   try {
-    const next = await get(clubs, { "if-none-match": etag });
-    assert.equal(next.response.status, 200);
-    assert.equal(elo(next.body), elo(held.body) + 10);
-    assert.notEqual(next.body.meta.version, held.body.meta.version);
+    const next = await Promise.all(paths.map((url, i) => get(url, headers(i))));
+    assert.deepEqual(paths.filter((_, i) => next[i].response.status !== 200), []);
+    for (const [i, url] of paths.entries()) {
+      const elo = data => url.startsWith(clubs) ? data.clubs[0].power.elo : data.levels.t_aaaaa1;
+      assert.ok(Math.abs(elo(next[i].body.data) - elo(held[i].body.data) - 10) < 0.001, url);
+      if (held[i].body.meta.version) assert.notEqual(next[i].body.meta.version, held[i].body.meta.version, url);
+      const tag = next[i].response.headers.get("etag");
+      assert.notEqual(tag, headers(i)["if-none-match"], url);
+      assert.equal((await get(url, { "if-none-match": tag })).response.status, 304, url);
+    }
   } finally {
     for (const r of ranked) await owner.query("UPDATE agg.team_power SET elo=$3,run_id=$4 WHERE season_id=$1 AND team_id=$2", [r.season_id, r.team_id, r.elo, r.run_id]);
     await owner.query("DELETE FROM agg.power_runs WHERE id=$1", [run.id]);
@@ -340,5 +349,39 @@ test("club validators cover the forecast actually shown before play, live and du
       await owner.query("INSERT INTO agg." + table + " SELECT * FROM saved_" + table);
       await owner.query("DROP TABLE saved_" + table);
     }
+  }
+});
+
+test("a new player score reaches the pinned directory and both kinds of club page", { skip }, async () => {
+  const directory = "/api/read/players?depth=full&season=2025/2026&leagues=all&generation=7";
+  const appearances = club + "&include=appearances&generation=7";
+  const paths = [directory, appearances, appearances + "&played=1"];
+  const score = data => data.players ? data.players.find(p => p.id === "p_aaaab1").power.score : data.playerScores.p_aaaab1;
+  const before = await Promise.all(paths.map(url => get(url)));
+  const held = i => ({ "if-none-match": before[i].response.headers.get("etag") });
+  for (const [i, url] of paths.entries()) {
+    assert.equal(score(before[i].body.data), 79.7, url);
+    assert.equal((await get(url, held(i))).response.status, 304, url);
+  }
+
+  const { rows: [old] } = await owner.query("UPDATE agg.level_runs SET status='superseded' WHERE season_id=2025 AND status='published' RETURNING id");
+  const { rows: [run] } = await owner.query(`INSERT INTO agg.level_runs(season_id,version,status,finished_at,players,settings)
+    VALUES (2025,'level-test','published',now(),3,'{}') RETURNING id`);
+  try {
+    await owner.query("UPDATE agg.player_level SET run_id=$1,score=score+4 WHERE season_id=2025", [run.id]);
+    const current = await Promise.all(paths.map((url, i) => get(url, held(i))));
+    assert.deepEqual(paths.filter((_, i) => current[i].response.status !== 200), []);
+    for (const [i, url] of paths.entries()) {
+      assert.equal(score(current[i].body.data), 83.7, url);
+      assert.equal(current[i].body.meta.generation, "7");
+      const tag = current[i].response.headers.get("etag");
+      assert.notEqual(tag, held(i)["if-none-match"], url);
+      assert.equal((await get(url, { "if-none-match": tag })).response.status, 304, url);
+      assert.equal((await get(url.replace("generation=7", "generation=6"), held(i))).response.status, 409);
+    }
+  } finally {
+    await owner.query("UPDATE agg.player_level SET run_id=$1,score=score-4 WHERE run_id=$2", [old.id, run.id]);
+    await owner.query("DELETE FROM agg.level_runs WHERE id=$1", [run.id]);
+    await owner.query("UPDATE agg.level_runs SET status='published' WHERE id=$1", [old.id]);
   }
 });

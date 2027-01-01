@@ -6,10 +6,7 @@ from pathlib import Path
 from .catalog import safe_smallint, safe_str
 
 _COPY = """COPY _figures(season_id, match_id, player_id, team_id, goals, own_goals) FROM STDIN"""
-# One row per player of a match, whatever the file repeats.
-_NEW = """(SELECT season_id, match_id, player_id, max(team_id) AS team_id, max(goals) AS goals, max(own_goals) AS own_goals
-           FROM _figures GROUP BY 1, 2, 3)"""
-_CHANGED = f"""FROM {_NEW} n LEFT JOIN ops.opta_goal_figures f USING (season_id, match_id, player_id)
+_CHANGED = """FROM _figures n LEFT JOIN ops.opta_goal_figures f USING (season_id, match_id, player_id)
    WHERE (f.team_id, f.goals, f.own_goals) IS DISTINCT FROM (n.team_id, n.goals, n.own_goals)"""
 # In the matches the file still has: those it no longer has say nothing.
 _GONE = """FROM ops.opta_goal_figures f JOIN _file_matches m USING (season_id, match_id)
@@ -41,44 +38,53 @@ def move_player_figures(cur, pairs):
     """Keep one copy of each proven figure. A conflicting late insert must still abort the redirect."""
     sources, targets = zip(*pairs)
     ids = list(sources), list(targets)
-    cur.execute(
+    removed = cur.execute(
         """DELETE FROM ops.opta_goal_figures d
            USING unnest(%s::integer[],%s::integer[]) m(previous,keeper), ops.opta_goal_figures c
            WHERE d.player_id=m.previous AND c.player_id=m.keeper
              AND (d.season_id,d.match_id)=(c.season_id,c.match_id)
-             AND (d.team_id,d.goals,d.own_goals) IS NOT DISTINCT FROM (c.team_id,c.goals,c.own_goals)""",
+             AND (d.team_id,d.goals,d.own_goals) IS NOT DISTINCT FROM (c.team_id,c.goals,c.own_goals)
+           RETURNING d.match_id""",
         ids,
     )
-    cur.execute(
+    changed = {mid for mid, in removed}
+    moved = cur.execute(
         """UPDATE ops.opta_goal_figures f SET player_id=m.keeper
            FROM unnest(%s::integer[],%s::integer[]) m(previous,keeper)
-           WHERE f.player_id=m.previous""", ids,
+           WHERE f.player_id=m.previous RETURNING f.match_id""", ids,
     )
+    changed.update(mid for mid, in moved)
+    return changed
 
 
 def _read(path: Path, match_map: dict, teams: dict, players: dict) -> tuple[list[tuple], set[tuple[int, int]]]:
     """The figures above zero of the whole file, and every match it has."""
-    import pyarrow.compute as pc
     import pyarrow.dataset as ds
 
     data = ds.dataset(path, format="parquet")
-    names = [name for name in ("match_id", "player_id", "team_id", "goals", "ownGoals") if name in data.schema.names]
-    rows, matches = [], set()
+    fields = ("match_id", "player_id", "team_id", "goals", "ownGoals")
+    names = [name for name in fields if name in data.schema.names]
+    rows, matches = {}, set()
     for batch in data.to_batches(columns=names):
-        matches.update(match_map[key] for key in pc.unique(batch.column("match_id")).to_pylist() if key in match_map)
-        scored = None
-        for name in ("goals", "ownGoals"):
-            if name in names:
-                some = pc.fill_null(pc.greater(batch.column(name), 0), False)
-                scored = some if scored is None else pc.or_(scored, some)
-        if scored is None:
-            continue
-        for row in batch.filter(scored).to_pylist():
-            pair, player = match_map.get(safe_str(row["match_id"])), players.get(safe_str(row["player_id"]) or "")
-            if pair and player:
-                rows.append((pair[1], pair[0], player, teams.get(safe_str(row.get("team_id")) or ""),
-                             safe_smallint(row.get("goals")) or 0, safe_smallint(row.get("ownGoals")) or 0))
-    return rows, {(sid, mid) for mid, sid in matches}
+        columns = batch.to_pydict()
+        empty = [None] * batch.num_rows
+        # Keep only positive figures, but honor the last appearance as a whole,
+        # including a retraction or a change from goal to own goal in another batch.
+        for raw, who, side, goals, own in zip(*(columns.get(k, empty) for k in fields)):
+            pair = match_map.get(safe_str(raw))
+            if not pair:
+                continue
+            mid, sid = pair
+            matches.add((sid, mid))
+            player = players.get(safe_str(who))
+            if not player:
+                continue
+            key = sid, mid, player
+            if (goals or 0) > 0 or (own or 0) > 0:
+                rows[key] = (*key, teams.get(safe_str(side)), safe_smallint(goals) or 0, safe_smallint(own) or 0)
+            else:
+                rows.pop(key, None)
+    return list(rows.values()), matches
 
 
 def load_goal_figures(conn, path: Path, *, dry_run: bool = False) -> tuple[dict[str, int], set[tuple[int, int]]]:

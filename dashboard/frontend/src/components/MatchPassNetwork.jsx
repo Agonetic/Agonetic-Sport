@@ -70,6 +70,11 @@ function PitchMarks() {
 // Discs that would cover each other are pushed apart, a few units at most.
 function spread(points) {
   const out = points.map((p) => ({ ...p }));
+  function contain(p) {
+    p.x = Math.max(p.r + 3, Math.min(NW - p.r - 3, p.x));
+    p.y = Math.max(p.r + 3, Math.min(NH - p.r - 3, p.y));
+  }
+  out.forEach(contain);
   for (let round = 0; round < 40; round++) {
     let moved = false;
     for (let i = 0; i < out.length; i++)
@@ -88,15 +93,13 @@ function spread(points) {
         a.y -= uy * push;
         b.x += ux * push;
         b.y += uy * push;
+        contain(a);
+        contain(b);
         moved = true;
       }
     if (!moved) break;
   }
-  return out.map((p) => ({
-    ...p,
-    x: Math.max(p.r + 3, Math.min(NW - p.r - 3, p.x)),
-    y: Math.max(p.r + 3, Math.min(NH - p.r - 3, p.y)),
-  }));
+  return out;
 }
 
 const nameOf = (graph, id) => lastName(graph.byId.get(id)?.player.name);
@@ -662,21 +665,23 @@ function Network({
 }) {
   const { td } = useI18n();
   const graph = useMemo(() => passGraph(network), [network]);
-  const [selection, setSelection] = useState(() => {
-    if (initialPlayers.length === 1 && graph.byId.has(initialPlayers[0]))
-      return initialPlayers;
-    if (
-      initialPlayers.length === 2 &&
-      initialPlayers[0] !== initialPlayers[1] &&
-      graph.pairs.some((pair) => hasPair(pair, initialPlayers))
-    )
-      return initialPlayers;
-    return [];
-  });
+  const valid = (ids) =>
+    ids.length === 1
+      ? graph.byId.has(ids[0])
+      : ids.length === 2 &&
+        ids[0] !== ids[1] &&
+        graph.pairs.some((pair) => hasPair(pair, ids));
+  const [selection, setSelection] = useState(() =>
+    valid(initialPlayers) ? initialPlayers : [],
+  );
   const [filter, setFilter] = useState(
     passView === "in" || passView === "out" ? passView : "both",
   );
-  const pin = selection.every((id) => graph.byId.has(id)) ? selection : [];
+  const pin = valid(selection)
+    ? selection
+    : graph.byId.has(selection[0])
+      ? [selection[0]]
+      : [];
   const [matrix, setMatrix] = useState(passView === "matrix");
   const [expanded, setExpanded] = useState(passView === "expanded");
   const until = network.window?.until_seconds;
@@ -684,8 +689,8 @@ function Network({
   const direction = pin.length === 1 && solo ? filter : "both";
   function pick(ids) {
     setFilter("both");
-    setSelection((current) =>
-      current.length === ids.length && current.every((id, i) => ids[i] === id)
+    setSelection(
+      pin.length === ids.length && pin.every((id, i) => ids[i] === id)
         ? []
         : ids,
     );

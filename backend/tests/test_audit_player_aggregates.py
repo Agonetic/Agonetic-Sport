@@ -12,8 +12,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
-from urllib.parse import urlparse
-from template_base import fresh
+from audit_base import open_audit_database
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -23,20 +22,6 @@ except ImportError:
     psycopg = None
 DSN = os.environ.get("VEGA_V2_AGG_TEST_DSN")
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "match_m_08LEIz"
-
-
-def _connect():
-    target = urlparse(DSN)
-    if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_agg_test":
-        raise RuntimeError("dedicated local agg DB required")
-
-    db = fresh(DSN)
-    return db
-
-
-def _drop(db):
-    db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-    db.close()
 
 
 # (id, status, home score, away score, date): Alpha (1) at home against Bravo (2) every week.
@@ -76,8 +61,7 @@ class FinishedOnlyAggregatesTest(unittest.TestCase):
     def setUpClass(cls):
         from vega.store import Store
 
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = open_audit_database(DSN, "agg", cls.addClassCleanup)
         with cls.db.transaction():
             Store(cls.db).season("2025/2026")
         x = cls.db.execute
@@ -179,8 +163,7 @@ class HalvesRealFixtureTest(unittest.TestCase):
         from vega.normalize import normalize_family
         from vega.store import Store
 
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = open_audit_database(DSN, "agg", cls.addClassCleanup)
         load = lambda name: json.loads((FIXTURE / f"{name}.json").read_text())
         store = Store(cls.db)
         match = load("date")["matches"][0]
@@ -288,8 +271,7 @@ class CohortRoleFinishedTest(unittest.TestCase):
     def build(self, late_status):
         """Matches 1–10 finished, 11–22 with `late_status`; player 10 attacks in 1–10 and defends
         in 11–22; 30 attacking peers (100–129) and 30 defending ones (200–229) in 1–10."""
-        self.db = _connect()
-        self.addCleanup(_drop, self.db)
+        self.db = open_audit_database(DSN, "agg", self.addCleanup)
         _league(self.db)
         x = self.db.execute
         x("INSERT INTO core.players(id,name) SELECT g, 'P' || g FROM (SELECT 10 AS g UNION ALL SELECT generate_series(100, 129) UNION ALL SELECT generate_series(200, 229)) q")
@@ -358,8 +340,7 @@ class HalvesNonFiniteXgTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = open_audit_database(DSN, "agg", cls.addClassCleanup)
         _league(cls.db)
         x = cls.db.execute
         x("INSERT INTO core.players(id,name) SELECT g, 'H' || g FROM generate_series(20, 26) g")

@@ -53,7 +53,7 @@ export function resolveHomeCountry(choice, detectedIso) {
 }
 
 export const countryFlag = (code) => COUNTRIES[code]?.[1] || null;
-export const homeCountryName = (code) => countryLabel(code);
+export { countryLabel as homeCountryName };
 
 const frenchOrder = new Intl.Collator("fr", { sensitivity: "base" });
 /** The menu: each country of these competitions once, by French name. */
@@ -66,7 +66,7 @@ export function menuCountries(competitions = []) {
   return [...codes]
     .map((code) => ({
       code,
-      name: homeCountryName(code),
+      name: countryLabel(code),
       flag: countryFlag(code),
     }))
     .sort(

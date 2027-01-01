@@ -7,6 +7,7 @@ import { foldSql, foldText, likeText } from "./publication.mjs";
  * fully, or whose first name starts as typed ("ben" for Benjamin).
  */
 const FULL_NAME = /^(\p{L}[\p{L}'’-]+)\s+(\S.+)$/u;
+export const usesFullName = (q) => FULL_NAME.test(foldText(q));
 const NAMED_SQL = `/*vega:v2:players:named*/
 WITH short AS MATERIALIZED (
  SELECT k.player_id,k.search_key=$2 OR starts_with(k.search_key,$2||' ') whole FROM api.player_keys k

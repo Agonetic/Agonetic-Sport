@@ -1628,7 +1628,8 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
         from vega.panna import ownership
 
         for case in ("played", "new stamp", "lost raw alias", "lost action alias",
-                     "unverified card", "unverified deletion", "card", "unknown action", "known action"):
+                     "unverified card", "unverified deletion", "card", "unknown action", "known action",
+                     "withdrawn after review", "withdrawn and played"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as td:
                 self._reset()
                 x = self.db.execute
@@ -1646,9 +1647,13 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                 raw_played = case in ("played", "new stamp", "lost raw alias")
                 if not raw_played:
                     code, key = {"lost action alias": (1, "old"), "unverified deletion": (43, None), "card": (17, "p"),
+                                 "withdrawn after review": (84, "p"), "withdrawn and played": (84, "p"),
                                  "unknown action": (None, "p"), "known action": (1, "p"), "unverified card": (17, None)}[case]
                     x("""INSERT INTO core.match_actions(season_id,match_id,team_id,ordinal,player_id,type_code,source_player_key)
                          VALUES (2025,%s,%s,1,%s,%s,%s)""", (mid, home, pid, code, key))
+                    if case == "withdrawn and played":
+                        x("""INSERT INTO core.match_actions(season_id,match_id,team_id,ordinal,player_id,type_code,source_player_key)
+                             VALUES (2025,%s,%s,2,%s,1,'p')""", (mid, home, pid))
                 base = dict(match_id=["om_ev1"]*2, team_id=["ot_h"]*2, player_id=["p","w"])
                 lu = _write_parquet(Path(td)/"opta_lineups.parquet", dict(base, minutes_played=[0,90],
                       is_starter=[False,True], sub_on_minute=[None,None], sub_off_minute=[None,None]))
@@ -1673,7 +1678,7 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                 self.assertEqual(result["status"], "ok", result)
                 self.assertEqual(x("""SELECT minutes_played FROM core.opta_lineup_details
                            WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, pid)).fetchone(),
-                           ({"played": 65, "known action": 75}.get(case, 0),))
+                           ({"played": 65, "known action": 75, "withdrawn and played": 75}.get(case, 0),))
                 self.assertEqual(x("""SELECT minutes_played FROM core.player_match_stats
                            WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, pid)).fetchone(),
                            None if case == "card" else (75,))

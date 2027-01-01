@@ -336,7 +336,16 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "347_ranking_linked_leagues.sql",
          "348_fetch_log_utc.sql",
          "349_league_sheet_scores.sql",
-         "350_match_absence_lookups.sql"]
+         "350_match_absence_lookups.sql",
+         "351_match_action_own_goals.sql",
+         "352_shot_xg_version.sql",
+         "353_shot_input_version.sql",
+         "354_match_shot_scores.sql",
+         "355_preview_squad_links.sql",
+         "356_league_move_inputs.sql",
+         "357_signing_link_decisions.sql",
+         "358_disputed_player_facts.sql",
+         "359_match_period_scores.sql", "360_cup_current_match_key.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -444,10 +453,18 @@ class ChecksumPreflightTest(unittest.TestCase):
             WHERE tgrelid = 'ops.reep_links'::regclass AND NOT tgisinternal ORDER BY tgname"""
         before = x(triggers).fetchall()
         self.assertEqual(len([r for r in before if r[0].startswith("vega_change_")]), 4)
+        installed = None
         for _ in range(2):
             done = run_cli(ROOT, "--online")
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            self.assertEqual(x(triggers).fetchall(), before)
+            after = x(triggers).fetchall()
+            signing = {"signing_link_held", "signing_link_removed", "signing_link_decision"}
+            self.assertEqual([r for r in after if r[0] not in signing], before)
+            self.assertCountEqual([name for name, state, body in after
+                                   if name in signing and state == "O" and "ops.mark_signing_ideas()" in body], signing)
+            if installed is not None:
+                self.assertEqual(after, installed)
+            installed = after
             self.assertTrue(x("""SELECT EXISTS (SELECT 1 FROM ops.data_sources
                 WHERE source = 'ops.reep_links' AND relation = 'api.player_profiles')""").fetchone()[0])
         self.assertIn("migrations applied=0 ", done.stdout)
@@ -537,6 +554,38 @@ class DeploymentMigrationsTest(unittest.TestCase):
             round_id = x("INSERT INTO core.rounds(competition_season_id, name) VALUES (9610, 'Friendly') RETURNING id").fetchone()[0]
             x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, round_id, home_team_id, away_team_id, home_score, away_score, match_date)
                  VALUES (%s, 9610, 2026, 'international_results', 'finished', %s, %s, %s, 2, 1, '2026-10-10')""", (FRIENDLY, round_id, *NATIONS))
+            x("""INSERT INTO core.shots(season_id,match_id,shot_no,team_id,outcome,x,y)
+                 VALUES (2026,%s,1,%s,'miss',99,34)""", (FRIENDLY, NATIONS[0]))
+            model = x("""INSERT INTO agg.xg_models(version,shots,goals,intercept,angle,distance,distance_sq,angle_distance,
+                         header,other_body,from_corner,set_piece,fast_break,free_kick,throw_in,individual_play,header_distance)
+                         VALUES ('xg-v2',100,10,0,0,0,0,0,0,0,0,0,0,0,0,0,0) RETURNING id""").fetchone()[0]
+            x("INSERT INTO agg.shot_xg VALUES (2026,%s,1,0.5,%s)", (FRIENDLY, model))
+
+    def test_existing_shot_scores_remain_visible_until_the_shot_changes(self):
+        read = "SELECT vega_xg FROM api.match_shot_rows WHERE season_id=2026 AND match_id=%s"
+        self.assertEqual(self.read.execute(read, (FRIENDLY,)).fetchall(), [(0.5,)])
+        with self.db.transaction(force_rollback=True):
+            x = self.db.execute
+            x("SET LOCAL ROLE vega_collect")
+            x("UPDATE core.shots SET reported_player_name='North' WHERE season_id=2026 AND match_id=%s", (FRIENDLY,))
+            x("SET LOCAL ROLE vega_read")
+            self.assertEqual(x(read, (FRIENDLY,)).fetchall(), [(0.5,)])
+            x("SET LOCAL ROLE vega_collect")
+            x("UPDATE core.shots SET team_id=%s WHERE season_id=2026 AND match_id=%s", (NATIONS[1], FRIENDLY))
+            x("SET LOCAL ROLE vega_read")
+            self.assertEqual(x(read, (FRIENDLY,)).fetchall(), [(None,)])
+
+    def test_a_legacy_shot_cannot_take_over_an_orphaned_predictions_number(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO agg.shot_xg(season_id,match_id,shot_no,xg,model_id)
+                 SELECT season_id,match_id,2,0.1,model_id FROM agg.shot_xg
+                 WHERE season_id=2026 AND match_id=%s""", (FRIENDLY,))
+            x("SET LOCAL ROLE vega_collect")
+            x("UPDATE core.shots SET shot_no=2 WHERE season_id=2026 AND match_id=%s", (FRIENDLY,))
+            x("SET LOCAL ROLE vega_read")
+            self.assertEqual(x("""SELECT shot_no,vega_xg FROM api.match_shot_rows
+                                  WHERE season_id=2026 AND match_id=%s""", (FRIENDLY,)).fetchall(), [(2, None)])
 
     def test_48j_production_s_schema_then_the_reviewed_migrations_once(self):
         # Production's files: 160 of them (154 the last), as its migration task counted.

@@ -10,16 +10,11 @@ Failure modes, and what is expected:
 """
 import re
 import unittest
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-TEMPLATE = (ROOT / "infra/aws/api.yaml").read_text()
-
-
-def block(name):
-    found = re.findall(rf"\n  {name}:\n((?:    .*\n|\n)+?)(?=  \S)", TEMPLATE)
-    assert len(found) == 1, f"{name}: expected once, found {len(found)}"
-    return found[0]
+if __package__:
+    from .template_blocks import block
+else:
+    from template_blocks import block
 
 
 class ApiGeoBlockTest(unittest.TestCase):

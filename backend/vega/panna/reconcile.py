@@ -467,8 +467,8 @@ def _review_team_fields(conn, name, context):
     return dict(country=country, national=_national_team(comps) or None, women=_womens_team(name, comps))
 
 
-def _claim_review_key(conn, entity_type, provider, key, target, *, current=True):
-    """Keep the key, any new entity and the decision in the same savepoint."""
+def _claim_provider_key(conn, entity_type, provider, key, target, *, current=True):
+    """Roll back the caller's savepoint, including any new entity, on a lost claim."""
     claimed = conn.execute(
         """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
            VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING entity_id""",
@@ -476,6 +476,21 @@ def _claim_review_key(conn, entity_type, provider, key, target, *, current=True)
     ).fetchone()
     if not claimed:
         raise psycopg.Rollback()
+
+
+_TIER3_COMPETITIONS = """
+    JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
+    JOIN core.competitions c ON c.id = cs.competition_id
+    WHERE m.season_id >= 2021 AND (
+        (coalesce(c.kind::text, 'league') <> 'cup' AND coalesce(c.tier, 99) <= 3)
+        OR c.country_code IS NULL
+        OR EXISTS (
+            SELECT 1 FROM core.provider_ids pc
+            WHERE pc.entity_type = 'competition' AND pc.provider = 'pitchapi'
+              AND pc.entity_id = c.id AND pc.is_current
+        )
+    )
+"""
 
 
 @guarded_repair
@@ -528,35 +543,11 @@ def resolve_pending_team_reviews(conn, *, provider: str = "opta", resolved_by: s
         tier3_cand_ids = {
             r[0]
             for r in conn.execute(
-                """SELECT DISTINCT tid FROM (
-                     SELECT m.home_team_id AS tid FROM core.matches m
-                     JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-                     JOIN core.competitions c ON c.id = cs.competition_id
-                     WHERE m.season_id >= 2021 AND m.home_team_id = ANY(%s)
-                       AND (
-                         (coalesce(c.kind::text, 'league') <> 'cup' AND coalesce(c.tier, 99) <= 3)
-                         OR c.country_code IS NULL
-                         OR EXISTS (
-                           SELECT 1 FROM core.provider_ids pc
-                           WHERE pc.entity_type = 'competition' AND pc.provider = 'pitchapi'
-                             AND pc.entity_id = c.id AND pc.is_current
-                         )
-                       )
-                     UNION
-                     SELECT m.away_team_id AS tid FROM core.matches m
-                     JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-                     JOIN core.competitions c ON c.id = cs.competition_id
-                     WHERE m.season_id >= 2021 AND m.away_team_id = ANY(%s)
-                       AND (
-                         (coalesce(c.kind::text, 'league') <> 'cup' AND coalesce(c.tier, 99) <= 3)
-                         OR c.country_code IS NULL
-                         OR EXISTS (
-                           SELECT 1 FROM core.provider_ids pc
-                           WHERE pc.entity_type = 'competition' AND pc.provider = 'pitchapi'
-                             AND pc.entity_id = c.id AND pc.is_current
-                         )
-                       )
-                   ) t""",
+                f"""SELECT m.home_team_id FROM core.matches m
+                    {_TIER3_COMPETITIONS} AND m.home_team_id = ANY(%s)
+                    UNION
+                    SELECT m.away_team_id FROM core.matches m
+                    {_TIER3_COMPETITIONS} AND m.away_team_id = ANY(%s)""",
                 (all_cand_ids, all_cand_ids),
             )
         }
@@ -646,7 +637,7 @@ def resolve_pending_team_reviews(conn, *, provider: str = "opta", resolved_by: s
                     ).fetchone():
                         continue
                 elif chosen is not None:
-                    _claim_review_key(conn, "team", provider, pkey, chosen)
+                    _claim_provider_key(conn, "team", provider, pkey, chosen)
 
                 if not conn.execute(
                     """UPDATE ops.identity_review
@@ -715,7 +706,7 @@ def apply_resolved_reviews(conn, provider: str = "opta") -> int:
                     "INSERT INTO core.player_native_aliases(player_id) VALUES (%s) ON CONFLICT DO NOTHING",
                     (active_id,),
                 )
-            _claim_review_key(conn, etype, provider, pkey, active_id, current=not has_cur_key)
+            _claim_provider_key(conn, etype, provider, pkey, active_id, current=not has_cur_key)
             if target_id is not None:
                 unchanged = conn.execute(
                     "SELECT 1 FROM ops.identity_review WHERE id=%s AND xmin::text=%s FOR UPDATE",
@@ -886,12 +877,7 @@ def reconcile_competitions(conn, comp_codes: set[str], country_cache: set[str]) 
                     (name, country, kind, tier, cal_year, international, target_womens,
                      "women" if target_womens else "men"),
                 ).fetchone()[0]
-            if not conn.execute(
-                """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
-                   VALUES ('competition', 'opta', %s, %s, %s) ON CONFLICT DO NOTHING RETURNING entity_id""",
-                (code, cid, is_current_link),
-            ).fetchone():
-                raise psycopg.Rollback()
+            _claim_provider_key(conn, "competition", "opta", code, cid, current=is_current_link)
             if cid not in competitions:
                 competitions[cid] = (name, country, kind, target_womens)
                 names_by_id[cid] = target_names
@@ -1148,35 +1134,13 @@ def reconcile_teams(
         tier3_team_ids = {
             r[0]
             for r in conn.execute(
-                """SELECT DISTINCT tid FROM (
-                     SELECT coalesce(th.merged_into, m.home_team_id) AS tid FROM core.matches m
-                     LEFT JOIN core.teams th ON th.id = m.home_team_id
-                     JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-                     JOIN core.competitions c ON c.id = cs.competition_id
-                     WHERE m.season_id >= 2021 AND m.home_team_id IS NOT NULL
-                       AND (
-                         (coalesce(c.kind::text, 'league') <> 'cup' AND coalesce(c.tier, 99) <= 3)
-                         OR c.country_code IS NULL
-                         OR EXISTS (
-                           SELECT 1 FROM core.provider_ids pc
-                           WHERE pc.entity_type = 'competition' AND pc.provider = 'pitchapi' AND pc.entity_id = c.id AND pc.is_current
-                         )
-                       )
-                     UNION
-                     SELECT coalesce(ta.merged_into, m.away_team_id) AS tid FROM core.matches m
-                     LEFT JOIN core.teams ta ON ta.id = m.away_team_id
-                     JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-                     JOIN core.competitions c ON c.id = cs.competition_id
-                     WHERE m.season_id >= 2021 AND m.away_team_id IS NOT NULL
-                       AND (
-                         (coalesce(c.kind::text, 'league') <> 'cup' AND coalesce(c.tier, 99) <= 3)
-                         OR c.country_code IS NULL
-                         OR EXISTS (
-                           SELECT 1 FROM core.provider_ids pc
-                           WHERE pc.entity_type = 'competition' AND pc.provider = 'pitchapi' AND pc.entity_id = c.id AND pc.is_current
-                         )
-                       )
-                   ) t"""
+                f"""SELECT coalesce(th.merged_into, m.home_team_id) FROM core.matches m
+                    LEFT JOIN core.teams th ON th.id = m.home_team_id
+                    {_TIER3_COMPETITIONS} AND m.home_team_id IS NOT NULL
+                    UNION
+                    SELECT coalesce(ta.merged_into, m.away_team_id) FROM core.matches m
+                    LEFT JOIN core.teams ta ON ta.id = m.away_team_id
+                    {_TIER3_COMPETITIONS} AND m.away_team_id IS NOT NULL"""
             )
         }
         for opta_tid, vega_tid in linked.items():
@@ -1493,55 +1457,46 @@ def reconcile_teams(
         selected_props.sort(key=lambda p: (int(p.vega_tid), p.opta_tid))
         for prop in selected_props:
             opta_tid = prop.opta_tid
-            if opta_tid in stage0_done or prop.vega_tid in used_vega_ids:
-                continue
-            cname = traits[opta_tid]["name"]
-            if dry_run:
-                stats["newly_linked"] += 1
-                stats["reep_stage0"] = stats.get("reep_stage0", 0) + 1
-                linked[opta_tid] = prop.vega_tid
-                used_vega_ids.add(prop.vega_tid)
-                stage0_done.add(opta_tid)
-                continue
-            profile = vega_teams[prop.vega_tid]
-            claim = claim_reep_link(
-                conn,
-                entity_type="team",
-                target_provider="opta",
-                target_key=opta_tid,
-                entity_id=prop.vega_tid,
-                reep_id=prop.reep_id,
-                release_stamp=reep_index.stamp,
-                release_sha256=reep_index.release_sha256,
-                direction="forward",
-                anchor_tier=prop.anchor_tier,
-                anchor_provider=prop.anchor_provider,
-                anchor_key=prop.anchor_key,
-                evidence=max(1, prop.schedule_votes),
-                entity_name=cname,
-                check_pn55_team=True,
-                expected_team=(profile["name"], profile["country"], profile["is_national"]),
-            )
-            # A refusal under lock can invalidate the cached team for other keys too.
-            # Leave both sides out of ordinary matching until the next fresh read.
+            # Even a refusal under lock can invalidate both sides for later matching.
             stage0_done.add(opta_tid)
             used_vega_ids.add(prop.vega_tid)
-            if claim.claimed:
-                stats["newly_linked"] += 1
-                stats["reep_stage0"] = stats.get("reep_stage0", 0) + 1
-                linked[opta_tid] = prop.vega_tid
+            if not dry_run:
+                cname = traits[opta_tid]["name"]
+                profile = vega_teams[prop.vega_tid]
+                claim = claim_reep_link(
+                    conn,
+                    entity_type="team",
+                    target_provider="opta",
+                    target_key=opta_tid,
+                    entity_id=prop.vega_tid,
+                    reep_id=prop.reep_id,
+                    release_stamp=reep_index.stamp,
+                    release_sha256=reep_index.release_sha256,
+                    direction="forward",
+                    anchor_tier=prop.anchor_tier,
+                    anchor_provider=prop.anchor_provider,
+                    anchor_key=prop.anchor_key,
+                    evidence=max(1, prop.schedule_votes),
+                    entity_name=cname,
+                    check_pn55_team=True,
+                    expected_team=(profile["name"], profile["country"], profile["is_national"]),
+                )
+                if not claim.claimed:
+                    if claim.reason == "already_claimed_same_entity" and claim.entity_id == prop.vega_tid:
+                        linked[opta_tid] = prop.vega_tid
+                        stats["already_linked"] += 1
+                    else:
+                        stats["ambiguous"] += 1
+                    continue
                 # Zero Stage 0 renames: preserve core.teams.name; record Opta spelling in entity_names only on confirmed claim!
                 conn.execute(
                     """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
                        VALUES ('team', %s, %s, %s, 'official', 'opta') ON CONFLICT DO NOTHING""",
                     (prop.vega_tid, cname, team_name_key(cname)),
                 )
-            else:
-                if claim.reason == "already_claimed_same_entity" and claim.entity_id == prop.vega_tid:
-                    linked[opta_tid] = prop.vega_tid
-                    stats["already_linked"] += 1
-                else:
-                    stats["ambiguous"] += 1
+            stats["newly_linked"] += 1
+            stats["reep_stage0"] = stats.get("reep_stage0", 0) + 1
+            linked[opta_tid] = prop.vega_tid
         if stage0_done:
             remaining = [t for t in remaining if t not in stage0_done]
 
@@ -1650,24 +1605,28 @@ def reconcile_teams(
                         "DOMESTIC_CUP_LOWER_DIV_IGNORED", context=ctx,
                     )
             else:
-                stats["auto_created"] += 1
                 if not dry_run:
                     ensure_country(conn, country, country_cache)
-                    new_tid = _create_team(conn, canonical_name, country=country, national=bool(is_nat), women=womens_only)
-                    conn.execute(
-                        """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
-                           VALUES ('team', 'opta', %s, %s, true) ON CONFLICT DO NOTHING""",
-                        (opta_tid, new_tid),
-                    )
-                    linked[opta_tid] = new_tid
+                    with conn.transaction():
+                        new_tid = _create_team(conn, canonical_name, country=country, national=bool(is_nat), women=womens_only)
+                        _claim_provider_key(conn, "team", "opta", opta_tid, new_tid)
+                        linked[opta_tid] = new_tid
+                    if opta_tid not in linked:
+                        stats["ambiguous"] += 1
+                        continue
                     used_vega_ids.add(new_tid)
                     vega_teams[new_tid] = {
                         "name": canonical_name, "country": country,
                         "is_national": bool(is_nat), "women": womens_only,
                         "all_names": {canonical_name},
                     }
+                stats["auto_created"] += 1
 
     return {**held_back, **linked}, stats
+
+
+def _venue_in_range(lat, lon):
+    return (lat is None or -90 <= lat <= 90) and (lon is None or -180 <= lon <= 180)
 
 
 def _fixture_identity(conn, kind, source_id, name, cache, lat=None, lon=None):
@@ -1697,10 +1656,15 @@ def _fixture_identity(conn, kind, source_id, name, cache, lat=None, lon=None):
     if kind == "venue":
         # Compare the same precision as the stored coordinates. Partial locations
         # can contradict a unique name, but cannot distinguish two namesakes.
+        valid = _venue_in_range(lat, lon)
+        if not valid:
+            lat = lon = None
         rows = conn.execute(
             """SELECT id, latitude=%s::real, longitude=%s::real
                FROM core.venues WHERE lower(name)=lower(%s)""", (lat, lon, name)
         ).fetchall()
+        if rows and not valid:
+            return None
         if len(rows) > 1:
             candidates = [ident for ident, same_lat, same_lon in rows if same_lat and same_lon]
         else:
@@ -1708,38 +1672,46 @@ def _fixture_identity(conn, kind, source_id, name, cache, lat=None, lon=None):
     else:
         rows = conn.execute("SELECT id FROM core.referees WHERE lower(name)=lower(%s) LIMIT 2", (name,)).fetchall()
         candidates = [row[0] for row in rows]
-    if rows:
-        if len(candidates) != 1:
-            return None
-        ident = candidates[0]
-    elif found:
+    if (rows and len(candidates) != 1) or (not rows and found):
         return None
-    elif kind == "venue":
-        ident = conn.execute(
-            "INSERT INTO core.venues(name, latitude, longitude) VALUES (%s, %s, %s) RETURNING id", (name, lat, lon)
-        ).fetchone()[0]
-    else:
-        ident = conn.execute("INSERT INTO core.referees(name) VALUES (%s) RETURNING id", (name,)).fetchone()[0]
 
-    if independent:
-        claimed = conn.execute(
-            """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
-               VALUES (%s,'opta',%s,%s,true) ON CONFLICT DO NOTHING RETURNING entity_id""",
-            (kind, key, ident),
-        ).fetchone()
-        if not claimed:  # an existing key on this entity, or this key on another
-            return None
-        cache[key] = ident
-    if kind == "venue" and rows and lat is not None and lon is not None:
-        conn.execute(
-            """UPDATE core.venues SET latitude=coalesce(latitude,%s), longitude=coalesce(longitude,%s), updated_at=now()
-               WHERE id=%s AND (latitude IS NULL OR longitude IS NULL)""", (lat, lon, ident)
-        )
+    with conn.transaction() if independent else contextlib.nullcontext():
+        if rows:
+            ident = candidates[0]
+        elif kind == "venue":
+            ident = conn.execute(
+                "INSERT INTO core.venues(name, latitude, longitude) VALUES (%s, %s, %s) RETURNING id", (name, lat, lon)
+            ).fetchone()[0]
+        else:
+            ident = conn.execute("INSERT INTO core.referees(name) VALUES (%s) RETURNING id", (name,)).fetchone()[0]
+        if independent:
+            _claim_provider_key(conn, kind, "opta", key, ident)
+            cache[key] = ident
+        return ident
+    return None
+
+
+def _resolve_venue(conn, venue_id: str | None, venue_name: str | None, lat: float | None, lon: float | None,
+                   cache: dict[str, int | None], *, located: set[int] | None = None) -> int | None:
+    ident = _fixture_identity(conn, "venue", venue_id, venue_name, cache, lat, lon)
+    if (ident is None or (located is not None and ident in located) or not venue_name or
+            lat is None or lon is None or not _venue_in_range(lat, lon)):
+        return ident
+    # A cached or historical key may still resolve a fixture. Only the current
+    # owner can receive coordinates from it. Name-only matches were checked above.
+    key = venue_id if venue_id and not venue_id.startswith("name:") else None
+    filled = conn.execute(
+        """UPDATE core.venues v SET latitude=coalesce(latitude,%(lat)s), longitude=coalesce(longitude,%(lon)s), updated_at=now()
+           WHERE id=%(id)s AND lower(name)=lower(%(name)s) AND (latitude IS NULL OR longitude IS NULL)
+             AND (latitude IS NULL OR latitude=%(lat)s::real) AND (longitude IS NULL OR longitude=%(lon)s::real)
+             AND (%(key)s::text IS NULL OR EXISTS (
+               SELECT 1 FROM core.provider_ids p WHERE p.entity_type='venue' AND p.provider='opta'
+               AND p.provider_key=%(key)s AND p.entity_id=v.id AND p.is_current FOR SHARE))""",
+        dict(id=ident, key=key, name=venue_name, lat=lat, lon=lon),
+    )
+    if located is not None and filled.rowcount:
+        located.add(ident)
     return ident
-
-
-def _resolve_venue(conn, venue_id: str | None, venue_name: str | None, lat: float | None, lon: float | None, cache: dict[str, int | None]) -> int | None:
-    return _fixture_identity(conn, "venue", venue_id, venue_name, cache, lat, lon)
 
 
 def _resolve_referee(conn, ref_id: str | None, ref_name: str | None, cache: dict[str, int | None]) -> int | None:
@@ -2245,11 +2217,16 @@ def reconcile_matches(
             ).fetchone()
         qual_round_cache[edition_id] = int(rid_q[0])
         return int(rid_q[0])
-    venue_cache: dict[str, int | None] = dict(
-        conn.execute(
-            "SELECT provider_key, entity_id FROM core.provider_ids WHERE entity_type='venue' AND provider='opta' AND is_current"
-        ).fetchall()
-    )
+    venue_cache: dict[str, int | None] = {}
+    located: set[int] = set()
+    for key, ident, complete in conn.execute(
+        """SELECT p.provider_key, p.entity_id, v.latitude IS NOT NULL AND v.longitude IS NOT NULL
+           FROM core.provider_ids p LEFT JOIN core.venues v ON v.id=p.entity_id
+           WHERE p.entity_type='venue' AND p.provider='opta' AND p.is_current"""
+    ):
+        venue_cache[key] = ident
+        if complete:
+            located.add(ident)
     ref_cache: dict[str, int | None] = dict(
         conn.execute(
             "SELECT provider_key, entity_id FROM core.provider_ids WHERE entity_type='referee' AND provider='opta' AND is_current"
@@ -2360,7 +2337,8 @@ def reconcile_matches(
             "hs_ht": fx["home_score_ht"],
             "as_ht": fx["away_score_ht"],
             "att": fx["attendance"],
-            "vid": _resolve_venue(conn, fx.get("venue_id"), fx.get("venue_name"), fx.get("venue_latitude"), fx.get("venue_longitude"), venue_cache),
+            "vid": _resolve_venue(conn, fx.get("venue_id"), fx.get("venue_name"), fx.get("venue_latitude"),
+                                  fx.get("venue_longitude"), venue_cache, located=located),
             "rid": _resolve_referee(conn, fx.get("referee_id"), fx.get("referee_name"), ref_cache),
         })
 

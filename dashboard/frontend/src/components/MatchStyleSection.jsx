@@ -38,12 +38,13 @@ export function StyleAndFaceCard({ match, clubs, style }) {
   const { td, lang } = useI18n();
   const hasStyle = Boolean(style?.axes?.length >= 4);
   const hasFace = Boolean(clubs?.home?.matches > 0 || clubs?.away?.matches > 0);
-  const [tab, setTab] = useState(hasStyle ? "profiles" : "face");
+  const [tab, setTab] = useState(null);
   const [hoveredAxis, setHoveredAxis] = useState(null);
 
   if (!hasStyle && !hasFace) return null;
 
-  const activeTab = hasStyle && hasFace ? tab : hasStyle ? "profiles" : "face";
+  const activeTab =
+    hasStyle && (!hasFace || tab !== "face") ? "profiles" : "face";
   const clubHref = (team) =>
     f.href("/clubs/", {
       id: team.id,

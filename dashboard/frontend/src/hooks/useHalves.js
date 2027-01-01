@@ -10,9 +10,15 @@ export function useHalves(feature, resource, half, enabled) {
   const { open, depth } = useDepth(feature);
   const plain = useResource(...resource(""), enabled);
   const whole = useResource(...resource(depth || "full"), enabled && !!depth);
-  const value = depth && whole.value ? whole.value : plain.value;
+  const selected =
+    depth &&
+    !whole.error &&
+    (whole.value != null || (whole.loading && plain.value == null))
+      ? whole
+      : plain;
+  const { value } = selected;
   return {
-    ...plain,
+    ...selected,
     value: useMemo(() => (open ? value : half(value)), [open, value, half]),
   };
 }

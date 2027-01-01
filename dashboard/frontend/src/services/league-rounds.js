@@ -21,10 +21,10 @@ export const roundsUrl = (route, competition, season, more = {}) =>
 export function useLeagueRounds(competition, season) {
   return useResource(
     `league-rounds:${competition || "none"}:${seasonLabel(season) || "none"}`,
-    () =>
-      json(roundsUrl("/api/rankings/rounds", competition, season)).catch(
-        missing,
-      ),
+    ({ signal } = {}) =>
+      json(roundsUrl("/api/rankings/rounds", competition, season), {
+        signal,
+      }).catch(missing),
     Boolean(competition && season),
   );
 }
@@ -32,7 +32,7 @@ export function useLeagueRounds(competition, season) {
 export function useLeagueRound(competition, season, round) {
   return useResource(
     `league-round:${competition || "none"}:${seasonLabel(season) || "none"}:${round || "latest"}`,
-    () =>
+    ({ signal } = {}) =>
       json(
         roundsUrl(
           "/api/rankings/round",
@@ -40,6 +40,7 @@ export function useLeagueRound(competition, season, round) {
           season,
           round ? { round } : {},
         ),
+        { signal },
       ).catch(missing),
     Boolean(competition && season),
   );
@@ -49,12 +50,13 @@ export function useLeagueRound(competition, season, round) {
 export function useLeagueRace(competition, season, round) {
   return useResource(
     `league-race:${competition || "none"}:${seasonLabel(season) || "none"}:${round || "latest"}`,
-    () =>
+    ({ signal } = {}) =>
       json(
         roundsUrl("/api/rankings/round", competition, season, {
           ...(round ? { round } : {}),
           race: "all",
         }),
+        { signal },
       ).catch(missing),
     Boolean(competition && season),
   );

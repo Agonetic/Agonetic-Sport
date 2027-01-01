@@ -39,7 +39,6 @@ import {
 import {
   beforeMatch,
   clubMetric,
-  clubSquad,
   clubSummary,
 } from "../services/club-analysis.js";
 import {
@@ -49,7 +48,6 @@ import {
   inForm,
   place,
   profileCount,
-  SEASON_MINUTES,
   tableRow,
   tableSlices,
   useCompetitionTable,
@@ -121,13 +119,21 @@ function Pills({ club }) {
   );
 }
 
+function forecastReading(match, answer, t) {
+  return matchForecastReading(
+    answer,
+    match.home?.name || t("filters.venue.home"),
+    match.away?.name || t("filters.venue.away"),
+  );
+}
+
 /** The scoreboard's strip (§ 81.2): kept untouched per user decision. */
 export function PreviewStrip({ match }) {
   const { t, td } = useI18n();
-  const forecast = matchForecastReading(
+  const forecast = forecastReading(
+    match,
     useMatchForecast(match.id),
-    match.home?.name || t("filters.venue.home"),
-    match.away?.name || t("filters.venue.away"),
+    t,
   )?.forecast;
   const clubs = useClubs(match);
   const tiles = [];
@@ -190,18 +196,7 @@ export function PreviewStrip({ match }) {
   );
 }
 
-/** Best season Score Agonetic player of one club (>= 300 minutes), used as spotlight fallback (GH #441). */
-function bestClubVegaPlayer(clubs, side) {
-  if (!clubs?.value || !clubs[side]) return null;
-  return (
-    clubSquad(clubs.value.data, clubs[side])
-      .profiles.filter((p) => p.minutes >= SEASON_MINUTES && isNumber(p.score))
-      .sort((a, b) => b.score - a.score)[0] || null
-  );
-}
-
-/** Of the players the « Absents » card shows, the one with the best season grade/Score Agonetic (>= 300 mins). */
-function greatAbsent(match, clubs, absents, t, td, locale) {
+function greatAbsent(clubs, absents, t, td, locale) {
   const [best] = topAbsentStars(clubs, absents, 1);
   if (!best) return null;
   const { profile, absence } = best;
@@ -340,9 +335,12 @@ function ModelVerdictCard({ match, answer, reading, clubs, absents, onBench }) {
               <dt>{td("match.preview.mostLikelyScore")}</dt>
               <dd>
                 {f.score[0]} – {f.score[1]}{" "}
-                {grid && isNumber(f.grid[f.score[0]]?.[f.score[1]]) && (
-                  <small>{probability(f.grid[f.score[0]][f.score[1]])}</small>
-                )}
+                {grid &&
+                  f.score[0] < grid.last &&
+                  f.score[1] < grid.last &&
+                  isNumber(f.grid[f.score[0]]?.[f.score[1]]) && (
+                    <small>{probability(f.grid[f.score[0]][f.score[1]])}</small>
+                  )}
               </dd>
             </div>
             <div>
@@ -367,11 +365,7 @@ function ModelVerdictCard({ match, answer, reading, clubs, absents, onBench }) {
           </>
         )}
         <React.Suspense fallback={null}>
-          <TrackRecord
-            match={match}
-            chance={Math.max(f.home, f.draw, f.away)}
-            onBench={onBench}
-          />
+          <TrackRecord match={match} forecast={f} onBench={onBench} />
         </React.Suspense>
       </dl>
 
@@ -487,12 +481,17 @@ function ModelVerdictCard({ match, answer, reading, clubs, absents, onBench }) {
   );
 }
 
-function useSpotlights(match, clubs, absents) {
+function useSpotlights(match, clubs, absents, playerRows) {
   const { t, td, locale } = useI18n();
   const spotlights = [];
   if (clubs.value) {
     for (const side of ["home", "away"]) {
-      const formPlayer = inForm(clubs.value.data, clubs[side]);
+      const squad = playerRows.filter((p) => p.side === side);
+      const formPlayer = inForm(
+        clubs.value.data,
+        clubs[side],
+        new Set(squad.map((p) => p.id)),
+      );
       if (formPlayer) {
         spotlights.push({
           key: side,
@@ -505,7 +504,7 @@ function useSpotlights(match, clubs, absents) {
           figure: number(matchGrade10(formPlayer.grade), 1),
         });
       } else {
-        const p = bestClubVegaPlayer(clubs, side);
+        const p = squad.find((p) => p.rank === 1);
         if (p) {
           spotlights.push({
             key: side,
@@ -521,15 +520,12 @@ function useSpotlights(match, clubs, absents) {
       }
     }
   }
-  const missing = greatAbsent(match, clubs, absents, t, td, locale);
+  const missing = greatAbsent(clubs, absents, t, td, locale);
   if (missing) {
     spotlights.push({
+      ...missing,
       key: "absent",
-      side: missing.side,
       eyebrow: td("match.preview.bigAbsent"),
-      player: missing.player,
-      sub: missing.sub,
-      figure: missing.figure,
     });
   }
 
@@ -633,29 +629,43 @@ function ScoreGrid({ match, grid, reading }) {
       role="table"
       aria-label={td("match.preview.scoreGridAria")}
     >
-      <span
-        className={s.corner}
-        role="presentation"
-        title={td("match.preview.scoreGridCorner", {
-          home: match.home.name,
-          away: match.away.name,
-        })}
-      >
-        <ClubCrest club={match.away} size={16} label />
-        <ClubCrest club={match.home} size={16} label />
-      </span>
-      {grid[0].map((_, j) => (
-        <span key={"a" + j} className={`${s.axis} ${k.awayText}`}>
-          {label(j)}
+      <div role="row">
+        <span
+          className={s.corner}
+          role="cell"
+          title={td("match.preview.scoreGridCorner", {
+            home: match.home.name,
+            away: match.away.name,
+          })}
+        >
+          <ClubCrest club={match.away} size={16} label />
+          <ClubCrest club={match.home} size={16} label />
         </span>
-      ))}
+        {grid[0].map((_, j) => (
+          <span
+            key={j}
+            className={`${s.axis} ${k.awayText}`}
+            role="columnheader"
+            aria-label={`${match.away.name} ${label(j)}`}
+          >
+            {label(j)}
+          </span>
+        ))}
+      </div>
       {grid.map((row, i) => (
-        <React.Fragment key={i}>
-          <span className={`${s.axis} ${k.homeText}`}>{label(i)}</span>
+        <div role="row" key={i}>
+          <span
+            className={`${s.axis} ${k.homeText}`}
+            role="rowheader"
+            aria-label={`${match.home.name} ${label(i)}`}
+          >
+            {label(i)}
+          </span>
           {row.map((v, j) => (
             <span
               key={j}
               className={s.cell}
+              role="cell"
               data-score-cell={`${i}–${j}`}
               data-side={i > j ? "home" : i < j ? "away" : "draw"}
               data-likely={
@@ -670,7 +680,7 @@ function ScoreGrid({ match, grid, reading }) {
               <small>%</small>
             </span>
           ))}
-        </React.Fragment>
+        </div>
       ))}
     </div>
   );
@@ -713,7 +723,6 @@ function GoalsView({ match, f, reading }) {
   );
 }
 
-/** « Forme · 10 derniers matchs » enriched with Last-6 clinical delta & multi-comp schedule congestion. */
 function FormChart({ matches, max, locale }) {
   const { td, t } = useI18n();
   const [index, focus] = useState(null);
@@ -969,7 +978,6 @@ function FormCard({ match, clubs, congestion = [] }) {
   );
 }
 
-/** Absences by team with return dates when available. */
 function CompactAbsencesCard({ match, absents }) {
   const f = useFootballData();
   const { td, lang, locale } = useI18n();
@@ -977,7 +985,6 @@ function CompactAbsencesCard({ match, absents }) {
     { key: "home", ...absents.home },
     { key: "away", ...absents.away },
   ];
-  if (!absents.loading && sides.every((x) => !x.state.value)) return null;
 
   return (
     <Card title={td("match.absents")} data-preview="absents">
@@ -989,7 +996,7 @@ function CompactAbsencesCard({ match, absents }) {
               ? "…"
               : !view
                 ? td("absence.notSpecifiedLower")
-                : String(rows.length);
+                : String(view.byPlayer.size);
           return (
             <section
               key={key}
@@ -1074,13 +1081,10 @@ function CompactAbsencesCard({ match, absents }) {
   );
 }
 
-/** « L'enjeu au classement » enriched with xPos column & compact Table vs xPos dumbbells alongside MC histograms. */
-function StakesCard({ match, table, xpos }) {
+function StakesCard({ match, row, xpos }) {
   const { t, td, lang } = useI18n();
   const ids = [match.home.id, match.away.id];
-  const row = tableRow(table, match.home.id) || tableRow(table, match.away.id);
   const projection = useSeasonProjection(match.leagueId, match.season);
-  if (!row) return null;
   const slices = tableSlices(row.table.rows, ids);
   const league =
     projection && (!projection.format || projection.format === "league");
@@ -1315,7 +1319,6 @@ function StakesCard({ match, table, xpos }) {
   );
 }
 
-/** « Confrontations précédentes » (§ 81.8). */
 function previousMeetings(match, fixtures) {
   const ids = [match.home.id, match.away.id];
   return fixtures
@@ -1487,11 +1490,7 @@ function PreviewIndex({ sections, current, select }) {
 export default function MatchPreview({ match }) {
   const { t, td } = useI18n();
   const answer = useMatchForecast(match.id);
-  const reading = matchForecastReading(
-    answer,
-    match.home?.name || t("filters.venue.home"),
-    match.away?.name || t("filters.venue.away"),
-  );
+  const reading = forecastReading(match, answer, t);
   const clubs = useClubs(match);
   const absents = useUpcomingAbsences(match);
   const table = useCompetitionTable(match);
@@ -1504,7 +1503,7 @@ export default function MatchPreview({ match }) {
     () => (ready ? keyPlayerRows(match, clubs, absents, insights) : []),
     [ready, match, clubs, absents, insights],
   );
-  const spotlights = useSpotlights(match, clubs, absents);
+  const spotlights = useSpotlights(match, clubs, absents, playerRows);
   const meetings = useMemo(
     () => previousMeetings(match, clubs.value?.fixtures || []),
     [match, clubs.value],
@@ -1514,9 +1513,8 @@ export default function MatchPreview({ match }) {
   );
   const hasPlayers =
     hasAbsents || playerRows.length > 0 || spotlights.length > 0;
-  const hasStakes = Boolean(
-    tableRow(table, match.home.id) || tableRow(table, match.away.id),
-  );
+  const stakes =
+    tableRow(table, match.home.id) || tableRow(table, match.away.id);
   const hasForm = Boolean(
     clubs.home?.forms?.length || clubs.away?.forms?.length,
   );
@@ -1544,13 +1542,14 @@ export default function MatchPreview({ match }) {
       td("match.prevMeetings"),
       td("match.preview.historyShort"),
     ],
-    hasStakes && [
+    stakes && [
       "stakes",
       td("match.preview.stakesTitle"),
       td("match.preview.stakesShort"),
     ],
   ].filter(Boolean);
-  const current = sections.some(([key]) => key === view) ? view : "overview";
+  const current =
+    ready && sections.some(([key]) => key === view) ? view : "overview";
   const overview = current === "overview";
   return (
     <div className={s.preview}>
@@ -1566,7 +1565,7 @@ export default function MatchPreview({ match }) {
               reading={reading}
               clubs={clubs}
               absents={absents}
-              onBench={benched ? () => setView("bench") : undefined}
+              onBench={ready && benched ? () => setView("bench") : undefined}
             />
             <PlanGate
               feature="matchScores"
@@ -1592,38 +1591,32 @@ export default function MatchPreview({ match }) {
               congestion={insights?.congestion || []}
             />
           </div>
-          {current === "analysis" && (
-            <div className={s.section} data-preview-section="analysis">
+          {(current === "analysis" || current === "bench") && (
+            <div className={s.section} data-preview-section={current}>
               <React.Suspense
+                key={current}
                 fallback={
                   <Skeleton label={td("match.preview.loading")} lines={8} />
                 }
               >
-                <PreviewAnalysis
-                  key={match.id}
-                  match={match}
-                  answer={answer}
-                  clubs={clubs}
-                  absents={absents}
-                />
-              </React.Suspense>
-            </div>
-          )}
-          {current === "bench" && (
-            <div className={s.section} data-preview-section="bench">
-              <React.Suspense
-                fallback={
-                  <Skeleton label={td("match.preview.loading")} lines={8} />
-                }
-              >
-                <PlanGate
-                  feature="matchAnalysis"
-                  title={td("match.bench")}
-                  says="bench"
-                  lines={8}
-                >
-                  <Bench key={match.id} match={match} live={live} />
-                </PlanGate>
+                {current === "analysis" ? (
+                  <PreviewAnalysis
+                    key={match.id}
+                    match={match}
+                    answer={answer}
+                    clubs={clubs}
+                    absents={absents}
+                  />
+                ) : (
+                  <PlanGate
+                    feature="matchAnalysis"
+                    title={td("match.bench")}
+                    says="bench"
+                    lines={8}
+                  >
+                    <Bench key={match.id} match={match} live={live} />
+                  </PlanGate>
+                )}
               </React.Suspense>
             </div>
           )}
@@ -1683,6 +1676,7 @@ export default function MatchPreview({ match }) {
                 )}
                 <Pair>
                   <StyleAndFaceCard
+                    key={match.id}
                     match={match}
                     clubs={clubs}
                     style={insights?.style}
@@ -1701,7 +1695,7 @@ export default function MatchPreview({ match }) {
           )}
           {current === "stakes" && (
             <div className={s.section} data-preview-section="stakes">
-              <StakesCard match={match} table={table} xpos={insights?.xpos} />
+              <StakesCard match={match} row={stakes} xpos={insights?.xpos} />
             </div>
           )}
         </>

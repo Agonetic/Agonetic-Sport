@@ -832,7 +832,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
 
     def test_bulk_review_respects_operator_changes_disputes_and_key_owners(self):
         from vega.panna.identity_cli import manage_entity_alias, resolve_identity_review
-        from vega.panna.reconcile import record_review, resolve_pending_team_reviews
+        from vega.panna.reconcile import _TIER3_COMPETITIONS, record_review, resolve_pending_team_reviews
 
         self._reset()
         x = self.db.execute
@@ -853,7 +853,8 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             operator.execute("SET statement_timeout = '2s'")
 
             def interleave(conn, query, params=None, **kw):
-                if conn is self.db and "SELECT DISTINCT tid" in str(query):
+                # The reviews and candidate clubs have been read but no decision has been locked.
+                if conn is self.db and _TIER3_COMPETITIONS in str(query):
                     resolve_identity_review(operator, entity_type="team", provider="opta", provider_key="ignore",
                                             action="ignore", resolved_by="operator")
                     record_review(operator, "team", "opta", "dispute", "dispute", [candidates["dispute"]],

@@ -19,7 +19,7 @@ The full-file native player comparison must leave PostgreSQL idle outside
 a transaction. A write retry must roll back all earlier claims and see a
 new veto without re-running inference. A caller-owned transaction stays open.
 """
-from contextlib import redirect_stdout, redirect_stderr
+from contextlib import contextmanager, redirect_stdout, redirect_stderr
 import io
 import json
 import os
@@ -457,30 +457,136 @@ class CompetitionRecovery(unittest.TestCase):
             with self.subTest(attempt=attempt):
                 self.assertEqual(actual, flags)
 
-    def test_competition_losing_a_key_cannot_supply_fixtures_or_leave_an_orphan(self):
+    @contextmanager
+    def competing_claims(self, kind, owners):
         import psycopg
-        from vega.panna.reconcile import reconcile_competitions
-
-        x = self.db.execute
-        x("INSERT INTO core.competitions(id, name) VALUES (91,'Premier League'), (92,'Owner'), (93,'Other owner')")
         execute = type(self.db).execute
-        owners = {"EPL": 92, "UCL": 93}
         with psycopg.connect(DSN, autocommit=True) as operator:
             operator.execute("SET ROLE vega_collect")
             operator.execute("SET statement_timeout = '2s'")
 
             def interleave(conn, query, params=None, **kw):
                 if conn is self.db and "INSERT INTO core.provider_ids" in str(query):
-                    key = next(k for k in owners if k in params)
-                    operator.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
-                                        VALUES ('competition','opta',%s,%s)""", (key, owners[key]))
+                    for key, owner in owners.items():
+                        if key in params:
+                            operator.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                                                VALUES (%s,'opta',%s,%s)""", (kind, key, owner))
                 return execute(conn, query, params, **kw)
 
             with patch.object(type(self.db), "execute", interleave):
-                linked = reconcile_competitions(self.db, set(owners), set())
+                yield
+
+    def test_competition_losing_a_key_cannot_supply_fixtures_or_leave_an_orphan(self):
+        from vega.panna.reconcile import reconcile_competitions
+
+        x = self.db.execute
+        x("INSERT INTO core.competitions(id, name) VALUES (91,'Premier League'), (92,'Owner'), (93,'Other owner')")
+        owners = {"EPL": 92, "UCL": 93}
+        with self.competing_claims("competition", owners):
+            linked = reconcile_competitions(self.db, set(owners), set())
         self.assertEqual(linked, {})
         self.assertEqual(x("SELECT count(*) FROM core.competitions").fetchone()[0], 3)
         self.assertEqual(reconcile_competitions(self.db, set(owners), set()), owners)
+
+    def test_lost_team_claim_rolls_back_only_the_unconfirmed_club(self):
+        from vega.panna.reconcile import reconcile_teams
+
+        x = self.db.execute
+        x("INSERT INTO core.teams(id, name) VALUES (91,'Owner')")
+        games = [dict(competition="EPL", match_date=None, home_score=None, away_score=None,
+                      home_team_id="east", home_team="East Town", away_team_id="west", away_team="West City")]
+        self.assertEqual(reconcile_teams(self.db, games, set(), dry_run=True)[1]["auto_created"], 2)
+        with self.db.transaction(), self.competing_claims("team", {"west": 91}):
+            linked, stats = reconcile_teams(self.db, games, set())
+        self.assertEqual(set(linked), {"east"})
+        self.assertEqual((stats["auto_created"], stats["ambiguous"]), (1, 1))
+        self.assertEqual(dict(x("SELECT id,name FROM core.teams")), {91: "Owner", linked["east"]: "East Town"})
+        retry, stats = reconcile_teams(self.db, games, set())
+        self.assertEqual(retry, {**linked, "west": 91})
+        self.assertEqual(stats["auto_created"], 0)
+
+    def test_lost_fixture_claims_leave_no_orphans_or_cached_proposals(self):
+        from vega.panna.reconcile import _resolve_referee, _resolve_venue
+
+        x = self.db.execute
+        x("INSERT INTO core.venues(id, name) VALUES (91,'Ground')")
+        x("INSERT INTO core.referees(id, name) VALUES (92,'Official')")
+        for kind, owner, resolve in (
+            ("venue", 91, lambda cache: _resolve_venue(self.db, "key", "Stadium", 40, 7, cache)),
+            ("referee", 92, lambda cache: _resolve_referee(self.db, "key", "Alex Smith", cache)),
+        ):
+            with self.subTest(kind=kind):
+                cache = {}
+                with self.competing_claims(kind, {"key": owner}):
+                    self.assertIsNone(resolve(cache))
+                self.assertEqual(cache, {})
+                self.assertEqual(resolve(cache), owner)
+        self.assertEqual(x("SELECT id,latitude,longitude FROM core.venues").fetchall(), [(91, None, None)])
+        self.assertEqual(x("SELECT id FROM core.referees").fetchall(), [(92,)])
+
+    def test_only_a_current_ground_with_compatible_evidence_gains_coordinates(self):
+        from vega.panna.reconcile import _resolve_venue
+
+        x = self.db.execute
+        x("""INSERT INTO core.venues(id, name, latitude) VALUES
+             (91,'Park',45.25), (92,'Park',NULL), (93,'Park',NULL), (94,'Vale',NULL)""")
+        x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current) VALUES
+             ('venue','opta','north',91,true),('venue','opta','south',92,true),('venue','opta','old',93,false),
+             ('venue','opta','west',94,true)""")
+        cache = {"north": 91, "missing": 93, "west": 94}
+
+        def locations():
+            return x("SELECT latitude,longitude,xmin::text FROM core.venues ORDER BY id").fetchall()
+
+        before = locations()
+        for key, lat, lon in (("north", 44, 7), ("south", 41, None), ("south", 100, 5),
+                              ("missing", 40, 6), ("old", 40, 7), ("west", 40, 7)):
+            _resolve_venue(self.db, key, "Park", lat, lon, cache)
+        self.assertEqual(locations(), before)
+        self.assertEqual(_resolve_venue(self.db, "north", "PARK", 45.25, 7, cache), 91)
+        self.assertEqual(_resolve_venue(self.db, "south", "Park", 41, 5, {}), 92)
+        enriched = locations()
+        self.assertEqual([row[:2] for row in enriched], [(45.25, 7), (41, 5), (None, None), (None, None)])
+        self.assertEqual(_resolve_venue(self.db, "south", "Park", 41, 5, cache), 92)
+        self.assertEqual(_resolve_venue(self.db, "north", "Park", 35, 8, cache), 91)
+        self.assertEqual(locations(), enriched)
+
+    def test_invalid_location_cannot_abort_a_new_ground_or_conflate_a_namesake(self):
+        from vega.panna.reconcile import _resolve_venue
+
+        x = self.db.execute
+        x("INSERT INTO core.venues(name, latitude, longitude) VALUES ('Park', 52, 1)")
+        self.assertIsNone(_resolve_venue(self.db, "other", "Park", 95, 1, {}))
+        for key, lat, lon in (("Main", 95, 1), ("South", 14, -201)):
+            with self.subTest(key=key):
+                ident = _resolve_venue(self.db, key, key, lat, lon, {})
+                self.assertEqual(x("SELECT latitude,longitude FROM core.venues WHERE id=%s", (ident,)).fetchone(),
+                                 (None, None))
+                self.assertEqual(_resolve_venue(self.db, key, key, 44, -3, {}), ident)
+                self.assertEqual(x("SELECT latitude,longitude FROM core.venues WHERE id=%s", (ident,)).fetchone(),
+                                 (44, -3))
+
+    def test_reloaded_fixture_supplies_a_ground_location_once(self):
+        from datetime import date
+        from vega.panna.ingest import load_fixtures
+
+        def reload(directory, **location):
+            path = _write_parquet(directory, "fixtures.parquet", {
+                "match_id": ["match"], "competition": ["EPL"], "season": ["2025/2026"],
+                "match_date": [date(2025, 9, 1)], "match_status": ["Played"],
+                "home_team_id": ["north"], "away_team_id": ["west"], "home_team": ["North"], "away_team": ["West"],
+                "home_score": [2], "away_score": [1], "venue_id": ["park"], "venue_name": ["City Oval"], **location,
+            })
+            load_fixtures(self.db, path, set(), set())
+            return self.db.execute("SELECT id,latitude,longitude,xmin::text FROM core.venues").fetchall()
+
+        with tempfile.TemporaryDirectory() as root:
+            initial, = reload(Path(root))
+            self.assertEqual(initial[1:3], (None, None))
+            coords = dict(venue_latitude=[41.0], venue_longitude=[7.0])
+            located, = reload(Path(root), **coords)
+            self.assertEqual(located[:3], (initial[0], 41.0, 7.0))
+            self.assertEqual(reload(Path(root), **coords), [located])
 
     def test_competition_repair_rejects_empty_name_matches_and_cross_gender_merges(self):
         from vega.panna.reconcile import repair_duplicate_entities

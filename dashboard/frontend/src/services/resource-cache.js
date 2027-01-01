@@ -1,3 +1,15 @@
+function lostConnection(error) {
+  return (
+    error instanceof TypeError && error.final === true && error.status == null
+  );
+}
+
+/** Keep an exhausted connection cut visible to the online listener, even for optional data. */
+export function optionalData(error, fallback = null) {
+  if (lostConnection(error) || error?.name === "AbortError") throw error;
+  return fallback;
+}
+
 /** Shared, bounded client reads. A failed refresh never discards a valid value. */
 export function createResourceCache({
   maxAge = 5 * 60_000,
@@ -105,13 +117,7 @@ export function createResourceCache({
                 error,
                 at: now(),
                 keepError,
-                // public-api-fetch marks a GET that exhausted its connection
-                // checks. An HTTP answer or an application error does not qualify.
-                retryOnline:
-                  !reconnecting &&
-                  error instanceof TypeError &&
-                  error.final === true &&
-                  error.status == null,
+                retryOnline: !reconnecting && lostConnection(error),
               };
             publish(item, {
               key,

@@ -305,3 +305,12 @@ test("identity searches start at two characters, encode the query and forward ca
     /indisponible/,
   );
 });
+
+test("the player picker reuses results only within a publication", async () => {
+  let calls = 0;
+  const fetcher = async () => Response.json({ players: [{ id: ++calls }], clubs: [] });
+  const search = async generation => (await searchIdentities("Madrid", "2026/2027", { fetcher, generation })).players[0].id;
+  assert.equal(await search("11"), 1);
+  assert.equal(await search("11"), 1);
+  assert.equal(await search("12"), 2);
+});

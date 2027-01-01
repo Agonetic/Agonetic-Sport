@@ -1040,7 +1040,8 @@ def level_pass(matches, leagues, index, seeds, weights, *, initial=ELO_INITIAL, 
             spread += eh * (1 - eh)
         rating[h] = rh + k * weight * (result - eh)
         rating[a] = ra + k * weight * ((1 - result) - (1 - eh))
-    return lam, grad, (resid / spread if spread else 1.0)
+    # Exact draws between equally rated sides give no estimate of dispersion.
+    return lam, grad, (resid / spread if resid and spread else 1.0)
 
 
 def _edge(lam, grad, i, j, mean, precision, ell):

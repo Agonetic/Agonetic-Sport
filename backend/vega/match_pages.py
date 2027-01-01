@@ -43,38 +43,55 @@ TIMEOUT_SECONDS = 15
 MAX_BYTES = 6 * 1024 * 1024
 
 # The matches a page is kept for: those the site opens as finished, with a detail (api.match_detail_fixtures, 200).
-KEPT_MATCHES = f"""
+MATCHES_WITH_DETAILS = """
   FROM core.matches m
   JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL
   JOIN core.match_coverage mc ON mc.season_id = m.season_id AND mc.match_id = m.id
     AND 'ok' IN (mc.player_stats::text, mc.team_stats::text, mc.events::text, mc.shots::text, mc.lineups::text)
-  LEFT JOIN ops.resource_versions v ON v.resource_kind = 'match' AND v.resource_id = m.id
+  LEFT JOIN ops.resource_versions v ON v.resource_kind = 'match' AND v.resource_id = m.id"""
+IN_WINDOW = f"m.status = 'finished' AND m.kickoff_at BETWEEN now() - interval '{WINDOW}' AND now()"
+KEPT_MATCHES = f"""{MATCHES_WITH_DETAILS}
   LEFT JOIN agg.match_pages p ON p.match_id = m.id
-  WHERE m.status = 'finished' AND m.kickoff_at BETWEEN now() - interval '{WINDOW}' AND now()"""
+  WHERE {IN_WINDOW}"""
 
 DUE_SQL = f"""SELECT m.id {KEPT_MATCHES}
     AND NOT m.id = ANY(%(aside)s)
     AND (p.match_id IS NULL OR p.form <> %(form)s OR p.revision <> m.revision OR p.version <> coalesce(v.version, 0) OR p.read_at < now() - {RENEW})
   ORDER BY m.kickoff_at DESC, m.id DESC LIMIT %(limit)s"""
 
-# One line a match: what the page shows that neither its revision nor its version counts. The grades as they are shown, in
-# their order: the night's computation moves nearly all of them by less than what is read.
-STAMPS = """
+# Track both displayed precisions (one decimal on 100 and on 10), visibility and ties.
+# The page adds shot probabilities before rounding, so its inputs must keep their precision.
+STAMPS = f"""
 SELECT m.id, coalesce(k.provider_key, 'm_v' || lpad(m.id::text, 7, '0')) AS key, m.revision, coalesce(v.version, 0) AS version,
   md5(concat_ws('|', h.name, h.crest_asset_id, a.name, a.crest_asset_id, c.name, c.logo_asset_id, r.name,
-    (SELECT string_agg(concat_ws(':', g.player_id, g.team_id, g.role, g.minutes, round((100 / (1 + power(10, -g.z / 4.0)))::numeric, 1)), ',' ORDER BY g.z DESC, g.player_id)
-       FROM agg.player_match_grades g WHERE g.season_id = m.season_id AND g.match_id = m.id),
-    (SELECT string_agg(concat_ws(':', x.shot_no, round(x.xg::numeric, 3), x.shot_version), ',' ORDER BY x.shot_no)
+    (SELECT string_agg(concat_ws(':', player_id, team_id, role, minutes, round(grade, 1), round(grade), shown,
+                                  shown AND previous = score,
+                                  -- rankings.mjs compares with the first in the tie, not simply the previous player.
+                                  CASE WHEN shown AND previous <> score AND previous - score <= 1e-9
+                                       THEN previous::text || ':' || score::text END), ',' ORDER BY score DESC, player_id)
+       FROM (
+         SELECT *, lag(score) OVER (PARTITION BY shown ORDER BY score DESC, player_id) AS previous
+           FROM (
+             SELECT g.player_id, g.team_id, g.role, g.minutes, g.z::numeric::float8 AS score,
+                    g.minutes >= 20 OR abs(g.z::numeric::float8) >= 1 AS shown,
+                    (100 / (1 + power(10, -g.z / 4.0)))::numeric AS grade
+               FROM agg.player_match_grades g WHERE g.season_id = m.season_id AND g.match_id = m.id
+           ) scores
+       ) ranked),
+    (SELECT string_agg(concat_ws(':', x.shot_no, x.xg, x.shot_version), ',' ORDER BY x.shot_no)
        FROM agg.shot_xg x WHERE x.season_id = m.season_id AND x.match_id = m.id),
     (SELECT string_agg(concat_ws(':', w.channel_key, w.platform, w.video_id, w.embeddable,
-                         w.territories, w.source <> 'youtube_rss', coalesce(w.region_allowed, '{}'), coalesce(w.region_blocked, '{}')),
+                         w.territories, w.source <> 'youtube_rss', coalesce(w.region_allowed, '{{}}'), coalesce(w.region_blocked, '{{}}')),
                        ',' ORDER BY w.channel_key, w.platform, w.video_id)
        FROM core.match_highlights w WHERE w.match_id = m.id),
-    (SELECT string_agg(concat_ws(':', l.player_id, i.name, i.photo_asset_id), ',' ORDER BY l.player_id, l.team_id)
-       FROM core.lineup_players l JOIN core.players i ON i.id = l.player_id WHERE l.season_id = m.season_id AND l.match_id = m.id)
+    (SELECT string_agg(concat_ws(':', i.id, i.name, i.photo_asset_id), ',' ORDER BY i.id)
+       FROM (
+         SELECT l.player_id FROM core.lineup_players l WHERE l.season_id = m.season_id AND l.match_id = m.id
+         UNION
+         SELECT s.player_id FROM core.player_match_stats s WHERE s.season_id = m.season_id AND s.match_id = m.id
+       ) players JOIN core.players i ON i.id = players.player_id)
   )) AS stamp
-FROM core.matches m
-JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
+{MATCHES_WITH_DETAILS}
 JOIN core.competitions c ON c.id = cs.competition_id
 LEFT JOIN core.rounds r ON r.id = m.round_id
 LEFT JOIN core.teams ht ON ht.id = m.home_team_id
@@ -82,8 +99,7 @@ LEFT JOIN core.teams h ON h.id = coalesce(ht.merged_into, ht.id)
 LEFT JOIN core.teams awt ON awt.id = m.away_team_id
 LEFT JOIN core.teams a ON a.id = coalesce(awt.merged_into, awt.id)
 LEFT JOIN core.provider_ids k ON k.entity_type = 'match' AND k.entity_id = m.id AND k.provider = 'pitchapi' AND k.is_current
-LEFT JOIN ops.resource_versions v ON v.resource_kind = 'match' AND v.resource_id = m.id
-WHERE m.id = ANY(%(ids)s)"""
+WHERE m.id = ANY(%(ids)s) AND {IN_WINDOW}"""
 
 
 def stamps(conn, ids):
@@ -189,12 +205,12 @@ class Keeper:
             self._leave(ident, mark, now)
             return "waiting"
         try:
-            write(conn, ident, mark, answer)
+            saved = write(conn, ident, mark, answer)
         except Exception:
             self._leave(ident, mark, now)
             raise
         self.aside.pop(ident, None)
-        return "written"
+        return "written" if saved else None
 
     def _leave(self, ident, mark, now, *, again=True):
         times = max(self.aside[ident][2] + again, 1) if ident in self.aside else 1
@@ -204,14 +220,17 @@ class Keeper:
         self.look = now + LOOK_SECONDS
         # One whose data arrived starts again; one whose time is up keeps its count.
         marks = stamps(conn, sorted(self.aside))
-        self.aside = {ident: left for ident, left in self.aside.items() if marks.get(ident, left[1])[1:3] == left[1][1:3]}
+        self.aside = {ident: left for ident, left in self.aside.items() if ident in marks and marks[ident][1:3] == left[1][1:3]}
         waiting = {ident for ident, left in self.aside.items() if left[0] > now}
         changed, after = moved(conn, self.after)
         if after < self.after or not after:
             prune(conn)
         self.after = after
         self.changed = [i for i in dict.fromkeys(self.changed + changed) if i not in waiting]
-        last = conn.execute("SELECT match_id, form FROM agg.match_pages ORDER BY read_at DESC LIMIT 1").fetchone()
+        last = conn.execute(
+            "SELECT match_id, form FROM agg.match_pages WHERE NOT match_id = ANY(%s) ORDER BY read_at DESC LIMIT 1",
+            (list(waiting),),
+        ).fetchone()
         missing = due(conn, self.form or (last[1] if last else ""), waiting)
         # The matches just played, then what changed, then the rest of those with no page.
         self.queue = list(dict.fromkeys(missing[:DUE // 4] + self.changed[:DUE // 2] + missing[DUE // 4:]))

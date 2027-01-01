@@ -106,7 +106,8 @@ export function topAbsentStars(clubs, absents, limit = 2) {
         : isNumber(p.grade)
           ? p.grade
           : -1;
-      if (rankScore < 0) continue;
+      if (rankScore < 0 || found.some((star) => star.profile.id === p.id))
+        continue;
       found.push({
         side,
         name: a.player.name,

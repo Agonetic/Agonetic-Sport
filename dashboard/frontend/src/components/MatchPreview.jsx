@@ -39,7 +39,6 @@ import {
 import {
   beforeMatch,
   clubMetric,
-  clubSquad,
   clubSummary,
 } from "../services/club-analysis.js";
 import {
@@ -49,7 +48,6 @@ import {
   inForm,
   place,
   profileCount,
-  SEASON_MINUTES,
   tableRow,
   tableSlices,
   useCompetitionTable,
@@ -190,18 +188,8 @@ export function PreviewStrip({ match }) {
   );
 }
 
-/** Best season Score Agonetic player of one club (>= 300 minutes), used as spotlight fallback (GH #441). */
-function bestClubVegaPlayer(clubs, side) {
-  if (!clubs?.value || !clubs[side]) return null;
-  return (
-    clubSquad(clubs.value.data, clubs[side])
-      .profiles.filter((p) => p.minutes >= SEASON_MINUTES && isNumber(p.score))
-      .sort((a, b) => b.score - a.score)[0] || null
-  );
-}
-
 /** Of the players the « Absents » card shows, the one with the best season grade/Score Agonetic (>= 300 mins). */
-function greatAbsent(match, clubs, absents, t, td, locale) {
+function greatAbsent(clubs, absents, t, td, locale) {
   const [best] = topAbsentStars(clubs, absents, 1);
   if (!best) return null;
   const { profile, absence } = best;
@@ -340,9 +328,12 @@ function ModelVerdictCard({ match, answer, reading, clubs, absents, onBench }) {
               <dt>{td("match.preview.mostLikelyScore")}</dt>
               <dd>
                 {f.score[0]} – {f.score[1]}{" "}
-                {grid && isNumber(f.grid[f.score[0]]?.[f.score[1]]) && (
-                  <small>{probability(f.grid[f.score[0]][f.score[1]])}</small>
-                )}
+                {grid &&
+                  f.score[0] < grid.last &&
+                  f.score[1] < grid.last &&
+                  isNumber(f.grid[f.score[0]]?.[f.score[1]]) && (
+                    <small>{probability(f.grid[f.score[0]][f.score[1]])}</small>
+                  )}
               </dd>
             </div>
             <div>
@@ -367,11 +358,7 @@ function ModelVerdictCard({ match, answer, reading, clubs, absents, onBench }) {
           </>
         )}
         <React.Suspense fallback={null}>
-          <TrackRecord
-            match={match}
-            chance={Math.max(f.home, f.draw, f.away)}
-            onBench={onBench}
-          />
+          <TrackRecord match={match} forecast={f} onBench={onBench} />
         </React.Suspense>
       </dl>
 
@@ -487,12 +474,17 @@ function ModelVerdictCard({ match, answer, reading, clubs, absents, onBench }) {
   );
 }
 
-function useSpotlights(match, clubs, absents) {
+function useSpotlights(match, clubs, absents, playerRows) {
   const { t, td, locale } = useI18n();
   const spotlights = [];
   if (clubs.value) {
     for (const side of ["home", "away"]) {
-      const formPlayer = inForm(clubs.value.data, clubs[side]);
+      const squad = playerRows.filter((p) => p.side === side);
+      const formPlayer = inForm(
+        clubs.value.data,
+        clubs[side],
+        new Set(squad.map((p) => p.id)),
+      );
       if (formPlayer) {
         spotlights.push({
           key: side,
@@ -505,7 +497,7 @@ function useSpotlights(match, clubs, absents) {
           figure: number(matchGrade10(formPlayer.grade), 1),
         });
       } else {
-        const p = bestClubVegaPlayer(clubs, side);
+        const p = squad.find((p) => p.rank === 1);
         if (p) {
           spotlights.push({
             key: side,
@@ -521,7 +513,7 @@ function useSpotlights(match, clubs, absents) {
       }
     }
   }
-  const missing = greatAbsent(match, clubs, absents, t, td, locale);
+  const missing = greatAbsent(clubs, absents, t, td, locale);
   if (missing) {
     spotlights.push({
       key: "absent",
@@ -633,29 +625,43 @@ function ScoreGrid({ match, grid, reading }) {
       role="table"
       aria-label={td("match.preview.scoreGridAria")}
     >
-      <span
-        className={s.corner}
-        role="presentation"
-        title={td("match.preview.scoreGridCorner", {
-          home: match.home.name,
-          away: match.away.name,
-        })}
-      >
-        <ClubCrest club={match.away} size={16} label />
-        <ClubCrest club={match.home} size={16} label />
-      </span>
-      {grid[0].map((_, j) => (
-        <span key={"a" + j} className={`${s.axis} ${k.awayText}`}>
-          {label(j)}
+      <div role="row">
+        <span
+          className={s.corner}
+          role="cell"
+          title={td("match.preview.scoreGridCorner", {
+            home: match.home.name,
+            away: match.away.name,
+          })}
+        >
+          <ClubCrest club={match.away} size={16} label />
+          <ClubCrest club={match.home} size={16} label />
         </span>
-      ))}
+        {grid[0].map((_, j) => (
+          <span
+            key={j}
+            className={`${s.axis} ${k.awayText}`}
+            role="columnheader"
+            aria-label={`${match.away.name} ${label(j)}`}
+          >
+            {label(j)}
+          </span>
+        ))}
+      </div>
       {grid.map((row, i) => (
-        <React.Fragment key={i}>
-          <span className={`${s.axis} ${k.homeText}`}>{label(i)}</span>
+        <div role="row" key={i}>
+          <span
+            className={`${s.axis} ${k.homeText}`}
+            role="rowheader"
+            aria-label={`${match.home.name} ${label(i)}`}
+          >
+            {label(i)}
+          </span>
           {row.map((v, j) => (
             <span
               key={j}
               className={s.cell}
+              role="cell"
               data-score-cell={`${i}–${j}`}
               data-side={i > j ? "home" : i < j ? "away" : "draw"}
               data-likely={
@@ -670,7 +676,7 @@ function ScoreGrid({ match, grid, reading }) {
               <small>%</small>
             </span>
           ))}
-        </React.Fragment>
+        </div>
       ))}
     </div>
   );
@@ -989,7 +995,7 @@ function CompactAbsencesCard({ match, absents }) {
               ? "…"
               : !view
                 ? td("absence.notSpecifiedLower")
-                : String(rows.length);
+                : String(view.byPlayer.size);
           return (
             <section
               key={key}
@@ -1504,7 +1510,7 @@ export default function MatchPreview({ match }) {
     () => (ready ? keyPlayerRows(match, clubs, absents, insights) : []),
     [ready, match, clubs, absents, insights],
   );
-  const spotlights = useSpotlights(match, clubs, absents);
+  const spotlights = useSpotlights(match, clubs, absents, playerRows);
   const meetings = useMemo(
     () => previousMeetings(match, clubs.value?.fixtures || []),
     [match, clubs.value],
@@ -1550,7 +1556,8 @@ export default function MatchPreview({ match }) {
       td("match.preview.stakesShort"),
     ],
   ].filter(Boolean);
-  const current = sections.some(([key]) => key === view) ? view : "overview";
+  const current =
+    ready && sections.some(([key]) => key === view) ? view : "overview";
   const overview = current === "overview";
   return (
     <div className={s.preview}>
@@ -1566,7 +1573,7 @@ export default function MatchPreview({ match }) {
               reading={reading}
               clubs={clubs}
               absents={absents}
-              onBench={benched ? () => setView("bench") : undefined}
+              onBench={ready && benched ? () => setView("bench") : undefined}
             />
             <PlanGate
               feature="matchScores"
@@ -1683,6 +1690,7 @@ export default function MatchPreview({ match }) {
                 )}
                 <Pair>
                   <StyleAndFaceCard
+                    key={match.id}
                     match={match}
                     clubs={clubs}
                     style={insights?.style}

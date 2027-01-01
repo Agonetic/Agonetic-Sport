@@ -120,16 +120,15 @@ const rowGrade = (row) =>
  * A club's player in form (§ 81.3): the best mean grade over his last five matches of the season played 30 minutes or
  * more before the kick-off, three such matches at least; ties to the most minutes. Null without one.
  */
-export function inForm(data, club) {
-  const valid = new Map(
-    (club?.games || [])
-      .filter((m) => m.status === "finished")
-      .map((m) => [m.id, m]),
+export function inForm(data, club, squad) {
+  const valid = new Set(
+    (club?.games || []).filter((m) => m.status === "finished").map((m) => m.id),
   );
   const byPlayer = new Map();
   for (const row of data?.appearances || []) {
     if (
       row.teamId !== club?.id ||
+      (squad && !squad.has(row.playerId)) ||
       !valid.has(row.matchId) ||
       !(row.minutes >= 30) ||
       rowGrade(row) === null

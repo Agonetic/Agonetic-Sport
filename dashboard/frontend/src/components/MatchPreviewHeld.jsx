@@ -56,10 +56,7 @@ export function HeldPreviewStrip({ match }) {
   );
 }
 
-/**
- * The preview also waits for its insights (/api/matches/{id}/preview): its style card opens on the teams'
- * profiles only if they are in when it is first drawn, and on the face-to-face figures otherwise.
- */
+/** Waiting for the profiles avoids briefly showing the face-to-face figures before they arrive. */
 export default function HeldMatchPreview({ match }) {
   const { td } = useI18n();
   const { forecast, context, insights, open } = usePreviewReads(match);

@@ -213,6 +213,17 @@ export function matchForecast(value) {
     : null;
 }
 
+/** The preview and its historical comparisons use the same three chances.
+ * Keep the unrounded tails for the < 1 % and > 99 % labels. */
+export function previewChances({ home, draw, away }) {
+  const total = home + draw + away;
+  const norm = [home, draw, away].map((p) => p / total);
+  if (norm.some((p) => (p > 0 && p < 0.005) || (p > 0.995 && p < 1)))
+    return norm;
+  const pct = forecastPercentages({ home, draw, away });
+  return [pct.home, pct.draw, pct.away].map((p) => p / 100);
+}
+
 /** Largest remainder for 1X2 labels. The finite live model can give exactly 1,
  * but only the final whistle warrants displaying a certain outcome. */
 export function forecastPercentages({ home, draw, away }, live = false) {

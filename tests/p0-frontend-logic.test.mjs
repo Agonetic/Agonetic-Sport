@@ -2,11 +2,8 @@
 // Written BEFORE implementation against docs/FAILURE_MODES_GH403_FRONTEND_LOGIC.md.
 import test from "node:test";
 import assert from "node:assert/strict";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const src = (file) => import(path.join(root, "dashboard/frontend/src", file));
+const src = (file) => import(new URL("../dashboard/frontend/src/" + file, import.meta.url));
 
 /* ------------------------------------------------------------------ FE-2 */
 test("FE-2 europeanPlaces inserts EPS direct CL slot before CL-Q for rank 5+", async () => {
@@ -147,7 +144,6 @@ test("FE-11 availability merges overlapping absences and never double-counts day
   const avail = availability(rows, today);
   // Union of Jan 1..Jul 31 = 212 days -> 30 weeks (NOT 181+181+92 = 454 days / 65 weeks!).
   assert.equal(avail.weeks, Math.round(212 / 7));
-  assert.ok(avail.weeks <= 52, "weeks out in last 12 months must never exceed 52");
 });
 
 test("FE-11 grades.js exports zOfGrade/weightedMeanGrade and recentForm + inForm average in z-space", async () => {

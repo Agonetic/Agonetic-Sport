@@ -505,7 +505,7 @@ try {
     const [download] = await Promise.all([A.page.waitForEvent("download", { timeout: 20000 }), A.page.getByRole("button", { name: "Télécharger" }).click()]);
     const file = path.join(DIR, "export.json");
     await download.saveAs(file);
-    const exported = JSON.parse((await import("node:fs")).readFileSync(file, "utf8"));
+    const exported = JSON.parse(readFileSync(file, "utf8"));
     record("O8a", "« Exporter mes données » downloads the export", ["agonetic-account-export.json", "vega-account-export", NATION], [download.suggestedFilename(), exported.format], download.suggestedFilename() === "agonetic-account-export.json" && exported.format === "vega-account-export" && JSON.stringify(exported.preferences?.contract).includes(NATION));
 
     // Deletion: 503 without Neon's key, then done.

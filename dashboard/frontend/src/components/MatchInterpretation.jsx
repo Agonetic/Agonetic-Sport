@@ -3,7 +3,13 @@ import React, { useState } from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { number } from "../services/format.js";
 import { shareTriplet } from "../services/forecasts.js";
-import { matchXg, replayShots, xgName } from "../services/match-summary.js";
+import {
+  matchXg,
+  replayShots,
+  shotSumName,
+  shotTotalsDiffer,
+  xgName,
+} from "../services/match-summary.js";
 import { useHoverBubble } from "./HoverCard.jsx";
 import SettingsPicker from "./SettingsPicker.jsx";
 import { minute, shotCount } from "./MatchSummaryShots.jsx";
@@ -229,7 +235,7 @@ function ShotFilter({ groups, excluded, setExcluded }) {
   );
 }
 
-function Situations({ match, groups, replay }) {
+function Situations({ match, groups, replay, review }) {
   const { td, t } = useI18n();
   const maximum = Math.max(
     ...groups.flatMap((g) => sides.map((side) => sumXg(g[side]))),
@@ -256,7 +262,7 @@ function Situations({ match, groups, replay }) {
   const peak = clusters.sort((a, b) => b.value - a.value)[0];
   return (
     <div className="ma-situations">
-      <h3>{td("match.review.situations")}</h3>
+      <h3>{xgName(review, td, td("match.review.situations"))}</h3>
       {groups.map((group) => (
         <div key={group.key} data-situation={group.key}>
           <SituationTotal
@@ -279,12 +285,13 @@ function Situations({ match, groups, replay }) {
             {clubLabel(match[peak.side].name)} · {peak.label} ·{" "}
             {shotCount(peak.shots.length, t)}
             <small>
-              {td("match.review.fraction", {
-                share: number((100 * peak.value) / replay.total[peak.side], 0),
-              })}
+              {td("match.review.shotSum")} ·{" "}
+              {number((100 * peak.value) / replay.total[peak.side], 0)} %
             </small>
           </div>
-          <b>{number(peak.value, 2)} xG</b>
+          <b>
+            {number(peak.value, 2)} {xgName(peak.shots[0], td)}
+          </b>
         </div>
       )}
     </div>
@@ -308,7 +315,7 @@ function Profile({
   );
   // The team figure for the whole match; its shots add up to something else (XG-1).
   const total = filtered || partial ? replay.total : matchXg(review, replay),
-    apart = sides.some((s) => Math.abs(total[s] - replay.total[s]) > 0.02);
+    apart = shotTotalsDiffer(total, replay.total);
   const averages = sides.map((side) =>
     counts[side] ? total[side] / counts[side] : null,
   );
@@ -321,12 +328,17 @@ function Profile({
       total.away,
       2,
     ],
-    ["per_shot", td("match.review.perShot"), ...averages, 3],
+    [
+      "per_shot",
+      xgName(total === replay.total && review, td, td("match.review.perShot")),
+      ...averages,
+      3,
+    ],
     ...(apart
       ? [
           [
             "sum",
-            td("match.review.shotSum"),
+            shotSumName(review, td),
             replay.total.home,
             replay.total.away,
             2,
@@ -342,7 +354,7 @@ function Profile({
           ["adjusted", "adjusted", 2],
         ].map(([label, key, n]) => [
           label === "chains" ? "possessions" : label,
-          td(`match.vx.${label}`),
+          xgName(review, td, td(`match.vx.${label}`)),
           ...sides.map((s) => replay.possessionStats[s][key]),
           n,
         ])
@@ -367,7 +379,15 @@ function Profile({
           away={away?.territory?.field_tilt}
         />
       )}
-      <Split name="xg_share" label={td("match.review.share")} {...total} />
+      <Split
+        name="xg_share"
+        label={xgName(
+          total === replay.total && review,
+          td,
+          td("match.review.share"),
+        )}
+        {...total}
+      />
       <div className="ma-figures">
         {figures.map(
           ([key, label, left, right, digits]) =>
@@ -612,6 +632,7 @@ export default function MatchInterpretation({
       >
         <Situations
           match={match}
+          review={review}
           groups={groups.filter((g) => !hidden.includes(g.key))}
           replay={replay}
         />

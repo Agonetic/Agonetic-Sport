@@ -179,6 +179,8 @@ export function eventLens(pack) {
   const finishes = pack.finishes.filter((f) => !f.row.ownGoal);
   return {
     ...pack,
+    // Keep the model of the whole match even in a window with no shots.
+    xgModel: finishes[0]?.row.xgModel,
     surface: pack.surface ?? null,
     actions,
     length,

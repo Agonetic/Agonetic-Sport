@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { React, compile, renderToStaticMarkup } from "./support/render-component.mjs";
 import * as lens from "../dashboard/frontend/src/services/match-lens.js";
+import * as summary from "../dashboard/frontend/src/services/match-summary.js";
 import * as tabs from "../dashboard/frontend/src/services/match-tabs.js";
 
 const NOW = Date.parse("2026-12-28T22:00:00Z");
@@ -25,7 +26,7 @@ async function analysis(match, { access = "open", teams = null, error, loading =
     "./useMatchSection.js": { __esModule: true, default: () => ({ loading: false, data: null, read: { value: null } }) },
     "./useMatchTeams.js": { __esModule: true, default: () => ({ loading, data: teams && { teams }, read: { value: loading ? undefined : null, error } }) },
     "../services/match-lens.js": lens,
-    "../services/match-summary.js": { replayShots: () => null, sharedActivity: () => null },
+    "../services/match-summary.js": summary,
     "../services/plan-access.js": { paywallMode: () => "on" },
     "../services/match-tabs.js": { ...tabs, teamStatsByPeriod: () => ({}), styleGroups: () => null, figuresAwaited: (m) => tabs.figuresAwaited(m, NOW) },
   });
@@ -65,7 +66,7 @@ test("LA-5 the late notice ends on an open page and stays off before kickoff", a
     "./useMatchSection.js": { __esModule: true, default: () => ({ loading: false, data: null, read: { value: null } }) },
     "./useMatchTeams.js": { __esModule: true, default: () => ({ loading: false, data: null, read: { value: null } }) },
     "../services/match-lens.js": lens,
-    "../services/match-summary.js": { replayShots: () => null, sharedActivity: () => null },
+    "../services/match-summary.js": summary,
     "../services/plan-access.js": { paywallMode: () => "on" },
     "../services/match-tabs.js": tabs,
   });
@@ -186,7 +187,7 @@ test("a pass-only match advertises the topic to a locked viewer without reading 
     }},
     "./useMatchTeams.js": {__esModule:true,default:()=>({data:null,read:{value:null},loading:false})},
     "../services/match-lens.js": lens,
-    "../services/match-summary.js": {replayShots:()=>null,sharedActivity:()=>null},
+    "../services/match-summary.js": summary,
     "../services/plan-access.js": {paywallMode:()=>"on"},
     "../services/match-tabs.js": {...tabs, teamStatsByPeriod:()=>({}),styleGroups:()=>null},
   });

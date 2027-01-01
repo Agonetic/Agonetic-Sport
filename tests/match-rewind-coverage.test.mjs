@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { React, compile, defaultI18nContext as fr } from "./support/render-component.mjs";
 import { openPage } from "./support/drive-component.mjs";
-import { reviewShots } from "../dashboard/frontend/src/services/match-summary.js";
+import { reviewShots, shotTotals } from "../dashboard/frontend/src/services/match-summary.js";
 import { matchPhases } from "../dashboard/frontend/src/services/match-phases.js";
 import * as lens from "../dashboard/frontend/src/services/match-lens.js";
 
@@ -11,6 +11,7 @@ const { default: Rewind } = await compile("components/MatchRewind.jsx", {
   "../../../shared/inplay.js": { minuteOutcome: () => [0.2, 0.3, 0.5] },
   "../services/forecasts.js": { shareTriplet: () => ({ home: "20%", draw: "30%", away: "50%" }) },
   "../services/match-lens.js": lens,
+  "../services/match-summary.js": { shotTotals },
   "./MatchPhases.jsx": {
     useEventWindows(match, rows) {
       const action = { id: "s", side: match.shots[0].isOwnGoal ? "away" : "home", name: "Alex", period: 1,

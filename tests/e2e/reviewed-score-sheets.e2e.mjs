@@ -17,6 +17,14 @@ const errors = [],
 try {
   const page = await browser.newPage({ locale: "fr-FR" });
   page.on("pageerror", (e) => errors.push(e.message));
+  // Reuse the publication that served these pages. An obsolete version
+  // correctly stops before the browser can read the substitute teams.
+  const manifest = new URL("/api/dashboard/manifest", origin);
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (request.method() === "GET" && url.pathname.endsWith(manifest.pathname))
+      manifest.href = url.href;
+  });
   const open = async (id, width = 390) => {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(new URL("/matchs?id=" + id, origin).href, {
@@ -150,7 +158,13 @@ try {
     ++changed;
     await route.fulfill({ response, json });
   });
-  const unrelated = await open("m_v0817768&v=1");
+  const current = await page.request.get(manifest.href);
+  assert.ok(current.ok());
+  const { publicationVersion } = await current.json();
+  assert.ok(publicationVersion);
+  const unrelated = await open(
+    "m_v0817768&v=" + encodeURIComponent(publicationVersion),
+  );
   assert.ok(changed);
   assert.match(
     await page.locator(".ms-away").getAttribute("href"),

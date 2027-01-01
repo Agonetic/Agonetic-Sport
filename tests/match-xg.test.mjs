@@ -79,7 +79,7 @@ async function threatXg(address) {
     "../services/resources.js": { useResource: () => ({ loading: false, value: null }) },
     "../hooks/FootballContext.jsx": { useFootballData: () => ({}) },
     "../hooks/useMatchSection.js": { __esModule: true, default: () => ({ loading: false, data: null }) },
-    "../hooks/useMatchAnalysis.js": { __esModule: true, RESERVED: { threat: "network" }, topics: { threat: "analysis.threat.tab" }, default: () => ({ locked: false, sold: true, reads: {}, available: {}, pending: {} }) },
+    "../hooks/useMatchAnalysis.js": { __esModule: true, RESERVED: { threat: "network" }, topics: { threat: "analysis.threat.tab" }, default: () => ({ locked: false, sold: true, reads: {}, available: {}, pending: {}, completeXg: Boolean(summary.shotTotals(review)) }) },
     "next/navigation": { useSearchParams: () => new URLSearchParams(address) },
     "lucide-react": quiet,
     "./MatchPhases.jsx": { __esModule: true, default: () => null, useEventWindows: () => ({ data, loading: false, read: {} }) },

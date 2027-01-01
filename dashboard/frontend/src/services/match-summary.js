@@ -13,7 +13,7 @@ import {
   shotSituation,
   SHOOTOUT,
 } from "./match-shots.js";
-import { teamXg } from "./match-xg.js";
+import { teamXg, xgName } from "./match-xg.js";
 export { matchXg, teamXg, xgName } from "./match-xg.js";
 
 const probability = (value) =>
@@ -187,6 +187,71 @@ export function shotWindow(review, period, model = "xg") {
   return { rows, timeline, start, end, finish, vega };
 }
 
+// Compare at the precision of the shots. For example, 0.62 - 0.60 is
+// slightly greater than 0.02 in floating point.
+export function shotTotalsDiffer(team, shots) {
+  return ["home", "away"].some(
+    (side) => Math.round(Math.abs(shots[side] - team[side]) * 1000) > 20,
+  );
+}
+
+export function shotSumName(review, td) {
+  const label = td("match.review.shotSum");
+  return review?.xgModel === "vega"
+    ? label + " · " + xgName(review, td)
+    : label;
+}
+
+// An own goal prevents a probability replay, but it does not make the shot
+// record incomplete. Check the original match before filtering its windows.
+export function shotRecord(review, counts) {
+  if (
+    !review?.rows?.[0]?.score ||
+    review.loadingShots ||
+    review.rows.length !== review.sources?.size ||
+    review.match.coverage?.shots === false
+  )
+    return null;
+  const { match, rows } = review;
+  const total = { home: 0, away: 0 };
+  const attempts = { home: 0, away: 0 };
+  const attributed = { home: 0, away: 0 };
+  const countUnnamed = {};
+  for (const row of rows) {
+    if (row.ownGoal) continue;
+    total[row.side] += row.shotXg;
+    attempts[row.side]++;
+    if (row.playerId) attributed[row.side]++;
+  }
+  if (match.coverage?.teamStatsReliable !== false) {
+    for (const side of ["home", "away"]) {
+      // Both readings refer to the same team count. A source may count
+      // every attempt or omit those without a named player.
+      const summary = match[side].shots;
+      const reported = counts?.[side];
+      if (
+        Number.isFinite(summary) &&
+        Number.isFinite(reported) &&
+        summary !== reported
+      )
+        return null;
+      const n = Number.isFinite(summary) ? summary : reported;
+      if (!Number.isFinite(n)) continue;
+      if (n !== attempts[side] && n !== attributed[side]) return null;
+      countUnnamed[side] = n === attempts[side];
+    }
+  }
+  return {
+    total: review.xgModel ? total : null,
+    counts: attempts,
+    countUnnamed,
+  };
+}
+
+export function shotTotals(review, counts) {
+  return review?.xgModel ? shotRecord(review, counts) : null;
+}
+
 /**
  * The team xG the other pages print, when the curve's shots do not add up to it. The source
  * publishes both, measured apart: over 0.02 the reader needs to see the two (02-fiche-match.md).
@@ -195,9 +260,7 @@ export function shotWindow(review, period, model = "xg") {
 export function teamXgBeside(match, { timeline }, period) {
   const team = teamXg(match);
   if (period !== "all" || !timeline.events.length || !team) return null;
-  const apart = (side) =>
-    Math.round(Math.abs(timeline.total[side] - team[side]) * 1000) > 20;
-  return apart("home") || apart("away") ? team : null;
+  return shotTotalsDiffer(team, timeline.total) ? team : null;
 }
 
 // A probability observation is per minute. Attribute the change only when the

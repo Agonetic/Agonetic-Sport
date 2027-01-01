@@ -27,7 +27,6 @@ import datetime
 import json
 import re
 import textwrap
-import time
 import types
 import unittest
 from contextlib import redirect_stdout
@@ -69,7 +68,9 @@ class Aws:
         self.etag = 1
         self.acls, self.writes, self.mails, self.asked = True, [], [], []
 
-    def client(self, service, region_name=None):
+    def client(self, service, region_name=None, config=None):
+        if service == "sns":
+            assert config.connect_timeout + config.read_timeout <= 5 and config.retries["total_max_attempts"] == 1
         return types.SimpleNamespace(**{name[len(service) + 1:]: getattr(self, name) for name in dir(self) if name.startswith(service + "_")}, **(
             {"get_metric_statistics": lambda **k: self.metric(region_name, **k)} if service == "cloudwatch" else {}))
 
@@ -120,12 +121,12 @@ class Aws:
         self.mails.append((Subject, Message))
 
 
-def run(aws, mode="cut", scale="1", event=None):
+def run(aws, mode="cut", scale="1", event=None, log=None, context=None):
     env = {"EVENTS_API": "api1", "DISTRIBUTION": "DIST", "MODE": mode, "SCALE": scale, "TOPIC": "topic", "AWS_REGION": "us-east-2"}
     module = {}
-    with mock.patch.dict("sys.modules", {"boto3": types.SimpleNamespace(client=aws.client)}), mock.patch.dict("os.environ", env), redirect_stdout(StringIO()) as out:
+    with mock.patch.dict("sys.modules", {"boto3": types.SimpleNamespace(client=aws.client)}), mock.patch.dict("os.environ", env), redirect_stdout(log or StringIO()) as out:
         exec(compile(block(GUARD, "ZipFile"), "guard", "exec"), module)
-        module["handler"](event or {}, None)
+        module["handler"](event or {}, context)
     return out.getvalue()
 
 
@@ -281,6 +282,53 @@ class ApiWithoutFirewallTest(unittest.TestCase):
 
 
 class OwnFailuresTest(unittest.TestCase):
+    def test_a_late_api_read_cannot_hide_a_live_change_or_start_an_unfinishable_publish(self):
+        aws = Aws({"OutboundMessages": [(3, 9e6)], "Requests": [(2, 8e6)]})
+        context = mock.Mock()
+        context.get_remaining_time_in_millis.return_value = 20000
+        read = aws.cloudfront_get_distribution_config
+        def late(**kwargs):
+            context.get_remaining_time_in_millis.return_value = 2500
+            return read(**kwargs)
+        aws.cloudfront_get_distribution_config = late
+        log = StringIO()
+        with self.assertRaisesRegex(RuntimeError, "guard failed: api"):
+            run(aws, log=log, context=context)
+        self.assertEqual([s for s, _ in aws.mails], ["Agonetic spend guard: live closed"])
+        self.assertIn("GuardNoticeFailed api closed", log.getvalue())
+        self.assertIn("Block", aws.acl["Rules"][1]["Action"])
+
+    def test_a_rejected_notice_is_retried_without_repeating_the_change(self):
+        for door, writes in (("live", ["namespace", "api"]), ("api", ["acl"]), ("api", ["distribution"])):
+            with self.subTest(writes=writes):
+                aws = Aws({"OutboundMessages" if door == "live" else "Requests": [(2, 8e6)]})
+                if writes == ["distribution"]:
+                    aws.distribution["WebACLId"] = ""
+                publish = aws.sns_publish
+                for step, state in enumerate(("closed", "open again"), 1):
+                    aws.sns_publish = mock.Mock(wraps=publish, side_effect=[RuntimeError("refused"), mock.DEFAULT])
+                    run(aws)
+                    run(aws)
+                    first, retry = aws.sns_publish.call_args_list
+                    self.assertEqual(first, retry)
+                    self.assertEqual(aws.writes, writes * step)
+                    self.assertEqual(len(aws.mails), step)
+                    self.assertEqual(aws.mails[-1][0], f"Agonetic spend guard: {door} {state}")
+                    aws.figures = {}
+
+    def test_a_persistent_delivery_failure_reaches_the_notice_alarm_and_both_limits_still_apply(self):
+        aws = Aws({"OutboundMessages": [(3, 9e6)], "BytesDownloaded": [(3, 9e12)]})
+        aws.sns_publish = mock.Mock(side_effect=RuntimeError("unavailable"))
+        log = StringIO()
+        with self.assertRaisesRegex(RuntimeError, "guard failed: live, api"):
+            run(aws, log=log)
+        self.assertEqual(aws.writes, ["namespace", "api", "acl"])
+        self.assertEqual(aws.sns_publish.call_count, 4)
+        notices = [line for line in log.getvalue().splitlines() if "GuardNoticeFailed" in line]
+        self.assertEqual(notices, ["GuardNoticeFailed live closed", "GuardNoticeFailed api closed"])
+        self.assertIn("FilterPattern: '\"GuardNoticeFailed\"'", GUARD)
+        self.assertEqual(GUARD.count("MetricName: GuardNoticeFailures"), 2)
+
     def test_watching_writes_nothing(self):
         aws = Aws({"OutboundMessages": [(3, 9e6)], "BytesDownloaded": [(3, 9e12)]})
         out = run(aws, mode="watch")

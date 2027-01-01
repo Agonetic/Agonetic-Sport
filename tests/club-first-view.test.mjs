@@ -421,6 +421,19 @@ const visit = (read) =>
     clubFirstReader,
   });
 
+test("a computed current table cannot restore docked points in the first view alone", async () => {
+  const computed = { ...table(), source: "Vega" };
+  const read = answers({ "/api/standings": computed });
+  read.kept = async (url) => url.startsWith("/api/standings") ? { body: table(9), at: NOW - 60_000 } : undefined;
+  const page = await visit(read);
+  assert.equal(page.entityReady.seo.points, 3);
+  assert.equal(page.resources[FIRST].self.record.points, 3);
+  assert.equal(page.resources[FIRST].self.position, 4);
+  const unknown = await visit(answers({ "/api/standings": computed }));
+  assert.equal(unknown.entityReady.seo.points, null);
+  assert.equal(unknown.resources[FIRST], undefined);
+});
+
 test("CP-16: a visitor waits for what nobody has read, 1.2 s at most, and a later read ends behind the page", async (t) => {
   const soon = slowApi(false);
   const first = within(t, 1000, () => visit(soon.read));

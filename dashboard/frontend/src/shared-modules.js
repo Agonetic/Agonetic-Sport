@@ -27,3 +27,5 @@ export * as toolLink from "./components/ToolLink.jsx";
 export { default as hoverCard } from "./components/HoverCard.module.css";
 export * as freshness from "./components/IfOld.jsx";
 export { pool } from "./services/request-pool.js";
+export * as offer from "./services/visitor-offer.js";
+export { useDrawnView } from "./hooks/useDrawnView.js";

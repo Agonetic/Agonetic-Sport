@@ -12,6 +12,7 @@ import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-pr
 import * as playerMatchesPage from "../dashboard/frontend/src/services/player-matches-page.js";
 import * as relay from "../dashboard/frontend/src/services/relay.js";
 import * as viewPages from "../dashboard/frontend/src/services/view-pages.js";
+import * as visitorOffer from "../dashboard/frontend/src/services/visitor-offer.js";
 import { publicPathname } from "../dashboard/frontend/src/services/route-data.js";
 import * as findsList from "../dashboard/frontend/src/services/finds-list.js";
 import * as stylesList from "../dashboard/frontend/src/services/styles-list.js";
@@ -33,6 +34,7 @@ async function loadProxy() {
     "./src/services/player-matches-page.js": playerMatchesPage,
     "./src/services/relay.js": relay,
     "./src/services/view-pages.js": viewPages,
+    "./src/services/visitor-offer.js": visitorOffer,
   });
   return proxy;
 }

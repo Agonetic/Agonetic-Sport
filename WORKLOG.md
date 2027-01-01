@@ -528,6 +528,12 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - Left out: longer copies of a list (older figures, and the « rechargez la première page » error lasts as long as the copy), and rewriting the big groups' reads (less than half of their time).
 - To put online: a Deploy of the worker, which stops the live scores for some minutes. Not during matches.
 
+# Prices in roubles for visitors in Russia (31 December 2026, `claude/offre-russie`)
+
+- hugo: « les prix doivent être en rouble », then « met en rouble, on va trouver une solution ». Plus 599 ₽ a month, 5 990 ₽ a year; Pro 1 790 ₽ and 17 900 ₽: the euro's prices at the Bank of Russia's rate of the day (88.50), rounded. They live in `src/services/visitor-offer.js`, shown and never charged: nothing changed in Stripe.
+- Nothing is sold there: Stripe says a card issued in Russia will not pass and does not take Mir, and the Union forbids its companies to connect to Mir or SBP since 25 January 2026 (Regulation 833/2014, article 5ac). The buttons say « Pas encore en vente », the trial and the terms of a sale leave; a free account and an own subscription stay.
+- The pages are one file for every country: the proxy sends Russia to a page of its own for `/offres`, and a session cookie (`vega.country`) tells the browser for the price on a lock. The terms of sale keep their euros as long as nothing is sold in roubles.
+
 # The site opens in Russia (31 December 2026, `claude/relais-russie`, on the beta first)
 
 - Hugo, from Moscow: « le site principal n'est pas fonctionnel en Russie genre il load pas »; with a VPN it works. Vercel and its firewall refuse nobody: the network there freezes each connection to many foreign hosts after about 16 KB. Measured beside the VPN on one provider (MGTS): five of Vercel's six addresses and the API's distribution freeze, `76.76.21.21` serves everything.

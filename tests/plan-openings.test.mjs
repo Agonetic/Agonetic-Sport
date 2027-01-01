@@ -31,6 +31,7 @@ async function plans(t, account, billing = null) {
     },
     "../services/plan-access.js": { ...access, lockedPage: () => "/clubs/?id=t_a" },
     "../services/visitor-country.js": { fetchVisitorCountry: async () => "FR" },
+    "../services/visitor-offer.js": await src("services/visitor-offer.js"),
   });
   const props = { copy, drawings: {} };
   let view;

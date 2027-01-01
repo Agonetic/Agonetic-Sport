@@ -9,6 +9,7 @@ import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-pr
 import * as playerMatchesPage from "../dashboard/frontend/src/services/player-matches-page.js";
 import * as relay from "../dashboard/frontend/src/services/relay.js";
 import * as viewPages from "../dashboard/frontend/src/services/view-pages.js";
+import * as visitorOffer from "../dashboard/frontend/src/services/visitor-offer.js";
 import { runWithDeadline } from "../dashboard/frontend/src/server/bootstrap-deadline.js";
 import {
   routePrefetchTarget,
@@ -41,6 +42,7 @@ async function loadProxy() {
     "./src/services/player-matches-page.js": playerMatchesPage,
     "./src/services/relay.js": relay,
     "./src/services/view-pages.js": viewPages,
+    "./src/services/visitor-offer.js": visitorOffer,
   });
   return proxy;
 }

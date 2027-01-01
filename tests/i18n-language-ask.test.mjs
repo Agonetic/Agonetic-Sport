@@ -39,6 +39,7 @@ import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-pr
 import * as playerMatchesPage from "../dashboard/frontend/src/services/player-matches-page.js";
 import * as relay from "../dashboard/frontend/src/services/relay.js";
 import * as viewPages from "../dashboard/frontend/src/services/view-pages.js";
+import * as visitorOffer from "../dashboard/frontend/src/services/visitor-offer.js";
 
 const { LANG_ASK_COOKIE, LANG_COOKIE, languageCorrection, resolveLanguage } = i18nConfig;
 const SITE = "https://app.agonetic.com";
@@ -60,6 +61,7 @@ async function loadProxy() {
     "./src/services/player-matches-page.js": playerMatchesPage,
     "./src/services/relay.js": relay,
     "./src/services/view-pages.js": viewPages,
+    "./src/services/visitor-offer.js": visitorOffer,
   });
   return proxy;
 }

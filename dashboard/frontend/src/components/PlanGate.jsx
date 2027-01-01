@@ -1,8 +1,8 @@
 "use client";
 // What a block shows when the visitor's plan does not open it (docs/COMPTES_SITE.md section 14). With the paywall off,
 // PlanGate renders its children and the marks render nothing. A locked block is never mounted, so it asks nothing.
-import { useContext, useId, useState } from "react";
-import { FEATURES, PRICES, TRIAL_DAYS } from "../../../shared/plan-access.js";
+import { useContext, useId, useState, useSyncExternalStore } from "react";
+import { FEATURES, TRIAL_DAYS } from "../../../shared/plan-access.js";
 import {
   MatchOfPage,
   useAccess,
@@ -21,6 +21,7 @@ import {
 } from "../services/plan-access.js";
 import { askAnalysis } from "../services/reserved-analysis.js";
 import { download } from "../services/resources.js";
+import { offerHere, offerOf, priceText } from "../services/visitor-offer.js";
 import PlansLink from "./PlansLink.jsx";
 import { Missing, Skeleton } from "./UI.jsx";
 import s from "./PlanGate.module.css";
@@ -221,6 +222,9 @@ export function LockArt({ kind = "bars", cover = false }) {
   return <Art fit={cover ? "xMidYMid slice" : undefined} />;
 }
 
+/** The visitor's country stays the same for the page's life: nothing to listen to. */
+const stays = () => () => {};
+
 /** The sentences that take two lines on a phone: their place is held until they are read. */
 const TWO_LINES = new Set(["physical", "swap", "faced", "gains", "threat"]);
 /**
@@ -241,13 +245,11 @@ export function PlanLock({
   const level = useLevel();
   const plan = planOf(feature);
   const name = t(`account.plan.${plan}`);
-  const price = new Intl.NumberFormat(locale, {
-    style: "currency",
-    currency: "EUR",
-  }).format(PRICES[plan].month / 100);
+  const offer = useSyncExternalStore(stays, offerHere, offerOf);
+  const price = priceText(offer, offer.prices[plan].month, locale);
   const monthly = t("account.plan.month", { price });
   const sentence = tl(`lock.${says}`);
-  const trial = level === 0 && plan === "plus";
+  const trial = level === 0 && plan === "plus" && offer.isSold;
   return (
     <section
       className={`${s.card} ${className || ""}`}
@@ -284,7 +286,9 @@ export function PlanLock({
         ) : (
           <div className={s.actions}>
             <PlansLink className={s.cta} plan={plan}>
-              {t("account.plan.upgrade", { plan: name })}
+              {offer.isSold
+                ? t("account.plan.upgrade", { plan: name })
+                : t("account.plan.see")}
             </PlansLink>
             <span data-awaited={(trial && !sentence) || undefined}>
               {(trial &&

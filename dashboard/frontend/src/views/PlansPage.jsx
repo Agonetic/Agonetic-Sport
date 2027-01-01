@@ -94,7 +94,8 @@ function PlanTable({ copy, names, place }) {
   );
 }
 
-export default async function PlansPage({ lang = DEFAULT_LANGUAGE }) {
+/** `country`: one with an offer of its own (services/visitor-offer.js), or nothing. */
+export default async function PlansPage({ lang = DEFAULT_LANGUAGE, country }) {
   const copy = plansCopy(lang);
   const {
     rows: _,
@@ -115,6 +116,7 @@ export default async function PlansPage({ lang = DEFAULT_LANGUAGE }) {
       <article className={s.page}>
         <PlanChoice
           copy={{ ...labels, order: orderCopy(lang) }}
+          country={country}
           title={<h1>{copy.title}</h1>}
           drawings={each((plan) => (
             <PlanDrawing plan={plan} />

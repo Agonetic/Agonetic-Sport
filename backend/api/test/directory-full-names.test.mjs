@@ -154,6 +154,22 @@ test("A saved search and the directory follow changed aliases between publicatio
   }
 });
 
+test("A stale page is rejected before resolving player aliases", { skip }, async () => {
+  const statements = [];
+  const read = (sql, values, options) => (statements.push(sql), reader.read(sql, values, options));
+  const handler = createHandler({ read, clock: () => context.now, versions: { strict: true } });
+  const query = `https://api.test/api/read/players?depth=full&season=${S}&minutes=0&q=bruno%20whitel`;
+  const stale = (await owner.query("SELECT (generation+1)::text AS n FROM api.publication")).rows[0].n;
+  for (const pin of ["v=0000000000000000", `generation=${stale}`]) {
+    for (const method of ["HEAD", "GET"]) {
+      statements.length = 0;
+      const res = await handler(new Request(`${query}&${pin}`, { method, headers: { "if-none-match": '"previous-page"' } }));
+      assert.equal(res.status, 409);
+      assert.ok(!statements.some((sql) => sql.includes("vega:v2:players:named")), `${method} ${pin}`);
+    }
+  }
+});
+
 test("A6: a club's name is the club's", { skip }, async () => {
   const { players } = await ask("stade vermeil");
   assert.ok(players.length > 0);

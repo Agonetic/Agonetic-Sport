@@ -735,6 +735,20 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.reviewed-cards .stats-team {
+  max-width: 100%;
+  gap: 6px;
+}
+.reviewed-cards .stats-team strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.reviewed-cards .stats-team.away strong {
+  text-align: end;
+}
+.reviewed-cards .stats-board-head {
+  padding-inline: 0;
+}
 .stats-team::after {
   content: "";
   flex-shrink: 0;

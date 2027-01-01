@@ -216,6 +216,39 @@ class ReturnsClubStreamTest(unittest.TestCase):
                     self.assertEqual(result, {7001: "lineup_gap" if quarantined else "injury",
                                               7003: "lineup_gap" if quarantined else "suspension", 7004: "lineup_gap"})
 
+    def test_return_reasons_follow_retired_owners_and_reassigned_keys_in_both_ledgers(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                 VALUES ('player','transfermarkt','301',7001), ('player','transfermarkt','303',7003)""")
+            x("""INSERT INTO core.player_injuries(player_id, kind, start_date, end_date, source, as_of, absent_since)
+                 VALUES(7001,'injury',%s,%s,'transfermarkt',%s,%s)""", (WEEK[8], WEEK[13], WEEK[14], WEEK[16]))
+            x("""INSERT INTO core.player_suspensions(player_id, start_date, end_date, source, as_of, absent_since)
+                 VALUES(7003,%s,%s,'transfermarkt',%s,%s)""", (WEEK[8], WEEK[13], WEEK[14], WEEK[16]))
+            x("""INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+                    release_sha256,direction,anchor_tier,anchor_provider,anchor_key)
+                 VALUES ('player','transfermarkt','old',7001,'r1','s',repeat('0',64),'forward','tier0a','opta','k')""")
+            x("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule)
+                 VALUES ('player','transfermarkt','303',7002,'name_match')""")
+            diff = f"""WITH expected AS (
+                SELECT player_key,'injury' AS kind,start_date,end_date FROM api.player_injuries
+                UNION ALL SELECT player_key,'suspension',start_date,end_date FROM api.player_suspensions
+            ), got AS ({self.returns.ABSENCES})
+            (TABLE got EXCEPT ALL TABLE expected) UNION ALL (TABLE expected EXCEPT ALL TABLE got)"""
+            for held in (False, True, False):
+                with self.subTest(held=held):
+                    x("UPDATE ops.reep_links SET status=%s WHERE target_key='old'", ('quarantined' if held else 'superseded',))
+                    x("UPDATE ops.provider_links SET quarantined_at=CASE WHEN %s THEN now() END WHERE provider_key='303'", (held,))
+                    self.refresh(WEEK[18])
+                    self.assertEqual(dict(x("SELECT player_key,absence_source FROM api.player_returns")),
+                                     {7001: "lineup_gap" if held else "injury", 7003: "lineup_gap" if held else "suspension",
+                                      7004: "lineup_gap"})
+                    self.assertEqual(x(diff, {"since": WEEK[0], "today": WEEK[18]}).fetchall(), [])
+                    stamp = "SELECT player_id,xmin::text,ctid FROM agg.player_returns ORDER BY 1"
+                    rows = x(stamp).fetchall()
+                    self.refresh(WEEK[18])
+                    self.assertEqual(x(stamp).fetchall(), rows)
+
     def test_return_snapshots_leave_equal_rows_untouched_and_remove_only_missing_results(self):
         x = self.db.execute
         players = "SELECT player_id, (xmin::text, ctid, minutes_back) FROM agg.player_returns"

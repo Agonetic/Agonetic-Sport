@@ -2,6 +2,7 @@
 // zero, mixed positions, ambiguous identities and unrelated later shots.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { compile, React, renderToStaticMarkup, src } from "./support/render-component.mjs";
 import {
   matchReference,
   followActions,
@@ -19,6 +20,24 @@ const row = (n, v = {}) => ({
   ...v,
 });
 const target = row(6, { minutes: 45, shots: 1 });
+test("a substitute keeper has the same save sequences as a starting keeper when saves are measured", async () => {
+  const { default: Reading } = await compile("components/PlayerMatchReading.jsx", {
+    "next/link": () => null,
+    "../hooks/FootballContext.jsx": { useFootball: () => ({}) },
+    "../hooks/useMatchSection.js": { __esModule: true, default: () => ({}) },
+    "../services/player-match-reading.js": await src("services/player-match-reading.js"),
+    "../i18n/I18nProvider.jsx": { useI18n: () => ({ td: key => key, locale: "en" }) },
+    "./UI.jsx": { Segments: () => null },
+  });
+  for (const [positionId, saves, expected] of [[11,3,"saves"], [0,3,"saves"], [0,null,"donePasses"], [85,0,"donePasses"]]) {
+    const appearance = row(7, { positionId, saves, teamId:"home", starter:positionId === 11 });
+    const html = renderToStaticMarkup(React.createElement(Reading, {
+      row:appearance, rows:[appearance], group:"G", profile:{rows:[appearance]}, match:{ status:"finished", home:{id:"home"} },
+      nameOf:String, opponent:()=>null, onChoose:()=>{},
+    }));
+    assert.ok(html.includes("player.x.after · player.x." + expected), String(positionId));
+  }
+});
 const prior = [
   row(1),
   row(2, { shots: 2, minutes: 45 }),

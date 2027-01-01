@@ -137,9 +137,9 @@ const profile = {
   role: { group: "forward" },
   stats: {},
 };
-const render = () => {
+const render = (subject = profile) => {
   reads.length = 0;
-  const rows = [{ playerId: profile.id, name: "Ada", profile }];
+  const rows = [{ playerId: subject.id, name: "Ada", profile: subject }];
   const html = renderToStaticMarkup(
     React.createElement(PlayerDirectory, {
       rows,
@@ -157,6 +157,14 @@ test("far from the screen, the report keeps its place and reads nothing", () => 
   assert.equal(asked, false);
   assert.match(html, /class="waiting"/);
   assert.doesNotMatch(html, /pd-empty/);
+});
+
+test("an unclassified player shows the sample fallback without waiting for a disabled request", () => {
+  near = true;
+  const { html, asked } = render({ ...profile, role: null });
+  assert.equal(asked, false);
+  assert.doesNotMatch(html, /class="waiting"/);
+  assert.match(html, /pd-empty/);
 });
 
 test("near the screen, the report reads its players, then shows them", () => {

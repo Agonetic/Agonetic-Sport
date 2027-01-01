@@ -33,6 +33,40 @@ test("a score that the shots do not add up to: when it was reached is unknown", 
   assert.equal(game.shots[0].lead, null);
 });
 
+test("an unknown half keeps the player's shot and its clock without counting shoot-outs", () => {
+  const [game] = scoutingGames([match("m", "2030-01-01", [
+    shot("a", { minute: 49, period: null }), shot("b", { minute: 48, period: "FirstHalf", minuteAdded: 3 }),
+    shot("c", { period: "penalty_shootout" }), shot("d", { period: "Penalties" }),
+  ], [0, 0])], [{ ...row("m"), shots: 2 }], "p");
+  assert.equal(game.measured, true);
+  assert.deepEqual(game.shots.map(s => [s.id, s.period, s.minuteAdded]), [["b", "FirstHalf", 3], ["a", null, undefined]]);
+});
+
+test("a shared extra period keeps event order when stoppage time overlaps the next half", () => {
+  const [game] = scoutingGames([match("m", "2030-01-01", [
+    shot("a", { minute: 107, period: "extra_time", isGoal: true }), shot("b", { minute: 106, period: "extra_time" }),
+  ], [1, 0])], [row("m")], "p");
+  assert.deepEqual(game.shots.map(s => [s.id, s.lead]), [["a", 0], ["b", 1]]);
+});
+
+test("an unattributed chance is not a measured zero when the appearance proves an attempt", () => {
+  const game = match("m", "2030-01-01", [shot("a", { playerId: null, isGoal: true })], [1, 0]);
+  const measured = changes => scoutingGames([game], [{ ...row("m"), ...changes }], "p")[0].measured;
+  assert.equal(measured({ goals: 1 }), false);
+  assert.equal(measured({ npxg: 0.1 }), false);
+  assert.equal(measured({ shots: 0, goals: 0, npxg: 0 }), true);
+});
+
+test("equal finishing totals select the same probability tail in either shot order", () => {
+  const chances = [...some(1, 1, 0.73), ...some(9, 0, 0.03)];
+  for (const shots of [chances, [...chances].reverse()]) {
+    assert.equal(averageFinisher(shots).above, true);
+    assert.equal(Math.round(100 * averageFinisher(shots).share), 79);
+    assert.equal(finishingRun(shots).at(-1).value, 0);
+    assert.equal(totalsOf(shots).xg, 1);
+  }
+});
+
 test("every filter but its own leaves the penalties out", () => {
   const penalty = { situation: "penalty", body: "left", zone: "box", lead: 0 };
   for (const key of ["all", "left", "box", "level"]) assert.equal(passes(key)(penalty), false, key);

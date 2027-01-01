@@ -871,7 +871,10 @@ export default function MatchTurns({ match, game, players, images }) {
             name:
               one?.name ?? td("analysis.turns.keepersOf", { team: names[f.k] }),
             url: one?.imageUrl,
-            detail: `${td(pluralKey("analysis.turns.faced", f.goals), { count: f.goals })} · ${fmt(f.xgot, 1)} xGOT`,
+            detail:
+              td(pluralKey("analysis.turns.faced", f.goals), {
+                count: f.goals,
+              }) + (f.xgot == null ? "" : ` · ${fmt(f.xgot, 1)} xGOT`),
           };
         }),
     ];
@@ -880,7 +883,10 @@ export default function MatchTurns({ match, game, players, images }) {
     () =>
       who &&
       (who.startsWith?.("keeper-")
-        ? (e) => e.k !== Number(who.at(-1)) && e.xgot !== 0 && e.keeper != null
+        ? (e) =>
+            e.k !== Number(who.at(-1)) &&
+            e.keeper != null &&
+            (e.goal || e.row.onTarget)
         : (e) => (e.row.playerId ?? e.row.player) === who),
     [who],
   );

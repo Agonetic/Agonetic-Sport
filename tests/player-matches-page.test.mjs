@@ -9,6 +9,7 @@ import { preparePlayerMatches } from "../dashboard/frontend/src/server/player-ma
 import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-preferences.js";
 import * as playerMatchesPage from "../dashboard/frontend/src/services/player-matches-page.js";
 import { publicPathname } from "../dashboard/frontend/src/services/route-data.js";
+import * as relay from "../dashboard/frontend/src/services/relay.js";
 import * as viewPages from "../dashboard/frontend/src/services/view-pages.js";
 import { compile, React, renderToStaticMarkup } from "./support/render-component.mjs";
 import { tree } from "./support/render-tree.mjs";
@@ -20,6 +21,7 @@ const { proxy } = await compile("../proxy.js", {
   "./src/i18n/config.js": i18nConfig,
   "./src/services/home-bootstrap-preferences.js": homePrefs,
   "./src/services/player-matches-page.js": playerMatchesPage,
+  "./src/services/relay.js": relay,
   "./src/services/view-pages.js": viewPages,
 });
 

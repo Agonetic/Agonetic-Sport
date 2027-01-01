@@ -633,8 +633,7 @@ class InternationalGoalsTest(CollectionBase):
 
 @required(DSN and psycopg and NODE, "requires a disposable local collection DB (VEGA_V2_COLLECTION_TEST_DSN), psycopg and node")
 class InternationalsEloTest(CollectionBase):
-    """48f–48h: the season's internationals (main's edition for the home, outside ELO_MATCHES) through the real worker,
-    bridge and projection: they never make the Elo due; the Nations League of the same file still does."""
+    """Under §51 (51k), both a new international friendly and a Nations League result trigger one Elo run."""
 
     native, state, daily = EloWakeTest.native, EloWakeTest.state, EloWakeTest.daily
 

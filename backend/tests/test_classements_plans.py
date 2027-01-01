@@ -46,7 +46,7 @@ def nodes(plan):
 
 
 def body(db, signature):
-    """A function's SQL body, its argument named by the signature turned into $1."""
+    """Return the stored SQL body unchanged. Each plan test substitutes its own arguments."""
     source, = db.execute("SELECT prosrc FROM pg_proc WHERE oid = %s::regprocedure", (signature,)).fetchone()
     return source
 

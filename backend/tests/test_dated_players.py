@@ -365,6 +365,13 @@ class DatedPlayers(unittest.TestCase):
         self.x("RESET ROLE")
         return done, said.getvalue()
 
+    def finish_round(self):
+        # Five full pages for 320 matches, with room for a partial page per season and the final idle pass.
+        for _ in range(10):
+            if not self.drain()[0]:
+                return
+        self.fail("the dated player round did not finish in ten passes")
+
     def written(self):
         return [self.x(f"SELECT count(*), max(xmin::text::bigint) FROM agg.{table}").fetchone() for table in ("dated_player_facts", "dated_player_state")]
 
@@ -421,8 +428,7 @@ class DatedPlayers(unittest.TestCase):
 
     def test_D3_nothing_left_nothing_written_and_a_new_round_after_six_hours(self):
         self.unqueued()
-        while self.drain()[0]:
-            pass
+        self.finish_round()
         before = self.written()
         self.x("INSERT INTO core.matches(id,season_id,competition_season_id,source,status,match_date) VALUES(900,2025,1,'pitchapi','finished','2025-12-01')")
         self.now += 6 * 3600 - 1
@@ -446,8 +452,7 @@ class DatedPlayers(unittest.TestCase):
         others = [match for match in range(1, 321) if match != 300]
         self.assertEqual(self.drain(), (63, "dated_player_refresh error=RaiseException matches=64\ndated_player_refresh refused=1 first=[300]\n"))
         self.assertEqual(self.ready(), [match for match in others if match > 256])
-        while self.drain()[0]:
-            pass
+        self.finish_round()
         self.assertEqual(self.ready(), others)
         self.assertEqual(self.drain()[0], 0)
         # Still refused: alone in its page.
@@ -487,8 +492,7 @@ class DatedPlayers(unittest.TestCase):
                                             "dated_player_refresh refused=1 first=[260] stopped=LockNotAvailable at=270 left=51\n"))
         self.assertEqual(self.ready(), [257, 258, 259, *range(261, 270)])
         self.x("DROP TRIGGER refuse ON agg.dated_player_facts")
-        while self.drain()[0]:
-            pass
+        self.finish_round()
         self.now += 6 * 3600
         self.assertEqual(self.drain(), (52, ""))
         self.assertEqual(self.ready(), list(range(1, 321)))
@@ -514,13 +518,11 @@ class DatedPlayers(unittest.TestCase):
 
     def test_D5_source_tables_stored_anew(self):
         self.unqueued()
-        while self.drain()[0]:
-            pass
+        self.finish_round()
         self.x("TRUNCATE agg.player_match_grades")
         self.assertEqual(self.ready(), [])
         self.now += 6 * 3600
-        while self.drain()[0]:
-            pass
+        self.finish_round()
         self.assertEqual(self.ready(), list(range(1, 321)))
         self.parity()
 
@@ -539,15 +541,13 @@ class DatedPlayers(unittest.TestCase):
                   INSERT INTO core.matches(id,season_id,competition_season_id,source,status,match_date)
                     VALUES(901,2020,3,'pitchapi','finished','2020-12-01'),(902,2024,2,'pitchapi','finished','2024-12-01');
                   UPDATE core.matches SET status='not_started' WHERE id=319""")
-        while self.drain()[0]:
-            pass
+        self.finish_round()
         self.assertEqual(self.x("SELECT season_id,match_id FROM api.dated_player_ready WHERE season_id<2025").fetchall(), [(2024, 902)])
         self.assertEqual(self.ready(), [*range(1, 319), 320])
 
     def test_D1_a_page_holds_one_season(self):
         self.unqueued()
-        while self.drain()[0]:
-            pass
+        self.finish_round()
         # Left: the last match of 2025/2026 and, below matches that are ready, the first one of 2024/2025.
         self.x("""INSERT INTO core.matches(id,season_id,competition_season_id,source,status,match_date)
                     SELECT i,2024,2,'pitchapi','finished','2024-12-01' FROM generate_series(901,903) i;
@@ -564,8 +564,7 @@ class DatedPlayers(unittest.TestCase):
         from vega import dated_players
 
         self.unqueued()
-        while self.drain()[0]:
-            pass
+        self.finish_round()
         self.x("DELETE FROM agg.dated_player_state WHERE match_id IN (5, 6)")
         self.now += 6 * 3600
         with patch.object(dated_players, "LOOK", 100):

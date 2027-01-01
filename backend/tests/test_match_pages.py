@@ -37,6 +37,12 @@ class Base:
         self.changed = []
         self.looks = self.pruned = 0
 
+    def write(self, conn, ident, mark, answer):
+        self.pages[ident] = (mark, answer["form"])
+        if ident in self.changed:
+            self.changed.remove(ident)
+        return True
+
     def patched(self):
         def due(conn, form, aside=(), limit=match_pages.DUE):
             self.looks += 1
@@ -46,16 +52,10 @@ class Base:
         def moved(conn, after=0, limit=match_pages.STAMPED):
             return [i for i in self.changed], 0
 
-        def write(conn, ident, mark, answer):
-            self.pages[ident] = (mark, answer["form"])
-            if ident in self.changed:
-                self.changed.remove(ident)
-            return True
-
         def prune(conn):
             self.pruned += 1
 
-        return patch.multiple(match_pages, due=due, moved=moved, write=write, prune=prune,
+        return patch.multiple(match_pages, due=due, moved=moved, write=self.write, prune=prune,
                               stamps=lambda conn, ids: {i: self.marks[i] for i in ids if i in self.marks})
 
     def execute(self, sql, args=None):
@@ -185,25 +185,16 @@ class KeeperTest(unittest.TestCase):
         self.assertLessEqual(sum(ident == 50 for _, ident in asked), 4)
 
     def test_MK_E7_an_answer_that_cannot_be_written_is_left_aside_too(self):
-        base = Base([1, 2])
-        with base.patched():
-            write = match_pages.write
+        class RefusingBase(Base):
+            def write(self, conn, ident, mark, answer):
+                if ident == 2:
+                    raise SourceError("base")
+                return super().write(conn, ident, mark, answer)
 
-        def refuse(conn, ident, mark, answer):
-            if ident == 2:
-                raise SourceError("base")
-            return write(conn, ident, mark, answer)
-
-        clock, asked = Clock(), []
-        keeper = match_pages.Keeper(lambda url, **kw: asked.append(url[-1]) or self.page(), "https://api.test", "k", clock=clock)
-        with base.patched(), patch.object(match_pages, "write", refuse):
-            for _ in range(500):
-                try:
-                    keeper.step(base)
-                except SourceError:
-                    pass
-                clock.now += 1
-        self.assertEqual((asked.count("2"), list(base.pages)), (1, [1]))
+        base = RefusingBase([1, 2])
+        seen, asked = self.run_for(base, self.page, 500)
+        self.assertEqual([outcome for _, outcome in seen], ["base", "written"])
+        self.assertEqual(([ident for _, ident in asked], list(base.pages)), ([2, 1], [1]))
 
 
 class WriteTest(unittest.TestCase):

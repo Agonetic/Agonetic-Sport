@@ -210,17 +210,17 @@ class ScoringMathematicalCoherenceTest(unittest.TestCase):
         self.assertAlmostEqual(refs["women_ref_elo"], 1500.0, places=6)
         self.assertAlmostEqual(out[5]["blocks"], out[1]["blocks"], places=4)
 
+        def cell(minutes, block_sum):
+            result = level.empty_cell()
+            result[level.MINUTES] = minutes
+            for b in range(level.NB):
+                result[level.BLOCK_MINUTES + b] = minutes
+                result[level.BLOCK_SUMS + b] = block_sum
+            return result
+
         # Cross-season transfer (before_league_elo): PL 3000m last year + MLS 1500m now blends at 0.5 weight
-        c_now = level.empty_cell()
-        c_now[level.MINUTES] = 1500.0
-        for b in range(level.NB):
-            c_now[level.BLOCK_MINUTES + b] = 1500.0
-            c_now[level.BLOCK_SUMS + b] = 15.0
-        c_prev = level.empty_cell()
-        c_prev[level.MINUTES] = 3000.0
-        for b in range(level.NB):
-            c_prev[level.BLOCK_MINUTES + b] = 3000.0
-            c_prev[level.BLOCK_SUMS + b] = 30.0
+        c_now = cell(1500.0, 15.0)
+        c_prev = cell(3000.0, 30.0)
         p_stay_mls = {"share": 0.5, "club": 0.0, "universe": "men", "reference": True, "eligible": True, "linked": True, "league_elo": 1521.0}
         p_mover = {**p_stay_mls, "before_league_elo": (1826.0, 3000.0)}
         out_xfer = level.levels(
@@ -233,15 +233,8 @@ class ScoringMathematicalCoherenceTest(unittest.TestCase):
         self.assertAlmostEqual(out_xfer[11]["blocks"] / out_xfer[10]["blocks"], (0.5 * (tau_mls + 1.0)) / tau_mls, places=4)
 
         # Men's FULL_BACK -1.05 offset is NEVER shrunk at tau=0.35, AND headline level === weighted positions!
-        c_pos = level.empty_cell()
-        c_pos[level.MINUTES] = 1800.0
-        c_neg = level.empty_cell()
-        c_neg[level.MINUTES] = 1800.0
-        for b in range(level.NB):
-            c_pos[level.BLOCK_MINUTES + b] = 1800.0
-            c_pos[level.BLOCK_SUMS + b] = 20.0
-            c_neg[level.BLOCK_MINUTES + b] = 1800.0
-            c_neg[level.BLOCK_SUMS + b] = -20.0
+        c_pos = cell(1800.0, 20.0)
+        c_neg = cell(1800.0, -20.0)
         p_weak = {"share": 0.5, "club": 0.0, "universe": "men", "reference": True, "eligible": True, "linked": True, "league_elo": 1300.0}
         fb_cb_refs = {**refs, "centres": {"men": {level.FULL_BACK: 0.0, level.CENTRE_BACK: 0.0}}}
         out_fb = level.levels(

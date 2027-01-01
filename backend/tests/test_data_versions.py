@@ -118,23 +118,17 @@ class DataVersionsTest(unittest.TestCase):
 
     def test_rollbacks_leave_no_mark(self):
         before = self.version("api.gh137a_probe")
-        with self.assertRaises(RuntimeError):
-            with self.db.transaction():
-                self.db.execute("INSERT INTO core.gh137a_plain(id, label) VALUES (1, 'a')")
-                raise RuntimeError("rolled back")
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("INSERT INTO core.gh137a_plain(id, label) VALUES (1, 'a')")
         with self.db.transaction():
-            with self.assertRaises(RuntimeError):
-                with self.db.transaction():  # a savepoint
-                    self.db.execute("INSERT INTO core.gh137a_plain(id, label) VALUES (2, 'b')")
-                    raise RuntimeError("savepoint rolled back")
+            with self.db.transaction(force_rollback=True):  # a savepoint
+                self.db.execute("INSERT INTO core.gh137a_plain(id, label) VALUES (2, 'b')")
         self.assertEqual(self.marks("core.gh137a_plain"), 0)
         self.assertEqual(self.version("api.gh137a_probe"), before)
         # After a savepoint rolled back, a later change of the same transaction still marks the table, once.
         with self.db.transaction():
-            with self.assertRaises(RuntimeError):
-                with self.db.transaction():
-                    self.db.execute("INSERT INTO core.gh137a_plain(id, label) VALUES (3, 'c')")
-                    raise RuntimeError("savepoint rolled back")
+            with self.db.transaction(force_rollback=True):
+                self.db.execute("INSERT INTO core.gh137a_plain(id, label) VALUES (3, 'c')")
             self.db.execute("INSERT INTO core.gh137a_plain(id, label) VALUES (4, 'd')")
         self.assertEqual(self.marks("core.gh137a_plain"), 1)
 
@@ -214,11 +208,9 @@ class DataVersionsTest(unittest.TestCase):
         self.db.execute("INSERT INTO core.gh137a_parts VALUES (2026, 1, 'x'), (2026, 2, 'y'), (2019, 3, 'z')")
         self.db.execute("SELECT ops.fold_data_changes()")
         before = self.version("api.gh137a_probe")
-        with self.assertRaises(RuntimeError):
-            with self.db.transaction():
-                self.db.execute("TRUNCATE core.gh137a_parts_b")
-                self.assertNotEqual(self.version("api.gh137a_probe"), before, "seen inside its transaction")
-                raise RuntimeError("rolled back")
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("TRUNCATE core.gh137a_parts_b")
+            self.assertNotEqual(self.version("api.gh137a_probe"), before, "seen inside its transaction")
         self.assertEqual(self.version("api.gh137a_probe"), before, "a TRUNCATE rolled back")
         self.db.execute("TRUNCATE core.gh137a_parts_b")
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.gh137a_parts").fetchone()[0], 1)

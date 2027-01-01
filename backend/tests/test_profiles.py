@@ -109,12 +109,16 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(len(state[1]), 32)
         self.assertEqual(state[2], now)
         self.assertEqual(state[3], now + timedelta(days=30))
-        self.assertEqual(
-            self.db.execute(
-                "SELECT name FROM core.teams WHERE id=%s", (team,)
-            ).fetchone()[0],
-            "Official",
-        )
+
+        def assert_official():
+            self.assertEqual(
+                self.db.execute(
+                    "SELECT name FROM core.teams WHERE id=%s", (team,)
+                ).fetchone()[0],
+                "Official",
+            )
+
+        assert_official()
         self.assertEqual(
             self.db.execute(
                 "SELECT state FROM ops.fetch_jobs WHERE id=%s", (job["id"],)
@@ -128,12 +132,7 @@ class ProfileTest(unittest.TestCase):
                 "t_123456",
                 normalize_family("team", {"id": "t_abcdef", "name": "Wrong"}),
             )
-        self.assertEqual(
-            self.db.execute(
-                "SELECT name FROM core.teams WHERE id=%s", (team,)
-            ).fetchone()[0],
-            "Official",
-        )
+        assert_official()
         self.assertEqual(enqueue_due(self.db, now=now + timedelta(days=29)), [])
         due = enqueue_due(self.db, now=now + timedelta(days=30))
         self.assertEqual(len(due), 1)
@@ -155,15 +154,10 @@ class ProfileTest(unittest.TestCase):
                 self.store,
                 "team",
                 "t_123456",
-                payload,
+                normalize_family("team", {"id": "t_123456", "name": "Expired"}),
                 lease=(expired["id"], expired["lease_token"]),
             )
-        self.assertEqual(
-            self.db.execute(
-                "SELECT name FROM core.teams WHERE id=%s", (team,)
-            ).fetchone()[0],
-            "Official",
-        )
+        assert_official()
         record_failure(
             self.store,
             "team",
@@ -171,12 +165,7 @@ class ProfileTest(unittest.TestCase):
             "UPSTREAM_ERROR",
             now=now + timedelta(days=30),
         )
-        self.assertEqual(
-            self.db.execute(
-                "SELECT name FROM core.teams WHERE id=%s", (team,)
-            ).fetchone()[0],
-            "Official",
-        )
+        assert_official()
         self.assertEqual(
             self.db.execute(
                 "SELECT status FROM ops.reference_state WHERE entity_type='team' AND entity_id=%s",

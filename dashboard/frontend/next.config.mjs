@@ -223,7 +223,7 @@ const config = {
     turbopackChunking: {
       firstPageLoadPriority: 0.1,
       requestCost: 11_000,
-      minChunkSize: 7_200,
+      minChunkSize: 7_000,
       maxMergeChunkSize: 4_000,
     },
   },

@@ -21,7 +21,6 @@ export { default as useCompactRead } from "./hooks/useCompactRead.js";
 export * as taken from "./services/points-deducted.js";
 export * as toolLink from "./components/ToolLink.jsx";
 export { default as hoverCard } from "./components/UI.module.css";
-export * as visitorCountry from "./services/visitor-country.js";
 export * as freshness from "./components/IfOld.jsx";
 export { pool } from "./services/request-pool.js";
 export * as offer from "./services/visitor-offer.js";

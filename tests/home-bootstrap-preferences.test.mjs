@@ -343,6 +343,33 @@ test("RH-6 the cookie holds the site's limits, and is read across releases", () 
   assert.deepEqual(before, normalizeHomeState({}));
 });
 
+test("RH-6 full native and mixed lists fit without changing the existing cookie ceiling", () => {
+  for (const mixed of [false, true]) {
+    const ids = (kind, length) => Array.from({ length }, (_, i) =>
+      mixed && i % 2 ? id(kind, i) : kind + "_v" + String(9999999 - i).padStart(7, "0"));
+    const state = normalizeHomeState({
+      preferences: { favoriteLeagueIds: ids("l", 200), homePriority: "importance",
+        homeCountry: "BRA", defaultSeason: SITE, onboardingComplete: true },
+      season: SITE, personalTeams: ids("t", 100), personalPlayers: ids("p", 100),
+    });
+    const value = encodeHomeState(state);
+    assert.ok(value.length <= 3500);
+    assert.equal(served("vega.home.v1=" + value).homeReady, true);
+    assert.deepEqual(decodeHomeState(value), state);
+    const entries = [
+      ...state.personalTeams.map(id => ({ kind: "clubs", id })),
+      ...state.personalPlayers.map(id => ({ kind: "players", id })),
+    ];
+    assert.equal(guard({ cookie: cookieOf(state), preferences: JSON.stringify(state.preferences), research: list(entries) }), undefined);
+  }
+  const short = personalTeams => encodeURIComponent(JSON.stringify({ v: 1, state: { personalTeams } }));
+  assert.deepEqual(decodeHomeState(short("v0000001.vabcde")).personalTeams, ["t_v0000001", "t_vabcde"]);
+  for (const invalid of ["~", "~1_", "~zzzzz", "~000000"]) {
+    assert.deepEqual(decodeHomeState(short(invalid)), { clientOnly: true });
+  }
+  assert.deepEqual(decodeHomeState(encodeHomeState({ personalTeams: ["t_v0000000"] })).personalTeams, ["t_v0000000"]);
+});
+
 test("RH-7 the cookie follows a choice made on any page, and none is given to who has chosen nothing", async () => {
   const stored = new Map();
   const ready = { preferencesReady: true, preferences: {}, season: "" };
@@ -371,6 +398,11 @@ test("RH-7 the cookie follows a choice made on any page, and none is given to wh
     stored.clear();
     PreferencesSync();
     assert.equal(guard({ cookie: document.cookie.split(";")[0] }), undefined, "the last star taken back");
+    stored.set("orion.preferences.v1", JSON.stringify({ homeCountry: "BRA" }));
+    sessionStorage.getItem = () => { throw new Error("session storage unavailable"); };
+    PreferencesSync();
+    assert.equal(served(document.cookie.split(";")[0]).homeReady, false);
+    assert.deepEqual(decodeHomeState(encodeHomeState({ clientOnly: true })), { clientOnly: true });
   } finally {
     for (const name of ["window", "document", "location", "localStorage", "sessionStorage"]) delete globalThis[name];
   }

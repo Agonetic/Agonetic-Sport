@@ -144,7 +144,7 @@ a.an-card:hover{background:color-mix(in srgb,var(--ink) 9%,var(--bg))}
 .an-lines .an-axis{height:26px;min-height:0;margin:4px 8px 8px}
 .an-lines .an-axis:before{content:"";position:absolute;left:0;right:0;top:50%;height:1px;background:color-mix(in srgb,var(--ink) 18%,transparent)}
 .an-lines .an-axis b:is([data-mark=a],[data-mark=b]){width:15px;height:15px;margin:-7.5px}
-.an-lines .an-axis b[data-mark=soft]{opacity:.7}
+.an-lines .an-axis b[data-mark=soft]{background:var(--an-soft)}
 .an-faces{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px 18px}
 .an-faces>span{display:flex;align-items:center;gap:10px}
 .an-faces output{font-size:18px;font-weight:650;letter-spacing:-.02em}

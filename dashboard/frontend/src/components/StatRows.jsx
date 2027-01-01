@@ -70,9 +70,6 @@ export function StatRow({ match, stat: s }) {
           ["home", "away"].map((side) => (
             <span className={`stat-track ${side}`} key={side}>
               <i
-                className={
-                  lead && lead !== side && lead !== "both" ? "is-trailing" : ""
-                }
                 style={{
                   width: valid
                     ? `${((side === "home" ? home : away) / max) * 100}%`

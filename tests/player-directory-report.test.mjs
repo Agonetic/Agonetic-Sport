@@ -52,6 +52,7 @@ const { default: PlayerDirectory } = await compile(
     "next/navigation": { useSearchParams: () => new URLSearchParams() },
     "../hooks/useEntryState.js": { keptState: () => null },
     "../services/public-half.js": await import("../dashboard/frontend/src/services/public-half.js"),
+    "../services/percentile-tone.js": await import("../dashboard/frontend/src/services/percentile-tone.js"),
     "../hooks/FootballContext.jsx": {
       useFootball: () => ({
         compactMode: true,

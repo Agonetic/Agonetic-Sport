@@ -69,4 +69,4 @@ Answer each with yes or no, on the real result, light and dark, on a phone and a
 
 ## Not there yet
 
-What still has another style, to redraw with the owner's approval: the two-pixel bars of a match's statistics, the track left behind some bars out of a hundred (player list, percentiles, squad), the pages of a nation. Delete a name from this line once it follows the rule.
+What still has another style, to redraw with the owner's approval: the gold of the Ballon d'Or's comparison and of the Power Ranking's podium. Delete a name from this line once it follows the rule.

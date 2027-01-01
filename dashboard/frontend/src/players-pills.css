@@ -167,24 +167,13 @@
   color: var(--muted);
 }
 .award-criteria-track {
-  height: 5px;
-  border-radius: 999px;
-  background: var(--border);
-  overflow: hidden;
+  height: 8px;
 }
 .award-criteria-fill {
   display: block;
   height: 100%;
-  border-radius: 999px;
-}
-.award-criteria-fill.is-individual {
-  background: var(--accent);
-}
-.award-criteria-fill.is-collective {
-  background: var(--gold);
-}
-.award-criteria-fill.is-fairplay {
-  background: var(--ink-soft, var(--muted));
+  border-radius: 0 3px 3px 0;
+  background: var(--ink-strong);
 }
 .award-criteria-note {
   font-size: 11px;

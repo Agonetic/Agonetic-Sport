@@ -205,7 +205,6 @@ export function Filters({
           {competitionPicker}
         </div>
         <AdvancedToggle
-          className="home-settings-segment advanced-toggle"
           extraCount={additionalFilters}
           shortLabel={t("directory.filters")}
           open={advancedOpen}

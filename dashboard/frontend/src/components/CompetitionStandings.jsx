@@ -47,7 +47,7 @@ import {
 } from "../services/competition-standings.js";
 import { matchStandingsClubs } from "../services/standings-clubs.js";
 import { useLeagueFates } from "../services/league-fates.js";
-import { Term } from "./Hint.jsx";
+import { StandingsHead } from "./StandingsHead.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { formatOrdinal } from "../i18n/engine.js";
 export const zoneLabel = (zone, t) => {
@@ -231,33 +231,7 @@ function useMatchRange(compact, teams, rows = [], clubs = []) {
   };
 }
 
-export function StandingsHead({ team }) {
-  const { t } = useI18n();
-  return (
-    <thead>
-      <tr>
-        <th scope="col">#</th>
-        <th scope="col">
-          <Term label="Équipe">{team}</Term>
-        </th>
-        {[
-          ["Pts", "competitions.colPts"],
-          ["J", "competitions.colPlayed"],
-          ["G", "competitions.colWon"],
-          ["N", "competitions.colDrawn"],
-          ["D", "competitions.colLost"],
-          ["BP", "competitions.colGF"],
-          ["BC", "competitions.colGA"],
-          ["Diff.", "competitions.colGD"],
-        ].map(([label, key]) => (
-          <th scope="col" key={key}>
-            <Term label={label}>{t(key)}</Term>
-          </th>
-        ))}
-      </tr>
-    </thead>
-  );
-}
+export { StandingsHead };
 
 function ResultStandings({
   compact,

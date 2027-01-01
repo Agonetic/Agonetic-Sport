@@ -119,7 +119,7 @@ export function parseSessionAgent(userAgent) {
   else if (/Brave/i.test(ua)) browser = "Brave";
   else if (/FxiOS\/|Firefox\//i.test(ua)) browser = "Firefox";
   else if (/CriOS\/|Chrome\//i.test(ua)) browser = "Chrome";
-  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = "Safari";
+  else if (/Safari\//i.test(ua)) browser = "Safari";
 
   const label = [os, browser].filter(Boolean).join(", ");
   return { os, browser, device, label };
@@ -146,14 +146,9 @@ export function normalizeSessions(answer, currentSession = null) {
   if (!list)
     return { loaded: true, error: true, current: null, others: [], all: [] };
 
-  const curId =
-    typeof currentSession?.id === "string" && currentSession.id
-      ? currentSession.id
-      : "";
+  const curId = typeof currentSession?.id === "string" ? currentSession.id : "";
   const curToken =
-    typeof currentSession?.token === "string" && currentSession.token
-      ? currentSession.token
-      : "";
+    typeof currentSession?.token === "string" ? currentSession.token : "";
 
   const normalized = list
     .filter((entry) => entry && typeof entry === "object")
@@ -163,19 +158,14 @@ export function normalizeSessions(answer, currentSession = null) {
       const isCurrent = Boolean(
         (curToken && token === curToken) || (curId && id === curId),
       );
-      const userAgent =
-        typeof entry.userAgent === "string" ? entry.userAgent : "";
       return {
         key: id || token || `session-${index}`,
         id,
         token,
-        userAgent,
-        ipAddress: typeof entry.ipAddress === "string" ? entry.ipAddress : "",
         createdAt: entry.createdAt ? String(entry.createdAt) : "",
         updatedAt: entry.updatedAt ? String(entry.updatedAt) : "",
-        expiresAt: entry.expiresAt ? String(entry.expiresAt) : "",
         isCurrent,
-        parsed: parseSessionAgent(userAgent),
+        parsed: parseSessionAgent(entry.userAgent),
       };
     });
 
@@ -223,15 +213,8 @@ export function resolveBillingView({
     : Number.isInteger(level)
       ? level
       : 1;
-  const clampedLevel =
-    effectiveLevel >= 4
-      ? 4
-      : effectiveLevel === 3
-        ? 3
-        : effectiveLevel === 2
-          ? 2
-          : 1;
-  const planKey = PLAN_KEYS[clampedLevel] || "free";
+  const clampedLevel = Math.max(1, Math.min(4, effectiveLevel));
+  const planKey = PLAN_KEYS[clampedLevel];
 
   const grant =
     billing?.grant && typeof billing.grant === "object" ? billing.grant : null;
@@ -247,16 +230,11 @@ export function resolveBillingView({
   );
   const subIsLive = hasActiveSubscription && LIVE_SUB_STATUSES.has(sub?.status);
   const cancelAtPeriodEnd = Boolean(subIsLive && sub?.cancelAtPeriodEnd);
-  const isGranted = Boolean(grant || clampedLevel >= 4);
 
   let status = "free";
   if (clampedLevel >= 4) status = "founder";
-  else if (subIsLive) {
-    if (cancelAtPeriodEnd) status = "canceling";
-    else if (sub.status === "past_due") status = "past_due";
-    else if (sub.status === "trialing") status = "trialing";
-    else status = "active";
-  } else if (isGranted) {
+  else if (subIsLive) status = cancelAtPeriodEnd ? "canceling" : sub.status;
+  else if (grant) {
     status = "granted";
   } else if (sub?.status === "unpaid") {
     // Every attempt failed and Stripe keeps the subscription: a new card opens the plan again.
@@ -266,15 +244,6 @@ export function resolveBillingView({
   } else if (clampedLevel > 1) {
     status = "active";
   }
-
-  const bannerKind =
-    status === "canceling"
-      ? "canceling"
-      : status === "past_due"
-        ? "past_due"
-        : status === "trialing"
-          ? "trialing"
-          : null;
 
   return {
     level: clampedLevel,
@@ -290,7 +259,9 @@ export function resolveBillingView({
     price: subIsLive && sub.amount > 0 && sub.interval ? sub : null,
     next: subIsLive && sub.next?.interval ? sub.next : null,
     portalAvailable: Boolean(billing?.portalAvailable),
-    bannerKind,
+    bannerKind: ["canceling", "past_due", "trialing"].includes(status)
+      ? status
+      : null,
   };
 }
 
@@ -307,15 +278,11 @@ export function effectiveNotifications({
   const teams = Math.max(0, Number(followedClubsCount) || 0);
   const fantasy = Math.max(0, Number(fantasyCount) || 0);
 
-  const resolveChannels = (cfg, count, emptyState) => {
+  const resolveChannels = ({ push, email }, count, emptyState) => {
     if (count === 0) return emptyState;
-    const pushOn = Boolean(cfg?.push);
-    const emailOn = Boolean(cfg?.email);
-    if (pushOn && devicePushEnabled && emailOn) return "push_and_email";
-    if (pushOn && devicePushEnabled) return "push";
-    if (emailOn) return "email";
-    if (pushOn && !devicePushEnabled) return "push_needs_device";
-    return "off";
+    if (push && devicePushEnabled) return email ? "push_and_email" : "push";
+    if (email) return "email";
+    return push ? "push_needs_device" : "off";
   };
 
   const matchReports = resolveChannels(active.matchReports, teams, "no_teams");

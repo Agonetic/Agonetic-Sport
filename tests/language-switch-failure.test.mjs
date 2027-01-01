@@ -43,6 +43,7 @@ async function site(t, answers, saved = null) {
     "../services/user-preferences.js": { preferencesChanged() {} },
   });
   const { default: Picker } = await compile("components/LanguagePicker.jsx", {
+    "../hooks/useChoiceMenu.js": await src("hooks/useChoiceMenu.js"),
     "../i18n/config.js": config, "../i18n/I18nProvider.jsx": { useI18n },
     "lucide-react": { ChevronDown: () => null, Globe: () => null },
   });

@@ -24,7 +24,7 @@ export const privacy = {
   title: "Confidentialité",
   description:
     "Les données qu'Agonetic Sport traite, avec ou sans compte, la connexion avec Google, les prestataires, les cookies, la suppression du compte et vos droits.",
-  updated: "2026-12-29",
+  updated: "2027-01-01",
   intro: (
     <>
       Cette page explique quelles données le site Agonetic Sport (
@@ -60,7 +60,8 @@ export const privacy = {
     },
     {
       label: "Suppression",
-      value: "Depuis « Mon compte », avec effet immédiat.",
+      value:
+        "Dans « Mon compte », désactivez d’abord tout renouvellement automatique.",
       section: "supprimer",
     },
   ],
@@ -105,7 +106,11 @@ export const privacy = {
       short: "Sans compte",
       body: (
         <>
-          <p>Vous pouvez utiliser tout le site sans compte. Dans ce cas :</p>
+          <p>
+            Vous pouvez consulter les pages publiques sans compte. Certains
+            outils peuvent nécessiter un compte ou un abonnement.
+          </p>
+          <p>Si vous utilisez le site sans compte :</p>
           <ul>
             <li>
               <strong>Vos choix restent dans votre navigateur</strong> (thème,
@@ -119,10 +124,10 @@ export const privacy = {
               votre pays, le site utilise d'abord le pays que vous avez choisi
               dans « Votre pays ». Sans choix de votre part, il utilise le code
               de pays à deux lettres (par exemple « FR ») que l'hébergeur Vercel
-              déduit de votre adresse IP. Le site ne lit pas l'adresse IP
-              elle-même et ne demande pas votre position. Ce code reste dans
-              votre navigateur ; il n'est pas enregistré sur nos serveurs. Vous
-              pouvez choisir un autre pays, ou « Aucun pays ».
+              déduit de votre adresse IP. Pour ce choix, le site reçoit le code
+              pays sans lire votre adresse IP ni demander votre position. Ce
+              code reste dans votre navigateur ; il n'est pas enregistré sur nos
+              serveurs. Vous pouvez choisir un autre pays, ou « Aucun pays ».
             </li>
             <li>
               <strong>Votre langue.</strong> Le site s'affiche dans la langue
@@ -142,6 +147,12 @@ export const privacy = {
               qu'après votre accord (
               <Ref to="cookies" />
               ).
+            </li>
+            <li>
+              <strong>Formulaires.</strong> Pour limiter les envois répétés, le
+              site utilise votre adresse IP, si elle est disponible, comme clé
+              d'un compteur en mémoire pour les formulaires de retour et de
+              rétractation.
             </li>
             <li>
               <strong>Journaux techniques.</strong> Comme tout hébergeur, Vercel
@@ -189,7 +200,7 @@ export const privacy = {
                 "Jusqu'à la suppression du compte",
               ],
               [
-                "Préférences et listes : thème, compétitions suivies, pays choisi, favoris (clubs, sélections, joueurs, matchs), recherches et indices enregistrés, comparaison, réglages des tableaux",
+                "Préférences et listes : thème, langue, réglages des notifications, liens vers vos équipes Fantasy, compétitions suivies, pays choisi, favoris (clubs, sélections, joueurs, matchs), recherches et indices enregistrés, comparaison, réglages des tableaux",
                 "Les retrouver sur tous vos appareils",
                 "AWS",
                 "Jusqu'à la suppression du compte",
@@ -210,7 +221,7 @@ export const privacy = {
           <p>
             À votre première connexion, les choix déjà faits dans ce navigateur
             sont ajoutés au compte. À la déconnexion, ils sont effacés de ce
-            navigateur (sauf le thème).
+            navigateur, sauf le thème et la langue.
           </p>
         </>
       ),
@@ -413,15 +424,19 @@ export const privacy = {
       body: (
         <>
           <p>
+            Si votre abonnement se renouvelle automatiquement, désactivez
+            d'abord son renouvellement. Vous pourrez alors supprimer le compte
+            sans attendre la fin de la période payée.
+          </p>
+          <p>
             Dans « Mon compte », choisissez « Supprimer mon compte », tapez «
             SUPPRIMER », puis « Supprimer définitivement ».
           </p>
           <p>
-            La suppression est immédiate. Elle efface, sur nos serveurs AWS,
-            votre compte, vos préférences et vos listes, puis, chez Neon Auth,
-            votre identité, vos sessions et le lien avec Google. Vous êtes
-            ensuite déconnecté et les données du compte sont retirées de ce
-            navigateur.
+            La confirmation efface, sur nos serveurs AWS, votre compte, vos
+            préférences et vos listes, puis, chez Neon Auth, votre identité, vos
+            sessions et le lien avec Google. Vous êtes ensuite déconnecté et les
+            données du compte sont retirées de ce navigateur.
           </p>
           <p>Ce qui reste :</p>
           <ul>
@@ -659,9 +674,9 @@ export const privacy = {
           <p>
             Pour savoir si vous êtes en Europe, le site utilise la localisation
             que Vercel déduit de votre adresse IP (code de continent ou de pays
-            seulement). Le site ne lit pas et ne garde pas votre adresse IP.
-            Hors d'Europe, il n'y a pas de bandeau et la mesure fonctionne, sauf
-            si vous l'avez refusée dans ce navigateur.
+            seulement). Pour ce choix, le site utilise uniquement ce code. Hors
+            d'Europe, il n'y a pas de bandeau et la mesure fonctionne, sauf si
+            vous l'avez refusée dans ce navigateur.
           </p>
           <p>
             Vous pouvez aussi effacer ces données à tout moment dans les

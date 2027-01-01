@@ -16,21 +16,7 @@ export const DEFAULT_HOME_STATE = Object.freeze({
 // Return clientOnly when a valid, bounded representation cannot preserve intent.
 export function normalizeHomeState(input) {
   if (input?.clientOnly === true) return { clientOnly: true };
-  const fallback = {
-    preferences: {
-      focus: "europe",
-      defaultSeason: "",
-      favoriteLeagueIds: [],
-      onboardingComplete: false,
-      homeCountry: "",
-      homePriority: "",
-    },
-    season: "",
-    personalTeams: [],
-    personalPlayers: [],
-  };
-  if (!input || typeof input !== "object" || Array.isArray(input))
-    return fallback;
+  if (!input || typeof input !== "object" || Array.isArray(input)) input = {};
   const p =
     input.preferences && typeof input.preferences === "object"
       ? input.preferences
@@ -184,7 +170,8 @@ function readStoredHomeState(normalize) {
         ? research.lists.slice(0, 100)
         : [];
     const seen = new Set(),
-      entries = [];
+      personalTeams = [],
+      personalPlayers = [];
     for (const list of lists) {
       if (
         typeof list?.id !== "string" ||
@@ -197,21 +184,20 @@ function readStoredHomeState(normalize) {
         ? list.entries
         : []
       ).slice(0, 5000)) {
-        if (
-          (entry?.kind === "clubs" &&
-            /^t_[A-Za-z0-9]+$/.test(entry.id || "")) ||
-          (entry?.kind === "players" && /^p_[A-Za-z0-9]+$/.test(entry.id || ""))
+        if (entry?.kind === "clubs" && /^t_[A-Za-z0-9]+$/.test(entry.id || ""))
+          personalTeams.push(entry.id);
+        else if (
+          entry?.kind === "players" &&
+          /^p_[A-Za-z0-9]+$/.test(entry.id || "")
         )
-          entries.push(entry);
+          personalPlayers.push(entry.id);
       }
     }
     return normalize({
       preferences,
       season: pages && typeof pages === "object" ? pages["/"] : "",
-      personalTeams: entries.filter((x) => x.kind === "clubs").map((x) => x.id),
-      personalPlayers: entries
-        .filter((x) => x.kind === "players")
-        .map((x) => x.id),
+      personalTeams,
+      personalPlayers,
     });
   } catch {
     return { clientOnly: true };

@@ -42,7 +42,7 @@ import NationalFlag from "./NationalFlag.jsx";
 import SeasonProjection from "./SeasonProjection.jsx";
 import { useCupProjectionState } from "../services/cup-projection.js";
 import MatchForecastBar from "./MatchForecastBar.jsx";
-import { Term } from "./Hint.jsx";
+import { StandingsHead } from "./StandingsHead.jsx";
 import EditionHeader, {
   FollowedTeam,
   useEditionPage,
@@ -114,40 +114,7 @@ export function CupMatchFilters({
 
 export function CupStandingsHead() {
   const { t } = useI18n();
-  return (
-    <thead>
-      <tr>
-        <th scope="col">#</th>
-        <th scope="col">
-          <Term label="Équipe">{t("report.teamCol")}</Term>
-        </th>
-        <th scope="col">
-          <Term label="J">{t("competitions.colPlayed")}</Term>
-        </th>
-        <th scope="col">
-          <Term label="G">{t("competitions.colWon")}</Term>
-        </th>
-        <th scope="col">
-          <Term label="N">{t("competitions.colDrawn")}</Term>
-        </th>
-        <th scope="col">
-          <Term label="D">{t("competitions.colLost")}</Term>
-        </th>
-        <th scope="col">
-          <Term label="BP">{t("competitions.colGF")}</Term>
-        </th>
-        <th scope="col">
-          <Term label="BC">{t("competitions.colGA")}</Term>
-        </th>
-        <th scope="col">
-          <Term label="Diff.">{t("competitions.colGD")}</Term>
-        </th>
-        <th scope="col">
-          <Term label="Pts">{t("competitions.colPts")}</Term>
-        </th>
-      </tr>
-    </thead>
-  );
+  return <StandingsHead team={t("report.teamCol")} pointsLast />;
 }
 
 /** A complementary league's standings, from the results its source gives (VI-19). */
@@ -295,7 +262,6 @@ function CupMatch({ match, nationalTeams, season, highlight, hrefForMatch }) {
     );
   const label = (name) =>
     nationalTeams ? localizeCountry(nationalTeamLabel(name), lang) : name;
-  // A match with a page of its own (an archived World Cup match) opens it.
   const href = match.id && hrefForMatch ? hrefForMatch(match.id) : null;
   const Row = href ? Link : "div";
   // International Results' scorers, only when the list is complete (§57).
@@ -368,6 +334,14 @@ function CupMatch({ match, nationalTeams, season, highlight, hrefForMatch }) {
   );
 }
 
+const VIEW_LABELS = {
+  groups: "competitions.groupsTab",
+  bracket: "competitions.bracketTab",
+  matches: "ranking.matches",
+  projection: "competitions.projectionTab",
+  standings: "competitions.standingsTab",
+};
+
 function editionTables(competition, season) {
   return (
     competition.editions?.[season] ||
@@ -434,19 +408,10 @@ export default function CupCompetition({
   const tournament = nationalTeams && supportsBracket;
   const finalPool =
     competition.sourceKey === "world-cup-history" && season === "1950";
-  const tournamentViews = finalPool
-    ? [
-        ["groups", t("competitions.groupsTab")],
-        ["bracket", t("competitions.bracketTab")],
-        ["matches", t("ranking.matches")],
-      ]
-    : [
-        ["bracket", t("competitions.bracketTab")],
-        ["groups", t("competitions.groupsTab")],
-        ["matches", t("ranking.matches")],
-      ];
   const views = tournament
-    ? tournamentViews.map(([value]) => value)
+    ? finalPool
+      ? ["groups", "bracket", "matches"]
+      : ["bracket", "groups", "matches"]
     : league
       ? ["standings", "matches", "projection"]
       : supportsBracket
@@ -491,22 +456,20 @@ export default function CupCompetition({
     competition.source === "open-matchday"
       ? [tables?.results?.sha256, tables?.fixtures?.sha256].join(":")
       : season;
+  const bracketSource =
+    germany && isGermanCupSeason(season)
+      ? "openligadb"
+      : archive && season === archive.season
+        ? "archive"
+        : null;
   const mode =
     competition.source === "nations-results"
       ? "results"
       : competition.source !== "open-matchday"
         ? "openfootball"
-        : view === "bracket" && germany && isGermanCupSeason(season)
-          ? "openligadb"
-          : view === "bracket" && archive && season === archive.season
-            ? "archive"
-            : tables
-              ? "supplemental"
-              : germany && isGermanCupSeason(season)
-                ? "openligadb"
-                : archive && season === archive.season
-                  ? "archive"
-                  : "unavailable";
+        : tables && (view !== "bracket" || !bracketSource)
+          ? "supplemental"
+          : bracketSource || "unavailable";
   const resource = useResource(
     "cup:" +
       competition.id +
@@ -571,7 +534,6 @@ export default function CupCompetition({
         );
         return {
           matches: normalizeOpenCup(resultsAsOpenCup(payload.matches)),
-          source: payload.source,
           editionArtwork: payload.editionArtwork,
         };
       }
@@ -590,7 +552,6 @@ export default function CupCompetition({
       // GH #409 (Fable #2): combine two-legged open-cup ties (e.g. Copa Libertadores) in bracket view too.
       return {
         matches: view === "bracket" ? combineCupLegs(matches) : matches,
-        source: payload.source,
         editionArtwork: payload.editionArtwork,
       };
     },
@@ -626,7 +587,6 @@ export default function CupCompetition({
     setPage(1);
     onSeason?.(next);
   }
-  // On the competition page (§ 82) the head is the page's title, above the card.
   const head = (
     <EditionHeader
       imageUrl={imageUrl}
@@ -653,40 +613,14 @@ export default function CupCompetition({
           onClear={() => onHighlight?.("")}
         />
       )}
-      {tournament && (
+      {views.length > 1 && (
         <Segments
           label={t("competitions.viewAria")}
           value={view}
           onChange={setView}
-          items={tournamentViews}
-        />
-      )}
-      {supportsBracket && !tournament && (
-        <Segments
-          label={t("competitions.viewAria")}
-          value={view}
-          onChange={setView}
-          items={[
-            ["matches", t("ranking.matches")],
-            ["bracket", t("competitions.bracketTab")],
-            ...(projected
-              ? [["projection", t("competitions.projectionTab")]]
-              : []),
-          ]}
-        />
-      )}
-      {league && (
-        <Segments
-          label={t("competitions.viewAria")}
-          value={view}
-          onChange={setView}
-          items={[
-            ["standings", t("competitions.standingsTab")],
-            ["matches", t("ranking.matches")],
-            ...(projected
-              ? [["projection", t("competitions.projectionTab")]]
-              : []),
-          ]}
+          items={views
+            .filter((key) => key !== "projection" || projected)
+            .map((key) => [key, t(VIEW_LABELS[key])])}
         />
       )}
     </EditionHeader>

@@ -118,6 +118,21 @@ function cachedPart(
     );
   });
 }
+function addToCatalogue(catalogue, rows, fields) {
+  for (const row of rows || []) {
+    const current = catalogue.get(row.id);
+    if (!current) {
+      const first = { ...row };
+      for (const field of fields) first[field] = [...(row[field] || [])];
+      catalogue.set(row.id, first);
+      continue;
+    }
+    current.sampleMatches += row.sampleMatches || 0;
+    for (const field of fields)
+      current[field] = [...new Set([...current[field], ...(row[field] || [])])];
+  }
+}
+
 /** Merge one complete partition per competition into a season. */
 export function mergeSeason(manifest, selected, parts) {
   const matches = [],
@@ -135,45 +150,11 @@ export function mergeSeason(manifest, selected, parts) {
     for (const appearance of part.appearances || [])
       appearances.push(appearance);
     for (const fixture of part.fixtures || []) fixtures.push(fixture);
-    for (const competition of part.competitions || []) {
-      const current = competitionMap.get(competition.id);
-      if (!current)
-        competitionMap.set(competition.id, {
-          ...competition,
-          seasons: [...(competition.seasons || [])],
-          sampleSeasons: [...(competition.sampleSeasons || [])],
-        });
-      else {
-        current.sampleMatches += competition.sampleMatches || 0;
-        current.seasons = [
-          ...new Set([...current.seasons, ...(competition.seasons || [])]),
-        ];
-        current.sampleSeasons = [
-          ...new Set([
-            ...current.sampleSeasons,
-            ...(competition.sampleSeasons || []),
-          ]),
-        ];
-      }
-    }
-    for (const team of part.teams || []) {
-      const current = teamMap.get(team.id);
-      if (!current)
-        teamMap.set(team.id, {
-          ...team,
-          leagueIds: [...(team.leagueIds || [])],
-          seasons: [...(team.seasons || [])],
-        });
-      else {
-        current.sampleMatches += team.sampleMatches || 0;
-        current.leagueIds = [
-          ...new Set([...current.leagueIds, ...(team.leagueIds || [])]),
-        ];
-        current.seasons = [
-          ...new Set([...current.seasons, ...(team.seasons || [])]),
-        ];
-      }
-    }
+    addToCatalogue(competitionMap, part.competitions, [
+      "seasons",
+      "sampleSeasons",
+    ]);
+    addToCatalogue(teamMap, part.teams, ["leagueIds", "seasons"]);
   }
   matches.sort(
     (a, b) =>
@@ -254,8 +235,7 @@ async function traversePages(
 ) {
   // Keep cold RDS reads bounded while several competitions load together.
   let limit = unavailable ? 25 : 50,
-    restarted = false,
-    reducedAfterUnavailable = unavailable;
+    restarted = false;
   for (;;) {
     const pages = [],
       seen = new Set();
@@ -281,10 +261,8 @@ async function traversePages(
       if (
         response.status === 503 &&
         !wasPublicApiThrottle(response) &&
-        !reducedAfterUnavailable &&
         limit > 25
       ) {
-        reducedAfterUnavailable = true;
         limit = 25;
         break;
       }

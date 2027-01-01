@@ -11,16 +11,16 @@ const TERMS = {
   minutes: "Minutes jouées.",
   "minutes jouées": "Minutes jouées.",
   "buts · pd": "Buts marqués et passes décisives.",
-  "min. par but ou pd":
-    "Minutes jouées en moyenne pour chaque but ou passe décisive : plus c'est bas, plus il est décisif.",
+  "min. par but ou pd": "Minutes jouées par but ou passe décisive.",
   "moyenne des centiles":
     "Moyenne de ses centiles sur les statistiques comparées.",
   "b · pd": "Buts marqués et passes décisives.",
   "note agonetic":
-    "Note moyenne sur 10 sur ses matchs de la saison (20 minutes ou plus) : 5,0 correspond à un match ordinaire.",
+    "Note de la saison sur 10 pour les matchs notés où il a joué au moins 20 minutes. Un match ordinaire vaut 5,0.",
   note: "Note sur 10 du match : 5,0 correspond à un match ordinaire.",
   "tirs (cadrés)": "Tirs tentés, et entre parenthèses ceux qui étaient cadrés.",
   touches: "Ballons touchés.",
+  "remises en touche": "Remises en jeu depuis la ligne de touche.",
   cadrés: "Tirs qui allaient au but (arrêtés ou marqués).",
   "indice agonetic":
     "Score Agonetic sur 100 : ce qu'il apporte, corrigé du niveau où il joue ; 100 est le meilleur de la saison.",
@@ -36,41 +36,39 @@ const TERMS = {
   "pied fort": "Pied avec lequel il joue le plus.",
   "fin de contrat": "Date de fin de son contrat avec son club.",
   nationalité: "Pays qu'il représente.",
-  poste: "Poste où il a joué le plus de minutes.",
+  poste: "Poste du joueur sur le match ou la période.",
   sélection: "Matchs et buts avec son équipe nationale.",
   "temps de jeu":
     "Part des minutes de son équipe qu'il a jouées sur la sélection.",
-  "valeur marchande": "Estimation de son prix sur le marché des transferts.",
-  "postes occupés":
-    "Postes où il a joué cette saison, en proportion de ses minutes.",
+  "valeur marchande": "Prix de transfert estimé.",
+  "postes occupés": "Répartition des minutes par poste cette saison.",
   disponibilité:
     "Ses absences pour blessure ou maladie sur les 12 derniers mois.",
   absences: "Blessures et maladies relevées sur les 12 derniers mois.",
   "d'arrêt cumulé": "Semaines d'absence additionnées sur les 12 derniers mois.",
-  "matchs en club": "Matchs joués avec ses clubs sur toute sa carrière connue.",
-  "minutes en club":
-    "Minutes jouées avec ses clubs sur toute sa carrière connue.",
+  "matchs en club": "Matchs en club sur sa carrière connue.",
+  "minutes en club": "Minutes en club sur sa carrière connue.",
 
   /* -------------------------------------------------- player statistics */
   buts: "Buts marqués (hors buts contre son camp).",
   "passes décisives": "Dernière passe avant un but d'un coéquipier.",
   "buts attendus · xg":
-    "Valeur de ses occasions : les buts qu'un joueur moyen aurait marqués avec les mêmes tirs.",
-  xg: "Buts attendus : la valeur des occasions, ce qu'un joueur moyen aurait marqué avec les mêmes tirs.",
+    "Buts qu’un joueur moyen aurait marqués avec les mêmes tirs.",
+  xg: "Buts attendus pour un joueur moyen avec les mêmes tirs.",
   "xg hors penalty": "Buts attendus sans les penalties.",
   "xg cadrés · xgot":
-    "Valeur de ses tirs cadrés, selon l'endroit où ils arrivent dans le but.",
-  xgot: "Valeur des tirs cadrés, selon l'endroit où ils arrivent dans le but.",
+    "Valeur des tirs cadrés selon leur placement dans le but.",
+  xgot: "Valeur des tirs cadrés selon leur placement dans le but.",
   "passes décisives attendues · xa":
-    "Valeur des occasions que ses passes ont créées : les passes décisives qu'il « mérite ».",
-  xa: "Valeur des occasions créées par ses passes : les passes décisives qu'il « mérite ».",
+    "Valeur des occasions créées par ses passes.",
+  xa: "Valeur des occasions créées par ses passes.",
   tirs: "Tirs tentés, cadrés ou non.",
   "tirs cadrés": "Tirs qui allaient au but (arrêtés ou marqués).",
   "ballons dans la surface": "Ballons touchés dans la surface adverse.",
   "occasions créées": "Passes suivies d'un tir d'un coéquipier.",
   occasions: "Passes suivies d'un tir d'un coéquipier.",
   "grosses occasions créées":
-    "Passes qui ont donné une occasion très nette à un coéquipier.",
+    "Passes offrant une occasion très nette à un coéquipier.",
   "grosses occasions": "Occasions très nettes, où le but est le plus probable.",
   "passes dans le dernier tiers":
     "Passes réussies dans le tiers adverse du terrain.",
@@ -80,8 +78,8 @@ const TERMS = {
   "passes réussies": "Passes arrivées à un coéquipier.",
   "passes tentées": "Passes tentées, réussies ou non.",
   "précision des passes": "Part de ses passes arrivées à un coéquipier.",
-  "duels gagnés": "Duels (au sol et dans les airs) qu'il a gagnés.",
-  "duels perdus": "Duels (au sol et dans les airs) qu'il a perdus.",
+  "duels gagnés": "Duels gagnés au sol ou dans les airs.",
+  "duels perdus": "Duels perdus au sol ou dans les airs.",
   tacles: "Tacles réussis pour reprendre le ballon.",
   interceptions: "Passes adverses coupées.",
   récupérations: "Ballons repris à l'adversaire.",
@@ -111,16 +109,17 @@ const TERMS = {
   "sécurité de balle": "Ballons perdus et fautes : moins il en a, mieux c'est.",
   gardien: "Arrêts et buts évités.",
   "présence offensive":
-    "Rôle d'attaquant de surface : tirs, buts, ballons dans la surface.",
-  percussion: "Rôle de joueur qui élimine : dribbles et ballons portés.",
+    "Profil selon les xG, les tirs et les ballons touchés dans la surface adverse.",
+  percussion:
+    "Profil selon les dribbles réussis, les ballons touchés dans la surface adverse et les occasions créées.",
   récupération: "Rôle de récupérateur : tacles, interceptions, ballons repris.",
   construction: "Rôle de relanceur : volume et précision des passes.",
   "défense de surface":
-    "Rôle de défenseur central : dégagements, duels aériens, tirs bloqués.",
+    "Profil selon les dégagements, les tirs bloqués et les duels gagnés.",
   "points forts": "Ses statistiques aux centiles les plus élevés.",
   "forme récente": "Sa note sur 10 lors de ses derniers matchs.",
   "profil de jeu":
-    "Où il joue et comment il frappe, d'après ses actions et ses tirs.",
+    "Zones de jeu et types de frappe selon ses actions et ses tirs.",
 
   /* ---------------------------------------------------------- physical */
   "distance parcourue": "Distance courue par 90 minutes.",
@@ -132,14 +131,13 @@ const TERMS = {
     "Distances parcourues par allure et nombre de sprints issus du suivi optique.",
   "vitesse de pointe": "Sa vitesse maximale, médiane de ses matchs suivis.",
   "matchs complets": "Matchs où il a joué 90 minutes ou plus.",
-  "repos médian": "Jours de repos habituels entre deux matchs qu'il a joués.",
+  "repos médian": "Nombre médian de jours de repos entre deux matchs joués.",
   "enchaînements courts":
     "Matchs joués trois jours ou moins après le précédent.",
-  "28 derniers jours":
-    "Minutes jouées sur les quatre semaines avant son dernier match.",
+  "28 derniers jours": "Minutes jouées sur 28 jours, dernier match inclus.",
   "minutes par match": "Ses minutes de chaque match, dans l'ordre.",
   "indicateurs physiques":
-    "Distances, sprints et vitesse par 90 minutes, comparés aux joueurs du même poste.",
+    "Distances et sprints par 90 minutes et médiane des vitesses de pointe des matchs suivis.",
   "vitesse de pointe par match": "Sa vitesse maximale à chaque match suivi.",
   "distance par allure":
     "Sa distance par 90 minutes, répartie entre sprint, course et le reste.",
@@ -169,8 +167,7 @@ const TERMS = {
     "Ce qu'il crée et concède sur corners et coups francs.",
   "finition et gardien":
     "Ses buts face à ses occasions, et les buts que son gardien évite.",
-  "valeur estimée":
-    "Estimation de la valeur de tout l'effectif sur le marché des transferts.",
+  "valeur estimée": "Valeur de transfert estimée de tout l’effectif.",
   "âge moyen": "Âge moyen des joueurs de l'effectif.",
   "âge pondéré": "Âge moyen, chaque joueur compté selon ses minutes jouées.",
   effectif: "L'effectif du club aujourd'hui.",
@@ -187,30 +184,24 @@ const TERMS = {
   "diff.": "Différence entre buts marqués et encaissés.",
   diff: "Différence entre buts marqués et encaissés.",
   réel: "Place réelle au classement.",
-  écart:
-    "Points réels moins points attendus : positif, le club a pris plus que ce que ses occasions valaient.",
-  "rang aux xpts":
-    "Le classement si chaque match s'était joué selon ses occasions.",
-  "points · xpts":
-    "Points pris, et points que ses occasions laissaient espérer.",
-  "buts · xg": "Buts marqués, et buts que ses occasions laissaient espérer.",
-  "encaissés · xg contre":
-    "Buts encaissés, et buts que les occasions adverses laissaient espérer.",
+  écart: "Points pris moins points attendus selon les occasions.",
+  "rang aux xpts": "Rang selon les points attendus.",
+  "points · xpts": "Points pris et points attendus selon les occasions.",
+  "buts · xg": "Buts marqués et buts attendus selon les occasions.",
+  "encaissés · xg contre": "Buts encaissés et buts attendus de l’adversaire.",
   "toutes compétitions": "Bilan dans chaque compétition jouée cette saison.",
   "buts marqués / match": "Buts marqués en moyenne par match.",
   "buts encaissés / match": "Buts encaissés en moyenne par match.",
   "xg en jeu ouvert": "Valeur des occasions hors coups de pied arrêtés.",
-  "xg par tir (hors penalty)":
-    "Valeur moyenne d'un tir : la qualité des occasions.",
+  "xg par tir (hors penalty)": "Valeur moyenne d’un tir hors penalty.",
   "tirs dans la surface": "Part des tirs pris dans la surface.",
-  "finition (buts − xg)":
-    "Buts marqués moins buts attendus : positif, le club marque plus que ses occasions ne valent.",
+  "tirs du match dans la surface": "Nombre de tirs tentés dans la surface.",
+  "finition (buts − xg)": "Buts hors CSC moins buts attendus.",
   "buts évités par le gardien":
     "Buts que son gardien a empêchés par rapport à la valeur des tirs cadrés reçus.",
   "conversion des tirs": "Part des tirs qui finissent en but.",
   "xg concédés": "Valeur des occasions laissées à l'adversaire.",
-  "xg concédés hors penalty":
-    "Valeur des occasions laissées à l'adversaire, sans les penalties.",
+  "xg concédés hors penalty": "Valeur des occasions adverses hors penalty.",
   "tirs concédés": "Tirs adverses.",
   "grosses occasions concédées":
     "Occasions très nettes laissées à l'adversaire.",
@@ -221,7 +212,7 @@ const TERMS = {
     "Valeur des occasions adverses hors coups de pied arrêtés.",
   "passes adverses": "Passes de l'adversaire.",
   "xg cadrés (xgot)":
-    "Valeur de ses tirs cadrés, selon l'endroit où ils arrivent dans le but.",
+    "Valeur des tirs cadrés selon leur placement dans le but.",
   "qualité de frappe (xgot − xg)":
     "Ce que la précision des frappes ajoute à la valeur des occasions.",
   "matchs sans encaisser": "Part des matchs sans but encaissé.",
@@ -229,14 +220,14 @@ const TERMS = {
   possession: "Part du temps où son équipe a le ballon.",
   passes: "Passes tentées.",
   "territoire (field tilt)":
-    "Part des passes jouées dans le camp adverse par les deux équipes qui revient au club.",
+    "Part de domination territoriale de chaque équipe sur ce match.",
   "part des ballons dans les surfaces":
     "Part des ballons touchés dans les deux surfaces qui sont les siens.",
   "jeu long (part des longs ballons)":
-    "Part de longs ballons dans ses passes réussies : plus elle est haute, plus le jeu est direct.",
+    "Part des longs ballons parmi les passes réussies.",
   "centres réussis": "Centres arrivés à un coéquipier.",
   "passes adverses par action défensive":
-    "Passes adverses dans leur moitié, rapportées à toutes ses actions défensives, où qu'elles soient : plus c'est bas, plus il presse.",
+    "Passes adverses dans leur moitié par action défensive sur tout le terrain. Un ratio bas indique un pressing intense.",
   "tacles + interceptions (ajusté poss.)":
     "Tacles et interceptions, corrigés du temps passé sans le ballon.",
   "duels aériens gagnés": "Duels de la tête gagnés.",
@@ -252,7 +243,7 @@ const TERMS = {
   "cartons jaunes": "Cartons jaunes reçus.",
   "cartons rouges": "Cartons rouges reçus.",
   "diff. xg / match":
-    "xG pour moins xG contre par match : positif, le club se crée plus qu'il ne concède.",
+    "Par match, valeur des occasions créées moins celle des occasions concédées.",
   "xg pour": "Valeur des occasions créées.",
   "xg contre": "Valeur des occasions concédées.",
   "joueurs utilisés": "Joueurs entrés en jeu au moins une fois.",
@@ -286,14 +277,13 @@ const TERMS = {
   "champ. réel · xpts":
     "Place au classement réel, puis au classement selon les occasions.",
   "rang européen": "Place parmi les clubs européens.",
-  coefficient:
-    "Points gagnés en coupes d'Europe, qui fixent les places européennes.",
+  coefficient: "Points au classement européen des clubs.",
   contribution: "Ce que le match a apporté à son score Agonetic.",
   importance: "Enjeu du match : un match décisif compte davantage.",
   "xg + xa": "Buts attendus et passes décisives attendues réunis.",
   "xg agonetic": "Buts attendus calculés par le modèle d'Agonetic.",
   "agonetic (cote juste)":
-    "Cote qui correspond à la probabilité calculée par Agonetic, sans marge de bookmaker.",
+    "Cote selon la probabilité calculée par Agonetic, sans marge.",
   dribbles: "Dribbles réussis.",
   "tirs pour": "Tirs de l'équipe.",
   "tirs contre": "Tirs adverses.",
@@ -303,12 +293,13 @@ const TERMS = {
   "matchs renseignés": "Matchs dont les statistiques sont connues.",
   participation:
     "Part du temps de jeu de son équipe où il était sur le terrain.",
-  pairs: "Joueurs du même poste pris en compte dans la comparaison.",
+  "statut du joueur":
+    "Statut sur la feuille de match, y compris les remplaçants non utilisés.",
+  pairs: "Joueurs du même poste retenus pour la comparaison.",
   "total club": "Somme avec ses clubs.",
 
   /* ----------------------------------------------------- match figures */
-  "possession moyenne (%)":
-    "Part du temps où l'équipe a eu le ballon, en moyenne sur ses matchs.",
+  "possession moyenne (%)": "Part moyenne du temps avec le ballon par match.",
   "ballons dans la surface adverse": "Ballons touchés dans la surface adverse.",
   "ballons gagnés au milieu":
     "Ballons repris à l'adversaire au milieu du terrain.",
@@ -361,12 +352,12 @@ const TERMS = {
   "tacles + interc.": "Tacles et interceptions réunis.",
 
   /* --------------------------------------------------------- rankings */
-  elo: "Force du club : elle monte quand il bat plus fort que lui et baisse dans le cas contraire.",
+  elo: "La cote monte si le résultat dépasse le niveau attendu et baisse dans le cas inverse.",
   "niveau du championnat":
     "Force moyenne des clubs du championnat sur une échelle commune à tous les championnats.",
   "note /10": "Note sur 10 du match : 5,0 correspond à un match ordinaire.",
   "note / match":
-    "Note moyenne sur 10 sur ses matchs notés de la saison (20 minutes ou plus).",
+    "Note sur 10 pondérée par les minutes jouées dans les matchs notés où il a joué au moins 20 minutes.",
   "note du match":
     "Note du match sur 10 par rapport au poste (5,0 est un match ordinaire).",
   "score agonetic":
@@ -374,7 +365,17 @@ const TERMS = {
   "force club":
     "Niveau global du club sur 100 issu du classement Elo des rencontres officielles.",
   "profil tactique":
-    "Centiles du club par phase de jeu comparés à son référentiel.",
+    "Moyenne des centiles des indicateurs disponibles par phase de jeu.",
+  "médiane des clubs":
+    "Valeur du milieu après tri, ou moyenne des deux valeurs centrales.",
+  "centile du club":
+    "Pourcentage des clubs qui font moins bien, plus la moitié des ex æquo.",
+  "défense du club":
+    "xG, grosses occasions, touches dans la surface et tirs concédés par le club.",
+  "buts par système":
+    "Buts marqués puis encaissés avec ce système, buts contre son camp compris.",
+  "suivi de la période": "Total de l’équipe sur la période sélectionnée.",
+  "suivi du club": "Moyenne de l’équipe par match avec suivi physique.",
   "profil par rôle":
     "Positionnement descriptif du joueur en centiles sur les grands axes de son rôle.",
 };

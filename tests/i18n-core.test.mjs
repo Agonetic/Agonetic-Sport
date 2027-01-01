@@ -670,3 +670,29 @@ test("I18N-16: the table of odds heads a draw « N » in French and « X » else
   assert.match(alone, /09 74 75 13 13/);
   assert.match(alone, /29 décembre/);
 });
+
+test("number and date formats use the requested options in either call order", () => {
+  const at = "2026-12-30T14:32:19Z";
+  for (const [lang, reverse] of [["en", false], ["fr", true]]) {
+    const locale = localeOf(lang);
+    const order = (a,b) => reverse ? [b,a] : [a,b];
+    for (const unit of order("kilometer", "meter")) {
+      const options = { style: "unit", unit };
+      assert.equal(formatLocaleNumber(2, lang, options), new Intl.NumberFormat(locale, options).format(2));
+    }
+    for (const hour12 of order(false, true)) {
+      const options = {hour:"numeric", minute:"numeric", timeZone:"UTC", hour12};
+      assert.equal(formatLocaleDate(at, lang, options), new Intl.DateTimeFormat(locale, options).format(new Date(at)));
+    }
+    for (const useGrouping of order(false,"false")) {
+      const options = {useGrouping};
+      assert.equal(formatLocaleNumber(10934,lang,options), new Intl.NumberFormat(locale,options).format(10934));
+    }
+    const inherited = Object.create({numberingSystem:"arab"});
+    assert.equal(formatLocaleNumber(32,lang,inherited),new Intl.NumberFormat(locale,inherited).format(32));
+    assert.equal(formatLocaleNumber(32,lang,{}),new Intl.NumberFormat(locale).format(32));
+    const exact = Object.defineProperty({}, "second", {value:"numeric"});
+    for (const options of [exact, {}, {fractionalSecondDigits:3}])
+      assert.equal(formatLocaleDate(at, lang, options), new Intl.DateTimeFormat(locale, options).format(new Date(at)));
+  }
+});

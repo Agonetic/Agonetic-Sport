@@ -1455,7 +1455,7 @@ export function PlayerGames({
                   </th>
                 )}
                 <th className={s.num}>
-                  <Term label="Note /10">{t("common.matchGrade")}</Term>
+                  <Term label="Note / match">{t("common.matchGrade")}</Term>
                 </th>
               </tr>
             </thead>

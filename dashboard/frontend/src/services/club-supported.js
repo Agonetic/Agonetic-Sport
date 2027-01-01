@@ -144,7 +144,3 @@ export function sumKnown(values) {
   }
   return total;
 }
-
-/** « sur 9 des 10 matchs » when a value stands on fewer matches than the season's record. */
-export const partOf = (matches, total) =>
-  matches < total ? `${matches} des ${total} matchs` : null;

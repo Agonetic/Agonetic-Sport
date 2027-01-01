@@ -27,10 +27,10 @@ export const saleIntl = {
   language: "en",
   title: "Terms of Sale — Other countries",
   description:
-    "Terms of sale of Agonetic Sport subscriptions for consumers outside Europe, the United Kingdom and the United States: plans and prices, trial, renewal, cancelling, the 14-day withdrawal and your local rights.",
-  updated: "2026-12-26",
+    "Terms of sale of Agonetic Sport subscriptions for consumers outside the EU, the EEA, the United Kingdom and the United States. Read about prices, trials, renewal, cancellation, the 14-day withdrawal period and your local rights.",
+  updated: "2027-01-01",
   intro:
-    "These terms apply to Agonetic Sport's paid subscriptions, monthly or yearly, if you live outside Europe, the United Kingdom and the United States.",
+    "These terms apply to Agonetic Sport's paid subscriptions, monthly or yearly, if you live outside the European Union (EU), the European Economic Area (EEA), the United Kingdom and the United States.",
   siblings: [
     { path: "/conditions-utilisation/", title: "Conditions d'utilisation" },
     { path: "/confidentialite/", title: "Confidentialité" },

@@ -195,7 +195,7 @@ export default function PlayerCompetitionMatches({
                     </th>
                     {suppliedSections && (
                       <th scope="col">
-                        <Term label="Participation">
+                        <Term label="Statut du joueur">
                           {td("player.compMatches.colParticipation")}
                         </Term>
                       </th>

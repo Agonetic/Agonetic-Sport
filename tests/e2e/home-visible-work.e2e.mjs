@@ -122,3 +122,101 @@ for (const width of [412, 1350]) {
     assert.equal(loaded.filter((src) => src === info.src).length, 1);
   });
 }
+
+test("kickoffs shared by several games only need one local date per zone", async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.addInitScript(() => {
+    const original = Intl.DateTimeFormat.prototype.formatToParts;
+    const seen = new WeakMap();
+    window.days = { calls: 0, repeated: 0 };
+    Intl.DateTimeFormat.prototype.formatToParts = function (value) {
+      let instants = seen.get(this);
+      if (instants === undefined) {
+        const { locale, year, month, day } = this.resolvedOptions();
+        instants =
+          locale === "en-CA" && year && month && day ? new Set() : null;
+        seen.set(this, instants);
+      }
+      if (instants && Number.isFinite(+value)) {
+        window.days.calls++;
+        if (instants.has(+value)) window.days.repeated++;
+        instants.add(+value);
+      }
+      return original.apply(this, arguments);
+    };
+  });
+  await page.goto(home, { waitUntil: "networkidle" });
+  await page.locator(".home-ticker[data-watch]").waitFor();
+  const { calls, repeated } = await page.evaluate(() => window.days);
+  assert.ok(calls > 0);
+  assert.equal(repeated, 0, "the same instant was formatted again at startup");
+});
+
+test("the strip arrives complete and hydrates independently of the featured match", async (t) => {
+  const page = await browser.newPage({
+    viewport: { width: 1350, height: 900 },
+  });
+  t.after(() => page.close());
+  await page.addInitScript(() => {
+    new MutationObserver(() => {
+      window.servedStrip ??= document.querySelector(".home-ticker");
+    }).observe(document, { subtree: true, childList: true });
+  });
+  await page.goto(home, { waitUntil: "networkidle" });
+  const nav = page.locator(".home-ticker[data-watch]");
+  await nav.waitFor();
+  const state = await nav.evaluate((strip) => {
+    const controls = strip.previousElementSibling;
+    const start = controls.previousSibling;
+    return {
+      retained: strip === window.servedStrip,
+      // React's completed server boundary begins just before the controls.
+      independent: start.nodeType === Node.COMMENT_NODE && start.data === "$",
+      left: strip.scrollLeft,
+      end: strip.scrollWidth - strip.clientWidth,
+    };
+  });
+  assert.ok(state.retained, "the strip was replaced during startup");
+  assert.ok(
+    state.independent,
+    "the whole strip shares the main hydration task",
+  );
+  const right = state.left < state.end / 2;
+  await page
+    .locator(".ticker-controls button")
+    .nth(right ? 1 : 0)
+    .click();
+  await page.waitForFunction(
+    (left) => document.querySelector(".home-ticker").scrollLeft !== left,
+    state.left,
+  );
+});
+
+test("a phone only lays out the distant title race as it approaches", async (t) => {
+  const p = await browser.newPage({
+    viewport: { width: 412, height: 823 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  t.after(() => p.close());
+  await p.goto(home, { waitUntil: "networkidle" });
+  const race = p.locator(".home-bento .home-race");
+  await race.waitFor({ state: "attached" });
+  const initial = await race.evaluate((el) => ({
+    top: el.parentElement.getBoundingClientRect().top,
+    drawn: el.checkVisibility({ contentVisibilityAuto: true }),
+  }));
+  assert.ok(initial.top > 2 * 823, "need a week with both featured cards");
+  assert.equal(initial.drawn, false);
+  await race.evaluate((el) =>
+    el.parentElement.scrollIntoView({ behavior: "instant" }),
+  );
+  await p.waitForFunction(() =>
+    document
+      .querySelector(".home-race")
+      .checkVisibility({ contentVisibilityAuto: true }),
+  );
+  await race.locator("button[data-league][aria-pressed=false]").first().click();
+  assert.ok(await race.isVisible());
+});

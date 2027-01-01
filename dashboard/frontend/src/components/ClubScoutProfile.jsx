@@ -23,7 +23,6 @@ import { useFootballData } from "../hooks/FootballContext.jsx";
 import { Media, Segments, Skeleton } from "./UI.jsx";
 import { ResearchTabs } from "./ResearchUI.jsx";
 import { chartTokens, RadarChart } from "./PlayerScoutCharts.jsx";
-import { countryLabel } from "../services/competition-selector.js";
 import { primeTeamAbsences } from "../services/team-absences.js";
 import {
   CLUB_CORE,
@@ -36,7 +35,6 @@ import {
   isWomensClub,
   rebase,
   useClubDossier,
-  useClubStart,
   useEuropePool,
   useReferential,
   useSeasonCompetitions,
@@ -97,7 +95,7 @@ import { Term } from "./Hint.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import {
   localizeCompetitionCountry,
-  localizeCountry,
+  localizeCountry as countryOf,
 } from "../i18n/countries.js";
 import {
   formatClubMetric,
@@ -129,7 +127,6 @@ const TAB_KEYS = [
   ["info", "club.tab.info"],
 ];
 
-/** The tabs a plan opens whole. */
 const TAB_LOCKS = {
   analysis: "clubStats",
   advanced: "clubStats",
@@ -139,11 +136,7 @@ const TAB_LOCKS = {
 
 /** The leagues « Styles de jeu » maps. */
 const MAPPED = new Set(EUROPE_FOCUS.slice(0, 5).map((l) => l.id));
-/** The views of « Analyse » beside its first one. */
 const ANALYSES = ["evolution", "signing"];
-
-/** The widths of the tabs' places while they are read. */
-const SKELETON_TABS = [128, 104, 118, 104, 156, 78, 112, 128];
 
 /** Says, in the page's HTML, that its address asks for another tab than the first (IfOld.jsx). */
 const ASKS_TAB = "/[?&]clubView=/.test(location.search)";
@@ -175,9 +168,6 @@ const tabOf = (view) => (ANALYSES.includes(view) ? "analysis" : view);
 
 export default function ClubScoutProfile({ clubId, backHref, club }) {
   const { td } = useI18n();
-  useClubStart(
-    /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(clubId || "") ? clubId : null,
-  );
   // Build the initial profile from the summary club read (reusing SSR bootstrap data) +
   // league cohort; heavy shots + appearances are loaded on demand only for detail tabs.
   const state = useClubDossier(clubId, { detail: false });
@@ -199,7 +189,6 @@ export default function ClubScoutProfile({ clubId, backHref, club }) {
       ? null
       : first;
   const shown = dossier && !dossier.coverage.empty ? dossier : early?.base;
-  // No rail while reading, after an error or for an empty season: the link stays above.
   const backAbove =
     backHref && !shown && (state.status === "error" || dossier?.coverage.empty);
   return (
@@ -218,10 +207,9 @@ export default function ClubScoutProfile({ clubId, backHref, club }) {
           first={first}
           seen={seen}
           state={state}
-          backHref={backHref}
         />
       ) : !dossier && state.status !== "error" ? (
-        <ClubEarly clubId={clubId} state={state} backHref={backHref} />
+        <ClubEarly clubId={clubId} state={state} />
       ) : !dossier ? (
         <ClubLoading state={state}>
           {club?.name && <strong>{club.name}</strong>}
@@ -264,7 +252,7 @@ function useClubFirst(clubId) {
  * already in memory, the rest in grey. The page is revealed then; nothing ranked is shown
  * before the league's cohort. Without that read (another club's, or none), the whole skeleton.
  */
-function ClubEarly({ clubId, state, backHref }) {
+function ClubEarly({ clubId, state }) {
   const f = useFootballData();
   const { td } = useI18n();
   const club = useMemo(
@@ -321,15 +309,12 @@ function ClubSeasonSelect({ season, bare = false }) {
   );
 }
 
-const countryOf = (code, lang) =>
-  (code && (localizeCountry(code, lang) || countryLabel(code))) || "";
-
 /**
  * `first`: what the page brought (useClubFirst), `dossier` its own until the reads give one; `seen`: what they have given
  * since the page was opened; `state`: of these reads.
  */
-function Profile({ dossier: baseDossier, first, seen, state, backHref }) {
-  const { td, lang } = useI18n();
+function Profile({ dossier: baseDossier, first, seen, state }) {
+  const { td } = useI18n();
   // The bar answers the click at once; the panel, long to draw, follows (RD-1). All below is of the panel drawn.
   const [chosenView, tabView, setTab] = useClubTab();
   const tab = tabOf(tabView);
@@ -363,28 +348,16 @@ function Profile({ dossier: baseDossier, first, seen, state, backHref }) {
       ]),
     [td],
   );
-  // Ranking dialog behind any indicator of the referential tabs.
   const [ranking, setRanking] = useState(null);
   // Asked for before the reads end, it opens with them: not over another tab, chosen meanwhile.
   useEffect(() => setRanking(null), [chosenView]);
   const cmp = useComparison(dossier, first, seen, tab === "overview");
   const view = cmp.view;
-  // The first view's dossiers hold the first tab's figures alone.
-  const whole = view.first ? dossier : view;
   const open = dossier.first ? null : tab;
   const overview = tab === "overview" && !(view.first && !view.self.centiles);
   const ranked = ranking && (ranking.base ? dossier : view);
   const referentialTab = REFERENTIAL_TABS.has(tab);
-  // The comparison opens on the closest club of the league, as the API ranks it (the same
-  // numbers as « Clubs similaires » narrowed to the league) until the visitor picks one.
   const [chosen, setRival] = useState(null);
-  const leagueNeighbours = useLeagueNeighbours(dossier, tab === "compare");
-  const countryFn = useCallback((code) => countryOf(code, lang), [lang]);
-  const rival =
-    chosen ??
-    (leagueNeighbours[0]
-      ? neighbourBrief(leagueNeighbours[0], countryFn)
-      : null);
   const compare = (club) => {
     setRival(club);
     setTab("compare");
@@ -406,7 +379,7 @@ function Profile({ dossier: baseDossier, first, seen, state, backHref }) {
         />
         {first && (
           <IfOld name="tabs" asks={ASKS_TAB} over>
-            <TeamSkeletonTabs widths={SKELETON_TABS} />
+            <TeamSkeletonTabs />
           </IfOld>
         )}
         <ResearchTabs
@@ -460,7 +433,7 @@ function Profile({ dossier: baseDossier, first, seen, state, backHref }) {
               />
             </Suspense>
           )}
-          {open === "stats" && <Statistics dossier={whole} base={dossier} />}
+          {open === "stats" && <Statistics dossier={view} base={dossier} />}
           {open === "info" && <ClubDetails dossier={dossier} />}
           {open === "advanced" && (
             <PlanGate
@@ -470,7 +443,7 @@ function Profile({ dossier: baseDossier, first, seen, state, backHref }) {
               parts={ADVANCED_VIEW_KEYS.map(([, label]) => td(label))}
             >
               <AdvancedStats
-                dossier={whole}
+                dossier={view}
                 view={advancedView}
                 onView={setAdvancedView}
                 detailState={detailState}
@@ -484,7 +457,7 @@ function Profile({ dossier: baseDossier, first, seen, state, backHref }) {
               says="style"
               art="network"
             >
-              <Style dossier={whole} detailState={detailState} />
+              <Style dossier={view} detailState={detailState} />
               {MAPPED.has(dossier.league?.id) && (
                 <ToolLink
                   to="/clubs/"
@@ -502,7 +475,7 @@ function Profile({ dossier: baseDossier, first, seen, state, backHref }) {
             <Squad dossier={dossier} detailState={detailState} />
           )}
           {open === "compare" && (
-            <Comparison dossier={dossier} rival={rival} onRival={setRival} />
+            <Comparison dossier={dossier} chosen={chosen} onRival={setRival} />
           )}
           {open === "similar" && (
             <PlanGate
@@ -560,9 +533,10 @@ function useComparison(dossier, first, seen, overview) {
     ? isWomensClub(pool.value, dossier.id)
     : Boolean(first?.apart);
   // The club's competitions first, with current names from this season's catalogue.
+  const competitions = useSeasonCompetitions();
   const options = [
     ...new Map(
-      [...(dossier.competitions || []), ...useSeasonCompetitions()]
+      [...(dossier.competitions || []), ...competitions]
         .filter((item) => item.id && item.id !== dossier.league?.id)
         .map((item) => [item.id, item]),
     ).values(),
@@ -819,9 +793,13 @@ function ClubRankingDialog({ dossier, target, onClose }) {
   const { t, td, locale } = useI18n();
   const ref = dossier.referential;
   const mixed = Boolean(ref?.multi || ref?.inserted);
-  const href = (club) => f.href("/clubs/", { id: club.id, clubView: "" });
-  const meta = (club, extra) =>
-    [mixed && club.league?.name, extra].filter(Boolean).join(" · ");
+  const identity = ({ id, name, imageUrl, league }) => ({
+    id,
+    name,
+    imageUrl,
+    href: f.href("/clubs/", { id, clubView: "" }),
+    meta: mixed ? league?.name || "" : "",
+  });
   const scope = td("club.dialog.scope", {
     count: dossier.clubs.length,
     league: localizeReferentialLabel(dossier.league?.name, td, t),
@@ -845,16 +823,12 @@ function ClubRankingDialog({ dossier, target, onClose }) {
         ),
       )
       .map((club) => ({
-        id: club.id,
+        ...identity(club),
         rank: club.ranks?.[target.key] ?? null,
-        name: club.name,
-        imageUrl: club.imageUrl,
-        meta: meta(club),
         value: formatClubMetric(metric, club.values[target.key], locale, {
           total: metric.total,
         }),
         centile: metric.better === 0 ? null : club.centiles?.[target.key],
-        href: href(club),
       }));
   } else {
     const phase = PHASES.find((p) => p.key === target.key);
@@ -873,17 +847,13 @@ function ClubRankingDialog({ dossier, target, onClose }) {
     rows = sorted.map((club) => {
       const v = club.phases[target.key];
       return {
-        id: club.id,
+        ...identity(club),
         rank:
           v == null
             ? null
             : 1 + sorted.filter((c) => (c.phases[target.key] ?? -1) > v).length,
-        name: club.name,
-        imageUrl: club.imageUrl,
-        meta: meta(club),
         value: v == null ? "—" : `${v} / 100`,
         centile: v,
-        href: href(club),
       };
     });
   }
@@ -910,11 +880,8 @@ const ADVANCED_VIEW_KEYS = [
   ["attendu", "club.adv.tab.attendu", "club.adv.text.attendu"],
 ];
 
-function AdvancedStats({ dossier, view = "carte", onView, detailState }) {
+function AdvancedStats({ dossier, view: activeView, onView, detailState }) {
   const { t, td } = useI18n();
-  const [localView, setLocalView] = useState(view);
-  const activeView = onView ? view : localView;
-  const setView = onView || setLocalView;
   const currentMeta = ADVANCED_VIEW_KEYS.find(([key]) => key === activeView);
   return (
     <section className={s.advanced} aria-label={td("club.adv.aria")}>
@@ -935,7 +902,7 @@ function AdvancedStats({ dossier, view = "carte", onView, detailState }) {
           <Segments
             label={td("club.adv.viewAria")}
             value={activeView}
-            onChange={setView}
+            onChange={onView}
             items={ADVANCED_VIEW_KEYS.map(([key, labelKey]) => [
               key,
               td(labelKey),
@@ -979,18 +946,16 @@ const COMPARE_KEYS = [
   "keeper",
 ];
 
-/** Club picker over every competition: league neighbours first, then search. */
 /**
  * The club's closest neighbours in its own league, from the API; without the plan, those next to it in the table.
  * None while they load.
  */
-function useLeagueNeighbours(dossier, enabled = true) {
-  const access = useAccess("similar");
+function useLeagueNeighbours(dossier, access) {
   const state = useClubNeighbours(
     dossier.season,
     dossier.id,
     dossier.league?.id || null,
-    enabled && access === "open",
+    access === "open",
   );
   return useMemo(() => {
     if (access === "open" || access === "pending") return state.value || [];
@@ -1007,38 +972,10 @@ function useLeagueNeighbours(dossier, enabled = true) {
   }, [access, state.value, dossier]);
 }
 
-function ClubMenu({ dossier, value, onSelect, label }) {
-  const { td, lang } = useI18n();
-  const neighbours = useLeagueNeighbours(dossier);
-  const byProfile = useAccess("similar") === "open";
-  const countryFn = useCallback((code) => countryOf(code, lang), [lang]);
-  const suggestions = useMemo(
-    () => neighbours.slice(0, 6).map((club) => neighbourBrief(club, countryFn)),
-    [neighbours, countryFn],
-  );
-  return (
-    <ClubPicker
-      label={label || td("club.compare.label")}
-      value={value}
-      exclude={dossier.id}
-      suggestionsLabel={
-        byProfile
-          ? td("club.compare.suggestions", {
-              league: dossier.league?.name || td("club.compare.leagueWord"),
-            })
-          : dossier.league?.name
-      }
-      suggestions={suggestions}
-      onSelect={onSelect}
-    />
-  );
-}
-
 /** The three axes where each club leads the other by the most centiles (measured on both sides). */
-function Gaps({ self, other }) {
+function Gaps({ self, other, diffs }) {
   const { td } = useI18n();
-  const diffs = compareGaps(self, other, PERFORMANCE_KEYS);
-  const side = (club, sign) =>
+  const side = (sign) =>
     diffs
       .filter((d) => d.diff * sign > 0)
       .sort((a, b) => (b.diff - a.diff) * sign)
@@ -1046,8 +983,8 @@ function Gaps({ self, other }) {
   return (
     <div className={s.gaps}>
       {[
-        [self, side(self, 1), 1],
-        [other, side(other, -1), -1],
+        [self, side(1), 1],
+        [other, side(-1), -1],
       ].map(([club, list, sign]) => (
         <div key={club.id} data-side={sign > 0 ? "self" : "rival"}>
           <h4>{td("club.compare.ahead", { name: club.name })}</h4>
@@ -1071,8 +1008,19 @@ function Gaps({ self, other }) {
   );
 }
 
-function Comparison({ dossier, rival, onRival }) {
+function Comparison({ dossier, chosen, onRival }) {
   const { td, lang, locale } = useI18n();
+  const access = useAccess("similar");
+  const neighbours = useLeagueNeighbours(dossier, access);
+  const suggestions = useMemo(
+    () =>
+      neighbours
+        .slice(0, 6)
+        .map((club) => neighbourBrief(club, (code) => countryOf(code, lang))),
+    [neighbours, lang],
+  );
+  // The closest club opens the comparison until the visitor picks a rival.
+  const rival = chosen ?? suggestions[0] ?? null;
   const everyFigure = useAccess("clubStats") === "open";
   const compared = everyFigure
     ? COMPARE_KEYS
@@ -1081,13 +1029,29 @@ function Comparison({ dossier, rival, onRival }) {
   const other = state.status === "ready" ? state.dossier : null;
   const self = dossier.self;
   const sameLeague = other && other.league?.id === dossier.league?.id;
+  const diffs = other ? compareGaps(self, other.self, PERFORMANCE_KEYS) : [];
+  const radarKeys =
+    diffs.length >= 3 ? diffs.map((d) => d.key) : PERFORMANCE_KEYS;
   const meetings = other
     ? dossier.allRows.filter((row) => row.opponent.id === other.id)
     : [];
   return (
     <div className={c.stack}>
       <div className={s.toolbar}>
-        <ClubMenu dossier={dossier} value={rival} onSelect={onRival} />
+        <ClubPicker
+          label={td("club.compare.label")}
+          value={rival}
+          exclude={dossier.id}
+          suggestionsLabel={
+            access === "open"
+              ? td("club.compare.suggestions", {
+                  league: dossier.league?.name || td("club.compare.leagueWord"),
+                })
+              : dossier.league?.name
+          }
+          suggestions={suggestions}
+          onSelect={onRival}
+        />
       </div>
       {!rival ? (
         <p className={c.muted}>{td("club.compare.pickPrompt")}</p>
@@ -1143,42 +1107,24 @@ function Comparison({ dossier, rival, onRival }) {
               text={td("club.compare.overlayText")}
             >
               <div className={s.radarBox}>
-                {(() => {
-                  const sharedKeys = PERFORMANCE_KEYS.filter(
-                    (key) =>
-                      Number.isFinite(self.centiles[key]) &&
-                      Number.isFinite(other.self.centiles[key]),
-                  );
-                  const radarKeys =
-                    sharedKeys.length >= 3 ? sharedKeys : PERFORMANCE_KEYS;
-                  return (
-                    <RadarChart
-                      size={440}
-                      axes={radarKeys.map((key) => ({
-                        key,
-                        label: localizeClubMetricShortLabel(
-                          key,
-                          td,
-                          METRICS[key].label,
-                        ),
-                      }))}
-                      series={[self, other.self].map((club, i) => ({
-                        name: club.name,
-                        color: i ? "var(--mq-series-2)" : "var(--mq-series-1)",
-                        values: Object.fromEntries(
-                          radarKeys.map((key) => [
-                            key,
-                            Number.isFinite(club.centiles[key])
-                              ? club.centiles[key]
-                              : null,
-                          ]),
-                        ),
-                      }))}
-                    />
-                  );
-                })()}
+                <RadarChart
+                  size={440}
+                  axes={radarKeys.map((key) => ({
+                    key,
+                    label: localizeClubMetricShortLabel(
+                      key,
+                      td,
+                      METRICS[key].label,
+                    ),
+                  }))}
+                  series={[self, other.self].map((club, i) => ({
+                    name: club.name,
+                    color: i ? "var(--mq-series-2)" : "var(--mq-series-1)",
+                    values: club.centiles,
+                  }))}
+                />
               </div>
-              <Gaps self={self} other={other.self} />
+              <Gaps self={self} other={other.self} diffs={diffs} />
             </Card>
             <Card
               title={td("club.compare.sideBySideTitle")}

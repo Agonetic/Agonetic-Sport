@@ -76,8 +76,9 @@ export function TeamHeroSkeleton({
   );
 }
 
-/** The tabs' track, centred, in grey: `count` pills. */
-export const TeamSkeletonTabs = ({ widths }) => (
+const CLUB_TAB_WIDTHS = [128, 104, 118, 104, 156, 78, 112, 128];
+
+export const TeamSkeletonTabs = ({ widths = CLUB_TAB_WIDTHS }) => (
   <div className="team-skeleton-tabs" aria-hidden="true">
     <div className="team-skeleton-track">
       {widths.map((w, i) => (
@@ -148,7 +149,7 @@ export default function ClubSkeleton({
         {text}
       </span>
       <TeamHeroSkeleton live={live} head={head} figures={figures} />
-      <TeamSkeletonTabs widths={[128, 104, 118, 104, 156, 78, 112, 128]} />
+      <TeamSkeletonTabs />
       <ClubCardsSkeleton />
       {after}
     </div>

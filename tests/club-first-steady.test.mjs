@@ -78,7 +78,7 @@ const pool = { status: "ready", value: { clubs: [] } };
 /** The club's page, `now` being what its reads say; `seen` what it shows. */
 async function open(t, { until = Date.now() + 3600_000 } = {}) {
   const now = { club: READING, europe: READING, first: sent, competitions: [] };
-  const seen = { requests: [], details: [] };
+  const seen = { requests: [], details: [], neighbours: [] };
   const { default: ClubScoutProfile } = await compile(
     "components/ClubScoutProfile.jsx",
     others({
@@ -94,10 +94,9 @@ async function open(t, { until = Date.now() + 3600_000 } = {}) {
         METRICS: { ppm: { label: "PPM", better: 1 } },
         PHASES: [{ key: "attack", label: "Attaque", keys: [] }],
         clubFirstDossiers: () => now.first,
-        useClubStart: nothing,
         useClubDossier: (id, { detail }) => {
           if (id && detail) seen.details.push(id);
-          return id ? now.club : READING;
+          return id === club.id ? now.club : READING;
         },
         useEuropePool: (enabled = true) => enabled ? now.europe : { status: "idle" },
         europeReferential: (dossier) => ({ ...dossier, from: "europe" }),
@@ -111,7 +110,14 @@ async function open(t, { until = Date.now() + 3600_000 } = {}) {
         useSeasonLeagues: () => [],
         useSeasonCompetitions: () => now.competitions,
       }),
-      "../services/club-neighbours.js": { useClubNeighbours: () => READING },
+      "../services/club-neighbours.js": {
+        useClubNeighbours: (season, id, league, enabled) => {
+          seen.neighbours.push(enabled);
+          return { value: now.neighbours };
+        },
+        neighbourBrief: ({ id, name }) => ({ id, name }),
+      },
+      "./ClubPicker.jsx": { __esModule: true, default: (props) => ((seen.picker = props), null) },
       "../services/club-supported.js": supported,
       "../hooks/useAccess.js": { useAccess: () => "open" },
       "../../../shared/competition-scope.js": await import("../dashboard/shared/competition-scope.js"),
@@ -154,6 +160,24 @@ async function open(t, { until = Date.now() + 3600_000 } = {}) {
   return { seen, show, act };
 }
 const EUROPE = "Europe · niveau comparable";
+
+test("comparison opens on the closest suggestion and remembers a chosen club across tabs", async (t) => {
+  const { seen, show, act } = await open(t);
+  const rivals = [
+    { id: "t_bbbbb1", name: "One" },
+    { id: "t_bbbbb2", name: "Two" },
+  ];
+  await show({ club: read, europe: pool, neighbours: rivals });
+  assert.deepEqual(seen.neighbours, []);
+  await act(() => seen.go("compare"));
+  assert.deepEqual(seen.neighbours, [true]);
+  assert.deepEqual(seen.picker.suggestions, rivals);
+  assert.deepEqual(seen.picker.value, rivals[0]);
+  await act(() => seen.picker.onSelect(rivals[1]));
+  await act(() => seen.go("stats"));
+  await act(() => seen.go("compare"));
+  assert.deepEqual(seen.picker.value, rivals[1]);
+});
 
 test("the comparison offered to a women's club stays in its own league after a switch", async (t) => {
   const { seen, show, act } = await open(t);

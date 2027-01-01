@@ -578,7 +578,7 @@ test("different league scorelines invalidate the place without losing the club r
   const cohort = await scout.leagueCohort(LEAGUE, scout.publicationOf(load.football)).promise;
   const { self } = scout.buildDossier({ id: CLUB, season: SEASON, data: clubRead().data, league: LEAGUE, competitions: [LEAGUE], cohort });
   assert.deepEqual([self.record.points, self.record.deducted], [3, 9]);
-  assert.equal(self.ranks.ppm ?? null, null);
+  assert.equal(self.ranks.ppm, null);
 });
 
 test("the first view compares only the games counted by a UEFA league table", async () => {

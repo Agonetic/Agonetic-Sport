@@ -1,13 +1,8 @@
 /**
- * Club profile: real published data, read once per club and generation.
- *
- * The club is read once with its shots and appearances; its domestic league's
- * matches are read once (club by club on an API without that read) so every
- * team indicator below can be ranked against the same twenty clubs. Nothing
- * here is fictitious: values
- * the API does not publish (squad value, age profile) live in the pages and
- * wear a « Données fictives » badge.
+ * Club summary and detail share the league read for each publication. Older
+ * APIs read the league club by club. Detail may split shots and appearances.
  */
+import { pool } from "./pool.js";
 import { clubGround } from "./club-season.js";
 import { shotOnTarget, shotsOf } from "./match-shots.js";
 import { matchChances } from "../../../shared/match-outcome.js";
@@ -65,20 +60,13 @@ import {
 
 export { clubLeagues, deductionsOf, isUefaLeaguePhaseMatch };
 
-function competitionRows(allRows, leagueId) {
-  const rows = (allRows || []).filter(
-    (row) => row.match?.leagueId === leagueId,
-  );
-  if (
-    !rows.length ||
-    !shouldFilterUefaLeaguePhase(
-      leagueId,
-      rows.map((row) => row.match),
-    )
-  ) {
-    return rows;
-  }
-  return rows.filter((row) => isUefaLeaguePhaseMatch(row.match));
+function phaseRows(rows, leagueId) {
+  return shouldFilterUefaLeaguePhase(
+    leagueId,
+    rows.map((row) => row.match),
+  )
+    ? rows.filter((row) => isUefaLeaguePhaseMatch(row.match))
+    : rows;
 }
 
 /* ------------------------------------------------------------------ load */
@@ -105,25 +93,11 @@ function merge(pages) {
   if (Object.keys(playerScores).length) out.playerScores = playerScores;
   return out;
 }
-async function readActor(params, signal) {
+async function readActor(params) {
   const result = await readCompactPages("club", params, {
-    signal,
     parallelPages: true,
   });
   return merge(result.pages);
-}
-async function pool(items, size, task) {
-  const out = new Array(items.length);
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(size, items.length) }, async () => {
-      while (next < items.length) {
-        const index = next++;
-        out[index] = await task(items[index], index);
-      }
-    }),
-  );
-  return out;
 }
 
 // Include the pin in the cache key when the read starts. A link can be gone by
@@ -342,40 +316,36 @@ async function readLeague(
   const matches = read && merge(read.pages);
   const cohortClubs = cohort.pages.flatMap((page) => page.clubs || []);
   const summaries = new Map();
-  let done = 0;
-  progress({
-    step: "league",
-    league: league.name,
-    done,
-    total: cohortClubs.length,
-  });
+  const report = (done) =>
+    progress({
+      step: "league",
+      league: league.name,
+      done,
+      total: cohortClubs.length,
+    });
+  report(0);
   if (matches) {
     for (const club of cohortClubs) summaries.set(club.id, matches);
-    progress({
-      step: "league",
-      league: league.name,
-      done: cohortClubs.length,
-      total: cohortClubs.length,
-    });
-    return { league, cohortClubs, summaries, versions };
+    report(cohortClubs.length);
+  } else {
+    let done = 0;
+    await pool(
+      cohortClubs,
+      async (club) => {
+        const read = await readActor({
+          season,
+          team: club.id,
+          leagues: "all",
+          detail: "summary",
+          limit: 100,
+          ...named,
+        });
+        summaries.set(club.id, read);
+        report(++done);
+      },
+      6,
+    );
   }
-  await pool(cohortClubs, 6, async (club) => {
-    const read = await readActor({
-      season,
-      team: club.id,
-      leagues: "all",
-      detail: "summary",
-      limit: 100,
-      ...named,
-    });
-    summaries.set(club.id, read);
-    progress({
-      step: "league",
-      league: league.name,
-      done: ++done,
-      total: cohortClubs.length,
-    });
-  });
   return { league, cohortClubs, summaries, versions };
 }
 
@@ -394,13 +364,12 @@ async function loadClubLeagueCohort(data, publication, onProgress) {
   let cohort = null;
   if (league) {
     const entry = leagueCohort(league, publication);
-    const relay = (progress) => onProgress(progress);
-    entry.listeners.add(relay);
+    entry.listeners.add(onProgress);
     if (entry.progress) onProgress(entry.progress);
     try {
       cohort = await entry.promise;
     } finally {
-      entry.listeners.delete(relay);
+      entry.listeners.delete(onProgress);
     }
   }
   return { competitions, league, cohort };
@@ -510,7 +479,6 @@ function useCachedState(key, start, autoRetry = true) {
       return;
     }
     const entry = start();
-    if (!entry) return;
     if (entry.value) {
       setState({ key, status: "ready", value: entry.value });
       return;
@@ -594,8 +562,7 @@ export function isClubRead(data, clubId) {
 }
 
 const dossierKey = (clubId, publication) => clubKey(publication, clubId);
-const baseDossierKey = (clubId, publication) =>
-  clubKey(publication, clubId && `${clubId}:summary`);
+const summaryKey = (key) => key && `${key}:summary`;
 const dossierLoad = (clubId, key, publication) =>
   cachedLoad(key, (progress) =>
     loadDossier({ ...publication, id: clubId }, progress),
@@ -605,13 +572,13 @@ const baseDossierLoad = (clubId, key, publication, summaryData = null) =>
     loadBaseDossier({ ...publication, id: clubId, summaryData }, progress),
   );
 
-/**
- * What the profile ranks the club against, started as soon as the page holds the club's
- * matches (its summary), which name its league: the league's cohort and the European
- * pool used to start once the club's reads had ended, one after the other. Each is kept
- * by its key: the dossier and the comparison find them started, or read. Nothing is
- * started for a club without match statistics.
- */
+/** The league and European pool can both start as soon as the club read names its league. */
+function startComparison(data, clubId, publication) {
+  const { league } = clubLeagues(data, clubId);
+  if (league) leagueCohort(league, publication).promise.catch(() => {});
+  europeLoad(publication).promise.catch(() => {});
+}
+
 function useComparisonStart(clubId, key, publication) {
   const f = useFootball();
   const ready = React.useMemo(
@@ -619,13 +586,7 @@ function useComparisonStart(clubId, key, publication) {
     [key, f?.data, clubId],
   );
   React.useEffect(() => {
-    if (!ready) return;
-    const quiet = (entry) => entry?.promise.catch(() => {});
-    const { league } = clubLeagues(f.data, clubId);
-    // Both together: the profile's figures wait for the league's cohort and for the European
-    // pool, its default reference (ClubScoutProfile).
-    if (league) quiet(leagueCohort(league, publication));
-    if (europeKey(publication)) quiet(europeLoad(publication));
+    if (ready) startComparison(f.data, clubId, publication);
     // One start per club and publication, once the page's own read of the club is there.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, ready]);
@@ -635,23 +596,10 @@ function useComparisonStart(clubId, key, publication) {
  * The club's own line (record, points, xPts) by the rules of its league's cohort, from its own read, which holds all
  * its matches. Null for a part of its season. Its place among the others is not known.
  */
-function clubLine(data, clubId, season, league) {
+function clubLine(data, clubId, season, league, allRows) {
   if (!isClubSummaryFor(data, clubId, season)) return null;
-  const read = (leaguePhaseOnly) =>
-    buildCohort({
-      league,
-      cohortClubs: [{ id: clubId }],
-      summaries: new Map([[clubId, data]]),
-      leaguePhaseOnly,
-    }).clubs[0];
-  // As buildDossier: without a match of the cohort, all those of the competition.
-  const line = read(true) || read(false);
-  return line
-    ? {
-        record: line.record,
-        ...Object.fromEntries(PAIRED_KEYS.map((key) => [key, line[key]])),
-      }
-    : null;
+  const { rows } = localLeagueRows(allRows, league);
+  return rows.length ? { record: record(rows), ...pairedFields(rows) } : null;
 }
 
 /**
@@ -675,7 +623,7 @@ export function clubEarly(data, clubId, season) {
     stadium: clubGround(allRows, league),
     league,
     allRows,
-    self: clubLine(data, clubId, season, league),
+    self: clubLine(data, clubId, season, league, allRows),
   };
 }
 
@@ -797,38 +745,19 @@ export function startClubDossier(clubId, f, { detail = true } = {}) {
   const summaryData = isClubSummaryFor(f?.data, clubId, publication.season)
     ? f.data
     : null;
-  if (summaryData && isClubRead(summaryData, clubId)) {
-    const { league } = clubLeagues(summaryData, clubId);
-    if (league) leagueCohort(league, publication).promise.catch(() => {});
-    if (europeKey(publication)) europeLoad(publication).promise.catch(() => {});
-  }
-  if (!detail) {
-    if (cache.get(fullKey)?.value) return;
-    if (!summaryData && f?.deferSummary) return;
-    const baseKey = baseDossierKey(clubId, publication);
-    if (baseKey)
-      baseDossierLoad(clubId, baseKey, publication, summaryData).promise.catch(
-        () => {},
-      );
-    return;
-  }
-  if (summaryData) {
-    const baseKey = baseDossierKey(clubId, publication);
-    if (baseKey && !cache.get(fullKey)?.value)
-      baseDossierLoad(clubId, baseKey, publication, summaryData).promise.catch(
-        () => {},
-      );
-  }
-  dossierLoad(clubId, fullKey, publication).promise.catch(() => {});
-}
-
-/**
- * What a club is ranked against, started by its page as soon as it holds the club's
- * matches: the profile started it once it had rendered.
- */
-export function useClubStart(clubId) {
-  const publication = usePublication();
-  useComparisonStart(clubId, dossierKey(clubId, publication), publication);
+  if (summaryData && isClubRead(summaryData, clubId))
+    startComparison(summaryData, clubId, publication);
+  if (
+    !cache.get(fullKey)?.value &&
+    (summaryData || (!detail && !f?.deferSummary))
+  )
+    baseDossierLoad(
+      clubId,
+      summaryKey(fullKey),
+      publication,
+      summaryData,
+    ).promise.catch(() => {});
+  if (detail) dossierLoad(clubId, fullKey, publication).promise.catch(() => {});
 }
 
 /**
@@ -841,7 +770,7 @@ export function useClubDossier(clubId, { detail = true } = {}) {
   const f = useFootball();
   const publication = publicationOf(f);
   const fullKey = dossierKey(clubId, publication);
-  const baseKey = baseDossierKey(clubId, publication);
+  const baseKey = summaryKey(fullKey);
   useComparisonStart(clubId, fullKey, publication);
   const fullReady = Boolean(fullKey && cache.get(fullKey)?.value);
   const summaryData =
@@ -859,13 +788,11 @@ export function useClubDossier(clubId, { detail = true } = {}) {
     f?.compactMode &&
     f?.entityId === clubId,
   );
-  const activeKey = !clubId
+  const activeKey = waitingSummary
     ? null
     : detail || fullReady
       ? fullKey
-      : waitingSummary
-        ? null
-        : baseKey;
+      : baseKey;
   const state = useCachedState(activeKey, () =>
     detail || fullReady
       ? dossierLoad(clubId, fullKey, publication)
@@ -1032,9 +959,7 @@ export function useEuropePool(enabled = true) {
 }
 
 /**
- * The pool's clubs and their levels, without a match: what "niveau comparable" needs on
- * a player's page (levelPeerClubs). The matches are for the club profile's European
- * ranking: ten more reads, 1.6 MB for the season 2026/2027 on 11 November 2026.
+ * The lightweight European club levels used by player pages omit match data.
  */
 export function buildEuropeLevels(head) {
   const leagues = new Map(head.leagues.map((league) => [league.id, league]));
@@ -1183,15 +1108,7 @@ export function useSeasonCompetitions() {
 
 /** Domestic leagues published for the season, for the competition search. */
 export function useSeasonLeagues() {
-  const { manifest, season } = usePublication();
-  const ids = new Set(
-    (manifest?.seasons || [])
-      .find((item) => item.id === season)
-      ?.chunks?.map((chunk) => chunk.leagueId) || [],
-  );
-  return (manifest?.competitions || [])
-    .filter((c) => ids.has(c.id) && !INTERNATIONAL.has(c.country))
-    .sort((a, b) => a.name.localeCompare(b.name, "fr"));
+  return useSeasonCompetitions().filter((c) => !INTERNATIONAL.has(c.country));
 }
 
 /* --------------------------------------------------------- match reading */
@@ -1778,19 +1695,10 @@ function measuredSelf(member, fullRows) {
   return { ...member, rows, values, coverage };
 }
 
-function buildCohort({
-  league,
-  cohortClubs,
-  summaries,
-  leaguePhaseOnly = true,
-}) {
+function buildCohort({ league, cohortClubs, summaries }) {
   const singleLeagueId = league?.id;
   let filterUefa = false;
-  if (
-    leaguePhaseOnly &&
-    singleLeagueId &&
-    UEFA_LEAGUE_PHASE_IDS.has(singleLeagueId)
-  ) {
+  if (singleLeagueId && UEFA_LEAGUE_PHASE_IDS.has(singleLeagueId)) {
     for (const read of new Set(summaries.values())) {
       if (shouldFilterUefaLeaguePhase(singleLeagueId, read?.matches || [])) {
         filterUefa = true;
@@ -1896,10 +1804,8 @@ export function rebase(dossier, cohorts, label, options = {}) {
     self: ranked.clubs.find((club) => club.id === dossier.id),
     league: { id: `ref:${label}`, name: label },
     referential: {
-      label,
       leagueId: cohorts.length === 1 ? (cohorts[0]?.league?.id ?? null) : null,
       inserted: !own,
-      perMatch: !single,
       multi: options.multi ?? cohorts.length > 1,
       ...options.meta,
     },
@@ -1933,12 +1839,7 @@ export function expectedCompetitions(base, dossier = base) {
   }
   const played = [];
   for (const [id, compRows] of rowsById) {
-    const kept = shouldFilterUefaLeaguePhase(
-      id,
-      compRows.map((row) => row.match),
-    )
-      ? compRows.filter((row) => isUefaLeaguePhaseMatch(row.match))
-      : compRows;
+    const kept = phaseRows(compRows, id);
     if (!kept.length) continue;
     const meta = byId.get(id);
     played.push({
@@ -1949,7 +1850,6 @@ export function expectedCompetitions(base, dossier = base) {
       played: kept.length,
     });
   }
-  if (!played.length) return [];
   const primaryId = source.league?.id;
   return played.sort((a, b) => {
     if (a.id === primaryId) return -1;
@@ -1964,7 +1864,10 @@ export function expectedCompetitions(base, dossier = base) {
  * competition's full cohort table has loaded.
  */
 export function competitionSelf(dossier, leagueId) {
-  const rows = competitionRows(dossier?.allRows, leagueId);
+  const rows = phaseRows(
+    (dossier?.allRows || []).filter((row) => row.match?.leagueId === leagueId),
+    leagueId,
+  );
   return {
     id: dossier.id,
     name: dossier.name,
@@ -1975,6 +1878,15 @@ export function competitionSelf(dossier, leagueId) {
     values: clubValues(rows),
     coverage: clubCoverage(rows),
   };
+}
+
+/** Keep qualifiers and knockouts in the club's season, but only use them for the record if it has no league phase. */
+function localLeagueRows(allRows, league) {
+  const leagueRows = league
+    ? allRows.filter((row) => row.match.leagueId === league.id)
+    : allRows;
+  const counted = phaseRows(leagueRows, league?.id);
+  return { leagueRows, counted, rows: counted.length ? counted : leagueRows };
 }
 
 /** Scores can change without altering either goal total. Compare the actual fixtures before showing any rank. */
@@ -2007,11 +1919,8 @@ export function buildDossier({
 }) {
   const summary = clubSummary(data, id);
   const allRows = teamRows(data.matches, id);
-  const leagueRows = league
-    ? allRows.filter((row) => row.match.leagueId === league.id)
-    : allRows;
+  const { leagueRows, counted, rows } = localLeagueRows(allRows, league);
   const squad = clubSquad(data, summary);
-  const counted = league ? competitionRows(leagueRows, league.id) : leagueRows;
   const member = cohort?.clubs.find((club) => club.id === id);
   const ranked = cohort?.clubs.length > 1 && sameMatches(counted, member?.rows);
   // The club's shot-backed values from its own full records, ranked on copies: the cached cohort
@@ -2023,24 +1932,26 @@ export function buildDossier({
         )
       : [],
   );
-  const rows = counted.length ? counted : leagueRows;
-  const paired = pairedFields(rows);
-  const self = clubs.find((club) => club.id === id) || {
-    id,
-    name: summary.name,
-    imageUrl: summary.imageUrl,
-    league,
-    rows,
-    record: withDeduction(record(rows), cohort?.deductions?.get(id)),
-    ...paired,
-    xptsTotal: paired.pairedExpectedPoints ?? 0,
-    values: clubValues(rows),
-    coverage: clubCoverage(rows),
-    centiles: {},
-    ranks: {},
-    phases: {},
-  };
-  if (!ranked && rows.length) clubs.push(self);
+  let self = clubs.find((club) => club.id === id);
+  if (!self) {
+    const paired = pairedFields(rows);
+    self = {
+      id,
+      name: summary.name,
+      imageUrl: summary.imageUrl,
+      league,
+      rows,
+      record: withDeduction(record(rows), cohort?.deductions?.get(id)),
+      ...paired,
+      xptsTotal: paired.pairedExpectedPoints ?? 0,
+      values: clubValues(rows),
+      coverage: clubCoverage(rows),
+      centiles: {},
+      ranks: Object.fromEntries(Object.keys(METRICS).map((key) => [key, null])),
+      phases: {},
+    };
+    if (rows.length) clubs.push(self);
+  }
   const lastRow = allRows[allRows.length - 1];
   const coverage = seasonCoverage(summary, allRows);
   return {

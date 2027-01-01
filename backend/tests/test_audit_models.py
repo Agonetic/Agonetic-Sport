@@ -216,6 +216,25 @@ class ReturnsClubStreamTest(unittest.TestCase):
                     self.assertEqual(result, {7001: "lineup_gap" if quarantined else "injury",
                                               7003: "lineup_gap" if quarantined else "suspension", 7004: "lineup_gap"})
 
+    def test_return_snapshots_leave_equal_rows_untouched_and_remove_only_missing_results(self):
+        x = self.db.execute
+        players = "SELECT player_id, (xmin::text, ctid, minutes_back) FROM agg.player_returns"
+        curves = "SELECT match_no, (xmin::text, ctid, computed_at, minutes) FROM agg.return_curves"
+        with self.db.transaction(force_rollback=True):
+            before, points = dict(x(players)), dict(x(curves))
+            self.assertEqual(self.refresh(WEEK[18]), self.result)
+            self.assertEqual((dict(x(players)), dict(x(curves))), (before, points))
+            x("UPDATE core.player_match_stats SET minutes_played=66 WHERE season_id=2025 AND match_id=5014 AND player_id=7001")
+            self.refresh(WEEK[18])
+            self.assertEqual({p for p, r in x(players) if before[p] != r}, {7001})
+            self.assertEqual({k for k, r in x(curves) if points[k] != r}, {1})
+            self.assertEqual(x("SELECT minutes_back FROM agg.player_returns WHERE player_id=7001").fetchone(), (36,))
+            x("DELETE FROM core.player_match_stats WHERE season_id=2025 AND player_id=7004")
+            self.assertEqual(self.refresh(WEEK[18]), (5, 2))
+            self.assertEqual(dict(x(players)).keys(), {7001, 7003})
+            self.assertEqual(self.refresh(WEEK[0] - timedelta(days=1)), (0, 0))
+            self.assertEqual((dict(x(players)), dict(x(curves))), ({}, {}))
+
 
 # The fourteen statistics of the synthetic players (test_models.py's own list).
 STATS = ["goals", "assists", "total_shots", "shots_on_target", "accurate_passes", "touches", "tackles", "interceptions",

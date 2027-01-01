@@ -213,6 +213,38 @@ SELECT DISTINCT ON (player_id) player_id, position
 FROM agg.player_level
 ORDER BY player_id, season_id DESC"""
 
+PUBLISH_CURVES = """
+MERGE INTO agg.return_curves c
+USING unnest(%s::text[], %s::smallint[], %s::text[], %s::integer[], %s::real[], %s::real[], %s::text[])
+  AS v(bucket, match_no, role_group, returns, minutes, usual_minutes, version)
+ON (c.bucket, c.match_no, c.role_group) = (v.bucket, v.match_no, v.role_group)
+WHEN MATCHED AND (c.returns, c.minutes, c.usual_minutes, c.version)
+  IS DISTINCT FROM (v.returns, v.minutes, v.usual_minutes, v.version)
+THEN UPDATE SET returns=v.returns, minutes=v.minutes, usual_minutes=v.usual_minutes, version=v.version, computed_at=now()
+WHEN NOT MATCHED THEN INSERT (bucket, match_no, role_group, returns, minutes, usual_minutes, version)
+  VALUES (v.bucket, v.match_no, v.role_group, v.returns, v.minutes, v.usual_minutes, v.version)
+WHEN NOT MATCHED BY SOURCE THEN DELETE"""
+PUBLISH_PLAYERS = """
+MERGE INTO agg.player_returns p
+USING unnest(%s::integer[], %s::integer[], %s::date[], %s::date[], %s::integer[], %s::integer[], %s::smallint[],
+             %s::text[], %s::real[], %s::real[], %s::text[], %s::text[])
+  AS v(player_id, team_id, absent_from, returned_on, days, matches_missed, matches_back, bucket,
+       usual_minutes, minutes_back, absence_source, role_group)
+ON p.player_id = v.player_id
+WHEN MATCHED AND (p.team_id, p.absent_from, p.returned_on, p.days, p.matches_missed, p.matches_back,
+                  p.bucket, p.usual_minutes, p.minutes_back, p.absence_source, p.role_group) IS DISTINCT FROM
+                 (v.team_id, v.absent_from, v.returned_on, v.days, v.matches_missed, v.matches_back,
+                  v.bucket, v.usual_minutes, v.minutes_back, v.absence_source, v.role_group)
+THEN UPDATE SET (team_id, absent_from, returned_on, days, matches_missed, matches_back, bucket,
+                 usual_minutes, minutes_back, absence_source, role_group) =
+                (v.team_id, v.absent_from, v.returned_on, v.days, v.matches_missed, v.matches_back, v.bucket,
+                 v.usual_minutes, v.minutes_back, v.absence_source, v.role_group)
+WHEN NOT MATCHED THEN INSERT (player_id, team_id, absent_from, returned_on, days, matches_missed, matches_back,
+                              bucket, usual_minutes, minutes_back, absence_source, role_group)
+  VALUES (v.player_id, v.team_id, v.absent_from, v.returned_on, v.days, v.matches_missed, v.matches_back,
+          v.bucket, v.usual_minutes, v.minutes_back, v.absence_source, v.role_group)
+WHEN NOT MATCHED BY SOURCE THEN DELETE"""
+
 
 def refresh(conn, today):
     """Learn the role-split curves from the last WINDOW with verified Transfermarkt absences
@@ -237,27 +269,16 @@ def refresh(conn, today):
     roles = dict(conn.execute(ROLES).fetchall())
     points = curve(players, team_dates, roles=roles, split_by_role=True)
     coming_back = [
-        (player, state)
+        (player, state["team"], state["left"], state["back"], state["days"], state["missed"], state["matches_back"],
+         state["bucket"], state["usual"], state["minutes_back"], state["absence_source"], state["role_group"])
         for player, appearances in players.items()
         for state in [current(appearances, team_dates, today, absences=absences.get(player), role=roles.get(player))]
         if state
     ]
+    curves = [(*key, *point, MODEL_VERSION) for key, point in points.items()]
     with conn.transaction():
-        conn.execute("DELETE FROM agg.player_returns")
-        conn.execute("DELETE FROM agg.return_curves")
-        for (name, match_no, group), (count, minutes, usual) in sorted(points.items()):
-            conn.execute(
-                """INSERT INTO agg.return_curves(bucket, match_no, returns, minutes, usual_minutes, version, role_group)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s)""",
-                (name, match_no, count, minutes, usual, MODEL_VERSION, group),
-            )
-        with conn.cursor().copy(
-            """COPY agg.player_returns(player_id, team_id, absent_from, returned_on, days, matches_missed, matches_back, bucket,
-                                       usual_minutes, minutes_back, absence_source, role_group) FROM STDIN"""
-        ) as copy:
-            for player, state in coming_back:
-                copy.write_row((
-                    player, state["team"], state["left"], state["back"], state["days"], state["missed"], state["matches_back"],
-                    state["bucket"], state["usual"], state["minutes_back"], state["absence_source"], state["role_group"],
-                ))
+        # A concurrent publisher must compare both complete snapshots after the preceding commit.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('agg.player_returns', 0))")
+        conn.execute(PUBLISH_CURVES, [list(col) for col in zip(*curves)] if curves else [None] * 7)
+        conn.execute(PUBLISH_PLAYERS, [list(col) for col in zip(*coming_back)] if coming_back else [None] * 12)
     return len(points), len(coming_back)

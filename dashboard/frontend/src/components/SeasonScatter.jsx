@@ -4,7 +4,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { formatOrdinal } from "../i18n/engine.js";
 import { rankIn } from "../services/season-board.js";
 import { LEAGUE_STATS } from "../hooks/useLeagueStats.js";
-import { Empty, Skeleton } from "./UI.jsx";
+import { Empty, Missing, Skeleton } from "./UI.jsx";
 import { clubLabel } from "./HomeCommon.jsx";
 import SelectPill from "./SelectPill.jsx";
 import { Crest, fmt } from "./season-board-format.jsx";
@@ -52,7 +52,9 @@ function scaleOf(teams, key) {
   const values = teams.map((r) => r[key]);
   const low = Math.min(...values),
     high = Math.max(...values),
-    margin = (high - low || 1) * 0.09,
+    // At rankIn's tie tolerance, tiny arithmetic differences can push
+    // the tick index past the last integer that advances on increment.
+    margin = (high - low > 1e-9 ? high - low : 1) * 0.09,
     span = high - low + 2 * margin;
   const at = (n) => {
     const share = (n - low + margin) / span;
@@ -60,16 +62,56 @@ function scaleOf(teams, key) {
   };
   const raw = span / 6,
     unit = 10 ** Math.floor(Math.log10(raw)),
-    step = [1, 2, 2.5, 5, 10].map((n) => n * unit).find((n) => n >= raw);
+    factor = [1, 2, 2.5, 5, 10].find((n) => n * unit >= raw),
+    step = factor * unit;
   const ticks = [];
   for (let n = Math.ceil((low - margin) / step); n * step <= high + margin; n++)
     ticks.push(n * step);
   return {
     at,
     ticks,
-    digits: Number.isInteger(step) ? 0 : step < 0.1 || step === 0.25 ? 2 : 1,
+    rank: (value) => rankIn(values, value, LEAGUE_STATS[key].lower),
+    digits: Math.max(
+      0,
+      (factor === 2.5 ? 1 : 0) - Math.floor(Math.log10(step)),
+    ),
     mean: values.reduce((a, b) => a + b, 0) / values.length,
   };
+}
+
+function grid({ ticks, digits, at }, axis) {
+  const horizontal = axis === "x";
+  return ticks.map((n) => {
+    const position = at(n) + "%";
+    return (
+      <React.Fragment key={axis + n}>
+        <u
+          style={
+            horizontal
+              ? { left: position, top: 0, bottom: 0, width: 1 }
+              : { bottom: position, left: 0, right: 0, height: 1 }
+          }
+        />
+        <span
+          style={
+            horizontal
+              ? {
+                  left: position,
+                  top: "calc(100% + 5px)",
+                  transform: "translateX(-50%)",
+                }
+              : {
+                  bottom: position,
+                  right: "calc(100% + 7px)",
+                  transform: "translateY(50%)",
+                }
+          }
+        >
+          {fmt(n, digits)}
+        </span>
+      </React.Fragment>
+    );
+  });
 }
 
 export default function SeasonScatter({ stats, axes, club, versus, pick }) {
@@ -91,6 +133,8 @@ export default function SeasonScatter({ stats, axes, club, versus, pick }) {
   if (!ready)
     return stats.loading ? (
       <Skeleton label={t("ui.loading")} lines={8} />
+    ) : stats.error ? (
+      <Missing read={stats} />
     ) : (
       <Empty>{td("chart.scatterUnavailable")}</Empty>
     );
@@ -105,13 +149,9 @@ export default function SeasonScatter({ stats, axes, club, versus, pick }) {
     x: td("league.average") + " " + print(X.mean, x),
     y: td("league.average") + " " + print(Y.mean, y),
   };
-  const describe = (r, key) =>
+  const describe = (r, key, scale) =>
     `${td(LEAGUE_STATS[key].label)} : ${print(r[key], key)} · ${formatOrdinal(
-      rankIn(
-        teams.map((c) => c[key]),
-        r[key],
-        LEAGUE_STATS[key].lower,
-      ),
+      scale.rank(r[key]),
       lang,
     )}`;
   // Name each club under its crest where the name covers no other mark. Its
@@ -165,36 +205,8 @@ export default function SeasonScatter({ stats, axes, club, versus, pick }) {
       <b style={{ left: 0, top: 4 }}>↑ {title(y)}</b>
       <b style={{ right: 6, bottom: 0 }}>{title(x)} →</b>
       <div className="sb-field" ref={field}>
-        {X.ticks.map((n) => (
-          <React.Fragment key={"x" + n}>
-            <u style={{ left: X.at(n) + "%", top: 0, bottom: 0, width: 1 }} />
-            <span
-              style={{
-                left: X.at(n) + "%",
-                top: "calc(100% + 5px)",
-                transform: "translateX(-50%)",
-              }}
-            >
-              {fmt(n, X.digits)}
-            </span>
-          </React.Fragment>
-        ))}
-        {Y.ticks.map((n) => (
-          <React.Fragment key={"y" + n}>
-            <u
-              style={{ bottom: Y.at(n) + "%", left: 0, right: 0, height: 1 }}
-            />
-            <span
-              style={{
-                bottom: Y.at(n) + "%",
-                right: "calc(100% + 7px)",
-                transform: "translateY(50%)",
-              }}
-            >
-              {fmt(n, Y.digits)}
-            </span>
-          </React.Fragment>
-        ))}
+        {grid(X, "x")}
+        {grid(Y, "y")}
         <em data-axis="x" style={{ left: X.at(X.mean) + "%" }}>
           {means.x}
         </em>
@@ -202,7 +214,11 @@ export default function SeasonScatter({ stats, axes, club, versus, pick }) {
           {means.y}
         </em>
         {teams.map((r, i) => {
-          const lines = [clubLabel(r.name), describe(r, x), describe(r, y)];
+          const lines = [
+            clubLabel(r.name),
+            describe(r, x, X),
+            describe(r, y, Y),
+          ];
           return (
             <button
               key={r.id}

@@ -1,10 +1,14 @@
 "use client";
 import React, { useState } from "react";
-import Link from "next/link";
-import { Empty, Grade, Media, Pager } from "./UI.jsx";
+import { Empty, Media, Pager } from "./UI.jsx";
 import { clubLabel } from "./HomeCommon.jsx";
-import { RoundPitch, RoundSelect } from "./LeagueRoundCards.jsx";
-import { useFootballData } from "../hooks/FootballContext.jsx";
+import {
+  RacePlayer,
+  RoundPitch,
+  RoundSelect,
+  RoundSkeleton,
+  SeasonGrade,
+} from "./LeagueRoundCards.jsx";
 import { number } from "../services/format.js";
 import {
   racePage,
@@ -13,7 +17,6 @@ import {
   useLeagueRounds,
 } from "../services/league-rounds.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-import { pluralKey } from "../i18n/engine.js";
 import { localizeRoundLabel } from "../i18n/details-client.js";
 
 /**
@@ -25,13 +28,12 @@ export default function LeagueRace({
   season,
   leagueLayout = false,
 }) {
-  const f = useFootballData();
   const { t, td, locale } = useI18n();
   const rounds = useLeagueRounds(competition, season);
   const [picked, setPicked] = useState("");
   const [page, setPage] = useState(1);
   const key = picked || rounds.value?.latest || "";
-  const race = useLeagueRace(competition, season, key);
+  const race = useLeagueRace(key ? competition : null, season, key);
   const closed = (rounds.value?.rounds || [])
     .filter((r) => r.status !== "open")
     .reverse();
@@ -72,15 +74,7 @@ export default function LeagueRace({
         />
       </div>
       {loading && !body ? (
-        <div className="round-skeleton" aria-hidden="true">
-          {Array.from({ length: 6 }, (_, i) => (
-            <span
-              key={i}
-              className="skeleton-line"
-              style={{ width: `${80 - i * 8}%` }}
-            />
-          ))}
-        </div>
+        <RoundSkeleton rows={6} width={80} step={8} />
       ) : race.error ? (
         <div className="notice" role="alert">
           {td("comp.race.unavailable")}{" "}
@@ -127,28 +121,7 @@ export default function LeagueRace({
                   <tr key={p.playerId}>
                     <td className="league-race-rank">{p.rank}</td>
                     <th scope="row">
-                      <Link
-                        className="power-ranking-name"
-                        href={f.href("/joueurs/", { id: p.playerId })}
-                        prefetch={false}
-                      >
-                        <Media
-                          name={p.name}
-                          url={p.imageUrl}
-                          className="player-avatar"
-                        />
-                        <span>
-                          <strong>{p.name}</strong>
-                          {!leagueLayout && (
-                            <small>
-                              {p.team} ·{" "}
-                              {t(pluralKey("common.match", p.matches), {
-                                count: number(p.matches),
-                              })}
-                            </small>
-                          )}
-                        </span>
-                      </Link>
+                      <RacePlayer player={p} compact={leagueLayout} />
                     </th>
                     {leagueLayout && (
                       <>
@@ -163,11 +136,7 @@ export default function LeagueRace({
                     )}
                     <td className="league-race-minutes">{number(p.minutes)}</td>
                     <td>
-                      <Grade
-                        value={p.grade}
-                        scale={10}
-                        title={td("comp.round.seasonGradeTitle")}
-                      />
+                      <SeasonGrade value={p.grade} />
                     </td>
                   </tr>
                 ))}

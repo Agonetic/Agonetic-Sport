@@ -2,12 +2,23 @@
 // a foot or an age is only given when the numbers clearly say so (docs/calculs 08 § 8).
 import test from "node:test";
 import assert from "node:assert/strict";
+import { localizeStyleReadings } from "../dashboard/frontend/src/i18n/details-client.js";
 import {
   speedZones,
   weightedAge,
 } from "../dashboard/frontend/src/services/profile-blocks.js";
 
 const plain = (text) => text.replace(/ | /g, " ");
+
+test("a missing shot location leaves the shooting foot visible without a distance claim", () => {
+  const titles = (insideBox) => {
+    const shots = { shots: 10, leftFoot: 10, rightFoot: 0, header: 0, other: 0, insideBox };
+    return localizeStyleReadings({ shots }, (key) => key).lines.map((l) => l.title);
+  };
+  assert.deepEqual(titles(0), ["player.style.footLeft", "player.style.boxFar"]);
+  assert.deepEqual(titles(10), ["player.style.footLeft", "player.style.boxClose"]);
+  assert.deepEqual(titles(null), ["player.style.footLeft"]);
+});
 
 test("the weighted age needs nine tenths of the minutes and five full matches", () => {
   const ages = [{ age: 24, minutes: 3000 }, { age: 28, minutes: 2000 }, { age: null, minutes: 100 }];

@@ -444,6 +444,22 @@ test("a player or a club being opened: its code and its reads start at the tap, 
   assert.equal(asked.actors.length, 5);
 });
 
+test("only the latest click can start an opening read before the deferred task runs", async (t) => {
+  const { asked, fire, wait, undo } = await mount(t, { address: "https://vega.example/joueurs" });
+  fire("click", link("/joueurs?id=p_Ab12Cd"));
+  fire("click", link("/clubs?id=t_Ij56Kl"));
+  wait(0);
+  assert.deepEqual(asked.actors, ["club t_Ij56Kl"]);
+  fire("click", link("/joueurs?id=p_Ef34Gh"));
+  fire("click", link("/joueurs"));
+  wait(0);
+  assert.deepEqual(asked.actors, ["club t_Ij56Kl", "let t_Ij56Kl go"]);
+  fire("click", link("/joueurs?id=p_Ef34Gh"));
+  for (const stop of undo.splice(0)) stop?.();
+  wait(0);
+  assert.equal(asked.actors.length, 2);
+});
+
 test("a player being opened: his page's reads, each once; none for another tab, nor once he is left", async (t) => {
   const { readOpenedActor } = await src("services/page-code.js?opened");
   const asked = [];

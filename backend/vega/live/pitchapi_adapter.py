@@ -137,12 +137,33 @@ def _same_match_content(first, second):
 
 
 def _is_incomplete_rotation_dest(state):
+    """True when a rotation destination `m_new` was created in staging=True before its first commit (Claude R4 P2-1 / R5 P1-2)."""
     return bool(
         state.get("staging") is True
         and state.get("rotation_source")
         and not state.get("staging_backup_key")
         and (state.get("rotation_pending") is True or int(state.get("revision", 0) or 0) == 0)
     )
+
+
+def _stop_reading(state):
+    """Exclude completed, retired and replaced fixtures from both polling and stream scheduling."""
+    return bool(
+        state.get("core_complete_at")
+        or state.get("key_retired")
+        or state.get("out_of_scope")
+        or state.get("replaced_by")
+        or _is_incomplete_rotation_dest(state)
+    )
+
+
+def _unwind_conn(conn):
+    if conn is not None and not getattr(conn, "autocommit", True):
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
 
 DISCOVERY_SQL = """
 WITH candidates AS (
@@ -1265,13 +1286,6 @@ class PitchApiLiveAdapter(LiveAdapter):
             if self._owns_client and self._client is not None:
                 self._client.close()
 
-    def _unwind_conn(self):
-        if self.conn is not None and not getattr(self.conn, "autocommit", True):
-            try:
-                self.conn.rollback()
-            except Exception:
-                pass
-
     def _get_client(self):
         if self._client is None:
             key = os.environ.get("PITCHAPI_API_KEY", "")
@@ -1295,7 +1309,7 @@ class PitchApiLiveAdapter(LiveAdapter):
         try:
             resolved = link._by_key(self.conn, "pitchapi", team_key, "team")
         except psycopg.errors.QueryCanceled:
-            self._unwind_conn()
+            _unwind_conn(self.conn)
             raise
         if resolved is not None:
             self._team_cache[team_key] = resolved
@@ -1722,13 +1736,7 @@ class PitchApiLiveAdapter(LiveAdapter):
             exp = s.get("expires_at")
             if exp is not None and exp <= now_ts:
                 continue
-            if (
-                s.get("core_complete_at")
-                or s.get("key_retired")
-                or s.get("out_of_scope")
-                or s.get("replaced_by")
-                or _is_incomplete_rotation_dest(s)
-            ):
+            if _stop_reading(s):
                 continue
             if needs_polling_fn is not None and not needs_polling_fn(s, now):
                 continue
@@ -2025,13 +2033,7 @@ class PitchApiLiveAdapter(LiveAdapter):
         key = state.get("provider_match")
         status = state.get("status")
         kickoff = _when(state.get("kickoff_at"))
-        if (
-            state.get("core_complete_at")
-            or state.get("key_retired")
-            or state.get("out_of_scope")
-            or state.get("replaced_by")
-            or _is_incomplete_rotation_dest(state)
-        ):
+        if _stop_reading(state):
             return None
         confirmation = None
         slot = self._streams.get(key)
@@ -3057,7 +3059,7 @@ class PitchApiLiveAdapter(LiveAdapter):
                         collect((state, snap, None), fut)
                 except psycopg.errors.QueryCanceled as err:
                     # Astra P1-15: isolate per-fixture statement timeout so healthy siblings STILL commit!
-                    self._unwind_conn()
+                    _unwind_conn(self.conn)
                     delay = self._backoff_fixture_error(fixture.key, done_now)
                     self.log(f"live provider=pitchapi fixture={fixture.key} outcome=db_query_timeout scope=normalize backoff_s={int(round(delay))}")
                     if is_current_round:
@@ -3317,15 +3319,9 @@ class PitchApiLiveAdapter(LiveAdapter):
     def stream_eligible(self, state, now):
         """Matches eligible for SSE: active in_play/half_time, core in_play, or T-45s pre-warm (PL-47, PL-50)."""
         key = state.get("provider_match")
-        if not key or state.get("staging") is True or _is_incomplete_rotation_dest(state):
+        if not key or state.get("staging") is True:
             return False
-        if (
-            state.get("core_complete_at")
-            or state.get("key_retired")
-            or state.get("out_of_scope")
-            or state.get("replaced_by")
-            or state.get("live_finalized")
-        ):
+        if _stop_reading(state) or state.get("live_finalized"):
             return False
         if state.get("core_status") == "suspended" or state.get("suspended") is True:
             return False  # PL-50 / PL-79 (Astra #6): suspended matches stay on REST, never squat on 8-stream cap
@@ -3502,16 +3498,9 @@ class PitchApiLiveAdapter(LiveAdapter):
         """True ONLY when a scheduled pre-warm lost eligibility solely due to kickoff+180s expiry (R4-P2-2)."""
         if state.get("status") != "scheduled":
             return False
-        if state.get("staging") is True or _is_incomplete_rotation_dest(state):
+        if state.get("staging") is True:
             return False
-        if (
-            state.get("core_complete_at")
-            or state.get("key_retired")
-            or state.get("out_of_scope")
-            or state.get("replaced_by")
-            or state.get("live_finalized")
-            or state.get("core_status") == "suspended"
-        ):
+        if _stop_reading(state) or state.get("live_finalized") or state.get("core_status") == "suspended":
             return False
         if key in self._stream_ended or key in self._match_503_backoff:
             return False
@@ -3812,7 +3801,7 @@ class PitchApiLiveAdapter(LiveAdapter):
                 seen_unknown_periods=self._seen_unknown_periods,
             )
         except psycopg.errors.QueryCanceled as err:
-            self._unwind_conn()
+            _unwind_conn(self.conn)
             return None, err
         except (LiveError, ValueError, TypeError) as err:
             return None, err

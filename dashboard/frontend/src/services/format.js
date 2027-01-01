@@ -102,7 +102,7 @@ export function percent(p, digits = 0) {
   const step = 10 ** -digits,
     edge = step / 200;
   if (p > 0 && p < edge) return "<" + fmt(step, digits) + " %";
-  if (p < 1 && p > 1 - edge) return ">" + fmt(100 - step, digits) + " %";
+  if (p < 1 && p >= 1 - edge) return ">" + fmt(100 - step, digits) + " %";
   return fmt(100 * p, digits) + " %";
 }
 

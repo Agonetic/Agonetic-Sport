@@ -181,7 +181,12 @@ export function createPublicApiTransport({
 
   function acquire(kind, signal) {
     aborted(signal);
-    if (waiting.length >= maxQueued) {
+    // A backlog can be entirely images waiting for the image limit. Data
+    // uses a free slot immediately, so it needs no place in that queue.
+    if (
+      waiting.length >= maxQueued &&
+      (active >= concurrency || kind === "image")
+    ) {
       const error = new Error(
         "Trop de lectures en attente. Réessayez dans un instant.",
       );
@@ -236,7 +241,6 @@ export function createPublicApiTransport({
     try {
       const method = String(options.method || "GET").toUpperCase();
       const safe = method === "GET" || method === "HEAD";
-      let waited = 0;
       for (let attempt = 0; ; attempt++) {
         aborted(signal);
         const response = await fetcher(input, options);
@@ -269,10 +273,9 @@ export function createPublicApiTransport({
           after || 0,
           400 * 2 ** attempt + Math.floor(random() * 150),
         );
-        // Never shorten the server's requested delay to fit our retry budget.
-        if (wait > 2000 || waited + wait > 4000) return response;
+        // At most two waits of two seconds. Never shorten a requested delay.
+        if (wait > 2000) return response;
         await response.body?.cancel().catch(() => {});
-        waited += wait;
         // Keep this permit while backing off, so a throttle does not immediately
         // unleash another queued request. Other callers retain their own signals.
         await sleep(wait, signal);

@@ -323,6 +323,32 @@ test("SP-14 after a failure the same address waits before it reads again; the ot
   assert.ok(site.asked.every(([, headers]) => !headers.has("x-vega-edge-key")));
 });
 
+for (const stage of ["manifest", "players"]) {
+  test("SP-14 the minute starts when a slow " + stage + " request fails", async (t) => {
+    let down = true, attempts = 0;
+    const site = await keptLists(t, (url) => {
+      const manifest = url.includes("manifest");
+      if (manifest === (stage === "manifest")) {
+        attempts++;
+        if (down) {
+          site.wait(8000);
+          return reply({}, 503);
+        }
+      }
+      return reply(manifest ? MANIFEST : { data: { players: PLAYERS } });
+    });
+    const ask = () => site.finds("2026-2027", "M");
+    await assert.rejects(ask(), /503/);
+    down = false;
+    site.wait(59_999);
+    await assert.rejects(ask(), /failed a moment ago/);
+    assert.equal(attempts, 1);
+    site.wait(1);
+    assert.ok((await ask()).players.length);
+    assert.equal(attempts, 2);
+  });
+}
+
 test("SP-16 a list is read with the pass of who asks, where the API reserves the read; its example reads the public half", async (t) => {
   const depth = { ...MANIFEST, capabilities: { depth: true } };
   const site = await keptLists(t, (url) => reply(url.includes("manifest") ? depth : { data: { players: PLAYERS } }), () => null);

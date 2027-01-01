@@ -31,9 +31,8 @@ RHO = -0.06  # of the grid the prices are read on
 WARM_UP = timedelta(days=14)
 END = datetime(2027, 7, 1, tzinfo=timezone.utc)
 
-# A reschedule or an identity correction invalidates a price, even when the
-# match id stays. An unverified price cannot admit an entire edition either.
-OWNED = """o.match_id = m.id AND o.season_id = m.season_id AND o.fetched_at < m.kickoff_at
+# Only matches played as quoted can admit an edition or supply a correction.
+OWNED = """m.status = 'finished' AND o.match_id = m.id AND o.season_id = m.season_id AND o.fetched_at < m.kickoff_at
   AND o.quoted_edition_id = m.competition_season_id AND o.quoted_home_id = m.home_team_id
   AND o.quoted_away_id = m.away_team_id AND o.quoted_kickoff_at = m.kickoff_at"""
 READ = f"""
@@ -123,7 +122,7 @@ def replay(matches):
     the matches of READ played from two weeks after the first prices until END."""
     past = defaultdict(list)
     for m in matches:
-        if m.price_home is not None:
+        if m.finished and m.price_home is not None:
             goals = implied((m.price_home, m.price_draw, m.price_away), (m.goals_line, m.goals_over, m.goals_under),
                             m.home_goals + m.away_goals)
             if goals is not None:

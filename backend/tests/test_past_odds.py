@@ -151,6 +151,11 @@ class ReplayTest(unittest.TestCase):
         self.assertAlmostEqual(goals, -log(sum(grid[i][j] for i in range(11) for j in range(11) if i + j >= 3)))
         self.assertLess(corrected, -log(self.season[4].chances[2]))  # 0-2: the away side is the one the prices rated higher
 
+    def test_a_fixture_that_never_started_contributes_no_price_gap(self):
+        first, _, *rest = self.season
+        canceled = match(7, 3, 1, self.rich, score=None)
+        self.assertEqual(past_odds.replay([first, canceled, *rest]), past_odds.replay([first, *rest]))
+
     def test_a_gap_and_its_interval(self):
         gap, low, high = past_odds.compare([1.0, 1.0, 1.0, 1.0], [0.9, 0.8, 0.9, 0.8])
         self.assertAlmostEqual(gap, -0.15)
@@ -196,7 +201,7 @@ class ReportTest(unittest.TestCase):
 
     def report(self, now):
         """As the calculator, which may write nothing during it."""
-        with self.db.transaction():
+        with self.db.transaction(force_rollback=True):
             self.db.execute("SET LOCAL ROLE vega_calc")
             self.db.execute("SET LOCAL transaction_read_only = on")
             return past_odds.report(self.db, now)
@@ -216,6 +221,17 @@ class ReportTest(unittest.TestCase):
                 patch.object(worker, "_now", lambda: FIRST), patch.object(worker, "Worker", side_effect=AssertionError):
             self.assertEqual(worker.main(["--past-odds"]), 0)
         self.assertEqual(out.getvalue().splitlines(), self.report(FIRST))
+
+    def test_a_canceled_match_cannot_change_the_private_verdict_or_admit_a_league(self):
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("UPDATE core.matches SET status='canceled', home_score=NULL, away_score=NULL WHERE id=701")
+            before = self.report(past_odds.END)
+            self.db.execute("UPDATE core.market_odds SET home=1.5, draw=4, away=5 WHERE match_id=701")
+            self.assertEqual(self.report(past_odds.END), before)
+            self.db.execute("UPDATE core.matches SET competition_season_id=31 WHERE id=701")
+            self.db.execute("UPDATE core.market_odds SET quoted_edition_id=31 WHERE match_id=701")
+            self.assertEqual(self.report(past_odds.END), before)
+            self.assertEqual(before[0], "past odds: priced=4 with_goals=4 scored=2")
 
     def test_the_base_refuses_a_price_that_knows_the_score(self):
         for change in ("fetched_at = kickoff_at", "home = 1", "goals_line = NULL", "goals_bookmakers = 0"):

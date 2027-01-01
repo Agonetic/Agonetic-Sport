@@ -1273,7 +1273,7 @@ export function MatchOfTheWeek({
   period,
 }) {
   const f = useFootballData(),
-    { lang, t, td } = useI18n(),
+    { lang, t } = useI18n(),
     h = match.home,
     a = match.away;
   const [hover, setActive] = useState(null);
@@ -1281,8 +1281,8 @@ export function MatchOfTheWeek({
   const [shotFilter, setShotFilter] = useState("all");
   const [logOpen, setLogOpen] = useState(false);
   const { timeline, rows } = useMemo(
-    () => homeShotReview(match, t, td),
-    [match, t, td],
+    () => homeShotReview(match, t, t),
+    [match, t],
   );
   const goals = rows.filter((p) => p.goal);
   const goalsOnly = shotFilter === "goals" && goals.length > 0;

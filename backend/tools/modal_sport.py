@@ -23,6 +23,7 @@ base = Path("/reports")
 pending = Path("/inbox")
 inbox = modal.Volume.from_name("vega-sport-inbox", create_if_missing=True)
 reports = modal.Volume.from_name("vega-sport-private-reports", create_if_missing=True)
+reads = {str(base): reports.with_mount_options(read_only=True)}
 image = modal.Image.debian_slim(python_version="3.12").env(
     {"VEGA_SHARED_DIR": "/root/shared"}
 )
@@ -106,7 +107,7 @@ def submit(model: str, request: dict):
 
 @app.function(
     image=image,
-    volumes={str(base): reports.with_mount_options(read_only=True)},
+    volumes=reads,
     single_use_containers=True,
     timeout=60,
 )
@@ -199,7 +200,7 @@ def replay(day: str):
 
 @app.function(
     image=image,
-    volumes={str(base): reports.with_mount_options(read_only=True)},
+    volumes=reads,
     single_use_containers=True,
     timeout=60,
 )
@@ -211,13 +212,12 @@ def report(match_id: str):
 
 @app.function(
     image=image,
-    volumes={str(base): reports.with_mount_options(read_only=True)},
+    volumes=reads,
     single_use_containers=True,
     timeout=60,
 )
 def status():
-    state = base / "schedule.json"
-    summary = json.loads(state.read_text()) if state.exists() else {}
+    summary = read_state("schedule")
     for key in ("rolling", "pulse", "lem", "blend"):
         summary[key] = read_state(key).get("summary")
     return summary
@@ -226,7 +226,6 @@ def status():
 feed = modal.Volume.from_name("vega-sport-feed").with_mount_options(read_only=True)
 source = Path("/feed")
 writes = {str(base): reports, str(source): feed}
-reads = {str(base): reports.with_mount_options(read_only=True)}
 
 
 def read_state(name):
@@ -589,20 +588,20 @@ def _log_gaps(active, live, gaps, now):
 
     try:
         try:
-            log = read_state("gaps")["rows"]
+            previous = read_state("gaps")["rows"]
             log = {
                 mid: row
-                for mid, row in log.items()
+                for mid, row in previous.items()
                 if now - datetime.fromisoformat(row["kickoff"]) < GAP_AGE
                 and all(e["at"] and e["stage"] and e["reason"] for e in row["log"])
             }
+            changed = len(log) != len(previous)
         except (ValueError, KeyError, TypeError, AttributeError):
-            log = {}
+            log, changed = {}, False
         try:
             last = datetime.fromisoformat(read_state("pulse")["summary"]["utc"])
         except (ValueError, KeyError, TypeError):
             last = now
-        changed = False
         for mid, row in active.items():
             entries = log.setdefault(mid, dict(kickoff=row["kickoff"], log=[]))["log"]
             before = (entries[-1]["stage"], entries[-1]["reason"]) if entries else None
@@ -682,8 +681,10 @@ def _live_predictions(active, gaps):
 
     def miss(mid, stage, reason, seen=None):
         gaps[mid] = dict(stage=stage, reason=reason)
+        if not isinstance(seen, dict):
+            seen = {}
         for k, kind in (("revision", int), ("minute", int), ("status", str)):
-            value = (seen or {}).get(k)
+            value = seen.get(k)
             gaps[mid][k] = value if type(value) is kind else None
 
     pending = dict.fromkeys(active, (-1, -1))
@@ -703,7 +704,10 @@ def _live_predictions(active, gaps):
                 break
             time.sleep(LIVE_RETRY_SECONDS)
         try:
-            board = fetch("scores")["matches"]
+            payload = fetch("scores")
+            if not isinstance(payload, dict) or not isinstance(payload.get("matches"), dict):
+                raise LiveRejected("invalid_board")
+            board = payload["matches"]
         except Exception as exc:
             print("Live board unavailable", type(exc).__name__, "attempt", attempt)
             for mid in pending:
@@ -737,6 +741,8 @@ def _live_predictions(active, gaps):
             score = detail = None
             try:
                 score = board.get(mid)
+                if score is not None and not isinstance(score, dict):
+                    raise LiveRejected("invalid_score")
                 if not score:
                     miss(mid, stage, "absent")
                     continue
@@ -754,6 +760,8 @@ def _live_predictions(active, gaps):
                 version = max(version, board_version)
                 stage = "detail"
                 detail = fetch("matches/" + mid)
+                if not isinstance(detail, dict):
+                    raise LiveRejected("invalid_detail")
                 detail_version = _live_version(detail)
                 if detail_version < version:
                     raise LiveGap("lagging_revision")

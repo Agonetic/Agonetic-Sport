@@ -210,6 +210,9 @@ def observe(state, now, fixtures, previews, public):
     """One writer. Keep the last pair before kickoff. Leave matches outside `fixtures` untouched."""
     for m in fixtures:
         if not m.get("time_utc"):
+            stored = state.get(m.get("id"))
+            if stored is not None and m.get("status") in trial.VOID:
+                stored.update(excluded=True, score=None)
             continue
         start = datetime.fromisoformat(m["time_utc"])
         identity = [m["home_team"]["id"], m["away_team"]["id"], start.isoformat()]

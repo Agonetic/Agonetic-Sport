@@ -1,72 +1,10 @@
 // Arsenal—Real. Match the visible arrow directions, counts, matrix, links and player sheet to the recorded network.
 // PLAYWRIGHT_CORE=... node tests/e2e/match-network-review.e2e.mjs ORIGIN OUT
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { createRequire } from "node:module";
-const { chromium } = createRequire(import.meta.url)(
-  process.env.PLAYWRIGHT_CORE || "playwright-core",
-);
-const [, , origin, dir] = process.argv;
-const matchUrl = new URL(
-  "/matchs?season=2026%2F2027&focus=europe&id=m_2ATpSk&competition=l_0bfbkO&sourceSeason=2026%2F2027&from=calendar&day=2026-12-09&view=analyses#passes",
-  origin,
-);
-const log = { screens: [], errors: [], widths: [] };
-await mkdir(dir, { recursive: true });
-const browser = await chromium.launch();
-try {
-  for (const width of (process.env.WIDTHS || "1440,1067,768,390,320")
-    .split(",")
-    .map(Number)) {
-    const lang = process.env.LANG_CODE || "fr";
-    const p = await browser.newPage({
-      locale: lang,
-      timezoneId: "Europe/Paris",
-      colorScheme: process.env.THEME || "dark",
-      viewport: { width, height: width > 640 ? 960 : 844 },
-      isMobile: width <= 640,
-      hasTouch: width <= 640,
-    });
-    await p
-      .context()
-      .addCookies([{ name: "vega.lang", value: lang, url: origin }]);
-    await p.addInitScript(
-      ({ lang, theme }) => {
-        localStorage.setItem("statarena.language", lang);
-        localStorage.setItem("statarena.theme", theme);
-      },
-      { lang, theme: process.env.THEME || "dark" },
-    );
-    p.on("pageerror", (err) => log.errors.push([width, err.message]));
-    p.on("console", (m) => {
-      if (
-        m.type() === "error" &&
-        /hydration|React error|unique.*key|TypeError|ReferenceError/i.test(
-          m.text(),
-        )
-      )
-        log.errors.push([width, m.text().slice(0, 200)]);
-    });
-    p.setDefaultTimeout(12500);
-    const $ = (s) => p.locator(s);
-    const snap = async (name, fullPage = false) => {
-      const file = `${name}-${width}.png`;
-      assert(
-        await p.evaluate(
-          () =>
-            document.documentElement.scrollWidth <=
-            document.documentElement.clientWidth + 1,
-        ),
-        `page overflow ${width} ${name}`,
-      );
-      await p.screenshot({
-        path: join(dir, file),
-        fullPage,
-        animations: "disabled",
-      });
-      log.screens.push(file);
-    };
+import { reviewMatch } from "./match-review.mjs";
+
+await reviewMatch(
+  async ({ matchUrl, width, lang, page: p, locator: $, snap }) => {
     await p.goto(matchUrl.href, { waitUntil: "domcontentloaded" });
     await $(".consent button").last().click();
     const g = $(".pn-team[data-side=home]");
@@ -291,11 +229,6 @@ try {
     await g.locator(".pn-clear").click();
     assert.equal(await g.locator("[data-from]").count(), 0);
     console.log("OK", width, lang);
-    log.widths.push(width);
-    await p.close();
-  }
-  assert.deepEqual(log.errors, []);
-} finally {
-  await writeFile(join(dir, "review.json"), JSON.stringify(log, null, 2));
-  await browser.close();
-}
+  },
+  "&view=analyses#passes",
+);

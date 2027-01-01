@@ -52,113 +52,85 @@ export function resolveFantasyRoster(
   );
 }
 
-export async function searchCartolaTeams(query, { signal } = {}) {
-  const q = String(query || "").trim();
-  if (q.length < 2) return { ok: true, teams: [] };
+async function fantasyGet(path, query, empty, signal) {
   try {
     const res = await fetch(
-      `/api/fantasy/search?${new URLSearchParams({ provider: "cartola", q })}`,
+      `/api/fantasy/${path}?${new URLSearchParams(query)}`,
       {
         headers: { accept: "application/json" },
-        cache: "no-store",
+        ...(path === "market" ? {} : { cache: "no-store" }),
         signal,
       },
     );
     const data = await res.json();
-    return res.ok && data?.ok ? data : { ok: false, teams: [] };
+    if (res.ok && data?.ok) return data;
   } catch {
-    return { ok: false, teams: [] };
+    // All callers render the same unavailable state for a rejected or invalid reply.
   }
+  return { ok: false, ...empty };
 }
 
-export async function fetchFantasyStandings(
+export async function searchCartolaTeams(query, { signal } = {}) {
+  const q = String(query || "").trim();
+  if (q.length < 2) return { ok: true, teams: [] };
+  return fantasyGet(
+    "search",
+    { provider: "cartola", q },
+    { teams: [] },
+    signal,
+  );
+}
+
+export function fetchFantasyStandings(
   { providerId, leagueId, kind = "classic" },
   { signal } = {},
 ) {
-  try {
-    const params = new URLSearchParams({ providerId, leagueId, kind });
-    const res = await fetch(`/api/fantasy/standings?${params}`, {
-      headers: { accept: "application/json" },
-      cache: "no-store",
-      signal,
-    });
-    const data = await res.json();
-    return res.ok && data?.ok ? data : { ok: false, rows: [] };
-  } catch {
-    return { ok: false, rows: [] };
-  }
+  return fantasyGet(
+    "standings",
+    { providerId, leagueId, kind },
+    { rows: [] },
+    signal,
+  );
 }
 
-export async function fetchFantasyRival(
-  { providerId, rivalId, gameweek = null, season = "" },
+export function fetchFantasyRival(
+  { providerId, rivalId, gameweek, season },
   { signal } = {},
 ) {
-  try {
-    const params = new URLSearchParams({
+  return fantasyGet(
+    "rival",
+    {
       providerId,
-      rivalId: String(rivalId),
-    });
-    if (gameweek) params.set("gameweek", String(gameweek));
-    if (season) params.set("season", season);
-    const res = await fetch(`/api/fantasy/rival?${params}`, {
-      headers: { accept: "application/json" },
-      cache: "no-store",
-      signal,
-    });
-    const data = await res.json();
-    return res.ok && data?.ok ? data : { ok: false, players: [] };
-  } catch {
-    return { ok: false, players: [] };
-  }
+      rivalId,
+      ...(gameweek && { gameweek }),
+      ...(season && { season }),
+    },
+    { players: [] },
+    signal,
+  );
 }
 
-export async function fetchFantasyHistory(
-  { providerId, teamId },
+export function fetchFantasyHistory({ providerId, teamId }, { signal } = {}) {
+  return fantasyGet(
+    "history",
+    { providerId, teamId },
+    { rounds: [], chips: [] },
+    signal,
+  );
+}
+
+export function fetchFantasyLive(
+  { providerId, teamId, gameweek },
   { signal } = {},
 ) {
-  try {
-    const params = new URLSearchParams({ providerId, teamId: String(teamId) });
-    const res = await fetch(`/api/fantasy/history?${params}`, {
-      headers: { accept: "application/json" },
-      cache: "no-store",
-      signal,
-    });
-    const data = await res.json();
-    return res.ok && data?.ok ? data : { ok: false, rounds: [], chips: [] };
-  } catch {
-    return { ok: false, rounds: [], chips: [] };
-  }
+  return fantasyGet(
+    "live",
+    { providerId, teamId, ...(gameweek && { gameweek }) },
+    { players: [] },
+    signal,
+  );
 }
 
-export async function fetchFantasyLive(
-  { providerId, teamId, gameweek = null },
-  { signal } = {},
-) {
-  try {
-    const params = new URLSearchParams({ providerId, teamId: String(teamId) });
-    if (gameweek) params.set("gameweek", String(gameweek));
-    const res = await fetch(`/api/fantasy/live?${params}`, {
-      headers: { accept: "application/json" },
-      cache: "no-store",
-      signal,
-    });
-    const data = await res.json();
-    return res.ok && data?.ok ? data : { ok: false, players: [] };
-  } catch {
-    return { ok: false, players: [] };
-  }
-}
-
-export async function fetchFantasyMarket({ providerId }, { signal } = {}) {
-  try {
-    const params = new URLSearchParams({ providerId });
-    const res = await fetch(`/api/fantasy/market?${params}`, {
-      headers: { accept: "application/json" },
-      signal,
-    });
-    const data = await res.json();
-    return res.ok && data?.ok ? data : { ok: false, players: [] };
-  } catch {
-    return { ok: false, players: [] };
-  }
+export function fetchFantasyMarket({ providerId }, { signal } = {}) {
+  return fantasyGet("market", { providerId }, { players: [] }, signal);
 }

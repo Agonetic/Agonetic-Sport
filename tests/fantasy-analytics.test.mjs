@@ -67,6 +67,8 @@ test("#1 compareRivalSquads identifies shared template, differentials, captaincy
   assert.equal(cmp.rivalCaptain.externalId, "40");
   assert.equal(cmp.pointsGap, 20);
   assert.ok(Number.isFinite(cmp.projectedEdge));
+  rowsById.delete("p_salah");
+  assert.equal(compareRivalSquads(mySquad, rivalSquad, { providerId: "fpl", rowsById }).projectedEdge, null);
 });
 
 test("#2 summarizeFantasyHistory calculates best rank, bench regret, transfer hits, and remaining chips", () => {
@@ -140,7 +142,7 @@ test("#3 & #4 Agonetic Elo FDR, Gameweek Planner (Captain/Bench/Differentials), 
   ]);
   const cohortRows = [
     ...rowsById.values(),
-    { playerId: "p_diff", name: "Martin Odegaard", team: "Arsenal", teamId: "t_ars", matches: 10, minutes: 88, grade: 7.7, profile: { role: { group: "M" } }, totals: { goals: 5, assists: 7, xg: 4.5, xa: 6.4 } },
+    { playerId: "p_diff", name: "Martin Odegaard", team: "Arsenal", matches: 10, minutes: 88, grade: 7.7, profile: { role: { group: "M" }, latest: { teamId: "t_ars" } }, totals: { goals: 5, assists: 7, xg: 4.5, xa: 6.4 } },
   ];
   const marketPlayers = [
     { name: "Martin Odegaard", webName: "Odegaard", clubName: "Arsenal", position: "M", price: 8.3, ownership: 9.2, availability: "a", chanceOfPlaying: 100 },
@@ -178,6 +180,10 @@ test("#3 & #4 Agonetic Elo FDR, Gameweek Planner (Captain/Bench/Differentials), 
   assert.equal(upgrades[0].playerId, "p_diff");
   assert.ok(upgrades[0].xPtsDelta > 2);
   assert.equal(upgrades[0].price, 8.3);
+  assert.equal(planner.differentials[0].teamId, "t_ars");
+  assert.ok(planner.differentials[0].nextFixture);
+  assert.equal(upgrades[0].teamId, "t_ars");
+  assert.ok(upgrades[0].nextFixtures.length);
 
   // #7 Deadline Readiness
   const countdown = formatDeadlineCountdown(squad.nextDeadline, now);
@@ -400,4 +406,24 @@ test("#5 squads spanning leagues keep the current matchday of each", () => {
   const selected = currentClubFixtures(games, { now });
   assert.equal(selected.get("t_a").id, "m_1");
   assert.equal(selected.get("t_c").id, "m_3");
+});
+
+test("club evidence resolves a folded name without depending on market order", () => {
+  const red = { name: "João Silva", clubName: "Red", webName: "Silva", price: 10 };
+  const blue = { name: "Joao Silva", clubName: "Blue", webName: "Silva", price: 5 };
+  for (const list of [[red, blue], [blue, red]]) {
+    const index = buildMarketIndex(list);
+    assert.equal(index.lookup("Joao Silva", "Red")?.price, 10);
+    assert.equal(index.lookup("Joao Silva", "Blue")?.price, 5);
+    assert.equal(index.lookup("Joao Silva"), null);
+    assert.equal(index.lookup("Silva", "Other"), null);
+  }
+  assert.equal(buildMarketIndex([blue, { ...red, clubName: "Blue" }]).lookup("João Silva", "Blue"), null);
+});
+
+test("a forward listed as out cannot be a captain even with a high season estimate", () => {
+  const starter = { playerId: "out", position: "F", availability: "u", expectedPerMatch: 50, hasStats: true };
+  const plan = buildGameweekPlanner({ providerId: "fpl", squad: { players: [] },
+    evaluatedPlayers: [starter, { ...starter, playerId: "fit", availability: "a" }] });
+  assert.deepEqual(plan.captainPicks.map((p) => p.playerId), ["fit"]);
 });

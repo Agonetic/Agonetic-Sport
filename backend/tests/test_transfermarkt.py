@@ -130,6 +130,8 @@ class PureTest(unittest.TestCase):
         # A club already linked to another team makes a conflict, never a link.
         links, conflicts = tm.pick_clubs([("583", 1, 5)], names, teams, {"583": 4}, {4: "583"})
         self.assertEqual((links, conflicts), ({}, [("583", 1, "already_linked")]))
+        for name, expected in (("", {}), ("  ", {}), ("東京", {"583": (1, 5)})):
+            self.assertEqual(tm.pick_clubs([("583", 1, 5)], {"583": name}, teams, {}, {})[0], expected)
 
     def test_a_player_is_linked_by_birth_date_and_name_inside_his_club(self):
         span = ({2026}, date(2026, 8, 20), date(2026, 11, 1))
@@ -925,6 +927,59 @@ class ReserveSearchTest(unittest.TestCase):
         self.assertEqual(reader.read("search", [("604", 1)]), "ok")
         self.assertEqual((self.links(), self.conflicts()), ([("75142", 604)], []))
         self.assertEqual(self.db.execute("SELECT rule, evidence FROM ops.provider_links WHERE entity_type = 'team'").fetchall(), [("club_search_squad", 6)])
+
+    def test_search_does_not_count_two_players_with_identical_names(self):
+        with self.db.transaction(force_rollback=True):
+            self.name_club(FIRST_NAME)
+            self.db.execute("UPDATE core.players SET name = (SELECT name FROM core.players WHERE id=10485) WHERE id=10489")
+            self.assertEqual(self.reader(CuartoApi()).read("search", [("604", 1)]), "ok")
+            self.assertEqual(self.links(), [])
+
+    def test_existing_units_age_with_the_player_without_losing_backoff_or_focus(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.seasons(id,label) VALUES (2028,'2028/2029') ON CONFLICT DO NOTHING")
+            x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (48,45,2028,'2028/2029')")
+            x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,match_date)
+                 VALUES (901,48,2028,'pitchapi','finished',604,605,'2028-08-03')""")
+            reader = self.reader(CuartoApi())
+            reader.enqueue(datetime(2026, 9, 1, tzinfo=timezone.utc))
+            x("""UPDATE ops.transfermarkt_reads SET attempts=2, error_code='HTTP_500', focus_until=now()+interval '1 day'
+                 WHERE provider_key='1407001' AND kind='injuries'""")
+
+            def units():
+                return x("""SELECT priority,kind,next_due_at,attempts,error_code,focus_until FROM ops.transfermarkt_reads
+                            WHERE provider_key='1407001' ORDER BY kind""").fetchall()
+
+            before = units()
+            self.assertEqual([row[0] for row in before], [1] * 5)
+            reader.enqueue(datetime(2028, 9, 1, tzinfo=timezone.utc))
+            self.assertEqual(units(), [(3, *row[1:]) for row in before])
+
+    def test_search_retries_a_blank_club_name_and_refuses_a_national_side(self):
+        for name, national in (("  ", False), (FIRST_NAME, True)):
+            with self.subTest(name=name), self.db.transaction(force_rollback=True):
+                self.name_club(name)
+                self.db.execute("UPDATE core.provider_clubs SET is_national=%s WHERE provider_key='75142'", (national,))
+                self.assertEqual(self.reader(CuartoApi()).read("search", [("604", 1)]), "ok")
+                self.assertEqual(self.links(), [])
+                if not national:
+                    self.assertEqual(self.unit()[0], tm.SEARCH_UNNAMED)
+                    self.assertLessEqual(self.search_due(), tm.SEARCH_UNNAMED_AGAIN)
+
+    def test_search_requests_only_storable_squad_years(self):
+        x = self.db.execute
+        for year, expected in ((1895, []), (1900, ["1900"])):
+            with self.subTest(year=year), self.db.transaction(force_rollback=True):
+                label = f"{year}/{year + 1}"
+                x("INSERT INTO core.seasons(id,label) VALUES (%s,%s) ON CONFLICT DO NOTHING", (year, label))
+                x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (46,45,%s,%s)", (year, label))
+                x("INSERT INTO core.teams(id,name) SELECT 606,name FROM core.teams WHERE id=604")
+                x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,match_date)
+                     VALUES (901,46,%s,'pitchapi','finished',606,605,%s)""", (year, date(year, 7, 1)))
+                api = CuartoApi()
+                self.reader(api).fetch_search(606)
+                self.assertEqual([dict(params)["season"] for path, params in api.calls if path.endswith("/squad")], expected)
 
 
     def unit(self):

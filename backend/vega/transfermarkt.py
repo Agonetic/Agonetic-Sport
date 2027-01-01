@@ -556,6 +556,10 @@ def is_reserve(name):
     return bool(RESERVE.search(name or ""))
 
 
+def _named_club(name):
+    return bool(name and name.strip()) and normalize(name) not in NO_CLUB
+
+
 def pick_clubs(votes, names, team_names, linked_clubs, linked_teams):
     """votes [(club key, team, players)] -> ({club: (team, players)}, [(club, team, reason)]).
     A club and a team are linked when each is the other's choice: at least CLUB_VOTES players
@@ -568,7 +572,7 @@ def pick_clubs(votes, names, team_names, linked_clubs, linked_teams):
     links, conflicts = {}, []
     for club, team, n in sorted(votes, key=lambda v: (-v[2], v[0], v[1])):
         name = names.get(club)
-        if name is None or normalize(name) in NO_CLUB or n < CLUB_VOTES:
+        if not _named_club(name) or n < CLUB_VOTES:
             continue
         if n < CLUB_SHARE * club_total[club] or n < CLUB_SHARE * team_total[team]:
             continue
@@ -746,7 +750,7 @@ class Reader:
                 self.settle_namesakes()
                 self.link_players()
             self.quarantine()
-            queued = self.enqueue(now)
+            queued = self.enqueue(now, refresh_priorities=link)
             if link and REPORTS_PER_HOUR > 0:
                 queued += match_reports.enqueue(self.conn, now, self.current_season() or now.year)
             focused = self.focus(now)
@@ -1101,7 +1105,7 @@ class Reader:
             )
         return len(q_rows)
 
-    def enqueue(self, now):
+    def enqueue(self, now, *, refresh_priorities=True):
         current = self.current_season(now)
         if current is None:
             return 0
@@ -1109,30 +1113,45 @@ class Reader:
         team_q = self._quarantine_anti_join("team", key_expr="i.provider_key", entity_expr="i.entity_id")
         team_ent_q = self._quarantine_anti_join("team", entity_expr="t.id")
         queued = 0
-        # Every linked player, not doubted (by key OR entity): his four units, priority by his last season played.
+        # Hourly: new players only. The daily plan also rechecks the existing queues.
+        # Eight seasons back already means priority 9; older partitions cannot change it.
         queued += self.conn.execute(
             f"""WITH players AS (
-                 SELECT i.provider_key, (SELECT max(s.season_id) FROM core.player_match_stats s WHERE s.player_id = i.entity_id AND s.minutes_played > 0) AS last
+                 SELECT i.provider_key, q.kind IS NULL AS missing,
+                   least(9, greatest(1, %(current)s - coalesce((
+                     SELECT max(s.season_id) FROM core.player_match_stats s
+                     WHERE s.player_id = i.entity_id AND s.season_id >= %(current)s - 7 AND s.minutes_played > 0
+                   ), %(current)s - 8) + 1)) AS priority
                  FROM core.provider_ids i
+                 LEFT JOIN ops.transfermarkt_reads q ON q.kind = 'injuries' AND q.provider_key = i.provider_key
                  WHERE i.entity_type = 'player' AND i.provider = 'transfermarkt' AND i.is_current
-                   AND NOT EXISTS (SELECT 1 FROM ops.transfermarkt_reads r WHERE r.kind = 'injuries' AND r.provider_key = i.provider_key)
-                   AND {player_q})
+                   AND (q.kind IS NULL OR (%(refresh)s AND EXISTS (
+                     SELECT 1 FROM ops.transfermarkt_reads r WHERE r.kind = 'suspensions' AND r.provider_key = i.provider_key)))
+                   AND {player_q}
+               ), reprioritized AS (
+                 UPDATE ops.transfermarkt_reads r SET priority = p.priority FROM players p
+                 WHERE NOT p.missing AND r.provider_key = p.provider_key AND r.priority <> p.priority
+                   AND r.kind IN ('profile', 'values', 'transfers', 'injuries', 'suspensions')
+                   -- An unread squad profile can already have a higher priority than its last local minutes.
+                   AND NOT (r.kind = 'profile' AND r.read_at IS NULL AND r.priority < p.priority
+                     AND NOT EXISTS (SELECT 1 FROM core.provider_players d WHERE d.provider = 'transfermarkt' AND d.provider_key = r.provider_key)
+                     AND EXISTS (SELECT 1 FROM core.provider_squads s WHERE s.provider = 'transfermarkt' AND s.player_key = r.provider_key
+                                 AND s.season_year > %(current)s + 1 - p.priority))
+               )
                INSERT INTO ops.transfermarkt_reads(kind, provider_key, priority, next_due_at)
-               SELECT k.kind, p.provider_key, least(9, greatest(1, %s - coalesce(p.last, %s - 8) + 1)), %s
+               SELECT k.kind, p.provider_key, p.priority, %(now)s
                FROM players p CROSS JOIN (VALUES ('profile'), ('values'), ('transfers'), ('injuries')) k(kind)
-               ON CONFLICT DO NOTHING""", (current, current, now)).rowcount
+               WHERE p.missing
+               ON CONFLICT DO NOTHING""", {"current": current, "refresh": refresh_priorities, "now": now}).rowcount
         # Every linked player, not doubted (by key OR entity), without a suspensions unit (the players queued before 174 included): his
         # suspensions, at his injuries' priority when he has that unit (FAILURE_MODES.md §59, 59l). Its first due time is
         # spread over its period by the player's key (59ah: hashtext, the same key the same offset), so the backlog of
         # the players already linked is read at the injuries' cruising pace, not before every other unit at once.
         queued += self.conn.execute(
             f"""WITH new AS (
-                 SELECT i.provider_key, coalesce(
-                   (SELECT r.priority FROM ops.transfermarkt_reads r WHERE r.kind = 'injuries' AND r.provider_key = i.provider_key),
-                   least(9, greatest(1, %(current)s - coalesce((SELECT max(s.season_id) FROM core.player_match_stats s
-                                                               WHERE s.player_id = i.entity_id AND s.minutes_played > 0),
-                                                              %(current)s - 8) + 1))) AS priority
+                 SELECT i.provider_key, injury.priority
                  FROM core.provider_ids i
+                 JOIN ops.transfermarkt_reads injury ON injury.kind = 'injuries' AND injury.provider_key = i.provider_key
                  WHERE i.entity_type = 'player' AND i.provider = 'transfermarkt' AND i.is_current
                    AND NOT EXISTS (SELECT 1 FROM ops.transfermarkt_reads r WHERE r.kind = 'suspensions' AND r.provider_key = i.provider_key)
                    AND {player_q})
@@ -1141,7 +1160,7 @@ class Reader:
                  %(now)s::timestamptz + (abs(hashtext(n.provider_key)::bigint)
                                          %% (86400 * (%(periods)s::int[])[least(n.priority, 4)])) * interval '1 second'
                FROM new n
-               ON CONFLICT DO NOTHING""", {"current": current, "now": now, "periods": list(PERIODS["suspensions"])}).rowcount
+               ON CONFLICT DO NOTHING""", {"now": now, "periods": list(PERIODS["suspensions"])}).rowcount
         # Every linked club, not doubted (by key OR entity): its squads of the seasons the base holds of it, and the year before
         # (a calendar-year league is the provider's year before). The squads already there are left out first: every hour,
         # proposing each of them again to ON CONFLICT read their index once a squad.
@@ -1479,9 +1498,7 @@ class Reader:
                               accepted=kind not in NOT_FOUND_REFUSED)
             return "missing"
         except Failed as error:
-            with self.conn.transaction():
-                self.failed(kind, units, error)
-            return self._schema(error)
+            return self._defer_failed_read(kind, units, error)
         try:
             with self.conn.transaction():
                 self.conn.execute("SET LOCAL lock_timeout = '5s'")
@@ -1491,17 +1508,15 @@ class Reader:
             self.counts[kind] += len(units)
             return "ok"
         except Failed as error:
-            with self.conn.transaction():
-                self.failed(kind, units, error)
-            return self._schema(error)
+            return self._defer_failed_read(kind, units, error)
         except WRITE_REFUSED as error:
             # 59aq: the unit's transaction is rolled back; the unit fails and waits, the reader reads on.
             self.log(f"transfermarkt write_refused kind={kind} key={','.join(keys)} sqlstate={error.sqlstate}", flush=True)
-            with self.conn.transaction():
-                self.failed(kind, units, Failed("WRITE_REFUSED", 200))
-            return "failed"
+            return self._defer_failed_read(kind, units, Failed("WRITE_REFUSED", 200))
 
-    def _schema(self, error):
+    def _defer_failed_read(self, kind, units, error):
+        with self.conn.transaction():
+            self.failed(kind, units, error)
         if error.code != "SCHEMA_CHANGED":
             return "failed"
         self._schema_errors += 1
@@ -1525,6 +1540,9 @@ class Reader:
                FROM core.teams t WHERE t.id = %s""", (team,)).fetchone()
         if not name or season is None:
             return None
+        years = [y for y in (season, season - 1) if SQUAD_YEARS[0] <= y <= SQUAD_YEARS[1]]
+        if not years:
+            return None
         found = self.get("/quick-search", [("term", name), ("page", "1")])
         ids = _obj(_obj(found).get("result")).get("clubIds")
         if not isinstance(ids, list):
@@ -1532,7 +1550,7 @@ class Reader:
         clubs = [k for k in (_key(i) for i in ids) if k][:SEARCH_CANDIDATES]
         squads = []
         for club in clubs:
-            for year in (season, season - 1):
+            for year in years:
                 members = parse_squad(self.get(f"/club/{club}/squad", [("season", str(year))]))
                 if members:
                     squads.append((club, year, members))
@@ -1568,8 +1586,8 @@ class Reader:
             self.squad(club, year, members, today)  # never empty here: fetch_search keeps a squad with members
         # Our players of that season (or the year before), by exact name, each name the only one.
         counts = Counter()
-        for name, short in self.conn.execute(
-            """SELECT DISTINCT p.name, p.short_name FROM core.player_match_stats s JOIN core.players p ON p.id = s.player_id
+        for _, name, short in self.conn.execute(
+            """SELECT DISTINCT p.id, p.name, p.short_name FROM core.player_match_stats s JOIN core.players p ON p.id = s.player_id
                WHERE s.team_id = %s AND s.season_id IN (%s, %s) AND s.minutes_played > 0""", (data["team"], data["season"], data["season"] - 1)).fetchall():
             for n in {normalize(name), normalize(short)} - {""}:
                 counts[n] += 1
@@ -1582,11 +1600,14 @@ class Reader:
         if chosen:
             # pick_clubs's checks (FAILURE_MODES.md §45): a club the base cannot name yet waits for its record (the squads
             # written above queue it), a reserve is never a first team's (the votes' conflict row).
-            found = self.conn.execute("SELECT name FROM core.provider_clubs WHERE provider = 'transfermarkt' AND provider_key = %s",
+            found = self.conn.execute("SELECT name, is_national FROM core.provider_clubs WHERE provider = 'transfermarkt' AND provider_key = %s",
                                       (chosen[0],)).fetchone()
             club_name = found and found[0]
-            team_name = self.conn.execute("SELECT name FROM core.teams WHERE id = %s", (data["team"],)).fetchone()[0]
-            if club_name is None or normalize(club_name) in NO_CLUB:
+            team_name, national = self.conn.execute("SELECT name, is_national FROM core.teams WHERE id = %s", (data["team"],)).fetchone()
+            if national or (found and found[1]):
+                self.done("search", key, priority, written)
+                return written
+            if not _named_club(club_name):
                 # One close retry (§45.4): the unit's mark says it was spent; then the search's ordinary period, since
                 # /clubs may omit the club or name it nobody for good.
                 marked = self.conn.execute("SELECT error_code FROM ops.transfermarkt_reads WHERE kind = 'search' AND provider_key = %s",

@@ -66,37 +66,42 @@ async function explain({ sql, values }) {
 
 const currentGeneration = async () => (await context.reader.read("SELECT generation::text AS generation FROM api.publication"))[0].generation;
 
-test("a stale generation: the publication's generation alone is read, one row, before any statement of the read", { skip }, async () => {
+async function* staleRequests(paths) {
   const ask = recorder();
   const current = await currentGeneration();
-  for (const path of ROUTES)
+  for (const path of paths)
     for (const [what, init] of [["GET", {}], ["HEAD", { method: "HEAD" }], ["If-None-Match", { headers: { "If-None-Match": 'W/"x"' } }]])
       for (const generation of [String(BigInt(current) + 1n), "0", "9223372036854775807"]) {
         const where = `${path} ${what} generation=${generation}`;
         const { response, body, statements } = await ask(`${path}&generation=${generation}`, init);
         assert.equal(response.status, 409, where);
         assert.equal(response.headers.get("cache-control"), "no-store", where);
-        if (body) assert.equal(body.error.code, "PUBLICATION_CHANGED", where);
-        assert.equal(statements.length, 1, `${where}: one statement`);
-        const run = await explain(statements[0]);
-        assert.equal(run.temp, 0, `${where}: temp blocks`);
-        const read = [...new Set(run.executed.map((s) => s.relation))].sort();
-        if (what === "GET" || path.startsWith("/api/fixtures/season")) {
-          // The generation: one row of the publication, nothing else scanned.
-          assert.deepEqual(read, [PUBLICATION], `${where}: ${read}`);
-          assert.deepEqual(run.executed.map(({ loops, rows }) => [loops, rows]), [[1, 1]], where);
-        } else assert.ok(read.every((name) => VALIDATOR.has(name)), `${where}: the validator only, read ${read}`);
+        if (what !== "HEAD") assert.equal(body?.error?.code, "PUBLICATION_CHANGED", where);
+        yield { path, what, where, statements };
       }
+}
+
+test("a stale generation: the publication's generation alone is read, one row, before any statement of the read", { skip }, async () => {
+  for await (const { path, what, where, statements } of staleRequests(ROUTES)) {
+    assert.equal(statements.length, 1, `${where}: one statement`);
+    const run = await explain(statements[0]);
+    assert.equal(run.temp, 0, `${where}: temp blocks`);
+    const read = [...new Set(run.executed.map((s) => s.relation))].sort();
+    if (what === "GET" || path.startsWith("/api/fixtures/season")) {
+      // The generation: one row of the publication, nothing else scanned.
+      assert.deepEqual(read, [PUBLICATION], `${where}: ${read}`);
+      assert.deepEqual(run.executed.map(({ loops, rows }) => [loops, rows]), [[1, 1]], where);
+    } else assert.ok(read.every((name) => VALIDATOR.has(name)), `${where}: the validator only, read ${read}`);
+  }
 });
 
-// The JSON leaves of two answers (per step, an object's key or an array's index; empty objects and arrays are leaves),
-// each side EXCEPT ALL the other: what one answer has that the other has not, as many times as it has it more. With
-// the number of leaves of each side, so that an empty difference is never one of two empty answers.
+// Keep each container type in the path. An array index and an object key can be the same text.
+// EXCEPT ALL in each direction preserves multiplicity. Leaf counts distinguish two empty answers.
 const LEAVES_DIFF = `WITH RECURSIVE t(side, path, value) AS (
   SELECT 'pinned', ARRAY[]::text[], $1::jsonb
   UNION ALL SELECT 'free', ARRAY[]::text[], $2::jsonb
   UNION ALL
-  SELECT t.side, t.path || c.key, c.value FROM t CROSS JOIN LATERAL (
+  SELECT t.side, t.path || jsonb_typeof(t.value) || c.key, c.value FROM t CROSS JOIN LATERAL (
     SELECT e.key, e.value FROM jsonb_each(CASE jsonb_typeof(t.value) WHEN 'object' THEN t.value ELSE '{}' END) e
     UNION ALL
     SELECT (a.n - 1)::text, a.value FROM jsonb_array_elements(CASE jsonb_typeof(t.value) WHEN 'array' THEN t.value ELSE '[]' END) WITH ORDINALITY a(value, n)
@@ -114,11 +119,16 @@ SELECT coalesce((SELECT json_agg(diff) FROM diff), '[]'::json) AS diff,
   (SELECT count(*) FROM leaves WHERE side = 'pinned')::int AS pinned, (SELECT count(*) FROM leaves WHERE side = 'free')::int AS free`;
 
 test("the current generation: the answer without it, leaf for leaf, from the same statement; no temp block, the season's partitions only", { skip }, async () => {
+  const [shapes] = await context.reader.read(LEAVES_DIFF, ['{"leagues":[1]}', '{"leagues":{"0":1}}']);
+  assert.equal(shapes.diff.length, 2, "a list and an object with numbered keys are distinct");
   // The comparison itself: an order, a value, a count and an empty container each make a difference.
   const [check] = await context.reader.read(LEAVES_DIFF, ['{"a":[1,2,2],"b":{}}', '{"a":[2,1],"b":[]}']);
   assert.deepEqual(
     check.diff.map(({ side, path, value }) => `${side} ${path}=${value}`).sort(),
-    ["free only {a,0}=2", "free only {a,1}=1", "free only {b}=[]", "pinned only {a,0}=1", "pinned only {a,1}=2", "pinned only {a,2}=2", "pinned only {b}={}"],
+    [
+      "free only {object,a,array,0}=2", "free only {object,a,array,1}=1", "free only {object,b}=[]",
+      "pinned only {object,a,array,0}=1", "pinned only {object,a,array,1}=2", "pinned only {object,a,array,2}=2", "pinned only {object,b}={}",
+    ],
   );
   const ask = recorder();
   const current = await currentGeneration();
@@ -134,7 +144,7 @@ test("the current generation: the answer without it, leaf for leaf, from the sam
     assert.deepEqual(compared.diff, [], `${path}: what one answer has and the other has not`);
     assert.ok(compared.pinned >= 3 && compared.pinned === compared.free, `${path}: ${compared.pinned} and ${compared.free} leaves`);
     // The pinned read: the generation, then the very statement the read without it sends.
-    const single = path.startsWith("/api/clubs/europe?") || (path.startsWith("/api/fixtures/season?") && !path.includes("detail=nav"));
+    const single = path.startsWith("/api/clubs/europe?") || path.startsWith("/api/fixtures/season?");
     assert.equal(free.statements.length, single ? 1 : 2, path);
     assert.ok(free.statements.every(({ sql }) => !sql.includes("SELECT generation::text AS generation FROM api.publication")), path);
     assert.equal(pinned.statements.length, 2, path);
@@ -165,21 +175,11 @@ const FENCED_INSIDE = [
 const READ = /\bpublication AS MATERIALIZED\b/;
 
 test("a stale generation on a read that fences it inside: that read's statement is never sent, the publication is compared first", { skip }, async () => {
-  const ask = recorder();
-  const current = await currentGeneration();
-  for (const path of FENCED_INSIDE) {
-    for (const [what, init] of [["GET", {}], ["HEAD", { method: "HEAD" }], ["If-None-Match", { headers: { "If-None-Match": 'W/"x"' } }]])
-      for (const generation of [String(BigInt(current) + 1n), "0", "9223372036854775807"]) {
-        const where = `${path} ${what} generation=${generation}`;
-        const { response, body, statements } = await ask(`${path}&generation=${generation}`, init);
-        assert.equal(response.status, 409, where);
-        assert.equal(response.headers.get("cache-control"), "no-store", where);
-        if (body) assert.equal(body.error.code, "PUBLICATION_CHANGED", where);
-        assert.ok(statements.length > 0 && statements.every(({ sql }) => !READ.test(sql)), `${where}: the read's statement was sent`);
-        const runs = await Promise.all(statements.map(explain));
-        assert.equal(runs.reduce((sum, run) => sum + run.temp, 0), 0, `${where}: temp blocks`);
-        assert.ok(runs.at(-1).executed.some(({ relation }) => relation === PUBLICATION), `${where}: the last statement compared the publication`);
-      }
+  for await (const { where, statements } of staleRequests(FENCED_INSIDE)) {
+    assert.ok(statements.length > 0 && statements.every(({ sql }) => !READ.test(sql)), `${where}: the read's statement was sent`);
+    const runs = await Promise.all(statements.map(explain));
+    assert.equal(runs.reduce((sum, run) => sum + run.temp, 0), 0, `${where}: temp blocks`);
+    assert.ok(runs.at(-1).executed.some(({ relation }) => relation === PUBLICATION), `${where}: the last statement compared the publication`);
   }
 });
 

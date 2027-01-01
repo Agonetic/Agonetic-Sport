@@ -8,18 +8,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowLeftRight, ArrowUpRight, X } from "lucide-react";
-import { number } from "../../services/format.js";
+import { fantasyScore, number } from "../../services/format.js";
 import DotLoader from "../DotLoader.jsx";
 import { Grade, Media } from "../UI.jsx";
-
-function fmtVal(value, ruleset) {
-  if (value == null) return "—";
-  if (ruleset.id === "kickbase_actions")
-    return Math.round(value).toLocaleString();
-  if (ruleset.id === "mpg_notes" || ruleset.id === "fantavoto")
-    return number(value, 2);
-  return number(value, 1);
-}
 
 export default function FantasyUpgradeDrawer({
   outgoing,
@@ -76,7 +67,7 @@ export default function FantasyUpgradeDrawer({
                   ? ` · ${number(outgoing.price, 1)}`
                   : ""}
                 {outgoing.expectedPerMatch != null
-                  ? ` · ${fmtVal(outgoing.expectedPerMatch, ruleset)} ${ruleset.unit}`
+                  ? ` · ${fantasyScore(outgoing.expectedPerMatch, ruleset)} ${ruleset.unit}`
                   : ""}
               </small>
             </span>
@@ -155,12 +146,15 @@ export default function FantasyUpgradeDrawer({
                         </span>
                       </td>
                       <td className="is-num">
-                        {fmtVal(outgoing.expectedPerMatch, ruleset)}
+                        {fantasyScore(outgoing.expectedPerMatch, ruleset)}
                       </td>
                       <td>—</td>
                       <td className="is-num">
-                        {outgoing.price != null
-                          ? number(outgoing.price, 1)
+                        {outgoing.price > 0 && outgoing.expectedPerMatch != null
+                          ? number(
+                              outgoing.expectedPerMatch / outgoing.price,
+                              2,
+                            )
                           : "—"}
                       </td>
                       <td>
@@ -206,7 +200,7 @@ export default function FantasyUpgradeDrawer({
                           <td className="is-num">
                             <span className="fc-cell fc-cell--end">
                               <strong>
-                                {fmtVal(cand.expectedPerMatch, ruleset)}
+                                {fantasyScore(cand.expectedPerMatch, ruleset)}
                               </strong>
                               {delta != null && Math.abs(delta) >= 0.1 && (
                                 <span

@@ -911,6 +911,72 @@ class UefaTest(unittest.TestCase):
             self.assertEqual(links(), [("Q5603", False), ("Q5604", True)])
             self.assertEqual(x("SELECT founded_year FROM core.teams WHERE id=5601").fetchone()[0], 1910)
 
+    def test_wikidata_coach_portraits_follow_identity_not_a_shared_name(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.teams(id, name) VALUES (7101,'One'), (7102,'Two')")
+            x("INSERT INTO core.coaches(id,name) VALUES (7101,'Sam Jones'), (7102,'Sam Jones')")
+            x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+                 VALUES ('coach','pitchapi','Sam Jones',7101,true), ('coach','wikidata','Q151',7102,true),
+                        ('coach','wikidata','Q153',7102,false)""")
+            x("""INSERT INTO ops.identity_corrections(entity_type, provider, provider_key, actor)
+                 VALUES ('coach','wikidata','Q154','operator')""")
+
+            def update(team, qid):
+                coach = {"name": "Sam Jones", "sourceUrl": "http://www.wikidata.org/entity/" + qid,
+                         "photo": {"url": "https://example.test/" + qid + ".jpg"}}
+                wikidata.save_club(self.db, team, {"sourceUrl": f"https://www.wikidata.org/entity/Q{team}",
+                                                   "coach": coach}, NOW)
+
+            x("SET LOCAL ROLE vega_collect")
+            update(7101, "Q151")
+            update(7102, "Q152")
+            update(7102, "Q152")
+            update(7102, "Q153")  # retired, and belongs to a different coach
+            update(7102, "Q154")  # explicitly removed by the operator
+            update(7101, "invalid")
+            x("RESET ROLE")
+            self.assertEqual(x("""SELECT team_id, coach_photo_url FROM api.club_facts
+                                  WHERE team_id IN (7101,7102) ORDER BY 1""").fetchall(),
+                             [(7101, "https://example.test/Q151.jpg"), (7102, "https://example.test/Q152.jpg")])
+            self.assertEqual(x("SELECT photo_asset_id FROM core.coaches WHERE id=7101").fetchone(), (None,))
+            self.assertEqual(x("""SELECT team_id, coach_id = 7102 FROM core.team_coach_tenures
+                                  WHERE team_id IN (7101,7102) ORDER BY 1""").fetchall(), [(7101, True), (7102, False)])
+
+    def test_wikidata_a_full_batch_of_failures_cannot_starve_the_next_batch(self):
+        from vega.store import Store
+
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True), patch.object(wikidata, "BATCH", 2):
+            Store(self.db).season("2025/2026")
+            x("INSERT INTO core.competitions(id,name) VALUES (7300,'Queue')")
+            x("INSERT INTO core.competition_seasons(id,competition_id,season_id,is_current) VALUES(7300,7300,2025,true)")
+            x("UPDATE core.teams SET wikidata_fetched_at=%s", (NOW,))
+            x("UPDATE core.venues SET wikidata_fetched_at=%s", (NOW,))
+            x("INSERT INTO core.teams(id,name,country_code) SELECT i,'Club ' || i,'FRA' FROM generate_series(7301,7305) i")
+            x("INSERT INTO core.team_seasons(team_id,competition_season_id) SELECT i,7300 FROM generate_series(7301,7305) i")
+            x("INSERT INTO core.venues(id,name) SELECT i,'Ground ' || i FROM generate_series(7301,7305) i")
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                 SELECT 'team','pitchapi','t_' || i,i FROM generate_series(7301,7305) i""")
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                 SELECT 'venue','wikidata','Q' || i,i FROM generate_series(7301,7305) i""")
+
+            def bridge(command, raw):
+                batch = json.loads(raw)
+                if command == "clubs":
+                    return [{"team": item["team"], "error": item["team"] < 7305} for item in batch]
+                if batch != ["Q7305"]:
+                    raise SourceError("BRIDGE_TIMEOUT")
+                return [{"id": "Q7305", "capacity": 9900}]
+
+            scopes = {"clubs": timedelta(hours=1), "stadiums": timedelta(hours=1)}
+            with patch.object(wikidata, "bridge", bridge):
+                for hour, expected in enumerate(("BRIDGE_FAILED", "BRIDGE_FAILED", "ok", "BRIDGE_FAILED")):
+                    results = sources.run_due(self.db, None, NOW + timedelta(hours=hour), names={"wikidata"}, scopes=scopes)
+                    self.assertEqual(results, {("wikidata", name): expected for name in scopes})
+            for table in ("teams", "venues"):
+                self.assertEqual(x(f"SELECT id FROM core.{table} WHERE id BETWEEN 7301 AND 7305 AND wikidata_fetched_at IS NOT NULL").fetchall(), [(7305,)])
+
     def test_wikidata_clubs_stadiums_portraits_and_plans(self):
         from vega.store import Store
 
@@ -926,14 +992,15 @@ class UefaTest(unittest.TestCase):
         x("INSERT INTO core.team_seasons(team_id, competition_season_id) VALUES (40, 80), (41, 80)")
         x("INSERT INTO core.matches(id, competition_season_id, season_id, source, home_team_id, away_team_id) VALUES (900, 80, 2025, 'pitchapi', 41, 40)")
         x("INSERT INTO core.coaches(id, name) VALUES (90, 'Coach B')")
+        x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('coach','wikidata','Q42',90)")
         x("INSERT INTO core.lineups(season_id, match_id, team_id, side, coach_id) VALUES (2025, 900, 41, 'home', 90)")
         photo = {"url": "https://upload.wikimedia.org/wikipedia/commons/a/a1/A.jpg", "sourceUrl": "https://commons.wikimedia.org/wiki/File:A.jpg",
                  "author": "Someone", "license": "CC BY-SA 4.0"}
         clubs = {
             40: {"sourceUrl": "https://www.wikidata.org/entity/Q1", "fetchedAt": "2026-11-09T08:00:00.000Z", "stadium": "Stade A",
-                 "stadiumId": "Q11", "stadiumAlias": None, "coach": {"name": "Coach A", "photo": photo}, "founded": "1950"},
+                 "stadiumId": "Q11", "stadiumAlias": None, "coach": {"sourceUrl": "http://www.wikidata.org/entity/Q41", "name": "Coach A", "photo": photo}, "founded": "1950"},
             41: {"sourceUrl": "https://www.wikidata.org/entity/Q2", "fetchedAt": "2026-11-09T08:00:00.000Z", "stadium": None,
-                 "stadiumId": None, "stadiumAlias": None, "coach": {"name": "Coach B", "photo": None}, "founded": None},
+                 "stadiumId": None, "stadiumAlias": None, "coach": {"sourceUrl": "http://www.wikidata.org/entity/Q42", "name": "Coach B", "photo": None}, "founded": None},
         }
         stadiums = {"Q11": {"id": "Q11", "sourceUrl": "https://www.wikidata.org/wiki/Q11", "fetchedAt": "2026-11-09T08:00:00.000Z",
                             "capacity": 40000, "capacityAsOf": "2019", "opened": "1998-01-28", "created": None,

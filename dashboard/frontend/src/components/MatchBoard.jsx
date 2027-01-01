@@ -590,7 +590,7 @@ function Xg({ match, moments, now, end, coverage }) {
 
 /* --------------------------------------------------------- the last event */
 function Moment({ match, moment, changes, photo, onPlayer }) {
-  const { w, number } = useWords();
+  const { w, number, td } = useWords();
   if (!moment)
     return (
       <Tile className={s.moment}>
@@ -605,7 +605,11 @@ function Moment({ match, moment, changes, photo, onPlayer }) {
   const who = moment.kind === "change" ? moment.cameOn : null;
   const id = who?.id || moment.playerId;
   const title = {
-    goal: moment.ownGoal ? w("ownGoal") : w("goal"),
+    goal: moment.ownGoal
+      ? w("ownGoal")
+      : moment.fromEvent && moment.penalty
+        ? td("match.live.penaltyGoal")
+        : w("goal"),
     shot: moment.outcome,
     change: w("change"),
     card: w(moment.card),

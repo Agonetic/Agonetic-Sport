@@ -31,22 +31,18 @@ async function preview(home, overrides) {
   return PreviewAnalysis;
 }
 
-/** The simulator once `chosen` was picked and replaced by « sub », the line-ups now starting with `home`. */
-async function simulator(home, chosen) {
-  const PreviewAnalysis = await preview(home, {
-    react: { ...React, useState: (first) => React.useState(first ? new Map([[chosen, { player: { id: "sub", name: "sub" }, elo: -40 }]]) : chosen) },
-  });
-  const html = renderToStaticMarkup(React.createElement(PreviewAnalysis, {
-    match: { id: "m_1", home: { id: "h", name: "Home" }, away: { id: "a", name: "Away" } },
-    answer: { forecast: { home: 0.5, draw: 0.25, away: 0.25, homeGoals: 1.6, awayGoals: 1.1 } }, clubs: {}, absents: { home: {}, away: {} },
-  }));
+function simulator(screen) {
+  const html = screen.html();
   return { title: html.match(/id="preview-now" title="(.*?)"/)[1], home: html.match(/data-odds="home"><strong>(.*?)</)[1], pressed: html.match(/data-player="(\w+)"[^>]*aria-pressed="true"/)?.[1], changed: html.match(/data-player="(\w+)" data-changed/)?.[1] };
 }
 
-test("the simulator holds when the chosen starter leaves the line-up", async () => {
-  const chosen = await simulator(["h1", "h2"], "h1");
-  assert.deepEqual([chosen.title, chosen.pressed, chosen.changed], ["Sans h1", "h1", "h1"]);
-  const left = await simulator(["h3", "h2"], "h1");
+test("the simulator holds when the chosen starter leaves the line-up", async (t) => {
+  const { screen, refresh } = await mounted(t);
+  await screen.fire(el => el.props["data-out"] === "Alpha");
+  const chosen = simulator(screen);
+  assert.deepEqual([chosen.title, chosen.pressed, chosen.changed], ["Sans Alpha", "Alpha", "Alpha"]);
+  await refresh({home:["Charlie", "Bravo"]});
+  const left = simulator(screen);
   assert.deepEqual([left.title, left.pressed, left.changed], ["Pronostic", undefined, undefined]);
   assert.ok(Number(left.home) > Number(chosen.home), "the forecast is the published one again");
 });
@@ -56,9 +52,11 @@ const goals = [1.6, 1.1];
 async function mounted(t) {
   const players = new Map(["Alpha", "Bravo", "Delta", "Echo"].map((id, i) =>
     [id, { role: "winger", rate: (3 - i) / 10, minutes: 900 }]));
-  const Preview = await preview(["Alpha", "Bravo"], {
+  const current = { home: ["Alpha", "Bravo"], away:["a1"], rates:{model:{eloPerUnit:100},players} };
+  const Preview = await preview(current.home, {
     "../hooks/useForecastModel.js": () => ({ model, elos: new Map([["h", 1670], ["a", 1600]]) }),
-    "../hooks/useLineupRates.js": () => ({ value: { model: { eloPerUnit: 100 }, players } }),
+    "../hooks/useMatchSection.js": (_, section) => ({ loading: !current.home, data: section === "lineups/probable" && current.home ? { home: { starters: current.home.map(player) }, away: { starters: current.away.map(player) } } : null }),
+    "../hooks/useLineupRates.js": () => ({ value: current.rates }),
     "../services/club-analysis.js": { clubSquad: () => ({ profiles: ["Delta", "Echo"].map(id => ({ id, name: id, minutes: 900 })) }) },
   });
   const props = {
@@ -71,8 +69,41 @@ async function mounted(t) {
   const page = openPage(t);
   page.window.document.getElementById = () => null;
   const screen = await page.mount(Preview, given(-0.13, true));
-  return { screen, given };
+  const refresh = change => {
+    Object.assign(current, change);
+    return screen.render(given(-0.13, true));
+  };
+  return { screen, given, refresh, rates:current.rates };
 }
+
+test("a promoted reserve appears once and no longer changes the forecast", async t => {
+  const { screen, refresh } = await mounted(t);
+  await screen.fire(el => el.props["data-out"] === "Alpha");
+  await refresh({home:["Alpha","Delta"]});
+  const pitch = renderToStaticMarkup(screen.find(el=>el.props.squads));
+  assert.equal((pitch.match(/>Delta<\/span>/g) || []).length,1);
+  assert.equal(simulator(screen).changed,undefined);
+  assert.equal(screen.find(el => el.props.odds).props.odds.home,outcomeOf(goals,-0.13).home);
+});
+
+test("a swap survives a temporary reload only with eligible players and current rates", async t => {
+  const { screen, refresh, rates } = await mounted(t);
+  await screen.fire(el => el.props["data-out"] === "Alpha");
+  const odds=()=>screen.find(el=>el.props.odds).props.odds.home;
+  const baseline=outcomeOf(goals,-0.13).home;
+  assert.notEqual(odds(),baseline);
+  await refresh({home:null,rates:undefined});
+  await refresh({home:["Alpha", "Bravo"]});
+  assert.equal(odds(),baseline);
+  await refresh({rates:{...rates,model:{eloPerUnit:200}}});
+  assert.equal(odds(),outcomeOf(shiftRates(goals,-40,model,true),-0.13).home);
+  const players=new Map(rates.players);
+  players.set("Delta",{...players.get("Delta"),minutes:150});
+  await refresh({rates:{...rates,players}});
+  assert.equal(odds(),baseline);
+  await refresh({rates,away:["Delta"]});
+  assert.equal(odds(),baseline);
+});
 
 test("the published correction applies to the opening chances, explanation, score grid and swaps", async (t) => {
   const { screen, given } = await mounted(t);

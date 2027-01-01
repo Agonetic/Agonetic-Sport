@@ -81,7 +81,7 @@ function useSquads(match, clubs, absents) {
       SIDES.map((side) => {
         const starters = view[side].starters.filter((p) => p.id);
         const out = new Set([
-          ...starters.map((p) => p.id),
+          ...SIDES.flatMap((s) => view[s].starters.map((p) => p.id)),
           ...(view[side].absent || []).map((a) => a.player.id),
           ...(absents[side].view?.rows || []).map((a) => a.player.id),
         ]);
@@ -368,11 +368,22 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
     return (home, away) =>
       outcomeOf(shiftRates(goals, home - away, model, neutral), rho);
   }, [model, before, goals, neutral, rho]);
-  // The line-ups are read again while the page is open: a starter who left them is no longer replaced.
-  const out = useMemo(
-    () => new Map([...swaps].filter(([id]) => starterSide(squads, id))),
-    [swaps, squads],
-  );
+  // Line-ups and ratings refresh independently. Keep the choice, recompute its effect.
+  const out = useMemo(() => {
+    const active = new Map();
+    if (squads && rates) {
+      for (const [id, { side, into }] of swaps) {
+        const { starters, bench } = squads[side];
+        const starter = starters.find((p) => p.id === id);
+        if (!starter) continue;
+        const option = replacements(starter, bench, rates).find(
+          (c) => c.player.id === into,
+        );
+        if (option) active.set(id, option);
+      }
+    }
+    return active;
+  }, [swaps, squads, rates]);
   const effect = (side, elo) => {
     const odds = side === "home" ? chances(elo, 0) : chances(0, elo);
     return 100 * (odds[side] - before[side]);
@@ -479,8 +490,12 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
   const swap = (id, change) =>
     setSwaps((now) => {
       const next = new Map(now);
-      if (change) next.set(id, change);
-      else next.delete(id);
+      if (change) {
+        const into = change.player.id;
+        for (const [prior, value] of next)
+          if (value.into === into) next.delete(prior);
+        next.set(id, { side: starterSide(squads, id), into });
+      } else next.delete(id);
       return next;
     });
 

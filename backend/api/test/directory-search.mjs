@@ -1,23 +1,18 @@
 // What the two files of the directory's search share (directory-search.test.mjs, directory-search-season.test.mjs): the seeded
 // season, the requests, and the plain statement over the appearances they are compared with.
-import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { after, before } from "node:test";
-import pg from "pg";
+import { directoryPage, directoryPlan, prepareFacts, seedWide } from "./directory-fixture.mjs";
+import { openOwner } from "./owner.mjs";
 import { context, skip } from "./context.mjs";
-import { createReader, PLANNER_SETTINGS } from "../src/db.mjs";
-import { createHandler } from "../src/handler.mjs";
+import { createReader } from "../src/db.mjs";
 
-const S = encodeURIComponent("2025/2026");
 export const LIMIT = 20;
 export let owner;
 let reader, finished;
 before(async () => {
   if (skip) return;
-  owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-  for (const statement of readFileSync(new URL("./read-10x.sql", import.meta.url), "utf8").split(/;\s*\n/).filter((s) => s.trim()))
-    await owner.query(statement);
+  owner = await openOwner();
+  await seedWide(owner);
   await owner.query(`INSERT INTO agg.player_match_grades(season_id,match_id,player_id,award_season,team_id,role,minutes,z,first_z,run_id)
     SELECT 2025,match_id,player_id,2025,team_id,'winger',minutes_played,(player_id%7)/4.0-0.5,0,(SELECT min(id) FROM agg.power_runs)
     FROM core.player_match_stats WHERE season_id=2025 AND match_id BETWEEN 300001 AND 301200 AND player_id%5>0`);
@@ -42,25 +37,13 @@ before(async () => {
 });
 after(() => Promise.all([owner?.end(), reader?.end()]));
 
-export async function ask(query) {
-  const statements = [];
-  const read = (sql, values, options) => (statements.push({ sql, values, options }), reader.read(sql, values, options));
-  const response = await createHandler({ read, clock: () => context.now, versions: { strict: true } })(new Request(`https://api.test/api/read/players?depth=full&season=${S}&${query}`));
-  const body = await response.json();
-  assert.equal(response.status, 200, query + " " + JSON.stringify(body).slice(0, 300));
-  return { players: body.data.players, teams: body.data.teams, total: body.pagination.total, statements };
-}
-async function prepare(matches) {
-  await owner.query("DELETE FROM agg.dated_player_state");
-  for (let i = 0; i < matches.length; i += 128)
-    await owner.query("SELECT agg.refresh_dated_player_facts(2025::smallint,$1::int[])", [matches.slice(i, i + 128)]);
-}
+export const ask = (query) => directoryPage(reader, context, query);
 // Half comes last: the tests that follow start from it, and preparing a season takes seconds.
 export const STATES = {
   none: () => owner.query("DELETE FROM agg.dated_player_state"),
-  all: () => prepare(finished),
+  all: () => prepareFacts(owner, finished),
   corrected: () => owner.query("INSERT INTO ops.dated_player_pending(season_id,match_id) VALUES (2025,300200),(2025,300201) ON CONFLICT DO NOTHING"),
-  half: () => prepare(finished.filter((_, i) => i % 2)),
+  half: () => prepareFacts(owner, finished.filter((_, i) => i % 2)),
 };
 let current;
 export async function reach(state) {
@@ -119,16 +102,6 @@ export async function plan(query, memory = "512kB", statement = /facts AS/) {
   return explain(statements.find((s) => statement.test(s.sql)), memory);
 }
 
-export async function explain({ sql, values, options }, memory, before = "") {
-  await owner.query("BEGIN; " + before + "; SET LOCAL ROLE vega_read; SET LOCAL search_path=api; SET LOCAL jit=off; SET LOCAL max_parallel_workers_per_gather=0; SET LOCAL enable_seqscan=off; SET LOCAL work_mem='" + memory + "'");
-  try {
-    for (const name of options?.plan ?? []) await owner.query(`SET LOCAL ${PLANNER_SETTINGS[name]}`);
-    const root = (await owner.query("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, values)).rows[0]["QUERY PLAN"][0].Plan;
-    const walk = (n) => [n, ...(n.Plans || []).flatMap(walk)];
-    return { nodes: walk(root), temp: (root["Temp Read Blocks"] ?? 0) + (root["Temp Written Blocks"] ?? 0) };
-  } finally {
-    await owner.query("ROLLBACK");
-  }
-}
+export const explain = (statement, memory, before) => directoryPlan(owner, statement, memory, before);
 export const cte = (nodes, name) => nodes.find((n) => n["Subplan Name"] === `CTE ${name}`);
 export const scans = (nodes, relation) => nodes.filter((n) => n["Relation Name"]?.startsWith(relation) && n["Actual Loops"]);

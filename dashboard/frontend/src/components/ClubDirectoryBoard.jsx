@@ -38,6 +38,10 @@ import {
 import { BookmarkButton } from "./ResearchUI.jsx";
 import { Empty, Media, Skeleton } from "./UI.jsx";
 
+// A single-line query must fit entirely inside either name.
+export const clubSearch = (name) =>
+  normalizeText(`${name}\n${clubLabel(name)}`);
+
 const metrics = [
   "xg",
   "shots",
@@ -207,7 +211,6 @@ function useDirectoryPage(params, enabled, total, page, limit) {
     enabled: tail,
     refreshManifest,
   });
-  if (!enabled) return {};
   const clubs = stats.value?.data.clubs;
   return {
     failure: stats.error ? stats : tail && fixtures.error ? fixtures : null,
@@ -283,7 +286,7 @@ export default function ClubDirectoryBoard({
     (c) =>
       (country === "all" || c.league.country === country) &&
       (competition === "all" || c.league.id === competition) &&
-      normalizeText(`${c.name} ${clubLabel(c.name)}`).includes(search),
+      clubSearch(c.name).includes(search),
   );
   const full =
     all ||
@@ -431,6 +434,9 @@ export default function ClubDirectoryBoard({
     );
   const href = r && f.href("/clubs/", { id: r.id });
   const ready = !failure && !loading && !first && r;
+  const skeleton = (
+    <Skeleton kind="table" lines={8} label={t("clubs.loadingClubs")} />
+  );
   // A club chosen among the first rows is the one shown once the board is read.
   useEffect(() => {
     const club = ready && rows.find((c) => c.id === chosen.current);
@@ -476,7 +482,7 @@ export default function ClubDirectoryBoard({
               <button onClick={failure.retry}>{t("errors.retry")}</button>
             </Empty>
           ) : loading ? (
-            <Skeleton kind="table" lines={8} label={t("clubs.loadingClubs")} />
+            skeleton
           ) : !r ? (
             <Empty>{t("clubs.emptyFiltered")}</Empty>
           ) : (
@@ -549,13 +555,7 @@ export default function ClubDirectoryBoard({
                 </tbody>
               </table>
               <PageButtons {...board} />
-              {first && (
-                <Skeleton
-                  kind="table"
-                  lines={8}
-                  label={t("clubs.loadingClubs")}
-                />
-              )}
+              {first && skeleton}
             </>
           )}
         </Panel>

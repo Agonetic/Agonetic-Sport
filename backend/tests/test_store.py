@@ -105,6 +105,70 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(x("SELECT events FROM core.match_coverage WHERE match_id=%s", (mid,)).fetchone(), coverage)
         self.assertEqual(x("SELECT count(*) FROM core.match_events WHERE match_id=%s AND season_id=2025", (mid,)).fetchone(), (1,))
 
+    def test_pitch_shot_corrections_never_expose_a_previous_attempts_xg(self):
+        from vega import match_pages, xg
+
+        x = self.db.execute
+        self._opta_calendar()
+        match = self._away_first("m_001039", "2026-03-19", (0, 0))
+        mid, = self.store.save_matches(self.normalize("summary", match), self.edition)
+        near = dict(id="s_111111", team_id=self.b["id"], minute=11, event_type="Miss", x=99, y=34)
+        far = dict(id="s_222222", team_id=self.a["id"], minute=19, event_type="Miss", x=51, y=34)
+        terms = ", ".join("-0.1" if name == "distance" else "0" for name in xg.TERMS)
+        x(f"INSERT INTO agg.xg_models(version, shots, goals, {', '.join(xg.TERMS)}) VALUES (%s,100,10,{terms})",
+          (xg.MODEL_VERSION,))
+
+        def publish(*shots):
+            batch = self.normalize("shots", {"periods": [{"period": "FirstHalf", "shots": list(shots)}]})
+            with self.db.transaction():
+                x("SET LOCAL ROLE vega_collect")
+                return self.Store(self.db).save_family(mid, "shots", batch)
+
+        def scores():
+            with self.db.transaction():
+                x("SET LOCAL ROLE vega_read")
+                return x("""SELECT id,vega_xg FROM api.match_shot_rows
+                            WHERE season_id=2025 AND match_id=%s ORDER BY shot_no""", (mid,)).fetchall()
+
+        self.assertTrue(publish(near, far))
+        with self.db.transaction():
+            x("SET LOCAL ROLE vega_calc")
+            self.assertEqual(xg.refresh(self.db, 2025), 2)
+        before = scores()
+        self.assertGreater(before[0][1], before[1][1])
+        x("CREATE TEMP TABLE stale AS TABLE agg.shot_xg")
+        far["minute"] = 9
+        self.assertTrue(publish(far, near))
+        hidden = [(far["id"], None), (near["id"], None)]
+        self.assertEqual(scores(), hidden)
+        model = xg._latest(self.db)
+        params = dict(model=model[0], penalty=model[2], season=2025, matches=[mid], **dict(zip(xg.TERMS, model[3:])))
+        x(xg.REFRESH_MATCHES, params)
+        self.assertEqual(scores(), before[::-1])
+        # A calculation that read the former order can finish after the new publication.
+        x("DELETE FROM agg.shot_xg; INSERT INTO agg.shot_xg TABLE stale")
+        self.assertEqual(scores(), hidden)
+        xg.refresh(self.db, 2025)
+        self.assertEqual(scores(), before[::-1])
+        versions = "SELECT shot_no,xmin::text FROM agg.shot_xg ORDER BY 1"
+        unchanged = x(versions).fetchall()
+        self.assertFalse(publish(far, near))
+        xg.refresh(self.db, 2025)
+        self.assertEqual(x(versions).fetchall(), unchanged)
+        self.assertEqual(scores(), before[::-1])
+        # A team correction can leave the model's numeric result unchanged.
+        self.assertTrue(publish(dict(far, team_id=self.b["id"]), near))
+        self.assertEqual(scores(), [(far["id"], None), before[0]])
+        prior = match_pages.stamps(self.db, [mid])[mid][-1]
+        xg.refresh(self.db, 2025)
+        self.assertEqual(scores(), before[::-1])
+        self.assertNotEqual(match_pages.stamps(self.db, [mid])[mid][-1], prior)
+        # A scorer still running the preceding release omits the input stamp.
+        x("UPDATE agg.shot_xg SET shot_version=NULL WHERE season_id=2025 AND match_id=%s", (mid,))
+        self.assertEqual(scores(), hidden)
+        xg.refresh(self.db, 2025)
+        self.assertEqual(scores(), before[::-1])
+
     def _opta_calendar(self):
         x = self.db.execute
         self.store.save_references(self.normalize("league", {

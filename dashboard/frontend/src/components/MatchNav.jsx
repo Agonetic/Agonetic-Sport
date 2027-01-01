@@ -453,7 +453,6 @@ function Days({
 }
 
 const numbered = (g) => /^\d+$/.test(g.name);
-const complete = (g) => g.matches.every(played);
 /** Rounds per row of the numbered grid on a computer: one row up to 19, else rows as even as can be (17 + 17 for 34). */
 const perRow = (n) => Math.ceil(n / Math.ceil(n / 19));
 
@@ -468,7 +467,8 @@ function Picker({
   liveByMatch = null,
   now = null,
 }) {
-  const { td, locale } = useI18n();
+  const words = useI18n();
+  const { td, locale } = words;
   const timeZone = useVisitorTimeZone();
   const [selected, setSelected] = useState(currentGroup.key);
   const [query, setQuery] = useState("");
@@ -477,7 +477,28 @@ function Picker({
   const group = groups[at] || currentGroup;
   const found = useMemo(() => navSearch(groups, query), [groups, query]);
   const allNumbered = groups.every(numbered);
-  const nextKey = groups.find((g) => !complete(g))?.key;
+  // A canceled or expired fixture has no result and is no longer ahead.
+  const counted = (match) => {
+    if (finished(match))
+      return (
+        (match.status === "finished" || match.status === "awarded") &&
+        played(match)
+      );
+    const feed = liveByMatch?.[match.id];
+    if (feed?.status !== "finished") return false;
+    return matchDisplay(match, feed, now, words, timeZone).tick?.scores != null;
+  };
+  const complete = (g) => g.matches.every(counted);
+  const upcoming = (g) =>
+    g.matches.some((match) => {
+      const feed = liveByMatch?.[match.id];
+      return (
+        match.status === "not_started" &&
+        (!feed || feed.status === "scheduled") &&
+        !withoutResult(match, now ?? undefined)
+      );
+    });
+  const nextKey = groups.find(upcoming)?.key;
   const done = groups.filter(complete).length;
   const move = (by, focus = false) => {
     const next = groups[Math.min(groups.length - 1, Math.max(0, at + by))];
@@ -505,10 +526,10 @@ function Picker({
     return first === last ? first : `${first} – ${last}`;
   };
   const state = (g) => {
-    const n = g.matches.filter(played).length;
+    const n = g.matches.filter(counted).length;
     if (n === g.matches.length)
       return td(pluralKey("match.matchesPlayed", n), { count: n });
-    return n
+    return n || !upcoming(g)
       ? td(pluralKey("match.playedOf", n), {
           played: n,
           total: g.matches.length,

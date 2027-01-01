@@ -31,7 +31,7 @@ export default function LeagueRace({
   const [picked, setPicked] = useState("");
   const [page, setPage] = useState(1);
   const key = picked || rounds.value?.latest || "";
-  const race = useLeagueRace(competition, season, key);
+  const race = useLeagueRace(key ? competition : null, season, key);
   const closed = (rounds.value?.rounds || [])
     .filter((r) => r.status !== "open")
     .reverse();

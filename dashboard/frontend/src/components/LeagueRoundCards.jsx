@@ -106,7 +106,7 @@ export default function LeagueRoundCards({
           available: box.clientHeight,
           rowHeight: row.getBoundingClientRect().height,
           gap: parseFloat(style.rowGap) || 0,
-          max: list.childElementCount,
+          max: round.value.race.length,
         }),
       );
     };

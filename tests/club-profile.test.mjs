@@ -255,42 +255,31 @@ const claim = (id) => ({
   mainsnak: { datavalue: { value: { id } } },
 });
 
+const clubLookup = (rows) => async (url) =>
+  new URL(url).searchParams.get("action") === "wbsearchentities"
+    ? Response.json({ search: rows.map(([id, text]) => ({ id, match: { text } })) })
+    : Response.json({
+        entities: Object.fromEntries(rows.map(([id, , type, country]) => [
+          id,
+          { claims: { P31: [claim(type)], P17: [claim(country)] } },
+        ])),
+      });
+
 test("name fallback accepts only one exact football-club identity in the right country", async () => {
-  const fetcher = async (url) =>
-    new URL(url).searchParams.get("action") === "wbsearchentities"
-      ? Response.json({
-          search: [
-            { id: "Q1", match: { text: "Fortuna Köln" } },
-            { id: "Q2", match: { text: "Fortuna Köln" } },
-            { id: "Q3", match: { text: "Fortuna Köln II" } },
-          ],
-        })
-      : Response.json({
-          entities: {
-            Q1: { claims: { P31: [claim("Q476028")], P17: [claim("Q183")] } },
-            Q2: { claims: { P31: [claim("Q15944511")], P17: [claim("Q183")] } },
-            Q3: { claims: { P31: [claim("Q476028")], P17: [claim("Q183")] } },
-          },
-        });
+  const fetcher = clubLookup([
+    ["Q1", "Fortuna Köln", "Q476028", "Q183"],
+    ["Q2", "Fortuna Köln", "Q15944511", "Q183"],
+    ["Q3", "Fortuna Köln II", "Q476028", "Q183"],
+  ]);
   assert.equal(await resolveClubIdentity("Fortuna Köln", "GER", fetcher), "Q1");
   assert.equal(await resolveClubIdentity("Fortuna Köln", "FRA", fetcher), null);
   assert.equal(await resolveClubIdentity("Fortuna Köln", "INT", fetcher), null);
 });
 
 test("name fallback declines an ambiguous same-country club", async () => {
-  const fetcher = async (url) =>
-    new URL(url).searchParams.get("action") === "wbsearchentities"
-      ? Response.json({
-          search: [
-            { id: "Q1", match: { text: "Club" } },
-            { id: "Q2", match: { text: "Club" } },
-          ],
-        })
-      : Response.json({
-          entities: {
-            Q1: { claims: { P31: [claim("Q476028")], P17: [claim("Q142")] } },
-            Q2: { claims: { P31: [claim("Q476028")], P17: [claim("Q142")] } },
-          },
-        });
+  const fetcher = clubLookup([
+    ["Q1", "Club", "Q476028", "Q142"],
+    ["Q2", "Club", "Q476028", "Q142"],
+  ]);
   assert.equal(await resolveClubIdentity("Club", "FRA", fetcher), null);
 });

@@ -35,13 +35,16 @@ END = datetime(2027, 7, 1, tzinfo=timezone.utc)
 OWNED = """m.status = 'finished' AND o.match_id = m.id AND o.season_id = m.season_id AND o.fetched_at < m.kickoff_at
   AND o.quoted_edition_id = m.competition_season_id AND o.quoted_home_id = m.home_team_id
   AND o.quoted_away_id = m.away_team_id AND o.quoted_kickoff_at = m.kickoff_at"""
+# The collector replaces quotes. The earliest receipt we still hold starts the
+# trial, independent of forecast availability and whether that price fits.
 READ = f"""
 WITH priced AS (
-  SELECT DISTINCT m.season_id, m.competition_season_id
+  SELECT m.season_id, m.competition_season_id, min(min(o.fetched_at)) OVER () AS first_receipt
   FROM core.market_odds o JOIN core.matches m ON {OWNED}
+  GROUP BY m.season_id, m.competition_season_id
 )
 SELECT cs.competition_id AS league, m.kickoff_at AS kickoff, m.home_team_id AS home, m.away_team_id AS away,
-  m.status = 'finished' AS finished, coalesce(m.home_score_90, m.home_score) AS home_score,
+  p.first_receipt, m.status = 'finished' AS finished, coalesce(m.home_score_90, m.home_score) AS home_score,
   coalesce(m.away_score_90, m.away_score) AS away_score, f.computed_at, f.home_goals, f.away_goals, f.rho,
   ARRAY[f.home_win, f.draw, f.away_win] AS chances, o.home AS price_home, o.draw AS price_draw, o.away AS price_away,
   o.goals_line, o.goals_over, o.goals_under
@@ -133,7 +136,7 @@ def replay(matches):
                             m.home_goals + m.away_goals)
             if goals is not None:
                 past[m.league].append((m.kickoff, m.home, m.away, log(goals[0] / m.home_goals), log(goals[1] / m.away_goals)))
-    start = min((games[0][0] for games in past.values()), default=END) + WARM_UP
+    start = min((m.first_receipt for m in matches if m.first_receipt is not None), default=END) + WARM_UP
     scored = []
     for m in matches:
         if not (m.finished and start <= m.kickoff < END) or None in (m.home_score, m.away_score):

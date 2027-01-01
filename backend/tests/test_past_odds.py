@@ -26,7 +26,7 @@ if READY:
 
 DSN = os.environ.get("VEGA_V2_SOURCES_TEST_DSN")
 FIRST = datetime(2027, 1, 9, 15, tzinfo=timezone.utc)
-Match = namedtuple("Match", "league kickoff home away finished home_score away_score computed_at home_goals away_goals rho chances "
+Match = namedtuple("Match", "league kickoff home away first_receipt finished home_score away_score computed_at home_goals away_goals rho chances "
                             "price_home price_draw price_away goals_line goals_over goals_under")
 
 
@@ -40,7 +40,8 @@ def prices(home, away, *, line=2.5, margin=1.06):
 def match(day, home, away, market=None, *, goals=(1.5, 1.2), score=(1, 0), league=1):
     kickoff = FIRST + timedelta(days=day)
     grid = forecast.score_grid(*goals, -0.08)
-    return Match(league, kickoff, home, away, score is not None, *(score or (None, None)), kickoff - timedelta(hours=10), *goals, -0.08,
+    receipt = kickoff - timedelta(days=1) if market and score is not None else None
+    return Match(league, kickoff, home, away, receipt, score is not None, *(score or (None, None)), kickoff - timedelta(hours=10), *goals, -0.08,
                  list(forecast.outcome(grid)), *(market or (None,) * 6))
 
 
@@ -133,7 +134,7 @@ class ReplayTest(unittest.TestCase):
         to_come, other_league = match(20, 1, 2, score=None), match(21, 8, 9, league=2)
         late = match((past_odds.END - FIRST).days + 1, 1, 2)
         self.assertEqual(len(past_odds.replay([*self.season, to_come, other_league, late])), 3)
-        self.assertEqual(past_odds.replay([m._replace(price_home=None) for m in self.season]), [])
+        self.assertEqual(past_odds.replay([m._replace(price_home=None, first_receipt=None) for m in self.season]), [])
 
     def test_prices_that_agree_with_the_forecast_change_nothing(self):
         agreed = [m._replace(rho=past_odds.RHO, **dict(zip(Match._fields[-6:], prices(m.home_goals, m.away_goals)))) for m in self.season]
@@ -231,6 +232,20 @@ class ReportTest(unittest.TestCase):
                 patch.object(worker, "_now", lambda: FIRST), patch.object(worker, "Worker", side_effect=AssertionError):
             self.assertEqual(worker.main(["--past-odds"]), 0)
         self.assertEqual(out.getvalue().splitlines(), self.report(FIRST))
+
+    def test_two_weeks_from_the_first_retained_price_even_without_a_fit(self):
+        # Match 702 kicks off exactly 14 days after this receipt. An older
+        # provider timestamp is not when the collector first had the price.
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""UPDATE core.market_odds SET fetched_at=kickoff_at-interval '4 days',
+                                updated_at=kickoff_at-interval '30 days' WHERE match_id=700""")
+            self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=5 with_goals=5 scored=3")
+            with patch.object(past_odds, "implied", return_value=None):
+                self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=5 with_goals=5 scored=3")
+            self.db.execute("DELETE FROM agg.match_forecast_log WHERE match_id=700")
+            self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=4 with_goals=4 scored=3")
+            self.db.execute("UPDATE core.market_odds SET fetched_at=fetched_at+interval '1 second' WHERE match_id=700")
+            self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=4 with_goals=4 scored=2")
 
     def test_a_canceled_match_cannot_change_the_private_verdict_or_admit_a_league(self):
         with self.db.transaction(force_rollback=True):

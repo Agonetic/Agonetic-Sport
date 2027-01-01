@@ -181,13 +181,15 @@ export function useLiveMatchState(id, enabled, { scoreOnly = false } = {}) {
         pending.delete(oldest);
       }
     };
-    const replayPending = (base) => {
-      if (!base || pending.size === 0) return { state: base, gapRev: 0 };
+    const replayPending = (base, first = null) => {
+      if (!base || (!first && pending.size === 0))
+        return { state: base, gapRev: 0 };
       let next = base;
       let gapRev = 0;
       const ordered = [...pending.values()].sort(
         (a, b) => (a.revision ?? 0) - (b.revision ?? 0),
       );
+      if (first) ordered.unshift(first);
       for (const msg of ordered) {
         const rev = msg.revision ?? 0;
         if (rev <= (next.revision ?? 0)) {
@@ -195,8 +197,24 @@ export function useLiveMatchState(id, enabled, { scoreOnly = false } = {}) {
         } else if (missing(next, msg)) {
           gapRev = Math.max(gapRev, rev);
         } else {
-          next = applyLive(next, msg);
+          const previous = next;
+          next = applyLive(previous, msg);
           pending.delete(rev);
+          // A score handover carries no corrected result. Verify it by HTTP
+          // before settling either subscriber or applying any later deltas.
+          if (
+            next !== previous &&
+            next.status === "finished" &&
+            previous.families?.score !== "core" &&
+            (!onlyScore || typeof readLiveScores === "function") &&
+            Array.isArray(msg.families) &&
+            msg.families.includes("score") &&
+            !msg.state
+          ) {
+            handoffScoreRev = Math.max(handoffScoreRev, rev);
+            handoffFallback = next;
+            return { state: previous, gapRev, verifyScore: true };
+          }
         }
       }
       return { state: next, gapRev };
@@ -301,6 +319,10 @@ export function useLiveMatchState(id, enabled, { scoreOnly = false } = {}) {
           if (next !== current.current) set(next);
           if (!live || run !== activeRun || seq !== loadSeq || isSettled(next))
             return;
+          if (replayed.verifyScore) {
+            load(handoffScoreRev, 1);
+            return;
+          }
           const rev = next?.revision ?? 0;
           const needed = Math.max(
             genAdvanced ? 0 : target,
@@ -383,26 +405,14 @@ export function useLiveMatchState(id, enabled, { scoreOnly = false } = {}) {
         load(wantedRev, 1);
         return;
       }
-      let next = applyLive(current.current, message);
+      const replayed = replayPending(current.current, message);
+      const next = replayed.state;
+      if (replayed.verifyScore) {
+        if (next !== current.current) set(next);
+        load(handoffScoreRev, 1);
+        return;
+      }
       if (next !== current.current) {
-        const replayed = replayPending(next);
-        next = replayed.state;
-        // R2-P1-2 / PR#392 P2: when score hands over from live -> core via a families-only WS frame,
-        // refresh the authoritative core score from HTTP (retrying past CloudFront's 2 s cache if needed)
-        // before settling BOTH scoreOnly cards (via /live/scores) and full-detail MatchDetail subscribers!
-        if (
-          next.status === "finished" &&
-          current.current?.families?.score !== "core" &&
-          (!onlyScore || typeof readLiveScores === "function") &&
-          Array.isArray(message.families) &&
-          message.families.includes("score") &&
-          !message.state
-        ) {
-          handoffScoreRev = Math.max(handoffScoreRev, message.revision ?? 0);
-          handoffFallback = next;
-          load(handoffScoreRev, 1);
-          return;
-        }
         set(next);
         if (!live || isSettled(next)) return;
         if (replayed.gapRev > (next.revision ?? 0)) {

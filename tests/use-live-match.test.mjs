@@ -1325,6 +1325,65 @@ test("L8e: default useLiveMatch preserves MatchDetail family-by-family handoff; 
   });
 });
 
+for (const scoreOnly of [false, true]) {
+  for (const gap of [false, true]) {
+    test(`a queued score handover verifies the final result after ${gap ? "a missing delta" : "the opening read"} (${scoreOnly ? "ticker" : "detail"})`, async () => {
+      const match = "m_corr02";
+      const initial = deferred();
+      const old = {
+        ...snapshot(match, 4, { minute: 90, home: 2, away: 1 }),
+        status: "finished",
+      };
+      const final = {
+        ...snapshot(match, 5, { minute: 90, home: 1, away: 1 }),
+        status: "finished",
+        families: { score: "core", events: "live", stats: "live" },
+      };
+      let stops = 0, send;
+      const reads = [];
+      const read = (force) => {
+        reads.push(force);
+        return [initial.promise, old, final][reads.length - 1];
+      };
+      const client = {
+        ...realLiveClient,
+        peekLiveConfig: () => null,
+        loadLiveConfig: async () => CONFIG,
+        readLive: async () => read("detail"),
+        readLiveScores: async ({ force }) => ({ matches: { [match]: await read(force) } }),
+        subscribeLive: (_, listener) => {
+          send = listener;
+          return () => { stops++; };
+        },
+      };
+      await mountHook(client, async ({ render, getState, clock, states }) => {
+        await render(match, true, { scoreOnly });
+        await flush();
+        await React.act(async () => {
+          send({ match, revision: 5, families: ["score"] });
+          send({ match, revision: 6, families: ["score", "events", "stats"] });
+          initial.resolve(gap ? snapshot(match, 3) : old);
+        });
+        await flush();
+        if (gap) {
+          // A cached read can be one revision short of the handover.
+          assert.equal(reads.length, 3);
+        } else {
+          assert.equal(stops, 0);
+          await clock.advanceBy(2500);
+          await flush();
+        }
+        await clock.advanceBy(90_000);
+        assert.deepEqual(reads, scoreOnly ? [false, true, true] : ["detail", "detail", "detail"]);
+        assert.equal(stops, 1);
+        assert.equal(getState()?.revision, 6);
+        assert.deepEqual(getState()?.score, { home: 1, away: 1 });
+        assert.ok(!states.some((s) => s?.families.score === "core" && s.score.home === 2));
+      });
+    });
+  }
+}
+
 // docs/FAILURE_MODES_SITE_SPEED.md, RD-3. With the live off (or its settings out of reach) each turn is a request.
 for (const [file, watched] of [
   ["hooks/useLiveMatch.js", "m_live01"],

@@ -12,16 +12,11 @@ import { Term } from "./Hint.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { number } from "../services/format.js";
-import { nationName } from "../services/nations.js";
-import { localizeCountry } from "../i18n/countries.js";
+import { displayNationName } from "../services/nations.js";
+export { displayNationName };
 
 /** Elite Elo threshold for national teams: consistent across Top 3 and table rows. */
 export const NATION_ELITE_ELO = 2050;
-
-export function displayNationName(name, lang) {
-  const french = nationName(name);
-  return localizeCountry(french, lang) || french;
-}
 
 export function signedNumber(value, digits = 1, locale = "fr-FR") {
   if (value == null || !Number.isFinite(Number(value))) return "—";

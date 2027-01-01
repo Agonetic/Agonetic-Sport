@@ -3,33 +3,29 @@
 // side it counts for). A player who scores several times is named once, with each of his minutes: « Name 57′, 63′ ».
 // Only a complete list is shown: a partial one, or none, keeps the row as it was.
 
-const minuteLabel = (g) =>
-  `${g.minute}′${g.ownGoal ? " (csc)" : g.penalty ? " (pen.)" : ""}`;
-
-function sideLine(goals) {
+function sideLine(goals, td) {
   // One entry per scorer, at the place of his first goal; a goal without a minute or a name stays on its own.
   const entries = [];
   const byScorer = new Map();
   for (const g of goals) {
+    const suffix = g.ownGoal
+      ? " " + (td?.("match.ogAbbr") ?? "(csc)")
+      : g.penalty
+        ? " " + (td?.("match.penAbbr") ?? "(pen.)")
+        : "";
+    const minute = g.minute == null ? null : `${g.minute}′${suffix}`;
     const key =
       g.name && g.minute != null
         ? `${g.ownGoal ? "csc" : "but"}:${g.name}`
         : null;
     if (key && byScorer.has(key)) {
-      byScorer.get(key).minutes.push(minuteLabel(g));
+      byScorer.get(key).minutes.push(minute);
       continue;
     }
     const entry = {
       name: g.name || "?",
-      minutes: g.minute != null ? [minuteLabel(g)] : [],
-      suffix:
-        g.minute != null
-          ? ""
-          : g.ownGoal
-            ? " (csc)"
-            : g.penalty
-              ? " (pen.)"
-              : "",
+      minutes: minute ? [minute] : [],
+      suffix: minute ? "" : suffix,
     };
     entries.push(entry);
     if (key) byScorer.set(key, entry);
@@ -43,7 +39,7 @@ function sideLine(goals) {
 }
 
 /** {home, away} lines of a match's `scorers` ({complete, goals}), or null when there is nothing complete to show. */
-export function scorerLines(scorers) {
+export function scorerLines(scorers, td) {
   if (
     !scorers?.complete ||
     !Array.isArray(scorers.goals) ||
@@ -57,12 +53,16 @@ export function scorerLines(scorers) {
         (a.minute ?? Infinity) - (b.minute ?? Infinity) || i - j,
     )
     .map(([g]) => g);
-  const line = (side) => sideLine(ordered.filter((g) => g.side === side));
+  const line = (side) =>
+    sideLine(
+      ordered.filter((g) => g.side === side),
+      td,
+    );
   return { home: line("home"), away: line("away") };
 }
 
 /** Both sides on one line, home first: « A 12′ – B 70′ ». A side without a goal is left out (the score says whose). */
-export function scorerLine(scorers) {
-  const lines = scorerLines(scorers);
+export function scorerLine(scorers, td) {
+  const lines = scorerLines(scorers, td);
   return lines ? [lines.home, lines.away].filter(Boolean).join(" – ") : null;
 }

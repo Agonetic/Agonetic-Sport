@@ -182,9 +182,9 @@ class OddsTest(OddsFixture, unittest.TestCase):
                              ("/v4/sports/soccer_france_ligue_one/odds/", ["eu"], ["h2h,totals"], ["2026-11-15T08:00:00Z"]))
             self.assertEqual(headers, {"x-api-key": "secret-key"})
             self.assertNotIn("secret-key", url.geturl())  # an address may be logged
-            [(match, season, _, *prices, fetched, edition, home_team, away_team, kickoff, updated)] = table("core.market_odds")
+            [(match, season, _, *prices, fetched, edition, home_team, away_team, kickoff, updated, earliest)] = table("core.market_odds")
             self.assertEqual((edition, home_team, away_team, kickoff, updated), (30, 3, 4, datetime(2026, 11, 21, 16, tzinfo=timezone.utc), None))
-            self.assertEqual((match, season, fetched), (501, 2026, NOW))
+            self.assertEqual((match, season, fetched, earliest), (501, 2026, NOW, NOW))
             self.assertEqual([round(p, 2) for p in prices], [2.0, 3.5, 3.6, 1, 2.5, 1.8, 2.0, 1])
             # Nothing the night after; two nights later the row is replaced, its goals included when nobody quotes them any more.
             self.assertEqual(read(NOW + timedelta(hours=28)), {})
@@ -401,6 +401,9 @@ class SnapshotTest(OddsFixture, unittest.TestCase):
     def model(self):
         return self.db.execute("SELECT home, bookmakers FROM core.market_odds WHERE match_id=500").fetchall()
 
+    def receipts(self):
+        return self.db.execute("SELECT earliest_retained_at, fetched_at, updated_at, xmin FROM core.market_odds WHERE match_id=500").fetchone()
+
     def test_require_the_right_league_both_clubs_and_a_unique_event(self):
         for bad in ([self.quote(away="Lille")], [self.quote(home="Lens")], [self.quote(home="Troyes U19")],
                     [self.quote(home="Troyes Women")], [self.quote(home="Troyes B")], [self.quote(home="Troyesville")],
@@ -507,9 +510,12 @@ class SnapshotTest(OddsFixture, unittest.TestCase):
         second["bookmakers"][0]["last_update"] = "2026-11-15T08:30Z"
         self.assertEqual(self.read([second], NOW + timedelta(hours=1)), "ok")
         self.assertEqual(self.visible(), [("betclic_fr", 2.5, 2)])
+        latest = self.receipts()
+        self.assertEqual(latest[:3], (NOW, NOW + timedelta(hours=1), NOW + timedelta(minutes=30)))
         self.assertEqual(self.read([self.quote(price=3.0)], NOW + timedelta(hours=2)), "ok")
         self.assertEqual(self.visible(), [("betclic_fr", 2.5, 2)])
         self.assertEqual(self.model(), [(2.5, 1)])
+        self.assertEqual(self.receipts(), latest)
         self.assertEqual(self.read([self.quote(key="pinnacle")], NOW + timedelta(hours=3)), "ok")
         self.assertEqual(self.visible(), [])
         third = self.quote(price=3.5, key="winamax_fr")
@@ -556,17 +562,23 @@ class SnapshotTest(OddsFixture, unittest.TestCase):
         self.assertEqual(self.visible(), [])
         self.assertEqual(self.read([self.quote(home="Lens", price=2.5)], NOW + timedelta(hours=1)), "ok")
         self.assertEqual(self.visible(), [("betclic_fr", 2.5, 2.5)])
+        self.assertEqual(self.receipts()[0], NOW + timedelta(hours=1))
         self.db.execute("UPDATE core.matches SET kickoff_at = kickoff_at + interval '30 minutes' WHERE id=500")
         self.assertEqual(self.visible(), [])
         self.assertEqual(self.read([self.quote(home="Lens", price=3, kickoff="2026-11-20T20:15Z")], NOW + timedelta(hours=2)), "ok")
         self.assertEqual(self.visible(), [("betclic_fr", 3, 3)])
+        self.assertEqual(self.receipts()[0], NOW + timedelta(hours=2))
 
     def test_unverified_legacy_rows_are_not_claimed_by_a_new_fixture(self):
+        self.db.execute("""INSERT INTO core.market_odds(season_id, match_id, kickoff_at, home, draw, away, bookmakers, goals_bookmakers, fetched_at)
+                           VALUES (2026, 500, '2026-11-20T19:45Z', 4, 3, 2, 1, 0, '2026-11-14T07:00Z')""")
+        self.assertIsNone(self.receipts()[0])
         self.db.execute("""INSERT INTO core.match_odds(season_id, match_id, bookmaker, title, home, draw, away, first_home, first_draw, first_away, fetched_at)
                            VALUES (2026, 500, 'betclic_fr', 'Betclic', 4, 3, 2, 4, 3, 2, '2026-11-14T07:00Z')""")
         self.assertEqual(self.visible(), [])
         self.assertEqual(self.read([self.quote()]), "ok")
         self.assertEqual(self.visible(), [("betclic_fr", 2, 2)])
+        self.assertEqual(self.receipts()[0], NOW)
 
 
 if __name__ == "__main__":

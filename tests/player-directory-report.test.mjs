@@ -17,7 +17,6 @@ test("the player filter describes the selected basis for counts and keeps ratios
     "../hooks/FootballContext.jsx": { useFootballFilters: () => ({ filters }), useFootballData: () => ({}) },
     "../services/advanced-filters.js": advanced,
     "../i18n/I18nProvider.jsx": { useI18n: () => ({ t: (key) => key }) },
-    "../i18n/domain.js": { localizeMetricLabel: (key) => key },
     "./PlanGate.jsx": ({ children }) => children,
     "./Icon.jsx": Nothing,
     "./UI.jsx": { Segments: Nothing },

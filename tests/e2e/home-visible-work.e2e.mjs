@@ -273,3 +273,29 @@ test("a missing photo copy falls back once without taking priority on a phone", 
   assert.deepEqual(result, [32, "auto"]);
   assert.equal(attempts, 1);
 });
+
+test("the visible second row joins the first desktop layout", async (t) => {
+  const p = await browser.newPage({ viewport: { width: 1350, height: 940 } });
+  t.after(() => p.close());
+  await p.route("**/*", (route) =>
+    route.request().resourceType() === "script"
+      ? route.abort()
+      : route.continue(),
+  );
+  await p.goto(home, { waitUntil: "load" });
+  const race = p.locator(".home-bento .home-race");
+  await race.waitFor();
+  const visible = await race.evaluate((el) =>
+    [...el.parentElement.parentElement.children]
+      .filter((card) => card.getBoundingClientRect().top < innerHeight)
+      .map((card) => getComputedStyle(card).contentVisibility),
+  );
+  assert.ok(
+    visible.length > 2,
+    "need a week with the title race below the featured cards",
+  );
+  assert.ok(
+    visible.every((mode) => mode === "visible"),
+    "a visible card first lays out at placeholder size",
+  );
+});

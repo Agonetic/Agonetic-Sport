@@ -102,8 +102,9 @@ test("RS3 whoever waited for a read that fails makes their own, except after the
   }
 });
 
-test("RS4 the shared report is the one the loader makes", async () => {
-  const today = new Date("2026-12-27T10:00:00Z");
+test("RS4 the shared report is the one the loader makes", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 6, 1, 10) });
+  const today = new Date();
   const timeless = ({ generatedAt, ...report }) => report;
   assert.deepEqual(timeless(await sharedReport(CLUB(5))), timeless(await loadReport(CLUB(5), { today })));
 });

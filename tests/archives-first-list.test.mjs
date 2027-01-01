@@ -85,6 +85,20 @@ test("AF4: without the seasons, no list is asked for", async () => {
   assert.equal(read.asked.includes(LIST_PATH), false);
 });
 
+test("one unavailable index cannot declare an earlier season the latest, or the archive empty", async () => {
+  for (const [missing, present] of [["goals", "results"], ["results", "goals"]]) {
+    for (const seasons of [[], [{ id: "2020/2021" }]]) {
+      const read = api({ [index(missing)]: undefined, [index(present)]: { seasons } });
+      const page = await prepareDirectoryBootstrap("archives", read, NOW);
+      assert.deepEqual(Object.keys(page.resources), ["manifest"]);
+      assert.ok(!read.asked.some((path) => path.startsWith("/api/read/archive?")));
+    }
+  }
+  const empty = { seasons: [] };
+  const page = await prepareDirectoryBootstrap("archives", api({ [index("results")]: empty, [index("goals")]: empty }), NOW);
+  assert.deepEqual(page.resources[INDEX_KEY], []);
+});
+
 /** The page's own first script, as the browser runs it: whether the list is hidden before it is drawn. */
 async function hides(search, { until = NOW + 1, asks = ARCHIVE_ASKED } = {}) {
   const { ifOldScript } = await compile("components/IfOld.jsx", {

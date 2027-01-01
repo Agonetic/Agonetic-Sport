@@ -34,11 +34,7 @@ export default async function sitemap() {
   }
   return buildSitemapEntries({
     baseUrl: SITE_URL,
-    competitions: sitemapCompetitions(
-      read.manifest,
-      read.season,
-      read.cupIndex,
-    ),
+    competitions: sitemapCompetitions(read.manifest),
     clubs: read.clubs,
     players: read.players,
     nations: read.nations,

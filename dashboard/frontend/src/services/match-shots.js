@@ -64,6 +64,33 @@ export function shotsOf(shots, period) {
   );
 }
 
+export function shotPosition(s) {
+  const frame = s.coordinateFrame ?? s.coordinate_frame;
+  if (frame && frame !== "acting_ltr") return null;
+  const length = Number(s.pitchLengthM ?? s.pitch_length_m ?? 105);
+  const width = Number(s.pitchWidthM ?? s.pitch_width_m ?? 68);
+  if (
+    !(length > 0 && width > 0) ||
+    !Number.isFinite(s.x) ||
+    !Number.isFinite(s.y) ||
+    s.x < 0 ||
+    s.x > length ||
+    s.y < 0 ||
+    s.y > width
+  )
+    return null;
+  const verified = frame === "acting_ltr";
+  return {
+    x: s.x / length,
+    y: s.y / width,
+    distance: verified ? Math.hypot(length - s.x, width / 2 - s.y) : null,
+    approximate:
+      (s.pitchLengthM == null && s.pitch_length_m == null) ||
+      (s.pitchWidthM == null && s.pitch_width_m == null),
+    verified,
+  };
+}
+
 const finite = Number.isFinite;
 
 /** Where a shot crossed the goal line, { y, z } in metres: the family's goalY / goalZ or the record's
@@ -221,4 +248,26 @@ export function shotTrajectorySvgD(geom, mapX = (x) => x, mapY = (y) => y) {
     return `M ${fmt(geom.start)} C ${fmt(geom.controls[0])} ${fmt(geom.controls[1])} ${fmt(geom.end)}`;
   }
   return `M ${fmt(geom.start)} L ${fmt(geom.end)}`;
+}
+
+/** Keep plotted shot coordinates within the 105 × 68 m pitch rectangle (FAILURE_MODES § 90). */
+export const onPitch = (x, y) => [
+  Math.min(105, Math.max(0, x)),
+  Math.min(68, Math.max(0, y)),
+];
+
+const situations = new Map([
+  ["regularplay", "regularPlay"],
+  ["individualplay", "individual"],
+  ["fastbreak", "fastBreak"],
+  ["fromcorner", "corner"],
+  ["setpiece", "setPiece"],
+  ["throwinsetpiece", "throwIn"],
+  ["freekick", "freeKick"],
+  ["penalty", "penalty"],
+]);
+export function shotSituation(value) {
+  return (
+    situations.get(String(value).replaceAll("_", "").toLowerCase()) ?? "other"
+  );
 }

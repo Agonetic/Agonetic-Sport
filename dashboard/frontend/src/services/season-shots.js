@@ -16,21 +16,7 @@ export function shotOutcome(s) {
   return "Résultat inconnu";
 }
 
-const situations = new Map([
-  ["regularplay", "regularPlay"],
-  ["individualplay", "individual"],
-  ["fastbreak", "fastBreak"],
-  ["fromcorner", "corner"],
-  ["setpiece", "setPiece"],
-  ["throwinsetpiece", "throwIn"],
-  ["freekick", "freeKick"],
-  ["penalty", "penalty"],
-]);
-export function shotSituation(value) {
-  return (
-    situations.get(String(value).replaceAll("_", "").toLowerCase()) ?? "other"
-  );
-}
+export { shotPosition, shotSituation } from "./match-shots.js";
 
 /** Match by fixture before comparing appearance xG with map xG. The two
  * series need not agree even when every attempt has coordinates and xG. */
@@ -60,33 +46,6 @@ export function matchedShotGames(rows, shots) {
   }
   return games.sort((a, b) => String(a.date).localeCompare(String(b.date)));
 }
-export function shotPosition(s) {
-  const frame = s.coordinateFrame ?? s.coordinate_frame;
-  if (frame && frame !== "acting_ltr") return null;
-  const length = Number(s.pitchLengthM ?? s.pitch_length_m ?? 105);
-  const width = Number(s.pitchWidthM ?? s.pitch_width_m ?? 68);
-  if (
-    !(length > 0 && width > 0) ||
-    !Number.isFinite(s.x) ||
-    !Number.isFinite(s.y) ||
-    s.x < 0 ||
-    s.x > length ||
-    s.y < 0 ||
-    s.y > width
-  )
-    return null;
-  const verified = frame === "acting_ltr";
-  return {
-    x: s.x / length,
-    y: s.y / width,
-    distance: verified ? Math.hypot(length - s.x, width / 2 - s.y) : null,
-    approximate:
-      (s.pitchLengthM == null && s.pitch_length_m == null) ||
-      (s.pitchWidthM == null && s.pitch_width_m == null),
-    verified,
-  };
-}
-
 /**
  * What the strikes added to the chances: the sum of xGOT minus xG over the shots whose
  * two values are known. A shot off target or blocked is worth 0 after the strike; a shot

@@ -14,12 +14,14 @@ import {
 import { forecastPercentages, matchForecast } from "./cup-matches.js";
 import { byClock, halfOf, placeOf } from "./match-clock.js";
 import {
+  onPitch,
+  shotSituation,
   shotBlocked,
   shotCurveLabel,
   shotOnTarget,
   shotTrajectoryPath,
 } from "./match-shots.js";
-import { shotSituation } from "./season-shots.js";
+export { onPitch };
 
 const UEFA_IDS = EUROPE_FOCUS.filter((c) => c.country === "UEFA").map(
   (c) => c.id,
@@ -496,12 +498,6 @@ export function halfTimeScore(rows) {
     return null;
   return goals.filter((row) => halfOf(row) === "first").at(-1)?.score ?? "0–0";
 }
-
-/** Keep plotted shot coordinates within the 105 × 68 m pitch rectangle (FAILURE_MODES § 90). */
-export const onPitch = (x, y) => [
-  Math.min(105, Math.max(0, x)),
-  Math.min(68, Math.max(0, y)),
-];
 
 /** Shots placed on one pitch: the home team attacks left, the visitors right.
  * In acting_ltr, y = 0 is the attacker's right touchline and y = 68 the left; SVG y grows downward,

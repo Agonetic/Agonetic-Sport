@@ -197,6 +197,19 @@ test("the leader and gap follow the same decimal rounding as the displayed compa
   check("goals");
 });
 
+test("reference differences use the same visible precision as the leader gap", async t => {
+  const players = group("M", 0);
+  [27, 40, 30].forEach((count, i) => { players[i].stats.goals = { sum: [2, 3, 0][i], count, minutes: count * 90 }; });
+  const { board, draw } = await comparison(t, [0, 1, 2].map(i => sample(players, i)));
+  await draw({ basis: "perMatch", keys: ["goals"], reference: 0 });
+  const deltas = () => board.all(({ type, props }) =>
+    type === "span" && ["+", "−"].includes(props.children?.[0])
+  ).map(({ props }) => props.children.join("").replace(",", "."));
+  assert.deepEqual(deltas(), ["+0.01", "−0.07"]);
+  await draw({ reference: 1 });
+  assert.deepEqual(deltas(), ["−0.01", "−0.08"]);
+});
+
 test("signed goals prevented keep bars and measured medians inside the scale", async (t) => {
   const profiles = group("G", 0);
   profiles.forEach((p, i) => { p.stats.goalsPrevented = { sum: i ? -2 : -3, count: 5, minutes: 450 }; });

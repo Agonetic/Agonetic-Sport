@@ -74,7 +74,7 @@ async function standings(table, reads, source = "SportScore", season, more) {
       },
       json: (url) => reads.push({ url }),
     },
-    "../services/sportscore-standings.js": await import("../dashboard/frontend/src/services/sportscore-standings.js"),
+    "../../../shared/competition-scope.js": await import("../dashboard/shared/competition-scope.js"),
     "../services/uefa-standings.js": await import("../dashboard/frontend/src/services/uefa-standings.js"),
     "../services/standings-clubs.js": await import("../dashboard/frontend/src/services/standings-clubs.js"),
     "../services/league-fates.js": { useLeagueFates: () => ({ value: null }) },

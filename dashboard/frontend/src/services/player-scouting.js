@@ -2,10 +2,14 @@
  * The figures of the Scouting tab of a player's page: his shots, each with the score of the match at that moment,
  * what an average finisher would have scored from the same chances, and his part of his team's chances.
  */
-import { shotPosition, shotSituation } from "./season-shots.js";
-
-import { shotOnTarget, shotPeriod, SHOOTOUT } from "./match-shots.js";
-import { byClock } from "./match-clock.js";
+import {
+  shotPosition,
+  shotSituation,
+  shotOnTarget,
+  shotPeriod,
+  SHOOTOUT,
+} from "./match-shots.js";
+import { byClock, halfOf, periodRank } from "./match-clock.js";
 
 const FEET = { left_foot: "left", right_foot: "right", header: "head" };
 const zoneOf = ({ x, y }) => {
@@ -35,12 +39,27 @@ export function scoutingGames(matches, rows, playerId) {
       const opponent = own === match.home ? match.away : match.home;
       const score = { [own.id]: 0, [opponent.id]: 0 };
       const shots = [];
-      for (const shot of (match.shots || [])
-        .filter(
-          (s) => shotPeriod(s) !== SHOOTOUT && s.period !== "penalty_shootout",
-        )
-        .sort(byClock)) {
+      const attemptsInOrder = (match.shots || [])
+        .filter((shot) => shotPeriod(shot) !== SHOOTOUT)
+        .sort(
+          (a, b) =>
+            (periodRank(a) ?? Infinity) - (periodRank(b) ?? Infinity) ||
+            byClock(a, b),
+        );
+      const goals = attemptsInOrder.filter(
+        (shot) => shot.isGoal || shot.isOwnGoal,
+      );
+      for (const shot of attemptsInOrder) {
         if (!shot.isOwnGoal) {
+          // A known half can order a goal even when its minute is missing.
+          const uncertain = goals.some(
+            (g) =>
+              g !== shot &&
+              (!Number.isFinite(shot.minute) || !Number.isFinite(g.minute)) &&
+              (!halfOf(shot) ||
+                !halfOf(g) ||
+                periodRank(shot) === periodRank(g)),
+          );
           const at = shotPosition(shot);
           const spot = at && { x: at.x * 105, y: at.y * 68 };
           shots.push({
@@ -63,7 +82,9 @@ export function scoutingGames(matches, rows, playerId) {
             framed: shotOnTarget(shot),
             body: FEET[shot.shotType] || "other",
             situation: shotSituation(shot.situation),
-            lead: Math.sign(score[own.id] - score[opponent.id]),
+            lead: uncertain
+              ? null
+              : Math.sign(score[own.id] - score[opponent.id]),
             mouth:
               Number.isFinite(shot.goalCrossedY) &&
               Number.isFinite(shot.goalCrossedZ)
@@ -86,6 +107,8 @@ export function scoutingGames(matches, rows, playerId) {
         match.coverage?.shots !== false &&
         (shots.length > 0 || row.shots === 0) &&
         (!Number.isInteger(row.shots) || attempts.length === row.shots) &&
+        !(row.shotsOnTarget > attempts.length) &&
+        !(attempts.length === 0 && (row.xg > 0 || row.xgot > 0)) &&
         !(row.goals > attempts.filter((s) => s.goal).length) &&
         !(row.npxg > 0 && !attempts.some(SHOT_FILTERS.all));
       return { id: match.id, match, row, own, opponent, shots, measured };

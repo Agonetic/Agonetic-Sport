@@ -1,7 +1,6 @@
 import { matchTimeline } from "./match-gaps.js";
-import { onPitch } from "./home-insights.js";
 import { periodKey } from "./match-clock.js";
-import { shotBlocked } from "./match-shots.js";
+import { onPitch, shotBlocked } from "./match-shots.js";
 import { withoutCompanionReds } from "../../../shared/player-discipline.js";
 /**
  * What the Board of a finished match shows at a minute: who is on the pitch and where, the score, the shots taken so

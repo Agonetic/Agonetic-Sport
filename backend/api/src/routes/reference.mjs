@@ -32,7 +32,7 @@ function validate(p, spec, required = false) {
 }
 const missing = () => reject(404, "Donnée indisponible.");
 
-function respond(req, body, family) {
+export function referenceResponse(req, body, family) {
   const etag = `W/"${family}-v1-${createHash("sha256").update(JSON.stringify(body)).digest("hex")}"`;
   if (req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag)) return send(req, null, 200, { etag, ttl: SHARE_TTL });
   return send(req, body, 200, { etag, ttl: SHARE_TTL });
@@ -43,7 +43,7 @@ const iso = (value) => (value instanceof Date ? value.toISOString() : value ?? n
 export async function standings(req, p, read) {
   const { competition, season } = validate(p, { competition: LEAGUE, season: YEAR });
   if (!competition) reject(400, "Paramètre manquant.");
-  return respond(req, await standingsBody(read, competition, season), "support");
+  return referenceResponse(req, await standingsBody(read, competition, season), "support");
 }
 
 /** The matches of a season of a league, else of its last one with a result, and what the season is called. The edition is found
@@ -187,7 +187,7 @@ export async function matchdays(req, p, read) {
   // validator (the hash of every field) come from one snapshot.
   const rows = await read("SELECT id,name,playoff FROM api.matchday_rounds($1,$2) ORDER BY id", [competition, season]);
   if (!rows.length) missing();
-  return respond(req, { matches: Object.fromEntries(rows.map((r) => [r.id, { name: r.name, playoff: r.playoff }])) }, "catalog");
+  return referenceResponse(req, { matches: Object.fromEntries(rows.map((r) => [r.id, { name: r.name, playoff: r.playoff }])) }, "catalog");
 }
 
 export function createReferenceRoute(read) {

@@ -20,11 +20,10 @@
  * PitchAPI tables (main: the retired cup worker's files). The cup worker index and the
  * open-matchday tables (/api/cup-index, /api/cup-table, /api/supplemental) stay on main.
  */
-import { createHash } from "node:crypto";
-import { matchesEtag, reject, send, validateParams } from "../http.mjs";
+import { reject, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
 import { fixture, forecastOf } from "./matches.mjs";
-import { standingsBody } from "./reference.mjs";
+import { referenceResponse, standingsBody } from "./reference.mjs";
 import { editionArtworkFields } from "../edition-artwork.mjs";
 import { scorersBy, withScorers } from "../international-goals.mjs";
 
@@ -115,18 +114,9 @@ function validate(p, spec) {
   return Object.fromEntries(p);
 }
 
-// The base commit's validator, the hash of the body: /api/cups/edition keeps it (FAILURE_MODES_OPTIMISATIONS.md GH137A-o),
-// its written contract keeping a client's tag through an import that leaves the edition's bytes (test_snapshot_roles.py
-// 35m–35o, test_dfb_periods.py).
-function respond(req, body, family) {
-  const etag = `W/"${family}-v1-${createHash("sha256").update(JSON.stringify(body)).digest("hex")}"`;
-  if (req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag)) return send(req, null, 200, { etag, ttl: 60 });
-  return send(req, body, 200, { etag, ttl: 60 });
-}
-
 // Each other path's statements' relations (FAILURE_MODES_OPTIMISATIONS.md GH137A); the bodies and former tags are unchanged.
 const CUP_BODY = ["api.cup_editions", "api.cup_table_rows", "api.match_forecasts", "api.cup_matches", "api.international_goals"];
-const STANDINGS = ["api.edition_keys", "api.standing_rows", "api.standings_withheld"];
+const STANDINGS = ["api.edition_keys", "api.standing_rows", "api.standings_withheld", "api.editions", "api.fixtures"];
 const SNAPSHOT = { native: ["api.edition_keys", "api.fixtures", "api.matchday_rounds", "api.publication"], standings: [...STANDINGS, "api.publication"], edition: CUP_BODY };
 const cup = (family, reads) => ({ family, reads, ttl: 60 });
 /** The declaration of a path of this route; null for a path it does not serve. */
@@ -310,7 +300,8 @@ export function createCupRoute(read, { versioned = createDataVersions(read) } = 
       if (!competition || !season) reject(400, "Paramètre manquant.");
       const found = await cupBody(read, competition, season);
       if (!found) reject(404, "Compétition ou édition indisponible.");
-      return respond(req, found.body, "support");
+      // Keep the content tag through an import that leaves the edition unchanged (GH137A-o).
+      return referenceResponse(req, found.body, "support");
     }
     const spec = cupSpec(path, params);
     return spec ? versioned(req, params, spec, (guarded) => cupAnswer(guarded, path, params)) : null;
@@ -319,90 +310,87 @@ export function createCupRoute(read, { versioned = createDataVersions(read) } = 
 
 /** The answer of a path of this route, read with `read`. */
 async function cupAnswer(read, path, params) {
-  {
-    if (path === "/api/cups/index") {
-      validate(params, {});
-      const rows = await read("SELECT competition_id,competition,name,season,format,kind,source_url,data_url,logo_url FROM api.cup_editions ORDER BY competition_id,season");
-      const cups = new Map();
-      for (const e of rows) {
-        const cup = cups.get(e.competition_id) ?? { id: e.competition_id, key: e.competition, seasons: [] };
-        // The latest edition names the cup and its source; the competition's own verified logo, when it has one (§22).
-        cups.set(e.competition_id, { ...cup, name: e.name ?? e.competition, format: e.format, source: SOURCES[e.kind](e), seasons: [...cup.seasons, e.season],
-          ...(e.logo_url && { imageUrl: e.logo_url }) });
+  if (path === "/api/cups/index") {
+    validate(params, {});
+    const rows = await read("SELECT competition_id,competition,name,season,format,kind,source_url,data_url,logo_url FROM api.cup_editions ORDER BY competition_id,season");
+    const cups = new Map();
+    for (const e of rows) {
+      const cup = cups.get(e.competition_id) ?? { id: e.competition_id, key: e.competition, seasons: [] };
+      // The latest edition names the cup and its source; the competition's own verified logo, when it has one (§22).
+      cups.set(e.competition_id, { ...cup, name: e.name ?? e.competition, format: e.format, source: SOURCES[e.kind](e), seasons: [...cup.seasons, e.season],
+        ...(e.logo_url && { imageUrl: e.logo_url }) });
+    }
+    return { cups: [...cups.values()] };
+  }
+  if (path === "/api/cup-index") {
+    // main's catalogue of complementary competitions; the cup worker's own index is retired.
+    const p = validate(params, { kind: /^(supplemental|worker)$/ });
+    if (p.kind !== "supplemental") reject(404, "Donnée indisponible.");
+    const [{ revision, editions }] = await read(
+      `SELECT
+         (SELECT row_to_json(r) FROM api.source_revisions r WHERE r.source='open-matchday' LIMIT 1) AS revision,
+         coalesce((SELECT json_agg(row_to_json(e) ORDER BY e.competition, e.season) FROM (
+           SELECT e.competition,e.name,e.season,e.logo_url,e.competition_id,
+             (SELECT count(*) FILTER(WHERE ${RESULT_SQL})::int FROM api.cup_table_rows t WHERE t.competition_season_id=e.competition_season_id) AS results,
+             (SELECT count(*) FILTER(WHERE NOT ${RESULT_SQL})::int FROM api.cup_table_rows t WHERE t.competition_season_id=e.competition_season_id) AS fixtures
+           FROM api.cup_editions e WHERE e.kind='open-matchday'
+         ) e), '[]'::json) AS editions`,
+    );
+    if (!revision && !editions.length) reject(404, "Donnée indisponible.");
+    return {
+      meta: {
+        terms: "https://github.com/oladeeayo/open-matchday/blob/master/DISCLAIMER.md",
+        usage: revision?.license ?? "informational, non-commercial use with attribution",
+        source: revision?.url ?? "https://github.com/oladeeayo/open-matchday",
+        retrieved_at_utc: isoTs(revision?.retrieved_at),
+        source_generated_at_utc: revision?.revision ?? null,
+      },
+      competitions: editions.map((e) => ({
+        name: e.name, folder: e.competition, season: e.season,
+        tables: { goals: { rows: 0 }, results: { rows: e.results }, fixtures: { rows: e.fixtures } }, country_code: e.competition.split("_")[0],
+        // The edition's own competition's verified logo (its FK), additive (§22).
+        ...(e.logo_url && { image_url: e.logo_url }),
+        // The edition's competition, by the id /api/cups/index gives it (its FK): the site opens either id (VI-30).
+        competition_id: e.competition_id,
+      })),
+    };
+  }
+  if (path === "/api/cup-table") {
+    const p = validate(params, { competition: FOLDER, season: YEAR, kind: /^(results|fixtures)$/ });
+    if (!p.competition || !p.season || !p.kind) reject(400, "Paramètre manquant.");
+    const [{ rows, forecasts: forecastRows }] = await read(
+      `WITH t AS MATERIALIZED (
+         SELECT * FROM api.cup_table_rows WHERE competition=$1 AND season=$2 ORDER BY position
+       )
+       SELECT
+         coalesce((SELECT json_agg(row_to_json(t) ORDER BY t.position) FROM t), '[]'::json) AS rows,
+         coalesce((SELECT json_agg(json_build_object('match_key', f.match_key, 'home_win', f.home_win, 'draw', f.draw, 'away_win', f.away_win))
+           FROM api.match_forecasts f
+           WHERE $3::boolean AND f.match_key IN (SELECT match_id FROM t WHERE NOT ${RESULT_SQL} AND match_id IS NOT NULL)), '[]'::json) AS forecasts`,
+      [p.competition, p.season, p.kind === "fixtures"],
+    );
+    if (!rows.length) reject(404, "Donnée indisponible.");
+    const kept = rows.filter((r) => (p.kind === "results") === isResult(r));
+    const forecasts = p.kind === "fixtures" ? new Map(forecastRows.map((r) => [Number(r.match_key), r])) : new Map();
+    return kept.map((r) => tableRow(r, forecasts.get(Number(r.match_id))));
+  }
+  if (path === "/api/cup-snapshot") {
+    const p = validate(params, { competition: LEAGUE, season: YEAR, kind: /^(native|standings|edition)$/ });
+    if (!p.competition || !p.season || !p.kind) reject(400, "Paramètre manquant.");
+    let body = null;
+    if (p.kind === "native") body = await nativeSnapshot(read, p.competition, p.season);
+    else if (p.kind === "standings") {
+      const table = await standingsBody(read, p.competition, p.season).catch((error) => (error.status === 404 ? null : Promise.reject(error)));
+      if (table) {
+        const [state] = await read("SELECT published_at FROM api.publication");
+        const { competition, source, tables } = table;
+        body = { competition, source, tables, worker: { checkedAt: iso(state?.published_at), updatedAt: table.fetchedAt } };
       }
-      return { cups: [...cups.values()] };
+    } else {
+      const found = await cupBody(read, p.competition, p.season);
+      if (found) body = { ...found.body, worker: found.worker };
     }
-    if (path === "/api/cup-index") {
-      // main's catalogue of complementary competitions; the cup worker's own index is retired.
-      const p = validate(params, { kind: /^(supplemental|worker)$/ });
-      if (p.kind !== "supplemental") reject(404, "Donnée indisponible.");
-      const [{ revision, editions }] = await read(
-        `SELECT
-           (SELECT row_to_json(r) FROM api.source_revisions r WHERE r.source='open-matchday' LIMIT 1) AS revision,
-           coalesce((SELECT json_agg(row_to_json(e) ORDER BY e.competition, e.season) FROM (
-             SELECT e.competition,e.name,e.season,e.logo_url,e.competition_id,
-               (SELECT count(*) FILTER(WHERE ${RESULT_SQL})::int FROM api.cup_table_rows t WHERE t.competition_season_id=e.competition_season_id) AS results,
-               (SELECT count(*) FILTER(WHERE NOT ${RESULT_SQL})::int FROM api.cup_table_rows t WHERE t.competition_season_id=e.competition_season_id) AS fixtures
-             FROM api.cup_editions e WHERE e.kind='open-matchday'
-           ) e), '[]'::json) AS editions`,
-      );
-      if (!revision && !editions.length) reject(404, "Donnée indisponible.");
-      return {
-        meta: {
-          terms: "https://github.com/oladeeayo/open-matchday/blob/master/DISCLAIMER.md",
-          usage: revision?.license ?? "informational, non-commercial use with attribution",
-          source: revision?.url ?? "https://github.com/oladeeayo/open-matchday",
-          retrieved_at_utc: isoTs(revision?.retrieved_at),
-          source_generated_at_utc: revision?.revision ?? null,
-        },
-        competitions: editions.map((e) => ({
-          name: e.name, folder: e.competition, season: e.season,
-          tables: { goals: { rows: 0 }, results: { rows: e.results }, fixtures: { rows: e.fixtures } }, country_code: e.competition.split("_")[0],
-          // The edition's own competition's verified logo (its FK), additive (§22).
-          ...(e.logo_url && { image_url: e.logo_url }),
-          // The edition's competition, by the id /api/cups/index gives it (its FK): the site opens either id (VI-30).
-          competition_id: e.competition_id,
-        })),
-      };
-    }
-    if (path === "/api/cup-table") {
-      const p = validate(params, { competition: FOLDER, season: YEAR, kind: /^(results|fixtures)$/ });
-      if (!p.competition || !p.season || !p.kind) reject(400, "Paramètre manquant.");
-      const [{ rows, forecasts: forecastRows }] = await read(
-        `WITH t AS MATERIALIZED (
-           SELECT * FROM api.cup_table_rows WHERE competition=$1 AND season=$2 ORDER BY position
-         )
-         SELECT
-           coalesce((SELECT json_agg(row_to_json(t) ORDER BY t.position) FROM t), '[]'::json) AS rows,
-           coalesce((SELECT json_agg(json_build_object('match_key', f.match_key, 'home_win', f.home_win, 'draw', f.draw, 'away_win', f.away_win))
-             FROM api.match_forecasts f
-             WHERE $3::boolean AND f.match_key IN (SELECT match_id FROM t WHERE NOT ${RESULT_SQL} AND match_id IS NOT NULL)), '[]'::json) AS forecasts`,
-        [p.competition, p.season, p.kind === "fixtures"],
-      );
-      if (!rows.length) reject(404, "Donnée indisponible.");
-      const kept = rows.filter((r) => (p.kind === "results") === isResult(r));
-      const forecasts = p.kind === "fixtures" ? new Map(forecastRows.map((r) => [Number(r.match_key), r])) : new Map();
-      return kept.map((r) => tableRow(r, forecasts.get(Number(r.match_id))));
-    }
-    if (path === "/api/cup-snapshot") {
-      const p = validate(params, { competition: LEAGUE, season: YEAR, kind: /^(native|standings|edition)$/ });
-      if (!p.competition || !p.season || !p.kind) reject(400, "Paramètre manquant.");
-      let body = null;
-      if (p.kind === "native") body = await nativeSnapshot(read, p.competition, p.season);
-      else if (p.kind === "standings") {
-        const table = await standingsBody(read, p.competition, p.season).catch((error) => (error.status === 404 ? null : Promise.reject(error)));
-        if (table) {
-          const [state] = await read("SELECT published_at FROM api.publication");
-          const { competition, source, tables } = table;
-          body = { competition, source, tables, worker: { checkedAt: iso(state?.published_at), updatedAt: table.fetchedAt } };
-        }
-      } else {
-        const found = await cupBody(read, p.competition, p.season);
-        if (found) body = { ...found.body, worker: found.worker };
-      }
-      if (!body) reject(404, "Donnée indisponible.");
-      return body;
-    }
-    return null;
+    if (!body) reject(404, "Donnée indisponible.");
+    return body;
   }
 }

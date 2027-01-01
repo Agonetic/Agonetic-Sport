@@ -73,6 +73,27 @@ test("GT-10 GT-12 the Champions League 2023/24: Barcelona before Porto, level on
   assert.deepEqual(groups[7].rows.slice(0, 2).map((r) => [r.name, r.points, r.difference]), [["FC Barcelona", 12, 6], ["FC Porto", 12, 7]]);
 });
 
+test("the full Group Stage label identifies the same six European rounds as a bare number", () => {
+  for (const key of ["l_2WZ2tt|Conference League|2021/2022", "l_0bfbkO|Champions League|2023/2024"]) {
+    const expected = tables(key);
+    const { ids } = season(key);
+    const rounds = (name) => (matches) => {
+      let n = 0;
+      return matches.map((game) => {
+        if (!ids.has(game.home.id) || !ids.has(game.away.id)) return game;
+        const round = ++n <= 96 ? name(Math.ceil(n / 16)) : "Round of 16";
+        return { ...game, round };
+      });
+    };
+    assert.equal(expected.length, 8);
+    assert.deepEqual(tables(key, rounds(String)), expected);
+    assert.deepEqual(tables(key, rounds((n) => "Group Stage - " + n)), expected);
+    assert.deepEqual(tables(key, rounds((n) => "Group Stage " + n)), expected);
+    assert.equal(tables(key, rounds(() => "Group Stage - 7")), null);
+    assert.equal(tables(key, rounds(() => "Quarter-finals - 1")), null);
+  }
+});
+
 test("GT-5 one match missing, in the first phase or in a group: nothing", () => {
   for (const key of ["l_1LMdEO|Premiership|2024/2025", "l_2L6d1F|First Division A|2023/2024", "l_1xXulJ|Primera A|2025"])
     for (const n of [3, DATA[key].matches.length - 6]) assert.equal(tables(key, (list) => list.filter((_, i) => i !== n)), null, `${key} without ${n}`);

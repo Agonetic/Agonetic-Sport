@@ -220,6 +220,32 @@ class ArchiveRepeatedGoals(unittest.TestCase):
                 self.assertIn(str(year), seen.pop())
             self.assertEqual(self.x(prior).fetchall(), saved)
 
+    def test_counter_publication_requires_a_repaired_season_and_its_current_revision(self):
+        self.cassel()
+        self.public(2022)
+        self.apply(1)
+        one = ("--season", "2022")
+        plan = self.counts(*one, "--dry-run")["plan_sha256"]
+        apply = ("--at-most", "1", "--plan-sha256", plan)
+        self.x("""UPDATE ops.resource_versions SET version=version+1
+                  WHERE resource_kind='archive_season' AND resource_id=2022""")
+        self.counts(*one, *apply, status="plan_changed")
+        self.x("DELETE FROM ops.resource_versions WHERE resource_kind='archive_season' AND resource_id=2022")
+        self.counts(*one, "--dry-run", status="unavailable")
+        self.counts(*one, *apply, status="unavailable")
+
+    def test_counter_publication_never_races_an_archive_writer(self):
+        self.cassel()
+        self.public(2022)
+        self.apply(1)
+        one = ("--season", "2022")
+        preview = self.counts(*one, "--dry-run")
+        with self.db.transaction():
+            self.x("SELECT pg_advisory_xact_lock(hashtext('vega.archives.apply'))")
+            self.assertEqual(preview, self.counts(*one, "--dry-run"))
+            self.counts(*one, "--at-most", "1", "--plan-sha256", preview["plan_sha256"], status="locked")
+        self.assertEqual(preview, self.counts(*one, "--dry-run"))
+
     def test_archive_goal_counts_refuse_broad_requests_races_and_unknown_seasons(self):
         self.cassel()
         self.public(2022)

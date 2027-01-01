@@ -98,6 +98,35 @@ test("matches UEFA's abbreviated historic club names to the fixture teams", () =
   );
 });
 
+test("inference never crosses a youth age group or resolves two empty keys", () => {
+  for (const [standing, fixture, expected] of [
+    ["Ajax U21", "Ajax U18", null],
+    ["Ajax Youth U21", "Ajax Youth U18", null],
+    ["Jong Ajax U21", "Jong Ajax U18", null],
+    ["Cerezo Osaka U-23", "Cerezo Osaka U-18", null],
+    ["Cerezo Osaka U-23", "Cerezo Osaka U23", "club"],
+    ["Спартак", "Зенит", null],
+    ["Спартак", "Спартак", "club"],
+    ["?", "—", null],
+  ]) {
+    const [team] = matchStandingsClubs([{ name: standing }], [{ home_team: { id: "club", name: fixture } }]);
+    assert.equal(team?.id ?? null, expected, standing + " / " + fixture);
+  }
+});
+
+test("the league review never gives a published club its namesake's fixtures", async () => {
+  const { leagueReview } = await import("../dashboard/frontend/src/services/league-review.js");
+  const wrong = { id: "b", name: "Rovers" };
+  const games = [{ id: "m", home_team: wrong, away_team: { id: "c", name: "City" },
+    status: "finished", score_home: 1, score_away: 0 }];
+  const [outside] = leagueReview(games, [{ id: "a", name: "Rovers" }]);
+  assert.equal(outside.id, "a");
+  assert.deepEqual(outside.log, []);
+  const [local] = leagueReview(games, [{ name: "Rovers" }]);
+  assert.equal(local.id, "b");
+  assert.equal(local.log[0].id, "m");
+});
+
 test("two distinct rows cannot claim the same fixture club", () => {
   const rows = [{ name: "AS Monaco" }, { name: "Monaco FC" }];
   const matches = [{ home_team: { id: "monaco", name: "Monaco" } }];

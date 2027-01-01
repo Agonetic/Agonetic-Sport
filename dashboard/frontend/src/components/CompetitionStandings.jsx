@@ -14,7 +14,7 @@ import { useResource, json } from "../services/resources.js";
 import { OFFICIAL_LEAGUES } from "../../../shared/competition-scope.js";
 import { hasUefaStandings } from "../services/uefa-standings.js";
 import { cupWorkerSnapshot } from "../services/cup-worker-client.js";
-import { WORLD_CUP_ID } from "../services/cup-catalog.js";
+import { WORLD_CUP_ID, editionKey } from "../services/cup-catalog.js";
 import {
   FEATURED_EUROPE_IDS,
   competitionCountry,
@@ -36,9 +36,8 @@ import {
   SIMPLE_LEAGUES,
   localizeStandingsGroup,
   localizeStandingsStage,
-  plainLeagueTable,
+  publishedTables,
   resultDerived,
-  wholeSeasonTable,
   standingsKey,
   standingsOfSeason,
   standingsFromFixtures,
@@ -56,13 +55,14 @@ export const zoneLabel = (zone, t) => {
   const translated = t(key);
   return translated === key ? ZONES[zone]?.label || zone : translated;
 };
-const teamKey = (name) => normalizeText(name).replace(/[^a-z0-9]/g, "");
+const teamKey = (name) => normalizeText(name).replace(/[^\p{L}\p{N}]/gu, "");
 const isMatchTeam = (row, club, teams) =>
-  teams.some(
-    (team) =>
-      (team.id && (team.id === row.id || team.id === club?.id)) ||
-      (team.name && teamKey(team.name) === teamKey(row.name)),
-  );
+  teams.some((team) => {
+    const id = row.id || club?.id;
+    if (team.id && id) return team.id === id;
+    const name = teamKey(team.name);
+    return name && name === teamKey(row.name);
+  });
 /** Clubs the visitor saved, from every list. */
 function useFollowedClubs() {
   const r = useResearch();
@@ -173,7 +173,7 @@ const followedTeam = (row, club, followed) =>
 function clubHref(f, competition, season, cup, row, club) {
   const bucket = seasonLabel(season);
   return f.href("/clubs/", {
-    id: club?.id || "",
+    id: row.id || club?.id || "",
     clubLeague: competition.id,
     clubLeagueName: competition.name || "",
     clubSeason: String(season),
@@ -394,22 +394,10 @@ function SportscoreTable({
         competitionId: competition.id,
         fates,
       });
-  const clubs = useMemo(() => {
-    const resolved = matchStandingsClubs(table.rows, matches);
-    const indexed = new Map();
-    for (const match of matches || [])
-      for (const team of [match.home_team, match.away_team])
-        if (team?.id) indexed.set(team.id, team);
-    // A row that names its club by id is that club, with or without a fixture of it.
-    return table.rows.map(
-      (row, i) =>
-        indexed.get(row.id) ||
-        resolved[i] ||
-        (row.id
-          ? { id: row.id, name: row.name, image_url: row.imageUrl }
-          : undefined),
-    );
-  }, [table.rows, matches]);
+  const clubs = useMemo(
+    () => matchStandingsClubs(table.rows, matches),
+    [table.rows, matches],
+  );
   const display = (value) => (value == null ? "—" : number(value));
   const range = useMatchRange(
     compact && !multiple,
@@ -522,7 +510,7 @@ function SportscoreTable({
 function usePublishedStandings(competition, season, served) {
   const f = useFootballData();
   const latest = competition?.seasons?.[0];
-  const current = Boolean(latest) && String(latest) === String(season);
+  const current = Boolean(latest) && editionKey(latest) === editionKey(season);
   const historicUefa = !current && hasUefaStandings(competition.id, season);
   const cup =
     competition.id === WORLD_CUP_ID ||
@@ -602,22 +590,16 @@ export default function CompetitionStandings({
     !external.value &&
     Boolean(external.error) &&
     PUBLISHED_ONLY.has(competition.id);
-  const whole = useMemo(
-    () =>
-      derived && !current ? wholeSeasonTable(competition, published) : null,
-    [derived, current, competition, published],
+  const available = useMemo(
+    () => publishedTables(competition, season, external.value, current),
+    [competition, season, external.value, current],
   );
   const phaseLayout = useMemo(
-    () => standingsPhaseGroups(whole || published),
-    [whole, published],
+    () => standingsPhaseGroups(available),
+    [available],
   );
   const split = external.value?.format === "split";
-  const readable =
-    Boolean(published?.length) &&
-    (!derived ||
-      Boolean(whole) ||
-      split ||
-      plainLeagueTable(competition, published, season));
+  const readable = Boolean(available?.length);
   useEffect(() => {
     if (
       !tableError &&
@@ -789,12 +771,8 @@ export default function CompetitionStandings({
     );
   // A fallback after a missing response must not promote a partial past
   // schedule to a final table, even on the preview or custom league layout.
-  if (
-    !current &&
-    SIMPLE_LEAGUES.has(competition.id) &&
-    !completeLeagueResults(competition.id, matches)
-  )
-    return <Empty>{t("competitions.noSeasonStandings")}</Empty>;
+  if (!current && !completeLeagueResults(competition.id, matches))
+    return unavailable();
   if (renderLeague && matches?.length && standingsFromFixtures(matches).played)
     return renderLeague([], true, linkClub);
   if (canDeriveStandings(competition.id, matches))

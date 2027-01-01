@@ -6,10 +6,11 @@ import React from "react";
 import BackLink from "./BackLink.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { cupWorkerSnapshot } from "../services/cup-worker-client.js";
+import { editionKey } from "../services/cup-catalog.js";
 import {
   preferredOverallTables,
-  resultDerived,
-  wholeSeasonTable,
+  publishedTables,
+  standingsOfSeason,
 } from "../services/competition-standings.js";
 import { json, useResource } from "../services/resources.js";
 import { AsyncState, Card, Empty, Media } from "./UI.jsx";
@@ -28,15 +29,16 @@ export default function StandingsClubProfile({
   const result = useResource(
     `club-standing:${leagueId}:${season}:${cup}`,
     () => {
-      const url = `/api/standings?competition=${encodeURIComponent(leagueId)}`;
+      const url =
+        `/api/standings?competition=${encodeURIComponent(leagueId)}` +
+        (season ? `&season=${encodeURIComponent(season)}` : "");
       return cup
         ? cupWorkerSnapshot("standings", leagueId, season, url)
-        : // This season's table, or none: never the latest one under its name.
-          json(
-            url + (season ? `&season=${encodeURIComponent(season)}` : ""),
-          ).catch((error) =>
-            error.status === 404 ? null : Promise.reject(error),
-          );
+        : json(url)
+            .then((body) => standingsOfSeason(body, season))
+            .catch((error) =>
+              error.status === 404 ? null : Promise.reject(error),
+            );
     },
   );
   const display = (value) => (value == null ? "—" : formatNumber(value));
@@ -49,15 +51,15 @@ export default function StandingsClubProfile({
       />
       <AsyncState resource={result}>
         {(standing) => {
-          const league = f.data?.competitions?.find((c) => c.id === leagueId);
+          const league =
+            f.allCatalog?.find((c) => c.id === leagueId) ||
+            f.data?.competitions?.find((c) => c.id === leagueId);
           const current = league?.seasons?.[0];
-          const overall =
-            resultDerived(standing) &&
-            current &&
-            String(current) !== String(season)
-              ? wholeSeasonTable(league, standing.tables)
-              : null;
-          const row = preferredOverallTables(overall || standing?.tables)
+          const tables =
+            current && editionKey(current) !== editionKey(season)
+              ? publishedTables(league, season, standing, false)
+              : standing?.tables;
+          const row = preferredOverallTables(tables)
             .flatMap((table) => table.rows || [])
             .find((item) => item.name === name);
           return (

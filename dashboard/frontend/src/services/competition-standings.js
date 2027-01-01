@@ -400,6 +400,20 @@ export function wholeSeasonTable(competition, tables) {
   ];
 }
 
+/** A published table a league page can show, in the same order on a club's fallback profile. */
+export function publishedTables(competition, season, standing, current) {
+  const tables = standing?.tables;
+  if (!tables?.length || !resultDerived(standing)) return tables;
+  if (!current) {
+    const overall = wholeSeasonTable(competition, tables);
+    if (overall) return overall;
+  }
+  return standing.format === "split" ||
+    plainLeagueTable(competition, tables, season)
+    ? tables
+    : null;
+}
+
 const STAGE_KEY = {
   regular: "competitions.phase.regular",
   playoffs: "competitions.phase.playoffs",

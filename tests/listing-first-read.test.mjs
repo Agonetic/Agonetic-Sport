@@ -369,7 +369,7 @@ test("OP-6: a new publication keeps the table drawn until its own comes", async 
       "../services/club-names.js": { clubLabel: String },
       "../services/league-fates.js": { useLeagueFates: () => ({}) },
       "../services/cup-worker-client.js": { cupWorkerSnapshot: Nothing },
-      "../services/cup-catalog.js": { WORLD_CUP_ID: "l_1XLtP0" },
+      "../services/cup-catalog.js": await src("services/cup-catalog.js"),
       "../services/catalog-client.js": { associationRanking: Nothing },
       "../services/resources.js": {
         json: Nothing,

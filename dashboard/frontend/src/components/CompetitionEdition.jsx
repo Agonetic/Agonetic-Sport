@@ -42,7 +42,7 @@ import {
 import CompetitionStandings from "./CompetitionStandings.jsx";
 import SeasonProjection from "./SeasonProjection.jsx";
 import { useSeasonProjectionState } from "../services/forecasts.js";
-import { WORLD_CUP_ID } from "../services/cup-catalog.js";
+import { WORLD_CUP_ID, editionKey } from "../services/cup-catalog.js";
 import EditionHeader, {
   FollowedTeam,
   useEditionPage,
@@ -80,13 +80,15 @@ export default function CompetitionEdition({
   const { lang, t } = useI18n();
   // The five big leagues also offer their archived seasons, 2010/11–2020/21 (services/league-history.js).
   const seasons = withHistorySeasons(competition);
-  const [season, setSeason] = useState(
-    (initialSeason &&
-      seasons.find(
-        (s) => String(s) === initialSeason || seasonLabel(s) === initialSeason,
-      )) ||
-      openingSeason(competition, f.manifest, f.season, parisDay(Date.now())),
-  );
+  const [season, setSeason] = useState(() => {
+    const key = initialSeason && editionKey(initialSeason);
+    return (
+      (key &&
+        (seasons.find((s) => editionKey(s) === key) ||
+          seasons.find((s) => seasonLabel(s) === key))) ||
+      openingSeason(competition, f.manifest, f.season, parisDay(Date.now()))
+    );
+  });
   const archived = isHistorySeason(competition?.id, seasonLabel(season));
   // Any past collected season (e.g. 2025/2026 when defaultSeason is 2026/2027) has no active
   // season forecast, no upcoming fixtures, and no live round race.
@@ -114,6 +116,7 @@ export default function CompetitionEdition({
     !archived &&
     !hasKnockout &&
     SIMPLE_LEAGUES.has(competition?.id);
+  const canRace = !hasKnockout && !pastSeason;
   const asked = initialView === "groups" ? "standings" : initialView;
   // The tabs answer the click at once; the view, long to draw, follows (RD-1). All below is of the view drawn.
   const {
@@ -125,7 +128,7 @@ export default function CompetitionEdition({
     asked === "standings" ||
       asked === "matches" ||
       (asked === "bracket" && !archived) ||
-      (asked === "players" && !hasKnockout) ||
+      (asked === "players" && (archived || canRace)) ||
       // A league table includes its projection: no separate view.
       (asked === "projection" && !leaguePage)
       ? asked
@@ -140,7 +143,8 @@ export default function CompetitionEdition({
   function pickSeason(value) {
     const other = (editions || []).find(
       (edition) =>
-        edition.season === String(value) && edition.id !== competition.id,
+        editionKey(edition.season) === editionKey(value) &&
+        edition.id !== competition.id,
     );
     if (other) return onEdition?.(other);
     setSeason(value);
@@ -290,16 +294,15 @@ export default function CompetitionEdition({
   }, [noProjection]);
   // A league with a closed round has the whole Player of the Season race (VI-44); a cup or archived season has no rounds.
   const leagueRounds = useLeagueRounds(
-    !hasKnockout && !pastSeason ? competition?.id : null,
+    canRace ? competition?.id : null,
     seasonLabel(season),
   );
-  const hasRace = Boolean(leagueRounds.value?.latest);
-  const showRound =
-    !leaguePage && !embedded && !pastSeason && view === "players" && hasRace;
+  const hasRace = canRace && Boolean(leagueRounds.value?.latest);
+  const showRound = !leaguePage && !embedded && view === "players" && hasRace;
   const showHistory = archived && view === "matches";
   // Asked for by its address, the view gives way to the table where the league has no race.
-  const noRace =
-    !archived && view === "players" && !leagueRounds.loading && !hasRace;
+  const showRace = canRace && (hasRace || leagueRounds.loading);
+  const noRace = !archived && view === "players" && !showRace;
   useEffect(() => {
     if (noRace && chosen === view) place("standings");
   }, [noRace]);
@@ -319,7 +322,7 @@ export default function CompetitionEdition({
   const awaitingMatches = !overviewFixtures && !resource.error;
   const isCurrentSeason =
     Boolean(competition?.seasons?.[0]) &&
-    String(competition.seasons[0]) === String(season);
+    editionKey(competition.seasons[0]) === editionKey(season);
   const unlabelledFixtures =
     Boolean(overviewFixtures?.matches?.length) &&
     !overviewFixtures.matches.some((m) => m?.round_name) &&
@@ -505,7 +508,7 @@ export default function CompetitionEdition({
               competition={competition}
               season={season}
               matches={overviewFixtures?.matches || []}
-              fixturesLoading={!resource.value}
+              fixturesLoading={resource.loading}
               fixturesError={resource.error}
               onRetry={resource.retry}
               onNeedFixtures={needFixtures}
@@ -513,9 +516,7 @@ export default function CompetitionEdition({
               highlightTeams={highlightTeams}
               served
             />
-          ) : view === "players" &&
-            !hasKnockout &&
-            (hasRace || leagueRounds.loading) ? (
+          ) : view === "players" && showRace ? (
             <LeagueRace
               leagueLayout={leaguePage}
               key={seasonLabel(season)}

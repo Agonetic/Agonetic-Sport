@@ -100,8 +100,11 @@ const others = (named) =>
     },
   );
 /** A view that says it is the one drawn. */
-const says = (seen, name) => () => {
-  React.useLayoutEffect(() => void (seen.view = name));
+const says = (seen, name) => (props) => {
+  React.useLayoutEffect(() => {
+    seen.view = name;
+    seen.props = props;
+  });
   return null;
 };
 const bar =
@@ -190,11 +193,11 @@ test("a click on a club's tab moves the bar first; the last of two clicks wins",
   );
 });
 
-async function competition(seen, { initialView, race }) {
+async function competition(seen, { initialView, initialSeason, race, fixtures, embedded = false }) {
   const league = {
     id: "l_1",
     name: "Ligue",
-    seasons: ["2026/2027"],
+    seasons: ["2026/2027", "2025/2026", "2024-2025"],
     imageUrl: null,
   };
   const { default: CompetitionEdition } = await compile(
@@ -208,6 +211,7 @@ async function competition(seen, { initialView, race }) {
         }),
       },
       "../services/format.js": await src("services/format.js"),
+      "../services/cup-catalog.js": await src("services/cup-catalog.js"),
       "../services/competition-selector.js": {
         openingSeason: () => "2026/2027",
         FEATURED_EUROPE_IDS: [],
@@ -218,10 +222,10 @@ async function competition(seen, { initialView, race }) {
         isHistorySeason: () => false,
       },
       "../services/resources.js": {
-        useResource: () => ({ value: null, loading: true }),
+        useResource: (key) => key.startsWith("fixtures:") && fixtures ? fixtures : { value: null, loading: true },
       },
       "../services/league-rounds.js": {
-        useLeagueRounds: () => ({ value: race && { latest: 3 } }),
+        useLeagueRounds: (id) => id ? { value: race && { latest: 3 } } : { loading: true },
       },
       "../services/forecasts.js": {
         useSeasonProjectionState: () => ({ settled: true, value: null }),
@@ -247,8 +251,35 @@ async function competition(seen, { initialView, race }) {
       "./LeagueRace.jsx": says(seen, "players"),
     }),
   );
-  return h(CompetitionEdition, { competition: league, initialView });
+  return h(CompetitionEdition, { competition: league, initialView, initialSeason, embedded });
 }
+
+test("the past league page never opens a race whose tab is absent", async () => {
+  const seen = {};
+  const page = await competition(seen, { initialView: "players", initialSeason: "2025/2026", race: true });
+  await drawn("/competitions?id=l_1&view=joueurs", page, seen, ({ shown }) => {
+    assert.deepEqual(shown(), ["standings: standings"]);
+  });
+});
+
+test("a dashed edition link opens the requested provider season in either direction", async () => {
+  for (const [initialSeason, asked] of [["2025-2026", "2025/2026"], ["2024/2025", "2024-2025"]]) {
+    const seen = {};
+    const page = await competition(seen, { initialSeason });
+    await drawn("/competitions?id=l_1", page, seen, () => assert.equal(seen.props.season, asked));
+  }
+});
+
+test("a failed embedded fixture read gives the table a retry instead of an endless load", async () => {
+  const fixtures = { loading: false, error: "Partition unavailable", retry() {} };
+  const seen = {};
+  const page = await competition(seen, { fixtures, embedded: true });
+  await drawn("/matchs?id=m_1", page, seen, () => {
+    assert.equal(seen.props.fixturesLoading, false);
+    assert.equal(seen.props.fixturesError, fixtures.error);
+    assert.equal(seen.props.onRetry, fixtures.retry);
+  });
+});
 
 test("back on a competition's tab, or on one it does not have, its view is drawn with the bar", async () => {
   for (const [race, shows] of [

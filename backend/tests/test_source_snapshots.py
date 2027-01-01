@@ -918,6 +918,93 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
                 self.assertEqual(self.state(folder), accepted)
 
 
+class SharedCupSheetTest(SnapshotDatabase):
+    # openfootball/south-america, copa-libertadores/2024_copas.txt (CC0).
+    KEY = "copa-sudamericana:2024"
+    TEXT = """= Copa Sudamericana 2024
+# Matches 3
+▪ Preliminary round
+  Tue Mar 5 2024
+    19:00  Real Tomayapo (BOL)     v Jorge Wilstermann (BOL)  4-3 pen. (0-0)
+    21:30  Deportivo Garcilaso (PER) v AD Tarma (PER)           4-3 pen. (0-0)
+  Wed Mar 6
+    21:30  Deportivo Cuenca (ECU)  v Delfín SC (ECU)          2-5 (0-3)
+"""
+    MORE = """▪ Group A
+  Tue Apr 2
+    23:00  Universidad Cesar Vallejo (PER) v Defensa y Justicia (ARG)  0-1 (0-0)
+"""
+
+    def stage(self):
+        self.assertEqual(self.read_cup(self.KEY, self.TEXT, NOW), "ok")
+        # Two matches have active bindings from both sources. The owner gives its own
+        # date and repeats the regulation score on shoot-outs without extra time.
+        self.edition_id = self.edition(self.KEY)[0]
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  SELECT 'match','opta','shared-'||id,id FROM core.matches
+                  WHERE competition_season_id=%s AND archive_position<2""", (self.edition_id,))
+        self.x("""UPDATE core.matches SET source='opta',match_date=match_date+archive_position::int,
+                  home_score_90=home_score,away_score_90=away_score,revision=revision+1
+                  WHERE competition_season_id=%s AND archive_position<2""", (self.edition_id,))
+        self.x("UPDATE core.competition_seasons SET cup_digest='earlier-projection' WHERE id=%s", (self.edition_id,))
+
+    def read_shared(self, text, day):
+        if self.MORE in text:
+            text = text.replace("# Matches 3", "# Matches 4")
+        self.x("SET ROLE vega_collect")
+        try:
+            return self.read_cup(self.KEY, text, NOW + timedelta(days=day))
+        finally:
+            self.x("RESET ROLE")
+
+    def public(self):
+        competition, = self.x("""SELECT competition_id FROM api.cup_editions
+                                 WHERE competition='copa-sudamericana' AND season='2024'""").fetchone()
+        answer = self.api(f"/api/cups/edition?competition={competition}&season=2024")
+        self.assertEqual(answer["status"], 200)
+        return answer["body"]["matches"]
+
+    def test_existing_keys_keep_the_owners_day_and_shootout_without_touching_a_parent(self):
+        self.stage()
+        before, visible = self.matches(self.KEY), self.public()
+        self.assertEqual([m["date"] for m in visible], ["2024-03-05", "2024-03-06", "2024-03-06"])
+        self.assertEqual(self.read_shared(self.TEXT, 1), "ok")
+        self.assertEqual(self.matches(self.KEY), before)
+        self.assertEqual(self.public(), visible)
+        self.assertEqual(self.read_shared(self.TEXT + self.MORE, 2), "ok")
+        after = self.matches(self.KEY)
+        self.assertEqual({k: after[k] for k in before}, before)
+        self.assertEqual(len(after), len(before) + 1)
+        self.assertEqual(self.public()[:3], visible)
+        self.assertEqual(self.read_shared(self.TEXT + self.MORE, 3), "ok")
+        self.assertEqual(self.matches(self.KEY), after)
+
+    def test_a_real_change_or_a_retired_key_is_still_refused(self):
+        self.stage()
+        before = self.matches(self.KEY), self.edition(self.KEY)
+        for day, (old, new) in enumerate((
+                ("4-3 pen.", "3-4 pen."), ("(0-0)", "(1-1)"), ("Tue Mar 5", "Mon Mar 4"),
+                ("Preliminary round", "Other round"), ("AD Tarma", "Other team")), 1):
+            with self.subTest(new=new):
+                self.assertIn(self.read_shared(self.TEXT.replace(old, new) + self.MORE, day),
+                              ("SHARED_MATCH", "SNAPSHOT_DROPS_RESULT", "PERIODS_CONFLICT"))
+                self.assertEqual((self.matches(self.KEY), self.edition(self.KEY)), before)
+        self.x("UPDATE core.provider_ids SET is_current=false WHERE entity_type='match' AND provider='opta'")
+        self.assertEqual(self.read_shared(self.TEXT, 6), "SHARED_MATCH")
+        self.assertEqual((self.matches(self.KEY), self.edition(self.KEY)), before)
+
+    def test_disagreeing_stored_facts_cannot_be_excused_by_the_date(self):
+        self.stage()
+        for day, alteration in enumerate(("match_date=match_date+1", "match_date=match_date-2",
+                                           "home_score_90=NULL,away_score_90=NULL,home_score=1,away_score=1",
+                                           "home_team_id=away_team_id,away_team_id=home_team_id"), 1):
+            with self.subTest(alteration=alteration), self.db.transaction(force_rollback=True):
+                self.x(f"UPDATE core.matches SET {alteration} WHERE competition_season_id=%s AND archive_position=1", (self.edition_id,))
+                before = self.matches(self.KEY), self.edition(self.KEY)
+                self.assertEqual(self.read_shared(self.TEXT + self.MORE, day), "SHARED_MATCH")
+                self.assertEqual((self.matches(self.KEY), self.edition(self.KEY)), before)
+
+
 class CupApiScoreTest(SnapshotDatabase):
     """22c: the 90-minute score is never invented: source -> cups.save -> PostgreSQL -> the real /api/cups/edition."""
 

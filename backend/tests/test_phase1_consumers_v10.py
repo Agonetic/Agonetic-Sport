@@ -9,7 +9,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from vega import breakout, forecast, lineup, returns, team_fit
+from vega import breakout, lineup, returns, team_fit
 
 
 class LineupV2Test(unittest.TestCase):
@@ -48,7 +48,6 @@ class BreakoutV3Test(unittest.TestCase):
         # Above threshold: more minutes => strictly higher certainty (exceedance probability)
         p_low_min = breakout.exceedance_probability(11.0, 270.0, 8.0)
         p_high_min = breakout.exceedance_probability(11.0, 900.0, 8.0)
-        self.assertGreater(p_high_min, p_low_min)
         self.assertTrue(0.5 < p_low_min < p_high_min < 1.0)
 
 

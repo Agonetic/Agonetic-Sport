@@ -21,16 +21,13 @@ NB = len(level.BLOCKS)
 DEFENCE = level.BLOCKS.index("defence")
 
 
-def cell(minutes, sums=None, *, keeper=None):
-    """A player's sums at a position and a club: every block measured on all his minutes."""
+def cell(minutes, sums=None):
+    """An outfield player's sums at a position and a club, with every block measured on all his minutes."""
     c = level.empty_cell()
     c[level.MINUTES] = minutes
-    if keeper is not None:
-        c[level.KEEPER_MINUTES], c[level.KEEPER_GOALS] = minutes, keeper
-    else:
-        for b in range(NB):
-            c[level.BLOCK_MINUTES + b] = minutes
-            c[level.BLOCK_SUMS + b] = (sums or [0.0] * NB)[b]
+    for b in range(NB):
+        c[level.BLOCK_MINUTES + b] = minutes
+        c[level.BLOCK_SUMS + b] = sums[b] if sums else 0.0
     return c
 
 

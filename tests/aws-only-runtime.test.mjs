@@ -107,10 +107,19 @@ test('Vercel forwards a complete decoded AWS response without its compressed wir
   }
 });
 
-test('Vercel bounds simultaneous AWS reads including image redirects', async () => {
+function prepareProxy(t) {
   const original = globalThis.fetch;
   const previous = process.env.NEXT_PUBLIC_API_ORIGIN;
   delete process.env.NEXT_PUBLIC_API_ORIGIN;
+  t.after(() => {
+    globalThis.fetch = original;
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_API_ORIGIN;
+    else process.env.NEXT_PUBLIC_API_ORIGIN = previous;
+  });
+}
+
+test('Vercel bounds simultaneous AWS reads including image redirects', async (t) => {
+  prepareProxy(t);
   const releases = [];
   let running = 0, peak = 0, started = 0;
   try {
@@ -132,16 +141,11 @@ test('Vercel bounds simultaneous AWS reads including image redirects', async () 
     assert.equal(peak, 4);
   } finally {
     releases.splice(0).forEach(resolve => resolve());
-    globalThis.fetch = original;
-    if (previous === undefined) delete process.env.NEXT_PUBLIC_API_ORIGIN;
-    else process.env.NEXT_PUBLIC_API_ORIGIN = previous;
   }
 });
 
-test('an aborted queued read exits promptly without consuming an upstream permit', async () => {
-  const original = globalThis.fetch;
-  const previous = process.env.NEXT_PUBLIC_API_ORIGIN;
-  delete process.env.NEXT_PUBLIC_API_ORIGIN;
+test('an aborted queued read exits promptly without consuming an upstream permit', async (t) => {
+  prepareProxy(t);
   const releases = [];
   let started = 0;
   try {
@@ -164,37 +168,26 @@ test('an aborted queued read exits promptly without consuming an upstream permit
     assert.equal(started, 5, 'The cancelled queued request never reaches AWS');
   } finally {
     releases.splice(0).forEach(resolve => resolve());
-    globalThis.fetch = original;
-    if (previous === undefined) delete process.env.NEXT_PUBLIC_API_ORIGIN;
-    else process.env.NEXT_PUBLIC_API_ORIGIN = previous;
   }
 });
 
-test('Vercel retries transient read throttles and preserves persistent or long backoffs', async () => {
-  const original = globalThis.fetch;
-  const previous = process.env.NEXT_PUBLIC_API_ORIGIN;
-  delete process.env.NEXT_PUBLIC_API_ORIGIN;
-  try {
-    let calls = 0;
-    globalThis.fetch = async () => ++calls < 3
-      ? new Response('busy', { status: 429, headers: { 'retry-after': '0' } })
-      : Response.json({ ok: true });
-    assert.equal((await proxy(new Request('https://site.test/api/health'))).status, 200);
-    assert.equal(calls, 3);
-    calls = 0;
-    globalThis.fetch = async () => { calls++; return new Response('busy', { status: 429, headers: { 'retry-after': '0' } }); };
-    const busy = await proxy(new Request('https://site.test/api/health'));
-    assert.equal(busy.status, 429); assert.equal(await busy.text(), 'busy'); assert.equal(calls, 3);
-    calls = 0;
-    globalThis.fetch = async () => { calls++; return new Response('later', { status: 429, headers: { 'retry-after': '60' } }); };
-    const later = await proxy(new Request('https://site.test/api/health'));
-    assert.equal(later.status, 429); assert.equal(later.headers.get('retry-after'), '60'); assert.equal(calls, 1);
-    calls = 0;
-    assert.equal((await proxy(new Request('https://site.test/api/health', { method: 'POST' }))).status, 429);
-    assert.equal(calls, 1);
-  } finally {
-    globalThis.fetch = original;
-    if (previous === undefined) delete process.env.NEXT_PUBLIC_API_ORIGIN;
-    else process.env.NEXT_PUBLIC_API_ORIGIN = previous;
-  }
+test('Vercel retries transient read throttles and preserves persistent or long backoffs', async (t) => {
+  prepareProxy(t);
+  let calls = 0;
+  globalThis.fetch = async () => ++calls < 3
+    ? new Response('busy', { status: 429, headers: { 'retry-after': '0' } })
+    : Response.json({ ok: true });
+  assert.equal((await proxy(new Request('https://site.test/api/health'))).status, 200);
+  assert.equal(calls, 3);
+  calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response('busy', { status: 429, headers: { 'retry-after': '0' } }); };
+  const busy = await proxy(new Request('https://site.test/api/health'));
+  assert.equal(busy.status, 429); assert.equal(await busy.text(), 'busy'); assert.equal(calls, 3);
+  calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response('later', { status: 429, headers: { 'retry-after': '60' } }); };
+  const later = await proxy(new Request('https://site.test/api/health'));
+  assert.equal(later.status, 429); assert.equal(later.headers.get('retry-after'), '60'); assert.equal(calls, 1);
+  calls = 0;
+  assert.equal((await proxy(new Request('https://site.test/api/health', { method: 'POST' }))).status, 429);
+  assert.equal(calls, 1);
 });

@@ -953,6 +953,53 @@ class UefaTest(unittest.TestCase):
             self.assertEqual(links(), [("Q5603", False), ("Q5604", True)])
             self.assertEqual(x("SELECT founded_year FROM core.teams WHERE id=5601").fetchone()[0], 1910)
 
+    def test_wikidata_portrait_retry_only_reopens_unresolved_lineup_coaches_in_bounded_batches(self):
+        from vega.store import Store
+
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            Store(self.db).season("2025/2026")
+            x("INSERT INTO core.competitions(id, name) VALUES (7300, 'Coach League')")
+            x("INSERT INTO core.competition_seasons(id, competition_id, season_id) VALUES (7300, 7300, 2025)")
+            x("""INSERT INTO core.coaches(id, name, portrait_checked_at, portrait_lookup_version)
+                 SELECT i, 'Coach ' || i, %s, 3 FROM generate_series(7300, 7323) i""", (NOW,))
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, home_team_id, away_team_id, source)
+                 SELECT i, 7300, 2025, 1, 2, 'pitchapi' FROM generate_series(7300, 7323) i""")
+            x("""INSERT INTO core.lineups(season_id, match_id, team_id, side, coach_id)
+                 SELECT 2025, i, 1, 'home', i FROM generate_series(7300, 7323) i WHERE i <> 7301""")
+            asset = x("INSERT INTO core.assets(kind, source_url) VALUES ('photo', 'https://example.test/known.jpg') RETURNING id").fetchone()[0]
+            x("UPDATE core.coaches SET photo_asset_id=%s WHERE id=7300", (asset,))
+            x("UPDATE core.coaches SET portrait_lookup_version=%s WHERE id=7302", (wikidata.LOOKUP_VERSION,))
+            with patch.object(wikidata, "bridge", side_effect=SourceError("BRIDGE_FAILED")):
+                with self.assertRaises(SourceError):
+                    wikidata.run(self.db, None, "portraits", NOW)
+            with patch.object(wikidata, "bridge", side_effect=lambda _, names: dict.fromkeys(json.loads(names))) as asks:
+                self.assertEqual(wikidata.run(self.db, None, "portraits", NOW), (0, 20))
+                self.assertEqual(json.loads(asks.call_args.args[1]), [f"Coach {i}" for i in range(7303, 7323)])
+                self.assertEqual(wikidata.run(self.db, None, "portraits", NOW), (0, 1))
+                self.assertEqual(json.loads(asks.call_args.args[1]), ["Coach 7323"])
+                self.assertEqual(wikidata.run(self.db, None, "portraits", NOW), (0, 0))
+                self.assertEqual(asks.call_count, 2)
+            self.assertEqual(x("SELECT photo_asset_id, portrait_lookup_version FROM core.coaches WHERE id=7300").fetchone(), (asset, 3))
+
+    def test_wikidata_portrait_write_skips_a_new_photo_or_a_corrected_name(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            rows = [(7401, "Coach One"), (7402, "Coach Two"), (7403, "Coach Three")]
+            for row in rows:
+                x("INSERT INTO core.coaches(id, name) VALUES (%s, %s)", row)
+            found = {name: {"url": f"https://example.test/{i}.jpg"} for i, name in rows}
+            asset = x("INSERT INTO core.assets(kind, source_url) VALUES ('photo', 'https://example.test/verified.jpg') RETURNING id").fetchone()[0]
+            x("UPDATE core.coaches SET photo_asset_id=%s WHERE id=7401", (asset,))
+            x("UPDATE core.coaches SET name='Corrected' WHERE id=7402")
+            x("SET LOCAL ROLE vega_collect")
+            self.assertEqual(wikidata.run(self.db, None, "portraits", NOW, prepared=(rows, found)), (1, 2))
+            x("RESET ROLE")
+            stored = x("""SELECT c.id, a.source_url, c.portrait_checked_at FROM core.coaches c
+                          LEFT JOIN core.assets a ON a.id=c.photo_asset_id WHERE c.id BETWEEN 7401 AND 7403 ORDER BY c.id""").fetchall()
+            self.assertEqual(stored, [(7401, "https://example.test/verified.jpg", None), (7402, None, None),
+                                      (7403, "https://example.test/7403.jpg", NOW)])
+
     def test_wikidata_coach_portraits_follow_identity_not_a_shared_name(self):
         x = self.db.execute
         with self.db.transaction(force_rollback=True):

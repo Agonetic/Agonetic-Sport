@@ -90,6 +90,9 @@ class KeyTest(unittest.TestCase):
         for expected in (
             root / "backend/archives/edition.mjs",
             root / "backend/tests/template_base.py",
+            root / "backend/tests/fixtures/openligadb/dfb-2025.json",
+            root / "backend/tests/fixtures/open_matchday/build_summary.json",
+            root / "backend/tests/fixtures/open_matchday/AUT_CUP_ofb-cup.fixtures_2627.csv",
             root / "dashboard/shared/competition-scope.js",
         ):
             self.assertIn(expected.resolve(), read_paths, f"{expected} missing from seed_key() inputs")

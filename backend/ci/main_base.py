@@ -34,11 +34,17 @@ def command(argv):
         return None
 
 
+def runs_from(page):
+    runs = page.get("workflow_runs") if isinstance(page, dict) else None
+    if isinstance(runs, list) and all(isinstance(run, dict) for run in runs):
+        return runs
+    return None
+
+
 def eligible(run, sha, repository_id):
     path = run.get("path")
     return (
-        isinstance(run, dict)
-        and run.get("head_sha") == sha
+        run.get("head_sha") == sha
         and run.get("head_branch") == "main"
         and run.get("event") in EVENTS
         and isinstance(path, str)
@@ -76,9 +82,10 @@ def verify_sha_green(repository, repository_id, sha):
         return False
     runs = []
     for page in pages:
-        if not isinstance(page, dict) or not isinstance(page.get("workflow_runs"), list):
+        batch = runs_from(page)
+        if batch is None:
             return False
-        runs += page["workflow_runs"]
+        runs.extend(batch)
     candidates = [r for r in runs if eligible(r, sha, repository_id)]
     if not candidates or not all(valid_run(r) for r in candidates):
         return False
@@ -120,13 +127,14 @@ def resolve(env):
         data = json.loads(recent.stdout)
     except ValueError:
         return None, "gh api answer is not JSON"
-    if not isinstance(data, dict) or not isinstance(data.get("workflow_runs"), list):
-        return None, "gh api answer missing workflow_runs"
+    runs = runs_from(data)
+    if runs is None:
+        return None, "gh api answer has malformed or missing workflow_runs"
 
     older_set = set(older)
     by_sha = {}
-    for run in data["workflow_runs"]:
-        cand = run.get("head_sha") if isinstance(run, dict) else None
+    for run in runs:
+        cand = run.get("head_sha")
         if isinstance(cand, str) and cand in older_set and eligible(run, cand, repository_id) and valid_run(run):
             by_sha.setdefault(cand, []).append(run)
 

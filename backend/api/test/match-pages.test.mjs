@@ -71,6 +71,62 @@ function counted({ now = () => context.now, refuse = () => null } = {}) {
 const matches = () => sql("SELECT match_id AS ident, id FROM api.match_detail_fixtures WHERE status='finished' ORDER BY match_id");
 const pageOf = ({ id }) => `/api/matches/${id}/page`;
 const opsOf = ({ id }) => `/api/ops/match-pages/${id}`;
+
+test("the published result survives a missing timeline and the page follows a corrected decision", { skip }, async () => {
+  const [match] = await sql("SELECT match_id AS ident,id FROM api.match_detail_fixtures WHERE id='m_aaaaa1'");
+  const path = `/api/matches/${match.id}/summary`, ask = counted({ now: () => context.now + 30 * DAY });
+  const change = (values) => sql(`UPDATE core.matches SET
+    home_score=$2,away_score=$3,home_score_90=$4,away_score_90=$5,home_score_et=$6,away_score_et=$7,
+    home_penalty_score=$8,away_penalty_score=$9,revision=revision+1 WHERE id=$1`, [match.ident, ...values]);
+  const [{ original }] = await sql(`SELECT ARRAY[home_score,away_score,home_score_90,away_score_90,
+    home_score_et,away_score_et,home_penalty_score,away_penalty_score] AS original FROM core.matches WHERE id=$1`, [match.ident]);
+  await clear();
+  try {
+    // Two reported goals cannot explain this score. The probability timeline must remain unavailable.
+    await change([3, 3, 3, 3, 3, 3, 0, 3]);
+    const first = await ask(path), full = await ask(pageOf(match));
+    const data = JSON.parse(first.text).data.match, parts = JSON.parse(full.text).data.parts;
+    assert.equal(parts[`/api/forecasts/live?match=${match.id}`].status, 404);
+    assert.deepEqual([data.regulation, data.extraTime, data.penalties], [[3, 3], true, [0, 3]]);
+    assert.deepEqual(parts[path].body.data.match, data);
+    assert.equal((await ask(path, { "if-none-match": first.etag })).status, 304);
+    const [query] = first.statements.filter((s) => s.includes("AS fixture") && s.includes("match_detail_fixtures"));
+    const [{ "QUERY PLAN": [{ Plan }] }] = await context.reader.read("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, [match.id]);
+    assert.equal(Plan["Temp Written Blocks"], 0);
+    const pending = [Plan];
+    while (pending.length) {
+      const step = pending.pop();
+      if (step["Relation Name"] === "team_elo") assert.equal(step["Actual Loops"], 0);
+      if (step["Relation Name"] === "matches" && step["Actual Loops"]) assert.ok(step["Actual Rows"] <= 1);
+      pending.push(...(step.Plans || []));
+    }
+    assert.equal(keep(match.ident, await toKeep(match)), true);
+    const kept = await ask(pageOf(match));
+    assert.equal(kept.line.kept, "kept");
+    assert.equal(kept.text, full.text);
+    await change([0, 0, 0, 0, null, null, 3, 0]);
+    const next = await ask(path, { "if-none-match": first.etag });
+    assert.equal(next.status, 200);
+    const direct = JSON.parse(next.text).data.match;
+    assert.deepEqual([direct.regulation, direct.extraTime, direct.penalties], [[0, 0], false, [3, 0]]);
+    const updated = await ask(pageOf(match), { "if-none-match": kept.etag });
+    assert.equal(updated.status, 200);
+    assert.deepEqual(JSON.parse(updated.text).data.parts[path].body.data.match, direct);
+    await change([3, 4, 3, 3, 3, 4, null, null]);
+    const after = JSON.parse((await ask(path)).text).data.match;
+    assert.deepEqual([after.regulation, after.extraTime, after.penalties], [[3, 3], true, null]);
+    await sql("UPDATE core.matches SET status='in_play',revision=revision+1 WHERE id=$1", [match.ident]);
+    for (const id of [match.id, "m_aaaaa6"]) {
+      const m = JSON.parse((await ask(`/api/matches/${id}/summary`)).text).data.match;
+      assert.deepEqual([m.regulation, m.extraTime, m.penalties], [undefined, undefined, undefined]);
+    }
+  } finally {
+    await sql("UPDATE core.matches SET status='finished' WHERE id=$1", [match.ident]);
+    await change(original);
+    await clear();
+  }
+});
+
 /** The page read for the worker, days after the match. */
 async function toKeep(match, at = context.now + 30 * DAY) {
   const answer = await counted({ now: () => at })(opsOf(match), { "x-vega-ops-key": KEY });
@@ -125,6 +181,7 @@ test("MK-C3 a page is served while its match has not changed, and its shape is t
     "UPDATE agg.match_pages SET form='2' WHERE match_id=$1", // line-ups previously followed the provider's home flag
     "UPDATE agg.match_pages SET form='3' WHERE match_id=$1", // shoot-outs and long stoppages previously extended the curve to 120
     "UPDATE agg.match_pages SET form='4' WHERE match_id=$1", // stale duplicate scorers and missing curves
+    "UPDATE agg.match_pages SET form='5' WHERE match_id=$1", // final decisions previously required a complete timeline
   ]) {
     await renewed();
     await sql(change, [match.ident]);

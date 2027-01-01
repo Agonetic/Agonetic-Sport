@@ -47,6 +47,13 @@ const periods = entries.map(({ period, ...e }, i) => ({
 }));
 const failures = [];
 await onScreens(root, out, async ({ page, open, name, phone }) => {
+  const headers = {
+    "access-control-allow-origin": "*",
+    "access-control-allow-headers": "*",
+  };
+  const missing = (r) => r.fulfill({ status: 404, headers, json: {} });
+  await page.route("**/api/rankings/match*", missing);
+  await page.route("**/api/forecasts/live*", missing);
   const cases = [
     "events",
     "shots",
@@ -151,10 +158,7 @@ await onScreens(root, out, async ({ page, open, name, phone }) => {
       const data = source[key];
       return r.fulfill({
         status: data ? 200 : 404,
-        headers: {
-          "access-control-allow-origin": "*",
-          "access-control-allow-headers": "*",
-        },
+        headers,
         json: { data },
       });
     });

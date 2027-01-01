@@ -51,10 +51,49 @@ export function routeSkeleton(pathname, search = "") {
 export const routeSkeletonScript = `try{var r=${JSON.stringify(ROUTE_SKELETONS)}[location.pathname.replace(/\\/$/,"")],p=new URLSearchParams(location.search),h=p.has("id"),k=!r?"":!r.needsId||h?(h&&r.idKind)||r.kind:r.directory&&!(r.unless||[]).some(function(n){return p.has(n)})?r.directory:"";k?document.documentElement.setAttribute("data-route-skeleton",k):document.documentElement.removeAttribute("data-route-skeleton")}catch{}`;
 
 /**
- * The page takes its place as soon as its HTML is read. React's server sends the skeleton, then the page in a hidden part
- * of the body, and a script that swaps them: 300 ms after the time it keeps in `$RT`, that of the last frame drawn. Here
- * `$RT` is always long past, so the swap is made at once. Without `$RT` (another React), nothing changes.
- * docs/audits/2026-12-27/FAILURE_MODES_HOME_FIRST.md
+ * Let React reveal ready content in its first frame. Even an overdue timer
+ * can run after that paint and show an unnecessary frame of placeholders.
+ * Once React records a frame, keep skipping its 300 ms fallback delay.
+ * See docs/audits/2026-12-27/FAILURE_MODES_HOME_FIRST.md.
  */
-export const pageShownScript =
-  'try{Object.defineProperty(window,"$RT",{get:function(){return-1e4},set:function(){}})}catch{}';
+function revealPage() {
+  let drawn = false;
+  let waiting = false;
+  // A tab can become hidden between scheduling and painting. Its frame
+  // then pauses. Drain the pending pairs with React's own release function,
+  // which empties this same queue before the frame can run again.
+  function hidden() {
+    if (
+      document.visibilityState === "hidden" &&
+      Array.isArray(window.$RB) &&
+      window.$RB.length &&
+      typeof window.$RV === "function"
+    )
+      window.$RV(window.$RB);
+  }
+  try {
+    Object.defineProperty(window, "$RT", {
+      get() {
+        if (
+          drawn ||
+          document.visibilityState !== "visible" ||
+          !Array.isArray(window.$RB) ||
+          typeof window.$RV !== "function"
+        )
+          return -1e4;
+        waiting = true;
+        document.addEventListener("visibilitychange", hidden);
+        return undefined;
+      },
+      set() {
+        drawn = true;
+        if (waiting) {
+          waiting = false;
+          document.removeEventListener("visibilitychange", hidden);
+        }
+      },
+    });
+  } catch {}
+}
+
+export const pageShownScript = `(${revealPage})()`;

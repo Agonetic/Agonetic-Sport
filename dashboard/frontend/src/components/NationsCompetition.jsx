@@ -8,6 +8,7 @@ import {
   CupStandingsHead,
 } from "./CupCompetition.jsx";
 import KnockoutBracket from "./KnockoutBracket.jsx";
+import { useParisDay } from "../hooks/useParisDay.js";
 import { useResource } from "../services/resources.js";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { cupMatchHref } from "../services/cup-matches.js";
@@ -187,6 +188,7 @@ export default function NationsCompetition({
   const { t, td } = useI18n();
   const hrefForMatch = (key) => cupMatchHref(f?.href, key);
   const season = competition.defaultSeason;
+  const today = useParisDay();
   const [league, setLeague] = useState("A"),
     [view, setView] = useState(initialView),
     [status, setStatus] = useState("finished"),
@@ -295,6 +297,7 @@ export default function NationsCompetition({
                 <Groups matches={matches} season={season} />
               ) : shown === "matches" ? (
                 <CupMatchList
+                  today={today}
                   matches={matches}
                   hrefForMatch={hrefForMatch}
                   status={status}

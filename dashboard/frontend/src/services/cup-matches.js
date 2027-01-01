@@ -315,6 +315,7 @@ export function normalizeSupplementalCup(results, fixtures) {
       roundName,
       round: readableRound(roundName),
       status: "finished",
+      ...(!played && { awarded: true }),
       gw: String(row.gw ?? "").trim(),
       ...ownSides(row),
     });
@@ -382,10 +383,15 @@ export function normalizeOpenCup(matches) {
       away = String(match.team2 || "").trim();
     if (!home || !away) return [];
     const canceled = match.status === "canceled";
-    const played = !canceled && match.status !== "awarded";
+    const awarded = match.status === "awarded";
+    const played = !canceled && !awarded;
     const regulation = pair(match.score?.ft),
       extra = played ? pair(match.score?.et) : null;
-    const score = canceled ? null : extra || regulation;
+    const score = canceled
+      ? null
+      : awarded
+        ? (pair(match.awardScore) ?? regulation)
+        : extra || regulation;
     const penalties = played && score ? shootout(match.score?.p) : null;
     const notes = [];
     if (extra) notes.push("après prolongation");
@@ -405,8 +411,15 @@ export function normalizeOpenCup(matches) {
         group: String(match.group || ""),
         number: Number.isInteger(match.num) ? match.num : null,
         round: readableRound(match.round, match.group),
-        status: canceled ? "canceled" : score ? "finished" : "scheduled",
-        ...(forecast && !canceled && { forecast }),
+        status: canceled
+          ? "canceled"
+          : score
+            ? "finished"
+            : awarded
+              ? "awarded"
+              : "scheduled",
+        ...(awarded && { awarded }),
+        ...(forecast && played && { forecast }),
         ...ownSides(match),
         ...(match.scorers && { scorers: match.scorers }),
       },

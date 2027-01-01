@@ -12,7 +12,12 @@ import useMatchSection from "../hooks/useMatchSection.js";
 import useMatchPlayerStats from "../hooks/useMatchPlayerStats.js";
 import useWidth from "../hooks/useWidth.js";
 import { clubLabel } from "../services/club-names.js";
-import { useMatchGrades } from "../services/match-grades.js";
+import {
+  leadingPlayers,
+  playerOf,
+  useMatchGrades,
+} from "../services/match-grades.js";
+import { matchGradeForDisplay } from "../services/grades.js";
 import { lineupView, playerRows } from "../services/match-tabs.js";
 import { minuteOf } from "../services/match-clock.js";
 import { probabilityLines } from "../services/forecasts.js";
@@ -705,8 +710,6 @@ function SoFar({ totals }) {
 }
 
 /* --------------------------------------------------------- activity zones */
-const rgb = (text) => (text.match(/[\d.]+/g) || [0, 0, 0]).map(Number);
-
 /** A team's touches as a relief that turns under the finger. */
 function Relief({ surface, side, flat, angle, onAngle }) {
   const canvas = useRef(null);
@@ -737,7 +740,7 @@ function Relief({ surface, side, flat, angle, onAngle }) {
     const css = getComputedStyle(node);
     const high = solid(css.color),
       low = solid(css.backgroundColor),
-      ink = rgb(css.outlineColor).length ? css.outlineColor : css.color;
+      ink = css.outlineColor;
     const ratio = Math.min(2, window.devicePixelRatio || 1);
     node.width = width * ratio;
     node.height = height * ratio;
@@ -930,18 +933,17 @@ function Zones({ match }) {
   );
 }
 
-function Best({ match, grades, rows, onPlayer }) {
+function Best({ match, grades, rows, leaderPool, onPlayer }) {
   const { w, td } = useWords();
   const byId = new Map(rows.map((row) => [row.id, row]));
-  const best = [...grades.entries()]
-    .filter(([, grade]) => Number.isFinite(grade.grade))
-    .sort((a, b) => b[1].grade - a[1].grade)
-    .slice(0, 5);
+  // Keep the summary's eight-player cutoff for a partial pool, then show its first five.
+  const best = leadingPlayers(leaderPool, grades, { count: 8 }).slice(0, 5);
   if (!best.length) return null;
   return (
     <Tile title={w("best")} className={s.best}>
       <ol>
-        {best.map(([id, grade]) => {
+        {best.map((grade) => {
+          const id = playerOf(grade);
           const row = byId.get(id);
           const side = (grade.teamId || row?.teamId) === match.away.id;
           return (
@@ -987,7 +989,13 @@ function Best({ match, grades, rows, onPlayer }) {
                         .join(" · ")}
                   </small>
                 </span>
-                <Grade value={grade.grade} />
+                <Grade
+                  scale={10}
+                  value={matchGradeForDisplay(
+                    grades.get(id),
+                    row?.grade ?? grade.grade,
+                  )}
+                />
               </button>
             </li>
           );
@@ -1001,18 +1009,9 @@ function Feed({ moments, now, onGo }) {
   const { w } = useWords();
   const told = moments.filter((m) => m.kind !== "shot");
   const last = told.findLast((m) => m.at <= now);
-  const list = useRef(null);
-  useEffect(() => {
-    const row = list.current?.querySelector("[data-last]");
-    if (row)
-      list.current.scrollTo({
-        top: row.offsetTop - list.current.clientHeight / 2 + 20,
-        behavior: "smooth",
-      });
-  }, [last?.id]);
   return (
     <Tile title={w("feed")} className={s.feed}>
-      <ol ref={list}>
+      <ol>
         {told.map((m) => (
           <li
             key={m.id}
@@ -1045,7 +1044,7 @@ function Feed({ moments, now, onGo }) {
 }
 
 /** A finished match on one board: the playhead moves every tile. */
-export default function MatchBoard({ match, review, past }) {
+export default function MatchBoard({ match, review, past, leaderPool }) {
   const f = useFootballData();
   const { w, number, ...texts } = useWords();
   const lineups = useMatchSection(match, "lineups");
@@ -1105,11 +1104,8 @@ export default function MatchBoard({ match, review, past }) {
     cards: told != null && match.coverage?.events !== false,
   };
   const access = useAccess("matchAnalysis");
-  const actions = useMatchSection(
-    match,
-    "advanced/actions",
-    access === "open" && Boolean(review?.rows?.length),
-  );
+  const canReadActions = access === "open" && Boolean(review?.rows?.length);
+  const actions = useMatchSection(match, "advanced/actions", canReadActions);
   const { track, moves } = useMemo(() => {
     const phases = matchPhases(actions.data, review?.rows);
     const track = phases && ballTrack(phases.actions, moments, end);
@@ -1221,13 +1217,15 @@ export default function MatchBoard({ match, review, past }) {
           >
             <Missing
               read={
-                actions.loading
-                  ? {}
-                  : {
-                      value: null,
-                      error: actions.read.error,
-                      retry: actions.read.retry,
-                    }
+                !canReadActions
+                  ? { value: null }
+                  : actions.loading
+                    ? {}
+                    : {
+                        value: null,
+                        error: actions.read.error,
+                        retry: actions.read.retry,
+                      }
               }
             />
           </PlanGate>
@@ -1259,7 +1257,7 @@ export default function MatchBoard({ match, review, past }) {
         </Tile>
       )}
       <Zones match={match} />
-      <Best {...{ match, grades, rows }} onPlayer={open} />
+      <Best {...{ match, grades, rows, leaderPool }} onPlayer={open} />
       <Feed moments={moments} now={now} onGo={head.go} />
     </div>
   );

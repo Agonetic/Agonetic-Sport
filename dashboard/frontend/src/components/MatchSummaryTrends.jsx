@@ -594,7 +594,15 @@ export function MatchStory({
     [hasRaw && "xg", "xG"],
     [points.length > 0 && "momentum", td("match.flowMomentum")],
   ].filter(([id]) => id);
-  if (!options.length) return null;
+  if (!options.length)
+    return period === "all" ? null : (
+      <section className="ms-story">
+        <header>
+          <h2>{td("match.detailedPeriodsUnavailable")}</h2>
+          <Periods periods={periods} period={period} change={change} />
+        </header>
+      </section>
+    );
   const [view, title] = options.find(([key]) => key === mode) ?? options[0];
   return (
     <section className="ms-story">

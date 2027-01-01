@@ -4,20 +4,29 @@ export const FIXTURE_TIME_ZONE = "Europe/Paris";
 const dayFormatters = new Map();
 /** The day of an instant in a time zone, « 2026-12-25 ». */
 export function zonedDay(value, timeZone) {
-  let formatter = dayFormatters.get(timeZone);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat("en-CA", {
+  let zone = dayFormatters.get(timeZone);
+  if (!zone) {
+    const formatter = new Intl.DateTimeFormat("en-CA", {
       timeZone,
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
     });
-    dayFormatters.set(timeZone, formatter);
+    zone = { formatter, days: new Map() };
+    dayFormatters.set(timeZone, zone);
   }
+  // Games often share a kickoff. Key by the exact instant so local
+  // midnight and clock changes still follow the formatter for this zone.
+  const { formatter, days } = zone;
+  const instant = new Date(value).getTime();
+  if (days.has(instant)) return days.get(instant);
   const parts = Object.fromEntries(
-    formatter.formatToParts(new Date(value)).map((p) => [p.type, p.value]),
+    formatter.formatToParts(instant).map((p) => [p.type, p.value]),
   );
-  return `${parts.year}-${parts.month}-${parts.day}`;
+  const day = `${parts.year}-${parts.month}-${parts.day}`;
+  if (days.size >= 128) days.clear();
+  days.set(instant, day);
+  return day;
 }
 export const parisDay = (value) => zonedDay(value, FIXTURE_TIME_ZONE);
 /** Still to come in the base after two whole Paris days: nobody gave its result (« Sans résultat »). */

@@ -1,11 +1,9 @@
 """The PannaData login's way into production (backend/panna/FAILURE_MODES.md GH278-ah, pass H1; written before the
 templates and scripts changed).
 
-One switch, SSM /vega/v2/panna-deploy (on or off), read by deploy.sh before anything changes. Off or absent, nothing of
-panna is touched: no secret, no parameter of a stack. On: secrets.sh creates the login's password and its URL; the
-worker stack's migrate task gets the password (and so applies backend/panna/sql and sets vega_v2_panna); the
-connections alarm counts the login's 4 connections. The worker image holds backend/panna/sql, nothing else of
-backend/panna. secrets.sh runs here for real against a stand-in `aws` that records its calls.
+A missing /vega/v2/panna-deploy leaves the stack setting alone. Off sets Panna=false and keeps stored credentials.
+On prepares the login's password and URL, passes the password to the migration task and counts four connections
+in the alarm. The image includes only SQL from backend/panna. An offline AWS stub records calls from secrets.sh.
 """
 
 import json

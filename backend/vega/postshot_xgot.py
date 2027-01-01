@@ -361,9 +361,8 @@ SELECT (SELECT count(*) FROM written) + (SELECT count(*) FROM cleared),
 REFRESH_SEASON_TRAJECTORIES_SQL = _refresh_trajectories_sql(changed_only=False)
 REFRESH_MATCHES_TRAJECTORIES_SQL = _refresh_trajectories_sql(changed_only=True)
 
-# A season's actions fill several GB. A pass reads them all when none has in WHOLE_EVERY (ops.daily_steps keeps the date), and
-# otherwise only those of the matches changed since that one: every writer of core.shots and core.match_actions dates the match,
-# as worker.due_seasons() counts on. OVERLAP covers a write begun before that pass and committed after it.
+# To avoid rereading several GB, use match and resource timestamps since the last full pass, overlapping one day
+# for late commits. The first pass after 14 days reads the whole season again to catch changes without a timestamp.
 WHOLE_EVERY = timedelta(days=14)
 OVERLAP = timedelta(days=1)
 

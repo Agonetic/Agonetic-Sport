@@ -1,9 +1,7 @@
 """Multilingual non-Latin club aliases (Japanese, Korean, Arabic, Cyrillic) for highlight matching.
 
-Keyed by normalized Latin club name (matching `highlights.normalize_text`). Used by
-`highlights.team_aliases` so official broadcasters in Japan (U-NEXT, WOWOW, DAZN JP, ABEMA),
-South Korea (SPOTV, Coupang Play), MENA (beIN SPORTS), Ukraine (Setanta Sports), and Russia
-(Okko Sport, Match TV on VK Video) match fixtures with zero false positives.
+`highlights.non_latin_team_aliases` looks up these spellings by normalized Latin club name.
+`highlights.team_aliases` uses a separate table for Latin shorthand.
 """
 
 NON_LATIN_CLUB_ALIASES: dict[str, tuple[str, ...]] = {

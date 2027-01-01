@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
-from template_base import fresh
+from template_base import fresh, role_dsn
 from vega.normalize import normalize_family
 from vega.sources import sportscore
 from vega.store import Store, StoreError
@@ -106,9 +106,7 @@ class ReviewedLeagueResults(unittest.TestCase):
                          WHERE competition_season_id=%s ORDER BY id""", (self.ed,)).fetchall()
 
     def scorers(self, *args, status="ok", year=None, mode="restore-reviewed-goals"):
-        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect")
-        if "--dry-run" in args:
-            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        env = dict(os.environ, V2_DATABASE_URL=role_dsn(DSN, dry_run="--dry-run" in args))
         result = subprocess.run(
             [sys.executable, "-m", "vega.panna", "--mode", mode, "--season", str(year or self.year),
              "--provider-key", self.key, *args], cwd=ROOT, env=env, text=True, capture_output=True, timeout=30)

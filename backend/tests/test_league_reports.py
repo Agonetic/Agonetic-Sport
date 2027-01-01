@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from urllib.parse import urlparse
 
-from template_base import fresh
+from template_base import fresh, role_dsn
 from vega.store import Store
 
 DSN = os.getenv("VEGA_V2_SOURCES_TEST_DSN")
@@ -88,10 +88,8 @@ class MissingRounds(unittest.TestCase):
 
     def command(self, *args, status="ok"):
         (self.base / "vega/sources/data/league_reports.json").write_text(json.dumps([self.review]))
-        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
+        env = dict(os.environ, V2_DATABASE_URL=role_dsn(DSN, dry_run="--dry-run" in args),
                    PYTHONPATH=os.pathsep.join((str(self.base), str(ROOT))))
-        if "--dry-run" in args:
-            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
         res = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "recover-league-reports",
                               "--provider-key", self.review["league"], "--season", str(self.year), *args],
                              env=env, cwd=self.base, capture_output=True, text=True, timeout=30)

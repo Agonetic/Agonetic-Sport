@@ -635,6 +635,7 @@ function OverviewContent({
         </p>
       )}
       <HomeTicker
+        firstCardsId={hasWeekSummary ? firstCardsId : undefined}
         results={results}
         internationals={internationals}
         ranks={ranks}
@@ -659,14 +660,6 @@ function OverviewContent({
             />
           </div>
         )}
-        {hasWeekSummary && firstCardsId && (
-          <link
-            rel="expect"
-            href={`#${firstCardsId}`}
-            blocking="render"
-            media="(min-width: 980px) and (scripting: enabled)"
-          />
-        )}
         {hasWeekSummary && (
           <div
             className={`home-stack ${featured ? "home-span-4" : "home-span-12"}`}
@@ -686,7 +679,6 @@ function OverviewContent({
               competition={win && competitions.get(leagueOf(win.match))}
               period={matchWeek}
             />
-            {firstCardsId && <span hidden id={firstCardsId} />}
           </div>
         )}
         {tables.length > 0 && (

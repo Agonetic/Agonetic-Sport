@@ -41,7 +41,9 @@ A page read by pieces (a line that stalls, a server that still reads) keeps its 
 
 ## When the cards arrive in separate packets
 
-The ready week includes a render hint that points to a marker after the weekly summary.
+The ready week points to the start of the strip in the following server segment.
+A marker inside the hidden player card can arrive before the script that reveals it.
+Without a strip there is no hint.
 It applies only when scripts run and the columns sit side by side. The head script
 releases a pending hint after 100 ms if the stream has not yet reached that marker.
 This leaves the existing streaming fallback available on stalled connections.

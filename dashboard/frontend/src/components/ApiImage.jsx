@@ -141,7 +141,9 @@ export default function ApiImage({
       ref={ref}
       src={directUrl || undefined}
       loading={priority || visible ? "eager" : loading}
-      fetchPriority={priority === "low" ? "low" : priority ? "high" : undefined}
+      fetchPriority={
+        priority === "low" ? "low" : priority ? "high" : props.fetchPriority
+      }
       decoding="async"
       onLoad={(event) => settle("onLoad", event)}
       onError={(event) => settle("onError", event)}

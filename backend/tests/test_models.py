@@ -3450,6 +3450,49 @@ class LeagueRoundsTest(unittest.TestCase):
         self.x("RESET ROLE")
         return changed
 
+    def test_a_replacement_with_the_same_home_and_away_clubs_holds_the_round(self):
+        from vega import worker
+
+        self.match(1, 1, 2, "2026-05-09")
+        self.play(1, 0.5)
+        self.name_rounds(1)
+        self.match(2, 4, 5, "2026-05-10")
+        self.match(3, 4, 5, "2026-05-11")
+        self.x("UPDATE core.matches SET status='postponed' WHERE id=2")
+        self.refresh("2026-05-10 01:00")
+        old = self.rows()
+        now = datetime(2026, 5, 10, 8, tzinfo=timezone.utc)
+        self.assertEqual(worker.rounds_due(self.db, now), [])
+        self.assertEqual(self.refresh("2026-05-10 08:00"), set())
+        self.assertEqual(self.rows(), old)
+        self.assertEqual(self.rounds(), {"r501": "open"})
+        self.x("UPDATE core.matches SET status='canceled' WHERE id=3")
+        self.assertEqual(worker.rounds_due(self.db, now), [2026])
+        self.assertEqual(self.refresh("2026-05-10 08:00"), {1})
+        self.assertEqual(self.rounds(), {"r501": "closed"})
+
+    def test_closure_waits_for_the_grade_year_of_the_recorded_match_date(self):
+        from vega import worker
+
+        self.match(1, 1, 2, "2026-07-31")
+        self.play(1, 0.5)
+        self.name_rounds(1)
+        self.x("UPDATE agg.power_runs SET started_at='2026-07-31 09:00Z' WHERE season_id=2025")
+        self.x("UPDATE agg.power_runs SET started_at='2026-08-01 03:00Z' WHERE season_id=2026")
+        now = datetime(2026, 8, 1, 10, tzinfo=timezone.utc)
+        for zone, kickoff in (("Europe/Paris", "2026-07-31 22:30Z"), ("UTC", "2026-08-01 00:30Z")):
+            with self.subTest(zone=zone), self.db.transaction(force_rollback=True):
+                self.x("SELECT set_config('TimeZone', %s, true)", (zone,))
+                self.x("UPDATE core.matches SET kickoff_at=%s WHERE id=1", (kickoff,))
+                self.refresh("2026-08-01 03:00")
+                self.assertEqual(worker.rounds_due(self.db, now), [])
+                self.assertEqual(self.refresh("2026-08-01 10:00"), set())
+                self.assertEqual(self.rounds(), {"r501": "open"})
+                self.x("UPDATE agg.power_runs SET started_at='2026-08-01 04:00Z' WHERE season_id=2025")
+                self.assertEqual(worker.rounds_due(self.db, now), [2026])
+                self.assertEqual(self.refresh("2026-08-01 10:00"), {1})
+                self.assertEqual(self.rounds(), {"r501": "closed"})
+
     def test_a_result_moved_from_an_open_round_counts_in_the_projection(self):
         from vega import forecast
 
@@ -4002,6 +4045,48 @@ class RoundWithoutDataTest(unittest.TestCase):
             self.match(match, day, round_id=500 + match)
             if match <= graded:
                 self.grade(match, players=100)
+
+    def test_a_canceled_result_with_grades_cannot_qualify_a_player_for_a_new_race(self):
+        self.season(graded=3, total=3)
+        self.refresh()
+        published = self.race_of("r503")
+        self.assertEqual(len(published), 11)
+        self.x("UPDATE core.matches SET status='canceled', home_score=NULL, away_score=NULL WHERE id=2")
+        self.x("INSERT INTO core.rounds(id, competition_season_id, name) VALUES (504, 1, '4')")
+        self.match(4, "2026-01-29", round_id=504)
+        self.grade(4, players=100)
+        self.x("UPDATE agg.player_match_grades SET player_id=200 WHERE match_id=4 AND player_id=100")
+        self.refresh()
+        self.assertEqual(self.race_of("r503"), published)
+        self.assertEqual([row[:3] for row in self.race_of("r504")], [(p, 3, 270) for p in range(101, 111)])
+
+    def test_a_late_result_counts_from_the_next_closure_even_after_restoring_grades(self):
+        from vega import rounds
+
+        self.season(graded=4, total=4)
+        self.refresh()
+        self.x("UPDATE agg.league_rounds SET closed_at='2026-02-02 12:00Z' WHERE round_key='r504'")
+        self.match(5, "2026-06-08", round_id=504)
+        self.grade(5, players=100)
+        june = datetime(2026, 6, 11, 12, tzinfo=timezone.utc)
+        self.assertEqual(self.refresh(june), {1})
+        self.assertEqual(self.race_of("r504")[0][:3], (100, 4, 360))
+        self.ungrade(4)
+        self.refresh(june)
+        self.assertEqual(self.race_of("r504")[0][:3], (100, 3, 270))
+        self.grade(4, players=100)
+        self.refresh(june)
+        self.assertEqual(self.race_of("r504")[0][:3], (100, 4, 360))
+        self.x("INSERT INTO core.rounds(id, competition_season_id, name) VALUES (505, 1, '5')")
+        self.match(6, "2026-06-10", round_id=505)
+        self.grade(6, players=100)
+        self.refresh(june)
+        self.assertEqual(self.race_of("r505")[0][:3], (100, 6, 540))
+        plan = self.x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + rounds.CLOSED_MATCHES, (1, "r504")).fetchone()[0][0]["Plan"]
+        self.assertEqual((plan["Actual Rows"], plan["Temp Written Blocks"]), (4, 0))
+        published = self.stored()
+        self.refresh(june)
+        self.assertEqual(self.stored(), published)
 
     def test_the_race_goes_on_when_the_source_stops_following_the_league(self):
         """100h. A club's possible minutes are those of its graded matches: nobody has a minute in the others. With them, a

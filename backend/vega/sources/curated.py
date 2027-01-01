@@ -179,19 +179,33 @@ def league_zones(conn):
             (key,),
         ).fetchone()
         teams = int(rule.get("teams") or 0)
-        if not edition or edition[1] != teams or teams < 2:
+        if not edition:
             unmatched += 1
             continue
-        conn.execute("DELETE FROM core.competition_zones WHERE competition_season_id = %s AND source = 'vega'", (edition[0],))
+        eligible = edition[1] == teams and teams >= 2
+        if not eligible:
+            unmatched += 1
+        retired = []
         up, up_po, down_po, down = (int(rule.get(k) or 0) for k in ("promotion", "promotionPlayoff", "relegationPlayoff", "relegation"))
         for zone, first, last in (("promotion", 1, up), ("promotion_playoff", up + 1, up + up_po),
                                   ("relegation_playoff", teams - down - down_po + 1, teams - down), ("relegation", teams - down + 1, teams)):
-            if last >= first >= 1:
-                conn.execute(
-                    "INSERT INTO core.competition_zones(competition_season_id, zone, position_from, position_to, source) VALUES (%s,%s,%s,%s,'vega')",
-                    (edition[0], zone, first, last),
-                )
-                written += 1
+            if not eligible or not last >= first >= 1:
+                retired.append(zone)
+                continue
+            written += conn.execute(
+                """INSERT INTO core.competition_zones AS z(competition_season_id, zone, position_from, position_to, source)
+                   VALUES (%s,%s,%s,%s,'vega')
+                   ON CONFLICT (competition_season_id, zone) DO UPDATE SET
+                     position_from=EXCLUDED.position_from, position_to=EXCLUDED.position_to, updated_at=now()
+                   WHERE z.source='vega' AND (z.position_from, z.position_to)
+                     IS DISTINCT FROM (EXCLUDED.position_from, EXCLUDED.position_to)""",
+                (edition[0], zone, first, last),
+            ).rowcount
+        if retired:
+            written += conn.execute(
+                """DELETE FROM core.competition_zones WHERE competition_season_id=%s AND source='vega'
+                     AND zone=ANY(%s::core.zone_kind[])""", (edition[0], retired),
+            ).rowcount
     return written, unmatched
 
 
@@ -294,11 +308,10 @@ def cup_logos(conn):
                     if not found:
                         continue
                     asset = found[0]
-                conn.execute(
+                written += conn.execute(
                     "UPDATE core.competitions SET logo_asset_id = %s, updated_at = now() WHERE id = %s AND logo_asset_id IS NULL",
                     (asset, row[0]),
-                )
-                written += 1
+                ).rowcount
                 continue
             if asset is None:
                 # One asset per image, whatever the number of competitions it is the logo of.
@@ -308,8 +321,10 @@ def cup_logos(conn):
                 ).fetchone()[0]
                 conn.execute("UPDATE core.assets SET author = %s, updated_at = now() WHERE id = %s AND author IS DISTINCT FROM %s",
                              (logo.get("source"), asset, logo.get("source")))
-            conn.execute("UPDATE core.competitions SET logo_asset_id = %s, updated_at = now() WHERE id = %s AND logo_asset_id IS DISTINCT FROM %s", (asset, row[0], asset))
-            written += 1
+            written += conn.execute(
+                "UPDATE core.competitions SET logo_asset_id = %s, updated_at = now() WHERE id = %s AND logo_asset_id IS DISTINCT FROM %s",
+                (asset, row[0], asset),
+            ).rowcount
     return written, unmatched
 
 
@@ -490,13 +505,10 @@ def run(conn, get, scope, now):
         return identity.run(conn, get, "teams", now)
     for name, handler in (("league_zones", league_zones), ("cup_logos", cup_logos), ("sportscore_ids", sportscore_ids),
                           ("country_names", country_names), ("national_teams", national_teams),
+                          ("club_aliases", club_aliases), ("stadium_plans", stadium_plans),
                           ("editorial_lists", editorial_lists), ("player_facts", player_facts)):
         if scope == name:
             return handler(conn)
-    if scope == "club_aliases":
-        return club_aliases(conn)
-    if scope == "stadium_plans":
-        return stadium_plans(conn)
     if scope != "player_aliases":
         raise ValueError(scope)
     written = unmatched = 0

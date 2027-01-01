@@ -524,7 +524,6 @@ JOIN core.competitions c ON c.id = cs.competition_id
 JOIN core.teams th ON th.id = m.home_team_id
 JOIN core.teams ta ON ta.id = m.away_team_id
 WHERE m.status = 'finished' AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
-  AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL
   AND (cs.cup_key IS NULL OR (m.match_date IS NOT NULL AND (th.is_national IS TRUE) = (ta.is_national IS TRUE)
        AND (th.is_national OR cs.id NOT IN (SELECT competition_season_id FROM nations))))
   AND NOT EXISTS (SELECT 1 FROM core.provider_ids k WHERE k.entity_type = 'match' AND k.entity_id = m.id
@@ -1329,7 +1328,7 @@ def league_moves(conn, today, leagues, *, cache=True):
 
 
 def elo_groups(conn, matches):
-    """Each team's league or group and each one's division and country (a field has none), and the women's leagues:
+    """Each team's league or group and each one's division and country (a field has none), and the women's competitions:
     (leagues, tiers, countries, women). Reads only."""
     teams = {t for m in matches for t in (m[3], m[4])}
     clubs, names = {}, {}
@@ -1342,10 +1341,12 @@ def elo_groups(conn, matches):
         """SELECT c.id, c.country_code, (SELECT p.provider_key FROM core.provider_ids p WHERE p.entity_type = 'competition'
              AND p.entity_id = c.id AND p.provider = 'pitchapi' AND p.is_current LIMIT 1),
              coalesce(c.is_women, false), c.gender
-           FROM core.competitions c WHERE c.id = ANY(%s)""", (sorted(l for l in set(leagues.values()) if not isinstance(l, tuple)),)
+           FROM core.competitions c WHERE c.id = ANY(%s)""", (sorted({m[9] for m in matches}),)
     ).fetchall()}
-    facts.update({l: (l[1], None, False) for l in set(leagues.values()) if isinstance(l, tuple) and not is_field(l)})
     women = {league for league, (_, key, is_w) in facts.items() if key in WOMEN or is_w}
+    groups = set(leagues.values())
+    facts = {league: facts[league] for league in groups if league in facts}
+    facts.update({l: (l[1], None, False) for l in groups if isinstance(l, tuple) and not is_field(l)})
     tiers = {league: TIERS.get(key, 1) for league, (_, key, _) in facts.items()}
     countries = {league: country for league, (country, _, _) in facts.items()}
     for group in [l for l in facts if isinstance(l, tuple) and l[0] == COMPLEMENTARY_LEAGUE]:
@@ -1417,13 +1418,17 @@ def refresh_elo(conn):
     from .sources import identity
 
     merge = {team: keep for team, keep, *_ in identity.pairs(conn)[0]}
-    fetched = conn.execute(ELO_MATCHES).fetchall()
+    fetched = merged_rows(conn.execute(ELO_MATCHES).fetchall(), merge)
+    weights = match_stakes(conn)
+    nations, seed_edition, national_seeds, steps, neutral, national_set = nation_inputs(conn, fetched, merge, weights)
+    # A pending merge can make an apparently unflagged team a national side.
+    eligible = [r for r in fetched if (r[3] in nations) == (r[4] in nations)]
     # The clubs' pass reads today's population (every match but the internationals editions'), the national pass
     # every national match (§51).
-    matches = elo_matches(merged_rows([r for r in fetched if not (r[12] or "").startswith(INTERNATIONALS)], merge))
-    every = elo_matches(merged_rows(fetched, merge))
+    matches = elo_matches([r for r in eligible if not (r[12] or "").startswith(INTERNATIONALS)])
+    every = elo_matches(eligible)
     leagues, tiers, countries, women = elo_groups(conn, matches)
-    weights = match_stakes(conn)
+    women_clubs = {team for m in matches if m[9] in women for team in m[3:5]}
     previous, was_measured = {}, set()
     for league, entry, linked in conn.execute("SELECT competition_id, entry_level, linked FROM agg.league_levels").fetchall():
         previous[league] = entry
@@ -1432,7 +1437,6 @@ def refresh_elo(conn):
     moves = league_moves(conn, conn.execute("SELECT current_date").fetchone()[0], {l for l in leagues.values() if not isinstance(l, tuple)})
     seeds, errors, settings = every_level(matches, leagues, weights=weights, moves=moves, tiers=tiers, countries=countries,
                                           apart=women, previous=previous)
-    nations, seed_edition, national_seeds, steps, neutral, national_set = nation_inputs(conn, every, merge, weights)
     rows, national_rows, stored = elo_passes(matches, every, nations, seeds=seeds, leagues=leagues, weights=weights,
                                              nation_seeds=national_seeds, nation_steps=steps, nation_neutral=neutral)
     present = {s for (s,) in conn.execute("SELECT id FROM core.seasons").fetchall()}
@@ -1472,9 +1476,10 @@ def refresh_elo(conn):
                -- ranking below writes its seasons from 2021/22.
                CROSS JOIN LATERAL (SELECT t.is_national IS TRUE OR l.team_id = ANY(%s::int[]) AS national) n
                -- No match joins the women's clubs' Elo to the men's: they are ranked among themselves (272).
-               CROSS JOIN LATERAL (SELECT NOT n.national AND l.team_id = ANY(%s::int[]) AS women) w
+               CROSS JOIN LATERAL (SELECT NOT n.national AND
+                 (t.is_women IS TRUE OR t.gender = 'women' OR l.team_id = ANY(%s::int[])) AS women) w
                WHERE NOT n.national OR l.season_id < %s""",
-            (run, sorted(nations), sorted(team for team, league in leagues.items() if league in women), NATION_START_SEASON),
+            (run, sorted(nations), sorted(women_clubs), NATION_START_SEASON),
         )
         # The nations' world ranking from 2021/22 (§51).
         with conn.cursor().copy(
@@ -1548,8 +1553,9 @@ def refresh_elo(conn):
                               (EXCLUDED.version, EXCLUDED.margin_lam, EXCLUDED.margin_a,
                                EXCLUDED.margin_b, EXCLUDED.pooled_home_prior)""",
                      (run, CLUB_ELO_VERSION, elo_v2.CLUB_MARGIN_LAM, elo_v2.CLUB_MARGIN_A, elo_v2.CLUB_MARGIN_B, elo_v2.POOLED_HOME_PRIOR))
-        _publish(conn, run, "elo", None, len(rows) // 2)
-    return len(rows) // 2
+        published = len(stored) // 2
+        _publish(conn, run, "elo", None, published)
+    return published
 
 
 # Players: the role-relative method (§§ 4–8) --------------------------------

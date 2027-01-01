@@ -220,6 +220,46 @@ class CollectionTest(unittest.TestCase):
         self.read_label("2027/2028")
         self.assertEqual(self.held(), {"m_mls283": (MLS, "2027/2028")})
 
+    def test_overlapping_years_keep_one_result_at_the_latest_matching_receipt(self):
+        now = datetime(2028, 6, 1, tzinfo=timezone.utc)
+        older = now - timedelta(seconds=20)
+        for first, second in ((older, now), (now, older), (now, now)):
+            with self.subTest(first=first, second=second):
+                self.collect(LABELS["calendar year"])
+                receipts = {"2027": first, "2028": second}
+                for game in self.provider.items:
+                    game.update(status="finished", score_home=2, score_away=1)
+                final = self.provider.items[-1]
+                # The finished May fixture is included at both ends of a
+                # provider page boundary. Its normalized edition is identical.
+                self.provider.items.append(dict(final, season="2027"))
+                # A third agreeing copy must not undo the veto. A second,
+                # incomplete report must also fail the independent check.
+                source = next(g for g in self.provider.items if g["id"] == "m_mls282")
+                incomplete = next(g for g in self.provider.items if g["id"] == "m_mls273")
+                self.provider.items.extend([dict(source, season="2028", score_away=2),
+                                            dict(source, season="2028"),
+                                            dict(incomplete, season="2028", score_away=None)])
+                fetch = self.worker.fetch
+
+                def dated(family, path, params, **kwargs):
+                    result = fetch(family, path, params, **kwargs)
+                    return replace(result, collector_received_at=receipts[params["season"]])
+
+                with patch.object(self.worker, "fetch", dated), patch.object(worker_mod.fixture_results, "datetime") as clock:
+                    clock.now.return_value = now
+                    self.read_label("2027/2028")
+                    query = """SELECT match_key,observed_at,home_score,away_score,season_label,xmin::text
+                               FROM ops.independent_fixture_results
+                               WHERE match_key IN ('m_mls273','m_mls281','m_mls282','m_mls283')
+                               ORDER BY match_key"""
+                    saved = self.db.execute(query).fetchall()
+                    self.assertEqual([row[:-1] for row in saved], [
+                        ("m_mls281", first, 2, 1, "2027/2028"),
+                        ("m_mls283", now, 2, 1, "2027/2028")])
+                    self.read_label("2027/2028")
+                    self.assertEqual(self.db.execute(query).fetchall(), saved)
+
     def test_split_receipts_and_unrecognized_fields_reach_their_own_matches(self):
         self.collect(LABELS["calendar year"])
         now = datetime(2028, 6, 1, tzinfo=timezone.utc)

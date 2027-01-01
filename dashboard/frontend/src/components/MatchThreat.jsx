@@ -319,13 +319,14 @@ export default function MatchThreat({
   const whole = useMemo(() => {
     const open = sides.map((s) => threatMoves(lens.actions, s)),
       all = sides.map((s) => threatMoves(lens.actions, s, { setPieces: true }));
-    const lead = threatTotal(open[0]) >= threatTotal(open[1]) ? 0 : 1;
+    const totals = open.map(threatTotal);
+    const lead = totals[0] >= totals[1] ? 0 : 1;
     const best = threatLedger(open[lead]).sort(
       (a, b) => b.creates - a.creates,
     )[0];
     return {
-      open: open.map(threatTotal),
-      dead: all.map((m, i) => threatTotal(m) - threatTotal(open[i])),
+      open: totals,
+      dead: all.map((m, i) => threatTotal(m) - totals[i]),
       lead,
       best,
     };
@@ -335,15 +336,15 @@ export default function MatchThreat({
     ...ledger.flatMap((r) => [r.creates, r.receives]),
     0.001,
   );
-  const chosen =
-    player && moves[side].filter((e) => e.name === player || e.to === player);
-  const shots = (s) => view.rows.filter((r) => r.side === s && !r.ownGoal);
+  const chosen = ledger.some((r) => r.name === player)
+    ? moves[side].filter((e) => e.name === player || e.to === player)
+    : null;
+  const shots = Object.fromEntries(
+    sides.map((s) => [s, view.rows.filter((r) => r.side === s && !r.ownGoal)]),
+  );
+  const totals = completeXg && range.mode === "all" ? teamXg(match) : null;
   const xg = (s) =>
-    range.mode === "all" && teamXg(match)
-      ? teamXg(match)[s]
-      : completeXg
-        ? shots(s).reduce((t, r) => t + (r.shotXg || 0), 0)
-        : null;
+    totals?.[s] ?? shots[s].reduce((t, r) => t + (r.shotXg || 0), 0);
   const goals = (s) =>
     view.markers.filter((m) => m.kind === "goal" && m.side === s).length;
   // How likely the winner's goals were from its own shots, over the whole match.
@@ -522,8 +523,8 @@ export default function MatchThreat({
         )}
         <Ratio
           label={td("match.vx.count")}
-          home={shots("home").length}
-          away={shots("away").length}
+          home={shots.home.length}
+          away={shots.away.length}
         />
         <Ratio
           label={td("match.vx.goals")}

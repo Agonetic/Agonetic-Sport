@@ -256,16 +256,18 @@ export default function MatchSummary({
 }) {
   const f = useFootballData();
   const { match, goals } = review;
-  const [period, change] = useState("all");
+  const [requested, change] = useState("all");
+  const period = review.periods.some(([id]) => id === requested)
+    ? requested
+    : "all";
   const [picked, setPicked] = useState(null);
   const [choice, setMode] = useState(null);
-  const model = review.xgModel === "vega" && choice !== "xg" ? "vega" : "xg";
   const chart = useMemo(() => probabilityLines(probabilities), [probabilities]);
   const changes = useMemo(() => goalChanges(goals, chart), [goals, chart]);
   const players = useMatchPlayerStats(match);
   const windowed = useMemo(
-    () => shotWindow(review, period, model),
-    [review, period, model],
+    () => shotWindow(review, period, review.xgModel),
+    [review, period],
   );
   const { rows } = windowed;
   const active =
@@ -307,10 +309,7 @@ export default function MatchSummary({
           mode={choice}
           setMode={setMode}
           hasVega={review.xgModel === "vega"}
-          hasRaw={
-            match.coverage?.shots !== false &&
-            review.rows.some((row) => row.xg != null && row.minute != null)
-          }
+          hasRaw={review.xgModel === "xg"}
         />
         {active && (
           <Moment

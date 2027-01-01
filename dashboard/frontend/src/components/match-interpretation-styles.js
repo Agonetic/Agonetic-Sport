@@ -117,7 +117,6 @@ export const interpretationStyles = /* css */ `
   .ma-highlight {font-size:12px;gap:8px}
   .ma-choice button {padding:8px 6px}
   .ma-options {padding:4px}
-  .ma-subtotal,.ma-subtotal:last-child {padding-bottom:10px}
   .ma-scope {gap:6px}
   .ma-scope:has(.ma-reset) {width:100%;justify-content:space-between;flex-direction:row-reverse}
   .ma-scope:has(.ma-reset) .home-settings-segment {max-width:62vw}

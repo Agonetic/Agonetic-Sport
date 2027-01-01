@@ -159,7 +159,7 @@ test("GH129-o a season within 1 000 fixtures whose answer passes 4 MiB: HEAD and
   const first = await get("/api/fixtures?league=l_octets&season=2025%2F2026&status=all&limit=1");
   assert.equal(first.response.status, 200);
   assert.equal(first.body.data.matches[0].home_team.name.length, 2600);
-  for (const pin of ["", `&generation=${generation}`]) {
+  for (const pin of ["", `&generation=${generation}`, "&detail=nav", `&detail=nav&generation=${generation}`]) {
     const heavy = `league=l_octets&season=2025%2F2026${pin}`;
     const got = await ask(heavy);
     assert.equal(got.status, 413, `GET${pin}`);

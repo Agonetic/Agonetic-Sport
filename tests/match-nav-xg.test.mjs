@@ -137,13 +137,14 @@ test("seasonFixtures detail=nav selects xg_home/xg_away for finished matches and
   const seenSql = [];
   const mockRead = async (sql) => {
     seenSql.push(sql);
-    if (sql.includes("FROM api.editions e")) {
-      return [{ editions: [[1, 1, null, 2, 1, 1, 20]], total_matches: 2, forecast_ver: [[10, "2026-12-06T12:00:00Z"], [0, null], [0, null]] }];
-    }
     return [
       {
         version: "42",
         forecast_ver: "|",
+        navigation: {
+          editions: [[1, 1, null, 2, 1, 1, 20]],
+          forecast_ver: [[10, "2026-12-06T12:00:00Z"], [0, null], [0, null]],
+        },
         rows: [
           {
             id: "m_fin001",
@@ -164,8 +165,7 @@ test("seasonFixtures detail=nav selects xg_home/xg_away for finished matches and
             score_away: 2,
             score_penalty_home: null,
             score_penalty_away: null,
-            xg_home: 1.17,
-            xg_away: 0,
+            xg: [1.17, 0],
             forecast: null,
           },
           {
@@ -187,8 +187,7 @@ test("seasonFixtures detail=nav selects xg_home/xg_away for finished matches and
             score_away: null,
             score_penalty_home: null,
             score_penalty_away: null,
-            xg_home: null,
-            xg_away: null,
+            xg: null,
             forecast: {
               home_win: 0.6124,
               draw: 0.2365,
@@ -218,18 +217,15 @@ test("seasonFixtures detail=nav selects xg_home/xg_away for finished matches and
   assert.equal(Object.hasOwn(body.data.matches[1], "xg_away"), false);
   assert.deepEqual(body.data.matches[1].forecast, { home: 0.6124, draw: 0.2365, away: 0.1511 });
   assert.deepEqual(body.data.matches[1].rates, { home: 1.7542, away: 0.7429 });
-  const verSql = seenSql.find((s) => s.includes("FROM api.editions e"));
-  assert.ok(verSql?.includes("api.match_forecasts_meta"), "detail=nav 304 query must track api.match_forecasts_meta");
-  assert.ok(verSql?.includes("api.match_forecast_log_meta"), "detail=nav 304 query must track api.match_forecast_log_meta");
-  assert.doesNotMatch(verSql || "", /FROM api\.match_forecast_log\b/, "detail=nav 304 query must avoid 5-table api.match_forecast_log");
-  assert.ok(
-    seenSql.some(
-      (s) =>
-        s.includes("api.match_team_stat_rows") &&
-        s.includes("xg_home") &&
-        s.includes("xg_away") &&
-        s.includes("api.match_forecasts"),
-    ),
-    "detail=nav SQL must query api.match_team_stat_rows for xG and api.match_forecasts for forecasts",
-  );
+  assert.equal(seenSql.length, 1, "read the fixtures and their validator in a single snapshot");
+  const [rowSql, verSql] = seenSql[0].split("WITH nav_seasons AS");
+  assert.ok(verSql, "the validator has its own season scope");
+  assert.match(verSql, /FROM api\.editions e/);
+  assert.match(verSql, /api\.match_forecasts_meta\b/);
+  assert.match(verSql, /api\.match_forecast_log_meta\b/);
+  assert.doesNotMatch(verSql, /FROM api\.match_forecast_log\b/, "the validator uses metadata alone");
+  assert.match(rowSql, /api\.match_team_stat_rows\b/);
+  assert.match(rowSql, /ARRAY\[max\(s\.xg.*?f\.home_internal_id.*?f\.away_internal_id.*?AS xg\b/s);
+  assert.match(rowSql, /api\.match_forecasts\b/);
+  assert.match(rowSql, /api\.match_forecast_log\b/, "fixture rows retain the forecast fallback");
 });

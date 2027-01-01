@@ -4,11 +4,12 @@ import { compile } from "./support/render-component.mjs";
 import { openPage } from "./support/drive-component.mjs";
 import * as lensLib from "../dashboard/frontend/src/services/match-lens.js";
 import * as threat from "../dashboard/frontend/src/services/threat-map.js";
+import * as matchXg from "../dashboard/frontend/src/services/match-xg.js";
 import * as format from "../dashboard/frontend/src/services/format.js";
 
 const { default: Threat } = await compile("components/MatchThreat.jsx", {
   "../services/analysis-models.js": {}, "../services/match-lens.js": lensLib,
-  "../services/threat-map.js": threat, "../services/match-xg.js": {},
+  "../services/threat-map.js": threat, "../services/match-xg.js": matchXg,
   "./HomeCommon.jsx": { clubLabel: String }, "./UI.jsx": {}, "./analysis-kit.jsx": format,
 });
 const match = { home: { name: "Home", id: "h" }, away: { name: "Away", id: "a" } };

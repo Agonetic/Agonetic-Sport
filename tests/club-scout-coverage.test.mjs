@@ -144,6 +144,21 @@ test("an empty cohort draws no bogus axes while a measured zero is a point", () 
   a.values.keeper = 0;
   assert.match(plot(), /<svg/);
   assert.doesNotMatch(plot(), /NaN|Infinity/);
+  const measured = render(LeaguePlot, {
+    dossier: {
+      clubs: [a],
+      self: a,
+      id: "a",
+      stats: { finishing: { median: 0 }, keeper: { median: 0 } },
+    },
+    x: "finishing",
+    y: "keeper",
+    invertY: true,
+  });
+  assert.equal(measured.match(/class="plotGrid"/g).length, 6);
+  assert.equal(measured.match(/class="plotMedian"/g).length, 2);
+  assert.equal(measured.match(/vector-effect="non-scaling-stroke"/g).length, 8);
+  assert.match(measured, /data-self="true"/);
 });
 
 const trendRow = (day, xg, season = "2025/2026") => ({
@@ -162,6 +177,12 @@ test("the xG scale includes both rolling means from previous matches", () => {
     previous: lead,
   });
   const heights = [...html.matchAll(/cy="([^"]+)"/g)].map((m) => Number(m[1]));
+  assert.deepEqual(
+    [...html.matchAll(/data-dot="(\w+)" data-match="(\d+)"/g)].map(
+      ([, side, id]) => side + id,
+    ),
+    ["against1", "for1", "against2", "for2"],
+  );
   assert.ok(heights.length >= 6);
   assert.ok(
     heights.every((y) => y >= 0 && y <= 260),
@@ -200,7 +221,7 @@ test("set piece indicators are withheld without a shot feed and still wait for d
 });
 
 const { clubSquad } = load("services/club-analysis.js");
-const { SquadTable, LeagueTable, MatchRows } = load(
+const { SquadTable, LeagueTable, MatchRows, ExpectedGapTable } = load(
   "components/ClubScoutUI.jsx",
 );
 const { Squad, Matches, Upcoming } = tree({
@@ -297,6 +318,18 @@ test("xG difference uses the stated per-match units on paired games", () => {
   const html = render(LeagueTable, { dossier: { id: "a", clubs: [club] } });
   assert.match(html, /\+2,0<\/td><\/tr>/);
   assert.ok(html.includes(td("club.partOfMatches", { part: 2, total: 3 })));
+  const compared = render(ExpectedGapTable, {
+    dossier: {
+      id: "a",
+      clubs: [
+        { ...club, league: { name: "Cup" } },
+        { ...club, id: "b", name: "B", league: { name: "League" } },
+      ],
+    },
+  });
+  assert.equal((compared.match(/<a /g) || []).length, 1);
+  assert.match(compared, /title="A">A<small[^>]*> · Cup/);
+  assert.match(compared, /title="B">B<small[^>]*> · League/);
 });
 
 test("a missing competition falls back to all without losing a valid returning selection", async (t) => {

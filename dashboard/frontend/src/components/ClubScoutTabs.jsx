@@ -1,8 +1,6 @@
 "use client";
 
 import { CompetitionPicker } from "./CompetitionPicker.jsx";
-/* Club profile tabs: identity rail and the overview, statistics, style,
- * matches and squad tabs (the player profile adapted to a club). */
 import React, { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Segments, Skeleton } from "./UI.jsx";
@@ -62,7 +60,7 @@ import {
   GameState,
   GoalPeriods,
   Kpis,
-  LeaguePlot,
+  StylePlot,
   LeagueTable,
   mixedReferential,
   MatchRowLink,
@@ -747,44 +745,34 @@ export function Overview({ dossier, onTab, base = dossier, levels }) {
                 <PhaseBars dossier={dossier} phases={PHASES} />
               </div>
               <div className={s.reading}>
-                <div>
-                  <h4>{td("club.perf.strengths")}</h4>
-                  <ul>
-                    {strengths.map(({ key, centile }) => (
-                      <li key={key}>
-                        <span>
-                          {localizeClubMetricLabel(key, td, METRICS[key].label)}
-                        </span>
-                        <b>P{centile}</b>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-                <div>
-                  <h4>{td("club.perf.watchOut")}</h4>
-                  <ul>
-                    {weaknesses.map(({ key, centile }) => (
-                      <li key={key}>
-                        <span>
-                          {localizeClubMetricLabel(key, td, METRICS[key].label)}
-                        </span>
-                        <b>P{centile}</b>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
+                {[
+                  [td("club.perf.strengths"), strengths],
+                  [td("club.perf.watchOut"), weaknesses],
+                ].map(([label, metrics]) => (
+                  <div key={label}>
+                    <h4>{label}</h4>
+                    <ul>
+                      {metrics.map(({ key, centile }) => (
+                        <li key={key}>
+                          <span>
+                            {localizeClubMetricLabel(
+                              key,
+                              td,
+                              METRICS[key].label,
+                            )}
+                          </span>
+                          <b>P{centile}</b>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
               </div>
             </div>
           </div>
         )}
         <div className={s.profileTags}>
-          <div className={c.tags}>
-            {styleTags(self, td).map((tag) => (
-              <span key={tag} className={c.tag}>
-                {tag}
-              </span>
-            ))}
-          </div>
+          <div className={c.tags}>{tagSpans(styleTags(self, td))}</div>
           <button className={s.railLink} onClick={() => onTab("style")}>
             {td("club.perf.seeStyle")}
           </button>
@@ -847,18 +835,14 @@ export function Upcoming({ dossier, limit = 6, known }) {
     }
   }
   const [now, setNow] = useState(() => Date.now());
-  const liveCandidateIds = useMemo(
-    () =>
-      shown
-        .filter(
-          (m) =>
-            isLiveWindow(m, now) ||
-            isProvisionalFallbackWindow(m, now) ||
-            m.status === "in_play",
-        )
-        .map((m) => m.id),
-    [shown, now],
-  );
+  const liveCandidateIds = shown
+    .filter(
+      (m) =>
+        isLiveWindow(m, now) ||
+        isProvisionalFallbackWindow(m, now) ||
+        m.status === "in_play",
+    )
+    .map((m) => m.id);
   const ticking = liveCandidateIds.length > 0;
   useEffect(() => {
     if (!ticking) return;
@@ -891,10 +875,7 @@ export function Upcoming({ dossier, limit = 6, known }) {
     const timer = window.setTimeout(() => setNow(Date.now()), delay);
     return () => window.clearTimeout(timer);
   }, [ticking, shown, now]);
-  const liveScores = useLiveScores(
-    liveCandidateIds,
-    liveCandidateIds.length > 0,
-  );
+  const liveScores = useLiveScores(liveCandidateIds, ticking);
   const opponentOf = (match) =>
     match.home.id === dossier.id ? match.away : match.home;
   // An opponent outside the league (Europe, cups) is placed by its club Elo among the
@@ -1320,6 +1301,13 @@ function ClubGate({ dossier, block, ...gate }) {
 
 /* ------------------------------------------------------------ style */
 
+const tagSpans = (tags) =>
+  tags.map((tag) => (
+    <span key={tag} className={c.tag}>
+      {tag}
+    </span>
+  ));
+
 export function Style({ dossier, detailState }) {
   const { td, locale } = useI18n();
   const tags = styleTags(dossier.self, td);
@@ -1334,11 +1322,7 @@ export function Style({ dossier, detailState }) {
           >
             {tags.length > 0 && (
               <div className={c.tags} style={{ marginBottom: 18 }}>
-                {tags.map((tag) => (
-                  <span key={tag} className={c.tag}>
-                    {tag}
-                  </span>
-                ))}
+                {tagSpans(tags)}
               </div>
             )}
             <StyleSpectrum dossier={dossier} />
@@ -1408,20 +1392,7 @@ export function Style({ dossier, detailState }) {
             term="Carte des styles"
             text={td("club.style.mapText")}
           >
-            <LeaguePlot
-              dossier={dossier}
-              x="possession"
-              y="ppda"
-              invertY
-              fill
-              yLabel={td("club.style.ppdaAxis")}
-              quadrants={[
-                [td("club.style.qPressNoBall"), "top-left"],
-                [td("club.style.qDomPress"), "top-right"],
-                [td("club.style.qLowBlock"), "bottom-left"],
-                [td("club.style.qPatientPoss"), "bottom-right"],
-              ]}
-            />
+            <StylePlot dossier={dossier} />
           </Card>
           <Card
             title={td("club.style.chancesTitle")}
@@ -1756,5 +1727,3 @@ export function Squad({ dossier, detailState }) {
     </div>
   );
 }
-
-/* -------------------------------------------------------- comparison */

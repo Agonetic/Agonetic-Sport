@@ -10,11 +10,13 @@ import {
   DetailPending,
   Kpis,
   LeaguePlot,
+  StylePlot,
   ExpectedGapTable,
   LeagueTable,
   mixedReferential,
   MetricTable,
   MirrorBars,
+  PhaseRank,
   ShotMapCard,
   SituationTable,
   StyleSpectrum,
@@ -85,13 +87,6 @@ export function Synthesis({ dossier }) {
           </div>
           {PHASES.map((phase) => {
             const value = self.phases[phase.key];
-            const rank =
-              value == null
-                ? null
-                : 1 +
-                  dossier.clubs.filter(
-                    (club) => (club.phases[phase.key] ?? -1) > value,
-                  ).length;
             return (
               <div key={phase.key} className={`${c.card} ${s.phaseTile}`}>
                 <span>{localizeClubPhase(phase.key, td, phase.label)}</span>
@@ -104,12 +99,11 @@ export function Synthesis({ dossier }) {
                     )
                     .join(" · ")}
                 >
-                  {rank
-                    ? td("shared.rankOfTotal", {
-                        rank: ordinal(rank, lang),
-                        total,
-                      })
-                    : td("club.unranked")}
+                  <PhaseRank
+                    clubs={dossier.clubs}
+                    phase={phase}
+                    value={value}
+                  />
                 </small>
               </div>
             );
@@ -242,20 +236,7 @@ export function WithoutBall({ dossier }) {
           term="Carte des styles défensifs"
           text={td("club.adv.defStyleText")}
         >
-          <LeaguePlot
-            dossier={dossier}
-            x="possession"
-            y="ppda"
-            invertY
-            fill
-            yLabel={td("club.style.ppdaAxis")}
-            quadrants={[
-              [td("club.style.qPressNoBall"), "top-left"],
-              [td("club.style.qDomPress"), "top-right"],
-              [td("club.style.qLowBlock"), "bottom-left"],
-              [td("club.style.qPatientPoss"), "bottom-right"],
-            ]}
-          />
+          <StylePlot dossier={dossier} />
         </Card>
         <Card
           title={td("club.adv.withoutBallTitle")}

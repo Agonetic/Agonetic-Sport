@@ -13,6 +13,7 @@ import { Hint, Term } from "./Hint.jsx";
 import { explain } from "../services/glossary.js";
 import { clubLabel } from "../services/club-names.js";
 import {
+  median,
   METRICS,
   SITUATION_LABELS,
   STYLE_AXES,
@@ -112,13 +113,6 @@ export function ClubEmptySeason({ dossier, played = 0, children }) {
   );
 }
 
-/**
- * Plain images: the site's reveal deadline would freeze Media elements that
- * mount after a long read into their initials. The source goes through the
- * site's checked resolver, as Media's does: an Agonetic reference is read through
- * /api/assets, never from its reserved host; a refused one shows the initials.
- * A failure belongs to its source: a new url is a new attempt, as Media's (VI-30).
- */
 /** The club pages' image is the site's Media (lazy, queued, decoded before it shows). */
 export function Picture({
   name = "",
@@ -141,19 +135,8 @@ export function Picture({
   );
 }
 
-export const Crest = ({
-  club,
-  className = "crest",
-  label,
-  priority = false,
-}) => (
-  <Picture
-    name={club?.name || ""}
-    url={club?.imageUrl}
-    className={className}
-    label={label}
-    priority={priority}
-  />
+export const Crest = ({ club, ...props }) => (
+  <Picture {...props} name={club?.name || ""} url={club?.imageUrl} />
 );
 
 /** `fold`: on a phone the card shows closed, its heading alone (PhoneFold). */
@@ -308,6 +291,8 @@ export function MetricTable({ dossier, keys, club = dossier.self, caption }) {
               rank = club.ranks?.[key];
             const label = localizeClubMetricLabel(key, td, metric.label);
             const info = localizeClubMetricInfo(key, td, metric.info);
+            const format = (value) =>
+              formatClubMetric(metric, value, locale, { total: metric.total });
             return (
               <tr key={key}>
                 <th scope="row">
@@ -317,20 +302,9 @@ export function MetricTable({ dossier, keys, club = dossier.self, caption }) {
                   </RankingTrigger>
                   <Info text={info} label={metric.label} name={label} />
                 </th>
-                <td>
-                  {formatClubMetric(metric, club.values[key], locale, {
-                    total: metric.total,
-                  })}
-                </td>
+                <td>{format(club.values[key])}</td>
                 <td className={s.muted}>
-                  {formatClubMetric(
-                    metric,
-                    dossier.stats[key]?.median,
-                    locale,
-                    {
-                      total: metric.total,
-                    },
-                  )}
+                  {format(dossier.stats[key]?.median)}
                 </td>
                 <td>{rank ? `${ordinal(rank, lang)} / ${total}` : "—"}</td>
                 <td>
@@ -358,6 +332,17 @@ export function MetricTable({ dossier, keys, club = dossier.self, caption }) {
 
 /* --------------------------------------------------------- phase bars */
 
+export function PhaseRank({ clubs, phase, value }) {
+  const { td, lang } = useI18n();
+  if (value == null) return td("club.unranked");
+  const rank =
+    1 + clubs.filter((club) => (club.phases[phase.key] ?? -1) > value).length;
+  return td("shared.rankOfTotal", {
+    rank: ordinal(rank, lang),
+    total: clubs.length,
+  });
+}
+
 export function PhaseBars({
   dossier,
   phases,
@@ -366,18 +351,11 @@ export function PhaseBars({
 }) {
   const { td, lang } = useI18n();
   const glossary = useGlossary(lang);
-  const total = dossier.clubs.length;
   return (
     <div className={s.phases}>
       {phases.map((phase) => {
         const value = club.phases?.[phase.key];
         const name = localizeClubPhase(phase.key, td, phase.label);
-        const rank =
-          value == null
-            ? null
-            : 1 +
-              dossier.clubs.filter((c) => (c.phases[phase.key] ?? -1) > value)
-                .length;
         return (
           <div className={s.phase} key={phase.key}>
             <span>
@@ -386,12 +364,7 @@ export function PhaseBars({
               </RankingTrigger>
               <Hint text={explain(phase.label, glossary)} label={name} />
               <small>
-                {rank
-                  ? td("shared.rankOfTotal", {
-                      rank: ordinal(rank, lang),
-                      total,
-                    })
-                  : td("club.unranked")}
+                <PhaseRank clubs={dossier.clubs} phase={phase} value={value} />
               </small>
             </span>
             {value == null ? <span /> : <PercentileBar value={value} />}
@@ -421,7 +394,7 @@ export function MirrorBars({ dossier, rows, club = dossier.self }) {
         <span>{td("club.opponents")}</span>
         <span />
       </div>
-      {rows.map(({ label, own, opp, digits = 1, unit = "" }) => {
+      {rows.map(({ label, own, opp, digits = 1 }) => {
         const ownValue = club.values[own],
           oppValue = club.values[opp];
         const all = values
@@ -434,10 +407,7 @@ export function MirrorBars({ dossier, rows, club = dossier.self }) {
           `${Math.max(0, Math.min(100, (100 * (v || 0)) / max))}%`;
         return (
           <div className={s.mirrorRow} key={label}>
-            <span>
-              {fmtNum(ownValue, digits, false, locale)}
-              {unit}
-            </span>
+            <span>{fmtNum(ownValue, digits, false, locale)}</span>
             <span className={s.mirrorTrack} data-side="own">
               <i style={{ width: pct(ownValue) }} />
               {ownMedian != null && (
@@ -457,10 +427,7 @@ export function MirrorBars({ dossier, rows, club = dossier.self }) {
                 />
               )}
             </span>
-            <span>
-              {fmtNum(oppValue, digits, false, locale)}
-              {unit}
-            </span>
+            <span>{fmtNum(oppValue, digits, false, locale)}</span>
           </div>
         );
       })}
@@ -471,17 +438,35 @@ export function MirrorBars({ dossier, rows, club = dossier.self }) {
 
 /* --------------------------------------------------------- league plot */
 
+export function StylePlot({ dossier }) {
+  const { td } = useI18n();
+  return (
+    <LeaguePlot
+      dossier={dossier}
+      x="possession"
+      y="ppda"
+      invertY
+      fill
+      yLabel={td("club.style.ppdaAxis")}
+      quadrants={[
+        [td("club.style.qPressNoBall"), "top-left"],
+        [td("club.style.qDomPress"), "top-right"],
+        [td("club.style.qLowBlock"), "bottom-left"],
+        [td("club.style.qPatientPoss"), "bottom-right"],
+      ]}
+    />
+  );
+}
+
 /** Every league club placed on two indicators, crests as marks. */
 export function LeaguePlot({
   dossier,
   x,
   y,
   invertY = false,
-  invertX = false,
   xLabel,
   yLabel,
   quadrants = [],
-  highlight = [],
   ratio,
   fill = false,
 }) {
@@ -506,7 +491,7 @@ export function LeaguePlot({
   const m = { l: 8, r: 3, t: 4, b: 10 };
   const px = (v) => {
     const t = (v - x0) / (x1 - x0);
-    return m.l + (invertX ? 1 - t : t) * (100 - m.l - m.r);
+    return m.l + t * (100 - m.l - m.r);
   };
   const py = (v) => {
     const t = (v - y0) / (y1 - y0);
@@ -515,6 +500,21 @@ export function LeaguePlot({
   const mx = dossier.stats[x]?.median,
     my = dossier.stats[y]?.median;
   const ticks = (lo, hi) => [0.15, 0.5, 0.85].map((t) => lo + (hi - lo) * t);
+  const guide = (axis, value, median = false) => {
+    const vertical = axis === "x";
+    const p = vertical ? px(value) : py(value);
+    return (
+      <line
+        key={axis + (median ? "median" : value)}
+        x1={vertical ? p : m.l}
+        x2={vertical ? p : 100 - m.r}
+        y1={vertical ? m.t : p}
+        y2={vertical ? 100 - m.b : p}
+        className={median ? s.plotMedian : s.plotGrid}
+        vectorEffect="non-scaling-stroke"
+      />
+    );
+  };
   return (
     <div
       className={fill ? `${s.plot} ${s.plotFill}` : s.plot}
@@ -522,60 +522,19 @@ export function LeaguePlot({
       onMouseLeave={() => setHover(null)}
     >
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-        {ticks(x0, x1).map((v) => (
-          <line
-            key={`x${v}`}
-            x1={px(v)}
-            x2={px(v)}
-            y1={m.t}
-            y2={100 - m.b}
-            className={s.plotGrid}
-            vectorEffect="non-scaling-stroke"
-          />
-        ))}
-        {ticks(y0, y1).map((v) => (
-          <line
-            key={`y${v}`}
-            y1={py(v)}
-            y2={py(v)}
-            x1={m.l}
-            x2={100 - m.r}
-            className={s.plotGrid}
-            vectorEffect="non-scaling-stroke"
-          />
-        ))}
-        {mx != null && (
-          <line
-            x1={px(mx)}
-            x2={px(mx)}
-            y1={m.t}
-            y2={100 - m.b}
-            className={s.plotMedian}
-            vectorEffect="non-scaling-stroke"
-          />
-        )}
-        {my != null && (
-          <line
-            y1={py(my)}
-            y2={py(my)}
-            x1={m.l}
-            x2={100 - m.r}
-            className={s.plotMedian}
-            vectorEffect="non-scaling-stroke"
-          />
-        )}
+        {ticks(x0, x1).map((v) => guide("x", v))}
+        {ticks(y0, y1).map((v) => guide("y", v))}
+        {mx != null && guide("x", mx, true)}
+        {my != null && guide("y", my, true)}
       </svg>
       {ticks(x0, x1).map((v) => (
         <span
           key={`xl${v}`}
           className={s.plotAxis}
           style={{
-            position: "absolute",
             left: `${px(v)}%`,
             top: `${100 - m.b + 2}%`,
             transform: "translateX(-50%)",
-            fontSize: 11,
-            color: "var(--muted)",
           }}
         >
           {fmtNum(v, METRICS[x].digits, false, locale)}
@@ -584,36 +543,30 @@ export function LeaguePlot({
       {ticks(y0, y1).map((v) => (
         <span
           key={`yl${v}`}
+          className={s.plotAxis}
           style={{
-            position: "absolute",
             left: 0,
             top: `${py(v)}%`,
             transform: "translateY(-50%)",
-            fontSize: 11,
-            color: "var(--muted)",
           }}
         >
           {fmtNum(v, METRICS[y].digits, false, locale)}
         </span>
       ))}
       <span
+        className={s.plotAxis}
         style={{
-          position: "absolute",
           right: `${m.r}%`,
           bottom: 0,
-          fontSize: 11,
-          color: "var(--muted)",
         }}
       >
-        {resolvedXLabel} {invertX ? "←" : "→"}
+        {resolvedXLabel} →
       </span>
       <span
+        className={s.plotAxis}
         style={{
-          position: "absolute",
           left: `${m.l + 1}%`,
           top: 0,
-          fontSize: 11,
-          color: "var(--muted)",
         }}
       >
         {invertY ? "↓" : "↑"} {resolvedYLabel}
@@ -642,7 +595,7 @@ export function LeaguePlot({
           className={s.plotDot}
           // Every club shows its crest (user, 20 Nov 2026); a large referential draws them smaller.
           data-dense={clubs.length > 30 || undefined}
-          data-self={club.id === dossier.id || highlight.includes(club.id)}
+          data-self={club.id === dossier.id}
           style={{
             left: `${px(club.values[x])}%`,
             top: `${py(club.values[y])}%`,
@@ -707,12 +660,6 @@ export function spectrumScale(values) {
     ticks.push(Math.round(k * step * 1e6) / 1e6);
   return ticks;
 }
-
-const median = (values) => {
-  const v = [...values].sort((a, b) => a - b),
-    m = v.length >> 1;
-  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
-};
 
 export function StyleSpectrum({
   dossier,
@@ -1166,24 +1113,21 @@ export function XgTrend({ rows, previous, window = 5 }) {
               key={r.match.id ?? i}
               opacity={active == null || active === i ? 1 : 0.6}
             >
-              <circle
-                data-dot="against"
-                data-match={r.match.id}
-                cx={x(days[i])}
-                cy={y(r.opp.xg)}
-                r={active === i ? 4.5 : 3}
-                fill={AGAINST}
-                fillOpacity={active === i ? 1 : 0.55}
-              />
-              <circle
-                data-dot="for"
-                data-match={r.match.id}
-                cx={x(days[i])}
-                cy={y(r.own.xg)}
-                r={active === i ? 4.5 : 3}
-                fill={FOR}
-                fillOpacity={active === i ? 1 : 0.55}
-              />
+              {[
+                ["against", r.opp.xg, AGAINST],
+                ["for", r.own.xg, FOR],
+              ].map(([side, value, color]) => (
+                <circle
+                  key={side}
+                  data-dot={side}
+                  data-match={r.match.id}
+                  cx={x(days[i])}
+                  cy={y(value)}
+                  r={active === i ? 4.5 : 3}
+                  fill={color}
+                  fillOpacity={active === i ? 1 : 0.55}
+                />
+              ))}
             </g>
           ))}
           {known.length > 1 &&
@@ -2140,8 +2084,22 @@ export function SquadTable({ dossier, mark = null }) {
 /* --------------------------------------------------------- league table */
 
 /** A table's club: a link to its page, except the club the page is about. */
-function ClubCell({ club, self, children }) {
+function ClubCell({ club, self, position, withLeague = false }) {
   const f = useFootballData();
+  const children = (
+    <>
+      <span className={s.muted} style={{ width: 18, textAlign: "right" }}>
+        {position}
+      </span>
+      <Crest club={club} />
+      <span title={club.name}>
+        {clubLabel(club.name)}
+        {withLeague && (
+          <small className={s.muted}> · {club.league?.name}</small>
+        )}
+      </span>
+    </>
+  );
   if (self || !club.id) return <span className={s.clubCell}>{children}</span>;
   return (
     <Link
@@ -2235,16 +2193,11 @@ export function LeagueTable({ dossier, sort = "points", compact = false }) {
             return (
               <tr key={club.id} data-self={club.id === dossier.id}>
                 <th scope="row">
-                  <ClubCell club={club} self={club.id === dossier.id}>
-                    <span
-                      className={s.muted}
-                      style={{ width: 18, textAlign: "right" }}
-                    >
-                      {i + 1}
-                    </span>
-                    <Crest club={club} />
-                    <span title={club.name}>{clubLabel(club.name)}</span>
-                  </ClubCell>
+                  <ClubCell
+                    club={club}
+                    self={club.id === dossier.id}
+                    position={i + 1}
+                  />
                 </th>
                 <td className={s.muted}>
                   {sort === "xpts" ? club.position : club.xptsPosition}
@@ -2370,19 +2323,12 @@ export function ExpectedGapTable({ dossier }) {
             return (
               <tr key={club.id} data-self={club.id === dossier.id}>
                 <th scope="row">
-                  <ClubCell club={club} self={club.id === dossier.id}>
-                    <span
-                      className={s.muted}
-                      style={{ width: 18, textAlign: "right" }}
-                    >
-                      {i + 1}
-                    </span>
-                    <Crest club={club} />
-                    <span title={club.name}>
-                      {clubLabel(club.name)}
-                      <small className={s.muted}> · {club.league?.name}</small>
-                    </span>
-                  </ClubCell>
+                  <ClubCell
+                    club={club}
+                    self={club.id === dossier.id}
+                    position={i + 1}
+                    withLeague
+                  />
                 </th>
                 <td className={s.muted}>
                   {club.leaguePosition

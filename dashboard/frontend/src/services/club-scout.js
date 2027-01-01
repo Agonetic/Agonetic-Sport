@@ -1979,7 +1979,7 @@ export function centile(values, value, better = 1) {
   const raw = Math.round((100 * (below + equal / 2)) / values.length);
   return better === -1 ? 100 - raw : raw;
 }
-const median = (values) => {
+export const median = (values) => {
   if (!values.length) return null;
   const s = [...values].sort((a, b) => a - b),
     m = Math.floor(s.length / 2);

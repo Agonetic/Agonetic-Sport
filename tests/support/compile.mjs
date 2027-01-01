@@ -15,11 +15,11 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = path.resolve(
+export const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../..",
 );
-const requireLocal = createRequire(path.join(root, "dashboard/package.json"));
+export const requireLocal = createRequire(path.join(root, "dashboard/package.json"));
 const folder =
   process.env.VEGA_TEST_CACHE ||
   path.join(root, "dashboard/node_modules/.cache/vega-tests");

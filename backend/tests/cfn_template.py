@@ -15,6 +15,7 @@ Stack resolves what a policy names as deployed (parameters, !Ref, !GetAtt, !Sub,
 CloudFormation draws it), and allowed() evaluates statements as IAM does: an explicit Deny wins, then an Allow, else
 the request is refused; actions match without case, resources and condition values with IAM's wildcards (* and ?).
 """
+from bisect import bisect_right
 import functools
 import itertools
 from pathlib import Path
@@ -71,14 +72,7 @@ class Reader:
             self.i += 1
 
     def line_of(self, pos):
-        low, high = 0, len(self.starts) - 1
-        while low < high:
-            mid = (low + high + 1) // 2
-            if self.starts[mid] <= pos:
-                low = mid
-            else:
-                high = mid - 1
-        return low
+        return max(0, bisect_right(self.starts, pos) - 1)
 
     def end_line(self, pos):
         """After an inline node ending at `pos`: the rest of its line is blank or a comment; the next line is read next."""

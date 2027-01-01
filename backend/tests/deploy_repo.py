@@ -101,9 +101,6 @@ class Repo:
         if mode is not None:
             target.chmod(mode)
 
-    def remove(self, rel):
-        (self.path / rel).unlink()
-
     def commit(self, message):
         git(self.path, "add", "-A")
         git(self.path, "commit", "-q", "--allow-empty", "-m", message)

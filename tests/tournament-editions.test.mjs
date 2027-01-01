@@ -374,3 +374,8 @@ test("16. a tie opens its collected match: a day apart, another spelling", () =>
   assert.equal(attachNativeMatches(ties, [collected("a", "2026-06-29", "Netherlands", "Morocco"), collected("b", "2026-06-30", "Netherlands", "Morocco")], national)[0].id, undefined);
   assert.deepEqual(attachNativeMatches(ties, undefined), ties);
 });
+
+test("a collected World Cup year is not a separate historical edition", () => {
+  assert.equal(tournamentEdition("world-cup-history", 2026), null);
+  assert.deepEqual(tournamentEdition("world-cup", 2026), { id: WORLD_CUP_ID, edition: "2026" });
+});

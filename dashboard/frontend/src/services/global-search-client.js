@@ -31,7 +31,7 @@ function fetcherCache(fetcher) {
 export async function searchIdentities(
   query,
   season,
-  { signal, fetcher = fetch, now = Date.now } = {},
+  { signal, fetcher = fetch, now = Date.now, generation = "" } = {},
 ) {
   const q = canonicalSearchQuery(query);
   if (q.length < 2 || !season)
@@ -42,7 +42,7 @@ export async function searchIdentities(
       clubsHasMore: false,
     };
   const cache = fetcherCache(fetcher);
-  const key = `${season}\0${q}`;
+  const key = `${generation}\0${season}\0${q}`;
   const ts = now();
   const hit = cache.get(key);
   if (hit && hit.expires > ts) {

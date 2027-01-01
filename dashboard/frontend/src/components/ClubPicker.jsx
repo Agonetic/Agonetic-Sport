@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeCountry } from "../i18n/countries.js";
 import { countryLabel } from "../services/competition-selector.js";
@@ -22,41 +22,23 @@ export default function ClubPicker({
   onSelect,
   loading,
 }) {
-  const { t, td, lang } = useI18n();
-  const search = useClubSearch();
+  const { t, td } = useI18n();
   return (
     <SearchMenu
       label={label}
       placeholder={td("club.compare.placeholder")}
       suggestionsLabel={suggestionsLabel}
       suggestions={suggestions}
-      search={async (query, signal) =>
-        (await search(query, signal))
-          .filter((club) => club.id !== exclude)
-          .map((club) => ({
-            id: club.id,
-            name: club.name,
-            imageUrl: club.imageUrl,
-            meta: [
-              club.country &&
-                (localizeCountry(club.country, lang) ||
-                  countryLabel(club.country)),
-              club.league,
-            ]
-              .filter(Boolean)
-              .join(" · "),
-          }))
-      }
+      exclude={exclude}
       button={
         value ? (
-          <MenuItem item={value} meta={value.meta} />
+          <MenuItem item={value} />
         ) : (
           <span className={s.muted}>
             {loading ? t("clubs.loadingTeam") : td("club.compare.chooseClub")}
           </span>
         )
       }
-      renderItem={(item) => <MenuItem item={item} meta={item.meta} />}
       onSelect={onSelect}
     />
   );
@@ -64,67 +46,58 @@ export default function ClubPicker({
 
 /** The same menu for a player; `value`: { id, name, imageUrl, meta }. */
 export function PlayerPicker({ value, exclude, label, suggestions, onSelect }) {
-  const f = useFootballData();
-  const { td } = useI18n();
   const { tl } = useTools();
   return (
     <SearchMenu
       label={label}
       placeholder={tl("duel.search")}
       suggestions={suggestions}
-      search={async (query, signal) =>
-        (await searchIdentities(query, f.season, { signal })).players
-          .filter((player) => player.id !== exclude)
-          .map((player) => ({
-            id: player.id,
-            name: player.name,
-            imageUrl: player.image_url,
-            meta: player.team,
-          }))
-      }
+      player
+      exclude={exclude}
       button={
         value ? (
-          <PlayerItem item={value} />
+          <MenuItem player item={value} />
         ) : (
           <span className={s.muted}>{tl("duel.search")}</span>
         )
       }
-      renderItem={(item) => <PlayerItem item={item} />}
       onSelect={onSelect}
     />
   );
 }
-const PlayerItem = ({ item }) => (
-  <span className={s.menuItem}>
-    <Media
-      kind="player"
-      name={item.name}
-      url={item.imageUrl}
-      className={`crest ${s.picture}`}
-    />
-    <span>
-      <strong>{item.name}</strong>
-      {item.meta && <small>{item.meta}</small>}
-    </span>
-  </span>
-);
 
-/** Club search across every competition (published directory read). */
-function useClubSearch() {
-  const f = useFootballData();
-  const generation = compactGeneration(f.manifest);
-  const season = f.season || f.manifest?.defaultSeason;
-  return async (query, signal) => {
-    const result = await readCompact(
-      "clubs",
-      { season, leagues: "all", q: query, page: 1, limit: 8, generation },
-      { signal },
-    );
-    return result.data?.clubs || [];
-  };
+async function searchItems({ term, season, generation, player, lang }, signal) {
+  if (player) {
+    const { players } = await searchIdentities(term, season, {
+      signal,
+      generation,
+    });
+    return players.map(({ id, name, image_url, team }) => ({
+      id,
+      name,
+      imageUrl: image_url,
+      meta: team,
+    }));
+  }
+  const result = await readCompact(
+    "clubs",
+    { season, leagues: "all", q: term, page: 1, limit: 8, generation },
+    { signal },
+  );
+  return (result.data?.clubs || []).map(
+    ({ id, name, imageUrl, country, league }) => ({
+      id,
+      name,
+      imageUrl,
+      meta: [
+        country && (localizeCountry(country, lang) || countryLabel(country)),
+        league,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    }),
+  );
 }
-
-/* ------------------------------------------------------ search menu */
 
 /**
  * Dropdown with a search field: suggestions while the query is short, then
@@ -136,28 +109,35 @@ function SearchMenu({
   placeholder,
   suggestions = [],
   suggestionsLabel,
-  search,
-  minLength = 2,
-  itemKey = (item) => item.id,
-  renderItem,
+  player = false,
+  exclude,
   onSelect,
 }) {
-  const { td } = useI18n();
+  const { td, lang } = useI18n();
+  const f = useFootballData();
+  const season = f.season || f.manifest?.defaultSeason;
+  const generation = compactGeneration(f.manifest);
   const resolvedSuggestionsLabel =
     suggestionsLabel || td("club.search.suggestions");
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [found, setFound] = useState({
-    items: [],
-    loading: false,
-    error: null,
-  });
-  const [active, setActive] = useState(0);
+  const [found, setFound] = useState(null);
+  const [cursor, setActive] = useState(0);
+  const term = query.trim();
+  const request = useMemo(
+    () =>
+      term.length >= 2 ? { term, season, generation, player, lang } : null,
+    [term, season, generation, player, lang],
+  );
+  const result = found?.request === request ? found : null;
+  const choices = request ? result?.items || [] : suggestions;
+  const items = exclude
+    ? choices.filter((item) => item.id !== exclude)
+    : choices;
+  const active = cursor < items.length ? cursor : 0;
   const root = useRef(null),
     input = useRef(null);
   const listId = useId();
-  const typed = query.trim().length >= minLength;
-  const items = typed ? found.items : suggestions;
   useEffect(() => {
     if (!open) return;
     input.current?.focus();
@@ -169,33 +149,21 @@ function SearchMenu({
   }, [open]);
   useEffect(() => {
     setActive(0);
-    if (!typed) {
-      setFound({ items: [], loading: false, error: null });
-      return;
-    }
+    if (!request) return;
     const controller = new AbortController();
-    setFound((previous) => ({ ...previous, loading: true, error: null }));
     const timer = setTimeout(async () => {
       try {
-        const result = await search(query.trim(), controller.signal);
-        if (!controller.signal.aborted)
-          setFound({ items: result, loading: false, error: null });
+        const items = await searchItems(request, controller.signal);
+        if (!controller.signal.aborted) setFound({ request, items });
       } catch (error) {
-        if (!controller.signal.aborted)
-          setFound({
-            items: [],
-            loading: false,
-            error: error?.message || td("club.search.error"),
-          });
+        if (!controller.signal.aborted) setFound({ request, error });
       }
     }, 200);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-    // `search` is recreated on every render; the query drives the read.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, typed]);
+  }, [request]);
   const pick = (item) => {
     onSelect(item);
     setOpen(false);
@@ -240,10 +208,11 @@ function SearchMenu({
                   if (event.key === "Escape") setOpen(false);
                   else if (event.key === "ArrowDown") {
                     event.preventDefault();
-                    setActive((i) => Math.min(items.length - 1, i + 1));
+                    if (items.length)
+                      setActive(Math.min(items.length - 1, active + 1));
                   } else if (event.key === "ArrowUp") {
                     event.preventDefault();
-                    setActive((i) => Math.max(0, i - 1));
+                    setActive(Math.max(0, active - 1));
                   } else if (event.key === "Enter" && items[active]) {
                     event.preventDefault();
                     pick(items[active]);
@@ -252,12 +221,12 @@ function SearchMenu({
               />
             </label>
             <p className={s.menuHint}>
-              {!typed
+              {!request
                 ? resolvedSuggestionsLabel
-                : found.loading
+                : !result
                   ? td("club.search.searching")
-                  : found.error
-                    ? found.error
+                  : !result.items
+                    ? result.error?.message || td("club.search.error")
                     : items.length
                       ? td(pluralKey("club.search.results", items.length), {
                           count: items.length,
@@ -267,7 +236,7 @@ function SearchMenu({
             <ul className={s.menuList} id={listId} role="listbox">
               {items.map((item, i) => (
                 <li
-                  key={itemKey(item)}
+                  key={item.id}
                   id={`${listId}-${i}`}
                   role="option"
                   aria-selected={i === active}
@@ -275,7 +244,7 @@ function SearchMenu({
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => pick(item)}
                 >
-                  {renderItem(item)}
+                  <MenuItem item={item} player={player} />
                 </li>
               ))}
             </ul>
@@ -286,14 +255,23 @@ function SearchMenu({
   );
 }
 
-/** One line of a club or competition in a search menu. */
-function MenuItem({ item, meta }) {
+function MenuItem({ item, player }) {
+  const className = `crest ${s.picture}`;
   return (
     <span className={s.menuItem}>
-      <ClubCrest club={item} className={`crest ${s.picture}`} />
+      {player ? (
+        <Media
+          kind="player"
+          name={item.name}
+          url={item.imageUrl}
+          className={className}
+        />
+      ) : (
+        <ClubCrest club={item} className={className} />
+      )}
       <span>
         <strong>{item.name}</strong>
-        {meta && <small>{meta}</small>}
+        {item.meta && <small>{item.meta}</small>}
       </span>
     </span>
   );

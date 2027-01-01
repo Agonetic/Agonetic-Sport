@@ -10,7 +10,9 @@ import { compile } from "./support/render-component.mjs";
 import * as i18nConfig from "../dashboard/frontend/src/i18n/config.js";
 import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-preferences.js";
 import * as playerMatchesPage from "../dashboard/frontend/src/services/player-matches-page.js";
+import * as relay from "../dashboard/frontend/src/services/relay.js";
 import * as viewPages from "../dashboard/frontend/src/services/view-pages.js";
+import * as visitorOffer from "../dashboard/frontend/src/services/visitor-offer.js";
 import { publicPathname } from "../dashboard/frontend/src/services/route-data.js";
 import * as findsList from "../dashboard/frontend/src/services/finds-list.js";
 import * as stylesList from "../dashboard/frontend/src/services/styles-list.js";
@@ -30,7 +32,9 @@ async function loadProxy() {
     "./src/i18n/config.js": i18nConfig,
     "./src/services/home-bootstrap-preferences.js": homePrefs,
     "./src/services/player-matches-page.js": playerMatchesPage,
+    "./src/services/relay.js": relay,
     "./src/services/view-pages.js": viewPages,
+    "./src/services/visitor-offer.js": visitorOffer,
   });
   return proxy;
 }
@@ -314,6 +318,32 @@ test("SP-14 after a failure the same address waits before it reads again; the ot
   assert.ok((await site.finds("2026-2027", "O")).players.length);
   assert.ok(site.asked.every(([, headers]) => !headers.has("x-vega-edge-key")));
 });
+
+for (const stage of ["manifest", "players"]) {
+  test("SP-14 the minute starts when a slow " + stage + " request fails", async (t) => {
+    let down = true, attempts = 0;
+    const site = await keptLists(t, (url) => {
+      const manifest = url.includes("manifest");
+      if (manifest === (stage === "manifest")) {
+        attempts++;
+        if (down) {
+          site.wait(8000);
+          return reply({}, 503);
+        }
+      }
+      return reply(manifest ? MANIFEST : { data: { players: PLAYERS } });
+    });
+    const ask = () => site.finds("2026-2027", "M");
+    await assert.rejects(ask(), /503/);
+    down = false;
+    site.wait(59_999);
+    await assert.rejects(ask(), /failed a moment ago/);
+    assert.equal(attempts, 1);
+    site.wait(1);
+    assert.ok((await ask()).players.length);
+    assert.equal(attempts, 2);
+  });
+}
 
 test("SP-16 a list is read with the pass of who asks, where the API reserves the read; its example reads the public half", async (t) => {
   const depth = { ...MANIFEST, capabilities: { depth: true } };

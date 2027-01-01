@@ -101,7 +101,8 @@ function SignInSteps({ params }) {
       list.entries.some((e) => e.kind === "clubs" && e.id === club?.id),
     );
     // Chosen while the account is made: the visitor's limits are not theirs any more.
-    if (club && !followed) research?.toggleFavorite(club, { own: false });
+    if (club && !followed)
+      research?.toggleFavorite(club, { own: false, selected: false });
   };
   const form = useRef(null);
   const title = useRef(null);
@@ -197,6 +198,7 @@ function SignInSteps({ params }) {
   function change(to, { keepPassword = false, said = "" } = {}) {
     ended.current = null;
     setMode(to);
+    setCreated(false);
     if (!keepPassword) setPassword("");
     setCode("");
     setError("");
@@ -364,7 +366,7 @@ function SignInSteps({ params }) {
       label={step.label}
       mode={mode}
       club={club}
-      onClub={setClub}
+      onClub={busy ? null : setClub}
     >
       {entry ? (
         <>
@@ -440,6 +442,7 @@ function SignInSteps({ params }) {
                 required
                 placeholder=" "
                 value={email}
+                readOnly={busy}
                 onChange={(e) => setEmail(e.target.value)}
                 aria-invalid={error && !fromGoogle ? true : undefined}
               />
@@ -458,6 +461,7 @@ function SignInSteps({ params }) {
                   maxLength={64}
                   required
                   value={code}
+                  readOnly={busy}
                   onChange={(e) => {
                     setCode(cleanCode(e.target.value));
                     // The refusal was the last code's, unless no other can pass (R4).
@@ -482,22 +486,15 @@ function SignInSteps({ params }) {
             </label>
           )}
           {(entry || mode === "reset") && (
-            <div className="signin-field">
-              <div className="signin-password-row">
-                <label htmlFor="signin-password">
-                  {mode === "reset"
-                    ? t("signin.titleReset")
-                    : t("signin.password")}
-                </label>
-              </div>
-              <PasswordInput
-                key={mode}
-                current={mode === "sign-in"}
-                password={password}
-                setPassword={setPassword}
-                invalid={Boolean(error && !fromGoogle)}
-              />
-            </div>
+            <PasswordInput
+              key={mode}
+              label={mode === "reset" ? step.title : undefined}
+              current={mode === "sign-in"}
+              readOnly={busy}
+              password={password}
+              setPassword={setPassword}
+              invalid={Boolean(error && !fromGoogle)}
+            />
           )}
         </div>
         {error && (
@@ -524,6 +521,7 @@ function SignInSteps({ params }) {
               aria-label={t("signin.removeClub", {
                 name: club.label,
               })}
+              disabled={busy}
               onClick={() => setClub(null)}
             >
               <X size={16} strokeWidth={1.8} aria-hidden="true" />
@@ -657,55 +655,70 @@ function SignInFrame({ next, label, mode, club, onClub, children }) {
   );
 }
 
-function PasswordInput({ current = false, password, setPassword, invalid }) {
+function PasswordInput({
+  label,
+  current = false,
+  password,
+  setPassword,
+  invalid,
+  readOnly,
+}) {
   const { t } = useI18n();
   const [shown, setShown] = useState(false);
   return (
-    <span className="signin-secret">
-      <input
-        type={shown ? "text" : "password"}
-        id="signin-password"
-        name="password"
-        autoComplete={current ? "current-password" : "new-password"}
-        autoCapitalize="none"
-        spellCheck="false"
-        minLength={current ? undefined : PASSWORD_LENGTH}
-        required
-        placeholder=" "
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-        aria-invalid={invalid || undefined}
-        aria-describedby={current ? undefined : "signin-length"}
-      />
-      {!current && (
-        <span
-          id="signin-length"
-          className="signin-length"
-          role="img"
-          data-ok={password.length >= PASSWORD_LENGTH || undefined}
-          aria-label={t("signin.passwordLength", {
-            count: Math.min(password.length, PASSWORD_LENGTH),
-          })}
-        >
-          {Array.from({ length: PASSWORD_LENGTH }, (_, i) => (
-            <i key={i} data-on={i < password.length || undefined} />
-          ))}
-        </span>
-      )}
-      <button
-        className="signin-eye"
-        type="button"
-        aria-pressed={shown}
-        aria-label={shown ? t("signin.hidePassword") : t("signin.showPassword")}
-        onClick={() => setShown((value) => !value)}
-      >
-        {shown ? (
-          <EyeOff size={17} strokeWidth={1.7} aria-hidden="true" />
-        ) : (
-          <Eye size={17} strokeWidth={1.7} aria-hidden="true" />
+    <div className="signin-field">
+      <div className="signin-password-row">
+        <label htmlFor="signin-password">{label ?? t("signin.password")}</label>
+      </div>
+      <span className="signin-secret">
+        <input
+          type={shown ? "text" : "password"}
+          id="signin-password"
+          name="password"
+          readOnly={readOnly}
+          autoComplete={current ? "current-password" : "new-password"}
+          autoCapitalize="none"
+          spellCheck="false"
+          minLength={current ? undefined : PASSWORD_LENGTH}
+          required
+          placeholder=" "
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          aria-invalid={invalid || undefined}
+          aria-describedby={current ? undefined : "signin-length"}
+        />
+        {!current && (
+          <span
+            id="signin-length"
+            className="signin-length"
+            role="img"
+            data-ok={password.length >= PASSWORD_LENGTH || undefined}
+            aria-label={t("signin.passwordLength", {
+              count: Math.min(password.length, PASSWORD_LENGTH),
+            })}
+          >
+            {Array.from({ length: PASSWORD_LENGTH }, (_, i) => (
+              <i key={i} data-on={i < password.length || undefined} />
+            ))}
+          </span>
         )}
-      </button>
-    </span>
+        <button
+          className="signin-eye"
+          type="button"
+          aria-pressed={shown}
+          aria-label={
+            shown ? t("signin.hidePassword") : t("signin.showPassword")
+          }
+          onClick={() => setShown((value) => !value)}
+        >
+          {shown ? (
+            <EyeOff size={17} strokeWidth={1.7} aria-hidden="true" />
+          ) : (
+            <Eye size={17} strokeWidth={1.7} aria-hidden="true" />
+          )}
+        </button>
+      </span>
+    </div>
   );
 }
 
@@ -811,16 +824,11 @@ function PasswordRecovery() {
       ) : status === "loading" ? null : (
         <form className="signin-form" onSubmit={submit} ref={form}>
           <div className="signin-box">
-            <div className="signin-field">
-              <div className="signin-password-row">
-                <label htmlFor="signin-password">{t("signin.password")}</label>
-              </div>
-              <PasswordInput
-                password={password}
-                setPassword={setPassword}
-                invalid={Boolean(error)}
-              />
-            </div>
+            <PasswordInput
+              password={password}
+              setPassword={setPassword}
+              invalid={Boolean(error)}
+            />
           </div>
           {error && (
             <p className="signin-error" role="alert">

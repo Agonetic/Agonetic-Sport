@@ -49,8 +49,10 @@ export function boardExtraTime(review, events, past) {
 // Never count a goal in both families, or claim a shot location for a goal from the event log.
 function attemptsOf(match, review, events) {
   const rows = review?.rows || [];
-  const score = rows.findLast((row) => row.goal)?.score;
-  if (score || !(match.home.score || match.away.score)) return rows;
+  // The summary already reconciled any partial set with recorded goals.
+  // A missing shot time alone must never replace a scorer on the board.
+  if (!review?.timeline && rows.some((row) => row.goal)) return rows;
+  if (!(match.home.score || match.away.score)) return rows;
   const timeline = review?.timeline || matchTimeline(events, match);
   const goals = timeline.rows.filter((row) => row.kind === "goal");
   if (
@@ -100,9 +102,11 @@ export function boardMoments(
       side: row.side,
       gains: row.ownGoal ? (row.side === "home" ? "away" : "home") : row.side,
       ownGoal: row.ownGoal,
+      penalty: row.penalty,
       playerId: row.playerId,
       name: row.player,
       xg: row.shotXg,
+      xgModel: row.xgModel,
       xgot: row.xgot,
       framed: row.onTarget ?? null,
       insideBox: shot.insideBox ?? null,
@@ -240,8 +244,8 @@ export function boardTotals(moments, at, coverage = {}) {
     if ((moment.kind !== "shot" && moment.kind !== "goal") || moment.ownGoal)
       continue;
     side.xg += moment.xg || 0;
-    // The match's own count leaves out an attempt that the source gives to nobody.
-    if (!moment.playerId) continue;
+    // Include an unnamed attempt in the count only when the team count includes it.
+    if (!moment.playerId && !coverage.countUnnamed?.[moment.side]) continue;
     side.shots++;
     // Missing detail only affects that team, from that minute on.
     if (moment.framed == null) side.framed = null;

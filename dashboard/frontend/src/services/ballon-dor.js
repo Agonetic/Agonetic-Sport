@@ -67,6 +67,7 @@ const tagRankingRows = (rows, rankingSource) =>
 
 const isNotFound = (error) =>
   error?.status === 404 || /\bHTTP 404\b/.test(error?.message || "");
+const missing = (error) => (isNotFound(error) ? null : Promise.reject(error));
 
 export function useBallonDorRanking(season, enabled = true) {
   return useAwardResource(season, enabled).value ?? null;
@@ -88,9 +89,7 @@ export function useAwardResource(season, enabled = true) {
               new URLSearchParams({ season, universe: "men", limit: "30" }),
           )
             .then((body) => tagRankingRows(body.rows, "level"))
-            .catch((fallbackErr) =>
-              isNotFound(fallbackErr) ? null : Promise.reject(fallbackErr),
-            );
+            .catch(missing);
         }),
     Boolean(season) && enabled,
   );
@@ -113,7 +112,7 @@ export const playerPowerResource = (season, id) => [
       ),
     )
       .then((body) => normalizePlayerLevel(body?.player || null))
-      .catch((error) => (isNotFound(error) ? null : Promise.reject(error))),
+      .catch(missing),
 ];
 
 export function usePlayerPower(season, id) {
@@ -122,7 +121,7 @@ export function usePlayerPower(season, id) {
   );
   const resource = useResource(...playerPowerResource(season, id), enabled);
   if (!enabled || resource.error) return null;
-  return resource.value === undefined ? undefined : resource.value;
+  return resource.value;
 }
 
 /**
@@ -136,12 +135,8 @@ export function useBreakoutResource(season) {
     `power-ranking:breakouts:${season || "none"}`,
     () =>
       json("/api/rankings/breakouts?" + new URLSearchParams({ season }))
-        .then((body) => breakoutEntries(body))
-        .catch((error) =>
-          /\bHTTP 404\b/.test(error?.message || "")
-            ? null
-            : Promise.reject(error),
-        ),
+        .then(breakoutEntries)
+        .catch(missing),
     Boolean(season),
   );
 }

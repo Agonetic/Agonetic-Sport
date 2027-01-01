@@ -163,7 +163,7 @@ const inShootout = (e) => /penalt/i.test(e.period || "");
 export const isOwnGoalEvent = (event, figures) =>
   event.is_own_goal === true || (figures?.ownGoals > 0 && !(figures.goals > 0));
 
-const homeScored = (goal) => (goal.side === "home") !== goal.own;
+const homeScored = (goal) => (goal.side === "home") !== goal.ownGoal;
 const tally = (goals) => {
   const home = goals.filter(homeScored).length;
   return [home, goals.length - home];
@@ -194,7 +194,9 @@ function settle(goals, score) {
     );
     const list = goals
       .filter((goal) => reading.get(goal) !== 2)
-      .map((goal) => (reading.get(goal) === 1 ? { ...goal, own: true } : goal));
+      .map((goal) =>
+        reading.get(goal) === 1 ? { ...goal, ownGoal: true } : goal,
+      );
     if (reaches(list)) found.push(list);
   }
   return found.length === 1 ? found[0] : null;
@@ -224,49 +226,65 @@ export function matchTimeline(events, match, players = []) {
       return {
         event,
         side: sideOf(event),
-        own,
+        ownGoal: own,
         doubtful: figures.size > 0 && !own && !(row?.goals > 0),
       };
     });
   const settled = settle(published, [match.home?.score, match.away?.score]);
   const goals = settled || published;
   const byEvent = new Map(
-    goals.map((goal, i) => [
+    goals.map((goal) => [
       goal.event,
       {
-        ownGoal: goal.own,
-        score: settled ? tally(goals.slice(0, i + 1)).join("–") : null,
+        ownGoal: goal.ownGoal,
+        penalty: !goal.ownGoal && goal.event.is_penalty === true,
       },
     ]),
   );
-  const first = goals.filter((goal) => halfOf(goal.event) === "first");
+  const rows = told
+    .filter((e) => e.event_type !== "goal" || byEvent.has(e))
+    .map((e, i) => {
+      const swap = e.event_type === "substitution",
+        person = swap ? e.sub_in_player : e.player;
+      return {
+        id: `event-${i}`,
+        kind: KIND[e.event_type],
+        side: sideOf(e),
+        minute: e.minute ?? null,
+        minuteAdded: e.minuteAdded ?? e.minute_added ?? null,
+        period: e.period || null,
+        player: person?.name || null,
+        playerId: person?.id || null,
+        other: swap ? e.player?.name || null : null,
+        ownGoal: false,
+        score: null,
+        extra: halfOf(e) === "other",
+        ...byEvent.get(e),
+      };
+    });
+  return scoreTimeline(
+    rows,
+    !!settled,
+    told.some((e) => halfOf(e) === "other"),
+  );
+}
+
+// A confirmed half can move a goal across the break. Calculate the interval
+// and running scores from the same ordering after both kinds of evidence.
+export function scoreTimeline(rows, settled, extraTime) {
+  const goals = rows.filter((row) => row.kind === "goal");
+  const score = [0, 0];
   return {
-    extraTime: told.some((e) => halfOf(e) === "other"),
+    extraTime: extraTime || rows.some((row) => row.extra),
     halfTime:
-      settled && goals.every(({ event }) => halfOf(event) || event.minute > 90)
-        ? tally(first).join("–")
+      settled && goals.every((goal) => halfOf(goal) || goal.minute > 90)
+        ? tally(goals.filter((goal) => halfOf(goal) === "first")).join("–")
         : null,
-    rows: told
-      .filter((e) => e.event_type !== "goal" || byEvent.has(e))
-      .map((e, i) => {
-        const swap = e.event_type === "substitution",
-          person = swap ? e.sub_in_player : e.player;
-        return {
-          id: `event-${i}`,
-          kind: KIND[e.event_type],
-          side: sideOf(e),
-          minute: e.minute ?? null,
-          minuteAdded: e.minuteAdded ?? e.minute_added ?? null,
-          period: e.period || null,
-          player: person?.name || null,
-          playerId: person?.id || null,
-          other: swap ? e.player?.name || null : null,
-          ownGoal: false,
-          score: null,
-          extra: halfOf(e) === "other",
-          ...byEvent.get(e),
-        };
-      }),
+    rows: rows.map((row) => {
+      if (!settled || row.kind !== "goal") return row;
+      score[homeScored(row) ? 0 : 1]++;
+      return { ...row, score: score.join("–") };
+    }),
   };
 }
 

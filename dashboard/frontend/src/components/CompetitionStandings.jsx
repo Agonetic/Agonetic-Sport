@@ -549,7 +549,15 @@ function usePublishedStandings(competition, season, served) {
   const external = cup
     ? resource
     : { ...resource, value: standingsOfSeason(resource.value, season) };
-  return { linkClub, external, enabled, current, cup, expectTable };
+  return {
+    linkClub,
+    external,
+    enabled,
+    current,
+    cup,
+    expectTable,
+    retained: resource !== read,
+  };
 }
 
 export default function CompetitionStandings({
@@ -570,7 +578,7 @@ export default function CompetitionStandings({
 }) {
   const f = useFootballData();
   const { t } = useI18n();
-  const { linkClub, external, enabled, current, cup, expectTable } =
+  const { linkClub, external, enabled, current, cup, expectTable, retained } =
     usePublishedStandings(competition, season, served);
   const places = useEuropeanPlaces(competition, season);
   const fates = useLeagueFates(competition.id, seasonLabel(season)).value;
@@ -614,8 +622,9 @@ export default function CompetitionStandings({
     onNeedFixtures,
   ]);
   useEffect(() => {
-    if (external.value) onStandings?.(incomplete ? null : external.value);
-  }, [external.value, incomplete, onStandings]);
+    if (!retained && external.value)
+      onStandings?.(incomplete ? null : external.value);
+  }, [retained, external.value, incomplete, onStandings]);
   function loading() {
     return expectTable ? (
       <StandingsTableSkeleton label={t("competitions.loadingStandings")} />

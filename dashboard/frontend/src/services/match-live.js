@@ -4,6 +4,7 @@
  * page shows. Pure: the state in, rows out.
  */
 
+import { cleanLivePlayerName } from "./live-player-name.js";
 import {
   byClock,
   halfOf,
@@ -11,6 +12,8 @@ import {
   placeOf,
   restartChange,
 } from "./match-clock.js";
+
+export { cleanLivePlayerName };
 
 export const LIVE_PERIODS = {
   first_half: "1re mi-temps",
@@ -29,16 +32,6 @@ const EVENT_LABELS = {
   substitution: "Remplacement",
   var: "Décision vidéo",
 };
-
-const PLACEHOLDER_PLAYER_RE =
-  /^(?:t\.?b\.?[dca]\.?|to\s+be\s+(?:decided|confirmed|announced)|unknown(?:\s+player)?|(?:player|scorer)\s+t\.?b\.?[dca]\.?|inconnu|joueur\s+inconnu|n\/a|none|null|[-–—?.\s]+)$/i;
-
-/** Drop provider placeholder strings (e.g. "TBD", "TBC", "Unknown") so unnamed goals never show a fake scorer. */
-export function cleanLivePlayerName(value) {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return !trimmed || PLACEHOLDER_PLAYER_RE.test(trimmed) ? null : trimmed;
-}
 
 export const STALE_FEED_MS = 180_000;
 

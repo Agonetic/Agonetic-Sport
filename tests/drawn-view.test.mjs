@@ -206,7 +206,7 @@ async function competition(seen, { initialView, initialSeason, race, fixtures, s
       "../hooks/useDrawnView.js": await src("hooks/useDrawnView.js"),
       "../hooks/FootballContext.jsx": {
         useFootballData: () => ({
-          manifest: { seasons: [], defaultSeason: "2026/2027" },
+          manifest: { seasons: [], defaultSeason: "2026/2027", publicationVersion: seen.publication },
           season: "2026/2027",
         }),
       },
@@ -221,6 +221,11 @@ async function competition(seen, { initialView, initialSeason, race, fixtures, s
         useLeagueHistory: () => ({}),
         isHistorySeason: () => false,
       },
+      "../services/compact-reads.js": { compactGeneration: (m) => m.publicationVersion || "" },
+      "../services/knockout-bracket.js": { hasDomesticPlayoffs: (matches, rounds, options) => {
+        seen.playoffTable = options.standings;
+        return false;
+      } },
       "../services/resources.js": {
         useResource: (key) => key.startsWith("fixtures:") && fixtures ? fixtures : { value: null, loading: true },
       },
@@ -258,6 +263,25 @@ async function competition(seen, { initialView, initialSeason, race, fixtures, s
   );
   return h(CompetitionEdition, { competition: league, initialView, initialSeason, embedded });
 }
+
+test("a refreshed edition cannot seed playoffs with the previous publication's standings", async () => {
+  const seen = { publication: "one" };
+  const edition = await competition(seen, { initialView: "standings", fixtures: { value: { matches: [] } } });
+  let revisit;
+  function Page() {
+    const [visit, setVisit] = React.useState(0);
+    revisit = () => setVisit(visit + 1);
+    return React.cloneElement(edition, { visit });
+  }
+  await drawn("/competitions/", h(Page), seen, async ({ act }) => {
+    const table = { season: "2026/2027", tables: [] };
+    await act(() => seen.props.onStandings(table));
+    assert.equal(seen.playoffTable, table);
+    seen.publication = "two";
+    await act(revisit);
+    assert.equal(seen.playoffTable, null);
+  });
+});
 
 test("a schedule shortcut reopens its round even after the same shortcut was used", async () => {
   const seen = {};

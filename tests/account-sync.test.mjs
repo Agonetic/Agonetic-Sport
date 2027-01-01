@@ -104,7 +104,6 @@ function fakeServer(initial = null) {
 
 function adapterFor(server, { local = contract(), accountId = "acc-1", storage = memoryStorage(), ...rest } = {}) {
   const statuses = [];
-  const reports = [];
   let current = local;
   const adapter = createAccountAdapter({
     api: server.api,
@@ -114,10 +113,21 @@ function adapterFor(server, { local = contract(), accountId = "acc-1", storage =
     onStatus: (s) => statuses.push(s),
     ...rest,
   });
-  const report = adapter.report;
-  adapter.report = (error) => (reports.push(error), report(error));
-  return { adapter, statuses, reports, storage, setLocal: (c) => (current = c) };
+  return { adapter, statuses, storage, setLocal: (c) => (current = c) };
 }
+
+test("a removed adapter cannot start its queued first sign-in on an empty account", async () => {
+  const server = fakeServer();
+  const local = withClubs("t_mine");
+  const { adapter } = adapterFor(server, { local });
+  const sync = createPreferencesSync({ read: () => local, write: () => {} });
+  sync.setAdapter(adapter);
+  sync.setAdapter(null);
+  // Let both the initial read and its possible first write settle.
+  for (let i = 0; i < 3; i++) await tick();
+  assert.deepEqual(server.calls, []);
+  assert.equal(server.document, null);
+});
 
 test("A1 first sign-in on an empty account: the browser's contract is written and returned", async () => {
   const server = fakeServer();
@@ -300,13 +310,13 @@ test("A7 one request at a time, each with the revision the previous one left", a
 test("A8 401 is a failed save, 410 stops the sync through report", async () => {
   const server = fakeServer();
   const onExpired = [];
-  const { adapter, statuses, reports } = adapterFor(server, { local: contract(), onSessionLost: () => onExpired.push(1) });
+  const { adapter, statuses } = adapterFor(server, { local: contract(), onSessionLost: () => onExpired.push(1) });
   await adapter.load();
   server.fail = () => new AccountApiError(401, { ok: false, error: { code: "SESSION_EXPIRED", message: "Session expirée.", retry: true } });
   await assert.rejects(adapter.save(withClubs("t_1")));
   assert.equal(statuses.at(-1).state, "failed");
   assert.equal(onExpired.length, 1);
-  assert.equal(reports.length, 0);
+  assert.ok(!statuses.some(({ state }) => state === "stopped"));
   server.fail = () => new AccountApiError(410, { ok: false, error: { code: "ACCOUNT_ERASED", message: "Ce compte a été supprimé.", retry: false } });
   await assert.rejects(adapter.save(withClubs("t_1")));
   assert.equal(statuses.at(-1).state, "stopped");
@@ -726,17 +736,19 @@ test("A14 a compact save remembers which of two unanswered writes arrived", asyn
   assert.equal(storage.getItem(UNSENT_KEY), null);
 });
 
+async function interruptedSave(initial, stars) {
+  const server = fakeServer(withClubs(...initial)), b = browser(server), page = await b.visit();
+  const { promise, resolve } = Promise.withResolvers();
+  server.gate = promise;
+  page.star(...stars), page.leave();
+  await tick();
+  return { server, b, page, arrives: async () => (page.gone(), (server.gate = null), resolve(), await page.wait()) };
+}
+
 test("A14 the page went while its save was on the way", async (t) => {
-  const start = async () => {
-    const server = fakeServer(withClubs("t_a")), b = browser(server), page = await b.visit();
-    let open;
-    server.gate = new Promise((resolve) => (open = resolve));
-    page.star("t_a", "t_new"), page.leave();
-    await tick();
-    return { server, b, page, arrives: async () => (page.gone(), (server.gate = null), open(), await page.wait()) };
-  };
+  const start = () => interruptedSave(["t_a"], ["t_a", "t_new"]);
   await t.test("it never arrived: put back", async () => {
-    const { server, b, page, arrives } = await start();
+    const { server, b, arrives } = await start();
     server.fail = unreachable;
     await arrives();
     server.fail = null;
@@ -767,14 +779,7 @@ test("A14 the page went while its save was on the way", async (t) => {
 });
 
 test("A14 the page went while its save was on the way, and others wrote several times since", async (t) => {
-  const start = async (...stars) => {
-    const server = fakeServer(withClubs("t_a", "t_b")), b = browser(server), page = await b.visit();
-    let open;
-    server.gate = new Promise((resolve) => (open = resolve));
-    page.star(...stars), page.leave();
-    await tick();
-    return { server, b, page, arrives: async () => (page.gone(), (server.gate = null), open(), await page.wait()) };
-  };
+  const start = (...stars) => interruptedSave(["t_a", "t_b"], stars);
   await t.test("it was refused (a page open since before them): the star is put back", async () => {
     const { server, b, arrives } = await start("t_a", "t_b", "t_new");
     elsewhere(server, "t_a", "t_b", "t_pc1"), elsewhere(server, "t_a", "t_pc1", "t_pc2");

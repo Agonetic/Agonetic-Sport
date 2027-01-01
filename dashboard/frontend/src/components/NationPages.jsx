@@ -39,7 +39,7 @@ import RankingSkeleton from "./RankingSkeleton.jsx";
 import { BookmarkButton, ResearchTabs } from "./ResearchUI.jsx";
 import { useResearch } from "../hooks/ResearchContext.jsx";
 import { nationsOpeningScope } from "../services/preference-effects.js";
-import { Card, dateShort, fmtNum } from "./ClubScoutUI.jsx";
+import { Card, dateShort, fmtNum, ordinal } from "./ClubScoutUI.jsx";
 import TeamHero from "./TeamHero.jsx";
 import TopBarDetailActions from "./TopBarDetailActions.jsx";
 import SeasonSelect from "./SeasonSelect.jsx";
@@ -53,11 +53,13 @@ import { useTabParam } from "../hooks/useTabParam.js";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { useStaticTime } from "../hooks/useStaticRender.js";
 import { parisDay, withoutResult } from "../services/fixtures.js";
+import { reportStatus } from "../services/reports.js";
 import { normalizeText, number } from "../services/format.js";
 import {
   competitionLabel,
   lastTournament,
   nationName,
+  displayNationName as displayNation,
   roundLabel,
   sideOf,
   sameScale,
@@ -76,8 +78,7 @@ import { matchCarousel } from "../services/nation-carousel.js";
 import { scorerLine } from "../services/international-scorers.js";
 import { trophyArt, trophyArtDimensions } from "../services/trophy-art.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-import { formatOrdinal, pluralKey } from "../i18n/engine.js";
-import { localizeCountry } from "../i18n/countries.js";
+import { pluralKey } from "../i18n/engine.js";
 import {
   formatLocalizedDate,
   formatShortDate,
@@ -97,16 +98,10 @@ const axisDate = (value, years, locale = "fr-FR") =>
         timeZone: "UTC",
       })
     : dateShort(value, locale);
-const ordinal = (n, lang = "fr") => (n == null ? "—" : formatOrdinal(n, lang));
 const signed = (v, digits = 1, locale = "fr-FR") =>
   v == null
     ? "—"
     : `${v > 0 ? "+" : v < 0 ? "−" : ""}${fmtNum(Math.abs(v), digits, false, locale)}`;
-const displayNation = (name, lang) => {
-  const french = nationName(name);
-  return localizeCountry(french, lang) || french;
-};
-
 /** A national team's crest, else its flag, else its initials. */
 function NationMark({ nation }) {
   if (nation.imageUrl)
@@ -604,20 +599,43 @@ function MatchDate({ date }) {
   );
 }
 
-function MatchRow({ match, id, withScorers = false, ...rest }) {
+function NationMatchLink({ match, children, ...rest }) {
   const f = useFootballData();
+  if (!match.id) return <div {...rest}>{children}</div>;
+  return (
+    <Link
+      href={f.href("/matchs/", {
+        id: match.id,
+        season: match.season || f.season,
+      })}
+      prefetch={false}
+      {...rest}
+    >
+      {children}
+    </Link>
+  );
+}
+
+function MatchRow({ match, id, withScorers = false, ...rest }) {
   const { t, td, lang, locale } = useI18n();
   const side = sideOf(match, id);
   // International Results' scorers, only when the list is complete (§57).
-  const scorers = withScorers ? scorerLine(match.scorers) : null;
-  const score =
-    match.homeScore == null
-      ? match.status === "finished"
-        ? "–"
-        : withoutResult(match)
-          ? t("calendar.withoutResult")
-          : td("match.upcomingLower")
-      : `${match.homeScore}–${match.awayScore}`;
+  const scorers = withScorers ? scorerLine(match.scorers, td) : null;
+  const now = useStaticTime(Date.now());
+  const status = match.status !== "finished" && reportStatus(match.status);
+  const scored =
+    side.own != null &&
+    side.other != null &&
+    ["finished", "awarded", "in_play", "suspended"].includes(match.status);
+  const score = scored
+    ? `${match.homeScore}–${match.awayScore}`
+    : match.status === "not_started"
+      ? withoutResult(match, now)
+        ? t("calendar.withoutResult")
+        : td("match.upcomingLower")
+      : status
+        ? t(status)
+        : "–";
   const compText = localizeNationCompetition(competitionLabel(match), td);
   const roundText = localizeRoundLabel(roundLabel(match.round), td, locale);
   const body = (
@@ -629,7 +647,9 @@ function MatchRow({ match, id, withScorers = false, ...rest }) {
           {displayNation(match.away.name, lang)}
         </b>
         <small>
-          {[compText, roundText].filter(Boolean).join(" · ")}
+          {[compText, roundText, scored && status && t(status)]
+            .filter(Boolean)
+            .join(" · ")}
           {side.pens
             ? ` · ${td("match.pensAbbr")} ${match.homePenalties}–${match.awayPenalties}`
             : ""}
@@ -650,22 +670,10 @@ function MatchRow({ match, id, withScorers = false, ...rest }) {
       )}
     </>
   );
-  return match.id ? (
-    <Link
-      className={s.match}
-      href={f.href("/matchs/", {
-        id: match.id,
-        season: match.season || f.season,
-      })}
-      prefetch={false}
-      {...rest}
-    >
+  return (
+    <NationMatchLink match={match} className={s.match} {...rest}>
       {body}
-    </Link>
-  ) : (
-    <div className={s.match} {...rest}>
-      {body}
-    </div>
+    </NationMatchLink>
   );
 }
 
@@ -677,15 +685,15 @@ function EloChart({ points, height, wide = false, compact = false }) {
   const lo = Math.floor((Math.min(...values) - 10) / 20) * 20,
     hi = Math.ceil((Math.max(...values) + 10) / 20) * 20;
   const step = (hi - lo) / 4;
-  const years =
-    new Set(points.map((p) => (p.date || "").slice(0, 4)).filter(Boolean))
-      .size > 1;
+  const years = points.some(
+    (p) => p.date.slice(0, 4) !== points[0].date.slice(0, 4),
+  );
   return (
     <LineChart
       width={compact ? 360 : wide ? 1000 : 640}
       height={height}
       points={points.map((p) => ({
-        x: p.date ? axisDate(p.date, years, locale) : "",
+        x: axisDate(p.date, years, locale),
         y: p.elo,
         row: p,
       }))}
@@ -710,11 +718,7 @@ function EloChart({ points, height, wide = false, compact = false }) {
       ariaLabel={td("nation.eloAria")}
       tip={(point) => (
         <TipBody
-          title={
-            point.row.date
-              ? formatShortDate(point.row.date, locale)
-              : td("nation.eloMatchFallback")
-          }
+          title={formatShortDate(point.row.date, locale)}
           rows={[
             ["Elo", fmtNum(point.row.elo, 0, false, locale)],
             [
@@ -829,9 +833,7 @@ function PlayersTable({ nationId, players, limit }) {
               <td>{formatNumber(p.minutes)}</td>
               <td>{p.goals}</td>
               <td>{p.assists}</td>
-              {hasXg && (
-                <td>{p.xg == null ? "—" : fmtNum(p.xg, 2, false, locale)}</td>
-              )}
+              {hasXg && <td>{fmtNum(p.xg, 2, false, locale)}</td>}
             </tr>
           ))}
         </tbody>
@@ -896,23 +898,20 @@ function Tournaments({ runs, nation, preview = false }) {
           title: group.label,
           trophyYear: group.runs.at(-1).year,
         });
+        const dims = trophyArtDimensions(art);
         const groupLabel = localizeNationCompetition(group.label, td);
         return (
           <div key={group.tournament} className={s.tournament}>
             <div className={s.tournamentName}>
-              {art &&
-                (() => {
-                  const dims = trophyArtDimensions(art);
-                  return (
-                    <img
-                      src={art}
-                      width={dims?.width}
-                      height={dims?.height}
-                      alt=""
-                      decoding="async"
-                    />
-                  );
-                })()}
+              {art && (
+                <img
+                  src={art}
+                  width={dims?.width}
+                  height={dims?.height}
+                  alt=""
+                  decoding="async"
+                />
+              )}
               <div>
                 {groupLabel}
                 <span className={s.medals}>
@@ -1019,20 +1018,10 @@ function Tournaments({ runs, nation, preview = false }) {
 /** One match of the carousel: round and day, each side with its flag and goals, the winner in bold, the result
  * from the nation's side; the match's page when the base holds it. */
 function MatchTile({ match, id }) {
-  const f = useFootballData();
   const { td, lang, locale } = useI18n();
   const side = sideOf(match, id);
-  const pens = match.homePenalties != null && match.awayPenalties != null;
-  const homeWins =
-    match.homeScore > match.awayScore ||
-    (match.homeScore === match.awayScore &&
-      pens &&
-      match.homePenalties > match.awayPenalties);
-  const awayWins =
-    match.awayScore > match.homeScore ||
-    (match.homeScore === match.awayScore &&
-      pens &&
-      match.awayPenalties > match.homePenalties);
+  const homeWins = side.result === (side.home ? "V" : "D");
+  const awayWins = side.result === (side.home ? "D" : "V");
   const round = roundLabel(match.round);
   const roundDisplay = round
     ? localizeRoundLabel(round, td, locale)
@@ -1062,7 +1051,7 @@ function MatchTile({ match, id }) {
       {row(match.away, match.awayScore, awayWins)}
       <span className={s.tileFoot}>
         <span>
-          {pens
+          {side.pens
             ? `${td("match.pensAbbr")} ${match.homePenalties}–${match.awayPenalties}`
             : ""}
         </span>
@@ -1074,23 +1063,14 @@ function MatchTile({ match, id }) {
       </span>
     </>
   );
-  const final = round === "Finale" ? "" : undefined;
-  return match.id ? (
-    <Link
+  return (
+    <NationMatchLink
+      match={match}
       className={s.tile}
-      data-final={final}
-      href={f.href("/matchs/", {
-        id: match.id,
-        season: match.season || f.season,
-      })}
-      prefetch={false}
+      data-final={round === "Finale" ? "" : undefined}
     >
       {body}
-    </Link>
-  ) : (
-    <div className={s.tile} data-final={final}>
-      {body}
-    </div>
+    </NationMatchLink>
   );
 }
 
@@ -1130,20 +1110,33 @@ function MatchCarousel({ nation }) {
   const { td, lang } = useI18n();
   const groups = useMemo(() => matchCarousel(nation), [nation]);
   const track = useRef(null);
+  const requested = useRef(null);
   const [at, setAt] = useState({ group: 0, start: true, end: false });
   const update = useCallback(() => {
     const t = track.current;
     if (!t) return;
     const { scrollLeft, offsetLeft } = t;
     const parts = [...t.querySelectorAll("[data-group]")];
-    const group = Math.max(
-      0,
-      parts.findLastIndex(
-        (part) => part.offsetLeft - offsetLeft <= scrollLeft + 8,
-      ),
-    );
     const start = scrollLeft < 4;
     const end = scrollLeft + t.clientWidth >= t.scrollWidth - 4;
+    // Several short editions can share the last reachable scroll position.
+    const target = requested.current;
+    const chosen =
+      target &&
+      parts[target.index]?.offsetLeft === target.offset &&
+      Math.abs(scrollLeft - target.left) < 4;
+    if (chosen) target.reached = true;
+    else if (target?.reached) requested.current = null;
+    const group = chosen
+      ? target.index
+      : end && !start
+        ? parts.length - 1
+        : Math.max(
+            0,
+            parts.findLastIndex(
+              (part) => part.offsetLeft - offsetLeft <= scrollLeft + 8,
+            ),
+          );
     setAt((prev) =>
       prev.group === group && prev.start === start && prev.end === end
         ? prev
@@ -1151,6 +1144,7 @@ function MatchCarousel({ nation }) {
     );
   }, []);
   useEffect(() => {
+    requested.current = null;
     update();
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
@@ -1164,8 +1158,19 @@ function MatchCarousel({ nation }) {
   const jump = (i) => {
     const t = track.current,
       part = t?.querySelector(`[data-group="${i}"]`);
-    if (part)
-      t.scrollTo({ left: part.offsetLeft - t.offsetLeft, behavior: "smooth" });
+    if (!part) return;
+    const left = Math.min(
+      part.offsetLeft - t.offsetLeft,
+      t.scrollWidth - t.clientWidth,
+    );
+    requested.current = {
+      index: i,
+      left,
+      offset: part.offsetLeft,
+      reached: false,
+    };
+    t.scrollTo({ left, behavior: "smooth" });
+    update();
   };
   return (
     <Card
@@ -1248,7 +1253,7 @@ function NationHero({ nation, last }) {
     .slice(0, 6)
     .map((m) => {
       const side = sideOf(m, nation.id);
-      return side.pens ? { ...side, result: "N" } : side;
+      return side.pens ? "N" : side.result;
     })
     .reverse();
   const r = nation.ranking,
@@ -1294,7 +1299,7 @@ function NationHero({ nation, last }) {
           {
             key: "rank",
             label: td("nation.hero.vegaRank"),
-            value: r ? ordinal(r.rank, lang) : "—",
+            value: ordinal(r?.rank, lang),
             note: r
               ? td("nation.hero.ofNations", { count: nation.ranked })
               : td("nation.hero.unrankedSeason"),
@@ -1304,12 +1309,7 @@ function NationHero({ nation, last }) {
             key: "elo",
             label: td("nation.hero.vegaElo"),
             // Unranked this season (a team of the past): its last known Elo; `nation.elo` is the history.
-            value: fmtNum(
-              r ? r.elo : nation.elo?.at?.(-1)?.elo,
-              0,
-              false,
-              locale,
-            ),
+            value: fmtNum(r ? r.elo : nation.elo.at(-1)?.elo, 0, false, locale),
             note:
               r?.eloChange != null
                 ? td("nation.hero.thisSeason", {
@@ -1342,11 +1342,9 @@ function NationHero({ nation, last }) {
             label: td("club.hero.form"),
             value: form.length ? (
               <span className={s.form} aria-label={td("nation.hero.formAria")}>
-                {form.map((side, i) => (
-                  <b key={i} data-r={side.result || undefined}>
-                    {side.result
-                      ? localizeResultLetter(side.result, lang)
-                      : "?"}
+                {form.map((result, i) => (
+                  <b key={i} data-r={result}>
+                    {localizeResultLetter(result, lang)}
                   </b>
                 ))}
               </span>
@@ -1365,7 +1363,7 @@ function NationHero({ nation, last }) {
             label: last
               ? localizeNationCompetition(last.label, td)
               : td("nation.hero.majorTournament"),
-            value: last ? localizeRunStage(last.stage, td, lang) : "—",
+            value: last ? localizeRunStage(runStage(last), td, lang) : "—",
             note: lastRecord?.played
               ? `${td(pluralKey("absence.matchesCount", lastRecord.played), { count: lastRecord.played })} · ${lastRecord.goalsFor}\u2060–\u2060${lastRecord.goalsAgainst}`
               : null,
@@ -1394,14 +1392,14 @@ function EloCard({ nation, wide, directory }) {
       ? nation.elo
       : period === "recent"
         ? nation.elo.slice(-RECENT_ELO)
-        : nation.elo.filter((p) => p.date?.slice(0, 4) >= period);
-  const first = nation.elo.find((p) => p.date)?.date?.slice(0, 4);
+        : nation.elo.filter((p) => p.date.slice(0, 4) >= period);
+  const first = nation.elo[0]?.date.slice(0, 4);
   return (
     <Card
       title={td("nation.elo.title")}
       term="Évolution de l’Elo"
       text={
-        directory && last?.date
+        directory && last
           ? [
               displayNation(nation.name, lang),
               formatShortDate(last.date, locale),
@@ -1421,16 +1419,10 @@ function EloCard({ nation, wide, directory }) {
               ...["2020", "2000"]
                 .filter(
                   (year) =>
-                    first < year &&
-                    nation.elo.at(-2)?.date?.slice(0, 4) >= year,
+                    first < year && nation.elo.at(-2)?.date.slice(0, 4) >= year,
                 )
                 .map((year) => [year, year + "–"]),
-              [
-                "all",
-                first
-                  ? td("nation.elo.sinceYear", { year: first })
-                  : td("club.stats.all"),
-              ],
+              ["all", td("nation.elo.sinceYear", { year: first })],
             ]}
           />
         )
@@ -1452,13 +1444,17 @@ function EloCard({ nation, wide, directory }) {
 
 function NationHistory({ nation, directory = false }) {
   const { td } = useI18n();
+  const now = useStaticTime(Date.now());
   const upcoming = nation.matches
-    .filter((m) => m.status === "not_started" && !withoutResult(m))
+    .filter((m) => m.status === "not_started" && !withoutResult(m, now))
     .sort((a, b) => String(a.date || "9").localeCompare(String(b.date || "9")))
     .slice(0, 4);
   // The column beside the chart holds six rows: the coming matches, then the latest results.
   const results = nation.matches
-    .filter((m) => m.status === "finished" && m.homeScore != null)
+    .filter(
+      (m) =>
+        m.status === "finished" && m.homeScore != null && m.awayScore != null,
+    )
     .slice(0, MATCH_ROWS - upcoming.length);
   return (
     <>

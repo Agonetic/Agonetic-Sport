@@ -17,13 +17,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { compile, React, root, src } from "./support/render-component.mjs";
-import { openPage } from "./support/drive-component.mjs";
+import { lateReads, openPage } from "./support/drive-component.mjs";
 
 const nothing = () => null;
 const icons = new Proxy({}, { get: () => nothing, has: () => true });
 
 /** The form of /connexion with an auth client that answers what the test says. */
-async function open(t, { query = "", client, phone = false }) {
+async function open(t, { query = "", client, phone = false, research = null }) {
   const page = openPage(t);
   page.window.matchMedia = (query) => ({ matches: phone && query === "(max-width: 820px)", addEventListener() {}, removeEventListener() {} });
   const gone = [];
@@ -43,7 +43,7 @@ async function open(t, { query = "", client, phone = false }) {
     "../hooks/useAccount.js": { useAccount: () => ({ status: "signed-out" }) },
     "../hooks/useAfterReturn.js": await src("hooks/useAfterReturn.js"),
     "../hooks/useFieldInSight.js": await src("hooks/useFieldInSight.js"),
-    "../hooks/ResearchContext.jsx": { useResearch: () => null },
+    "../hooks/ResearchContext.jsx": { useResearch: () => research },
     "../services/auth-client.js": { authClient: async () => client },
     "../services/account-state.js": { expectSession() {}, sessionChanged: async () => ({ status: "signed-out" }) },
     "../services/account-links.js": await src("services/account-links.js"),
@@ -59,6 +59,39 @@ async function open(t, { query = "", client, phone = false }) {
 const google = (e) => e.props.className === "signin-google";
 const field = (name) => (e) => e.type === "input" && e.props.name === name;
 const alert = (e) => e.props.role === "alert";
+
+test("the address and club stay with the pending signup until it succeeds or is refused", async (t) => {
+  const signup = lateReads(), followed = [];
+  const { page, form } = await open(t, {
+    query: "mode=creer",
+    client: { signUp: { email: signup.read } },
+    research: { data: { lists: [] }, toggleFavorite: (club) => followed.push(club.id) },
+  });
+  const frame = () => form.find((e) => "onClub" in e.props).props;
+  const password = () => form.find((e) => e.props.setPassword);
+  const remove = () => form.find((e) => e.props.className === "signin-club").props.children.at(-1);
+  const submit = () => form.fire((e) => e.type === "form", "onSubmit");
+  await form.fire(field("email"), "onChange", { target: { value: "first@example.org" } });
+  await React.act(() => password().props.setPassword("a-long-password"));
+  await React.act(() => frame().onClub({ id: "c1", label: "One" }));
+  await submit();
+  assert.equal(signup.asked[0].params.email, "first@example.org");
+  const input = await page.mount(password().type, password().props);
+  assert.deepEqual([
+    form.find(field("email")).props.readOnly, input.find(field("password")).props.readOnly,
+    remove().props.disabled, Boolean(frame().onClub),
+  ], [true, true, true, false]);
+  await signup.answer(0, { error: { code: "NETWORK_ERROR" } });
+  assert.equal(followed.length, 0);
+  assert.ok(!form.find(field("email")).props.readOnly && !remove().props.disabled);
+  await form.fire(field("email"), "onChange", { target: { value: "new@example.org" } });
+  await React.act(() => frame().onClub({ id: "c2", label: "Two" }));
+  await submit();
+  await signup.answer(1, { data: { user: {} } });
+  assert.equal(form.find((e) => e.props.className === "signin-address").props.children, signup.asked[1].params.email);
+  assert.equal(signup.asked[1].params.email, "new@example.org");
+  assert.deepEqual(followed, ["c2"]);
+});
 
 test("F1: the form is free again when the browser brings the page back from Google", async (t) => {
   const { page, form, gone } = await open(t, {
@@ -104,6 +137,50 @@ test("F2: the refusal of a code goes with the first digit of the next one", asyn
   const form = await refused(t, "INVALID_OTP");
   assert.equal(form.has(alert), false);
   assert.equal(form.find(field("code")).props["aria-invalid"], undefined);
+});
+
+test("a pending code check cannot erase the next attempt", async (t) => {
+  const check = lateReads();
+  const { form } = await open(t, {
+    query: "mode=creer",
+    client: { signUp: { email: async () => ({ data: { user: {} } }) }, emailOtp: { verifyEmail: check.read } },
+  });
+  const submit = () => form.fire((e) => e.type === "form", "onSubmit");
+  await form.fire(field("email"), "onChange", { target: { value: "active@example.org" } });
+  await React.act(() => form.find((e) => e.props.setPassword).props.setPassword("a-long-password"));
+  await submit();
+  const code = () => form.find(field("code")).props;
+  await form.fire(field("code"), "onChange", { target: { value: "123456" } });
+  await submit();
+  assert.equal(check.asked[0].params.otp, "123456");
+  assert.equal(code().readOnly, true);
+  await check.answer(0, { error: { code: "INVALID_OTP" } });
+  assert.ok(!code().readOnly);
+  await form.fire(field("code"), "onChange", { target: { value: "654321" } });
+  assert.equal(code().value, "654321");
+});
+
+test("the no-code notice belongs to the account just created", async (t) => {
+  const { form } = await open(t, {
+    query: "mode=creer",
+    client: {
+      signUp: { email: async () => ({ data: { user: {} } }) },
+      signIn: { email: async () => ({ error: { code: "EMAIL_NOT_VERIFIED" } }) },
+      emailOtp: { sendVerificationOtp: async () => ({}) },
+    },
+  });
+  const submit = async (value) => {
+    await form.fire(field("email"), "onChange", { target: { value } });
+    await React.act(() => form.find((e) => e.props.setPassword).props.setPassword("a-long-password"));
+    await form.fire((e) => e.type === "form", "onSubmit");
+    assert.equal(form.find((e) => e.props.className === "signin-address").props.children, value);
+  };
+  const notice = (e) => e.props.className === "signin-known";
+  await submit("signup@example.org");
+  assert.ok(form.has(notice));
+  await React.act(() => form.find(notice).props.children.at(-1).props.onClick());
+  await submit("existing@example.org");
+  assert.equal(form.has(notice), false);
 });
 
 test("F3: a code that has ended is said until another is sent", async (t) => {

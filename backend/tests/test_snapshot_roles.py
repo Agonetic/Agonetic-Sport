@@ -511,6 +511,76 @@ class OpenMatchdayRolesTest(RolesBase):
         self.assertTrue(baseline_report(self.collect)["ok"])
         self.assertFalse(self.failures())
 
+    def test_sealed_fixture_withdrawal_retires_only_its_verified_date_links(self):
+        from vega.panna.identity_guard import baseline_report
+
+        self.seal()
+        self.forecast(self.fixture)
+        for i, day in enumerate(("2026-11-30", "2026-12-06"), 1):
+            self.assertEqual(self.om(i, fixtures=FIXTURES.replace("2026-11-29", day)), ("ok", 2, 0))
+        self.assert_sealed_fixture("2026-12-06", ["2026-11-30", "2026-12-06"])
+        for i in (3, 4):
+            self.assertEqual(self.om(i, results=self.CORRECTED, fixtures="date,home,away,gw\n"), ("ok", 1, 0))
+            parents, keys, links = self.sealed_state()
+            self.assertEqual([p[0] for p in parents], [self.result])
+            self.assertEqual([k[1] for k in keys], [self.result])
+            self.assertEqual(links, [])
+            self.assertEqual(self.kept(), [])
+            self.assertTrue(baseline_report(self.collect)["ok"])
+            self.assertEqual(self.matches()[self.key("2026-11-01", "North FC", "South FC")][3:], [3, 1])
+
+    def test_another_claim_or_dispute_still_holds_a_moved_fixture(self):
+        self.seal()
+        self.assertEqual(self.om(1, fixtures=FIXTURES.replace("2026-11-29", "2026-11-30")), ("ok", 2, 0))
+        key, canonical = self.key("2026-11-30"), self.key("2026-11-29")
+        for what, sql, args in (
+            ("other provider", """INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule)
+                                  VALUES ('match','opta','other',%s,'other_source')""", (self.fixture,)),
+            ("unrelated claim", """INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule)
+                                   VALUES ('match','open_matchday','other',%s,'fixture_reschedule')""", (self.fixture,)),
+            ("manual link", "UPDATE ops.provider_links SET rule='manual' WHERE provider_key=%s", (key,)),
+            ("quarantine", "UPDATE ops.provider_links SET quarantined_at=now() WHERE provider_key=%s", (key,)),
+            ("ignored", """INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
+                           VALUES ('match','open_matchday',%s,'fixture','held','ignored')""", (key,)),
+            ("pending current key", """INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason)
+                                       VALUES ('match','open_matchday',%s,'fixture','held')""", (canonical,)),
+            ("other proposed owner", """INSERT INTO ops.provider_link_conflicts(entity_type,provider,provider_key,entity_id,reason)
+                                        VALUES ('match','open_matchday',%s,%s,'conflicting_owner')""", (key, self.result)),
+            ("other facts", "UPDATE core.matches SET attendance=200 WHERE id=%s", (self.fixture,)),
+        ):
+            with self.subTest(what=what), self.collect.transaction(force_rollback=True):
+                x = self.collect.execute
+                x(sql, args)
+                before = snapshot.of_matches(self.collect, "open_matchday", [self.fixture])
+                held = {}
+                self.assertEqual(snapshot.remove(self.collect, "open_matchday", before, (), held=held), 0)
+                self.assertEqual(held[canonical][0], "MATCH_HAS_DEPENDENTS")
+                self.assertEqual(snapshot.of_matches(self.collect, "open_matchday", [self.fixture]), before)
+                self.assertEqual(x("SELECT entity_id FROM ops.provider_links WHERE provider_key=%s", (key,)).fetchone(), (self.fixture,))
+
+    def test_a_late_manual_link_holds_the_moved_fixture(self):
+        self.seal()
+        self.assertEqual(self.om(1, fixtures=FIXTURES.replace("2026-11-29", "2026-11-30")), ("ok", 2, 0))
+        guard = snapshot._guard_dependents
+
+        def late_link(*args, **kwargs):
+            result = guard(*args, **kwargs)
+            with self.other.transaction():
+                self.other.execute("SET LOCAL lock_timeout='1s'")
+                self.other.execute("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule)
+                                      VALUES ('match','open_matchday','late',%s,'manual')""", (self.fixture,))
+            return result
+
+        before = snapshot.of_matches(self.collect, "open_matchday", [self.fixture])
+        held = {}
+        with patch.object(snapshot, "_guard_dependents", late_link), self.collect.transaction(force_rollback=True):
+            self.assertEqual(snapshot.remove(self.collect, "open_matchday", before, (), held=held), 0)
+            self.assertEqual(held[self.key("2026-11-29")][0], "MATCH_HAS_DEPENDENTS")
+            self.assertEqual(snapshot.of_matches(self.collect, "open_matchday", [self.fixture]), before)
+            self.assertEqual(self.collect.execute(
+                "SELECT count(*) FROM ops.provider_links WHERE entity_type='match' AND entity_id=%s", (self.fixture,)
+            ).fetchone(), (2,))
+
     def test_sealed_fixture_late_claim_cannot_be_taken(self):
         self.seal()
         before = self.sealed_state()

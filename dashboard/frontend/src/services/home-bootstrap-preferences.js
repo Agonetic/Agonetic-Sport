@@ -15,6 +15,7 @@ export const DEFAULT_HOME_STATE = Object.freeze({
 
 // Return clientOnly when a valid, bounded representation cannot preserve intent.
 export function normalizeHomeState(input) {
+  if (input?.clientOnly === true) return { clientOnly: true };
   const fallback = {
     preferences: {
       focus: "europe",
@@ -94,7 +95,13 @@ export function normalizeHomeState(input) {
 // server home at all. The code before this form reads them as none, and its guard then masks the home.
 export function encodeHomeState(value) {
   const state = normalizeHomeState(value);
-  const short = (ids) => ids.map((id) => id.slice(2)).join(".");
+  // Seven native digits fit in five base-36 places. A tilde cannot start a short id.
+  const short = (ids) =>
+    ids
+      .map((id) =>
+        id.length === 10 ? "~" + Number(id.slice(3)).toString(36) : id.slice(2),
+      )
+      .join(".");
   const result = encodeURIComponent(
     JSON.stringify(
       state.clientOnly
@@ -124,7 +131,13 @@ export function decodeHomeState(value) {
       ? ids
           .split(".")
           .filter(Boolean)
-          .map((id) => `${kind}_${id}`)
+          .map((id) =>
+            /^~[0-9a-z]{1,5}$/.test(id)
+              ? kind +
+                "_v" +
+                parseInt(id.slice(1), 36).toString().padStart(7, "0")
+              : `${kind}_${id}`,
+          )
       : ids;
   try {
     const data = JSON.parse(decodeURIComponent(value));

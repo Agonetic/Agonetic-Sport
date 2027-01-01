@@ -448,6 +448,8 @@ test("F5: the summary's expected points are those of agg.match_xpts_v3, whatever
     "one minute, with and without its added time": [[shot(HOME, 0.4), shot(HOME, 0.3, 10, { added: 0 }), shot(HOME, 0.1, 10, { added: 2 }), shot(AWAY, 0.2, 40)]],
     "one minute of each half": [[shot(HOME, 0.4, 48), shot(HOME, 0.3, 48, { period: "second_half" }), shot(AWAY, 0.2, 40)]],
     "shots without a minute": [[shot(HOME, 0.4, null), shot(HOME, 0.3, null), shot(AWAY, 0.2, 40)]],
+    "two untimed half-chances": [[shot(HOME, 0.5, null), shot(HOME, 0.5, null), shot(AWAY, 0.5, 40)], [1, 0.5]],
+    "two half-chances in one minute": [[shot(HOME, 0.5), shot(HOME, 0.5), shot(AWAY, 0.5, 40)], [1, 0.5]],
     "a certain goal": [[...SHOTS, shot(AWAY, 1, 60)]],
     "an own goal": [[...SHOTS, shot(AWAY, 0.9, 60, { own: true })]],
     "a shoot-out": [[...SHOTS, shot(HOME, 0.76, 120, { period: "penalties" })]],
@@ -490,6 +492,9 @@ test("F5: the summary's expected points are those of agg.match_xpts_v3, whatever
     const told = ["shots apart", "two shots of one minute", "a certain goal", "no shot, xG on both sides", "no shot, no xG"].map((name) => seen[name]);
     assert.equal(new Set(told).size, told.length, JSON.stringify(seen));
     assert.equal(seen["one minute of each half"], seen["shots apart"]);
+    assert.equal(seen["two untimed half-chances"], 1.875);
+    assert.equal(seen["two half-chances in one minute"], 1.625);
+    assert.equal(seen["shots without a minute"], seen["shots apart"]);
     assert.equal(seen["a shoot-out"], seen["shots apart"]);
   } finally {
     await owner.query("ROLLBACK");

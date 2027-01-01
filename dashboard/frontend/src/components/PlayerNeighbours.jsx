@@ -15,6 +15,7 @@ export default function PlayerNeighbours({
   cohorts,
   active,
   answer,
+  pending,
   posCol,
   globalCol,
 }) {
@@ -126,7 +127,9 @@ export default function PlayerNeighbours({
             </small>
           </>
         ) : (
-          <small>{td("player.x.globalOnly")}</small>
+          <small>
+            {td(pending ? "player.loadingPeers" : "player.x.globalOnly")}
+          </small>
         )}
         <div className={scout.note}>
           {answer?.similar?.length > 0 && (

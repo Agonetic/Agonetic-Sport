@@ -40,16 +40,40 @@ export async function readRates(ids, ask) {
   const pairs = [];
   for (let i = 0; i + 1 < ids.length; i += 2) pairs.push([ids[i], ids[i + 1]]);
   await pool(pairs, question);
-  // Those left are asked again with a player the API knows.
-  const known = [...players.keys()][0];
-  const left = ids.filter((id) => !players.has(id));
-  await pool(
-    left.flatMap((id, i) => {
+  // Two failed pairs can each hide a known player. Try all four ways of
+  // pairing them until a rate is found, still at most one extra call per ID.
+  let left = ids;
+  while (!players.size && left.length >= 4) {
+    const [a, b, c, d, ...rest] = left;
+    await pool(
+      [
+        [a, c],
+        [b, d],
+        [a, d],
+        [b, c],
+      ],
+      question,
+    );
+    left = rest;
+  }
+  // The simulator lists the starting keeper first. A mixed pair gives
+  // the reserve's rate but cannot say whether the keeper was measured.
+  const keeper = ids.find((id) => players.get(id)?.role === "goalkeeper");
+  const known = keeper ?? ids.find((id) => players.has(id));
+  const retry = left.flatMap((id, i) => {
+    const player = players.get(id);
+    if (!player) {
       const other = known ?? left[(i + 1) % left.length];
       return other && other !== id ? [[id, other]] : [];
-    }),
-    question,
-  );
+    }
+    return player.role === "goalkeeper" &&
+      id !== keeper &&
+      !player.measured &&
+      Math.min(player.minutes, players.get(keeper).minutes) >= MIN_MINUTES
+      ? [[keeper, id]]
+      : [];
+  });
+  await pool(retry, question);
   if (failure && !players.size) throw failure;
   return players.size ? { model, players } : null;
 }

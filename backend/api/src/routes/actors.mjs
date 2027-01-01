@@ -190,6 +190,7 @@ export function actorQuery(kind, scope, actor, includes, pagination, generation,
     f AS MATERIALIZED (SELECT x.* FROM api.fixtures x WHERE ${paged("x")}),
     context_teams AS MATERIALIZED (SELECT id FROM (SELECT home_internal_id AS id FROM f UNION SELECT away_internal_id FROM f${kind === "club" ? ` UNION SELECT ${actorId}` : ""}) ct WHERE id IS NOT NULL)${appearancesCte}
     SELECT publication.*,${forecastKey}(SELECT count(*)::int FROM actor_matches) AS total,
+      ${kind === "league" ? "" : `api.public_id('${kind === "player" ? "player" : "team"}',${actorId}) AS resolved_id,`}
       (SELECT coalesce(json_agg(row_to_json(f) ORDER BY f.day DESC NULLS LAST,f.id DESC),'[]'::json) FROM ${fixtures}) fixtures,
       (SELECT coalesce(json_agg(r ORDER BY r.day DESC NULLS LAST,r.id DESC),'[]'::json) FROM (
          SELECT f.day,f.id,${recordColumns} FROM f) r) records,
@@ -225,7 +226,8 @@ export function actorQuery(kind, scope, actor, includes, pagination, generation,
 // copy with it is still right, and a new version would refuse (409) the next pages of a list being read during a Deploy.
 // The one exception: the players' figures that a plan opens left these answers without `depth=full` (club-7, club-played-5,
 // player-3), so an older copy is no longer right.
-const SHAPE = { league: "league-3", club: "club-7", player: "player-3" };
+// club-8, club-played-6 and player-4 identify an alias's owner. Clubs also distinguish leagues from cups.
+const SHAPE = { league: "league-3", club: "club-8", player: "player-4" };
 
 /**
  * The version of an actor's read that names no publication. A league's is its edition's.
@@ -253,7 +255,7 @@ function actorVersion(read, kind, scope, actor, resolved, now, { played = false,
            SELECT m.competition_season_id FROM api.home_match_dates m
            WHERE m.away_internal_id=$2::int AND m.home_internal_id IS DISTINCT FROM $2::int AND m.season_id=$1::smallint${editionFilter}
          ) x`;
-  const shape = kind === "club" && played ? "club-played-5" : SHAPE[kind];
+  const shape = kind === "club" && played ? "club-played-6" : SHAPE[kind];
   const clubExtra =
     kind === "club"
       ? !played && withAppearances
@@ -367,13 +369,15 @@ export function createActorRoute(read, { clock = Date.now } = {}) {
         endDate: snapshot.end_date,
         shotsLoaded: detail !== "preview" && includes.has("shots"),
         appearancesLoaded: request.withAppearances,
-        actor: { kind, id: actor },
+        // The resource keeps its requested key. Its matches and appearances carry the current keys.
+        actor: { kind, id: actor, ...(snapshot.resolved_id && snapshot.resolved_id !== actor && { resolvedId: snapshot.resolved_id }) },
         detail,
         notes: [],
       },
       metrics: [],
       competitions: (snapshot.competitions || []).map((c) => ({
         id: c.id, name: c.name, country: c.country, providerCountry: c.country, imageUrl: c.image_url, seasons: c.seasons || [],
+        ...(kind === "club" && c.kind && { kind: c.kind }),
       })),
       teams: (snapshot.teams || []).map((t) => ({
         id: t.id, name: t.name, imageUrl: t.image_url, country: t.country ?? null, seasons: [scope.season],

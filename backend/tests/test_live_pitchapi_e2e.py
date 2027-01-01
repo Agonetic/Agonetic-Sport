@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from cli_signals import run_cli  # noqa: E402
+from live_samples import empty_replay  # noqa: E402
 from template_base import fresh  # noqa: E402
 
 DSN = os.environ.get("VEGA_V2_LIVE_TEST_DSN")
@@ -2564,7 +2565,6 @@ class Lot1LiveHardeningContractTest(unittest.TestCase):
         """PL-59 (Audit P2): wait_rollover post_lease_deadline must be fresh from granted lease lifetime, never inheriting an already-expired pre-lease lease_deadline."""
         import contextlib
         import io
-        import tempfile
         from vega.live import ingestor as ing_mod
         from vega.live.store import INGESTOR, MemoryStore
 
@@ -2615,10 +2615,7 @@ class Lot1LiveHardeningContractTest(unittest.TestCase):
                 return None
 
         guard = OneTransientThenConfirmGuard()
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
-            json.dump({"fixtures": [], "snapshots": {}}, tf)
-            feed_path = tf.name
-        try:
+        with empty_replay() as feed_path:
             env = {
                 "V2_LIVE_WAIT_ROLLOVER": "1",
                 "V2_LIVE_ROLLOVER_WAIT_SECONDS": "0.05",
@@ -2641,8 +2638,6 @@ class Lot1LiveHardeningContractTest(unittest.TestCase):
             self.assertEqual(rc, 0, out.getvalue())
             self.assertNotIn("outcome=rollover_aborted_post_lease", out.getvalue(), f"PL-59: fresh lease must survive 1 transient guard hiccup:\n{out.getvalue()}")
             self.assertEqual(conn_opened[0], 1, f"PL-59: must proceed to DB init after post-lease confirm:\n{out.getvalue()}")
-        finally:
-            os.unlink(feed_path)
 
     def test_pl60_atomic_safe_log_and_emf_no_line_interleaving(self):
         """PL-60 (Audit P2): concurrent EMF & log emissions across threads must never interleave mid-line."""
@@ -2691,7 +2686,6 @@ class Lot1LiveHardeningContractTest(unittest.TestCase):
         """PL-62a (Audit P2): exiting 1 after DB_RECONNECT_MAX_SECONDS of DynamoDB failures must emit outcome=ddb_unavailable_exhausted."""
         import contextlib
         import io
-        import tempfile
         from botocore.exceptions import ClientError
         from vega.live import ingestor as ing_mod
         from vega.live.store import INGESTOR, MemoryStore
@@ -2710,12 +2704,7 @@ class Lot1LiveHardeningContractTest(unittest.TestCase):
                 return super().states()
 
         bst = BrokenStepStore()
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
-            json.dump({"fixtures": [], "snapshots": {}}, tf)
-            feed_path = tf.name
-        orig_max = ing_mod.DB_RECONNECT_MAX_SECONDS
-        ing_mod.DB_RECONNECT_MAX_SECONDS = 0.0
-        try:
+        with empty_replay() as feed_path, patch.object(ing_mod, "DB_RECONNECT_MAX_SECONDS", 0.0):
             bst.fail_reads = True
             env = {
                 "V2_LIVE_STATE_TABLE": "t_state",
@@ -2733,9 +2722,6 @@ class Lot1LiveHardeningContractTest(unittest.TestCase):
                 )
             self.assertEqual(rc, 1, out.getvalue())
             self.assertIn("outcome=ddb_unavailable_exhausted", out.getvalue(), f"PL-62a: missing outcome=ddb_unavailable_exhausted:\n{out.getvalue()}")
-        finally:
-            ing_mod.DB_RECONNECT_MAX_SECONDS = orig_max
-            os.unlink(feed_path)
 
 
 if __name__ == "__main__":

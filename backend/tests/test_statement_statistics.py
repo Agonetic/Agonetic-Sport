@@ -17,7 +17,7 @@ import sys
 import signal
 import time
 import unittest
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from prerequisites import required
 from template_base import fresh
@@ -82,7 +82,8 @@ def group_settings():
 
 def as_login(login, password):
     target = urlsplit(DSN)
-    return urlunsplit(target._replace(netloc=f"{login}:{password}@{target.hostname}:{target.port}"))
+    server = target.netloc.rsplit("@", 1)[-1]
+    return urlunsplit(target._replace(netloc=f"{quote(login, safe='')}:{quote(password, safe='')}@{server}"))
 
 
 def logs_in(login, password):
@@ -179,11 +180,9 @@ class StatementStatisticsTest(unittest.TestCase):
 
     def test_GH171_g_the_logins_work_and_no_password_is_recorded(self):
         self.assertTrue(self.preloaded, "the server must preload pg_stat_statements, as database.yaml does (ci.yml)")
-        target = urlsplit(DSN)
         for role, key in (("collect", "V2_COLLECT_PASSWORD"), ("calc", "V2_CALC_PASSWORD"), ("read", "V2_READ_PASSWORD")):
             with self.subTest(role=role):
-                login = urlunsplit(target._replace(netloc=f"vega_v2_{role}:{PASSWORDS[key]}@{target.hostname}:{target.port}"))
-                with psycopg.connect(login, autocommit=True) as c:
+                with psycopg.connect(as_login(f"vega_v2_{role}", PASSWORDS[key]), autocommit=True) as c:
                     self.assertEqual(c.execute("SELECT current_user").fetchone()[0], f"vega_v2_{role}")
                 self.assertEqual(len(self.hits.get(PASSWORDS[key], ["no extension"])), 0, f"the password of vega_v2_{role} is in pg_stat_statements")
         self.assertEqual(len(self.hits.get("PWmarker", ["no extension"])), 0)

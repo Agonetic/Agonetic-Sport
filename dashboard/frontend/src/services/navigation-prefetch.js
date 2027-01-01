@@ -12,11 +12,7 @@ import { cachedResource, json, primeHeldResource } from "./resources.js";
 const MATCH_ID_RE = /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/;
 const SKIP_ROUTE_PREFETCH = new Set(["/connexion", "/compte", "/rapport"]);
 
-/**
- * Resolve a same-origin internal link to a Next.js `router.prefetch()` target (`pathname + search`),
- * or `null` for external links, non-page paths, account/report routes, or the current URL.
- */
-export function routePrefetchTarget(href, currentHref) {
+function destination(href, currentHref) {
   let url, current;
   try {
     url = new URL(href, currentHref);
@@ -31,6 +27,28 @@ export function routePrefetchTarget(href, currentHref) {
     url.password
   )
     return null;
+  return { url, current };
+}
+
+function resourceUrl(href, currentHref) {
+  const target = destination(href, currentHref);
+  if (!target) return null;
+  const { url, current } = target;
+  if (
+    (url.searchParams.get("v") || "") !== (current.searchParams.get("v") || "")
+  )
+    return null;
+  return url;
+}
+
+/**
+ * Resolve a same-origin internal link to a Next.js `router.prefetch()` target (`pathname + search`),
+ * or `null` for external links, non-page paths, account/report routes, or the current URL.
+ */
+export function routePrefetchTarget(href, currentHref) {
+  const target = destination(href, currentHref);
+  if (!target) return null;
+  const { url, current } = target;
   const clean = publicPathname(url.pathname);
   if (SKIP_ROUTE_PREFETCH.has(clean) || !routeExists(clean)) return null;
   if (url.pathname === current.pathname && url.search === current.search)
@@ -41,24 +59,8 @@ export function routePrefetchTarget(href, currentHref) {
 /** Build the match summary resource intent for a `/matchs?id=m_...` link. */
 export function matchIntent(href, currentHref, football) {
   if (football?.manifest?.storage !== "aws-relational") return null;
-  let url, current;
-  try {
-    url = new URL(href, currentHref);
-    current = new URL(currentHref);
-  } catch {
-    return null;
-  }
-  if (
-    url.origin !== current.origin ||
-    !/^https?:$/.test(url.protocol) ||
-    url.username ||
-    url.password
-  )
-    return null;
-  if (
-    (url.searchParams.get("v") || "") !== (current.searchParams.get("v") || "")
-  )
-    return null;
+  const url = resourceUrl(href, currentHref);
+  if (!url) return null;
   if (!/^\/matchs\/?$/.test(url.pathname)) return null;
   const id = (url.searchParams.get("id") || "").trim();
   if (!MATCH_ID_RE.test(id)) return null;
@@ -111,24 +113,8 @@ export function actorIntent(href, currentHref, football) {
     football.manifest.capabilities?.actorSummary !== true
   )
     return null;
-  let url, current;
-  try {
-    url = new URL(href, currentHref);
-    current = new URL(currentHref);
-  } catch {
-    return null;
-  }
-  if (
-    url.origin !== current.origin ||
-    !/^https?:$/.test(url.protocol) ||
-    url.username ||
-    url.password
-  )
-    return null;
-  if (
-    (url.searchParams.get("v") || "") !== (current.searchParams.get("v") || "")
-  )
-    return null;
+  const url = resourceUrl(href, currentHref);
+  if (!url) return null;
   const kind = /^\/joueurs\/?$/.test(url.pathname)
     ? "player"
     : /^\/clubs\/?$/.test(url.pathname)
@@ -213,8 +199,7 @@ export function createIntentScheduler(
   start,
   { limit = 2, maxQueued = 2, now = Date.now } = {},
 ) {
-  let active = 0,
-    stopped = false;
+  let stopped = false;
   const failed = new Map();
   const failedLately = (key) => {
     for (const [old, until] of failed) if (now() >= until) failed.delete(old);
@@ -224,13 +209,12 @@ export function createIntentScheduler(
     running = new Set(),
     controllers = new Map();
   const pump = () => {
-    while (!stopped && active < limit && queued.size) {
+    while (!stopped && running.size < limit && queued.size) {
       const [key, item] = queued.entries().next().value;
       queued.delete(key);
       running.add(key);
       const controller = new AbortController();
       controllers.set(key, controller);
-      active++;
       Promise.resolve()
         .then(() => start(item, { signal: controller.signal }))
         .catch(() => {
@@ -238,7 +222,6 @@ export function createIntentScheduler(
             failed.set(key, now() + FAILED_INTENT_MS);
         })
         .finally(() => {
-          active--;
           running.delete(key);
           if (controllers.get(key) === controller) controllers.delete(key);
           pump();
@@ -274,7 +257,7 @@ export function createIntentScheduler(
       controllers.clear();
     },
     pending() {
-      return { active, queued: queued.size };
+      return { active: running.size, queued: queued.size };
     },
   };
 }

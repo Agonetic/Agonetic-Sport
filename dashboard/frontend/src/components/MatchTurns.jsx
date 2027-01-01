@@ -6,6 +6,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
 import useBoxWidth from "../hooks/useBoxWidth.js";
 import { minuteOf } from "../services/match-clock.js";
+import { xgName } from "../services/match-xg.js";
 import {
   closest,
   curve,
@@ -162,11 +163,11 @@ const Plot = memo(function Plot({
   names,
   L,
   onPick,
-  onStep,
 }) {
   const { td } = useI18n();
   const { x, y, yWorth, middle, foot, top, left, width, right } = L;
   const other = played !== real;
+  const tabStop = L.place.has(selected) ? selected : L.shots[0]?.id;
   const line = (p) => path(curve(game, p, side).map(([m, v]) => [x(m), y(v)]));
   const shown = Math.floor(L.most * 10) / 10;
   return (
@@ -277,29 +278,31 @@ const Plot = memo(function Plot({
           {m}′
         </text>
       ))}
-      {L.shots.map((e) => {
+      {L.shots.map((e, i) => {
         const [cx, cy] = L.place.get(e.id),
           on = e.id === selected;
         const label = `${e.row.player || names[e.k]}, ${minuteLabel(e)}`;
+        const chance = `${xgName(e.row, td)} ${fmt(e.xg, 2)}`;
         return (
           <g
             key={e.id}
             className="mt-shot"
             role="button"
-            tabIndex={on ? 0 : -1}
+            tabIndex={e.id === tabStop ? 0 : -1}
             aria-pressed={on}
-            aria-label={`${label}, ${e.row.outcome}, xG ${fmt(e.xg, 2)}`}
+            aria-label={`${label}, ${e.row.outcome}, ${chance}`}
             data-shot={e.id}
             data-k={e.k}
             data-goal={e.goal || undefined}
             data-turned={flips.has(e.id) || undefined}
             data-dim={(who && !who(e)) || undefined}
-            data-tip={`${label}\nxG ${fmt(e.xg, 2)}`}
+            data-tip={`${label}\n${chance}`}
             onKeyDown={(event) => {
               const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
               if (step) {
                 event.preventDefault();
-                onStep(step, true);
+                const next = L.shots[i + step];
+                if (next) onPick(next.id, true);
               } else if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
                 onPick(e.id);
@@ -478,7 +481,11 @@ function ShotPanel({ e, first, last, turned, names, side, match, images, on }) {
   const parts = e.own
     ? []
     : [
-        [td("analysis.turns.chance"), `xG ${fmt(e.xg, 2)}`, e.chance],
+        [
+          td("analysis.turns.chance"),
+          `${xgName(e.row, td)} ${fmt(e.xg, 2)}`,
+          e.chance,
+        ],
         ...(e.finish != null
           ? [
               [
@@ -792,10 +799,13 @@ export default function MatchTurns({ match, game, players, images }) {
     });
     reveal();
   };
-  const step = (by, focus) => {
+  // The detail panel includes own goals. Only the plotted shots receive focus.
+  const step = (by) => {
     const next = game.shots[index + by];
-    if (!next) return;
-    setPicked(next.id);
+    if (next) setPicked(next.id);
+  };
+  const pick = (id, focus) => {
+    setPicked(id);
     if (focus)
       requestAnimationFrame(() =>
         root.current
@@ -854,7 +864,7 @@ export default function MatchTurns({ match, game, players, images }) {
           ...p,
           key: p.id,
           url: images.get(p.id),
-          detail: `${goals(p.goals)} · ${fmt(p.xg, 2)} xG`,
+          detail: `${goals(p.goals)} · ${fmt(p.xg, 2)} ${xgName(game.shots[0].row, td)}`,
         })),
       ...faced
         .filter((f) => f.shots)
@@ -877,7 +887,7 @@ export default function MatchTurns({ match, game, players, images }) {
           };
         }),
     ];
-  }, [real, side, images, players, match, names, t, td]);
+  }, [real, side, images, players, match, names, t, td, game]);
   const highlighted = useMemo(
     () =>
       who &&
@@ -964,8 +974,7 @@ export default function MatchTurns({ match, game, players, images }) {
               {...{ game, real, played, side, names, selected }}
               flips={change.flips}
               who={highlighted}
-              onPick={setPicked}
-              onStep={step}
+              onPick={pick}
             />
             <div className="mt-key">
               <span>

@@ -610,7 +610,7 @@ const detailsFr = {
   "match.preview.over25": "Plus de 2,5 buts",
   "match.preview.bothScore": "Les deux marquent",
   "match.preview.teamStrength": "Force des deux équipes",
-  "match.preview.last10Xg": "10 derniers matchs (xG)",
+  "match.preview.last10Xg": "5–10 derniers matchs avec xG des deux équipes",
   "match.preview.confirmedLineups": "Compositions confirmées",
   "match.preview.probableEleven": "Onze probable",
   "match.preview.viewAria": "Vue du pronostic",
@@ -627,7 +627,7 @@ const detailsFr = {
   "match.preview.stakesShort": "Enjeu",
   "match.preview.forecastSr": "Pronostic",
   "match.preview.withLineups": "Avec les compositions",
-  "match.preview.withoutLineups": "Sans les compositions",
+  "match.preview.withoutLineups": "Sans les compositions confirmées",
   "match.preview.readByModel": "Lu par le modèle",
   "match.preview.scoreGridAria": "Probabilité de chaque score",
   "match.preview.scoreGridCorner": "{home} en lignes, {away} en colonnes",
@@ -1863,6 +1863,7 @@ const detailsFr = {
   "player.peers.G": "gardiens",
   "player.peers.D": "défenseurs",
   "player.peers.M": "milieux",
+  "player.peers.A": "attaquants",
   "player.peers.O": "milieux offensifs et attaquants",
   "player.peers.F": "joueurs de champ",
   "player.peers.default": "joueurs du même poste",
@@ -2052,7 +2053,7 @@ const detailsFr = {
   "player.data.periodAria": "Période des statistiques",
   "player.data.empty": "Statistiques détaillées non collectées pour ce joueur.",
   "player.chart.badgeTitle":
-    "Centile {value} : meilleur que {value} % de la cohorte",
+    "Centile {value} dans le groupe de comparaison. Les ex æquo comptent pour moitié.",
   "player.chart.percentile": "Centile",
   "player.chart.pizzaAria": "Centiles au poste par indicateur",
   "player.chart.valPer90": "Valeur / 90",
@@ -2283,16 +2284,16 @@ const detailsFr = {
   "player.partners.detail_other":
     "{given} données · {received} reçues · {matches} matchs",
   "player.neighbours.sub":
-    "D’après l’ensemble des statistiques de la saison, par 90 minutes, sans tenir compte du poste ni du niveau du championnat · {count} joueurs comparés",
+    "Sélection de statistiques de la saison par 90 minutes · {count} profils comparés. Les gardiens et les joueurs de champ sont comparés séparément chez les hommes et chez les femmes.",
   "player.neighbours.scoreTitle":
-    "100 : le même profil ; 0 : aussi loin que la moitié des joueurs de la saison",
+    "100 indique des profils très proches. La similarité tombe à 0 à la distance médiane du groupe de comparaison.",
   "player.swap.title": "Et s’il jouait à sa place ?",
   "player.swap.sub":
     "Estimation · les résultats{club} en championnat avec le joueur comparé à la place de {player}",
   "player.swap.ofClub": " de {club}",
   "player.swap.lineTitle": "{inName} à la place de {outName}",
   "player.swap.reasonGk":
-    "Pas d’estimation pour un gardien : l’effet d’un changement de gardien sur les résultats n’a pas pu être mesuré.",
+    "Cette estimation exige des mesures pour les deux gardiens.",
   "player.swap.reasonRole":
     "Pas d’estimation : au classement, {inName} est {inPos} et {outName} {outPos}.",
   "player.swap.reasonMinutes":
@@ -2435,7 +2436,8 @@ const detailsFr = {
   "player.dialog.loading": "Chargement de la performance…",
   "player.dialog.unavailable": "Cette performance est indisponible.",
   "player.dialog.pctUnavailable": "Centile indisponible",
-  "player.dialog.abovePeers": "Au-dessus de {pct}% des {peers}",
+  "player.dialog.abovePeers":
+    "Centile {pct} parmi les performances des {peers}. Les ex æquo comptent pour moitié.",
   "player.dialog.subIn": "Entré en jeu",
   "player.dialog.appearance": "Participation",
   "player.dialog.clubInMatch": "Club lors de ce match :",
@@ -2656,6 +2658,8 @@ const detailsFr = {
   "player.proj.leaguePicker": "Championnat projeté",
   "player.proj.currentSuffix": "{name} · actuel",
   "player.proj.compatTitle": "Compatibilité par niveau",
+  "player.proj.roleGap":
+    "Indice de rôle du joueur étudié moins celui du joueur de cette ligne. Les deux indices sont arrondis avant la soustraction.",
   "player.proj.compatSub":
     "{league} · titulaires = les plus utilisés au poste, pondérés par leurs minutes · « au niveau » à ±{margin} points{excl}",
   "player.proj.exclTeam": " · hors {team}",
@@ -3066,7 +3070,7 @@ const detailsFr = {
     "Ce pronostic n’intègre pas encore les absents. Absent notable : {names}.",
   "match.preview.caveatMissingCounted":
     "Le onze probable compte déjà en partie dans ce pronostic. Absent notable : {names}.",
-  "match.preview.sampleMatches": "Basé sur {count} matchs joués cette saison.",
+  "match.preview.sampleMatches": "Matchs joués cette saison · {count}",
   "match.preview.usefulPrompt": "Utile ?",
   "match.preview.usefulYes": "Marquer comme utile",
   "match.preview.usefulNo": "Marquer comme peu utile",
@@ -3074,9 +3078,9 @@ const detailsFr = {
   "match.preview.projectedXgTitle": "xG projetés",
   "match.preview.keyDynamics": "Dynamiques clés",
   "match.preview.topClubPlayer": "Leader · {team}",
-  "match.preview.last6Short": "6 derniers : {goals} b · {xg} xG",
+  "match.preview.last6Short": "{covered}/{matches} · {goals} b · {xg} xG",
   "match.preview.last6Tooltip":
-    "Écart buts marqués moins xG sur les 6 derniers matchs couverts",
+    "Buts marqués moins xG sur les {covered} matchs avec xG parmi les {matches} derniers",
   "match.preview.congestionLabel": "Calendrier proche :",
   "match.preview.daysBefore": "{days} j avant",
   "match.preview.daysAfter": "{days} j après",
@@ -3482,7 +3486,9 @@ const detailsFr = {
     "0 : le joueur moyen de ce poste, où il a joué {minutes} minutes.",
   "analysis.player.finishing": "Finition : talent ou réussite",
   "analysis.player.finishingText":
-    "de chances de marquer {goals} buts ou plus avec ces {shots} tirs, hors penalty",
+    "de chances de marquer au moins {goals} buts avec ces {shots} tirs. Les penalties identifiés sont exclus.",
+  "analysis.player.unclassifiedShots":
+    "Certains tirs ont été comptés sans indication de la situation de jeu. Il peut s’agir de penalties.",
   "analysis.player.goalsCount": "Buts : {goals}",
   "analysis.player.scored": "{goals} marqués",
   "analysis.player.opponents": "Sa note selon la force de l’adversaire",
@@ -3495,7 +3501,7 @@ const detailsFr = {
   "analysis.player.findScore":
     "Score Agonetic, {rank} du classement, comparé aux {count} meilleurs à son poste",
   "analysis.player.findGoals":
-    "buts et xG hors penalty : {share} de chances de faire autant ou mieux",
+    "buts et xG hors penalties identifiés · {share} de chances de marquer au moins autant de buts",
   "analysis.player.findTrend":
     "point de note par 100 Elo d’adversaire : la force adverse compte",
   "analysis.player.findNoTrend":
@@ -3529,8 +3535,7 @@ const detailsFr = {
   "analysis.preview.sim": "Et si un titulaire probable manquait ?",
   "analysis.preview.simConfirmed": "Et si un titulaire manquait ?",
   "analysis.preview.reset": "Rétablir",
-  "analysis.preview.noSub":
-    "Aucun remplaçant du même poste n’a assez joué pour une estimation",
+  "analysis.preview.noSub": "Pas d’estimation disponible pour ce remplacement",
   "analysis.preview.why": "{club} : d’où viennent ses {share}",
   "analysis.preview.step.even": "Deux équipes égales, terrain neutre",
   "analysis.preview.step.level": "Elo : {own} contre {other}",
@@ -3541,7 +3546,8 @@ const detailsFr = {
   "analysis.preview.costs": "Les absences les plus coûteuses",
   "analysis.preview.costsNote":
     "Points de chances de victoire perdus avec le meilleur remplaçant du même poste.",
-  "analysis.preview.noCost": "Aucune absence ne ferait baisser ses chances",
+  "analysis.preview.noCost":
+    "Aucune des absences évaluées ne réduit ses chances",
   "analysis.preview.findLevel":
     "pour {club} : le poids de l’écart d’Elo dans le pronostic",
   "analysis.preview.findAbsence":

@@ -13,6 +13,7 @@ import {
 } from "./UI.jsx";
 import { seasonLabel } from "../services/format.js";
 import { clubLabel } from "../services/club-names.js";
+import { useParisDay } from "../hooks/useParisDay.js";
 import { parisDay } from "../services/fixtures.js";
 import KnockoutBracket from "./KnockoutBracket.jsx";
 import { cupEditionTable, cupTable } from "../services/catalog-client.js";
@@ -69,9 +70,89 @@ function editionLabel(competition, season, td) {
     ? td("cup.euro2020Played2021")
     : season;
 }
+export function CupMatchFilters({
+  status,
+  setStatus,
+  query,
+  setQuery,
+  setPage,
+  label,
+  placeholder,
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="cup-controls">
+      <Segments
+        label={t("calendar.matchesViewAria")}
+        value={status}
+        onChange={(next) => {
+          setStatus(next);
+          setPage(1);
+        }}
+        items={[
+          ["finished", t("calendar.results")],
+          ["scheduled", t("calendar.upcoming")],
+          ["all", t("ui.allMasculine")],
+        ]}
+      />
+      <label className="home-settings-search">
+        <Icon name="search" />
+        <input
+          type="search"
+          aria-label={label}
+          placeholder={placeholder}
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setPage(1);
+          }}
+        />
+      </label>
+    </div>
+  );
+}
+
+export function CupStandingsHead() {
+  const { t } = useI18n();
+  return (
+    <thead>
+      <tr>
+        <th scope="col">#</th>
+        <th scope="col">
+          <Term label="Équipe">{t("report.teamCol")}</Term>
+        </th>
+        <th scope="col">
+          <Term label="J">{t("competitions.colPlayed")}</Term>
+        </th>
+        <th scope="col">
+          <Term label="G">{t("competitions.colWon")}</Term>
+        </th>
+        <th scope="col">
+          <Term label="N">{t("competitions.colDrawn")}</Term>
+        </th>
+        <th scope="col">
+          <Term label="D">{t("competitions.colLost")}</Term>
+        </th>
+        <th scope="col">
+          <Term label="BP">{t("competitions.colGF")}</Term>
+        </th>
+        <th scope="col">
+          <Term label="BC">{t("competitions.colGA")}</Term>
+        </th>
+        <th scope="col">
+          <Term label="Diff.">{t("competitions.colGD")}</Term>
+        </th>
+        <th scope="col">
+          <Term label="Pts">{t("competitions.colPts")}</Term>
+        </th>
+      </tr>
+    </thead>
+  );
+}
+
 /** A complementary league's standings, from the results its source gives (VI-19). */
 function LeagueStandings({ name, matches }) {
-  const { t, td } = useI18n();
+  const { td } = useI18n();
   const rows = useMemo(() => leagueTable(matches), [matches]);
   if (!rows.length) return <Empty>{td("cup.noResultEdition")}</Empty>;
   const aria = td("cup.standingsOfAria", { name });
@@ -84,38 +165,7 @@ function LeagueStandings({ name, matches }) {
         tabIndex={0}
       >
         <table className="data-table nations-table" aria-label={aria}>
-          <thead>
-            <tr>
-              <th scope="col">#</th>
-              <th scope="col">
-                <Term label="Équipe">{t("report.teamCol")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="J">{t("competitions.colPlayed")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="G">{t("competitions.colWon")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="N">{t("competitions.colDrawn")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="D">{t("competitions.colLost")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="BP">{t("competitions.colGF")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="BC">{t("competitions.colGA")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="Diff.">{t("competitions.colGD")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="Pts">{t("competitions.colPts")}</Term>
-              </th>
-            </tr>
-          </thead>
+          <CupStandingsHead />
           <tbody>
             {rows.map((row) => (
               <tr key={row.name}>
@@ -148,9 +198,8 @@ function LeagueStandings({ name, matches }) {
   );
 }
 /** A tournament's groups (the archives' World Cups and Euros): one table a group, computed from its results. */
-function GroupTables({ matches, competition, season, highlight }) {
+function GroupTables({ matches, competition, season, highlight, today }) {
   const { t, td, lang, locale } = useI18n();
-  const today = parisDay(Date.now());
   const tables = useMemo(
     () => groupTables(matches, { competition, season, today }),
     [matches, competition, season, today],
@@ -250,7 +299,7 @@ function CupMatch({ match, nationalTeams, season, highlight, hrefForMatch }) {
   const href = match.id && hrefForMatch ? hrefForMatch(match.id) : null;
   const Row = href ? Link : "div";
   // International Results' scorers, only when the list is complete (§57).
-  const scorers = scorerLines(match.scorers);
+  const scorers = scorerLines(match.scorers, td);
   return (
     <Row
       {...(href ? { href, prefetch: false } : {})}
@@ -276,11 +325,15 @@ function CupMatch({ match, nationalTeams, season, highlight, hrefForMatch }) {
           {badge(match.home, match.homeImage)}
         </span>
         <strong className="score">
-          {match.status === "canceled"
-            ? t("calendar.canceled")
-            : match.score
-              ? match.score[0] + " – " + match.score[1]
-              : t("calendar.upcoming")}
+          {match.awarded
+            ? [t("calendar.awarded"), match.score?.join(" – ")]
+                .filter(Boolean)
+                .join(" · ")
+            : match.status === "canceled"
+              ? t("calendar.canceled")
+              : match.score
+                ? match.score[0] + " – " + match.score[1]
+                : t("calendar.upcoming")}
         </strong>
         <span className="team-name">
           {badge(match.away, match.awayImage)}
@@ -313,6 +366,23 @@ function CupMatch({ match, nationalTeams, season, highlight, hrefForMatch }) {
       </span>
     </Row>
   );
+}
+
+function editionTables(competition, season) {
+  return (
+    competition.editions?.[season] ||
+    (season === competition.defaultSeason ? competition.tables : null)
+  );
+}
+
+function initialStatus(competition, season) {
+  const tables = editionTables(competition, season);
+  return (competition.source === "open-matchday" &&
+    tables &&
+    !Number(tables.results?.rows)) ||
+    (competition.sourceKey === "euro" && season === "2028")
+    ? "scheduled"
+    : "finished";
 }
 
 /**
@@ -410,18 +480,13 @@ export default function CupCompetition({
       ? preferredView
       : views[0];
   const showProjection = view === "projection" && projected;
-  const [status, setStatus] = useState(
-    (competition.source === "open-matchday" &&
-      !Number(competition.tables?.results?.rows)) ||
-      (competition.sourceKey === "euro" && season === "2028")
-      ? "scheduled"
-      : "finished",
+  const today = useParisDay();
+  const tables = editionTables(competition, season);
+  const [status, setStatus] = useState(() =>
+    initialStatus(competition, season),
   );
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
-  const tables =
-    competition.editions?.[season] ||
-    (season === competition.defaultSeason ? competition.tables : null);
   const version =
     competition.source === "open-matchday"
       ? [tables?.results?.sha256, tables?.fixtures?.sha256].join(":")
@@ -557,11 +622,7 @@ export default function CupCompetition({
     );
     if (other) return onEdition?.(other);
     setSeason(next);
-    setStatus(
-      competition.sourceKey === "euro" && next === "2028"
-        ? "scheduled"
-        : "finished",
-    );
+    setStatus(initialStatus(competition, next));
     setPage(1);
     onSeason?.(next);
   }
@@ -636,34 +697,15 @@ export default function CupCompetition({
       <Card className="cup-detail edition-card">
         {!titled && head}
         {view === "matches" && (
-          <div className="cup-controls">
-            <Segments
-              label={t("calendar.matchesViewAria")}
-              value={status}
-              onChange={(next) => {
-                setStatus(next);
-                setPage(1);
-              }}
-              items={[
-                ["finished", t("calendar.results")],
-                ["scheduled", t("calendar.upcoming")],
-                ["all", t("ui.allMasculine")],
-              ]}
-            />
-            <label className="home-settings-search">
-              <Icon name="search" />
-              <input
-                type="search"
-                aria-label={td("cup.searchTeamAria")}
-                placeholder={td("cup.searchTeamPlaceholder")}
-                value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value);
-                  setPage(1);
-                }}
-              />
-            </label>
-          </div>
+          <CupMatchFilters
+            status={status}
+            setStatus={setStatus}
+            query={query}
+            setQuery={setQuery}
+            setPage={setPage}
+            label={td("cup.searchTeamAria")}
+            placeholder={td("cup.searchTeamPlaceholder")}
+          />
         )}
         {awaitingProjection ? (
           <Skeleton label={t("competitions.loadingProjection")} lines={8} />
@@ -691,7 +733,9 @@ export default function CupCompetition({
               )
             ) : (
               <p className="cup-source">
-                {competition.coverage || td("cup.resultsAndFixtures")}
+                {mode === "results"
+                  ? t("calendar.results")
+                  : competition.coverage || td("cup.resultsAndFixtures")}
               </p>
             )}
             {competition.sourceKey === "euro" && season === "2028" && (
@@ -717,7 +761,7 @@ export default function CupCompetition({
                       (match) =>
                         match.status === "scheduled" &&
                         match.date &&
-                        match.date < parisDay(Date.now()),
+                        match.date < today,
                     ) && (
                       <p className="cup-source">
                         {td("cup.missingScoresNote")}
@@ -732,12 +776,13 @@ export default function CupCompetition({
                         season={season}
                         highlight={highlight}
                         trophy={trophyArt({
-                          title: name,
+                          title: archivedWorldCup ? "FIFA World Cup" : name,
                           trophyYear: Number(String(season).slice(0, 4)),
                         })}
                       />
                     ) : view === "groups" ? (
                       <GroupTables
+                        today={today}
                         matches={value.matches}
                         competition={competition.sourceKey}
                         season={season}
@@ -750,6 +795,7 @@ export default function CupCompetition({
                       />
                     ) : (
                       <CupMatchList
+                        today={today}
                         matches={withPages(value.matches)}
                         hrefForMatch={hrefForMatch}
                         status={status}
@@ -772,6 +818,7 @@ export default function CupCompetition({
   );
 }
 export function CupMatchList({
+  today = parisDay(Date.now()),
   matches,
   status,
   query,
@@ -793,8 +840,8 @@ export function CupMatchList({
             : french;
         }
       : undefined;
-    return filterCupMatches(matches, status, query, Date.now(), teamLabel);
-  }, [matches, status, query, nationalTeams, lang]);
+    return filterCupMatches(matches, status, query, today, teamLabel);
+  }, [matches, status, query, today, nationalTeams, lang]);
   const pages = Math.max(1, Math.ceil(rows.length / 30)),
     current = Math.min(page, pages);
   return (

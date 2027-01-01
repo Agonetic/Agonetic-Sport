@@ -724,16 +724,16 @@ const sql = `
             root = Path(tmp)
             worker = root / "backend/vega"
             worker.mkdir(parents=True)
-            actions = worker / "actions.py"
-            original = (ROOT / actions.relative_to(root)).read_text()
-            actions.write_text("# Unrelated line above the original SQL\n" + original)
+            breakout = worker / "breakout.py"
+            original = (ROOT / breakout.relative_to(root)).read_text()
+            breakout.write_text("# Unrelated line above the original SQL\n" + original)
             self.assertEqual(db_guardrails.check_worker_files(root), [])
             # A different unguarded upsert on the original line and a second copy both fail.
-            for source in (original.replace("INSERT INTO agg.action_value_runs", "INSERT INTO ml_shadow.new_runs"),
+            for source in (original.replace("INSERT INTO agg.breakout_runs", "INSERT INTO ml_shadow.new_runs"),
                            original + "\n" + original):
-                actions.write_text(source)
+                breakout.write_text(source)
                 self.assertEqual([v.rule for v in db_guardrails.check_worker_files(root)], ["W2"])
-            actions.write_text(original)
+            breakout.write_text(original)
             (worker / "panna").mkdir()
             (worker / "panna/ownership.py").write_text('SQL = "SELECT * FROM core.opta_lineup_details"')
             self.assertCountEqual([v.rule for v in db_guardrails.check_worker_files(root)], ["W3", "W5"])
@@ -775,6 +775,23 @@ class LiveSchemaGuardrailsTest(unittest.TestCase):
                 bad.append((fn, cfg))
         self.assertEqual(bad, [], f"SECURITY DEFINER functions with missing or unsafe search_path: {bad}")
 
+    def _unreadable_views(self, views):
+        failures = []
+        with self.db.transaction():
+            self.db.execute("SET LOCAL ROLE vega_read")
+            for vname in views:
+                try:
+                    # A failed probe must roll back to its savepoint before the next view.
+                    with self.db.transaction():
+                        self.db.execute(f'SELECT * FROM api."{vname}" LIMIT 0').fetchall()
+                except psycopg.Error as exc:
+                    failures.append(f"api.{vname}: {exc}")
+        return failures
+
+    def test_a_missing_view_does_not_implicate_the_next_readable_view(self):
+        failures = self._unreadable_views(["fixtures", "missing_for_test", "match_shots"])
+        self.assertEqual([msg.partition(":")[0] for msg in failures], ["api.missing_for_test"])
+
     def test_2_every_api_view_and_fn_is_readable_by_vega_read_and_definer_safe(self):
         views = [
             r[0]
@@ -783,15 +800,7 @@ class LiveSchemaGuardrailsTest(unittest.TestCase):
             ).fetchall()
         ]
         self.assertGreater(len(views), 100, "expected migrated api.* views")
-
-        failures = []
-        with self.db.transaction():
-            self.db.execute("SET LOCAL ROLE vega_read")
-            for vname in views:
-                try:
-                    self.db.execute(f'SELECT * FROM api."{vname}" LIMIT 0').fetchall()
-                except Exception as exc:
-                    failures.append(f"api.{vname}: {exc}")
+        failures = self._unreadable_views(views)
         self.assertEqual(failures, [], "api.* views unreadable by vega_read:\n" + "\n".join(failures))
 
         view_funcs = self.db.execute(

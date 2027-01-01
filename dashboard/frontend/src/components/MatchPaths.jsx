@@ -64,39 +64,43 @@ function Passing({ match, best, td }) {
         {td("match.passesCount", { count: pair.passes })}
         {best.estimated && <small>{td("match.network.estimated")}</small>}
       </span>
-      <svg viewBox="-3 -3 111 74" aria-hidden="true">
-        <path
-          d="M0 0H105V68H0ZM52.5 0V68"
-          stroke="currentColor"
-          fill="none"
-          opacity=".5"
-        />
-        {linksFor(best, 12, []).map((edge) => {
-          const a = byId.get(edge.a),
-            b = byId.get(edge.b);
-          return (
-            <line
-              key={edge.key}
-              x1={a.avg_x}
-              x2={b.avg_x}
-              y1={68 - a.avg_y}
-              y2={68 - b.avg_y}
-              stroke={edge === pair ? color : "currentColor"}
-              strokeWidth={edge === pair ? 3 : 1.2}
-              opacity={edge === pair ? 1 : 0.55}
-            />
-          );
-        })}
-        {placed.map((n) => (
-          <circle
-            key={n.player.id}
-            r={n.player.id === pair.a || n.player.id === pair.b ? 3.8 : 2}
-            cx={n.avg_x}
-            cy={68 - n.avg_y}
-            fill={color}
+      {pair.drawable ? (
+        <svg viewBox="-3 -3 111 74" aria-hidden="true">
+          <path
+            d="M0 0H105V68H0ZM52.5 0V68"
+            stroke="currentColor"
+            fill="none"
+            opacity=".5"
           />
-        ))}
-      </svg>
+          {linksFor(best, 12, []).map((edge) => {
+            const a = byId.get(edge.a),
+              b = byId.get(edge.b);
+            return (
+              <line
+                key={edge.key}
+                x1={a.avg_x}
+                x2={b.avg_x}
+                y1={68 - a.avg_y}
+                y2={68 - b.avg_y}
+                stroke={edge === pair ? color : "currentColor"}
+                strokeWidth={edge === pair ? 3 : 1.2}
+                opacity={edge === pair ? 1 : 0.55}
+              />
+            );
+          })}
+          {placed.map((n) => (
+            <circle
+              key={n.player.id}
+              r={n.player.id === pair.a || n.player.id === pair.b ? 3.8 : 2}
+              cx={n.avg_x}
+              cy={68 - n.avg_y}
+              fill={color}
+            />
+          ))}
+        </svg>
+      ) : (
+        <small>{td("player.posPitch.pitchEmpty")}</small>
+      )}
     </>
   );
 }
@@ -182,6 +186,21 @@ export default function MatchPaths({ match, review, search }) {
   );
   if (!keys.length) return null;
   const query = new URLSearchParams(search);
+  // These tiles describe the whole match, irrespective of the last analysis opened.
+  for (const key of [
+    "period",
+    "lo",
+    "hi",
+    "layer",
+    "network",
+    "passView",
+    "club",
+    "zone",
+    "outcome",
+    "finish",
+    "rewind",
+  ])
+    query.delete(key);
   query.set("view", "analyses");
   const best =
     data.available.passes && !data.locked && featuredNetwork(data.networks);

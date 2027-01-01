@@ -4,8 +4,19 @@ Failure modes: [`FAILURE_MODES_STANDINGS_SEASON_CHANGE.md`](../../FAILURE_MODES_
 
 **Method.** On 24 December 2026 at 15:10 UTC, read-only: the 145 competitions of the public API, the table served for each and the fixtures of
 its last two seasons (706 requests, `fetch.mjs`), one read of each of SportScore's 56 widgets, and the page itself in a browser for the cases
-in doubt. `values.mjs` compares every row with the matches played. `nextseason.py` (with `seedlib.py`) replays the opening of the next season
+in doubt. `nextseason.py` (with `seedlib.py`) replays the opening of the next season
 on a local PostgreSQL 18 with the real clubs, calendars and widgets. Nothing was written in production.
+
+**Scope of the replay.** The original `values.mjs` checked points and order on staged tables but skipped their six fixture totals.
+Its count could therefore include competitions whose stage scores it had never compared. The replay now reports those stages as
+unverified and excludes the competition from the count. Both finished matches and awarded results count. Cancelled fixtures do not.
+The replay withholds empty or incomplete tables, incomplete results, repeated result IDs and fixtures that name the same club twice.
+It subtracts a points deduction only when the table supplies it as a nonnegative integer. Unexplained differences remain flagged.
+Each club must appear exactly once across conferences. A separate overall table must have the same clubs and points.
+Scheduled league fixtures identify clubs still on zero matches. The replay needs at least one result before it counts a competition.
+All rows must agree on whether to include the play-offs. This includes ties labelled by fractions such as `1/2`.
+Opponents seen only in play-offs can be absent from a regular-season table.
+The observations below are the original December record. No new comparison with the live site was made.
 
 ## Verdict
 

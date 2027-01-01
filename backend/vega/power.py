@@ -170,6 +170,8 @@ def round_of(stage, name):
     name = (name or "").strip().lower()
     if stage == "regular":
         return None
+    # A provider may suffix the fraction with "finale" or " - Final".
+    name = re.sub(r"^(1/[0-9]+)\s*(?:-\s*|de\s+)?final(?:e|s)?$", r"\1", name)
     if name == "1/2" or any(word in name for word in _SEMI_WORDS):
         return "semi_final"
     if name in ("1/4", "1/8", "1/16") or any(word in name for word in _KNOCKOUT_WORDS):
@@ -1038,7 +1040,8 @@ def level_pass(matches, leagues, index, seeds, weights, *, initial=ELO_INITIAL, 
             spread += eh * (1 - eh)
         rating[h] = rh + k * weight * (result - eh)
         rating[a] = ra + k * weight * ((1 - result) - (1 - eh))
-    return lam, grad, (resid / spread if spread else 1.0)
+    # Exact draws between equally rated sides give no estimate of dispersion.
+    return lam, grad, (resid / spread if resid and spread else 1.0)
 
 
 def _edge(lam, grad, i, j, mean, precision, ell):

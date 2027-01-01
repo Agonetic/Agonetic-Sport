@@ -4,14 +4,16 @@ import {
   onPitch,
   xgTimeline,
 } from "./home-insights.js";
-import { byClock, clockOf } from "./match-clock.js";
+import { byClock, clockOf, halfOf } from "./match-clock.js";
+import { scoreTimeline } from "./match-gaps.js";
 import {
   shotOnTarget,
   shotPeriod,
   shotPeriods,
+  shotSituation,
   SHOOTOUT,
 } from "./match-shots.js";
-import { teamXg } from "./match-xg.js";
+import { teamXg, xgName } from "./match-xg.js";
 export { matchXg, teamXg, xgName } from "./match-xg.js";
 
 const probability = (value) =>
@@ -43,6 +45,10 @@ export function reviewShots(match, t, td) {
         ...shot,
         id,
         period,
+        situation:
+          shot.isOwnGoal && shotSituation(shot.situation) === "penalty"
+            ? null
+            : shot.situation,
         shotType: shot.shotType ?? shot.bodyPart,
       };
       sources.set(id, item);
@@ -59,6 +65,11 @@ export function reviewShots(match, t, td) {
       period: shot.period,
       situationKey: row.situation ? shot.situation : "Other",
       ownGoal: !!shot.isOwnGoal,
+      penalty:
+        row.goal &&
+        !shot.isOwnGoal &&
+        shotSituation(shot.situation) === "penalty",
+      extra: halfOf(shot) === "other",
       onTarget: shotOnTarget(shot),
       // The figure every sum of the page is made of, the same measure for the whole match (xgModel).
       shotXg: xgModel && !shot.isOwnGoal ? shot[field] : null,
@@ -80,6 +91,75 @@ export function reviewShots(match, t, td) {
     // With a shot of unknown half, the halves do not add up to the match.
     periods: attempts.every((shot) => shot.period) ? shotPeriods(attempts) : [],
     sources,
+  };
+}
+
+// Fill a gap only when the two settled feeds identify the same single goal.
+// Matching a surname or the minute alone could put a penalty on another scorer.
+export function withGoalDetails(review, timeline, missingScore, t, td) {
+  const goals = timeline.rows.filter((row) => row.kind === "goal");
+  if (!goals.length || !goals.every((goal) => goal.score)) return review;
+  const { match } = review;
+  const evidence = new Map();
+  const shots = match.shots.map((shot) => {
+    if (
+      !(shot.isGoal || shot.isOwnGoal) ||
+      !shot.playerId ||
+      shotPeriod(shot) === SHOOTOUT
+    )
+      return shot;
+    // An untimed attempt can only match the player's sole goal on both
+    // records. When the shot has a clock, stoppage time must agree too.
+    const timed = Number.isFinite(shot.minute);
+    const added = shot.minuteAdded ?? shot.minute_added;
+    const same = (goal) =>
+      goal.ownGoal === !!shot.isOwnGoal &&
+      match[goal.side].id === shot.teamId &&
+      goal.playerId === shot.playerId &&
+      (!timed || goal.minute === shot.minute) &&
+      ((!timed && added == null) || (goal.minuteAdded ?? 0) === (added ?? 0));
+    const [event, other] = goals.filter(same);
+    if (
+      !event ||
+      other ||
+      !Number.isFinite(event.minute) ||
+      review.goals.filter(same).length !== 1 ||
+      (shot.period && event.period && shotPeriod(shot) !== shotPeriod(event))
+    )
+      return shot;
+    const period = shot.period || event.period;
+    const situation =
+      !shot.situation && event.penalty ? "Penalty" : shot.situation;
+    evidence.set(event, {
+      ...event,
+      player: shot.playerName || event.player,
+      period,
+      extra: halfOf({ ...event, period }) === "other",
+      penalty: !event.ownGoal && shotSituation(situation) === "penalty",
+    });
+    return {
+      ...shot,
+      playerName: shot.playerName || event.player,
+      minute: event.minute,
+      minuteAdded: event.minuteAdded,
+      period,
+      situation,
+    };
+  });
+  // Never replace a recorded scorer with a different player, even if an
+  // unrelated attempt has no clock and all running scores were withheld.
+  if (missingScore && evidence.size !== review.goals.length) return review;
+  const result = reviewShots({ ...match, shots }, t, td);
+  if (!missingScore || result.goals.at(-1)?.score) return result;
+  const rows = timeline.rows
+    .map((row) => evidence.get(row) ?? row)
+    .sort(byClock);
+  const updated = scoreTimeline(rows, true, timeline.extraTime);
+  return {
+    ...result,
+    timeline: updated,
+    goals: updated.rows.filter((row) => row.kind === "goal"),
+    halfTime: updated.halfTime,
   };
 }
 
@@ -107,6 +187,71 @@ export function shotWindow(review, period, model = "xg") {
   return { rows, timeline, start, end, finish, vega };
 }
 
+// Compare at the precision of the shots. For example, 0.62 - 0.60 is
+// slightly greater than 0.02 in floating point.
+export function shotTotalsDiffer(team, shots) {
+  return ["home", "away"].some(
+    (side) => Math.round(Math.abs(shots[side] - team[side]) * 1000) > 20,
+  );
+}
+
+export function shotSumName(review, td) {
+  const label = td("match.review.shotSum");
+  return review?.xgModel === "vega"
+    ? label + " · " + xgName(review, td)
+    : label;
+}
+
+// An own goal prevents a probability replay, but it does not make the shot
+// record incomplete. Check the original match before filtering its windows.
+export function shotRecord(review, counts) {
+  if (
+    !review?.rows?.[0]?.score ||
+    review.loadingShots ||
+    review.rows.length !== review.sources?.size ||
+    review.match.coverage?.shots === false
+  )
+    return null;
+  const { match, rows } = review;
+  const total = { home: 0, away: 0 };
+  const attempts = { home: 0, away: 0 };
+  const attributed = { home: 0, away: 0 };
+  const countUnnamed = {};
+  for (const row of rows) {
+    if (row.ownGoal) continue;
+    total[row.side] += row.shotXg;
+    attempts[row.side]++;
+    if (row.playerId) attributed[row.side]++;
+  }
+  if (match.coverage?.teamStatsReliable !== false) {
+    for (const side of ["home", "away"]) {
+      // Both readings refer to the same team count. A source may count
+      // every attempt or omit those without a named player.
+      const summary = match[side].shots;
+      const reported = counts?.[side];
+      if (
+        Number.isFinite(summary) &&
+        Number.isFinite(reported) &&
+        summary !== reported
+      )
+        return null;
+      const n = Number.isFinite(summary) ? summary : reported;
+      if (!Number.isFinite(n)) continue;
+      if (n !== attempts[side] && n !== attributed[side]) return null;
+      countUnnamed[side] = n === attempts[side];
+    }
+  }
+  return {
+    total: review.xgModel ? total : null,
+    counts: attempts,
+    countUnnamed,
+  };
+}
+
+export function shotTotals(review, counts) {
+  return review?.xgModel ? shotRecord(review, counts) : null;
+}
+
 /**
  * The team xG the other pages print, when the curve's shots do not add up to it. The source
  * publishes both, measured apart: over 0.02 the reader needs to see the two (02-fiche-match.md).
@@ -115,9 +260,7 @@ export function shotWindow(review, period, model = "xg") {
 export function teamXgBeside(match, { timeline }, period) {
   const team = teamXg(match);
   if (period !== "all" || !timeline.events.length || !team) return null;
-  const apart = (side) =>
-    Math.round(Math.abs(timeline.total[side] - team[side]) * 1000) > 20;
-  return apart("home") || apart("away") ? team : null;
+  return shotTotalsDiffer(team, timeline.total) ? team : null;
 }
 
 // A probability observation is per minute. Attribute the change only when the

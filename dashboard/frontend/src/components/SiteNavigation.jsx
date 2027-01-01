@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import {
   SECTIONS,
+  PHONE_SEGMENTS,
   SHORTCUTS,
   competitionHref,
   currentSection,
@@ -140,24 +141,20 @@ function useDismiss(open, close, path, ref) {
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
-function MenuLink({
-  item,
-  path,
-  href,
-  onPick,
-  icon = true,
-  searchParams = null,
-}) {
+function MenuLink({ item, path, href, onPick, tile = false, searchParams }) {
   const { t } = useI18n();
   return (
     <Link
       prefetch={false}
-      className="nav-menu-item"
+      className={tile ? "nav-menu-item nav-tile" : "nav-menu-item"}
       href={itemHref(href, item)}
       aria-current={isCurrent(path, item, searchParams) ? "page" : undefined}
       onClick={onPick}
     >
-      {icon && <NavIcon name={item.icon || SECTION_ICON[item.key]} />}
+      <NavIcon
+        name={item.icon || SECTION_ICON[item.key]}
+        size={tile ? 20 : 18}
+      />
       <span>{translateNavItem(item, t)}</span>
     </Link>
   );
@@ -234,19 +231,11 @@ function MenuPanel({ section, path, href, onPick }) {
       style={{ "--tiles": section.items.length }}
     >
       {section.items.map((item) => (
-        <Link
-          prefetch={false}
+        <MenuLink
           key={item.key}
-          className="nav-menu-item nav-tile"
-          href={itemHref(href, item)}
-          aria-current={
-            isCurrent(path, item, searchParams) ? "page" : undefined
-          }
-          onClick={onPick}
-        >
-          <NavIcon name={item.icon || SECTION_ICON[item.key]} size={20} />
-          <span>{translateNavItem(item, t)}</span>
-        </Link>
+          tile
+          {...{ item, path, href, onPick, searchParams }}
+        />
       ))}
     </div>
   );
@@ -264,7 +253,7 @@ export function HeaderMenus({ path, href }) {
     if (reason === "keyboard") triggers.current[open]?.focus();
     setOpen("");
   };
-  useDismiss(Boolean(open), close, path, ref);
+  useDismiss(open, close, path, ref);
   // A mouse opens a section's menu by hovering it and closes it by leaving; the short delay
   // lets the pointer cross the gap to the panel. Touch and keyboard keep the click.
   const timer = useRef(null);
@@ -494,11 +483,7 @@ export function HeaderMenus({ path, href }) {
         id="nav-panel"
         onKeyDown={onPanelKey}
         className={`nav-panel${open && frame ? " is-open" : ""}`}
-        style={
-          frame
-            ? { left: frame.left, width: frame.width, height: frame.height }
-            : undefined
-        }
+        style={frame ?? undefined}
         onPointerEnter={(event) =>
           event.pointerType === "mouse" && clearTimeout(timer.current)
         }
@@ -524,32 +509,6 @@ const SEGMENT_LABEL_KEYS = {
   competitions: "nav.segmentAllCompetitions",
   players: "nav.segmentAllPlayers",
   "player-ranking": "nav.segmentBallonDor",
-};
-
-/* Phone segments (GH #422): the 5-tab mobile bar keeps Power Ranking reachable under Joueurs
- * (while desktop ≥ 641px gives Power Ranking its own top-level menu in SECTIONS, GH #445). */
-const PHONE_SEGMENTS = {
-  competitions: [
-    {
-      key: "competitions",
-      path: "/competitions/",
-      label: "Toutes les compétitions",
-    },
-    { key: "archives", path: "/archives/", label: "Archives" },
-  ],
-  teams: [
-    { key: "clubs", path: "/clubs/", label: "Clubs" },
-    { key: "nations", path: "/nations/", label: "Nations" },
-  ],
-  players: [
-    { key: "players", path: "/joueurs/", label: "Tous les joueurs" },
-    { key: "power-ranking", path: "/power-ranking/", label: "Power Ranking" },
-    {
-      key: "player-ranking",
-      path: "/classement-joueurs/",
-      label: "Classement Ballon d’Or",
-    },
-  ],
 };
 
 /**

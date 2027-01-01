@@ -32,9 +32,7 @@ function Event({ row }) {
       <span className="ms-event-who">
         {row.score && <b>{row.score}</b>}
         <strong>{row.player || "—"}</strong>
-        {row.archived && row.penalty && (
-          <small>{td("chart.sit.penalty")}</small>
-        )}
+        {row.penalty && <small>{td("chart.sit.penalty")}</small>}
         {row.ownGoal && <small>{td("match.wcm.ownGoal")}</small>}
         {row.other && (
           <small>{td("match.forPlayer", { name: row.other })}</small>

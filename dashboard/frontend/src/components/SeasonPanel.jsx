@@ -11,7 +11,7 @@ import {
   swings,
 } from "../services/season-board.js";
 import { LEAGUE_STATS, PROFILE_STATS } from "../hooks/useLeagueStats.js";
-import { Skeleton } from "./UI.jsx";
+import { Missing, Skeleton } from "./UI.jsx";
 import Icon from "./Icon.jsx";
 import { clubLabel } from "./HomeCommon.jsx";
 import PlanGate from "./PlanGate.jsx";
@@ -26,6 +26,7 @@ import {
   signed,
   tone,
   useMatchText,
+  winShare,
 } from "./season-board-format.jsx";
 
 const finite = Number.isFinite;
@@ -392,7 +393,7 @@ function Solo({
                         <i key={i} style={{ flex: p }} />
                       ))}
                   </span>
-                  <span>{m.win == null ? "–" : Math.round(100 * m.win)}</span>
+                  <span>{winShare(m.win)}</span>
                 </Link>
               </li>
             ))}
@@ -419,17 +420,15 @@ function Versus({ a, b, zones, stats, competition, season, replays }) {
     [td("league.expected"), a.xpts, b.xpts, fmt, 1],
     [td("chart.points.gap"), a.gap, b.gap, signed, 0],
     [td("league.projected"), a.projectedPoints, b.projectedPoints, fmt, 1],
-    ...oddsA.map(({ key, share }, i) => [
+    // Both distributions use the same zones. Either one may be absent.
+    ...(oddsA.length ? oddsA : oddsB).map(({ key }, i) => [
       outcomeLabel(key, t, td),
-      share,
+      oddsA[i]?.share,
       oddsB[i]?.share,
       percent,
       key === "relegation" ? -1 : key === "promotion-po" ? 0 : 1,
     ]),
   ].filter(([, x, y]) => finite(x) || finite(y));
-  // Values that print alike are level: do not mark a winner.
-  const best = (x, y, format, sign) =>
-    finite(x) && finite(y) && format(x) !== format(y) && sign * (x - y) > 0;
   const movedA = swings(a),
     movedB = swings(b);
   const swing = (m) =>
@@ -467,13 +466,20 @@ function Versus({ a, b, zones, stats, competition, season, replays }) {
             </tr>
           </thead>
           <tbody>
-            {lines.map(([label, x, y, format, sign]) => (
-              <tr key={label}>
-                <td data-best={best(x, y, format, sign)}>{format(x)}</td>
-                <th scope="row">{label}</th>
-                <td data-best={best(y, x, format, sign)}>{format(y)}</td>
-              </tr>
-            ))}
+            {lines.map(([label, x, y, format, sign]) => {
+              const left = format(x),
+                right = format(y);
+              // Values that print alike are level: do not mark a winner.
+              const gap =
+                finite(x) && finite(y) && left !== right ? sign * (x - y) : 0;
+              return (
+                <tr key={label}>
+                  <td data-best={gap > 0}>{left}</td>
+                  <th scope="row">{label}</th>
+                  <td data-best={gap < 0}>{right}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </section>
@@ -728,8 +734,9 @@ function Trajectory({ a, b }) {
 
 function Finish({ a, b, replays }) {
   const { td, lang, locale } = useI18n();
-  if (!a.places)
-    return a.place ? (
+  const first = a.places ? a : b;
+  if (!first?.places)
+    return a.place || b?.place ? (
       <Part
         title={td("league.finalPlace")}
         legend={
@@ -737,7 +744,11 @@ function Finish({ a, b, replays }) {
             {td("comp.proj.likeliestPlace")}{" "}
             {[a, b]
               .filter((club) => club?.place)
-              .map((club) => formatOrdinal(club.place, lang))
+              .map(
+                (club) =>
+                  (b ? clubLabel(club.name) + " " : "") +
+                  formatOrdinal(club.place, lang),
+              )
               .join(" · ")}
           </span>
         }
@@ -747,13 +758,16 @@ function Finish({ a, b, replays }) {
         </PlanGate>
       </Part>
     ) : null;
-  const other = b?.places;
-  const max = Math.max(...a.places, ...(other || []));
-  const peak = a.places.indexOf(Math.max(...a.places));
+  const other = a.places && b?.places;
+  const lone = b && !other ? clubLabel(first.name) : null;
+  const max = Math.max(...first.places, ...(other || []));
+  const peak = first.places.indexOf(max);
   const bar = (p) => <i style={{ height: (100 * p) / max + "%" }} />;
   return (
     <Part
-      title={td("league.finalPlace")}
+      title={
+        lone ? td("league.finalPlace") + " · " + lone : td("league.finalPlace")
+      }
       legend={
         replays > 0 && (
           <span>
@@ -764,8 +778,12 @@ function Finish({ a, b, replays }) {
         )
       }
     >
-      <div className="sb-hist" data-two={Boolean(other)}>
-        {a.places.map((p, i) => {
+      <div
+        className="sb-hist"
+        data-two={Boolean(other)}
+        style={first === b ? { "--sb-a": "var(--sb-b)" } : undefined}
+      >
+        {first.places.map((p, i) => {
           const place = formatOrdinal(i + 1, lang);
           const lines = other
             ? [
@@ -773,14 +791,16 @@ function Finish({ a, b, replays }) {
                 `${clubLabel(a.name)} ${percent(p)}`,
                 `${clubLabel(b.name)} ${percent(other[i])}`,
               ]
-            : [`${place} · ${percent(p)}`];
+            : [`${place} · ${lone ? lone + " " : ""}${percent(p)}`];
           return (
             <div
               key={i}
               data-tip={lines.join("\n")}
               data-now={
-                a.rank === i + 1
-                  ? "a"
+                first.rank === i + 1
+                  ? first === b
+                    ? "b"
+                    : "a"
                   : other && b.rank === i + 1
                     ? "b"
                     : undefined
@@ -806,8 +826,10 @@ function Profile({ stats, a, b }) {
   const keys = PROFILE_STATS.filter((key) =>
     stats.teams.some((r) => finite(r[key])),
   );
-  const row = (club) => stats.teams.find((r) => r.id === club.id) || {};
-  if (!keys.length && !stats.loading) return null;
+  if (!keys.length && !stats.loading)
+    return stats.error ? <Missing read={stats} /> : null;
+  const left = stats.teams.find((r) => r.id === a.id);
+  const right = b && stats.teams.find((r) => r.id === b.id);
   return (
     <Part
       title={td("league.profile")}
@@ -831,8 +853,10 @@ function Profile({ stats, a, b }) {
             const place = rankIn(values, n, lower);
             return place ? formatOrdinal(place, lang) : "–";
           };
-          const x = row(a)[key],
-            y = b && row(b)[key];
+          const x = left?.[key],
+            y = right?.[key];
+          const describe = (club, value) =>
+            `${clubLabel(club.name)} ${print(value)} · ${rank(value)}`;
           return (
             <React.Fragment key={key}>
               <span>{name}</span>
@@ -840,12 +864,8 @@ function Profile({ stats, a, b }) {
                 aria-hidden="true"
                 data-tip={[
                   name,
-                  ...[a, b]
-                    .filter(Boolean)
-                    .map(
-                      (c) =>
-                        `${clubLabel(c.name)} ${print(row(c)[key])} · ${rank(row(c)[key])}`,
-                    ),
+                  describe(a, x),
+                  ...(b ? [describe(b, y)] : []),
                 ].join("\n")}
               >
                 {values.map((n, i) => (

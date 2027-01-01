@@ -61,10 +61,11 @@ async function made({
   const { league } = clubLeagues(data, id);
   if (!league || !isClubRead(data, id)) return null;
   let oldest = now;
-  const take = async (beside, limit) => {
+  const take = async (beside, limit, sure = false) => {
     const body = await beside({
       now: !again,
       keptS: await limit,
+      sure,
       onAt: (at) => (oldest = Math.min(oldest, at)),
     });
     if (body == null) throw new Error("No answer");
@@ -98,7 +99,7 @@ async function made({
     }),
     calendarRead,
     // Without the answer, a club short of points would have a place it has not.
-    official && take(official, unchanged),
+    official && take(official, unchanged, true),
     take(europe, unchanged).then((body) => {
       if (!body.data) throw new Error("No answer");
       return buildEuropePoolFromSummary(body.data);

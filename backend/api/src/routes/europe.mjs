@@ -108,10 +108,9 @@ const goalsOfChances = (chances) =>
   chances.reduce((goals, p) => [...goals, 0].map((_, n) => (goals[n] ?? 0) * (1 - p) + (goals[n - 1] ?? 0) * p), [1]);
 
 /**
- * A match's expected result, [home win, draw, away win], by the rule of agg.match_xpts_v3 (259_halves_not_minutes.sql,
- * which says why): that function reads the shots of one match at a time, and the summary asks for a whole season's.
- * `shots`: a team's rows as in scoringOf, its chances last: its shots with an xG, own goals left out, those of one minute
- * made one. A side with xG but no such shot leaves the two totals of xG to say it. Null without them.
+ * The summary computes agg.match_xpts_v3 (364_untimed_chances.sql) for a whole season at once.
+ * The final field of each team's row holds the chances from measured shots, excluding own goals.
+ * A side with xG but no such shot leaves the two totals of xG to say it. Null without them.
  */
 function outcomeOf(home, away, xgHome, xgAway, shots) {
   if (xgHome == null || xgAway == null) return null;
@@ -268,7 +267,7 @@ export async function composeSummary(read, params, label, now = Date.now()) {
          SELECT g.match_id,g.team_id,count(*) goals,count(*) FILTER (WHERE g.is_own_goal) own,count(*) FILTER (WHERE g.is_own_goal IS NULL) unflagged
          FROM (SELECT match_id,team_id,is_own_goal FROM api.match_goals g
                WHERE g.season_id=${seasonId} AND g.match_id=${MATCH_IDS} OFFSET 0) g GROUP BY g.match_id,g.team_id) g) goals,
-       -- By minute first: the shots of one minute are one chance (outcomeOf). One reading of the shots for both.
+       -- Only a known minute can group rebounds. Untimed shots each keep their own chance. One reading of the shots for both.
        (SELECT json_agg(json_build_array(x.match_id,x.team_id,x.shots,x.own,x.goals,x.own_goals,x.penalties,x.unclassified,x.penalty_xgot,x.unmeasured,x.chances)) FROM (
          SELECT m.match_id,m.team_id,sum(m.shots) shots,sum(m.own) own,sum(m.goals) goals,sum(m.own_goals) own_goals,
            sum(m.penalties) penalties,sum(m.unclassified) unclassified,sum(m.penalty_xgot) penalty_xgot,sum(m.unmeasured) unmeasured,
@@ -281,9 +280,9 @@ export async function composeSummary(read, params, label, now = Date.now()) {
              coalesce(sum(x.xgot) FILTER (WHERE x.situation='penalty' AND x.is_own_goal IS NOT TRUE),0) penalty_xgot,
              count(*) FILTER (WHERE x.situation='penalty' AND x.is_own_goal IS NOT TRUE AND (x.is_goal OR x.is_on_target) AND x.xgot IS NULL) unmeasured,
              1-exp(sum(ln(greatest(1e-9,1-least(1,greatest(0,x.xg))))) FILTER (WHERE x.is_own_goal IS NOT TRUE AND x.xg IS NOT NULL)) chance
-           FROM (SELECT match_id,team_id,xg,xgot,minute,minute_added,period,is_own_goal,is_goal,is_on_target,situation FROM api.match_shots x
+          FROM (SELECT match_id,team_id,shot_no,xg,xgot,minute,minute_added,period,is_own_goal,is_goal,is_on_target,situation FROM api.match_shots x
                  WHERE x.season_id=${seasonId} AND x.match_id=${MATCH_IDS} AND x.period IS DISTINCT FROM 'penalties' OFFSET 0) x
-           GROUP BY x.match_id,x.team_id,x.period,x.minute,coalesce(x.minute_added,0)
+           GROUP BY x.match_id,x.team_id,x.period,x.minute,coalesce(x.minute_added,0),CASE WHEN x.minute IS NULL THEN x.shot_no END
            ORDER BY x.match_id,x.team_id) m
          GROUP BY m.match_id,m.team_id) x) shots
      FROM publication CROSS JOIN (${validator.sql}) stamp`,

@@ -243,25 +243,28 @@ const later = (bootstrap, ms) => ({
 });
 
 /** The same page once every read has come: the dossier and Europe's clubs, in memory. */
-async function read(t, bootstrap, over, detail = false) {
+async function read(bootstrap, over, detail = false) {
   const load = settled(bootstrap);
   const answer = api(over);
   const { fetch } = globalThis;
-  t.after(() => (globalThis.fetch = fetch));
   globalThis.fetch = async (url) => Response.json(await answer(url));
-  const scout = load("services/club-scout.js");
-  const publication = scout.publicationOf(load.football);
-  scout.startClubDossier(CLUB, load.football, { detail });
-  await Promise.all([
-    scout.leagueCohort(LEAGUE, publication).promise,
-    scout.referentialLoad([LEAGUE], publication).promise,
-  ]);
-  // Europe's clubs and the dossier end with them.
-  await new Promise((resolve) => setTimeout(resolve, 60));
-  return load;
+  try {
+    const scout = load("services/club-scout.js");
+    const publication = scout.publicationOf(load.football);
+    scout.startClubDossier(CLUB, load.football, { detail });
+    await Promise.all([
+      scout.leagueCohort(LEAGUE, publication).promise,
+      scout.referentialLoad([LEAGUE], publication).promise,
+    ]);
+    // Europe's clubs and the dossier end with them.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    return load;
+  } finally {
+    globalThis.fetch = fetch;
+  }
 }
 
-test("CP-1, CP-2: the HTML holds the place, the tabs and the profile, as the page ends on them", async (t) => {
+test("CP-1, CP-2: the HTML holds the place, the tabs and the profile, as the page ends on them", async () => {
   for (const over of [{}, { "/api/standings": table(9) }]) {
     const bootstrap = later(await made(over), HOUR);
     const html = draw(site(bootstrap));
@@ -270,7 +273,9 @@ test("CP-1, CP-2: the HTML holds the place, the tabs and the profile, as the pag
     const first = draw(settled(bootstrap));
     // The page without what the server brought, once it has read the league and Europe.
     const bare = { ...bootstrap, resources: { ...bootstrap.resources, [FIRST]: undefined } };
-    const end = draw(await read(t, bare, over));
+    const fetchBefore = globalThis.fetch;
+    const end = draw(await read(bare, over));
+    assert.equal(globalThis.fetch, fetchBefore);
     assert.match(end, /Europe · niveau comparable|comparable/);
     assert.doesNotMatch(end, /skeleton-line/);
     // The place of a dated figure is a span of its own in the first drawing.
@@ -356,14 +361,14 @@ test("CP-7: Europe's clubs read before the league, for a club that is not one of
   }
 });
 
-test("CP-8: a women's club opens on its own league", async (t) => {
+test("CP-8: a women's club opens on its own league", async () => {
   const over = { "/api/clubs/europe/summary": europe({ clubs: IDS.slice(1), women: [CLUB] }) };
   const bootstrap = later(await made(over), HOUR);
   assert.equal(bootstrap.resources[FIRST].apart, true);
   assert.equal(bootstrap.resources[FIRST].label, "Ligue 1");
   const plain = (text) => text.replace(/<\/?span>/g, "");
   const bare = { ...bootstrap, resources: { ...bootstrap.resources, [FIRST]: undefined } };
-  assert.equal(plain(draw(settled(bootstrap))), plain(draw(await read(t, bare, over))));
+  assert.equal(plain(draw(settled(bootstrap))), plain(draw(await read(bare, over))));
 });
 
 test("CP-9: another season than the page's, and another club's read, bring nothing of it", async () => {
@@ -385,8 +390,7 @@ test("CP-10: the page is not sent the country of every club, and does not ask fo
 });
 
 const BESIDE = /read\/(league|clubs)|europe\/summary|standings|fixtures/;
-/** The API with nothing kept, or all: the reads beside the page's own end when `free` is called. */
-/** An API that hangs until `free`; `kept`: how long ago what the server kept was read, false when it kept nothing. */
+/** BESIDE reads wait for free(). kept is the age in ms, or false if nothing was kept. */
 function slowApi(kept, over) {
   const answer = answers(over);
   let free;
@@ -420,6 +424,19 @@ const visit = (read) =>
     timeoutMs: 1800,
     clubFirstReader,
   });
+
+test("a computed current table cannot restore docked points in the first view alone", async () => {
+  const computed = { ...table(), source: "Vega" };
+  const read = answers({ "/api/standings": computed });
+  read.kept = async (url) => url.startsWith("/api/standings") ? { body: table(9), at: NOW - 60_000 } : undefined;
+  const page = await visit(read);
+  assert.equal(page.entityReady.seo.points, 3);
+  assert.equal(page.resources[FIRST].self.record.points, 3);
+  assert.equal(page.resources[FIRST].self.position, 4);
+  const unknown = await visit(answers({ "/api/standings": computed }));
+  assert.equal(unknown.entityReady.seo.points, null);
+  assert.equal(unknown.resources[FIRST], undefined);
+});
 
 test("CP-16: a visitor waits for what nobody has read, 1.2 s at most, and a later read ends behind the page", async (t) => {
   const soon = slowApi(false);
@@ -503,14 +520,14 @@ test("CP-19: a league read before the club's last match gives no place", async (
   assert.equal(bootstrap.resources[FIRST], undefined);
 });
 
-test("the first and settled pickers name the full European pool when Elo is missing", async (t) => {
+test("the first and settled pickers name the full European pool when Elo is missing", async () => {
   const summary = europe({ clubs: IDS.slice(1) });
   delete summary.data.levels[CLUB];
   const over = { "/api/clubs/europe/summary": summary };
   const bootstrap = later(await made(over), HOUR);
   assert.equal(bootstrap.resources[FIRST].label, "Top 7 Europe + UEFA");
   const bare = { ...bootstrap, resources: { ...bootstrap.resources, [FIRST]: undefined } };
-  for (const load of [settled(bootstrap), await read(t, bare, over)]) {
+  for (const load of [settled(bootstrap), await read(bare, over)]) {
     const html = draw(load);
     assert.ok(html.includes(defaultI18nContext.td("club.ref.allClubs")));
     assert.ok(!html.includes(defaultI18nContext.td("club.ref.comparableLevel")));
@@ -518,7 +535,7 @@ test("the first and settled pickers name the full European pool when Elo is miss
 });
 
 for (const empty of [true, false]) {
-  test(`no comparable Elo peers uses the available group, empty pool=${empty}`, async (t) => {
+  test(`no comparable Elo peers uses the available group, empty pool=${empty}`, async () => {
     const summary = europe({ clubs: empty ? [] : IDS });
     for (const entry of summary.data.clubs) {
       if (entry.id !== CLUB) {
@@ -532,7 +549,7 @@ for (const empty of [true, false]) {
     assert.equal(first.label, empty ? LEAGUE.name : "Top 7 Europe + UEFA");
     assert.equal(first.phases.length, IDS.length);
     const bare = { ...bootstrap, resources: { ...bootstrap.resources, [FIRST]: undefined } };
-    for (const load of [settled(bootstrap), await read(t, bare, over)]) {
+    for (const load of [settled(bootstrap), await read(bare, over)]) {
       const html = draw(load);
       assert.equal(html.includes(defaultI18nContext.td("club.ref.allClubs")), !empty);
       assert.ok(!html.includes(defaultI18nContext.td("club.ref.comparableLevel")));
@@ -541,7 +558,7 @@ for (const empty of [true, false]) {
 }
 
 for (const detail of [false, true]) {
-  test(`a missing league debut keeps the local loss without a rank, detail=${detail}`, async (t) => {
+  test(`a missing league debut keeps the local loss without a rank, detail=${detail}`, async () => {
     const loss = match("30", CLUB, B, 0, 3, "2027-08-08");
     const peers = [match("31", IDS[2], IDS[3], 1, 0, "2027-08-08"),
       match("32", IDS[4], IDS[5], 2, 1, "2027-08-08")];
@@ -557,7 +574,7 @@ for (const detail of [false, true]) {
       };
       const bootstrap = later(await made(over), HOUR);
       const bare = { ...bootstrap, resources: { ...bootstrap.resources, [FIRST]: undefined } };
-      const html = draw(await read(t, bare, over, detail));
+      const html = draw(await read(bare, over, detail));
       assert.match(html, /0-0-1/);
       assert.match(html, /0–3/);
       assert.equal(rank(html), complete ? "6e" : "—");
@@ -565,12 +582,12 @@ for (const detail of [false, true]) {
   });
 }
 
-test("different league scorelines invalidate the place without losing the club record or deduction", async (t) => {
+test("different league scorelines invalidate the place without losing the club record or deduction", async () => {
   const matches = structuredClone(PLAYED);
   matches[0].away.score = 3;
   const over = { "/api/read/league": page("matches", matches), "/api/standings": table(9) };
   const bootstrap = await made(over);
-  const load = await read(t, bootstrap, over);
+  const load = await read(bootstrap, over);
   const html = draw(load);
   assert.equal(rank(html), "—");
   assert.match(html, /4-0-1/);

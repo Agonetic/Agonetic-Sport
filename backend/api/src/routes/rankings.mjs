@@ -107,7 +107,7 @@ const READS = {
   "/api/rankings/rounds": ["api.edition_keys", "api.league_rounds"],
   "/api/rankings/round": ["api.edition_keys", "api.league_rounds", "api.round_teams", "api.round_season_race"],
   "/api/rankings/fates": ["api.edition_keys", "api.league_team_fates"],
-  "/api/forecasts/match": ["api.match_forecasts", "api.match_lineup_forecasts", "api.forecast_models", "api.match_forecast_terms", ID],
+  "/api/forecasts/match": ["api.match_forecasts", "api.match_lineup_forecasts", "api.forecast_models", "api.match_forecast_terms", "api.match_strengths", ID],
   "/api/forecasts/odds": ["api.match_odds", "api.match_forecasts", ID],
   "/api/forecasts/season": ["api.edition_keys", "api.season_projections", "api.season_projection_places", "api.schedule_forecasts",
     "api.cup_stage_odds", "api.cup_round_opponents", "api.power_clubs", "api.cup_team_groups"],
@@ -349,6 +349,7 @@ async function matchForecast(read, params) {
   // without one. The model found in SQL: a fit's time has microseconds, which a JavaScript Date sent back would lose (81b).
   const [r] = await read(
     `SELECT f.*,
+       (SELECT s.neutral FROM api.match_strengths s WHERE s.season_id=f.season_id AND s.match_key=f.match_key LIMIT 1) AS neutral,
        (SELECT row_to_json(l) FROM api.match_lineup_forecasts l WHERE l.match_key=f.match_key LIMIT 1) AS lineup_row,
        (SELECT m.rho FROM api.forecast_models m WHERE m.version=f.model_version AND m.fitted_at=f.fitted_at ORDER BY m.id DESC LIMIT 1) AS model_rho,
        (SELECT t.rho FROM api.match_forecast_terms t WHERE t.match_key=f.match_key LIMIT 1) AS terms_rho,
@@ -369,6 +370,8 @@ async function matchForecast(read, params) {
   return {
     match: id,
     forecast: shares(r),
+    ...(typeof r.neutral === "boolean" ? { neutral: r.neutral } : {}),
+    ...(full && Number.isFinite(rho) ? { rho } : {}),
     // The Elo points each club's recent form added to its strength (forecast version 2), a part of it beyond fourteen days;
     // absent when neither has one.
     ...(r.home_form || r.away_form ? { form: { home: round(r.home_form, 1), away: round(r.away_form, 1) } } : {}),
@@ -518,8 +521,7 @@ const liveSql = (group) => `SELECT ${group ? "r.id AS requested, " : ""}s.*, f.*
     FROM api.match_forecast_terms x WHERE x.match_key=s.match_key LIMIT 1) t ON true
   LEFT JOIN LATERAL (SELECT x.home_goals AS kept_home_goals, x.away_goals AS kept_away_goals, x.rho AS kept_rho
     FROM api.match_forecast_log x WHERE x.match_key=s.match_key LIMIT 1) k ON true
-  WHERE ${group ? "" : "s.match_key=api.internal_id('match',$1) AND "}s.home_elo IS NOT NULL AND s.away_elo IS NOT NULL
-    AND s.status IN ('finished','in_play','not_started')`;
+  WHERE ${group ? "" : "s.match_key=api.internal_id('match',$1) AND "}s.status IN ('finished','in_play','not_started')`;
 export const LIVE_SQL = liveSql(false);
 // Resolve each public id once, including two aliases of one match. Keep the requested id for the response.
 const LIVE_GROUP_SQL = `WITH requested AS MATERIALIZED (
@@ -533,16 +535,18 @@ const LIVE_GROUP_SQL = `WITH requested AS MATERIALIZED (
  * Since forecast-v3 these are not the Elo's from the model's coefficients (the Attack/Defense fit moves them and
  * gives the grid its rho): rebuilding them here drew a kick-off point that was not the published forecast.
  * A match with none of them (played before the forecasts were kept, or never forecast within the horizon), or whose
- * stored expected goals are no rates, is read as before: the coefficients at each side's strength and form.
+ * stored expected goals are no rates, needs both pre-match strengths to reconstruct a kick-off point.
  */
 export function publishedStart(s, forecast, lineups) {
   const usable = (home, away) => (Number.isFinite(home) && Number.isFinite(away) && home > 0 && away > 0 ? [home, away] : null);
   const rates = (lineups ? usable(s.lineup_home_goals, s.lineup_away_goals) : null)
     ?? usable(s.forecast_home_goals, s.forecast_away_goals)
     ?? usable(s.kept_home_goals, s.kept_away_goals)
-    ?? (lineups
-      ? inplayRates(forecast, lineups.home_strength + lineups.home_shift, lineups.away_strength + lineups.away_shift, s.neutral)
-      : inplayRates(forecast, s.home_elo + (s.home_form ?? 0), s.away_elo + (s.away_form ?? 0), s.neutral));
+    ?? (lineups && inplayRates(forecast, lineups.home_strength + lineups.home_shift, lineups.away_strength + lineups.away_shift, s.neutral))
+    ?? (Number.isFinite(s.home_elo) && Number.isFinite(s.away_elo)
+      ? inplayRates(forecast, s.home_elo + (s.home_form ?? 0), s.away_elo + (s.away_form ?? 0), s.neutral)
+      : null);
+  if (!rates) return null;
   const rho = [s.terms_rho, s.kept_rho].find((value) => Number.isFinite(value)) ?? forecast.rho;
   return { rates, rho };
 }
@@ -627,11 +631,13 @@ export function creditOwnGoals(events, seqs, homeScore, awayScore) {
  * published forecast's (publishedStart): the kick-off point is the forecast the match's page showed before it.
  */
 async function liveProbability(read, id, s) {
-  if (!s || s.home_elo === null || s.away_elo === null || !["finished", "in_play", "not_started"].includes(s.status)) return null;
+  if (!s || !["finished", "in_play", "not_started"].includes(s.status)) return null;
   // The row is the forecast (home_base, home_slope, away_base, away_slope, rho), the in-play model and the line-up forecast.
   const forecast = s.has_forecast ? s : null, model = s.has_model ? s : null, lineups = s.has_lineups ? s : null;
   const rawEvents = s.events || [];
   if (!forecast || !model) return null;
+  const start = publishedStart(s, forecast, lineups);
+  if (!start) return null;
   const finished = s.status === "finished", live = s.status === "in_play";
   let events = rawEvents.map(normalizeEventClock);
   const goals = (side) => goalsOf(events, side);
@@ -655,7 +661,7 @@ async function liveProbability(read, id, s) {
   );
   if (finished && regular) placeLateEvents(events, rawEvents, s.home_score_90, s.away_score_90, extra);
   const last = extra ? 120 : finished ? 90 : s.status === "not_started" ? 0 : Math.floor(seen);
-  const { rates: [rateHome, rateAway], rho } = publishedStart(s, forecast, lineups);
+  const { rates: [rateHome, rateAway], rho } = start;
   const inplay = { profile: [model.q1, model.q2, model.q3, model.q4, model.q5, model.q6, model.after_90], down: model.down, up: model.up, ahead: model.ahead ?? 1, behind: model.behind ?? 1 };
   const incomplete = live && ((s.home_score != null && goals("home") !== s.home_score)
     || (s.away_score != null && goals("away") !== s.away_score));

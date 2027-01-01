@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -210,8 +211,7 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual(elo[0], 1)  # nothing ties the league to another: its level does not move
         self.assertAlmostEqual(elo[1], power.LEVEL_EXCHANGE, places=5)
         self.assertEqual(elo[2], power.MEASURED_SE)
-        # Every player-match has its grade, read against the reference the run kept (the year before
-        # being absent, its own); an ordinary match of the role is near 50.
+        # With no earlier year, the season's own reference puts an ordinary match near zero for its role.
         graded, total = self.one("SELECT count(match_index), count(*) FROM agg.player_power_matches WHERE season_id=2025 AND contribution IS NOT NULL")
         self.assertEqual(graded, total)
         self.assertGreater(self.one("SELECT count(*) FROM agg.match_grade_roles")[0], 0)
@@ -793,14 +793,14 @@ class ModelsTest(unittest.TestCase):
         # 076: forecast.refresh, from the Elo the season's models have settled.
         from vega import forecast
 
+        self.enterContext(self.db.transaction(force_rollback=True))
         x = self.db.execute
         self.assertEqual(self.one("SELECT count(*) FROM agg.match_forecasts")[0], 0)  # nothing left to play in the seed
         x("INSERT INTO core.countries(code) VALUES ('FRA') ON CONFLICT DO NOTHING")
         x("UPDATE core.competitions SET country_code='FRA' WHERE id=1")  # a domestic league
         x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,match_date)
              VALUES (9100,1,2025,'pitchapi','not_started',1,2,'2026-05-20'), (9101,1,2025,'pitchapi','not_started',3,4,'2026-05-20')""")
-        minimum, forecast.MIN_FIT = forecast.MIN_FIT, 20  # the seed has 56 club matches
-        try:
+        with mock.patch.object(forecast, "MIN_FIT", 20):  # the seed has 56 club matches
             self.assertEqual(forecast.refresh(self.db, 2025), (2, 1))
             rows = x("SELECT match_id, home_win + draw + away_win, home_goals, away_goals, likely_home, likely_away FROM agg.match_forecasts ORDER BY 1").fetchall()
             self.assertEqual([r[0] for r in rows], [9100, 9101])
@@ -831,7 +831,7 @@ class ModelsTest(unittest.TestCase):
             self.assertTrue(all(played == 14 and projected >= points for _, played, points, projected in teams))
             self.assertEqual([round(v, 4) for (v,) in x("SELECT sum(probability) FROM agg.season_projection_places WHERE competition_season_id=1 GROUP BY team_id")], [1.0] * 8)
             self.assertEqual([round(v, 4) for (v,) in x("SELECT sum(probability) FROM agg.season_projection_places WHERE competition_season_id=1 GROUP BY place ORDER BY place")], [1.0] * 8)
-            # Only the four clubs with a match left can still move.
+            # Each club with a match left can still move. The other clubs can also change places.
             fixed = x("SELECT team_id FROM agg.season_projection_places WHERE competition_season_id=1 GROUP BY team_id HAVING count(*) = 1 ORDER BY 1").fetchall()
             self.assertTrue(set(t for (t,) in fixed) <= {5, 6, 7, 8})
             # The official table takes four points off a club: its projection starts four lower and ends four lower, the
@@ -863,8 +863,6 @@ class ModelsTest(unittest.TestCase):
             shares = [p for (p,) in x("SELECT probability FROM api.season_projection_places WHERE competition_season_id = 1").fetchall()]
             self.assertTrue(all(abs(p * 10_000 - round(p * 10_000)) < 1e-6 for p in shares))
             self.assertTrue(any(abs(p * 1_000 - round(p * 1_000)) > 1e-6 for p in shares))
-        finally:
-            forecast.MIN_FIT = minimum
         # Too few matches to fit a model: nothing is forecast, and what was is gone.
         self.assertEqual(forecast.refresh(self.db, 2025), (0, 0))
         self.assertEqual(self.one("SELECT (SELECT count(*) FROM agg.match_forecasts), (SELECT count(*) FROM agg.season_projections)"), (0, 0))
@@ -2587,13 +2585,15 @@ class ModelsTest(unittest.TestCase):
 
     def _in_one_transaction(self):
         """A connection whose single transaction is rolled back: now() stays put and nothing is kept."""
-        return psycopg.connect(DSN)
+        conn = psycopg.connect(DSN)
+        self.addCleanup(conn.close)
+        self.addCleanup(conn.rollback)
+        return conn
 
     def test_z_cohort_queue_has_a_maximum_wait(self):
         """FAILURE_MODES §18 (VI-26): due at the earlier of 10 minutes after the last mark and 60 minutes
         after the first mark not yet refreshed."""
         conn = self._in_one_transaction()
-        real_refresh = models.refresh_cohort
         refreshed, remark = [], set()
 
         def refresh(c, cohort):
@@ -2601,8 +2601,7 @@ class ModelsTest(unittest.TestCase):
             if cohort in remark:  # marked again while it is refreshed (§18e)
                 models.mark_cohort(c, cohort)
 
-        models.refresh_cohort = refresh
-        try:
+        with mock.patch.object(models, "refresh_cohort", refresh):
             x = conn.execute
             one = lambda sql, *a: x(sql, a).fetchone()
             team, other = self.cohort("team:2025:cs:1"), self.cohort("player:2025:cs:1:D")
@@ -2658,10 +2657,6 @@ class ModelsTest(unittest.TestCase):
                        FROM ops.dirty_scopes WHERE scope_kind='cohort'"""),
                 (1, len(cohorts) - 1, len(cohorts)),
             )
-        finally:
-            models.refresh_cohort = real_refresh
-            conn.rollback()
-            conn.close()
 
     def test_z_cohort_re_marked_every_minute_is_still_refreshed(self):
         """FAILURE_MODES §18, end to end with the real refresh: over 70 simulated minutes one club
@@ -2676,8 +2671,7 @@ class ModelsTest(unittest.TestCase):
             timeline.append((minute[0], cohort))
             return real_refresh(c, cohort)
 
-        models.refresh_cohort = refresh
-        try:
+        with mock.patch.object(models, "refresh_cohort", refresh):
             x = conn.execute
             team, other = self.cohort("team:2025:cs:1"), self.cohort("player:2025:cs:1:D")
 
@@ -2704,14 +2698,11 @@ class ModelsTest(unittest.TestCase):
                 (9, timedelta(minutes=8)),
             )  # marked at minutes 61 to 69: queued since minute 61
             self.assertEqual(x("SELECT count(*) FROM ops.dirty_scopes WHERE scope_kind='cohort'").fetchone()[0], 1)
-        finally:
-            models.refresh_cohort = real_refresh
-            conn.rollback()
-            conn.close()
 
     def test_z_incremental_cohort_refresh(self):
         from vega.calculator import process_dirty
 
+        self.enterContext(self.db.transaction(force_rollback=True))
         self.db.execute("UPDATE core.matches SET home_score = home_score + 3 WHERE id = 1")
         self.db.execute("INSERT INTO ops.dirty_scopes(scope_kind, competition_season_id) VALUES ('competition_season', 1)")
         before = self.one("SELECT percentile FROM agg.team_percentiles WHERE cohort_id=%s AND team_id=1 AND metric_key='goals_for_pm'", self.cohort("team:2025:cs:1"))[0]
@@ -2722,7 +2713,6 @@ class ModelsTest(unittest.TestCase):
         self.assertGreaterEqual(after, before)
         self.assertEqual(self.one("SELECT count(*) FROM ops.dirty_scopes")[0], 0)
         self.assertEqual(self.one("SELECT count(*) FROM ops.resource_versions WHERE resource_kind='cohort'")[0], 5)
-        self.db.execute("UPDATE core.matches SET home_score = home_score - 3 WHERE id = 1")
 
     def test_zz_the_player_ranking_computes_with_no_transaction_open(self):
         """The base ends a session that stays idle inside a transaction (60 s in production).
@@ -3264,10 +3254,63 @@ class ModelsTest(unittest.TestCase):
             self.assertEqual(self.one("SELECT version, players, placed FROM agg.action_value_runs WHERE season_id=2025"), (actions.MODEL_VERSION, 22, 20))
             self.assertEqual(self.one("SELECT competition, role, peers, vaep_rank, version FROM api.player_action_values WHERE season_id=2025 AND player_key=7820"),
                              ("Ligue des valeurs", "test_role", 20, 1, actions.MODEL_VERSION))
-            # Read once, a season is no longer waited for; a second pass replaces the first.
+            # Reading an unchanged season again does not rewrite it.
+            def versions():
+                return x("""SELECT player_id, xmin, ctid FROM agg.player_action_values WHERE season_id=2025
+                            UNION ALL SELECT 0, xmin, ctid FROM agg.action_value_runs WHERE season_id=2025
+                            ORDER BY 1""").fetchall()
+
             self.assertEqual(actions.pending(self.db), [])
+            initial = versions()
             self.assertEqual(actions.refresh(self.db, 2025), (22, 20))
             self.assertEqual(self.one("SELECT count(*) FROM agg.player_action_values WHERE season_id=2025")[0], 22)
+            with self.subTest("unchanged"):
+                self.assertEqual(versions(), initial)
+            with self.db.transaction(force_rollback=True):
+                # Compare both ways at the stored (real) precision of the original INSERT.
+                args = actions.parameters(2025)
+                x("CREATE TEMP TABLE action_expected (LIKE agg.player_action_values) ON COMMIT DROP")
+                x(f"INSERT INTO action_expected({', '.join(actions.COLUMNS)}) {actions.SELECT}", args)
+                self.assertEqual(x("""(TABLE action_expected EXCEPT ALL SELECT * FROM agg.player_action_values WHERE season_id=2025)
+                                      UNION ALL
+                                      (SELECT * FROM agg.player_action_values WHERE season_id=2025 EXCEPT ALL TABLE action_expected)""").fetchall(), [])
+                plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + actions.APPLY, args).fetchone()[0][0]["Plan"]
+                self.assertEqual(plan["Temp Written Blocks"], 0)
+                self.assertEqual(plan["Actual Rows"], 1)
+            with self.subTest("no publication"), self.db.transaction(force_rollback=True):
+                x("UPDATE agg.level_runs SET status='superseded' WHERE id=%s", (level_run,))
+                x("DELETE FROM agg.action_value_runs WHERE season_id=2025")
+                # No published ranking was visible to lock. The initial result
+                # cannot be acknowledged while its roles are still in flight.
+                self.assertEqual(actions.refresh(self.db, 2025), (0, 0))
+                self.assertIsNone(x("SELECT 1 FROM agg.action_value_runs WHERE season_id=2025").fetchone())
+            with self.subTest("corrected value"), self.db.transaction(force_rollback=True):
+                # Correct one measurement while the same roles and counts apply.
+                stamp = self.one("SELECT computed_at FROM agg.action_value_runs WHERE season_id=2025")[0]
+                x("UPDATE agg.player_season_stats SET adv_xt_total_sum=0 WHERE player_id=7820 AND season_id=2025")
+                self.assertEqual(actions.refresh(self.db, 2025), (22, 20))
+                self.assertLess(read(7820)[7], 0.2)
+                self.assertGreater(self.one("SELECT computed_at FROM agg.action_value_runs WHERE season_id=2025")[0], stamp)
+            with self.subTest("retired reading"), self.db.transaction(force_rollback=True):
+                x("UPDATE agg.player_season_stats SET adv_xt_total_min=0 WHERE player_id=7820 AND season_id=2025")
+                self.assertEqual(actions.refresh(self.db, 2025), (21, 0))
+                self.assertIsNone(x("SELECT 1 FROM agg.player_action_values WHERE season_id=2025 AND player_id=7820").fetchone())
+            # A later publication changes a dormant year's roles without changing the action model.
+            # Both resulting groups are below the twenty-player threshold.
+            with self.db.transaction(force_rollback=True):
+                x("UPDATE agg.level_runs SET status='superseded' WHERE id=%s", (level_run,))
+                newer = self.one("""INSERT INTO agg.level_runs(season_id, version, status, settings, finished_at)
+                                    VALUES (2025, 'test-actions', 'published', '{}', clock_timestamp()) RETURNING id""")[0]
+                x("""UPDATE agg.player_level SET run_id=%s, position=CASE WHEN player_id=7820 THEN 'winger' ELSE position END
+                     WHERE season_id=2025""", (newer,))
+                x("SET LOCAL ROLE vega_calc")
+                self.assertEqual(actions.pending(self.db), [2025])
+                self.assertEqual(actions.refresh(self.db, 2025), (22, 0))
+                self.assertEqual(actions.pending(self.db), [])
+                self.assertEqual(read(7801)[8:11], (19, None, None))
+                self.assertEqual(read(7820)[8:11], (1, None, None))
+                self.assertEqual(self.one("SELECT count(*) FROM agg.player_action_values WHERE season_id=2025 AND pv_rank IS NOT NULL"), (0,))
+            self.assertEqual(actions.pending(self.db), [])
             # A reading of another version is waited for again; a season whose only ranking was superseded never is.
             x("UPDATE agg.action_value_runs SET version='actions-v0'")
             with self.db.transaction():
@@ -3377,6 +3420,27 @@ class ModelsTest(unittest.TestCase):
             autumn = date(2031, 10, 1)
             self.assertEqual(lineup.usuals_due(self.db, autumn), [year])
             _, _, expected = lineup.read(self.db, year, {})
+            # A national appearance after the clubs' last match changes the rated
+            # starter, never the number of club elevens or an earlier fit row.
+            with self.db.transaction(force_rollback=True):
+                before, _, _ = lineup.read(self.db, year, {})
+                x("INSERT INTO core.teams(id, name, is_national) VALUES (9651, 'National A', true), (9652, 'National B', true)")
+                x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id,
+                                              home_score, away_score, match_date)
+                     VALUES (9650, 9600, %s, 'pitchapi', 'finished', 9651, 9652, 1, 0, '2031-09-30')""", (year,))
+                x("""INSERT INTO agg.player_power_matches(season_id, match_id, player_id, team_id, role, minutes, contribution, stakes, run_id)
+                     VALUES (%s,9650,9702,9651,'winger',90,1,2,%s)""", (year, run))
+                x("UPDATE agg.player_power SET own_total=2, minutes=minutes+90 WHERE season_id=%s AND player_id=9702", (year,))
+                x("SET LOCAL ROLE vega_calc")
+                after, totals, shifted = lineup.read(self.db, year, {})
+                self.assertEqual(after, before)
+                self.assertEqual(totals[9702], (2, 1890, 'winger'))
+                self.assertEqual(shifted[9601][0], 20)
+                self.assertEqual(set(shifted), set(expected))
+                self.assertAlmostEqual((shifted[9601][1] - expected[9601][1]) / 20, lineup.rate(2, 1890))
+                self.assertEqual(lineup.refresh_usuals(self.db, year), 4)
+                self.assertAlmostEqual(self.one("SELECT total FROM agg.lineup_usuals WHERE season_id=%s AND team_id=9601", year)[0],
+                                       shifted[9601][1], places=5)
             # Publishing needs each club's final average only. The fit also needs every pre-match average.
             with mock.patch.object(lineup, "_ewma_usual", wraps=lineup._ewma_usual) as average:
                 self.assertEqual(lineup.refresh_usuals(self.db, year), 4)

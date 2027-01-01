@@ -36,6 +36,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from cli_signals import run_cli  # noqa: E402
+from live_samples import empty_replay  # noqa: E402
 from template_base import fresh  # noqa: E402
 
 DSN = os.environ.get("VEGA_V2_LIVE_TEST_DSN")
@@ -47,6 +48,15 @@ STREAM_DSN = (
 EVIDENCE = os.environ.get("VEGA_LIVE_LATENCY_EVIDENCE")
 KEY = "pk_test_stream_e2e_0001"
 FORBIDDEN = ('"provider"', "provider_event_id", "pa:", "rating", "pk_test_", "pitchapi", "stream")
+
+
+def _expand_exists(condition, item):
+    def replace(match):
+        function, name = match.groups()
+        exists = name in item
+        return str(exists if function == "attribute_exists" else not exists)
+
+    return re.sub(r"(attribute_(?:not_)?exists)\(([a-zA-Z0-9_]+)\)", replace, condition)
 
 
 def _utc():
@@ -2402,11 +2412,7 @@ deploy_live_stack
             "V2_LIVE_WAIT_ROLLOVER": "1", "V2_LIVE_ROLLOVER_WAIT_SECONDS": "3", "V2_LIVE_ROLLOVER_POLL_SECONDS": "0.05",
             "VEGA_EMF_METRICS": "1",
         }
-        import tempfile
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
-            json.dump({"provider": "pitchapi", "fixtures": [], "snapshots": {}}, tf)
-            feed_path = tf.name
-        try:
+        with empty_replay(provider="pitchapi") as feed_path:
             out = io.StringIO()
             t0 = time.monotonic()
             with contextlib.redirect_stdout(out):
@@ -2421,8 +2427,6 @@ deploy_live_stack
             self.assertGreaterEqual(db_connects[0] - t0, 0.15, "Must wait for old lease release BEFORE connecting to RDS")
             self.assertLess(elapsed, 2.0)
             self.assertIn("RolloverGapSeconds", out.getvalue())
-        finally:
-            os.unlink(feed_path)
 
     def test_PL50_P2_7_upgrade3_competition_tier_allocator_hysteresis_and_suspended_excluded(self):
         base = _utc()
@@ -2499,6 +2503,29 @@ deploy_live_stack
         self.assertEqual(rig.adapter.sync_streams([(st_ucl_ht, fxs["m_ucl001"]), (st_epl, fxs["m_epl001"])], clock["now"]), 1)
         self.assertIn("m_epl001", rig.adapter._streams, "P2-7: idle half_time must yield to active in_play overflow")
 
+    def _appsync_server(self, on_post):
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                on_post(self.connection, json.loads(self.rfile.read(length)))
+                resp = b'{"failed":[]}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        return srv
+
     def test_PL51_upgrades_1_5_pooled_async_appsync_storm_breaker_emf_and_watermark_throttle(self):
         from botocore.credentials import Credentials
         from vega.live.broadcast import AppSyncPublisher
@@ -2514,32 +2541,18 @@ deploy_live_stack
         slow_a_started = threading.Event()
         slow_a_release = threading.Event()
 
-        class KeepAliveHandler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-            def log_message(self, *args): pass
-            def do_POST(self):
-                length = int(self.headers.get("Content-Length", "0"))
-                body = json.loads(self.rfile.read(length))
-                ch = body["channel"]
-                revs = [json.loads(e)["revision"] for e in body["events"]]
-                with rec_lock:
-                    conn_ids.add(id(self.connection))
-                if ch == "/live/match/m-slow01" and 1 in revs:
-                    slow_a_started.set()
-                    slow_a_release.wait(2.0)
-                with rec_lock:
-                    received.append((ch, revs, time.monotonic()))
-                resp = b'{"failed":[]}'
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(resp)))
-                self.end_headers()
-                self.wfile.write(resp)
+        def record(connection, body):
+            ch = body["channel"]
+            revs = [json.loads(e)["revision"] for e in body["events"]]
+            with rec_lock:
+                conn_ids.add(id(connection))
+            if ch == "/live/match/m-slow01" and 1 in revs:
+                slow_a_started.set()
+                slow_a_release.wait(2.0)
+            with rec_lock:
+                received.append((ch, revs, time.monotonic()))
 
-        app_srv = ThreadingHTTPServer(("127.0.0.1", 0), KeepAliveHandler)
-        app_srv.daemon_threads = True
-        threading.Thread(target=app_srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
-        self.addCleanup(lambda: (app_srv.shutdown(), app_srv.server_close()))
+        app_srv = self._appsync_server(record)
 
         class Session:
             def get_credentials(self):
@@ -2669,25 +2682,11 @@ deploy_live_stack
                 cred_release.wait(3.0)
                 return Credentials("AKID", "SECRET", "TOKEN")
 
-        class RecordingHandler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-            def log_message(self, *args): pass
-            def do_POST(self):
-                raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                body = json.loads(raw)
-                with posts_lock:
-                    posts.append((body["channel"], [json.loads(e)["revision"] for e in body["events"]], time.monotonic()))
-                resp = b'{"failed":[]}'
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(resp)))
-                self.end_headers()
-                self.wfile.write(resp)
+        def record(_connection, body):
+            with posts_lock:
+                posts.append((body["channel"], [json.loads(e)["revision"] for e in body["events"]], time.monotonic()))
 
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), RecordingHandler)
-        srv.daemon_threads = True
-        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
-        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        srv = self._appsync_server(record)
 
         # 1. Blocked in get_credentials() -> close(timeout=0.05) returns -> release creds -> ZERO POSTs may start!
         pub = AppSyncPublisher(
@@ -2880,33 +2879,29 @@ deploy_live_stack
                 return True
             return orig_step(self_ing)
 
-        import tempfile
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
-            json.dump({"provider": "pitchapi", "fixtures": [], "snapshots": {}}, tf)
-            feed_path = tf.name
-        try:
-            env = {
-                "V2_LIVE_PROVIDER": "replay", "V2_LIVE_EXPOSURE": "public", "V2_LIVE_EVENTS_HTTP": "example.test",
-                "V2_DATABASE_URL": STREAM_DSN,
-                "V2_LIVE_STATE_TABLE": "s", "V2_LIVE_EVENTS_TABLE": "e", "V2_LIVE_STATS_TABLE": "t",
-            }
-            out = io.StringIO()
-            with patch.object(ing_mod, "AppSyncPublisher", make_pub), patch.object(ing_mod.Ingestor, "step", scripted_step), contextlib.redirect_stdout(out):
-                rc = run_cli(ing_mod.main,
-                    ["--replay", feed_path, "--until-idle", "--interval", "0.01"],
-                    env=env,
-                    store_factory=lambda _: store,
-                    connect_fn=lambda url: None,
-                    schedule_guard_factory=lambda _: None,
-                )
-            gate.set()
-            self.assertEqual(rc, 0, out.getvalue())
-            self.assertNotIn("/live/match/m-r4d002", sent, f"R3-P1-1: queued broadcast must be dropped after round-2 lease loss; got {sent}")
-        finally:
-            gate.set()
-            for p in pub_ref:
-                p.close(timeout=0.5)
-            os.unlink(feed_path)
+        with empty_replay(provider="pitchapi") as feed_path:
+            try:
+                env = {
+                    "V2_LIVE_PROVIDER": "replay", "V2_LIVE_EXPOSURE": "public", "V2_LIVE_EVENTS_HTTP": "example.test",
+                    "V2_DATABASE_URL": STREAM_DSN,
+                    "V2_LIVE_STATE_TABLE": "s", "V2_LIVE_EVENTS_TABLE": "e", "V2_LIVE_STATS_TABLE": "t",
+                }
+                out = io.StringIO()
+                with patch.object(ing_mod, "AppSyncPublisher", make_pub), patch.object(ing_mod.Ingestor, "step", scripted_step), contextlib.redirect_stdout(out):
+                    rc = run_cli(ing_mod.main,
+                        ["--replay", feed_path, "--until-idle", "--interval", "0.01"],
+                        env=env,
+                        store_factory=lambda _: store,
+                        connect_fn=lambda url: None,
+                        schedule_guard_factory=lambda _: None,
+                    )
+                gate.set()
+                self.assertEqual(rc, 0, out.getvalue())
+                self.assertNotIn("/live/match/m-r4d002", sent, f"R3-P1-1: queued broadcast must be dropped after round-2 lease loss; got {sent}")
+            finally:
+                gate.set()
+                for p in pub_ref:
+                    p.close(timeout=0.5)
 
     def test_R5_P2_1_rollover_ready_handshake_eliminates_blackout_and_keeps_disabled_immediate(self):
         from vega.live import ingestor as ing_mod
@@ -2971,11 +2966,7 @@ deploy_live_stack
                 time.sleep(0.02)
         t_inc = threading.Thread(target=incumbent_watcher, daemon=True)
         t_inc.start()
-        import tempfile
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
-            json.dump({"provider": "pitchapi", "fixtures": [], "snapshots": {}}, tf)
-            feed_path = tf.name
-        try:
+        with empty_replay(provider="pitchapi") as feed_path:
             env = {
                 "V2_LIVE_PROVIDER": "replay", "V2_LIVE_EXPOSURE": "off", "V2_DATABASE_URL": STREAM_DSN,
                 "V2_LIVE_STATE_TABLE": "s", "V2_LIVE_EVENTS_TABLE": "e", "V2_LIVE_STATS_TABLE": "t",
@@ -2990,11 +2981,8 @@ deploy_live_stack
             self.assertEqual(rc, 0)
             self.assertTrue(seen_ready, "R4-P2-1: rollover successor must signal rollover#ready before lease wait")
             self.assertIsNone(st_e2e.get_rollover_ready(), "R4-P2-1: successor must clear rollover#ready after acquiring lease")
-        finally:
-            os.unlink(feed_path)
 
     def test_R7_P1_4_rollover_two_phase_claim_prevents_successor_timeout_race(self):
-        from botocore.exceptions import ClientError
         from vega.live import ingestor as ing_mod
         from vega.live.store import DynamoStore, INGESTOR, MemoryStore, ROLLOVER_READY_KEY, _is_meta_key
 
@@ -3005,64 +2993,20 @@ deploy_live_stack
         #    - heartbeat preserves claimed_by
         #    - double claim fails
         #    - clear_rollover_ready(force=False) fails when claimed_by is set; force=True succeeds!
-        ms = MemoryStore()
-        ms.signal_rollover_ready("succ-1", now=100.0, expires_at=120.0)
-        self.assertTrue(ms.claim_rollover_handoff("succ-1", "inc-1", now=101.0))
-        self.assertFalse(ms.claim_rollover_handoff("succ-1", "inc-2", now=101.5))
-        ms.signal_rollover_ready("succ-1", now=102.0, expires_at=122.0)
-        self.assertEqual((ms.get_rollover_ready() or {}).get("claimed_by"), "inc-1", "R6-P1-4: heartbeat must preserve claimed_by")
-        self.assertFalse(ms.clear_rollover_ready("succ-1"), "R6-P1-4: non-forced clear must fail when claimed_by is set")
-        self.assertTrue(ms.clear_rollover_ready("succ-1", force=True), "R6-P1-4: forced clear must delete own claimed sentinel")
-
-        class FakeClaimDdb:
-            def __init__(self):
-                self.item = None
-            def get_item(self, **kw):
-                return {"Item": dict(self.item)} if self.item else {}
-            def put_item(self, **kw):
-                self.item = dict(kw["Item"])
-                return {}
-            def update_item(self, **kw):
-                cond = kw.get("ConditionExpression", "")
-                vals = kw.get("ExpressionAttributeValues", {})
-                if not self.item:
-                    raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
-                if "ready_owner = :o" in cond:
-                    if self.item.get("ready_owner", {}).get("S") != vals[":o"]["S"]:
-                        raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
-                    self.item["ready_at"] = vals[":now"]
-                    self.item["expires_at"] = vals[":exp"]
-                    return {}
-                if "ready_owner = :ro" in cond:
-                    ok = (
-                        self.item.get("ready_owner", {}).get("S") == vals[":ro"]["S"]
-                        and "claimed_by" not in self.item
-                        and float(self.item.get("expires_at", {}).get("N", "0")) > float(vals[":now"]["N"])
-                    )
-                    if not ok:
-                        raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
-                    self.item["claimed_by"] = vals[":inc"]
-                    self.item["claimed_at"] = vals[":now"]
-                    return {}
-                raise AssertionError(f"Unexpected update_item condition: {cond}")
-            def delete_item(self, **kw):
-                cond = kw.get("ConditionExpression", "")
-                vals = kw.get("ExpressionAttributeValues", {})
-                if not self.item or self.item.get("ready_owner", {}).get("S") != vals[":o"]["S"]:
-                    raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "DeleteItem")
-                if "attribute_not_exists(claimed_by)" in cond and "claimed_by" in self.item:
-                    raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "DeleteItem")
-                self.item = None
-                return {}
-
-        ds = DynamoStore({"state": "s", "events": "e", "stats": "t"}, client=FakeClaimDdb())
-        ds.signal_rollover_ready("succ-d", now=100.0, expires_at=120.0)
-        self.assertTrue(ds.claim_rollover_handoff("succ-d", "inc-d", now=101.0))
-        self.assertFalse(ds.claim_rollover_handoff("succ-d", "inc-d2", now=101.5))
-        ds.signal_rollover_ready("succ-d", now=102.0, expires_at=122.0)
-        self.assertEqual((ds.get_rollover_ready() or {}).get("claimed_by"), "inc-d", "R6-P1-4: DynamoStore heartbeat must preserve claimed_by")
-        self.assertFalse(ds.clear_rollover_ready("succ-d"), "R6-P1-4: DynamoStore non-forced clear must fail when claimed_by is set")
-        self.assertTrue(ds.clear_rollover_ready("succ-d", force=True))
+        stores = (
+            MemoryStore(),
+            DynamoStore({"state": "s", "events": "e", "stats": "t"}, client=self._make_r15_rollover_ddb()),
+        )
+        for st in stores:
+            with self.subTest(store=type(st).__name__):
+                st.signal_rollover_ready("succ-1", now=100.0, expires_at=120.0)
+                self.assertTrue(st.claim_rollover_handoff("succ-1", "inc-1", now=101.0))
+                self.assertFalse(st.claim_rollover_handoff("succ-1", "inc-2", now=101.5))
+                st.signal_rollover_ready("succ-1", now=102.0, expires_at=122.0)
+                self.assertEqual(st.get_rollover_ready()["claimed_by"], "inc-1")
+                self.assertFalse(st.clear_rollover_ready("succ-1"))
+                self.assertTrue(st.clear_rollover_ready("succ-1", force=True))
+                self.assertIsNone(st.get_rollover_ready())
 
         # 2. End-to-end race via main(): incumbent claims sentinel at t=0.05s, wait deadline is 0.12s,
         #    incumbent releases lease at t=0.22s -> successor extends deadline and acquires lease (zero blackout)!
@@ -3084,10 +3028,7 @@ deploy_live_stack
 
         t_inc = threading.Thread(target=_incumbent_driver, daemon=True)
         t_inc.start()
-        import tempfile
-        with tempfile.TemporaryDirectory() as td:
-            replay_path = Path(td) / "replay.json"
-            replay_path.write_text('{"fixtures": [], "snapshots": {}}')
+        with empty_replay() as feed_path:
             env = {
                 "V2_DATABASE_URL": "postgresql://unused/unused",
                 "V2_LIVE_STATE_TABLE": "s",
@@ -3119,7 +3060,7 @@ deploy_live_stack
             ing_mod.Ingestor = StubIngestor
             try:
                 rc = run_cli(ing_mod.main,
-                    ["--replay", str(replay_path), "--once"],
+                    ["--replay", feed_path, "--once"],
                     env=env,
                     store_factory=lambda _names: store,
                     connect_fn=lambda *a, **kw: StubConn(),
@@ -3154,11 +3095,10 @@ deploy_live_stack
         self.assertFalse(ing._should_stop(base), "R6-P1-4: incumbent must NOT stop when claim_rollover_handoff returns False")
         self.assertIsNone(ing.stop_reason)
 
-    def test_R13_P2_2_deploy_unchanged_retry_preserves_earlier_pending_handoff_while_old_running(self):
+    def _retry_running_rollover(self, previous):
         import subprocess
         repo = ROOT.parent
 
-        soon_rollover = (datetime.now(timezone.utc) + timedelta(seconds=75)).strftime("%Y-%m-%dT%H:%M:%S")
         harness = f'''
 set -euo pipefail
 STACK_CALLS=0
@@ -3176,7 +3116,7 @@ call() {{
     if [[ "$*" == *"LiveQuotaReserve"* ]]; then AWS_OUT="3000"; return 0; fi
     if [[ "$*" == *"LiveSpareShare"* ]]; then AWS_OUT="0"; return 0; fi
     if [[ "$*" == *"LiveStream"* ]]; then AWS_OUT="auto"; return 0; fi
-    if [[ "$*" == *"LiveRolloverAt"* ]]; then AWS_OUT="{soon_rollover}"; return 0; fi
+    if [[ "$*" == *"LiveRolloverAt"* ]]; then AWS_OUT="{previous}"; return 0; fi
     if [[ "$*" == *"IngestorTaskDefinition"* ]]; then AWS_OUT="arn:aws:ecs:us-east-2:123:task-definition/vega-v2-live:11"; return 0; fi
     return 0
   fi
@@ -3202,13 +3142,17 @@ deploy_live_stack
 echo "TOTAL_STACK_CALLS=$STACK_CALLS"
 '''
         res = subprocess.run(["bash", "-c", harness], cwd=repo, capture_output=True, text=True, timeout=15)
-        self.assertEqual(res.returncode, 0, f"R12-P2-2 failed:\n{res.stdout}\n{res.stderr}")
-        self.assertIn("TOTAL_STACK_CALLS=1", res.stdout)
-        self.assertIn(f"LiveRolloverAt={soon_rollover}", res.stdout, f"R12-P2-2: unchanged retry must preserve earlier pending LiveRolloverAt={soon_rollover} instead of postponing to +90s:\n{res.stdout}")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        return res.stdout
+
+    def test_R13_P2_2_deploy_unchanged_retry_preserves_earlier_pending_handoff_while_old_running(self):
+        soon_rollover = (datetime.now(timezone.utc) + timedelta(seconds=75)).strftime("%Y-%m-%dT%H:%M:%S")
+        output = self._retry_running_rollover(soon_rollover)
+        self.assertIn("TOTAL_STACK_CALLS=1", output.splitlines())
+        self.assertIn(f"LiveRolloverAt={soon_rollover}", output)
 
     @staticmethod
     def _make_r15_quota_ddb():
-        import re as _re
         from botocore.exceptions import ClientError
 
         class StrictR15Ddb:
@@ -3223,19 +3167,15 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                 cond = kw.get("ConditionExpression") or ""
                 vals = kw.get("ExpressionAttributeValues") or {}
                 if cond:
-                    def repl(m):
-                        fn, arg = m.group(1), m.group(2)
-                        exists = arg in cur
-                        return "True" if (exists if fn == "attribute_exists" else not exists) else "False"
-                    e = _re.sub(r"(attribute_(?:not_)?exists)\(([a-zA-Z0-9_]+)\)", repl, cond)
-                    for tok in sorted(_re.findall(r":[a-zA-Z0-9_]+", e), key=len, reverse=True):
+                    e = _expand_exists(cond, cur)
+                    for tok in sorted(re.findall(r":[a-zA-Z0-9_]+", e), key=len, reverse=True):
                         e = e.replace(tok, repr(float(vals[tok]["N"])))
                     for attr in ("provider_window_floor", "provider_remaining_until", "provider_observed_at", "provider_paused_until", "provider_reset_at", "provider_remaining", "live_calls"):
                         if attr in e:
                             v = cur.get(attr)
                             nv = float(v["N"]) if isinstance(v, dict) and "N" in v else -1e18
-                            e = _re.sub(rf"\b{attr}\b", repr(nv), e)
-                    e = _re.sub(r"(?<![<>!=])=(?!=)", "==", e)
+                            e = re.sub(rf"\b{attr}\b", repr(nv), e)
+                    e = re.sub(r"(?<![<>!=])=(?!=)", "==", e)
                     e = e.replace(" AND ", " and ").replace(" OR ", " or ")
                     if not bool(eval(e, {"__builtins__": {}}, {})):
                         raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
@@ -3257,7 +3197,6 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
 
     @staticmethod
     def _make_r15_rollover_ddb():
-        import re as _re
         from botocore.exceptions import ClientError
 
         class RolloverDdb:
@@ -3277,12 +3216,8 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                 e = cond
                 for nk, nv in (names or {}).items():
                     e = e.replace(nk, nv)
-                def repl(m):
-                    fn, arg = m.group(1), m.group(2)
-                    exists = arg in cur
-                    return "True" if (exists if fn == "attribute_exists" else not exists) else "False"
-                e = _re.sub(r"(attribute_(?:not_)?exists)\(([a-zA-Z0-9_]+)\)", repl, e)
-                for tok in sorted(_re.findall(r":[a-zA-Z0-9_]+", e), key=len, reverse=True):
+                e = _expand_exists(e, cur)
+                for tok in sorted(re.findall(r":[a-zA-Z0-9_]+", e), key=len, reverse=True):
                     v = vals[tok]
                     rep = repr(float(v["N"])) if "N" in v else repr(v["S"])
                     e = e.replace(tok, rep)
@@ -3295,43 +3230,45 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                             rep = repr(v["S"])
                         else:
                             rep = "None"
-                        e = _re.sub(rf"\b{attr}\b", rep, e)
-                e = _re.sub(r"(?<![<>!=])=(?!=)", "==", e)
+                        e = re.sub(rf"\b{attr}\b", rep, e)
+                e = re.sub(r"(?<![<>!=])=(?!=)", "==", e)
                 e = e.replace(" AND ", " and ").replace(" OR ", " or ")
                 try:
                     return bool(eval(e, {"__builtins__": {}}, {}))
                 except TypeError:
                     return False
 
+            def _checked_old(self, k, kw, operation):
+                old = dict(self.items.get(k) or {})
+                if not self._eval_cond(kw.get("ConditionExpression"), old,
+                                       kw.get("ExpressionAttributeValues") or {},
+                                       kw.get("ExpressionAttributeNames") or {}):
+                    raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, operation)
+                return old
+
             def put_item(self, **kw):
                 k = kw["Item"]["match"]["S"]
-                cur = dict(self.items.get(k) or {})
-                if not self._eval_cond(kw.get("ConditionExpression"), cur, kw.get("ExpressionAttributeValues") or {}, kw.get("ExpressionAttributeNames") or {}):
-                    raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
+                self._checked_old(k, kw, "PutItem")
                 self.items[k] = dict(kw["Item"])
                 return {}
 
             def delete_item(self, **kw):
                 k = kw["Key"]["match"]["S"]
-                cur = dict(self.items.get(k) or {})
-                if not self._eval_cond(kw.get("ConditionExpression"), cur, kw.get("ExpressionAttributeValues") or {}, kw.get("ExpressionAttributeNames") or {}):
-                    raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "DeleteItem")
+                self._checked_old(k, kw, "DeleteItem")
                 self.items.pop(k, None)
                 return {}
 
             def update_item(self, **kw):
                 k = kw["Key"]["match"]["S"]
-                old = dict(self.items.get(k) or {})
+                old = self._checked_old(k, kw, "UpdateItem")
                 cur = dict(old) if old else {"match": {"S": k}}
                 vals = kw.get("ExpressionAttributeValues") or {}
-                if not self._eval_cond(kw.get("ConditionExpression"), old, vals, kw.get("ExpressionAttributeNames") or {}):
-                    raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
                 expr = kw["UpdateExpression"]
                 set_part, _, rem_part = expr.partition(" REMOVE ")
                 if set_part.startswith("SET "):
-                    for assign in _re.split(r",\s*(?![^()]*\))", set_part[4:]):
+                    for assign in re.split(r",\s*(?![^()]*\))", set_part[4:]):
                         lhs, rhs = [p.strip() for p in assign.split("=", 1)]
-                        m_if = _re.fullmatch(r"if_not_exists\(([a-zA-Z0-9_]+),\s*(:[a-zA-Z0-9_]+)\)", rhs)
+                        m_if = re.fullmatch(r"if_not_exists\(([a-zA-Z0-9_]+),\s*(:[a-zA-Z0-9_]+)\)", rhs)
                         if m_if:
                             if m_if.group(1) not in cur:
                                 cur[lhs] = vals[m_if.group(2)]
@@ -3401,32 +3338,21 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
             self.assertEqual(float(out.get("provider_observed_at") or 0), t_noon.timestamp(), f"R15-P1-4(ii,{label}): newer observed_at must be preserved: {out}")
             self.assertEqual(float(out.get("provider_remaining_until") or 0), t_open.timestamp(), f"R15-P1-4(ii,{label}): newer remaining_until must be preserved: {out}")
 
-        # Verify DynamoStore fallback ConditionExpression guards provider_remaining_until = :cur_ru AND attribute_not_exists(provider_remaining_until)!
-        ddb_cap = self._make_r15_quota_ddb()
-        fb_conds = []
-        orig_upd = ddb_cap.update_item
-        def spy_upd(**kw):
-            fb_conds.append(kw.get("ConditionExpression") or "")
-            return orig_upd(**kw)
-        ddb_cap.update_item = spy_upd
-        ds_cap = DynamoStore({"state": "s", "events": "e", "stats": "t"}, client=ddb_cap)
-        ds_cap.record_provider_embargo(t_half.timestamp(), remaining=0, now=t_noon.timestamp(), observed_at=t_noon.timestamp(), remaining_until=t_open.timestamp())
-        fb_conds.clear()
-        ds_cap.record_provider_embargo(t_mid.timestamp(), remaining=0, reset_at=t_mid.timestamp(), now=t_drain.timestamp(), observed_at=t_pre.timestamp(), remaining_until=None)
-        self.assertTrue(any("provider_remaining_until = :cur_ru" in c for c in fb_conds), f"R15-P1-4(ii): fallback ConditionExpression must guard provider_remaining_until = :cur_ru: {fb_conds}")
-
-        ddb_nocap = self._make_r15_quota_ddb()
-        nocap_conds = []
-        orig_upd2 = ddb_nocap.update_item
-        def spy_upd2(**kw):
-            nocap_conds.append(kw.get("ConditionExpression") or "")
-            return orig_upd2(**kw)
-        ddb_nocap.update_item = spy_upd2
-        ds_nocap = DynamoStore({"state": "s", "events": "e", "stats": "t"}, client=ddb_nocap)
-        ds_nocap.record_provider_embargo(t_half.timestamp(), remaining=0, now=t_noon.timestamp(), observed_at=t_noon.timestamp(), remaining_until=None)
-        nocap_conds.clear()
-        ds_nocap.record_provider_embargo(t_mid.timestamp(), remaining=0, now=t_drain.timestamp(), observed_at=t_pre.timestamp(), remaining_until=None)
-        self.assertTrue(any("attribute_not_exists(provider_remaining_until)" in c for c in nocap_conds), f"R15-P1-4(ii): fallback ConditionExpression must guard attribute_not_exists(provider_remaining_until): {nocap_conds}")
+        # The fallback condition must guard the observed cap, including its absence.
+        for cap, reset, expected in (
+            (t_open.timestamp(), {"reset_at": t_mid.timestamp()}, "provider_remaining_until = :cur_ru"),
+            (None, {}, "attribute_not_exists(provider_remaining_until)"),
+        ):
+            with self.subTest(cap=cap):
+                ddb = self._make_r15_quota_ddb()
+                ds = DynamoStore({"state": "s", "events": "e", "stats": "t"}, client=ddb)
+                ds.record_provider_embargo(t_half.timestamp(), remaining=0, now=t_noon.timestamp(),
+                                           observed_at=t_noon.timestamp(), remaining_until=cap)
+                with patch.object(ddb, "update_item", wraps=ddb.update_item) as update:
+                    ds.record_provider_embargo(t_mid.timestamp(), remaining=0, now=t_drain.timestamp(),
+                                               observed_at=t_pre.timestamp(), remaining_until=None, **reset)
+                conditions = [call.kwargs.get("ConditionExpression") or "" for call in update.call_args_list]
+                self.assertTrue(any(expected in c for c in conditions), (expected, conditions))
 
         # (iii) _flush_pending_embargo() returns stored account doc AND clamps newly widened local _daily_paused_until!
         for label, mk in (("memory", MemoryStore), ("dynamo", lambda: DynamoStore({"state": "s", "events": "e", "stats": "t"}, client=self._make_r15_quota_ddb()))):
@@ -3461,14 +3387,24 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                 ad.close()
 
     def test_R15_final_P2_1_wait_rollover_requires_confirmed_own_td_and_post_lease_fresh_recheck(self):
-        import tempfile
         from vega.live import ingestor as ing_mod
         from vega.live.store import DynamoStore, INGESTOR, MemoryStore
 
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
-            json.dump({"provider": "pitchapi", "fixtures": [], "snapshots": {}}, tf)
-            feed_path = tf.name
-        try:
+        def run_rollover(st, guard, connections, env):
+            def connect(_url):
+                connections[0] += 1
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = run_cli(
+                    ing_mod.main, ["--replay", feed_path, "--once"], env=env,
+                    store_factory=lambda _: st, connect_fn=connect,
+                    publisher_factory=TimedPublisher, schedule_guard_factory=lambda _: guard,
+                )
+            self.assertEqual(rc, 0, out.getvalue())
+            return out.getvalue()
+
+        with empty_replay(provider="pitchapi") as feed_path:
             for label, mk in (("memory", MemoryStore), ("dynamo", lambda: DynamoStore({"state": "s", "events": "e", "stats": "t"}, client=self._make_r15_rollover_ddb()))):
                 # (a) Metadata temporarily None while get_schedule populates last_observed_td_id=":11";
                 #     MUST NOT signal readiness or call store.lease() until own_td is confirmed (then aborts on :10 != :11)!
@@ -3495,16 +3431,9 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                     "V2_LIVE_SCHEDULE_NAME": "vega-v2-live-ingestor",
                     "V2_LIVE_WAIT_ROLLOVER": "1", "V2_LIVE_ROLLOVER_WAIT_SECONDS": "2", "V2_LIVE_ROLLOVER_POLL_SECONDS": "0.02",
                 }
-                out_a = io.StringIO()
-                with contextlib.redirect_stdout(out_a):
-                    rc_a = run_cli(ing_mod.main,
-                        ["--replay", feed_path, "--once"], env=env_a, store_factory=lambda _: st_a,
-                        connect_fn=lambda url: (conn_a.__setitem__(0, conn_a[0] + 1), None)[1],
-                        publisher_factory=TimedPublisher, schedule_guard_factory=lambda _: guard_a,
-                    )
-                self.assertEqual(rc_a, 0, out_a.getvalue())
-                self.assertEqual(ready_a[0], 0, f"R15-P2-1(a,{label}): must NOT signal readiness while own_td is unconfirmed:\n{out_a.getvalue()}")
-                self.assertEqual(lease_a[0], 0, f"R15-P2-1(a,{label}): must NOT call store.lease() while own_td is unconfirmed:\n{out_a.getvalue()}")
+                out_a = run_rollover(st_a, guard_a, conn_a, env_a)
+                self.assertEqual(ready_a[0], 0, f"R15-P2-1(a,{label}): must NOT signal readiness while own_td is unconfirmed:\n{out_a}")
+                self.assertEqual(lease_a[0], 0, f"R15-P2-1(a,{label}): must NOT call store.lease() while own_td is unconfirmed:\n{out_a}")
                 self.assertEqual(conn_a[0], 0, f"R15-P2-1(a,{label}): must NOT connect to DB")
 
                 # (b) Schedule matches :10 on tick 1 while incumbent holds lease; before tick 2 (within 30s interval),
@@ -3534,16 +3463,9 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                     initial_task_def_arn="arn:aws:ecs:us-east-2:123:task-definition/vega-v2-live:10",
                     log=lambda _: None,
                 )
-                out_b = io.StringIO()
-                with contextlib.redirect_stdout(out_b):
-                    rc_b = run_cli(ing_mod.main,
-                        ["--replay", feed_path, "--once"], env=env_a, store_factory=lambda _: st_b,
-                        connect_fn=lambda url: (conn_b.__setitem__(0, conn_b[0] + 1), None)[1],
-                        publisher_factory=TimedPublisher, schedule_guard_factory=lambda _: guard_b,
-                    )
-                self.assertEqual(rc_b, 0, out_b.getvalue())
+                out_b = run_rollover(st_b, guard_b, conn_b, env_a)
                 self.assertGreaterEqual(sched_b_calls[0], 2, f"R15-P2-1(b,{label}): must force fresh guard recheck after store.lease() succeeds!")
-                self.assertEqual(conn_b[0], 0, f"R15-P2-1(b,{label}): must NOT start DB init when post-lease recheck sees :11:\n{out_b.getvalue()}")
+                self.assertEqual(conn_b[0], 0, f"R15-P2-1(b,{label}): must NOT start DB init when post-lease recheck sees :11:\n{out_b}")
                 self.assertEqual((st_b.get_state(INGESTOR) or {}).get("lease_until"), 0, f"R15-P2-1(b,{label}): must release lease#ingestor on post-lease mismatch: {st_b.get_state(INGESTOR)}")
 
                 # (c) Post-lease fresh guard recheck fails transiently past deadline -> MUST release lease#ingestor, skip DB init, exit 0!
@@ -3562,23 +3484,14 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                     log=lambda _: None,
                 )
                 env_c = {**env_a, "V2_LIVE_ROLLOVER_WAIT_SECONDS": "0.15", "V2_LIVE_ROLLOVER_POLL_SECONDS": "0.02"}
-                out_c = io.StringIO()
                 # The post-lease recheck has a budget of its own since PL-59, LEASE_RENEW_INTERVAL (20 s), which the wait
                 # above no longer shortens: a short one here, or each store sleeps through the whole of it.
-                with contextlib.redirect_stdout(out_c), patch.object(ing_mod, "LEASE_RENEW_INTERVAL", 0.5):
-                    rc_c = run_cli(ing_mod.main,
-                        ["--replay", feed_path, "--once"], env=env_c, store_factory=lambda _: st_c,
-                        connect_fn=lambda url: (conn_c.__setitem__(0, conn_c[0] + 1), None)[1],
-                        publisher_factory=TimedPublisher, schedule_guard_factory=lambda _: guard_c,
-                    )
-                self.assertEqual(rc_c, 0, out_c.getvalue())
-                self.assertGreaterEqual(sched_c_calls[0], 2, f"R15-P2-1(c,{label}): must attempt fresh post-lease recheck")
+                with patch.object(ing_mod, "LEASE_RENEW_INTERVAL", 0.5):
+                    out_c = run_rollover(st_c, guard_c, conn_c, env_c)
                 self.assertGreater(sched_c_calls[0], 3, f"R15-P2-1(c,{label}): must retry the recheck until its deadline, not give up on the first error")
-                self.assertIn("outcome=rollover_aborted_post_lease", out_c.getvalue(), f"R15-P2-1(c,{label}): must end on the post-lease deadline")
-                self.assertEqual(conn_c[0], 0, f"R15-P2-1(c,{label}): must NOT init DB when post-lease recheck cannot confirm by deadline:\n{out_c.getvalue()}")
+                self.assertIn("outcome=rollover_aborted_post_lease", out_c, f"R15-P2-1(c,{label}): must end on the post-lease deadline")
+                self.assertEqual(conn_c[0], 0, f"R15-P2-1(c,{label}): must NOT init DB when post-lease recheck cannot confirm by deadline:\n{out_c}")
                 self.assertEqual((st_c.get_state(INGESTOR) or {}).get("lease_until"), 0, f"R15-P2-1(c,{label}): must release lease#ingestor when post-lease recheck expires: {st_c.get_state(INGESTOR)}")
-        finally:
-            os.unlink(feed_path)
 
     def test_R15_r2_P1_1_concurrent_boundary_crossing_retries_and_lowers_to_zero(self):
         from vega.live.store import DynamoStore
@@ -3588,51 +3501,39 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
         t_now = datetime(2026, 12, 2, 12, 0, 2, tzinfo=timezone.utc)
         t_new_rst = datetime(2026, 12, 2, 12, 0, 32, tzinfo=timezone.utc)
 
+        def concurrent_write(initial, remaining, reset):
+            ddb = self._make_r15_quota_ddb()
+            ds = DynamoStore({"state": "s", "events": "e", "stats": "t"}, client=ddb)
+            ds.record_provider_quota("2026-12-02", remaining=initial, reset_at=t_old_rst.timestamp(),
+                                     limit=10000, now=t_pre.timestamp())
+            update = ddb.update_item
+            raced = False
+
+            def intercept(**kw):
+                nonlocal raced
+                if not raced and "provider_window_floor = :floor" in kw.get("UpdateExpression", ""):
+                    raced = True
+                    ds.record_provider_quota("2026-12-02", remaining=8000, reset_at=t_new_rst.timestamp(),
+                                             limit=10000, now=t_now.timestamp())
+                return update(**kw)
+
+            with patch.object(ddb, "update_item", intercept):
+                result = ds.record_provider_quota("2026-12-02", remaining=remaining, reset_at=reset.timestamp(),
+                                                  limit=10000, now=t_now.timestamp())
+            self.assertTrue(raced, "Concurrent writer must fire on the boundary-crossing UpdateItem")
+            return result
+
         # (a) Concurrent remaining+reset_at boundary crossing: Writer A commits 8000 right before Writer B's
         #     boundary-crossing UpdateItem -> Writer B must retry Attempt 1 and atomically lower 8000 -> 0!
-        ddb = self._make_r15_quota_ddb()
-        ds = DynamoStore({"state": "s", "events": "e", "stats": "t"}, client=ddb)
-        ds.record_provider_quota("2026-12-02", remaining=7000, reset_at=t_old_rst.timestamp(), limit=10000, now=t_pre.timestamp())
-        orig_upd = ddb.update_item
-        raced = [False]
-        def race_on_bc(**kw):
-            if not raced[0] and "provider_window_floor = :floor" in kw.get("UpdateExpression", ""):
-                raced[0] = True
-                # Simulate concurrent Writer A crossing 12:00:00Z -> 12:00:32Z with healthy remaining=8000!
-                orig_upd_cur = ddb.update_item
-                ddb.update_item = orig_upd
-                try:
-                    ds.record_provider_quota("2026-12-02", remaining=8000, reset_at=t_new_rst.timestamp(), limit=10000, now=t_now.timestamp())
-                finally:
-                    ddb.update_item = orig_upd_cur
-            return orig_upd(**kw)
-        ddb.update_item = race_on_bc
-        out = ds.record_provider_quota("2026-12-02", remaining=0, reset_at=t_new_rst.timestamp(), limit=10000, now=t_now.timestamp())
-        self.assertTrue(raced[0], "P1-1(a): concurrent race hook must have fired on boundary-crossing UpdateItem")
+        out = concurrent_write(initial=7000, remaining=0, reset=t_new_rst)
         self.assertEqual(out.get("provider_remaining"), 0, f"P1-1(a): concurrent boundary-crossing must retry and lower 8000 -> 0: {out}")
         self.assertEqual(float(out.get("provider_reset_at") or 0), t_new_rst.timestamp())
         self.assertEqual(float(out.get("provider_window_floor") or 0), t_old_rst.timestamp())
 
         # (b) Concurrent reset-only boundary crossing: Writer A advances reset_at to 12:00:32Z (still in old/mid window)
         #     while Writer B does reset-only to 12:05:00Z -> retry must succeed and clear stale remaining!
-        ddb2 = self._make_r15_quota_ddb()
-        ds2 = DynamoStore({"state": "s", "events": "e", "stats": "t"}, client=ddb2)
-        ds2.record_provider_quota("2026-12-02", remaining=0, reset_at=t_old_rst.timestamp(), limit=10000, now=t_pre.timestamp())
-        orig_upd2 = ddb2.update_item
-        raced2 = [False]
         t_later_rst = datetime(2026, 12, 2, 12, 5, 0, tzinfo=timezone.utc)
-        def race_on_ro_bc(**kw):
-            if not raced2[0] and "provider_window_floor = :floor" in kw.get("UpdateExpression", ""):
-                raced2[0] = True
-                ddb2.update_item = orig_upd2
-                try:
-                    ds2.record_provider_quota("2026-12-02", remaining=8000, reset_at=t_new_rst.timestamp(), limit=10000, now=t_now.timestamp())
-                finally:
-                    ddb2.update_item = race_on_ro_bc
-            return orig_upd2(**kw)
-        ddb2.update_item = race_on_ro_bc
-        out2 = ds2.record_provider_quota("2026-12-02", remaining=None, reset_at=t_later_rst.timestamp(), limit=10000, now=t_now.timestamp())
-        self.assertTrue(raced2[0])
+        out2 = concurrent_write(initial=0, remaining=None, reset=t_later_rst)
         self.assertEqual(float(out2.get("provider_reset_at") or 0), t_later_rst.timestamp(), f"P1-1(b): concurrent reset-only must retry and advance reset_at: {out2}")
         self.assertIsNone(out2.get("provider_remaining"), f"P1-1(b): concurrent reset-only must clear previous-window remaining: {out2}")
 
@@ -3645,6 +3546,20 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
         t_drain = datetime(2026, 12, 2, 12, 0, 5, tzinfo=timezone.utc)
         t_open = datetime(2026, 12, 2, 13, 0, 0, tzinfo=timezone.utc)
         t_open_plus = datetime(2026, 12, 2, 13, 0, 1, tzinfo=timezone.utc)
+
+        @contextlib.contextmanager
+        def sync_and_check_admission(st):
+            with contextlib.closing(PitchApiLiveAdapter(
+                client=object(), store=st, clock=lambda: t_drain, quota_reserve=3000, log=lambda _: None,
+            )) as ad:
+                ad._sync_quota_headers({"remaining": 0, "reset_seconds": None, "limit": 10000},
+                                       t_drain, received_at=t_pre, persist_embargo=True)
+                yield
+                self.assertEqual(ad._daily_paused_until, t_open)
+                with contextlib.closing(PitchApiLiveAdapter(
+                    client=object(), store=st, clock=lambda: t_open_plus, quota_reserve=3000, log=lambda _: None,
+                )) as cold:
+                    self.assertTrue(cold._can_admit_call(t_open_plus, check_durable=True))
 
         for label, mk in (("memory", MemoryStore), ("dynamo", lambda: DynamoStore({"state": "s", "events": "e", "stats": "t"}, client=self._make_r15_quota_ddb()))):
             # (a) Failed account read (both retry attempts fail) + older reset-less remaining=0:
@@ -3659,19 +3574,9 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                     raise RuntimeError("transient account read failure")
                 return orig_gqa_a()
             st_a.get_quota_account = fail_two_reads
-            ad_a = PitchApiLiveAdapter(client=object(), store=st_a, clock=lambda: t_drain, quota_reserve=3000, log=lambda _: None)
-            try:
-                ad_a._sync_quota_headers({"remaining": 0, "reset_seconds": None, "limit": 10000}, t_drain, received_at=t_pre, persist_embargo=True)
+            with self.subTest(case="read failure", store=label), sync_and_check_admission(st_a):
                 self.assertEqual(fails_left[0], 0, f"P1-4(a,{label}): expected 2 read attempts")
                 self.assertIsNone(st_a.get_state(f"{QUOTA_PREFIX}2026-12-02"), f"P1-4(a,{label}): failed account read must skip uncapped exhausted day-row write")
-                self.assertEqual(ad_a._daily_paused_until, t_open, f"P1-4(a,{label}): local pause must be clamped to 13:00Z via flush")
-                cold_a = PitchApiLiveAdapter(client=object(), store=st_a, clock=lambda: t_open_plus, quota_reserve=3000, log=lambda _: None)
-                try:
-                    self.assertTrue(cold_a._can_admit_call(t_open_plus, check_durable=True), f"P1-4(a,{label}): cold admission at 13:00:01Z must succeed!")
-                finally:
-                    cold_a.close()
-            finally:
-                ad_a.close()
 
             # (b) Concurrent cap race: account read initially returns None (read_ok=True), uncapped day row IS written,
             #     then concurrent writer commits 13:00Z cap on quota#account BEFORE _flush_pending_embargo() runs ->
@@ -3685,25 +3590,14 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                     orig_rpe_b(t_open.timestamp(), remaining=0, reset_at=t_open.timestamp(), now=t_noon.timestamp(), observed_at=t_noon.timestamp(), remaining_until=t_open.timestamp())
                 return orig_rpe_b(*a, **kw)
             st_b.record_provider_embargo = inject_concurrent_cap
-            ad_b = PitchApiLiveAdapter(client=object(), store=st_b, clock=lambda: t_drain, quota_reserve=3000, log=lambda _: None)
-            try:
-                ad_b._sync_quota_headers({"remaining": 0, "reset_seconds": None, "limit": 10000}, t_drain, received_at=t_pre, persist_embargo=True)
+            with self.subTest(case="concurrent cap", store=label), sync_and_check_admission(st_b):
                 self.assertTrue(injected[0])
                 day_b = st_b.get_state(f"{QUOTA_PREFIX}2026-12-02") or {}
                 self.assertEqual(float(day_b.get("provider_remaining_until") or 0), t_open.timestamp(), f"P1-4(b,{label}): flush must reconcile day row with remaining_until=13:00Z: {day_b}")
-                self.assertEqual(ad_b._daily_paused_until, t_open)
-                cold_b = PitchApiLiveAdapter(client=object(), store=st_b, clock=lambda: t_open_plus, quota_reserve=3000, log=lambda _: None)
-                try:
-                    self.assertTrue(cold_b._can_admit_call(t_open_plus, check_durable=True), f"P1-4(b,{label}): cold admission at 13:00:01Z must succeed after reconciliation!")
-                finally:
-                    cold_b.close()
-            finally:
-                ad_b.close()
 
     def test_pl52_pr370_codex_flush_pending_embargo_enforces_shared_deadline(self):
         """PR #370 Codex P2 (4793606436): _flush_pending_embargo must enforce max_wall_seconds across queued entries."""
         from vega.live.pitchapi_adapter import PitchApiLiveAdapter
-        from vega.pitchapi import PitchClient
 
         calls = []
 
@@ -3714,7 +3608,7 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                 return {"provider_paused_until": paused_until}
 
         ad = PitchApiLiveAdapter(
-            client=PitchClient("pk_test_123456", interval=0, retries=0, transport=lambda *_: (200, {}, b'{"data":{}}')),
+            client=object(),
             store=SlowEmbargoStore(),
             daily_budget=100,
             log=lambda _: None,
@@ -3748,10 +3642,9 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
     def test_pl55_comp_tier_resolves_null_tier_domestic_leagues_via_power_tiers(self):
         """PL-55 (Audit P1-2): domestic PitchAPI leagues with core.competitions.tier IS NULL must rank Big-5 top flights=1, other tier-1=2, lower/women=3."""
         from vega.live.pitchapi_adapter import PitchApiLiveAdapter
-        from vega.pitchapi import PitchClient
 
         ad = PitchApiLiveAdapter(
-            client=PitchClient("pk_test_123456", interval=0, retries=0, transport=lambda *_: (200, {}, b'{"data":{}}')),
+            client=object(),
             log=lambda _: None,
         )
         try:
@@ -3789,77 +3682,21 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
 
     def test_pl57_deploy_rollover_requires_60s_future_margin_and_schedules_120s(self):
         """PL-57 (Audit P1-4): deploy.sh must NOT preserve a pending LiveRolloverAt < 60s in the future, and fresh rollovers schedule >= 110s ahead."""
-        import re as _re
-        import subprocess
-        repo = ROOT.parent
-
-        def _run_harness(prev_rollover, *, old_running=True):
-            running_str = "arn:aws:ecs:us-east-2:123:task/vega-v2/old-10-running" if old_running else "None"
-            harness = f'''
-set -euo pipefail
-STACK_CALLS=0
-AWS_CODE="" AWS_OUT="" AWS_ERROR=""
-call() {{
-  AWS_CODE="" AWS_ERROR="" AWS_OUT=""
-  if [[ "$1 $2" == "cloudformation describe-stacks" ]]; then
-    if [[ "$*" == *"ApiKeyExpires"* ]]; then AWS_OUT="9999999999"; return 0; fi
-    if [[ "$*" == *"ImageTag"* ]]; then AWS_OUT="sameimg"; return 0; fi
-    if [[ "$*" == *"LiveProvider"* ]]; then AWS_OUT="pitchapi"; return 0; fi
-    if [[ "$*" == *"LiveExposure"* ]]; then AWS_OUT="off"; return 0; fi
-    if [[ "$*" == *"LivePollInterval"* ]]; then AWS_OUT="10"; return 0; fi
-    if [[ "$*" == *"LiveMaxRpm"* ]]; then AWS_OUT="50"; return 0; fi
-    if [[ "$*" == *"LiveDailyBudget"* ]]; then AWS_OUT="4000"; return 0; fi
-    if [[ "$*" == *"LiveQuotaReserve"* ]]; then AWS_OUT="3000"; return 0; fi
-    if [[ "$*" == *"LiveSpareShare"* ]]; then AWS_OUT="0"; return 0; fi
-    if [[ "$*" == *"LiveStream"* ]]; then AWS_OUT="auto"; return 0; fi
-    if [[ "$*" == *"LiveRolloverAt"* ]]; then AWS_OUT="{prev_rollover}"; return 0; fi
-    if [[ "$*" == *"IngestorTaskDefinition"* ]]; then AWS_OUT="arn:aws:ecs:us-east-2:123:task-definition/vega-v2-live:11"; return 0; fi
-    return 0
-  fi
-  if [[ "$1 $2" == "ecs list-tasks" ]]; then
-    if [[ "$*" == *"STOPPED"* ]]; then AWS_OUT="None"; return 0; fi
-    AWS_OUT="{running_str}"; return 0
-  fi
-  if [[ "$1 $2" == "ecs describe-tasks" ]]; then
-    AWS_OUT='{{"tasks":[{{"taskArn":"arn:aws:ecs:us-east-2:123:task/vega-v2/old-10-running","taskDefinitionArn":"arn:aws:ecs:us-east-2:123:task-definition/vega-v2-live:10","lastStatus":"RUNNING"}}],"failures":[]}}'
-    return 0
-  fi
-  return 0
-}}
-prebuilt_package() {{ echo "/tmp/live-fake.zip"; return 0; }}
-upload_release() {{ :; }}
-wait_live_ingestor_stopped() {{ :; }}
-stack() {{ STACK_CALLS=$((STACK_CALLS + 1)); echo "STACK_CALL_$STACK_CALLS: $*"; }}
-IMAGE=sameimg LIVE_PROVIDER=pitchapi LIVE_STREAM=auto
-eval "$(awk '/^live_param\\(\\) \\{{/,/^\\}}/' infra/aws/deploy.sh)"
-eval "$(awk '/^live_output\\(\\) \\{{/,/^\\}}/' infra/aws/deploy.sh)"
-eval "$(awk '/^deploy_live_stack\\(\\) \\{{/,/^\\}}/' infra/aws/deploy.sh)"
-deploy_live_stack
-'''
-            return subprocess.run(["bash", "-c", harness], cwd=repo, capture_output=True, text=True, timeout=15)
-
         # 1) Pending rollover only 15s ahead with old task running -> MUST NOT preserve the risky +15s timestamp;
         #    MUST schedule a fresh rollover >= 110s ahead!
         t0 = datetime.now(timezone.utc)
         near_rollover = (t0 + timedelta(seconds=15)).strftime("%Y-%m-%dT%H:%M:%S")
-        r_near = _run_harness(near_rollover, old_running=True)
-        self.assertEqual(r_near.returncode, 0, r_near.stdout + r_near.stderr)
-        self.assertNotIn(f"LiveRolloverAt={near_rollover}", r_near.stdout, f"PL-57: <60s rollover must not be preserved:\n{r_near.stdout}")
-        m = _re.search(r"LiveRolloverAt=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})", r_near.stdout)
-        self.assertIsNotNone(m, r_near.stdout)
+        output = self._retry_running_rollover(near_rollover)
+        self.assertNotIn(f"LiveRolloverAt={near_rollover}", output)
+        m = re.search(r"LiveRolloverAt=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})", output)
+        self.assertIsNotNone(m, output)
         sched_dt = datetime.fromisoformat(m.group(1)).replace(tzinfo=timezone.utc)
         self.assertGreaterEqual((sched_dt - t0).total_seconds(), 110.0, f"PL-57: fresh rollover must be >= 110s ahead, got {(sched_dt - t0).total_seconds():.1f}s")
-
-        # 2) Pending rollover 75s ahead (>= 60s margin) -> MUST still be preserved!
-        safe_rollover = (datetime.now(timezone.utc) + timedelta(seconds=75)).strftime("%Y-%m-%dT%H:%M:%S")
-        r_safe = _run_harness(safe_rollover, old_running=True)
-        self.assertEqual(r_safe.returncode, 0, r_safe.stdout + r_safe.stderr)
-        self.assertIn(f"LiveRolloverAt={safe_rollover}", r_safe.stdout, f"PL-57: >=60s rollover must be preserved:\n{r_safe.stdout}")
 
     def test_pl58_resetless_retryless_daily_quota_429_does_not_bypass_acct_read_guard(self):
         """PL-58 (Audit P2): reset-less & Retry-After-less 429 DAILY_QUOTA_EXCEEDED must not synthesize midnight remaining_until or bypass acct-read fail-closed guard."""
         from vega.live.pitchapi_adapter import PitchApiLiveAdapter
-        from vega.pitchapi import PitchClient, PitchError
+        from vega.pitchapi import PitchError
 
         day_writes = []
         embargo_writes = []
@@ -3878,7 +3715,7 @@ deploy_live_stack
 
         now = datetime(2026, 12, 5, 14, 0, 0, tzinfo=timezone.utc)
         ad = PitchApiLiveAdapter(
-            client=PitchClient("pk_test_123456", interval=0, retries=0, transport=lambda *_: (200, {}, b'{"data":{}}')),
+            client=object(),
             store=FailingAcctReadStore(),
             clock=lambda: now,
             daily_budget=4000,
@@ -3903,41 +3740,37 @@ deploy_live_stack
 
     def test_pl61_stop_streams_lingering_open_thread_does_not_trigger_global_embargo(self):
         """PL-61 (Audit P2): an already-open stream reader thread that outlives STREAM_JOIN_SECONDS must NOT trigger a 10s global embargo on close()."""
-        from vega.live.pitchapi_adapter import PitchApiLiveAdapter
+        from vega.live.pitchapi_adapter import PitchApiLiveAdapter, STREAM_JOIN_SECONDS
         from vega.live.stream import StreamSlot
-        from vega.pitchapi import PitchClient
 
-        embargoes = []
         now = datetime(2026, 12, 5, 19, 0, 0, tzinfo=timezone.utc)
 
         class TrackingStore:
             def record_provider_embargo(self, paused_until, **kwargs):
-                embargoes.append((paused_until, kwargs))
+                embargoes.append(paused_until)
                 return {"provider_paused_until": paused_until}
 
-        ad = PitchApiLiveAdapter(
-            client=PitchClient("pk_test_123456", interval=0, retries=0, transport=lambda *_: (200, {}, b'{"data":{}}')),
-            store=TrackingStore(),
-            clock=lambda: now,
-            log=lambda _: None,
-        )
-        release_ev = threading.Event()
-        try:
-            def _slow_open_reader():
-                release_ev.wait(timeout=5.0)
+        class LingeringReader:
+            def join(self, timeout):
+                joins.append(timeout)
 
-            t = threading.Thread(target=_slow_open_reader, daemon=True)
-            t.start()
-            slot = StreamSlot(1, "m_open1", "m_open1", {"home_canon": 1, "away_canon": 2}, now)
-            slot.state = "open"
-            slot.thread = t
-            ad._streams["m_open1"] = slot
-            ad._stream_threads.append(t)
+            def is_alive(self):
+                return True
 
-            ad.close(drain_timeout=0.05)
-            self.assertEqual(embargoes, [], f"PL-61: already-open lingering stream thread must NOT trigger a 10s global embargo: {embargoes}")
-        finally:
-            release_ev.set()
+        for state, expected in (("open", []), ("connecting", [now.timestamp() + 10])):
+            with self.subTest(state=state):
+                embargoes, joins = [], []
+                ad = PitchApiLiveAdapter(client=object(), store=TrackingStore(), clock=lambda: now, log=lambda _: None)
+                slot = StreamSlot(1, "m_open1", "m_open1", {"home_canon": 1, "away_canon": 2}, now)
+                slot.state = state
+                slot.thread = LingeringReader()
+                ad._streams["m_open1"] = slot
+                ad._stream_threads.append(slot.thread)
+                ad.close(drain_timeout=0.05)
+                self.assertEqual(len(joins), 1)
+                self.assertLessEqual(joins[0], STREAM_JOIN_SECONDS)
+                self.assertGreaterEqual(joins[0], 0)
+                self.assertEqual(embargoes, expected)
 
     def test_pl63a_pitchapi_429_stream_capacity_regex_precision(self):
         """PL-63a (Audit P2): 429 stream-capacity regex must not match bare 'open stream' without capacity qualifier and must catch 'concurrent stream rate limit exceeded'."""
@@ -3971,12 +3804,11 @@ deploy_live_stack
         from vega.live import ingestor as ing_mod
         from vega.live.pitchapi_adapter import PitchApiLiveAdapter
         from vega.live.store import safe_log
-        from vega.pitchapi import PitchClient
 
         # 1) P1 (PL-60): ScheduleGuard & PitchApiLiveAdapter.set_context must coerce print -> safe_log
         sg = ing_mod.ScheduleGuard("", log=print)
         self.assertIs(sg.log, safe_log)
-        ad = PitchApiLiveAdapter(client=PitchClient("pk_test_123456", interval=0, retries=0, transport=lambda *_: (200, {}, b"{}")))
+        ad = PitchApiLiveAdapter(client=object())
         try:
             ad.set_context(log=print)
             self.assertIs(ad.log, safe_log)

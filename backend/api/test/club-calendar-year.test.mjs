@@ -13,8 +13,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { context, skip } from "./context.mjs";
+import { context, counting, skip } from "./context.mjs";
 import { createHandler } from "../src/handler.mjs";
+import { pageSeason } from "../../../dashboard/frontend/src/services/club-season.js";
 
 const MANIFEST = "/api/dashboard/manifest";
 let owner;
@@ -56,6 +57,13 @@ with db.transaction():
           (9871 + n, edition, season, 'finished' if over else 'not_started', home, away, over or None, 0 if over else None, day, day + 'T19:00Z'))
         if over == 1:
             x("INSERT INTO core.match_coverage(season_id,match_id,player_stats) VALUES (%s,%s,'ok')", (season, 9871 + n))
+    x("""INSERT INTO agg.league_levels(competition_id, entry_level, level, teams, links, linked, run_id)
+         SELECT id, 1500, 1500, 2, 1, true, (SELECT min(id) FROM agg.power_runs) FROM core.competitions WHERE id IN (9801,9802,9803,9806)""")
+    x("INSERT INTO core.players(id,name,birth_date) VALUES (7101,'Player F','2000-01-01')")
+    x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('team','transfermarkt','8101',%s)", (F,))
+    x("INSERT INTO core.provider_clubs(provider,provider_key,name,read_on,squad_value_eur,squad_size) VALUES ('transfermarkt','8101','F','2026-03-19',100000000,25)")
+    x("INSERT INTO core.player_market_values(player_id,valued_at,value_eur,source,as_of) VALUES (7101,'2025-11-20',40000000,'transfermarkt','2025-11-30')")
+    x("INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played) VALUES(2025,9879,%s,7101,90),(2026,9882,%s,7101,90)", (F, F))
     x("SELECT ops.refresh_editions()")
     x("DELETE FROM ops.dirty_editions")
 `;
@@ -87,6 +95,31 @@ test("A1 A2 A2b A3 A4 A5 A6 the clubs already playing in the next season", { ski
   assert.equal(named(read), "ABFGJ", "not C and D (no match yet), E (relegated), H and I (their league is in the site's season), K and L (autumn), M and N (no statistics)");
   assert.deepEqual(Object.keys(read.body.clubsAhead), ["season", "clubs"]);
   assert.equal(read.statements.length, 1, "A9: one statement");
+});
+
+test("A4 B6 rescheduling a future league fixture cannot reopen the historical squad", { skip }, async () => {
+  const club = "t_cal00F", read = counting();
+  const move = (id, day) => owner.query("UPDATE core.matches SET match_date=$1, kickoff_at=$1::date+time '19:00' WHERE id=$2", [day, id]);
+  async function squad(body, asked) {
+    const season = pageSeason(body, { club, asked });
+    const { status, body: result } = await read("/api/teams/" + club + "/squad?season=" + season);
+    assert.equal(status, 200);
+    return [season, result.data.size, result.data.value];
+  }
+  const current = ["2026/2027", 25, 100000000];
+  assert.deepEqual(await squad((await manifest("2026-03-20")).body), current);
+  try {
+    // Two against two in January–June for both F and H. Only F has a league result in the new season.
+    await move(9884, "2026-07-10");
+    await move(9887, "2026-07-03");
+    const { body } = await manifest("2026-03-20");
+    assert.deepEqual(await squad(body, "2025/2026"), ["2025/2026", 1, 40000000]);
+    assert.deepEqual(await squad(body), current);
+    assert.equal(pageSeason(body, { club: "t_cal00H" }), "2025/2026", "a cup result alone does not move Liga MX");
+  } finally {
+    await move(9884, "2026-05-10");
+    await move(9887, "2026-05-03");
+  }
 });
 
 test("A7 from August to December, and without the next season: no field, one and the same statement", { skip }, async () => {
@@ -121,4 +154,11 @@ test("A9 no temporary block, and the matches of the two seasons only", { skip },
   const { rows: [row] } = await owner.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, values);
   const { Plan } = row["QUERY PLAN"][0];
   assert.equal((Plan["Temp Read Blocks"] || 0) + (Plan["Temp Written Blocks"] || 0), 0);
+  const coverage = new Set();
+  (function walk(node) {
+    const season = /^match_coverage_s(\d{4})$/.exec(node["Relation Name"] || "")?.[1];
+    if (season && node["Actual Loops"]) coverage.add(season);
+    for (const child of node.Plans || []) walk(child);
+  })(Plan);
+  assert.deepEqual([...coverage], ["2026"]);
 });

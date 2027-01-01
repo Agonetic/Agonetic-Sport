@@ -249,13 +249,16 @@ def _key(record):
 
 def decide(conn, record, displays, conflicts, lock=False):
     """(outcome, entity id, asset URL, seen) of one record, without writing; `seen` is the state a link must find again."""
-    if conflicts.get(_key(record)):
-        return conflicts[_key(record)], None, None, None
+    conflict = conflicts.get(_key(record))
+    if conflict == "manifest_conflict":
+        return conflict, None, None, None
     ext = displays[record["display_sha256"]][1]
     url = source_url(record, ext)
     ident, current, problem, binding = resolve(conn, record, lock)
     if problem:
         return problem, ident, url, None
+    if conflict == "duplicate":
+        return conflict, None, None, None
     asset = conn.execute("""SELECT id, s3_key, encode(sha256, 'hex'), author, license, source_page_url, content_type
                             FROM core.assets WHERE source_url = %s""" + (" FOR UPDATE" if lock else ""),
                          (url,)).fetchone()
@@ -367,7 +370,7 @@ def conflicts_of(conn, records):
             bound.setdefault(_key(record), set()).add(record["display_sha256"])
             ident, _, problem, binding = resolve(conn, record)
             if ident is not None and problem in (None, "proof_missing"):
-                entities.setdefault((record["entity_type"], ident), []).append((len(binding or []) > 1, _key(record), record["display_sha256"]))
+                entities.setdefault((record["entity_type"], ident), set()).add((len(binding or []) > 1, _key(record), record["display_sha256"]))
     out = {key: "manifest_conflict" for key, shown in bound.items() if len(shown) > 1}
     for members in entities.values():
         if len({display for _, _, display in members}) > 1:
@@ -420,6 +423,10 @@ def run(conn, manifest, pack, expected_sha256, *, apply=False, put=None, receipt
                 conn.execute("SET TRANSACTION READ ONLY")
                 outcome, ident, url, _ = decide(conn, record, displays, conflicts)
             detail = None
+        # Select among bindings once, then consume the winning binding once. An
+        # invalid proof or a failed upload cannot claim a later record's place.
+        if outcome in ("linked", "already_linked", "kept_existing"):
+            conflicts[_key(record)] = "duplicate"
         rows.append(_row(record, outcome, ident, url, detail))
         stopped = outcome == "storage_failed"
         if apply and receipt:

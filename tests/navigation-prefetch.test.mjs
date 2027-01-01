@@ -7,6 +7,8 @@ import {
   prefetchActor,
 } from "../dashboard/frontend/src/services/navigation-prefetch.js";
 import { actorReadKey } from "../dashboard/frontend/src/services/actor-reads.js";
+import { readOpenedActor } from "../dashboard/frontend/src/services/page-code.js";
+import { holdResource } from "../dashboard/frontend/src/services/resources.js";
 const origin = "https://vega.example/joueurs?season=2026%2F2027&v=123";
 const football = {
   season: "2026/2027",
@@ -22,6 +24,41 @@ const football = {
   },
 };
 const path = "/joueurs?season=2026%2F2027&v=123&id=p_Ab12Cd&league=l_3FJFUl";
+
+for (const [mode, team] of [["release", "t_aaaaa1"], ["timeout", "t_aaaaa2"], ["shared", "t_aaaaa3"]]) {
+  test("a club opening holds the summary until its last reader leaves: " + mode, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const calls = [];
+    t.mock.method(globalThis, "fetch", (url, { signal }) => new Promise((resolve, reject) => {
+      calls.push({ signal, url });
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    const intent = actorIntent("/clubs?id=" + team + "&v=123", origin, football);
+    const leave = readOpenedActor(intent, mode !== "timeout");
+    const turn = () => new Promise((resolve) => setImmediate(resolve));
+    await turn();
+    assert.equal(calls.length, 1);
+    assert.match(String(calls[0].url), /detail=summary/);
+    const { signal } = calls[0];
+    assert.equal(signal.aborted, false);
+    const release = mode === "shared" && holdResource(intent.key, () => assert.fail("reader made its own request"));
+    if (mode === "timeout") {
+      t.mock.timers.tick(9_999);
+      await turn();
+      assert.equal(signal.aborted, false);
+      t.mock.timers.tick(1);
+    } else leave();
+    await turn();
+    if (release) {
+      assert.equal(signal.aborted, false);
+      release();
+      await turn();
+    }
+    assert.equal(signal.aborted, true);
+    leave();
+    assert.equal(calls.length, 1);
+  });
+}
 test("actor intent uses canonical scope and rejects external, unknown, unsupported and pinned changes", () => {
   const value = actorIntent(path, origin, football);
   assert.equal(value.kind, "player");

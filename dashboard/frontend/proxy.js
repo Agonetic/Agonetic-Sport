@@ -16,7 +16,9 @@ import {
   playerMatchesQuery,
   playerMatchesSegment,
 } from "./src/services/player-matches-page.js";
+import { RELAY_COOKIE, RELAY_COUNTRIES } from "./src/services/relay.js";
 import { viewPage, viewQuery } from "./src/services/view-pages.js";
+import { OFFER_COOKIE, hasOwnOffer } from "./src/services/visitor-offer.js";
 
 const INTERNAL_PREFIX = "/loc";
 const PUBLIC_ROUTES = new Set([
@@ -126,6 +128,9 @@ function resolveInternalTarget(
       : "_";
     return `${INTERNAL_PREFIX}/${lang}/home/${countryPart}~${canonicalFocus || "_"}~${seasonPart}`;
   }
+  // The plans of a country with prices of its own: a page of its own, as the pages are the same for every country.
+  if (cleanPath === "/offres" && hasOwnOffer(country))
+    return `${INTERNAL_PREFIX}/${lang}/offres/${country.toLowerCase()}`;
   const entityPattern = ENTITY_ID_PATTERNS[cleanPath];
   if (entityPattern) {
     const rawId = (searchParams.get("id") || "").trim();
@@ -212,6 +217,8 @@ export function proxy(request) {
       stripped = "/joueurs/matchs";
       for (const [name, value] of query || [])
         redirectUrl.searchParams.set(name, value);
+    } else if (/^\/offres\/[a-z]{2}$/.test(stripped)) {
+      stripped = "/offres";
     } else if (/^\/(joueurs|clubs|matchs)\/(?:d|s)$/.test(stripped)) {
       stripped = stripped.slice(0, -2);
     } else if (/^\/(?:joueurs|clubs|matchs)\/v\/[^/]+$/.test(stripped)) {
@@ -295,6 +302,19 @@ export function proxy(request) {
     request: { headers: requestHeaders },
   });
 
+  // The country, for what a page shared by all says of a price (src/services/visitor-offer.js): written for the
+  // countries with an offer of their own alone, and taken back once the visitor is elsewhere.
+  const toldCountry = request.cookies.get(OFFER_COOKIE)?.value || "";
+  const ownCountry = hasOwnOffer(trimmedCountry) ? trimmedCountry : "";
+  if (!isRsc && toldCountry !== ownCountry) {
+    response.cookies.set(OFFER_COOKIE, ownCountry, {
+      path: "/",
+      ...(!ownCountry && { maxAge: 0 }),
+      sameSite: "lax",
+      secure: request.nextUrl?.protocol === "https:",
+    });
+  }
+
   // Persist the resolved language on the first HTML visit that detected it (browser or IP) so later visits keep it.
   if (
     !existingCookie &&
@@ -324,11 +344,24 @@ export function proxy(request) {
     });
   }
 
+  // Where the API's distribution is cut, the browser reads it through the site (src/services/relay.js), until it
+  // comes from elsewhere: a VPN, a trip. The session's cookie: the country is asked again at each page opened.
+  const relayed = request.cookies.get(RELAY_COOKIE)?.value === "1";
+  const relay = RELAY_COUNTRIES.includes(trimmedCountry);
+  if (!isRsc && relay !== relayed) {
+    response.cookies.set(RELAY_COOKIE, relay ? "1" : "", {
+      path: "/",
+      ...(relay ? {} : { maxAge: 0 }),
+      sameSite: "lax",
+      secure: request.nextUrl?.protocol === "https:",
+    });
+  }
+
   return response;
 }
 
 export const config = {
   matcher: [
-    "/((?!api|data|_next/static|_next/image|fonts|i18n|styles|branding|trophies|favicon\\.ico|apple-touch-icon\\.png|site\\.webmanifest|manifest\\.webmanifest|robots\\.txt|sitemap\\.xml).*)",
+    "/((?!api|data|relay/|_next/static|_next/image|fonts|i18n|styles|branding|trophies|favicon\\.ico|apple-touch-icon\\.png|site\\.webmanifest|manifest\\.webmanifest|robots\\.txt|sitemap\\.xml).*)",
   ],
 };

@@ -49,3 +49,13 @@ test("a number that does not follow the calendar names nothing", () => {
   assert.deepEqual(names(played, ties("4", 4, "2027-02-02")), ["", "Quarter-finals"]);
   assert.deepEqual(names(played, [...ties("1", 1, "2026-12-01"), ...ties("", 1, "2026-11-20"), ...ties("4", 4, "2027-02-02")]), ["", "Quarter-finals"]);
 });
+
+test("return legs must finish before the next inferred round", () => {
+  const opening = [pair("8", "A", "B", [1, 0], "2027-01-10"), pair("8", "C", "D", [0, 0], "2027-01-11")];
+  const returns = score => [pair("9", "B", "A", score, "2027-02-03"), pair("9", "D", "C", score, "2027-02-04")];
+  const final = date => pair("10", "A", "C", null, date);
+  const completed = normalizeSupplementalCup([...opening, ...returns([0, 1])], [final("2027-02-01")]);
+  assert.ok(numberedCupRounds(completed, "2027-02-06").every(m => !m.roundName));
+  const pending = normalizeSupplementalCup(opening, [...returns(null), final("2027-03-20")]);
+  assert.ok(numberedCupRounds(pending, "2027-01-25").every(m => !m.roundName));
+});

@@ -584,6 +584,38 @@ class InternationalGoalsTest(CollectionBase):
         after = self.versions()
         self.assertEqual({k for k in after if after[k] != versions[k]}, {key})
 
+    def test_a_scorer_needs_an_actual_appearance_within_730_days(self):
+        from datetime import date
+        from vega.sources import international_goals
+
+        self.run_due()
+        team = self.team("France")
+        match = self.match("2023-03-23|France|Netherlands")
+        day = date(2023, 3, 23)
+        name = "Kylian Mbappé"
+        player = self.lineup(team, name, day - timedelta(days=731))
+        self.lineup(team, name, day + timedelta(days=731))
+        # A stale link must disappear even when the goal falls between two appearances.
+        self.x("UPDATE core.international_goals SET player_id=%s WHERE match_id=%s AND position=3", (player, match))
+
+        def linked():
+            international_goals.link(self.collect)
+            return self.x("""SELECT position, player_id IS NOT NULL FROM api.international_goals
+                             WHERE match_key=%s ORDER BY position""", (match,)).fetchall()
+
+        self.lineup(team, "Antoine Griezmann", day - timedelta(days=730))
+        self.lineup(team, "Dayot Upamecano", day + timedelta(days=730))
+        expected = [(1, True), (2, True), (3, False), (4, False), (5, False)]
+        self.assertEqual(linked(), expected)
+        versions = self.versions()
+        self.assertEqual(linked(), expected)
+        self.assertEqual(self.versions(), versions)
+        self.lineup(team, name, day)
+        self.assertEqual(linked(), [(n, True) for n in range(1, 6)])
+        # A distant namesake still counts against uniqueness across seasons.
+        self.lineup(team, name, day - timedelta(days=900), birth=date(1999, 1, 1))
+        self.assertEqual(linked(), expected)
+
     def test_57n_display_data_only(self):
         counts = """SELECT (SELECT count(*) FROM core.match_events), (SELECT count(*) FROM core.player_match_stats),
                            (SELECT count(*) FROM agg.team_elo), (SELECT max(updated_at) FROM core.matches)"""

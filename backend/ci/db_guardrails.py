@@ -1588,7 +1588,6 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "backend/vega/probable.py": {"W5": ("9b4e35e8063de0f0",)},  # SHEETS_BY_SEASON
     "backend/vega/scope.py": {"W3": ("8ee616f232a32713",)},  # purge
-    "backend/vega/sources/international_goals.py": {"W3": ("205ab8213b3aeb5e",)},  # link
     "backend/vega/sources/wikidata.py": {"W3": ("022996e4e93ccc50",)},  # _prepare_portraits
     "backend/vega/xg.py": {"W3": ("3fee6fd05b88398d",)},  # _SHOTS
 }

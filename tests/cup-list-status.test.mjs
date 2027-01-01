@@ -48,8 +48,9 @@ test("a cup award carries the official score, never a played period or upcoming 
   assert.ok(award.includes(defaultI18nContext.t("calendar.awarded")));
   assert.ok(!draw(normalizeOpenCup([{...row, status: "finished", score: { ft: [0,3] }, awardScore: undefined }])).includes(defaultI18nContext.t("calendar.awarded")));
   const supplemental = normalizeSupplementalCup([
-    { home: "Tours FC", away: "FC Lorient", ft_home: 0, ft_away: 3, status: "awarded" },
+    { home: "Ayr United", away: "Edinburgh City", ft_home: 3, ft_away: 0, status: "awarded" },
   ]);
+  assert.match(draw(supplemental), /3 – 0/);
   assert.ok(draw(supplemental).includes(defaultI18nContext.t("calendar.awarded")));
   const incomplete = normalizeOpenCup([{ ...row, awardScore: [null, 3] }]);
   assert.equal(filterCupMatches(incomplete, "scheduled", "", 0).length, 0);

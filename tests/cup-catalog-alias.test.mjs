@@ -56,3 +56,30 @@ test("V13/V14: the ids a supplemental index can answer wait for it", () => {
   assert.equal(awaitsCupIndex("l_v0000130"), true);
   for (const id of ["l_3FJFUl", "open-cup:euro", "", null, undefined]) assert.equal(awaitsCupIndex(id), false, String(id));
 });
+
+test("the cup index keeps both seasons under one folder in either source order", () => {
+  for (const entry of index.competitions.slice(0, 2)) {
+    const current = { ...entry, image_url: undefined, tables: { fixtures: { rows: 4 } } };
+    const previous = { ...entry, season: "2025/2026", image_url: FAW,
+      editions: { "2024/2025": { results: { rows: 11 } }, "2026/2027": { fixtures: { rows: 1 } }, unknown: {} } };
+    const future = { ...entry, season: "2027/2028", tables: { results: { rows: 0 } } };
+    for (const competitions of [[previous, current, future], [current, future, previous]]) {
+      const catalog = mergeCupCatalog([], { competitions });
+      const selected = findCompetition(catalog, entry.competition_id);
+      assert.equal(catalog.filter(c => c.folder === entry.folder).length, 1);
+      assert.equal(findCompetition(catalog, "open-matchday:" + entry.folder), selected);
+      assert.deepEqual(selected.seasons, ["2026/2027", "2025/2026", "2024/2025"]);
+      assert.equal(selected.defaultSeason, current.season);
+      assert.deepEqual(selected.tables, current.tables);
+      assert.deepEqual(selected.editions[current.season], current.tables);
+      assert.deepEqual(selected.editions[previous.season], previous.tables);
+      assert.equal(selected.editions["2024/2025"].results.rows, 11);
+      assert.notEqual(selected.imageUrl, FAW);
+    }
+  }
+});
+
+test("discovery without a collected match does not publish an empty cup", () => {
+  const item = { ...index.competitions[1], tables: {}, discovered: true };
+  assert.deepEqual(supplementalCupCatalog({ competitions: [item] }), []);
+});

@@ -264,51 +264,68 @@ export const awaitsCupIndex = (id) =>
   typeof id === "string" &&
   (id.startsWith("open-matchday:") || /^l_v\d{7}$/.test(id));
 
-/** Only promote actual cup datasets with at least one collected match. */
-export function supplementalCupCatalog(index) {
+const validSeason = (s) => /^\d{4}\/\d{4}$/.test(s);
+
+// The index sends one row per edition. Keep a single link for the folder
+// and use the latest collected edition for its identity and default view.
+function supplementalCatalog(index, describe) {
   if (!Array.isArray(index?.competitions)) return [];
-  return index.competitions.flatMap((item) => {
-    if (!/^[A-Z]{3}_CUP_[a-z0-9-]+$/i.test(item.folder || "")) return [];
+  const folders = new Map();
+  for (const item of index.competitions) {
     if (
+      !validSeason(item.season) ||
       !(
         Number(item.tables?.results?.rows) > 0 ||
         Number(item.tables?.fixtures?.rows) > 0
-      ) &&
-      !item.discovered
+      )
     )
-      return [];
-    const season = /^\d{4}\/\d{4}$/.test(item.season || "") ? item.season : "";
-    if (!season) return [];
+      continue;
+    const details = describe(item);
+    if (!details) continue;
+    if (!folders.has(item.folder)) folders.set(item.folder, []);
+    folders.get(item.folder).push({ item, details });
+  }
+  return Array.from(folders, ([folder, rows]) => {
+    rows.sort((a, b) => a.item.season.localeCompare(b.item.season));
+    const { item, details } = rows.at(-1);
+    // A direct table supersedes metadata nested in another edition.
+    const editions = Object.fromEntries([
+      ...rows.flatMap(({ item }) => Object.entries(item.editions || {})),
+      ...rows.map(({ item }) => [item.season, item.tables]),
+    ]);
+    const seasons = new Set(Object.keys(editions).filter(validSeason));
+    const archive = NATIONAL_CUP_ARCHIVES[folder];
+    if (archive) seasons.add(archive.season);
+    if (folder === GERMAN_CUP_FOLDER)
+      for (const season of GERMAN_CUP_SEASONS) seasons.add(season);
+    return {
+      id: "open-matchday:" + folder,
+      source: "open-matchday",
+      folder,
+      seasons: [...seasons].sort().reverse(),
+      defaultSeason: item.season,
+      tables: item.tables,
+      editions: rows.length === 1 && !item.editions ? null : editions,
+      sourceDate:
+        index.meta?.source_generated_at_utc ||
+        index.meta?.retrieved_at_utc ||
+        null,
+      ...details,
+      ...ownLogo(item),
+      ...ownIdentity(item),
+    };
+  });
+}
+
+export function supplementalCupCatalog(index) {
+  return supplementalCatalog(index, (item) => {
+    if (!/^[A-Z]{3}_CUP_[a-z0-9-]+$/i.test(item.folder || "")) return;
     const labels = CUP_LABELS[item.folder] || [item.name || item.folder];
-    const archive = NATIONAL_CUP_ARCHIVES[item.folder];
-    const editions = [
-      season,
-      ...Object.keys(item.editions || {}).filter((value) =>
-        /^\d{4}\/\d{4}$/.test(value),
-      ),
-      ...(archive ? [archive.season] : []),
-      ...(item.folder === GERMAN_CUP_FOLDER ? GERMAN_CUP_SEASONS : []),
-    ];
-    return [
-      {
-        id: "open-matchday:" + item.folder,
-        name: labels[0],
-        country: item.country_code || "",
-        source: "open-matchday",
-        folder: item.folder,
-        seasons: [...new Set(editions)].sort().reverse(),
-        defaultSeason: season,
-        aliases: [...labels.slice(1), item.name || ""],
-        tables: item.tables,
-        editions: item.editions || null,
-        sourceDate:
-          index.meta?.source_generated_at_utc ||
-          index.meta?.retrieved_at_utc ||
-          null,
-        ...ownLogo(item),
-        ...ownIdentity(item),
-      },
-    ];
+    return {
+      name: labels[0],
+      country: item.country_code || "",
+      aliases: [...labels.slice(1), item.name || ""],
+    };
   });
 }
 
@@ -374,7 +391,6 @@ const COUNTRY_CODES = { IRE: "IRL" };
  * is left out, never listed twice.
  */
 export function supplementalLeagueCatalog(index, native = []) {
-  if (!Array.isArray(index?.competitions)) return [];
   const held = new Set(
     (native || []).map(
       (c) => normalizeText(c.name || "") + "|" + (c.country || ""),
@@ -382,66 +398,38 @@ export function supplementalLeagueCatalog(index, native = []) {
   );
   const heldIds = new Set((native || []).map((c) => c.id));
   const matchesOf = new Map((native || []).map((c) => [c.id, c.sampleMatches]));
-  return index.competitions.flatMap((item) => {
+  return supplementalCatalog(index, (item) => {
     if (
       !/^[A-Z]{3}_[A-Z0-9]+_[a-z0-9-]+$/i.test(item.folder || "") ||
       /_CUP_/i.test(item.folder)
     )
-      return [];
-    if (!(
-      Number(item.tables?.results?.rows) > 0 ||
-      Number(item.tables?.fixtures?.rows) > 0
-    ))
-      return [];
-    const season = /^\d{4}\/\d{4}$/.test(item.season || "") ? item.season : "";
-    if (!season) return [];
+      return;
     // A copy the league has absorbed, once it holds as many matches.
     if (
       matchesOf.get(LEAGUE_COPIES[item.folder]) >=
       (Number(item.tables.results?.rows) || 0) +
         (Number(item.tables.fixtures?.rows) || 0)
     )
-      return [];
+      return;
     // The main source's own competition (the same canonical id, VI-30), then a copy by its name and country.
     if (ownIdentity(item).canonicalId && heldIds.has(item.competition_id))
-      return [];
+      return;
     const code = item.country_code || item.folder.split("_")[0];
     const country = COUNTRY_CODES[code] || code;
     if (
       held.has(normalizeText(item.name || "") + "|" + country) ||
       held.has(normalizeText(item.name || "") + "|" + code)
     )
-      return [];
+      return;
     const labels = LEAGUE_LABELS[item.folder] || [item.name || item.folder];
-    const editions = [
-      season,
-      ...Object.keys(item.editions || {}).filter((value) =>
-        /^\d{4}\/\d{4}$/.test(value),
+    return {
+      name: labels[0],
+      country,
+      kind: "league",
+      aliases: [...new Set([...labels.slice(1), item.name || ""])].filter(
+        Boolean,
       ),
-    ];
-    return [
-      {
-        id: "open-matchday:" + item.folder,
-        name: labels[0],
-        country,
-        source: "open-matchday",
-        kind: "league",
-        folder: item.folder,
-        seasons: [...new Set(editions)].sort().reverse(),
-        defaultSeason: season,
-        aliases: [...new Set([...labels.slice(1), item.name || ""])].filter(
-          Boolean,
-        ),
-        tables: item.tables,
-        editions: item.editions || null,
-        sourceDate:
-          index.meta?.source_generated_at_utc ||
-          index.meta?.retrieved_at_utc ||
-          null,
-        ...ownLogo(item),
-        ...ownIdentity(item),
-      },
-    ];
+    };
   });
 }
 
@@ -525,18 +513,12 @@ export function tournamentEdition(tournament, year) {
     (item) => item.sourceKey === (TOURNAMENT_KEYS[tournament] || tournament),
   );
   if (!edition || !cup) return null;
-  // The archive's own editions: not the collected World Cup's, which the archive also reads.
-  const seasons =
-    cup.id === WORLD_CUP_ARCHIVE_ID
-      ? cup.seasons.filter(
-          (season) => !WORLD_CUP_FALLBACK.seasons.includes(season),
-        )
-      : cup.seasons;
-  if (seasons.includes(edition)) return { id: cup.id, edition };
-  return tournament === "world-cup" &&
+  if (
+    cup.id === WORLD_CUP_ARCHIVE_ID &&
     WORLD_CUP_FALLBACK.seasons.includes(edition)
-    ? { id: WORLD_CUP_ID, edition }
-    : null;
+  )
+    return tournament === "world-cup" ? { id: WORLD_CUP_ID, edition } : null;
+  return cup.seasons.includes(edition) ? { id: cup.id, edition } : null;
 }
 
 /** The public view of a nation's edition link. */

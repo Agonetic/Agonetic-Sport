@@ -84,6 +84,7 @@ API_EXACT = {
     "infra/aws/api-index.mjs",
     "infra/aws/waf.yaml",
     "infra/aws/edge-logs.yaml",
+    "infra/aws/probe-get.mjs",
     "infra/aws/verify-deploy.mjs",
     "infra/aws/smoke-public-reads.mjs",
     "infra/aws/smoke-favourites.mjs",

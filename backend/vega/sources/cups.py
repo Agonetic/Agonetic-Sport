@@ -286,6 +286,14 @@ def known_phases(before, rows):
         if old is None or old["status"] != "finished":
             out.append((key, m))
             continue
+        # A shoot-out can follow regulation directly. OpenFootball stores the
+        # draw as ft alone in that case. Retain the owner's duplicate 90 pair
+        # only when both the played result and the shoot-out still agree.
+        if (m["home_score_et"] is None and old["home_score_et"] is None
+                and m["home_penalty_score"] is not None
+                and all(old[s + "_score_90"] == old[s + "_score"] == m[s + "_score"]
+                        and old[s + "_penalty_score"] == m[s + "_penalty_score"] for s in ("home", "away"))):
+            m = dict(m, home_score_90=old["home_score_90"], away_score_90=old["away_score_90"])
         # With an extra-time total, ft is a separate, optional score. An omitted ft
         # cannot wipe the published pair or be reconstructed from the later total.
         if m["home_score_et"] is not None and _full_time(m) == (None, None) and None not in _full_time(old):
@@ -508,6 +516,13 @@ def save(conn, kind, competition, season, body, now):
         if (previous and previous["status"] == "finished" and previous["source"] != provider
                 and any(owner == previous["source"] and active for owner, _, active in previous["keys"])):
             values["source"] = previous["source"]
+            # The exact OpenFootball key already contains its original day
+            # and both clubs. Late games may have the next UTC date in Opta.
+            # Never match by proximity, move a fixture or excuse a changed key.
+            if (kind == "open-cups" and previous["source"] == "opta" and m["date"]
+                    and ["openfootball", key, True] in previous["keys"]
+                    and previous["match_date"] == (date.fromisoformat(m["date"]) + timedelta(days=1)).isoformat()):
+                values["match_date"] = previous["match_date"]
         _, outcome = snapshot.write(conn, provider, key, values, previous)
         changes += outcome in ("inserted", "updated")
         keep.add(key)

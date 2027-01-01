@@ -81,6 +81,15 @@ for (const width of [390, 1280]) {
         isMobile: width < 500,
       });
       t.after(() => page.close());
+      await page.addInitScript(() => {
+        const observe = IntersectionObserver.prototype.observe;
+        window.crestWatches = 0;
+        IntersectionObserver.prototype.observe = function (target) {
+          if (target.closest(".home-tick-club") && target.matches(".crest"))
+            window.crestWatches++;
+          return observe.call(this, target);
+        };
+      });
       await page.goto(home);
       const ticker = page.locator(".home-ticker");
       await ticker.waitFor();
@@ -96,11 +105,19 @@ for (const width of [390, 1280]) {
         const far = [...el.querySelectorAll(".home-tick-club img")].filter(
           (i) => {
             const card = i.closest(".home-tick").getBoundingClientRect();
-            return card.right < area.left - 440 || card.left > area.right + 440;
+            // Leave room for an adjacent partially shown card. A phone
+            // should not download another screen of matches on each side.
+            const margin = area.width < 480 ? card.width / 2 : 440;
+            const distant =
+              card.right < area.left - margin ||
+              card.left > area.right + margin;
+            if (!distant) other.add(i.src);
+            return distant;
           },
         );
         return {
           overflow: el.scrollWidth - el.clientWidth,
+          watches: window.crestWatches,
           early: far.filter(
             (i) => !other.has(i.src) && i.complete && i.naturalWidth,
           ).length,
@@ -146,6 +163,11 @@ for (const width of [390, 1280]) {
         );
       }
       assert.equal(start.early, 0, "offscreen crests downloaded on first load");
+      assert.equal(
+        start.watches,
+        0,
+        "watch each match once instead of both of its crests",
+      );
     },
   );
 }

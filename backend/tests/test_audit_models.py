@@ -235,6 +235,18 @@ class ReturnsClubStreamTest(unittest.TestCase):
             self.assertEqual(self.refresh(WEEK[0] - timedelta(days=1)), (0, 0))
             self.assertEqual((dict(x(players)), dict(x(curves))), ({}, {}))
 
+    def test_return_computation_excludes_other_publishers_and_releases_after_failure(self):
+        lock = "SELECT pg_try_advisory_xact_lock(hashtextextended('agg.player_returns', 0))"
+        with psycopg.connect(DSN, autocommit=True) as other:
+            def interrupted(*args, **kwargs):
+                self.assertEqual(self.db.info.transaction_status, psycopg.pq.TransactionStatus.IDLE)
+                self.assertFalse(other.execute(lock).fetchone()[0])
+                raise RuntimeError("interrupted")
+
+            with patch.object(self.returns, "curve", interrupted), self.assertRaisesRegex(RuntimeError, "interrupted"):
+                self.returns.refresh(self.db, WEEK[18])
+            self.assertTrue(other.execute(lock).fetchone()[0])
+
 
 # The fourteen statistics of the synthetic players (test_models.py's own list).
 STATS = ["goals", "assists", "total_shots", "shots_on_target", "accurate_passes", "touches", "tackles", "interceptions",

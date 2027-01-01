@@ -249,6 +249,17 @@ WHEN NOT MATCHED BY SOURCE THEN DELETE"""
 def refresh(conn, today):
     """Learn the role-split curves from the last WINDOW with verified Transfermarkt absences
     and note the players coming back now; returns (points of the curve, players coming back)."""
+    # Serialize readers as well as publishers without keeping a transaction open during computation.
+    if not conn.execute("SELECT pg_try_advisory_lock(hashtextextended('agg.player_returns', 0))").fetchone()[0]:
+        raise RuntimeError("player return refresh already running")
+    try:
+        return _refresh(conn, today)
+    finally:
+        if not conn.closed:
+            conn.execute("SELECT pg_advisory_unlock(hashtextextended('agg.player_returns', 0))")
+
+
+def _refresh(conn, today):
     window = {"since": today - WINDOW, "today": today}
     slots, seasons = {}, set()
     team_dates = defaultdict(list)
@@ -277,8 +288,6 @@ def refresh(conn, today):
     ]
     curves = [(*key, *point, MODEL_VERSION) for key, point in points.items()]
     with conn.transaction():
-        # A concurrent publisher must compare both complete snapshots after the preceding commit.
-        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('agg.player_returns', 0))")
         conn.execute(PUBLISH_CURVES, [list(col) for col in zip(*curves)] if curves else [None] * 7)
         conn.execute(PUBLISH_PLAYERS, [list(col) for col in zip(*coming_back)] if coming_back else [None] * 12)
     return len(points), len(coming_back)

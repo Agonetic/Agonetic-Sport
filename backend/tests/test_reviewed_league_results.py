@@ -703,6 +703,62 @@ class ReviewedLeagueResults(unittest.TestCase):
         self.read(rows)
         self.assertEqual(self.snapshot(), once)
 
+    def test_a_review_cannot_use_an_ignored_team_or_fixture_key(self):
+        self.league(ESP)
+        mid = self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", "m_0pqafD")
+        rows = self.widget((0, 1, 2, 2))
+        before = self.snapshot()
+        review = """INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
+                    VALUES (%s,%s,%s,'reviewed','duplicate',%s)"""
+        for kind, key in (("team", self.teams[0][1]), ("team", self.teams[1][1]), ("match", "m_0pqafD")):
+            for status in ("ignored", "pending"):
+                with self.subTest(key=key, status=status), self.db.transaction(force_rollback=True):
+                    self.x(review, (kind, "pitchapi", key, status))
+                    self.assertEqual(self.x("""SELECT withheld FROM ops.identity_live_keys
+                        WHERE entity_type=%s AND provider='pitchapi' AND provider_key=%s""", (kind, key)).fetchone(), (True,))
+                    self.read(rows)
+                    self.assertEqual(self.schedule()[-1][3:6], ("not_started", None, None))
+                    self.assertEqual(self.snapshot(), before)
+        # Ignoring a retired alias or the same text under another provider or kind leaves the sheet valid.
+        for kind, owner, key in (("team", self.ids[0], self.teams[0][1]), ("match", mid, "m_0pqafD")):
+            self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                      VALUES (%s,'pitchapi',%s,%s,false)""", (kind, key + "-old", owner))
+            self.x(review, (kind, "pitchapi", key + "-old", "ignored"))
+            self.x(review, (kind, "opta", key, "ignored"))
+            self.x(review, ("team" if kind == "match" else "match", "pitchapi", key, "ignored"))
+        self.read(rows)
+        self.assertEqual(self.schedule()[-1][3:6], ("finished", 2, 2))
+        accepted = self.snapshot()
+        self.read(rows)
+        self.assertEqual(self.snapshot(), accepted)
+
+    def test_a_withheld_sheet_key_may_not_be_attached_even_for_the_first_time(self):
+        from vega.sources.reviewed_league_results import REVIEWS
+
+        for league in (ESP, ARM):
+            with self.subTest(league=league), self.db.transaction(force_rollback=True):
+                self.league(league)
+                if league == ESP:
+                    self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", "m_0pqafD")
+                sheet = REVIEWS[league, "2026/2027"]["sheets"][0]
+                key = "league-sheet:" + sheet["evidence"]
+                rows = self.widget((0, 1, *sheet["score"]))
+                before = self.snapshot()
+                for status in ("ignored", "pending", "quarantined"):
+                    with self.subTest(status=status), self.db.transaction(force_rollback=True):
+                        if status == "quarantined":
+                            self.x("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at)
+                                      VALUES ('match','vega',%s,%s,'manual_quarantine',now())""", (key, before[0][0]))
+                        else:
+                            self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
+                                      VALUES ('match','vega',%s,'sheet','duplicate',%s)""", (key, status))
+                        self.read(rows)
+                        self.assertEqual(self.snapshot(), before)
+                        self.assertIsNone(self.x("""SELECT 1 FROM core.provider_ids WHERE entity_type='match'
+                            AND provider='vega' AND provider_key=%s""", (key,)).fetchone())
+                self.read(rows)
+                self.assertNotEqual(self.snapshot(), before)
+
     def test_another_provider_disputes_one_of_the_participants_or_the_fixture(self):
         self.league(ESP)
         mid = self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", "m_0pqafD")

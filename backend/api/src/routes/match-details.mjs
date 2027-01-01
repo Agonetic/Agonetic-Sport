@@ -324,7 +324,7 @@ async function probable(read, req, id) {
   // One statement, so one snapshot: the worker replaces both tables in one transaction, and two reads could
   // straddle a run, pairing its sides with another run's players (§61t).
   const sides = await read(
-    `SELECT l.team_key, l.side, l.method, l.computed_at, l.basis_lineups, l.basis_from::text AS basis_from, l.basis_to::text AS basis_to,
+    `SELECT l.side, l.method, l.computed_at, l.basis_lineups, l.basis_from::text AS basis_from, l.basis_to::text AS basis_to,
        l.formation, COALESCE((SELECT json_agg(json_build_object('role', p.role, 'ord', p.ord, 'player_id', p.player_id, 'name', p.name,
          'image_url', p.image_url, 'shirt_number', p.shirt_number, 'position_id', p.position_id, 'pitch_x', p.pitch_x, 'pitch_y', p.pitch_y,
          'share', p.share, 'replaces_id', p.replaces_id, 'replaces_name', p.replaces_name, 'absence_kind', p.absence_kind,
@@ -334,13 +334,12 @@ async function probable(read, req, id) {
      FROM api.match_probable_lineups l WHERE l.match_key=$1`,
     [f.match_id],
   );
-  const players = sides.flatMap((s) => s.players.map((p) => ({ ...p, team_key: s.team_key })));
   if (!sides.length) missing();
   const computed = sides.map((s) => new Date(s.computed_at).toISOString()).sort();
   const url = new URL(req.url);
   const etag = `W/"match-v1-${createHash("sha256").update(`${url.pathname}|${f.revision}|${computed.join(",")}`).digest("hex")}"`;
   if (req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag)) return send(req, null, 200, { etag, ttl: 15 });
-  return send(req, { data: F.probableLineupsBody(f, sides, players) }, 200, { etag, ttl: 15 });
+  return send(req, { data: F.probableLineupsBody(f, sides, computed.at(-1)) }, 200, { etag, ttl: 15 });
 }
 
 // GET /api/matches/{id}/players/display (FAILURE_MODES_OPTIMISATIONS.md GH137A): its published zeros change without a new

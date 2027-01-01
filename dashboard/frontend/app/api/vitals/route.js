@@ -1,11 +1,12 @@
 // Lightweight first-party Core Web Vitals ingestion endpoint (OPT-5F).
 // Same security discipline as /api/csp-report: POST-only, strict content-type and byte ceiling,
 // allowlisted metrics, stripped query strings (zero PII), fixed-window log quota, 204 response.
+import { reportHandler } from "../../../src/server/report-ingestion.js";
+
 export const dynamic = "force-dynamic";
 
 export const MAX_BYTES = 2 * 1024;
 export const LOG_QUOTA = 30;
-const WINDOW_MS = 60 * 1000;
 const TYPES = ["application/json", "text/plain"];
 const MAX_PATH_LEN = 120;
 
@@ -16,39 +17,6 @@ const METRIC_BOUNDS = Object.freeze({
   TTFB: { max: 60_000, decimals: 0 },
   CLS: { max: 20, decimals: 3 },
 });
-
-let windowStart = 0;
-let logged = 0;
-let dropped = 0;
-
-export function __resetForTests() {
-  windowStart = 0;
-  logged = 0;
-  dropped = 0;
-}
-
-const empty = (status) =>
-  new Response(null, { status, headers: { "Cache-Control": "no-store" } });
-
-async function readBounded(request) {
-  const declared = Number(request.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_BYTES) return null;
-  const reader = request.body?.getReader();
-  if (!reader) return "";
-  const chunks = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_BYTES) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  return new TextDecoder().decode(Buffer.concat(chunks));
-}
 
 function normalizePath(raw) {
   if (typeof raw !== "string" || !raw) return "/";
@@ -69,39 +37,23 @@ function sanitizeMetrics(raw) {
   return Object.keys(out).length ? out : null;
 }
 
-function logLine(payload) {
-  const now = Date.now();
-  if (now - windowStart >= WINDOW_MS) {
-    if (dropped) console.info("[vitals] " + JSON.stringify({ dropped }));
-    windowStart = now;
-    logged = 0;
-    dropped = 0;
-  }
-  if (logged < LOG_QUOTA) {
-    logged++;
-    console.info("[vitals] " + JSON.stringify(payload));
-  } else {
-    dropped++;
-  }
+const handler = reportHandler({
+  types: TYPES,
+  maxBytes: MAX_BYTES,
+  quota: LOG_QUOTA,
+  write: (line) => console.info("[vitals] " + JSON.stringify(line)),
+  collect(parsed, log) {
+    const metrics = sanitizeMetrics(parsed?.metrics);
+    if (metrics) {
+      log({ path: normalizePath(parsed?.path), metrics });
+    }
+  },
+});
+
+export function __resetForTests() {
+  handler.reset();
 }
 
 export async function POST(request) {
-  const type = (request.headers.get("content-type") || "")
-    .split(";")[0]
-    .trim()
-    .toLowerCase();
-  if (!TYPES.includes(type)) return empty(415);
-  const body = await readBounded(request);
-  if (body === null) return empty(413);
-  let parsed;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return empty(400);
-  }
-  const metrics = sanitizeMetrics(parsed?.metrics);
-  if (metrics) {
-    logLine({ path: normalizePath(parsed?.path), metrics });
-  }
-  return empty(204);
+  return handler.post(request);
 }

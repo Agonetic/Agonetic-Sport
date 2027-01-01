@@ -28,7 +28,7 @@ import os
 import unittest
 
 import psycopg
-from template_base import fresh, is_disposable_local_dsn
+from template_base import fresh, is_disposable_local_dsn, plan_nodes
 from vega.panna import identity_guard as guard
 from vega.panna.identity_cli import manage_entity_alias
 from vega.panna.identity_guard import baseline_report, require_preserved
@@ -585,9 +585,6 @@ class Preservation(unittest.TestCase):
                 plan = self.x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement).fetchone()[0][0]["Plan"]
                 self.assertEqual(plan["Temp Written Blocks"], 0)
                 if statement == _BATCH:
-                    def scans(node):
-                        if node.get("Relation Name") == "provider_ids":
-                            yield (node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"]
-                        for child in node.get("Plans", []):
-                            yield from scans(child)
-                    self.assertLessEqual(sum(scans(plan)), 256)
+                    rows = sum((node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"]
+                               for node in plan_nodes(plan) if node.get("Relation Name") == "provider_ids")
+                    self.assertLessEqual(rows, 256)

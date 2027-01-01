@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import available, required  # noqa: E402
 from read_http import read_http  # noqa: E402
-from template_base import DropShadowSchemas, fresh  # noqa: E402
+from template_base import DropShadowSchemas, fresh, plan_nodes  # noqa: E402
 from transfermarkt_fixtures import seed_ligue_1  # noqa: E402
 
 HAS_PSYCOPG = available("psycopg")
@@ -896,13 +896,6 @@ class FailureOnceTest(WriterReplay):
         sources.failure_once(Recorder(self.db), *args)
         return calls[0]
 
-    def scans(self, node, out):
-        if node.get("Relation Name") == "parse_failures":
-            out.append((node["Node Type"], node.get("Index Cond", "")))
-        for child in node.get("Plans", []):
-            self.scans(child, out)
-        return out
-
     def test_46i_the_lookup_is_an_index_scan_and_writes_one_row_per_failure(self):
         self.x("""INSERT INTO ops.parse_failures(competition_season_id, error_code, message, at)
                   SELECT CASE WHEN g % 3 = 0 THEN NULL ELSE g % 400 END,
@@ -924,7 +917,8 @@ class FailureOnceTest(WriterReplay):
                      "generic": self.x("EXPLAIN (FORMAT JSON, GENERIC_PLAN) " + numbered).fetchone()[0][0]["Plan"]}
             self.note(f"46i {edition}", sql=sql, plans=plans)
             for name, plan in plans.items():
-                scans = self.scans(plan, [])
+                scans = [(n["Node Type"], n.get("Index Cond", "")) for n in plan_nodes(plan)
+                         if n.get("Relation Name") == "parse_failures"]
                 self.assertTrue(scans, name)
                 for kind, condition in scans:
                     self.assertNotIn("Seq Scan", kind, f"{name}, edition {edition}")

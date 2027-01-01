@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from vega import scope  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import fresh, plan_nodes  # noqa: E402
 
 try:
     import psycopg
@@ -567,10 +567,8 @@ class PurgeUnderRolesTest(unittest.TestCase):
         examined = set()
         for plan in captured:
             self.assertEqual(plan["Temp Written Blocks"], 0)
-            nodes = [plan]
             partitions = set()
-            for node in nodes:
-                nodes.extend(node.get("Plans", []))
+            for node in plan_nodes(plan):
                 name = node.get("Relation Name", "")
                 if "_s20" in name:
                     partitions.add(name.rsplit("_s", 1)[1])

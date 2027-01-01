@@ -38,6 +38,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from prerequisites import required  # noqa: E402
+from template_base import plan_nodes  # noqa: E402
 from ml_matchnet_release import BUNDLE_ROOT, FrozenRunner  # noqa: E402
 from test_ml_shadow_registry import LedgerReleaseFixture, _digest as _sha, _gate, _GATES  # noqa: E402
 from vega import forecast, migrate, ml_archive, ml_evaluation, ml_grid, ml_ledger, ml_observations, ml_registry, ml_settlement  # noqa: E402
@@ -1126,12 +1127,11 @@ class GateDProspectiveLedgerE2ETest(ProspectiveLedgerFixture):
                 Path(path).write_text(json.dumps(dict(plan=plan), indent=2))
             self.assertEqual(plan["Actual Rows"], 256)
 
-            def check(node):
-                self.assertEqual(node["Temp Written Blocks"], 0)
-                self.assertLessEqual((node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"],
-                                     1024, node.get("Relation Name"))
-                for child in node.get("Plans", []):
-                    check(child)
+            def check(root):
+                for node in plan_nodes(root):
+                    self.assertEqual(node["Temp Written Blocks"], 0)
+                    self.assertLessEqual((node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"],
+                                         1024, node.get("Relation Name"))
 
             check(plan)
             # Original unbatched selection restricted to exactly the same mature page.

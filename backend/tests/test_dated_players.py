@@ -21,7 +21,7 @@ import os
 import unittest
 from unittest import mock
 
-from template_base import fresh, is_disposable_local_dsn, other_connection
+from template_base import fresh, is_disposable_local_dsn, other_connection, plan_nodes
 
 
 DSN = os.getenv("VEGA_V2_AGG_TEST_DSN")
@@ -331,12 +331,8 @@ class DatedPlayers(unittest.TestCase):
         plan = self.x("""EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
             SELECT * FROM agg.dated_player_input(2025::smallint,ARRAY[1,2,3])""").fetchone()[0][0]["Plan"]
         self.assertEqual(plan["Temp Written Blocks"], 0)
-        def walk(node):
-            yield node
-            for child in node.get("Plans", []):
-                yield from walk(child)
         seen = set()
-        for node in walk(plan):
+        for node in plan_nodes(plan):
             relation = node.get("Relation Name", "")
             if relation.startswith(("player_match_stats_", "lineup_players_")):
                 self.assertTrue(relation.endswith("_s2025"), relation)

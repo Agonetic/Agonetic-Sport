@@ -4,7 +4,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from template_base import fresh, is_disposable_local_dsn
+from template_base import fresh, is_disposable_local_dsn, plan_nodes as nodes
 from vega import breakout
 
 DSN = os.getenv("VEGA_V2_SOURCES_TEST_DSN")
@@ -27,12 +27,6 @@ SELECT p.player_id, p.role, p.team_id, p.universe, p.minutes, p.rate,
 FROM pool p JOIN cut c USING (universe, role)
 WHERE {breakout._CANDIDATES} AND p.rate >= c.threshold AND c.regulars >= %(regulars)s
 """
-
-
-def nodes(plan):
-    yield plan
-    for child in plan.get("Plans", []):
-        yield from nodes(child)
 
 
 @unittest.skipUnless(DSN, "requires a disposable PostgreSQL 18 database")

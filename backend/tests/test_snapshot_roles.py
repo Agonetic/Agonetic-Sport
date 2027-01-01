@@ -39,7 +39,7 @@ from test_source_snapshots import (  # noqa: E402
 )
 from prerequisites import required  # noqa: E402
 from read_http import read_http  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import fresh, plan_nodes  # noqa: E402
 
 try:
     import psycopg
@@ -717,13 +717,7 @@ class OpenMatchdayRolesTest(RolesBase):
             self.assertIn("season_id", sql)
             plan = self.db.execute("EXPLAIN (FORMAT JSON) " + sql, params).fetchone()[0][0]["Plan"]
 
-            def relations(node):
-                out = [node["Relation Name"]] if "Relation Name" in node else []
-                for child in node.get("Plans", []):
-                    out.extend(relations(child))
-                return out
-
-            scanned = set(relations(plan))
+            scanned = {node["Relation Name"] for node in plan_nodes(plan) if "Relation Name" in node}
             self.assertFalse(any("s2024" in r for r in scanned), f"unpruned 2024 partition in {scanned}")
 
 

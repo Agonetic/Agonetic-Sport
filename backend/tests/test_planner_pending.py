@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 from prerequisites import required
-from template_base import fresh
+from template_base import fresh, plan_nodes
 from vega import jobs, planner, webhooks
 
 DSN = os.environ.get("VEGA_V2_WORKER_TEST_DSN")
@@ -144,11 +144,6 @@ class PendingJobsTest(unittest.TestCase):
         snapshot = "SELECT j.*, xmin::text FROM ops.fetch_jobs j WHERE state <> 'done' ORDER BY id"
         before = self.x(snapshot).fetchall()
 
-        def nodes(node):
-            yield node
-            for child in node.get("Plans", ()):
-                yield from nodes(child)
-
         for rule in (planner._lineups, planner._h2h):
             with self.subTest(rule=rule.__name__):
                 counted = Mock(wraps=self.db)
@@ -157,11 +152,11 @@ class PendingJobsTest(unittest.TestCase):
                 sql, params = counted.execute.call_args.args
                 plan = self.x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, params).fetchone()[0][0]["Plan"]
                 self.assertEqual(plan["Temp Written Blocks"], 0)
-                self.assertIn("fetch_jobs_active_target", {n.get("Index Name") for n in nodes(plan)})
-                for n in nodes(plan):
+                self.assertIn("fetch_jobs_active_target", {n.get("Index Name") for n in plan_nodes(plan)})
+                for n in plan_nodes(plan):
                     if n.get("Relation Name") == "fetch_jobs":
                         self.assertLess((n["Actual Rows"] + n.get("Rows Removed by Filter", 0)) * n["Actual Loops"], 50)
                 if rule == planner._lineups:
-                    self.assertEqual({n["Relation Name"] for n in nodes(plan)
+                    self.assertEqual({n["Relation Name"] for n in plan_nodes(plan)
                                       if n.get("Relation Name", "").startswith("lineups") and n["Actual Loops"]}, {"lineups_s2030"})
         self.assertEqual(self.x(snapshot).fetchall(), before)

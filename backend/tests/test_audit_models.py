@@ -19,6 +19,7 @@ from unittest.mock import patch
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from audit_base import open_audit_database
+from template_base import plan_nodes
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -565,10 +566,8 @@ class XgSeasonTest(unittest.TestCase):
         args = {**self.params(), "matches": [2, 3, 4, 5]}
         query = xg.REFRESH_MATCHES
         plan = self.calc.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, args).fetchone()[0][0]["Plan"]
-        stack, seen = [plan], set()
-        while stack:
-            node = stack.pop()
-            stack.extend(node.get("Plans", []))
+        seen = set()
+        for node in plan_nodes(plan):
             self.assertEqual(node.get("Temp Written Blocks", 0), 0)
             table = node.get("Relation Name", "")
             if table.startswith("shots_"):
@@ -597,10 +596,8 @@ class XgSeasonTest(unittest.TestCase):
 
         self.x("ANALYZE core.shots; ANALYZE agg.shot_xg")
         plan = self.calc.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + xg.REFRESH_SEASON, self.params()).fetchone()[0][0]["Plan"]
-        stack, seen = [plan], set()
-        while stack:
-            node = stack.pop()
-            stack.extend(node.get("Plans", []))
+        seen = set()
+        for node in plan_nodes(plan):
             # The root aggregate need not include the modifying CTEs' temp blocks.
             self.assertEqual(node["Temp Written Blocks"], 0, node["Node Type"])
             table = node.get("Relation Name", "")

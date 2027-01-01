@@ -88,6 +88,13 @@ def other_connection(case, dsn):
     return conn
 
 
+def plan_nodes(plan):
+    """Walk a JSON EXPLAIN plan in display order, visiting parents first."""
+    yield plan
+    for child in plan.get("Plans") or ():
+        yield from plan_nodes(child)
+
+
 def migrations_key(directory=SQL):
     """The files `store.migrate` applies, by name and bytes: another key as soon as one is added, renamed or edited."""
     seen = hashlib.sha256()

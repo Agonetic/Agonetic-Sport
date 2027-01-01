@@ -7,7 +7,6 @@ against a CloudFormation of its own on this machine.
 
 from functools import partial
 import http.server
-import os
 from pathlib import Path
 import shutil
 import subprocess

@@ -406,14 +406,15 @@ def elo_due(conn):
     restored from a copy), or a run of another national method (power.NATION_ELO_VERSION against the run's row of
     agg.nation_elo_runs, a run from before 168 having none; §51, §53: once after a change), or a run that read
     other national teams (power.NATION_SET against the run's count and md5, a run from before 170 having none; §55: a
-    team flagged, unflagged or merged).
+    team flagged, unflagged or merged), or a different FIFA seed edition or changed points or links in that edition.
     Without a run, any complementary match. FAILURE_MODES.md §37 (E04k); PERF-WRK-2 skips the full anti-join when
     ops.elo_input_watermark() has not moved since the last clean check for the same published run."""
     from . import elo_v2, power
 
     row = conn.execute(
         f"""WITH run AS (SELECT id, started_at FROM agg.power_runs WHERE kind = 'elo' AND status = 'published'
-                         ORDER BY id DESC LIMIT 1)
+                         ORDER BY id DESC LIMIT 1),
+                 seed AS ({power.NATION_SEED})
             SELECT (SELECT id FROM run),
                    CASE WHEN NOT EXISTS (SELECT 1 FROM run) THEN EXISTS (SELECT 1 {_COMPLEMENTARY})
                      ELSE EXISTS (SELECT 1 {_COMPLEMENTARY} AND m.updated_at > (SELECT started_at FROM run))
@@ -429,9 +430,13 @@ def elo_due(conn):
                        )
                        OR (SELECT ROW(n.national_teams, n.national_teams_md5) FROM agg.nation_elo_runs n WHERE n.run_id = (SELECT id FROM run))
                           IS DISTINCT FROM (SELECT ROW(p.count, p.md5) FROM ({power.NATION_SET}) p(count, md5))
+                       OR (SELECT n.seed_edition FROM agg.nation_elo_runs n WHERE n.run_id = (SELECT id FROM run))
+                          IS DISTINCT FROM (SELECT label FROM seed LIMIT 1)
+                       OR EXISTS (SELECT 1 FROM seed WHERE changed_at > (SELECT started_at FROM run))
                        OR EXISTS (SELECT 1 FROM agg.team_elo e WHERE e.run_id <> (SELECT id FROM run) OR e.run_id IS NULL)
                    END""",
         (
+            *power.NATION_SEED_ARGS,
             power.NATION_ELO_VERSION,
             power.CLUB_ELO_VERSION,
             elo_v2.CLUB_MARGIN_LAM,

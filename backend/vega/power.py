@@ -1359,12 +1359,13 @@ def elo_groups(conn, matches):
 # keys by that name (the measurement's map, elo_engine.FIFA_TO_IR: a nation the base names in French, « Andorre », or
 # otherwise, « United States », still starts at its points).
 NATION_SEED = """
-WITH e AS (SELECT id, label FROM core.ranking_editions WHERE kind = 'fifa_men' ORDER BY label <> %(edition)s, label LIMIT 1)
-SELECT e.label, coalesce(t.merged_into, r.team_id, n.merged_into, n.id), r.points
+WITH e AS (SELECT id, label FROM core.ranking_editions WHERE kind = 'fifa_men' ORDER BY label <> %s, label LIMIT 1)
+SELECT e.label, coalesce(t.merged_into, r.team_id, n.merged_into, n.id), r.points,
+  greatest(r.updated_at, k.updated_at) AS changed_at
 FROM e JOIN core.ranking_rows r ON r.edition_id = e.id
 LEFT JOIN core.teams t ON t.id = r.team_id
 LEFT JOIN core.provider_ids k ON r.team_id IS NULL AND k.entity_type = 'team' AND k.provider = 'international_results'
-  AND k.provider_key = coalesce((%(names)s::jsonb) ->> r.entity_name, r.entity_name)
+  AND k.provider_key = coalesce((%s::jsonb) ->> r.entity_name, r.entity_name)
 LEFT JOIN core.teams n ON n.id = k.entity_id AND n.is_national
 WHERE r.points IS NOT NULL ORDER BY r.row_no"""
 # FIFA's names → International Results' (elo_engine.FIFA_TO_IR, 23 Nov 2026: no FIFA row of 2021-02-18 unmatched).
@@ -1377,6 +1378,7 @@ FIFA_TO_IR = {
     "St. Vincent and the Grenadines": "Saint Vincent and the Grenadines", "Chinese Taipei": "Taiwan",
     "Macau, China": "Macau", "US Virgin Islands": "United States Virgin Islands", "Brunei Darussalam": "Brunei",
 }
+NATION_SEED_ARGS = (NATION_SEED_EDITION, json.dumps(FIFA_TO_IR))
 # An internationals match's tournament: its round's name (§50).
 NATION_ROUNDS = """
 SELECT m.id, r.name FROM core.matches m
@@ -1391,15 +1393,20 @@ FROM core.teams WHERE is_national AND merged_into IS NULL"""
 
 
 def nation_inputs(conn, matches, merge, weights):
-    """(the national teams, the seed edition's label or None, the seeds, {match: w}, the PitchAPI World Cup matches on
-    neutral ground) for the national pass. Reads only."""
-    nations = {t for (t,) in conn.execute("SELECT id FROM core.teams WHERE is_national").fetchall()}
+    """National teams, seed label and values, weights, neutral matches and the membership recorded for this run."""
+    # The pass includes aliases; its published evidence counts only the surviving teams.
+    # Both must see the same flags, even if a merge commits during the run.
+    ids, count, digest = conn.execute(
+        f"SELECT ARRAY(SELECT id FROM core.teams WHERE is_national), s.* FROM ({NATION_SET}) s"
+    ).fetchone()
+    nations = set(ids)
     nations |= {merge.get(t, t) for t in nations}
-    found = conn.execute(NATION_SEED, {"edition": NATION_SEED_EDITION, "names": json.dumps(FIFA_TO_IR)}).fetchall()
-    seeds = nation_seeds([(None if team is None else merge.get(team, team), points) for _, team, points in found])
+    found = conn.execute(NATION_SEED, NATION_SEED_ARGS).fetchall()
+    seeds = nation_seeds([(None if team is None else merge.get(team, team), points) for _, team, points, _ in found])
     rounds = dict(conn.execute(NATION_ROUNDS).fetchall())
     steps = {m[0]: nation_weight(m[12], rounds.get(m[0]), weights.get(m[0], 1.0)) for m in matches if m[3] in nations and m[4] in nations}
-    return nations, (found[0][0] if found else None), seeds, steps, pitchapi_neutral(conn.execute(PITCHAPI_WORLD_CUP).fetchall())
+    neutral = pitchapi_neutral(conn.execute(PITCHAPI_WORLD_CUP).fetchall())
+    return nations, (found[0][0] if found else None), seeds, steps, neutral, (count, digest)
 
 
 def refresh_elo(conn):
@@ -1425,8 +1432,7 @@ def refresh_elo(conn):
     moves = league_moves(conn, conn.execute("SELECT current_date").fetchone()[0], {l for l in leagues.values() if not isinstance(l, tuple)})
     seeds, errors, settings = every_level(matches, leagues, weights=weights, moves=moves, tiers=tiers, countries=countries,
                                           apart=women, previous=previous)
-    nations, seed_edition, national_seeds, steps, neutral = nation_inputs(conn, every, merge, weights)
-    national_set = conn.execute(NATION_SET).fetchone()
+    nations, seed_edition, national_seeds, steps, neutral, national_set = nation_inputs(conn, every, merge, weights)
     rows, national_rows, stored = elo_passes(matches, every, nations, seeds=seeds, leagues=leagues, weights=weights,
                                              nation_seeds=national_seeds, nation_steps=steps, nation_neutral=neutral)
     present = {s for (s,) in conn.execute("SELECT id FROM core.seasons").fetchall()}

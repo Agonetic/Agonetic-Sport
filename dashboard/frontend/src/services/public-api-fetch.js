@@ -1,5 +1,5 @@
 import { readWithPlan } from "./plan-access.js";
-import { apiThrottled, fetchAhead } from "./reads-ahead.js";
+import { apiThrottled, queuedFetch } from "./reads-ahead.js";
 
 /**
  * How many reads one page sends at once. Four was for the previous backend's capacity;
@@ -313,7 +313,7 @@ export const publicApiFetch = (input, options, fetcher = fetch, kind) =>
     publicTransport.read(
       input,
       sent,
-      fetcher === fetch ? fetchAhead : fetcher,
+      fetcher === fetch ? queuedFetch(input) : fetcher,
       kind,
     ),
   );

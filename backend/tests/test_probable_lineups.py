@@ -16,6 +16,7 @@ from pathlib import Path
 import sys
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -528,7 +529,7 @@ class V3Test(unittest.TestCase):
 
 
 class AbsenceRuleTest(unittest.TestCase):
-    """61e: the study's « B connue » (started before the day, no match for his club since); its end is not read."""
+    """61e: the study's « B connue » (started before the day, no match for his club since); the end does not clear an injury."""
 
     def test_61e_injury_rule(self):
         p = probable()
@@ -543,7 +544,7 @@ class AbsenceRuleTest(unittest.TestCase):
         self.assertIsNone(p.injury_absence([], s, s + timedelta(days=10)))
         # Played on the start day itself: still out (last appearance <= start).
         self.assertIsNotNone(p.injury_absence([ep(s)], s, s + timedelta(days=3)))
-        # Ended before the day, no appearance since: out (the end is not read).
+        # Ended before the day, no appearance since: out.
         self.assertIsNotNone(p.injury_absence([ep(s, s + timedelta(days=2))], s - timedelta(days=1), s + timedelta(days=10)))
         # Two episodes: the latest that applies is the one shown.
         got = p.injury_absence([ep(s), ep(s + timedelta(days=5))], s - timedelta(days=1), s + timedelta(days=10))
@@ -581,6 +582,25 @@ class AbsenceRuleTest(unittest.TestCase):
         self.assertTrue(p.suspension_applies(dict(base, end=day, read_on=None), 30, day, today))  # dated end on the day
         self.assertFalse(p.suspension_applies(dict(base, end=day - timedelta(days=1)), 30, day, today))
         self.assertFalse(p.suspension_applies(dict(base, start=day + timedelta(days=1)), 30, day, today))
+
+    def test_equal_start_dates_give_the_same_absence_details_in_either_order(self):
+        p = probable()
+        t = target()
+        history = {1: [entry(k, V442) for k in range(10)]}
+        start = t.day - timedelta(days=1)
+        injuries = [dict(INJURY, start=start, end=t.day + timedelta(days=n), label=label)
+                    for n, label in ((1, "Knee injury"), (3, "Thigh injury"))]
+        suspensions = [dict(kind="suspension", start=start, end=None, label=label, remaining=n, read_on=start, competition_id=30)
+                       for n, label in ((1, "Yellow cards"), (3, "Red card"))]
+        facts = p.Facts(set(), ROLE2, {}, {2: injuries, 3: injuries}, {3: suspensions}, {}, {}, {}, {})
+        expected = [(3, suspensions[1]), (2, injuries[1])]
+        digest = p._facts_digest(facts, p._scope(history), start)
+        for _ in range(2):
+            self.assertEqual(p._facts_digest(facts, p._scope(history), start), digest)
+            [(_, _, result)] = p._sides({t: 1}, history, facts, start, p.METHOD)
+            self.assertEqual(result["absent"], expected)
+            injuries.reverse()
+            suspensions.reverse()
 
 
 # ---------------------------------------------------------------------------------------------- the worker's step
@@ -783,7 +803,7 @@ class RefreshTest(RefreshBase):
 
     def test_merged_history_plans_stay_in_scope(self):
         p, x = probable(), self.db.execute
-        queries = (p.TARGETS, p.WINDOWS, p.FIVE, p.LAST_APPEARANCES, p.LATEST_CLUBS)
+        queries = (p.TARGETS, p.WINDOWS, p.FIVE, p.LAST_APPEARANCES, p.LATEST_CLUBS, p.PUBLISHED_SIDES, p.PUBLISHED_PLAYERS)
         plans = {}
 
         class Read:
@@ -797,7 +817,7 @@ class RefreshTest(RefreshBase):
             for child in plan.get("Plans", ()):
                 yield from nodes(child)
 
-        with self.db.transaction(force_rollback=True):
+        with self.db.transaction(force_rollback=True), patch.dict(p._LAST_REFRESH, clear=True):
             x("SET LOCAL random_page_cost = 1.1")
             x("SET LOCAL work_mem = '32MB'")
             x("SELECT core.ensure_season_partitions(2018)")
@@ -805,10 +825,18 @@ class RefreshTest(RefreshBase):
             x("UPDATE core.matches SET home_team_id=3001 WHERE id=1012")
             x("ANALYZE core.matches, core.teams, core.lineups, core.lineup_players, core.player_match_stats")
             p.compute(Read(), NOW)
+            self.run_step()
+            sides, players = p._output_integrity(Read())
+            self.assertEqual((len(sides), players[0]), (2, 22))
             self.assertEqual(set(plans), set(queries))
             for sql, plan in plans.items():
                 with self.subTest(query=sql[:70]):
                     self.assertEqual(plan["Temp Written Blocks"], 0)
+                    if sql in (p.PUBLISHED_SIDES, p.PUBLISHED_PLAYERS):
+                        scans = [n for n in nodes(plan) if "Relation Name" in n]
+                        self.assertEqual([(n["Actual Rows"], n["Actual Loops"]) for n in scans],
+                                         [(2 if sql == p.PUBLISHED_SIDES else 22, 1)])
+                        continue
                     scans = [n for n in nodes(plan) if n.get("Relation Name", "").startswith(
                         ("lineups_", "lineup_players_", "player_match_stats_")) and n["Actual Loops"]]
                     self.assertFalse([n["Relation Name"] for n in scans if n["Relation Name"].endswith("2018")])
@@ -1099,6 +1127,14 @@ class RefreshTest(RefreshBase):
         # The cup tie: the Ligue 1 suspension does not count.
         self.assertIn(106, self.starters(CUP_TIE))
         self.assertEqual(self.absent(CUP_TIE), [])
+        # The same disputed key still rules out the suspension after a change of owner.
+        self.db.execute("UPDATE ops.provider_links SET entity_id = 114 WHERE provider_key = %s", (LINKS[109],))
+        self.run_step()
+        self.assertIn(109, self.starters())
+        self.db.execute("UPDATE ops.provider_links SET provider_key = %s WHERE entity_id = 114", (LINKS[114],))
+        self.run_step()
+        self.assertNotIn(109, self.starters())
+        self.assertIn((109, "suspension", "Yellow card suspension", None, 1), self.absent())
 
     def test_61h_an_unplayed_sheet_cannot_move_a_player_to_another_club(self):
         x = self.db.execute
@@ -1218,6 +1254,27 @@ class RefreshTest(RefreshBase):
         for n, confirmed, day in ((30, True, 24), (45, False, 22), (60, True, 24), (75, None, 22)):
             self.db.execute("UPDATE core.lineups SET confirmed = %s WHERE match_id = 1014 AND team_id = %s", (confirmed, PSG))
             self.assertEqual((self.run_step(NOW + timedelta(minutes=n))["skipped"], last()), (False, day), confirmed)
+
+    def test_the_first_worker_repairs_a_shirt_after_another_published_an_interim_correction(self):
+        p = probable()
+        x = self.db.execute
+        change = "UPDATE core.lineup_players SET shirt_number=%s WHERE season_id=2026 AND match_id=1012 AND player_id=106"
+        read = "SELECT shirt_number FROM agg.match_probable_lineup_players WHERE match_id=900 AND player_id=106"
+        with self.db.transaction(force_rollback=True), patch.dict(p._LAST_REFRESH, clear=True):
+            self.assertFalse(self.run_step()["skipped"])
+            self.assertEqual(x(read).fetchone(), (6,))
+            x(change, (76,))
+            with patch.dict(p._LAST_REFRESH, clear=True):
+                self.assertFalse(self.run_step(NOW + p.EVERY)["skipped"])
+                self.assertEqual(x(read).fetchone(), (76,))
+            x(change, (6,))
+            for step, skipped in ((2, False), (3, True)):
+                at = NOW + step * p.EVERY
+                result = self.run_step(at)
+                self.assertEqual((x(read).fetchone(), result["skipped"], self.sides()[TARGET, PSG][-1]), ((6,), skipped, at))
+            x("UPDATE agg.match_probable_lineups SET formation=NULL WHERE match_id=900")
+            self.assertFalse(self.run_step(NOW + 4 * p.EVERY)["skipped"])
+            self.assertEqual(self.sides()[TARGET, PSG][-2], "4-3-3")
 
     def test_two_refreshes_at_once_write_one_after_the_other(self):
         """WR-10b. The media child, the collection in its place and DailyTask can meet: neither fails, and the rows are whole."""

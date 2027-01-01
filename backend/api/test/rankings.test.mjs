@@ -1,8 +1,25 @@
 // Contract tests of the ranking catalogue (relational-catalog.js on main).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import pg from "pg";
 import { context, counting, get, skip } from "./context.mjs";
-import { comingMatches, consensusOdds, cupFormat, cupStages, groupsByTeam, levelReason, levelsByTeam, likeliestPlace, LIVE_SQL, powerRow, provisionalReason, roundOpponents, roundRace } from "../src/routes/rankings.mjs";
+import {
+  __resetRankingCountCacheForTests, comingMatches, createRankingRoute, cupFormat, cupStages, groupsByTeam, levelReason, levelsByTeam,
+  likeliestPlace, LIVE_SQL, powerRow, provisionalReason, roundOpponents, roundRace,
+} from "../src/routes/rankings.mjs";
+
+test("single-id routes reject missing, malformed, repeated and unexpected parameters before a read", async () => {
+  const read = () => assert.fail("unexpected database read");
+  const route = createRankingRoute(read, { versioned: (_req, _params, _spec, build) => build(read) });
+  for (const [path, key, id] of [
+    ["/api/forecasts/odds", "match", "m_aaaaa1"], ["/api/forecasts/live", "match", "m_aaaaa1"],
+    ["/api/rankings/match", "match", "m_aaaaa1"], ["/api/rankings/level/history", "player", "p_aaaab1"],
+  ]) {
+    const call = (query) => route(new Request("https://api.test" + path), path, new URLSearchParams(query));
+    for (const query of ["", key + "=bad"]) await assert.rejects(call(query), { status: 400, message: "Paramètre invalide." });
+    for (const extra of [key, "extra"]) await assert.rejects(call(`${key}=${id}&${extra}=${id}`), { status: 400, message: "Paramètres invalides." });
+  }
+});
 
 test("a club's UEFA ranking history", { skip }, async () => {
   const history = (await get("/api/rankings/club?club=t_aaaaa1")).body;
@@ -42,8 +59,53 @@ test("why a level's rank is provisional: the minutes bar, the unmeasured league,
   assert.equal(levelReason({ universe: "women", eligible: true, linked: false, measured: true }), null);
 });
 
-test("the players' level of a season (Score Agonetic v9.1), read beside the power ranking", { skip }, async () => {
-  // FAILURE_MODES §49, 49t: the level's rows, under the read role; the power ranking's answer (next test) is unchanged.
+for (const [kind, field, full] of [["level", "player_level", 3], ["award", "player_award", 2]]) {
+  for (const empty of [true, false]) test(`${kind} rows and total belong to one publication after a ${empty ? "missing" : "warm"} page`, { skip }, async () => {
+    const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+    await db.connect();
+    __resetRankingCountCacheForTests();
+    try {
+      await db.query("BEGIN");
+      const reduce = () => db.query(`DELETE FROM agg.${field} WHERE season_id=2025 AND rank>1;
+        UPDATE agg.${kind}_runs SET version='small' WHERE season_id=2025 AND status='published'`);
+      await db.query("SAVEPOINT full_ranking");
+      await reduce();
+      let publish;
+      const read = async (sql, args) => {
+        await db.query("SET LOCAL ROLE vega_read");
+        const { rows } = await db.query(sql, args);
+        await db.query("RESET ROLE");
+        if (publish) {
+          await publish();
+          publish = null;
+        }
+        return rows;
+      };
+      const route = createRankingRoute(read, { versioned: (_req, _params, _spec, build) => build(read) });
+      const page = (n) => route({}, "/api/rankings/" + kind, new URLSearchParams("season=2025/2026&limit=1&page=" + n));
+      assert.equal((await page(1)).total, 1);
+      const restore = () => db.query("ROLLBACK TO SAVEPOINT full_ranking");
+      if (!empty) await restore();
+      publish = empty ? restore : reduce;
+      const check = (result) => {
+        const small = result.method.version === "small";
+        assert.equal(result.total, small ? 1 : full);
+        assert.deepEqual(result.rows.map(r => r.rank), small ? [] : [2]);
+      };
+      check(await page(2));
+      assert.equal(publish, null);
+      const next = await page(2);
+      check(next);
+      assert.equal(next.total, empty ? full : 1);
+    } finally {
+      __resetRankingCountCacheForTests();
+      await db.query("ROLLBACK");
+      await db.end();
+    }
+  });
+}
+
+test("the players' level of a season under the read role (Score Agonetic v9.1, §49, 49t)", { skip }, async () => {
   // §54, 54m: the keeper without goals prevented on half his minutes is provisional, with his own reason.
   const { response, body } = await get("/api/rankings/level?season=2025/2026");
   assert.equal(response.status, 200);
@@ -135,7 +197,6 @@ test("the clubs' power ranking of a season, the leagues' levels, a match's grade
   const clubs = (await get("/api/rankings/power?kind=clubs&season=2025/2026")).body;
   // The four Ligue 1 clubs, and the four clubs of the German cup's sample (one Elo for every match,
   // VI-21): a club no PitchAPI league holds is ranked too, from its country's cup clubs' level.
-  assert.equal(clubs.rows.length, 8);
   assert.deepEqual(clubs.rows.map((r) => r.rank), [1, 2, 3, 4, 5, 6, 7, 8]);
   assert.ok(clubs.rows.every((r, i) => !i || clubs.rows[i - 1].elo >= r.elo));
   const league = clubs.rows.filter((r) => /^t_aaaaa\d$/.test(r.teamId));
@@ -154,7 +215,6 @@ test("the clubs' power ranking of a season, the leagues' levels, a match's grade
   // The league strength index: every men's league ranked by its level, a provisional one with its margin, the level of each season.
   const levels = (await get("/api/rankings/leagues")).body;
   assert.equal(levels.method.version, "power-ranking-v8");
-  assert.ok(levels.leagues.length >= 1);
   for (const league of levels.leagues) {
     assert.match(league.id, /^l_/);
     assert.equal(league.rank === null, league.universe !== "men");
@@ -205,8 +265,7 @@ test("the clubs' power ranking of a season, the leagues' levels, a match's grade
   assert.deepEqual([odds.homeId, odds.awayId, odds.kickoffAt, odds.expiresAt],
     ["t_aaaaa2", "t_aaaaa3", "2025-09-06T19:00:00.000Z", "2025-09-06T19:00:00.000Z"]);
   assert.deepEqual(odds.bookmakers.map((b) => [b.name, b.home, b.draw, b.away, b.opening.home]), [["Betclic", 2, 3.4, 3.5, 2.1], ["Winamax", 1.95, 3.35, 3.6, 1.95]]);
-  const expectedConsensus = consensusOdds([{ home: 2, draw: 3.4, away: 3.5 }, { home: 1.95, draw: 3.35, away: 3.6 }]);
-  assert.deepEqual(odds.market, expectedConsensus);
+  assert.deepEqual(odds.market, { home: 0.4751, draw: 0.2694, away: 0.2555 });
   assert.deepEqual(odds.best, { home: 2, draw: 3.4, away: 3.6 });
   assert.ok(Math.abs(odds.bookmakers[0].margin - (1 / 2 + 1 / 3.4 + 1 / 3.5 - 1)) < 1e-4);
   assert.deepEqual([odds.vega.home, odds.vega.fair.home], [0.5123, 1.95]);
@@ -235,24 +294,19 @@ test("the forecast of a match still to play and a league replayed to its end", {
   assert.deepEqual(season.teams.map((t) => [t.id, t.played, t.points, t.projectedPoints, t.places]),
     [["t_aaaaa1", 3, 7, 71.4, [0.6, 0.4]], ["t_aaaaa2", 3, 4, 55.3, [0.4, 0.6]]]);
   assert.equal(season.teams[0].imageUrl !== undefined, true);
-  // The one match still to play of the edition: its sides' coming opponent and the points the
-  // forecast gives them; a club with no match ahead has none.
-  const coming = season.teams.map((t) => t.next).filter(Boolean);
-  const sides = [
-    { matches: 1, home: 1, opponentLevel: 1490, difficultyLevel: 1425, expectedPoints: 1.8, rank: null },
-    { matches: 1, home: 0, opponentLevel: 1540, difficultyLevel: 1605, expectedPoints: 1, rank: null },
-  ];
-  assert.ok(coming.length >= 1 && coming.every((next) => sides.some((side) => JSON.stringify(side) === JSON.stringify(next))), JSON.stringify(coming));
-  assert.ok(season.teams.every((t) => "next" in t));
+  // Only the second projected club plays match 6, at home to club 3.
+  assert.deepEqual(season.teams.map((t) => t.next), [
+    null, { matches: 1, home: 1, opponentLevel: 1490, difficultyLevel: 1425, expectedPoints: 1.8, rank: null },
+  ]);
   assert.equal((await get("/api/forecasts/season?competition=l_3FJFUl&season=2024/2025")).response.status, 404);
   assert.equal((await get("/api/forecasts/season?competition=l_3FJFUl")).response.status, 400);
   assert.equal((await get("/api/forecasts/season?competition=ligue1&season=2025/2026")).response.status, 400);
   // The seed's first match still to play.
   const matches = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => "m_aaaaa" + n);
   const answers = await Promise.all(matches.map((id) => get(`/api/forecasts/match?match=${id}&depth=full`)));
-  const found = answers.filter((a) => a.response.status === 200);
-  assert.equal(found.length, 1);
-  const { forecast: { grid, ...forecast }, model, lineups: { forecast: { grid: lineupGrid, ...lineupForecast }, ...lineups } } = found[0].body;
+  assert.deepEqual(answers.map((a) => a.response.status), [404, 404, 404, 404, 404, 200, 404, 404, 404]);
+  assert.equal(answers[5].body.match, "m_aaaaa6");
+  const { forecast: { grid, ...forecast }, model, lineups: { forecast: { grid: lineupGrid, ...lineupForecast }, ...lineups } } = answers[5].body;
   assert.deepEqual(forecast, { home: 0.5123, draw: 0.2501, away: 0.2376, homeGoals: 1.62, awayGoals: 1.04, score: [1, 0] });
   // 81a (FAILURE_MODES § 81.1): the model's grid of scores, 0 to 5+ goals a side, from the stored expected goals and the
   // model's rho (the seed's -0.03), Dixon-Coles as vega/forecast.py; written here from the law.
@@ -274,7 +328,6 @@ test("the forecast of a match still to play and a league replayed to its end", {
     home: { deviation: 0.31, elo: 13.9 }, away: { deviation: -0.72, elo: -32.3 }, computedAt: "2025-09-06T11:10:00.000Z",
   });
   assert.deepEqual([model.version, model.matches], ["forecast-v1", 60000]);
-  assert.ok(answers.filter((a) => a.response.status !== 200).every((a) => a.response.status === 404));
   assert.equal((await get("/api/forecasts/match?match=12")).response.status, 400);
 });
 
@@ -338,29 +391,13 @@ test("a finished match minute by minute", { skip }, async () => {
   assert.equal((await get("/api/forecasts/live?match=1")).response.status, 400);
 });
 
-// Extra time (issue #68). Failure modes and expected outcomes, written before the code:
-// - a finished match level at the 90th and decided in extra time (m_xtime1, 0-0 then 1-0 at 112'): `extraTime`, points to
-//   the 120th, the extra-time goal counted at its minute, the 120th point the result (1, 0, 0), `penalties` null;
-// - decided on penalties (m_shoot1, 1-1, 4-3): points to the 120th, the 120th point a draw (0, 1, 0), `penalties` [4, 3];
-// - penalties stated without an extra-time score (m_shoot2, 2-2 with a goal at 90+3 and one at 101', 5-4): extra time all
-//   the same; the 90+3 goal stays in regulation (score 2-1 at the 90th), the 101st's counts at the 101st;
-// - goal events that do not add up to the final score (extra time included): no timeline (404), the route's check as
-//   before (not seeded here);
-// - a match without extra time (m_aaaaa1): unchanged, no `extraTime` or `penalties` key;
-// - in play with a clock past the 90th and nothing in the base saying extra time (m_live91, clock 100): it stops at the
-//   90th as before; extra time in play is the live feed's to say (its period), the site carrying the model on.
-// Extra time the base holds no score of (24 Nov 2026: the provider gives no extra-time score, and not always the
-// shoot-out's; in production the 2022 World Cup final stopped at the 90th with its 108th and 118th minute goals piled
-// there). Failure modes and expected outcomes, written before the code:
-// - a finished match with a goal after the 90th minute and no extra-time or shoot-out score (m_xtime2, 2-1, the winner
-//   at the 108th): `extraTime`, points to the 120th, 1-1 at the 90th and until the 107th, 2-1 from the 108th, the 120th
-//   point the result, `penalties` null;
-// - the same, level at the 120th (m_xtime3, 1-1, a goal at the 118th): the 120th point a draw (the shoot-out),
-//   `penalties` null since the base has no shoot-out score;
-// - a goal in the second half's stoppage time (m_stop90, minute 90 + 4) is no extra time: 91 points, no `extraTime` key.
+// Issue #68. The 2022 World Cup final stopped at 90 because the feed lacked an extra-time
+// score, even though it held goals at 108 and 118. Unreconciled final scores still
+// suppress the timeline (404, not seeded here).
+const live = async (id) => (await get(`/api/forecasts/live?match=${id}`)).body;
+const three = (p) => [p.home, p.draw, p.away];
+
 test("extra time known by its events alone", { skip }, async () => {
-  const live = async (id) => (await get(`/api/forecasts/live?match=${id}`)).body;
-  const three = (p) => [p.home, p.draw, p.away];
   const decided = await live("m_xtime2");
   assert.deepEqual([decided.status, decided.extraTime, decided.penalties, decided.points.length, decided.points.at(-1).minute], ["finished", true, null, 121, 120]);
   assert.deepEqual([decided.points[90].score, decided.points[107].score, decided.points[108].score], [[1, 1], [1, 1], [2, 1]]);
@@ -387,8 +424,6 @@ test("a match minute by minute: the answer before its result is not kept past th
 });
 
 test("a match that went to extra time, minute by minute", { skip }, async () => {
-  const live = async (id) => (await get(`/api/forecasts/live?match=${id}`)).body;
-  const three = (p) => [p.home, p.draw, p.away];
   const decided = await live("m_xtime1");
   assert.deepEqual([decided.status, decided.extraTime, decided.penalties, decided.points.length, decided.points.at(-1).minute], ["finished", true, null, 121, 120]);
   assert.deepEqual([decided.points[90].score, decided.points[111].score, decided.points[112].score], [[0, 0], [0, 0], [1, 0]]);

@@ -637,20 +637,6 @@ button.center:active {
   font-size: var(--text-md);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .step,
-  .tile,
-  .center,
-  .round,
-  .roundStep,
-  .row {
-    transition: none;
-  }
-  .tileLive[data-tone="live"] i {
-    animation: none;
-  }
-}
-
 /* Dark-ink leagues (Ligue 1, Premier League, Champions League) invert on dark backgrounds. */
 :global(html[data-theme="dark"])
   .center:is(

@@ -410,7 +410,6 @@
 }
 @media (max-width: 760px) {
   .plotFill {
-    aspect-ratio: 1;
     min-height: 0;
   }
 }
@@ -1147,9 +1146,6 @@
 }
 
 /* ---------------------------------------------------------- search menu */
-.loading[data-compact] {
-  padding: 40px 16px;
-}
 .menu {
   position: relative;
   display: inline-flex;
@@ -1268,7 +1264,6 @@
   }
   .menuButton {
     flex: 1;
-    min-width: 0;
   }
   .menuAnchor {
     flex: 1;
@@ -1450,8 +1445,6 @@
     border-radius: 3px;
     font-size: 10px;
   }
-}
-@media (max-width: 640px) {
   :global(.team-page) .card {
     padding: 16px 14px 18px;
   }

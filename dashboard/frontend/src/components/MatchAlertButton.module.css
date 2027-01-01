@@ -133,9 +133,6 @@
   transition:
     background-color 0.15s ease,
     opacity 0.15s ease;
-}
-
-.primary {
   flex: 1;
   border: 0;
   background: var(--ink-strong);

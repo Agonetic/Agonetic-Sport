@@ -168,12 +168,9 @@ export default function OverviewPage() {
     f = useCardsState(live),
     { refreshManifest } = live,
     i18n = useI18n(),
-    { t, td } = i18n,
-    // The same for the texts. Those that come after the page (the shots' words) count once they are other words.
-    words = useMemo(
-      () => i18n,
-      [i18n.lang, i18n.messages, td("chart.body.rightFoot")],
-    ),
+    { t } = i18n,
+    // The first shot and its alternatives use the home page's own texts.
+    words = useMemo(() => i18n, [i18n.lang, i18n.messages]),
     research = useResearch(),
     params = useSearchParams();
   const isArchivedSeason =

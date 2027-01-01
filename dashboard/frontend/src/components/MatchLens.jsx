@@ -4,7 +4,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { Hint } from "./Hint.jsx";
 import { clubLabel } from "./HomeCommon.jsx";
 import { number as fmt } from "../services/format.js";
-import { xgName } from "../services/match-xg.js";
+import { teamXg, xgName } from "../services/match-xg.js";
 import {
   sides,
   clock,
@@ -218,6 +218,9 @@ export function ThreatField({ view, match, danger }) {
     max = Math.max(...cells.map(gap));
   const index = picked ?? cells.findIndex((c) => gap(c) === max);
   const values = sides.map((side) => windowStats(bySide(view.actions, side)));
+  // Only the first row follows the selected cell. The remaining figures
+  // cover the selected period across the pitch.
+  const team = view.mode === "all" ? teamXg(match) : null;
   const measured = view.surface !== null;
   const digits = danger ? 3 : 0;
   return (
@@ -254,7 +257,7 @@ export function ThreatField({ view, match, danger }) {
       <aside>
         <Pairs
           match={match}
-          view={view}
+          view={team ? null : view}
           title="territory"
           figures={[
             [
@@ -267,9 +270,9 @@ export function ThreatField({ view, match, danger }) {
               .filter((k) => measured || k !== "xt")
               .map((k) => [
                 k,
-                ...values.map((v) =>
-                  k === "xg" && !view.completeXg
-                    ? null
+                ...values.map((v, i) =>
+                  k === "xg"
+                    ? (team?.[sides[i]] ?? (view.completeXg ? v.xg : null))
                     : v[k === "count" ? "shots" : k],
                 ),
                 ["xt", "xg"].includes(k) ? 2 : 0,

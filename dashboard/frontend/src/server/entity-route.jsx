@@ -59,20 +59,40 @@ export async function buildStaticEntityMetadata(kind, params) {
   return entityMetadata(kind, id, bootstrap?.entityReady || null, lang);
 }
 
+// A rewind resolves the match in the browser so that neither the HTML
+// nor its structured data disclose the score.
+export const rewindsMatch = (values) => first(values?.rewind) === "1";
+
+function dynamicQuery(values, rewind = false) {
+  return {
+    id: rewind ? "" : first(values?.id),
+    season: first(values?.season),
+    v: first(values?.v),
+  };
+}
+
 export async function buildDynamicEntityMetadata(kind, params, searchParams) {
   const [resolved, values] = await Promise.all([params, searchParams]);
   const lang = normalizeLanguage(resolved?.lang) || DEFAULT_LANGUAGE;
-  const id = resolveEntityId(kind, first(values?.id));
+  const query = dynamicQuery(values);
+  const id = resolveEntityId(kind, query.id);
   const bootstrap = id
-    ? await loadEntityBootstrap(
-        kind,
-        id,
-        first(values?.season),
-        first(values?.v),
-        "",
-      )
+    ? await loadEntityBootstrap(kind, id, query.season, query.v, "")
     : null;
   return entityMetadata(kind, id, bootstrap?.entityReady || null, lang);
+}
+
+export async function renderDynamicEntityRoute(
+  kind,
+  Page,
+  params,
+  searchParams,
+) {
+  const [resolved, values] = await Promise.all([params, searchParams]);
+  return renderEntityRoute(kind, Page, {
+    lang: resolved?.lang,
+    ...dynamicQuery(values, kind === "match" && rewindsMatch(values)),
+  });
 }
 
 export async function renderEntityRoute(

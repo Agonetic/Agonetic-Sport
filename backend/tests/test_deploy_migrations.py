@@ -331,7 +331,6 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "341_linked_birth_dates.sql",
          "342_matchday_goal_reports.sql",
          "343_nation_fixture_aliases.sql",
-         "344_reep_change_tracking.sql",
          "345_disputed_transfermarkt_reads.sql",
          "346_verified_goal_attributions.sql",
          "347_ranking_linked_leagues.sql",
@@ -423,6 +422,34 @@ class ChecksumPreflightTest(unittest.TestCase):
         mixed = self.verify(previous, 4, f"unknown={len(added)} changed=1 pending=0")
         self.assertIn("MIGRATIONS_UNKNOWN", mixed)
         self.assertIn("MIGRATION_CHECKSUM_CHANGED 231_match_forecast_terms.sql", mixed)
+
+    def test_online_upgrade_with_change_tracking_already_installed_by_an_earlier_read(self):
+        self.db = self.enterContext(deployment_db())
+        self.addCleanup(self.db.execute, "DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
+        previous = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copytree(ROOT / "vega", previous / "vega", ignore=shutil.ignore_patterns("__pycache__"))
+        (previous / "sql").mkdir()
+        for path in (ROOT / "sql").glob("*.sql"):
+            if path.name < "343":
+                shutil.copyfile(path, previous / "sql" / path.name)
+        migrate(previous)
+        x = self.db.execute
+        # 337 already reads the identity ledger through the archive decisions.
+        # A clean database built in one pass misses the intermediate tracking sweep.
+        self.assertTrue(x("""SELECT EXISTS (SELECT 1 FROM ops.data_sources
+            WHERE source = 'ops.reep_links' AND relation = 'api.archive_scoreless_decisions')""").fetchone()[0])
+        triggers = """SELECT tgname, tgenabled, pg_get_triggerdef(oid) FROM pg_trigger
+            WHERE tgrelid = 'ops.reep_links'::regclass AND NOT tgisinternal ORDER BY tgname"""
+        before = x(triggers).fetchall()
+        self.assertEqual(len([r for r in before if r[0].startswith("vega_change_")]), 4)
+        for _ in range(2):
+            done = run_cli(ROOT, "--online")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual(x(triggers).fetchall(), before)
+            self.assertTrue(x("""SELECT EXISTS (SELECT 1 FROM ops.data_sources
+                WHERE source = 'ops.reep_links' AND relation = 'api.player_profiles')""").fetchone()[0])
+        self.assertIn("migrations applied=0 ", done.stdout)
+        self.verify(ROOT, 0, "unknown=0 changed=0 pending=0")
 
     def test_verify_cannot_be_combined_with_apply(self):
         for args in (("--online", "--verify-checksums"), ("--verify-checksums", "--online")):

@@ -4,6 +4,7 @@ import Link from "next/link";
 import Icon from "./Icon.jsx";
 import { Media, Segments } from "./UI.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
+import { officialRace } from "../services/home-race.js";
 import { usePointsTaken } from "../hooks/usePointsTaken.js";
 import { number } from "../services/format.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
@@ -18,13 +19,38 @@ import { countLabel } from "./HomeGrade.jsx";
 import { playerLeaderboardHref } from "../services/player-leaderboard.js";
 import { formatClock, useVisitorTimeZone } from "../i18n/formatters.js";
 import { shortCompetition } from "../services/home-insights.js";
-/** Goals scored against expected goals: who finishes above or below their chances. */
+
+function useLeaderboard(leaders, choices) {
+  const [picked, onChange] = useState(null);
+  const items = choices.filter(([key]) => leaders[key]?.length);
+  const value = leaders[picked]?.length ? picked : items[0]?.[0];
+  return { items, value, onChange };
+}
+
+function directoryLink(f, t, mode, scopeIds, heading) {
+  return (
+    <Link
+      prefetch={false}
+      className="inline-link home-trend-more"
+      aria-label={`${t("nav.allPlayers")} · ${heading}`}
+      href={playerLeaderboardHref(f, mode, scopeIds)}
+    >
+      {t("nav.allPlayers")} <Icon name="arrow" />
+    </Link>
+  );
+}
+
 function Finishing({ leaders, scopeIds, favourites = null }) {
   const f = useFootballData(),
     { t } = useI18n(),
-    [mode, setMode] = useState("clinical");
+    choice = useLeaderboard(leaders, [
+      ["clinical", t("home.finishingClinical")],
+      ["wasteful", t("home.finishingWasteful")],
+    ]);
+  const mode = choice.value;
+  if (!mode) return null;
+  const heading = choice.items.find(([key]) => key === mode)[1];
   const list = leaders[mode];
-  if (!leaders.clinical.length && !leaders.wasteful.length) return null;
   const max = Math.max(1, ...list.map((p) => Math.max(p.goals, p.xg))) * 1.08;
   return (
     <article
@@ -33,15 +59,7 @@ function Finishing({ leaders, scopeIds, favourites = null }) {
     >
       <div className="home-trend-head">
         <Kicker>{t("home.finishingEfficiency")}</Kicker>
-        <Segments
-          label={t("home.finishingEfficiency")}
-          value={mode}
-          items={[
-            ["clinical", t("home.finishingClinical")],
-            ["wasteful", t("home.finishingWasteful")],
-          ]}
-          onChange={setMode}
-        />
+        <Segments label={t("home.finishingEfficiency")} {...choice} />
       </div>
       <div className="home-columns home-finish-head">
         <span>{t("home.colPlayer")}</span>
@@ -111,26 +129,21 @@ function Finishing({ leaders, scopeIds, favourites = null }) {
           );
         })}
       </ol>
-      <Link
-        prefetch={false}
-        className="inline-link home-trend-more"
-        aria-label={`${t("nav.allPlayers")} · ${t(mode === "clinical" ? "home.finishingClinical" : "home.finishingWasteful")}`}
-        href={playerLeaderboardHref(f, mode, scopeIds)}
-      >
-        {t("nav.allPlayers")} <Icon name="arrow" />
-      </Link>
+      {directoryLink(f, t, mode, scopeIds, heading)}
     </article>
   );
 }
 
-/** Season scorers and assist providers, switched like the finishing card. A row opens
- * the player's page, not his last match. */
 function SeasonScorers({ leaders, scopeIds, favourites = null }) {
   const f = useFootballData(),
     { t } = useI18n(),
-    [mode, setMode] = useState("goals");
-  const list = leaders[mode] || [];
-  if (!leaders.goals.length && !leaders.assists?.length) return null;
+    choice = useLeaderboard(leaders, [
+      ["goals", t("home.scorersTab")],
+      ["assists", t("home.assistersTab")],
+    ]);
+  const mode = choice.value;
+  if (!mode) return null;
+  const list = leaders[mode];
   const goals = mode === "goals";
   const heading = goals
     ? t("home.seasonScorersTitle")
@@ -143,15 +156,7 @@ function SeasonScorers({ leaders, scopeIds, favourites = null }) {
     >
       <div className="home-trend-head">
         <Kicker>{t("home.leaders")}</Kicker>
-        <Segments
-          label={t("home.rankingLabel")}
-          value={mode}
-          items={[
-            ["goals", t("home.scorersTab")],
-            ["assists", t("home.assistersTab")],
-          ]}
-          onChange={setMode}
-        />
+        <Segments label={t("home.rankingLabel")} {...choice} />
       </div>
       <div className="home-columns home-leaders-head">
         <span>{t("home.colPlayer")}</span>
@@ -188,23 +193,32 @@ function SeasonScorers({ leaders, scopeIds, favourites = null }) {
           </li>
         ))}
       </ol>
-      <Link
-        prefetch={false}
-        className="inline-link home-trend-more"
-        aria-label={`${t("nav.allPlayers")} · ${heading}`}
-        href={playerLeaderboardHref(f, mode, scopeIds)}
-      >
-        {t("nav.allPlayers")} <Icon name="arrow" />
-      </Link>
+      {directoryLink(f, t, mode, scopeIds, heading)}
     </article>
   );
 }
 
-function WinStreak({ streak, competitions, next, now }) {
+function useStanding(team, tables, season, lang) {
+  const taken = usePointsTaken(team?.leagueId, season);
+  if (!team || !taken) return { rank: "—", points: "—" };
+  let rank = team.rank;
+  if (taken.size) {
+    const table = tables.find((row) => row.leagueId === team.leagueId);
+    rank =
+      table &&
+      officialRace(table, taken).findIndex((r) => r.id === team.id) + 1;
+  }
+  return {
+    rank: rank ? ordinal(rank, lang) : "—",
+    points: team.points - (taken.get(team.id) ?? 0),
+  };
+}
+
+function WinStreak({ streak, competitions, next, now, tables }) {
   const f = useFootballData();
   const { lang, t, locale } = useI18n();
   const timeZone = useVisitorTimeZone();
-  const taken = usePointsTaken(streak?.leagueId, f.season);
+  const { rank, points } = useStanding(streak, tables, f.season, lang);
   if (!streak) return null;
   const c = competitions.get(streak.leagueId);
   return (
@@ -238,9 +252,9 @@ function WinStreak({ streak, competitions, next, now }) {
       </span>
       <p className="home-trend-lead">
         {t("home.streakLead", {
-          rank: ordinal(streak.rank, lang),
+          rank,
           comp: "",
-          points: streak.points - (taken?.get(streak.id) ?? 0),
+          points,
           played: streak.played,
         })}
       </p>
@@ -288,10 +302,10 @@ function WinStreak({ streak, competitions, next, now }) {
   );
 }
 
-/** The meanest defence of the followed leagues. */
-function BestDefence({ defence, contenders = [], competitions }) {
+function BestDefence({ defence, contenders = [], competitions, tables }) {
   const f = useFootballData();
   const { lang, t } = useI18n();
+  const { rank } = useStanding(defence, tables, f.season, lang);
   if (!defence) return null;
   const c = competitions.get(defence.leagueId);
   return (
@@ -340,7 +354,7 @@ function BestDefence({ defence, contenders = [], competitions }) {
         <div>
           <dt>{t("home.rankingLabel")}</dt>
           <dd>
-            {ordinal(defence.rank, lang)}
+            {rank}
             {c?.name ? ` · ${shortCompetition(defence.leagueId, c.name)}` : ""}
           </dd>
         </div>
@@ -379,6 +393,7 @@ function BestDefence({ defence, contenders = [], competitions }) {
 }
 
 export default function SeasonTables({
+  tables = [],
   hasFinishing,
   hasScorers,
   leaders,
@@ -429,12 +444,14 @@ export default function SeasonTables({
       {(streak || defence) && (
         <div className={`${seasonSpan("home-span-3")} home-stack`}>
           <WinStreak
+            tables={tables}
             streak={streak}
             competitions={competitions}
             next={streakNext}
             now={now}
           />
           <BestDefence
+            tables={tables}
             defence={defence}
             contenders={defences.slice(1)}
             competitions={competitions}
@@ -445,7 +462,6 @@ export default function SeasonTables({
   );
 }
 
-// These tables load as a group when the selected season has player or club statistics.
 // Short of room, the longer club of the streak's next match takes a second line: « Lens » stays whole beside « Paris
 // Saint-Germain ». The scorers' rows leave the title of their last column its room (`data-column`): « Passes déc. ».
 const styles = /* CSS */ `
@@ -456,9 +472,7 @@ const styles = /* CSS */ `
   padding: 0;
   list-style: none;
 }
-.home-finishing .home-dumbbells {
-  flex: 1;
-}
+.home-finishing .home-dumbbells,
 .home-season-scorers .home-scorers-list {
   flex: 1;
 }
@@ -474,7 +488,6 @@ const styles = /* CSS */ `
   border-top: 1px solid var(--border);
   color: inherit;
 }
-.home-defence-rivals small,
 .home-defence-rank {
   color: var(--muted);
   font-size: var(--text-xs);
@@ -545,9 +558,7 @@ const styles = /* CSS */ `
 .home-dumbbells .is-down {
   color: var(--home-loss);
 }
-.home-scorers-list strong {
-  color: var(--ink-strong);
-}
+.home-scorers-list strong,
 .home-scorers-list b {
   color: var(--ink-strong);
 }

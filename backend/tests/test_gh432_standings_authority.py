@@ -1,5 +1,5 @@
 """Failing-first tests for GH #432 / VI-223:
-- GH432-2: Nordic/European transliteration in sources.normalize() & sportscore._ascii()
+- GH432-2: Nordic/European transliteration in sources.normalize() & sources.fold()
 - GH432-3: Knockout bracket placeholder exclusion in sportscore._is_bracket_placeholder()
 - GH432-4: Multi-conference domestic league admission (MLS/USL) & verified REVIEWED_SPELLINGS
 - GH432-5: PG18 migration 211 api.standings playoff authority (multi-conference & completed regular season)
@@ -38,8 +38,8 @@ class GH432SportScoreUnitTests(unittest.TestCase):
         self.assertEqual(sources.normalize("1. FC Nürnberg"), sources.normalize("1. FC Nurnberg"))
         self.assertEqual(sources.normalize("Preußen Münster"), sources.normalize("Preussen Munster"))
         self.assertEqual(sources.normalize("PREUẞEN"), "preussen")
-        self.assertEqual(sportscore._ascii("Brøndby IF"), "brondby if")
-        self.assertEqual(sportscore._ascii("SønderjyskE"), "sonderjyske")
+        self.assertEqual(sources.fold("Brøndby IF"), "brondby if")
+        self.assertEqual(sources.fold("SønderjyskE"), "sonderjyske")
 
     def test_gh432_3_bracket_placeholder_detection(self):
         peers = {sources.normalize(name) for name in ("Real Salt Lake", "FC Cincinnati", "New England Revolution")}

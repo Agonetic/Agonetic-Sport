@@ -28,14 +28,14 @@ from collections import Counter, defaultdict
 from datetime import timedelta, timezone
 import json
 import re
-import unicodedata
 from functools import partial
 from urllib.parse import urlencode
 
 from ..models import _is_league
 from ..seasons import SPRINTS
-from . import SourceError, _TRANSLITERATE, failure_once, lock_scope, normalize
+from . import SourceError, failure_once, fold, lock_scope, normalize
 from . import reviewed_league_results
+from .identity import spelling_row
 
 URL = "https://sportscore.com/api/widget/standings/"
 PERIOD = timedelta(hours=2)
@@ -250,12 +250,12 @@ def parse(payload, slug):
     tables = []
     for number, table in enumerate(payload["tables"], 1):
         raw = table.get("rows") if isinstance(table, dict) else None
-        if not isinstance(table, dict) or not isinstance(raw if raw is not None else [], list):
+        if not isinstance(raw, list):
             raise SourceError("INVALID_ROW", f"table {number} is not a table")
-        if len(raw or []) > MAX_ROWS:
+        if len(raw) > MAX_ROWS:
             raise SourceError("INVALID_ROW", f"table {number}: {len(raw)} rows")
         rows = []
-        for place, row in enumerate(raw or [], 1):
+        for place, row in enumerate(raw, 1):
             where = f"table {number} row {place}"
             if not isinstance(row, dict) or not isinstance(row.get("team"), str) or not normalize(row["team"]):
                 raise SourceError("INVALID_ROW", f"{where}: no team")
@@ -276,8 +276,6 @@ def parse(payload, slug):
 def _canonical_split_group(promo):
     """Canonicalize SportScore's promo_name spelling variants ('Relegation Playoffs' -> 'Relegation Play-offs')."""
     text = re.sub(r"\s+", " ", (promo or "").strip())
-    if not text:
-        return ""
     return re.sub(r"\bplayoffs\b", "Play-offs", text, flags=re.IGNORECASE)
 
 
@@ -319,7 +317,13 @@ def _adds_play_offs(regular, total):
            for name, extra in added.items()):
         return False
     summed = {f: sum(extra[f] for extra in added.values()) for f in fields}
-    return bool(summed["played"]) and summed["won"] == summed["lost"] and summed["drawn"] % 2 == 0 and summed["goals_for"] == summed["goals_against"]
+    if not summed["played"] or summed["won"] != summed["lost"] or summed["drawn"] % 2 or summed["goals_for"] != summed["goals_against"]:
+        return False
+    # Draws and decisive games both need an opponent. A balanced total
+    # alone would accept two draws belonging to a single club.
+    return all(2 * r["drawn"] <= summed["drawn"] and r["won"] + r["lost"] <= summed["won"]
+               and r["goals_for"] + r["goals_against"] <= summed["goals_for"]
+               and (r["played"] or not (r["goals_for"] or r["goals_against"])) for r in added.values())
 
 
 def _edition_finished_matches(conn, edition):
@@ -598,17 +602,13 @@ def resolve_phases(tables, *, conn=None, edition=None, teams=None):
                     band = _canonical_split_group(row.get("promo_name", ""))
                     if band:
                         promo_bands[band].add(normalize(row["name"]))
-                claimed = set()
                 matched = []
-                ok = True
                 for (_, sub_rows), sub_set in zip(subs, sub_sets):
                     hits = [band for band, members in promo_bands.items() if members == sub_set]
-                    if len(hits) != 1 or hits[0] in claimed:
-                        ok = False
+                    if len(hits) != 1:
                         break
-                    claimed.add(hits[0])
                     matched.append(("playoffs", hits[0], sub_rows))
-                if ok and len(matched) == len(subs):
+                else:
                     return [("regular", None, base_rows), *matched]
 
     # Path B: 2 equal full-roster unnamed half-season tables (+ optional named post-season groups),
@@ -917,13 +917,9 @@ def _placeholder_teams(conn, edition):
     }
 
 
-def _ascii(name):
-    return unicodedata.normalize("NFKD", (name or "").translate(_TRANSLITERATE)).encode("ascii", "ignore").decode().lower()
-
-
 def _gender_text(name):
     words = re.sub(r"(?<=[a-z])(?=(?:Women|Men|Ladies)\b)", " ", name or "")
-    return _ascii(re.sub(r"\bmänner\b", " men ", words, flags=re.IGNORECASE))
+    return fold(re.sub(r"\bmänner\b", " men ", words, flags=re.IGNORECASE))
 
 
 def _gender(name):
@@ -980,17 +976,11 @@ def _spellings(conn, query, args, gender):
 
 def _edition_teams(conn, edition, gender="men"):
     placeholders = _placeholder_teams(conn, edition)
-    if placeholders:
-        return _spellings(conn, """SELECT t.id, t.name, t.short_name, n.name, p.provider_key
-               FROM core.team_seasons ts JOIN core.teams t ON t.id = ts.team_id
-               LEFT JOIN core.entity_names n ON n.entity_type = 'team' AND n.entity_id = t.id
-               LEFT JOIN core.provider_ids p ON p.entity_type='team' AND p.provider='pitchapi' AND p.entity_id=t.id AND p.is_current
-               WHERE ts.competition_season_id = %s AND NOT (t.id = ANY(%s))""", (edition, sorted(placeholders)), gender)
     return _spellings(conn, """SELECT t.id, t.name, t.short_name, n.name, p.provider_key
            FROM core.team_seasons ts JOIN core.teams t ON t.id = ts.team_id
            LEFT JOIN core.entity_names n ON n.entity_type = 'team' AND n.entity_id = t.id
            LEFT JOIN core.provider_ids p ON p.entity_type='team' AND p.provider='pitchapi' AND p.entity_id=t.id AND p.is_current
-           WHERE ts.competition_season_id = %s""", (edition,), gender)
+           WHERE ts.competition_season_id = %s AND NOT (t.id = ANY(%s))""", (edition, sorted(placeholders)), gender)
 
 
 def _neighbour_teams(conn, edition, gender):
@@ -1145,19 +1135,7 @@ def _group_key(name):
     return normalize(re.sub(r"^(?:group|groupe)\s+", "", (name or "").strip(), flags=re.IGNORECASE))
 
 
-def _first_observation(conn, key, edition, season, native_label, kind, name, country, tables, linked, members, *, placeholders=frozenset()):
-    """Admit only a full roster of a supported, independently evidenced first phase."""
-    unpacked = [_unpack_table(entry) for entry in tables]
-    multi_phase = any(stage is not None for stage, _, _ in unpacked)
-    proposed = {
-        ((stage, _group_key(label)) if multi_phase else _group_key(label)): {linked[row["name"]] for row in rows}
-        for stage, label, rows in unpacked
-    }
-    if len(proposed) != len(unpacked):
-        kind = "phase/group" if multi_phase else "group"
-        raise SourceError("UNVERIFIED_TABLE", f"edition {edition}: ambiguous {kind} names")
-    present = set().union(*proposed.values())
-
+def _calendar_roster(conn, edition, members, placeholders):
     phases = defaultdict(set)
     groups = defaultdict(set)
     scheduled = Counter()
@@ -1177,7 +1155,27 @@ def _first_observation(conn, key, edition, season, native_label, kind, name, cou
 
     # A registered club is exempt only when independent phase data places it solely in qualifying.
     qualifying_only = phases["qualifying"] - set().union(*(clubs for stage, clubs in phases.items() if stage != "qualifying"))
-    expected = members - qualifying_only - set(placeholders)
+    expected = members - qualifying_only
+    return expected, phases, groups, scheduled
+
+
+def _first_observation(conn, key, edition, season, native_label, kind, name, country, tables, linked, calendar):
+    """Admit only a full roster of a supported, independently evidenced first phase."""
+    unpacked = [_unpack_table(entry) for entry in tables]
+    multi_phase = any(stage is not None for stage, _, _ in unpacked)
+    proposed = {
+        ((stage, _group_key(label)) if multi_phase else _group_key(label)): {linked[row["name"]] for row in rows}
+        for stage, label, rows in unpacked
+    }
+    if len(proposed) != len(unpacked):
+        kind = "phase/group" if multi_phase else "group"
+        raise SourceError("UNVERIFIED_TABLE", f"edition {edition}: ambiguous {kind} names")
+    present = set().union(*proposed.values())
+
+    expected, phases, groups, scheduled = calendar
+    no_fixtures = not any(phases.values())
+    all_zero = all(row[field] in (None, 0) for _, _, rows in unpacked for row in rows for field in (*RESULTS, "points"))
+    covers_schedule = set(scheduled) == expected or (no_fixtures and all_zero)
     if multi_phase:
         base_tables = [roster for (st, g), roster in proposed.items() if st in ("regular", "apertura", "clausura") and g == ""]
         playoff_tables = [roster for (st, _), roster in proposed.items() if st == "playoffs"]
@@ -1200,9 +1198,7 @@ def _first_observation(conn, key, edition, season, native_label, kind, name, cou
             raise SourceError("UNVERIFIED_TABLE", f"edition {edition}: playoff group holds clubs outside the league roster")
         if playoff_tables and sum(map(len, playoff_tables)) != len(set().union(*playoff_tables)):
             raise SourceError("UNVERIFIED_TABLE", f"edition {edition}: overlapping clubs across playoff groups")
-        no_fixtures = not any(phases.values())
-        all_zero = all(row[field] in (None, 0) for _, _, rows in unpacked for row in rows for field in (*RESULTS, "points"))
-        if present != expected or (set(scheduled) != expected and not (no_fixtures and all_zero)):
+        if present != expected or not covers_schedule:
             raise SourceError("UNVERIFIED_TABLE", f"edition {edition}: the scheduled phase does not attest the proposed roster")
         return
 
@@ -1243,9 +1239,7 @@ def _first_observation(conn, key, edition, season, native_label, kind, name, cou
                           + ", ".join(names[team] for team in sorted(absent)))
     if key in CONFERENCE_LEAGUES and len(proposed) == 1 and not _one_table_calendar(_opponents(conn, edition, present)):
         raise SourceError("UNVERIFIED_TABLE", f"edition {edition}: one table for a league of conferences, which its calendar does not show")
-    no_fixtures = not any(phases.values())
-    all_zero = all(row[field] in (None, 0) for _, _, rows in unpacked for row in rows for field in (*RESULTS, "points"))
-    if present != expected or (set(scheduled) != expected and not (no_fixtures and all_zero)):
+    if present != expected or not covers_schedule:
         raise SourceError("UNVERIFIED_TABLE", f"edition {edition}: the scheduled phase does not attest the proposed roster")
 
 
@@ -1391,16 +1385,16 @@ def compare(conn, edition, retired, fresh, stored, members, names, counted, now_
 
 def _compare_club_rows(conn, now, edition, fresh, stored, names, counted, *, remap=None):
     """Rules 14-15: each club's row keeps what was known of it, and its played count, unless attested."""
-    by_team, restarted = {}, {}
-    for (group, team), row in stored.items():
-        by_team.setdefault(team, row)
+    known = defaultdict(set)
+    for (_, team), row in stored.items():
+        known[team].update(f for f in FIELDS if row[f] is not None)
+    restarted = []
     for (group, team), row in fresh.items():
         old_slot = remap.get(group, group) if remap else group
         direct = stored.get((old_slot, team))
-        before = direct or by_team.get(team)
-        if before is None:
-            continue
-        lost = [FIELDS[f] for f in FIELDS if before[f] is not None and row[f] is None]
+        # A new ranking has no corresponding row. Keep every field already
+        # known for this club, regardless of which table was read first.
+        lost = [FIELDS[f] for f in FIELDS if row[f] is None and (direct[f] is not None if direct else f in known[team])]
         if lost:
             raise SourceError("MISSING_FIELD", f"edition {edition}: {names[team]}: {', '.join(lost)} no longer given")
         if direct is not None and row["played"] < direct["played"]:
@@ -1412,13 +1406,13 @@ def _compare_club_rows(conn, now, edition, fresh, stored, names, counted, *, rem
                 raise SourceError("PLAYED_DECREASED", f"edition {edition}: {names[team]}: played {direct['played']} -> {row['played']}, "
                                   f"{counted_now} counted" + (f", {since} since the observation" if since is not None else ""))
             if row["played"] != counted_now:
-                restarted[team] = (row["played"], since)
+                restarted.append((team, row["played"], since))
     # A phase counted from the observation holds what was played since, or opens before matches to come. Otherwise the
     # season is over and the table is the next one's, with the same clubs (FAILURE_MODES_STANDINGS_SEASON_CHANGE.md A14).
-    new_phase = any(since for _, since in restarted.values()) and all(played == since for played, since in restarted.values())
+    new_phase = any(since for _, _, since in restarted) and all(played == since for _, played, since in restarted)
     if restarted and not new_phase and not _still_playing(conn, edition, now):
         raise SourceError("WRONG_EDITION", f"edition {edition}: a table that starts again, with no match left to play: "
-                          + ", ".join(f"{names[t]} {played} played" for t, (played, _) in sorted(restarted.items())))
+                          + ", ".join(f"{names[t]} {played} played" for t, played, _ in sorted(restarted)))
 
 
 def _publish(conn, edition):
@@ -1446,19 +1440,16 @@ def _repeat_state(conn, edition, stored, observed, counted):
 
 def repeat(conn, edition, stored, observed, counted, now):
     """The same table seen again (§2.2): nothing written unless the observation time may move."""
-    def renew(teams):
-        conn.execute(f"UPDATE core.standings_official SET as_of = %s WHERE {OWN} AND as_of IS DISTINCT FROM %s",
-                     (now, edition, now))
-        for team in sorted(teams):
-            conn.execute(f"UPDATE core.standings_official SET basis = %s::smallint[] WHERE {OWN} AND team_id = %s",
-                         (list(counted.get(team, NO_RESULT)), edition, team))
-        if teams:
-            _publish(conn, edition)  # api.standings may serve the official table again
-
     moved, caught_up = _repeat_state(conn, edition, stored, observed, counted)
     if not caught_up:
         return
-    renew(moved)
+    conn.execute(f"UPDATE core.standings_official SET as_of = %s WHERE {OWN} AND as_of IS DISTINCT FROM %s",
+                 (now, edition, now))
+    for team in sorted(moved):
+        conn.execute(f"UPDATE core.standings_official SET basis = %s::smallint[] WHERE {OWN} AND team_id = %s",
+                     (list(counted.get(team, NO_RESULT)), edition, team))
+    if moved:
+        _publish(conn, edition)  # api.standings may serve the official table again
 
 
 def _current_edition(conn, key):
@@ -1511,7 +1502,7 @@ def _qualified(conn, key, edition, tables, gender, now, *, argentina_year=None):
 
 def _calendar_gap(conn, edition, rows, counted, now):
     """Report each outstanding discrepancy once. A published table cannot identify a missing score."""
-    if not counted or any(row["played"] < counted.get(team, NO_RESULT)[0] for team, row in rows.items()):
+    if any(row["played"] < counted.get(team, NO_RESULT)[0] for team, row in rows.items()):
         return
     ahead = {team: (row["played"], counted.get(team, NO_RESULT)[0]) for team, row in rows.items()
              if row["played"] > counted.get(team, NO_RESULT)[0]}
@@ -1526,12 +1517,14 @@ def _calendar_gap(conn, edition, rows, counted, now):
           AND coalesce(m.kickoff_at, m.match_date::timestamptz) < %s
         ORDER BY m.id""", (edition, list(ahead), list(ahead), now - timedelta(days=1))):
         pending["stale" if status == "not_started" else status].append(str(mid))
+    if not pending and not any(stats[0] for stats in counted.values()):
+        return  # no settled score yet and no concrete overdue fixture
     figures = " ".join(f"{team}:{p}/{n}" for team, (p, n) in sorted(ahead.items()))
     detail = " ".join(f"{status}={','.join(ids)}" for status, ids in sorted(pending.items()))
     failure_once(conn, "CALENDAR_BEHIND", f"official/settled {figures} {detail}".rstrip(), edition)
 
 
-def _closed_phases(fresh, members):
+def _closed_phases(fresh, members, native_groups):
     """A full table, or complementary groups covering both sides of each match once.
     Previously imported named groups sometimes repeat a whole table (e.g. Iceland).
     Keep that table separate. Never combine overlapping rankings such as best thirds.
@@ -1547,12 +1540,19 @@ def _closed_phases(fresh, members):
                 yield stage, rows
             else:
                 parts.append(rows)
+        # A runners-up table can overlap several scheduled groups. Use only a
+        # complete, disjoint partition independently attested by the fixtures.
+        if stage is None and native_groups:
+            native = [rows for rows in parts if rows.keys() in native_groups.values()]
+            if len(native) == len(native_groups) and sum(map(len, native)) == len(members) and set().union(*native) == members:
+                yield "regular", {club: row for rows in native for club, row in rows.items()}
+                continue
         together = {club: row for rows in parts for club, row in rows.items()}
         if together.keys() == members and sum(map(len, parts)) == len(members):
             yield "playoffs" if stage is None and len(parts) < len(groups) else stage, together
 
 
-def _verify_goals(conn, edition, fresh, members, counted, now):
+def _verify_goals(conn, edition, fresh, members, counted, now, native_groups):
     """Reject impossible scores before publishing, retaining the provider's points and tiebreakers."""
     # The stored publication basis counts finished regular games. For this comparison
     # only, also count scored awards, and separate split games from regular rounds.
@@ -1571,7 +1571,7 @@ def _verify_goals(conn, edition, fresh, members, counted, now):
         return {team: tuple(a + b for a, b in zip(base.get(team, NO_RESULT), tallies[team])) for team in members}
 
     regular = plus(counted, False)
-    for stage, rows in _closed_phases(fresh, members):
+    for stage, rows in _closed_phases(fresh, members, native_groups):
         if (sum(r["played"] for r in rows.values()) % 2
                 or all(r["drawn"] is not None for r in rows.values()) and sum(r["drawn"] for r in rows.values()) % 2
                 or all(r["won"] is not None and r["lost"] is not None for r in rows.values())
@@ -1663,14 +1663,18 @@ def run(conn, get, scope, now):
     members = {team for (team,) in conn.execute("SELECT team_id FROM core.team_seasons WHERE competition_season_id = %s", (edition,))} - placeholders
     if argentina_year is not None:  # a registered club without any fixture is no member
         members -= _argentina_clubs(conn, edition)[1]
-    if not stored:
-        _first_observation(conn, key, edition, season, native_label, kind, name, country, resolved, teams, members, placeholders=placeholders)
+    played_by, native_groups = members, {}
+    if not stored or any(clubs != members for clubs in _clubs_by_table(fresh).values()):
+        calendar = _calendar_roster(conn, edition, members, placeholders)
+        played_by, _, native_groups, _ = calendar
+        if not stored:
+            _first_observation(conn, key, edition, season, native_label, kind, name, country, resolved, teams, calendar)
     # PitchAPI can omit the competition kind. Use the same domestic-league
     # test as the first observation, still restricted to the reviewed edition.
     if review and _is_league(kind, name, country):
         reviewed_league_results.reconcile(conn, edition, year, review, fresh, counted, now)
     compare(conn, edition, (key, season), fresh, stored, members, {team: row["name"] for (_, team), row in fresh.items()}, counted, now)
-    _verify_goals(conn, edition, fresh, members, counted, now)
+    _verify_goals(conn, edition, fresh, played_by, counted, now, native_groups)
     if {k: {f: r[f] for f in FIELDS} for k, r in fresh.items()} == {k: {f: r[f] for f in FIELDS} for k, r in stored.items()}:
         repeat(conn, edition, stored, observed, counted, now)
         return 0, 0
@@ -1694,8 +1698,4 @@ def run(conn, get, scope, now):
 def _store_spellings(conn, resolved, teams):
     for _, _, rows in resolved:
         for row in rows:
-            conn.execute(
-                """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                   VALUES ('team', %s, %s, %s, 'source_spelling', 'sportscore') ON CONFLICT DO NOTHING""",
-                (teams[row["name"]], row["name"], normalize(row["name"]) or row["name"].lower()),
-            )
+            spelling_row(conn, teams[row["name"]], "sportscore", row["name"])

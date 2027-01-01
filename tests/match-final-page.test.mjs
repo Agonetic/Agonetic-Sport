@@ -41,6 +41,9 @@ const baseOf = (status, more) => ({
   away: { id: "t_a", name: "Deux", score: status === "in_play" ? null : 1 }, ...more,
 });
 const FULL = { stats: [{ key: "totalShots", home: 9, away: 4 }] };
+const CORE_GOALS = ["t_h", "t_a", "t_h"].map((team_id, i) => ({
+  event_type: "goal", team_id, seq: i + 1, minute: 12 + i * 30, period: i < 2 ? "first_half" : "second_half",
+}));
 
 /** The key of the match's page, from the real route. */
 const routed = async (page) => {
@@ -64,7 +67,7 @@ async function open(t, { endpoints = false, fallback, minutes = 113, feed = null
   const { matchResourceKey } = await src("services/match-resources.js");
   const { default: MatchDetail } = await compile("components/MatchDetail.jsx", await given("components/MatchDetail.jsx", {
     "next/link": component("Link"),
-    "next/navigation": { useSearchParams: () => new URLSearchParams() },
+    "next/navigation": { useSearchParams: () => new URLSearchParams(page.window.location.search) },
     "../hooks/FootballContext.jsx": {
       useFootball: () => football,
     },
@@ -84,11 +87,20 @@ async function open(t, { endpoints = false, fallback, minutes = 113, feed = null
     },
     "../hooks/useEarlyLive.js": { __esModule: true, default: (_, pending) => (say.probing = pending, null) },
     "../hooks/useFinalRead.js": await compile("hooks/useFinalRead.js", {}),
-    "../hooks/useLeagueSeason.js": { __esModule: true, default: () => ({ loading: true }) },
+    "../hooks/useLeagueSeason.js": { __esModule: true, default: () => say.season || { loading: true } },
     "../hooks/useCrestColours.js": { __esModule: true, default: () => ({}) },
     "../services/resources.js": {
       useResource: () => ({}), useResourceState: () => say.curve || ({}),
-      updateResource: (key, value) => (say.published.push(value), publish(value)),
+      updateResource: (key, value) => {
+        if (key === summaryKey) {
+          say.published.push(value);
+          publish(value);
+        } else {
+          assert.equal(key, matchResourceKey(football.client, "section", ID, "events", "snapshot", 0));
+          say.timelines++;
+          say.timeline = value;
+        }
+      },
       rereadResources: (test) => {
         if (test("match-win-probability:" + ID)) say.curves++;
         if (test(matchResourceKey(football.client, "section", ID, "events", "snapshot", 0))) say.timelines++;
@@ -125,10 +137,10 @@ async function open(t, { endpoints = false, fallback, minutes = 113, feed = null
     client.endpointResponse = async (_, section) => {
       assert.equal(section, "events");
       say.requests.push(Math.round((Date.now() - opened) / 1000));
-      if (say.events) return { data: { events: [GOAL] }, source: "api" };
+      if (say.events) return { data: { events: say.events === true ? CORE_GOALS : say.events }, source: "api" };
       throw Object.assign(new Error("HTTP 404"), { status: 404, code: "NOT_COLLECTED" });
     };
-    say.getEvents = () => client.ensureEndpoint({ id: ID }, "events");
+    say.getEvents = (force) => client.ensureEndpoint({ id: ID }, "events", force);
     football.client = client;
   }
   const opened = Date.now(), summaryKey = matchResourceKey(football.client, "summary", ID);
@@ -168,7 +180,11 @@ async function open(t, { endpoints = false, fallback, minutes = 113, feed = null
       });
   };
   return {
-    say, wait, window: page.window,
+    say, wait, text, window: page.window,
+    block: (name) => all((e) => e.type?.name === name)[0],
+    phoneTitle: () => all((e) => e.type === "h1")[0]?.props["data-phone-title"],
+    teams: () => all((e) => e.props.className?.startsWith?.("scoreboard-team")).map(({ props }) =>
+      renderToStaticMarkup(h("a", { href: props.href, className: props.className }, props.children))),
     tell: async ({ cached, ...change }) => {
       Object.assign(say, change);
       await React.act(async () => (cached && publish(cached), wake((n) => n + 1)));
@@ -192,6 +208,24 @@ async function open(t, { endpoints = false, fallback, minutes = 113, feed = null
     }),
   };
 }
+
+test("reselecting Analyses keeps the topic, range and chosen pass network", async (t) => {
+  const page = await open(t, { base: baseOf("finished", FULL) });
+  const { location, history } = page.window;
+  const link = `/matchs/?id=${ID}&view=analyses&period=first&network=away&passView=out#passes`;
+  history.replaceState = (_, __, url) => { location.href = new URL(url, location).href; };
+  history.replaceState(null, "", link);
+  await page.tell({});
+  assert.equal(page.seen().view, "analyses");
+  page.block("MatchViewTabs").props.onChange("analyses");
+  assert.equal(location.pathname + location.search + location.hash, link);
+  page.block("MatchViewTabs").props.onChange("lineups");
+  assert.equal(location.searchParams.get("view"), "lineups");
+  assert.equal(location.hash, "");
+  assert.equal(location.searchParams.has("network"), false);
+  assert.equal(location.searchParams.has("passView"), false);
+});
+
 const LIVE = { view: "live", final: false, status: "Terminé", score: "2 – 1", goals: 1, listening: true };
 const isLive = (page, more) => {
   const { stats, ...seen } = page.seen();
@@ -483,7 +517,7 @@ test("FW2 direct visit with statistics recovers a cached 404 and the probability
   page.say.events = true;
   await page.wait(180);
   isFinal(page);
-  assert.deepEqual((await page.say.getEvents()).data?.events, [GOAL]);
+  assert.deepEqual((await page.say.getEvents()).data?.events, CORE_GOALS);
   assert.ok(page.say.requests.some((s) => s >= 30 && s < 210));
   assert.equal(page.say.timelines, 1);
   assert.equal(page.say.curves, 1);
@@ -550,8 +584,215 @@ test("FW2 statistics arrive before a late goal on an open page with no event fee
   page.say.events = true;
   await page.wait(110);
   assert.ok(page.say.requests.some((s) => s >= 100 && s < 210));
-  assert.deepEqual((await page.say.getEvents()).data?.events, [GOAL]);
+  assert.deepEqual((await page.say.getEvents()).data?.events, CORE_GOALS);
   assert.equal(page.mounts(), 1);
+});
+
+const pending = baseOf("in_play", { status: "not_started" });
+
+test("the live label waits for both scores before saying the score was collected", async (t) => {
+  const page = await open(t, { minutes: 26 });
+  assert.equal(page.seen().status, "En direct");
+  const home = { ...pending.home, score: 0 };
+  await page.tell({ cached: baseOf("in_play", { home }) });
+  assert.equal(page.seen().status, "En direct");
+  await page.tell({ cached: baseOf("in_play", { home, away: { ...pending.away, score: 0 } }) });
+  assert.equal(page.seen().status, "Score collecté");
+});
+
+test("a midnight countdown waits until the season confirms the kickoff", async (t) => {
+  const base = { ...pending, timeUtc: "2026-12-27T00:00:00Z", date: "2026-12-27" };
+  const page = await open(t, { minutes: 265, base });
+  assert.equal(page.text("scoreboard-countdown"), null);
+  await page.tell({ season: { matches: Array(5).fill(base) } });
+  assert.equal(page.text("scoreboard-countdown"), null);
+  await page.tell({ season: { matches: Array(4).fill(base) } });
+  assert.match(page.text("scoreboard-countdown"), /35/);
+});
+
+const abandoned = (statusReason, score = { home: null, away: null }) => feedOf("abandoned", ["score"], {
+  statusReason, score, events: [], stats: [], minute: null, period: null,
+});
+
+test("an awarded result remains visible until the official summary replaces it", async (t) => {
+  const feed = abandoned("awarded", { home: 3, away: 0 });
+  const page = await open(t, { minutes: 60, base: pending, feed });
+  assert.equal(page.seen().score, "3 – 0");
+  assert.equal(page.phoneTitle(), "Un 3–0 Deux");
+  await page.tell({ base: baseOf("awarded") });
+  await page.wait(17);
+  assert.equal(page.seen().score, "2 – 1");
+  assert.equal(page.seen().listening, false);
+});
+
+for (const reason of ["postponed", "canceled"]) {
+  test("an unplayed match stays on context during the " + reason + " handoff", async (t) => {
+    const page = await open(t, { minutes: -2, base: pending, feed: abandoned(reason) });
+    const before = page.seen();
+    assert.equal(before.view, "context");
+    assert.equal(page.preview(), false);
+    assert.equal(page.block("MatchViewTabs").props.views.length, 3);
+    await page.tell({ base: { ...pending, status: reason } });
+    await page.wait(17);
+    assert.equal(page.seen().listening, false);
+    assert.deepEqual(page.seen(), { ...before, listening: false });
+  });
+}
+
+test("a match interrupted during play does not revert to pre-match context", async (t) => {
+  const page = await open(t, { minutes: 60, base: pending, feed: { ...abandoned("abandoned"), minute: 56 } });
+  assert.equal(page.seen().view, "overview");
+});
+
+test("the scoreboard keeps both club links, formations and named scorer annotations", async (t) => {
+  const base = { ...pending, home: { ...pending.home, formation: "4-4-2" } };
+  const events = ["own_goal", "penalty_goal", "missed_penalty", "red_card"].map((type, i) => ({
+    ...GOAL, type, seq: i + 1, playerName: i === 1 ? null : "Un Joueur",
+  }));
+  const page = await open(t, { base, feed: feedOf("in_play", [], { events }) });
+  const [home, away] = page.teams();
+  assert.match(home, /href="\/clubs\/" class="scoreboard-team".*<strong>Un<\/strong>.*scoreboard-formation">4-4-2/);
+  assert.match(away, /href="\/clubs\/" class="scoreboard-team scoreboard-away".*<strong>Deux<\/strong>/);
+  assert.doesNotMatch(away, /scoreboard-formation/);
+  const board = renderToStaticMarkup(page.block("LiveTimeline"));
+  const labels = [...board.matchAll(/<strong>([^<]+)<\/strong><span>([^<]+)<\/span>/g)].map(([, name, minute]) => [name, minute]);
+  assert.equal(labels.length, 4);
+  assert.match(labels[0][1], /^12’ .+/);
+  assert.notEqual(labels[1][0], "Un Joueur");
+  assert.equal(labels[1][1], "12’");
+  assert.match(labels[2][1], /^12’ .+/);
+  assert.match(board, /class="sr-only"/);
+});
+
+test("the scoreboard and live list keep goals of unknown team neutral", async (t) => {
+  const events = [null, "t_a", "t_h"].map((teamId, i) => ({ ...GOAL, teamId, seq: i + 1, minute: 51 + i }));
+  const feed = feedOf("in_play", [], { events });
+  const page = await open(t, { feed });
+  const board = renderToStaticMarkup(page.block("LiveTimeline"));
+  assert.deepEqual([...board.matchAll(/<li class="is-([^"]+)"/g)].map(([, side]) => side), ["neutral", "away", "home"]);
+  const html = await renderLive(feed);
+  assert.deepEqual([...html.matchAll(/data-side="([^"]+)"/g)].map(([, side]) => side).sort(), ["away", "home", "neutral"]);
+});
+
+async function renderLive(feed) {
+  const { default: MatchLive } = await compile("components/MatchLive.jsx", await given("components/MatchLive.jsx", {
+    "../hooks/useMatchSection.js": { __esModule: true, default: () => ({}) },
+    "../hooks/useOppositionClub.js": { __esModule: true, default: () => ({}) },
+    "../services/forecasts.js": { useMatchWinProbability: () => null, withLive: () => null, probabilityLines: () => null },
+    "./UI.jsx": { Card: ({ children }) => children, Empty: () => null },
+  }));
+  const match = baseOf("in_play", { home: { ...pending.home, formation: "4-4-2" } });
+  return renderToStaticMarkup(h(MatchLive, { match, live: feed }));
+}
+
+test("live statistics identify the metric before both team values, including cards and formations", async () => {
+  const html = await renderLive(feedOf("in_play", [], {
+    stats: STATS.map((stats) => ({ ...stats, shotsOnTarget: 2 })),
+    events: ["red_card", "yellow_card", "yellow_card"].map((type, i) => ({ ...GOAL, type, seq: i + 1 })),
+  }));
+  const rows = [...html.matchAll(/<dl\b[^>]*>(.*?)<\/dl>/g)].flatMap(([, dl]) =>
+    [...dl.matchAll(/<div\b[^>]*>(.*?)<\/div>/g)].map(([, row]) => row));
+  assert.equal(rows.length, 4);
+  for (const row of rows)
+    assert.deepEqual([...row.matchAll(/<(dt|dd)\b/g)].map(([, tag]) => tag), ["dt", "dd", "dd"]);
+  const figures = (row) => [...row.matchAll(/<dd\b[^>]*>(.*?)<\/dd>/g)].map(([, cell]) => cell.replace(/<[^>]+>/g, ""));
+  assert.deepEqual(figures(rows[0]), ["22 %", "50 %"]);
+  assert.deepEqual(figures(rows[2]), ["21", "0"]);
+  assert.deepEqual(figures(rows[3]), ["4-4-2", "—"]);
+});
+
+for (const [label, rows] of [
+  ["one card", []],
+  ["a goal and two shoot-out kicks", CORE_GOALS.map((g, i) => i ? { ...g, period: "penalties" } : g)],
+]) {
+  test("FW2 recovers every scorer after receiving " + label, async (t) => {
+    const page = await open(t, { endpoints: true, base: baseOf("finished", FULL) });
+    const card = { event_type: "yellowcard", team_id: "t_h", minute: 1 };
+    page.say.events = [card, ...rows];
+    await page.say.getEvents();
+    await page.wait(120);
+    assert.deepEqual((await page.say.getEvents()).data.events[0], card);
+    page.say.events = [card, ...CORE_GOALS];
+    await page.wait(126);
+    assert.deepEqual((await page.say.getEvents()).data.events, page.say.events);
+    assert.deepEqual(page.say.timeline?.data.events, page.say.events, "the page gets the same complete list without a second fetch");
+    assert.equal(page.say.timelines, 1);
+    const count = page.say.requests.length;
+    await page.wait(240);
+    assert.equal(page.say.requests.length, count);
+    assert.ok(count <= 19);
+  });
+}
+
+test("FW2 a corrected score can change the credited side without changing the number of goals", async (t) => {
+  const home = { ...pending.home, score: 1 };
+  const page = await open(t, { endpoints: true, base: baseOf("finished", { ...FULL, home }) });
+  const pair = CORE_GOALS.slice(0, 2);
+  page.say.events = pair;
+  await page.say.getEvents();
+  await page.wait(20);
+  assert.equal(page.say.requests.length, 1);
+  await page.tell({ cached: baseOf("finished", { ...FULL, away: { ...pending.away, score: 0 } }) });
+  page.say.events = [pair[0], { ...pair[1], is_own_goal: true }];
+  await page.wait(110);
+  assert.deepEqual(page.say.timeline?.data.events, page.say.events);
+  const count = page.say.requests.length;
+  await page.wait(180);
+  assert.equal(page.say.requests.length, count);
+});
+
+test("FW17 a corrected final hides and refreshes the old draw curve independently of the timeline", async (t) => {
+  const base = baseOf("finished", { ...FULL, home: { ...pending.home, score: 1 } });
+  const page = await open(t, { endpoints: true, base });
+  page.say.events = CORE_GOALS.slice(0, 2);
+  await page.say.getEvents();
+  const old = { status: "finished", points: [{ score: [0, 0] }, { score: [1, 1], draw: 1 }], penalties: [5, 4] };
+  await page.tell({ outcome: old, curve: { value: old } });
+  await page.wait(30);
+  assert.equal(page.probabilities(), old);
+  assert.equal(page.say.curves, 0);
+  page.say.events = true;
+  await page.say.getEvents(true);
+  await page.tell({ cached: baseOf("finished", FULL) });
+  assert.equal(page.probabilities(), null);
+  assert.equal(page.bannerNote(null), null);
+  await page.wait(80);
+  assert.ok(page.say.curves > 0);
+  const corrected = { status: "finished", points: [{ score: [0, 0] }, { score: [2, 1], home: 1 }] };
+  await page.tell({ outcome: corrected, curve: { value: corrected } });
+  assert.equal(page.probabilities(), corrected);
+  const count = page.say.curves;
+  await page.wait(240);
+  assert.equal(page.say.curves, count);
+  assert.equal(page.say.requests.length, 2);
+});
+
+test("a reminder cannot download after kickoff, including from an already-open popup", async (t) => {
+  const page = openPage(t);
+  t.mock.timers.enable({ apis: ["Date"], now: KICKOFF - 2 * MINUTE });
+  const downloads = [];
+  const { default: MatchAlertButton } = await compile("components/MatchAlertButton.jsx", await given("components/MatchAlertButton.jsx", {
+    "../services/match-alerts.js": {
+      ...await src("services/match-alerts.js"),
+      downloadMatchIcs: (match, options) => downloads.push({ match, ...options }),
+    },
+  }));
+  const trigger = (e) => e.props["aria-expanded"] !== undefined;
+  const download = (e) => e.type === "button" && e.props.title;
+  const screen = await page.mount(MatchAlertButton, { match: pending });
+  await screen.fire(trigger);
+  t.mock.timers.tick(2 * MINUTE);
+  await screen.fire(download);
+  assert.equal(downloads.length, 0);
+  for (const hours of [0, 6, 24, 51]) {
+    t.mock.timers.setTime(KICKOFF + hours * 60 * MINUTE);
+    await screen.render({ match: pending });
+    assert.equal(screen.has(trigger), false);
+  }
+  await screen.render({ match: { ...pending, timeUtc: null, date: "2026-12-30" } });
+  if (!screen.has(download)) await screen.fire(trigger);
+  await screen.fire(download);
+  assert.deepEqual(downloads.map((d) => d.alarms), [[]]);
 });
 
 test("a stale missing result offers context, without pre-match predictions or a countdown", async (t) => {

@@ -187,15 +187,6 @@ function ProbableNotes({ p, basis }) {
   );
 }
 
-function ProbableLine({ p, basis }) {
-  return (
-    <>
-      <p className={tip.bubbleHead}>{p.name}</p>
-      <ProbableNotes p={p} basis={basis} />
-    </>
-  );
-}
-
 function PlayerLine({ p, row }) {
   const { t, td, lang } = useI18n();
   const facts = [
@@ -292,8 +283,6 @@ function Marker({
         positionId={p.positionId}
         replaces={p.probable ? <ProbableNotes p={p} basis={basis} /> : null}
       />
-    ) : p.probable ? (
-      <ProbableLine p={p} basis={basis} />
     ) : (
       <PlayerLine p={p} row={row} />
     );

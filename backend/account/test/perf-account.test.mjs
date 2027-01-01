@@ -29,9 +29,9 @@ test("PERF-ACC-1: store retries once on 57P05 idle timeout at BEGIN/read, never 
             err.code = "57P05";
             throw err;
           }
-          if (sql.includes("account.preferences")) return { rowCount: 1, rows: [{ is_erased: false, document: { v: 1 }, revision: 3, updated_at: "2026-11-30T00:00:00Z" }] };
-          if (sql.includes("account.erasures")) return { rowCount: 0, rows: [] };
-          return { rowCount: 1, rows: [{ is_erased: false, created: false, is_onboarded: true, level: 1 }] };
+          assert.match(sql, /account\.preferences\b/);
+          assert.match(sql, /account\.erasures\b/);
+          return { rowCount: 1, rows: [{ is_erased: false, document: { v: 1 }, revision: 3 }] };
         },
         release(err) {
           if (err) releasedWithError++;
@@ -42,59 +42,44 @@ test("PERF-ACC-1: store retries once on 57P05 idle timeout at BEGIN/read, never 
   const store = createStore({ pool: fakePool });
   const res = await store.handle({ command: "getPreferences", accountId: "acc-idle" });
   assert.equal(res.ok, true, "57P05 must transparently retry once and succeed");
+  assert.deepEqual(res.value, { contract: { v: 1 }, revision: 3 });
   assert.equal(connects, 2, "must reconnect once after 57P05");
   assert.equal(releasedWithError, 1, "dead client must be destroyed on release");
 
-  // Write transaction retries once when BEGIN itself fails with 57P05.
-  let beginConnects = 0;
-  const beginDropPool = {
-    async connect() {
-      const attempt = ++beginConnects;
-      return {
-        async query(sql) {
-          if (attempt === 1 && sql === "BEGIN") {
-            const err = new Error("terminating connection due to idle-session timeout");
-            err.code = "57P05";
-            throw err;
-          }
-          if (sql.includes("account.erasures")) return { rowCount: 0, rows: [] };
-          if (sql.includes("INSERT INTO account.preferences")) return { rowCount: 1, rows: [{ revision: 1 }] };
-          return { rowCount: 1, rows: [] };
-        },
-        release() {},
-      };
-    },
-  };
+  function writePool(faultAt) {
+    return {
+      connects: 0,
+      async connect() {
+        const attempt = ++this.connects;
+        return {
+          async query(sql) {
+            if (sql === faultAt) {
+              if (sql === "COMMIT") throw new Error("Connection terminated unexpectedly");
+              if (attempt === 1) throw Object.assign(new Error("terminating connection due to idle-session timeout"), { code: "57P05" });
+            }
+            if (sql.includes("account.erasures")) return { rowCount: 0, rows: [] };
+            if (sql.includes("INSERT INTO account.preferences")) return { rowCount: 1, rows: [{ revision: 1 }] };
+            return { rowCount: 1, rows: [] };
+          },
+          release() {},
+        };
+      },
+    };
+  }
+
+  const beginDropPool = writePool("BEGIN");
   const beginRetryStore = createStore({ pool: beginDropPool });
   const beginOk = await beginRetryStore.handle({ command: "putPreferences", accountId: "acc-begin", preferences: contract() });
   assert.equal(beginOk.ok, true, "57P05 on BEGIN must retry once and succeed");
-  assert.equal(beginConnects, 2);
+  assert.equal(beginDropPool.connects, 2);
 
-  // Connection loss AFTER BEGIN (including during COMMIT) on a write must NEVER retry.
-  let writeConnects = 0;
-  const commitDropPool = {
-    async connect() {
-      writeConnects++;
-      return {
-        async query(sql) {
-          if (sql === "COMMIT") {
-            const err = new Error("Connection terminated unexpectedly");
-            throw err;
-          }
-          if (sql.includes("account.erasures")) return { rowCount: 0, rows: [] };
-          if (sql.includes("INSERT INTO account.preferences")) return { rowCount: 1, rows: [{ revision: 1 }] };
-          return { rowCount: 1, rows: [] };
-        },
-        release() {},
-      };
-    },
-  };
+  const commitDropPool = writePool("COMMIT");
   const writeStore = createStore({ pool: commitDropPool });
   await assert.rejects(
     writeStore.handle({ command: "putPreferences", accountId: "acc-commit", preferences: contract() }),
     /Connection terminated/,
   );
-  assert.equal(writeConnects, 1, "write that dropped after BEGIN / during COMMIT must NEVER be retried");
+  assert.equal(commitDropPool.connects, 1, "write that dropped after BEGIN / during COMMIT must NEVER be retried");
 });
 
 test("PERF-ACC-2: session executes in 1 post-lock CTE (<=4 SQL incl. BEGIN/lock/COMMIT), getPreferences in 1 SQL, and concurrent erase+session never resurrects erased GDPR account", { skip }, async () => {
@@ -116,12 +101,10 @@ test("PERF-ACC-2: session executes in 1 post-lock CTE (<=4 SQL incl. BEGIN/lock/
   const store = createStore({ pool: tracedPool });
 
   // First session creates account with 1 post-lock work statement (<=4 total incl. BEGIN/lock/COMMIT; was 8).
-  queries.length = 0;
   const first = await store.handle({ command: "session", accountId: "perf-1" });
   assert.deepEqual(first, { ok: true, value: { created: true, level: 1, isOnboarded: false, weekly: null } });
   assert.ok(queries.length <= 4, `session ran ${queries.length} SQL statements (expected <=4): ${queries.join(" | ")}`);
 
-  // Repeat session same day returns created:false without rewriting xmin.
   const xminBefore = (await db.query("SELECT xmin::text FROM account.accounts WHERE account_id = 'perf-1'")).rows[0].xmin;
   queries.length = 0;
   const second = await store.handle({ command: "session", accountId: "perf-1" });
@@ -130,13 +113,11 @@ test("PERF-ACC-2: session executes in 1 post-lock CTE (<=4 SQL incl. BEGIN/lock/
   const xminAfter = (await db.query("SELECT xmin::text FROM account.accounts WHERE account_id = 'perf-1'")).rows[0].xmin;
   assert.equal(xminAfter, xminBefore, "same-day repeat session must not rewrite row");
 
-  // getPreferences executes in 1 SQL statement.
   queries.length = 0;
   const emptyPrefs = await store.handle({ command: "getPreferences", accountId: "perf-1" });
   assert.deepEqual(emptyPrefs, { ok: true, value: { contract: null, revision: null } });
   assert.equal(queries.length, 1, `getPreferences ran ${queries.length} SQL statements (expected 1): ${queries.join(" | ")}`);
 
-  // Erased account still refused by both session and getPreferences.
   await store.handle({ command: "erase", accountId: "perf-1" });
   for (const command of ["session", "getPreferences"]) {
     queries.length = 0;

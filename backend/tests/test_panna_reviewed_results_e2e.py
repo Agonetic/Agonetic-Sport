@@ -470,6 +470,25 @@ raise SystemExit(__main__.main(["--mode", "repair-cup-overlap", "--dry-run"]))
         self.assertIn(CROATIA[0], plan["held"])
         self.assertEqual(self.read(mid), CROATIA[5])
 
+    def test_withdrawn_period_cannot_confirm_a_shared_match_even_after_preview(self):
+        from vega.panna.reviewed_results import repair
+
+        mid, _ed, home, _away = self.dual(CROATIA)
+        plan = self.command("--dry-run")
+        self.assertEqual(plan["matches"], 1)
+        for period, kind in [(1, 43), (2, 84), (3, None), (4, 43), (5, 84)]:
+            with self.subTest(period=period, kind=kind), self.db.transaction(force_rollback=True):
+                self.x("""UPDATE core.match_actions SET type_code=%s
+                          WHERE season_id=2022 AND match_id=%s AND period_code=%s""", (kind, mid, period))
+                self.x("SET LOCAL ROLE vega_collect")
+                before = self.snapshot()
+                held = repair(self.db, dry_run=False, at_most=1, plan_sha256=plan["plan"], key=None)
+                self.assertEqual((held["status"], held["matches"]), ("changed", 0))
+                self.assertEqual(self.snapshot(), before)
+        self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,team_id,type_code,period_code,minute)
+                  VALUES(2022,%s,6,%s,43,3,101)""", (mid, home))
+        self.assertEqual(self.command("--dry-run")["matches"], 1)
+
     def test_an_explicit_period_in_the_feed_prevents_removing_extra_time(self):
         mid, _, h, _ = self.dual(CAMBRIDGE)
         self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,team_id,type_code,period_code,minute)

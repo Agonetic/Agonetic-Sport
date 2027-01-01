@@ -23,7 +23,7 @@ SG=$(output vega-v2-database WorkerSecurityGroup)
 
 # A one-off task with its command replaced; waits for it and prints how it ended.
 run() {
-  local family=$1 container=$2 command=$3 task state code
+  local family=$1 container=$2 command=$3 task state code missing=0
   task=$(aws ecs run-task --cluster vega-v2 --task-definition "$family" --launch-type FARGATE \
     --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SG],assignPublicIp=ENABLED}" \
     --overrides "{\"containerOverrides\":[{\"name\":\"$container\",\"command\":$command}]}" \
@@ -35,7 +35,12 @@ run() {
       { echo "$family: could not read task status" >&2; return 1; }
     case "$state" in
       STOPPED) break ;;
-      PROVISIONING|PENDING|ACTIVATING|RUNNING|DEACTIVATING|STOPPING|DEPROVISIONING) sleep 60 ;;
+      None|'')
+        # A newly acknowledged task can take time to appear in describe-tasks.
+        missing=$((missing + 1))
+        if (( missing > 12 )); then echo "$family: could not find accepted task $task" >&2; return 1; fi
+        sleep 10 ;;
+      PROVISIONING|PENDING|ACTIVATING|RUNNING|DEACTIVATING|STOPPING|DEPROVISIONING) missing=0; sleep 60 ;;
       *) echo "$family: unexpected task status '$state'" >&2; return 1 ;;
     esac
   done
@@ -50,7 +55,7 @@ echo "== 1. The read API answers"
 get "/api/status" >/dev/null
 
 echo "== 2. Backfill $LEAGUE $LABEL: the league in the catalogue (its seasons), its calendar, then the 13 families of every finished match"
-run vega-v2-backfill backfill "[\"--lanes\",\"backfill\",\"--until-idle\",\"--backfill-from\",\"$SEASON\",\"--backfill-to\",\"$SEASON\",\"--backfill-competitions\",\"$LEAGUE\"]"
+run vega-v2-backfill backfill "[\"--lanes\",\"backfill\",\"--calc-work\",\"off\",\"--until-idle\",\"--backfill-from\",\"$SEASON\",\"--backfill-to\",\"$SEASON\",\"--backfill-competitions\",\"$LEAGUE\"]"
 
 if [ -n "$ARCHIVES" ]; then
   echo "== 3. Archive season $ARCHIVE_SEASON"

@@ -450,13 +450,23 @@ class ChecksumPreflightTest(unittest.TestCase):
             WHERE tgrelid = 'ops.reep_links'::regclass AND NOT tgisinternal ORDER BY tgname"""
         before = x(triggers).fetchall()
         self.assertEqual(len([r for r in before if r[0].startswith("vega_change_")]), 4)
+        # 343–355 run while collecting. Widening the grade columns in 356 requires a stopped worker.
+        for path in (ROOT / "sql").glob("*.sql"):
+            if "343" <= path.name < "356":
+                shutil.copyfile(path, previous / "sql" / path.name)
         for _ in range(2):
-            done = run_cli(ROOT, "--online")
+            done = run_cli(previous, "--online")
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertEqual(x(triggers).fetchall(), before)
             self.assertTrue(x("""SELECT EXISTS (SELECT 1 FROM ops.data_sources
                 WHERE source = 'ops.reep_links' AND relation = 'api.player_profiles')""").fetchone()[0])
         self.assertIn("migrations applied=0 ", done.stdout)
+        stopped = run_cli(ROOT, "--online")
+        self.assertEqual(stopped.returncode, 3, stopped.stdout + stopped.stderr)
+        self.assertIn("356_match_grade_precision.sql", stopped.stderr)
+        migrate(ROOT)
+        self.assertEqual(x(triggers).fetchall(), before)
+        self.assertEqual(run_cli(ROOT, "--online").returncode, 0)
         self.verify(ROOT, 0, "unknown=0 changed=0 pending=0")
 
     def test_verify_cannot_be_combined_with_apply(self):

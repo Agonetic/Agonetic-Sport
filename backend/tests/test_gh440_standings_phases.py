@@ -558,7 +558,28 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
         self.assertNotIn("stage", table)
         self.assertEqual([(r["name"], r["played"]) for r in table["rows"]], [(r["team"], 3) for r in regular["rows"]])
 
-        play(clausura, datetime(2026, 11, 20, 20, tzinfo=timezone.utc), "regular", "2")
+        start = datetime(2026, 11, 20, 20, tzinfo=timezone.utc)
+        play(clausura[:1], start, "regular", "2")
+        partial = rows(clausura[:1])
+        idle = next(r for r in partial["rows"] if r["team"] == "Atlas")
+        idle.update(gf=1, ga=1)
+        with self.subTest("an idle club has no goals"):
+            with self.assertRaisesRegex(SourceError, "DUPLICATE_GROUP"):
+                self._observe([regular, total, partial], NOW + timedelta(hours=7), key)
+            self.assertEqual(stored(), accepted)
+        idle.update(gf=0, ga=0)
+        self._observe([regular, total, partial], NOW + timedelta(hours=7), key)
+        midway = stored()
+        self.assertEqual(sorted(r[4] for r in midway if r[0] == "clausura"), [0, 0, 1, 1])
+        play(clausura[1:], start + timedelta(days=1), "regular", "3")
+        last_day = (start + timedelta(days=len(clausura) - 1)).date()
+        last = self.db.execute("""UPDATE core.matches SET kickoff_at=NULL, match_date=NULL
+                                  WHERE competition_season_id=%s AND match_date=%s RETURNING id""", (edition, last_day)).fetchone()[0]
+        with self.subTest("a result without a date cannot establish which half was played"):
+            with self.assertRaisesRegex(SourceError, "DUPLICATE_GROUP"):
+                self._observe([regular, total, rows(clausura)], NOW + timedelta(hours=8), key)
+            self.assertEqual(stored(), midway)
+        self.db.execute("UPDATE core.matches SET match_date=%s WHERE id=%s", (last_day, last))
         self.assertEqual(observe([regular, total, rows(clausura)], NOW + timedelta(hours=9)), "ok")
         self.assertEqual([(stage, played) for stage, _, _, _, played, _ in stored()], [("apertura", 3)] * 4 + [("clausura", 3)] * 4)
         both = stored()

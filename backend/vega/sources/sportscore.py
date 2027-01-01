@@ -378,9 +378,11 @@ def _verify_clausura_rows(matches, teams, ap_rows, cl_rows):
     """Positively verify Clausura rows against post-Apertura finished matches in `core.matches`
     (GH #440 P0 #3 & P1 #6): prevents any arbitrary second unnamed full table from being stored as clausura."""
     nonzero = [r for r in cl_rows if r["played"] > 0]
+    if any(r[f] not in (None, 0) for r in cl_rows if r["played"] == 0 for f in RESULTS):
+        return False
     if not nonzero:
         # Pre-MD1 empty Clausura table: all clubs must be clean zero rows.
-        return all(r[f] in (None, 0) for r in cl_rows for f in (*RESULTS, "points"))
+        return all(r["points"] in (None, 0) for r in cl_rows)
 
     # 1) Total finished matches per club must support both Apertura + Clausura played counts (>= 75% of nonzero clubs).
     per_team_ts = defaultdict(list)
@@ -627,6 +629,9 @@ def resolve_phases(tables, *, conn=None, edition=None, teams=None):
                 and (all(r["played"] > 0 for r in u0_rows) or all(r["played"] > 0 for r in u1_rows))
             ):
                 matches = _edition_finished_matches(conn, edition)
+                # Without a date there is no evidence which half a result belongs to.
+                if any(m[0] is None for m in matches):
+                    return norm
                 limits0 = {teams[r["name"]]: r["played"] for r in u0_rows}
                 limits1 = {teams[r["name"]]: r["played"] for r in u1_rows}
                 h1_0 = _tally_matches(matches, limits0)

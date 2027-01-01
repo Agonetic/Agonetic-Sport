@@ -1,4 +1,5 @@
 import test from "node:test";
+import { pendingFetcher } from "./support/pending-fetch.mjs";
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import {
@@ -9,18 +10,6 @@ import { readCompactPages } from "../dashboard/frontend/src/services/compact-rea
 import { readPages } from "../dashboard/frontend/src/season_data.js";
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));
-function pendingFetcher() {
-  const started = [];
-  const fetcher = (url, { signal } = {}) =>
-    new Promise((resolve, reject) => {
-      const item = { url, signal, finish: () => resolve(new Response("ok")) };
-      signal?.addEventListener("abort", () => reject(signal.reason), {
-        once: true,
-      });
-      started.push(item);
-    });
-  return { fetcher, started };
-}
 
 test("one shared budget bounds API bursts and reserves capacity for interactive data", async () => {
   const transport = createPublicApiTransport({ concurrency: 4, imageConcurrency: 2 }),

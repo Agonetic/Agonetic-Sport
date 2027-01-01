@@ -146,8 +146,8 @@ export const duelStyles = `
 .pc-percent {font-size:12px;text-align:right;font-weight:550}
 .pc-signal[data-signal=strong] .pc-percent {color:var(--side)}
 .pc-signal[data-signal=watch] .pc-percent {color:var(--muted)}
-.pc-territory i,.pc-model i {height:4px;border-radius:4px;background:var(--border);overflow:hidden}
-.pc-territory em,.pc-model em {display:block;background:var(--side);height:100%;border-radius:inherit}
+.pc-territory i,.pc-model i {height:8px}
+.pc-territory em,.pc-model em {display:block;background:var(--side);height:100%;border-radius:0 3px 3px 0}
 .pc-evolution {position:relative}
 .pc-evolution svg {width:100%;display:block}
 .pc-evolution input {position:absolute;inset:0 1% 0 5%;width:94%;height:100%;margin:0;cursor:crosshair;opacity:0}
@@ -309,9 +309,10 @@ export const duelStyles = `
 .pc-effect>div {grid-column:2;grid-row:1;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:9px;font-size:12px}
 .pc-effect strong {font-weight:550}
 .pc-effect small {color:var(--muted);font-size:inherit}
-.pc-effect-bar {grid-column:1/-1;position:relative;height:5px;background:var(--surface-subtle);border-radius:3px}
-.pc-effect-bar::after {content:"";position:absolute;left:50%;top:-3px;height:11px;width:1px;background:var(--muted)}
-.pc-effect-bar i {position:absolute;height:100%;border-radius:2px}
+.pc-effect-bar {grid-column:1/-1;position:relative;height:8px}
+.pc-effect-bar::after {content:"";position:absolute;left:50%;top:-3px;height:14px;width:1px;background:var(--muted)}
+.pc-effect-bar i {position:absolute;height:100%;border-radius:0 3px 3px 0}
+.pc-effect-bar i[data-side=left] {border-radius:3px 0 0 3px}
 .pc-effect:not([data-impact-effect]) {border-top:1px solid var(--border);margin-top:5px;font-weight:550}
 .pc-effect:not([data-impact-effect]) b {font-size:19px;letter-spacing:-.03em}
 .pc-impact summary {cursor:pointer;width:fit-content;padding:6px 0}
@@ -349,7 +350,6 @@ export const duelStyles = `
  .pc-effect>div {font-size:11px;gap:7px}
  .pc-effect small {display:block}
  .pc-effect:not([data-impact-effect]) b {font-size:16px}
- .pc-effect-bar {height:4px}
  .pc-game-strip output a {padding-block:7px}
 }
 ${peerPlotStyles}

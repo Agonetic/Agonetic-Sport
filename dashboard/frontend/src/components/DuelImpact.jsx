@@ -229,6 +229,7 @@ function Attribution({ sides, effects, samples, fields, metric, format }) {
               <div className="pc-effect-bar">
                 {delta != null && !tied && (
                   <i
+                    data-side={positive ? "left" : "right"}
                     style={{
                       [positive ? "right" : "left"]: "50%",
                       width: (Math.abs(delta) / max) * 50 + "%",

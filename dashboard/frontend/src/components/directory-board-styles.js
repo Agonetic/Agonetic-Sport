@@ -132,8 +132,8 @@ export const directoryStyles = `
 .pd-summary b{display:block;font-size:22px;font-weight:530;letter-spacing:-.035em;color:var(--ink-strong)}
 .pd-rate{display:grid;grid-template-columns:1.2fr 1fr 30px;align-items:center;gap:8px;min-height:40px;border-bottom:1px solid var(--pd-line)}
 .pd-rate b{text-align:right;font-weight:550}
-.pd-rate>i,.pd-rate i i{background:var(--pd-line);border-radius:3px;height:4px;display:block}
-.pd-rate i i{background:var(--pd-blue)}
+.pd-rate>i,.pd-rate i i{height:8px;display:block}
+.pd-rate i i{border-radius:0 3px 3px 0}
 .pd-empty{color:var(--muted)}
 .pd-comparison{margin-top:24px}
 .pd-root .pd-chips{margin:4px 0 16px}

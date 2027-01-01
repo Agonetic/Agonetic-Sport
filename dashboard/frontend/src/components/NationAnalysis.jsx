@@ -559,13 +559,12 @@ export default function NationAnalysis({ nation, matches, nameOf }) {
   const showMoves = gains.length > 2;
   const best = gains.reduce((a, g) => (!a || g.gain > a.gain ? g : a), null),
     worst = gains.reduce((a, g) => (!a || g.gain < a.gain ? g : a), null);
-  const line = ({ rank, count, i }, tone) => ({
+  const line = ({ rank, count, i }) => ({
     value: `${formatOrdinal(rank, lang)} / ${count}`,
     text: td("analysis.nation.findLine", {
       line: td(`analysis.line.${LINES[i][0]}`),
       score: fmt(own.lines[i].score),
     }),
-    tone,
     to: "nation-lines",
   });
   const move = (g, key) => ({
@@ -582,8 +581,8 @@ export default function NationAnalysis({ nation, matches, nameOf }) {
       <Missing read={rivals} />
       <Findings
         items={[
-          order.length && line(order[0], "an-up"),
-          order.length && line(order.at(-1), "an-down"),
+          order.length && line(order[0]),
+          order.length && line(order.at(-1)),
           showMoves && best.gain > 0 && move(best, "analysis.nation.findBest"),
           showMoves &&
             worst.gain < 0 &&

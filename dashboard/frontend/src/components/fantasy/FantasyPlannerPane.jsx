@@ -7,17 +7,8 @@
 import React from "react";
 import Link from "next/link";
 import { Crown, Radar, RotateCw, ShieldAlert } from "lucide-react";
-import { number } from "../../services/format.js";
+import { fantasyScore, number } from "../../services/format.js";
 import { Grade, Media } from "../UI.jsx";
-
-function fmtScore(value, ruleset) {
-  if (value == null) return "—";
-  if (ruleset.id === "kickbase_actions")
-    return Math.round(value).toLocaleString();
-  if (ruleset.id === "mpg_notes" || ruleset.id === "fantavoto")
-    return number(value, 2);
-  return number(value, 1);
-}
 
 function fdrTone(avg) {
   if (avg == null) return undefined;
@@ -43,7 +34,7 @@ export default function FantasyPlannerPane({
     hasFixtures,
     starterFlags,
   } = planner;
-  const visibleRows = flagsOnly ? rows.filter((r) => r.hasFlag) : rows;
+  const visibleRows = flagsOnly && starterFlags.length ? starterFlags : rows;
   const benchGk = benchOrder.find((p) => p.position === "G") || null;
   const benchOutfield = benchOrder.filter((p) => p.position !== "G");
   const maxFixtures = Math.max(0, ...rows.map((r) => r.nextFixtures.length));
@@ -51,7 +42,6 @@ export default function FantasyPlannerPane({
 
   return (
     <div className="fc-pane">
-      {/* Captaincy Advisor (Top 3 ranked cards) */}
       {captainPicks.length > 0 && (
         <section className="fc-panel">
           <div className="fc-head">
@@ -125,9 +115,9 @@ export default function FantasyPlannerPane({
                     </small>
                   </div>
                   <div className="fc-cap__xp">
-                    {fmtScore(cap.captainProjected, ruleset)}
+                    {fantasyScore(cap.captainProjected, ruleset)}
                     <small>
-                      {fmtScore(cap.nextGwProjected, ruleset)}
+                      {fantasyScore(cap.nextGwProjected, ruleset)}
                       {ruleset.captainMultiplier > 1
                         ? ` × ${ruleset.captainMultiplier}`
                         : ` ${ruleset.unit}`}
@@ -165,7 +155,6 @@ export default function FantasyPlannerPane({
         </section>
       )}
 
-      {/* 2-Column Split: Elo FDR Matrix (1.7fr) + Differential Radar (1fr) */}
       <div className="fc-cols">
         <section className="fc-panel">
           <div className="fc-head">
@@ -318,7 +307,7 @@ export default function FantasyPlannerPane({
                       )}
                       <td className="is-num">
                         <span className="fc-num">
-                          {fmtScore(row.nextGwProjected, ruleset)}
+                          {fantasyScore(row.nextGwProjected, ruleset)}
                         </span>
                       </td>
                     </tr>
@@ -329,13 +318,18 @@ export default function FantasyPlannerPane({
           )}
         </section>
 
-        {/* Differential Radar (<15% ownership) */}
         <section className="fc-panel">
           <div className="fc-head">
-            <h3>{t("fantasyClub.planner.diffTitle")}</h3>
+            <h3>
+              {t(
+                planner.hasMarket
+                  ? "fantasyClub.planner.diffTitle"
+                  : "fantasyClub.planner.suggestions",
+              )}
+            </h3>
           </div>
           {differentials.length === 0 ? (
-            <p className="fc-muted">{t("fantasyClub.upgrade.empty")}</p>
+            <p className="fc-muted">{t("fantasyClub.planner.empty")}</p>
           ) : (
             <ul className="fc-list">
               {differentials.map((d) => (
@@ -385,7 +379,7 @@ export default function FantasyPlannerPane({
                     />
                   )}
                   <b className="fc-pts">
-                    {fmtScore(d.expectedPerMatch, ruleset)}
+                    {fantasyScore(d.expectedPerMatch, ruleset)}
                   </b>
                 </li>
               ))}

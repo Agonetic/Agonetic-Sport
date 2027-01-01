@@ -73,9 +73,10 @@ test("a league's « Joueurs » tab says when a round has no team, in the overvie
   const tab = async (body, { leagueLayout = true } = {}) => {
     const { default: LeagueRace } = await compile("components/LeagueRace.jsx", {
       "../services/league-rounds.js": { ...(await src("services/league-rounds.js")), useLeagueRounds: () => ({ loading: false, value: { latest: "r8", rounds: [{ key: "r8", label: "8", status: "closed" }] } }), useLeagueRace: () => ({ loading: false, value: body }) },
-      "../services/format.js": { number: String }, "../hooks/FootballContext.jsx": { useFootballData: () => ({ href: () => "#" }) }, "next/link": ({ children }) => children,
-      "./HomeCommon.jsx": { clubLabel: String }, "./UI.jsx": { Empty: ({ children }) => children, Grade: () => null, Media: () => null, Pager: () => null },
-      "./LeagueRoundCards.jsx": { RoundSelect: () => null, RoundPitch: ({ team, roundName }) => `[${roundName}, ${team.formation}]` },
+      "../services/format.js": { number: String },
+      "./HomeCommon.jsx": { clubLabel: String }, "./UI.jsx": { Empty: ({ children }) => children, Media: () => null, Pager: () => null },
+      "./LeagueRoundCards.jsx": { RacePlayer: ({ player }) => player.name, SeasonGrade: () => null, RoundSkeleton: () => null,
+        RoundSelect: () => null, RoundPitch: ({ team, roundName }) => `[${roundName}, ${team.formation}]` },
     });
     return renderToStaticMarkup(React.createElement(LeagueRace, { competition: "l_1", season: "2026/2027", leagueLayout }));
   };

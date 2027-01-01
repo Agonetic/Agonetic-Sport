@@ -46,14 +46,16 @@ Le profil club calcule 51 indicateurs, définis dans l'objet `METRICS` de [club-
 | Indicateur | Formule | Sens |
 | --- | --- | --- |
 | Finition (buts − xG) / match | moyenne de `gf − contre son camp adverses − xG` | + |
-| Buts évités par le gardien / match | moyenne de `xGOT adverse − (ga − contre son camp du club)` | + |
+| Buts évités par le gardien / match | moyenne de `xGOT adverse, penalties compris − (ga − contre son camp du club)` | + |
 | Conversion des tirs | 100 × Σ (`gf` − contre son camp adverses) / Σ tirs | + |
 | xG cadrés (xGOT) / match | moyenne de xGOT | + |
-| Qualité de frappe (xGOT − xG) / match | moyenne de `xGOT − xG` du club, sur les matchs qui connaissent ces deux termes (le xG adverse n'est pas lu) | + |
+| Qualité de frappe (xGOT − xG) / match | moyenne de `xGOT, penalties compris − xG` du club, sur les matchs qui connaissent ces deux termes (le xG adverse n'est pas lu) | + |
 
 **Penalties et contre son camp.** Ils sont établis, jamais déduits (audit 15e, 15f), par une seule vue que lisent le calculateur et l'API (`agg.match_scoring`, migration 132 ; étape 8 du 17 novembre 2026) :
 - les **contre son camp** d'un match se lisent sur ses événements de but (hors séance de tirs au but), quand ils ont été lus : chacun porte son indicateur « contre son camp » et l'équipe créditée du but, et ils redonnent exactement le score de chaque camp. Le score courant de l'événement n'est pas lu : la source l'enregistre tantôt après le but, tantôt avant. Sinon, les deux camps sont inconnus. Un 0–0 dont les événements ont été lus classe 0 et 0 ;
 - les **penalties tentés** d'un camp se comptent sur la liste de tirs complète du match, réconciliée avec ses statistiques (les tirs de chaque camp hors contre son camp), son score (le tir d'un contre son camp porte l'équipe de son auteur et compte pour l'autre camp) et ces contre son camp ; chaque tir du camp a une situation. Sinon, le nombre est inconnu et le match sort de « xG par tir » : un xG égal au npxG ne prouve aucun penalty manqué.
+
+**xGOT et penalties.** La source donne le xGOT d'un camp **sans ses penalties** : il égale la somme des xGOT de ses autres tirs sur 32 des 33 camps vérifiés (matchs de Rennes et de Monaco des deux dernières saisons où un penalty a été cadré, 1er janvier 2027). Son xG et les buts les comptent. « Buts évités par le gardien » et « qualité de frappe » ajoutent donc le xGOT des penalties du camp, lu sur ses tirs par la même vue (`penalty_xgot_home`, `penalty_xgot_away`, migration 363 ; `penaltyXgot` dans les fiches de match). Il vaut 0 quand le camp n'en a pas tiré ; il est inconnu, et le match sort des deux indicateurs, quand les tirs du match n'ont pas été lus, qu'un tir est celui d'une autre équipe, qu'un tir du camp est sans situation ou qu'un penalty cadré est sans xGOT. Il ne demande pas que la liste ait autant de tirs que la statistique, comme le nombre de penalties tentés : depuis fin novembre 2026 la liste en compte souvent plus. Avant cette correction, chaque penalty encaissé était compté en entier contre le gardien : −0,54 but par match pour Rennes en 2026/2027, au lieu de −0,29. « xG cadrés (xGOT) / match » reste la valeur de la source.
 
 Les tirs ne disent jamais qu'un but est ordinaire : en production, l'indicateur d'un but ordinaire est vide, jamais « faux » (2026 : 991 contre son camp, 31 632 vides, aucun « faux »). La règle de l'étape 7, qui l'exigeait, ne classait que les matchs sans but. Mesurée le 17 novembre 2026, la nouvelle règle classe 98,9 % des matchs de 2026 qui ont des tirs, 98,8 % de ceux qui ont un but. Seul un match avec un but peut échouer (environ 1 % : des événements qui ne redonnent pas le score) ; ce léger biais est consigné, pas corrigé. Pour les penalties s'y ajoutent environ 0,35 % de matchs où tirs et événements ne s'accordent pas sur un contre son camp.
 
@@ -125,11 +127,11 @@ L'**ajustement à la possession** ramène le volume défensif à une possession 
 
 ## Côté serveur
 
-Les centiles des clubs de la base (`agg.team_percentiles`, que lit la similarité des clubs) et la saison publiée (`api.team_season`) suivent les mêmes règles depuis le 17 novembre 2026 ([club_indicators.py](../../../backend/vega/club_indicators.py), version `club-indicators-v2` ; migration 131 ; nouveau relevé N1) :
+Les centiles des clubs de la base (`agg.team_percentiles`, que lit la similarité des clubs) et la saison publiée (`api.team_season`) suivent les mêmes règles depuis le 17 novembre 2026 ([club_indicators.py](../../../backend/vega/club_indicators.py), version `club-indicators-v2`, puis `v3` le 1er janvier 2027 pour le xGOT des penalties, migration 363 ; migration 131 ; nouveau relevé N1) :
 - chaque indicateur compte les matchs sur lesquels il repose (`covered_matches`), au lieu de tous les matchs du club : un axe connu sur 3 matchs sur 8 ne passe plus un seuil de 5 ;
 - 13 indicateurs lisent un support apparié, rempli par le calcul des saisons (`pair_*` de `agg.team_season_stats`) : xG par tir, tirs dans la surface, finition, gardien, conversion, territoire, part des ballons dans les surfaces, jeu long, PPDA, actions défensives ajustées, duels, duels aériens, part des CPA. Les 33 autres gardent leur formule ;
 - les penalties se comptent sur la liste `core.shots` complète et réconciliée du match (couverture des tirs `ok`, séance de tirs au but exclue) ; les contre son camp, sur ses événements de but (couverture `ok`) lus dans l'ordre du score, chacun montant le score d'un camp d'un but jusqu'au score final, chaque but portant son indicateur de contre son camp ;
-- la qualité de frappe (`placement_sum`, `placement_matches`) repose sur les matchs qui connaissent le xG et le xGOT du club, sans le xG adverse, qu'elle ne lit pas (17 novembre 2026, étape 5) ;
+- la qualité de frappe (`placement_sum`, `placement_matches`) repose sur les matchs qui connaissent le xG et le xGOT du club, penalties compris, sans le xG adverse, qu'elle ne lit pas (17 novembre 2026, étape 5) ;
 - `api.team_season` garde ses 783 colonnes, leurs noms, leur ordre et leurs types ; les 37 colonnes `pair_*` s'ajoutent à la fin.
 
 Le site et le serveur ne lisent pas les contre son camp à la même source (la liste des tirs pour l'un, les événements pour l'autre) : leurs couvertures peuvent différer. L'indicateur « actions défensives ajustées » garde aussi deux définitions déjà distinctes avant l'audit : moyenne par match côté site, moyenne de saison ajustée par la possession de la saison côté serveur.

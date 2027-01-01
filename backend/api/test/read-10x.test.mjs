@@ -362,32 +362,37 @@ test("F3: the summary's own goals and penalties are those of api.match_scoring, 
   const { summarizeEuropeMatches } = await import("../../../dashboard/shared/europe-pool.js");
   const [HOME, AWAY, THIRD] = [1, 2, 3];
   const goal = (team, own = false, period = "first_half") => [team, own, period];
-  const shot = (team, outcome = "miss", { own = null, situation = "regular_play", period = "first_half" } = {}) => [team, outcome, own, situation, period];
+  const shot = (team, outcome = "miss", { own = null, situation = "regular_play", period = "first_half", xgot = outcome === "goal" ? 0.75 : null } = {}) =>
+    [team, outcome, own, situation, period, xgot];
   // 2-1: the away side's goal is a penalty, the home side's second one an own goal by the away side.
   const GOALS = [goal(HOME), goal(HOME, true), goal(AWAY)];
   const SHOTS = [shot(HOME, "goal"), shot(HOME), shot(HOME), shot(AWAY, "goal", { own: true }), shot(AWAY, "goal", { situation: "penalty" }), shot(AWAY)];
   const base = { score: [2, 1], goals: GOALS, shots: SHOTS, totals: [3, 2], events: "ok", shotsRead: "ok" };
   const NONE = [null, null, null, null], KNOWN = [1, 0, 0, 1], OWN = [1, null, 0, null];
+  // What each side's penalties were worth once hit (363): known of a set that misses a shot, as long as the penalties are in it.
+  const FACED = [0, 0.75], UNREAD = [null, null];
   const cases = {
     "all of it": [{}, KNOWN],
+    "a penalty scored, its worth unknown": [{ shots: SHOTS.map((s) => (s[3] === "penalty" ? shot(AWAY, "goal", { situation: "penalty", xgot: null }) : s)) }, KNOWN, [0, null]],
+    "a penalty off target": [{ shots: [...SHOTS.slice(0, 2), shot(HOME, "miss", { situation: "penalty" }), ...SHOTS.slice(3)] }, [1, 1, 0, 1]],
     "a shoot-out": [{ goals: [...GOALS, goal(HOME, false, "penalties")], shots: [...SHOTS, shot(HOME, "goal", { situation: "penalty", period: "penalties" })] }, KNOWN],
     "a goal without its flag": [{ goals: [goal(HOME), goal(HOME, null), goal(AWAY)] }, NONE],
     "a goal missing": [{ goals: GOALS.slice(1) }, NONE],
     "a goal of a third club": [{ goals: [...GOALS, goal(THIRD)] }, NONE],
     "a goal of nobody": [{ goals: [...GOALS, goal(null)] }, NONE],
     "events not read": [{ events: "error" }, NONE],
-    "no score": [{ score: [null, null] }, NONE],
-    "shots not read": [{ shotsRead: "error" }, OWN],
+    "no score": [{ score: [null, null] }, NONE, UNREAD],
+    "shots not read": [{ shotsRead: "error" }, OWN, UNREAD],
     "a home shot missing": [{ shots: SHOTS.filter((_, i) => i !== 1) }, OWN],
     "an away shot missing": [{ shots: SHOTS.slice(0, -1) }, OWN],
-    "a shot of a third club": [{ shots: [...SHOTS, shot(THIRD)] }, OWN],
-    "a shot of nobody": [{ shots: [...SHOTS, shot(null)] }, OWN],
+    "a shot of a third club": [{ shots: [...SHOTS, shot(THIRD)] }, OWN, UNREAD],
+    "a shot of nobody": [{ shots: [...SHOTS, shot(null)] }, OWN, UNREAD],
     "no shots in the statistics": [{ totals: [3, null] }, OWN],
     "a goal more among the shots": [{ shots: [shot(HOME, "goal"), shot(HOME, "goal"), ...SHOTS.slice(2)] }, OWN],
     "an own goal the shots do not know": [{ shots: [shot(HOME, "goal"), shot(HOME, "goal"), shot(HOME), shot(AWAY, "goal", { situation: "penalty" }), shot(AWAY)] }, OWN],
-    "a home shot without a situation": [{ shots: [shot(HOME, "goal"), shot(HOME), shot(HOME, "miss", { situation: null }), ...SHOTS.slice(3)] }, [1, null, 0, 1]],
+    "a home shot without a situation": [{ shots: [shot(HOME, "goal"), shot(HOME), shot(HOME, "miss", { situation: null }), ...SHOTS.slice(3)] }, [1, null, 0, 1], [null, 0.75]],
     "an own goal without a situation": [{ shots: SHOTS.map((s) => (s[2] ? shot(AWAY, "goal", { own: true, situation: null }) : s)) }, KNOWN],
-    "neither goal nor shot": [{ score: [0, 0], goals: [], shots: [], totals: [0, 0] }, [0, 0, 0, 0]],
+    "neither goal nor shot": [{ score: [0, 0], goals: [], shots: [], totals: [0, 0] }, [0, 0, 0, 0], [0, 0]],
   };
   await owner.query("BEGIN; SET LOCAL search_path=api; SET LOCAL session_replication_role=replica");
   try {
@@ -402,7 +407,7 @@ test("F3: the summary's own goals and penalties are those of api.match_scoring, 
     });
     const data = async (path) => (await (await handle(new Request("https://api.test" + path))).json()).data;
     const seen = {};
-    for (const [name, [change, expected]] of Object.entries(cases)) {
+    for (const [name, [change, expected, penaltyXgot = FACED]] of Object.entries(cases)) {
       const { score, goals, shots, totals, events, shotsRead } = { ...base, ...change };
       await owner.query("DELETE FROM core.match_events WHERE match_id=1; DELETE FROM core.shots WHERE match_id=1");
       await owner.query("UPDATE core.matches SET home_score=$1,away_score=$2 WHERE id=1", score);
@@ -412,10 +417,11 @@ test("F3: the summary's own goals and penalties are those of api.match_scoring, 
       for (const [i, row] of goals.entries())
         await owner.query("INSERT INTO core.match_events(season_id,match_id,seq,event_type,minute,team_id,is_own_goal,period) VALUES (2025,1,$1,'goal',10,$2,$3,$4)", [i + 1, ...row]);
       for (const [i, row] of shots.entries())
-        await owner.query("INSERT INTO core.shots(season_id,match_id,shot_no,minute,team_id,outcome,is_own_goal,situation,period) VALUES (2025,1,$1,10,$2,$3,$4,$5,$6)", [i + 1, ...row]);
+        await owner.query("INSERT INTO core.shots(season_id,match_id,shot_no,minute,team_id,outcome,is_own_goal,situation,period,xgot) VALUES (2025,1,$1,10,$2,$3,$4,$5,$6,$7)", [i + 1, ...row]);
       const pool = await data(`/api/clubs/europe?season=${S}`), { matches } = await data(`/api/clubs/europe/matches?season=${S}&league=l_3FJFUl`);
       const { home, away } = matches.find((m) => m.id === "m_aaaaa1");
       assert.deepEqual([home.ownGoalsFor, home.penaltyAttempts, away.ownGoalsFor, away.penaltyAttempts], expected, name);
+      assert.deepEqual([home.penaltyXgot, away.penaltyXgot], penaltyXgot, name);
       const summary = await data(`/api/clubs/europe/summary?season=${S}`);
       assert.deepEqual(summary, JSON.parse(JSON.stringify(summarizeEuropeMatches({ ...pool, matches }))), name);
       seen[name] = JSON.stringify(summary.teams ?? summary);
@@ -500,8 +506,8 @@ test("F5: the summary's expected points are those of agg.match_xpts_v3, whatever
 test("F6: the rule the summary repeats is written once in SQL: changed there, it changes in europe.mjs too", () => {
   const sql = new URL("../../sql/", import.meta.url);
   const writes = /\bVIEW\s+(IF\s+EXISTS\s+)?"?(agg|api)"?\s*\."?match_scoring\b/i;
-  assert.deepEqual(readdirSync(sql).filter((file) => file.endsWith(".sql") && writes.test(readFileSync(new URL(file, sql), "utf8"))), ["132_match_scoring.sql"],
-    "another migration writes match_scoring: change scoringOf (src/routes/europe.mjs) with it, give F3 the new cases, then name the migration here");
+  assert.deepEqual(readdirSync(sql).filter((file) => file.endsWith(".sql") && writes.test(readFileSync(new URL(file, sql), "utf8"))), ["132_match_scoring.sql", "363_penalty_xgot.sql"],
+    "another migration writes match_scoring: change scoringOf and penaltyXgotOf (src/routes/europe.mjs) with it, give F3 the new cases, then name the migration here");
 });
 
 test("F4: the summary reads the season's statistics, goals and shots once, not once a match", { skip }, async () => {

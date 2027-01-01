@@ -1188,15 +1188,36 @@ class StoreTest(unittest.TestCase):
                         self.assertEqual(self.store._resolve_entry_with_current("player", key), expected)
                         self.assertEqual(self.store.resolve("player", key), expected[0])
 
-    def test_unchanged_lineup_accepts_late_spellings_in_one_write(self):
-        x = self.db.execute
+    def _league(self):
         self.store.save_references(self.normalize("league", {
             "id": "l_123456", "name": "League", "country_code": "FRA", "season": "2025/2026",
         }))
-        edition = x("SELECT id FROM core.competition_seasons").fetchone()[0]
-        teams = {"home_team": {"id": "t_123456", "name": "Home"}, "away_team": {"id": "t_abcdef", "name": "Away"}}
-        match = {**teams, "id": "m_123456", "status": "finished", "date": "2026-01-01",
-                 "score_home": 1, "score_away": 0}
+        return self.db.execute("SELECT id FROM core.competition_seasons").fetchone()[0]
+
+    @staticmethod
+    def _finished_match(**cells):
+        return {"id": "m_123456", "home_team": {"id": "t_123456", "name": "Home"},
+                "away_team": {"id": "t_abcdef", "name": "Away"}, "status": "finished",
+                "date": "2026-01-01", "score_home": 1, "score_away": 0, **cells}
+
+    def _recorded_store(self, queries, needle=""):
+        class Recorded:
+            def __getattr__(recorder, name):
+                return getattr(self.db, name)
+
+            def execute(recorder, query, *args, **kwargs):
+                text = str(query)
+                if needle in text:
+                    queries.append(text)
+                return self.db.execute(query, *args, **kwargs)
+
+        return self.Store(Recorded())
+
+    def test_unchanged_lineup_accepts_late_spellings_in_one_write(self):
+        x = self.db.execute
+        edition = self._league()
+        match = self._finished_match()
+        teams = {side: match[side] for side in ("home_team", "away_team")}
         mid = self.store.save_matches(self.normalize("summary", match, match_id="m_123456"), edition)[0]
 
         def lineups(with_names):
@@ -1211,22 +1232,13 @@ class StoreTest(unittest.TestCase):
                         WHERE entity_type='player' AND kind='source_spelling' AND source='pitchapi'
                         ORDER BY name""").fetchall()
 
-        class Recorded:
-            def __getattr__(recorder, name):
-                return getattr(self.db, name)
-
-            def execute(recorder, query, *args, **kwargs):
-                if "core.entity_names" in str(query):
-                    name_queries.append(str(query))
-                return x(query, *args, **kwargs)
-
         self.assertTrue(self.store.save_family(mid, "lineups", lineups(False)))
         self.assertEqual(evidence(), [])
         # A player whose display name already matches still needs independent evidence.
         x("UPDATE core.players SET name=' Player 1 ' WHERE id=(SELECT entity_id FROM core.provider_ids "
           "WHERE entity_type='player' AND provider='pitchapi' AND provider_key='p_000001')")
         name_queries = []
-        store = self.Store(Recorded())
+        store = self._recorded_store(name_queries, "core.entity_names")
         with self.db.transaction():
             x("SET LOCAL ROLE vega_collect")
             self.assertFalse(store.save_family(mid, "lineups", lineups(True)))
@@ -1243,14 +1255,6 @@ class StoreTest(unittest.TestCase):
         x = self.db.execute
         queries = []
 
-        class Recorded:
-            def __getattr__(recorder, name):
-                return getattr(self.db, name)
-
-            def execute(recorder, query, *args, **kwargs):
-                queries.append(str(query))
-                return x(query, *args, **kwargs)
-
         teams = {side: {"id": f"t_{n:06d}", "name": f"Club {n}", "image_url": f"https://img.test/t{n}.png"}
                  for n, side in enumerate(("home_team", "away_team"), 1)}
         refs = lambda count: self.normalize("lineups", {
@@ -1259,8 +1263,7 @@ class StoreTest(unittest.TestCase):
                                    "image_url": f"https://img.test/{n}.png"} for n in range(1, count + 1)], "subs": []},
             "away": {"starters": [], "subs": []},
         }, match_id="m_123456")
-        store = self.Store(Recorded())
-        store._has_ml_observations = False
+        store = self._recorded_store(queries)
 
         def save(count):
             queries.clear()
@@ -1339,10 +1342,6 @@ class StoreTest(unittest.TestCase):
             ]
 
         def outcome(one_by_one):
-            type(self).db = fresh(DSN, self.db)
-            self.store = self.Store(self.db)
-            nonlocal x
-            x = self.db.execute
             prepare()
             batch = SimpleNamespace(references=[
                 SimpleNamespace(entity_type=kind, provider_key=key, natural_name=name, fields=fields)
@@ -1366,7 +1365,11 @@ class StoreTest(unittest.TestCase):
             return rows, caches, sorted(self.store._versions)
 
         self.maxDiff = None
-        alone, together = outcome(True), outcome(False)
+        alone = outcome(True)
+        type(self).db = fresh(DSN, self.db)
+        self.store = self.Store(self.db)
+        x = self.db.execute
+        together = outcome(False)
         for old, new in zip(alone, together):
             self.assertEqual(new, old)
         names = x("SELECT count(*) FROM core.entity_names WHERE name IN ('Pitch Spelling','Other Spelling','Pitch Club',"
@@ -1374,85 +1377,74 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(names, 5)
         self.assertFalse(x("SELECT 1 FROM core.players WHERE name IN ('Retired Name','Merged Name','Pitch Spelling')").fetchone())
 
+    def _repair_during_reference_read(self, numbers, repair):
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+        from vega.store import connect_local
+
+        with self.db.transaction():
+            for n in numbers:
+                self.store.entity("player", f"p_{n:06d}", {"name": f"Player {n}"})
+        ids = [self.store.resolve("player", f"p_{n:06d}") for n in numbers]
+        batch = SimpleNamespace(references=[SimpleNamespace(
+            entity_type="player", provider_key=f"p_{n:06d}", natural_name=None, fields={"name": f"Player {n}"})
+            for n in numbers[1:]])
+
+        def match(other):
+            store = self.Store(other)
+            with other.transaction(), store._tx_cache(), patch.object(store, "entity", wraps=store.entity) as alone:
+                store.references(batch)
+                player = store.resolve("player", "p_000002")
+                current = store._cache_get("key_current", ("player", "p_000002"))[1]
+                return player, current, [call.args[1] for call in alone.call_args_list]
+
+        with connect_local(DSN) as other, ThreadPoolExecutor(max_workers=1) as pool:
+            other.execute("SET statement_timeout = '20s'")
+            pid = other.info.backend_pid
+            with self.db.transaction():
+                self.db.execute("SELECT 1 FROM core.players WHERE id=%s FOR UPDATE", (ids[1],))
+                read = pool.submit(match, other)
+                for _ in range(200):
+                    if self.db.execute("SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))", (pid,)).fetchone()[0]:
+                        break
+                    if read.done():
+                        self.fail(f"reference read completed without waiting: {read.result()}")
+                    time.sleep(0.02)
+                else:
+                    self.fail("reference read did not wait for the locked player")
+                repair(ids)
+            player, current, alone = read.result(timeout=20)
+        self.assertEqual(player, ids[0])
+        return current, alone
+
     def test_a_reference_changed_while_its_lock_was_awaited_is_read_again(self):
         """KR10: a repair that merges a player while the match waits for its row wins."""
-        import threading, time
-        with self.db.transaction():
-            for n in (1, 2):
-                self.store.entity("player", f"p_{n:06d}", {"name": f"Player {n}"})
-        ids = [self.store.resolve("player", f"p_{n:06d}") for n in (1, 2)]
-        from vega.store import connect_local
-        batch = SimpleNamespace(references=[SimpleNamespace(
-            entity_type="player", provider_key="p_000002", natural_name=None, fields={"name": "Player 2"})])
-        found = []
-
-        def match():
-            with connect_local(DSN) as other:
-                store = self.Store(other)
-                with other.transaction(), store._tx_cache():
-                    store.references(batch)
-                    found.append((store.resolve("player", "p_000002"), store._cache_get("key_current", ("player", "p_000002"))[1]))
-
-        with self.db.transaction():
-            self.db.execute("SELECT 1 FROM core.players WHERE id=%s FOR UPDATE", (ids[1],))
-            thread = threading.Thread(target=match)
-            thread.start()
-            for _ in range(200):
-                if self.db.execute("SELECT count(*) FROM pg_locks WHERE NOT granted").fetchone()[0]:
-                    break
-                time.sleep(0.02)
+        def merge(ids):
             self.db.execute("UPDATE core.players SET merged_into=%s WHERE id=%s", tuple(ids))
-        thread.join(20)
-        self.assertEqual(found, [(ids[0], False)])
+
+        current, _ = self._repair_during_reference_read((1, 2), merge)
+        self.assertIs(current, False)
 
     def test_a_key_moved_while_its_lock_was_awaited_goes_one_by_one(self):
         """KR11: the key now leads to a row that this match never locked: entity() locks it, then writes."""
-        import threading, time
-        with self.db.transaction():
-            for n in (1, 2, 3):
-                self.store.entity("player", f"p_{n:06d}", {"name": f"Player {n}"})
-        ids = [self.store.resolve("player", f"p_{n:06d}") for n in (1, 2, 3)]
-        from vega.store import connect_local
-        batch = SimpleNamespace(references=[SimpleNamespace(
-            entity_type="player", provider_key=f"p_{n:06d}", natural_name=None, fields={"name": f"Player {n}"}) for n in (2, 3)])
-        found = []
-
-        def match():
-            with connect_local(DSN) as other:
-                store = self.Store(other)
-                entity, alone = store.entity, []
-                store.entity = lambda kind, key, fields: (alone.append(key), entity(kind, key, fields))[1]
-                with other.transaction(), store._tx_cache():
-                    store.references(batch)
-                    found.append((alone, store.resolve("player", "p_000002")))
-
-        with self.db.transaction():
-            self.db.execute("SELECT 1 FROM core.players WHERE id=%s FOR UPDATE", (ids[1],))
-            thread = threading.Thread(target=match)
-            thread.start()
-            for _ in range(200):
-                if self.db.execute("SELECT count(*) FROM pg_locks WHERE NOT granted").fetchone()[0]:
-                    break
-                time.sleep(0.02)
+        def move(ids):
             self.db.execute("UPDATE core.provider_ids SET is_current=false WHERE provider_key='p_000001'")
             self.db.execute("UPDATE core.provider_ids SET entity_id=%s WHERE provider_key='p_000002'", (ids[0],))
             self.db.execute("UPDATE core.players SET name='Player 2' WHERE id=%s", (ids[0],))
-        thread.join(20)
-        self.assertEqual(found, [(["p_000002"], ids[0])])
+
+        _, alone = self._repair_during_reference_read((1, 2, 3), move)
+        self.assertEqual(alone, ["p_000002"])
 
     def test_a_finished_match_queues_its_edition_for_a_score_and_not_for_a_referee(self):
         x = self.db.execute
-        self.store.save_references(self.normalize("league", {
-            "id": "l_123456", "name": "League", "country_code": "FRA", "season": "2025/2026",
-        }))
-        edition = x("SELECT id FROM core.competition_seasons").fetchone()[0]
+        edition = self._league()
 
         def save(**cells):
             """The queue and the versions that saving the match again moves."""
             x("DELETE FROM ops.dirty_scopes")
             x("DELETE FROM ops.resource_versions")
-            match = {"id": "m_123456", "home_team": {"id": "t_123456", "name": "Home"}, "away_team": {"id": "t_abcdef", "name": "Away"},
-                     "status": "finished", "date": "2026-01-01", "score_home": 1, "score_away": 0, **cells}
+            match = self._finished_match(**cells)
             self.store.save_matches(self.normalize("summary", match, match_id="m_123456"), edition)
             return (sorted(kind for (kind,) in x("SELECT scope_kind::text FROM ops.dirty_scopes")),
                     sorted(kind for (kind,) in x("SELECT resource_kind::text FROM ops.resource_versions")))
@@ -1469,25 +1461,8 @@ class StoreTest(unittest.TestCase):
     def test_transactional_lifecycle(self):
         from vega.store import StoreError
 
-        league = {
-            "id": "l_123456",
-            "name": "League",
-            "country_code": "FRA",
-            "season": "2025/2026",
-        }
-        self.store.save_references(self.normalize("league", league))
-        edition = self.db.execute("SELECT id FROM core.competition_seasons").fetchone()[
-            0
-        ]
-        match = {
-            "id": "m_123456",
-            "home_team": {"id": "t_123456", "name": "Home"},
-            "away_team": {"id": "t_abcdef", "name": "Away"},
-            "status": "finished",
-            "date": "2026-01-01",
-            "score_home": 1,
-            "score_away": 0,
-        }
+        edition = self._league()
+        match = self._finished_match()
         batch = self.normalize("summary", match, match_id="m_123456")
         mid = self.store.save_matches(batch, edition)[0]
         rev = lambda: self.db.execute(
@@ -1544,13 +1519,15 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(dirty, [("p_123456",), ("p_abcdef",)])
         with self.assertRaises(self.NormalizationError):
             stats("p_654321", "t_123456", 1.5)
+
+        def check_goals(expected_revision=None):
+            if expected_revision is not None:
+                self.assertEqual(rev(), expected_revision)
+            goals = self.db.execute("SELECT goals FROM core.player_match_stats WHERE match_id=%s", (mid,))
+            self.assertEqual(goals.fetchall(), [(2,)])
+
         self.store.record_failure(mid, "player_stats", "INVALID_NUMBER")
-        self.assertEqual(
-            self.db.execute(
-                "SELECT goals FROM core.player_match_stats WHERE match_id=%s", (mid,)
-            ).fetchall(),
-            [(2,)],
-        )
+        check_goals()
         self.assertEqual(
             self.db.execute(
                 "SELECT player_stats FROM core.match_coverage WHERE match_id=%s", (mid,)
@@ -1577,44 +1554,29 @@ class StoreTest(unittest.TestCase):
             "ok",
         )
         player = self.store.resolve("player", "p_abcdef")
-        version = self.db.execute(
-            "SELECT version FROM ops.resource_versions WHERE resource_kind='player' AND resource_id=%s",
-            (player,),
-        ).fetchone()[0]
+
+        def player_version():
+            return self.db.execute(
+                "SELECT version FROM ops.resource_versions WHERE resource_kind='player' AND resource_id=%s",
+                (player,),
+            ).fetchone()[0]
+
+        version = player_version()
         corrected = stats("p_abcdef", "t_abcdef", 2)
         corrected.references[0].fields["name"] = "Corrected display name"
         self.assertFalse(self.store.save_family(mid, "player_stats", corrected))
         self.assertEqual(rev(), before_recovery)
-        self.assertGreater(
-            self.db.execute(
-                "SELECT version FROM ops.resource_versions WHERE resource_kind='player' AND resource_id=%s",
-                (player,),
-            ).fetchone()[0],
-            version,
-        )
-        r = rev()
+        self.assertGreater(player_version(), version)
         bad = stats("p_123456", "t_123456", 3)
         bad.rows["core.player_match_stats"][0]["not_a_column"] = 7
         with self.assertRaises(StoreError):
             self.store.save_family(mid, "player_stats", bad)
-        self.assertEqual(rev(), r)
-        self.assertEqual(
-            self.db.execute(
-                "SELECT goals FROM core.player_match_stats WHERE match_id=%s", (mid,)
-            ).fetchall(),
-            [(2,)],
-        )
+        check_goals(before_recovery)
         invalid = stats("p_123456", "t_123456", 4)
         invalid.rows["core.player_match_stats"][0]["player_id"] = None
         with self.assertRaises(psycopg.IntegrityError):
             self.store.save_family(mid, "player_stats", invalid)
-        self.assertEqual(rev(), r)
-        self.assertEqual(
-            self.db.execute(
-                "SELECT goals FROM core.player_match_stats WHERE match_id=%s", (mid,)
-            ).fetchall(),
-            [(2,)],
-        )
+        check_goals(before_recovery)
         self.db.execute(
             "INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('player','pitchapi','p_ffff00',999999)"
         )
@@ -1624,13 +1586,7 @@ class StoreTest(unittest.TestCase):
         ]
         with self.assertRaises(psycopg.errors.ForeignKeyViolation):
             self.store.save_family(mid, "player_stats", broken_fk)
-        self.assertEqual(rev(), r)
-        self.assertEqual(
-            self.db.execute(
-                "SELECT goals FROM core.player_match_stats WHERE match_id=%s", (mid,)
-            ).fetchall(),
-            [(2,)],
-        )
+        check_goals(before_recovery)
         now = datetime.now(timezone.utc)
         job = self.enqueue(
             self.db,
@@ -1654,13 +1610,7 @@ class StoreTest(unittest.TestCase):
                 "TRANSPORT_ERROR",
                 lease=(job, leased["lease_token"]),
             )
-        self.assertEqual(rev(), r)
-        self.assertEqual(
-            self.db.execute(
-                "SELECT goals FROM core.player_match_stats WHERE match_id=%s", (mid,)
-            ).fetchall(),
-            [(2,)],
-        )
+        check_goals(before_recovery)
 
         recovered = self.claim(
             self.db, "details", now=datetime.now(timezone.utc), lease_seconds=120
@@ -1712,7 +1662,6 @@ class StoreTest(unittest.TestCase):
 
     def test_retired_keys_freshness_postponed_rewind_and_save_family(self):
         with self.db.transaction():
-            self.store.season("2025/2026")
             self.db.execute(
                 "INSERT INTO core.countries(code, name_fr) VALUES ('ENG', 'ENG') ON CONFLICT DO NOTHING"
             )

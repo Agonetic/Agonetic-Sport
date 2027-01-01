@@ -68,8 +68,8 @@ export async function within(work, ms) {
  * else the last one kept, else undefined. With none kept, it waits `bareMs` instead: the page would go without its
  * content, to everyone, until it is made again. Neither is ever older than `keptS` seconds, an outage included. A late
  * answer is kept for the next making of the page. `revalidate`: as pageReader. Given to the function returned, `now`:
- * what is kept is used without waiting for the API; `keptS`: another limit than the usual; `onAt(at)`: called when what
- * it gives was kept, with the time it was read.
+ * what is kept is used without waiting for the API; `keptS`: another limit than the usual; `onAt(at, fallback)`:
+ * the original read time, even on a fresh cache hit, and whether the answer is a fallback.
  *
  * `says(body)`, for an address that does not always tell what the page asks of it: whether this answer does. The last one
  * that did is kept, whatever comes after it. Given to the function returned, `sure`: only such an answer, else undefined.
@@ -87,22 +87,26 @@ export function readBeside(
     onHeaders,
   },
 ) {
-  let got, readAt, written;
+  let got,
+    readAt,
+    written,
+    fallback = false;
   const read = fetchJson(path, {
     signal: AbortSignal.timeout(budgetMs),
     last: true,
     ...(revalidate && { revalidate }),
     ...(says && { says }),
     ...(onHeaders && { onHeaders }),
-    onKept: (at) => {
+    onKept: (at, expired = true) => {
       readAt = at;
+      fallback = expired;
     },
     onWrite: (write) => {
       written = write;
     },
   }).then(
     (body) => {
-      got = { body: body ?? null, at: readAt };
+      got = { body: body ?? null, at: readAt, fallback };
     },
     () => {},
   );
@@ -113,7 +117,10 @@ export function readBeside(
     const tells = ({ body }) => !sure || says(body);
     const good = () =>
       got && !(Date.now() - got.at > keptS * 1000) && tells(got);
-    const given = ({ body, at }) => (at && onAt?.(at), body);
+    const given = ({ body, at, fallback = true }) => {
+      if (at != null) onAt?.(at, fallback);
+      return body;
+    };
     if (!now) await Promise.race([read, late]);
     if (good()) return given(got);
     let last = await fetchJson.kept?.(path, keptS);
@@ -165,8 +172,8 @@ export async function madeBefore(
  * A page's reader: `(path, { revalidate, signal, onHeaders, onKept, last })` gives the answer's body, or null on a 404.
  * Another refusal, or a failure with nothing kept, throws.
  *
- * `onHeaders(headers, at)`: the original headers and the time they were fetched. `onKept(at)`: the answer is older than `revalidate`, it was
- * read at `at`; the page must not pass it off as new.
+ * `onHeaders(headers, at)`: the original headers and the time they were fetched. `onKept(at, expired)`: on ordinary
+ * pages only for expired answers. With `last`, even fresh answers need their original time for display limits.
  *
  * `onWrite(write)`: with `last`, the writing of a new answer: one that comes after the page is sent is waited for there.
  * `says(body)`: with `last`, as readBeside.
@@ -223,7 +230,8 @@ export function pageReader({
           keyOf(url),
           { revalidate },
         )();
-    if (Date.now() - answer.at > revalidate * 1000) onKept?.(answer.at);
+    const expired = Date.now() - answer.at > revalidate * 1000;
+    if (last || expired) onKept?.(answer.at, expired);
     if (answer.status === 404) return null;
     if (answer.status >= 300)
       throw new Error(`Initial data refused (${answer.status})`);
@@ -239,6 +247,7 @@ export function pageReader({
   }
   read.kept = async (path, maxAge) => {
     const answer = await lastAnswer(origin + path);
+    if (answer?.status >= 300 && answer.status !== 404) return undefined;
     return answer && Date.now() - answer.at <= maxAge * 1000
       ? { body: answer.body, at: answer.at }
       : undefined;

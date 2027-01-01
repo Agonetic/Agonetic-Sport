@@ -19,6 +19,40 @@ const MANIFEST = {
   seasons: [{ id: "2026/2027", chunks: [] }],
 };
 
+test("the requested player link describes appearances under the current key", async () => {
+  const { prepareEntityBootstrap } = await import("../dashboard/frontend/src/server/entity-bootstrap.js");
+  const current = "p_aaaab1";
+  const matches = ["m_aaaaa1", "m_aaaaa3", "m_aaaaa5"].map((id) => ({ id, status: "finished" }));
+  const appearances = matches.map(({ id }, index) => ({
+    id: id + ":" + current, matchId: id, playerId: current, name: "One",
+    minutes: index === 2 ? 80 : 90, goals: index ? 0 : 2,
+  }));
+  const make = async (id, resolvedId, profile) => {
+    const read = async (path) => {
+      if (path === "/api/dashboard/manifest") return MANIFEST;
+      if (path.startsWith("/api/read/player?")) return {
+        data: { meta: { actor: { kind: "player", id, resolvedId } }, appearances, matches },
+      };
+      if (path === "/api/players/" + id && profile) return { data: { id: profile, name: "One" } };
+      return null;
+    };
+    return prepareEntityBootstrap("player", new URLSearchParams({ id }), read, Date.UTC(2026, 11, 5));
+  };
+  const original = await make(current, undefined, current);
+  assert.equal(original.entityReady.seo.minutes, 260);
+  assert.equal(original.entityReady.seo.goals, 2);
+  for (const [id, resolvedId, profile] of [
+    ["p_old52a", current, null],
+    ["p_v0000101", current, current],
+    ["p_old52a", undefined, current], // Older API, the profile still resolves this link.
+  ]) {
+    const linked = await make(id, resolvedId, profile);
+    assert.equal(linked?.entityReady.id, id);
+    assert.deepEqual(linked.entityReady.seo, original.entityReady.seo);
+  }
+  assert.equal(await make("p_v0000102", undefined, null), null);
+});
+
 test("LOT1C-1: prepareEntityBootstrap handles player/club/match, Agonetic-native IDs, cache keys, versioned reads, and fallbacks", async () => {
   const { prepareEntityBootstrap, resolveEntityId } = await import(
     "../dashboard/frontend/src/server/entity-bootstrap.js"

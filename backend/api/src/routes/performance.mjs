@@ -41,8 +41,9 @@ const peerGroupSql = (alias) => `CASE (${positionLineSql(`${alias}.position_numb
   ELSE CASE WHEN ${finiteSql(`${alias}.saves`)} AND ${alias}.saves>0 THEN 'G' ELSE 'F' END END`;
 
 // A grade the match page shows: from 20 minutes, or below them when the match stood a full
-// standard deviation from the ordinary (rankings.mjs, GRADE_MINUTES); its rank is among those.
-const SHOWN = (a) => `(${a}.grade_z IS NOT NULL AND (${a}.minutes>=20 OR abs(${a}.grade_z)>=1))`;
+// standard deviation from the ordinary (api.match_grades.grade_visible); its rank is among those.
+const SHOWN = (a) => `(${a}.grade_z IS NOT NULL AND
+  (${a}.minutes>=20 OR (${a}.grade_z <> 'NaN'::float8 AND abs(${a}.grade_z)>=1)))`;
 
 // Legacy appearance record keys (appearanceRecord on main) -> api.player_appearances columns. Without the tracked
 // distances and speeds: no page reads them here, and the physical profile is a plan's (/api/players/{id}/physical).
@@ -83,8 +84,9 @@ export const peerCountsSql = (season, scoped) => `lines AS MATERIALIZED (
       own AS MATERIALIZED (SELECT v.metric,v.value FROM target t JOIN api.performance_values v
         ON v.season_id=${season} AND v.match_id=t.match_id AND v.player_id=t.player_id),
       counts AS MATERIALIZED (SELECT d.metric,sum(d.appearances) AS known,
-        coalesce(sum(d.appearances) FILTER(WHERE d.value<o.value),0) AS below,
-        coalesce(sum(d.appearances) FILTER(WHERE d.value=o.value),0) AS equal
+        -- No own observation leaves both comparisons null, even when the appearance displays a zero.
+        sum(d.appearances * (d.value<o.value)::integer) AS below,
+        sum(d.appearances * (d.value=o.value)::integer) AS equal
         FROM lines l JOIN api.performance_distribution d ON d.profile_group=l.profile_group AND d.competition_season_id=ANY(${scoped})
         LEFT JOIN own o ON o.metric=d.metric GROUP BY d.metric)`;
 export const PEER_COUNTS = `json_object_agg(c.metric,json_build_object('known',c.known,'below',c.below,'equal',c.equal))`;
@@ -151,6 +153,13 @@ export function createPerformanceRoute(read) {
     checkReadGeneration(params, snapshot?.generation);
     if (!snapshot.appearance) reject(404, "Performance indisponible dans ce périmètre.");
     const row = appearanceRecord(snapshot.appearance);
+    // The older views (155, 196) count NaN as exceptional. PostgreSQL's JSON
+    // carries it as a string. Keep the same short-appearance rule as the rank.
+    let gradeStatus = snapshot.grade_status ?? null;
+    if (!snapshot.rank && row.gradeZ === "NaN") {
+      row.grade = row.gradeZ = null;
+      if (gradeStatus === "graded") gradeStatus = "below_display_threshold";
+    }
     const c = snapshot.competition;
     return readResponse(
       req,
@@ -165,7 +174,7 @@ export function createPerformanceRoute(read) {
         // Why the grade is shown, hidden or missing (155, FAILURE_MODES §38). Read by the key's bound values, never by a
         // join to `target`: the view unions the statistics and the line-ups, and only conditions on its own columns
         // reach their indexes (§46, 46b: the join built the whole view at each call).
-        gradeStatus: snapshot.grade_status ?? null,
+        gradeStatus,
       },
       { maxBytes: 256 * 1024 },
     );

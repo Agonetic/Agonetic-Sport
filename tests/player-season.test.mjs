@@ -4,6 +4,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { linkSeason, mayPlayAhead, playsAhead } from "../dashboard/frontend/src/services/club-season.js";
 import { compile } from "./support/render-component.mjs";
+import { openPage } from "./support/drive-component.mjs";
+import { usePlayerSeason } from "../dashboard/frontend/src/hooks/usePlayerSeason.js";
+import { playerRoutes } from "../dashboard/frontend/src/services/scouting-history.js";
 import * as actorReads from "../dashboard/frontend/src/services/actor-reads.js";
 import * as clubs from "../dashboard/frontend/src/services/club-season.js";
 import { prepareEntityBootstrap } from "../dashboard/frontend/src/server/entity-bootstrap.js";
@@ -188,4 +191,63 @@ test("B3 an already loaded next season is evidence even for a player who played 
   try {
     assert.equal(usePlayerSeason(published, { id: "p_abcdef", season: site, read: (params) => params }), next);
   } finally { Date.now = real; }
+});
+
+test("B3 a cold internal transfer uses the same indexed seasons as the direct visit", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at });
+  const rows = { ...transfer("01-20"), [site]: played(ARSENAL, year + "-01-20", year + "-01-24") };
+  let routes = { [site]: ["l_abcdef"], [next]: ["l_123456"] };
+  const page = await open(rows, { at, published, routes });
+  assert.equal(page.season, next);
+  const asked = [];
+  let lookup;
+  const { usePlayerSeason } = await compile("hooks/usePlayerSeason.js", {
+    "../services/resources.js": {
+      cachedResource: () => undefined,
+      useResource(key, load, enabled) {
+        if (!enabled) return { loading: true };
+        if (key.endsWith(":routes")) return lookup;
+        const { season } = load();
+        asked.push(season);
+        return { value: { appearances: rows[season] } };
+      },
+    },
+    "../services/actor-reads.js": actorReads, "../services/club-season.js": clubs,
+  });
+  const navigate = (known) => usePlayerSeason(published, { id: "p_abcdef", season: site, known, read: params => params });
+  lookup = { loading: true };
+  assert.equal(navigate(), null);
+  asked.length = 0;
+  lookup = { value: { routes: { p_abcdef: routes } } };
+  assert.equal(navigate(), page.season);
+  assert.deepEqual(asked, [site, next]);
+  delete routes[next];
+  asked.length = 0;
+  assert.equal(navigate(), site);
+  assert.deepEqual(asked, [site]);
+  lookup = { error: new Error("unavailable") };
+  assert.equal(navigate(), site);
+  assert.equal(navigate(next), next);
+});
+
+test("B3 an internal transfer shares the real player route lookup", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at });
+  const rows = { ...transfer("01-20"), [site]: played(ARSENAL, year + "-01-20", year + "-01-24") };
+  const id = "p_abcdef";
+  const urls = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    urls.push(String(url));
+    return Response.json({ routes: { [id]: { [next]: ["l_123456"] } } });
+  });
+  const asked = [];
+  const read = async ({ season }) => {
+    asked.push(season);
+    return { appearances: rows[season] };
+  };
+  const page = await openPage(t).mount(() => usePlayerSeason(published, { id, season: site, read }));
+  assert.equal(page.html(), next);
+  assert.deepEqual(asked, [site, next]);
+  await playerRoutes(published, { players: [id] });
+  assert.equal(urls.length, 1);
+  assert.match(urls[0], /\/api\/scouting\/routes\?player=p_abcdef/);
 });

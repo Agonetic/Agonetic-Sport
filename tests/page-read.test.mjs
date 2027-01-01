@@ -22,6 +22,8 @@ const { prepareDirectoryBootstrap } =
   await import("../dashboard/frontend/src/server/directory-bootstrap.js");
 const { prepareHomeBootstrap } =
   await import("../dashboard/frontend/src/server/home-bootstrap.js");
+const { officialTable, pointsTaken } =
+  await import("../dashboard/frontend/src/server/points-taken.js");
 
 const ORIGIN = "https://api.test";
 
@@ -494,6 +496,64 @@ test("KP-14: an answer a page can take before its renewal is written once, and n
   await new Promise((done) => setImmediate(done));
   assert.deepEqual(await make(), { n: 3 });
   assert.deepEqual([next.store.size, next.written.length], [1, 3]);
+});
+
+test("a fresh cache hit keeps the original reading time for a page's own display limit", async (t) => {
+  const at = Date.parse("2027-02-10T12:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: at });
+  const next = site();
+  const read = reader({ store: next.host });
+  const make = async (revalidate) => {
+    let oldest = Date.now();
+    const body = await readBeside(read, `/api/snapshot-${revalidate}`, {
+      waitMs: 30, budgetMs: 500, keptS: 3600, revalidate,
+    })({ onAt: (stamp) => (oldest = Math.min(oldest, stamp)) });
+    assert.deepEqual(body, { n: 1 });
+    return oldest;
+  };
+  await withApi(() => Response.json({ n: 1 }), async (asked) => {
+    await make(60);
+    await make(300);
+    t.mock.timers.tick(59_000);
+    assert.equal(await make(60) + 120_000, at + 120_000);
+    t.mock.timers.tick(240_000);
+    assert.equal(await make(300) + 12 * 3600_000, at + 12 * 3600_000);
+    assert.equal(asked.length, 2);
+  });
+});
+
+test("a refused standings read is still unknown on replay; a 404 confirms no deductions", async () => {
+  for (const status of [400, 409, 404]) {
+    const next = site();
+    const read = reader({ store: next.host });
+    const path = "/api/standings?competition=l_3FJFUl&season=2026%2F2027";
+    await withApi(() => new Response(null, { status }), async () => {
+      const request = read(path, { last: true });
+      if (status === 404) assert.equal(await request, null);
+      else await assert.rejects(request, new RegExp(String(status)));
+      const table = officialTable(read, "l_3FJFUl", "2026/2027", { current: true });
+      const result = await pointsTaken(table, 100);
+      assert.deepEqual(result, status === 404 ? new Map() : null);
+      assert.equal((await read.kept(path, 60))?.body, status === 404 ? null : undefined);
+    });
+  }
+});
+
+test("a recent cached official table still supplies positions until its own deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-02-10T12:00Z") });
+  const next = site();
+  const read = reader({ store: next.host });
+  const standings = { source: "SportScore", tables: [{ rows: [{ id: "t_aaaaa1", position: 2 }] }] };
+  await withApi(() => Response.json(standings), async (asked) => {
+    for (const age of [0, 59_000]) {
+      t.mock.timers.tick(age);
+      const table = officialTable(read, "l_3FJFUl", "2026/2027", { current: true, revalidate: 60 });
+      let fresh;
+      await pointsTaken(table, 100, (body) => (fresh = body));
+      assert.deepEqual(fresh, standings);
+    }
+    assert.equal(asked.length, 1);
+  });
 });
 
 test("KP-15: an answer that does not say what the page asks of it leaves the last one that does in its place", async (t) => {

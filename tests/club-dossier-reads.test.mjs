@@ -126,7 +126,7 @@ function record(f, { shots, players, summary }) {
   const side = (name, i) => ({
     id: f[name], name: NAMES[f[name]], imageUrl: null, formation: f[name] === CLUB ? "4-3-3" : "4-4-2", coach: f[name] === CLUB ? "Entraîneur Un" : null,
     score: f.score[i], xg: f.stats[0]?.[name] ?? null, shots: f.stats[2]?.[name] ?? null, shotsOnTarget: null, possession: null, lineupConfirmed: true,
-    ownGoalsFor: 0, penaltyAttempts: 0,
+    ownGoalsFor: 0, penaltyAttempts: 0, penaltyXgot: 0,
   });
   return {
     id: f.id, season: SEASON, leagueId: f.league.id, league: f.league.name, country: f.league.country, date: f.day, timeUtc: `${f.day}T19:00:00Z`,

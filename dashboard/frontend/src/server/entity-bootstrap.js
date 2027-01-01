@@ -72,6 +72,21 @@ export function resolveEntityId(kind, value) {
   return re && re.test(raw) ? raw : null;
 }
 
+// Keep the requested link and cache keys. Only the matching actor can name the
+// current key under which the records, rankings and league table were written.
+function actorOwner(kind, id, data, profile) {
+  const actor = data?.meta?.actor;
+  if (actor && (actor.kind !== kind || actor.id !== id)) return id;
+  if (actor?.resolvedId) return resolveEntityId(kind, actor.resolvedId) || id;
+  // Older player reads can be checked against the profile fetched for this link.
+  const player = resolveEntityId("player", profile?.data?.id);
+  return player &&
+    data.appearances?.length &&
+    data.appearances.every((row) => row.playerId === player)
+    ? player
+    : id;
+}
+
 const serverJson = pageReader({
   origin,
   headers: edgeKeyHeaders,
@@ -602,7 +617,11 @@ export async function prepareEntityBootstrap(
         let season = [
           requestedSeason,
           kind === "club"
-            ? clubSeason(manifest, id, manifest.defaultSeason)
+            ? clubSeason(
+                manifest,
+                actorOwner(kind, id, optimisticRead?.data),
+                manifest.defaultSeason,
+              )
             : manifest.defaultSeason,
         ].find((value) =>
           manifest.seasons?.some((entry) => entry.id === value),
@@ -712,7 +731,7 @@ export async function prepareEntityBootstrap(
           )
             resources[levelKey] = normalizePlayerLevel(power.player);
           const seo = summarizePlayer(
-            id,
+            actorOwner(kind, id, summarySource, profile),
             season,
             summarySource,
             profile,
@@ -759,6 +778,7 @@ export async function prepareEntityBootstrap(
           };
         }
 
+        const clubId = actorOwner(kind, id, summarySource);
         const [optimisticPowerList] = extras;
         const powerList =
           season === optimisticSeason
@@ -773,18 +793,19 @@ export async function prepareEntityBootstrap(
           const rankRows =
             powerList.rows || powerList.rankings || powerList.clubs || [];
           const match =
-            rankRows.find((r) => r.id === id || r.teamId === id) || null;
+            rankRows.find((r) => r.id === clubId || r.teamId === clubId) ||
+            null;
           resources[clubPowerKey(season, id)] = match
             ? {
-                teamId: match.teamId || match.id || id,
+                teamId: match.teamId || match.id || clubId,
                 score: num(match.score),
                 elo: num(match.elo),
                 rank: match.rank ?? null,
               }
             : null;
         }
-        const { league } = clubLeagues(summarySource, id);
-        const seo = summarizeClub(id, season, summarySource, powerList, {
+        const { league } = clubLeagues(summarySource, clubId);
+        const seo = summarizeClub(clubId, season, summarySource, powerList, {
           partial: !complete,
           league,
         });
@@ -811,7 +832,7 @@ export async function prepareEntityBootstrap(
           : [];
         // Without the table's answer, no points rather than points it may not have.
         if (seo.points != null)
-          seo.points = taken ? seo.points - (taken.get(id) ?? 0) : null;
+          seo.points = taken ? seo.points - (taken.get(clubId) ?? 0) : null;
         const firstKey = clubFirstKey(season, id);
         if (first) resources[firstKey] = first.value;
         return {

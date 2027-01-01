@@ -14,6 +14,7 @@ import {
   pageReader,
   pageReads,
   responseTime,
+  within,
 } from "./page-read.js";
 import { officialTable, pointsTaken } from "./points-taken.js";
 import { currentSeason } from "./report-data.js";
@@ -328,7 +329,11 @@ export async function prepareHomeBootstrap(
               signal: budget,
             }).catch(() => null);
 
-      const [summary, local] = await Promise.all([homePromise, localPromise]);
+      // The cache lookup itself can outlast the abort signal. Keep the grace period for the home.
+      const [summary, local] = await Promise.all([
+        homePromise,
+        localPromise && budget ? within(localPromise, leftMs()) : localPromise,
+      ]);
       const summaryValid = versionedHome
         ? Boolean(summary?.data && summary.meta?.generation != null)
         : Boolean(

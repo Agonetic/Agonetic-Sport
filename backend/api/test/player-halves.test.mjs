@@ -235,6 +235,54 @@ test("the answer and its ETag do not depend on the session's extra_float_digits 
   }
 });
 
+test("a substitute leaving again after the break splits his actual minutes between both halves", { skip }, async () => {
+  await owner.query(`INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,match_date)
+           VALUES (9343,1,2025,'opta','finished',1,4,'2025-11-19');
+           INSERT INTO core.players(id,name) VALUES (9343,'Short spell'),(9344,'Full second half');
+           INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+             ('player','pitchapi','p_subabc',9343),('player','pitchapi','p_subdef',9344);
+           INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter)
+             VALUES (2025,9343,1,9343,false),(2025,9343,1,9344,false);
+           INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played)
+             VALUES (2025,9343,1,9343,20),(2025,9343,1,9344,51);
+           INSERT INTO core.match_actions(season_id,match_id,ordinal,team_id,player_id,type_code,period_code,minute) VALUES
+             (2025,9343,1,1,9343,1,1,40),(2025,9343,2,1,9344,1,1,41),
+             (2025,9343,3,1,9343,1,2,47),(2025,9343,4,1,9344,1,2,72);
+           INSERT INTO core.match_events(season_id,match_id,seq,team_id,player_id,related_player_id,period,minute,event_type) VALUES
+             (2025,9343,1,1,101,9343,'first_half',39,'substitution'),
+             (2025,9343,2,1,102,9344,'first_half',39,'substitution'),
+             (2025,9343,3,1,9343,104,'second_half',59,'substitution')`);
+  for (const [player, expected] of [["p_subdef", [6, 45]], ["p_subabc", [6, 14]]]) {
+    const { first, second } = (await halves(player)).coverage;
+    for (const read of [(h) => h.minutes, (h) => h.excluded.minutes, (h) => h.stats.touches.minutes]) {
+      assert.deepEqual([read(first), read(second)], expected, player);
+    }
+  }
+  const [{ "QUERY PLAN": [{ Plan }] }] = await context.reader.read(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+    SELECT * FROM api.player_half_coverage WHERE season_id=$1::smallint AND player_key=$2`, [2025, 9343]);
+  assert.equal(Plan["Temp Written Blocks"], 0);
+  const nodes = (p) => [p, ...(p.Plans ?? []).flatMap(nodes)];
+  const events = nodes(Plan).filter((n) => n["Actual Loops"] && n["Relation Name"]?.startsWith("match_events"));
+  assert.ok(events.length);
+  for (const scan of events) {
+    assert.match(scan["Relation Name"], /_s2025$/);
+    assert.ok(scan["Actual Rows"] * scan["Actual Loops"] <= 2);
+  }
+  // The Opta off action can stand alone if the event file has no exit for this player.
+  await owner.query(`DELETE FROM core.match_events WHERE season_id=2025 AND match_id=9343 AND seq=3;
+    INSERT INTO core.match_actions(season_id,match_id,ordinal,team_id,player_id,type_code,period_code,minute)
+      VALUES (2025,9343,5,1,9343,18,2,59)`);
+  const { first, second } = (await halves("p_subabc")).coverage;
+  assert.deepEqual([first.minutes, second.minutes], [6, 14]);
+  // One minute cannot support two inferred periods. A direct half still takes priority.
+  await owner.query("UPDATE core.player_match_stats SET minutes_played=1 WHERE season_id=2025 AND match_id=9343 AND player_id=9343");
+  assert.equal((await get("/api/players/p_subabc/halves?season=2025/2026")).response.status, 404);
+  await owner.query(`INSERT INTO core.player_match_half_stats(season_id,match_id,team_id,player_id,period,minutes_played)
+                     VALUES (2025,9343,1,9343,'second_half',1)`);
+  const native = (await halves("p_subabc")).coverage;
+  assert.deepEqual([native.first, native.second.minutes], [null, 1]);
+});
+
 test("Opta own goals remain opponent goals, outside a player's shots and xG in either half", { skip }, async () => {
   const x = (sql, args) => owner.query(sql, args);
   await x(`INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,match_date,home_score,away_score)

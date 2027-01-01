@@ -1486,21 +1486,23 @@ export function localizeStyleReadings(styleValue, td, locale = "fr-FR") {
         count: formatLocalizedNumber(shots.shots, 0, locale),
       }),
     });
-    const inside = (100 * shots.insideBox) / shots.shots;
-    lines.push({
-      key: "box",
-      title:
-        inside >= 80
-          ? td("player.style.boxClose")
-          : inside <= 50
-            ? td("player.style.boxFar")
-            : td("player.style.boxMixed"),
-      text: td("player.style.boxText", {
-        pct: formatLocalizedNumber(inside, 0, locale),
-        inside: formatLocalizedNumber(shots.insideBox, 0, locale),
-        total: formatLocalizedNumber(shots.shots, 0, locale),
-      }),
-    });
+    if (Number.isFinite(shots.insideBox)) {
+      const inside = (100 * shots.insideBox) / shots.shots;
+      lines.push({
+        key: "box",
+        title:
+          inside >= 80
+            ? td("player.style.boxClose")
+            : inside <= 50
+              ? td("player.style.boxFar")
+              : td("player.style.boxMixed"),
+        text: td("player.style.boxText", {
+          pct: formatLocalizedNumber(inside, 0, locale),
+          inside: formatLocalizedNumber(shots.insideBox, 0, locale),
+          total: formatLocalizedNumber(shots.shots, 0, locale),
+        }),
+      });
+    }
   }
   const p = styleValue.passes;
   const passes = p

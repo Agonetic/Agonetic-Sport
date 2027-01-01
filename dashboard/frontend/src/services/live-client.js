@@ -7,6 +7,8 @@
  * no live provider is chosen it says so, and nothing here runs.
  */
 
+import { cleanLivePlayerName } from "./live-player-name.js";
+
 const ORIGIN = process.env.NEXT_PUBLIC_API_ORIGIN || "";
 // "Live off" is asked again after 30 s (absorbed by CloudFront's 60 s /live/config cache):
 // an open page recovers promptly once a deploy maintenance window re-enables live (GH #399, LP-09).
@@ -205,6 +207,22 @@ function parseRetryAfter(header, now) {
   return Number.isFinite(at) ? clampRetry(at - now) : RETRY_DEFAULT_MS;
 }
 
+function liveBody(response, { detail, now } = {}) {
+  if (response.status === 404) return null;
+  if (response.ok) return response.json();
+  const error = new Error("Direct indisponible.");
+  error.status = response.status;
+  if (detail && error.status === 503) {
+    const header =
+      typeof response.headers?.get === "function"
+        ? response.headers.get("retry-after")
+        : null;
+    error.retryable = true;
+    error.retryAfterMs = parseRetryAfter(header, now ?? Date.now());
+  }
+  throw error;
+}
+
 const MATCH_CACHE_MAX = 32;
 const WARM_PEEK_MS = 60_000;
 const matchCache = new Map();
@@ -259,24 +277,7 @@ export async function readLive(
       signal: ac?.signal ?? signal,
       headers: { Accept: "application/json" },
     });
-    if (response.status === 404) return null;
-    if (response.status === 503) {
-      const error = new Error("Direct indisponible.");
-      const header =
-        typeof response.headers?.get === "function"
-          ? response.headers.get("retry-after")
-          : null;
-      error.status = 503;
-      error.retryable = true;
-      error.retryAfterMs = parseRetryAfter(header, now ?? Date.now());
-      throw error;
-    }
-    if (!response.ok) {
-      const error = new Error("Direct indisponible.");
-      error.status = response.status;
-      throw error;
-    }
-    const body = await response.json();
+    const body = await liveBody(response, { detail: true, now });
     rememberLiveMatch(body, { origin, now: now ?? Date.now() });
     return body;
   } finally {
@@ -314,13 +315,12 @@ export function clearLiveScoresCache() {
   scoresCached = null;
   scoresCachedAt = 0;
   scoresCachedOrigin = null;
-  scoresCachedSeq = 0;
+  scoresCachedSeq = ++scoresSeq;
   scoresPending = null;
   scoresPendingOrigin = null;
   scoresForcePending = null;
   scoresForceOrigin = null;
   scoresFirst = null;
-  scoresSeq += 1;
   matchCache.clear();
 }
 
@@ -457,15 +457,7 @@ export function readLiveScores({
     signal: transportAc?.signal,
     headers: { Accept: "application/json" },
   })
-    .then((response) => {
-      if (response.status === 404) return null;
-      if (!response.ok) {
-        const error = new Error("Direct indisponible.");
-        error.status = response.status;
-        throw error;
-      }
-      return response.json();
-    })
+    .then(liveBody)
     .then((body) => keepScores(body, { origin, now, seq }))
     .finally(() => {
       if (timeoutId != null) clearTimeout(timeoutId);
@@ -508,14 +500,6 @@ const STATS = [
   "red_cards",
 ];
 
-const PLACEHOLDER_PLAYER_RE =
-  /^(?:t\.?b\.?[dca]\.?|to\s+be\s+(?:decided|confirmed|announced)|unknown(?:\s+player)?|(?:player|scorer)\s+t\.?b\.?[dca]\.?|inconnu|joueur\s+inconnu|n\/a|none|null|[-–—?.\s]+)$/i;
-const cleanPlayerName = (value) => {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return !trimmed || PLACEHOLDER_PLAYER_RE.test(trimmed) ? null : trimmed;
-};
-
 const liveEvent = (e) => ({
   seq: e.seq,
   revision: e.revision,
@@ -526,8 +510,8 @@ const liveEvent = (e) => ({
   teamId: e.team_id ?? null,
   player: e.player_id ?? null,
   relatedPlayer: e.related_player_id ?? null,
-  playerName: cleanPlayerName(e.player_name),
-  relatedPlayerName: cleanPlayerName(e.related_player_name),
+  playerName: cleanLivePlayerName(e.player_name),
+  relatedPlayerName: cleanLivePlayerName(e.related_player_name),
   cancelled: Boolean(e.is_cancelled),
 });
 const liveStats = (s) => ({
@@ -556,22 +540,16 @@ export function applyLive(state, message) {
   if (!state || !message || message.match !== state.match) return state;
   if ((message.revision ?? 0) !== (state.revision ?? 0) + 1) return state;
   let next = { ...state, revision: message.revision };
+  const hasRedCounts =
+    Number.isInteger(message.state?.home_red_cards) ||
+    Number.isInteger(message.state?.away_red_cards);
   if (message.state) {
     const s = message.state;
     const ts = message.updated_at || new Date().toISOString();
-    const reds =
-      Number.isInteger(s.home_red_cards) || Number.isInteger(s.away_red_cards)
-        ? {
-            home:
-              Number.isInteger(s.home_red_cards) && s.home_red_cards >= 0
-                ? s.home_red_cards
-                : 0,
-            away:
-              Number.isInteger(s.away_red_cards) && s.away_red_cards >= 0
-                ? s.away_red_cards
-                : 0,
-          }
-        : next.reds;
+    const cards = (n) => (Number.isInteger(n) && n >= 0 ? n : 0);
+    const reds = hasRedCounts
+      ? { home: cards(s.home_red_cards), away: cards(s.away_red_cards) }
+      : next.reds;
     const hasPenKeys =
       Object.hasOwn(s, "home_penalty_score") ||
       Object.hasOwn(s, "away_penalty_score");
@@ -618,14 +596,7 @@ export function applyLive(state, message) {
     const bySeq = new Map((next.events || []).map((e) => [e.seq, e]));
     for (const e of message.events) bySeq.set(e.seq, liveEvent(e));
     next.events = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
-    if (
-      !(
-        message.state &&
-        (Number.isInteger(message.state.home_red_cards) ||
-          Number.isInteger(message.state.away_red_cards))
-      ) &&
-      (next.homeTeam || next.awayTeam)
-    ) {
+    if (!hasRedCounts && (next.homeTeam || next.awayTeam)) {
       let home = 0;
       let away = 0;
       for (const e of next.events) {
@@ -696,9 +667,16 @@ function _createSharedConnection({
     "aws-appsync-event-ws",
     "header-" + base64url(JSON.stringify(authorization)),
   ];
-  // One subscription per match (subId → { subId, channel, listeners }), whatever the number of its readers on the page
-  // (RD-4): AppSync bills and sends each subscription its own copy of every message.
+  // Share one subscription per match (RD-4), but never reuse its wire ID:
+  // a late frame for a closed subscription must not reach a reopened match.
   const subscribers = new Map();
+  const byMatch = new Map();
+  let serial = 0;
+  const remove = (sub) => {
+    if (!subscribers.delete(sub.subId)) return false;
+    byMatch.delete(sub.match);
+    return true;
+  };
   let currentSocket = null,
     acked = false,
     reconnectTimer = null,
@@ -736,20 +714,16 @@ function _createSharedConnection({
   const refuseAll = () => {
     const listeners = listening();
     subscribers.clear();
+    byMatch.clear();
     for (const listener of listeners) {
       if (listener.closed) continue;
       listener.closed = true;
       listener.onRefused();
     }
   };
-  const closeSocket = (sock, sendUnsubscribes = false) => {
+  const closeSocket = (sock) => {
     if (!sock) return;
     try {
-      if (sendUnsubscribes && sock.readyState === 1) {
-        for (const subId of subscribers.keys()) {
-          sock.send(JSON.stringify({ type: "unsubscribe", id: subId }));
-        }
-      }
       sock.close();
     } catch {
       /* already closed */
@@ -775,7 +749,7 @@ function _createSharedConnection({
     hadFailure = true;
     acked = false;
     currentSocket = null;
-    closeSocket(sock, false);
+    closeSocket(sock);
     scheduleReconnect();
   };
   const sendSub = (sock, sub) => {
@@ -835,20 +809,22 @@ function _createSharedConnection({
             if (!listener.closed) listener.onReconnect();
           }
         }
-      } else if (data.type === "subscribe_error") {
-        const errText = JSON.stringify(data.errors || data.error || "");
-        const isAuthError =
-          /Unauthorized|AccessDenied|NotAuthorized|ExpiredToken|InvalidApiKey/i.test(
-            errText,
-          );
-        // P2-12 / R2-P2-11: ignore late non-auth errors for unsubscribed IDs and isolate single-sub errors on shared sockets!
-        if (!isAuthError && data.id) {
-          const sub = subscribers.get(data.id);
-          if (!sub) return;
-          if (subscribers.size > 1) {
-            subscribers.delete(data.id);
-            for (const listener of sub.listeners) listener.closed = true;
-            return;
+      } else if (
+        ["subscribe_error", "connection_error", "error"].includes(data.type)
+      ) {
+        if (data.type === "subscribe_error" && data.id) {
+          const isAuthError =
+            /Unauthorized|AccessDenied|NotAuthorized|ExpiredToken|InvalidApiKey/i.test(
+              JSON.stringify(data.errors || data.error || ""),
+            );
+          if (!isAuthError) {
+            const sub = subscribers.get(data.id);
+            if (!sub) return;
+            if (subscribers.size > 1) {
+              remove(sub);
+              for (const listener of sub.listeners) listener.closed = true;
+              return;
+            }
           }
         }
         refused = true;
@@ -857,16 +833,7 @@ function _createSharedConnection({
         clearReconnectTimer();
         detachOnline();
         currentSocket = null;
-        closeSocket(sock, false);
-        refuseAll();
-      } else if (["connection_error", "error"].includes(data.type)) {
-        refused = true;
-        acked = false;
-        evict();
-        clearReconnectTimer();
-        detachOnline();
-        currentSocket = null;
-        closeSocket(sock, false);
+        closeSocket(sock);
         refuseAll();
       } else if (data.type === "data") {
         const sub = subscribers.get(data.id);
@@ -890,24 +857,26 @@ function _createSharedConnection({
     const prev = currentSocket;
     acked = false;
     currentSocket = null;
-    closeSocket(prev, false);
+    closeSocket(prev);
     attempt = 0;
     connect();
   }
 
   const conn = {
     add(id, onChange, { onRefused, onReconnect }) {
-      const subId = `live-${id}`;
       const listener = { onChange, onRefused, onReconnect, closed: false };
-      const known = subscribers.get(subId);
+      const known = byMatch.get(id);
       // AppSync channel segments take letters, digits and dashes only: m_2fkSwK -> m-2fkSwK.
       const sub = known || {
-        subId,
+        subId: `live-${++serial}`,
+        match: id,
         channel: `/live/match/${id.replace(/_/g, "-")}`,
         listeners: new Set(),
       };
+      const { subId } = sub;
       sub.listeners.add(listener);
       subscribers.set(subId, sub);
+      byMatch.set(id, sub);
       if (
         !onlineBound &&
         onlineTarget &&
@@ -937,7 +906,7 @@ function _createSharedConnection({
         sub.listeners.delete(listener);
         // The match keeps its subscription while another reader listens to it.
         if (sub.listeners.size > 0) return;
-        if (!subscribers.delete(subId)) return;
+        if (!remove(sub)) return;
         if (subscribers.size > 0) {
           if (currentSocket && acked && currentSocket.readyState === 1) {
             try {

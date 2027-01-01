@@ -117,12 +117,12 @@ function makeSeasonFixtures(clubId) {
   for (let n = 1; n <= 36; n++) {
     const finished = n > 18;
     const rank = finished ? n - 18 : 19 - n;
-    const opponent = OPPONENTS[n % OPPONENTS.length] === clubId
-      ? CLUB
-      : OPPONENTS[n % OPPONENTS.length];
-    const home = n % 2 ? clubId : opponent;
-    const away = home === clubId ? opponent : clubId;
-    const id = `m_${clubId.slice(-2)}${String(n).padStart(4, "0")}`;
+    const opponent = OPPONENTS[n % OPPONENTS.length];
+    // Both dossiers must agree on their two shared fixtures.
+    const team = opponent === clubId ? CLUB : clubId;
+    const home = n % 2 ? team : opponent;
+    const away = home === team ? opponent : team;
+    const id = `m_${team === CLUB ? "01" : "02"}${String(n).padStart(4, "0")}`;
     const league = n % 6 === 0 ? CUP : LEAGUE;
     const score = finished ? [n % 3, (n * 5) % 4 === 0 ? 1 : 0] : null;
     const day = date(finished ? -4 * rank : 4 * rank);
@@ -177,6 +177,7 @@ function buildClubResponse(clubId, fixtures, { detail = "full", includes = new S
       lineupConfirmed: true,
       ownGoalsFor: 0,
       penaltyAttempts: 0,
+      penaltyXgot: 0,
     });
     return {
       id: f.id,
@@ -305,6 +306,13 @@ async function resolveHook(fn, maxTicks = 500) {
 test("club base dossier (detail: false) reuses SSR summary with 0 /api/read/club calls and exact metric parity", async () => {
   const clubFixtures = makeSeasonFixtures(CLUB);
   const rivalFixtures = makeSeasonFixtures(RIVAL);
+  const own = new Map(clubFixtures.map(game => [game.id, game]));
+  const shared = rivalFixtures.filter(game => own.has(game.id));
+  assert.equal(shared.length, 2);
+  for (const match of shared) {
+    const { home, away, score } = own.get(match.id);
+    assert.deepEqual([match.home, match.away, match.score], [home, away, score]);
+  }
   const ssrSummary = buildClubResponse(CLUB, clubFixtures, { detail: "summary", limit: 100 }).data;
   const requests = [];
 
@@ -391,7 +399,6 @@ test("club base dossier (detail: false) reuses SSR summary with 0 /api/read/club
   const context = { manifest: MANIFEST, season: SEASON, data: ssrSummary, loading: false, compactMode: true, entityId: CLUB };
   const scout = loadClubScoutEnv({ apiFetch, context });
 
-  // 1. Start base dossier with SSR data (detail: false) -> starts league cohort & europe pool immediately, 0 /api/read/club calls!
   scout.startClubDossier(CLUB, context, { detail: false });
   const baseState = await resolveHook(() => scout.useClubDossier(CLUB, { detail: false }));
   assert.equal(baseState.status, "ready");
@@ -410,7 +417,6 @@ test("club base dossier (detail: false) reuses SSR summary with 0 /api/read/club
     "startClubDossier(detail: false) must kick off Europe summary pool immediately",
   );
 
-  // 2. useEuropeLevels reuses in-flight/cached europeLoad -> 0 /api/clubs/europe requests!
   const levelsState = await resolveHook(() => scout.useEuropeLevels(true));
   assert.equal(levelsState.status, "ready");
   assert.equal(levelsState.value.levels.get("t_ext001"), 1550);
@@ -420,7 +426,6 @@ test("club base dossier (detail: false) reuses SSR summary with 0 /api/read/club
     "useEuropeLevels must reuse europeLoad instead of duplicating /api/clubs/europe",
   );
 
-  // 3. Rival comparison (detail: false) uses 1 compact detail=summary read, never include=appearances,shots!
   const beforeRival = requests.length;
   const rivalState = await resolveHook(() => scout.useClubDossier(RIVAL, { detail: false }));
   assert.equal(rivalState.status, "ready");
@@ -429,7 +434,6 @@ test("club base dossier (detail: false) reuses SSR summary with 0 /api/read/club
   assert.equal(rivalClubCalls[0].query.detail, "summary");
   assert.equal(rivalClubCalls[0].query.include, undefined);
 
-  // 4. Upgrading primary club to full dossier (detail: true) reuses cached leagueCohort & matches base metrics identically!
   const beforeDetail = requests.length;
   const fullState = await resolveHook(() => scout.useClubDossier(CLUB, { detail: true }));
   assert.equal(fullState.status, "ready");
@@ -452,7 +456,6 @@ test("club base dossier (detail: false) reuses SSR summary with 0 /api/read/club
     fullState.dossier.upcoming.map((m) => [m.id, m.forecast]),
   );
 
-  // 5. Once full dossier is cached, calling detail: false again returns the cached full dossier immediately!
   const revisit = await resolveHook(() => scout.useClubDossier(CLUB, { detail: false }));
   assert.equal(revisit.dossier.detailed, true);
 });
@@ -598,18 +601,20 @@ test("prepareEntityBootstrap seeds compact club power row so ClubHero avoids ref
     return null;
   };
 
-  // Ranked club -> seeds only the single club's compact fields, never the full 200-club list.
-  const ranked = await prepareEntityBootstrap(
+  const bootstrap = payload => prepareEntityBootstrap(
     "club",
-    new URLSearchParams(`id=${CLUB}`),
-    baseFetch({
-      rows: [
-        { teamId: CLUB, name: "Club Un", score: 84.3, elo: 1842.6, rank: 9, extraHugeBlob: "x".repeat(500) },
-        { teamId: RIVAL, name: "Rival", score: 70.1, elo: 1620, rank: 40 },
-      ],
-    }),
+    new URLSearchParams({ id: CLUB }),
+    baseFetch(payload),
     1700000000000,
   );
+
+  // Ranked club -> seeds only the single club's compact fields, never the full 200-club list.
+  const ranked = await bootstrap({
+    rows: [
+      { teamId: CLUB, name: "Club Un", score: 84.3, elo: 1842.6, rank: 9, extraHugeBlob: "x".repeat(500) },
+      { teamId: RIVAL, name: "Rival", score: 70.1, elo: 1620, rank: 40 },
+    ],
+  });
   const key = clubPowerKey(SEASON, CLUB);
   assert.deepEqual(ranked.resources[key], {
     teamId: CLUB,
@@ -620,22 +625,12 @@ test("prepareEntityBootstrap seeds compact club power row so ClubHero avoids ref
   assert.equal(ranked.resources[`power-ranking:clubs:${SEASON}`], undefined);
 
   // Unranked club (powerList succeeded, club outside top 200) -> seeds null so client does not refetch.
-  const unranked = await prepareEntityBootstrap(
-    "club",
-    new URLSearchParams(`id=${CLUB}`),
-    baseFetch({ rows: [{ teamId: RIVAL, score: 70.1, elo: 1620, rank: 40 }] }),
-    1700000000000,
-  );
+  const unranked = await bootstrap({ rows: [{ teamId: RIVAL, score: 70.1, elo: 1620, rank: 40 }] });
   assert.equal(Object.hasOwn(unranked.resources, key), true);
   assert.equal(unranked.resources[key], null);
 
   // Failed powerList -> omits key so client falls back normally.
-  const failed = await prepareEntityBootstrap(
-    "club",
-    new URLSearchParams(`id=${CLUB}`),
-    baseFetch(null),
-    1700000000000,
-  );
+  const failed = await bootstrap(null);
   assert.equal(Object.hasOwn(failed.resources, key), false);
 });
 

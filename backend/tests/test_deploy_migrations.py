@@ -348,10 +348,15 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "359_match_period_scores.sql", "360_cup_current_match_key.sql",
          "361_preview_coverage_and_groups.sql",
          "362_market_price_receipt.sql",
+         # What a side's penalties were worth on target, beside its scoring (views only).
+         "363_penalty_xgot.sql",
          "364_untimed_chances.sql",
          "365_rankings_evidence.sql",
          "366_match_forecast_season.sql",
-         "367_complete_coverage_gaps.sql"]
+         "367_complete_coverage_gaps.sql",
+         "368_player_profile_coverage.sql",
+         "369_match_grade_precision.sql",
+         "370_squad_and_match_evidence.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -486,13 +491,24 @@ class ChecksumPreflightTest(unittest.TestCase):
                 WHERE source = 'ops.reep_links' AND relation = 'api.player_profiles')""").fetchone()[0])
         self.assertIn("migrations applied=0 ", done.stdout)
 
-        shutil.copyfile(ROOT / "sql" / stopped, previous / "sql" / stopped)
-        blocked = run_cli(previous, "--online")
-        self.assertEqual(blocked.returncode, 3, blocked.stdout + blocked.stderr)
-        self.assertIn("STOP_REQUIRED", blocked.stderr)
-        self.assertIn(stopped, blocked.stderr)
-        self.verify(previous, 0, "unknown=0 changed=0 pending=1")
-        self.assertIn("migrations applied=1 ", migrate(previous))
+        def apply_with_worker_stopped(name):
+            shutil.copyfile(ROOT / "sql" / name, previous / "sql" / name)
+            blocked = run_cli(previous, "--online")
+            self.assertEqual(blocked.returncode, 3, blocked.stdout + blocked.stderr)
+            self.assertIn("STOP_REQUIRED", blocked.stderr)
+            self.assertIn(name, blocked.stderr)
+            self.verify(previous, 0, "unknown=0 changed=0 pending=1")
+            self.assertIn("migrations applied=1 ", migrate(previous))
+
+        apply_with_worker_stopped(stopped)
+        precision = "369_match_grade_precision.sql"
+        for name in ADDED:
+            if stopped < name < precision:
+                shutil.copyfile(ROOT / "sql" / name, previous / "sql" / name)
+        done = run_cli(previous, "--online")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(x(triggers).fetchall(), installed)
+        apply_with_worker_stopped(precision)
         for _ in range(2):
             done = run_cli(ROOT, "--online")
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -555,7 +571,9 @@ class DeploymentMigrationsTest(unittest.TestCase):
 
         x = cls.db.execute
         with cls.db.transaction():
-            assert Store(cls.db).season("2026/2027") == 2026
+            season = Store(cls.db).season("2026/2027")
+            if season != 2026:
+                raise AssertionError(f"Expected season 2026, got {season}")
             # Three daily scopes of the curated adapter, run before the deployment (55g).
             x("""INSERT INTO ops.source_runs(source, scope, last_attempt_at, last_success_at, status) VALUES
                  ('vega', 'national_teams', now(), now(), 'ok'), ('vega', 'team_identity', now(), now(), 'ok'),
@@ -597,6 +615,31 @@ class DeploymentMigrationsTest(unittest.TestCase):
                          header,other_body,from_corner,set_piece,fast_break,free_kick,throw_in,individual_play,header_distance)
                          VALUES ('xg-v2',100,10,0,0,0,0,0,0,0,0,0,0,0,0,0,0) RETURNING id""").fetchone()[0]
             x("INSERT INTO agg.shot_xg VALUES (2026,%s,1,0.5,%s)", (FRIENDLY, model))
+
+            # A finished year's old single-precision references and one corrected grade.
+            x("INSERT INTO agg.match_grade_roles VALUES (2026, 'keeper', 3, 0.1, 0.2)")
+            x("INSERT INTO agg.match_grade_spreads VALUES (2026, 'keeper', %s, 3, 0.3)", (A,))
+            x("INSERT INTO agg.match_grade_quantiles VALUES (2026, 'keeper', 0, -0.4)")
+            run = x("""INSERT INTO agg.power_runs(kind,season_id,method_version,status,finished_at)
+                       VALUES ('players',2026,'prior','published',now()) RETURNING id""").fetchone()[0]
+            cls.kept_grade = x("""INSERT INTO agg.player_match_grades
+                                  (season_id,match_id,player_id,award_season,team_id,role,minutes,z,first_z,ref_season,run_id)
+                                  VALUES (2026,%s,9701,2026,%s,'keeper',90,0.2,-0.1,2026,%s)
+                                  RETURNING xmin,z,first_z""", (FRIENDLY, NATIONS[0], run)).fetchone()
+
+    def test_upgrade_preserves_published_grade_and_the_reference_values_read_by_the_worker(self):
+        from vega.power import read_grade_references
+
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("SET LOCAL ROLE vega_calc")
+            self.assertEqual(read_grade_references(self.db, 2026), {
+                "roles": {"keeper": (3, 0.1, 0.2)},
+                "spreads": {("keeper", A): (3, 0.3)},
+                "quantiles": {"keeper": [-0.4]},
+            })
+            grade = self.db.execute("""SELECT xmin,z,first_z FROM agg.player_match_grades
+                                       WHERE season_id=2026 AND match_id=%s AND player_id=9701""", (FRIENDLY,)).fetchone()
+            self.assertEqual(grade, self.kept_grade)
 
     def test_existing_shot_scores_remain_visible_until_the_shot_changes(self):
         read = "SELECT vega_xg FROM api.match_shot_rows WHERE season_id=2026 AND match_id=%s"

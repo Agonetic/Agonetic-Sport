@@ -16,8 +16,8 @@ export const INTERNATIONAL = new Set([
 ]);
 
 /**
- * A club's competitions of the season, and the league it is ranked in: its first
- * domestic competition (the one with most matches played), else its first competition.
+ * A club's competitions of the season, and the league it is ranked in.
+ * Prefer a known domestic league. Older answers may only identify the country.
  * `data` holds the club's matches and their competitions.
  */
 export function clubLeagues(data, id) {
@@ -29,10 +29,18 @@ export function clubLeagues(data, id) {
     country: competitionById.get(c.id)?.country,
     imageUrl: competitionById.get(c.id)?.imageUrl,
   }));
+  const domestic = competitions.filter(
+    (c) => c.country && !INTERNATIONAL.has(c.country),
+  );
   return {
     competitions,
     league:
-      competitions.find((c) => c.country && !INTERNATIONAL.has(c.country)) ||
+      domestic.find((c) => competitionById.get(c.id)?.kind === "league") ||
+      domestic.find((c) => !competitionById.get(c.id)?.kind) ||
+      competitions.find(
+        (c) => !c.country && competitionById.get(c.id)?.kind === "league",
+      ) ||
+      domestic[0] ||
       competitions[0],
   };
 }

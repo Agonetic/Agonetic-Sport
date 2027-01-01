@@ -579,7 +579,7 @@ test("L6/L7 refusal and unsubscribe never reconnect, and stale socket callbacks 
   s1.onopen();
   s1.onmessage({ data: JSON.stringify({ type: "connection_ack" }) });
   s1.onmessage({ data: JSON.stringify({ type: "connection_error" }) });
-  s1.onmessage({ data: JSON.stringify({ type: "data", id: "live-m_live01", event: JSON.stringify({ match: "m_live01", revision: 99 }) }) });
+  s1.onmessage({ data: JSON.stringify({ type: "data", id: s1.sent.find((m) => m.type === "subscribe").id, event: JSON.stringify({ match: "m_live01", revision: 99 }) }) });
   s1.onerror(new Error("stale"));
   s1.onclose();
   assert.deepEqual(changes, []);
@@ -593,7 +593,7 @@ test("L6/L7 refusal and unsubscribe never reconnect, and stale socket callbacks 
   assert.equal(timers.scheduled.size, 1);
   stop();
   assert.equal(timers.scheduled.size, 0);
-  s2.onmessage({ data: JSON.stringify({ type: "data", id: "live-m_live01", event: JSON.stringify({ match: "m_live01", revision: 100 }) }) });
+  s2.onmessage({ data: JSON.stringify({ type: "data", id: s2.sent.find((m) => m.type === "subscribe").id, event: JSON.stringify({ match: "m_live01", revision: 100 }) }) });
   s2.onclose();
   assert.deepEqual(changes, []);
   assert.equal(timers.scheduled.size, 0);

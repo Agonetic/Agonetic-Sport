@@ -23,12 +23,8 @@
 //     the page is kept, that this page is a copy of the directory. Expected: its own canonical then; the
 //     directory's canonical only when the catalogue was read and does not hold the id.
 // Found by the review of 10 December 2026 (every competition's page rendered on the branch's build):
-//  L9 The server took the manifest's 145 competitions for the catalogue, but the page only opens a competition
-//     the season holds, a cup the cup index answers to by its canonical id, or the World Cup. 22 addresses of
-//     the sitemap (UEFA Euro, l_v0000339…) carried a title of their own over « Compétition inconnue ou
-//     indisponible ». Expected: the server's catalogue is the page's (the same mergeCupCatalog and
-//     findCompetition): such an id has no name, the directory's canonical, and leaves the sitemap; a manifest
-//     that gives no chunks for the season, or a cup index that could not be read, proves nothing against an id.
+//  L9 A competition outside the open season (UEFA Euro, l_v0000339…) opens by its id from the whole
+//     catalogue. The server must give it the same name and address, including on the sitemap.
 //  L10 « Classement » was promised for every competition; cups, super cups and friendlies have no table (59
 //     pages of 145 show one). Expected: the standings wording only where the page itself asks for a table
 //     (SPORTSCORE_LEAGUES); elsewhere « Matchs et résultats », and no « clubs » for national teams' competitions.
@@ -68,7 +64,8 @@ import {
   sitemapCompetitions,
 } from "../dashboard/frontend/src/server/seo-listing.js";
 import { SPORTSCORE_LEAGUES } from "../dashboard/frontend/src/services/sportscore-standings.js";
-import { findCompetition, mergeCupCatalog } from "../dashboard/frontend/src/services/cup-catalog.js";
+import { completeCatalogue, findCompetition, mergeCupCatalog } from "../dashboard/frontend/src/services/cup-catalog.js";
+import { slimBootstrapManifest } from "../dashboard/frontend/src/services/bootstrap-manifest.js";
 
 const SITE = "https://app.agonetic.com";
 const LANGS = ["fr", "en", "es", "de", "it", "nl", "pt", "ru"];
@@ -260,33 +257,54 @@ const CUPS = {
 const SEASON_HELD = new Set(CATALOGUE.seasons[0].chunks.map((chunk) => chunk.leagueId));
 const withCups = { state: { season: SEASON }, resources: { manifest: CATALOGUE, "supplemental-cup-index": CUPS } };
 
+test("a competition in a previous season keeps its own name, link and sitemap entry", () => {
+  const manifest = slimBootstrapManifest(CATALOGUE, { activeSeason: SEASON });
+  const page = { ...withCups, resources: { ...withCups.resources, manifest } };
+  assert.equal(listingName("competitions", "l_v0000339", page), "UEFA Euro");
+  assert.equal(listingCanonical("competitions", "l_v0000339", page), "/competitions?id=l_v0000339");
+  assert.deepEqual(
+    sitemapCompetitions(CATALOGUE).map((c) => c.id),
+    ["l_3FJFUl", "l_4WFCIZ", "l_2Mh0jT", "l_v0000180", "l_v0000339", "l_v0000089", "l_1XLtP0"],
+  );
+});
+
 test("SEO-L9: the server's catalogue is the one the page can open", () => {
   assert.equal(listingName("competitions", "l_3FJFUl", withCups), "Ligue 1");
   // L16: the name the page draws: its catalogue's entry (CompetitionsPage: findCompetition over mergeCupCatalog).
-  const drawn = (id) => findCompetition(mergeCupCatalog(CATALOGUE.competitions.filter((c) => SEASON_HELD.has(c.id)), CUPS), id)?.name;
+  const active = CATALOGUE.competitions.filter((c) => SEASON_HELD.has(c.id));
+  const drawn = (id) => findCompetition(mergeCupCatalog(completeCatalogue(active, CATALOGUE.competitions, id), CUPS), id)?.name;
   assert.ok(drawn("l_v0000089") && drawn("l_1XLtP0"), "the fixture's premise");
   assert.equal(listingName("competitions", "l_v0000089", withCups), drawn("l_v0000089"), "a cup by its canonical id, under the page's name");
   assert.equal(listingName("competitions", "l_1XLtP0", withCups), drawn("l_1XLtP0"));
   assert.notEqual(listingName("competitions", "l_1XLtP0", withCups), "World Cup", "the manifest's name is not the one the page draws");
-  assert.equal(listingName("competitions", "l_v0000339", withCups), null, "no chunk this season, no cup: the page says unknown");
-  assert.equal(listingCanonical("competitions", "l_v0000339", withCups), "/competitions");
+  assert.equal(listingName("competitions", "l_v0000999", withCups), null);
+  assert.equal(listingCanonical("competitions", "l_v0000999", withCups), "/competitions");
   assert.equal(listingCanonical("competitions", "l_v0000089", withCups), "/competitions?id=l_v0000089");
   assert.equal(listingCanonical("competitions", "l_1XLtP0", withCups), "/competitions?id=l_1XLtP0");
-  assert.deepEqual(
-    sitemapCompetitions(CATALOGUE, SEASON, CUPS).map((c) => c.id),
-    ["l_3FJFUl", "l_4WFCIZ", "l_2Mh0jT", "l_v0000180", "l_v0000089", "l_1XLtP0"],
-  );
-  // The cup index could not be read: nothing is proved against an id the season does not hold.
+  // The cup index could not be read: the requested native cup still opens, an absent id stays uncertain.
   const noCups = { state: { season: SEASON }, resources: { manifest: CATALOGUE } };
-  assert.equal(listingName("competitions", "l_v0000089", noCups), null);
+  assert.equal(listingName("competitions", "l_v0000089", noCups), "Copa del Rey");
+  assert.equal(listingName("competitions", "l_v0000999", noCups), null);
+  assert.equal(listingCanonical("competitions", "l_v0000999", noCups), "/competitions?id=l_v0000999");
   assert.equal(listingCanonical("competitions", "l_v0000089", noCups), "/competitions?id=l_v0000089");
   assert.equal(listingName("competitions", "l_3FJFUl", noCups), "Ligue 1");
-  assert.ok(sitemapCompetitions(CATALOGUE, SEASON, null).some((c) => c.id === "l_v0000339"), "unread: the sitemap keeps what it had");
   // A manifest that gives no chunks for the season cannot tell: every competition it names is kept.
   const noSeasons = { state: { season: SEASON }, resources: { manifest: { competitions: CATALOGUE.competitions }, "supplemental-cup-index": CUPS } };
   assert.equal(listingName("competitions", "l_v0000339", noSeasons), "UEFA Euro");
-  assert.equal(sitemapCompetitions({ competitions: CATALOGUE.competitions }, SEASON, CUPS).length, 7);
-  assert.deepEqual(sitemapCompetitions(null, SEASON, null), []);
+  assert.equal(sitemapCompetitions({ competitions: CATALOGUE.competitions }).length, 7);
+  assert.deepEqual(sitemapCompetitions(null), []);
+});
+
+test("a cup known only to the supplemental index retains its own name and canonical address", () => {
+  const manifest = { ...CATALOGUE, competitions: CATALOGUE.competitions.filter((item) => item.id !== "l_v0000089") };
+  const page = { ...withCups, resources: { ...withCups.resources, manifest } };
+  const cup = findCompetition(mergeCupCatalog(manifest.competitions, CUPS), "l_v0000089");
+  assert.ok(cup?.name);
+  assert.equal(listingName("competitions", "l_v0000089", page), cup.name);
+  assert.equal(listingCanonical("competitions", "l_v0000089", page), "/competitions?id=l_v0000089");
+  const unread = { resources: { manifest: { competitions: manifest.competitions } } };
+  assert.equal(listingName("competitions", "l_v0000089", unread), null);
+  assert.equal(listingCanonical("competitions", "l_v0000089", unread), "/competitions?id=l_v0000089");
 });
 
 test("SEO-L10: standings are promised only where the page asks for a table", () => {

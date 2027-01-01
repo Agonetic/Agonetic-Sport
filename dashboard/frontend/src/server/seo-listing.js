@@ -14,6 +14,8 @@ import {
 } from "../i18n/countries.js";
 import {
   WORLD_CUP_ID,
+  awaitsCupIndex,
+  completeCatalogue,
   findCompetition,
   mergeCupCatalog,
 } from "../services/cup-catalog.js";
@@ -118,16 +120,21 @@ const LISTINGS = Object.freeze({
 const nationDisplayName = (name, lang) =>
   localizeCountry(nationalTeamLabel(name), lang);
 
-/** The competitions a page can open, assembled as the page assembles them (src/views/CompetitionsPage.jsx): the
- *  ones the season holds, the cups the cup index answers to, the World Cup. `named`: the manifest's own list.
- *  `complete`: whether an id absent from `list` is proved unknown: not while the cup index could not be read.
- *  A manifest that gives no chunks for the season cannot tell which it holds: every competition it names stays.
- *  Null when the manifest names none (it could not be read). */
-function openCatalogue(manifest, season, cupIndex) {
-  const named = Array.isArray(manifest?.competitions)
+/** Every competition in the manifest can be requested directly, even outside the open season. */
+export function sitemapCompetitions(manifest) {
+  return Array.isArray(manifest?.competitions)
     ? manifest.competitions.filter((item) => item?.id)
     : [];
+}
+
+/** As on CompetitionsPage, restore the requested competition before merging in the cup index.
+ *  Even a manifest with no season chunks needs the cup index to rule out a supplemental cup. */
+function bootstrapCatalogue(bootstrap, id) {
+  const manifest = bootstrap?.resources?.manifest;
+  const named = sitemapCompetitions(manifest);
   if (!named.length) return null;
+  const season = bootstrap.state?.season;
+  const cupIndex = bootstrap.resources["supplemental-cup-index"];
   const chunks = manifest.seasons?.find?.(
     (item) => item?.id === season,
   )?.chunks;
@@ -137,18 +144,17 @@ function openCatalogue(manifest, season, cupIndex) {
       : null;
   const cupsRead = Array.isArray(cupIndex?.competitions);
   const list = mergeCupCatalog(
-    held ? named.filter((item) => held.has(item.id)) : named,
+    held
+      ? completeCatalogue(
+          named.filter((item) => held.has(item.id)),
+          named,
+          id,
+        )
+      : named,
     cupsRead ? cupIndex : null,
   );
-  return { list, named, complete: held ? cupsRead : true };
+  return { list, named, complete: cupsRead || (!held && !awaitsCupIndex(id)) };
 }
-
-const bootstrapCatalogue = (bootstrap) =>
-  openCatalogue(
-    bootstrap?.resources?.manifest,
-    bootstrap?.state?.season,
-    bootstrap?.resources?.["supplemental-cup-index"],
-  );
 
 const bootstrapNations = (bootstrap) => {
   const list =
@@ -162,22 +168,12 @@ const namedCompetition = (catalogue, found) =>
     (item) => item.id === found.id || item.id === found.canonicalId,
   ) || found;
 
-/** The manifest's competitions a page can open, for the sitemap; every one it names while that cannot be told. */
-export function sitemapCompetitions(manifest, season, cupIndex) {
-  const catalogue = openCatalogue(manifest, season, cupIndex);
-  if (!catalogue) return [];
-  if (!catalogue.complete) return catalogue.named;
-  return catalogue.named.filter((item) =>
-    findCompetition(catalogue.list, item.id),
-  );
-}
-
 /** The name the catalogue gives an id: the directory's bootstrap holds the competitions (manifest, cup index)
  *  and the season's nations. Null when the page cannot open the id, or the catalogue could not be read. */
 export function listingName(kind, id, bootstrap) {
   if (!id || !bootstrap?.resources) return null;
   if (kind === "competitions") {
-    const catalogue = bootstrapCatalogue(bootstrap);
+    const catalogue = bootstrapCatalogue(bootstrap, id);
     const found = catalogue && findCompetition(catalogue.list, id);
     // The name the page draws (its catalogue's entry: « Coupe du monde », a cup's own label), not the manifest's.
     return found
@@ -196,7 +192,7 @@ export function listingName(kind, id, bootstrap) {
 export function listingDetails(kind, id, bootstrap, lang = DEFAULT_LANGUAGE) {
   const none = { standings: false, qualifier: null };
   if (kind !== "competitions" || !id) return none;
-  const catalogue = bootstrapCatalogue(bootstrap);
+  const catalogue = bootstrapCatalogue(bootstrap, id);
   const found = catalogue && findCompetition(catalogue.list, id);
   if (!found) return none;
   const own = namedCompetition(catalogue, found);
@@ -234,7 +230,7 @@ export function listingCanonical(kind, id, bootstrap) {
   if (!id) return path;
   const own = `${path}?id=${encodeURIComponent(id)}`;
   if (kind === "competitions") {
-    const catalogue = bootstrapCatalogue(bootstrap);
+    const catalogue = bootstrapCatalogue(bootstrap, id);
     return catalogue?.complete && !findCompetition(catalogue.list, id)
       ? path
       : own;

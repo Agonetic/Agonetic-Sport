@@ -28,7 +28,7 @@
 //   by a browser (max-age=0) and at most 2 s by the distribution (the live/* behaviour's MaxTTL caps what it says).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { policy as ttls, TEMPLATE } from "./cache-policy.mjs";
 import { adapt } from "../../../infra/aws/transport.mjs";
 import { createHandler } from "../src/handler.mjs";
 import { ApiError, errorResponse } from "../src/http.mjs";
@@ -238,14 +238,6 @@ test("a newer publication, a season too large, the ops key's refusal, a wrong me
   const failing = createHandler({ read: async () => { throw Object.assign(new Error("boom"), { code: "57014", severity: "ERROR" }); } });
   noStore(await get(failing, "/api/health"), 503, "503 base");
 });
-
-const TEMPLATE = readFileSync(new URL("../../../infra/aws/api.yaml", import.meta.url), "utf8");
-/** MinTTL, DefaultTTL and MaxTTL of a cache policy of the template. */
-const ttls = (name) => {
-  const block = new RegExp(`\\n  ${name}:\\n    Type: AWS::CloudFront::CachePolicy\\n((?:    .*\\n)+)`).exec(TEMPLATE);
-  assert.ok(block, name);
-  return ["MinTTL", "DefaultTTL", "MaxTTL"].map((k) => Number(new RegExp(`\\n        ${k}: (\\d+)\\n`).exec("\n" + block[1])[1]));
-};
 
 test("a 404 keeps its minute; the live 'no state yet' 404 is never kept by a browser and 2 s at most by the distribution", async () => {
   const { handle } = counting();
